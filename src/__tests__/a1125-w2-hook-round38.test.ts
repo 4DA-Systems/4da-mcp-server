@@ -64,6 +64,8 @@ describe("F1: hatch build requirement arrays are judged; the inert prefixes are 
     ["a custom build hook's path (code the build runs)", "[tool.hatch.build.hooks.custom]\npath = \"hatch_build.py\"\n"],
     ["pdm-backend run-setuptools", "[tool.pdm.build]\nrun-setuptools = true\n"],
     ["an installer setting in the default environment's env-vars", "[tool.hatch.envs.default.env-vars]\nPIP_INDEX_URL = \"https://pypi.example.invalid/simple\"\n"],
+    // Round 39 (A3): every variable of an env-vars table is held (no list of variable names is complete); this one went ahead in round 38.
+    ["a test setting in the default environment's env-vars", "[tool.hatch.envs.default.env-vars]\nCOVERAGE_FILE = \".coverage\"\n"],
   ])("%s: not positively inert, held when added", (_label, add) => {
     const f = s.file("pyproject.toml", PY);
     const r = s.write(f, `${PY}\n${add}`);
@@ -75,7 +77,6 @@ describe("F1: hatch build requirement arrays are judged; the inert prefixes are 
     ["sdist include and exclude", "[tool.hatch.build.targets.sdist]\ninclude = [\"/src\"]\nexclude = [\"/.github\"]\n"],
     ["build artifacts and reproducible", "[tool.hatch.build]\nartifacts = [\"*.so\"]\nreproducible = true\n"],
     ["hatch-vcs's version file", "[tool.hatch.build.hooks.vcs]\nversion-file = \"src/demo/_version.py\"\n"],
-    ["a test setting in the default environment's env-vars", "[tool.hatch.envs.default.env-vars]\nCOVERAGE_FILE = \".coverage\"\n"],
     ["pdm-backend includes", "[tool.pdm.build]\nincludes = [\"src/demo\"]\n"],
     ["hatch version source", "[tool.hatch.version]\npath = \"src/demo/__about__.py\"\n"],
   ])("%s goes ahead (an exact inert key)", (_label, add) => {

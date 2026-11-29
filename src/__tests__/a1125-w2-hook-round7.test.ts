@@ -34,10 +34,12 @@ const bash = (command: string, tool = "Bash") => ({ hook_event_name: "PreToolUse
 const dotted = (n: number) => Array.from({ length: n }, () => "a").join(".");
 
 describe("G2: the inputs that ran past Claude Code's 10 s, and 200,000-character variants of each new shape, inside the CPU bound", () => {
+  // Round 39 (Part B): a top-level key outside Cargo's schema is held as not read, so the deep keys
+  // of these three timing cases stand under [package.metadata] (the reading time measured is the same).
   it.each([
-    ["a root dotted key of 99,000 parts beside an avoided dependency", () => write("Cargo.toml", `${dotted(99_000)} = 1\n${PKG}\n[dependencies]\nsmallvec = "1.6.0"\n`), "answered avoid"],
-    ["a 40,000-part header with 8,000 keys", () => write("Cargo.toml", `${PKG}\n[dependencies]\nsmallvec = "1.6.0"\n\n[${dotted(40_000)}]\n${Array.from({ length: 8_000 }, (_, i) => `x${i} = 1`).join("\n")}\n`), "answered avoid"],
-    ["a 40,000-part dependency header with 8,000 keys", () => write("Cargo.toml", `${PKG}\n[${dotted(40_000)}.dependencies]\n${Array.from({ length: 8_000 }, (_, i) => `c${i} = "1"`).join("\n")}\nsmallvec = "1.6.0"\n`), "answered avoid"],
+    ["a root dotted key of 99,000 parts beside an avoided dependency", () => write("Cargo.toml", `${PKG}metadata.${dotted(99_000)} = 1\n\n[dependencies]\nsmallvec = "1.6.0"\n`), "answered avoid"],
+    ["a 40,000-part header with 8,000 keys", () => write("Cargo.toml", `${PKG}\n[dependencies]\nsmallvec = "1.6.0"\n\n[package.metadata.${dotted(40_000)}]\n${Array.from({ length: 8_000 }, (_, i) => `x${i} = 1`).join("\n")}\n`), "answered avoid"],
+    ["a 40,000-part dependency header with 8,000 keys", () => write("Cargo.toml", `${PKG}\n[package.metadata.${dotted(40_000)}.dependencies]\n${Array.from({ length: 8_000 }, (_, i) => `c${i} = "1"`).join("\n")}\nsmallvec = "1.6.0"\n`), "answered avoid"],
     ["root dotted dependencies, 200,000 characters", () => write("Cargo.toml", `${Array.from({ length: 9_000 }, (_, i) => `dependencies.crate-${i} = "1.0.${i}"`).join("\n")}\ndependencies.smallvec = "1.6.0"\n${PKG}`), "answered avoid"],
     ["a root inline dependency table, 200,000 characters", () => write("Cargo.toml", `dependencies = { ${Array.from({ length: 11_000 }, (_, i) => `c${i} = "1.0.${i}"`).join(", ")}, smallvec = "1.6.0" }\n${PKG}`), "answered avoid"],
     ["a Poetry inline table, 200,000 characters", () => write("pyproject.toml", `[tool.poetry]\ndependencies = { ${Array.from({ length: 11_000 }, (_, i) => `p${i} = "1.0.${i}"`).join(", ")}, requests = "2.19.0" }\n`), "answered avoid"],

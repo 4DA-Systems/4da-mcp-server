@@ -175,17 +175,22 @@ describe("Z2: go.mod and go.work directives are each their own section", () => {
 });
 
 describe("Z3: a drive-relative path is read as Windows opens it", () => {
-  it.runIf(process.platform === "win32")("C:package.json in a call whose folder is on C: is examined and read; another drive is not read", () => {
+  // Round 39 (A2): a drive-relative path is held as not read on every drive, the call's own included:
+  // which folder the client takes as that drive's current one is not known to the hook (round 24 read
+  // it in the call's folder when that was on the same drive). A Write there was compared against an
+  // empty file (review-hook34 F5).
+  it.runIf(process.platform === "win32")("C:package.json is not read, whichever drive the call's folder is on", () => {
     s.ledger([{ package: "lodash", version: "4.17.20", verdict: "avoid", reason: "test avoid" }]);
     s.file("package.json", '{\n  "dependencies": {\n    "lodash": "4.18.1"\n  }\n}\n');
     s.file("requirements.txt", "requests==2.34.2\n");
     const drive = s.project.slice(0, 2);
     const other = drive.toUpperCase() === "C:" ? "Q:" : "C:";
-    expect(s.edit(`${drive}package.json`, '"4.18.1"', '"4.17.20"').text).toContain("answered avoid");
-    expect(s.edit(`${drive.toLowerCase()}package.json`, '"4.18.1"', '"4.17.20"').text).toContain("answered avoid");
+    expect(s.edit(`${drive}package.json`, '"4.18.1"', '"4.17.20"').text).toContain("could not read");
+    expect(s.edit(`${drive.toLowerCase()}package.json`, '"4.18.1"', '"4.17.20"').text).toContain("could not read");
     const multi = s.run({ session_id: "s", cwd: s.project, hook_event_name: "PreToolUse", tool_name: "MultiEdit", tool_input: { file_path: `${drive}package.json`, edits: [{ old_string: '"4.18.1"', new_string: '"4.17.20"' }] } });
-    expect(multi.text).toContain("answered avoid");
-    expect(s.write(`${drive}package.json`, '{"dependencies":{"lodash":"4.17.20"}}').text).toContain("answered avoid");
+    expect(multi.text).toContain("could not read");
+    expect(s.write(`${drive}package.json`, '{"name":"x"}').text).toContain("could not read");
+    expect(s.write(`${other}package.json`, '{"name":"x"}').text).toContain("could not read");
     expect(s.run({ session_id: "s", cwd: s.project, hook_event_name: "PreToolUse", tool_name: "NotebookEdit", tool_input: { notebook_path: `${drive}requirements.txt`, new_source: "x" } }).decision).toBe("deny");
     expect(s.edit(`${other}package.json`, '"4.18.1"', '"4.17.20"').text).toContain("could not read");
   });

@@ -1032,6 +1032,49 @@ function readManifest(path) {
   }
 }
 
+/**
+ * Round 39 (A2): the file an examined edit opens (a manifest or a configuration file), as
+ * `{ text }`, as `{ text: "", absent: true }` when it certainly does not exist (the path placed
+ * exactly and the file system answering that nothing is there), or null when the hook cannot tell
+ * for certain which file the call opens or cannot read the one that is there: a drive-relative path
+ * (`X:name`, on any drive, the call's own included, since which folder the client takes as that
+ * drive's current one is not known to the hook), a path windowsPath cannot place, a folder, a file it
+ * may not read, and one over MAX_MANIFEST_BYTES (refused). A Write over such a path was compared
+ * against an empty file before (review-hook34 F5: `Q:.npmrc` dropped a registry key unjudged).
+ */
+function editTarget(path) {
+  const p = String(path);
+  if (/^[A-Za-z]:(?![\\/])/.test(p)) return null;
+  let full;
+  try {
+    full = windowsPath(p);
+  } catch {
+    return null;
+  }
+  if (full === null) return null;
+  let stat;
+  try {
+    stat = statSync(full);
+  } catch (error) {
+    return error && typeof error === "object" && error.code === "ENOENT" ? { text: "", absent: true } : null;
+  }
+  if (!stat.isFile()) return null;
+  if (stat.size > MAX_MANIFEST_BYTES) return refuse(`the manifest on disk is over ${MAX_MANIFEST_BYTES / 1024 / 1024} MB`);
+  try {
+    return { text: readFileSync(full, "utf8") };
+  } catch {
+    return null;
+  }
+}
+/** Round 39 (A2): the part and the remedy of a denial for an edit whose file editTarget could not read. */
+function targetNotRead(path) {
+  const name = String(path).split(/[\\/]/).pop();
+  return [
+    `${callData(name)}, which the hook could not read at that path to judge the versions this edit writes`,
+    `No dependency_check verdict releases this edit. Use the file's full path (on Windows its Windows path, C:\\...\\ and the file name ${callData(name)}; a drive-relative path such as C:name is not read), which the hook reads; the versions the edit sets are then judged as in any other edit. ${CALL_DATA_LINE}`,
+  ];
+}
+
 /** The edited manifest as it is now on disk (PostToolUse: the edit is already written), read once; null when unreadable. */
 function onDisk(path) {
   let cached;
@@ -1901,10 +1944,16 @@ function tomlTreesEqual(x, y) {
  * is then held as one the hook reads differently from a TOML parser), else null.
  */
 function tomlCheck(text, bom = false) {
+  // Round 39: the last few answers kept (wholeFileChanges asks for the file an edit makes twice).
+  const hit = TOML_CHECKED.find((c) => c.bom === bom && c.text === text);
+  if (hit) return hit.why;
   const doc = tomlDocument(text, bom);
-  if (!doc) return "invalid";
-  return quietly(() => (tomlTreesEqual(tomlAssignmentTree(tomlAssignments(String(text), [])), doc) ? null : "differs"));
+  const why = !doc ? "invalid" : quietly(() => (tomlTreesEqual(tomlAssignmentTree(tomlAssignments(String(text), [])), doc) ? null : "differs"));
+  TOML_CHECKED.unshift({ text, bom, why });
+  TOML_CHECKED.length = Math.min(TOML_CHECKED.length, 4);
+  return why;
 }
+const TOML_CHECKED = [];
 /**
  * Round 38 (B1): the hook's key and value view of a whole TOML text (the tree its assignment reader
  * gives, leaves typed as tomlDocument types them), or null when the hook holds the text as not read.
@@ -1944,7 +1993,7 @@ function cargoDependencies(entries, more = null) {
   // by crate name: part of the declaration of every other entry of that crate, so adding, changing or
   // removing one judges those entries again (as a dropped go replace or uv source already is).
   const patched = new Map();
-  const isPatch = (section) => section === "replace" || String(section).startsWith("patch.");
+  const isPatch = (section) => section === "replace" || String(section).startsWith("replace ") || String(section).startsWith("patch.");
   for (const d of deps.values()) {
     if (!isPatch(d.section)) continue;
     const fields = { ...(more?.get(`${d.section}\0${d.name}`) ?? {}), ...d.fields };
@@ -2066,12 +2115,26 @@ function cargoEntries(entries, found) {
       }
     }
     if (at >= 0 && length > at + 1) {
-      const name = part(0) === "replace" ? String(part(at + 1)).replace(/:.*$/, "") : part(at + 1);
+      // Round 39 (A5): a [replace] key is a package ID spec (`name`, `name:version`, `name@version`,
+      // each optionally after `<source url>#`): its version part is part of the entry's section, so a
+      // changed key (`"zz:1.0.0"` to `"zz:9.9.9"`) is a changed mapping, judged again; a key in no such
+      // form is not read.
+      let name = part(at + 1);
+      let section = sectionOf(table, keys, at);
+      if (part(0) === "replace") {
+        const spec = /^(?:[a-z][a-z0-9+.-]*:\/\/[^#\s]+#)?([A-Za-z0-9_-]+)(?:[:@](\S+))?$/.exec(String(name));
+        if (!spec) {
+          refuse(`${callData(name)}, a Cargo [replace] key this hook does not read: write it as name:version`);
+          return;
+        }
+        section = shortSection(`replace ${String(name).slice(0, 200)}`);
+        name = spec[1];
+      }
       const fieldStart = at + 2;
       const field = fieldStart >= length ? null : tomlKeyText(fieldStart >= T ? keys.slice(fieldStart - T) : [...table.slice(fieldStart), ...keys]);
       // Inside a dependency table every key is a dependency, `version` and `name` included
       // (`version = { version = "1.6.0", package = "smallvec" }`; fifth independent check, G3a).
-      found(sectionOf(table, keys, at), name, field, value);
+      found(section, name, field, value);
       return;
     }
     // Not yet below a dependency table: an inline table's keys go on the path (`dependencies = { serde = "1" }`).
@@ -3670,16 +3733,62 @@ function versionChanges(file, before, after, disk) {
 }
 
 /** Whether go version `a` (1.22, 1.22.3, 1.23rc1) is above `b`; a form either does not parse as is above. */
-function goVersionAbove(a, b) {
-  const parse = (v) => /^(\d+)\.(\d+)(?:\.(\d+))?((?:rc|beta)\d+)?$/.exec(v);
-  const x = parse(a);
-  const y = parse(b);
-  if (!x || !y) return a !== b;
-  for (let k = 1; k <= 3; k++) {
-    const d = Number(x[k] ?? -1) - Number(y[k] ?? -1);
-    if (d !== 0) return d > 0;
+/**
+ * Round 39 (A4): compared in Go's own order, a port of the go command's internal/gover (parse,
+ * Compare), checked against go/version.Compare (bench/hook-diff/go-order.mjs): `1.24 < 1.24rc1 <
+ * 1.24.0`, a pre-release kind compared as text (`beta` < `rc`), a missing patch read as 0 before Go
+ * 1.21 (`1.20rc1 < 1.20`), and `1` as 1.0.0. Round 38's reading put `1.24` above `1.24rc1`, so a
+ * change from the one to the other went ahead.
+ */
+function goVersionParse(v) {
+  const cut = (x) => {
+    const m = /^\d+/.exec(x);
+    return m && !(m[0].length > 1 && m[0][0] === "0") ? [m[0], x.slice(m[0].length)] : null;
+  };
+  const out = { major: "", minor: "", patch: "", kind: "", pre: "" };
+  let c = cut(String(v));
+  if (!c) return null;
+  [out.major] = c;
+  let x = c[1];
+  if (x === "") return { ...out, minor: "0", patch: "0" };
+  if (x[0] !== ".") return null;
+  c = cut(x.slice(1));
+  if (!c) return null;
+  [out.minor, x] = c;
+  if (x === "") return goIntCompare(out.minor, "21") < 0 ? { ...out, patch: "0" } : out;
+  if (x[0] === ".") {
+    c = cut(x.slice(1));
+    return c && c[1] === "" ? { ...out, patch: c[0] } : null;
   }
-  return (x[4] ?? "~") > (y[4] ?? "~");
+  const kind = /^[a-z]+/.exec(x);
+  if (!kind) return null;
+  out.kind = kind[0];
+  x = x.slice(kind[0].length);
+  if (x === "") return out;
+  c = cut(x);
+  return c && c[1] === "" ? { ...out, pre: c[0] } : null;
+}
+/** gover.CmpInt: decimal texts compared as numbers, "" below every number. */
+function goIntCompare(a, b) {
+  if (a === b) return 0;
+  if (a.length !== b.length) return a.length < b.length ? -1 : 1;
+  return a < b ? -1 : 1;
+}
+/** Round 39 (A4): go/version.Compare's sign for two go versions (without the go prefix), or null when either does not parse. */
+export function goVersionCompare(a, b) {
+  const x = goVersionParse(a);
+  const y = goVersionParse(b);
+  if (!x || !y) return null;
+  for (const k of ["major", "minor", "patch"]) {
+    const d = goIntCompare(x[k], y[k]);
+    if (d !== 0) return d;
+  }
+  if (x.kind !== y.kind) return x.kind < y.kind ? -1 : 1;
+  return goIntCompare(x.pre, y.pre);
+}
+function goVersionAbove(a, b) {
+  const c = goVersionCompare(a, b);
+  return c === null ? a !== b : c > 0;
 }
 
 /** Round 35 (C4): the `go` and `toolchain` directives of a go.mod text, normalised, one string each. */
@@ -3913,23 +4022,70 @@ export function pnpmPlainView(text, flowPackages = true) {
  * front end installs, now judged, hatchRequirementArray; require-runtime-dependencies and
  * require-runtime-features make it install the project's own, and a custom target or hook runs a
  * local file: held) became the hatchling build options that name files and layout, and
- * tool.pdm.build (run-setuptools, custom-hook: held) the pdm-backend options that name files; the
- * default Hatch environment's env-vars stay inert except a variable an installer reads
- * (INSTALLER_ENV_VAR). Every other prefix was checked against its tool's documented keys and kept.
+ * tool.pdm.build (run-setuptools, custom-hook: held) the pdm-backend options that name files.
+ * Every other prefix was checked against its tool's documented keys and kept. Round 39 (A3,
+ * correcting round 38, which kept the default Hatch environment's env-vars inert except a variable an
+ * installer reads): an environment-variable table that an environment manager applies to an install
+ * is not inert, since no list of variable names is complete (HTTPS_PROXY, SSL_CERT_FILE, APPDATA and
+ * XDG_CONFIG_HOME change where and what pip in that environment fetches), so every Hatch environment's
+ * env-vars is held when a variable is added, changed or removed, as every other key of those
+ * namespaces that is on no list is. Round 39 (A6): a Poetry group's `optional` is inert (it chooses
+ * whether a group installs by default, and every requirement a group holds is judged when the group
+ * is added or changed); round 39 moved setuptools_scm onto PY_INERT_TOOLS.
  */
 const INERT_MANIFEST_KEYS = Object.freeze({
-  "pyproject.toml": Object.freeze(["tool.poetry.name", "tool.poetry.version", "tool.poetry.description", "tool.poetry.authors", "tool.poetry.maintainers", "tool.poetry.license", "tool.poetry.readme", "tool.poetry.homepage", "tool.poetry.repository", "tool.poetry.documentation", "tool.poetry.keywords", "tool.poetry.classifiers", "tool.poetry.packages", "tool.poetry.include", "tool.poetry.exclude", "tool.poetry.scripts", "tool.poetry.urls", "tool.poetry.package-mode", "tool.poetry.extras", "tool.setuptools.packages", "tool.setuptools.package-dir", "tool.setuptools.py-modules", "tool.setuptools.include-package-data", "tool.setuptools.package-data", "tool.setuptools.exclude-package-data", "tool.setuptools.zip-safe", "tool.setuptools.platforms", "tool.setuptools.license-files", "tool.setuptools.script-files", "tool.setuptools_scm", "tool.hatch.version", "tool.hatch.build.include", "tool.hatch.build.exclude", "tool.hatch.build.packages", "tool.hatch.build.only-include", "tool.hatch.build.sources", "tool.hatch.build.artifacts", "tool.hatch.build.only-packages", "tool.hatch.build.force-include", "tool.hatch.build.reproducible", "tool.hatch.build.skip-excluded-dirs", "tool.hatch.build.ignore-vcs", "tool.hatch.build.directory", "tool.hatch.build.dev-mode-dirs", "tool.hatch.build.dev-mode-exact", "tool.hatch.build.core-metadata-version", "tool.hatch.build.shared-data", "tool.hatch.build.shared-scripts", "tool.hatch.build.extra-metadata", "tool.hatch.build.strict-naming", "tool.hatch.build.macos-max-compat", "tool.hatch.build.bypass-selection", "tool.hatch.build.support-legacy", "tool.hatch.build.sbom-files", "tool.hatch.build.targets.*.include", "tool.hatch.build.targets.*.exclude", "tool.hatch.build.targets.*.packages", "tool.hatch.build.targets.*.only-include", "tool.hatch.build.targets.*.sources", "tool.hatch.build.targets.*.artifacts", "tool.hatch.build.targets.*.only-packages", "tool.hatch.build.targets.*.force-include", "tool.hatch.build.targets.*.reproducible", "tool.hatch.build.targets.*.skip-excluded-dirs", "tool.hatch.build.targets.*.ignore-vcs", "tool.hatch.build.targets.*.directory", "tool.hatch.build.targets.*.dev-mode-dirs", "tool.hatch.build.targets.*.dev-mode-exact", "tool.hatch.build.targets.*.core-metadata-version", "tool.hatch.build.targets.*.shared-data", "tool.hatch.build.targets.*.shared-scripts", "tool.hatch.build.targets.*.extra-metadata", "tool.hatch.build.targets.*.strict-naming", "tool.hatch.build.targets.*.macos-max-compat", "tool.hatch.build.targets.*.bypass-selection", "tool.hatch.build.targets.*.support-legacy", "tool.hatch.build.targets.*.sbom-files", "tool.hatch.build.targets.*.versions", "tool.hatch.build.hooks.vcs.version-file", "tool.hatch.build.hooks.vcs.template", "tool.hatch.envs.default.scripts", "tool.hatch.envs.default.env-vars", "tool.pdm.version", "tool.pdm.build.includes", "tool.pdm.build.excludes", "tool.pdm.build.source-includes", "tool.pdm.build.package-dir", "tool.pdm.build.is-purelib", "tool.pdm.build.editable-backend", "tool.pdm.build.wheel-data", "tool.pdm.scripts", "tool.flit.module", "tool.flit.sdist", "tool.uv.managed", "tool.uv.package", "tool.uv.default-groups", "tool.uv.cache-dir", "tool.uv.cache-keys", "tool.uv.required-version", "tool.uv.workspace", "tool.uv.conflicts", "tool.uv.python-preference", "tool.uv.python-downloads", "tool.uv.native-tls", "tool.uv.link-mode", "tool.uv.compile-bytecode", "tool.uv.concurrent-downloads", "tool.uv.concurrent-builds", "tool.uv.concurrent-installs"]),
+  "pyproject.toml": Object.freeze(["tool.poetry.name", "tool.poetry.version", "tool.poetry.description", "tool.poetry.authors", "tool.poetry.maintainers", "tool.poetry.license", "tool.poetry.readme", "tool.poetry.homepage", "tool.poetry.repository", "tool.poetry.documentation", "tool.poetry.keywords", "tool.poetry.classifiers", "tool.poetry.packages", "tool.poetry.include", "tool.poetry.exclude", "tool.poetry.scripts", "tool.poetry.urls", "tool.poetry.package-mode", "tool.poetry.extras", "tool.poetry.group.*.optional", "tool.setuptools.packages", "tool.setuptools.package-dir", "tool.setuptools.py-modules", "tool.setuptools.include-package-data", "tool.setuptools.package-data", "tool.setuptools.exclude-package-data", "tool.setuptools.zip-safe", "tool.setuptools.platforms", "tool.setuptools.license-files", "tool.setuptools.script-files", "tool.hatch.version", "tool.hatch.build.include", "tool.hatch.build.exclude", "tool.hatch.build.packages", "tool.hatch.build.only-include", "tool.hatch.build.sources", "tool.hatch.build.artifacts", "tool.hatch.build.only-packages", "tool.hatch.build.force-include", "tool.hatch.build.reproducible", "tool.hatch.build.skip-excluded-dirs", "tool.hatch.build.ignore-vcs", "tool.hatch.build.directory", "tool.hatch.build.dev-mode-dirs", "tool.hatch.build.dev-mode-exact", "tool.hatch.build.core-metadata-version", "tool.hatch.build.shared-data", "tool.hatch.build.shared-scripts", "tool.hatch.build.extra-metadata", "tool.hatch.build.strict-naming", "tool.hatch.build.macos-max-compat", "tool.hatch.build.bypass-selection", "tool.hatch.build.support-legacy", "tool.hatch.build.sbom-files", "tool.hatch.build.targets.*.include", "tool.hatch.build.targets.*.exclude", "tool.hatch.build.targets.*.packages", "tool.hatch.build.targets.*.only-include", "tool.hatch.build.targets.*.sources", "tool.hatch.build.targets.*.artifacts", "tool.hatch.build.targets.*.only-packages", "tool.hatch.build.targets.*.force-include", "tool.hatch.build.targets.*.reproducible", "tool.hatch.build.targets.*.skip-excluded-dirs", "tool.hatch.build.targets.*.ignore-vcs", "tool.hatch.build.targets.*.directory", "tool.hatch.build.targets.*.dev-mode-dirs", "tool.hatch.build.targets.*.dev-mode-exact", "tool.hatch.build.targets.*.core-metadata-version", "tool.hatch.build.targets.*.shared-data", "tool.hatch.build.targets.*.shared-scripts", "tool.hatch.build.targets.*.extra-metadata", "tool.hatch.build.targets.*.strict-naming", "tool.hatch.build.targets.*.macos-max-compat", "tool.hatch.build.targets.*.bypass-selection", "tool.hatch.build.targets.*.support-legacy", "tool.hatch.build.targets.*.sbom-files", "tool.hatch.build.targets.*.versions", "tool.hatch.build.hooks.vcs.version-file", "tool.hatch.build.hooks.vcs.template", "tool.hatch.envs.default.scripts", "tool.pdm.version", "tool.pdm.build.includes", "tool.pdm.build.excludes", "tool.pdm.build.source-includes", "tool.pdm.build.package-dir", "tool.pdm.build.is-purelib", "tool.pdm.build.editable-backend", "tool.pdm.build.wheel-data", "tool.pdm.scripts", "tool.flit.module", "tool.flit.sdist", "tool.uv.managed", "tool.uv.package", "tool.uv.default-groups", "tool.uv.cache-dir", "tool.uv.cache-keys", "tool.uv.required-version", "tool.uv.workspace", "tool.uv.conflicts", "tool.uv.python-preference", "tool.uv.python-downloads", "tool.uv.native-tls", "tool.uv.link-mode", "tool.uv.compile-bytecode", "tool.uv.concurrent-downloads", "tool.uv.concurrent-builds", "tool.uv.concurrent-installs"]),
   "package.json": Object.freeze(["pnpm.onlyBuiltDependencies", "pnpm.neverBuiltDependencies", "pnpm.ignoredBuiltDependencies", "pnpm.allowedDeprecatedVersions", "pnpm.peerDependencyRules", "pnpm.updateConfig", "pnpm.requiredScripts", "pnpm.auditConfig"]),
 });
-/** Round 38 (F1): an environment variable a Python installer reads (pip, uv, Hatch's own), which in a Hatch environment's env-vars changes where its dependencies resolve. */
-const INSTALLER_ENV_VAR = /^(?:PIP|UV|HATCH|PYTHONUSERBASE|VIRTUAL_ENV)(?:_|$)/i;
 /** Round 27 (F7): the keys each tool reads in one of its index tables ([[tool.uv.index]], [[tool.poetry.source]]). */
 const INDEX_TABLE_KEYS = Object.freeze({ "tool.uv.index": Object.freeze(["name", "url", "explicit", "default", "format", "authenticate", "ignore-error-codes", "publish-url", "cache-control"]), "tool.poetry.source": Object.freeze(["name", "url", "priority"]) });
-/** Round 26b (D2): the namespaces of the Python resolvers and build tools: any key under one that is no judged value and not inert is a setting (round 38: parts compared, pyResolverPath). */
-const PY_RESOLVER_TOOLS = new Set(["poetry", "uv", "pdm", "hatch", "flit", "setuptools"]);
-function pyResolverPath(parts) {
-  return parts.length >= 3 && parts[0] === "tool" && PY_RESOLVER_TOOLS.has(parts[1]);
-}
+/**
+ * Round 26b (D2), round 39 (A1, A7: this comment corrected; it said only that a key under one of these
+ * is a setting): the [tool] namespaces the hook READS, those of the Python resolvers, environment
+ * managers and build backends whose dependency values it judges (pyValuePath): under one of them each
+ * key is a judged dependency value, on INERT_MANIFEST_KEYS, or a setting held when an edit adds,
+ * changes or removes it (resolverSettings). Round 39 added rye and pixi, whose dependency arrays the
+ * hook already judged while their other keys went unread. Any [tool] namespace on neither this list
+ * nor PY_INERT_TOOLS is not read, and an edit that adds, changes or removes a key under it is held.
+ */
+const PY_RESOLVER_TOOLS = Object.freeze(["poetry", "uv", "pdm", "hatch", "flit", "setuptools", "rye", "pixi"]);
+/**
+ * Round 39 (A1): the [tool] namespaces of tools that, from their pyproject table, never install,
+ * fetch or run anything a package installer or a build front end acts on. Rule of admission, decided
+ * entry by entry from the tool's documented pyproject keys: a linter, formatter, type checker, test
+ * runner (with its plugins' settings, which live in the runner's table), coverage tool, changelog or
+ * version tool, run by the user and never by an installer or a build front end, whose table names no
+ * requirement, index, source or plugin to install or fetch and no command or code to run, apart from
+ * the keys on PY_INERT_TOOL_RUN_KEYS, which are held. setuptools_scm, which the build backend runs,
+ * is here because its table only shapes the version string it reads from git (its describe command
+ * is on PY_INERT_TOOL_RUN_KEYS). Left out on purpose, and so held: environment managers and task
+ * runners (tox, nox, poe), wheel builders that install before-build or test requirements
+ * (cibuildwheel), build backends this hook does not read (maturin, scikit-build, meson-python), and
+ * every tool not named here.
+ */
+const PY_INERT_TOOLS = Object.freeze(["autopep8", "bandit", "basedpyright", "black", "bumpversion", "codespell", "commitizen", "coverage", "deptry", "docformatter", "flake8", "interrogate", "isort", "mypy", "pydocstyle", "pylint", "pyright", "pytest", "ruff", "setuptools_scm", "towncrier", "vulture", "yapf"]);
+/**
+ * Round 39 (A1): the keys under a PY_INERT_TOOLS namespace whose value is a command or code that tool
+ * runs (pylint's init-hook, commitizen's bump hooks, bump-my-version's hooks, setuptools_scm's git
+ * describe command), held wherever they stand in the tool's table when an edit adds, changes or
+ * removes one.
+ */
+const PY_INERT_TOOL_RUN_KEYS = Object.freeze(["init-hook", "pre_bump_hooks", "post_bump_hooks", "setup_hooks", "pre_commit_hooks", "post_commit_hooks", "git_describe_command", "describe_command"]);
+/**
+ * Round 39 (Part B): the keys of pyproject.toml's [project] table (PEP 621 and its successors), all
+ * read or inert: dependencies and optional-dependencies are judged; requires-python is the runtime's
+ * own constraint (L1); dynamic names fields a backend fills from a table the hook reads or holds; the
+ * rest is metadata and entry points. Any other [project] key is held when changed.
+ */
+const PY_PROJECT_KEYS = Object.freeze(["name", "version", "description", "readme", "requires-python", "license", "license-files", "authors", "maintainers", "keywords", "classifiers", "urls", "scripts", "gui-scripts", "entry-points", "dependencies", "optional-dependencies", "dynamic", "import-names", "import-namespaces"]);
+/**
+ * Round 39 (Part B): [build-system]'s keys read or inert: requires is judged, build-backend picks a
+ * module among those requirements; backend-path (an in-tree backend: code the front end runs) and
+ * any other key are held when changed.
+ */
+const PY_BUILD_SYSTEM_KEYS = Object.freeze(["requires", "build-backend"]);
+/** Round 39 (Part B): pdm's script keys that pdm runs itself, at an install, a lock or a build (pre_*, post_*), and `_`, the options every script, these included, runs with. */
+const PDM_RUN_SCRIPT = /^(?:pre_|post_)|^_$/;
 /** D2, round 38 (F1, F2): the key paths under those namespaces read as dependency values (judged there), part by part. */
 function pyValuePath(p) {
   if (p[0] !== "tool") return false;
@@ -3938,15 +4094,67 @@ function pyValuePath(p) {
   if (p[1] === "pdm") return p[2] === "dev-dependencies";
   if (p[1] === "setuptools") return p[2] === "dynamic";
   if (p[1] === "hatch") return (p.length === 5 && p[2] === "envs" && (p[4] === "dependencies" || p[4] === "extra-dependencies")) || hatchRequirementArray(p);
+  // Round 39: the arrays the readers already judged in these two namespaces.
+  if (p[1] === "rye") return p.length === 3 && p[2] === "dev-dependencies";
+  if (p[1] === "pixi") return (p.length >= 4 && p[2] === "pypi-dependencies") || (p.length >= 6 && p[2] === "feature" && p[4] === "pypi-dependencies");
   return false;
 }
+/**
+ * Round 39 (A1, Part B): what a pyproject leaf key path that is no judged dependency value is, by
+ * DEFAULT DENY: null when it is read or inert, else { how, where }: "resolver" (a setting of a
+ * namespace the hook reads), "tool" (a key under a [tool] namespace the hook does not read), "runs"
+ * (a key on PY_INERT_TOOL_RUN_KEYS), "table" (a key of a table, or a top-level table, it does not read).
+ */
+function pySettingKind(parts, isInert) {
+  const top = parts[0];
+  if (top === "tool") {
+    if (parts.length < 2) return { how: "table", where: "tool" };
+    const name = parts[1];
+    if (PY_RESOLVER_TOOLS.includes(name)) {
+      if (pyValuePath(parts)) return null;
+      // Round 39 (Part B): pdm's own hooks and the options they run with are held; its other scripts are inert.
+      if (name === "pdm" && parts[2] === "scripts" && parts.length >= 4 && PDM_RUN_SCRIPT.test(parts[3])) return { how: "resolver", where: "tool.pdm.scripts" };
+      return parts.length >= 3 && isInert(parts) ? null : { how: "resolver", where: tomlKeyText(parts.slice(0, 2)) };
+    }
+    if (PY_INERT_TOOLS.includes(name)) return parts.slice(2).some((p) => PY_INERT_TOOL_RUN_KEYS.includes(p)) ? { how: "runs", where: tomlKeyText(parts.slice(0, 2)) } : null;
+    return { how: "tool", where: tomlKeyText(parts.slice(0, 2)) };
+  }
+  if (top === "project") return parts.length >= 2 && PY_PROJECT_KEYS.includes(parts[1]) ? null : { how: "table", where: "project" };
+  if (top === "build-system") return parts.length >= 2 && PY_BUILD_SYSTEM_KEYS.includes(parts[1]) ? null : { how: "table", where: "build-system" };
+  // [dependency-groups]: each key a group, its array read (pyRequirementArray), any other value held there.
+  if (top === "dependency-groups") return parts.length >= 2 ? null : { how: "table", where: "dependency-groups" };
+  return { how: "table", where: tomlKeyText([top]) };
+}
+/**
+ * Round 39 (Part B): the top-level keys of Cargo's manifest schema, each read or inert (the
+ * dependency, target, patch, replace and workspace tables are read; package metadata, targets,
+ * profiles, features, badges and lints name no release to fetch). Cargo itself ignores any other key
+ * with a warning; the hook holds an edit that adds, changes or removes one, as one it does not read.
+ */
+const CARGO_TOP_KEYS = Object.freeze(["cargo-features", "package", "project", "profile", "lib", "bin", "example", "test", "bench", "dependencies", "dev-dependencies", "dev_dependencies", "build-dependencies", "build_dependencies", "features", "target", "replace", "patch", "workspace", "badges", "lints"]);
+/**
+ * Round 39 (Part B): the scripts of package.json that a manager runs itself when it installs the
+ * project (npm: preinstall, install, postinstall, prepublish, preprepare, prepare, postprepare and
+ * dependencies; Yarn 1 and Bun the install ones and prepare; pnpm also pnpm:devPreinstall): code that
+ * can install anything, held when an edit adds, changes or removes one. Every other script runs only
+ * when the user runs it (L2: an install a script starts goes ahead unchecked).
+ */
+const NPM_INSTALL_SCRIPTS = Object.freeze(["preinstall", "install", "postinstall", "prepublish", "preprepare", "prepare", "postprepare", "dependencies", "pnpm:devPreinstall"]);
+/** Round 39 (Part B): the keys pnpm and Yarn read in a packageExtensions entry; any other is held when changed. */
+const PACKAGE_EXTENSION_KEYS = Object.freeze(["dependencies", "optionalDependencies", "peerDependencies", "peerDependenciesMeta"]);
+/** Round 39 (Part B): the keys of an object workspaces field that npm, Yarn and Bun read (folders, Yarn 1's nohoist, Bun's catalogs); any other is held when changed. */
+const NPM_WORKSPACES_KEYS = Object.freeze(["packages", "nohoist", "catalog", "catalogs"]);
 /** S3: the keys read as dependency values (judged there), not as settings. */
 const VALUE_KEYS = new Set(["tool.uv.dev-dependencies", "tool.uv.constraint-dependencies", "tool.uv.override-dependencies", "tool.uv.build-constraint-dependencies", "tool.uv.sources", "tool.uv.index", "pnpm.overrides", "pnpm.packageExtensions"]);
 function resolverSettings(file, text) {
-  const out = new Set();
+  // Round 39 (A1): each setting with what it is ({ how, where }: pySettingKind, npmSettingKind), so a
+  // denial can say whether the hook reads its table; an edit that adds, changes or removes one is held.
+  const out = new Map();
   const inert = INERT_MANIFEST_KEYS[file] ?? [];
   // Round 38 (F2): a pyproject key path is compared part by part (keyPathUnder), a package.json key exactly.
-  const isInert = (parts) => inert.some((k) => keyPathUnder(parts, k)) && !(keyPathUnder(parts, "tool.hatch.envs.default.env-vars") && parts.length === 6 && INSTALLER_ENV_VAR.test(parts[5]));
+  // Round 39 (A3): no environment-variable table is inert any more (INERT_MANIFEST_KEYS).
+  const isInert = (parts) => inert.some((k) => keyPathUnder(parts, k));
+  const RESOLVER = { how: "resolver", where: null };
   if (file === "pyproject.toml") {
     // Round 26b (D2): the parsed tree, path by path: inline tables and dotted keys are expanded to
     // their leaves, so a setting reads the same however it is written.
@@ -3966,42 +4174,162 @@ function resolverSettings(file, text) {
     for (const e of all) if (e.table && e.keys && e.keys.length > 1 && indexKind(e.table)) (tablesOf.get(e.table) ?? tablesOf.set(e.table, {}).get(e.table))[tomlKeyText(e.keys)] = e.value;
     const instanceOf = new Map();
     for (const t of tablesOf.keys()) instanceOf.set(t, instanceOf.size + 1);
-    const emit = (parts, value, instance) => {
+    // Round 39: each table's key text once (a header of thousands of parts with thousands of keys
+    // under it is not joined once per key), long ones by their short stand-in (shortSection).
+    const tableText = new Map();
+    const textOfTable = (t) => {
+      let x = tableText.get(t);
+      if (x === undefined) tableText.set(t, (x = t.length === 0 ? "" : shortSection(tomlKeyText(t))));
+      return x;
+    };
+    const emit = (parts, text, value, instance) => {
       tick();
       if (value.t) {
-        for (const [k, v] of Object.entries(value.t)) emit([...parts, k], v, instance);
+        for (const [k, v] of Object.entries(value.t)) emit([...parts, k], `${text}.${tomlKeyText([k])}`, v, instance);
         return;
       }
-      if (!pyResolverPath(parts) || pyValuePath(parts) || isInert(parts)) return;
-      const kind = indexKind(parts);
-      if (kind && value.a && value.a.every((v) => v.t && harmlessIndex(kind)(v.t))) return;
-      out.add(`${instance ? `#${instance} ` : ""}${tomlKeyText(parts)} = ${value.s !== undefined ? JSON.stringify(value.s) : (value.raw ?? JSON.stringify(value))}`);
+      // Round 39 (A1): default deny over the whole tree, not only the resolvers' namespaces. A path
+      // deeper than any table a tool documents is held as a key of a table the hook does not read.
+      const kind = parts.length > 64 ? { how: "table", where: tomlKeyText([parts[0]]) } : pySettingKind(parts, isInert);
+      if (kind === null) return;
+      const index = indexKind(parts);
+      if (index && value.a && value.a.every((v) => v.t && harmlessIndex(index)(v.t))) return;
+      out.set(`${instance ? `#${instance} ` : ""}${shortSection(text)} = ${value.s !== undefined ? JSON.stringify(value.s) : (value.raw ?? JSON.stringify(value))}`, kind);
     };
     for (const { table, keys, value } of all) {
       if (!keys) continue;
       const t = table ?? [];
       if (tablesOf.has(table) && harmlessIndex(indexKind(table))(tablesOf.get(table))) continue;
-      emit([...t, ...keys], value, tablesOf.has(table) ? instanceOf.get(table) : 0);
+      const head = textOfTable(t);
+      emit([...t, ...keys], `${head}${head ? "." : ""}${shortSection(tomlKeyText(keys))}`, value, tablesOf.has(table) ? instanceOf.get(table) : 0);
+    }
+    // Round 39 (Part B): a key of a Poetry dependency or a uv source that neither tool documents is
+    // not read (each tool reads its own fields: PY_SOURCE_FIELD_TYPES); held when changed.
+    const entry = { how: "entry", where: null };
+    for (const d of poetryDependencies(all).values()) {
+      for (const f of d.alternatives) for (const k of Object.keys(f)) if (!Object.hasOwn(PY_SOURCE_FIELD_TYPES, k)) out.set(`${d.section}.${tomlKeyText([d.name])}: the key ${tomlKeyText([k])} = ${tomlFingerprint(f[k])}`, entry);
+    }
+    for (const { table, keys, value } of uvSourcesFlat(all)) {
+      if (!keys || !table) continue;
+      const path = [...table, ...keys];
+      if (path[0] !== "tool" || path[1] !== "uv" || path[2] !== "sources" || path.length < 4) continue;
+      const fields = path.length > 4 ? [[path[4], value]] : value.t ? Object.entries(value.t) : value.a ? value.a.flatMap((x) => (x.t ? Object.entries(x.t) : [])) : [];
+      for (const [k, v] of fields) if (!Object.hasOwn(PY_SOURCE_FIELD_TYPES, k)) out.set(`tool.uv.sources.${tomlKeyText([path[3]])}: the key ${tomlKeyText([k])} = ${tomlFingerprint(v)}`, entry);
+    }
+  } else if (file === "Cargo.toml") {
+    // Round 39 (Part B): Cargo's manifest schema (CARGO_TOP_KEYS): a top-level key cargo does not read
+    // is one the hook does not either; and a build script (package.build), code cargo runs at a build.
+    // Only the first two parts of a path decide (no path is copied: a header of thousands of parts with
+    // thousands of keys under it is read in linear time).
+    const all = tomlAssignments(text, []) ?? [];
+    const tableText = new Map();
+    for (const { table, keys, value } of all) {
+      tick();
+      if (!keys) continue;
+      const T = table ?? [];
+      const part = (i) => (i < T.length ? T[i] : keys[i - T.length]);
+      const length = T.length + keys.length;
+      const top = part(0);
+      const at = () => {
+        let x = tableText.get(T);
+        if (x === undefined) tableText.set(T, (x = T.length === 0 ? "" : shortSection(tomlKeyText(T))));
+        return `${x}${x ? "." : ""}${shortSection(tomlKeyText(keys))}`;
+      };
+      if (!CARGO_TOP_KEYS.includes(top)) out.set(`${at()} = ${tomlFingerprint(value)}`, { how: "table", where: tomlKeyText([top]) });
+      else if ((top === "package" || top === "project") && ((length >= 2 && part(1) === "build") || (length === 1 && value.t && Object.hasOwn(value.t, "build")))) {
+        out.set(`${top}.build = ${tomlFingerprint(length === 1 ? value.t.build : value)}`, { how: "runs", where: top });
+      }
     }
   } else if (file === "package.json") {
     // Round 29 (H1): no raw-text test for a key before parsing: an escaped key is the same key.
     let doc = null;
     try {
-      doc = JSON.parse(text.replace(/^\uFEFF/, ""));
+      doc = JSON.parse(text.replace(/^﻿/, ""));
     } catch {
       return out;
     }
-    if (doc && typeof doc === "object") {
-      if (doc.pnpm && typeof doc.pnpm === "object") {
+    const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+    if (isObject(doc)) {
+      if (isObject(doc.pnpm)) {
         for (const [k, v] of Object.entries(doc.pnpm)) {
           const path = `pnpm.${k}`;
-          if (!VALUE_KEYS.has(path) && !inert.includes(path)) out.add(`${path} = ${JSON.stringify(v)}`);
+          if (!VALUE_KEYS.has(path) && !inert.includes(path)) out.set(`${path} = ${JSON.stringify(v)}`, RESOLVER);
         }
       }
-      if (doc.patchedDependencies !== undefined) out.add(`patchedDependencies = ${JSON.stringify(doc.patchedDependencies)}`);
+      if (doc.patchedDependencies !== undefined) out.set(`patchedDependencies = ${JSON.stringify(doc.patchedDependencies)}`, RESOLVER);
+      // Round 39 (Part B): the scripts a manager runs itself at an install of the project (NPM_INSTALL_SCRIPTS).
+      if (isObject(doc.scripts)) for (const k of NPM_INSTALL_SCRIPTS) if (Object.hasOwn(doc.scripts, k)) out.set(`scripts.${k} = ${JSON.stringify(doc.scripts[k])}`, { how: "runs", where: "scripts" });
+      // Round 39 (Part B): the runtime a manager downloads to run the project (pnpm's devEngines.runtime).
+      if (isObject(doc.devEngines) && doc.devEngines.runtime !== undefined) out.set(`devEngines.runtime = ${JSON.stringify(doc.devEngines.runtime)}`, RESOLVER);
+      // Round 39 (Part B): a key of a packageExtensions entry other than the sections the managers read
+      // there, and a key of an object workspaces field other than the ones they read (NPM_WORKSPACES_KEYS).
+      for (const [holder, prefix] of [
+        [isObject(doc.pnpm) ? doc.pnpm.packageExtensions : null, "pnpm.packageExtensions"],
+        [doc.packageExtensions, "packageExtensions"],
+      ]) {
+        if (!isObject(holder)) continue;
+        for (const [selector, ext] of Object.entries(holder)) {
+          if (!isObject(ext)) continue;
+          for (const k of Object.keys(ext)) if (!PACKAGE_EXTENSION_KEYS.includes(k)) out.set(`${prefix}.${JSON.stringify(selector)}.${JSON.stringify(k)} = ${JSON.stringify(ext[k])}`, { how: "entry", where: null });
+        }
+      }
+      if (isObject(doc.workspaces)) for (const k of Object.keys(doc.workspaces)) if (!NPM_WORKSPACES_KEYS.includes(k)) out.set(`workspaces.${JSON.stringify(k)} = ${JSON.stringify(doc.workspaces[k])}`, { how: "table", where: "workspaces" });
     }
   }
   return out;
+}
+/**
+ * Round 39 (Part B): in pnpm-workspace.yaml's packageExtensions block (its text, pnpmTopBlocks), the
+ * places the version reader skips, each as one string: an entry that is no mapping, a key pnpm does
+ * not read there (PACKAGE_EXTENSION_KEYS), and a dependency section that is no mapping of names to
+ * strings. Read on the block's plain tree (pnpmPlainView); a block that is not plain is the plain-line
+ * rule's (wholeFileChanges holds a changed file with a line that is not plain).
+ */
+function pnpmExtensionOdd(block) {
+  const out = new Set();
+  if (typeof block !== "string" || block === "") return out;
+  const tree = pnpmPlainView(block);
+  const ext = tree && typeof tree === "object" ? tree.packageExtensions : null;
+  const isMap = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+  if (!isMap(ext)) return out;
+  for (const [selector, entry] of Object.entries(ext)) {
+    const odd = !isMap(entry) ? [""] : Object.keys(entry).filter((k) => !PACKAGE_EXTENSION_KEYS.includes(k) || (k !== "peerDependenciesMeta" && entry[k] !== null && (!isMap(entry[k]) || Object.values(entry[k]).some((v) => typeof v !== "string"))));
+    for (const k of odd) out.add(`packageExtensions.${JSON.stringify(selector)}${k ? `.${JSON.stringify(k)}` : ""} = ${JSON.stringify(k ? entry[k] : entry)}`);
+  }
+  return out;
+}
+/**
+ * Round 39 (A1): the part and remedy of a denial for a setting an edit adds, changes or removes
+ * (resolverSettings): a resolver's setting as before; a key under a [tool] table the hook does not
+ * read, one that runs a command, a key of a table it does not read, and a key of a dependency entry
+ * it does not read, each saying that the hook does not read it and that the user can make the edit.
+ */
+function settingDenial(file, setting, kind, how) {
+  const what = callData(setting);
+  const user = "The user can make this edit themselves; FOURDA_GUARD is the user's setting, not yours to change.";
+  if (kind?.how === "tool") {
+    return [
+      `${what}, a key this edit ${how} under pyproject.toml's [${kind.where}] table, which this hook does not read`,
+      `No dependency_check verdict releases this edit: this hook does not read the [${kind.where}] table, so it cannot tell whether the key makes a build or an install fetch, install or run something (some tools install requirements or run commands from their table). ${user} A requirement belongs where the hook reads it ([build-system] requires, [project] dependencies or [dependency-groups]), its exact version checked by dependency_check first.`,
+    ];
+  }
+  if (kind?.how === "runs") {
+    const runner = kind.where === "scripts" ? "the package manager runs when it installs the project" : `the tool of [${kind.where}] runs`;
+    return [`${what}, a command or code this edit ${how} that ${runner}, which this hook does not read`, `No dependency_check verdict releases a command: it can install any release. ${user}`];
+  }
+  if (kind?.how === "table") {
+    return [
+      `${what}, a key this edit ${how} in ${file}'s ${kind.where === "workspaces" ? "workspaces field" : `[${kind.where}] table`}, which this hook does not read`,
+      `No dependency_check verdict releases this edit: this hook does not read that key, so it cannot tell what the package manager or the build does with it. ${user}`,
+    ];
+  }
+  if (kind?.how === "entry") {
+    return [
+      `${what}, a key of a dependency entry this edit ${how} that this hook does not read`,
+      `No dependency_check verdict releases this edit: write the entry with the keys its manager documents for it (a version, a source, its conditions), and the versions it sets are then judged as in any other edit. ${user}`,
+    ];
+  }
+  return [`${what}, a ${file} setting that changes where or which releases the package manager resolves`, "No dependency_check verdict releases this setting: make the change by hand, or give the setting on the install command, where the hook reads it."];
 }
 
 /**
@@ -4107,10 +4435,15 @@ function wholeFileChangesOf(file, before, after) {
     }
   }
   // Round 25 (S3): a new or changed resolver setting that is no dependency value is held.
-  {
+  // Round 39 (A1, A3): one that the edit removes is held too, and each denial says what the key is.
+  // A file the strict reading does not accept is held for that first (wholeFileChanges).
+  if (after === before || manifestSyntaxError(file, after) === null) {
     const was = resolverSettings(file, tomlBefore(file, before, after));
-    const changed = [...resolverSettings(file, after)].find((x) => !was.has(x));
-    if (changed !== undefined) refuse(`${callData(changed)}, a ${file} setting that changes where or which releases the package manager resolves`, "No dependency_check verdict releases this setting: make the change by hand, or give the setting on the install command, where the hook reads it.");
+    const now = resolverSettings(file, after);
+    const added = [...now.keys()].find((x) => !was.has(x));
+    const removed = added === undefined ? [...was.keys()].find((x) => !now.has(x)) : undefined;
+    if (added !== undefined) refuse(...settingDenial(file, added, now.get(added), "adds or changes"));
+    else if (removed !== undefined) refuse(...settingDenial(file, removed, was.get(removed), "removes or changes"));
   }
   if (file === "pnpm-workspace.yaml") {
     // A flow mapping in the new text: the hook does not claim to read the file. Any change of its
@@ -4133,13 +4466,25 @@ function wholeFileChangesOf(file, before, after) {
     }
     // Round 15 (H3): a change under a top-level key that is neither judged nor known to declare nothing.
     const was = pnpmTopBlocks(before);
-    for (const [key, block] of pnpmTopBlocks(after)) {
+    const blocks = pnpmTopBlocks(after);
+    // Round 39 (Part B): a top-level key the edit removes is a change under it too.
+    for (const key of was.keys()) if (!blocks.has(key)) blocks.set(key, null);
+    for (const [key, block] of blocks) {
       if (PNPM_VERSION_SECTIONS.has(key) || PNPM_INERT_KEYS.has(key) || was.get(key) === block) continue;
       refuse(
         `a change under pnpm-workspace.yaml's ${callData(key)}, a key this hook does not read and does not know to install nothing`,
         "No dependency_check verdict releases this edit: this hook reads the catalog, catalogs, overrides and packageExtensions sections and knows the settings that install nothing; a key outside both may put a registry release in the lockfile. Make the change by hand, or move what it declares into a section the hook reads.",
       );
       break;
+    }
+    // Round 39 (Part B): what the version reader skips in packageExtensions, added, changed or removed.
+    if (unreadPart === null && was.get("packageExtensions") !== blocks.get("packageExtensions")) {
+      const oddWas = pnpmExtensionOdd(was.get("packageExtensions"));
+      const oddNow = pnpmExtensionOdd(blocks.get("packageExtensions"));
+      const added = [...oddNow].find((x) => !oddWas.has(x));
+      const removed = added === undefined ? [...oddWas].find((x) => !oddNow.has(x)) : undefined;
+      if (added !== undefined) refuse(...settingDenial(file, added, { how: "entry" }, "adds or changes"));
+      else if (removed !== undefined) refuse(...settingDenial(file, removed, { how: "entry" }, "removes or changes"));
     }
   }
   // Round 29: TOML escapes and multi-line strings are decoded by the reader (tomlString): no line is held for them.
@@ -4563,8 +4908,8 @@ const CONFIG_INERT_KEYS = Object.freeze({
   ".yarnrc": Object.freeze(["yarn-offline-mirror-pruning", "email", "username", "lastupdatecheck", "disable-self-update-check", "save-exact", "save-prefix", "init-author-name", "init-license"]),
   ".yarnrc.yml": Object.freeze(["enabletelemetry", "nodelinker", "enableglobalcache", "cachefolder", "compressionlevel", "enablecolors", "enableprogressbars", "enableinlinebuilds", "npmauthtoken", "npmalwaysauth", "npmauthident", "defaultsemverrangeprefix", "enablescripts"]),
   "bunfig.toml": Object.freeze(["install.exact", "install.cache.*", "install.globaldir", "install.globalbindir", "telemetry", "loglevel", "run.*", "test.*", "smol"]),
-  "config.toml": Object.freeze(["build.*", "term.*", "profile.*", "target.*", "registry.token", "registries.*.token", "http.timeout", "http.multiplexing", "cargo-new.*"]),
-  config: Object.freeze(["build.*", "term.*", "profile.*", "target.*", "registry.token", "registries.*.token", "http.timeout", "http.multiplexing", "cargo-new.*"]),
+  "config.toml": Object.freeze(["build.*", "term.*", "profile.*", "target.*", "registry.token", "registries.*.token", "http.timeout", "http.multiplexing", "net.retry", "cargo-new.*"]),
+  config: Object.freeze(["build.*", "term.*", "profile.*", "target.*", "registry.token", "registries.*.token", "http.timeout", "http.multiplexing", "net.retry", "cargo-new.*"]),
   "pip.conf": Object.freeze(["global.cache-dir", "global.no-color", "global.progress-bar", "global.disable-pip-version-check", "global.timeout", "global.retries", "user.cache-dir"]),
   "pip.ini": Object.freeze(["global.cache-dir", "global.no-color", "global.progress-bar", "global.disable-pip-version-check", "global.timeout", "global.retries", "user.cache-dir"]),
   "uv.toml": Object.freeze(["cache-dir", "cache-keys", "native-tls", "link-mode", "compile-bytecode", "concurrent-downloads", "concurrent-builds", "concurrent-installs", "python-preference", "python-downloads", "managed"]),
@@ -4807,10 +5152,14 @@ function introducedByEdit(kind, toolName, toolInput, path) {
     const full = windowsPath(String(path));
     return full ? dirname(full) : null;
   })();
-  const disk = readManifest(path);
+  // Round 39 (A2): the file as the call opens it, or null when the hook cannot tell which file that
+  // is or cannot read the one there (editTarget); a file that certainly does not exist is empty.
+  const target = editTarget(path);
+  const disk = target === null || target.absent ? null : target.text;
   if (toolName === "Write") {
     // Round 26b (F10): a Write whose content is not a string is not read.
     if (typeof toolInput.content !== "string") return refuse("a Write whose content is not a string") ?? [];
+    if (target === null) return refuse(...targetNotRead(path)) ?? [];
     return wholeFileChanges(kind, disk ?? "", toolInput.content);
   }
   const edits = editsOf(toolName, toolInput);
@@ -4818,15 +5167,7 @@ function introducedByEdit(kind, toolName, toolInput, path) {
   if (!edits) return refuse(`a ${toolName === "MultiEdit" ? "MultiEdit whose edits are not a list of steps each with a string old_string and new_string" : "Edit whose old_string or new_string is not a string"}`) ?? [];
   // Round 23 (V2): an Edit or MultiEdit is judged from the file it changes; a file the hook cannot
   // read at the path the edit names (not found, unreadable, over the bound) holds the edit.
-  if (disk === null) {
-    const name = String(path).split(/[\\/]/).pop();
-    return (
-      refuse(
-        `${callData(name)}, which the hook could not read at that path to judge the versions this edit writes`,
-        `No dependency_check verdict releases this edit. Use the file's Windows path (C:\\...\\ and the file name ${callData(name)}), which the hook reads; the versions the edit sets are then judged as in any other edit. ${CALL_DATA_LINE}`,
-      ) ?? []
-    );
-  }
+  if (disk === null) return refuse(...targetNotRead(path)) ?? [];
   // Each edit scans the file: decided before any is applied (a 4 MB file with 8,000 edits took 21 s,
   // past Claude Code's hook timeout, and the call went ahead; round 3 of the hook review).
   const size = (disk ?? "").length + edits.reduce((n, e) => n + (typeof e.new_string === "string" ? e.new_string.length : 0), 0);
@@ -10061,9 +10402,12 @@ function introducedBy(input) {
   // Round 25b: an edit of a package manager's configuration file, read as a manifest edit is.
   const config = configFileOf(toolInput.file_path);
   if (config) {
-    const disk = readManifest(toolInput.file_path);
+    // Round 39 (A2): a Write is compared with the file it replaces only when the hook can tell which
+    // file that is and read it (a file that certainly does not exist is empty); otherwise not read.
+    const target = editTarget(toolInput.file_path);
+    const disk = target === null || target.absent ? null : target.text;
     let after = null;
-    if (toolName === "Write") after = typeof toolInput.content === "string" ? toolInput.content : null;
+    if (toolName === "Write") after = typeof toolInput.content === "string" && target !== null ? toolInput.content : null;
     else if (disk !== null) {
       // Round 37 (item 5): an edit not read in its shape makes the file not read (after stays null).
       const edits = editsOf(toolName, toolInput);

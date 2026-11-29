@@ -120,12 +120,19 @@ describe("V2: an Edit is read from the file at the path as Claude Code opens it"
       expect(r.text).toContain("Windows path");
     }
   });
-  it("a MultiEdit too; a Write is judged from its content wherever its path is", () => {
+  // Round 39 (A2): a Write is judged from its content against the file it replaces, read at the path as
+  // the call opens it; where the hook cannot place that path (another POSIX root on Windows) the Write
+  // is held as not read, as an Edit there is. Where the path is placed and nothing is there, the file
+  // before it is empty.
+  it("a MultiEdit too; a Write is judged from its content where its path is placed, and held where it is not", () => {
     const r = s.run({ session_id: "s", cwd: s.project, hook_event_name: "PreToolUse", tool_name: "MultiEdit", tool_input: { file_path: "/zz/requirements.txt", edits: [{ old_string: "==2.34.2", new_string: "==2.19.0" }] } });
     expect(r.decision).toBe("deny");
     expect(r.text).toContain("could not read");
     s.ledger([{ package: "lodash", version: "4.17.21", verdict: "proceed" }]);
-    expect(s.write("/zz/package.json", '{"dependencies":{"lodash":"4.17.21"}}').decision).toBe("allow");
+    const unplaced = s.write("/zz/package.json", '{"dependencies":{"lodash":"4.17.21"}}');
+    if (process.platform === "win32") expect(unplaced.text).toContain("could not read");
+    else expect(unplaced.decision).toBe("allow");
+    expect(s.write(join(s.project, "nowhere", "package.json"), '{"dependencies":{"lodash":"4.17.21"}}').decision).toBe("allow");
     expect(s.write("/zz/package.json", '{"dependencies":{"lodash":"4.17.20"}}').decision).toBe("deny");
   });
   it("NotebookEdit of a manifest stays held", () => {
