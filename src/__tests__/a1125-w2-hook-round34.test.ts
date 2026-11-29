@@ -60,7 +60,8 @@ describe(`B1: every npm option spelling against npm ${NPM.npm}'s own parser (nop
       if (!consumed && run(`npm ${opt} install view lodash@4.17.20`) !== "deny") wrong.push(`${opt} install view`);
     }
     expect(wrong).toEqual([]);
-  });
+    // Thousands of hook readings in one test: about 7 s alone, past 20 s on a loaded machine.
+  }, 120_000);
   it.each(["npm -reg ls install lodash@4.17.20", "npm -cc ls install minimist@1.2.5", "npm --cp install config lodash@4.17.20", "npm -cc ls config set registry https://evil.example.cn/", "npm -cc ls pkg set dependencies.lodash=4.17.20", "npm -cc ls pack lodash@4.17.20", "npm --userc=evil.npmrc ci", "pnpm -Dw add lodash@4.17.20", "pnpm --save-de add lodash@4.17.20"])("%s: not read", (command) => {
     expect(run(command)).toBe("deny");
   });
@@ -83,7 +84,7 @@ describe(`B1: every pip option spelling against pip ${PIP.pip}'s own parser (opt
       if (run(command) !== "deny") wrong.push(command);
     }
     expect(wrong).toEqual([]);
-  });
+  }, 120_000);
 });
 
 describe("B2: a requirements file is read strictly", () => {
