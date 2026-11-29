@@ -11,8 +11,8 @@
     {
       "name": "4da",
       "source": "./",
-      "description": "What changes between the version you run and the one you want, which of your files it touches, which vulnerabilities it fixes; a hook stops a dependency version from being written or installed until dependency_check has judged it (FOURDA_GUARD=advise to advise instead).",
-      "version": "6.5.1",
+      "description": "What changes between the version you run and the one you want, which of your files it touches, which vulnerabilities it fixes; a hook holds a dependency version an agent writes into a manifest, and best effort one it installs by a command, until dependency_check has judged it (FOURDA_GUARD=advise to advise instead).",
+      "version": "6.6.0",
       "homepage": "https://4da.ai/mcp/",
       "license": "Apache-2.0"
     }
