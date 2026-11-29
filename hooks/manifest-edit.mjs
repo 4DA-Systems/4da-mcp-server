@@ -567,6 +567,15 @@
  * - [npm-user-script] STATED LIMIT (L2): a script other than the install-time ones runs only when the
  *   user runs it, and an install a script starts (one that a held install-time script runs by name
  *   included) goes ahead unchecked.
+ * - workspaces (the list, or its packages key), and pnpm-workspace.yaml's packages: STATED LIMIT (L1,
+ *   MEMBER_FOLDER_KEYS, round 41): a member folder added goes ahead, its manifest read as it stands;
+ *   one taken off can make a sibling that names that member's package by a plain range resolve it
+ *   from the registry (the source oracle: npm 10.9.2 locked is-number 7.0.0 from the registry).
+ * - One name in two dependency sections (round 41, a sibling of Part B, NOT held): npm 10.9.2 takes
+ *   devDependencies over dependencies, and optionalDependencies over dependencies, so removing the
+ *   entry it takes makes it lock the other one, unjudged by that edit (each entry was judged when an
+ *   edit wrote it). Recorded for a later round; the same holds for two go.mod require lines of one
+ *   module (the go command takes the higher).
  *
  * Cargo.toml
  * - Top-level keys: CLOSED (CARGO_TOP_KEYS); package.build (a build script, code cargo runs): held.
@@ -603,11 +612,26 @@
  *   optional-dependencies among them: the backend then takes the requirements from setup.py,
  *   setup.cfg, [tool.setuptools.dynamic] or [tool.poetry.dependencies]) is held when added or
  *   removed, and a value that is not a list of strings is held when added, changed or removed; the
- *   free names (version, readme and the other metadata fields) go ahead.
+ *   free names (version, readme and the other metadata fields) go ahead. The unknown-key sweep has a
+ *   [project] dynamic position (a made-up name, held).
  * - [build-system] build-backend: CLOSED (round 41, F1): goes ahead only when added with a new
  *   [build-system] table (its requires judged, as every requires change is); changed or removed in a
  *   table the file had, or added to one, it is held, since another backend reads other tables and
- *   files for the requirements.
+ *   files for the requirements (the source oracle: with setuptools and poetry-core both required,
+ *   switching to poetry-core made pip and uv take [tool.poetry.dependencies]).
+ * - Where the requirements come from: CLOSED (round 41, Part B, pySourceSwitch): an edit that only
+ *   empties or removes, after which a current backend or Poetry takes the project's requirements
+ *   from another table or file, is held in each form the source oracle (bench/hook-diff/
+ *   source-oracle.mjs) saw: the [project] table removed, [project] left (or made) naming no
+ *   requirement in a file whose [tool.poetry.dependencies] already held a key other than python,
+ *   and a [tool.setuptools.dynamic] requirement field removed or emptied. Of its 162 rows, every
+ *   other row that gained a requirement is held for dynamic or the build backend (above), or is one
+ *   of the limits below; the rows that go ahead gained nothing.
+ * - A [build-system] table added to a file that had none, and a backend release older than the
+ *   newest that keeps requirements another file gives (setuptools 68.2.2 and earlier keep setup.py's
+ *   install_requires when the dependencies key goes; 69.0.0 and later drop them, measured on every
+ *   release from 61.0.0): STATED LIMIT (L1). flit_core 4 refuses [tool.flit.metadata]; flit_core
+ *   3.12.0 reads it when a [build-system] table naming it is added, which is the first limit.
  * - [tool]: CLOSED: a PY_RESOLVER_TOOLS namespace is read (each key judged, on INERT_MANIFEST_KEYS, or
  *   held), a PY_INERT_TOOLS one is inert but for PY_INERT_TOOL_RUN_KEYS, and any other is held; under
  *   the namespaces read, a Poetry dependency's keys (POETRY_ENTRY_KEYS), a uv source's
@@ -690,7 +714,18 @@
  * limit of P2 (a path the hook cannot place is not read): an 8.3 short name of a manifest
  * (`PACKAG~1.JSO`) is not resolved for manifest detection, so an edit by that name is not examined,
  * while the ledger guard does resolve a short name (review-hook36 saw Claude Code's own Edit then
- * replace the manifest with a file of that short name, so no manifest results).
+ * replace the manifest with a file of that short name, so no manifest results). Part B, the class
+ * F1 belongs to (an edit that adds or changes no requirement entry the hook judges, after which a
+ * real tool takes the project's requirements from another table or file): the source oracle
+ * (bench/hook-diff/source-oracle.mjs, 162 rows, pip 25.0.1, uv 0.6.8, Poetry 2.5.2, npm 10.9.2)
+ * ran each such edit on setuptools 84.2.1 (with setup.py, with setup.cfg), setuptools 68.2.2,
+ * poetry-core 2.5.0 (with [project], non-package mode, extras, Poetry's own format), Hatchling
+ * 1.33.0, flit_core 4.2.0 and 3.12.0, pdm-backend 2.5.0 and a two-backend project; the forms a
+ * current release acted on are held (pySourceSwitch, the audit table's record "Where the
+ * requirements come from"), and the rest are L1's limits. The [tool.setuptools.dynamic] reader
+ * follows a requirements file only for dependencies and optional-dependencies (a readme file was
+ * read as one and held), and reads the dynamic table inside an inline [tool] or tool.setuptools
+ * table too, which it did not read before at all.
  *
  * (Round 40.) What review-hook35 found, and the inertness oracle. F1: a key that decodes to
  * `__proto__`, `constructor` or `prototype` (PROTOTYPE_KEYS) at any depth of package.json (the
@@ -4997,7 +5032,7 @@ function pySourceSwitch(before, after) {
   const fields = (d) => {
     const t = at(d, ["tool", "setuptools", "dynamic"]);
     if (!isTable(t)) return new Set();
-    const empty = (v) => isTable(v) && (Object.keys(v).length === 0 || (Object.keys(v).length === 1 && Array.isArray(v.file) && v.file.length === 0));
+    const empty = (v) => isTable(v) && (Object.keys(v).length === 0 || (Object.keys(v).length === 1 && (v.file === "" || (Array.isArray(v.file) && v.file.every((x) => x === "")))));
     return new Set(["dependencies", "optional-dependencies"].filter((f) => Object.hasOwn(t, f) && !empty(t[f])));
   };
   const kept = fields(now);

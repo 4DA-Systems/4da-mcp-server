@@ -12,6 +12,14 @@
  *     ahead, and the contract's L1 says so.
  * F3: (a) an Edit of a CRLF configuration file whose old text uses LF is matched as a manifest's is;
  *     (b) an .npmrc credential key whose host carries a port is a credential key.
+ * Part B, the class F1 belongs to: an edit that adds or changes no requirement entry the hook
+ *     judges, after which the build backend takes the requirements from another table or file. The
+ *     source oracle (bench/hook-diff/source-oracle.mjs) ran pip, uv and Poetry on each such edit;
+ *     its table is vendored in fixtures/a1125-w2-hook-round41-source-oracle.json, and the hook's
+ *     answer for every row (an Edit and a Write) is replayed here: no row the hook lets go ahead
+ *     gained a requirement, unless it is a limit row whose clause an L1 sentence states. The holds
+ *     (pySourceSwitch) and the precision edits that must still go ahead are pinned one by one too,
+ *     and so is the [tool.setuptools.dynamic] narrowing, from both sides.
  */
 
 import { readFileSync } from "node:fs";

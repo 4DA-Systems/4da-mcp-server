@@ -193,7 +193,9 @@ function tomlCase(r, file, base, places) {
   const place = r.pick(places);
   const key = madeUp(r);
   const value = r.pick(TOML_VALUES);
-  const text = place.table ? `${base}\n[${key}]\nx = ${value}\n` : after(base, place.header, tomlLine(r, key, value));
+  // A dynamic place names the made-up key as a field of the list (beside a free name now and then).
+  const line = place.dynamic ? `${r.chance(0.5) ? '"dynamic"' : "dynamic"} = [${r.chance(0.5) ? '"readme", ' : ""}"${key}"]` : null;
+  const text = place.table ? `${base}\n[${key}]\nx = ${value}\n` : after(base, place.header, line ?? tomlLine(r, key, value));
   return { file, place: `${file} ${place.what ?? place.header}`, record: place.record, before: base, after: text };
 }
 
@@ -274,6 +276,8 @@ const PY_PLACES = [
   { header: "", table: true, record: null, what: "(a new top-level table)" },
   { header: "[build-system]", record: null },
   { header: "[project]", record: null },
+  // Round 41 (F1): a made-up name in [project] dynamic (read as a list of field names, PY_DYNAMIC_FREE_FIELDS free).
+  { header: "[project]", record: null, what: "[project] dynamic", dynamic: true },
   { header: "[project.optional-dependencies]", record: null },
   { header: "[project.urls]", record: "py-project-metadata" },
   { header: "[dependency-groups]", record: null },
