@@ -118,10 +118,12 @@
  * section already held unchanged is not judged again (diffVersions), except that where the edit
  * takes a name out of one of the sections on SHADOW_SECTIONS, or changes a version where the tool
  * takes the higher of two declarations, or removes or changes a mapping of the name of a kind on
- * MAPPING_SECTIONS whatever its target, or makes a peer entry no longer optional, each other
- * declaration of the name that stays at another version is judged as if added, since the tool may
- * then take it (shadowedDeclarations), and a dependency group an edit includes in another is read
- * as part of the including group, a group it cannot find or a cycle held as not read
+ * MAPPING_SECTIONS whatever its target, or makes a peer entry no longer optional, each declaration
+ * of the name that the file still holds at a version other than the one the edit took away is
+ * judged as if added, since the tool may then take it (shadowedDeclarations), such a mapping
+ * section of the file before written on one line that the edit removes or changes is held as not read,
+ * and a dependency group an edit includes in another is read as part of the including group, a
+ * group it cannot find, a cycle or a chain past the hook's bounds held as not read
  * [test: a1125-w2-hook-round42, a1125-w2-hook-round23,
  * a1125-w2-hook-round18, a1123-guard-hook, a1125-w2-hook-round37, a1125-w2-hook-round38,
  * a1125-w2-hook-round39, a1125-w2-hook-round40, a1125-w2-hook-round41]. P3: an edit that adds or
@@ -577,7 +579,8 @@
  *   in the file (pnpm 10.34.6 moved minimist 1.2.8 to 1.2.5 when pnpm.overrides went; npm 10.9.2
  *   refuses an override of a direct dependency, EOVERRIDE). A mapping of a name the file does not
  *   declare, and one scoped under a parent (pnpm's `foo>x`, npm's nested `{ foo: { x } }`, Yarn's
- *   `parent/x`), stays L1's (the manager resolves transitive dependencies on its own).
+ *   `parent/x`), stays L1's (the manager resolves transitive dependencies on its own); a go replace with a
+ *   version on its left masks only a require of that version (go 1.24.4, round 43, F3).
  * - [npm-engines] INERT BY CONSTRUCTION: engines, and devEngines' keys other than runtime and
  *   packageManager: checks of the engine that runs the install, fetching nothing (devEngines.runtime is
  *   held; devEngines.packageManager is L2's).
@@ -697,6 +700,10 @@
  * - Top-level keys: CLOSED (PNPM_VERSION_SECTIONS read, PNPM_INERT_KEYS inert, any other held when
  *   added, changed or removed); a line that is not plain: held; under catalogs a value where a named
  *   catalog stands: held; a packageExtensions entry: CLOSED (PACKAGE_EXTENSION_KEYS).
+ * - An overrides section the file before holds written on one line (`overrides: { x: 1.2.8 }`, a
+ *   flow map the reader takes as no section; a catalog on one line masks nothing): CLOSED (round 43, F1): an edit that removes or changes
+ *   that line is held as not read (pnpm 10.34.6 then locked the catalog's release); one that keeps
+ *   it is read as before (and the plain-line rule holds a change elsewhere in such a file).
  * - [pnpm-inert-key] INERT BY CONSTRUCTION: what lies under a PNPM_INERT_KEYS key (each one's reason
  *   is in PNPM_INERT_LIST).
  *
@@ -3918,7 +3925,7 @@ function goDirectives(text, block = null) {
       else if (m && replaced.has(`${m[1]} ${m[2] ?? ""}`)) refuse(`${callData(m[1])}, a module a go.mod or go.work replaces twice, which this hook does not read: keep one replace line for it`);
       else if (m && GO_LOCAL_PATH.test(m[3])) local.push({ name: m[1], version: m[2] ?? null });
       // A replacement by a module version is what gets built, as an npm override is: read as its requirement.
-      else if (m && m[4] && GO_REQUIREMENT.test(`${m[3]} ${m[4]}`)) requires.push({ name: m[3], spec: m[4], kind: "replace" });
+      else if (m && m[4] && GO_REQUIREMENT.test(`${m[3]} ${m[4]}`)) requires.push({ name: m[3], spec: m[4], kind: "replace", ...(m[2] ? { from: m[2] } : {}) });
       // Y1 b: a replace that is neither a local path nor a module at an exact version is held.
       else if (args.trim() !== "") refuse(`${callData(args)}, a go.mod or go.work replace this hook does not read: replace with a local path or a module at its exact version`);
       if (replacedNow !== null) replaced.add(replacedNow);
@@ -4220,7 +4227,7 @@ function declaredVersions(file, text, disk = () => null, place = -1, whole = fal
     const local = [...read.local, ...(onDisk ? goDirectives(onDisk.text).local : [])];
     for (const r of read.requires) {
       // Round 24 (Z2): each directive kind is its own section (require, and the right-hand side of a replace).
-      if (!local.some((l) => l.name === r.name && (l.version === null || l.version === r.spec))) put(out, r.name, whole ? r.kind : null, r.spec);
+      if (!local.some((l) => l.name === r.name && (l.version === null || l.version === r.spec))) put(out, r.name, whole ? (r.from ? withDecl(r.kind, `from ${r.from}`) : r.kind) : null, r.spec);
     }
   } else if (file === "pnpm-workspace.yaml") {
     pnpmWorkspaceVersions(text, out);
@@ -5203,6 +5210,24 @@ function wholeFileChangesOf(file, before, after) {
       }
       return [];
     }
+    // Round 43 (F1): a version section of the file before written on its own line with a value (a
+    // flow map, `overrides: { x: 1.2.8 }`) is not read as entries, so nothing it maps is seen to go
+    // when an edit drops it (pnpm 10.34.6 then locked the catalog's release). An edit that removes or
+    // changes such a line is held; one that leaves it is held above as a file with a line not plain.
+    // Only a section that maps names (MAPPING_SECTIONS: overrides) can mask another declaration; a
+    // catalog written on one line declares entries, and rewriting it as block lines is what the
+    // denial above asks for.
+    const kept = new Set(String(after).split(/\r\n?|\n/).map((l) => l.trimEnd()));
+    for (const raw of after === before ? [] : String(before).replace(/^﻿/, "").split(/\r\n?|\n/)) {
+      tick();
+      const m = /^(?:'([^'\n]+)'|"([^"\n]+)"|([^\s:#'"][^:#\n]*?))\s*:\s+([^\s#].*)$/.exec(raw);
+      if (!m || !MAPPING_SECTIONS["pnpm-workspace.yaml"].includes(m[1] ?? m[2] ?? m[3]) || kept.has(raw.trimEnd())) continue;
+      refuse(
+        `pnpm-workspace.yaml's ${callData(m[1] ?? m[2] ?? m[3])} written on one line (${callData(raw.trim())}), which this hook does not read as entries, and this edit removes or changes that line`,
+        "No dependency_check verdict releases this edit: this hook does not read a version section written on one line, so it cannot tell which of the file's declarations that line masked. The user can make this edit themselves, or rewrite the section as block lines (one `name: version` per line); edits of it are then read.",
+      );
+      break;
+    }
     // Round 15 (H3): a change under a top-level key that is neither judged nor known to declare nothing.
     const was = pnpmTopBlocks(before);
     const blocks = pnpmTopBlocks(after);
@@ -5272,7 +5297,7 @@ function shadowedDeclarations(file, old, now, changes, also = new Set()) {
   const maps = MAPPING_SECTIONS[file] ?? [];
   if (sections.length === 0 && maps.length === 0) return [];
   const sectionOf = (d) => d.slice(0, d.indexOf("\0"));
-  const mapping = (s) => maps.some((m) => s === m || s.startsWith(`${m}/`) || s.startsWith(`${m}${NARROW}`));
+  const mapping = (s) => maps.some((m) => s === m || s.startsWith(`${m}/`) || s.startsWith(`${m}${NARROW}`)) || (file === "go.mod" && s.startsWith("replace "));
   // A mapping scoped under a parent (pnpm's `foo>x`, npm's nested `{ foo: { x } }`, Yarn's
   // `parent/x`) masks the name inside that parent's dependencies only, never the file's own
   // declaration (L1's transitive dependencies); `.` (the name itself) and a selector (`x@<4`) can.
@@ -5288,7 +5313,10 @@ function shadowedDeclarations(file, old, now, changes, also = new Set()) {
     for (const [key, specs] of map) {
       const at = key.indexOf("\0");
       const name = at < 0 ? key : key.slice(0, at);
-      const section = at < 0 ? "" : key.slice(at + 1).split(DECL)[0];
+      const [base, decl = ""] = at < 0 ? [""] : key.slice(at + 1).split(DECL);
+      // Round 43 (F3): a go replace with a version on its left (`replace m v1.4.0 => ..`) applies only
+      // where that version is selected (go 1.24.4): its section carries the version.
+      const section = file === "go.mod" && base === "replace" && decl.startsWith("from ") ? `replace ${decl.slice(5)}` : base;
       const all = out.get(name) ?? out.set(name, new Set()).get(name);
       for (const spec of specs) all.add(`${section}\0${spec}`);
     }
@@ -5313,7 +5341,9 @@ function shadowedDeclarations(file, old, now, changes, also = new Set()) {
     // Round 42 (F1): a mapping of the name removed or changed, whatever its target.
     const lostMapping = [...before].filter((d) => mapping(sectionOf(d)) && !scoped(sectionOf(d), name) && !after.has(d));
     const lost = new Set([...lostShadow, ...lostMapping].map((d) => d.slice(d.indexOf("\0") + 1)));
-    const staying = [...after].filter((d) => (lostShadow.length > 0 && sections.includes(sectionOf(d))) || (lostMapping.length > 0 && !mapping(sectionOf(d))) || (also.has(name) && sectionOf(d) === "peerDependencies"));
+    // A go replace that names a version masked only a require line of that version.
+    const masks = (d) => lostMapping.some((m) => !sectionOf(m).startsWith("replace ") || sectionOf(m).slice(8) === d.slice(d.indexOf("\0") + 1));
+    const staying = [...after].filter((d) => (lostShadow.length > 0 && sections.includes(sectionOf(d))) || (lostMapping.length > 0 && !mapping(sectionOf(d)) && masks(d)) || (also.has(name) && sectionOf(d) === "peerDependencies"));
     for (const d of staying) {
       const spec = d.slice(d.indexOf("\0") + 1);
       if (lost.has(spec) || judged.has(`${name}\0${spec}`)) continue;
@@ -5324,7 +5354,7 @@ function shadowedDeclarations(file, old, now, changes, also = new Set()) {
   return out;
 }
 /**
- * Round 42 (F2): the names whose peerDependenciesMeta `optional: true` an edit removes (the key, the
+ * Round 42 (F2): the names whose peerDependenciesMeta `optional` an edit takes away (the key, the
  * meta entry or the whole field gone, or set to another value) while peerDependencies still declares
  * them: npm 10.9.2 then installs the peer. Their peerDependencies entries are judged as if added.
  */
@@ -5339,10 +5369,13 @@ function peersMadeRequired(before, after) {
   };
   const was = read(before);
   const now = read(after);
-  const optional = (d, n) => d?.peerDependenciesMeta?.[n]?.optional === true && Object.hasOwn(d.peerDependenciesMeta, n);
+  // Round 43 (F2): the wider of the managers' readings. npm 10.9.2 skips a peer whose flag is any
+  // truthy value ("true", 1); Bun 1.3.14 only one that is the boolean true. So a peer counts as
+  // optional before when the flag was truthy, and as still optional after only when it is true.
+  const meta = (d, n) => (d?.peerDependenciesMeta && typeof d.peerDependenciesMeta === "object" && Object.hasOwn(d.peerDependenciesMeta, n) ? d.peerDependenciesMeta[n]?.optional : undefined);
   const peers = now?.peerDependencies;
   if (!peers || typeof peers !== "object") return new Set();
-  return new Set(Object.keys(peers).filter((n) => optional(was, n) && !optional(now, n)));
+  return new Set(Object.keys(peers).filter((n) => Boolean(meta(was, n)) && meta(now, n) !== true));
 }
 
 

@@ -446,6 +446,15 @@ export function shadowRows() {
   const PY311 = (extra) => `[project]\nname = "p"\nversion = "0.1.0"\nrequires-python = "==3.11.*"\ndependencies = []\n${extra}`;
   r42('F4 [tool.uv] python-downloads = "never" removed', "pyproject.toml", PY311('\n[tool.uv]\npython-downloads = "never"\n'), PY311(""), verdicts(), ["uv-sync"]);
   r42("F4 [tool.uv] managed = false removed", "pyproject.toml", PY311("\n[tool.uv]\nmanaged = false\n"), PY311(""), verdicts(), ["uv-sync"]);
+  // Round 43: a one-line version section dropped, a truthy optional flag removed, a replace for a version the file does not require removed.
+  const r43 = r42;
+  const WS = "packages:\n  - 'pk/*'\ncatalog:\n  minimist: 1.2.5\n";
+  const wsFiles = { ...mm, files: { "package.json": pj({ name: "p", version: "1.0.0", dependencies: { minimist: "catalog:" } }) } };
+  r43("F1b pnpm-workspace.yaml overrides written on one line removed, the catalog entry stays", "pnpm-workspace.yaml", `${WS}overrides: { minimist: 1.2.8 }\n`, WS, verdicts(answer("npm", "minimist", "1.2.8", "proceed"), answer("npm", "minimist", "1.2.5", "proceed")), ["pnpm"], wsFiles);
+  r43('F2b peerDependenciesMeta optional "true" (a string) removed (no answer for the peer)', "package.json", pj({ ...PEER, peerDependenciesMeta: { minimist: { optional: "true" } } }), pj(PEER), verdicts(), ["npm", "bun"], mm);
+  r43("F2b peerDependenciesMeta optional 1 removed, proceed for the peer", "package.json", pj({ ...PEER, peerDependenciesMeta: { minimist: { optional: 1 } } }), pj(PEER), verdicts(answer("npm", "minimist", "1.2.5", "proceed")), ["npm", "bun"], mm);
+  const UUID = "module example.com/app\n\ngo 1.22\n\nrequire github.com/google/uuid v1.5.0\n";
+  r43("F3b go.mod replace of v1.4.0 (a version the file does not require) removed", "go.mod", `${UUID}\nreplace github.com/google/uuid v1.4.0 => github.com/google/uuid v1.6.0\n`, UUID, verdicts(answer("Go", "github.com/google/uuid", "v1.6.0", "proceed")), ["go"], { goModule: "github.com/google/uuid", goImport: "github.com/google/uuid" });
   return rows;
 }
 async function shadowSet(front, dir, row, text, env) {
@@ -455,7 +464,7 @@ async function shadowSet(front, dir, row, text, env) {
   // Round 42: uv's resolved set (`uv export`, all groups or one), and an interpreter uv downloads at a sync.
   const own = join(dir, "_python");
   const runEnv = front === "uv-sync" ? Object.fromEntries(Object.entries({ ...env, UV_PYTHON_INSTALL_DIR: own, UV_PYTHON_DOWNLOADS: undefined, UV_PYTHON_PREFERENCE: undefined, UV_NO_CONFIG: undefined }).filter(([, v]) => v !== undefined)) : front.startsWith("uv") ? Object.fromEntries(Object.entries({ ...env, UV_NO_CONFIG: undefined }).filter(([, v]) => v !== undefined)) : env;
-  const args = { npm: ["npm", ["install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"]], pnpm: ["corepack", [PNPM_SHADOW, "install", "--lockfile-only", "--ignore-scripts"]], bun: ["bun", ["install", "--lockfile-only", "--ignore-scripts", "--save-text-lockfile"]], go: ["go", ["list", "-mod=mod", "-m", "golang.org/x/text"]], "uv-export": ["uv", ["export", "--no-hashes", "--no-header", "--no-emit-project"]], "uv-dev": ["uv", ["export", "--no-hashes", "--no-header", "--no-emit-project", "--only-group", "dev"]], "uv-sync": ["uv", ["sync", "--no-progress"]] }[front];
+  const args = { npm: ["npm", ["install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"]], pnpm: ["corepack", [PNPM_SHADOW, "install", "--lockfile-only", "--ignore-scripts"]], bun: ["bun", ["install", "--lockfile-only", "--ignore-scripts", "--save-text-lockfile"]], go: ["go", ["list", "-mod=mod", "-m", row.goModule ?? "golang.org/x/text"]], "uv-export": ["uv", ["export", "--no-hashes", "--no-header", "--no-emit-project"]], "uv-dev": ["uv", ["export", "--no-hashes", "--no-header", "--no-emit-project", "--only-group", "dev"]], "uv-sync": ["uv", ["sync", "--no-progress"]] }[front];
   const r = await runTool(args[0], args[1], dir, runEnv);
   if (front === "uv-sync") return { ok: true, set: (existsSync(own) ? readdirSync(own).filter((x) => x.startsWith("cpython")) : []).map((x) => `python:${x}`) };
   if (r.code !== 0) return { ok: false, why: tail(r.out) };

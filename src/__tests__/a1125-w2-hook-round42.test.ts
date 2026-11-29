@@ -158,6 +158,43 @@ describe("F3: include-group", () => {
   });
 });
 
+describe("round 43 (review-hook38)", () => {
+  const WS = "packages:\n  - 'pk/*'\ncatalog:\n  minimist: 1.2.5\n";
+  it("F1: an overrides section the file before held on one line, removed or changed, is held as not read, whatever is on record", () => {
+    const all = [npm("minimist", "1.2.5"), npm("minimist", "1.2.8"), npm("minimist", "1.2.6")];
+    for (const [before, after] of [
+      [`${WS}overrides: { minimist: 1.2.8 }\n`, WS],
+      [`${WS}"overrides": { "minimist": "1.2.8" }\n`, WS],
+      [`${WS}overrides: { minimist: 1.2.8 }\n`, `${WS}overrides:\n  minimist: 1.2.6\n`],
+    ]) {
+      const r = decide("pnpm-workspace.yaml", before, after, all);
+      expect(r.decision, before).toBe("deny");
+      expect(r.text).toContain("written on one line");
+    }
+    // A section written as block lines, removed, is judged as before (a proceed for the staying entry lets it through).
+    expect(decide("pnpm-workspace.yaml", `${WS}overrides:\n  minimist: 1.2.8\n`, WS, [npm("minimist", "1.2.5")]).decision).toBe("allow");
+  });
+  it("F2: a truthy optional flag counts as optional before; only true counts as optional after", () => {
+    const PEER = { name: "p", version: "1.0.0", peerDependencies: { minimist: "1.2.5" } };
+    for (const flag of ["true", 1, "yes"]) {
+      const before = pj({ ...PEER, peerDependenciesMeta: { minimist: { optional: flag } } });
+      expect(decide("package.json", before, pj(PEER), []).decision, String(flag)).toBe("deny");
+      expect(decide("package.json", before, pj(PEER), [npm("minimist", "1.2.5")]).decision, String(flag)).toBe("allow");
+    }
+    // true changed to "yes": npm still skips the peer, Bun 1.3.14 installs it (the wider set is held).
+    expect(decide("package.json", pj({ ...PEER, peerDependenciesMeta: { minimist: { optional: true } } }), pj({ ...PEER, peerDependenciesMeta: { minimist: { optional: "yes" } } }), []).decision).toBe("deny");
+    expect(decide("package.json", pj({ ...PEER, peerDependenciesMeta: { minimist: { optional: 0 } } }), pj(PEER), []).decision).toBe("allow");
+  });
+  it("F3: a go replace of a version the file does not require masks nothing; one of the required version, or of every version, does", () => {
+    const UUID = "module example.com/p\n\ngo 1.22\n\nrequire github.com/google/uuid v1.5.0\n";
+    const go = (v: string) => ({ ecosystem: "Go", package: "github.com/google/uuid", version: v, verdict: "proceed" });
+    expect(decide("go.mod", `${UUID}\nreplace github.com/google/uuid v1.4.0 => github.com/google/uuid v1.6.0\n`, UUID, [go("v1.6.0")]).decision).toBe("allow");
+    expect(decide("go.mod", `${UUID}\nreplace github.com/google/uuid v1.5.0 => github.com/google/uuid v1.6.0\n`, UUID, [go("v1.6.0")]).decision).toBe("deny");
+    expect(decide("go.mod", `${UUID}\nreplace github.com/google/uuid => github.com/google/uuid v1.6.0\n`, UUID, [go("v1.6.0")]).decision).toBe("deny");
+    expect(decide("go.mod", `${UUID}\nreplace github.com/google/uuid => ./uuid\n`, UUID, [go("v1.5.0")]).decision).toBe("allow");
+  });
+});
+
 describe("F4: uv's interpreter download settings are held", () => {
   it("python-downloads and managed are on neither inert list", () => {
     const inert = mod.INERT_MANIFEST_KEYS as Record<string, string[]>;
