@@ -25,7 +25,7 @@
  */
 
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -251,7 +251,8 @@ async function frontSet(front, dir, scratch, env) {
   }
   throw new Error(front);
 }
-const tail = (out) => out.replace(/\r/g, "").split("\n").filter((l) => /error|Error|refused|not supported|No such|Invalid|invalid/.test(l)).slice(-4).join(" / ").slice(0, 400);
+// A local path in a tool's message (a log file under the scratch folder) is not recorded.
+const tail = (out) => out.replace(/\r/g, "").replace(/(?:[A-Za-z]:[\\/]|\/(?:home|Users|tmp)\/)[^\s"'`]*/g, "<path>").split("\n").filter((l) => /error|Error|refused|not supported|No such|Invalid|invalid/.test(l)).slice(-4).join(" / ").slice(0, 400);
 
 /** The requirement names a text writes pinned (`"name==version"`, Poetry's `name = "version"`). */
 function declared(text) {
@@ -423,17 +424,47 @@ export function shadowRows() {
   const gomod = (lines) => `module example.com/app\n\ngo 1.22\n\n${lines.map((l) => `require ${l}\n`).join("\n")}`;
   row("two go.mod require lines of one module, the higher removed (no answer for v0.3.0)", "go.mod", gomod(["golang.org/x/text v0.3.0", "golang.org/x/text v0.14.0"]), gomod(["golang.org/x/text v0.3.0"]), verdicts(answer("Go", "golang.org/x/text", "v0.14.0", "proceed")), ["go"]);
   row("two go.mod require lines of one module, the higher removed, proceed for v0.3.0", "go.mod", gomod(["golang.org/x/text v0.3.0", "golang.org/x/text v0.14.0"]), gomod(["golang.org/x/text v0.3.0"]), verdicts(answer("Go", "golang.org/x/text", "v0.14.0", "proceed"), answer("Go", "golang.org/x/text", "v0.3.0", "proceed")), ["go"]);
+  // Round 42 (F1-F4): a mapping removed, a peer made required, a group included, an interpreter download allowed.
+  const r42 = (id, file, before, after, ledger, fronts, extra = {}) => rows.push({ id: `shadow: r42 ${id}`, project: "shadow", file, edit: id, files: {}, before, after, old: before, new: after, ledger, fronts, old_backend: null, ...extra });
+  const D = { name: "p", version: "1.0.0", dependencies: { minimist: "1.2.5" } };
+  const mm = { pkg: "minimist" };
+  r42("F1 pnpm.overrides minimist 1.2.8 removed, dependencies 1.2.5 stays (no answer for 1.2.5)", "package.json", pj({ ...D, pnpm: { overrides: { minimist: "1.2.8" } } }), pj({ ...D, pnpm: {} }), verdicts(answer("npm", "minimist", "1.2.8", "proceed")), ["pnpm"], mm);
+  r42("F1 pnpm.overrides minimist 1.2.8 removed, proceed for 1.2.5", "package.json", pj({ ...D, pnpm: { overrides: { minimist: "1.2.8" } } }), pj({ ...D, pnpm: {} }), verdicts(answer("npm", "minimist", "1.2.8", "proceed"), answer("npm", "minimist", "1.2.5", "proceed")), ["pnpm"], mm);
+  r42("F1 npm overrides minimist 1.2.8 removed, dependencies 1.2.5 stays (no answer for 1.2.5)", "package.json", pj({ ...D, overrides: { minimist: "1.2.8" } }), pj(D), verdicts(answer("npm", "minimist", "1.2.8", "proceed")), ["npm"], mm);
+  r42("F1 an override of a name the file does not declare removed", "package.json", pj({ ...D, pnpm: { overrides: { semver: "7.6.3" } } }), pj({ ...D, pnpm: {} }), verdicts(answer("npm", "minimist", "1.2.5", "proceed")), ["pnpm"], { pkg: "semver" });
+  r42("F1 pnpm-workspace.yaml overrides removed, the catalog entry stays (no answer for 1.2.5)", "pnpm-workspace.yaml", "catalog:\n  minimist: 1.2.5\noverrides:\n  minimist: 1.2.8\n", "catalog:\n  minimist: 1.2.5\n", verdicts(answer("npm", "minimist", "1.2.8", "proceed")), ["pnpm"], { ...mm, files: { "package.json": pj({ name: "p", version: "1.0.0", dependencies: { minimist: "catalog:" } }) } });
+  r42("F1 go.mod replace to v0.3.8 removed, require v0.3.0 stays (no answer for v0.3.0)", "go.mod", "module example.com/app\n\ngo 1.22\n\nrequire golang.org/x/text v0.3.0\n\nreplace golang.org/x/text => golang.org/x/text v0.3.8\n", "module example.com/app\n\ngo 1.22\n\nrequire golang.org/x/text v0.3.0\n", verdicts(answer("Go", "golang.org/x/text", "v0.3.8", "proceed")), ["go"]);
+  const PY = (deps, extra = "") => `[project]\nname = "p"\nversion = "0.1.0"\nrequires-python = ">=3.9"\ndependencies = [${deps}]\n${extra}`;
+  r42("F1 uv override-dependencies requests 2.19.0 removed, requests 2.31.0 stays (no answer)", "pyproject.toml", PY('"requests==2.31.0"', '\n[tool.uv]\noverride-dependencies = ["requests==2.19.0"]\n'), PY('"requests==2.31.0"'), verdicts(answer("PyPI", "requests", "2.19.0", "proceed")), ["uv-export"], { pkg: "requests" });
+  r42("F1 uv constraint-dependencies requests<2.20 removed, requests>=2.19 stays (no answer)", "pyproject.toml", PY('"requests>=2.19"', '\n[tool.uv]\nconstraint-dependencies = ["requests<2.20"]\n'), PY('"requests>=2.19"'), verdicts(), ["uv-export"], { pkg: "requests" });
+  const PEER = { name: "p", version: "1.0.0", peerDependencies: { minimist: "1.2.5" } };
+  r42("F2 peerDependenciesMeta optional removed (no answer for the peer)", "package.json", pj({ ...PEER, peerDependenciesMeta: { minimist: { optional: true } } }), pj(PEER), verdicts(), ["npm"], mm);
+  r42("F2 peerDependenciesMeta optional removed, proceed for the peer", "package.json", pj({ ...PEER, peerDependenciesMeta: { minimist: { optional: true } } }), pj(PEER), verdicts(answer("npm", "minimist", "1.2.5", "proceed")), ["npm"], mm);
+  const GROUPS = (dev) => PY("", `\n[dependency-groups]\na = ["six==1.16.0"]\ndev = [${dev}]\n`);
+  r42("F3 include-group a added to dev (no answer for six)", "pyproject.toml", GROUPS('"colorama==0.4.6"'), GROUPS('"colorama==0.4.6", { include-group = "a" }'), verdicts(answer("PyPI", "colorama", "0.4.6", "proceed")), ["uv-dev"]);
+  r42("F3 include-group a added to dev, proceed for six", "pyproject.toml", GROUPS('"colorama==0.4.6"'), GROUPS('"colorama==0.4.6", { include-group = "a" }'), verdicts(answer("PyPI", "colorama", "0.4.6", "proceed"), answer("PyPI", "six", "1.16.0", "proceed")), ["uv-dev"]);
+  const PY311 = (extra) => `[project]\nname = "p"\nversion = "0.1.0"\nrequires-python = "==3.11.*"\ndependencies = []\n${extra}`;
+  r42('F4 [tool.uv] python-downloads = "never" removed', "pyproject.toml", PY311('\n[tool.uv]\npython-downloads = "never"\n'), PY311(""), verdicts(), ["uv-sync"]);
+  r42("F4 [tool.uv] managed = false removed", "pyproject.toml", PY311("\n[tool.uv]\nmanaged = false\n"), PY311(""), verdicts(), ["uv-sync"]);
   return rows;
 }
-async function shadowSet(front, dir, file, text, env) {
-  writeTree(dir, { [file]: text, ...(file === "go.mod" ? { "main.go": 'package main\n\nimport _ "golang.org/x/text/language"\n\nfunc main() {}\n' } : {}) });
-  const args = { npm: ["npm", ["install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"]], pnpm: ["corepack", [PNPM_SHADOW, "install", "--lockfile-only", "--ignore-scripts"]], bun: ["bun", ["install", "--lockfile-only", "--ignore-scripts", "--save-text-lockfile"]], go: ["go", ["list", "-mod=mod", "-m", "golang.org/x/text"]] }[front];
-  const r = await runTool(args[0], args[1], dir, env);
+async function shadowSet(front, dir, row, text, env) {
+  const file = row.file;
+  const pkg = row.pkg ?? "is-number";
+  writeTree(dir, { ...row.files, [file]: text, ...(file === "go.mod" ? { "main.go": 'package main\n\nimport _ "golang.org/x/text/language"\n\nfunc main() {}\n' } : {}) });
+  // Round 42: uv's resolved set (`uv export`, all groups or one), and an interpreter uv downloads at a sync.
+  const own = join(dir, "_python");
+  const runEnv = front === "uv-sync" ? Object.fromEntries(Object.entries({ ...env, UV_PYTHON_INSTALL_DIR: own, UV_PYTHON_DOWNLOADS: undefined, UV_PYTHON_PREFERENCE: undefined, UV_NO_CONFIG: undefined }).filter(([, v]) => v !== undefined)) : front.startsWith("uv") ? Object.fromEntries(Object.entries({ ...env, UV_NO_CONFIG: undefined }).filter(([, v]) => v !== undefined)) : env;
+  const args = { npm: ["npm", ["install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"]], pnpm: ["corepack", [PNPM_SHADOW, "install", "--lockfile-only", "--ignore-scripts"]], bun: ["bun", ["install", "--lockfile-only", "--ignore-scripts", "--save-text-lockfile"]], go: ["go", ["list", "-mod=mod", "-m", "golang.org/x/text"]], "uv-export": ["uv", ["export", "--no-hashes", "--no-header", "--no-emit-project"]], "uv-dev": ["uv", ["export", "--no-hashes", "--no-header", "--no-emit-project", "--only-group", "dev"]], "uv-sync": ["uv", ["sync", "--no-progress"]] }[front];
+  const r = await runTool(args[0], args[1], dir, runEnv);
+  if (front === "uv-sync") return { ok: true, set: (existsSync(own) ? readdirSync(own).filter((x) => x.startsWith("cpython")) : []).map((x) => `python:${x}`) };
   if (r.code !== 0) return { ok: false, why: tail(r.out) };
   if (front === "go") return { ok: true, set: [r.out.trim().split("\n").pop().replace(" ", "==")] };
+  if (front.startsWith("uv")) return { ok: true, set: [...r.out.matchAll(/^([A-Za-z0-9._-]+)==(\S+)/gm)].map((m) => `${norm(m[1])}==${m[2]}`).filter((x) => !row.pkg || x.startsWith(`${row.pkg}==`)).sort() };
   const lock = join(dir, { npm: "package-lock.json", pnpm: "pnpm-lock.yaml", bun: "bun.lock" }[front]);
   if (!existsSync(lock)) return { ok: false, why: "no lockfile" };
-  return { ok: true, set: [...new Set([...readFileSync(lock, "utf8").matchAll(/is-number[@/-](\d+\.\d+\.\d+)/g)].map((m) => `is-number==${m[1]}`))].sort() };
+  const at = new RegExp(`(?:^|[^\\w-])${pkg.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[@/-](\\d+\\.\\d+\\.\\d+)`, "g");
+  return { ok: true, set: [...new Set([...readFileSync(lock, "utf8").matchAll(at)].map((m) => `${pkg}==${m[1]}`))].sort() };
 }
 /** pnpm, pinned, through corepack in the sandbox (as the inertness oracle runs it). */
 const PNPM_SHADOW = "pnpm@10.34.6";
@@ -452,12 +483,12 @@ async function shadowOracle(scratch, prior) {
   const rows = shadowRows();
   let n = 0;
   for (const r of rows) {
-    if (HOOK_ONLY && keep.has(r.id)) r.sets = keep.get(r.id).sets;
+    if ((HOOK_ONLY || (MATCH !== null && !r.id.includes(MATCH))) && keep.has(r.id)) r.sets = keep.get(r.id).sets;
     else {
       r.sets = {};
       for (const front of r.fronts) {
         const dir = join(scratch, "shadow", `r${n++}`);
-        r.sets[front] = { before: await shadowSet(front, `${dir}-b`, r.file, r.before, env), after: await shadowSet(front, `${dir}-a`, r.file, r.after, env) };
+        r.sets[front] = { before: await shadowSet(front, `${dir}-b`, r, r.before, env), after: await shadowSet(front, `${dir}-a`, r, r.after, env) };
       }
     }
     r.hook = hookAnswers(scratch, r);
@@ -521,7 +552,7 @@ if (process.argv[1]?.endsWith("source-oracle.mjs")) {
       }
     } else rows.push(...(await npmOracle(scratch)));
   } else rows.push(...(prior?.rows ?? []).filter((r) => r.project === "npm-workspace"));
-  if (only === "all" || only === "shadow") rows.push(...(await shadowOracle(scratch, HOOK_ONLY ? prior : null)));
+  if (only === "all" || only === "shadow") rows.push(...(await shadowOracle(scratch, HOOK_ONLY || MATCH !== null ? prior : null)));
   else rows.push(...(prior?.rows ?? []).filter((r) => r.project === "shadow"));
   for (const r of rows) delete r.fronts;
   const fixture = { generated: new Date().toISOString().slice(0, 10), tools: HOOK_ONLY || MATCH !== null ? prior.tools : versions(scratch), ledger: LEDGER, limits: LIMITS, rows };

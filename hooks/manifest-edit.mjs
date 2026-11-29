@@ -117,8 +117,12 @@
  * included, is judged there as if added, and an entry its
  * section already held unchanged is not judged again (diffVersions), except that where the edit
  * takes a name out of one of the sections on SHADOW_SECTIONS, or changes a version where the tool
- * takes the higher of two declarations, each other declaration of the name that stays at another
- * version is judged as if added, since the tool may then take it (shadowedDeclarations) [test: a1125-w2-hook-round23,
+ * takes the higher of two declarations, or removes or changes a mapping of the name of a kind on
+ * MAPPING_SECTIONS whatever its target, or makes a peer entry no longer optional, each other
+ * declaration of the name that stays at another version is judged as if added, since the tool may
+ * then take it (shadowedDeclarations), and a dependency group an edit includes in another is read
+ * as part of the including group, a group it cannot find or a cycle held as not read
+ * [test: a1125-w2-hook-round42, a1125-w2-hook-round23,
  * a1125-w2-hook-round18, a1123-guard-hook, a1125-w2-hook-round37, a1125-w2-hook-round38,
  * a1125-w2-hook-round39, a1125-w2-hook-round40, a1125-w2-hook-round41]. P3: an edit that adds or
  * changes the toolchain directive of a Go module file, or raises its language version directive
@@ -563,7 +567,16 @@
  *   keys of the four package.json records with npm and pnpm, the lockfile package set equal in all.
  * - [npm-meta] INERT BY CONSTRUCTION: peerDependenciesMeta and dependenciesMeta (a packageExtensions
  *   entry's peerDependenciesMeta too): flags on entries a section declares (optional, injected,
- *   built), naming no release.
+ *   built), naming no release. Round 42 (F2, correcting this record): one flag does install
+ *   something: npm 10.9.2 installs a peer once its `optional: true` goes (the key, the meta entry or
+ *   the field removed, or set to another value), so that edit judges the peerDependencies entry as
+ *   if added (peersMadeRequired); adding `optional: true`, and every other flag, stay inert.
+ * - A mapping of a name to a release (overrides, resolutions, pnpm.overrides; pnpm-workspace.yaml's
+ *   overrides; go.mod replace; [tool.uv] override- and constraint-dependencies: MAPPING_SECTIONS):
+ *   CLOSED (round 42, F1): removing or changing one judges each declaration of the name that stays
+ *   in the file (pnpm 10.34.6 moved minimist 1.2.8 to 1.2.5 when pnpm.overrides went; npm 10.9.2
+ *   refuses an override of a direct dependency, EOVERRIDE). A mapping of a name the file does not
+ *   declare stays L1's (the manager resolves transitive dependencies on its own).
  * - [npm-engines] INERT BY CONSTRUCTION: engines, and devEngines' keys other than runtime and
  *   packageManager: checks of the engine that runs the install, fetching nothing (devEngines.runtime is
  *   held; devEngines.packageManager is L2's).
@@ -647,6 +660,13 @@
  *   (UV_SOURCE_KEYS), a pixi pypi dependency's (PIXI_PYPI_KEYS), setuptools' dynamic fields
  *   (SETUPTOOLS_DYNAMIC_KEYS) and pdm's own hooks (pre_*, post_* and _, held) are each a list and a
  *   hold; every environment-variable table is held (A3).
+ * - [dependency-groups] include-group: CLOSED (round 42, F3): uv 0.6.8 installs an included group's
+ *   entries with the group that includes it, so they are read as that group's entries (followed
+ *   through its own includes); a group the file does not declare, a cycle, or past 16 steps or
+ *   10,000 of work, is held as not read. [tool.uv] python-downloads and managed: no longer inert
+ *   (F4: removing `"never"` or `managed = false` made uv 0.6.8 download CPython 3.11.11): a value
+ *   that stops downloads is held when an edit removes or changes it, not when it adds it, and the
+ *   defaults (`true`, `"automatic"`) are free; in uv.toml either key is held when changed.
  * - [py-inert-tool] INERT BY CONSTRUCTION: a key under a PY_INERT_TOOLS namespace (the rule of
  *   admission is the constant's).
  * - [py-project-metadata] INERT BY CONSTRUCTION: [project.urls], authors, classifiers, the project's
@@ -853,12 +873,14 @@
  * (Round 25.) What changes where or which release resolves is read, not skipped. The inert lists, in
  * words: requirements option lines that change nothing are a --hash continuation and -e of the
  * project's own source (-r and -c are followed and read); pyproject.toml's [tool.uv] keys that change
- * nothing are managed, default-groups (round 38, correcting "changes nothing": it chooses
+ * nothing are default-groups (round 38, correcting "changes nothing": it chooses
  * which of the [dependency-groups] uv sync installs; it stays on the list because every requirement
  * a group holds is judged when the group is added or changed, so the choice installs nothing a judged
  * declaration did not name, and a group declared before the ledger window is L1's manifest as it is),
  * the cache and concurrency settings, required-version,
- * workspace, conflicts, python-downloads, native-tls, link-mode and compile-bytecode (round 40, F2
+ * workspace, conflicts, native-tls, link-mode and compile-bytecode (round 42, F4: python-downloads
+ * and managed are not, since uv 0.6.8 downloaded a CPython build into a project that needs one once
+ * `python-downloads = "never"` or `managed = false` was removed; both are held, in uv.toml too) (round 40, F2
  * and Part B, correcting this entry: `package` is not one of them, since with it uv builds the
  * project, fetching its build backend, or the default one where there is no [build-system] table,
  * and without it uv fetches none; nor is `python-preference`, with which uv downloaded a CPython
@@ -2593,6 +2615,8 @@ function poetryDependencyAt(path) {
  * (`local` adds such names from the file on disk, for a snippet).
  */
 function pyprojectDependencies(entries, local = new Set()) {
+  /** Round 42 (F3): the include-group items of [dependency-groups], { section, group }. */
+  const includes = [];
   const poetry = poetryDependencies(entries);
   const others = new Set([...local, ...pyOtherSourceNames(entries)]);
   // Round 32: a Poetry 2 dependency that is one unconditional path, git, url or file source (no
@@ -2658,8 +2682,13 @@ function pyprojectDependencies(entries, local = new Set()) {
             for (const s of v.a) {
               // Round 25 (W3): an item that is no string in a requirement array is held.
               if (typeof s.s !== "string") {
-                // A dependency group may include another group by name: a reference, read where that group is.
-                if (s.t && Object.keys(s.t).length === 1 && typeof s.t["include-group"]?.s === "string") continue;
+                // A dependency group may include another group by name (PEP 735): round 42 (F3,
+                // correcting "a reference, read where that group is": uv installs the included
+                // group's entries with the including group), so they are read in it too, below.
+                if (s.t && Object.keys(s.t).length === 1 && typeof s.t["include-group"]?.s === "string") {
+                  includes.push({ section: at, group: s.t["include-group"].s });
+                  continue;
+                }
                 refuse(`an item that is not a string in the pyproject array ${callData(at)}, which this hook does not read`);
                 continue;
               }
@@ -2681,6 +2710,33 @@ function pyprojectDependencies(entries, local = new Set()) {
       const r = typeof v.s === "string" ? requirementString(v.s) : null;
       if (r) out.push({ name: r.name, section, spec: r.spec, decl: r.decl });
     }
+  }
+  // Round 42 (F3): each included group's entries, followed through its own includes, read as entries
+  // of the group that includes it; a group that is not there, a cycle or a chain past 16 is not read.
+  const groupKey = (g) => `dependency-groups.${String(g).toLowerCase().replace(/[-_.]+/g, "-")}`;
+  const own = new Map();
+  for (const d of out) if (typeof d.section === "string" && d.section.startsWith("dependency-groups.")) (own.get(groupKey(d.section.slice(18))) ?? own.set(groupKey(d.section.slice(18)), []).get(groupKey(d.section.slice(18)))).push(d);
+  const declared = new Set(includes.map((i) => groupKey(i.section.slice(18))));
+  for (const { table, keys, value } of includes.length ? entries : []) {
+    const path = [...(table ?? []), ...(keys ?? [])];
+    if (path[0] === "dependency-groups" && path.length === 2) declared.add(groupKey(path[1]));
+    if (path.length === 1 && path[0] === "dependency-groups" && value?.t) for (const k of Object.keys(value.t)) declared.add(groupKey(k));
+  }
+  let work = 0;
+  for (const { section, group } of includes) {
+    const seen = new Set([groupKey(section.slice(18))]);
+    const walk = (g, depth) => {
+      tick();
+      if (++work > 10_000) return refuse("dependency groups that include one another more than this hook reads");
+      const key = groupKey(g);
+      if (!declared.has(key)) return refuse(`${callData(section)} includes the dependency group ${callData(g)}, which this file does not declare`);
+      if (seen.has(key) || depth > 16) return refuse(`${callData(section)} includes dependency groups in a cycle or a chain this hook does not read`);
+      seen.add(key);
+      for (const d of own.get(key) ?? []) out.push({ ...d, section });
+      for (const i of includes) if (groupKey(i.section.slice(18)) === key) walk(i.group, depth + 1);
+      seen.delete(key);
+    };
+    if (section.startsWith("dependency-groups.")) walk(group, 0);
   }
   // M2: a uv or Poetry `url` source by the one URL rule (the name's other entries left out as before).
   const urls = [];
@@ -4544,7 +4600,7 @@ export function pnpmPlainView(text, flowPackages = true) {
  * folders (F5).
  */
 const INERT_MANIFEST_KEYS = Object.freeze({
-  "pyproject.toml": Object.freeze(["tool.poetry.name", "tool.poetry.version", "tool.poetry.description", "tool.poetry.authors", "tool.poetry.maintainers", "tool.poetry.license", "tool.poetry.readme", "tool.poetry.homepage", "tool.poetry.repository", "tool.poetry.documentation", "tool.poetry.keywords", "tool.poetry.classifiers", "tool.poetry.packages", "tool.poetry.include", "tool.poetry.exclude", "tool.poetry.scripts", "tool.poetry.urls", "tool.poetry.package-mode", "tool.poetry.extras", "tool.poetry.group.*.optional", "tool.setuptools.packages", "tool.setuptools.package-dir", "tool.setuptools.py-modules", "tool.setuptools.include-package-data", "tool.setuptools.package-data", "tool.setuptools.exclude-package-data", "tool.setuptools.zip-safe", "tool.setuptools.platforms", "tool.setuptools.license-files", "tool.setuptools.script-files", "tool.hatch.version", "tool.hatch.build.include", "tool.hatch.build.exclude", "tool.hatch.build.packages", "tool.hatch.build.only-include", "tool.hatch.build.sources", "tool.hatch.build.artifacts", "tool.hatch.build.only-packages", "tool.hatch.build.force-include", "tool.hatch.build.reproducible", "tool.hatch.build.skip-excluded-dirs", "tool.hatch.build.ignore-vcs", "tool.hatch.build.directory", "tool.hatch.build.dev-mode-dirs", "tool.hatch.build.core-metadata-version", "tool.hatch.build.shared-data", "tool.hatch.build.shared-scripts", "tool.hatch.build.extra-metadata", "tool.hatch.build.strict-naming", "tool.hatch.build.macos-max-compat", "tool.hatch.build.bypass-selection", "tool.hatch.build.support-legacy", "tool.hatch.build.sbom-files", "tool.hatch.build.targets.*.include", "tool.hatch.build.targets.*.exclude", "tool.hatch.build.targets.*.packages", "tool.hatch.build.targets.*.only-include", "tool.hatch.build.targets.*.sources", "tool.hatch.build.targets.*.artifacts", "tool.hatch.build.targets.*.only-packages", "tool.hatch.build.targets.*.force-include", "tool.hatch.build.targets.*.reproducible", "tool.hatch.build.targets.*.skip-excluded-dirs", "tool.hatch.build.targets.*.ignore-vcs", "tool.hatch.build.targets.*.directory", "tool.hatch.build.targets.*.dev-mode-dirs", "tool.hatch.build.targets.*.core-metadata-version", "tool.hatch.build.targets.*.shared-data", "tool.hatch.build.targets.*.shared-scripts", "tool.hatch.build.targets.*.extra-metadata", "tool.hatch.build.targets.*.strict-naming", "tool.hatch.build.targets.*.macos-max-compat", "tool.hatch.build.targets.*.bypass-selection", "tool.hatch.build.targets.*.support-legacy", "tool.hatch.build.targets.*.sbom-files", "tool.hatch.build.targets.*.versions", "tool.hatch.build.hooks.vcs.version-file", "tool.hatch.build.hooks.vcs.template", "tool.hatch.envs.default.scripts", "tool.pdm.version", "tool.pdm.build.includes", "tool.pdm.build.excludes", "tool.pdm.build.source-includes", "tool.pdm.build.package-dir", "tool.pdm.build.is-purelib", "tool.pdm.build.wheel-data", "tool.pdm.scripts", "tool.flit.module", "tool.flit.sdist", "tool.uv.managed", "tool.uv.default-groups", "tool.uv.cache-dir", "tool.uv.cache-keys", "tool.uv.required-version", "tool.uv.workspace", "tool.uv.conflicts", "tool.uv.python-downloads", "tool.uv.native-tls", "tool.uv.link-mode", "tool.uv.compile-bytecode", "tool.uv.concurrent-downloads", "tool.uv.concurrent-builds", "tool.uv.concurrent-installs"]),
+  "pyproject.toml": Object.freeze(["tool.poetry.name", "tool.poetry.version", "tool.poetry.description", "tool.poetry.authors", "tool.poetry.maintainers", "tool.poetry.license", "tool.poetry.readme", "tool.poetry.homepage", "tool.poetry.repository", "tool.poetry.documentation", "tool.poetry.keywords", "tool.poetry.classifiers", "tool.poetry.packages", "tool.poetry.include", "tool.poetry.exclude", "tool.poetry.scripts", "tool.poetry.urls", "tool.poetry.package-mode", "tool.poetry.extras", "tool.poetry.group.*.optional", "tool.setuptools.packages", "tool.setuptools.package-dir", "tool.setuptools.py-modules", "tool.setuptools.include-package-data", "tool.setuptools.package-data", "tool.setuptools.exclude-package-data", "tool.setuptools.zip-safe", "tool.setuptools.platforms", "tool.setuptools.license-files", "tool.setuptools.script-files", "tool.hatch.version", "tool.hatch.build.include", "tool.hatch.build.exclude", "tool.hatch.build.packages", "tool.hatch.build.only-include", "tool.hatch.build.sources", "tool.hatch.build.artifacts", "tool.hatch.build.only-packages", "tool.hatch.build.force-include", "tool.hatch.build.reproducible", "tool.hatch.build.skip-excluded-dirs", "tool.hatch.build.ignore-vcs", "tool.hatch.build.directory", "tool.hatch.build.dev-mode-dirs", "tool.hatch.build.core-metadata-version", "tool.hatch.build.shared-data", "tool.hatch.build.shared-scripts", "tool.hatch.build.extra-metadata", "tool.hatch.build.strict-naming", "tool.hatch.build.macos-max-compat", "tool.hatch.build.bypass-selection", "tool.hatch.build.support-legacy", "tool.hatch.build.sbom-files", "tool.hatch.build.targets.*.include", "tool.hatch.build.targets.*.exclude", "tool.hatch.build.targets.*.packages", "tool.hatch.build.targets.*.only-include", "tool.hatch.build.targets.*.sources", "tool.hatch.build.targets.*.artifacts", "tool.hatch.build.targets.*.only-packages", "tool.hatch.build.targets.*.force-include", "tool.hatch.build.targets.*.reproducible", "tool.hatch.build.targets.*.skip-excluded-dirs", "tool.hatch.build.targets.*.ignore-vcs", "tool.hatch.build.targets.*.directory", "tool.hatch.build.targets.*.dev-mode-dirs", "tool.hatch.build.targets.*.core-metadata-version", "tool.hatch.build.targets.*.shared-data", "tool.hatch.build.targets.*.shared-scripts", "tool.hatch.build.targets.*.extra-metadata", "tool.hatch.build.targets.*.strict-naming", "tool.hatch.build.targets.*.macos-max-compat", "tool.hatch.build.targets.*.bypass-selection", "tool.hatch.build.targets.*.support-legacy", "tool.hatch.build.targets.*.sbom-files", "tool.hatch.build.targets.*.versions", "tool.hatch.build.hooks.vcs.version-file", "tool.hatch.build.hooks.vcs.template", "tool.hatch.envs.default.scripts", "tool.pdm.version", "tool.pdm.build.includes", "tool.pdm.build.excludes", "tool.pdm.build.source-includes", "tool.pdm.build.package-dir", "tool.pdm.build.is-purelib", "tool.pdm.build.wheel-data", "tool.pdm.scripts", "tool.flit.module", "tool.flit.sdist", "tool.uv.default-groups", "tool.uv.cache-dir", "tool.uv.cache-keys", "tool.uv.required-version", "tool.uv.workspace", "tool.uv.conflicts", "tool.uv.native-tls", "tool.uv.link-mode", "tool.uv.compile-bytecode", "tool.uv.concurrent-downloads", "tool.uv.concurrent-builds", "tool.uv.concurrent-installs"]),
   "package.json": Object.freeze(["pnpm.onlyBuiltDependencies", "pnpm.neverBuiltDependencies", "pnpm.ignoredBuiltDependencies", "pnpm.allowedDeprecatedVersions", "pnpm.peerDependencyRules", "pnpm.updateConfig", "pnpm.requiredScripts", "pnpm.auditConfig"]),
 });
 /**
@@ -4777,6 +4833,16 @@ function resolverSettings(file, text) {
       // Round 41 (F1): the build backend, a setting (the diff lets it through only with a new table).
       if (parts.length === 2 && parts[0] === "build-system" && parts[1] === "build-backend") {
         out.set(`build-system.build-backend = ${tomlFingerprint(value)}`, { how: "backend", where: null });
+        return;
+      }
+      // Round 42 (F4): uv's interpreter download settings are settings, but their default values
+      // (`managed = true`, `python-downloads = "automatic"`) change nothing, so only another value
+      // counts: removing `managed = false` or `python-downloads = "never"` is held as removed.
+      if (parts.length === 3 && parts[0] === "tool" && parts[1] === "uv" && ((parts[2] === "managed" && value.raw === "true") || (parts[2] === "python-downloads" && value.s === "automatic"))) return;
+      // A value that only stops downloads (`managed = false`, `python-downloads = "never"` or
+      // "manual") is held when an edit removes it, not when it adds it (removing it lets uv download).
+      if (parts.length === 3 && parts[0] === "tool" && parts[1] === "uv" && ((parts[2] === "managed" && value.raw === "false") || (parts[2] === "python-downloads" && (value.s === "never" || value.s === "manual")))) {
+        out.set(`${shortSection(text)} = ${value.s !== undefined ? JSON.stringify(value.s) : value.raw}`, { how: "resolver", where: null, removalOnly: true });
         return;
       }
       // Round 39 (A1): default deny over the whole tree, not only the resolvers' namespaces. A path
@@ -5102,7 +5168,7 @@ function wholeFileChangesOf(file, before, after) {
     // Round 41 (F1): a build backend added together with a new [build-system] table goes ahead (its
     // requires are judged); one changed or removed in a table the file had, or added to it, is held.
     const freshBuildSystem = file === "pyproject.toml" && was.buildSystem !== true;
-    const added = [...now.keys()].find((x) => !was.has(x) && !(freshBuildSystem && now.get(x)?.how === "backend"));
+    const added = [...now.keys()].find((x) => !was.has(x) && !(freshBuildSystem && now.get(x)?.how === "backend") && now.get(x)?.removalOnly !== true);
     const removed = added === undefined ? [...was.keys()].find((x) => !now.has(x)) : undefined;
     if (added !== undefined) refuse(...settingDenial(file, added, now.get(added), "adds or changes"));
     else if (removed !== undefined) refuse(...settingDenial(file, removed, was.get(removed), "removes or changes"));
@@ -5173,7 +5239,7 @@ function wholeFileChangesOf(file, before, after) {
   const old = versionsOf(tomlBefore(file, before, after));
   const now = versionsOf(after);
   const changes = diffVersions(old, now, specKey(file));
-  return [...changes, ...shadowedDeclarations(file, old, now, changes)];
+  return [...changes, ...shadowedDeclarations(file, old, now, changes, file === "package.json" ? peersMadeRequired(before, after) : new Set())];
 }
 /**
  * Round 41c: the sections where one declaration of a name can shadow another of the same file, by
@@ -5191,15 +5257,27 @@ const SHADOW_SECTIONS = Object.freeze({ "package.json": Object.freeze([...NPM_PL
  * changes already judge it. A name declared once, then removed, adds nothing; nor does a removed
  * peerDependencies entry.
  */
-function shadowedDeclarations(file, old, now, changes) {
-  const sections = SHADOW_SECTIONS[file];
-  if (!sections) return [];
+/**
+ * Round 42 (F1): the same-file mappings of a name to a release, whatever their target (an override,
+ * a resolution, a replace line, a uv override or constraint): removing or changing one lets the tool
+ * take the declaration it masked (the source oracle: pnpm 10.34.6 moved minimist 1.2.8 to 1.2.5 when
+ * pnpm.overrides went, pnpm-workspace.yaml's overrides beside a catalog entry, go's replace to a
+ * version, uv's override-dependencies). A section on this list or under it (a nested or narrow
+ * override) is a mapping; every other declaration of the name in the file is one it may mask.
+ */
+const MAPPING_SECTIONS = Object.freeze({ "package.json": Object.freeze(["overrides", "resolutions", "pnpm.overrides"]), "pnpm-workspace.yaml": Object.freeze(["overrides"]), "go.mod": Object.freeze(["replace"]), "pyproject.toml": Object.freeze(["tool.uv.override-dependencies", "tool.uv.constraint-dependencies"]) });
+function shadowedDeclarations(file, old, now, changes, also = new Set()) {
+  const sections = SHADOW_SECTIONS[file] ?? [];
+  const maps = MAPPING_SECTIONS[file] ?? [];
+  if (sections.length === 0 && maps.length === 0) return [];
+  const sectionOf = (d) => d.slice(0, d.indexOf("\0"));
+  const mapping = (s) => maps.some((m) => s === m || s.startsWith(`${m}/`) || s.startsWith(`${m}${NARROW}`));
   const decls = (map) => {
     const out = new Map();
     for (const [key, specs] of map) {
-      const [name, rest = ""] = key.split("\0");
-      const section = rest.split(DECL)[0];
-      if (!sections.includes(section)) continue;
+      const at = key.indexOf("\0");
+      const name = at < 0 ? key : key.slice(0, at);
+      const section = at < 0 ? "" : key.slice(at + 1).split(DECL)[0];
       const all = out.get(name) ?? out.set(name, new Set()).get(name);
       for (const spec of specs) all.add(`${section}\0${spec}`);
     }
@@ -5209,19 +5287,23 @@ function shadowedDeclarations(file, old, now, changes) {
   const is = decls(now);
   const judged = new Set(changes.map((c) => `${c.name}\0${c.to}`));
   const out = [];
-  for (const [name, before] of was) {
+  for (const name of new Set([...was.keys(), ...also])) {
     tick();
+    const before = was.get(name) ?? new Set();
     const after = is.get(name);
     if (!after) continue;
     // package.json: the managers choose by section, so only a section that no longer declares the name
     // counts (a version changed in place keeps its section's precedence); go.mod: the higher require
     // line wins, so any version gone counts. A peerDependencies entry removed changes nothing
     // installed while the name stays elsewhere (the other entry was already taken, by npm, pnpm and Bun).
-    const kept = new Set([...after].map((d) => d.slice(0, d.indexOf("\0"))));
-    const gone = (d) => !after.has(d) && !d.startsWith("peerDependencies\0") && (file === "go.mod" || !kept.has(d.slice(0, d.indexOf("\0"))));
-    const lost = new Set([...before].filter(gone).map((d) => d.slice(d.indexOf("\0") + 1)));
-    if (lost.size === 0) continue;
-    for (const d of after) {
+    const kept = new Set([...after].map(sectionOf));
+    const shadowGone = (d) => sections.includes(sectionOf(d)) && !after.has(d) && !d.startsWith("peerDependencies\0") && (file === "go.mod" || !kept.has(sectionOf(d)));
+    const lostShadow = [...before].filter(shadowGone);
+    // Round 42 (F1): a mapping of the name removed or changed, whatever its target.
+    const lostMapping = [...before].filter((d) => mapping(sectionOf(d)) && !after.has(d));
+    const lost = new Set([...lostShadow, ...lostMapping].map((d) => d.slice(d.indexOf("\0") + 1)));
+    const staying = [...after].filter((d) => (lostShadow.length > 0 && sections.includes(sectionOf(d))) || (lostMapping.length > 0 && !mapping(sectionOf(d))) || (also.has(name) && sectionOf(d) === "peerDependencies"));
+    for (const d of staying) {
       const spec = d.slice(d.indexOf("\0") + 1);
       if (lost.has(spec) || judged.has(`${name}\0${spec}`)) continue;
       judged.add(`${name}\0${spec}`);
@@ -5229,6 +5311,27 @@ function shadowedDeclarations(file, old, now, changes) {
     }
   }
   return out;
+}
+/**
+ * Round 42 (F2): the names whose peerDependenciesMeta `optional: true` an edit removes (the key, the
+ * meta entry or the whole field gone, or set to another value) while peerDependencies still declares
+ * them: npm 10.9.2 then installs the peer. Their peerDependencies entries are judged as if added.
+ */
+function peersMadeRequired(before, after) {
+  const read = (t) => {
+    try {
+      const d = JSON.parse(String(t).replace(/^﻿/, ""));
+      return d !== null && typeof d === "object" && !Array.isArray(d) ? d : null;
+    } catch {
+      return null;
+    }
+  };
+  const was = read(before);
+  const now = read(after);
+  const optional = (d, n) => d?.peerDependenciesMeta?.[n]?.optional === true && Object.hasOwn(d.peerDependenciesMeta, n);
+  const peers = now?.peerDependencies;
+  if (!peers || typeof peers !== "object") return new Set();
+  return new Set(Object.keys(peers).filter((n) => optional(was, n) && !optional(now, n)));
 }
 
 
@@ -5644,7 +5747,7 @@ const CONFIG_INERT_KEYS = Object.freeze({
   "pip.ini": Object.freeze(["global.cache-dir", "global.no-color", "global.progress-bar", "global.disable-pip-version-check", "global.timeout", "global.retries", "user.cache-dir"]),
   // Round 40 (Part B): python-preference is not inert here either: "only-managed" made uv download a
   // CPython build (the oracle's [tool.uv] run); held when changed.
-  "uv.toml": Object.freeze(["cache-dir", "cache-keys", "native-tls", "link-mode", "compile-bytecode", "concurrent-downloads", "concurrent-builds", "concurrent-installs", "python-downloads", "managed"]),
+  "uv.toml": Object.freeze(["cache-dir", "cache-keys", "native-tls", "link-mode", "compile-bytecode", "concurrent-downloads", "concurrent-builds", "concurrent-installs"]),
   "poetry.toml": Object.freeze(["virtualenvs.*", "cache-dir", "installer.parallel", "installer.max-workers", "http-basic.*", "pypi-token.*"]),
 });
 /** Round 25b: whether a key of a config file changes no release resolved. */
@@ -9557,7 +9660,7 @@ const NAMED_OPTIONS = {
 const NAMED_TABLES = Object.fromEntries(Object.entries(NAMED_OPTIONS).map(([k, rows]) => [k, optionTable(rows.map((r) => r[0]).join(" "))]));
 export { NAMED_OPTIONS };
 // THE CONTRACT's constants (a1125-w2-hook-contract.test.ts asserts each exists and is exported).
-export { PROMISED_MANIFESTS, GO_INERT_DIRECTIVES, RUNNER_FETCH_FORMS, PATH_NO_PACKAGE, SUBCOMMAND_PATHS, NO_PACKAGE_SUBCOMMANDS, ACCOUNT_TABLES, CREDENTIAL_KEYS, JS_MANAGERS, PNPM_INERT_KEYS, RUNNER_OPTIONS, MANAGER_GLOBAL_OPTIONS, CONFIG_SOURCE_OPTIONS, INDEX_TABLE_KEYS, NPM_OPTIONS, INERT_SETTING, MANAGERS, VERBS, MANIFESTS, MANIFEST_NAME_RULES, UNREAD_MANIFESTS, DATA_SPECS, SINK_SPECS, ADVICE_VERBS, LEDGER_WINDOW_MS, LATEST_WINDOW_MS, READ_BUDGET_MS, WALL_LIMIT_MS, WORKER_ABOVE_CHARS, SELF_LIMIT_MS, MAX_INPUT_CHARS, MAX_PARSE_CHARS, MAX_ACCOUNT_CHARS, MAX_MANIFEST_BYTES, MAX_LEDGER_BYTES, PROJECT_DEPTH, MIN_VERDICT_SERVER, OWN_SOURCE_FORMS, PATH_LAUNCHERS, REQUIREMENTS_DEPTH, REQUIREMENTS_FILES, CONFIG_WRITE_VERBS, INERT_CONFIG_KEYS, FETCH_VERBS, INERT_MANIFEST_KEYS, REQUIREMENTS_INERT_OPTIONS, CARGO_ENTRY_KEYS, CONFIG_FILES, CONFIG_INERT_KEYS, CALL_PIECE_MAX, CMD_SPECIAL, CONFIG_READERS, BUILDS_COMMAND, PY_RESOLVER_TOOLS, PY_INERT_TOOLS, PY_INERT_TOOL_RUN_KEYS, PY_PROJECT_KEYS, PY_BUILD_SYSTEM_KEYS, PY_DYNAMIC_FREE_FIELDS, MEMBER_FOLDER_KEYS, CARGO_TOP_KEYS, NPM_INSTALL_SCRIPTS, PACKAGE_EXTENSION_KEYS, NPM_WORKSPACES_KEYS, PROTOTYPE_KEYS, JS_READ_CONFIGS, SAME_FILE_MAPPINGS, GO_MAPPING_DIRECTIVES, INERT_MEMBER_KEYS, SHADOW_SECTIONS, manifestKind, callData, windowsPath, namesDataSegment };
+export { PROMISED_MANIFESTS, GO_INERT_DIRECTIVES, RUNNER_FETCH_FORMS, PATH_NO_PACKAGE, SUBCOMMAND_PATHS, NO_PACKAGE_SUBCOMMANDS, ACCOUNT_TABLES, CREDENTIAL_KEYS, JS_MANAGERS, PNPM_INERT_KEYS, RUNNER_OPTIONS, MANAGER_GLOBAL_OPTIONS, CONFIG_SOURCE_OPTIONS, INDEX_TABLE_KEYS, NPM_OPTIONS, INERT_SETTING, MANAGERS, VERBS, MANIFESTS, MANIFEST_NAME_RULES, UNREAD_MANIFESTS, DATA_SPECS, SINK_SPECS, ADVICE_VERBS, LEDGER_WINDOW_MS, LATEST_WINDOW_MS, READ_BUDGET_MS, WALL_LIMIT_MS, WORKER_ABOVE_CHARS, SELF_LIMIT_MS, MAX_INPUT_CHARS, MAX_PARSE_CHARS, MAX_ACCOUNT_CHARS, MAX_MANIFEST_BYTES, MAX_LEDGER_BYTES, PROJECT_DEPTH, MIN_VERDICT_SERVER, OWN_SOURCE_FORMS, PATH_LAUNCHERS, REQUIREMENTS_DEPTH, REQUIREMENTS_FILES, CONFIG_WRITE_VERBS, INERT_CONFIG_KEYS, FETCH_VERBS, INERT_MANIFEST_KEYS, REQUIREMENTS_INERT_OPTIONS, CARGO_ENTRY_KEYS, CONFIG_FILES, CONFIG_INERT_KEYS, CALL_PIECE_MAX, CMD_SPECIAL, CONFIG_READERS, BUILDS_COMMAND, PY_RESOLVER_TOOLS, PY_INERT_TOOLS, PY_INERT_TOOL_RUN_KEYS, PY_PROJECT_KEYS, PY_BUILD_SYSTEM_KEYS, PY_DYNAMIC_FREE_FIELDS, MEMBER_FOLDER_KEYS, CARGO_TOP_KEYS, NPM_INSTALL_SCRIPTS, PACKAGE_EXTENSION_KEYS, NPM_WORKSPACES_KEYS, PROTOTYPE_KEYS, JS_READ_CONFIGS, SAME_FILE_MAPPINGS, GO_MAPPING_DIRECTIVES, INERT_MEMBER_KEYS, SHADOW_SECTIONS, MAPPING_SECTIONS, manifestKind, callData, windowsPath, namesDataSegment };
 
 /** Where the manager's own arguments start in `words` (after the program, or after `-m pip`). */
 function managerStart(key, words) {

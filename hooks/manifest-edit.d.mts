@@ -73,6 +73,8 @@ export const MEMBER_FOLDER_KEYS: Readonly<Record<string, readonly string[]>>;
 export const PY_DYNAMIC_FREE_FIELDS: readonly string[];
 /** Round 41c: per manifest kind, the sections where one declaration of a name can shadow another of the same file; a staying one is judged when an edit removes or changes the other. */
 export const SHADOW_SECTIONS: Readonly<Record<string, readonly string[]>>;
+/** Round 42 (F1): per manifest kind, the sections that map a name to a release (overrides, resolutions, replace, uv overrides and constraints); removing or changing one judges the name's staying declarations. */
+export const MAPPING_SECTIONS: Readonly<Record<string, readonly string[]>>;
 /** Round 40 (F3 b): the go.work and go.mod directives an edit may add but not remove or change (use, module). */
 export const GO_MAPPING_DIRECTIVES: readonly string[];
 /** THE CONTRACT's constants (a1125-w2-hook-contract.test.ts). */

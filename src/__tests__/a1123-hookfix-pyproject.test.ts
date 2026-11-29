@@ -76,7 +76,7 @@ describe("dependency declarations are still read", () => {
     ["optional-dependencies", 'dev = ["pytest==8.3.3"]', 'dev = ["pytest==8.3.3", "httpx==0.27.2"]', "httpx", "0.27.2"],
     ["a requirement with a marker and extras", '    "click>=8.1",\n', '    "click>=8.1",\n    "httpx[http2]==0.27.2 ; python_version >= \'3.10\'",\n', "httpx", "0.27.2"],
     ["build-system requires", 'requires = ["hatchling"]', 'requires = ["hatchling==1.25.0"]', "hatchling", "1.25.0"],
-    ["[dependency-groups]", "[build-system]", '[dependency-groups]\nlint = ["ruff==0.7.1", { include-group = "dev" }]\n\n[build-system]', "ruff", "0.7.1"],
+    ["[dependency-groups]", "[build-system]", '[dependency-groups]\ndev = []\nlint = ["ruff==0.7.1", { include-group = "dev" }]\n\n[build-system]', "ruff", "0.7.1"],
     ["[tool.uv] dev-dependencies", "[build-system]", '[tool.uv]\ndev-dependencies = ["ruff==0.7.1"]\n\n[build-system]', "ruff", "0.7.1"],
     // Round 38 (B1): dotted optional-dependencies under [project] beside a [project.optional-dependencies]
     // table is a table declared twice, which tomllib refuses (held now, a1125-w2-hook-round38); the
