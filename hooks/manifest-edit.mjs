@@ -163,7 +163,7 @@
  * a quoted part that holds a dot being one part), is either on INERT_MANIFEST_KEYS (each entry the
  * key path of a subtree no key of which names a package, a version, an index, a source, a path to
  * install from or a plugin to fetch, apart from the entries on INERT_MEMBER_KEYS, which name member
- * folders of a workspace whose own manifests the manager locks and installs as they stand (L1), and,
+ * folders of a workspace (MEMBER_FOLDER_KEYS, L1), and,
  * for the Python manifest, one with which the real build front ends and backends fetched no
  * distribution that they did not fetch without it, other than a requirement the same file declares,
  * in the inertness oracle, bench/hook-diff/inert-oracle.mjs; a requirement array a build front end
@@ -174,14 +174,21 @@
  * is at a public url or explicit by that tool's own key; and a key given twice in one JSON object,
  * TOML table or YAML catalog section is not read (resolverSettings, jsonDuplicateKey) [test:
  * a1125-w2-hook-round25, a1125-w2-hook-round27, a1125-w2-hook-round29, a1125-w2-hook-round38,
- * a1125-w2-hook-round39, a1125-w2-hook-round40]. P3: the tool table of the Python manifest is read by DEFAULT DENY, name by
+ * a1125-w2-hook-round39, a1125-w2-hook-round40, a1125-w2-hook-round41]. P3: the tool table of the Python manifest is read by DEFAULT DENY, name by
  * name: a namespace on PY_RESOLVER_TOOLS is read as the sentence above says, one on PY_INERT_TOOLS
  * is inert apart from its keys on PY_INERT_TOOL_RUN_KEYS (a command or code its tool runs), and any
  * other tool table is held: an edit that adds, changes or removes a key under it, or under a
  * top-level table of that manifest the hook does not read, or a key of its project or build-system
  * table that is not on PY_PROJECT_KEYS or PY_BUILD_SYSTEM_KEYS, is denied as not read, the denial
  * saying that the hook does not read that table and that the user can make the edit
- * (pySettingKind) [test: a1125-w2-hook-round39, a1125-w2-hook-round39-sweep]. P3: in each kind on
+ * (pySettingKind) [test: a1125-w2-hook-round39, a1125-w2-hook-round39-sweep]. P3: the project
+ * table's dynamic key is read as a list of field names, and an edit that adds or removes a name in
+ * it that is not on PY_DYNAMIC_FREE_FIELDS (a name that carries requirements among them), or adds,
+ * changes or removes a dynamic value that is not a list of strings, is denied as not read, as is an
+ * edit that changes or removes the build backend of a build-system table the file already had, or
+ * adds one to it, the denial saying that the build backend will then take the project's
+ * requirements from another file or table this hook does not judge with the edit, and that the user
+ * can make the edit (resolverSettings) [test: a1125-w2-hook-round41]. P3: in each kind on
  * the PROMISED_MANIFESTS list, every place the reader visits where a key, a table, a directive or a
  * value form the hook does not know may stand is either held when an edit adds, changes or removes
  * it, or recorded in the notes' table WHERE AN UNKNOWN THING GOES AHEAD, AND WHY as inert by
@@ -294,7 +301,11 @@
  * the registry unjudged, and a change to a package's own name or version can make another package
  * of the workspace resolve that name from the registry instead of the workspace (holding each such
  * change would hold ordinary version bumps), while a mapping that serves entries of its own file is
- * read as P3 says [test: a1125-w2-hook-round40]. L1: a language version directive in a
+ * read as P3 says [test: a1125-w2-hook-round40]. L1: a key that names member folders of a
+ * workspace, those on MEMBER_FOLDER_KEYS for each promised manifest kind, goes ahead (a directive
+ * on GO_MAPPING_DIRECTIVES where an edit adds it, P3), and the members' own manifests are read by
+ * the tool as they stand, unjudged by this edit [test: a1125-w2-hook-round41,
+ * a1125-w2-hook-round40]. L1: a language version directive in a
  * new Go module file, added to one that had none, or lowered (in the Go command's own order), is not
  * held, so a version above the installed toolchain makes the Go command fetch that toolchain release
  * unjudged (holding it would hold the file a new module starts with, and a lowering asks for no
@@ -555,8 +566,11 @@
  *   a [replace] key in no package ID spec form is held.
  * - [cargo-ignored] INERT BY CONSTRUCTION: a key under [package], [workspace] or [target.<cfg>] that is
  *   no dependency table: cargo reads a fixed schema there and ignores any other key with a warning
- *   (package.metadata is free for other tools, none on the promised list); workspace.members names
- *   local folders whose manifests are examined when an edit changes them (L1 for any other change).
+ *   (package.metadata is free for other tools, none on the promised list). Round 41 (F2, correcting
+ *   this record, which leaned on L1 for workspace.members): workspace.members, default-members and
+ *   exclude name member folders (MEMBER_FOLDER_KEYS) and go ahead; cargo then reads each member's own
+ *   manifest as it stands, unjudged by this edit, which the L1 sentence on member folders states, and
+ *   a member's manifest is examined only when an edit changes it.
  * - [cargo-metadata] INERT BY CONSTRUCTION: [workspace.package], [badges] and [lints]: metadata and
  *   lint levels, naming no release.
  * - [cargo-features] INERT BY CONSTRUCTION: [features]: which optional dependencies and dependency
@@ -575,6 +589,16 @@
  * - Top-level tables: CLOSED (project, build-system, dependency-groups and tool are read; any other is
  *   held); [project]: CLOSED (PY_PROJECT_KEYS); [build-system]: CLOSED (PY_BUILD_SYSTEM_KEYS); a
  *   requirement list is read at its own depth, and a key below that depth is held.
+ * - [project] dynamic: CLOSED (round 41, F1, correcting this table, which took dynamic as inert
+ *   metadata): read as a list of field names; a name off PY_DYNAMIC_FREE_FIELDS (dependencies and
+ *   optional-dependencies among them: the backend then takes the requirements from setup.py,
+ *   setup.cfg, [tool.setuptools.dynamic] or [tool.poetry.dependencies]) is held when added or
+ *   removed, and a value that is not a list of strings is held when added, changed or removed; the
+ *   free names (version, readme and the other metadata fields) go ahead.
+ * - [build-system] build-backend: CLOSED (round 41, F1): goes ahead only when added with a new
+ *   [build-system] table (its requires judged, as every requires change is); changed or removed in a
+ *   table the file had, or added to one, it is held, since another backend reads other tables and
+ *   files for the requirements.
  * - [tool]: CLOSED: a PY_RESOLVER_TOOLS namespace is read (each key judged, on INERT_MANIFEST_KEYS, or
  *   held), a PY_INERT_TOOLS one is inert but for PY_INERT_TOOL_RUN_KEYS, and any other is held; under
  *   the namespaces read, a Poetry dependency's keys (POETRY_ENTRY_KEYS), a uv source's
@@ -645,6 +669,19 @@
  * always exits 0.
  *
  * WHAT GOES AHEAD
+ *
+ * (Round 41.) What review-hook36 found. F1: pyproject.toml's [project] dynamic is read as a list of
+ * field names (PY_DYNAMIC_FREE_FIELDS; `dynamic = ["version"]` goes ahead), and a build backend
+ * changed or removed in an existing [build-system] table is held (the audit table's two records).
+ * F2: the keys that name member folders, of every promised kind, are MEMBER_FOLDER_KEYS, stated in
+ * L1. F3: an Edit or MultiEdit of a configuration file is matched as one of a manifest is: as
+ * written, then with the file's CRLF line ends read as LF (Claude Code matches an edit that way), so
+ * edit matching folds CRLF on both paths; an .npmrc credential key whose registry host carries a
+ * port (`//localhost:4873/:_authToken`) is read as the same key without the port. F4, under the path
+ * limit of P2 (a path the hook cannot place is not read): an 8.3 short name of a manifest
+ * (`PACKAG~1.JSO`) is not resolved for manifest detection, so an edit by that name is not examined,
+ * while the ledger guard does resolve a short name (review-hook36 saw Claude Code's own Edit then
+ * replace the manifest with a file of that short name, so no manifest results).
  *
  * (Round 40.) What review-hook35 found, and the inertness oracle. F1: a key that decodes to
  * `__proto__`, `constructor` or `prototype` (PROTOTYPE_KEYS) at any depth of package.json (the
@@ -4024,7 +4061,12 @@ function declaredVersions(file, text, disk = () => null, place = -1, whole = fal
         for (const { table, keys, value } of entries) {
           const path = [...(table ?? []), ...(keys ?? [])];
           if (path[0] !== "tool" || path[1] !== "setuptools" || path[2] !== "dynamic") continue;
-          const holders = value.t && !value.t.file ? Object.values(value.t).flatMap((v) => (v.t && !v.t.file ? Object.values(v.t) : [v])) : [value];
+          // Round 41 (the precision set): only the two fields that carry requirements name requirements
+          // files; a readme, version or description file is text setuptools copies, not installs.
+          const carries = (k) => k === "dependencies" || k === "optional-dependencies";
+          if (path.length >= 4 && !carries(path[3])) continue;
+          const fields = path.length === 3 && value.t ? { t: Object.fromEntries(Object.entries(value.t).filter(([k]) => carries(k))) } : value;
+          const holders = fields.t && !fields.t.file ? Object.values(fields.t).flatMap((v) => (v.t && !v.t.file ? Object.values(v.t) : [v])) : [value];
           for (const h of holders) {
             const f = h.t?.file ?? (path[path.length - 1] === "file" ? h : null);
             for (const one of f?.a ?? (f ? [f] : [])) if (typeof one.s === "string") includeRequirements(out, { kind: "-r", file: one.s }, manifestFolder, 1, new Set());
@@ -4453,6 +4495,22 @@ const INERT_MANIFEST_KEYS = Object.freeze({
  * ordinary file that starts a uv workspace (two edits of the precision set).
  */
 const INERT_MEMBER_KEYS = Object.freeze(["tool.uv.workspace"]);
+/**
+ * Round 41 (F2): every key, of every promised manifest kind, that names member folders of a
+ * workspace, which go ahead when an edit adds or changes them: the tool then reads each member's own
+ * manifest as it stands on disk, unjudged by this edit (L1), and a member's manifest is examined only
+ * when an edit changes it. INERT_MEMBER_KEYS is the pyproject.toml entry. (review-hook36: npm locked
+ * a member's dependency after `workspaces` was added; the same holds for the others.) A go.work `use`
+ * line goes ahead only where an edit adds it (GO_MAPPING_DIRECTIVES).
+ */
+const MEMBER_FOLDER_KEYS = Object.freeze({
+  "pyproject.toml": INERT_MEMBER_KEYS,
+  "package.json": Object.freeze(["workspaces", "workspaces.packages"]),
+  "pnpm-workspace.yaml": Object.freeze(["packages"]),
+  "Cargo.toml": Object.freeze(["workspace.members", "workspace.default-members", "workspace.exclude"]),
+  // The go.mod kind covers go.work, whose `use` lines name the workspace's module folders.
+  "go.mod": Object.freeze(["use"]),
+});
 /** Round 27 (F7): the keys each tool reads in one of its index tables ([[tool.uv.index]], [[tool.poetry.source]]). */
 const INDEX_TABLE_KEYS = Object.freeze({ "tool.uv.index": Object.freeze(["name", "url", "explicit", "default", "format", "authenticate", "ignore-error-codes", "publish-url", "cache-control"]), "tool.poetry.source": Object.freeze(["name", "url", "priority"]) });
 /**
@@ -4490,14 +4548,30 @@ const PY_INERT_TOOL_RUN_KEYS = Object.freeze(["init-hook", "pre_bump_hooks", "po
 /**
  * Round 39 (Part B): the keys of pyproject.toml's [project] table (PEP 621 and its successors), all
  * read or inert: dependencies and optional-dependencies are judged; requires-python is the runtime's
- * own constraint (L1); dynamic names fields a backend fills from a table the hook reads or holds; the
- * rest is metadata and entry points. Any other [project] key is held when changed.
+ * own constraint (L1); dynamic is read as a list of field names (round 41, F1, correcting this
+ * comment, which called it inert: PY_DYNAMIC_FREE_FIELDS); the rest is metadata and entry points. Any
+ * other [project] key is held when changed.
  */
 const PY_PROJECT_KEYS = Object.freeze(["name", "version", "description", "readme", "requires-python", "license", "license-files", "authors", "maintainers", "keywords", "classifiers", "urls", "scripts", "gui-scripts", "entry-points", "dependencies", "optional-dependencies", "dynamic", "import-names", "import-namespaces"]);
 /**
- * Round 39 (Part B): [build-system]'s keys read or inert: requires is judged, build-backend picks a
- * module among those requirements; backend-path (an in-tree backend: code the front end runs) and
- * any other key are held when changed.
+ * Round 41 (F1): the names [project] dynamic may hold freely: the PY_PROJECT_KEYS metadata fields,
+ * which a backend fills from another place (a version from git or an attribute, a readme from a file)
+ * without installing anything for it. PEP 621 lets a backend fill a dynamic field from anywhere: a
+ * name that carries requirements (dependencies, optional-dependencies) makes setuptools take them
+ * from setup.py, setup.cfg or [tool.setuptools.dynamic], and Poetry from [tool.poetry.dependencies],
+ * a file or table this hook does not judge with the edit (review-hook36: pip and uv installed six
+ * and requests==2.19.0 from setup.py after `dependencies = [..]` became `dynamic = ["dependencies"]`),
+ * so adding or removing such a name, or any name not on this list, is held, and so is a dynamic value
+ * that is not a list of strings. requires-python, the scripts and entry points name no release.
+ */
+const PY_DYNAMIC_FREE_FIELDS = Object.freeze(["version", "description", "readme", "requires-python", "license", "license-files", "authors", "maintainers", "keywords", "classifiers", "urls", "scripts", "gui-scripts", "entry-points", "import-names", "import-namespaces"]);
+/**
+ * Round 39 (Part B): [build-system]'s keys read or inert: requires is judged; backend-path (an
+ * in-tree backend: code the front end runs) and any other key are held when changed. Round 41 (F1):
+ * build-backend goes ahead only where the edit adds it with a new [build-system] table (its requires
+ * judged); changed or removed in a table the file already had, or added to one, it is held, since
+ * another backend takes the project's requirements from other tables and files (setup.py, setup.cfg,
+ * [tool.poetry.dependencies]).
  */
 const PY_BUILD_SYSTEM_KEYS = Object.freeze(["requires", "build-backend"]);
 /** Round 39 (Part B): pdm's script keys that pdm runs itself, at an install, a lock or a build (pre_*, post_*), and `_`, the options every script, these included, runs with. */
@@ -4598,6 +4672,9 @@ function resolverSettings(file, text) {
     // Round 26b (D2): the parsed tree, path by path: inline tables and dotted keys are expanded to
     // their leaves, so a setting reads the same however it is written.
     const all = tomlAssignments(text, []) ?? [];
+    // Round 41 (F1): whether the file has a [build-system] table (a header, a key under it, or a dotted
+    // or inline key of it): a build backend the edit adds with a new one goes ahead (the diff's).
+    out.buildSystem = all.some((e) => (e.table && e.table.length > 0 ? e.table[0] : e.keys?.[0]) === "build-system") ||(all.events ?? []).some((e) => e.header?.[0] === "build-system");
     // An index that cannot serve a public name (explicit, or at a public url) is no resolver change.
     // Round 27 (F7): each tool's own key: uv's `explicit = true` (uv ignores Poetry's `priority`),
     // Poetry's `priority = "explicit"`; a key the tool's table does not know: not harmless.
@@ -4625,6 +4702,20 @@ function resolverSettings(file, text) {
       tick();
       if (value.t) {
         for (const [k, v] of Object.entries(value.t)) emit([...parts, k], `${text}.${tomlKeyText([k])}`, v, instance);
+        return;
+      }
+      // Round 41 (F1): [project] dynamic, read as a list of field names: each name off
+      // PY_DYNAMIC_FREE_FIELDS is a setting of its own (held when added or removed), and a value that
+      // is no list of strings, or a key below it, is one setting the hook does not read.
+      if (parts[0] === "project" && parts[1] === "dynamic") {
+        const names = parts.length === 2 && Array.isArray(value.a) && value.a.every((v) => v !== null && typeof v === "object" && typeof v.s === "string") ? value.a.map((v) => v.s) : null;
+        if (names === null) out.set(`${shortSection(text)} = ${tomlFingerprint(value)}`, { how: "dynamic", where: null });
+        else for (const n of names) if (!PY_DYNAMIC_FREE_FIELDS.includes(n)) out.set(`project.dynamic holds ${JSON.stringify(n)}`, { how: "dynamic", where: n });
+        return;
+      }
+      // Round 41 (F1): the build backend, a setting (the diff lets it through only with a new table).
+      if (parts.length === 2 && parts[0] === "build-system" && parts[1] === "build-backend") {
+        out.set(`build-system.build-backend = ${tomlFingerprint(value)}`, { how: "backend", where: null });
         return;
       }
       // Round 39 (A1): default deny over the whole tree, not only the resolvers' namespaces. A path
@@ -4762,6 +4853,22 @@ function settingDenial(file, setting, kind, how) {
       `No dependency_check verdict releases this edit: this hook does not read that key, so it cannot tell what the package manager or the build does with it. ${user}`,
     ];
   }
+  // Round 41 (F1): [project] dynamic and the build backend.
+  if (kind?.how === "dynamic") {
+    const elsewhere = "the build backend will then take this project's requirements from another file or table (for example setup.py, setup.cfg, [tool.setuptools.dynamic] or [tool.poetry.dependencies]) that this hook does not judge with this edit";
+    if (kind.where === null) return [`${what}, a [project] dynamic value this edit ${how} that this hook does not read as a list of field names`, `No dependency_check verdict releases this edit: a dynamic field may make ${elsewhere}. Write dynamic as a list of field names in quotes. ${user}`];
+    const requirements = kind.where === "dependencies" || kind.where === "optional-dependencies";
+    return [
+      `${what}, a name this edit ${how} in pyproject.toml's [project] dynamic list`,
+      requirements ? `No dependency_check verdict releases this edit: ${elsewhere}. ${user}` : `No dependency_check verdict releases this edit: this hook does not know that field to install nothing when the build backend fills it, and a dynamic field may make ${elsewhere}. ${user}`,
+    ];
+  }
+  if (kind?.how === "backend") {
+    return [
+      `${what}, a build backend this edit ${how} in the [build-system] table pyproject.toml already had`,
+      `No dependency_check verdict releases this edit: another build backend takes this project's requirements from other tables and files (for example setup.py, setup.cfg or [tool.poetry.dependencies]) that this hook does not judge with this edit. ${user}`,
+    ];
+  }
   if (kind?.how === "entry") {
     return [
       `${what}, a key of a dependency entry this edit ${how} that this hook does not read`,
@@ -4885,7 +4992,10 @@ function wholeFileChangesOf(file, before, after) {
   if (after === before || manifestSyntaxError(file, after) === null) {
     const was = resolverSettings(file, tomlBefore(file, before, after));
     const now = resolverSettings(file, after);
-    const added = [...now.keys()].find((x) => !was.has(x));
+    // Round 41 (F1): a build backend added together with a new [build-system] table goes ahead (its
+    // requires are judged); one changed or removed in a table the file had, or added to it, is held.
+    const freshBuildSystem = file === "pyproject.toml" && was.buildSystem !== true;
+    const added = [...now.keys()].find((x) => !was.has(x) && !(freshBuildSystem && now.get(x)?.how === "backend"));
     const removed = added === undefined ? [...was.keys()].find((x) => !now.has(x)) : undefined;
     if (added !== undefined) refuse(...settingDenial(file, added, now.get(added), "adds or changes"));
     else if (removed !== undefined) refuse(...settingDenial(file, removed, was.get(removed), "removes or changes"));
@@ -5369,8 +5479,9 @@ const CONFIG_INERT_KEYS = Object.freeze({
 /** Round 25b: whether a key of a config file changes no release resolved. */
 function configInert(config, key) {
   const k = String(key).toLowerCase();
-  // An npm credential is written per registry: `//host/path/:_authToken`.
-  const bare = config.name === ".npmrc" ? k.replace(/^\/\/[^:]*:/, "") : k;
+  // An npm credential is written per registry: `//host/path/:_authToken`. Round 41 (F3 b): the host
+  // may carry a port (`//localhost:4873/:_authToken`), read as the same form without it.
+  const bare = config.name === ".npmrc" ? k.replace(/^\/\/(?:[^:/]*:\d+(?=\/))?[^:]*:/, "") : k;
   const list = [...(CONFIG_INERT_KEYS[config.name] ?? []), ...(config.name === ".npmrc" ? INERT_CONFIG_KEYS : [])];
   return list.some((x) => {
     if (x.endsWith("*")) {
@@ -9275,7 +9386,7 @@ const NAMED_OPTIONS = {
 const NAMED_TABLES = Object.fromEntries(Object.entries(NAMED_OPTIONS).map(([k, rows]) => [k, optionTable(rows.map((r) => r[0]).join(" "))]));
 export { NAMED_OPTIONS };
 // THE CONTRACT's constants (a1125-w2-hook-contract.test.ts asserts each exists and is exported).
-export { PROMISED_MANIFESTS, GO_INERT_DIRECTIVES, RUNNER_FETCH_FORMS, PATH_NO_PACKAGE, SUBCOMMAND_PATHS, NO_PACKAGE_SUBCOMMANDS, ACCOUNT_TABLES, CREDENTIAL_KEYS, JS_MANAGERS, PNPM_INERT_KEYS, RUNNER_OPTIONS, MANAGER_GLOBAL_OPTIONS, CONFIG_SOURCE_OPTIONS, INDEX_TABLE_KEYS, NPM_OPTIONS, INERT_SETTING, MANAGERS, VERBS, MANIFESTS, MANIFEST_NAME_RULES, UNREAD_MANIFESTS, DATA_SPECS, SINK_SPECS, ADVICE_VERBS, LEDGER_WINDOW_MS, LATEST_WINDOW_MS, READ_BUDGET_MS, WALL_LIMIT_MS, WORKER_ABOVE_CHARS, SELF_LIMIT_MS, MAX_INPUT_CHARS, MAX_PARSE_CHARS, MAX_ACCOUNT_CHARS, MAX_MANIFEST_BYTES, MAX_LEDGER_BYTES, PROJECT_DEPTH, MIN_VERDICT_SERVER, OWN_SOURCE_FORMS, PATH_LAUNCHERS, REQUIREMENTS_DEPTH, REQUIREMENTS_FILES, CONFIG_WRITE_VERBS, INERT_CONFIG_KEYS, FETCH_VERBS, INERT_MANIFEST_KEYS, REQUIREMENTS_INERT_OPTIONS, CARGO_ENTRY_KEYS, CONFIG_FILES, CONFIG_INERT_KEYS, CALL_PIECE_MAX, CMD_SPECIAL, CONFIG_READERS, BUILDS_COMMAND, PY_RESOLVER_TOOLS, PY_INERT_TOOLS, PY_INERT_TOOL_RUN_KEYS, PY_PROJECT_KEYS, PY_BUILD_SYSTEM_KEYS, CARGO_TOP_KEYS, NPM_INSTALL_SCRIPTS, PACKAGE_EXTENSION_KEYS, NPM_WORKSPACES_KEYS, PROTOTYPE_KEYS, JS_READ_CONFIGS, SAME_FILE_MAPPINGS, GO_MAPPING_DIRECTIVES, INERT_MEMBER_KEYS, manifestKind, callData, windowsPath, namesDataSegment };
+export { PROMISED_MANIFESTS, GO_INERT_DIRECTIVES, RUNNER_FETCH_FORMS, PATH_NO_PACKAGE, SUBCOMMAND_PATHS, NO_PACKAGE_SUBCOMMANDS, ACCOUNT_TABLES, CREDENTIAL_KEYS, JS_MANAGERS, PNPM_INERT_KEYS, RUNNER_OPTIONS, MANAGER_GLOBAL_OPTIONS, CONFIG_SOURCE_OPTIONS, INDEX_TABLE_KEYS, NPM_OPTIONS, INERT_SETTING, MANAGERS, VERBS, MANIFESTS, MANIFEST_NAME_RULES, UNREAD_MANIFESTS, DATA_SPECS, SINK_SPECS, ADVICE_VERBS, LEDGER_WINDOW_MS, LATEST_WINDOW_MS, READ_BUDGET_MS, WALL_LIMIT_MS, WORKER_ABOVE_CHARS, SELF_LIMIT_MS, MAX_INPUT_CHARS, MAX_PARSE_CHARS, MAX_ACCOUNT_CHARS, MAX_MANIFEST_BYTES, MAX_LEDGER_BYTES, PROJECT_DEPTH, MIN_VERDICT_SERVER, OWN_SOURCE_FORMS, PATH_LAUNCHERS, REQUIREMENTS_DEPTH, REQUIREMENTS_FILES, CONFIG_WRITE_VERBS, INERT_CONFIG_KEYS, FETCH_VERBS, INERT_MANIFEST_KEYS, REQUIREMENTS_INERT_OPTIONS, CARGO_ENTRY_KEYS, CONFIG_FILES, CONFIG_INERT_KEYS, CALL_PIECE_MAX, CMD_SPECIAL, CONFIG_READERS, BUILDS_COMMAND, PY_RESOLVER_TOOLS, PY_INERT_TOOLS, PY_INERT_TOOL_RUN_KEYS, PY_PROJECT_KEYS, PY_BUILD_SYSTEM_KEYS, PY_DYNAMIC_FREE_FIELDS, MEMBER_FOLDER_KEYS, CARGO_TOP_KEYS, NPM_INSTALL_SCRIPTS, PACKAGE_EXTENSION_KEYS, NPM_WORKSPACES_KEYS, PROTOTYPE_KEYS, JS_READ_CONFIGS, SAME_FILE_MAPPINGS, GO_MAPPING_DIRECTIVES, INERT_MEMBER_KEYS, manifestKind, callData, windowsPath, namesDataSegment };
 
 /** Where the manager's own arguments start in `words` (after the program, or after `-m pip`). */
 function managerStart(key, words) {
@@ -10867,15 +10978,25 @@ function introducedBy(input) {
     const target = editTarget(toolInput.file_path);
     const disk = target === null || target.absent ? null : target.text;
     let after = null;
+    let before = toolName === "Write" ? (disk ?? "") : disk;
     if (toolName === "Write") after = typeof toolInput.content === "string" && target !== null ? toolInput.content : null;
     else if (disk !== null) {
       // Round 37 (item 5): an edit not read in its shape makes the file not read (after stays null).
       const edits = editsOf(toolName, toolInput);
-      after = edits ? disk : null;
-      for (const e of edits ?? []) after = after === null ? null : (applyEdit(after, e.old_string, e.new_string, e.replace_all) ?? applyEdit(foldQuotes(after), foldQuotes(e.old_string), foldQuotes(e.new_string), e.replace_all));
+      // Round 41 (F3 a): matched as a manifest edit is, the file as written first and then with its
+      // line ends read as "\n" (Claude Code matches an edit that way), and compared with that text.
+      for (const base of edits ? new Set([disk, disk.replace(/\r\n/g, "\n")]) : []) {
+        let text = base;
+        for (const e of edits) text = text === null ? null : (applyEdit(text, e.old_string, e.new_string, e.replace_all) ?? applyEdit(foldQuotes(text), foldQuotes(e.old_string), foldQuotes(e.new_string), e.replace_all));
+        if (text !== null) {
+          before = base;
+          after = text;
+          break;
+        }
+      }
     }
     if (after === null) refuse(`${callData(manifestBaseName(toolInput.file_path))}, a configuration file the hook could not read at that path with this edit applied`, CONFIG_REMEDY);
-    else configFileChange(config, toolName === "Write" ? (disk ?? "") : disk, after);
+    else configFileChange(config, before, after);
     return { what: "edit", changes: [] };
   }
   // Round 16 (J7): pnpm reads package.yaml and package.json5 as a project's manifest; this hook does not.

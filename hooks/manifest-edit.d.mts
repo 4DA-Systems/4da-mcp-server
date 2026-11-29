@@ -67,6 +67,10 @@ export const JS_READ_CONFIGS: readonly string[];
 export const SAME_FILE_MAPPINGS: ReadonlyArray<readonly [string, string, string]>;
 /** Round 40 (F5): the INERT_MANIFEST_KEYS entries that name member folders of a workspace (stated in the contract). */
 export const INERT_MEMBER_KEYS: readonly string[];
+/** Round 41 (F2): per promised manifest kind, the keys that name member folders of a workspace; they go ahead, the members' own manifests read by the tool as they stand (L1). */
+export const MEMBER_FOLDER_KEYS: Readonly<Record<string, readonly string[]>>;
+/** Round 41 (F1): the names [project] dynamic may hold freely; any other name added or removed, and a value that is not a list of strings, is held. */
+export const PY_DYNAMIC_FREE_FIELDS: readonly string[];
 /** Round 40 (F3 b): the go.work and go.mod directives an edit may add but not remove or change (use, module). */
 export const GO_MAPPING_DIRECTIVES: readonly string[];
 /** THE CONTRACT's constants (a1125-w2-hook-contract.test.ts). */

@@ -103,7 +103,9 @@ describe("A1: a [tool] table the hook does not read is held, by default deny", (
   });
   it("build-backend alone, and project metadata, go ahead", () => {
     const f = s.file("pyproject.toml", SKB);
-    expect(s.write(f, SKB.replace('"scikit_build_core.build"', '"scikit_build_core.setuptools.build_meta"')).decision).toBe("allow");
+    // Round 41 (F1): a build backend changed in an existing [build-system] table is held (another
+    // backend reads other tables and files for the requirements; a1125-w2-hook-round41).
+    expect(s.write(f, SKB.replace('"scikit_build_core.build"', '"scikit_build_core.setuptools.build_meta"')).decision).toBe("deny");
     expect(s.write(f, `${SKB}description = "x"\nkeywords = ["a"]\n\n[project.urls]\nHome = "https://example.com"\n`).decision).toBe("allow");
   });
   it("rye and pixi: their dependency arrays are judged as before; their other keys are held", () => {
