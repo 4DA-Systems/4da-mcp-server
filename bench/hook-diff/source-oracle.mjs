@@ -154,7 +154,7 @@ export function matrix() {
  * text, which the round 41 test checks.
  */
 export const LIMITS = Object.freeze({
-  old: "a backend release older than the newest that keeps requirements another file gives",
+  old: "an older backend release that keeps the requirements another file gives",
   "build-system added": "a build-system table added to a file that had none goes ahead",
   member: "a member folder taken off such a key can make another member that names that member's package by a plain range resolve it from the registry",
 });
