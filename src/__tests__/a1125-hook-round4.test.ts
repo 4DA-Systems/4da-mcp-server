@@ -111,7 +111,9 @@ describe("the brace denial's wording, followed for each shape, makes the file re
     ["a brace glob", `${H}publicHoistPattern:\n  - '*{eslint,prettier}*'\ncatalog:\n  lodash: ^4.17.21\n`, `${H}publicHoistPattern:\n  - '*eslint*'\n  - '*prettier*'\ncatalog:\n  lodash: ^4.17.21\n`],
     ["a brace glob in packages", `packages:\n  - 'packages/{a,b}'\ncatalog:\n  lodash: ^4.17.21\n`, `packages:\n  - 'packages/a'\n  - 'packages/b'\ncatalog:\n  lodash: ^4.17.21\n`],
     ["a quoted brace", `${H}settings:\n  x: '}'\ncatalog:\n  lodash: ^4.17.21\n`, `${H}catalog:\n  lodash: ^4.17.21\n`],
-    ["a block scalar", `${H}notes: |\n  { see }\ncatalog:\n  lodash: ^4.17.21\n`, `${H}catalog:\n  lodash: ^4.17.21\n`],
+    // Round 39 (Part B): removing a top-level key the hook does not read (`notes`) is held as a change
+    // under it, so the block scalar stands under a key on PNPM_INERT_KEYS, which the rewrite may drop.
+    ["a block scalar", `${H}publicHoistPattern: |\n  { see }\ncatalog:\n  lodash: ^4.17.21\n`, `${H}catalog:\n  lodash: ^4.17.21\n`],
     ["a trailing comment", `${H}catalog: # see {issue}\n  lodash: ^4.17.21\n`, `${H}# see {issue}\ncatalog:\n  lodash: ^4.17.21\n`],
   ])("%s", (label, braced, readable) => {
     s.ledger([AVOID]);

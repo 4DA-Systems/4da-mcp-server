@@ -205,12 +205,18 @@ describe("F1: a conditional own source leaves the registry reading judged", () =
     "[tool.uv.sources]\nrequests = { path = \"./r\", marker = \"sys_platform == 'linux'\" }\n",
     '[project.optional-dependencies]\ncpu = []\n[tool.uv.sources]\nrequests = { git = "https://github.com/psf/requests", extra = "cpu" }\n',
     '[tool.uv.sources]\nrequests = { path = "./r", group = "dev" }\n',
-    '[tool.uv.sources]\nrequests = { path = "./r", python = ">=3.12" }\n',
     "[tool.uv.sources]\nrequests = [ { path = \"./r\", marker = \"sys_platform == 'linux'\" }, { path = \"./r2\", marker = \"sys_platform == 'darwin'\" } ]\n",
     "[tool.uv.sources.requests]\npath = \"./r\"\nmarker = \"sys_platform == 'linux'\"\n",
     "[tool.uv.sources]\nrequests = { workspace = false }\n",
   ])("%j: judged", (tables) => {
     expect(s.write(join(s.project, "pyproject.toml"), P(tables)).text).toContain("answered avoid");
+  });
+  // Round 39 (Part B): uv documents no `python` key for a source (uv 0.6.8: "unknown field `python`"),
+  // so the entry is held as one whose key the hook does not read (UV_SOURCE_KEYS), not judged.
+  it("a uv source with a python key: held as not read", () => {
+    const r = s.write(join(s.project, "pyproject.toml"), P('[tool.uv.sources]\nrequests = { path = "./r", python = ">=3.12" }\n'));
+    expect(r.decision).toBe("deny");
+    expect(r.text).toContain("a key of a dependency entry");
   });
   it.each(['[tool.uv.sources]\nrequests = { path = "./r" }\n', '[tool.uv.sources]\nrequests = { workspace = true }\n', '[tool.uv.sources.requests]\ngit = "https://github.com/psf/requests"\n'])("%j: the project's own, but an avoid on record still denies (round 31, K1)", (tables) => {
     expect(s.write(join(s.project, "pyproject.toml"), P(tables)).text).toContain("answered avoid");

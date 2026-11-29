@@ -221,7 +221,8 @@ describe("F5: a Go language version in a new file, or added where none was, is a
     const g2 = s.file("sub/go.mod", "module example.test/p\n\ngo 1.21\n");
     expect(s.write(g2, "module example.test/p\n\ngo 1.26.1\n").decision).toBe("deny");
     expect(s.write(g2, "module example.test/p\n\ngo 1.21\n\ntoolchain go1.26.1\n").decision).toBe("deny");
-    expect(SOURCE).toMatch(/L1: a language version directive in a\s+\* new Go module file, or added to one that had none, is not held/);
+    // Round 39 (A4): the limit names a lowered go line too (compared in the go command's own order).
+    expect(SOURCE).toMatch(/L1: a language version directive in a\s+\* new Go module file, added to one that had none, or lowered \(in the Go command's own order\), is not\s+\* held/);
   });
 });
 

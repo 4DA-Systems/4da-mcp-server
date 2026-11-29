@@ -39,6 +39,26 @@ export function configView(name: string, text: string): Record<string, string> |
 export function npmView(text: string): Array<{ section: string; name: string; raw: string }> | null;
 /** Round 38 (B4): what the hook reads in a whole go.mod or go.work text, or null when it holds it. */
 export function goView(text: string): { requires: Array<{ name: string; spec: string; kind: string }>; local: Array<{ name: string; version: string | null }>; runtime: string[]; unread: string[] } | null;
+/** Round 39 (A4): go/version.Compare's sign for two go versions (no go prefix), or null when either does not parse. */
+export function goVersionCompare(a: string, b: string): -1 | 0 | 1 | null;
+/** Round 39 (A1): the [tool] namespaces the hook reads (their keys judged, inert or held). */
+export const PY_RESOLVER_TOOLS: readonly string[];
+/** Round 39 (A1): the [tool] namespaces of tools that never install, fetch or run anything an installer or build front end acts on. */
+export const PY_INERT_TOOLS: readonly string[];
+/** Round 39 (A1): the keys under a PY_INERT_TOOLS namespace whose value is a command or code its tool runs (held). */
+export const PY_INERT_TOOL_RUN_KEYS: readonly string[];
+/** Round 39 (Part B): the [project] keys read or inert; any other is held. */
+export const PY_PROJECT_KEYS: readonly string[];
+/** Round 39 (Part B): the [build-system] keys read or inert; any other is held. */
+export const PY_BUILD_SYSTEM_KEYS: readonly string[];
+/** Round 39 (Part B): the top-level keys of Cargo's manifest schema; any other is held. */
+export const CARGO_TOP_KEYS: readonly string[];
+/** Round 39 (Part B): the package.json scripts a manager runs at an install of the project (held). */
+export const NPM_INSTALL_SCRIPTS: readonly string[];
+/** Round 39 (Part B): the keys pnpm and Yarn read in a packageExtensions entry. */
+export const PACKAGE_EXTENSION_KEYS: readonly string[];
+/** Round 39 (Part B): the keys of an object workspaces field the managers read. */
+export const NPM_WORKSPACES_KEYS: readonly string[];
 /** THE CONTRACT's constants (a1125-w2-hook-contract.test.ts). */
 export const MANAGERS: readonly string[];
 export const VERBS: Readonly<Record<string, readonly string[]>>;
