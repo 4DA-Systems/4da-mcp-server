@@ -207,7 +207,10 @@ describe("R8-2: misc", () => {
     s.file("req.txt", "");
     const command = `pip install ${"-r req.txt ".repeat(190_000)}`;
     const r = timedWithin(s.home, { hook_event_name: "PreToolUse", tool_name: "Bash", cwd: s.project, tool_input: { command } }, 3000);
-    expect(r.decision, r.text).toBe("allow");
+    // Read whole it goes ahead. On a loaded machine the read can pass the hook's wall-clock budget: the call is then held by the
+    // failure rule with the budget's own words (seen on a CI runner under the contract job), which is not an error of the hook's own.
+    if (r.decision === "deny") expect(r.text).toContain("reading it did not finish inside the hook's time budget");
+    else expect(r.decision, r.text).toBe("allow");
   });
 
   it("an over-size line with a hit is held; one past 2 MB is never read", () => {
