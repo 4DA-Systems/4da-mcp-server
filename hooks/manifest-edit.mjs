@@ -59,12 +59,13 @@
  * MultiEdit whose edits are not a list of such steps, included [test: a1125-w2-hook-round17,
  * a1125-w2-hook-round23, a1125-w2-hook-round37]. P2: the file an examined
  * edit makes is read with the hook's strict reading of its kind (JSON for the JavaScript manifest,
- * with no comment, trailing comma or single quote that a manager may accept; TOML, its escapes and
- * multi-line strings decoded; the Go module grammar), a reading at least as strict as the kind's
- * own for the forms the notes list, and an edit whose file that reading does not accept is denied
- * as not read, whatever the file was before (manifestSyntaxError); a file before the edit that is
- * not strict JSON is read leniently, only for what it declared [test: a1125-w2-hook-round28,
- * a1125-w2-hook-round29].
+ * with no comment, trailing comma or single quote that a manager may accept; TOML as Python's
+ * tomllib reads it, tomlDocument, with the hook's own reader of it held to give the same tree leaf
+ * by leaf, tomlCheck; the Go module grammar), a reading at least as strict as the kind's own for
+ * the forms the notes list, and an edit whose file that reading does not accept is denied as not
+ * read, whatever the file was before (manifestSyntaxError); a file before the edit that is not
+ * strict JSON is read leniently, only for what it declared, and one that is not such TOML declared
+ * nothing [test: a1125-w2-hook-round28, a1125-w2-hook-round29, a1125-w2-hook-round38].
  *
  * P3 (verdicts): for each release an examined call names in a form the hook reads, the call is
  * denied unless the ledger holds a proceed or review answer that counts for that reading, or a
@@ -101,13 +102,16 @@
  * python key, a path key, a patch or replace entry, or a uv source), so an entry moved into another
  * section, or whose declaration changed in any way, is judged there as if added, and an entry its
  * section already held unchanged is not judged again (diffVersions) [test: a1125-w2-hook-round23,
- * a1125-w2-hook-round18, a1123-guard-hook, a1125-w2-hook-round37]. P3: an edit that adds or
- * changes the toolchain directive of a Go module file, or raises its language version directive,
- * makes the Go command fetch that toolchain release, and is denied as not read (wholeFileChanges);
- * each other directive line of a Go module or workspace file, on one line or in a block, is read
- * (its requirements and replacements) or has its keyword on GO_INERT_DIRECTIVES, and an edit that
- * adds, changes or removes any other directive line is denied as not read, the denial naming the
- * directive (goDirectiveChange) [test: a1125-w2-hook-round35, a1125-w2-hook-round37]. P3: a
+ * a1125-w2-hook-round18, a1123-guard-hook, a1125-w2-hook-round37, a1125-w2-hook-round38]. P3: an
+ * edit that adds or
+ * changes the toolchain directive of a Go module file, or raises its language version directive
+ * above the version that directive held in the file before the edit, is denied as not read, since
+ * the Go command fetches that toolchain release (wholeFileChanges; a language version in a new file,
+ * or added where the file had none, is a limit, L1); each other directive line of a Go module or
+ * workspace file, on one line or in a block, is read (its requirements and replacements) or has its
+ * keyword on GO_INERT_DIRECTIVES, and an edit that adds, changes or removes any other directive line
+ * is denied as not read, the denial naming the directive (goDirectiveChange) [test:
+ * a1125-w2-hook-round35, a1125-w2-hook-round37, a1125-w2-hook-round38]. P3: a
  * release the call takes from a source the hook reads as the
  * project's own, for example a local path, git, or a host private by its shape, is not judged
  * (sourceVerdict, urlDependency) [test: a1125-w2-hook-round18, a1125-w2-hook-round19,
@@ -124,23 +128,29 @@
  * by its registry reading, and an avoid or wait answer that counts for that reading denies the
  * call, while with a proceed or review answer, or none, it stays the project's own [test:
  * a1125-w2-hook-round31, a1125-w2-hook-round28, a1125-w2-hook-round27, a1125-w2-hook-round26b,
- * a1123-hookfix-local-sources]. P3: in a manifest whose kind is on the PROMISED_MANIFESTS list, a
+ * a1123-hookfix-local-sources, a1125-w2-hook-round38]. P3: in a manifest whose kind is on the PROMISED_MANIFESTS list, a
  * dependency value is judged when it is a registry spec in its ecosystem's grammar or a form that
  * wraps one (for example a Yarn alias or patch of a registry release), is the project's own when it
  * is one of the forms on the OWN_SOURCE_FORMS list or the like forms of the other manifest kinds,
  * and is otherwise denied as not read, a value that is not a string in a dependency position
- * included [test: a1125-w2-hook-round24, a1125-w2-hook-round25, a1125-w2-hook-forms]. P3: in a
+ * included [test: a1125-w2-hook-round24, a1125-w2-hook-round25, a1125-w2-hook-forms,
+ * a1125-w2-hook-round38]. P3: in a
  * manifest whose kind is on the PROMISED_MANIFESTS list, each setting a resolver reads that is no
  * dependency value (for example every key under the poetry, uv, pdm, hatch, flit and setuptools
  * tables of pyproject.toml, the pnpm key and patchedDependencies of package.json, and the keys of a
  * Cargo dependency entry, and every top-level key of pnpm-workspace.yaml), compared on the parsed
  * tree leaf by leaf however it is written (a key escaped or quoted is the key it decodes to: no
- * reader tests the raw text for a key before parsing), is either on INERT_MANIFEST_KEYS,
- * CARGO_ENTRY_KEYS or PNPM_INERT_KEYS, or, when an edit adds or changes it, denied as not read, an
+ * reader tests the raw text for a key before parsing; a key path is the list of its decoded parts,
+ * a quoted part that holds a dot being one part), is either on INERT_MANIFEST_KEYS (each entry the
+ * key path of a subtree no key of which names a package, a version, an index, a source, a path to
+ * install from or a plugin to fetch; a requirement array a build front end installs, for example a
+ * build target's dependencies, is a dependency value and judged), CARGO_ENTRY_KEYS or
+ * PNPM_INERT_KEYS, or, when an edit adds or changes it, denied as not read, an
  * index table being no change only when each of its keys is on INDEX_TABLE_KEYS for its tool and it
  * is at a public url or explicit by that tool's own key; and a key given twice in one JSON object,
  * TOML table or YAML catalog section is not read (resolverSettings, jsonDuplicateKey) [test:
- * a1125-w2-hook-round25, a1125-w2-hook-round27, a1125-w2-hook-round29]. P3: an edit of a file on
+ * a1125-w2-hook-round25, a1125-w2-hook-round27, a1125-w2-hook-round29, a1125-w2-hook-round38]. P3:
+ * an edit of a file on
  * the CONFIG_FILES list is read from the file it makes with a strict reader of its format, a line
  * the reader cannot classify with certainty making the file one it cannot read (configKeys: the
  * notes list each format's lines), and compared key by key with the file on disk, and it is denied
@@ -237,7 +247,10 @@
  * project, the runtime's own constraints, the release the latest tag names when it is not the
  * highest, a copy the manager finds installed, and a release published after the verdict was
  * recorded or after the server last read the registry's version list, which it keeps for up to an
- * hour [test: a1125-w2-hook-round10, a1125-w2-hook-round19]. L1: vulnerability_scan reads the
+ * hour [test: a1125-w2-hook-round10, a1125-w2-hook-round19]. L1: a language version directive in a
+ * new Go module file, or added to one that had none, is not held, so a version above the installed
+ * toolchain makes the Go command fetch that toolchain release unjudged (holding it would hold the
+ * file a new module starts with) [test: a1125-w2-hook-round38]. L1: vulnerability_scan reads the
  * releases actually installed, and the advice line (L3) says to run it [test:
  * a1125-w2-hook-round16]. L1: a command that installs from the manifests and lockfiles as they are
  * (for example a build, a sync, a fetch or a clean install) installs what they say, so a manifest
@@ -500,12 +513,17 @@
  * else, no leading blank: Yarn 1's parser reads further pairs on a line, a colon form and indented
  * nested blocks, none of which is read. .yarnrc.yml: the plain-line grammar of pnpm-workspace.yaml (no anchor, alias, tag, flow
  * collection or second document), indentation by spaces only, an indented line only under a `key:`
- * line with no value. TOML config files and the TOML manifests: the strict walk (tomlValid): every
- * line a [table] or [[table]] header, a key = value, a comment or blank; a value a string (basic
- * strings' escapes and multi-line strings decoded), a number with at most one dot, true or false,
- * a date and time (a space between them allowed), an array with commas, or an inline table; the
- * forms it does not refuse that TOML does: a key used as a table and as a value, and a number's
- * own grammar (`1__2`, a leading zero). package.json: JSON.parse, an object at the top, keys
+ * line with no value. TOML config files and the TOML manifests (round 38, B1, F6, correcting this
+ * note's list of forms the strict walk did not refuse): read as Python's tomllib reads them
+ * (tomlDocument, a rule-by-rule port of Lib/tomllib), so a key used as a table and as a value, a
+ * table given after an array of tables of its name or the reverse, a number outside TOML's own
+ * grammar (`1__2`, a leading zero), a control character in a string or a comment, and every other
+ * form tomllib refuses are refused; and the hook's own assignment reader, which every TOML reader of
+ * this file walks, must give the same tree leaf by leaf (tomlCheck), or the text is held as one it
+ * reads differently from a TOML parser (a file before an edit that fails either declared nothing);
+ * a byte order mark is read away in a Cargo.toml and a configuration file only (cargo reads one,
+ * tomllib does not); bench/hook-diff replays tomllib's answers for 20,000 generated documents.
+ * package.json: JSON.parse, an object at the top, keys
  * decoded before they are compared (jsonDuplicateKey too); a file before the edit that is not
  * strict JSON is read with its comments and trailing commas taken out, for what it declared. go.mod
  * and go.work: each line a known directive with its arguments, a block opened with `(` (with or
@@ -518,7 +536,11 @@
  * (Round 25.) What changes where or which release resolves is read, not skipped. The inert lists, in
  * words: requirements option lines that change nothing are a --hash continuation and -e of the
  * project's own source (-r and -c are followed and read); pyproject.toml's [tool.uv] keys that change
- * nothing are managed, package, default-groups, the cache and concurrency settings, required-version,
+ * nothing are managed, package, default-groups (round 38, correcting "changes nothing": it chooses
+ * which of the [dependency-groups] uv sync installs; it stays on the list because every requirement
+ * a group holds is judged when the group is added or changed, so the choice installs nothing a judged
+ * declaration did not name, and a group declared before the ledger window is L1's manifest as it is),
+ * the cache and concurrency settings, required-version,
  * workspace, conflicts, the Python download settings, native-tls, link-mode and compile-bytecode, and an
  * index at a public url or explicit by its own tool's key (uv: explicit = true without default = true;
  * Poetry: priority = "explicit"), when every key of the index table is one its tool reads there
@@ -635,8 +657,10 @@
  * exclusions only, `!=1.0`, `*, !=1.0` ...) are latest too; a
  * Cargo version string it cannot read is kept as written, so a changed one is judged as that version.
  * package.yaml and package.json5, manifests pnpm reads, are held ("write it as package.json"). pnpm-workspace.yaml is read only when every line of the file
- * is plain (a `key:` header, a `- 'entry'` item, or `key: value` with a plain or simply quoted
- * value; round 37: also a top-level `packages:` line whose value is a flow list of quoted strings,
+ * is plain (a `key:` header, a `- 'entry'` item, or `key: value` with a plain value or a quoted one;
+ * round 38, F3, correcting "simply quoted": a quoted scalar, value or key, is plain only when its quote
+ * character does not occur inside it at all, so YAML's `''` escape is not read, a double-quoted one
+ * only with no backslash inside, and only blanks or a ` #` comment may follow the closing quote; round 37: also a top-level `packages:` line whose value is a flow list of quoted strings,
  * `packages: []` or `packages: ['pk/*', "apps/*"]`, no quote or backslash inside an item, no trailing
  * comma), and a change under a top-level key that is neither read (catalog, catalogs, overrides,
  * packageExtensions, configDependencies) nor on PNPM_INERT_KEYS (settings known to put no registry
@@ -714,7 +738,7 @@
  *   cd` it follows (Git Bash's /c/x and /cygdrive/c/x read as C:/x; in PowerShell `\` is a
  *   separator on every platform), or the install's one directory option.
  * - An edit it cannot read: a NotebookEdit whose path names a manifest ("change it with Edit or
- *   Write"), a pnpm-workspace.yaml line that is not plain ("rewrite as plain `name: version` lines"), a TOML escape or multi-line string in a dependency, anything past a bound.
+ *   Write"), a pnpm-workspace.yaml line that is not plain ("rewrite as plain `name: version` lines"), a TOML text that tomllib's reading refuses or the hook's reader reads differently (round 38), anything past a bound.
  * - Past the time budget (2 s of reading; a payload over 8 KB also under a 5 s wall clock), or when
  *   anything goes wrong (an error of its own, a worker that stops, a payload that does not parse, a
  *   payload over 8 MB that is not JSON, or one over 64 MB, neither of which is read whole),
@@ -1069,6 +1093,12 @@ function tomlString(text, i, q, triple) {
         while (text[j + 3 + extra] === q && extra < 2) extra++;
         return { value: value + q.repeat(extra), end: j + 3 + extra };
       }
+      // Round 38 (B1): a CRLF inside a multi-line string is read as LF, as TOML readers normalise it.
+      if (text[j] === "\r" && text[j + 1] === "\n") {
+        value += "\n";
+        j += 2;
+        continue;
+      }
       if (q === '"' && text[j] === "\\") {
         // A line-ending backslash: the newline and the blanks after it are dropped.
         const rest = /^\\[ \t]*\r?\n[ \t\r\n]*/.exec(text.slice(j, j + 4096));
@@ -1168,6 +1198,12 @@ function tomlAssignmentsOf(text, start) {
   let table = start;
   const tomlSeen = new Map();
   const headers = new Set();
+  // Round 38 (B1): the headers and assignments in the order they stand (tomlAssignmentTree), and
+  // whether any line was not read as a header or an assignment.
+  const events = [];
+  let stray = false;
+  Object.defineProperty(out, "events", { value: events });
+  Object.defineProperty(out, "stray", { get: () => stray });
   const kind = (at) => tokens[at]?.t;
   /** The dotted key starting at `p` as { parts, next }, or null. */
   const keyAt = () => {
@@ -1200,26 +1236,51 @@ function tomlAssignmentsOf(text, start) {
       return { a };
     }
     if (tok.t === "{") {
+      // Round 38 (F2): a dotted key in an inline table is nested tables, one decoded key part each
+      // (`{ a.b = 1 }` is { a: { b: 1 } }), never one key "a.b" that a reader splits again: a quoted
+      // part that holds a dot (`{ "six.path" = ".." }`) stays one part.
       const fields = Object.create(null);
+      const twice = (k) => refuse(`the TOML key ${callData(k.parts.join("."))} defined twice in one inline table, which this hook does not read`);
       while (p < tokens.length && kind(p) !== "}") {
         const k = keyAt();
         if (k && kind(k.next) === "=") {
           p = k.next + 1;
-          if (k.parts.join(".") in fields) refuse(`the TOML key ${callData(k.parts.join("."))} defined twice in one inline table, which this hook does not read`);
-          fields[k.parts.join(".")] = value();
+          let into = fields;
+          for (const part of k.parts.slice(0, -1)) {
+            const was = Object.hasOwn(into, part) ? into[part] : undefined;
+            if (was === undefined) into = (into[part] = { t: Object.create(null), dotted: true }).t;
+            else if (was.t && was.dotted) into = was.t;
+            else {
+              twice(k);
+              into = null;
+              break;
+            }
+          }
+          const stem = k.parts[k.parts.length - 1];
+          const v = value();
+          if (into === null) continue;
+          if (Object.hasOwn(into, stem)) twice(k);
+          else into[stem] = v;
         } else p++;
       }
       p++;
       depth--;
       return { t: fields };
     }
-    // A number, boolean or date: its parts after a "." (1.5) go with it.
-    while (tok.t === "bare" && kind(p) === "." && kind(p + 1) === "bare") p += 2;
+    // A number, boolean or date: its parts after a "." (1.5) go with it, and (round 38, B1) kept in
+    // its raw text, as a local date and a time apart by a space are (1979-05-27 07:32:00).
+    let raw = tok.v;
+    if (tok.t === "bare" && /^\d{4}-\d{2}-\d{2}$/.test(raw) && kind(p) === "bare" && /^\d{2}:/.test(tokens[p].v)) raw += ` ${tokens[p++].v}`;
+    while (tok.t === "bare" && kind(p) === "." && kind(p + 1) === "bare") {
+      raw += `.${tokens[p + 1].v}`;
+      p += 2;
+    }
     // Round 25 (W3): marked, so a value in a dependency position that is no string is held.
-    return { bare: true, raw: tok.v };
+    return { bare: true, raw };
   };
   /** A line that is neither a header nor an assignment (a snippet that starts inside a value): its strings, keys unknown. */
   const strayLine = () => {
+    stray = true;
     while (p < tokens.length && kind(p) !== "nl") {
       if (kind(p) === "str" || kind(p) === "[") {
         const v = value();
@@ -1246,6 +1307,7 @@ function tomlAssignmentsOf(text, start) {
         if (!double && headers.has(name)) refuse(`the TOML table [${callData(k.parts.join("."))}] defined twice, which this hook does not read`);
         if (!double) headers.add(name);
         table = k.parts;
+        events.push({ header: table, double });
         p = end;
         continue;
       }
@@ -1261,13 +1323,31 @@ function tomlAssignmentsOf(text, start) {
       const full = k.parts.join("\0");
       if (seen.has(full)) refuse(`the TOML key ${callData(k.parts.join("."))} defined twice in one table, which this hook does not read`);
       seen.add(full);
-      out.push({ table, keys: k.parts, value: value() });
+      const entry = { table, keys: k.parts, value: value() };
+      out.push(entry);
+      events.push({ entry });
+      // Round 38 (B1): anything else on the line is a form this reader does not take (TOML refuses it too).
+      if (p < tokens.length && kind(p) !== "nl") stray = true;
       while (p < tokens.length && kind(p) !== "nl") p++;
       continue;
     }
     strayLine();
   }
   return out;
+}
+
+/**
+ * Round 38 (F2): a TOML key path (an array of decoded key parts) as one text, each part that is no
+ * bare key written as a quoted one, so `a."b.c"` and `a.b.c` are two texts. Key paths are compared
+ * as arrays; this text is only an identity and what a denial repeats.
+ */
+function tomlKeyText(parts) {
+  return parts.map((p) => (/^[A-Za-z0-9_-]+$/.test(p) ? p : JSON.stringify(p))).join(".");
+}
+/** Round 38 (F2): whether a key path starts with the parts of `prefix` (a dotted text of bare parts, `*` any one part). */
+function keyPathUnder(parts, prefix) {
+  const want = prefix.split(".");
+  return parts.length >= want.length && want.every((w, i) => w === "*" || w === parts[i]);
 }
 
 /** A table name as tomlTables gives it (`target.'cfg(unix)'.dependencies`) as its parts, quotes removed. */
@@ -1287,6 +1367,536 @@ function tomlTableParts(name) {
   }
   parts.push(part);
   return parts;
+}
+
+/**
+ * Round 38 (B1, F6): TOML 1.0 read as Python's tomllib reads it (Python 3.13's Lib/tomllib, ported
+ * rule by rule: the same grammar, the same table, array-of-tables, dotted-key and inline-table
+ * rules, the same control-character refusals in strings and comments), as a tree: tables are
+ * null-prototype objects, arrays are arrays, strings are strings, every other value a TomlLeaf.
+ * Null when tomllib would refuse the text. `bom`: a byte order mark first is read away (cargo reads
+ * such a Cargo.toml; tomllib refuses one). A value nested more than MAX_NESTING deep is refused too
+ * (tomllib's own recursion stops there or soon after; no manifest holds one). Linear in the text:
+ * the flags and tables of the current header are walked from it, not from the root, for each key.
+ */
+class TomlLeaf {
+  constructor(type, v) {
+    this.type = type;
+    this.v = v;
+  }
+}
+const TOML_BAD = new Error("not TOML");
+const TOML_NUMBER = /0(?:x[0-9A-Fa-f](?:_?[0-9A-Fa-f])*|b[01](?:_?[01])*|o[0-7](?:_?[0-7])*)|[+-]?(?:0|[1-9](?:_?[0-9])*)((?:\.[0-9](?:_?[0-9])*)?(?:[eE][+-]?[0-9](?:_?[0-9])*)?)/y;
+const TOML_TIME = "([01][0-9]|2[0-3]):([0-5][0-9]):([0-5][0-9])(?:\\.([0-9]{1,6})[0-9]*)?";
+const TOML_LOCALTIME = new RegExp(TOML_TIME, "y");
+const TOML_DATETIME = new RegExp(`([0-9]{4})-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])(?:[Tt ]${TOML_TIME}(?:([Zz])|([+-])([01][0-9]|2[0-3]):([0-5][0-9]))?)?`, "y");
+function tomlDocument(text, bom = false) {
+  try {
+    return tomlDocumentOf(String(text), bom);
+  } catch (error) {
+    if (error === TOML_BAD) return null;
+    throw error;
+  }
+}
+function tomlDocumentOf(text, bom) {
+  let src = bom && text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+  src = src.replace(/\r\n/g, "\n");
+  const bad = () => {
+    throw TOML_BAD;
+  };
+  const ctrl = (c) => {
+    const n = c.charCodeAt(0);
+    return n < 32 || n === 127;
+  };
+  const illegalBasic = (c) => c !== "\t" && ctrl(c);
+  const illegalMultiline = (c) => c !== "\t" && c !== "\n" && ctrl(c);
+  const isTable = (v) => v !== null && typeof v === "object" && !Array.isArray(v) && !(v instanceof TomlLeaf);
+  const newTable = () => Object.create(null);
+  // tomllib's Flags, each flag a bit. Round 38: walked from a cached position (the current header's
+  // node) rather than from the root for each key, so a long header and many keys under it stay
+  // linear; the answers are tomllib's (a header's own nodes do not change while it is current).
+  const FROZEN = 1;
+  const EXPLICIT = 2;
+  const flagsOf = () => {
+    const node = () => ({ f: 0, r: 0, nested: new Map() });
+    const top = { map: new Map(), rec: 0 };
+    let pending = [];
+    /** The position below the nodes of `key` from `at` (they exist), or null. */
+    const below = (at, key) => {
+      let map = at.map;
+      let rec = at.rec;
+      for (const k of key) {
+        const n = map.get(k);
+        if (!n) return null;
+        rec |= n.r;
+        map = n.nested;
+      }
+      return { map, rec };
+    };
+    const self = {
+      top,
+      below,
+      /** tomllib's is_(prefix + key, flag), where `at` is the position below the existing nodes of the prefix. */
+      is: (at, key, flag) => {
+        if (key.length === 0) return false;
+        if (at.rec & flag) return true;
+        let map = at.map;
+        for (let i = 0; i < key.length - 1; i++) {
+          const n = map.get(key[i]);
+          if (!n) return false;
+          if (n.r & flag) return true;
+          map = n.nested;
+        }
+        const n = map.get(key[key.length - 1]);
+        return n !== undefined && ((n.f | n.r) & flag) !== 0;
+      },
+      /** tomllib's set(prefix + key, flag), recursive or not. */
+      set: (at, key, flag, recursive) => {
+        let map = at.map;
+        let n = null;
+        for (const k of key) {
+          n = map.get(k);
+          if (!n) map.set(k, (n = node()));
+          map = n.nested;
+        }
+        if (recursive) n.r |= flag;
+        else n.f |= flag;
+      },
+      /** tomllib's add_pending for prefix + key[:i], i from 1 to upto. */
+      addPending: (at, key, upto, flag) => pending.push({ at, key, upto, flag }),
+      finalize: () => {
+        for (const { at, key, upto, flag } of pending) {
+          let map = at.map;
+          for (let i = 0; i < upto; i++) {
+            let n = map.get(key[i]);
+            if (!n) map.set(key[i], (n = node()));
+            n.f |= flag;
+            map = n.nested;
+          }
+        }
+        pending = [];
+      },
+      unsetAll: (key) => {
+        const at = below(top, key.slice(0, -1));
+        if (at) at.map.delete(key[key.length - 1]);
+      },
+    };
+    return self;
+  };
+  const nest = (root, key, lists = true) => {
+    let c = root;
+    for (const k of key) {
+      if (!Object.hasOwn(c, k)) c[k] = newTable();
+      c = c[k];
+      if (lists && Array.isArray(c)) {
+        if (c.length === 0) bad();
+        c = c[c.length - 1];
+      }
+      if (!isTable(c)) bad();
+    }
+    return c;
+  };
+  const skipChars = (pos, chars) => {
+    while (pos < src.length && chars.includes(src[pos])) pos++;
+    return pos;
+  };
+  const skipUntil = (pos, expect, errorOn, errorOnEof) => {
+    let end = src.indexOf(expect, pos);
+    if (end < 0) {
+      end = src.length;
+      if (errorOnEof) bad();
+    }
+    for (let i = pos; i < end; i++) {
+      if ((i & 1023) === 0) tick();
+      if (errorOn(src[i])) bad();
+    }
+    return end;
+  };
+  const skipComment = (pos) => (src[pos] === "#" ? skipUntil(pos + 1, "\n", illegalBasic, false) : pos);
+  const skipArrayBlanks = (pos) => {
+    for (;;) {
+      const before = pos;
+      pos = skipComment(skipChars(pos, " \t\n"));
+      if (pos === before) return pos;
+    }
+  };
+  const BARE = /[A-Za-z0-9_-]/;
+  const keyPart = (pos) => {
+    const c = src[pos];
+    if (c !== undefined && BARE.test(c)) {
+      const start = pos;
+      while (pos < src.length && BARE.test(src[pos])) pos++;
+      return [pos, src.slice(start, pos)];
+    }
+    if (c === "'") return literalString(pos);
+    if (c === '"') return basicString(pos + 1, false);
+    return bad();
+  };
+  const parseKey = (pos) => {
+    let part;
+    [pos, part] = keyPart(pos);
+    const key = [part];
+    pos = skipChars(pos, " \t");
+    while (src[pos] === ".") {
+      pos = skipChars(pos + 1, " \t");
+      [pos, part] = keyPart(pos);
+      key.push(part);
+      pos = skipChars(pos, " \t");
+    }
+    return [pos, key];
+  };
+  const keyValue = (pos, depth) => {
+    let key;
+    [pos, key] = parseKey(pos);
+    if (src[pos] !== "=") bad();
+    pos = skipChars(pos + 1, " \t");
+    let v;
+    [pos, v] = parseValue(pos, depth);
+    return [pos, key, v];
+  };
+  const hex = (pos, n) => {
+    const h = src.slice(pos, pos + n);
+    if (h.length !== n || !/^[0-9A-Fa-f]+$/.test(h)) bad();
+    const cp = parseInt(h, 16);
+    if (!((cp >= 0 && cp <= 0xd7ff) || (cp >= 0xe000 && cp <= 0x10ffff))) bad();
+    return [pos + n, String.fromCodePoint(cp)];
+  };
+  const ESCAPES = { "\\b": "\b", "\\t": "\t", "\\n": "\n", "\\f": "\f", "\\r": "\r", '\\"': '"', "\\\\": "\\" };
+  const escape = (pos, multiline) => {
+    const id = src.slice(pos, pos + 2);
+    pos += 2;
+    if (multiline && (id === "\\ " || id === "\\\t" || id === "\\\n")) {
+      if (id !== "\\\n") {
+        pos = skipChars(pos, " \t");
+        if (pos >= src.length) return [pos, ""];
+        if (src[pos] !== "\n") bad();
+        pos++;
+      }
+      return [skipChars(pos, " \t\n"), ""];
+    }
+    if (id === "\\u") return hex(pos, 4);
+    if (id === "\\U") return hex(pos, 8);
+    return Object.hasOwn(ESCAPES, id) ? [pos, ESCAPES[id]] : bad();
+  };
+  const basicString = (pos, multiline) => {
+    const errorOn = multiline ? illegalMultiline : illegalBasic;
+    let result = "";
+    let start = pos;
+    for (;;) {
+      if ((pos & 1023) === 0) tick();
+      if (pos >= src.length) bad();
+      const c = src[pos];
+      if (c === '"') {
+        if (!multiline) return [pos + 1, result + src.slice(start, pos)];
+        if (src.startsWith('"""', pos)) return [pos + 3, result + src.slice(start, pos)];
+        pos++;
+        continue;
+      }
+      if (c === "\\") {
+        result += src.slice(start, pos);
+        let e;
+        [pos, e] = escape(pos, multiline);
+        result += e;
+        start = pos;
+        continue;
+      }
+      if (errorOn(c)) bad();
+      pos++;
+    }
+  };
+  const literalString = (pos) => {
+    const start = pos + 1;
+    const end = skipUntil(start, "'", illegalBasic, true);
+    return [end + 1, src.slice(start, end)];
+  };
+  const multilineString = (pos, literal) => {
+    pos += 3;
+    if (src[pos] === "\n") pos++;
+    let result;
+    const delim = literal ? "'" : '"';
+    if (literal) {
+      const end = skipUntil(pos, "'''", illegalMultiline, true);
+      result = src.slice(pos, end);
+      pos = end + 3;
+    } else [pos, result] = basicString(pos, true);
+    if (src[pos] !== delim) return [pos, result];
+    pos++;
+    if (src[pos] !== delim) return [pos, result + delim];
+    return [pos + 1, result + delim + delim];
+  };
+  const pad = (n, w) => String(n).padStart(w, "0");
+  const timeText = (h, mi, s, frac) => `${h}:${mi}:${s}${frac && Number(frac.padEnd(6, "0")) !== 0 ? `.${frac.padEnd(6, "0")}` : ""}`;
+  const daysIn = (y, m) => [31, (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0 ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m - 1];
+  const sticky = (re, pos) => {
+    re.lastIndex = pos;
+    return re.exec(src);
+  };
+  const parseValue = (pos, depth) => {
+    if ((pos & 255) === 0) tick();
+    const c = src[pos];
+    if (c === '"') return src.startsWith('"""', pos) ? multilineString(pos, false) : basicString(pos + 1, false);
+    if (c === "'") return src.startsWith("'''", pos) ? multilineString(pos, true) : literalString(pos);
+    if (c === "t" && src.startsWith("true", pos)) return [pos + 4, new TomlLeaf("bool", "true")];
+    if (c === "f" && src.startsWith("false", pos)) return [pos + 5, new TomlLeaf("bool", "false")];
+    if (c === "[" || c === "{") {
+      if (depth >= MAX_NESTING) bad();
+      return c === "[" ? array(pos, depth + 1) : inlineTable(pos, depth + 1);
+    }
+    const dt = sticky(TOML_DATETIME, pos);
+    if (dt) {
+      const [, y, mo, d, h, mi, s, frac, zulu, sign, oh, om] = dt;
+      if (Number(y) < 1 || Number(d) > daysIn(Number(y), Number(mo))) bad();
+      const date = `${y}-${mo}-${d}`;
+      if (h === undefined) return [dt.index + dt[0].length, new TomlLeaf("date", date)];
+      const zone = sign ? (oh === "00" && om === "00" ? "+00:00" : `${sign}${oh}:${om}`) : zulu ? "+00:00" : "";
+      return [dt.index + dt[0].length, new TomlLeaf("datetime", `${date}T${timeText(h, mi, s, frac)}${zone}`)];
+    }
+    const lt = sticky(TOML_LOCALTIME, pos);
+    if (lt) return [lt.index + lt[0].length, new TomlLeaf("time", timeText(lt[1], lt[2], lt[3], lt[4]))];
+    const num = sticky(TOML_NUMBER, pos);
+    if (num) {
+      const t = num[0].replace(/_/g, "");
+      const end = num.index + num[0].length;
+      if (num[1]) {
+        const f = Number(t);
+        return [end, new TomlLeaf("float", Number.isNaN(f) ? "nan" : f === Infinity ? "inf" : f === -Infinity ? "-inf" : String(f))];
+      }
+      const neg = t.startsWith("-");
+      const body = t.replace(/^[+-]/, "");
+      const n = BigInt(body);
+      return [end, new TomlLeaf("int", String(neg ? -n : n))];
+    }
+    for (const word of ["-inf", "+inf", "-nan", "+nan", "inf", "nan"]) {
+      if (src.startsWith(word, pos)) return [pos + word.length, new TomlLeaf("float", word.endsWith("nan") ? "nan" : word.startsWith("-") ? "-inf" : "inf")];
+    }
+    return bad();
+  };
+  const array = (pos, depth) => {
+    const out = [];
+    pos = skipArrayBlanks(pos + 1);
+    if (src[pos] === "]") return [pos + 1, out];
+    for (;;) {
+      let v;
+      [pos, v] = parseValue(pos, depth);
+      out.push(v);
+      pos = skipArrayBlanks(pos);
+      const c = src[pos];
+      if (c === "]") return [pos + 1, out];
+      if (c !== ",") bad();
+      pos = skipArrayBlanks(pos + 1);
+      if (src[pos] === "]") return [pos + 1, out];
+    }
+  };
+  const inlineTable = (pos, depth) => {
+    const root = newTable();
+    const flags = flagsOf();
+    pos = skipChars(pos + 1, " \t");
+    if (src[pos] === "}") return [pos + 1, root];
+    for (;;) {
+      let key;
+      let v;
+      [pos, key, v] = keyValue(pos, depth);
+      if (flags.is(flags.top, key, FROZEN)) bad();
+      const into = nest(root, key.slice(0, -1), false);
+      const stem = key[key.length - 1];
+      if (Object.hasOwn(into, stem)) bad();
+      into[stem] = v;
+      pos = skipChars(pos, " \t");
+      const c = src[pos];
+      if (c === "}") return [pos + 1, root];
+      if (c !== ",") bad();
+      if (isTable(v) || Array.isArray(v)) flags.set(flags.top, key, FROZEN, true);
+      pos = skipChars(pos + 1, " \t");
+    }
+  };
+  const root = newTable();
+  const flags = flagsOf();
+  // The current header, its table, its flag position and whether it is frozen (fixed while it is current).
+  let hTable = root;
+  let hAt = flags.top;
+  let hFrozen = false;
+  let pos = 0;
+  for (;;) {
+    tick();
+    pos = skipChars(pos, " \t");
+    if (pos >= src.length) break;
+    const c = src[pos];
+    if (c === "\n") {
+      pos++;
+      continue;
+    }
+    if (BARE.test(c) || c === '"' || c === "'") {
+      let key;
+      let v;
+      [pos, key, v] = keyValue(pos, 0);
+      const parent = key.slice(0, -1);
+      // Each container on the dotted path (header + key[:i], i < len): not one a header declared.
+      let map = hAt.map;
+      let rec = hAt.rec;
+      for (let i = 0; i < parent.length && !(rec & EXPLICIT); i++) {
+        const n = map.get(parent[i]);
+        if (!n) break;
+        if ((n.f | n.r) & EXPLICIT) bad();
+        rec |= n.r;
+        map = n.nested;
+      }
+      if (rec & EXPLICIT && parent.length > 0) bad();
+      flags.addPending(hAt, key, parent.length, EXPLICIT);
+      if (parent.length === 0 ? hFrozen : flags.is(hAt, parent, FROZEN)) bad();
+      const into = nest(hTable, parent);
+      const stem = key[key.length - 1];
+      if (Object.hasOwn(into, stem)) bad();
+      if (isTable(v) || Array.isArray(v)) flags.set(hAt, key, FROZEN, true);
+      into[stem] = v;
+      pos = skipChars(pos, " \t");
+    } else if (c === "[") {
+      flags.finalize();
+      const list = src[pos + 1] === "[";
+      pos = skipChars(pos + (list ? 2 : 1), " \t");
+      let key;
+      [pos, key] = parseKey(pos);
+      if (list) {
+        if (flags.is(flags.top, key, FROZEN)) bad();
+        flags.unsetAll(key);
+        flags.set(flags.top, key, EXPLICIT, false);
+        const into = nest(root, key.slice(0, -1));
+        const last = key[key.length - 1];
+        if (Object.hasOwn(into, last)) {
+          if (!Array.isArray(into[last])) bad();
+          into[last].push(newTable());
+        } else into[last] = [newTable()];
+        if (!src.startsWith("]]", pos)) bad();
+        pos += 2;
+      } else {
+        if (flags.is(flags.top, key, EXPLICIT) || flags.is(flags.top, key, FROZEN)) bad();
+        flags.set(flags.top, key, EXPLICIT, false);
+        nest(root, key);
+        if (src[pos] !== "]") bad();
+        pos++;
+      }
+      hTable = nest(root, key);
+      hAt = flags.below(flags.top, key);
+      hFrozen = flags.is(flags.top, key, FROZEN);
+      pos = skipChars(pos, " \t");
+    } else if (c !== "#") bad();
+    pos = skipComment(pos);
+    if (pos >= src.length) break;
+    if (src[pos] !== "\n") bad();
+    pos++;
+  }
+  return root;
+}
+/** Round 38 (B1): a value the assignment reader keeps as raw text (a number, boolean or date), as a TomlLeaf, or null. */
+function tomlScalarLeaf(raw) {
+  const doc = typeof raw === "string" && raw !== "" && !/[\n#]/.test(raw) ? tomlDocument(`x = ${raw}`) : null;
+  return doc && doc.x instanceof TomlLeaf ? doc.x : null;
+}
+/**
+ * Round 38 (B1): the tree the hook's own assignment reader (tomlAssignments, what every TOML manifest
+ * reader of this file walks) gives a whole text, in tomlDocument's form, or null when that reader
+ * read a line as no header or assignment, or its entries do not build one tree.
+ */
+function tomlAssignmentTree(entries) {
+  if (!entries || entries.stray || !entries.events) return null;
+  const isTable = (v) => v !== null && typeof v === "object" && !Array.isArray(v) && !(v instanceof TomlLeaf);
+  const root = Object.create(null);
+  const nav = (from, parts) => {
+    let c = from;
+    for (const k of parts) {
+      if (!Object.hasOwn(c, k)) c[k] = Object.create(null);
+      c = c[k];
+      if (Array.isArray(c)) c = c[c.length - 1];
+      if (!isTable(c)) return null;
+    }
+    return c;
+  };
+  const conv = (v) => {
+    tick();
+    if (typeof v?.s === "string") return v.s;
+    if (Array.isArray(v?.a)) {
+      const a = v.a.map(conv);
+      return a.includes(null) ? null : a;
+    }
+    if (v?.t) {
+      const t = Object.create(null);
+      for (const [k, x] of Object.entries(v.t)) {
+        const c = conv(x);
+        if (c === null) return null;
+        t[k] = c;
+      }
+      return t;
+    }
+    return v?.bare ? tomlScalarLeaf(v.raw) : null;
+  };
+  let current = root;
+  for (const e of entries.events) {
+    if (e.header) {
+      if (e.double) {
+        const parent = nav(root, e.header.slice(0, -1));
+        const last = e.header[e.header.length - 1];
+        if (!parent) return null;
+        if (!Object.hasOwn(parent, last)) parent[last] = [];
+        if (!Array.isArray(parent[last])) return null;
+        current = Object.create(null);
+        parent[last].push(current);
+      } else if (!(current = nav(root, e.header))) return null;
+      continue;
+    }
+    const { keys, value } = e.entry;
+    const parent = nav(current, keys.slice(0, -1));
+    const stem = keys[keys.length - 1];
+    if (!parent || Object.hasOwn(parent, stem)) return null;
+    const c = conv(value);
+    if (c === null) return null;
+    parent[stem] = c;
+  }
+  return root;
+}
+/** Round 38 (B1): whether two trees in tomlDocument's form are the same, leaf by leaf (a loop, not recursion: a header may be thousands of parts deep). */
+function tomlTreesEqual(x, y) {
+  const work = [[x, y]];
+  while (work.length > 0) {
+    tick();
+    const [a, b] = work.pop();
+    if (a instanceof TomlLeaf || b instanceof TomlLeaf) {
+      if (!(a instanceof TomlLeaf && b instanceof TomlLeaf && a.type === b.type && a.v === b.v)) return false;
+    } else if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) {
+      if (a !== b) return false;
+    } else if (Array.isArray(a) || Array.isArray(b)) {
+      if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+      for (let i = 0; i < a.length; i++) work.push([a[i], b[i]]);
+    } else {
+      const ka = Object.keys(a);
+      if (ka.length !== Object.keys(b).length) return false;
+      for (const k of ka) {
+        if (!Object.hasOwn(b, k)) return false;
+        work.push([a[k], b[k]]);
+      }
+    }
+  }
+  return true;
+}
+/**
+ * Round 38 (B1): how the hook reads a whole TOML text: "invalid" when tomllib's reading refuses it,
+ * "differs" when the hook's own assignment reader gives another tree than that reading (the text
+ * is then held as one the hook reads differently from a TOML parser), else null.
+ */
+function tomlCheck(text, bom = false) {
+  const doc = tomlDocument(text, bom);
+  if (!doc) return "invalid";
+  return quietly(() => (tomlTreesEqual(tomlAssignmentTree(tomlAssignments(String(text), [])), doc) ? null : "differs"));
+}
+/**
+ * Round 38 (B1): the hook's key and value view of a whole TOML text (the tree its assignment reader
+ * gives, leaves typed as tomlDocument types them), or null when the hook holds the text as not read.
+ * For the differential test against tomllib (bench/hook-diff).
+ */
+export function tomlView(text, bom = false) {
+  return quietly(() => (tomlCheck(text, bom) === null ? tomlAssignmentTree(tomlAssignments(String(text), [])) : null));
+}
+/** Round 38 (B1): tomllib's reading of a TOML text as the hook ports it (tomlDocument), or null; for the same test. */
+export function tomlParsed(text, bom = false) {
+  return quietly(() => tomlDocument(text, bom));
 }
 
 /**
@@ -1409,10 +2019,10 @@ function cargoEntries(entries, found) {
   // Each table's joined name, once (entries under one header share its parts).
   const joined = new Map();
   const sectionOf = (table, keys, at) => {
-    if (at >= table.length) return shortSection([...table, ...keys.slice(0, at + 1 - table.length)].join("."));
+    if (at >= table.length) return shortSection(tomlKeyText([...table, ...keys.slice(0, at + 1 - table.length)]));
     let byAt = joined.get(table);
     if (!byAt) joined.set(table, (byAt = new Map()));
-    if (!byAt.has(at)) byAt.set(at, shortSection(table.slice(0, at + 1).join(".")));
+    if (!byAt.has(at)) byAt.set(at, shortSection(tomlKeyText(table.slice(0, at + 1))));
     return byAt.get(at);
   };
   // `keys`: the key parts after the table's, an inline table's keys appended. Linear in the parts:
@@ -1439,7 +2049,7 @@ function cargoEntries(entries, found) {
     if (at >= 0 && length > at + 1) {
       const name = part(0) === "replace" ? String(part(at + 1)).replace(/:.*$/, "") : part(at + 1);
       const fieldStart = at + 2;
-      const field = fieldStart >= length ? null : (fieldStart >= T ? keys.slice(fieldStart - T) : [...table.slice(fieldStart), ...keys]).join(".");
+      const field = fieldStart >= length ? null : tomlKeyText(fieldStart >= T ? keys.slice(fieldStart - T) : [...table.slice(fieldStart), ...keys]);
       // Inside a dependency table every key is a dependency, `version` and `name` included
       // (`version = { version = "1.6.0", package = "smallvec" }`; fifth independent check, G3a).
       found(sectionOf(table, keys, at), name, field, value);
@@ -1448,13 +2058,13 @@ function cargoEntries(entries, found) {
     // Not yet below a dependency table: an inline table's keys go on the path (`dependencies = { serde = "1" }`).
     // (followed while the dependency table has no name below it yet, or none is found and the path
     // is under 3 parts).
-    if (value.t && (at >= 0 ? length === at + 1 : length < 3)) for (const [k, v] of Object.entries(value.t)) walk(table, [...keys, ...k.split(".")], v);
+    if (value.t && (at >= 0 ? length === at + 1 : length < 3)) for (const [k, v] of Object.entries(value.t)) walk(table, [...keys, k], v);
   };
   for (const { table, keys, value } of entries) {
     if (!keys) continue;
     if (table === null) {
       // A snippet whose table is not known: `version = ...` there is most likely [package]'s.
-      if (keys.length > 1) found("", keys[0], keys.slice(1).join("."), value);
+      if (keys.length > 1) found("", keys[0], tomlKeyText(keys.slice(1)), value);
       else if (!TOML_NOT_DEPENDENCIES.has(keys[0].toLowerCase())) found("", keys[0], null, value);
       continue;
     }
@@ -1518,22 +2128,43 @@ function pep508Blankless(text) {
  * arrays, [tool.pdm.dev-dependencies], Hatch environments' dependencies.
  */
 function pyRequirementArray(path) {
-  const p = path.join(".");
-  if (p === "project.dependencies" || p === "build-system.requires") return p;
-  if (path.length === 3 && path[0] === "project" && path[1] === "optional-dependencies") return p;
-  if (path.length === 2 && path[0] === "dependency-groups") return p;
-  if (path.length === 3 && path[0] === "tool" && path[1] === "uv" && UV_REQUIREMENT_ARRAYS.has(path[2])) return p;
-  if (path.length === 4 && p.startsWith("tool.pdm.dev-dependencies.")) return p;
-  if (p === "tool.rye.dev-dependencies") return p;
-  if (path.length === 5 && p.startsWith("tool.hatch.envs.") && (path[4] === "dependencies" || path[4] === "extra-dependencies")) return p;
-  return null;
+  // Round 38 (F2): the parts compared one by one (a quoted part with a dot is one part); the text
+  // returned is the section's identity (tomlKeyText).
+  const n = path.length;
+  const is = (...want) => n === want.length && want.every((w, i) => w === "*" || w === path[i]);
+  const found =
+    is("project", "dependencies") ||
+    is("build-system", "requires") ||
+    is("project", "optional-dependencies", "*") ||
+    is("dependency-groups", "*") ||
+    (n === 3 && path[0] === "tool" && path[1] === "uv" && UV_REQUIREMENT_ARRAYS.has(path[2])) ||
+    is("tool", "pdm", "dev-dependencies", "*") ||
+    is("tool", "rye", "dev-dependencies") ||
+    (n === 5 && path[0] === "tool" && path[1] === "hatch" && path[2] === "envs" && (path[4] === "dependencies" || path[4] === "extra-dependencies")) ||
+    hatchRequirementArray(path);
+  return found ? tomlKeyText(path) : null;
+}
+/**
+ * Round 38 (F1): the requirement arrays Hatch installs besides its environments' (hatchling's build
+ * configuration, measured with pip 25.0.1 and uv: pip wheel installs a target's dependencies into
+ * the build environment): [tool.hatch.build] and each [tool.hatch.build.targets.<target>]
+ * dependencies, each build hook's (.hooks.<hook>.dependencies, at either level), and the environment
+ * plugins of [tool.hatch.env] requires. Judged as [build-system] requires is.
+ */
+function hatchRequirementArray(path) {
+  if (path[0] !== "tool" || path[1] !== "hatch") return false;
+  if (path.length === 4 && path[2] === "env" && path[3] === "requires") return true;
+  if (path[2] !== "build" || path[path.length - 1] !== "dependencies") return false;
+  const mid = path.slice(3, -1);
+  const hook = (at) => mid.length === at + 2 && mid[at] === "hooks";
+  return mid.length === 0 || (mid[0] === "targets" && (mid.length === 2 || hook(2))) || hook(0);
 }
 
 /** Tables in which a snippet's strings, their key not shown, may be requirement strings. */
 function pyMayHoldRequirements(table) {
   if (table === null) return true;
   const t = table.join(".");
-  return ["project", "build-system", "tool.uv", "tool.rye", "project.optional-dependencies", "dependency-groups", "tool.pdm.dev-dependencies"].includes(t) || (table.length === 4 && t.startsWith("tool.hatch.envs."));
+  return ["project", "build-system", "tool.uv", "tool.rye", "project.optional-dependencies", "dependency-groups", "tool.pdm.dev-dependencies", "tool.hatch.env"].includes(t) || (table.length === 4 && t.startsWith("tool.hatch.envs.")) || keyPathUnder(table, "tool.hatch.build");
 }
 
 /** For a Poetry dependency's full key path, its section and name and the key after them, or null. */
@@ -1544,7 +2175,7 @@ function poetryDependencyAt(path) {
   else if (path[2] === "group" && path[4] === "dependencies") at = 5;
   else return null;
   if (path.length <= at) return null;
-  return { section: path.slice(0, at).join("."), name: path[at], field: path.slice(at + 1).join(".") };
+  return { section: tomlKeyText(path.slice(0, at)), name: path[at], field: tomlKeyText(path.slice(at + 1)) };
 }
 
 
@@ -1607,7 +2238,7 @@ function pyprojectDependencies(entries, local = new Set()) {
       else if (keys.length === 1 && value.s !== undefined && VERSION_SHAPED.test(value.s) && !TOML_NOT_DEPENDENCIES.has(keys[0].toLowerCase())) {
         out.push({ name: keys[0], section: null, spec: value.s });
       }
-    } else if (table.length + keys.length <= 5) {
+    } else if (table.length + keys.length <= 8) {
       // pyRequirementArray names paths of 2 to 5 parts; an inline table's keys go on the path
       // (`project = { dependencies = [..] }`, `[project]` with `optional-dependencies = { dev = [..] }`,
       // `dependency-groups = { dev = [..] }`, `[tool]` with `uv = { dev-dependencies = [..] }`:
@@ -1631,7 +2262,7 @@ function pyprojectDependencies(entries, local = new Set()) {
           } else if (v.s !== undefined || v.bare || v.t) refuse(`${callData(at)}: a requirement list that is not an array, which this hook does not read`);
           return;
         }
-        if (v.t && path.length < 5) for (const [k, inner] of Object.entries(v.t)) arrays([...path, ...k.split(".")], inner);
+        if (v.t && path.length < 8) for (const [k, inner] of Object.entries(v.t)) arrays([...path, k], inner);
       };
       arrays([...table, ...keys], value);
     }
@@ -1697,7 +2328,7 @@ function pixiDependency(path, value) {
   if (spec === null) return null;
   const r = requirementString(spec.trim() === "*" ? path[at + 1] : `${path[at + 1]}${spec}`);
   // Round 37 (item 3): a table form's other keys are part of its declaration.
-  return r ? { name: r.name, section: path.slice(0, at + 1).join("."), spec: r.spec, decl: value.t ? fieldsFingerprint(value.t, ["version"]) : "" } : null;
+  return r ? { name: r.name, section: tomlKeyText(path.slice(0, at + 1)), spec: r.spec, decl: value.t ? fieldsFingerprint(value.t, ["version"]) : "" } : null;
 }
 
 /**
@@ -1713,7 +2344,7 @@ function poetryDependencies(entries) {
       // Not yet at a dependency: an inline table's keys go on the path, as Poetry reads them
       // (`[tool.poetry]` with `dependencies = { requests = "2.19.0" }`; audit 2026-11-25, D minors).
       // poetryDependencyAt reads parts 0 to 5 only: past 6 parts no key added can make one.
-      if (value.t && path.length < 6) for (const [k, v] of Object.entries(value.t)) walk([...path, ...k.split(".")], v);
+      if (value.t && path.length < 6) for (const [k, v] of Object.entries(value.t)) walk([...path, k], v);
       return;
     }
     if (at.name.toLowerCase() === "python") return;
@@ -1778,7 +2409,7 @@ function uvSourcesFlat(entries) {
     if (path.length < 4 && e.value?.t && path.every((part, i) => part === SOURCES_PATH[i])) {
       const expand = (prefix, v) => {
         for (const [k, inner] of Object.entries(v.t)) {
-          const next = [...prefix, ...k.split(".")];
+          const next = [...prefix, k];
           if (next.length < 4 && inner.t && next.every((part, i) => part === SOURCES_PATH[i])) expand(next, inner);
           else if (next.length >= 4) flat.push({ table: [], keys: next, value: inner });
         }
@@ -1803,7 +2434,7 @@ function pySourceMappings(entries, poetry) {
     if (!keys || !table) continue;
     const path = [...table, ...keys];
     if (path[0] !== "tool" || path[1] !== "uv" || path[2] !== "sources" || path.length < 4) continue;
-    add(path[3], `uv:${path.slice(4).join(".")}=${tomlFingerprint(value)}`);
+    add(path[3], `uv:${tomlKeyText(path.slice(4))}=${tomlFingerprint(value)}`);
   }
   for (const d of poetry.values()) {
     for (const f of d.alternatives) {
@@ -1842,8 +2473,8 @@ function pyOtherSourceNames(entries) {
       for (const x of value.a) if (!x.t) one.bad = true;
     } else if (path.length === 4 && value.t) Object.assign(one.fields, value.t);
     else if (path.length === 4) one.bad = true;
-    else one.fields[path.slice(4).join(".")] = value;
-    const alternatives = path.length === 4 && value.a ? value.a.map((x) => x.t).filter(Boolean) : [path.length === 4 ? (value.t ?? {}) : { [path.slice(4).join(".")]: value }];
+    else one.fields[tomlKeyText(path.slice(4))] = value;
+    const alternatives = path.length === 4 && value.a ? value.a.map((x) => x.t).filter(Boolean) : [path.length === 4 ? (value.t ?? {}) : { [tomlKeyText(path.slice(4))]: value }];
     const typed = alternatives.map(pyFieldTypeError).find(Boolean);
     if (typed) {
       refuse(`${callData(path[3])}: ${typed}, which this hook does not read`);
@@ -2083,8 +2714,14 @@ function yamlScalar(raw) {
   if (v.startsWith("'") || v.startsWith('"')) {
     const q = v[0];
     const end = v.indexOf(q, 1);
+    // Round 38 (F3): default deny: a quoted value is read only when its quote does not occur inside it
+    // (YAML's `''` escape and a double-quoted value's backslash escapes are not read), and nothing but
+    // blanks or a ` #` comment follows the closing quote; otherwise the line is not read.
+    if (end < 0 || !/^(?:[ \t]*|[ \t]+#.*)$/.test(v.slice(end + 1)) || (q === '"' && v.slice(1, end).includes("\\"))) {
+      return refuse(`${callData(v)}, a quoted pnpm-workspace.yaml value this hook does not read: write it in single quotes with no quote inside`);
+    }
     // Round 24 (Y1 b): an empty quoted value is a value (held or judged), not a section header.
-    return end > 1 ? v.slice(1, end) : end === 1 ? "" : null;
+    return v.slice(1, end);
   }
   // The comment is found by a plain search (one blank, then `#`) and dropped before the bound. A
   // value that starts with `#` is all comment (`catalog: # shared versions` has no value; it hid
@@ -2537,7 +3174,7 @@ function npmDeclared(name, value) {
   // J3: a tarball URL in a manifest is the project's own only on a host private by shape.
   // M2: the one URL rule (urlDependency).
   if (/^https?:\/\//i.test(v)) return urlDependency(name, v, "npm");
-  const notRead = () => refuse(`${JSON.stringify(name).slice(0, 120)}: ${JSON.stringify(v).slice(0, 80)}, a version form this hook does not read: write the registry version`);
+  const notRead = () => refuse(`${callData(name)}: ${callData(typeof v === "string" ? v : JSON.stringify(v))}, a version form this hook does not read: write the registry version`);
   // Round 24 (Y1 a): Yarn 2+ `npm:<range>` (no name: the entry's own key is the name), and
   // `patch:<name>@<descriptor>#<patch>` (what yarn patch-commit writes; the descriptor URL-encoded or
   // not, a patch of a patch read through), are the release they wrap, judged.
@@ -2575,7 +3212,7 @@ function npmDeclared(name, value) {
  * else, the project's own source included, is held as not read.
  */
 function npmPatch(key, value, depth) {
-  const notRead = () => refuse(`${JSON.stringify(key).slice(0, 120)}: ${JSON.stringify(value).slice(0, 80)}, a patch: form this hook does not read: write the registry version`);
+  const notRead = () => refuse(`${callData(key)}: ${callData(typeof value === "string" ? value : JSON.stringify(value))}, a patch: form this hook does not read: write the registry version`);
   if (depth > 8) return notRead();
   let body = value.slice("patch:".length);
   const hash = body.indexOf("#");
@@ -2599,7 +3236,7 @@ function npmPatch(key, value, depth) {
 /** Y1 b: a dependency value: a string is read by npmDeclared; anything else (a number, null, an array, an object) is held. */
 function npmValue(name, spec) {
   if (typeof spec === "string") return npmDeclared(name, spec);
-  return refuse(`${JSON.stringify(name).slice(0, 120)}: a ${spec === null ? "null" : Array.isArray(spec) ? "list" : typeof spec} value, a version form this hook does not read: write the registry version`);
+  return refuse(`${callData(name)}: a ${spec === null ? "null" : Array.isArray(spec) ? "list" : typeof spec} value, a version form this hook does not read: write the registry version`);
 }
 
 /**
@@ -2614,7 +3251,7 @@ function urlDependency(name, url, eco) {
   if (file && file.ecosystem === eco) return { name: file.name, spec: file.spec };
   // Q4: a file: URL that names a host follows the host rule.
   if (/^git\+/i.test(url) || (/^file:/i.test(url) && isLocalLocation(url)) || sourceKind(url) === "private") return null;
-  if (!name) return refuse(`${JSON.stringify(url.slice(0, 120))}, a URL on a host that is not private by its shape, which this hook does not read`);
+  if (!name) return refuse(`${callData(url)}, a URL on a host that is not private by its shape, which this hook does not read`);
   return { name, spec: url.slice(0, 400) };
 }
 
@@ -2670,7 +3307,7 @@ function goDirectives(text, block = null) {
         // branch, upgrade, patch or a comparison is held with "name the version".
         const q = /^([a-z0-9.-]+\.[a-z]{2,}\/\S+)\s+(\S+)/.exec(args);
         if (q && q[2] === "latest") requires.push({ name: q[1], spec: LATEST, kind: "require" });
-        else if (q) refuse(`${JSON.stringify(q[1]).slice(0, 120)} ${JSON.stringify(q[2]).slice(0, 60)} in a go.mod or go.work require, not an exact version`, "No dependency_check verdict releases a branch, query or comparison: name the exact version (v1.2.3, or the pseudo-version go resolves it to), check it with dependency_check, and write that.");
+        else if (q) refuse(`${callData(q[1])} ${callData(q[2])} in a go.mod or go.work require, not an exact version`, "No dependency_check verdict releases a branch, query or comparison: name the exact version (v1.2.3, or the pseudo-version go resolves it to), check it with dependency_check, and write that.");
         // Round 24 (Y1 b): default deny: any other require line is held as not read.
         else if (args.trim() !== "") refuse(`${callData(args)}, a go.mod or go.work require this hook does not read: write the module path and its exact version`);
       }
@@ -3054,11 +3691,9 @@ const YAML_INDICATORS = new Set([..."-?:,[]{}#&*!|>'\"%@`"]);
 /** R7: a plain scalar or key (no indicator first, no `: `, no flow brackets), or a simply quoted one. */
 function yamlScalarOk(v) {
   if (v === "") return false;
-  if (v[0] === "'") {
-    if (v.length < 2 || v[v.length - 1] !== "'") return false;
-    const inner = v.slice(1, -1);
-    return !inner.replace(/''/g, "").includes("'");
-  }
+  // Round 38 (F3): a single-quoted scalar is plain only when no quote occurs inside it (YAML's `''`
+  // escape is not read), a double-quoted one only with no quote or backslash inside.
+  if (v[0] === "'") return v.length >= 2 && v[v.length - 1] === "'" && !v.slice(1, -1).includes("'");
   if (v[0] === '"') return v.length >= 2 && v[v.length - 1] === '"' && !/["\\]/.test(v.slice(1, -1));
   if (YAML_INDICATORS.has(v[0])) return false;
   return !/[[\]{}]/.test(v) && !v.includes(": ") && !v.endsWith(":") && !/\s#/.test(v);
@@ -3102,7 +3737,7 @@ export function pnpmUnplainLine(text, flowPackages = false) {
     let k;
     if (s[0] === "'" || s[0] === '"') {
       const close = s.indexOf(s[0], 1);
-      if (close < 0 || s[close + 1] !== ":") return raw;
+      if (close < 0 || s[close + 1] !== ":" || (s.length > close + 2 && s[close + 2] !== " ")) return raw;
       k = close + 1;
     } else {
       const m = /:(?=\s|$)/.exec(s);
@@ -3126,22 +3761,48 @@ export function pnpmUnplainLine(text, flowPackages = false) {
  * settings of [tool.hatch]; package.json: the keys of "pnpm" other than the ones read as values,
  * and "patchedDependencies".
  */
+/**
+ * Round 38 (F1): each entry is the key path of a subtree no key of which names a package, a version,
+ * an index, a source, a path to install from or a plugin to fetch (a part `*` stands for any one
+ * part: a hatch build target's name). Round 38 narrowed the prefixes that covered such keys:
+ * tool.hatch.build (its targets' and build hooks' dependencies are requirement arrays the build
+ * front end installs, now judged, hatchRequirementArray; require-runtime-dependencies and
+ * require-runtime-features make it install the project's own, and a custom target or hook runs a
+ * local file: held) became the hatchling build options that name files and layout, and
+ * tool.pdm.build (run-setuptools, custom-hook: held) the pdm-backend options that name files; the
+ * default Hatch environment's env-vars stay inert except a variable an installer reads
+ * (INSTALLER_ENV_VAR). Every other prefix was checked against its tool's documented keys and kept.
+ */
 const INERT_MANIFEST_KEYS = Object.freeze({
-  "pyproject.toml": Object.freeze(["tool.poetry.name", "tool.poetry.version", "tool.poetry.description", "tool.poetry.authors", "tool.poetry.maintainers", "tool.poetry.license", "tool.poetry.readme", "tool.poetry.homepage", "tool.poetry.repository", "tool.poetry.documentation", "tool.poetry.keywords", "tool.poetry.classifiers", "tool.poetry.packages", "tool.poetry.include", "tool.poetry.exclude", "tool.poetry.scripts", "tool.poetry.urls", "tool.poetry.package-mode", "tool.poetry.extras", "tool.setuptools.packages", "tool.setuptools.package-dir", "tool.setuptools.py-modules", "tool.setuptools.include-package-data", "tool.setuptools.package-data", "tool.setuptools.exclude-package-data", "tool.setuptools.zip-safe", "tool.setuptools.platforms", "tool.setuptools.license-files", "tool.setuptools.script-files", "tool.setuptools_scm", "tool.hatch.version", "tool.hatch.build", "tool.hatch.envs.default.scripts", "tool.hatch.envs.default.env-vars", "tool.pdm.version", "tool.pdm.build", "tool.pdm.scripts", "tool.flit.module", "tool.flit.sdist", "tool.uv.managed", "tool.uv.package", "tool.uv.default-groups", "tool.uv.cache-dir", "tool.uv.cache-keys", "tool.uv.required-version", "tool.uv.workspace", "tool.uv.conflicts", "tool.uv.python-preference", "tool.uv.python-downloads", "tool.uv.native-tls", "tool.uv.link-mode", "tool.uv.compile-bytecode", "tool.uv.concurrent-downloads", "tool.uv.concurrent-builds", "tool.uv.concurrent-installs"]),
+  "pyproject.toml": Object.freeze(["tool.poetry.name", "tool.poetry.version", "tool.poetry.description", "tool.poetry.authors", "tool.poetry.maintainers", "tool.poetry.license", "tool.poetry.readme", "tool.poetry.homepage", "tool.poetry.repository", "tool.poetry.documentation", "tool.poetry.keywords", "tool.poetry.classifiers", "tool.poetry.packages", "tool.poetry.include", "tool.poetry.exclude", "tool.poetry.scripts", "tool.poetry.urls", "tool.poetry.package-mode", "tool.poetry.extras", "tool.setuptools.packages", "tool.setuptools.package-dir", "tool.setuptools.py-modules", "tool.setuptools.include-package-data", "tool.setuptools.package-data", "tool.setuptools.exclude-package-data", "tool.setuptools.zip-safe", "tool.setuptools.platforms", "tool.setuptools.license-files", "tool.setuptools.script-files", "tool.setuptools_scm", "tool.hatch.version", "tool.hatch.build.include", "tool.hatch.build.exclude", "tool.hatch.build.packages", "tool.hatch.build.only-include", "tool.hatch.build.sources", "tool.hatch.build.artifacts", "tool.hatch.build.only-packages", "tool.hatch.build.force-include", "tool.hatch.build.reproducible", "tool.hatch.build.skip-excluded-dirs", "tool.hatch.build.ignore-vcs", "tool.hatch.build.directory", "tool.hatch.build.dev-mode-dirs", "tool.hatch.build.dev-mode-exact", "tool.hatch.build.core-metadata-version", "tool.hatch.build.shared-data", "tool.hatch.build.shared-scripts", "tool.hatch.build.extra-metadata", "tool.hatch.build.strict-naming", "tool.hatch.build.macos-max-compat", "tool.hatch.build.bypass-selection", "tool.hatch.build.support-legacy", "tool.hatch.build.sbom-files", "tool.hatch.build.targets.*.include", "tool.hatch.build.targets.*.exclude", "tool.hatch.build.targets.*.packages", "tool.hatch.build.targets.*.only-include", "tool.hatch.build.targets.*.sources", "tool.hatch.build.targets.*.artifacts", "tool.hatch.build.targets.*.only-packages", "tool.hatch.build.targets.*.force-include", "tool.hatch.build.targets.*.reproducible", "tool.hatch.build.targets.*.skip-excluded-dirs", "tool.hatch.build.targets.*.ignore-vcs", "tool.hatch.build.targets.*.directory", "tool.hatch.build.targets.*.dev-mode-dirs", "tool.hatch.build.targets.*.dev-mode-exact", "tool.hatch.build.targets.*.core-metadata-version", "tool.hatch.build.targets.*.shared-data", "tool.hatch.build.targets.*.shared-scripts", "tool.hatch.build.targets.*.extra-metadata", "tool.hatch.build.targets.*.strict-naming", "tool.hatch.build.targets.*.macos-max-compat", "tool.hatch.build.targets.*.bypass-selection", "tool.hatch.build.targets.*.support-legacy", "tool.hatch.build.targets.*.sbom-files", "tool.hatch.build.targets.*.versions", "tool.hatch.build.hooks.vcs.version-file", "tool.hatch.build.hooks.vcs.template", "tool.hatch.envs.default.scripts", "tool.hatch.envs.default.env-vars", "tool.pdm.version", "tool.pdm.build.includes", "tool.pdm.build.excludes", "tool.pdm.build.source-includes", "tool.pdm.build.package-dir", "tool.pdm.build.is-purelib", "tool.pdm.build.editable-backend", "tool.pdm.build.wheel-data", "tool.pdm.scripts", "tool.flit.module", "tool.flit.sdist", "tool.uv.managed", "tool.uv.package", "tool.uv.default-groups", "tool.uv.cache-dir", "tool.uv.cache-keys", "tool.uv.required-version", "tool.uv.workspace", "tool.uv.conflicts", "tool.uv.python-preference", "tool.uv.python-downloads", "tool.uv.native-tls", "tool.uv.link-mode", "tool.uv.compile-bytecode", "tool.uv.concurrent-downloads", "tool.uv.concurrent-builds", "tool.uv.concurrent-installs"]),
   "package.json": Object.freeze(["pnpm.onlyBuiltDependencies", "pnpm.neverBuiltDependencies", "pnpm.ignoredBuiltDependencies", "pnpm.allowedDeprecatedVersions", "pnpm.peerDependencyRules", "pnpm.updateConfig", "pnpm.requiredScripts", "pnpm.auditConfig"]),
 });
+/** Round 38 (F1): an environment variable a Python installer reads (pip, uv, Hatch's own), which in a Hatch environment's env-vars changes where its dependencies resolve. */
+const INSTALLER_ENV_VAR = /^(?:PIP|UV|HATCH|PYTHONUSERBASE|VIRTUAL_ENV)(?:_|$)/i;
 /** Round 27 (F7): the keys each tool reads in one of its index tables ([[tool.uv.index]], [[tool.poetry.source]]). */
 const INDEX_TABLE_KEYS = Object.freeze({ "tool.uv.index": Object.freeze(["name", "url", "explicit", "default", "format", "authenticate", "ignore-error-codes", "publish-url", "cache-control"]), "tool.poetry.source": Object.freeze(["name", "url", "priority"]) });
-/** Round 26b (D2): the namespaces of the Python resolvers and build tools: any key under one that is no judged value and not inert is a setting. */
-const PY_RESOLVER_NAMESPACE = /^tool\.(?:poetry|uv|pdm|hatch|flit|setuptools)\./;
-/** D2: the keys under those namespaces read as dependency values (judged there). */
-const PY_VALUE_KEYS = Object.freeze([/^tool\.poetry\.(?:dependencies|dev-dependencies|requires-plugins)(?:\.|$)/, /^tool\.poetry\.group\.[^.]+\.dependencies(?:\.|$)/, /^tool\.uv\.(?:dev|constraint|override|build-constraint)-dependencies$/, /^tool\.uv\.sources(?:\.|$)/, /^tool\.pdm\.dev-dependencies(?:\.|$)/, /^tool\.hatch\.envs\.[^.]+\.(?:extra-)?dependencies$/, /^tool\.setuptools\.dynamic(?:\.|$)/]);
+/** Round 26b (D2): the namespaces of the Python resolvers and build tools: any key under one that is no judged value and not inert is a setting (round 38: parts compared, pyResolverPath). */
+const PY_RESOLVER_TOOLS = new Set(["poetry", "uv", "pdm", "hatch", "flit", "setuptools"]);
+function pyResolverPath(parts) {
+  return parts.length >= 3 && parts[0] === "tool" && PY_RESOLVER_TOOLS.has(parts[1]);
+}
+/** D2, round 38 (F1, F2): the key paths under those namespaces read as dependency values (judged there), part by part. */
+function pyValuePath(p) {
+  if (p[0] !== "tool") return false;
+  if (p[1] === "poetry") return ["dependencies", "dev-dependencies", "requires-plugins"].includes(p[2]) || (p[2] === "group" && p.length >= 5 && p[4] === "dependencies");
+  if (p[1] === "uv") return (p.length === 3 && UV_REQUIREMENT_ARRAYS.has(p[2])) || p[2] === "sources";
+  if (p[1] === "pdm") return p[2] === "dev-dependencies";
+  if (p[1] === "setuptools") return p[2] === "dynamic";
+  if (p[1] === "hatch") return (p.length === 5 && p[2] === "envs" && (p[4] === "dependencies" || p[4] === "extra-dependencies")) || hatchRequirementArray(p);
+  return false;
+}
 /** S3: the keys read as dependency values (judged there), not as settings. */
 const VALUE_KEYS = new Set(["tool.uv.dev-dependencies", "tool.uv.constraint-dependencies", "tool.uv.override-dependencies", "tool.uv.build-constraint-dependencies", "tool.uv.sources", "tool.uv.index", "pnpm.overrides", "pnpm.packageExtensions"]);
 function resolverSettings(file, text) {
   const out = new Set();
   const inert = INERT_MANIFEST_KEYS[file] ?? [];
-  const isInert = (path) => inert.some((k) => path === k || path.startsWith(`${k}.`));
+  // Round 38 (F2): a pyproject key path is compared part by part (keyPathUnder), a package.json key exactly.
+  const isInert = (parts) => inert.some((k) => keyPathUnder(parts, k)) && !(keyPathUnder(parts, "tool.hatch.envs.default.env-vars") && parts.length === 6 && INSTALLER_ENV_VAR.test(parts[5]));
   if (file === "pyproject.toml") {
     // Round 26b (D2): the parsed tree, path by path: inline tables and dotted keys are expanded to
     // their leaves, so a setting reads the same however it is written.
@@ -3154,24 +3815,29 @@ function resolverSettings(file, text) {
       if (sourceKind(f.url?.s) === "public") return true;
       return kind === "tool.uv.index" ? f.explicit?.raw === "true" && f.default?.raw !== "true" : f.priority?.s === "explicit";
     };
+    const indexKind = (parts) => (parts.length === 3 && parts[0] === "tool" && ((parts[1] === "uv" && parts[2] === "index") || (parts[1] === "poetry" && parts[2] === "source")) ? parts.join(".") : null);
     const tablesOf = new Map();
-    for (const e of all) if (e.table && e.keys && (e.table.join(".") === "tool.uv.index" || e.table.join(".") === "tool.poetry.source")) (tablesOf.get(e.table) ?? tablesOf.set(e.table, {}).get(e.table))[e.keys.join(".")] = e.value;
+    for (const e of all) if (e.table && e.keys && e.keys.length === 1 && indexKind(e.table)) (tablesOf.get(e.table) ?? tablesOf.set(e.table, {}).get(e.table))[e.keys[0]] = e.value;
+    // A key of more than one part in an index table is a key the tool's table does not know.
+    for (const e of all) if (e.table && e.keys && e.keys.length > 1 && indexKind(e.table)) (tablesOf.get(e.table) ?? tablesOf.set(e.table, {}).get(e.table))[tomlKeyText(e.keys)] = e.value;
     const instanceOf = new Map();
     for (const t of tablesOf.keys()) instanceOf.set(t, instanceOf.size + 1);
-    const emit = (path, value, instance) => {
+    const emit = (parts, value, instance) => {
+      tick();
       if (value.t) {
-        for (const [k, v] of Object.entries(value.t)) emit(`${path}.${k}`, v, instance);
+        for (const [k, v] of Object.entries(value.t)) emit([...parts, k], v, instance);
         return;
       }
-      if (!PY_RESOLVER_NAMESPACE.test(path) || isInert(path) || PY_VALUE_KEYS.some((re) => re.test(path))) return;
-      if ((path === "tool.uv.index" || path === "tool.poetry.source") && value.a && value.a.every((v) => v.t && harmlessIndex(path)(v.t))) return;
-      out.add(`${instance ? `#${instance} ` : ""}${path} = ${value.s !== undefined ? JSON.stringify(value.s) : (value.raw ?? JSON.stringify(value))}`);
+      if (!pyResolverPath(parts) || isInert(parts) || pyValuePath(parts)) return;
+      const kind = indexKind(parts);
+      if (kind && value.a && value.a.every((v) => v.t && harmlessIndex(kind)(v.t))) return;
+      out.add(`${instance ? `#${instance} ` : ""}${tomlKeyText(parts)} = ${value.s !== undefined ? JSON.stringify(value.s) : (value.raw ?? JSON.stringify(value))}`);
     };
     for (const { table, keys, value } of all) {
       if (!keys) continue;
       const t = table ?? [];
-      if (tablesOf.has(table) && harmlessIndex(table.join("."))(tablesOf.get(table))) continue;
-      emit([...t, ...keys].join("."), value, tablesOf.has(table) ? instanceOf.get(table) : 0);
+      if (tablesOf.has(table) && harmlessIndex(indexKind(table))(tablesOf.get(table))) continue;
+      emit([...t, ...keys], value, tablesOf.has(table) ? instanceOf.get(table) : 0);
     }
   } else if (file === "package.json") {
     // Round 29 (H1): no raw-text test for a key before parsing: an escaped key is the same key.
@@ -3185,7 +3851,7 @@ function resolverSettings(file, text) {
       if (doc.pnpm && typeof doc.pnpm === "object") {
         for (const [k, v] of Object.entries(doc.pnpm)) {
           const path = `pnpm.${k}`;
-          if (!VALUE_KEYS.has(path) && !isInert(path)) out.add(`${path} = ${JSON.stringify(v)}`);
+          if (!VALUE_KEYS.has(path) && !inert.includes(path)) out.add(`${path} = ${JSON.stringify(v)}`);
         }
       }
       if (doc.patchedDependencies !== undefined) out.add(`patchedDependencies = ${JSON.stringify(doc.patchedDependencies)}`);
@@ -3211,7 +3877,12 @@ function manifestSyntaxError(file, text) {
       return "JSON";
     }
   }
-  if (file === "Cargo.toml" || file === "pyproject.toml") return tomlValid(text) ? null : "TOML";
+  if (file === "Cargo.toml" || file === "pyproject.toml") {
+    // Round 38 (B1): tomllib's reading, and the hook's own reader agreeing with it leaf by leaf; a byte
+    // order mark only in a Cargo.toml (cargo reads one, tomllib does not).
+    const why = tomlCheck(text, file === "Cargo.toml");
+    return why === null ? null : why === "differs" ? TOML_DIFFERS : "TOML";
+  }
   if (file === "go.mod") {
     let block = false;
     for (const raw of text.replace(/^﻿/, "").split(/\r?\n/)) {
@@ -3234,107 +3905,23 @@ function manifestSyntaxError(file, text) {
   }
   return null;
 }
-/** G2: a strict structural reading of a TOML text over the hook's tokens. */
-function tomlValid(text) {
-  if (/\r(?!\n)/.test(text)) return false;
-  const toks = tomlTokens(text);
-  if (!toks) return false;
-  let i = 0;
-  const k = (j) => toks[j]?.t;
-  const BARE_KEY = /^[A-Za-z0-9_-]+$/;
-  const BARE_VALUE = /^(?:true|false|[+-]?(?:inf|nan)|[+-]?[0-9][0-9A-Za-z_:+-]*)$/;
-  const key = () => {
-    for (;;) {
-      if (k(i) === "str" || (k(i) === "bare" && BARE_KEY.test(toks[i].v))) i++;
-      else return false;
-      if (k(i) !== ".") return true;
-      i++;
-    }
-  };
-  const nls = () => {
-    while (k(i) === "nl") i++;
-  };
-  let depth = 0;
-  const value = () => {
-    if (k(i) === "str") {
-      i++;
-      return true;
-    }
-    if (k(i) === "bare") {
-      if (!BARE_VALUE.test(toks[i].v)) return false;
-      const first = toks[i].v;
-      i++;
-      // Round 29 (H8): a float (1.5, one dot), or a local date and a time apart by a space
-      // (1979-05-27 07:32:00), or a date-time's fraction of a second; any other run of bare words is not TOML.
-      if (k(i) === "." && k(i + 1) === "bare" && /^[+-]?\d[\d_]*$/.test(first) && /^\d[\d_]*(?:[eE][+-]?\d+)?$/.test(toks[i + 1].v)) i += 2;
-      else if (k(i) === "bare" && /^\d{4}-\d{2}-\d{2}$/.test(first) && /^\d{2}:\d{2}/.test(toks[i].v)) {
-        i++;
-        if (k(i) === "." && k(i + 1) === "bare" && /^\d/.test(toks[i + 1].v)) i += 2;
-      } else if (k(i) === "." && k(i + 1) === "bare" && /^\d{4}-\d{2}-\d{2}T/.test(first)) i += 2;
-      return true;
-    }
-    if (++depth > MAX_NESTING) return false;
-    if (k(i) === "[") {
-      i++;
-      for (;;) {
-        nls();
-        if (k(i) === "]") break;
-        if (!value()) return false;
-        nls();
-        if (k(i) === ",") {
-          i++;
-          continue;
-        }
-        nls();
-        if (k(i) !== "]") return false;
-        break;
-      }
-      i++;
-      depth--;
-      return true;
-    }
-    if (k(i) === "{") {
-      i++;
-      if (k(i) !== "}") {
-        for (;;) {
-          if (!key() || k(i) !== "=") return false;
-          i++;
-          if (!value()) return false;
-          if (k(i) === ",") {
-            i++;
-            continue;
-          }
-          if (k(i) !== "}") return false;
-          break;
-        }
-      }
-      i++;
-      depth--;
-      return true;
-    }
-    return false;
-  };
-  while (i < toks.length) {
-    tick();
-    nls();
-    if (i >= toks.length) break;
-    if (k(i) === "[") {
-      const twice = k(i + 1) === "[";
-      i += twice ? 2 : 1;
-      if (!key() || k(i) !== "]") return false;
-      i++;
-      if (twice) {
-        if (k(i) !== "]") return false;
-        i++;
-      }
-    } else {
-      if (!key() || k(i) !== "=") return false;
-      i++;
-      if (!value()) return false;
-    }
-    if (i < toks.length && k(i) !== "nl") return false;
-  }
-  return true;
+/**
+ * G2, round 38 (B1, F6): whether a whole TOML text is read: tomllib's reading accepts it
+ * (tomlDocument) and the hook's own assignment reader gives the same tree (tomlCheck). `bom`: a
+ * byte order mark first is read away (Cargo, and the configuration files' reader, which drops it).
+ */
+const TOML_DIFFERS = "TOML in a form this hook's reader reads differently from a TOML parser";
+function tomlValid(text, bom = true) {
+  return tomlCheck(text, bom) === null;
+}
+/**
+ * Round 38 (B1): the file before a TOML manifest edit, as read for what it declared: a text that
+ * tomllib's reading refuses, or that the hook's own reader reads differently, declared nothing (so
+ * each entry of the file the edit makes is judged), never what a lenient reading of it would say.
+ */
+function tomlBefore(file, before, after) {
+  if ((file !== "Cargo.toml" && file !== "pyproject.toml") || typeof before !== "string" || before === "" || before === after) return before;
+  return tomlCheck(before, file === "Cargo.toml") === null ? before : "";
 }
 function wholeFileChanges(file, before, after) {
   const out = wholeFileChangesOf(file, before, after);
@@ -3342,7 +3929,8 @@ function wholeFileChanges(file, before, after) {
   // reading (after any part the readers already found not read, which is named first).
   if (after !== before && unreadPart === null) {
     const invalid = manifestSyntaxError(file, after);
-    if (invalid) refuse(`the file this edit makes is not valid ${invalid}: fix the syntax`, `No dependency_check verdict releases this edit. Write ${file} as valid ${invalid} (for package.json: double quotes, no comments or trailing commas): the versions it sets are then judged as in any other edit.`);
+    if (invalid === TOML_DIFFERS) refuse(`the file this edit makes is ${TOML_DIFFERS}`, `No dependency_check verdict releases this edit. Write ${file} in plain TOML (one key = value per line, tables as [headers], no dotted key that a quoted part with a dot in it could split): the versions it sets are then judged as in any other edit.`);
+    else if (invalid) refuse(`the file this edit makes is not valid ${invalid}: fix the syntax`, `No dependency_check verdict releases this edit. Write ${file} as valid ${invalid} (for package.json: double quotes, no comments or trailing commas): the versions it sets are then judged as in any other edit.`);
   }
   return out;
 }
@@ -3376,7 +3964,7 @@ function wholeFileChangesOf(file, before, after) {
   }
   // Round 25 (S3): a new or changed resolver setting that is no dependency value is held.
   {
-    const was = resolverSettings(file, before);
+    const was = resolverSettings(file, tomlBefore(file, before, after));
     const changed = [...resolverSettings(file, after)].find((x) => !was.has(x));
     if (changed !== undefined) refuse(`${callData(changed)}, a ${file} setting that changes where or which releases the package manager resolves`, "No dependency_check verdict releases this setting: make the change by hand, or give the setting on the install command, where the hook reads it.");
   }
@@ -3393,7 +3981,7 @@ function wholeFileChangesOf(file, before, after) {
       const was = pnpmContentLines(before);
       if (was.length !== now.length || was.some((line, i) => line !== now[i])) {
         refuse(
-          `pnpm-workspace.yaml holds a line this hook does not read as plain YAML (${JSON.stringify(odd.slice(0, 80))}), and this edit changes the file`,
+          `pnpm-workspace.yaml holds a line this hook does not read as plain YAML (${callData(odd)}), and this edit changes the file`,
           "No dependency_check verdict releases this edit. To make the file readable: write each flow mapping as block lines, one \"name: version\" per line; write a brace glob ('*{eslint,prettier}*', 'packages/{a,b}') as separate entries; move a brace in a trailing comment to a comment line of its own; and rewrite as plain `name: version` lines every other line that is not plain: a `key:` header, `  - 'entry'` list items, and `name: version` lines with a plain or simply quoted value (no tag, anchor, alias, block scalar, explicit or merge key, braces or brackets). Then the versions it sets are judged as in any other edit (call dependency_check for each one the denial names).",
         );
       }
@@ -3404,7 +3992,7 @@ function wholeFileChangesOf(file, before, after) {
     for (const [key, block] of pnpmTopBlocks(after)) {
       if (PNPM_VERSION_SECTIONS.has(key) || PNPM_INERT_KEYS.has(key) || was.get(key) === block) continue;
       refuse(
-        `a change under pnpm-workspace.yaml's ${JSON.stringify(String(key).slice(0, 60))}, a key this hook does not read and does not know to install nothing`,
+        `a change under pnpm-workspace.yaml's ${callData(key)}, a key this hook does not read and does not know to install nothing`,
         "No dependency_check verdict releases this edit: this hook reads the catalog, catalogs, overrides and packageExtensions sections and knows the settings that install nothing; a key outside both may put a registry release in the lockfile. Make the change by hand, or move what it declares into a section the hook reads.",
       );
       break;
@@ -3421,7 +4009,7 @@ function wholeFileChangesOf(file, before, after) {
     const context = fileContext(text);
     return declaredVersions(file, text, () => context, 0, true);
   };
-  return diffVersions(versionsOf(before), versionsOf(after), specKey(file));
+  return diffVersions(versionsOf(tomlBefore(file, before, after)), versionsOf(after), specKey(file));
 }
 
 
@@ -3953,7 +4541,7 @@ function configKeys(config, text) {
     if (!entries) return null;
     for (const { table, keys, value } of entries) {
       if (!keys) return null;
-      const path = [...(table ?? []), ...keys].join(".").toLowerCase();
+      const path = tomlKeyText([...(table ?? []), ...keys]).toLowerCase();
       out.set(path, value.s !== undefined ? JSON.stringify(value.s) : (value.raw ?? JSON.stringify(value)));
     }
     return out;
@@ -8663,7 +9251,7 @@ function byPackage(ledger) {
     else index.set(key, [e]);
   }
   for (const [key, list] of index) {
-    if (list.length > MAX_ENTRIES_PER_PACKAGE) refuse(`the check ledger holds over ${MAX_ENTRIES_PER_PACKAGE} entries for ${JSON.stringify(key.split("\0")[1].slice(0, 80))}`);
+    if (list.length > MAX_ENTRIES_PER_PACKAGE) refuse(`the check ledger holds over ${MAX_ENTRIES_PER_PACKAGE} entries for ${callData(key.split("\0")[1])}`);
   }
   return index;
 }

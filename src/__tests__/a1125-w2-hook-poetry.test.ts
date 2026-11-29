@@ -31,7 +31,9 @@ const SHAPES: Array<[string, string]> = [
   ["group = { dev = { dependencies = { ... } } }", `${HEAD}group = { dev = { dependencies = { requests = "V" } } }\n`],
   ["poetry = { dependencies = { ... } } under [tool]", `[tool]\npoetry = { name = "a", dependencies = { requests = "V" } }\n`],
   ["a list of constraints inside the inline table", `${HEAD}dependencies = { requests = [{ version = "V", python = "<3.12" }, { version = "2.31.0", python = ">=3.12" }] }\n`],
-  ["a byte order mark", `\uFEFF${HEAD}dependencies = { requests = "V" }\n`],
+  // Round 38 (B1): "a byte order mark" left this list: tomllib (and so pip, build and Poetry) refuses a
+  // pyproject.toml that starts with one, so the hook holds an edit that makes one as not valid TOML
+  // (pinned below and in a1125-w2-hook-round38).
 ];
 const at = (text: string, v: string) => text.replace("V", v);
 
@@ -66,6 +68,16 @@ describe("what changes no version is not held, with the avoid on record", () => 
     expect(s.write(file, text).decision).toBe("allow");
     expect(s.write(file, text.replace(/\n/g, "\r\n")).decision).toBe("allow");
     expect(s.edit(file, 'name = "a"', 'name = "b"').decision).toBe("allow");
+  });
+
+  it("round 38 (B1): a byte order mark: an edit is held as not valid TOML; a re-save as it was goes ahead", () => {
+    s.ledger([AVOID]);
+    const text = `﻿${HEAD}dependencies = { requests = "2.19.0" }\n`;
+    const file = s.file("pyproject.toml", text);
+    expect(s.write(file, text).decision).toBe("allow");
+    const r = s.edit(file, 'name = "a"', 'name = "b"');
+    expect(r.decision).toBe("deny");
+    expect(r.text).toContain("not valid TOML");
   });
 
   it("moving a dependency between the inline and the table spelling changes no version", () => {

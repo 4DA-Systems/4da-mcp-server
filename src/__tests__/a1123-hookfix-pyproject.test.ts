@@ -78,7 +78,10 @@ describe("dependency declarations are still read", () => {
     ["build-system requires", 'requires = ["hatchling"]', 'requires = ["hatchling==1.25.0"]', "hatchling", "1.25.0"],
     ["[dependency-groups]", "[build-system]", '[dependency-groups]\nlint = ["ruff==0.7.1", { include-group = "dev" }]\n\n[build-system]', "ruff", "0.7.1"],
     ["[tool.uv] dev-dependencies", "[build-system]", '[tool.uv]\ndev-dependencies = ["ruff==0.7.1"]\n\n[build-system]', "ruff", "0.7.1"],
-    ["dotted optional-dependencies", 'requires-python = ">=3.10"', 'requires-python = ">=3.10"\noptional-dependencies.extra = ["httpx==0.27.2"]', "httpx", "0.27.2"],
+    // Round 38 (B1): dotted optional-dependencies under [project] beside a [project.optional-dependencies]
+    // table is a table declared twice, which tomllib refuses (held now, a1125-w2-hook-round38); the
+    // dotted spelling is read where it is the table's only declaration.
+    ["dotted optional-dependencies", '[project.optional-dependencies]\ndev = ["pytest==8.3.3"]', 'optional-dependencies.dev = ["pytest==8.3.3"]\noptional-dependencies.extra = ["httpx==0.27.2"]', "httpx", "0.27.2"],
     ["a literal string", '    "click>=8.1",\n', "    \"click>=8.1\",\n    'httpx==0.27.2',\n", "httpx", "0.27.2"],
   ])("%s", (_label, oldString, newString, pkg, to) => {
     const file = s.file("pyproject.toml", PYPROJECT);
