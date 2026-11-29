@@ -313,10 +313,11 @@
  * instead (the source oracle saw a registry release locked) [test: a1125-w2-hook-round41,
  * a1125-w2-hook-round40]. L1: a build-system table added to a file that had none goes ahead with
  * its requires judged, and the backend it names then takes the project's requirements from the
- * tables and files already there, as they stand; and a backend release older than the newest that
- * keeps requirements another file gives, for example setuptools before 69 (the install_requires of
- * setup.py, kept when the dependencies key is removed), is not modelled, so an edit that only
- * removes requirements goes ahead and such a release may then install what that other file names
+ * tables and files already there, as they stand; and an older backend release that keeps the
+ * requirements another file gives where its current release drops them, for example setuptools
+ * before 69 (the install_requires of setup.py, kept when the dependencies key is removed), is not
+ * modelled, so an edit that only removes requirements goes ahead and such a release may then
+ * install what that other file names
  * [test: a1125-w2-hook-round41]. L1: a language version directive in a
  * new Go module file, added to one that had none, or lowered (in the Go command's own order), is not
  * held, so a version above the installed toolchain makes the Go command fetch that toolchain release
