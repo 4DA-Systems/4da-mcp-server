@@ -270,6 +270,8 @@ interface OracleRow {
   gained: string[];
   limit: string | null;
   finding: boolean;
+  file?: string;
+  ledger?: Array<Record<string, string>>;
 }
 const ORACLE = JSON.parse(readFileSync(join(HERE, "fixtures", "a1125-w2-hook-round41-source-oracle.json"), "utf8")) as { tools: Record<string, unknown> & { pins: Record<string, string> }; ledger: Array<Record<string, string>>; limits: Record<string, string>; rows: OracleRow[] };
 /** The contract's sentences, a heading before one (THE LIMITS) taken off. */
@@ -303,15 +305,29 @@ describe("Part B: the source oracle's table, the hook side of every row replayed
     expect(switched.length).toBeGreaterThanOrEqual(20);
     for (const r of switched) expect([r.hook.edit, r.hook.write], r.id).toEqual(["deny", "deny"]);
   });
+  it("round 41c: a second declaration of a name that stays is judged when the other is removed (shadowedDeclarations)", () => {
+    const answer = (id: string) => {
+      const r = ORACLE.rows.find((x) => x.id === `shadow: ${id}`);
+      expect(r, id).toBeDefined();
+      return [r!.hook.edit, r!.hook.write].join("/");
+    };
+    expect(answer("a devDependencies entry whose name is declared nowhere else removed")).toBe("allow/allow");
+    expect(answer("the devDependencies entry removed, dependencies 7.0.0 stays, proceed on record for 7.0.0")).toBe("allow/allow");
+    expect(answer("the devDependencies entry removed, dependencies 7.0.0 stays, avoid on record for 7.0.0")).toBe("deny/deny");
+    expect(answer("dependencies 7.0.0 and devDependencies 6.0.0, the devDependencies entry removed (no answer for 7.0.0)")).toBe("deny/deny");
+    expect(answer("two go.mod require lines of one module, the higher removed (no answer for v0.3.0)")).toBe("deny/deny");
+    expect(answer("two go.mod require lines of one module, the higher removed, proceed for v0.3.0")).toBe("allow/allow");
+    expect(Object.keys(mod.SHADOW_SECTIONS as Record<string, string[]>).sort()).toEqual(["go.mod", "package.json"]);
+  });
   it.each(ORACLE.rows.map((r) => [r.id, r] as const))("%s: the hook's answers are the recorded ones", (_id, row) => {
-    s.ledger(ORACLE.ledger);
+    s.ledger(row.ledger ?? ORACLE.ledger);
     for (const [f, t] of Object.entries(row.files)) s.file(f, t);
-    const path = s.file(row.project === "npm-workspace" ? "package.json" : "pyproject.toml", row.before);
+    const path = s.file(row.file ?? (row.project === "npm-workspace" ? "package.json" : "pyproject.toml"), row.before);
     const edited = s.edit(path, row.old, row.new);
     expect(edited.decision, edited.text).toBe(row.hook.edit);
     const written = s.write(path, row.after);
     expect(written.decision, written.text).toBe(row.hook.write);
-    if (row.hook.edit === "deny" && row.gained.length > 0 && row.limit === null) {
+    if (row.project !== "shadow" && row.hook.edit === "deny" && row.gained.length > 0 && row.limit === null) {
       expect(edited.text).toContain(ELSEWHERE);
       expect(edited.text).toContain("The user can make this edit themselves");
     }

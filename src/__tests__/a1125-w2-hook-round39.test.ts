@@ -101,7 +101,7 @@ describe("A1: a [tool] table the hook does not read is held, by default deny", (
     expect(r.decision, r.text).toBe("deny");
     expect(r.text).toContain(says);
   });
-  it("build-backend alone, and project metadata, go ahead", () => {
+  it("a build backend changed in an existing table is held; project metadata goes ahead", () => {
     const f = s.file("pyproject.toml", SKB);
     // Round 41 (F1): a build backend changed in an existing [build-system] table is held (another
     // backend reads other tables and files for the requirements; a1125-w2-hook-round41).

@@ -115,9 +115,12 @@
  * folder, or a uv source), so an entry moved into another
  * section, or whose declaration changed in any way, a mapping of its name removed or changed
  * included, is judged there as if added, and an entry its
- * section already held unchanged is not judged again (diffVersions) [test: a1125-w2-hook-round23,
+ * section already held unchanged is not judged again (diffVersions), except that where the edit
+ * takes a name out of one of the sections on SHADOW_SECTIONS, or changes a version where the tool
+ * takes the higher of two declarations, each other declaration of the name that stays at another
+ * version is judged as if added, since the tool may then take it (shadowedDeclarations) [test: a1125-w2-hook-round23,
  * a1125-w2-hook-round18, a1123-guard-hook, a1125-w2-hook-round37, a1125-w2-hook-round38,
- * a1125-w2-hook-round39, a1125-w2-hook-round40]. P3: an edit that adds or
+ * a1125-w2-hook-round39, a1125-w2-hook-round40, a1125-w2-hook-round41]. P3: an edit that adds or
  * changes the toolchain directive of a Go module file, or raises its language version directive
  * above the version that directive held in the file before the edit, above in the Go command's own
  * order of versions (goVersionCompare, so a release candidate of a version is above the version
@@ -571,11 +574,16 @@
  *   MEMBER_FOLDER_KEYS, round 41): a member folder added goes ahead, its manifest read as it stands;
  *   one taken off can make a sibling that names that member's package by a plain range resolve it
  *   from the registry (the source oracle: npm 10.9.2 locked is-number 7.0.0 from the registry).
- * - One name in two dependency sections (round 41, a sibling of Part B, NOT held): npm 10.9.2 takes
- *   devDependencies over dependencies, and optionalDependencies over dependencies, so removing the
- *   entry it takes makes it lock the other one, unjudged by that edit (each entry was judged when an
- *   edit wrote it). Recorded for a later round; the same holds for two go.mod require lines of one
- *   module (the go command takes the higher).
+ * - One name in two dependency sections: CLOSED (round 41c, SHADOW_SECTIONS, shadowedDeclarations):
+ *   npm 10.9.2 and Bun 1.3.14 take devDependencies and optionalDependencies over dependencies,
+ *   pnpm 10.34.6 optionalDependencies over the others, and all three install a peerDependencies
+ *   entry once the other entry is gone, so taking the name out of one section judges each other
+ *   one that stays at another version (a removed peerDependencies entry excepted: no manager took
+ *   anything new after it); the same for two go.mod require lines of one module (the go command
+ *   takes the higher). Cargo locks both of two declarations of a crate in different tables (or its
+ *   resolver refuses them), and pnpm refuses catalog beside catalogs.default: no rule there. The
+ *   source oracle's shadow rows record each pair. A library's peerDependencies range beside a
+ *   devDependencies pin: removing the pin judges the range (held without its verdict).
  *
  * Cargo.toml
  * - Top-level keys: CLOSED (CARGO_TOP_KEYS); package.build (a build script, code cargo runs): held.
@@ -5161,7 +5169,65 @@ function wholeFileChangesOf(file, before, after) {
     const context = fileContext(text);
     return declaredVersions(file, text, () => context, 0, true);
   };
-  return diffVersions(versionsOf(tomlBefore(file, before, after)), versionsOf(after), specKey(file));
+  const old = versionsOf(tomlBefore(file, before, after));
+  const now = versionsOf(after);
+  const changes = diffVersions(old, now, specKey(file));
+  return [...changes, ...shadowedDeclarations(file, old, now, changes)];
+}
+/**
+ * Round 41c: the sections where one declaration of a name can shadow another of the same file, by
+ * kind (the source oracle: npm 10.9.2 and Bun 1.3.14 take devDependencies and optionalDependencies
+ * over dependencies, pnpm 10.34.6 optionalDependencies, and all three install a peerDependencies
+ * entry once the other entry is gone; the go command takes the higher of two require lines). Cargo
+ * locks both of two such declarations (or refuses them), and pnpm refuses catalog beside
+ * catalogs.default, so neither kind is here.
+ */
+const SHADOW_SECTIONS = Object.freeze({ "package.json": Object.freeze([...NPM_PLAIN_SECTIONS]), "go.mod": Object.freeze(["require"]) });
+/**
+ * Round 41c: when an edit removes a declaration of a name from one of SHADOW_SECTIONS (go.mod: removes or changes a require line) and
+ * the file it makes still declares that name there, each staying declaration whose version is not
+ * one the edit removed is judged as if added (the tool may now take it), unless the edit's own
+ * changes already judge it. A name declared once, then removed, adds nothing; nor does a removed
+ * peerDependencies entry.
+ */
+function shadowedDeclarations(file, old, now, changes) {
+  const sections = SHADOW_SECTIONS[file];
+  if (!sections) return [];
+  const decls = (map) => {
+    const out = new Map();
+    for (const [key, specs] of map) {
+      const [name, rest = ""] = key.split("\0");
+      const section = rest.split(DECL)[0];
+      if (!sections.includes(section)) continue;
+      const all = out.get(name) ?? out.set(name, new Set()).get(name);
+      for (const spec of specs) all.add(`${section}\0${spec}`);
+    }
+    return out;
+  };
+  const was = decls(old);
+  const is = decls(now);
+  const judged = new Set(changes.map((c) => `${c.name}\0${c.to}`));
+  const out = [];
+  for (const [name, before] of was) {
+    tick();
+    const after = is.get(name);
+    if (!after) continue;
+    // package.json: the managers choose by section, so only a section that no longer declares the name
+    // counts (a version changed in place keeps its section's precedence); go.mod: the higher require
+    // line wins, so any version gone counts. A peerDependencies entry removed changes nothing
+    // installed while the name stays elsewhere (the other entry was already taken, by npm, pnpm and Bun).
+    const kept = new Set([...after].map((d) => d.slice(0, d.indexOf("\0"))));
+    const gone = (d) => !after.has(d) && !d.startsWith("peerDependencies\0") && (file === "go.mod" || !kept.has(d.slice(0, d.indexOf("\0"))));
+    const lost = new Set([...before].filter(gone).map((d) => d.slice(d.indexOf("\0") + 1)));
+    if (lost.size === 0) continue;
+    for (const d of after) {
+      const spec = d.slice(d.indexOf("\0") + 1);
+      if (lost.has(spec) || judged.has(`${name}\0${spec}`)) continue;
+      judged.add(`${name}\0${spec}`);
+      out.push({ name, from: lost.size === 1 ? [...lost][0] : null, to: spec });
+    }
+  }
+  return out;
 }
 
 
@@ -9490,7 +9556,7 @@ const NAMED_OPTIONS = {
 const NAMED_TABLES = Object.fromEntries(Object.entries(NAMED_OPTIONS).map(([k, rows]) => [k, optionTable(rows.map((r) => r[0]).join(" "))]));
 export { NAMED_OPTIONS };
 // THE CONTRACT's constants (a1125-w2-hook-contract.test.ts asserts each exists and is exported).
-export { PROMISED_MANIFESTS, GO_INERT_DIRECTIVES, RUNNER_FETCH_FORMS, PATH_NO_PACKAGE, SUBCOMMAND_PATHS, NO_PACKAGE_SUBCOMMANDS, ACCOUNT_TABLES, CREDENTIAL_KEYS, JS_MANAGERS, PNPM_INERT_KEYS, RUNNER_OPTIONS, MANAGER_GLOBAL_OPTIONS, CONFIG_SOURCE_OPTIONS, INDEX_TABLE_KEYS, NPM_OPTIONS, INERT_SETTING, MANAGERS, VERBS, MANIFESTS, MANIFEST_NAME_RULES, UNREAD_MANIFESTS, DATA_SPECS, SINK_SPECS, ADVICE_VERBS, LEDGER_WINDOW_MS, LATEST_WINDOW_MS, READ_BUDGET_MS, WALL_LIMIT_MS, WORKER_ABOVE_CHARS, SELF_LIMIT_MS, MAX_INPUT_CHARS, MAX_PARSE_CHARS, MAX_ACCOUNT_CHARS, MAX_MANIFEST_BYTES, MAX_LEDGER_BYTES, PROJECT_DEPTH, MIN_VERDICT_SERVER, OWN_SOURCE_FORMS, PATH_LAUNCHERS, REQUIREMENTS_DEPTH, REQUIREMENTS_FILES, CONFIG_WRITE_VERBS, INERT_CONFIG_KEYS, FETCH_VERBS, INERT_MANIFEST_KEYS, REQUIREMENTS_INERT_OPTIONS, CARGO_ENTRY_KEYS, CONFIG_FILES, CONFIG_INERT_KEYS, CALL_PIECE_MAX, CMD_SPECIAL, CONFIG_READERS, BUILDS_COMMAND, PY_RESOLVER_TOOLS, PY_INERT_TOOLS, PY_INERT_TOOL_RUN_KEYS, PY_PROJECT_KEYS, PY_BUILD_SYSTEM_KEYS, PY_DYNAMIC_FREE_FIELDS, MEMBER_FOLDER_KEYS, CARGO_TOP_KEYS, NPM_INSTALL_SCRIPTS, PACKAGE_EXTENSION_KEYS, NPM_WORKSPACES_KEYS, PROTOTYPE_KEYS, JS_READ_CONFIGS, SAME_FILE_MAPPINGS, GO_MAPPING_DIRECTIVES, INERT_MEMBER_KEYS, manifestKind, callData, windowsPath, namesDataSegment };
+export { PROMISED_MANIFESTS, GO_INERT_DIRECTIVES, RUNNER_FETCH_FORMS, PATH_NO_PACKAGE, SUBCOMMAND_PATHS, NO_PACKAGE_SUBCOMMANDS, ACCOUNT_TABLES, CREDENTIAL_KEYS, JS_MANAGERS, PNPM_INERT_KEYS, RUNNER_OPTIONS, MANAGER_GLOBAL_OPTIONS, CONFIG_SOURCE_OPTIONS, INDEX_TABLE_KEYS, NPM_OPTIONS, INERT_SETTING, MANAGERS, VERBS, MANIFESTS, MANIFEST_NAME_RULES, UNREAD_MANIFESTS, DATA_SPECS, SINK_SPECS, ADVICE_VERBS, LEDGER_WINDOW_MS, LATEST_WINDOW_MS, READ_BUDGET_MS, WALL_LIMIT_MS, WORKER_ABOVE_CHARS, SELF_LIMIT_MS, MAX_INPUT_CHARS, MAX_PARSE_CHARS, MAX_ACCOUNT_CHARS, MAX_MANIFEST_BYTES, MAX_LEDGER_BYTES, PROJECT_DEPTH, MIN_VERDICT_SERVER, OWN_SOURCE_FORMS, PATH_LAUNCHERS, REQUIREMENTS_DEPTH, REQUIREMENTS_FILES, CONFIG_WRITE_VERBS, INERT_CONFIG_KEYS, FETCH_VERBS, INERT_MANIFEST_KEYS, REQUIREMENTS_INERT_OPTIONS, CARGO_ENTRY_KEYS, CONFIG_FILES, CONFIG_INERT_KEYS, CALL_PIECE_MAX, CMD_SPECIAL, CONFIG_READERS, BUILDS_COMMAND, PY_RESOLVER_TOOLS, PY_INERT_TOOLS, PY_INERT_TOOL_RUN_KEYS, PY_PROJECT_KEYS, PY_BUILD_SYSTEM_KEYS, PY_DYNAMIC_FREE_FIELDS, MEMBER_FOLDER_KEYS, CARGO_TOP_KEYS, NPM_INSTALL_SCRIPTS, PACKAGE_EXTENSION_KEYS, NPM_WORKSPACES_KEYS, PROTOTYPE_KEYS, JS_READ_CONFIGS, SAME_FILE_MAPPINGS, GO_MAPPING_DIRECTIVES, INERT_MEMBER_KEYS, SHADOW_SECTIONS, manifestKind, callData, windowsPath, namesDataSegment };
 
 /** Where the manager's own arguments start in `words` (after the program, or after `-m pip`). */
 function managerStart(key, words) {

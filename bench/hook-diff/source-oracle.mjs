@@ -182,6 +182,7 @@ function sandboxEnv(scratch) {
     UV_NO_CONFIG: "1", UV_CACHE_DIR: d("uvcache"), UV_TOOL_DIR: d("uvtools"), UV_TOOL_BIN_DIR: d("uvbin"), UV_PYTHON_INSTALL_DIR: d("uvpython"), UV_PYTHON_PREFERENCE: "only-system", UV_PYTHON_DOWNLOADS: "never", UV_NO_PROGRESS: "1",
     POETRY_CACHE_DIR: d("poetrycache"), POETRY_CONFIG_DIR: d("poetryconfig"), POETRY_DATA_DIR: d("poetrydata"), POETRY_VIRTUALENVS_CREATE: "false", POETRY_NO_INTERACTION: "1",
     npm_config_cache: d("npmcache"), npm_config_userconfig: userrc, npm_config_ignore_scripts: "true", npm_config_audit: "false", npm_config_fund: "false", npm_config_update_notifier: "false",
+    BUN_INSTALL_CACHE_DIR: d("buncache"), GOPATH: d("gopath"), GOMODCACHE: join(d("gopath"), "pkg", "mod"), GOENV: join(sb, "goenv"), GOCACHE: d("gocache"), GOFLAGS: "", GOTOOLCHAIN: "local",
     npm_config_store_dir: d("pnpmstore"), PNPM_HOME: d("pnpmhome"), COREPACK_HOME: d("corepack"), COREPACK_ENABLE_DOWNLOAD_PROMPT: "0", COREPACK_DEFAULT_TO_LATEST: "0",
   };
   for (const k of Object.keys(env)) if (env[k] === undefined) delete env[k];
@@ -189,7 +190,7 @@ function sandboxEnv(scratch) {
 }
 function runTool(cmd, args, cwd, env, timeout = 600_000) {
   return new Promise((resolve) => {
-    const child = spawn(cmd, args, { cwd, env, shell: process.platform === "win32" && cmd === "npm", windowsHide: true });
+    const child = spawn(cmd, args, { cwd, env, shell: process.platform === "win32" && ["npm", "corepack", "bun"].includes(cmd), windowsHide: true });
     let out = "";
     child.stdout.on("data", (b) => (out += b));
     child.stderr.on("data", (b) => (out += b));
@@ -264,13 +265,13 @@ export const LEDGER = Object.freeze([
   ...[DEP, OPT, SHADOW, SHADOW_OPT].map((r) => r.split("==")),
   ["setuptools", PINS.setuptools], ["setuptools", PINS.setuptoolsOld], ["poetry-core", PINS.poetryCore], ["hatchling", PINS.hatchling], ["flit_core", PINS.flitCore], ["flit_core", PINS.flitCoreOld], ["pdm-backend", PINS.pdmBackend],
 ].map(([p, v]) => ({ ecosystem: "PyPI", package: p, version: v, verdict: "proceed" })));
-function hookRun(scratch, files, file, payloadOf) {
+function hookRun(scratch, files, file, payloadOf, ledger = LEDGER) {
   const root = mkdtempSync(join(scratch, "hook-"));
   const home = join(root, "home");
   const project = join(root, "project");
   mkdirSync(home, { recursive: true });
   const t = new Date(Date.now() - 60_000).toISOString();
-  writeFileSync(join(home, "check-ledger.jsonl"), LEDGER.map((e) => JSON.stringify({ t, sv: "6.6.0", ...e })).join("\n") + "\n");
+  writeFileSync(join(home, "check-ledger.jsonl"), ledger.map((e) => JSON.stringify({ t, sv: "6.6.0", ...e })).join("\n") + "\n");
   writeTree(project, files);
   const env = { ...process.env, FOURDA_MCP_HOME: home };
   delete env.FOURDA_GUARD;
@@ -281,10 +282,11 @@ function hookRun(scratch, files, file, payloadOf) {
   const out = JSON.parse(res.stdout).hookSpecificOutput;
   return { decision: out.permissionDecision === "deny" ? "deny" : "allow", text: (out.permissionDecisionReason ?? out.additionalContext ?? "").slice(0, 600) };
 }
-function hookAnswers(scratch, row, file = "pyproject.toml") {
+function hookAnswers(scratch, row, file = row.file ?? "pyproject.toml") {
   const files = { ...row.files, [file]: row.before };
-  const edit = hookRun(scratch, files, file, (p) => ({ tool_name: "Edit", tool_input: { file_path: p, old_string: row.old, new_string: row.new, replace_all: false } }));
-  const write = hookRun(scratch, files, file, (p) => ({ tool_name: "Write", tool_input: { file_path: p, content: row.after } }));
+  const ledger = row.ledger ?? LEDGER;
+  const edit = hookRun(scratch, files, file, (p) => ({ tool_name: "Edit", tool_input: { file_path: p, old_string: row.old, new_string: row.new, replace_all: false } }), ledger);
+  const write = hookRun(scratch, files, file, (p) => ({ tool_name: "Write", tool_input: { file_path: p, content: row.after } }), ledger);
   return { edit: edit.decision, write: write.decision };
 }
 
@@ -393,10 +395,82 @@ async function npmOracle(scratch) {
   return [row];
 }
 
+// ---------------------------------------------------------------- round 41c: one name declared twice in one file
+
+const SECTIONS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"];
+const pj = (o) => `${JSON.stringify(o, null, 2)}\n`;
+/** A started ledger with no answer for the names the shadow rows declare, and the answers a row adds. */
+const verdicts = (...extra) => [{ ecosystem: "npm", package: "ms", version: "2.1.3", verdict: "proceed" }, ...extra];
+const answer = (ecosystem, pkg, version, verdict) => ({ ecosystem, package: pkg, version, verdict, ...(verdict === "avoid" ? { reason: "test avoid" } : {}) });
+/** The rows: each pair of the four sections, each entry removed in turn; the ledger variants; the peer and dev pair; two go.mod require lines. */
+export function shadowRows() {
+  const rows = [];
+  const row = (id, file, before, after, ledger, fronts) => rows.push({ id: `shadow: ${id}`, project: "shadow", file, edit: id, files: {}, before, after, old: before, new: after, ledger, fronts, old_backend: null });
+  for (let i = 0; i < SECTIONS.length; i++) {
+    for (let j = i + 1; j < SECTIONS.length; j++) {
+      const [a, b] = [SECTIONS[i], SECTIONS[j]];
+      const both = pj({ name: "app", version: "1.0.0", [a]: { "is-number": "7.0.0" }, [b]: { "is-number": "6.0.0" } });
+      row(`${a} 7.0.0 and ${b} 6.0.0, the ${b} entry removed (no answer for 7.0.0)`, "package.json", both, pj({ name: "app", version: "1.0.0", [a]: { "is-number": "7.0.0" } }), verdicts(), ["npm", "pnpm", "bun"]);
+      row(`${a} 7.0.0 and ${b} 6.0.0, the ${a} entry removed (no answer for 6.0.0)`, "package.json", both, pj({ name: "app", version: "1.0.0", [b]: { "is-number": "6.0.0" } }), verdicts(), ["npm", "pnpm", "bun"]);
+    }
+  }
+  const both = pj({ name: "app", version: "1.0.0", dependencies: { "is-number": "7.0.0" }, devDependencies: { "is-number": "6.0.0" } });
+  const left = pj({ name: "app", version: "1.0.0", dependencies: { "is-number": "7.0.0" } });
+  row("a devDependencies entry whose name is declared nowhere else removed", "package.json", pj({ name: "app", version: "1.0.0", devDependencies: { "is-number": "6.0.0" } }), pj({ name: "app", version: "1.0.0" }), verdicts(), ["npm", "pnpm", "bun"]);
+  row("the devDependencies entry removed, dependencies 7.0.0 stays, proceed on record for 7.0.0", "package.json", both, left, verdicts(answer("npm", "is-number", "7.0.0", "proceed")), ["npm", "pnpm", "bun"]);
+  row("the devDependencies entry removed, dependencies 7.0.0 stays, avoid on record for 7.0.0", "package.json", both, left, verdicts(answer("npm", "is-number", "7.0.0", "avoid")), ["npm", "pnpm", "bun"]);
+  row("peerDependencies >=6 and devDependencies 7.0.0 (a library), the devDependencies entry removed, proceed for 7.0.0", "package.json", pj({ name: "lib", version: "1.0.0", peerDependencies: { "is-number": ">=6" }, devDependencies: { "is-number": "7.0.0" } }), pj({ name: "lib", version: "1.0.0", peerDependencies: { "is-number": ">=6" } }), verdicts(answer("npm", "is-number", "7.0.0", "proceed")), ["npm", "pnpm", "bun"]);
+  const gomod = (lines) => `module example.com/app\n\ngo 1.22\n\n${lines.map((l) => `require ${l}\n`).join("\n")}`;
+  row("two go.mod require lines of one module, the higher removed (no answer for v0.3.0)", "go.mod", gomod(["golang.org/x/text v0.3.0", "golang.org/x/text v0.14.0"]), gomod(["golang.org/x/text v0.3.0"]), verdicts(answer("Go", "golang.org/x/text", "v0.14.0", "proceed")), ["go"]);
+  row("two go.mod require lines of one module, the higher removed, proceed for v0.3.0", "go.mod", gomod(["golang.org/x/text v0.3.0", "golang.org/x/text v0.14.0"]), gomod(["golang.org/x/text v0.3.0"]), verdicts(answer("Go", "golang.org/x/text", "v0.14.0", "proceed"), answer("Go", "golang.org/x/text", "v0.3.0", "proceed")), ["go"]);
+  return rows;
+}
+async function shadowSet(front, dir, file, text, env) {
+  writeTree(dir, { [file]: text, ...(file === "go.mod" ? { "main.go": 'package main\n\nimport _ "golang.org/x/text/language"\n\nfunc main() {}\n' } : {}) });
+  const args = { npm: ["npm", ["install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"]], pnpm: ["corepack", [PNPM_SHADOW, "install", "--lockfile-only", "--ignore-scripts"]], bun: ["bun", ["install", "--lockfile-only", "--ignore-scripts", "--save-text-lockfile"]], go: ["go", ["list", "-mod=mod", "-m", "golang.org/x/text"]] }[front];
+  const r = await runTool(args[0], args[1], dir, env);
+  if (r.code !== 0) return { ok: false, why: tail(r.out) };
+  if (front === "go") return { ok: true, set: [r.out.trim().split("\n").pop().replace(" ", "==")] };
+  const lock = join(dir, { npm: "package-lock.json", pnpm: "pnpm-lock.yaml", bun: "bun.lock" }[front]);
+  if (!existsSync(lock)) return { ok: false, why: "no lockfile" };
+  return { ok: true, set: [...new Set([...readFileSync(lock, "utf8").matchAll(/is-number[@/-](\d+\.\d+\.\d+)/g)].map((m) => `is-number==${m[1]}`))].sort() };
+}
+/** pnpm, pinned, through corepack in the sandbox (as the inertness oracle runs it). */
+const PNPM_SHADOW = "pnpm@10.34.6";
+/** A shadow row's verdict: what a manager locked after and not before, less the releases a proceed on the row's ledger names. */
+function judgeShadow(r) {
+  const proceed = new Set(r.ledger.filter((e) => e.verdict === "proceed").map((e) => `${e.package}==${e.version}`));
+  const gained = new Set();
+  for (const [front, s] of Object.entries(r.sets)) if (s.after.ok) for (const x of s.after.set) if (!(s.before.ok ? s.before.set : []).includes(x) && !proceed.has(x)) gained.add(`${front}:${x}`);
+  r.gained = [...gained].sort();
+  r.limit = null;
+  r.finding = (r.hook.edit === "allow" || r.hook.write === "allow") && r.gained.length > 0;
+}
+async function shadowOracle(scratch, prior) {
+  const env = sandboxEnv(scratch);
+  const keep = new Map((prior?.rows ?? []).map((r) => [r.id, r]));
+  const rows = shadowRows();
+  let n = 0;
+  for (const r of rows) {
+    if (HOOK_ONLY && keep.has(r.id)) r.sets = keep.get(r.id).sets;
+    else {
+      r.sets = {};
+      for (const front of r.fronts) {
+        const dir = join(scratch, "shadow", `r${n++}`);
+        r.sets[front] = { before: await shadowSet(front, `${dir}-b`, r.file, r.before, env), after: await shadowSet(front, `${dir}-a`, r.file, r.after, env) };
+      }
+    }
+    r.hook = hookAnswers(scratch, r);
+    judgeShadow(r);
+    process.stderr.write(`${r.finding ? "FINDING" : "ok"} | ${r.id} | hook ${r.hook.edit}/${r.hook.write} | gained ${r.gained.join(" ") || "-"} | ${Object.entries(r.sets).map(([f, s]) => `${f} ${s.before.ok ? s.before.set.join(",") : "REFUSED"} -> ${s.after.ok ? s.after.set.join(",") : "REFUSED"}`).join("; ")}\n`);
+  }
+  return rows;
+}
+
 function versions(scratch) {
   const env = sandboxEnv(scratch);
   const v = (cmd, args) => {
-    const r = spawnSync(cmd, args, { env, encoding: "utf8", shell: process.platform === "win32" && cmd === "npm" });
+    const r = spawnSync(cmd, args, { env, encoding: "utf8", shell: process.platform === "win32" && ["npm", "corepack", "bun"].includes(cmd) });
     return `${r.stdout ?? ""}${r.stderr ?? ""}`.trim().split("\n")[0];
   };
   return {
@@ -405,6 +479,9 @@ function versions(scratch) {
     uv: v("uv", ["--version"]),
     poetry: v("uv", ["tool", "run", "--from", `poetry==${PINS.poetry}`, "poetry", "--version"]),
     npm: v("npm", ["--version"]),
+    pnpm: v("corepack", [PNPM_SHADOW, "--version"]),
+    bun: v("bun", ["--version"]),
+    go: v("go", ["version"]),
     node: process.version,
     pins: PINS,
   };
@@ -433,7 +510,7 @@ if (process.argv[1]?.endsWith("source-oracle.mjs")) {
   if ((HOOK_ONLY || MATCH !== null) && !prior) throw new Error("--hook-only and --match need the fixture");
   const rows = [];
   if (only === "all" || only === "py") rows.push(...(await pyOracle(scratch, jobs, HOOK_ONLY || MATCH !== null ? prior : null)));
-  else rows.push(...prior.rows.filter((r) => r.project !== "npm-workspace"));
+  else rows.push(...prior.rows.filter((r) => r.project !== "npm-workspace" && r.project !== "shadow"));
   if (only === "all" || only === "npm") {
     if (HOOK_ONLY) {
       for (const r of prior.rows.filter((x) => x.project === "npm-workspace")) {
@@ -444,6 +521,8 @@ if (process.argv[1]?.endsWith("source-oracle.mjs")) {
       }
     } else rows.push(...(await npmOracle(scratch)));
   } else rows.push(...(prior?.rows ?? []).filter((r) => r.project === "npm-workspace"));
+  if (only === "all" || only === "shadow") rows.push(...(await shadowOracle(scratch, HOOK_ONLY ? prior : null)));
+  else rows.push(...(prior?.rows ?? []).filter((r) => r.project === "shadow"));
   for (const r of rows) delete r.fronts;
   const fixture = { generated: new Date().toISOString().slice(0, 10), tools: HOOK_ONLY || MATCH !== null ? prior.tools : versions(scratch), ledger: LEDGER, limits: LIMITS, rows };
   // One row a line (a row changed is one line of the diff), the rest as indented JSON.
