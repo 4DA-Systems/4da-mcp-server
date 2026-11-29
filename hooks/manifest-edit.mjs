@@ -181,14 +181,15 @@
  * top-level table of that manifest the hook does not read, or a key of its project or build-system
  * table that is not on PY_PROJECT_KEYS or PY_BUILD_SYSTEM_KEYS, is denied as not read, the denial
  * saying that the hook does not read that table and that the user can make the edit
- * (pySettingKind) [test: a1125-w2-hook-round39, a1125-w2-hook-round39-sweep]. P3: the project
- * table's dynamic key is read as a list of field names, and an edit that adds or removes a name in
- * it that is not on PY_DYNAMIC_FREE_FIELDS (a name that carries requirements among them), or adds,
- * changes or removes a dynamic value that is not a list of strings, is denied as not read, as is an
- * edit that changes or removes the build backend of a build-system table the file already had, or
- * adds one to it, the denial saying that the build backend will then take the project's
- * requirements from another file or table this hook does not judge with the edit, and that the user
- * can make the edit (resolverSettings) [test: a1125-w2-hook-round41]. P3: in each kind on
+ * (pySettingKind) [test: a1125-w2-hook-round39, a1125-w2-hook-round39-sweep]. P3: an edit of the
+ * Python manifest after which its build backend takes the project's requirements from another table
+ * or file than before, while the edit adds or changes no requirement entry the hook judges, is
+ * denied as not read wherever the source oracle (bench/hook-diff/source-oracle.mjs) saw a current
+ * release of the tool do so, but for the limits L1 states, the project table's dynamic key being
+ * read as a list of field names of which those on PY_DYNAMIC_FREE_FIELDS are free, and the denial
+ * saying that the build backend will then take the project's requirements from another file or
+ * table this hook does not judge with the edit and that the user can make the edit (pySourceSwitch,
+ * resolverSettings) [test: a1125-w2-hook-round41]. P3: in each kind on
  * the PROMISED_MANIFESTS list, every place the reader visits where a key, a table, a directive or a
  * value form the hook does not know may stand is either held when an edit adds, changes or removes
  * it, or recorded in the notes' table WHERE AN UNKNOWN THING GOES AHEAD, AND WHY as inert by
@@ -304,8 +305,16 @@
  * read as P3 says [test: a1125-w2-hook-round40]. L1: a key that names member folders of a
  * workspace, those on MEMBER_FOLDER_KEYS for each promised manifest kind, goes ahead (a directive
  * on GO_MAPPING_DIRECTIVES where an edit adds it, P3), and the members' own manifests are read by
- * the tool as they stand, unjudged by this edit [test: a1125-w2-hook-round41,
- * a1125-w2-hook-round40]. L1: a language version directive in a
+ * the tool as they stand, unjudged by this edit, and a member folder taken off such a key can make
+ * another member that names that member's package by a plain range resolve it from the registry
+ * instead (the source oracle saw a registry release locked) [test: a1125-w2-hook-round41,
+ * a1125-w2-hook-round40]. L1: a build-system table added to a file that had none goes ahead with
+ * its requires judged, and the backend it names then takes the project's requirements from the
+ * tables and files already there, as they stand; and a backend release older than the newest that
+ * keeps requirements another file gives, for example setuptools before 69 (the install_requires of
+ * setup.py, kept when the dependencies key is removed), is not modelled, so an edit that only
+ * removes requirements goes ahead and such a release may then install what that other file names
+ * [test: a1125-w2-hook-round41]. L1: a language version directive in a
  * new Go module file, added to one that had none, or lowered (in the Go command's own order), is not
  * held, so a version above the installed toolchain makes the Go command fetch that toolchain release
  * unjudged (holding it would hold the file a new module starts with, and a lowering asks for no
@@ -4058,8 +4067,16 @@ function declaredVersions(file, text, disk = () => null, place = -1, whole = fal
       for (const d of pyprojectDependencies(entries, local)) put(out, nameKey("PyPI", d.name), withDecl(whole ? d.section : String(d.section ?? "").includes(OWN_MAPPED) ? OWN_MAPPED : null, d.decl), d.spec);
       // Round 25 (S3): setuptools reads dynamic dependencies from requirements files: read them as such.
       if (whole) {
-        for (const { table, keys, value } of entries) {
-          const path = [...(table ?? []), ...(keys ?? [])];
+        for (const { table, keys, value: written } of entries) {
+          let path = [...(table ?? []), ...(keys ?? [])];
+          let value = written;
+          // Round 41: an inline table that holds the dynamic table (`[tool]` `setuptools = { dynamic =
+          // .. }`, or `tool = { .. }`) is read at the dynamic table's depth (three steps at most).
+          const want = ["tool", "setuptools", "dynamic"];
+          while (path.length < 3 && path.every((p, i) => p === want[i]) && value?.t && Object.hasOwn(value.t, want[path.length])) {
+            value = value.t[want[path.length]];
+            path = [...path, want[path.length]];
+          }
           if (path[0] !== "tool" || path[1] !== "setuptools" || path[2] !== "dynamic") continue;
           // Round 41 (the precision set): only the two fields that carry requirements name requirements
           // files; a readme, version or description file is text setuptools copies, not installs.
@@ -4674,7 +4691,7 @@ function resolverSettings(file, text) {
     const all = tomlAssignments(text, []) ?? [];
     // Round 41 (F1): whether the file has a [build-system] table (a header, a key under it, or a dotted
     // or inline key of it): a build backend the edit adds with a new one goes ahead (the diff's).
-    out.buildSystem = all.some((e) => (e.table && e.table.length > 0 ? e.table[0] : e.keys?.[0]) === "build-system") ||(all.events ?? []).some((e) => e.header?.[0] === "build-system");
+    out.buildSystem = all.some((e) => (e.table && e.table.length > 0 ? e.table[0] : e.keys?.[0]) === "build-system") || (all.events ?? []).some((e) => e.header?.[0] === "build-system");
     // An index that cannot serve a public name (explicit, or at a public url) is no resolver change.
     // Round 27 (F7): each tool's own key: uv's `explicit = true` (uv ignores Poetry's `priority`),
     // Poetry's `priority = "explicit"`; a key the tool's table does not know: not harmless.
@@ -4853,22 +4870,17 @@ function settingDenial(file, setting, kind, how) {
       `No dependency_check verdict releases this edit: this hook does not read that key, so it cannot tell what the package manager or the build does with it. ${user}`,
     ];
   }
-  // Round 41 (F1): [project] dynamic and the build backend.
+  // Round 41 (F1): [project] dynamic and the build backend (the remedy of the whole class, SOURCE_SWITCH_REMEDY).
   if (kind?.how === "dynamic") {
     const elsewhere = "the build backend will then take this project's requirements from another file or table (for example setup.py, setup.cfg, [tool.setuptools.dynamic] or [tool.poetry.dependencies]) that this hook does not judge with this edit";
     if (kind.where === null) return [`${what}, a [project] dynamic value this edit ${how} that this hook does not read as a list of field names`, `No dependency_check verdict releases this edit: a dynamic field may make ${elsewhere}. Write dynamic as a list of field names in quotes. ${user}`];
     const requirements = kind.where === "dependencies" || kind.where === "optional-dependencies";
     return [
       `${what}, a name this edit ${how} in pyproject.toml's [project] dynamic list`,
-      requirements ? `No dependency_check verdict releases this edit: ${elsewhere}. ${user}` : `No dependency_check verdict releases this edit: this hook does not know that field to install nothing when the build backend fills it, and a dynamic field may make ${elsewhere}. ${user}`,
+      requirements ? SOURCE_SWITCH_REMEDY : `No dependency_check verdict releases this edit: this hook does not know that field to install nothing when the build backend fills it, and a dynamic field may make ${elsewhere}. ${user}`,
     ];
   }
-  if (kind?.how === "backend") {
-    return [
-      `${what}, a build backend this edit ${how} in the [build-system] table pyproject.toml already had`,
-      `No dependency_check verdict releases this edit: another build backend takes this project's requirements from other tables and files (for example setup.py, setup.cfg or [tool.poetry.dependencies]) that this hook does not judge with this edit. ${user}`,
-    ];
-  }
+  if (kind?.how === "backend") return [`${what}, a build backend this edit ${how} in the [build-system] table pyproject.toml already had`, SOURCE_SWITCH_REMEDY];
   if (kind?.how === "entry") {
     return [
       `${what}, a key of a dependency entry this edit ${how} that this hook does not read`,
@@ -4941,6 +4953,57 @@ function tomlBefore(file, before, after) {
   if ((file !== "Cargo.toml" && file !== "pyproject.toml") || typeof before !== "string" || before === "" || before === after) return before;
   return tomlCheck(before, file === "Cargo.toml") === null ? before : "";
 }
+/**
+ * Round 41 (Part B): the remedy of a denial for an edit after which the build backend may take the
+ * project's requirements from another table or file than before (pySourceSwitch, and the dynamic and
+ * build-backend settings of resolverSettings): one sentence for the whole class.
+ */
+const SOURCE_SWITCH_REMEDY = "No dependency_check verdict releases this edit: the build backend will then take this project's requirements from another file or table (for example setup.py, setup.cfg, [tool.setuptools.dynamic] or [tool.poetry.dependencies]) that this hook does not judge with this edit. The user can make this edit themselves; FOURDA_GUARD is the user's setting, not yours to change.";
+/**
+ * Round 41 (Part B, the source oracle, bench/hook-diff/source-oracle.mjs): an edit of pyproject.toml
+ * after which the build backend or Poetry takes the project's requirements from another table or file
+ * than before, while the edit adds or changes no requirement entry the hook judges (it only empties
+ * or removes). Returns what the edit does, for the denial, or null. Each form is one the oracle saw a
+ * current release do (setuptools 84.2.1, poetry-core 2.5.0, Poetry 2.5.2, with pip and uv), held
+ * wider than the tool's own condition, with no model of a tool's precedence:
+ * - the [project] table removed from a file that had one (setuptools then reads setup.py or setup.cfg);
+ * - the [project] table left naming no requirement where it named one, or added naming none, in a
+ *   file whose [tool.poetry.dependencies] already held a key other than python (Poetry then takes
+ *   that table's requirements, which this edit does not judge; a key the edit adds there is judged);
+ * - a requirement field (dependencies, optional-dependencies) removed from [tool.setuptools.dynamic],
+ *   or emptied (setuptools then takes setup.py's or setup.cfg's while [project] dynamic names it).
+ * [project] dynamic and the build backend are read as settings (resolverSettings). `before` is the
+ * file as tomlBefore gives it (a text that is not read declared nothing).
+ */
+function pySourceSwitch(before, after) {
+  const was = before === "" ? Object.create(null) : tomlDocument(before);
+  const now = tomlDocument(after);
+  if (!was || !now) return null;
+  const isTable = (v) => v !== null && typeof v === "object" && !Array.isArray(v) && !(v instanceof TomlLeaf);
+  const at = (d, path) => path.reduce((t, k) => (isTable(t) && Object.hasOwn(t, k) ? t[k] : undefined), d);
+  const project = (d) => (isTable(d.project) ? d.project : null);
+  if (project(was) && !project(now)) return "the [project] table, which this edit removes from pyproject.toml";
+  // [project] names no requirement: no dependencies or an empty list, and no optional-dependencies group holding one.
+  const names = (p) => !((p.dependencies === undefined || (Array.isArray(p.dependencies) && p.dependencies.length === 0)) && (p["optional-dependencies"] === undefined || (isTable(p["optional-dependencies"]) && Object.values(p["optional-dependencies"]).every((g) => Array.isArray(g) && g.length === 0))));
+  const poetryKeys = (d) => {
+    const t = at(d, ["tool", "poetry", "dependencies"]);
+    return isTable(t) ? Object.keys(t).filter((k) => k.toLowerCase() !== "python") : [];
+  };
+  if (project(now) && !names(project(now)) && !(project(was) && !names(project(was)))) {
+    const kept = new Set(poetryKeys(now));
+    if (poetryKeys(was).some((k) => kept.has(k))) return "the [project] table, which this edit leaves naming no requirement in a file whose [tool.poetry.dependencies] names some";
+  }
+  // A [tool.setuptools.dynamic] requirement field that names something: present, not an empty file list or table.
+  const fields = (d) => {
+    const t = at(d, ["tool", "setuptools", "dynamic"]);
+    if (!isTable(t)) return new Set();
+    const empty = (v) => isTable(v) && (Object.keys(v).length === 0 || (Object.keys(v).length === 1 && Array.isArray(v.file) && v.file.length === 0));
+    return new Set(["dependencies", "optional-dependencies"].filter((f) => Object.hasOwn(t, f) && !empty(t[f])));
+  };
+  const kept = fields(now);
+  const gone = [...fields(was)].find((f) => !kept.has(f));
+  return gone === undefined ? null : `the ${gone} field of [tool.setuptools.dynamic], which this edit removes or empties`;
+}
 function wholeFileChanges(file, before, after) {
   const out = wholeFileChangesOf(file, before, after);
   // Round 28 (G2): the file an examined edit makes must be valid in its kind, by the hook's strict
@@ -4999,6 +5062,12 @@ function wholeFileChangesOf(file, before, after) {
     const removed = added === undefined ? [...was.keys()].find((x) => !now.has(x)) : undefined;
     if (added !== undefined) refuse(...settingDenial(file, added, now.get(added), "adds or changes"));
     else if (removed !== undefined) refuse(...settingDenial(file, removed, was.get(removed), "removes or changes"));
+  }
+  // Round 41 (Part B): an edit after which the build backend takes the project's requirements from
+  // another table or file than before, with no requirement entry the hook judges added (pySourceSwitch).
+  if (file === "pyproject.toml" && after !== before && unreadPart === null && manifestSyntaxError(file, after) === null) {
+    const switched = pySourceSwitch(tomlBefore(file, before, after), after);
+    if (switched !== null) refuse(switched, SOURCE_SWITCH_REMEDY);
   }
   if (file === "pnpm-workspace.yaml") {
     // Round 40 (F1): pnpm reads this file with a JavaScript YAML parser: a key named __proto__,

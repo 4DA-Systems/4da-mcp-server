@@ -122,6 +122,60 @@ describe("F1: [project] dynamic is read as a list of field names", () => {
   });
 });
 
+describe("F1, the narrowing checked from both sides: every form of a requirement field's file is still read", () => {
+  // Each form in which a `file` under [tool.setuptools.dynamic]'s dependencies or optional-dependencies
+  // was read before round 41 (the two last were not read before, and are now: round 41's own check).
+  const BASE = '[build-system]\nrequires = ["setuptools==75.8.0"]\nbuild-backend = "setuptools.build_meta"\n\n[project]\nname = "d"\ndynamic = ["version", "readme", "dependencies", "optional-dependencies"]\n';
+  const forms: Array<[string, string]> = [
+    ["a table header and an inline table", '\n[tool.setuptools.dynamic]\ndependencies = { file = ["r.in"] }\n'],
+    ["the field's own table header", '\n[tool.setuptools.dynamic.dependencies]\nfile = ["r.in"]\n'],
+    ["a dotted key under [tool.setuptools]", '\n[tool.setuptools]\ndynamic.dependencies = { file = ["r.in"] }\n'],
+    ["a dotted file key", '\n[tool.setuptools.dynamic]\ndependencies.file = ["r.in"]\n'],
+    ["an inline table at the dynamic level", '\n[tool.setuptools]\ndynamic = { dependencies = { file = ["r.in"] } }\n'],
+    ["the file as a string", '\n[tool.setuptools.dynamic]\ndependencies = { file = "r.in" }\n'],
+    ["an optional-dependencies group, inline", '\n[tool.setuptools.dynamic.optional-dependencies]\ndev = { file = ["r.in"] }\n'],
+    ["an optional-dependencies group's own header", '\n[tool.setuptools.dynamic.optional-dependencies.dev]\nfile = ["r.in"]\n'],
+    ["an optional-dependencies group, dotted", '\n[tool.setuptools.dynamic]\noptional-dependencies.dev = { file = ["r.in"] }\n'],
+    ["optional-dependencies as one inline table", '\n[tool.setuptools.dynamic]\noptional-dependencies = { dev = { file = ["r.in"] } }\n'],
+    ["optional-dependencies inline at the dynamic level", '\n[tool.setuptools]\ndynamic = { optional-dependencies = { dev = { file = ["r.in"] } } }\n'],
+    ["a dotted key under [tool]", '\n[tool]\nsetuptools.dynamic.dependencies = { file = ["r.in"] }\n'],
+    ["an inline setuptools table under [tool]", '\n[tool]\nsetuptools = { dynamic = { dependencies = { file = ["r.in"] } } }\n'],
+  ];
+  it.each(forms)("%s: a file naming an avoided release is held, and a missing file is held", (_label, table) => {
+    s.ledger([
+      { ecosystem: "PyPI", package: "black", version: "24.1.0", verdict: "avoid", reason: "test avoid" },
+      { ecosystem: "PyPI", package: "setuptools", version: "75.8.0", verdict: "proceed" },
+    ]);
+    const f = s.file("pyproject.toml", BASE);
+    const missing = s.write(f, `${BASE}${table}`);
+    expect(missing.decision, missing.text).toBe("deny");
+    s.file("r.in", "black==24.1.0\n");
+    const avoided = s.write(f, `${BASE}${table}`);
+    expect(avoided.decision, avoided.text).toBe("deny");
+    expect(avoided.text).toContain("black");
+  });
+  it("a top-level inline tool table is read too", () => {
+    s.ledger([{ ecosystem: "PyPI", package: "black", version: "24.1.0", verdict: "avoid", reason: "test avoid" }]);
+    s.file("r.in", "black==24.1.0\n");
+    const head = 'tool = { setuptools = { dynamic = { dependencies = { file = ["r.in"] } } } }\n\n[project]\nname = "d"\ndynamic = ["dependencies"]\n';
+    const f = s.file("pyproject.toml", '[project]\nname = "d"\ndynamic = ["dependencies"]\n');
+    const r = s.write(f, head);
+    expect(r.decision, r.text).toBe("deny");
+    expect(r.text).toContain("black");
+  });
+  it.each([
+    ["a readme file as the field's own header", '\n[tool.setuptools.dynamic.readme]\nfile = ["r.in"]\n'],
+    ["a readme file inline at the dynamic level", '\n[tool.setuptools]\ndynamic = { readme = { file = "r.in" } }\n'],
+    ["a version file under [tool]", '\n[tool]\nsetuptools = { dynamic = { version = { file = "r.in" } } }\n'],
+  ])("%s that names an avoided release is text, not a requirements file: goes ahead", (_label, table) => {
+    s.ledger([{ ecosystem: "PyPI", package: "black", version: "24.1.0", verdict: "avoid", reason: "test avoid" }]);
+    s.file("r.in", "black==24.1.0\n");
+    const f = s.file("pyproject.toml", BASE);
+    const r = s.write(f, `${BASE}${table}`);
+    expect(r.decision, r.text).toBe("allow");
+  });
+});
+
 describe("F1, the precision set: [tool.setuptools.dynamic] names requirements files only for the requirement fields", () => {
   const BASE = '[build-system]\nrequires = ["setuptools==75.8.0"]\nbuild-backend = "setuptools.build_meta"\n\n[project]\nname = "d"\ndynamic = ["version", "readme", "dependencies"]\n';
   it.each([
@@ -187,6 +241,147 @@ describe("F1: the build backend", () => {
   });
 });
 
+/** A row of the source oracle's table (bench/hook-diff/source-oracle.mjs): what the real tools did, and the hook's answers. */
+interface SetRun {
+  ok: boolean;
+  set?: string[];
+  why?: string;
+}
+interface OracleRow {
+  id: string;
+  project: string;
+  edit: string;
+  files: Record<string, string>;
+  before: string;
+  after: string;
+  old: string;
+  new: string;
+  old_backend: string | null;
+  sets: Record<string, { before: SetRun; after: SetRun }>;
+  hook: { edit: string; write: string };
+  gained: string[];
+  limit: string | null;
+  finding: boolean;
+}
+const ORACLE = JSON.parse(readFileSync(join(HERE, "fixtures", "a1125-w2-hook-round41-source-oracle.json"), "utf8")) as { tools: Record<string, unknown> & { pins: Record<string, string> }; ledger: Array<Record<string, string>>; limits: Record<string, string>; rows: OracleRow[] };
+/** The contract's sentences, a heading before one (THE LIMITS) taken off. */
+const SENTENCES = CONTRACT.replace(/\s+/g, " ").split(/(?<=\])\.\s+/).map((x) => x.replace(/^(?:[A-Z]+ )+(?=[PL]\d)/, "").trim());
+
+describe("Part B: the source oracle's table, the hook side of every row replayed", () => {
+  it("records the real tools' versions, both sets of every row, and no finding", () => {
+    expect(ORACLE.tools.pins).toMatchObject({ setuptools: "84.2.1", setuptoolsOld: "68.2.2", poetryCore: "2.5.0", poetry: "2.5.2" });
+    expect(String(ORACLE.tools.poetry)).toContain("2.5.2");
+    expect(String(ORACLE.tools.uv)).toMatch(/^uv \d/);
+    expect(ORACLE.rows.length).toBeGreaterThanOrEqual(160);
+    for (const r of ORACLE.rows) {
+      expect(Object.keys(r.sets).length, r.id).toBeGreaterThan(0);
+      for (const run of Object.values(r.sets)) for (const side of [run.before, run.after]) expect(side.ok ? Array.isArray(side.set) : typeof side.why === "string", r.id).toBe(true);
+    }
+    expect(ORACLE.rows.filter((r) => r.finding).map((r) => r.id)).toEqual([]);
+  });
+  it("a row the hook lets go ahead gained no requirement, unless it is a limit row whose clause an L1 sentence states", () => {
+    const limits = new Set<string>();
+    for (const r of ORACLE.rows) {
+      if (r.gained.length === 0 || (r.hook.edit === "deny" && r.hook.write === "deny")) continue;
+      expect(r.limit, r.id).not.toBeNull();
+      limits.add(r.limit!);
+    }
+    // The three limits of round 41: an older backend release (S3), a build-system table added (S4), a member folder taken off (S5).
+    expect([...limits].sort()).toEqual(Object.values(ORACLE.limits).sort());
+    for (const l of limits) expect(SENTENCES.filter((x) => x.startsWith("L1:") && x.includes(l)).length, l).toBe(1);
+  });
+  it("every row where a current release took requirements from another table or file is held, as an Edit and as a Write", () => {
+    const switched = ORACLE.rows.filter((r) => r.gained.length > 0 && r.limit === null);
+    expect(switched.length).toBeGreaterThanOrEqual(20);
+    for (const r of switched) expect([r.hook.edit, r.hook.write], r.id).toEqual(["deny", "deny"]);
+  });
+  it.each(ORACLE.rows.map((r) => [r.id, r] as const))("%s: the hook's answers are the recorded ones", (_id, row) => {
+    s.ledger(ORACLE.ledger);
+    for (const [f, t] of Object.entries(row.files)) s.file(f, t);
+    const path = s.file(row.project === "npm-workspace" ? "package.json" : "pyproject.toml", row.before);
+    const edited = s.edit(path, row.old, row.new);
+    expect(edited.decision, edited.text).toBe(row.hook.edit);
+    const written = s.write(path, row.after);
+    expect(written.decision, written.text).toBe(row.hook.write);
+    if (row.hook.edit === "deny" && row.gained.length > 0 && row.limit === null) {
+      expect(edited.text).toContain(ELSEWHERE);
+      expect(edited.text).toContain("The user can make this edit themselves");
+    }
+  });
+});
+
+describe("Part B: the class, held by one rule each (pySourceSwitch)", () => {
+  const BS = '[build-system]\nrequires = ["setuptools==75.8.0"]\nbuild-backend = "setuptools.build_meta"\n\n';
+  const PC = '[build-system]\nrequires = ["poetry-core==2.5.0"]\nbuild-backend = "poetry.core.masonry.api"\n\n';
+  const HEAD = '[project]\nname = "app"\nversion = "0.1.0"\n';
+  const PROJ = `${HEAD}dependencies = ["six==1.16.0", "httpx==0.27.2"]\n\n[project.optional-dependencies]\nx = ["colorama==0.4.6"]\ny = ["rich==13.9.4"]\n`;
+  const PD = '\n[tool.poetry.dependencies]\npython = ">=3.9"\niniconfig = "2.0.0"\n';
+  const held = (before: string, after: string, files: Record<string, string> = {}) => {
+    for (const [f, t] of Object.entries(files)) s.file(f, t);
+    const f = s.file("pyproject.toml", before);
+    const r = s.write(f, after);
+    expect(r.decision, r.text).toBe("deny");
+    expect(r.text).toContain(ELSEWHERE);
+    expect(r.text).toContain("The user can make this edit themselves");
+    return r;
+  };
+  it("S2: the [project] table removed from a file that had one (setuptools then reads setup.py or setup.cfg)", () => {
+    held(`${BS}${PROJ}`, BS, { "setup.py": 'from setuptools import setup\nsetup(install_requires=["iniconfig==2.0.0"])\n' });
+    held(`${BS}${PROJ}\n[tool.ruff]\nline-length = 100\n`, `${BS}[tool.ruff]\nline-length = 100\n`);
+    const f = s.file("pyproject.toml", `${BS}${PROJ}`);
+    expect(s.edit(f, PROJ, "").decision).toBe("deny");
+  });
+  it("S1: the [project] table left naming no requirement in a file whose [tool.poetry.dependencies] names some", () => {
+    held(`${PC}${PROJ}${PD}`, `${PC}${HEAD}${PD}`);
+    held(`${PC}${PROJ}${PD}`, `${PC}${HEAD}dependencies = []\n${PD}`);
+    held(`${PC}${PROJ}${PD}`, `${PC}${HEAD}dependencies = []\n\n[project.optional-dependencies]\nx = []\n${PD}`);
+    held(`${PC}${PROJ}\n[tool.poetry]\ndependencies = { iniconfig = "2.0.0" }\n`, `${PC}${HEAD}\n[tool.poetry]\ndependencies = { iniconfig = "2.0.0" }\n`);
+    // Added naming none to a Poetry file (held wider than Poetry's own condition: the oracle saw a gain where the file had no name).
+    held(`${PC}[tool.poetry]\nname = "app"\nversion = "0.1.0"\n${PD}`, `${PC}${HEAD}\n[tool.poetry]\nname = "app"\nversion = "0.1.0"\n${PD}`);
+  });
+  it("a [tool.setuptools.dynamic] requirement field removed or emptied (setuptools then takes setup.py's)", () => {
+    const dyn = `${BS}${HEAD}dynamic = ["dependencies"]\n`;
+    held(`${dyn}\n[tool.setuptools.dynamic]\ndependencies = { file = ["r.in"] }\n`, dyn, { "r.in": "six==1.16.0\n" });
+    held(`${dyn}\n[tool.setuptools.dynamic]\ndependencies = { file = ["r.in"] }\n`, `${dyn}\n[tool.setuptools.dynamic]\ndependencies = { file = [] }\n`, { "r.in": "six==1.16.0\n" });
+    const opt = `${BS}${HEAD}dynamic = ["optional-dependencies"]\n`;
+    held(`${opt}\n[tool.setuptools.dynamic.optional-dependencies]\nx = { file = ["r.in"] }\n`, opt, { "r.in": "six==1.16.0\n" });
+  });
+  it("the build backend switched between two that the requires both name", () => {
+    const two = '[build-system]\nrequires = ["setuptools==75.8.0", "poetry-core==2.5.0"]\nbuild-backend = "setuptools.build_meta"\n\n';
+    held(`${two}${HEAD}${PD}`, `${two.replace('"setuptools.build_meta"', '"poetry.core.masonry.api"')}${HEAD}${PD}`);
+  });
+  const ahead = (label: string, before: string, after: string | [string, string]) => [label, before, after] as const;
+  it.each([
+    ahead("one of several dependencies removed", `${BS}${PROJ}`, ['"six==1.16.0", ', ""]),
+    ahead("the list emptied, no Poetry table", `${BS}${PROJ}`, ['dependencies = ["six==1.16.0", "httpx==0.27.2"]', "dependencies = []"]),
+    ahead("the list removed, no Poetry table", `${BS}${PROJ}`, ['dependencies = ["six==1.16.0", "httpx==0.27.2"]\n', ""]),
+    ahead("every requirement removed, no Poetry table", `${BS}${PROJ}`, `${BS}${HEAD}`),
+    ahead("one optional-dependencies group removed, another left", `${BS}${PROJ}`, ['y = ["rich==13.9.4"]\n', ""]),
+    ahead("[project.optional-dependencies] removed (setuptools)", `${BS}${PROJ}`, ['\n[project.optional-dependencies]\nx = ["colorama==0.4.6"]\ny = ["rich==13.9.4"]\n', ""]),
+    ahead("[project.optional-dependencies] removed (hatchling)", `${BS.replace("setuptools==75.8.0", "hatchling==1.27.0").replace("setuptools.build_meta", "hatchling.build")}${PROJ}`, ['\n[project.optional-dependencies]\nx = ["colorama==0.4.6"]\ny = ["rich==13.9.4"]\n', ""]),
+    ahead("[project.optional-dependencies] removed (flit)", `[build-system]\nrequires = ["flit_core==3.10.1"]\nbuild-backend = "flit_core.buildapi"\n\n${PROJ}`, ['\n[project.optional-dependencies]\nx = ["colorama==0.4.6"]\ny = ["rich==13.9.4"]\n', ""]),
+    ahead("[project.optional-dependencies] removed (pdm)", `[build-system]\nrequires = ["pdm-backend==2.4.3"]\nbuild-backend = "pdm.backend"\n\n${PROJ}`, ['\n[project.optional-dependencies]\nx = ["colorama==0.4.6"]\ny = ["rich==13.9.4"]\n', ""]),
+    ahead("[project.optional-dependencies] removed (uv, no build system)", `${PROJ}\n[dependency-groups]\ndev = ["pytest==8.3.3"]\n`, ['\n[project.optional-dependencies]\nx = ["colorama==0.4.6"]\ny = ["rich==13.9.4"]\n', ""]),
+    ahead("[project.optional-dependencies] removed, dependencies left (Poetry)", `${PC}${PROJ}${PD}`, ['\n[project.optional-dependencies]\nx = ["colorama==0.4.6"]\ny = ["rich==13.9.4"]\n', ""]),
+    ahead("one dependency removed (Poetry)", `${PC}${PROJ}${PD}`, ['"six==1.16.0", ', ""]),
+    ahead("a [project] table added to a file of tool configuration", '[tool.ruff]\nline-length = 100\n\n[tool.pytest.ini_options]\naddopts = "-q"\n', `${HEAD}\n[tool.ruff]\nline-length = 100\n\n[tool.pytest.ini_options]\naddopts = "-q"\n`),
+    ahead("[build-system] added to a file without one", PROJ, `${BS}${PROJ}`),
+    ahead("[build-system] added to a file of tool configuration", "[tool.ruff]\nline-length = 100\n", `${BS}[tool.ruff]\nline-length = 100\n`),
+    ahead('dynamic = ["version"] added', `${BS}${PROJ}`, ['version = "0.1.0"\n', 'dynamic = ["version"]\n']),
+    ahead('dynamic = ["version"] changed', `${BS}${PROJ.replace('version = "0.1.0"\n', 'dynamic = ["version"]\n')}`, ['dynamic = ["version"]', 'dynamic = ["version", "readme"]']),
+    ahead('dynamic = ["version"] removed', `${BS}${PROJ.replace('version = "0.1.0"\n', 'dynamic = ["version"]\n')}`, ['dynamic = ["version"]\n', 'version = "0.2.0"\n']),
+    ahead("a new file with a [project] head and Poetry requirements (each judged)", "", `${PC}${HEAD}${PD}`),
+    ahead("a Poetry requirement added where [project] names none already (judged)", `${PC}${HEAD}\n[tool.poetry.dependencies]\npython = ">=3.9"\n`, `${PC}${HEAD}${PD}`),
+    ahead("one of two [tool.setuptools.dynamic] optional groups removed", `${BS}${HEAD}dynamic = ["optional-dependencies"]\n\n[tool.setuptools.dynamic.optional-dependencies]\nx = { file = ["r.in"] }\nz = { file = ["r.in"] }\n`, ['z = { file = ["r.in"] }\n', ""]),
+  ])("precision: %s goes ahead", (_label, before, after) => {
+    s.ledger(["six 1.16.0", "colorama 0.4.6", "iniconfig 2.0.0", "httpx 0.27.2", "rich 13.9.4", "hatchling 1.27.0", "setuptools 75.8.0", "poetry-core 2.5.0", "pytest 8.3.3", "flit_core 3.10.1", "pdm-backend 2.4.3"].map((x) => ({ ecosystem: "PyPI", package: x.split(" ")[0], version: x.split(" ")[1], verdict: "proceed" })));
+    s.file("r.in", "six==1.16.0\n");
+    const f = before === "" ? join(s.project, "pyproject.toml") : s.file("pyproject.toml", before);
+    const r = Array.isArray(after) ? s.edit(f, after[0], after[1]) : s.write(f, after);
+    expect(r.decision, r.text).toBe("allow");
+  });
+});
+
 describe("F2: every key that names member folders goes ahead, and the contract says so once", () => {
   it("MEMBER_FOLDER_KEYS names a list for each promised kind; INERT_MEMBER_KEYS is the pyproject.toml one", () => {
     const keys = mod.MEMBER_FOLDER_KEYS as Record<string, string[]>;
@@ -201,7 +396,7 @@ describe("F2: every key that names member folders goes ahead, and the contract s
   it("the contract names MEMBER_FOLDER_KEYS in P3 and in one L1 sentence that says the members' manifests are read as they stand", () => {
     expect(CONTRACT).toContain("apart from the entries on INERT_MEMBER_KEYS, which name member folders of a workspace (MEMBER_FOLDER_KEYS, L1)");
     expect(CONTRACT.match(/L1: a key that names member folders of a workspace/g)?.length).toBe(1);
-    expect(CONTRACT).toMatch(/the members' own manifests are read by the tool as they stand, unjudged by this edit \[test: a1125-w2-hook-round41/);
+    expect(CONTRACT).toMatch(/the members' own manifests are read by the tool as they stand, unjudged by this edit, and a member folder taken off such a key can make another member that names that member's package by a plain range resolve it from the registry instead \(the source oracle saw a registry release locked\) \[test: a1125-w2-hook-round41/);
   });
   it.each([
     ["package.json", '{\n  "name": "root",\n  "private": true\n}\n', '{\n  "name": "root",\n  "private": true,\n  "workspaces": ["packages/*"]\n}\n'],
