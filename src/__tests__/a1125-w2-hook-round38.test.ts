@@ -224,6 +224,46 @@ describe("F5: a Go language version in a new file, or added where none was, is a
   });
 });
 
+describe("Part B finds, fixed: what the differential harnesses found the hook read differently", () => {
+  it("pnpm-workspace.yaml: a version value YAML reads as no string, or as another number text, is not plain", () => {
+    s.ledger([{ package: "react", version: "18", requested: "18", verdict: "proceed" }]);
+    const before = "packages:\n  - 'p/*'\ncatalog:\n  react: ^18.3.1\n";
+    const f = s.file("pnpm-workspace.yaml", before);
+    for (const v of ["1.0", "010", "1e3", "0x1F", "null", "~", "true", "2024-01-01", "7.60"]) {
+      const r = s.write(f, `packages:\n  - 'p/*'\ncatalog:\n  react: ${v}\n`);
+      expect(r.decision, v).toBe("deny");
+      expect(r.text, v).toContain("not read as plain YAML");
+    }
+    // A number whose shortest text is the value as written reads the same as a string (judged as written).
+    expect(s.write(f, "packages:\n  - 'p/*'\ncatalog:\n  react: 18\n").decision).toBe("allow");
+    // Outside the version sections a setting's value is compared as text: a boolean setting goes ahead.
+    expect(s.write(f, `${before}shamefullyHoist: true\n`).decision).toBe("allow");
+  });
+  it("pnpm-workspace.yaml: a key YAML reads as no string, or holding a colon or a hash, is not plain; a blank before a colon keeps the section", () => {
+    s.ledger([{ package: "react", version: "18.3.1", verdict: "proceed" }]);
+    const f = s.file("pnpm-workspace.yaml", "catalog:\n  react: 18.3.1\n");
+    for (const k of ["~", "null", "<<", "1.0", "x:y", "x#y"]) expect(s.write(f, `catalog:\n  react: 18.3.1\n  ${k}: 18.3.1\n`).decision, k).toBe("deny");
+    expect(s.write(f, "catalog :\n  react: 1.0\n").decision).toBe("deny");
+  });
+  it("go.mod: a version shorter than vMAJOR.MINOR.PATCH (go reads v1.2 as v1.2.0) is held; one module replaced twice is held", () => {
+    s.ledger([{ ecosystem: "Go", package: "example.com/a", version: "v1.2", verdict: "proceed" }, { ecosystem: "Go", package: "example.com/a", version: "v1.2.0", verdict: "proceed" }]);
+    const f = s.file("go.mod", "module example.test/p\n\ngo 1.24\n");
+    const short = s.write(f, "module example.test/p\n\ngo 1.24\n\nrequire example.com/a v1.2\n");
+    expect(short.decision, short.text).toBe("deny");
+    expect(short.text).toContain("not an exact version");
+    expect(s.write(f, "module example.test/p\n\ngo 1.24\n\nrequire example.com/a v1.2.0\n").decision).toBe("allow");
+    const twice = s.write(f, "module example.test/p\n\ngo 1.24\n\nreplace example.com/b => ../b\nreplace example.com/b => example.com/a v1.2.0\n");
+    expect(twice.decision, twice.text).toBe("deny");
+    expect(twice.text).toContain("replaces twice");
+  });
+  it("pyproject: dotted optional-dependencies beside a [project.optional-dependencies] table is a table declared twice (tomllib refuses it)", () => {
+    const f = s.file("pyproject.toml", '[project]\nname = "demo"\n\n[project.optional-dependencies]\ndev = ["pytest==8.3.3"]\n');
+    const r = s.write(f, '[project]\nname = "demo"\noptional-dependencies.extra = ["httpx==0.27.2"]\n\n[project.optional-dependencies]\ndev = ["pytest==8.3.3"]\n');
+    expect(r.decision).toBe("deny");
+    expect(r.text).toContain("not valid TOML");
+  });
+});
+
 describe("F6: TOML refused where tomllib refuses it", () => {
   const before = '[package]\nname = "d"\nversion = "0.1.0"\n';
   it.each([

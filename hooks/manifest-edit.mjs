@@ -470,6 +470,24 @@
  *
  * WHAT GOES AHEAD
  *
+ * (Round 38.) TOML key paths are arrays of decoded parts in every reader (tomlKeyText is only an
+ * identity: a part that is no bare key is written quoted), and a dotted key inside an inline table
+ * is nested tables (F2). The requirement arrays Hatch's build installs (hatchRequirementArray) are
+ * judged; INERT_MANIFEST_KEYS holds exact keys where a prefix covered one (F1). A quoted YAML scalar
+ * is plain only with no quote of its kind inside it, no backslash between double quotes, and only a
+ * comment after it (F3). Part B, bench/hook-diff: four differential harnesses (tomllib, pnpm's own
+ * YAML parser @zkochan/js-yaml, JSON.parse, `go mod edit -json` and `go work edit -json`) on
+ * seeded generated documents, replayed from fixtures by a1125-w2-hook-round38-diff; what they found
+ * and this round fixed: the TOML reader cut a number's or a date's raw text at its first dot and
+ * read a date and a time apart by a space as two values, kept a CRLF inside a multi-line string, and
+ * split quoted keys; pnpmUnplainLine took keys and values YAML reads as no string (`~`, `null`,
+ * `<<`, `1.0`, `010`; in a version section a value is plain only when it is a string or a number
+ * whose shortest text is the value as written, yamlPlainNotString), keys with a colon or a hash
+ * the version reader cannot place, and checked the section of `catalog :` under its untrimmed
+ * name; go.mod read `v1.2` (go: v1.2.0) and two replacements of one module (go keeps one).
+ * Documents a real parser refuses and the hook reads (a pnpm-workspace.yaml pnpm fails on, a go.mod
+ * the go command fails on) are not disagreements: nothing installs from them.
+ *
  * (Round 37.) go.mod and go.work: a directive line other than require, replace, go and toolchain is
  * read only when its keyword is on GO_INERT_DIRECTIVES (module, retract, godebug, use); an edit that
  * adds, changes or removes an `exclude`, `tool`, `ignore` or unknown directive line is held, the
