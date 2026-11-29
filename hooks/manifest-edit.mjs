@@ -576,7 +576,8 @@
  *   CLOSED (round 42, F1): removing or changing one judges each declaration of the name that stays
  *   in the file (pnpm 10.34.6 moved minimist 1.2.8 to 1.2.5 when pnpm.overrides went; npm 10.9.2
  *   refuses an override of a direct dependency, EOVERRIDE). A mapping of a name the file does not
- *   declare stays L1's (the manager resolves transitive dependencies on its own).
+ *   declare, and one scoped under a parent (pnpm's `foo>x`, npm's nested `{ foo: { x } }`, Yarn's
+ *   `parent/x`), stays L1's (the manager resolves transitive dependencies on its own).
  * - [npm-engines] INERT BY CONSTRUCTION: engines, and devEngines' keys other than runtime and
  *   packageManager: checks of the engine that runs the install, fetching nothing (devEngines.runtime is
  *   held; devEngines.packageManager is L2's).
@@ -5272,6 +5273,16 @@ function shadowedDeclarations(file, old, now, changes, also = new Set()) {
   if (sections.length === 0 && maps.length === 0) return [];
   const sectionOf = (d) => d.slice(0, d.indexOf("\0"));
   const mapping = (s) => maps.some((m) => s === m || s.startsWith(`${m}/`) || s.startsWith(`${m}${NARROW}`));
+  // A mapping scoped under a parent (pnpm's `foo>x`, npm's nested `{ foo: { x } }`, Yarn's
+  // `parent/x`) masks the name inside that parent's dependencies only, never the file's own
+  // declaration (L1's transitive dependencies); `.` (the name itself) and a selector (`x@<4`) can.
+  const scoped = (s, name) => {
+    const at = s.indexOf(NARROW);
+    if (at < 0) return false;
+    const narrow = s.slice(at + 1);
+    const nested = /^[^/]+\/(.+)$/.exec(s.slice(0, at));
+    return narrow.includes(">") || (nested !== null && nested[1] !== name) || (narrow !== name && !narrow.startsWith("**/") && narrow.includes("/"));
+  };
   const decls = (map) => {
     const out = new Map();
     for (const [key, specs] of map) {
@@ -5300,7 +5311,7 @@ function shadowedDeclarations(file, old, now, changes, also = new Set()) {
     const shadowGone = (d) => sections.includes(sectionOf(d)) && !after.has(d) && !d.startsWith("peerDependencies\0") && (file === "go.mod" || !kept.has(sectionOf(d)));
     const lostShadow = [...before].filter(shadowGone);
     // Round 42 (F1): a mapping of the name removed or changed, whatever its target.
-    const lostMapping = [...before].filter((d) => mapping(sectionOf(d)) && !after.has(d));
+    const lostMapping = [...before].filter((d) => mapping(sectionOf(d)) && !scoped(sectionOf(d), name) && !after.has(d));
     const lost = new Set([...lostShadow, ...lostMapping].map((d) => d.slice(d.indexOf("\0") + 1)));
     const staying = [...after].filter((d) => (lostShadow.length > 0 && sections.includes(sectionOf(d))) || (lostMapping.length > 0 && !mapping(sectionOf(d))) || (also.has(name) && sectionOf(d) === "peerDependencies"));
     for (const d of staying) {

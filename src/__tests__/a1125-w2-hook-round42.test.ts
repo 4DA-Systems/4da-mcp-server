@@ -86,7 +86,8 @@ describe("F1: a same-file mapping of a declared name removed or changed", () => 
   it.each([
     ["overrides removed", pj({ ...D, overrides: { minimist: "1.2.8" } }), pj(D)],
     ["overrides changed to $minimist", pj({ ...D, overrides: { minimist: "1.2.8" } }), pj({ ...D, overrides: { minimist: "$minimist" } })],
-    ["a nested override removed", pj({ ...D, overrides: { foo: { minimist: "1.2.8" } } }), pj(D)],
+    ["an override of the package itself (\".\") removed", pj({ ...D, overrides: { minimist: { ".": "1.2.8" } } }), pj(D)],
+    ["a selector override removed", pj({ ...D, pnpm: { overrides: { "minimist@<1.2.6": "1.2.8" } } }), pj({ ...D, pnpm: {} })],
     ["resolutions removed", pj({ ...D, resolutions: { minimist: "1.2.8" } }), pj(D)],
     ["pnpm.overrides removed", pj({ ...D, pnpm: { overrides: { minimist: "1.2.8" } } }), pj({ ...D, pnpm: {} })],
   ])("package.json %s: held without an answer for the staying 1.2.5, through with a proceed, held with an avoid", (_label, before, after) => {
@@ -94,8 +95,11 @@ describe("F1: a same-file mapping of a declared name removed or changed", () => 
     expect(decide("package.json", before, after, [npm("minimist", "1.2.5")]).decision).toBe("allow");
     expect(decide("package.json", before, after, [npm("minimist", "1.2.5", "avoid")]).decision).toBe("deny");
   });
-  it("an override of a name the file does not declare removed goes ahead (L1, transitive)", () => {
+  it("an override of a name the file does not declare, or one scoped under a parent, removed goes ahead (L1, transitive)", () => {
     expect(decide("package.json", pj({ ...D, overrides: { semver: "7.6.3" } }), pj(D), []).decision).toBe("allow");
+    expect(decide("package.json", pj({ ...D, overrides: { foo: { minimist: "1.2.8" } } }), pj(D), []).decision).toBe("allow");
+    expect(decide("package.json", pj({ ...D, pnpm: { overrides: { "foo>minimist": "1.2.8" } } }), pj({ ...D, pnpm: {} }), []).decision).toBe("allow");
+    expect(decide("package.json", pj({ ...D, resolutions: { "foo/minimist": "1.2.8" } }), pj(D), []).decision).toBe("allow");
   });
   it("pnpm-workspace.yaml overrides removed beside a catalog entry; go.mod replace to a version removed; uv overrides and constraints removed", () => {
     expect(decide("pnpm-workspace.yaml", "catalog:\n  minimist: 1.2.5\noverrides:\n  minimist: 1.2.8\n", "catalog:\n  minimist: 1.2.5\n", []).decision).toBe("deny");
