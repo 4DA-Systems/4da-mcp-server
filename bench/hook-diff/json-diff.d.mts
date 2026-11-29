@@ -3,3 +3,4 @@
 
 export function jsonDocuments(seed: number, count: number): string[];
 export function jsonDisagreements(text: string): string[];
+export function jsonHasPrototypeKey(text: string): boolean;

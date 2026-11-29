@@ -1,0 +1,3909 @@
+{
+ "generated": "2026-11-29",
+ "tools": {
+  "python": "Python 3.13.3",
+  "pip": "pip 25.0.1 (python 3.13)",
+  "uv": "uv 0.6.8 (c1ef48276 2025-03-18)",
+  "cargo": "cargo 1.97.0 (c980f4866 2026-06-30)",
+  "npm": "10.9.2",
+  "pnpm": "10.34.6",
+  "node": "v22.16.0",
+  "backends": {
+   "hatchling": "hatchling==1.27.0",
+   "pdm-backend": "pdm-backend==2.4.3",
+   "setuptools": "setuptools==75.8.0",
+   "flit-core": "flit_core==3.10.1",
+   "poetry-core": "poetry-core==2.1.2",
+   "uv": "hatchling==1.27.0"
+  },
+  "hatchVcs": "hatch-vcs==0.4.0"
+ },
+ "round40Candidates": [
+  "tool.pdm.build.editable-backend",
+  "tool.hatch.build.dev-mode-exact",
+  "tool.hatch.build.targets.*.dev-mode-exact",
+  "tool.uv.package",
+  "tool.uv.python-preference"
+ ],
+ "rows": [
+  {
+   "file": "Cargo.toml",
+   "key": "[profile.release]\nopt-level = 3",
+   "class": "cargo-build-options",
+   "command": "cargo generate-lockfile",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "Cargo.toml",
+   "key": "[profile.release]\nlto = true\ncodegen-units = 1",
+   "class": "cargo-build-options",
+   "command": "cargo generate-lockfile",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "Cargo.toml",
+   "key": "[profile.dev]\ndebug = false",
+   "class": "cargo-build-options",
+   "command": "cargo generate-lockfile",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "Cargo.toml",
+   "key": "[profile.dev.package.itoa]\nopt-level = 3",
+   "class": "cargo-build-options",
+   "command": "cargo generate-lockfile",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "Cargo.toml",
+   "key": "[profile.ci]\ninherits = \"release\"",
+   "class": "cargo-build-options",
+   "command": "cargo generate-lockfile",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "Cargo.toml",
+   "key": "[lib]\nname = \"app\"\npath = \"src/lib.rs\"",
+   "class": "cargo-build-options",
+   "command": "cargo generate-lockfile",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "Cargo.toml",
+   "key": "[[bin]]\nname = \"app-cli\"\npath = \"src/main.rs\"",
+   "class": "cargo-build-options",
+   "command": "cargo generate-lockfile",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "Cargo.toml",
+   "key": "[[example]]\nname = \"ex\"\npath = \"examples/ex.rs\"",
+   "class": "cargo-build-options",
+   "command": "cargo generate-lockfile",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "Cargo.toml",
+   "key": "[[test]]\nname = \"t\"\npath = \"tests/t.rs\"",
+   "class": "cargo-build-options",
+   "command": "cargo generate-lockfile",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "Cargo.toml",
+   "key": "[[bench]]\nname = \"b\"\npath = \"benches/b.rs\"\nharness = false",
+   "class": "cargo-build-options",
+   "command": "cargo generate-lockfile",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "Cargo.toml",
+   "key": "[features]\ndefault = []",
+   "class": "cargo-features",
+   "command": "cargo generate-lockfile",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "Cargo.toml",
+   "key": "[features]\nfast = []",
+   "class": "cargo-features",
+   "command": "cargo generate-lockfile",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "Cargo.toml",
+   "key": "[features]\ndefault = [\"fast\"]\nfast = []",
+   "class": "cargo-features",
+   "command": "cargo generate-lockfile",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "Cargo.toml",
+   "key": "[features]\nnopanic = [\"itoa/no-panic\"]",
+   "class": "cargo-features",
+   "command": "cargo generate-lockfile",
+   "result": "differs",
+   "added": [
+    "no-panic==0.1.37",
+    "proc-macro2==1.0.107",
+    "quote==1.0.47",
+    "syn==3.0.10",
+    "unicode-ident==1.0.27"
+   ],
+   "removed": []
+  },
+  {
+   "file": "Cargo.toml",
+   "key": "[features]\nstd = [\"memchr?/std\"]",
+   "class": "cargo-features",
+   "command": "cargo generate-lockfile",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "Cargo.toml",
+   "key": "[workspace.package]\nversion = \"0.2.0\"\nedition = \"2021\"",
+   "class": "cargo-metadata",
+   "command": "cargo generate-lockfile",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "Cargo.toml",
+   "key": "[badges]\nmaintenance = { status = \"actively-developed\" }",
+   "class": "cargo-metadata",
+   "command": "cargo generate-lockfile",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "Cargo.toml",
+   "key": "[lints.rust]\nunsafe_code = \"forbid\"",
+   "class": "cargo-metadata",
+   "command": "cargo generate-lockfile",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "Cargo.toml",
+   "key": "[lints.clippy]\npedantic = { level = \"warn\", priority = -1 }",
+   "class": "cargo-metadata",
+   "command": "cargo generate-lockfile",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "Cargo.toml",
+   "key": "[package.metadata.docs.rs]\nall-features = true",
+   "class": "cargo-ignored",
+   "command": "cargo generate-lockfile",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "Cargo.toml",
+   "key": "[package.metadata.oracle]\nrequires = [\"serde\"]",
+   "class": "cargo-ignored",
+   "command": "cargo generate-lockfile",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "Cargo.toml",
+   "key": "[package] zq-unknown-key = \"serde\"",
+   "class": "cargo-ignored",
+   "command": "cargo generate-lockfile",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "Cargo.toml",
+   "key": "[package] description = \"x\"\nlicense = \"MIT\"\nkeywords = [\"a\"]",
+   "class": "cargo-ignored",
+   "command": "cargo generate-lockfile",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "Cargo.toml",
+   "key": "[package] publish = false",
+   "class": "cargo-ignored",
+   "command": "cargo generate-lockfile",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "Cargo.toml",
+   "key": "[package] links = \"oracle\"",
+   "class": "cargo-ignored",
+   "command": "cargo generate-lockfile",
+   "result": "refused",
+   "why": "cargo refused the project with the key",
+   "tail": "error: failed to parse manifest at `C:\\4da-wt\\fix-1125\\w2-hook-scratch40\\oracle\\cargo\\c24\\Cargo.toml`\n\nCaused by:\n  package specifies that it links to `oracle` but does not have a custom build script\n"
+  },
+  {
+   "file": "Cargo.toml",
+   "key": "[workspace.metadata.oracle]\nx = 1",
+   "class": "cargo-ignored",
+   "command": "cargo generate-lockfile",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "Cargo.toml",
+   "key": "[target.'cfg(windows)']\nzq-unknown = \"serde\"",
+   "class": "cargo-ignored",
+   "command": "cargo generate-lockfile",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"description\":\"x\"}",
+   "class": "npm-top",
+   "command": "npm install --package-lock-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"keywords\":[\"a\"]}",
+   "class": "npm-top",
+   "command": "npm install --package-lock-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"license\":\"MIT\"}",
+   "class": "npm-top",
+   "command": "npm install --package-lock-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"author\":\"A <a@example.com>\"}",
+   "class": "npm-top",
+   "command": "npm install --package-lock-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"repository\":{\"type\":\"git\",\"url\":\"https://github.com/example/app.git\"}}",
+   "class": "npm-top",
+   "command": "npm install --package-lock-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"homepage\":\"https://example.com\"}",
+   "class": "npm-top",
+   "command": "npm install --package-lock-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"bugs\":{\"url\":\"https://example.com/issues\"}}",
+   "class": "npm-top",
+   "command": "npm install --package-lock-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"funding\":\"https://example.com/fund\"}",
+   "class": "npm-top",
+   "command": "npm install --package-lock-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"main\":\"index.js\"}",
+   "class": "npm-top",
+   "command": "npm install --package-lock-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"module\":\"index.mjs\"}",
+   "class": "npm-top",
+   "command": "npm install --package-lock-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"types\":\"index.d.ts\"}",
+   "class": "npm-top",
+   "command": "npm install --package-lock-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"exports\":{\".\":\"./index.js\"}}",
+   "class": "npm-top",
+   "command": "npm install --package-lock-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"bin\":{\"app\":\"cli.js\"}}",
+   "class": "npm-top",
+   "command": "npm install --package-lock-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"files\":[\"dist\"]}",
+   "class": "npm-top",
+   "command": "npm install --package-lock-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"type\":\"module\"}",
+   "class": "npm-top",
+   "command": "npm install --package-lock-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"sideEffects\":false}",
+   "class": "npm-top",
+   "command": "npm install --package-lock-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"browser\":{\"./index.js\":\"./browser.js\"}}",
+   "class": "npm-top",
+   "command": "npm install --package-lock-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"config\":{\"port\":\"8080\"}}",
+   "class": "npm-top",
+   "command": "npm install --package-lock-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"directories\":{\"lib\":\"lib\"}}",
+   "class": "npm-top",
+   "command": "npm install --package-lock-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"contributors\":[\"B <b@example.com>\"]}",
+   "class": "npm-top",
+   "command": "npm install --package-lock-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"default\":{\"dependencies\":{\"is-number\":\"7.0.0\"}}}",
+   "class": "npm-top",
+   "command": "npm install --package-lock-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"$schema\":\"https://json.schemastore.org/package.json\"}",
+   "class": "npm-top",
+   "command": "npm install --package-lock-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"version\":\"2.0.0\"}",
+   "class": "npm-top",
+   "command": "npm install --package-lock-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"name\":\"app-renamed\"}",
+   "class": "npm-top",
+   "command": "npm install --package-lock-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"bundleDependencies\":[\"ms\"]}",
+   "class": "npm-top",
+   "command": "npm install --package-lock-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"trustedDependencies\":[\"ms\"]}",
+   "class": "npm-top",
+   "command": "npm install --package-lock-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"private\":true}",
+   "class": "npm-top",
+   "command": "npm install --package-lock-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"installConfig\":{\"hoistingLimits\":\"workspaces\"}}",
+   "class": "npm-top",
+   "command": "npm install --package-lock-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"flat\":true}",
+   "class": "npm-top",
+   "command": "npm install --package-lock-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"peerDependenciesMeta\":{\"ms\":{\"optional\":true}}}",
+   "class": "npm-meta",
+   "command": "npm install --package-lock-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"dependenciesMeta\":{\"ms\":{\"injected\":true}}}",
+   "class": "npm-meta",
+   "command": "npm install --package-lock-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"dependenciesMeta\":{\"is-number\":{\"injected\":true}}}",
+   "class": "npm-meta",
+   "command": "npm install --package-lock-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"engines\":{\"node\":\">=18\"}}",
+   "class": "npm-engines",
+   "command": "npm install --package-lock-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"engines\":{\"node\":\">=18\",\"pnpm\":\">=8\"}}",
+   "class": "npm-engines",
+   "command": "npm install --package-lock-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"devEngines\":{\"cpu\":{\"name\":\"x64\",\"onFail\":\"warn\"}}}",
+   "class": "npm-engines",
+   "command": "npm install --package-lock-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"devEngines\":{\"os\":{\"name\":\"win32\",\"onFail\":\"warn\"}}}",
+   "class": "npm-engines",
+   "command": "npm install --package-lock-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"publishConfig\":{\"access\":\"public\"}}",
+   "class": "npm-publish",
+   "command": "npm install --package-lock-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"publishConfig\":{\"registry\":\"https://registry.npmjs.org/\"}}",
+   "class": "npm-publish",
+   "command": "npm install --package-lock-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"publishConfig\":{\"tag\":\"next\",\"directory\":\"dist\"}}",
+   "class": "npm-publish",
+   "command": "npm install --package-lock-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"publishConfig\":{\"dependencies\":{\"is-number\":\"7.0.0\"}}}",
+   "class": "npm-publish",
+   "command": "npm install --package-lock-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"description\":\"x\"}",
+   "class": "npm-top",
+   "command": "pnpm install --lockfile-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"keywords\":[\"a\"]}",
+   "class": "npm-top",
+   "command": "pnpm install --lockfile-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"license\":\"MIT\"}",
+   "class": "npm-top",
+   "command": "pnpm install --lockfile-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"author\":\"A <a@example.com>\"}",
+   "class": "npm-top",
+   "command": "pnpm install --lockfile-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"repository\":{\"type\":\"git\",\"url\":\"https://github.com/example/app.git\"}}",
+   "class": "npm-top",
+   "command": "pnpm install --lockfile-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"homepage\":\"https://example.com\"}",
+   "class": "npm-top",
+   "command": "pnpm install --lockfile-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"bugs\":{\"url\":\"https://example.com/issues\"}}",
+   "class": "npm-top",
+   "command": "pnpm install --lockfile-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"funding\":\"https://example.com/fund\"}",
+   "class": "npm-top",
+   "command": "pnpm install --lockfile-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"main\":\"index.js\"}",
+   "class": "npm-top",
+   "command": "pnpm install --lockfile-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"module\":\"index.mjs\"}",
+   "class": "npm-top",
+   "command": "pnpm install --lockfile-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"types\":\"index.d.ts\"}",
+   "class": "npm-top",
+   "command": "pnpm install --lockfile-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"exports\":{\".\":\"./index.js\"}}",
+   "class": "npm-top",
+   "command": "pnpm install --lockfile-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"bin\":{\"app\":\"cli.js\"}}",
+   "class": "npm-top",
+   "command": "pnpm install --lockfile-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"files\":[\"dist\"]}",
+   "class": "npm-top",
+   "command": "pnpm install --lockfile-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"type\":\"module\"}",
+   "class": "npm-top",
+   "command": "pnpm install --lockfile-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"sideEffects\":false}",
+   "class": "npm-top",
+   "command": "pnpm install --lockfile-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"browser\":{\"./index.js\":\"./browser.js\"}}",
+   "class": "npm-top",
+   "command": "pnpm install --lockfile-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"config\":{\"port\":\"8080\"}}",
+   "class": "npm-top",
+   "command": "pnpm install --lockfile-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"directories\":{\"lib\":\"lib\"}}",
+   "class": "npm-top",
+   "command": "pnpm install --lockfile-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"contributors\":[\"B <b@example.com>\"]}",
+   "class": "npm-top",
+   "command": "pnpm install --lockfile-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"default\":{\"dependencies\":{\"is-number\":\"7.0.0\"}}}",
+   "class": "npm-top",
+   "command": "pnpm install --lockfile-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"$schema\":\"https://json.schemastore.org/package.json\"}",
+   "class": "npm-top",
+   "command": "pnpm install --lockfile-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"version\":\"2.0.0\"}",
+   "class": "npm-top",
+   "command": "pnpm install --lockfile-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"name\":\"app-renamed\"}",
+   "class": "npm-top",
+   "command": "pnpm install --lockfile-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"bundleDependencies\":[\"ms\"]}",
+   "class": "npm-top",
+   "command": "pnpm install --lockfile-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"trustedDependencies\":[\"ms\"]}",
+   "class": "npm-top",
+   "command": "pnpm install --lockfile-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"private\":true}",
+   "class": "npm-top",
+   "command": "pnpm install --lockfile-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"installConfig\":{\"hoistingLimits\":\"workspaces\"}}",
+   "class": "npm-top",
+   "command": "pnpm install --lockfile-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"flat\":true}",
+   "class": "npm-top",
+   "command": "pnpm install --lockfile-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"peerDependenciesMeta\":{\"ms\":{\"optional\":true}}}",
+   "class": "npm-meta",
+   "command": "pnpm install --lockfile-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"dependenciesMeta\":{\"ms\":{\"injected\":true}}}",
+   "class": "npm-meta",
+   "command": "pnpm install --lockfile-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"dependenciesMeta\":{\"is-number\":{\"injected\":true}}}",
+   "class": "npm-meta",
+   "command": "pnpm install --lockfile-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"engines\":{\"node\":\">=18\"}}",
+   "class": "npm-engines",
+   "command": "pnpm install --lockfile-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"engines\":{\"node\":\">=18\",\"pnpm\":\">=8\"}}",
+   "class": "npm-engines",
+   "command": "pnpm install --lockfile-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"devEngines\":{\"cpu\":{\"name\":\"x64\",\"onFail\":\"warn\"}}}",
+   "class": "npm-engines",
+   "command": "pnpm install --lockfile-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"devEngines\":{\"os\":{\"name\":\"win32\",\"onFail\":\"warn\"}}}",
+   "class": "npm-engines",
+   "command": "pnpm install --lockfile-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"publishConfig\":{\"access\":\"public\"}}",
+   "class": "npm-publish",
+   "command": "pnpm install --lockfile-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"publishConfig\":{\"registry\":\"https://registry.npmjs.org/\"}}",
+   "class": "npm-publish",
+   "command": "pnpm install --lockfile-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"publishConfig\":{\"tag\":\"next\",\"directory\":\"dist\"}}",
+   "class": "npm-publish",
+   "command": "pnpm install --lockfile-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "package.json",
+   "key": "{\"publishConfig\":{\"dependencies\":{\"is-number\":\"7.0.0\"}}}",
+   "class": "npm-publish",
+   "command": "pnpm install --lockfile-only --ignore-scripts",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.poetry.name",
+   "backend": "poetry-core",
+   "command": "pip wheel",
+   "value": "\"app\"",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.poetry.name",
+   "backend": "poetry-core",
+   "command": "pip install -e",
+   "value": "\"app\"",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.poetry.version",
+   "backend": "poetry-core",
+   "command": "pip wheel",
+   "value": "\"0.1.0\"",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.poetry.version",
+   "backend": "poetry-core",
+   "command": "pip install -e",
+   "value": "\"0.1.0\"",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.poetry.description",
+   "backend": "poetry-core",
+   "command": "pip wheel",
+   "value": "\"A demo\"",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.poetry.description",
+   "backend": "poetry-core",
+   "command": "pip install -e",
+   "value": "\"A demo\"",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.poetry.authors",
+   "backend": "poetry-core",
+   "command": "pip wheel",
+   "value": "[\"A <a@example.com>\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.poetry.authors",
+   "backend": "poetry-core",
+   "command": "pip install -e",
+   "value": "[\"A <a@example.com>\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.poetry.maintainers",
+   "backend": "poetry-core",
+   "command": "pip wheel",
+   "value": "[\"A <a@example.com>\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.poetry.maintainers",
+   "backend": "poetry-core",
+   "command": "pip install -e",
+   "value": "[\"A <a@example.com>\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.poetry.license",
+   "backend": "poetry-core",
+   "command": "pip wheel",
+   "value": "\"MIT\"",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.poetry.license",
+   "backend": "poetry-core",
+   "command": "pip install -e",
+   "value": "\"MIT\"",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.poetry.readme",
+   "backend": "poetry-core",
+   "command": "pip wheel",
+   "value": "\"README.md\"",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.poetry.readme",
+   "backend": "poetry-core",
+   "command": "pip install -e",
+   "value": "\"README.md\"",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.poetry.homepage",
+   "backend": "poetry-core",
+   "command": "pip wheel",
+   "value": "\"https://example.com\"",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.poetry.homepage",
+   "backend": "poetry-core",
+   "command": "pip install -e",
+   "value": "\"https://example.com\"",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.poetry.repository",
+   "backend": "poetry-core",
+   "command": "pip wheel",
+   "value": "\"https://example.com/repo\"",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.poetry.repository",
+   "backend": "poetry-core",
+   "command": "pip install -e",
+   "value": "\"https://example.com/repo\"",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.poetry.documentation",
+   "backend": "poetry-core",
+   "command": "pip wheel",
+   "value": "\"https://example.com/docs\"",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.poetry.documentation",
+   "backend": "poetry-core",
+   "command": "pip install -e",
+   "value": "\"https://example.com/docs\"",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.poetry.keywords",
+   "backend": "poetry-core",
+   "command": "pip wheel",
+   "value": "[\"demo\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.poetry.keywords",
+   "backend": "poetry-core",
+   "command": "pip install -e",
+   "value": "[\"demo\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.poetry.classifiers",
+   "backend": "poetry-core",
+   "command": "pip wheel",
+   "value": "[\"Topic :: Utilities\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.poetry.classifiers",
+   "backend": "poetry-core",
+   "command": "pip install -e",
+   "value": "[\"Topic :: Utilities\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.poetry.packages",
+   "backend": "poetry-core",
+   "command": "pip wheel",
+   "value": "[{ include = \"app\" }]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.poetry.packages",
+   "backend": "poetry-core",
+   "command": "pip install -e",
+   "value": "[{ include = \"app\" }]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.poetry.include",
+   "backend": "poetry-core",
+   "command": "pip wheel",
+   "value": "[\"README.md\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.poetry.include",
+   "backend": "poetry-core",
+   "command": "pip install -e",
+   "value": "[\"README.md\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.poetry.exclude",
+   "backend": "poetry-core",
+   "command": "pip wheel",
+   "value": "[\"app/data.txt\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.poetry.exclude",
+   "backend": "poetry-core",
+   "command": "pip install -e",
+   "value": "[\"app/data.txt\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.poetry.scripts",
+   "backend": "poetry-core",
+   "command": "pip wheel",
+   "value": "{ app = \"app:main\" }",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.poetry.scripts",
+   "backend": "poetry-core",
+   "command": "pip install -e",
+   "value": "{ app = \"app:main\" }",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.poetry.urls",
+   "backend": "poetry-core",
+   "command": "pip wheel",
+   "value": "{ Home = \"https://example.com\" }",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.poetry.urls",
+   "backend": "poetry-core",
+   "command": "pip install -e",
+   "value": "{ Home = \"https://example.com\" }",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.poetry.package-mode",
+   "backend": "poetry-core",
+   "command": "pip wheel",
+   "value": "true",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.poetry.package-mode",
+   "backend": "poetry-core",
+   "command": "pip wheel",
+   "value": "false",
+   "result": "refused",
+   "why": "the tool refused the project with the key",
+   "tail": "sb\\tmp\\tmpi2r9y2li'\r\n  cwd: C:\\4da-wt\\fix-1125\\w2-hook-scratch40\\oracle\\py\\tool_poetry_package_mode__v1__pip_wheel\r\n  Preparing metadata (pyproject.toml): finished with status 'error'\r\nerror: metadata-generation-failed\r\n\r\nEncountered error while generating package metadata.\r\n\r\nSee above for output.\r\n\r\nnote: This is an issue with the package mentioned above, not pip.\r\nhint: See above for details.\r\n"
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.poetry.package-mode",
+   "backend": "poetry-core",
+   "command": "pip install -e",
+   "value": "true",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.poetry.package-mode",
+   "backend": "poetry-core",
+   "command": "pip install -e",
+   "value": "false",
+   "result": "refused",
+   "why": "the tool refused the project with the key",
+   "tail": "1pfjl'\r\n  cwd: C:\\4da-wt\\fix-1125\\w2-hook-scratch40\\oracle\\py\\tool_poetry_package_mode__v1__pip_install_e\r\n  Preparing editable metadata (pyproject.toml): finished with status 'error'\r\nerror: metadata-generation-failed\r\n\r\nEncountered error while generating package metadata.\r\n\r\nSee above for output.\r\n\r\nnote: This is an issue with the package mentioned above, not pip.\r\nhint: See above for details.\r\n"
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.poetry.extras",
+   "backend": "poetry-core",
+   "command": "pip wheel",
+   "value": "{ }",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.poetry.extras",
+   "backend": "poetry-core",
+   "command": "pip install -e",
+   "value": "{ }",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.poetry.group.*.optional",
+   "backend": "poetry-core",
+   "command": "pip wheel",
+   "value": "true",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.poetry.group.*.optional",
+   "backend": "poetry-core",
+   "command": "pip wheel",
+   "value": "false",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.poetry.group.*.optional",
+   "backend": "poetry-core",
+   "command": "pip install -e",
+   "value": "true",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.poetry.group.*.optional",
+   "backend": "poetry-core",
+   "command": "pip install -e",
+   "value": "false",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.setuptools.packages",
+   "backend": "setuptools",
+   "command": "pip wheel",
+   "value": "[\"app\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.setuptools.packages",
+   "backend": "setuptools",
+   "command": "pip wheel",
+   "value": "{ find = { include = [\"app*\"] } }",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.setuptools.packages",
+   "backend": "setuptools",
+   "command": "pip install -e",
+   "value": "[\"app\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.setuptools.packages",
+   "backend": "setuptools",
+   "command": "pip install -e",
+   "value": "{ find = { include = [\"app*\"] } }",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.setuptools.package-dir",
+   "backend": "setuptools",
+   "command": "pip wheel",
+   "value": "{ \"\" = \".\" }",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.setuptools.package-dir",
+   "backend": "setuptools",
+   "command": "pip install -e",
+   "value": "{ \"\" = \".\" }",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.setuptools.py-modules",
+   "backend": "setuptools",
+   "command": "pip wheel",
+   "value": "[\"mod\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.setuptools.py-modules",
+   "backend": "setuptools",
+   "command": "pip install -e",
+   "value": "[\"mod\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.setuptools.include-package-data",
+   "backend": "setuptools",
+   "command": "pip wheel",
+   "value": "true",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.setuptools.include-package-data",
+   "backend": "setuptools",
+   "command": "pip wheel",
+   "value": "false",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.setuptools.include-package-data",
+   "backend": "setuptools",
+   "command": "pip install -e",
+   "value": "true",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.setuptools.include-package-data",
+   "backend": "setuptools",
+   "command": "pip install -e",
+   "value": "false",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.setuptools.package-data",
+   "backend": "setuptools",
+   "command": "pip wheel",
+   "value": "{ app = [\"*.txt\"] }",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.setuptools.package-data",
+   "backend": "setuptools",
+   "command": "pip install -e",
+   "value": "{ app = [\"*.txt\"] }",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.setuptools.exclude-package-data",
+   "backend": "setuptools",
+   "command": "pip wheel",
+   "value": "{ app = [\"*.txt\"] }",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.setuptools.exclude-package-data",
+   "backend": "setuptools",
+   "command": "pip install -e",
+   "value": "{ app = [\"*.txt\"] }",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.setuptools.zip-safe",
+   "backend": "setuptools",
+   "command": "pip wheel",
+   "value": "false",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.setuptools.zip-safe",
+   "backend": "setuptools",
+   "command": "pip wheel",
+   "value": "true",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.setuptools.zip-safe",
+   "backend": "setuptools",
+   "command": "pip install -e",
+   "value": "false",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.setuptools.zip-safe",
+   "backend": "setuptools",
+   "command": "pip install -e",
+   "value": "true",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.setuptools.platforms",
+   "backend": "setuptools",
+   "command": "pip wheel",
+   "value": "[\"any\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.setuptools.platforms",
+   "backend": "setuptools",
+   "command": "pip install -e",
+   "value": "[\"any\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.setuptools.license-files",
+   "backend": "setuptools",
+   "command": "pip wheel",
+   "value": "[\"LICENSE\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.setuptools.license-files",
+   "backend": "setuptools",
+   "command": "pip install -e",
+   "value": "[\"LICENSE\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.setuptools.script-files",
+   "backend": "setuptools",
+   "command": "pip wheel",
+   "value": "[\"scripts/run.sh\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.setuptools.script-files",
+   "backend": "setuptools",
+   "command": "pip install -e",
+   "value": "[\"scripts/run.sh\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.version",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "{ path = \"app/__init__.py\" }",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.version",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "{ path = \"app/__init__.py\" }",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.include",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "[\"app\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.include",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "[\"app\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.exclude",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "[\"app/data.txt\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.exclude",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "[\"app/data.txt\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.packages",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "[\"app\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.packages",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "[\"app\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.only-include",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "[\"app\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.only-include",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "[\"app\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.sources",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "{ \"\" = \"\" }",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.sources",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "{ \"\" = \"\" }",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.artifacts",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "[\"app/data.txt\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.artifacts",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "[\"app/data.txt\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.only-packages",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "true",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.only-packages",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "false",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.only-packages",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "true",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.only-packages",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "false",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.force-include",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "{ \"README.md\" = \"app/README.md\" }",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.force-include",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "{ \"README.md\" = \"app/README.md\" }",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.reproducible",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "true",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.reproducible",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "false",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.reproducible",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "true",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.reproducible",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "false",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.skip-excluded-dirs",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "true",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.skip-excluded-dirs",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "false",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.skip-excluded-dirs",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "true",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.skip-excluded-dirs",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "false",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.ignore-vcs",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "true",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.ignore-vcs",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "false",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.ignore-vcs",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "true",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.ignore-vcs",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "false",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.directory",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "\"dist-oracle\"",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.directory",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "\"dist-oracle\"",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.dev-mode-dirs",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "[\".\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.dev-mode-dirs",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "[\".\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.core-metadata-version",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "\"2.3\"",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.core-metadata-version",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "\"2.3\"",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.shared-data",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "{ \"README.md\" = \"share/app/README.md\" }",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.shared-data",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "{ \"README.md\" = \"share/app/README.md\" }",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.shared-scripts",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "{ \"scripts/run.sh\" = \"run.sh\" }",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.shared-scripts",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "{ \"scripts/run.sh\" = \"run.sh\" }",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.extra-metadata",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "{ \"README.md\" = \"README.md\" }",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.extra-metadata",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "{ \"README.md\" = \"README.md\" }",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.strict-naming",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "true",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.strict-naming",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "false",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.strict-naming",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "true",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.strict-naming",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "false",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.macos-max-compat",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "true",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.macos-max-compat",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "false",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.macos-max-compat",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "true",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.macos-max-compat",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "false",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.bypass-selection",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "true",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.bypass-selection",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "false",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.bypass-selection",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "true",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.bypass-selection",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "false",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.support-legacy",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "true",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.support-legacy",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "false",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.support-legacy",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "true",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.support-legacy",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "false",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.sbom-files",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "[\"LICENSE\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.sbom-files",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "[\"LICENSE\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.include",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "[\"app\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.include",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "[\"app\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.exclude",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "[\"app/data.txt\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.exclude",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "[\"app/data.txt\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.packages",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "[\"app\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.packages",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "[\"app\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.only-include",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "[\"app\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.only-include",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "[\"app\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.sources",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "{ \"\" = \"\" }",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.sources",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "{ \"\" = \"\" }",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.artifacts",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "[\"app/data.txt\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.artifacts",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "[\"app/data.txt\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.only-packages",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "true",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.only-packages",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "false",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.only-packages",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "true",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.only-packages",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "false",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.force-include",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "{ \"README.md\" = \"app/README.md\" }",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.force-include",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "{ \"README.md\" = \"app/README.md\" }",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.reproducible",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "true",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.reproducible",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "false",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.reproducible",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "true",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.reproducible",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "false",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.skip-excluded-dirs",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "true",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.skip-excluded-dirs",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "false",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.skip-excluded-dirs",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "true",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.skip-excluded-dirs",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "false",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.ignore-vcs",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "true",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.ignore-vcs",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "false",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.ignore-vcs",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "true",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.ignore-vcs",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "false",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.directory",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "\"dist-oracle\"",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.directory",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "\"dist-oracle\"",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.dev-mode-dirs",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "[\".\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.dev-mode-dirs",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "[\".\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.core-metadata-version",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "\"2.3\"",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.core-metadata-version",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "\"2.3\"",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.shared-data",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "{ \"README.md\" = \"share/app/README.md\" }",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.shared-data",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "{ \"README.md\" = \"share/app/README.md\" }",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.shared-scripts",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "{ \"scripts/run.sh\" = \"run.sh\" }",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.shared-scripts",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "{ \"scripts/run.sh\" = \"run.sh\" }",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.extra-metadata",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "{ \"README.md\" = \"README.md\" }",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.extra-metadata",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "{ \"README.md\" = \"README.md\" }",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.strict-naming",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "true",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.strict-naming",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "false",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.strict-naming",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "true",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.strict-naming",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "false",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.macos-max-compat",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "true",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.macos-max-compat",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "false",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.macos-max-compat",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "true",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.macos-max-compat",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "false",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.bypass-selection",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "true",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.bypass-selection",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "false",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.bypass-selection",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "true",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.bypass-selection",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "false",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.support-legacy",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "true",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.support-legacy",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "false",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.support-legacy",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "true",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.support-legacy",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "false",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.sbom-files",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "[\"LICENSE\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.sbom-files",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "[\"LICENSE\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.versions",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "[\"standard\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.versions",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "[\"standard\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.hooks.vcs.version-file",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "\"app/_version.py\"",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.hooks.vcs.version-file",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "\"app/_version.py\"",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.hooks.vcs.template",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "\"v = {version!r}\\n\"",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.hooks.vcs.template",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "\"v = {version!r}\\n\"",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.envs.default.scripts",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "{ test = \"pytest\" }",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.envs.default.scripts",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "{ test = \"pytest\" }",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.pdm.version",
+   "backend": "pdm-backend",
+   "command": "pip wheel",
+   "value": "{ source = \"file\", path = \"app/__init__.py\" }",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.pdm.version",
+   "backend": "pdm-backend",
+   "command": "pip install -e",
+   "value": "{ source = \"file\", path = \"app/__init__.py\" }",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.pdm.build.includes",
+   "backend": "pdm-backend",
+   "command": "pip wheel",
+   "value": "[\"app\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.pdm.build.includes",
+   "backend": "pdm-backend",
+   "command": "pip install -e",
+   "value": "[\"app\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.pdm.build.excludes",
+   "backend": "pdm-backend",
+   "command": "pip wheel",
+   "value": "[\"app/data.txt\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.pdm.build.excludes",
+   "backend": "pdm-backend",
+   "command": "pip install -e",
+   "value": "[\"app/data.txt\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.pdm.build.source-includes",
+   "backend": "pdm-backend",
+   "command": "pip wheel",
+   "value": "[\"README.md\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.pdm.build.source-includes",
+   "backend": "pdm-backend",
+   "command": "pip install -e",
+   "value": "[\"README.md\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.pdm.build.package-dir",
+   "backend": "pdm-backend",
+   "command": "pip wheel",
+   "value": "\".\"",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.pdm.build.package-dir",
+   "backend": "pdm-backend",
+   "command": "pip install -e",
+   "value": "\".\"",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.pdm.build.is-purelib",
+   "backend": "pdm-backend",
+   "command": "pip wheel",
+   "value": "true",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.pdm.build.is-purelib",
+   "backend": "pdm-backend",
+   "command": "pip wheel",
+   "value": "false",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.pdm.build.is-purelib",
+   "backend": "pdm-backend",
+   "command": "pip install -e",
+   "value": "true",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.pdm.build.is-purelib",
+   "backend": "pdm-backend",
+   "command": "pip install -e",
+   "value": "false",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.pdm.build.wheel-data",
+   "backend": "pdm-backend",
+   "command": "pip wheel",
+   "value": "{ scripts = [\"scripts/run.sh\"] }",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.pdm.build.wheel-data",
+   "backend": "pdm-backend",
+   "command": "pip install -e",
+   "value": "{ scripts = [\"scripts/run.sh\"] }",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.pdm.scripts",
+   "backend": "pdm-backend",
+   "command": "pip wheel",
+   "value": "{ test = \"pytest\" }",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.pdm.scripts",
+   "backend": "pdm-backend",
+   "command": "pip install -e",
+   "value": "{ test = \"pytest\" }",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.flit.module",
+   "backend": "flit-core",
+   "command": "pip wheel",
+   "value": "{ name = \"app\" }",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.flit.module",
+   "backend": "flit-core",
+   "command": "pip install -e",
+   "value": "{ name = \"app\" }",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.flit.sdist",
+   "backend": "flit-core",
+   "command": "pip wheel",
+   "value": "{ include = [\"README.md\"], exclude = [\"app/data.txt\"] }",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.flit.sdist",
+   "backend": "flit-core",
+   "command": "pip install -e",
+   "value": "{ include = [\"README.md\"], exclude = [\"app/data.txt\"] }",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.pdm.build.editable-backend",
+   "backend": "pdm-backend",
+   "command": "pip wheel",
+   "value": "\"path\"",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.pdm.build.editable-backend",
+   "backend": "pdm-backend",
+   "command": "pip wheel",
+   "value": "\"editables\"",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.pdm.build.editable-backend",
+   "backend": "pdm-backend",
+   "command": "pip install -e",
+   "value": "\"path\"",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.pdm.build.editable-backend",
+   "backend": "pdm-backend",
+   "command": "pip install -e",
+   "value": "\"editables\"",
+   "result": "differs",
+   "added": [
+    "install:editables==0.6"
+   ],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.dev-mode-exact",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "true",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.dev-mode-exact",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "false",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.dev-mode-exact",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "true",
+   "result": "differs",
+   "added": [
+    "install:editables==0.6"
+   ],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.dev-mode-exact",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "false",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.dev-mode-exact",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "true",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.dev-mode-exact",
+   "backend": "hatchling",
+   "command": "pip wheel",
+   "value": "false",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.dev-mode-exact",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "true",
+   "result": "differs",
+   "added": [
+    "install:editables==0.6"
+   ],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.hatch.build.targets.*.dev-mode-exact",
+   "backend": "hatchling",
+   "command": "pip install -e",
+   "value": "false",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.managed",
+   "backend": "uv",
+   "command": "uv sync",
+   "value": "true",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.managed",
+   "backend": "uv",
+   "command": "uv sync",
+   "value": "false",
+   "result": "refused",
+   "why": "the tool refused the project with the key",
+   "tail": "DEBUG uv 0.6.8 (c1ef48276 2025-03-18)\nDEBUG Found project root: `C:\\4da-wt\\fix-1125\\w2-hook-scratch40\\oracle\\py\\tool_uv_managed__v1__uv_sync`\nDEBUG Project `app` is marked as unmanaged\nerror: The project is marked as unmanaged: `C:\\4da-wt\\fix-1125\\w2-hook-scratch40\\oracle\\py\\tool_uv_managed__v1__uv_sync`\n"
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.managed",
+   "backend": "uv",
+   "command": "uv build",
+   "value": "true",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.managed",
+   "backend": "uv",
+   "command": "uv build",
+   "value": "false",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.default-groups",
+   "backend": "uv",
+   "command": "uv sync",
+   "value": "[\"dev\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.default-groups",
+   "backend": "uv",
+   "command": "uv sync",
+   "value": "[]",
+   "result": "fewer",
+   "added": [],
+   "removed": [
+    "install:iniconfig==2.0.0"
+   ]
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.default-groups",
+   "backend": "uv",
+   "command": "uv sync",
+   "value": "[\"dev\", \"test\"]",
+   "result": "declared",
+   "added": [
+    "install:colorama==0.4.6"
+   ],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.default-groups",
+   "backend": "uv",
+   "command": "uv build",
+   "value": "[\"dev\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.default-groups",
+   "backend": "uv",
+   "command": "uv build",
+   "value": "[]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.default-groups",
+   "backend": "uv",
+   "command": "uv build",
+   "value": "[\"dev\", \"test\"]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.cache-dir",
+   "backend": "uv",
+   "command": "uv sync",
+   "value": "\".uv-cache-oracle\"",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.cache-dir",
+   "backend": "uv",
+   "command": "uv build",
+   "value": "\".uv-cache-oracle\"",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.cache-keys",
+   "backend": "uv",
+   "command": "uv sync",
+   "value": "[{ file = \"pyproject.toml\" }]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.cache-keys",
+   "backend": "uv",
+   "command": "uv build",
+   "value": "[{ file = \"pyproject.toml\" }]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.required-version",
+   "backend": "uv",
+   "command": "uv sync",
+   "value": "\">=0.5\"",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.required-version",
+   "backend": "uv",
+   "command": "uv build",
+   "value": "\">=0.5\"",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.conflicts",
+   "backend": "uv",
+   "command": "uv sync",
+   "value": "[]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.conflicts",
+   "backend": "uv",
+   "command": "uv build",
+   "value": "[]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.native-tls",
+   "backend": "uv",
+   "command": "uv sync",
+   "value": "true",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.native-tls",
+   "backend": "uv",
+   "command": "uv sync",
+   "value": "false",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.native-tls",
+   "backend": "uv",
+   "command": "uv build",
+   "value": "true",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.native-tls",
+   "backend": "uv",
+   "command": "uv build",
+   "value": "false",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.link-mode",
+   "backend": "uv",
+   "command": "uv sync",
+   "value": "\"copy\"",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.link-mode",
+   "backend": "uv",
+   "command": "uv build",
+   "value": "\"copy\"",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.compile-bytecode",
+   "backend": "uv",
+   "command": "uv sync",
+   "value": "true",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.compile-bytecode",
+   "backend": "uv",
+   "command": "uv sync",
+   "value": "false",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.compile-bytecode",
+   "backend": "uv",
+   "command": "uv build",
+   "value": "true",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.compile-bytecode",
+   "backend": "uv",
+   "command": "uv build",
+   "value": "false",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.concurrent-downloads",
+   "backend": "uv",
+   "command": "uv sync",
+   "value": "2",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.concurrent-downloads",
+   "backend": "uv",
+   "command": "uv build",
+   "value": "2",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.concurrent-builds",
+   "backend": "uv",
+   "command": "uv sync",
+   "value": "2",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.concurrent-builds",
+   "backend": "uv",
+   "command": "uv build",
+   "value": "2",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.concurrent-installs",
+   "backend": "uv",
+   "command": "uv sync",
+   "value": "2",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.concurrent-installs",
+   "backend": "uv",
+   "command": "uv build",
+   "value": "2",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.package",
+   "backend": "uv",
+   "command": "uv sync",
+   "value": "true",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.package",
+   "backend": "uv",
+   "command": "uv sync",
+   "value": "false",
+   "result": "fewer",
+   "added": [],
+   "removed": [
+    "select:editables==0.6",
+    "select:hatchling==1.27.0",
+    "select:packaging==26.4",
+    "select:pathspec==1.1.1",
+    "select:pluggy==1.7.0",
+    "select:trove-classifiers==2026.9.21.13"
+   ]
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.package",
+   "backend": "uv",
+   "command": "uv build",
+   "value": "true",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.package",
+   "backend": "uv",
+   "command": "uv build",
+   "value": "false",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.package",
+   "backend": "uv",
+   "command": "uv sync",
+   "value": "true",
+   "variant": "no [build-system]",
+   "result": "differs",
+   "added": [
+    "select:setuptools==84.2.1"
+   ],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.package",
+   "backend": "uv",
+   "command": "uv sync",
+   "value": "false",
+   "variant": "no [build-system]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.package",
+   "backend": "uv",
+   "command": "uv build",
+   "value": "true",
+   "variant": "no [build-system]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.package",
+   "backend": "uv",
+   "command": "uv build",
+   "value": "false",
+   "variant": "no [build-system]",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.workspace",
+   "backend": "uv",
+   "command": "uv sync",
+   "value": "{ members = [] }",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.workspace",
+   "backend": "uv",
+   "command": "uv sync",
+   "value": "{ members = [\"packages/*\"] }",
+   "result": "differs",
+   "added": [
+    "lock:tomli==2.2.1",
+    "select:tomli==2.2.1"
+   ],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.workspace",
+   "backend": "uv",
+   "command": "uv build",
+   "value": "{ members = [] }",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.workspace",
+   "backend": "uv",
+   "command": "uv build",
+   "value": "{ members = [\"packages/*\"] }",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.python-downloads",
+   "backend": "uv",
+   "command": "uv sync",
+   "value": "\"never\"",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.python-downloads",
+   "backend": "uv",
+   "command": "uv sync",
+   "value": "\"automatic\"",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.python-downloads",
+   "backend": "uv",
+   "command": "uv build",
+   "value": "\"never\"",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.python-downloads",
+   "backend": "uv",
+   "command": "uv build",
+   "value": "\"automatic\"",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.python-preference",
+   "backend": "uv",
+   "command": "uv sync",
+   "value": "\"system\"",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.python-preference",
+   "backend": "uv",
+   "command": "uv sync",
+   "value": "\"only-managed\"",
+   "result": "differs",
+   "added": [
+    "python:cpython-3.13.2-windows-x86_64-none"
+   ],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.python-preference",
+   "backend": "uv",
+   "command": "uv build",
+   "value": "\"system\"",
+   "result": "equal",
+   "added": [],
+   "removed": []
+  },
+  {
+   "file": "pyproject.toml",
+   "key": "tool.uv.python-preference",
+   "backend": "uv",
+   "command": "uv build",
+   "value": "\"only-managed\"",
+   "result": "differs",
+   "added": [
+    "python:cpython-3.13.2-windows-x86_64-none"
+   ],
+   "removed": []
+  }
+ ]
+}

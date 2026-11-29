@@ -70,7 +70,12 @@
  * the forms the notes list, and an edit whose file that reading does not accept is denied as not
  * read, whatever the file was before (manifestSyntaxError); a file before the edit that is not
  * strict JSON is read leniently, only for what it declared, and one that is not such TOML declared
- * nothing [test: a1125-w2-hook-round28, a1125-w2-hook-round29, a1125-w2-hook-round38].
+ * nothing [test: a1125-w2-hook-round28, a1125-w2-hook-round29, a1125-w2-hook-round38]. P2: in the
+ * file an examined edit makes of a manifest kind that a JavaScript package manager reads, or of a
+ * configuration file on the JS_READ_CONFIGS list, a key that decodes to a name on the PROTOTYPE_KEYS
+ * list, at any depth, makes the edit denied as not read, the denial naming the key, since a
+ * JavaScript reader may take such a key as the object's prototype and install what lies under it
+ * (jsonPrototypeKey, prototypeKeyIn) [test: a1125-w2-hook-round40].
  *
  * P3 (verdicts): for each release an examined call names in a form the hook reads, the call is
  * denied unless the ledger holds a proceed or review answer that counts for that reading, or a
@@ -80,9 +85,10 @@
  * that count for a reading, the newest proceed, review, avoid or wait answer decides, an avoid or
  * wait one denies the call, an unknown answer decides nothing, and a ledger line for the name whose
  * verdict is none of these five makes the name's verdict unknown from that line on, so the call is
- * denied until a newer answer is recorded (readLedger) [test: a651-hook-ledger-order,
- * a1125-w2-hook-ledger-unknown, a1125-w2-hook-forms, a1125-w2-hook-round20,
- * a1125-w2-hook-round37]. P3: an answer counts
+ * denied until a newer answer is recorded, while a line stamped later than the clock's slack makes
+ * it unknown whatever follows it in the file, until its time comes (readLedger) [test:
+ * a651-hook-ledger-order, a1125-w2-hook-ledger-unknown, a1125-w2-hook-forms, a1125-w2-hook-round20,
+ * a1125-w2-hook-round37, a1125-w2-hook-round40]. P3: an answer counts
  * for a reading when it was recorded for that reading; besides, a latest answer counts for the
  * release it records, an avoid or wait answer for a release also counts for a Cargo bare version of
  * it (which Cargo reads as a range that a lockfile holding the release keeps), and where no answer
@@ -102,14 +108,16 @@
  * the releases it names are the dependency entries it adds or changes, each section of the manifest
  * compared on its own: an entry is added or changed when its section did not hold that spec for the
  * name before, the spec being the entry's whole declaration (its version, its condition and its
- * source: every part of a requirement string, every key and value of a table entry, and the
- * mappings that make the name the project's own, for example a marker, an extra, a platform or
- * python key, a path key, a patch or replace entry, a replace key's version included, or a uv
- * source), so an entry moved into another
- * section, or whose declaration changed in any way, is judged there as if added, and an entry its
+ * source: every part of a requirement string, every key and value of a table entry, and each
+ * mapping in the same file that makes the name the project's own, of a kind on the
+ * SAME_FILE_MAPPINGS list, for example a marker, an extra, a platform or python key, a path key, a
+ * patch or replace entry, a replace key's version included, an override or resolution to a local
+ * folder, or a uv source), so an entry moved into another
+ * section, or whose declaration changed in any way, a mapping of its name removed or changed
+ * included, is judged there as if added, and an entry its
  * section already held unchanged is not judged again (diffVersions) [test: a1125-w2-hook-round23,
  * a1125-w2-hook-round18, a1123-guard-hook, a1125-w2-hook-round37, a1125-w2-hook-round38,
- * a1125-w2-hook-round39]. P3: an edit that adds or
+ * a1125-w2-hook-round39, a1125-w2-hook-round40]. P3: an edit that adds or
  * changes the toolchain directive of a Go module file, or raises its language version directive
  * above the version that directive held in the file before the edit, above in the Go command's own
  * order of versions (goVersionCompare, so a release candidate of a version is above the version
@@ -118,8 +126,11 @@
  * or added where the file had none, is a limit, L1); each other directive line of a Go module or
  * workspace file, on one line or in a block, is read (its requirements and replacements) or has its
  * keyword on GO_INERT_DIRECTIVES, and an edit that adds, changes or removes any other directive line
- * is denied as not read, the denial naming the directive (goDirectiveChange) [test:
- * a1125-w2-hook-round35, a1125-w2-hook-round37, a1125-w2-hook-round38, a1125-w2-hook-round39]. P3: a
+ * is denied as not read, the denial naming the directive (goDirectiveChange), except that a line
+ * whose keyword is on GO_MAPPING_DIRECTIVES may be added, while one an edit removes or changes is
+ * denied as not read, the denial saying that the Go command then fetches that module path from the
+ * module proxy [test: a1125-w2-hook-round35, a1125-w2-hook-round37, a1125-w2-hook-round38,
+ * a1125-w2-hook-round39, a1125-w2-hook-round40]. P3: a
  * release the call takes from a source the hook reads as the
  * project's own, for example a local path, git, or a host private by its shape, is not judged
  * (sourceVerdict, urlDependency) [test: a1125-w2-hook-round18, a1125-w2-hook-round19,
@@ -151,14 +162,19 @@
  * reader tests the raw text for a key before parsing; a key path is the list of its decoded parts,
  * a quoted part that holds a dot being one part), is either on INERT_MANIFEST_KEYS (each entry the
  * key path of a subtree no key of which names a package, a version, an index, a source, a path to
- * install from or a plugin to fetch; a requirement array a build front end installs, for example a
- * build target's dependencies, is a dependency value and judged), CARGO_ENTRY_KEYS or
+ * install from or a plugin to fetch, apart from the entries on INERT_MEMBER_KEYS, which name member
+ * folders of a workspace whose own manifests the manager locks and installs as they stand (L1), and,
+ * for the Python manifest, one with which the real build front ends and backends fetched no
+ * distribution that they did not fetch without it, other than a requirement the same file declares,
+ * in the inertness oracle, bench/hook-diff/inert-oracle.mjs; a requirement array a build front end
+ * installs, for example a build target's dependencies, is a dependency value and judged),
+ * CARGO_ENTRY_KEYS or
  * PNPM_INERT_KEYS, or, when an edit adds, changes or removes it, denied as not read, an
  * index table being no change only when each of its keys is on INDEX_TABLE_KEYS for its tool and it
  * is at a public url or explicit by that tool's own key; and a key given twice in one JSON object,
  * TOML table or YAML catalog section is not read (resolverSettings, jsonDuplicateKey) [test:
  * a1125-w2-hook-round25, a1125-w2-hook-round27, a1125-w2-hook-round29, a1125-w2-hook-round38,
- * a1125-w2-hook-round39]. P3: the tool table of the Python manifest is read by DEFAULT DENY, name by
+ * a1125-w2-hook-round39, a1125-w2-hook-round40]. P3: the tool table of the Python manifest is read by DEFAULT DENY, name by
  * name: a namespace on PY_RESOLVER_TOOLS is read as the sentence above says, one on PY_INERT_TOOLS
  * is inert apart from its keys on PY_INERT_TOOL_RUN_KEYS (a command or code its tool runs), and any
  * other tool table is held: an edit that adds, changes or removes a key under it, or under a
@@ -272,7 +288,13 @@
  * project, the runtime's own constraints, the release the latest tag names when it is not the
  * highest, a copy the manager finds installed, and a release published after the verdict was
  * recorded or after the server last read the registry's version list, which it keeps for up to an
- * hour [test: a1125-w2-hook-round10, a1125-w2-hook-round19]. L1: a language version directive in a
+ * hour [test: a1125-w2-hook-round10, a1125-w2-hook-round19]. L1: a mapping an edit removes or
+ * changes in one file that served another file's entries (for example a root override of a name a
+ * workspace member declares) lets those entries resolve from
+ * the registry unjudged, and a change to a package's own name or version can make another package
+ * of the workspace resolve that name from the registry instead of the workspace (holding each such
+ * change would hold ordinary version bumps), while a mapping that serves entries of its own file is
+ * read as P3 says [test: a1125-w2-hook-round40]. L1: a language version directive in a
  * new Go module file, added to one that had none, or lowered (in the Go command's own order), is not
  * held, so a version above the installed toolchain makes the Go command fetch that toolchain release
  * unjudged (holding it would hold the file a new module starts with, and a lowering asks for no
@@ -507,7 +529,14 @@
  *   catalogs of a workspace root: each is read above, is one of the records below, or names no
  *   release (bundleDependencies, trustedDependencies, os, cpu, libc, installConfig, flat and private
  *   choose which judged entries are packed, built, installed on a platform or hoisted, or that the
- *   package is not published). The rest is metadata from which no manager resolves anything.
+ *   package is not published). The rest is metadata from which no manager resolves anything for
+ *   this file, with one exception the round 40 check found (F3 c, correcting this record): a
+ *   workspace member's own name and version decide whether a sibling that declares that name links
+ *   the member or fetches the registry release (npm fetched lodash 4.18.1 after a member's version
+ *   went from 4.17.20 to 5.0.0), which is L1's cross-file limit, not something this file resolves;
+ *   holding every change of a name and version would hold ordinary version bumps. A key that decodes
+ *   to a PROTOTYPE_KEYS name is not one of these keys: it is held (F1). The oracle ran 40 generated
+ *   keys of the four package.json records with npm and pnpm, the lockfile package set equal in all.
  * - [npm-meta] INERT BY CONSTRUCTION: peerDependenciesMeta and dependenciesMeta (a packageExtensions
  *   entry's peerDependenciesMeta too): flags on entries a section declares (optional, injected,
  *   built), naming no release.
@@ -532,7 +561,11 @@
  *   lint levels, naming no release.
  * - [cargo-features] INERT BY CONSTRUCTION: [features]: which optional dependencies and dependency
  *   features a build turns on; each optional dependency is declared, and judged, in a dependency table
- *   (what a feature turns on inside a dependency is L1's transitive dependencies).
+ *   (what a feature turns on inside a dependency is L1's transitive dependencies). Round 40 (Part B,
+ *   the oracle): an item `dep/feature` or `dep?/feature` changed Cargo.lock (itoa's no-panic feature
+ *   added no-panic and four crates), so it is now part of that dependency's declaration, as the
+ *   entry's own `features` key is, and a change of it judges the entry again; every other [features]
+ *   form, and the other three Cargo records, left the lock's package set equal (27 runs).
  * - [cargo-build-options] INERT BY CONSTRUCTION: [profile.*] and the build targets ([lib], [[bin]],
  *   [[example]], [[test]], [[bench]]): compiler options and local source paths, fetching nothing.
  * - resolver, rust-version and edition: STATED LIMIT (L1: the release a range picks, and the runtime's
@@ -565,8 +598,12 @@
  * - [go-retract] INERT BY CONSTRUCTION: retract names versions of this module for its consumers and
  *   changes nothing this module resolves (one the go command cannot parse makes it refuse the file).
  * - [go-godebug] INERT BY CONSTRUCTION: runtime GODEBUG defaults of the built program.
- * - [go-use] INERT BY CONSTRUCTION: go.work's local module folders, whose go.mod files are examined
- *   when an edit changes them.
+ * - [go-use] INERT BY CONSTRUCTION only where an edit ADDS the line (round 40, F3 b, correcting the
+ *   record, which said so of any change): go.work's `use` lines and a go.mod's `module` line
+ *   (GO_MAPPING_DIRECTIVES) make a module path the workspace's own folder, so one added fetches
+ *   nothing, while one an edit removes or changes is CLOSED, held, since the go command then fetches
+ *   that path from the module proxy where something requires it (review-hook35: golang.org/x/text
+ *   v0.3.0 after a `use` line went, and after a member's `module` line was renamed).
  * - A lowered go line, and one in a new file or added where there was none: STATED LIMIT (L1).
  *
  * pnpm-workspace.yaml
@@ -608,6 +645,25 @@
  * always exits 0.
  *
  * WHAT GOES AHEAD
+ *
+ * (Round 40.) What review-hook35 found, and the inertness oracle. F1: a key that decodes to
+ * `__proto__`, `constructor` or `prototype` (PROTOTYPE_KEYS) at any depth of package.json (the
+ * before-file too, as a duplicate key already was), of pnpm-workspace.yaml and of the JS_READ_CONFIGS
+ * files is not read: pnpm 10.34.6 installed is-number 7.0.0 from `"__proto__": {"dependencies": ..}`
+ * and from its escaped spelling, while npm 10.9.2 and Bun 1.3.14 installed nothing; a probe of other
+ * top-level names (`default`, `$schema`, publishConfig's dependency sections and its pnpm key,
+ * `Dependencies`, `devdependencies`, a section name with a trailing blank, bundledDependencies,
+ * engines) found none that any of the three resolves from; the JSON harness generates the class.
+ * F2 and Part B: the oracle (bench/hook-diff/inert-oracle.mjs; its table is the fixture
+ * a1125-w2-hook-round40-inert-oracle.json) ran every pyproject INERT_MANIFEST_KEYS entry with pip
+ * 25.0.1 (`pip wheel . --no-deps`, `pip install -e .` into a fresh venv) or uv 0.6.8 (`uv sync`,
+ * `uv build`) on pinned backends, and the Cargo and package.json records with cargo 1.97.0
+ * (`cargo generate-lockfile`), npm and pnpm (lockfile only); the keys it found fetching more are off
+ * the list (INERT_MANIFEST_KEYS says which), the Cargo [features] form it found is judged
+ * ([cargo-features]), and tool.uv.workspace stays as a stated exception (INERT_MEMBER_KEYS, F5).
+ * F3: same-file mappings (SAME_FILE_MAPPINGS), go.work `use` and go.mod `module`
+ * (GO_MAPPING_DIRECTIVES), and the cross-file case stated in L1. F4: a ledger line dated past the
+ * clock's slack sets aside every line of its name.
  *
  * (Round 39.) DEFAULT DENY where the hook was default allow (review-hook34). pyproject.toml's [tool]
  * namespaces are read (PY_RESOLVER_TOOLS, rye and pixi added), inert (PY_INERT_TOOLS, but for
@@ -707,12 +763,18 @@
  * (Round 25.) What changes where or which release resolves is read, not skipped. The inert lists, in
  * words: requirements option lines that change nothing are a --hash continuation and -e of the
  * project's own source (-r and -c are followed and read); pyproject.toml's [tool.uv] keys that change
- * nothing are managed, package, default-groups (round 38, correcting "changes nothing": it chooses
+ * nothing are managed, default-groups (round 38, correcting "changes nothing": it chooses
  * which of the [dependency-groups] uv sync installs; it stays on the list because every requirement
  * a group holds is judged when the group is added or changed, so the choice installs nothing a judged
  * declaration did not name, and a group declared before the ledger window is L1's manifest as it is),
  * the cache and concurrency settings, required-version,
- * workspace, conflicts, the Python download settings, native-tls, link-mode and compile-bytecode, and an
+ * workspace, conflicts, python-downloads, native-tls, link-mode and compile-bytecode (round 40, F2
+ * and Part B, correcting this entry: `package` is not one of them, since with it uv builds the
+ * project, fetching its build backend, or the default one where there is no [build-system] table,
+ * and without it uv fetches none; nor is `python-preference`, with which uv downloaded a CPython
+ * build; both are held when an edit adds, changes or removes them; and `workspace` changes nothing
+ * only in this file: it names member folders whose own manifests uv locks and installs, which
+ * INERT_MEMBER_KEYS and the contract state, F5), and an
  * index at a public url or explicit by its own tool's key (uv: explicit = true without default = true;
  * Poetry: priority = "explicit"), when every key of the index table is one its tool reads there
  * (INDEX_TABLE_KEYS; round 27, F7: uv ignores Poetry's priority key); package.json's pnpm keys that change nothing are the
@@ -2155,6 +2217,26 @@ function cargoDependencies(entries, more = null) {
   }
   // Shortened once per crate, not once per entry that carries it.
   for (const [crate, text] of patched) patched.set(crate, shortDecl(text));
+  // Round 40 (Part B, the oracle): a [features] item `dep/feature` or `dep?/feature` turns on a feature
+  // of that dependency, which can bring in a crate the dependency declares as optional (the oracle's
+  // `nopanic = ["itoa/no-panic"]` added no-panic and four crates to Cargo.lock), as the entry's own
+  // `features` key does; so it is part of that entry's declaration, and a change of it judges the
+  // entry again (what the feature then brings in is L1's transitive dependencies).
+  const featureRefs = new Map();
+  for (const { table, keys, value } of entries) {
+    if (!keys) continue;
+    const T = table ?? [];
+    const top = T.length > 0 ? T[0] : keys[0];
+    if (top !== "features" || T.length + keys.length > 2) continue;
+    const items = T.length + keys.length === 2 ? [value] : value.t ? Object.values(value.t) : [];
+    for (const item of items) {
+      for (const one of item.a ?? []) {
+        const m = typeof one.s === "string" ? /^([A-Za-z0-9_-]+)\??\/./.exec(one.s) : null;
+        if (m) featureRefs.set(m[1], `${featureRefs.get(m[1]) ?? ""}|feature:${one.s}`);
+      }
+    }
+  }
+  for (const [name, text] of featureRefs) featureRefs.set(name, shortDecl([...new Set(text.split("|"))].sort().join("|")));
   for (const d of deps.values()) {
     const fields = { ...(more?.get(`${d.section}\0${d.name}`) ?? {}), ...d.fields };
     // Round 25 (S4): the keys of a dependency entry are read on a known list; any other is held.
@@ -2189,7 +2271,7 @@ function cargoDependencies(entries, more = null) {
     if (fields.package && typeof fields.package.s !== "string") continue;
     const crate = fields.package ? fields.package.s : d.name;
     // Round 37 (item 3): every key and value of the entry but its version, and the crate's patches.
-    const decl = `${fieldsFingerprint(fields, ["version"])}${isPatch(d.section) ? "" : (patched.get(nameKey("crates.io", crate)) ?? "")}`;
+    const decl = `${fieldsFingerprint(fields, ["version"])}${isPatch(d.section) ? "" : `${patched.get(nameKey("crates.io", crate)) ?? ""}${featureRefs.get(d.name) ?? ""}`}`;
     out.push({ name: crate, section: d.section, spec: version, decl });
   }
   return out;
@@ -2679,6 +2761,33 @@ function pySourceMappings(entries, poetry) {
       if (text) add(d.name, `poetry:${d.section}=${text}`);
     }
   }
+  // Round 40 (F3 a, SAME_FILE_MAPPINGS): uv's override and constraint arrays, where an item that is a
+  // direct reference the URL rule keeps as the project's own (`six @ file:///vendor/six`) maps the
+  // name for uv; and a pixi pypi dependency with a path, git or url source. Each is part of every
+  // requirement of that name, as a uv source is.
+  const walk = (path, value, depth) => {
+    tick();
+    if (path.length === 3 && path[0] === "tool" && path[1] === "uv" && (path[2] === "override-dependencies" || path[2] === "constraint-dependencies") && value.a) {
+      for (const item of value.a) {
+        if (typeof item.s !== "string" || !item.s.includes("@")) continue;
+        const name = PEP508_NAME.exec(item.s.trim());
+        if (name && quietly(() => requirementString(item.s)) === null) add(name[1], `uv-${path[2]}=${item.s.trim()}`);
+      }
+      return;
+    }
+    const at = path[0] === "tool" && path[1] === "pixi" ? (path[2] === "pypi-dependencies" ? 3 : path[2] === "feature" && path[4] === "pypi-dependencies" ? 5 : -1) : -1;
+    if (at > 0 && ((path.length === at + 1 && value.t && ["path", "git", "url"].some((k) => k in value.t)) || (path.length === at + 2 && ["path", "git", "url"].includes(path[at + 1])))) {
+      add(path[at], `pixi:${tomlKeyText(path)}=${tomlFingerprint(value)}`);
+      return;
+    }
+    if (value.t && depth < 6) for (const [k, v] of Object.entries(value.t)) walk([...path, k], v, depth + 1);
+  };
+  for (const { table, keys, value } of entries) {
+    // Only where a path can still become one of these (a long header with many keys is not copied per key).
+    if (!keys || (table ?? []).length > 6 || (table && table.length > 0 ? table : keys)[0] !== "tool") continue;
+    const path = [...(table ?? []), ...keys];
+    walk(path, value, path.length);
+  }
   // Shortened once per name, not once per requirement that carries it.
   for (const [name, text] of out) out.set(name, shortDecl(text));
   return out;
@@ -3063,6 +3172,7 @@ function pnpmTopBlocks(text) {
 }
 
 function pnpmWorkspaceVersions(text, out) {
+  const ownMaps = new Map();
   let top = null;
   const yamlKeysSeen = new Set();
   let catalog = null;
@@ -3139,6 +3249,8 @@ function pnpmWorkspaceVersions(text, out) {
       // Round 15 (H2): the positive form (a version or range, latest or what bounds nothing, a tag).
       // J4: a config dependency is `version+integrity`: the version is what pnpm installs.
       const d = npmDeclared(name ?? key, top === "configDependencies" ? value.replace(/\+.*$/, "") : value);
+      // Round 40 (F3 a): an override that maps the name to the project's own source (SAME_FILE_MAPPINGS).
+      if (!d && top === "overrides" && name !== null && !value.trim().startsWith("$")) ownMaps.set(name, `${ownMaps.get(name) ?? ""}|overrides/${key}=${value.trim()}`);
       if (!d) continue;
       spec = d.spec;
     }
@@ -3160,6 +3272,16 @@ function pnpmWorkspaceVersions(text, out) {
     // A selector, parent-path or alias key is judged, but declares no version of the name (NARROW).
     // Round 37 (item 3): the value as written is part of the declaration (an alias, an integrity).
     put(out, name, withDecl(name === key ? section : `${section}${NARROW}${key}`, value.trim() === spec ? "" : value.trim()), spec);
+  }
+  // Round 40 (F3 a): each entry of a name an override maps to the project's own source carries that
+  // mapping in its declaration (moved to the key it then has), so removing or changing the mapping
+  // judges the entry again as if added.
+  if (ownMaps.size === 0) return;
+  for (const [key, specs] of [...out]) {
+    const map = ownMaps.get(keyName(key));
+    if (map === undefined) continue;
+    out.delete(key);
+    out.set(`${key}${key.includes(DECL) ? "" : DECL}${shortDecl(map)}`, specs);
   }
 }
 
@@ -3200,9 +3322,26 @@ function jsonKeyText(token) {
     return token.slice(1, -1);
   }
 }
+/**
+ * Round 40 (F1): the key names a JavaScript reader may take as an object's prototype rather than as a
+ * key: pnpm's manifest reader puts a package.json key `__proto__` on the object's prototype, so the
+ * dependency sections under it are installed while JSON.parse reads them as one unknown key. In every
+ * JSON document the hook reads as a manifest, and in the configuration files whose readers are
+ * JavaScript, a key that decodes to one of these, at any depth, is not read (the denial names it).
+ */
+const PROTOTYPE_KEYS = Object.freeze(["__proto__", "constructor", "prototype"]);
 function jsonDuplicateKey(text) {
+  return jsonKeyScan(text).duplicate;
+}
+/** Round 40 (F1): the first key, decoded, at any depth of a JSON text that is on PROTOTYPE_KEYS, or null. */
+function jsonPrototypeKey(text) {
+  return jsonKeyScan(text).prototype;
+}
+/** Round 25 (S5), round 40 (F1): one linear pass over a JSON text: its first key given twice in one object, and its first PROTOTYPE_KEYS key. */
+function jsonKeyScan(text) {
   const stack = [];
   let pendingKey = null;
+  let prototype = null;
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     if (ch === '"') {
@@ -3227,7 +3366,8 @@ function jsonDuplicateKey(text) {
     }
     const top = stack[stack.length - 1];
     if (ch === ":" && top?.obj && pendingKey !== null) {
-      if (top.keys.has(pendingKey)) return pendingKey;
+      if (top.keys.has(pendingKey)) return { duplicate: pendingKey, prototype };
+      if (prototype === null && PROTOTYPE_KEYS.includes(pendingKey)) prototype = pendingKey;
       top.keys.add(pendingKey);
       top.expectKey = false;
       pendingKey = null;
@@ -3236,7 +3376,39 @@ function jsonDuplicateKey(text) {
     else if (ch === "[") stack.push({ obj: false });
     else if (ch === "}" || ch === "]") stack.pop();
   }
+  return { duplicate: null, prototype };
+}
+/** Round 40 (F1): the configuration files (CONFIG_FILES names) whose readers are JavaScript (npm, pnpm, Yarn), and Bun's. */
+const JS_READ_CONFIGS = Object.freeze([".npmrc", ".yarnrc", ".yarnrc.yml", "bunfig.toml"]);
+/**
+ * Round 40 (F1): the first PROTOTYPE_KEYS name among a file's keys (each split at the dots, colons and
+ * slashes a key path or an npm scope or registry key is made of), and, given a YAML text, among the
+ * keys of its lines at any depth (a quoted key as it decodes: the plain-line grammar admits no escape),
+ * or null.
+ */
+function prototypeKeyIn(keys, yaml = null) {
+  for (const k of keys) for (const part of String(k).split(/[.:/@]/)) if (PROTOTYPE_KEYS.includes(part.replace(/\[\]$/, ""))) return part;
+  if (typeof yaml === "string") {
+    // Plain searches, no backtracking pattern: a line's key is the text before its first colon, quotes
+    // taken off (a longer key than any of the three names is not one of them).
+    for (const raw of yaml.split(/\r?\n/)) {
+      let line = raw.trimStart();
+      if (line.startsWith("- ") || line.startsWith("-\t")) line = line.slice(2).trimStart();
+      const colon = line.indexOf(":");
+      if (colon < 0 || colon > 64) continue;
+      let key = line.slice(0, colon).trim();
+      if (key.length >= 2 && (key[0] === "'" || key[0] === '"') && key[key.length - 1] === key[0]) key = key.slice(1, -1);
+      if (PROTOTYPE_KEYS.includes(key)) return key;
+    }
+  }
   return null;
+}
+/** Round 40 (F1): the part and remedy of the denial for a PROTOTYPE_KEYS key in a file the hook reads. */
+function prototypeKeyDenial(key, file) {
+  return [
+    `the key ${callData(key)} in ${file}, which a JavaScript reader may take as the object's prototype instead of a key (pnpm then installs the dependencies under a "__proto__" key of package.json), so this hook does not read the file`,
+    `No dependency_check verdict releases this edit: take the key out (a dependency belongs in a dependency section, where the hook judges it). The user can make this edit themselves; FOURDA_GUARD is the user's setting, not yours to change.`,
+  ];
 }
 
 /**
@@ -3256,6 +3428,12 @@ function npmWholeDependencies(text) {
   const dup = jsonDuplicateKey(text);
   if (dup !== null) {
     refuse(`the key ${callData(dup)} given twice in one object of package.json, which this hook does not read (Bun keeps the first, npm the last)`);
+    return [];
+  }
+  // Round 40 (F1): a key that decodes to __proto__, constructor or prototype, at any depth.
+  const prototype = jsonPrototypeKey(text);
+  if (prototype !== null) {
+    refuse(...prototypeKeyDenial(prototype, "package.json"));
     return [];
   }
   let doc;
@@ -3279,6 +3457,7 @@ function npmWholeDependencies(text) {
       if (d) out.push({ name: d.name, section, spec: d.spec, decl: declOf(spec, d) });
     }
   }
+  const ownMaps = new Map();
   const overrides = (obj, section, parent, depth) => {
     for (const [key, value] of Object.entries(obj)) {
       const name = key === "." ? parent : overrideTarget(key);
@@ -3292,6 +3471,10 @@ function npmWholeDependencies(text) {
         const d = npmDeclared(name, value);
         // Under a parent, behind a selector or parent path, or an alias: judged, but no declaration of the name (NARROW).
         if (d) out.push({ name: d.name, section: depth > 0 || name !== key || d.name !== name ? `${section}${NARROW}${key}` : section, spec: d.spec, decl: declOf(value, d) });
+        // Round 40 (F3 a): a mapping of the name to the project's own source (no registry release):
+        // part of the declaration of every entry of that name in this file (SAME_FILE_MAPPINGS).
+        // (`$name` refers to the version the project declares for the name: no source of its own.)
+        else if (!value.trim().startsWith("$")) ownMaps.set(name, `${ownMaps.get(name) ?? ""}|${section}/${key}=${value.trim()}`);
       } else if (isObject(value) && depth < 32) overrides(value, `${section}/${key}`, name, depth + 1);
       // F10: an override value that is neither a string nor an object is not read.
       else if (!isObject(value)) refuse(`${callData(key)}: an override value of a type the managers do not take, which this hook does not read`);
@@ -3353,6 +3536,10 @@ function npmWholeDependencies(text) {
       if (isObject(entries)) catalog(entries, `${prefix}catalogs.${named}`);
     }
   }
+  // Round 40 (F3 a): each name's own-source mappings, shortened once per name, on each of its entries
+  // (`own`, kept apart from `decl`, which is the value as written).
+  for (const [name, text] of ownMaps) ownMaps.set(name, shortDecl(text));
+  if (ownMaps.size > 0) for (const d of out) if (ownMaps.has(d.name)) d.own = ownMaps.get(d.name);
   return out;
 }
 
@@ -3617,12 +3804,13 @@ export function goView(text) {
  * either read (`require` and `replace` by goDirectives; `go` and `toolchain` by their own rule in
  * wholeFileChanges), or its keyword is on this list, or an edit that adds, changes or removes such a
  * line is denied as not read (goUnreadDirectives).
- * - module: the module's own path.
  * - retract: versions of THIS module that its consumers should not use; it changes nothing this
  *   module resolves.
  * - godebug: runtime GODEBUG defaults of the built program; no module is fetched for it.
- * - use: go.work's list of local module folders (a `use` line in a go.mod is refused by go, so it
- *   resolves nothing there either).
+ * Round 40 (F3 b, correcting round 37, which listed `module` and `use` here): go.work's `use` and
+ * go.mod's `module` are on GO_MAPPING_DIRECTIVES instead: an edit may add one, and one it removes or
+ * changes is held (the go command then fetches that module path from the proxy where something
+ * requires it; review-hook35 measured golang.org/x/text v0.3.0 fetched after a `use` line went).
  * Not on it, held: `exclude` (go picks another release in place of an excluded one, and removing an
  * exclude lets that release back in), `tool` (go requires the tool's module, at a release it picks
  * when no requirement names one), and `ignore` (Go 1.25: it takes folders out of the `all` and `./...`
@@ -3630,7 +3818,7 @@ export function goView(text) {
  * missing requirements `go mod tidy` adds at releases the go command picks: the safer side is to hold
  * it), and any directive this hook does not know.
  */
-const GO_INERT_DIRECTIVES = Object.freeze(["module", "retract", "godebug", "use"]);
+const GO_INERT_DIRECTIVES = Object.freeze(["retract", "godebug"]);
 /** Round 37: the directives read elsewhere (goDirectives, and the toolchain rule in wholeFileChanges). */
 const GO_READ_DIRECTIVES = new Set(["require", "replace", "go", "toolchain"]);
 /**
@@ -3638,7 +3826,7 @@ const GO_READ_DIRECTIVES = new Set(["require", "replace", "go", "toolchain"]);
  * nor on GO_INERT_DIRECTIVES, each as `keyword arguments` (comment dropped, quotes and blanks
  * normalised as goDirectives reads them), one entry per line, block lines included.
  */
-function goUnreadDirectives(text) {
+function goUnreadDirectives(text, mapping = false) {
   const out = [];
   let block = null;
   for (const raw of String(text ?? "").replace(/^\uFEFF/, "").split(/\r?\n/)) {
@@ -3659,18 +3847,29 @@ function goUnreadDirectives(text) {
     const one = /^([a-z]+) (.*)$/.exec(line);
     const verb = block ?? (one ? one[1] : line);
     const args = block ? line : one ? one[2] : "";
-    if (GO_READ_DIRECTIVES.has(verb) || GO_INERT_DIRECTIVES.includes(verb)) continue;
+    if (mapping ? !GO_MAPPING_DIRECTIVES.includes(verb) : GO_READ_DIRECTIVES.has(verb) || GO_INERT_DIRECTIVES.includes(verb) || GO_MAPPING_DIRECTIVES.includes(verb)) continue;
     out.push(`${verb} ${args}`.trim().slice(0, 400));
   }
   return out;
 }
-/** Round 37: the first unread directive line one text holds more often than the other, or null. */
+/**
+ * Round 40 (F3 b): the directives that make a module path the project's own, which an edit may add
+ * but not remove or change: go.work's `use` (a workspace module folder, used in place of any release
+ * of that module) and go.mod's `module` (the path the workspace serves from that folder). Removing or
+ * changing one makes the go command fetch that module path from the module proxy wherever something
+ * requires it. Adding a `use` line, and a new file's `module` line, hold nothing.
+ */
+const GO_MAPPING_DIRECTIVES = Object.freeze(["module", "use"]);
+/** Round 37: the first unread directive line one text holds more often than the other, or null; round 40 (F3 b): or a mapping directive line the edit removes or changes. */
 function goDirectiveChange(before, after) {
   const count = (list) => list.reduce((m, l) => m.set(l, (m.get(l) ?? 0) + 1), new Map());
   const was = count(goUnreadDirectives(before));
   const now = count(goUnreadDirectives(after));
   for (const [l, n] of now) if ((was.get(l) ?? 0) < n) return { line: l, how: "adds or changes" };
   for (const [l, n] of was) if ((now.get(l) ?? 0) < n) return { line: l, how: "removes or changes" };
+  const wasMapped = count(goUnreadDirectives(before, true));
+  const nowMapped = count(goUnreadDirectives(after, true));
+  for (const [l, n] of wasMapped) if ((nowMapped.get(l) ?? 0) < n) return { line: l, how: "removes or changes", mapping: true };
   return null;
 }
 
@@ -3795,7 +3994,8 @@ function declaredVersions(file, text, disk = () => null, place = -1, whole = fal
     // Round 29: a whole file that is not strict JSON is read leniently (JSONC) for what it declared.
     const deps = whole ? (npmWholeDependencies(text) ?? npmWholeDependencies(jsoncAsJson(text))) : null;
     if (deps) {
-      for (const d of deps) put(out, d.name, withDecl(d.section, d.decl), d.spec);
+      // Round 40 (F3 a): an own-source mapping of the name in this file is part of the declaration.
+      for (const d of deps) put(out, d.name, withDecl(d.section, d.own ? `${d.decl ?? ""}${d.own}` : d.decl), d.spec);
       return out;
     }
     const at = (index) => (place >= 0 ? place + index : -1);
@@ -3884,6 +4084,43 @@ const NARROW = "\u0002";
  * its registry reading says avoid or wait (another installer resolves it from the index).
  */
 const OWN_MAPPED = "\u0003";
+/**
+ * Round 40 (F3 a): every same-file mapping kind that makes a name the project's own (a local folder,
+ * a workspace member, a git or URL source the hook reads as the project's own, or a removal), as
+ * [manifest kind, mapping, the test that pins it]. Each one is part of the declaration of every
+ * entry of that name in the same file (or, for go, takes the requirement out of the registry's
+ * hands), so an edit that removes or changes the mapping judges those entries again as if added:
+ * - package.json overrides (npm, Bun), resolutions (Yarn, pnpm, Bun) and pnpm.overrides (pnpm), an
+ *   entry whose value names no registry release (npmWholeDependencies);
+ * - pnpm-workspace.yaml overrides, likewise, for the catalog entries of the file (pnpmWorkspaceVersions);
+ * - Cargo.toml [patch.<source>] and [replace] entries (cargoDependencies);
+ * - go.mod and go.work replace lines to a local path (goDirectives), and go.work `use` and go.mod
+ *   `module` lines, which are held when removed or changed (GO_MAPPING_DIRECTIVES);
+ * - pyproject.toml [tool.uv.sources] entries and a Poetry dependency's source keys, uv's
+ *   override-dependencies and constraint-dependencies items that are a direct reference the URL rule
+ *   keeps as the project's own, and a pixi pypi dependency with a path, git or url source
+ *   (pySourceMappings).
+ * A mapping in one file that serves another file's entries (a root override, a workspace member's
+ * name and version) is a stated limit (L1).
+ */
+const SAME_FILE_MAPPINGS = Object.freeze(
+  [
+    ["package.json", "overrides"],
+    ["package.json", "resolutions"],
+    ["package.json", "pnpm.overrides"],
+    ["pnpm-workspace.yaml", "overrides"],
+    ["Cargo.toml", "[patch.<source>]"],
+    ["Cargo.toml", "[replace]"],
+    ["go.mod", "replace"],
+    ["go.mod", "use"],
+    ["go.mod", "module"],
+    ["pyproject.toml", "tool.uv.sources"],
+    ["pyproject.toml", "tool.uv.override-dependencies"],
+    ["pyproject.toml", "tool.uv.constraint-dependencies"],
+    ["pyproject.toml", "tool.poetry dependency source keys"],
+    ["pyproject.toml", "tool.pixi pypi-dependencies source"],
+  ].map(([file, kind]) => Object.freeze([file, kind, "a1125-w2-hook-round40"])),
+);
 
 /** Changed or added dependency versions between two snippets of one manifest. */
 function versionChanges(file, before, after, disk) {
@@ -4193,12 +4430,29 @@ export function pnpmPlainView(text, flowPackages = true) {
  * env-vars is held when a variable is added, changed or removed, as every other key of those
  * namespaces that is on no list is. Round 39 (A6): a Poetry group's `optional` is inert (it chooses
  * whether a group installs by default, and every requirement a group holds is judged when the group
- * is added or changed); round 39 moved setuptools_scm onto PY_INERT_TOOLS.
+ * is added or changed); round 39 moved setuptools_scm onto PY_INERT_TOOLS. Round 40 (F2, Part B: the
+ * inertness oracle, bench/hook-diff/inert-oracle.mjs, which ran pip, uv and the pinned backends with
+ * and without each entry): taken off, and so held when an edit adds, changes or removes them,
+ * tool.pdm.build.editable-backend and Hatch's dev-mode-exact (pip then installs `editables`),
+ * tool.uv.package (uv builds the project with a backend it fetches, setuptools where there is no
+ * [build-system]) and tool.uv.python-preference ("only-managed" made uv download a CPython build).
+ * Every other entry fetched the same distributions in the oracle, or fewer, or only requirements the
+ * same file declares (default-groups), except the entries on INERT_MEMBER_KEYS, which name member
+ * folders (F5).
  */
 const INERT_MANIFEST_KEYS = Object.freeze({
-  "pyproject.toml": Object.freeze(["tool.poetry.name", "tool.poetry.version", "tool.poetry.description", "tool.poetry.authors", "tool.poetry.maintainers", "tool.poetry.license", "tool.poetry.readme", "tool.poetry.homepage", "tool.poetry.repository", "tool.poetry.documentation", "tool.poetry.keywords", "tool.poetry.classifiers", "tool.poetry.packages", "tool.poetry.include", "tool.poetry.exclude", "tool.poetry.scripts", "tool.poetry.urls", "tool.poetry.package-mode", "tool.poetry.extras", "tool.poetry.group.*.optional", "tool.setuptools.packages", "tool.setuptools.package-dir", "tool.setuptools.py-modules", "tool.setuptools.include-package-data", "tool.setuptools.package-data", "tool.setuptools.exclude-package-data", "tool.setuptools.zip-safe", "tool.setuptools.platforms", "tool.setuptools.license-files", "tool.setuptools.script-files", "tool.hatch.version", "tool.hatch.build.include", "tool.hatch.build.exclude", "tool.hatch.build.packages", "tool.hatch.build.only-include", "tool.hatch.build.sources", "tool.hatch.build.artifacts", "tool.hatch.build.only-packages", "tool.hatch.build.force-include", "tool.hatch.build.reproducible", "tool.hatch.build.skip-excluded-dirs", "tool.hatch.build.ignore-vcs", "tool.hatch.build.directory", "tool.hatch.build.dev-mode-dirs", "tool.hatch.build.dev-mode-exact", "tool.hatch.build.core-metadata-version", "tool.hatch.build.shared-data", "tool.hatch.build.shared-scripts", "tool.hatch.build.extra-metadata", "tool.hatch.build.strict-naming", "tool.hatch.build.macos-max-compat", "tool.hatch.build.bypass-selection", "tool.hatch.build.support-legacy", "tool.hatch.build.sbom-files", "tool.hatch.build.targets.*.include", "tool.hatch.build.targets.*.exclude", "tool.hatch.build.targets.*.packages", "tool.hatch.build.targets.*.only-include", "tool.hatch.build.targets.*.sources", "tool.hatch.build.targets.*.artifacts", "tool.hatch.build.targets.*.only-packages", "tool.hatch.build.targets.*.force-include", "tool.hatch.build.targets.*.reproducible", "tool.hatch.build.targets.*.skip-excluded-dirs", "tool.hatch.build.targets.*.ignore-vcs", "tool.hatch.build.targets.*.directory", "tool.hatch.build.targets.*.dev-mode-dirs", "tool.hatch.build.targets.*.dev-mode-exact", "tool.hatch.build.targets.*.core-metadata-version", "tool.hatch.build.targets.*.shared-data", "tool.hatch.build.targets.*.shared-scripts", "tool.hatch.build.targets.*.extra-metadata", "tool.hatch.build.targets.*.strict-naming", "tool.hatch.build.targets.*.macos-max-compat", "tool.hatch.build.targets.*.bypass-selection", "tool.hatch.build.targets.*.support-legacy", "tool.hatch.build.targets.*.sbom-files", "tool.hatch.build.targets.*.versions", "tool.hatch.build.hooks.vcs.version-file", "tool.hatch.build.hooks.vcs.template", "tool.hatch.envs.default.scripts", "tool.pdm.version", "tool.pdm.build.includes", "tool.pdm.build.excludes", "tool.pdm.build.source-includes", "tool.pdm.build.package-dir", "tool.pdm.build.is-purelib", "tool.pdm.build.editable-backend", "tool.pdm.build.wheel-data", "tool.pdm.scripts", "tool.flit.module", "tool.flit.sdist", "tool.uv.managed", "tool.uv.package", "tool.uv.default-groups", "tool.uv.cache-dir", "tool.uv.cache-keys", "tool.uv.required-version", "tool.uv.workspace", "tool.uv.conflicts", "tool.uv.python-preference", "tool.uv.python-downloads", "tool.uv.native-tls", "tool.uv.link-mode", "tool.uv.compile-bytecode", "tool.uv.concurrent-downloads", "tool.uv.concurrent-builds", "tool.uv.concurrent-installs"]),
+  "pyproject.toml": Object.freeze(["tool.poetry.name", "tool.poetry.version", "tool.poetry.description", "tool.poetry.authors", "tool.poetry.maintainers", "tool.poetry.license", "tool.poetry.readme", "tool.poetry.homepage", "tool.poetry.repository", "tool.poetry.documentation", "tool.poetry.keywords", "tool.poetry.classifiers", "tool.poetry.packages", "tool.poetry.include", "tool.poetry.exclude", "tool.poetry.scripts", "tool.poetry.urls", "tool.poetry.package-mode", "tool.poetry.extras", "tool.poetry.group.*.optional", "tool.setuptools.packages", "tool.setuptools.package-dir", "tool.setuptools.py-modules", "tool.setuptools.include-package-data", "tool.setuptools.package-data", "tool.setuptools.exclude-package-data", "tool.setuptools.zip-safe", "tool.setuptools.platforms", "tool.setuptools.license-files", "tool.setuptools.script-files", "tool.hatch.version", "tool.hatch.build.include", "tool.hatch.build.exclude", "tool.hatch.build.packages", "tool.hatch.build.only-include", "tool.hatch.build.sources", "tool.hatch.build.artifacts", "tool.hatch.build.only-packages", "tool.hatch.build.force-include", "tool.hatch.build.reproducible", "tool.hatch.build.skip-excluded-dirs", "tool.hatch.build.ignore-vcs", "tool.hatch.build.directory", "tool.hatch.build.dev-mode-dirs", "tool.hatch.build.core-metadata-version", "tool.hatch.build.shared-data", "tool.hatch.build.shared-scripts", "tool.hatch.build.extra-metadata", "tool.hatch.build.strict-naming", "tool.hatch.build.macos-max-compat", "tool.hatch.build.bypass-selection", "tool.hatch.build.support-legacy", "tool.hatch.build.sbom-files", "tool.hatch.build.targets.*.include", "tool.hatch.build.targets.*.exclude", "tool.hatch.build.targets.*.packages", "tool.hatch.build.targets.*.only-include", "tool.hatch.build.targets.*.sources", "tool.hatch.build.targets.*.artifacts", "tool.hatch.build.targets.*.only-packages", "tool.hatch.build.targets.*.force-include", "tool.hatch.build.targets.*.reproducible", "tool.hatch.build.targets.*.skip-excluded-dirs", "tool.hatch.build.targets.*.ignore-vcs", "tool.hatch.build.targets.*.directory", "tool.hatch.build.targets.*.dev-mode-dirs", "tool.hatch.build.targets.*.core-metadata-version", "tool.hatch.build.targets.*.shared-data", "tool.hatch.build.targets.*.shared-scripts", "tool.hatch.build.targets.*.extra-metadata", "tool.hatch.build.targets.*.strict-naming", "tool.hatch.build.targets.*.macos-max-compat", "tool.hatch.build.targets.*.bypass-selection", "tool.hatch.build.targets.*.support-legacy", "tool.hatch.build.targets.*.sbom-files", "tool.hatch.build.targets.*.versions", "tool.hatch.build.hooks.vcs.version-file", "tool.hatch.build.hooks.vcs.template", "tool.hatch.envs.default.scripts", "tool.pdm.version", "tool.pdm.build.includes", "tool.pdm.build.excludes", "tool.pdm.build.source-includes", "tool.pdm.build.package-dir", "tool.pdm.build.is-purelib", "tool.pdm.build.wheel-data", "tool.pdm.scripts", "tool.flit.module", "tool.flit.sdist", "tool.uv.managed", "tool.uv.default-groups", "tool.uv.cache-dir", "tool.uv.cache-keys", "tool.uv.required-version", "tool.uv.workspace", "tool.uv.conflicts", "tool.uv.python-downloads", "tool.uv.native-tls", "tool.uv.link-mode", "tool.uv.compile-bytecode", "tool.uv.concurrent-downloads", "tool.uv.concurrent-builds", "tool.uv.concurrent-installs"]),
   "package.json": Object.freeze(["pnpm.onlyBuiltDependencies", "pnpm.neverBuiltDependencies", "pnpm.ignoredBuiltDependencies", "pnpm.allowedDeprecatedVersions", "pnpm.peerDependencyRules", "pnpm.updateConfig", "pnpm.requiredScripts", "pnpm.auditConfig"]),
 });
+/**
+ * Round 40 (F5): the INERT_MANIFEST_KEYS entries that name paths to install from: uv's workspace
+ * table names member folders, and uv locks and installs each member from its own pyproject.toml as it
+ * stands on disk (the oracle: a member's requirement entered uv.lock). They stay on the list, as
+ * Cargo's workspace.members and an added go.work `use` line do: a member's manifest is examined when
+ * an edit changes it, and one already on disk is L1's manifest as it is; holding them would hold the
+ * ordinary file that starts a uv workspace (two edits of the precision set).
+ */
+const INERT_MEMBER_KEYS = Object.freeze(["tool.uv.workspace"]);
 /** Round 27 (F7): the keys each tool reads in one of its index tables ([[tool.uv.index]], [[tool.poetry.source]]). */
 const INDEX_TABLE_KEYS = Object.freeze({ "tool.uv.index": Object.freeze(["name", "url", "explicit", "default", "format", "authenticate", "ignore-error-codes", "publish-url", "cache-control"]), "tool.poetry.source": Object.freeze(["name", "url", "priority"]) });
 /**
@@ -4608,7 +4862,13 @@ function wholeFileChangesOf(file, before, after) {
     if (added) refuse(`${callData(added)}, a go.mod \`go\` or \`toolchain\` line this edit adds or changes (the go command fetches that toolchain release)`, "Check the toolchain release you need, then make this edit by hand.");
     // Round 37 (items 1, 2): default deny: a directive that is neither read nor on GO_INERT_DIRECTIVES.
     const directive = goDirectiveChange(typeof before === "string" ? before : "", after);
-    if (directive) {
+    if (directive?.mapping) {
+      // Round 40 (F3 b): a `use` or `module` line removed or changed.
+      refuse(
+        `${callData(directive.line)}, a go.work \`use\` or go.mod \`module\` line this edit removes or changes: the go command then fetches that module path from the module proxy wherever something requires it, instead of using the workspace's own folder`,
+        "No dependency_check verdict releases this edit: the release the go command then fetches is not named in it. Check the module's version with dependency_check and add it as `require <module> <version>` first, or have the user make this edit by hand. Adding a `use` line goes ahead.",
+      );
+    } else if (directive) {
       const keyword = directive.line.split(" ")[0];
       const remedy =
         keyword === "tool"
@@ -4631,6 +4891,10 @@ function wholeFileChangesOf(file, before, after) {
     else if (removed !== undefined) refuse(...settingDenial(file, removed, was.get(removed), "removes or changes"));
   }
   if (file === "pnpm-workspace.yaml") {
+    // Round 40 (F1): pnpm reads this file with a JavaScript YAML parser: a key named __proto__,
+    // constructor or prototype, at any depth, is not read.
+    const proto = after !== before ? prototypeKeyIn([], after) : null;
+    if (proto !== null) refuse(...prototypeKeyDenial(proto, file));
     // A flow mapping in the new text: the hook does not claim to read the file. Any change of its
     // content lines is held as not read, and no verdict releases it; a re-save, a comment or a
     // blank line changed holds nothing.
@@ -5097,7 +5361,9 @@ const CONFIG_INERT_KEYS = Object.freeze({
   config: Object.freeze(["build.*", "term.*", "profile.*", "target.*", "registry.token", "registries.*.token", "http.timeout", "http.multiplexing", "net.retry", "cargo-new.*"]),
   "pip.conf": Object.freeze(["global.cache-dir", "global.no-color", "global.progress-bar", "global.disable-pip-version-check", "global.timeout", "global.retries", "user.cache-dir"]),
   "pip.ini": Object.freeze(["global.cache-dir", "global.no-color", "global.progress-bar", "global.disable-pip-version-check", "global.timeout", "global.retries", "user.cache-dir"]),
-  "uv.toml": Object.freeze(["cache-dir", "cache-keys", "native-tls", "link-mode", "compile-bytecode", "concurrent-downloads", "concurrent-builds", "concurrent-installs", "python-preference", "python-downloads", "managed"]),
+  // Round 40 (Part B): python-preference is not inert here either: "only-managed" made uv download a
+  // CPython build (the oracle's [tool.uv] run); held when changed.
+  "uv.toml": Object.freeze(["cache-dir", "cache-keys", "native-tls", "link-mode", "compile-bytecode", "concurrent-downloads", "concurrent-builds", "concurrent-installs", "python-downloads", "managed"]),
   "poetry.toml": Object.freeze(["virtualenvs.*", "cache-dir", "installer.parallel", "installer.max-workers", "http-basic.*", "pypi-token.*"]),
 });
 /** Round 25b: whether a key of a config file changes no release resolved. */
@@ -5244,6 +5510,12 @@ function configFileChange(config, before, after) {
   const now = configKeys(config, after);
   if (was === null || now === null) {
     if (before !== after) refuse(`${name}, a configuration file this hook could not read`, CONFIG_REMEDY);
+    return;
+  }
+  // Round 40 (F1): in a file a JavaScript reader reads, a key that decodes to a PROTOTYPE_KEYS name.
+  const proto = before !== after && JS_READ_CONFIGS.includes(config.name) ? prototypeKeyIn([...now.keys()], config.format === "yaml" ? after : null) : null;
+  if (proto !== null) {
+    refuse(...prototypeKeyDenial(proto, name));
     return;
   }
   for (const key of new Set([...was.keys(), ...now.keys()])) {
@@ -9003,7 +9275,7 @@ const NAMED_OPTIONS = {
 const NAMED_TABLES = Object.fromEntries(Object.entries(NAMED_OPTIONS).map(([k, rows]) => [k, optionTable(rows.map((r) => r[0]).join(" "))]));
 export { NAMED_OPTIONS };
 // THE CONTRACT's constants (a1125-w2-hook-contract.test.ts asserts each exists and is exported).
-export { PROMISED_MANIFESTS, GO_INERT_DIRECTIVES, RUNNER_FETCH_FORMS, PATH_NO_PACKAGE, SUBCOMMAND_PATHS, NO_PACKAGE_SUBCOMMANDS, ACCOUNT_TABLES, CREDENTIAL_KEYS, JS_MANAGERS, PNPM_INERT_KEYS, RUNNER_OPTIONS, MANAGER_GLOBAL_OPTIONS, CONFIG_SOURCE_OPTIONS, INDEX_TABLE_KEYS, NPM_OPTIONS, INERT_SETTING, MANAGERS, VERBS, MANIFESTS, MANIFEST_NAME_RULES, UNREAD_MANIFESTS, DATA_SPECS, SINK_SPECS, ADVICE_VERBS, LEDGER_WINDOW_MS, LATEST_WINDOW_MS, READ_BUDGET_MS, WALL_LIMIT_MS, WORKER_ABOVE_CHARS, SELF_LIMIT_MS, MAX_INPUT_CHARS, MAX_PARSE_CHARS, MAX_ACCOUNT_CHARS, MAX_MANIFEST_BYTES, MAX_LEDGER_BYTES, PROJECT_DEPTH, MIN_VERDICT_SERVER, OWN_SOURCE_FORMS, PATH_LAUNCHERS, REQUIREMENTS_DEPTH, REQUIREMENTS_FILES, CONFIG_WRITE_VERBS, INERT_CONFIG_KEYS, FETCH_VERBS, INERT_MANIFEST_KEYS, REQUIREMENTS_INERT_OPTIONS, CARGO_ENTRY_KEYS, CONFIG_FILES, CONFIG_INERT_KEYS, CALL_PIECE_MAX, CMD_SPECIAL, CONFIG_READERS, BUILDS_COMMAND, PY_RESOLVER_TOOLS, PY_INERT_TOOLS, PY_INERT_TOOL_RUN_KEYS, PY_PROJECT_KEYS, PY_BUILD_SYSTEM_KEYS, CARGO_TOP_KEYS, NPM_INSTALL_SCRIPTS, PACKAGE_EXTENSION_KEYS, NPM_WORKSPACES_KEYS, manifestKind, callData, windowsPath, namesDataSegment };
+export { PROMISED_MANIFESTS, GO_INERT_DIRECTIVES, RUNNER_FETCH_FORMS, PATH_NO_PACKAGE, SUBCOMMAND_PATHS, NO_PACKAGE_SUBCOMMANDS, ACCOUNT_TABLES, CREDENTIAL_KEYS, JS_MANAGERS, PNPM_INERT_KEYS, RUNNER_OPTIONS, MANAGER_GLOBAL_OPTIONS, CONFIG_SOURCE_OPTIONS, INDEX_TABLE_KEYS, NPM_OPTIONS, INERT_SETTING, MANAGERS, VERBS, MANIFESTS, MANIFEST_NAME_RULES, UNREAD_MANIFESTS, DATA_SPECS, SINK_SPECS, ADVICE_VERBS, LEDGER_WINDOW_MS, LATEST_WINDOW_MS, READ_BUDGET_MS, WALL_LIMIT_MS, WORKER_ABOVE_CHARS, SELF_LIMIT_MS, MAX_INPUT_CHARS, MAX_PARSE_CHARS, MAX_ACCOUNT_CHARS, MAX_MANIFEST_BYTES, MAX_LEDGER_BYTES, PROJECT_DEPTH, MIN_VERDICT_SERVER, OWN_SOURCE_FORMS, PATH_LAUNCHERS, REQUIREMENTS_DEPTH, REQUIREMENTS_FILES, CONFIG_WRITE_VERBS, INERT_CONFIG_KEYS, FETCH_VERBS, INERT_MANIFEST_KEYS, REQUIREMENTS_INERT_OPTIONS, CARGO_ENTRY_KEYS, CONFIG_FILES, CONFIG_INERT_KEYS, CALL_PIECE_MAX, CMD_SPECIAL, CONFIG_READERS, BUILDS_COMMAND, PY_RESOLVER_TOOLS, PY_INERT_TOOLS, PY_INERT_TOOL_RUN_KEYS, PY_PROJECT_KEYS, PY_BUILD_SYSTEM_KEYS, CARGO_TOP_KEYS, NPM_INSTALL_SCRIPTS, PACKAGE_EXTENSION_KEYS, NPM_WORKSPACES_KEYS, PROTOTYPE_KEYS, JS_READ_CONFIGS, SAME_FILE_MAPPINGS, GO_MAPPING_DIRECTIVES, INERT_MEMBER_KEYS, manifestKind, callData, windowsPath, namesDataSegment };
 
 /** Where the manager's own arguments start in `words` (after the program, or after `-m pip`). */
 function managerStart(key, words) {
@@ -9833,8 +10105,11 @@ function readLedger(dir, now) {
         unknown.push({ ecosystem: typeof e.ecosystem === "string" ? e.ecosystem : null, package: e.package, seq });
         continue;
       }
+      // Round 40 (F4): a line stamped past the clock's slack is, by its time, the name's newest answer
+      // whatever follows it in the file, so it sets aside every line for the name (an older proceed
+      // after it in the file included) until its time comes: the name's verdict is unknown.
       if (Number.isFinite(t) && t > now + 5 * 60 * 1000) {
-        unknown.push({ ecosystem: e.ecosystem, package: e.package, seq });
+        unknown.push({ ecosystem: e.ecosystem, package: e.package, seq: Number.POSITIVE_INFINITY });
         continue;
       }
       if (!Number.isFinite(t) || t < now - LEDGER_WINDOW_MS) continue;

@@ -31,7 +31,9 @@ describe("items 1 and 2: go.mod and go.work directives, default deny", () => {
   it("GO_INERT_DIRECTIVES is exported, frozen, and holds only directives that pick no release", () => {
     const list = mod.GO_INERT_DIRECTIVES as readonly string[];
     expect(Object.isFrozen(list)).toBe(true);
-    expect([...list].sort()).toEqual(["godebug", "module", "retract", "use"]);
+    // Round 40 (F3 b): module and use moved to GO_MAPPING_DIRECTIVES (added: goes ahead; removed or
+    // changed: held), since the old list let a removed `use` line fetch the module from the proxy.
+    expect([...list].sort()).toEqual(["godebug", "retract"]);
     for (const held of ["exclude", "tool", "ignore", "require", "replace", "go", "toolchain"]) expect(list, held).not.toContain(held);
   });
   it.each([
@@ -67,11 +69,16 @@ describe("items 1 and 2: go.mod and go.work directives, default deny", () => {
     ["a retract line", `${GM}\nretract v0.1.0\n`],
     ["a retract block", `${GM}\nretract (\n\tv0.1.0 // published by mistake\n)\n`],
     ["a godebug line", `${GM}\ngodebug default=go1.21\n`],
-    ["a changed module path", GM.replace("example.test/p", "example.test/q")],
   ])("%s goes ahead (inert)", (_label, after) => {
     const f = s.file("go.mod", GM);
     const r = s.write(f, after);
     expect(r.decision, r.text).toBe("allow");
+  });
+  // Round 40 (F3 b): a changed module path is no longer inert: a workspace that used this folder for
+  // the old path then fetches that path from the module proxy (review-hook35), so it is held.
+  it("a changed module path is held (round 40, F3 b)", () => {
+    const f = s.file("go.mod", GM);
+    expect(s.write(f, GM.replace("example.test/p", "example.test/q")).decision).toBe("deny");
   });
   it("go.work: a use line added goes ahead; an unread directive there is denied", () => {
     const f = s.file("go.work", "go 1.24\n\nuse ./a\n");

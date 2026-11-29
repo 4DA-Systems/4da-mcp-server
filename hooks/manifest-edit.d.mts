@@ -59,6 +59,16 @@ export const NPM_INSTALL_SCRIPTS: readonly string[];
 export const PACKAGE_EXTENSION_KEYS: readonly string[];
 /** Round 39 (Part B): the keys of an object workspaces field the managers read. */
 export const NPM_WORKSPACES_KEYS: readonly string[];
+/** Round 40 (F1): the key names a JavaScript reader may take as an object's prototype; one at any depth is held. */
+export const PROTOTYPE_KEYS: readonly string[];
+/** Round 40 (F1): the CONFIG_FILES names whose readers are JavaScript (and Bun's), checked for PROTOTYPE_KEYS. */
+export const JS_READ_CONFIGS: readonly string[];
+/** Round 40 (F3 a): each same-file mapping kind that makes a name the project's own: [manifest kind, mapping, test]. */
+export const SAME_FILE_MAPPINGS: ReadonlyArray<readonly [string, string, string]>;
+/** Round 40 (F5): the INERT_MANIFEST_KEYS entries that name member folders of a workspace (stated in the contract). */
+export const INERT_MEMBER_KEYS: readonly string[];
+/** Round 40 (F3 b): the go.work and go.mod directives an edit may add but not remove or change (use, module). */
+export const GO_MAPPING_DIRECTIVES: readonly string[];
 /** THE CONTRACT's constants (a1125-w2-hook-contract.test.ts). */
 export const MANAGERS: readonly string[];
 export const VERBS: Readonly<Record<string, readonly string[]>>;
@@ -67,7 +77,7 @@ export const MANIFEST_NAME_RULES: ReadonlyArray<{ kind: string; name: RegExp; fo
 export const UNREAD_MANIFESTS: readonly string[];
 /** Round 36: the manifest kinds whose reading in an edit is promised (THE CONTRACT, WHAT IT IS). */
 export const PROMISED_MANIFESTS: readonly string[];
-/** Round 37: the go.mod and go.work directives that pick no release; any other unread directive an edit adds, changes or removes is held. */
+/** Round 37: the go.mod and go.work directives that pick no release; any other unread directive an edit adds, changes or removes is held (round 40: module and use moved to GO_MAPPING_DIRECTIVES). */
 export const GO_INERT_DIRECTIVES: readonly string[];
 export const DATA_SPECS: Record<string, unknown>;
 export const SINK_SPECS: Record<string, unknown>;
