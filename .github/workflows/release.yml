@@ -474,6 +474,14 @@ jobs:
             on && /^## / { exit }
             on { print }
           ' CHANGELOG.md > notes.md
+          # GitHub refuses a release body over 125,000 characters (6.6.0's section was 157,248,
+          # and the release was not created). A longer section is cut at a line end, and the
+          # notes say where the rest is.
+          if [ "$(wc -c < notes.md)" -gt 100000 ]; then
+            awk '{ n += length($0) + 1; if (n > 100000) exit; print }' notes.md > notes.cut.md
+            mv notes.cut.md notes.md
+            printf '\n(This list is cut short: a release note may not be this long. The rest is in [CHANGELOG.md](https://github.com/%s/blob/%s/CHANGELOG.md).)\n' "$GITHUB_REPOSITORY" "$TAG" >> notes.md
+          fi
           cat >> notes.md <<EOF
 
           ---
