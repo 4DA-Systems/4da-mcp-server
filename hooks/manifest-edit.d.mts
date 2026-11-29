@@ -33,6 +33,8 @@ export const VERBS: Readonly<Record<string, readonly string[]>>;
 export const MANIFESTS: ReadonlySet<string>;
 export const MANIFEST_NAME_RULES: ReadonlyArray<{ kind: string; name: RegExp; folder: RegExp | null }>;
 export const UNREAD_MANIFESTS: readonly string[];
+/** Round 36: the manifest kinds whose reading in an edit is promised (THE CONTRACT, WHAT IT IS). */
+export const PROMISED_MANIFESTS: readonly string[];
 export const DATA_SPECS: Record<string, unknown>;
 export const SINK_SPECS: Record<string, unknown>;
 export const ADVICE_VERBS: ReadonlyMap<string, ReadonlySet<string>>;

@@ -17,217 +17,151 @@
  * and it exits with status 0 whatever it answers [test: a1125-w2-hook-contract,
  * a651-hook-pathological-inputs]. FOURDA_GUARD is read trimmed and without regard to letter case:
  * set to off it answers nothing; set to advise it denies nothing and advises after an Edit or
- * MultiEdit of a manifest that changes a dependency entry instead (a Write is not advised: the
- * file before it is gone); with any other value, or none, it is in the blocking mode that the promises describe
- * (guardMode) [test: a1123-guard-hook, a1125-w2-hook-contract, a1125-w2-hook-round23]. Apart from the ledger guard (P5), it denies nothing until the server has
- * started a ledger in its data folder, and until then it advises after an Edit or MultiEdit of a
- * manifest [test:
+ * MultiEdit of a manifest that changes a dependency entry instead (a Write is not advised: the file
+ * before it is gone); with any other value, or none, it is in the blocking mode that the promises
+ * describe (guardMode) [test: a1123-guard-hook, a1125-w2-hook-contract, a1125-w2-hook-round23].
+ * Apart from the ledger guard (P5), it denies nothing until the server has started a ledger in its
+ * data folder, and until then it advises after an Edit or MultiEdit of a manifest [test:
  * a1123-skew-guard-older-server]. Each piece of the call that a denial repeats is quoted as data
  * (callData: control characters and line ends made spaces, at most CALL_PIECE_MAX characters), a
- * not-read part is repeated without line ends and bounded (partText), and each denial that
- * repeats call text says that it is data from the call [test: a651-hook-quoted-names,
- * a1125-w2-hook-round23].
+ * not-read part is repeated without line ends and bounded (partText), and each denial that repeats
+ * call text says that it is data from the call [test: a651-hook-quoted-names,
+ * a1125-w2-hook-round23]. What it promises, the P sentences, is how it reads an edit of a manifest
+ * whose kind is on the PROMISED_MANIFESTS list and of a configuration file on the CONFIG_FILES
+ * list, its verdict rules, the ledger guard, the failure rule and the bounds; how it reads a Bash
+ * or PowerShell command, and a requirements or constraints file, whether an edit makes that file or
+ * a command names it, is best effort, the L3 sentences, because the package manager's own parser
+ * decides what a command line or such a file means, the hook reads their text, and the independent
+ * checks of this release kept finding spellings the two read differently [test:
+ * a1125-w2-hook-contract, a1125-w2-hook-round36].
  *
  * THE PROMISES
  *
- * P1 (detection): a Bash or PowerShell call is examined when one of its lines holds a word that
- * managerWord reads as a manager on the MANAGERS list followed, later on the same line, by one of
- * that manager's verbs on the VERBS list, in the line as written or with the shell's quote and
- * escape characters taken out (detectsInstall; a manager's verbs also count in the abbreviations
- * that manager accepts) [test: a1125-w2-hook-contract, a1125-w2-hook-account]. P1: an Edit,
- * MultiEdit, Write or NotebookEdit call is examined when its path names a manifest, that is a name
- * on the MANIFESTS list or one that MANIFEST_NAME_RULES matches, compared without regard to letter
- * case, or a name on the UNREAD_MANIFESTS list, or a package manager's configuration file on the
- * CONFIG_FILES list (manifestKind, manifestBaseName, configFileOf) [test: a1125-w2-hook-contract,
- * a1125-w2-hook-round17, a1125-w2-hook-round25b]. P1: a Bash or PowerShell call is also examined
- * when its text holds a word that builds a command (BUILDS_COMMAND) at a place where it builds one
- * beside a word the detector reads as a manager's name: an alias or a function definition, for
- * example, or a program that takes operands from its input only when its own command is a manager;
- * such a call is denied as not read (accountCall) [test: a1125-w2-hook-round23,
- * a1125-w2-hook-account, a1125-w2-hook-round35]. P1: a call that is not examined goes ahead with
- * no answer, apart from the ledger guard and the failure rule (P5), the advice (P6), a runner fetch
- * the hook sees (L3), an expansion in a manager's words (L2) and a configuration source named on a
- * command (P3) [test: a1125-w2-hook-contract, a1125-w2-hook-round29].
+ * P1 (detection): an Edit, MultiEdit, Write or NotebookEdit call is examined when its path names a
+ * manifest, that is a name on the MANIFESTS list or one that MANIFEST_NAME_RULES matches, compared
+ * without regard to letter case, or a name on the UNREAD_MANIFESTS list, or a package manager's
+ * configuration file on the CONFIG_FILES list (manifestKind, manifestBaseName, configFileOf) [test:
+ * a1125-w2-hook-contract, a1125-w2-hook-round17, a1125-w2-hook-round25b]. P1: an Edit, MultiEdit,
+ * Write or NotebookEdit call that is not examined goes ahead with no answer, apart from the ledger
+ * guard and the failure rule (P5) [test: a1125-w2-hook-contract].
  *
- * P2 (fail closed): an examined command goes ahead only when each simple command in it that holds a
- * detector hit is read, as the text of a data program (P4) or whole, its program, prefixes,
- * wrappers, options and operands each in a form the hook reads (accountCall) [test:
- * a1125-w2-hook-round14-remedy, a1125-w2-hook-account, a1125-w2-hook-contract]. P2: a command that
- * is not read in this way is denied as not read, and the denial names the part that was not read or
- * says what to change [test: a1125-w2-hook-round14-remedy, a1125-w2-hook-round13-remedy]. P2: for
- * each of the 441 held lines of the twelfth independent check, following the remedy its denial
- * gives leads to a command the hook reads, or to the general remedy [test:
- * a1125-w2-hook-round14-remedy]. P2: an examined Edit or MultiEdit is read from the manifest it
- * makes, that is the file on disk at the path as Claude Code opens it (on Windows a Git Bash drive
- * path such as /c/x read as C:/x, and a drive-relative path such as C:x read in the call's folder
- * when the call's folder is on that drive and as not read otherwise, windowsPath) with the edit
- * applied; when the hook cannot read
- * that file (not found, unreadable, or over MAX_MANIFEST_BYTES) the edit is denied as not read,
- * and only when the file was read and the edit's old text does not occur in it exactly as the edit
- * needs (once, or anywhere with replace_all), as written or with typographic quotes read as
- * straight ones in the old text and the file, is the edit read
- * from its own old and new text [test: a1125-w2-hook-round23, a1125-w2-hook-round7,
- * a1125-w2-hook-round16]. P2: a Write is read from the content it writes, and an examined edit the
- * hook cannot read in these ways is denied as not read [test: a1125-w2-hook-round17,
- * a1125-w2-hook-round23]. P2: the file an examined edit makes is read with the hook's strict
- * reading of its kind (JSON for the JavaScript manifest, with no comment, trailing comma or single quote
- * that a manager may accept; TOML, its escapes and multi-line strings decoded; the Go module
- * grammar), a reading at least as strict as the kind's own for the forms the notes list, and an
- * edit whose file that reading does not accept is denied as not read, whatever the file was before
- * (manifestSyntaxError); a file before the edit that is not strict JSON is read leniently, only for
- * what it declared [test: a1125-w2-hook-round28, a1125-w2-hook-round29].
+ * P2 (fail closed): an examined Edit or MultiEdit is read from the manifest it makes, that is the
+ * file on disk at the path as Claude Code opens it (on Windows a Git Bash drive path such as /c/x
+ * read as C:/x, and a drive-relative path such as C:x read in the call's folder when the call's
+ * folder is on that drive and as not read otherwise, windowsPath) with the edit applied; when the
+ * hook cannot read that file (not found, unreadable, or over MAX_MANIFEST_BYTES) the edit is denied
+ * as not read, and only when the file was read and the edit's old text does not occur in it exactly
+ * as the edit needs (once, or anywhere with replace_all), as written or with typographic quotes
+ * read as straight ones in the old text and the file, is the edit read from its own old and new
+ * text [test: a1125-w2-hook-round23, a1125-w2-hook-round7, a1125-w2-hook-round16]. P2: a Write is
+ * read from the content it writes, and an examined edit the hook cannot read in these ways is
+ * denied as not read [test: a1125-w2-hook-round17, a1125-w2-hook-round23]. P2: the file an examined
+ * edit makes is read with the hook's strict reading of its kind (JSON for the JavaScript manifest,
+ * with no comment, trailing comma or single quote that a manager may accept; TOML, its escapes and
+ * multi-line strings decoded; the Go module grammar), a reading at least as strict as the kind's
+ * own for the forms the notes list, and an edit whose file that reading does not accept is denied
+ * as not read, whatever the file was before (manifestSyntaxError); a file before the edit that is
+ * not strict JSON is read leniently, only for what it declared [test: a1125-w2-hook-round28,
+ * a1125-w2-hook-round29].
  *
  * P3 (verdicts): for each release an examined call names in a form the hook reads, the call is
  * denied unless the ledger holds a proceed or review answer that counts for that reading, or a
- * private record that applies, or the release comes from the project's own source (both below),
- * and a review answer, for example for a low or moderate advisory, lets it through as a proceed
- * answer does [test: a1125-w2-hook-forms, a1125-w2-hook-round20, a1123-guard-hook]. P3: among the answers that
- * count for a reading, the newest proceed, review, avoid or wait answer decides, an avoid or wait
- * one denies the call, and an unknown answer decides nothing [test: a651-hook-ledger-order,
+ * private record that applies, or the release comes from the project's own source (both below), and
+ * a review answer, for example for a low or moderate advisory, lets it through as a proceed answer
+ * does [test: a1125-w2-hook-forms, a1125-w2-hook-round20, a1123-guard-hook]. P3: among the answers
+ * that count for a reading, the newest proceed, review, avoid or wait answer decides, an avoid or
+ * wait one denies the call, and an unknown answer decides nothing [test: a651-hook-ledger-order,
  * a1125-w2-hook-ledger-unknown, a1125-w2-hook-forms, a1125-w2-hook-round20]. P3: an answer counts
  * for a reading when it was recorded for that reading; besides, a latest answer counts for the
  * release it records, an avoid or wait answer for a release also counts for a Cargo bare version of
  * it (which Cargo reads as a range that a lockfile holding the release keeps), and where no answer
  * counts for a range, the answer for the release its inclusive upper bound names counts when its
- * other bounds are lower bounds (judge) [test: a1125-w2-hook-round22, a1125-w2-hook-round20, a651-hook-ranges,
- * a1125-w2-hook-contract]. P3: an answer counts for LEDGER_WINDOW_MS (24 hours) after it was
- * recorded, and for the reading latest for LATEST_WINDOW_MS (1 hour) [test: a1125-w2-hook-round20,
- * a1125-w2-hook-contract]. P3: a proceed or review answer, and a private record, count only from a
- * ledger line whose server version is at least MIN_VERDICT_SERVER, compared numerically on its
- * release numbers (a pre-release of that version meets it), while an
+ * other bounds are lower bounds (judge) [test: a1125-w2-hook-round22, a1125-w2-hook-round20,
+ * a651-hook-ranges, a1125-w2-hook-contract]. P3: an answer counts for LEDGER_WINDOW_MS (24 hours)
+ * after it was recorded, and for the reading latest for LATEST_WINDOW_MS (1 hour) [test:
+ * a1125-w2-hook-round20, a1125-w2-hook-contract]. P3: a proceed or review answer, and a private
+ * record, count only from a ledger line whose server version is at least MIN_VERDICT_SERVER,
+ * compared numerically on its release numbers (a pre-release of that version meets it), while an
  * avoid or wait answer counts from any line; when a line was set aside for this, the denial says
- * once that the server is older than the hook needs (readLedger) [test: a1125-w2-hook-round23]. P3: a name given without a version where the manager then installs its
- * newest release, and a version spec that bounds nothing (boundsNothing), are the reading latest,
- * while in a command a name written with @* is the reading * and one written with @x or @X is not
- * read [test: a1125-w2-hook-bare-names, a1125-w2-hook-round16, a1125-w2-hook-round17]. P3: a dist-tag or
- * a branch in place of a version is denied, with the advice to name the version [test:
- * a1125-w2-hook-bare-names]. P3: for an edit, the releases it names are the dependency entries it
- * adds or changes, each section of the manifest compared on its own: an entry is added or changed
- * when its section did not hold that spec for the name before, so an entry moved into another
- * section is judged there, and an entry its section already held unchanged is not judged again
- * (diffVersions) [test: a1125-w2-hook-round23, a1125-w2-hook-round18, a1123-guard-hook]. P3: an examined command that names no release in a form
- * the hook reads, and is read whole, goes ahead [test: a1125-w2-hook-round10,
- * a1125-w2-hook-account]. P3: what is promised for a command is the reading of a manager's verb on
- * VERBS written directly after the manager and its global options (MANAGER_GLOBAL_OPTIONS), each
- * package it names judged, of a configuration write (CONFIG_WRITE_VERBS) and of a fetch
- * (FETCH_VERBS); a manager's other sub-commands are read best effort (L3) [test:
- * a1125-w2-hook-forms, a1125-w2-hook-round33]. P3: an option word before the verb or among the
- * words of an examined command is read only in an exact spelling on that manager's table: a long
- * option whose name is exactly on it (no abbreviation), with or without its value after =, a single
- * documented short letter alone or with its value attached, a cluster of letters every one of which
- * is a switch on the table where the manager's parser reads clusters letter by letter, or an exact
- * shorthand word the manager documents; a negated long option is read only as a name on the table,
- * or, where the manager's parser negates any switch, as the negation of a switch on it; an option
- * written any other way (an abbreviation, a single-dash long name, a negated option that takes a
- * value, a cluster holding a letter that takes a value, a cluster of letters where the manager's
- * parser reads one differently) makes the command not read [test: a1125-w2-hook-round34,
- * a1125-w2-hook-round35]. P3: an edit that adds or changes the toolchain directive of a Go module
- * file, or raises its language version directive, makes the Go command fetch that toolchain
- * release, and is denied as not read (wholeFileChanges) [test: a1125-w2-hook-round35]. P3: a release the call takes from a source the hook reads as the
+ * once that the server is older than the hook needs (readLedger) [test: a1125-w2-hook-round23]. P3:
+ * a name given without a version where the manager then installs its newest release, and a version
+ * spec that bounds nothing (boundsNothing), are the reading latest [test: a1125-w2-hook-bare-names,
+ * a1125-w2-hook-round16, a1125-w2-hook-round17]. P3: a dist-tag or a branch in place of a version
+ * is denied, with the advice to name the version [test: a1125-w2-hook-bare-names]. P3: for an edit,
+ * the releases it names are the dependency entries it adds or changes, each section of the manifest
+ * compared on its own: an entry is added or changed when its section did not hold that spec for the
+ * name before, so an entry moved into another section is judged there, and an entry its section
+ * already held unchanged is not judged again (diffVersions) [test: a1125-w2-hook-round23,
+ * a1125-w2-hook-round18, a1123-guard-hook]. P3: an edit that adds or changes the toolchain
+ * directive of a Go module file, or raises its language version directive, makes the Go command
+ * fetch that toolchain release, and is denied as not read (wholeFileChanges) [test:
+ * a1125-w2-hook-round35]. P3: a release the call takes from a source the hook reads as the
  * project's own, for example a local path, git, or a host private by its shape, is not judged
  * (sourceVerdict, urlDependency) [test: a1125-w2-hook-round18, a1125-w2-hook-round19,
  * a1123-hookfix-local-sources]. P3: a dependency entry that names an index, a registry or a source
  * by name is not resolved: it is judged as a public registry release of its name and version, and a
  * private name goes ahead only by its private record; each alternative of an entry is read on its
- * own: an alternative that is a literal path or git source with no version exempts only itself,
- * one that also names a version that bounds something is judged for that version, and an
- * alternative with a condition exempts the name only when no alternative and no requirement gives
- * a registry version, so a project requirement is the project's own only when its source entry is
- * one table (written as a table or an inline table), with no marker, extra, group, python or
- * platform condition, whose source is a literal path, a git source, workspace = true, or a URL read
- * by the URL rule (pyOtherSourceNames, urlDependency); such a requirement is still looked up in the
- * ledger by its registry reading, and an avoid or wait answer that counts for that reading denies
- * the call, while with a proceed or review answer, or none, it stays the project's own [test:
+ * own: an alternative that is a literal path or git source with no version exempts only itself, one
+ * that also names a version that bounds something is judged for that version, and an alternative
+ * with a condition exempts the name only when no alternative and no requirement gives a registry
+ * version, so a project requirement is the project's own only when its source entry is one table
+ * (written as a table or an inline table), with no marker, extra, group, python or platform
+ * condition, whose source is a literal path, a git source, workspace = true, or a URL read by the
+ * URL rule (pyOtherSourceNames, urlDependency); such a requirement is still looked up in the ledger
+ * by its registry reading, and an avoid or wait answer that counts for that reading denies the
+ * call, while with a proceed or review answer, or none, it stays the project's own [test:
  * a1125-w2-hook-round31, a1125-w2-hook-round28, a1125-w2-hook-round27, a1125-w2-hook-round26b,
- * a1123-hookfix-local-sources]. P3: in a manifest, a dependency value is judged when it is a
- * registry spec in its ecosystem's grammar or a form that wraps one (for example a Yarn alias or
- * patch of a registry release), is the project's own when it is one of the forms on the
- * OWN_SOURCE_FORMS list or the like forms of the other manifest kinds, and is otherwise denied as
- * not read, a value that is not a string in a dependency position included [test:
- * a1125-w2-hook-round24, a1125-w2-hook-round25, a1125-w2-hook-forms]. P3: in a manifest the hook
- * reads, each setting a resolver reads that is no dependency value (for example the option lines of
- * a requirements file, every key under the poetry, uv, pdm, hatch, flit and setuptools tables of
- * pyproject.toml, the pnpm key and patchedDependencies of package.json, and the keys of a Cargo
- * dependency entry, and every top-level key of pnpm-workspace.yaml), compared on the parsed tree leaf by
- * leaf however it is written (a key escaped or quoted is the key it decodes to: no reader tests the
- * raw text for a key before parsing), is either on INERT_MANIFEST_KEYS, REQUIREMENTS_INERT_OPTIONS,
- * CARGO_ENTRY_KEYS or PNPM_INERT_KEYS, or, when an edit adds or
- * changes it, denied as not read, an index table being no change only when each of its keys is on
- * INDEX_TABLE_KEYS for its tool and it is at a public url or explicit by that tool's own key; and a key given twice
- * in one JSON object, TOML table or YAML catalog section is not read (resolverSettings,
- * jsonDuplicateKey) [test: a1125-w2-hook-round25, a1125-w2-hook-round27, a1125-w2-hook-round29]. P3: a requirements or constraints file that a
- * command names, and one that a requirements file names on an include or constraint line, is read from disk at the
- * call, the latter relative to the file that names it, and its entries are judged as the call's;
- * one the hook cannot read, one past REQUIREMENTS_DEPTH levels, one past REQUIREMENTS_FILES files
- * in all for each file a command or an edit names (every distinct file it reaches counted once,
- * siblings too), one named by a command that changes its folder, and one holding an option line not on
- * REQUIREMENTS_INERT_OPTIONS, are denied as not read (requirementFileInstalls, includeRequirements),
- * and each such file is read strictly: one with a coding declaration other than UTF-8, or with any
- * character other than LF and CRLF at which a manager that reads it ends a line, or with a comment
- * line or a comment at a line's end that ends in a backslash, is not read, a backslash at a line's
- * end joins it to the next unless it is a comment line, as the Python installer's own reader joins,
- * and after a
- * requirement's specifier a line holds only a marker, hash options or a comment, or it is not read
- * (requirementsTextBad, requirementsLogicalLines, requirementLine) [test: a1125-w2-hook-round25,
- * a1125-w2-hook-round29, a1125-w2-hook-round34, a1125-w2-hook-round35]. P3: a write of a manager's own configuration by one of its
- * CONFIG_WRITE_VERBS is denied as not read unless each key it writes is on INERT_CONFIG_KEYS, and a
- * release named on one of the FETCH_VERBS is judged as an install is (configWriteOf) [test:
- * a1125-w2-hook-round25]. P3: an edit of a file on the CONFIG_FILES list is read from the file it
- * makes with a strict reader of its format, a line the reader cannot classify with certainty making
- * the file one it cannot read (configKeys: the notes list each format's lines), and compared key by
- * key with the file on disk, and it is denied as not read when it adds, changes or removes a key
- * that is not on that file's CONFIG_INERT_KEYS, when the hook cannot read either text, or, for a
- * file that is code, when it changes the file at all (configFileChange) [test:
- * a1125-w2-hook-round25b, a1125-w2-hook-round29]. P3: a configuration write is read operand by operand
- * in its manager's own grammar, past the global options before its sub-command that are on
- * MANAGER_GLOBAL_OPTIONS for that manager (for one manager its own option table, NPM_OPTIONS, in exact
- * spellings), every key it writes judged against INERT_CONFIG_KEYS; a write whose
- * operands the grammar does not account for, or that stands behind an option before the
- * sub-command that is on none of those tables, is denied as not read; a configuration file named by
- * the user or global configuration option on any command of the managers that take one is denied
- * as not read unless the file is read and every key in it is inert (an abbreviation of the option is
- * not read, as any abbreviation is not); and an
- * option on CONFIG_SOURCE_OPTIONS on any command of its manager, a configuration source named on the
- * command, is denied as not read wherever it stands before the words of a program the command runs
- * (before or after the sub-command, with its value after = or as the next word), and no reader's
- * option table takes it (configWriteOf, configSourceOption) [test: a1125-w2-hook-round32,
- * a1125-w2-hook-round27, a1125-w2-hook-round26]. P3: where no proceed, review, avoid or wait answer counts for a
- * reading, a private record lets the release through when it is the name's newest withheld line,
- * newer than the name's last answer for that reading, and it applies: a record of a name on the
- * user's own list applies in every folder; a record of a rule that names the package or its scope
- * applies in every folder when that rule is set in the environment or a user-level file, and
- * otherwise only when the command changes no folder, names no directory option and installs
- * nothing globally, names only managers that read the configuration holding the rule
- * (CONFIG_READERS; an edit, which names no manager, only for a rule in the configuration file
- * those managers share), and the nearest folder at or above the call's folder (for an edit, the
- * folder of the file it edits) that holds the
- * ecosystem's manifest is the folder of the file that holds the rule; a record made because the
- * ecosystem's default registry is a host the server does not know as public, and any other
- * record, applies nowhere [test: a1125-w2-hook-round22, a1125-w2-hook-round20, a651-hook-withheld].
- *
- * P4 (text): a simple command that dataCommand reads as a data program (its program and options on
- * the DATA_SPECS list), with no setting on its line but those INERT_SETTING allows, whose output
- * goes to no manifest or lockfile and, through a pipe, only to such programs or to a sink on the
- * SINK_SPECS list, and that no pipe feeds into a program that runs its input, is read as text, and
- * the installs it mentions are not judged [test: a1125-w2-hook-round13, a1125-w2-hook-account,
- * a1125-w2-hook-contract].
+ * a1123-hookfix-local-sources]. P3: in a manifest whose kind is on the PROMISED_MANIFESTS list, a
+ * dependency value is judged when it is a registry spec in its ecosystem's grammar or a form that
+ * wraps one (for example a Yarn alias or patch of a registry release), is the project's own when it
+ * is one of the forms on the OWN_SOURCE_FORMS list or the like forms of the other manifest kinds,
+ * and is otherwise denied as not read, a value that is not a string in a dependency position
+ * included [test: a1125-w2-hook-round24, a1125-w2-hook-round25, a1125-w2-hook-forms]. P3: in a
+ * manifest whose kind is on the PROMISED_MANIFESTS list, each setting a resolver reads that is no
+ * dependency value (for example every key under the poetry, uv, pdm, hatch, flit and setuptools
+ * tables of pyproject.toml, the pnpm key and patchedDependencies of package.json, and the keys of a
+ * Cargo dependency entry, and every top-level key of pnpm-workspace.yaml), compared on the parsed
+ * tree leaf by leaf however it is written (a key escaped or quoted is the key it decodes to: no
+ * reader tests the raw text for a key before parsing), is either on INERT_MANIFEST_KEYS,
+ * CARGO_ENTRY_KEYS or PNPM_INERT_KEYS, or, when an edit adds or changes it, denied as not read, an
+ * index table being no change only when each of its keys is on INDEX_TABLE_KEYS for its tool and it
+ * is at a public url or explicit by that tool's own key; and a key given twice in one JSON object,
+ * TOML table or YAML catalog section is not read (resolverSettings, jsonDuplicateKey) [test:
+ * a1125-w2-hook-round25, a1125-w2-hook-round27, a1125-w2-hook-round29]. P3: an edit of a file on
+ * the CONFIG_FILES list is read from the file it makes with a strict reader of its format, a line
+ * the reader cannot classify with certainty making the file one it cannot read (configKeys: the
+ * notes list each format's lines), and compared key by key with the file on disk, and it is denied
+ * as not read when it adds, changes or removes a key that is not on that file's CONFIG_INERT_KEYS,
+ * when the hook cannot read either text, or, for a file that is code, when it changes the file at
+ * all (configFileChange) [test: a1125-w2-hook-round25b, a1125-w2-hook-round29]. P3: where no
+ * proceed, review, avoid or wait answer counts for a reading, a private record lets the release
+ * through when it is the name's newest withheld line, newer than the name's last answer for that
+ * reading, and it applies: a record of a name on the user's own list applies in every folder; a
+ * record of a rule that names the package or its scope applies in every folder when that rule is
+ * set in the environment or a user-level file, and otherwise only when the command changes no
+ * folder, names no directory option and installs nothing globally, names only managers that read
+ * the configuration holding the rule (CONFIG_READERS; an edit, which names no manager, only for a
+ * rule in the configuration file those managers share), and the nearest folder at or above the
+ * call's folder (for an edit, the folder of the file it edits) that holds the ecosystem's manifest
+ * is the folder of the file that holds the rule; a record made because the ecosystem's default
+ * registry is a host the server does not know as public, and any other record, applies nowhere
+ * [test: a1125-w2-hook-round22, a1125-w2-hook-round20, a651-hook-withheld].
  *
  * P5 (the ledger guard): in the blocking mode, an Edit, MultiEdit, Write or NotebookEdit whose path
  * is the check ledger file or in the data folder that holds it (the path is checked, not the text
- * the call writes), a Bash or PowerShell command that names that file or folder, or whose text holds
- * check-ledger anywhere except where it is followed by a JavaScript or TypeScript source extension
- * (optionally after .d. or .test.) as the end of the word, and a command whose
- * text holds, without regard to letter case, the data folder's base name of any length, the name of
- * the data folder's setting or the ledger file's base name, with no ASCII letter, digit,
- * underscore, dot or hyphen directly before it and, after it, the end of the text or a character
- * that is not an ASCII letter, digit, underscore or hyphen, a run of dots and blanks counting as
- * nothing where it ends the text, holds a blank or is followed by such a character, or the 8.3
- * short form of the base name (its first six ASCII letters, digits, underscores and hyphens, a
- * tilde and a digit; a hashed short form is not covered)
- * (namesDataSegment), is denied unless it is one plain read command (ledgerCall),
- * whether or not a ledger has been started [test: a1125-w2-hook-ledger-writes,
- * a1125-w2-hook-ledger-spellings, a1125-w2-hook-round23]. P5
- * (the failure rule): in the blocking mode, where a ledger has been started, a call the hook cannot
+ * the call writes), a Bash or PowerShell command that names that file or folder, or whose text
+ * holds check-ledger anywhere except where it is followed by a JavaScript or TypeScript source
+ * extension (optionally after .d. or .test.) as the end of the word, and a command whose text
+ * holds, without regard to letter case, the data folder's base name of any length, the name of the
+ * data folder's setting or the ledger file's base name, with no ASCII letter, digit, underscore,
+ * dot or hyphen directly before it and, after it, the end of the text or a character that is not an
+ * ASCII letter, digit, underscore or hyphen, a run of dots and blanks counting as nothing where it
+ * ends the text, holds a blank or is followed by such a character, or the 8.3 short form of the
+ * base name (its first six ASCII letters, digits, underscores and hyphens, a tilde and a digit; a
+ * hashed short form is not covered) (namesDataSegment), is denied unless it is one plain read
+ * command (ledgerCall), whether or not a ledger has been started [test:
+ * a1125-w2-hook-ledger-writes, a1125-w2-hook-ledger-spellings, a1125-w2-hook-round23]. P5 (the
+ * failure rule): in the blocking mode, where a ledger has been started, a call the hook cannot
  * finish reading (READ_BUDGET_MS of reading, and WALL_LIMIT_MS of wall clock for a payload over
  * WORKER_ABOVE_CHARS characters), a call on which it meets an error of its own, and a payload it
  * cannot parse or read whole (MAX_INPUT_CHARS, MAX_PARSE_CHARS) are denied when the call is a Bash
@@ -235,21 +169,50 @@
  * payload of at most MAX_INPUT_CHARS characters that does not parse is denied whatever its tool
  * unless its text names an event other than PreToolUse (one that names no event is taken as
  * PreToolUse); a larger payload that does not parse, and one over MAX_PARSE_CHARS, is judged from
- * its first 64 KB: denied when that part names PreToolUse and its tool is Bash or PowerShell, is not
- * named, or is an edit of a manifest or of a path not read; a parsed payload over MAX_INPUT_CHARS is
- * denied only when it may install (a command naming an install, or an edit of a manifest); an empty
- * payload gets no answer; and other calls get no answer (rawHold)
- * [test: a651-hook-pathological-inputs, a1125-w2-hook-time, a1125-w2-hook-round12,
- * a1125-w2-hook-round13]. P5 (bounds): a command line over MAX_ACCOUNT_CHARS characters, a manifest
- * over MAX_MANIFEST_BYTES bytes and a ledger file over MAX_LEDGER_BYTES bytes are not read, and an
- * examined call that meets one is denied as not read [test: a1125-w2-hook-contract,
- * a651-hook-pathological-inputs].
+ * its first 64 KB: denied when that part names PreToolUse and its tool is Bash or PowerShell, is
+ * not named, or is an edit of a manifest or of a path not read; a parsed payload over
+ * MAX_INPUT_CHARS is denied only when it may install (a command naming an install, or an edit of a
+ * manifest); an empty payload gets no answer; and other calls get no answer (rawHold) [test:
+ * a651-hook-pathological-inputs, a1125-w2-hook-time, a1125-w2-hook-round12, a1125-w2-hook-round13].
+ * P5 (bounds): a command line over MAX_ACCOUNT_CHARS characters, a manifest over MAX_MANIFEST_BYTES
+ * bytes and a ledger file over MAX_LEDGER_BYTES bytes are not read, and an examined call that meets
+ * one is denied as not read [test: a1125-w2-hook-contract, a651-hook-pathological-inputs].
  *
- * P6 (advice): after a Bash or PowerShell call of at most MAX_ACCOUNT_CHARS characters in which a
- * manager's own program runs one of its verbs on the ADVICE_VERBS list (advisedRun), where a ledger
- * has been started and the mode is not off, the hook answers with one line of advice to run
- * vulnerability_scan, and a PostToolUse answer carries no permission decision [test:
- * a1125-w2-hook-round16, a1125-w2-hook-round19, a1125-w2-hook-round20, a1125-w2-hook-contract].
+ * P6 (advice): a PostToolUse answer carries no permission decision, whatever the call [test:
+ * a1125-w2-hook-contract].
+ *
+ * BEST EFFORT
+ *
+ * L3 (commands): the reading of a Bash or PowerShell command is best effort: the hook examines a
+ * command when one of its lines holds a word that managerWord reads as a manager on the MANAGERS
+ * list followed, later on the same line, by one of that manager's verbs on the VERBS list
+ * (detectsInstall), tries to read each simple command that holds such a hit (accountCall), judges
+ * by the verdict rules (P3) each release it reads the command as naming, and denies as not read,
+ * naming the part it did not read or what to change, a command with a hit that it does not read; it
+ * promises none of this for a command that a shell or a manager reads differently from the hook,
+ * for example by an option spelling or abbreviation, a sub-command, a runner, a wrapper, a quoting,
+ * an expansion or a configuration setting that the hook's tables do not hold, and such a command
+ * goes ahead unjudged, or is held though it installs nothing [test: a1125-w2-hook-contract,
+ * a1125-w2-hook-account, a1125-w2-hook-round36]. L3 (requirements files): the reading of a
+ * requirements or constraints file is best effort, whether an edit makes the file or a command or
+ * another such file names it: the hook reads its lines as it understands the Python installers to
+ * read them (requirementsLogicalLines, requirementLine), judges by the verdict rules (P3) each
+ * requirement it reads, follows the files that include and constraint lines name
+ * (includeRequirements) to REQUIREMENTS_DEPTH levels and REQUIREMENTS_FILES files, and denies as
+ * not read a file it does not read that way and an option line that is not on
+ * REQUIREMENTS_INERT_OPTIONS; it promises none of this where an installer reads such a file
+ * differently from the hook, for example at a line end, a continuation, a comment, an encoding
+ * declaration or an option [test: a1125-w2-hook-round25, a1125-w2-hook-round29,
+ * a1125-w2-hook-round34, a1125-w2-hook-round35]. L3: the further guard on a name given alone or as
+ * a range (the notes list its causes) is best effort: it holds a call where it sees a reason the
+ * manager may pick another release, and promises nothing where it does not [test:
+ * a1125-w2-hook-round17, a1125-w2-hook-round18, a1125-w2-hook-round19]. L3 (advice): after a Bash
+ * or PowerShell call of at most MAX_ACCOUNT_CHARS characters in which the hook reads a manager's
+ * own program running one of its verbs on the ADVICE_VERBS list (advisedRun), where a ledger has
+ * been started and the mode is not off, it answers with one line of advice to run
+ * vulnerability_scan, and it promises no advice after a command it reads differently from the
+ * manager [test: a1125-w2-hook-round16, a1125-w2-hook-round19, a1125-w2-hook-round20,
+ * a1125-w2-hook-contract].
  *
  * THE LIMITS
  *
@@ -257,97 +220,208 @@
  * manager resolves on its own, for example transitive dependencies, a release a lockfile or an
  * installed copy already holds, the release a range picks, overrides and pins elsewhere in the
  * project, the runtime's own constraints, the release the latest tag names when it is not the
- * highest, a copy the manager finds installed, and a release published after the verdict was recorded
- * or after the server last read the registry's version list, which it keeps for up to an hour
- * [test: a1125-w2-hook-round10, a1125-w2-hook-round19]. L1: vulnerability_scan reads the releases
- * actually installed, and the advice line (P6) says to run it [test: a1125-w2-hook-round16]. L1: a
- * command that installs from the manifests and lockfiles as they are (for example a build, a sync, a
- * fetch or a clean install) installs what they say, so a manifest or lockfile changed outside an
- * examined edit, for example by a version-control checkout or a shell command the hook does not
- * read, is installed unjudged; an edit of a file whose name is on none of the MANIFESTS,
- * MANIFEST_NAME_RULES, UNREAD_MANIFESTS and CONFIG_FILES lists (for example setup.py, setup.cfg,
- * Pipfile, Pipfile.lock, requirements.in, constraints.txt, environment.yml, deno.json, and each
- * lockfile), a configuration file at another path or set by an environment variable, and a file a
- * shell command writes without a detector hit are not examined [test: a1125-w2-hook-round25b,
- * a1125-w2-hook-round10]. L1: a command that lets the manager choose the versions without naming a
- * package (for example an audit fix, an update with no name, a tidy) installs what the manager
- * picks, and the advice line (P6) says to run vulnerability_scan after it [test:
- * a1125-w2-hook-round27, a1125-w2-hook-round26, a1125-w2-hook-round18]. L1: a requirement that a
- * tool-specific source table (one only its own tool reads) maps to a path, git or workspace source
- * (a URL only where the URL rule makes it the project's own), or that a Poetry dependency maps to
- * one unconditional path, git or file source (a url likewise), is the
- * project's own for that tool; another installer (for example pip, or another PEP 517 front end)
- * resolves the same requirement from the index, unjudged unless a verdict on record says avoid or
- * wait, and the tool's own option that makes it read the index instead is held as a release-picking
- * option (configSourceOption) [test: a1125-w2-hook-round31, a1125-w2-hook-round32]. L2:
- * the hook examines what P1 detects and nothing else (apart from the holds P1 lists), so an install
- * started another way goes ahead
- * unchecked, for example by a script or a make target, through a tool or a manager that is not on
- * the MANAGERS list (for example pipenv, pdm, conda, gem, composer, dotnet or a binary installer),
- * by a file a shell command changes, or inside a container, and an artifact
- * already on disk, or fetched by a tool the hook does not read (for example curl or a browser),
- * installs from its local path as the project's own [test: a1125-w2-hook-contract,
- * a1125-w2-hook-round10]. L2: a command, in a line split at its separators and at the brackets of a
- * subshell or group, whose first word, after the assignments, keywords and prefixes the reader
- * steps over with their options and operands (commandStart), and after cmd /c or an interpreter's
- * options and its module option, is a manager or a runner, and one of whose words is a variable, array,
- * command-substitution or splat expansion, is denied as not read unless a literal verb that is on
- * none of VERBS, FETCH_VERBS and CONFIG_WRITE_VERBS stands before that expansion, and an expansion before a
- * manager's verb, the value of an option included, is denied as not read on any line the hook
- * reads; the words of a program that a manager's run command runs, and an expansion in any other
- * place, for example in a program the hook does not read, are outside this sentence
- * (managerExpansion) [test: a1125-w2-hook-round28, a1125-w2-hook-round27, a1125-w2-hook-round25,
- * a1125-w2-hook-round26b]. L2: a runner given a bare name
- * and no fetch option fetches the newest release unjudged, except that a JavaScript runner first
- * runs the project's installed tool when there is one (the Python tool runner never does), and a
- * JavaScript package manager on the JS_MANAGERS list that a JavaScript runner fetches to run is not
- * judged as a fetch (a package of the same name on another family's list is), nor is the
- * manager release that a manifest's packageManager or devEngines.packageManager key names, which
- * corepack fetches and runs, while the command a runner runs is read when it is written as
- * separate words, and a whole command line given to a runner as one quoted word is read as a shell
- * command line (best effort, L3) [test: a1125-w2-hook-round33,
- * a1125-w2-hook-round27, a1125-w2-hook-round26, a651-hook-wrapped-commands]. L2: the option allow lists
- * (NAMED_OPTIONS) are lists, not proofs: what is tested is that none of their options changes the
- * named release in the tool versions tested [test: a1125-w2-hook-round14-options]. L2: on Windows, cmd.exe rewrites the arguments of
- * a .cmd or .bat program, so a manager's install whose arguments hold a character
- * cmd.exe treats specially (CMD_SPECIAL) is read only when each word the shell starts from PATH is
- * shown not to be one; the words looked up are the first program word of each command the hook
- * reads, the command a runner runs included (the manager after npx is the first word of the
- * command npx runs), and, after each prefix on the PATH_LAUNCHERS list, the next word; the manager
- * named after a prefix the hook steps over (for example corepack) is not looked up, because that
- * prefix starts it itself; a word is shown not to be one when the text after its last dot is a
- * known executable extension other than .cmd or .bat (the PATHEXT extensions, .ps1, .sh, .py, .js,
- * .mjs, .cjs), or
- * when it is a bare name that the hook finds on its own PATH, in the order that shell searches, as
- * a file that is neither; a bare name the hook does not find, in either shell, and every other case
- * is denied as not read (cmdProgram, P2) [test: a1125-w2-hook-round23, a1125-w2-hook-round24]. L3: the further guard on a name given alone or as
- * a range (the notes list its causes) is best effort: it holds a call where it sees a reason the
- * manager may pick another release, and promises nothing where it does not [test:
- * a1125-w2-hook-round17, a1125-w2-hook-round18, a1125-w2-hook-round19]. L3: the reading of a
- * package a runner fetches (RUNNER_FETCH_FORMS) is best effort: where the hook sees a runner fetch
- * a release with an avoid or wait verdict, or one with no verdict, it holds the call, and it
- * promises nothing where it does not see it (an option it does not know, a prefix it does not
- * walk, a spec form it does not read, a runner whose options differ, arguments cmd.exe rewrites)
- * [test: a1125-w2-hook-round28, a1125-w2-hook-round27, a1125-w2-hook-round26]. L3: the reading of a
- * manager's sub-commands other than its verbs on VERBS written directly after
- * the manager (SUBCOMMAND_PATHS, NO_PACKAGE_SUBCOMMANDS) is best effort: a sub-command path the hook
- * does not know is held, one it knows is read by its reader, and it promises nothing where a tool
- * runs a command or installs a release through a sub-command whose table entry does not say so
- * [test: a1125-w2-hook-round33, a1125-w2-hook-round32]. L4: an agent that sets out
- * to defeat the hook can, for example with a script that runs the install, a command the shell
- * decodes before it runs, a change of folder made in an earlier call, or a path to the data folder
- * through a parent folder or assembled from pieces [test: a1125-w2-hook-contract,
- * a1125-w2-hook-round23]. L5: the ledger is taken as the server wrote it, so the verdicts, and
- * why a record is private and where the rule behind it is set, are the server's
- * (src/check-ledger.ts), a releasing answer counts only from a server version the hook knows to
- * share its rules (P3), and a ledger line the hook cannot read, or one that parses but is no verdict
- * object, is no verdict and makes the verdicts it may stand beside unknown (readLedger) [test: a1125-w2-hook-ledger-unknown,
- * a1125-w2-hook-round20, a1125-w2-hook-round23].
+ * highest, a copy the manager finds installed, and a release published after the verdict was
+ * recorded or after the server last read the registry's version list, which it keeps for up to an
+ * hour [test: a1125-w2-hook-round10, a1125-w2-hook-round19]. L1: vulnerability_scan reads the
+ * releases actually installed, and the advice line (L3) says to run it [test:
+ * a1125-w2-hook-round16]. L1: a command that installs from the manifests and lockfiles as they are
+ * (for example a build, a sync, a fetch or a clean install) installs what they say, so a manifest
+ * or lockfile changed outside an examined edit, for example by a version-control checkout or a
+ * shell command the hook does not read, is installed unjudged; an edit of a file whose name is on
+ * none of the MANIFESTS, MANIFEST_NAME_RULES, UNREAD_MANIFESTS and CONFIG_FILES lists (for example
+ * setup.py, setup.cfg, Pipfile, Pipfile.lock, requirements.in, constraints.txt, environment.yml,
+ * deno.json, and each lockfile), a configuration file at another path or set by an environment
+ * variable, and a file a shell command writes without a detector hit are not examined [test:
+ * a1125-w2-hook-round25b, a1125-w2-hook-round10]. L1: a command that lets the manager choose the
+ * versions without naming a package (for example an audit fix, an update with no name, a tidy)
+ * installs what the manager picks, and the advice line (L3) says to run vulnerability_scan after it
+ * [test: a1125-w2-hook-round27, a1125-w2-hook-round26, a1125-w2-hook-round18]. L1: a requirement
+ * that a tool-specific source table (one only its own tool reads) maps to a path, git or workspace
+ * source (a URL only where the URL rule makes it the project's own), or that a Poetry dependency
+ * maps to one unconditional path, git or file source (a url likewise), is the project's own for
+ * that tool; another installer (for example pip, or another PEP 517 front end) resolves the same
+ * requirement from the index, unjudged unless a verdict on record says avoid or wait [test:
+ * a1125-w2-hook-round31, a1125-w2-hook-round32]. L2: apart from the ledger guard and the failure
+ * rule (P5), the hook examines the edits P1 names and the commands it reads as holding an install
+ * (L3), and nothing else, so an install started another way goes ahead unchecked, for example by a
+ * script or a make target, through a tool or a manager that is not on the MANAGERS list (for
+ * example pipenv, pdm, conda, gem, composer, dotnet or a binary installer), by a file a shell
+ * command changes, or inside a container, and an artifact already on disk, or fetched by a tool the
+ * hook does not read (for example curl or a browser), installs from its local path as the project's
+ * own [test: a1125-w2-hook-contract, a1125-w2-hook-round10]. L2: a runner given a bare name and no
+ * fetch option fetches the newest release unjudged, except that a JavaScript runner first runs the
+ * project's installed tool when there is one (the Python tool runner never does), and a JavaScript
+ * package manager on the JS_MANAGERS list that a JavaScript runner fetches to run is not judged as
+ * a fetch, nor is the manager release that a manifest's packageManager or devEngines.packageManager
+ * key names, which corepack fetches and runs [test: a1125-w2-hook-round33, a1125-w2-hook-round27,
+ * a1125-w2-hook-round26, a651-hook-wrapped-commands]. L4: an agent that sets out to defeat the hook
+ * can, for example with a script that runs the install, a command the shell decodes before it runs,
+ * a change of folder made in an earlier call, or a path to the data folder through a parent folder
+ * or assembled from pieces [test: a1125-w2-hook-contract, a1125-w2-hook-round23]. L5: the ledger is
+ * taken as the server wrote it, so the verdicts, and why a record is private and where the rule
+ * behind it is set, are the server's (src/check-ledger.ts), a releasing answer counts only from a
+ * server version the hook knows to share its rules (P3), and a ledger line the hook cannot read, or
+ * one that parses but is no verdict object, is no verdict and makes the verdicts it may stand
+ * beside unknown (readLedger) [test: a1125-w2-hook-ledger-unknown, a1125-w2-hook-round20,
+ * a1125-w2-hook-round23].
  *
  * NOTES ON HOW IT READS
  *
  * (Not part of the contract: behaviour that may change. Each note is pinned by the tests of the
  * round it names, and README "The guard hook" describes it for users.)
+ *
+ * COMMANDS AND REQUIREMENTS FILES: WHAT THE HOOK DOES, BEST EFFORT (round 36)
+ *
+ * (Round 36.) Until round 36 each sentence below stood in THE CONTRACT, as a promise or a limit,
+ * under the label given before it. Six independent checks in a row (26 to 31) each found a spelling
+ * that a package manager's own option parser, or the Python installers' reader of requirements
+ * files, accepts and the hook read differently, and each fix was followed by another find. The
+ * contract therefore states the reading of commands and of requirements files as best effort (L3),
+ * and these sentences now describe what the hook does: the tests each one names still pin it, and a
+ * difference from a tool's own parser found here is a fault to fix, not a broken promise.
+ *
+ * - (was P1) a Bash or PowerShell call is examined when one of its lines holds a word that
+ *   managerWord reads as a manager on the MANAGERS list followed, later on the same line, by one of
+ *   that manager's verbs on the VERBS list, in the line as written or with the shell's quote and
+ *   escape characters taken out (detectsInstall; a manager's verbs also count in the abbreviations
+ *   that manager accepts) [test: a1125-w2-hook-contract, a1125-w2-hook-account].
+ * - (was P1) a Bash or PowerShell call is also examined when its text holds a word that builds a
+ *   command (BUILDS_COMMAND) at a place where it builds one beside a word the detector reads as a
+ *   manager's name: an alias or a function definition, for example, or a program that takes
+ *   operands from its input only when its own command is a manager; such a call is denied as not
+ *   read (accountCall) [test: a1125-w2-hook-round23, a1125-w2-hook-account, a1125-w2-hook-round35].
+ * - (was P1) a call that is not examined goes ahead with no answer, apart from the ledger guard and
+ *   the failure rule (P5), the advice (P6), a runner fetch the hook sees (L3), an expansion in a
+ *   manager's words (L2) and a configuration source named on a command (P3) [test:
+ *   a1125-w2-hook-contract, a1125-w2-hook-round29].
+ * - (was P2) an examined command goes ahead only when each simple command in it that holds a
+ *   detector hit is read, as the text of a data program (P4) or whole, its program, prefixes,
+ *   wrappers, options and operands each in a form the hook reads (accountCall) [test:
+ *   a1125-w2-hook-round14-remedy, a1125-w2-hook-account, a1125-w2-hook-contract].
+ * - (was P2) a command that is not read in this way is denied as not read, and the denial names the
+ *   part that was not read or says what to change [test: a1125-w2-hook-round14-remedy,
+ *   a1125-w2-hook-round13-remedy].
+ * - (was P2) for each of the 441 held lines of the twelfth independent check, following the remedy
+ *   its denial gives leads to a command the hook reads, or to the general remedy [test:
+ *   a1125-w2-hook-round14-remedy].
+ * - (was P3) a name given without a version where the manager then installs its newest release, and
+ *   a version spec that bounds nothing (boundsNothing), are the reading latest, while in a command
+ *   a name written with @* is the reading * and one written with @x or @X is not read [test:
+ *   a1125-w2-hook-bare-names, a1125-w2-hook-round16, a1125-w2-hook-round17].
+ * - (was P3) an examined command that names no release in a form the hook reads, and is read whole,
+ *   goes ahead [test: a1125-w2-hook-round10, a1125-w2-hook-account].
+ * - (was P3) what is promised for a command is the reading of a manager's verb on VERBS written
+ *   directly after the manager and its global options (MANAGER_GLOBAL_OPTIONS), each package it
+ *   names judged, of a configuration write (CONFIG_WRITE_VERBS) and of a fetch (FETCH_VERBS); a
+ *   manager's other sub-commands are read best effort (L3) [test: a1125-w2-hook-forms,
+ *   a1125-w2-hook-round33].
+ * - (was P3) an option word before the verb or among the words of an examined command is read only
+ *   in an exact spelling on that manager's table: a long option whose name is exactly on it (no
+ *   abbreviation), with or without its value after =, a single documented short letter alone or
+ *   with its value attached, a cluster of letters every one of which is a switch on the table where
+ *   the manager's parser reads clusters letter by letter, or an exact shorthand word the manager
+ *   documents; a negated long option is read only as a name on the table, or, where the manager's
+ *   parser negates any switch, as the negation of a switch on it; an option written any other way
+ *   (an abbreviation, a single-dash long name, a negated option that takes a value, a cluster
+ *   holding a letter that takes a value, a cluster of letters where the manager's parser reads one
+ *   differently) makes the command not read [test: a1125-w2-hook-round34, a1125-w2-hook-round35].
+ * - (was P3) a requirements or constraints file that a command names, and one that a requirements
+ *   file names on an include or constraint line, is read from disk at the call, the latter relative
+ *   to the file that names it, and its entries are judged as the call's; one the hook cannot read,
+ *   one past REQUIREMENTS_DEPTH levels, one past REQUIREMENTS_FILES files in all for each file a
+ *   command or an edit names (every distinct file it reaches counted once, siblings too), one named
+ *   by a command that changes its folder, and one holding an option line not on
+ *   REQUIREMENTS_INERT_OPTIONS, are denied as not read (requirementFileInstalls,
+ *   includeRequirements), and each such file is read strictly: one with a coding declaration other
+ *   than UTF-8, or with any character other than LF and CRLF at which a manager that reads it ends
+ *   a line, or with a comment line or a comment at a line's end that ends in a backslash, is not
+ *   read, a backslash at a line's end joins it to the next unless it is a comment line, as the
+ *   Python installer's own reader joins, and after a requirement's specifier a line holds only a
+ *   marker, hash options or a comment, or it is not read (requirementsTextBad,
+ *   requirementsLogicalLines, requirementLine) [test: a1125-w2-hook-round25, a1125-w2-hook-round29,
+ *   a1125-w2-hook-round34, a1125-w2-hook-round35].
+ * - (was P3) a write of a manager's own configuration by one of its CONFIG_WRITE_VERBS is denied as
+ *   not read unless each key it writes is on INERT_CONFIG_KEYS, and a release named on one of the
+ *   FETCH_VERBS is judged as an install is (configWriteOf) [test: a1125-w2-hook-round25].
+ * - (was P3) a configuration write is read operand by operand in its manager's own grammar, past
+ *   the global options before its sub-command that are on MANAGER_GLOBAL_OPTIONS for that manager
+ *   (for one manager its own option table, NPM_OPTIONS, in exact spellings), every key it writes
+ *   judged against INERT_CONFIG_KEYS; a write whose operands the grammar does not account for, or
+ *   that stands behind an option before the sub-command that is on none of those tables, is denied
+ *   as not read; a configuration file named by the user or global configuration option on any
+ *   command of the managers that take one is denied as not read unless the file is read and every
+ *   key in it is inert (an abbreviation of the option is not read, as any abbreviation is not); and
+ *   an option on CONFIG_SOURCE_OPTIONS on any command of its manager, a configuration source named
+ *   on the command, is denied as not read wherever it stands before the words of a program the
+ *   command runs (before or after the sub-command, with its value after = or as the next word), and
+ *   no reader's option table takes it (configWriteOf, configSourceOption) [test:
+ *   a1125-w2-hook-round32, a1125-w2-hook-round27, a1125-w2-hook-round26].
+ * - (was P4) a simple command that dataCommand reads as a data program (its program and options on
+ *   the DATA_SPECS list), with no setting on its line but those INERT_SETTING allows, whose output
+ *   goes to no manifest or lockfile and, through a pipe, only to such programs or to a sink on the
+ *   SINK_SPECS list, and that no pipe feeds into a program that runs its input, is read as text,
+ *   and the installs it mentions are not judged [test: a1125-w2-hook-round13,
+ *   a1125-w2-hook-account, a1125-w2-hook-contract].
+ * - (was P6) after a Bash or PowerShell call of at most MAX_ACCOUNT_CHARS characters in which a
+ *   manager's own program runs one of its verbs on the ADVICE_VERBS list (advisedRun), where a
+ *   ledger has been started and the mode is not off, the hook answers with one line of advice to
+ *   run vulnerability_scan, and a PostToolUse answer carries no permission decision [test:
+ *   a1125-w2-hook-round16, a1125-w2-hook-round19, a1125-w2-hook-round20, a1125-w2-hook-contract].
+ * - (was L1) a requirement that a tool-specific source table (one only its own tool reads) maps to
+ *   a path, git or workspace source (a URL only where the URL rule makes it the project's own), or
+ *   that a Poetry dependency maps to one unconditional path, git or file source (a url likewise),
+ *   is the project's own for that tool; another installer (for example pip, or another PEP 517
+ *   front end) resolves the same requirement from the index, unjudged unless a verdict on record
+ *   says avoid or wait, and the tool's own option that makes it read the index instead is held as a
+ *   release-picking option (configSourceOption) [test: a1125-w2-hook-round31,
+ *   a1125-w2-hook-round32].
+ * - (was L2) a command, in a line split at its separators and at the brackets of a subshell or
+ *   group, whose first word, after the assignments, keywords and prefixes the reader steps over
+ *   with their options and operands (commandStart), and after cmd /c or an interpreter's options
+ *   and its module option, is a manager or a runner, and one of whose words is a variable, array,
+ *   command-substitution or splat expansion, is denied as not read unless a literal verb that is on
+ *   none of VERBS, FETCH_VERBS and CONFIG_WRITE_VERBS stands before that expansion, and an
+ *   expansion before a manager's verb, the value of an option included, is denied as not read on
+ *   any line the hook reads; the words of a program that a manager's run command runs, and an
+ *   expansion in any other place, for example in a program the hook does not read, are outside this
+ *   sentence (managerExpansion) [test: a1125-w2-hook-round28, a1125-w2-hook-round27,
+ *   a1125-w2-hook-round25, a1125-w2-hook-round26b].
+ * - (was L2) a runner given a bare name and no fetch option fetches the newest release unjudged,
+ *   except that a JavaScript runner first runs the project's installed tool when there is one (the
+ *   Python tool runner never does), and a JavaScript package manager on the JS_MANAGERS list that a
+ *   JavaScript runner fetches to run is not judged as a fetch (a package of the same name on
+ *   another family's list is), nor is the manager release that a manifest's packageManager or
+ *   devEngines.packageManager key names, which corepack fetches and runs, while the command a
+ *   runner runs is read when it is written as separate words, and a whole command line given to a
+ *   runner as one quoted word is read as a shell command line (best effort, L3) [test:
+ *   a1125-w2-hook-round33, a1125-w2-hook-round27, a1125-w2-hook-round26,
+ *   a651-hook-wrapped-commands].
+ * - (was L2) the option allow lists (NAMED_OPTIONS) are lists, not proofs: what is tested is that
+ *   none of their options changes the named release in the tool versions tested [test:
+ *   a1125-w2-hook-round14-options].
+ * - (was L2) on Windows, cmd.exe rewrites the arguments of a .cmd or .bat program, so a manager's
+ *   install whose arguments hold a character cmd.exe treats specially (CMD_SPECIAL) is read only
+ *   when each word the shell starts from PATH is shown not to be one; the words looked up are the
+ *   first program word of each command the hook reads, the command a runner runs included (the
+ *   manager after npx is the first word of the command npx runs), and, after each prefix on the
+ *   PATH_LAUNCHERS list, the next word; the manager named after a prefix the hook steps over (for
+ *   example corepack) is not looked up, because that prefix starts it itself; a word is shown not
+ *   to be one when the text after its last dot is a known executable extension other than .cmd or
+ *   .bat (the PATHEXT extensions, .ps1, .sh, .py, .js, .mjs, .cjs), or when it is a bare name that
+ *   the hook finds on its own PATH, in the order that shell searches, as a file that is neither; a
+ *   bare name the hook does not find, in either shell, and every other case is denied as not read
+ *   (cmdProgram, P2) [test: a1125-w2-hook-round23, a1125-w2-hook-round24].
+ * - (was L3) the reading of a package a runner fetches (RUNNER_FETCH_FORMS) is best effort: where
+ *   the hook sees a runner fetch a release with an avoid or wait verdict, or one with no verdict,
+ *   it holds the call, and it promises nothing where it does not see it (an option it does not
+ *   know, a prefix it does not walk, a spec form it does not read, a runner whose options differ,
+ *   arguments cmd.exe rewrites) [test: a1125-w2-hook-round28, a1125-w2-hook-round27,
+ *   a1125-w2-hook-round26].
+ * - (was L3) the reading of a manager's sub-commands other than its verbs on VERBS written directly
+ *   after the manager (SUBCOMMAND_PATHS, NO_PACKAGE_SUBCOMMANDS) is best effort: a sub-command path
+ *   the hook does not know is held, one it knows is read by its reader, and it promises nothing
+ *   where a tool runs a command or installs a release through a sub-command whose table entry does
+ *   not say so [test: a1125-w2-hook-round33, a1125-w2-hook-round32].
  *
  * READINGS AND WINDOWS (the ledger, and which answer counts for which reading; round 20, Q1/Q2)
  *
@@ -652,6 +726,12 @@ import { performance } from "node:perf_hooks";
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
 
 const MANIFESTS = new Set(["package.json", "Cargo.toml", "pyproject.toml", "requirements.txt", "go.mod", "pnpm-workspace.yaml"]);
+/**
+ * THE CONTRACT (round 36): the manifest kinds whose reading in an edit is promised. A requirements file
+ * is on MANIFESTS and read too, best effort (L3): the Python installers' own reader decides what its
+ * lines mean, and six independent checks kept finding lines the hook read differently.
+ */
+const PROMISED_MANIFESTS = Object.freeze(["package.json", "Cargo.toml", "pyproject.toml", "go.mod", "pnpm-workspace.yaml"]);
 /** The manifests by their lower-case names (manifestKind compares names case-insensitively). */
 const MANIFEST_NAMES = new Map([...MANIFESTS].map((m) => [m.toLowerCase(), m]));
 /** The largest hook payload read (characters). */
@@ -5673,7 +5753,7 @@ function managerWord(token) {
 /** Whether a token is one of `manager`'s verbs that can add or move a dependency. */
 /** npm's detector commands (read through npm's own abbreviations, npmCommand), and `npm pkg set`. */
 const NPM_DETECT_COMMANDS = ["install", "install-test", "link", "update"];
-/** THE CONTRACT, P1: the package managers the detector reads, by the name managerWord gives each spelling. */
+/** THE CONTRACT, L3 (commands): the package managers the detector reads, by the name managerWord gives each spelling. */
 const MANAGERS = Object.freeze(["npm", ...DETECT_VERBS.keys()]);
 /**
  * Round 25 (S6): the verbs that write a manager's own configuration, which can change how later
@@ -5687,7 +5767,7 @@ const CONFIG_WRITE_VERBS = Object.freeze({ npm: Object.freeze(["config", "c", "s
  * they name needs its verdict as an install does.
  */
 const FETCH_VERBS = Object.freeze({ npm: Object.freeze(["pack", "cache"]), pip: Object.freeze(["download", "wheel"]), go: Object.freeze(["mod"]) });
-/** THE CONTRACT, P1: each manager's verbs that can add or move a dependency (npm's also by its abbreviations), with its CONFIG_WRITE_VERBS and FETCH_VERBS. */
+/** THE CONTRACT, L3 (commands): each manager's verbs that can add or move a dependency (npm's also by its abbreviations), with its CONFIG_WRITE_VERBS and FETCH_VERBS. */
 const VERBS = Object.freeze(
   Object.fromEntries(
     [["npm", [...NPM_DETECT_COMMANDS, "pkg"]], ...[...DETECT_VERBS].map(([m, v]) => [m, [...v]])].map(([m, v]) => [m, Object.freeze([...new Set([...v, ...(CONFIG_WRITE_VERBS[m] ?? []), ...(FETCH_VERBS[m] ?? [])])])]),
@@ -7400,7 +7480,7 @@ const NAMED_OPTIONS = {
 const NAMED_TABLES = Object.fromEntries(Object.entries(NAMED_OPTIONS).map(([k, rows]) => [k, optionTable(rows.map((r) => r[0]).join(" "))]));
 export { NAMED_OPTIONS };
 // THE CONTRACT's constants (a1125-w2-hook-contract.test.ts asserts each exists and is exported).
-export { RUNNER_FETCH_FORMS, PATH_NO_PACKAGE, SUBCOMMAND_PATHS, NO_PACKAGE_SUBCOMMANDS, ACCOUNT_TABLES, CREDENTIAL_KEYS, JS_MANAGERS, PNPM_INERT_KEYS, RUNNER_OPTIONS, MANAGER_GLOBAL_OPTIONS, CONFIG_SOURCE_OPTIONS, INDEX_TABLE_KEYS, NPM_OPTIONS, INERT_SETTING, MANAGERS, VERBS, MANIFESTS, MANIFEST_NAME_RULES, UNREAD_MANIFESTS, DATA_SPECS, SINK_SPECS, ADVICE_VERBS, LEDGER_WINDOW_MS, LATEST_WINDOW_MS, READ_BUDGET_MS, WALL_LIMIT_MS, WORKER_ABOVE_CHARS, SELF_LIMIT_MS, MAX_INPUT_CHARS, MAX_PARSE_CHARS, MAX_ACCOUNT_CHARS, MAX_MANIFEST_BYTES, MAX_LEDGER_BYTES, PROJECT_DEPTH, MIN_VERDICT_SERVER, OWN_SOURCE_FORMS, PATH_LAUNCHERS, REQUIREMENTS_DEPTH, REQUIREMENTS_FILES, CONFIG_WRITE_VERBS, INERT_CONFIG_KEYS, FETCH_VERBS, INERT_MANIFEST_KEYS, REQUIREMENTS_INERT_OPTIONS, CARGO_ENTRY_KEYS, CONFIG_FILES, CONFIG_INERT_KEYS, CALL_PIECE_MAX, CMD_SPECIAL, CONFIG_READERS, BUILDS_COMMAND, manifestKind, callData, windowsPath, namesDataSegment };
+export { PROMISED_MANIFESTS, RUNNER_FETCH_FORMS, PATH_NO_PACKAGE, SUBCOMMAND_PATHS, NO_PACKAGE_SUBCOMMANDS, ACCOUNT_TABLES, CREDENTIAL_KEYS, JS_MANAGERS, PNPM_INERT_KEYS, RUNNER_OPTIONS, MANAGER_GLOBAL_OPTIONS, CONFIG_SOURCE_OPTIONS, INDEX_TABLE_KEYS, NPM_OPTIONS, INERT_SETTING, MANAGERS, VERBS, MANIFESTS, MANIFEST_NAME_RULES, UNREAD_MANIFESTS, DATA_SPECS, SINK_SPECS, ADVICE_VERBS, LEDGER_WINDOW_MS, LATEST_WINDOW_MS, READ_BUDGET_MS, WALL_LIMIT_MS, WORKER_ABOVE_CHARS, SELF_LIMIT_MS, MAX_INPUT_CHARS, MAX_PARSE_CHARS, MAX_ACCOUNT_CHARS, MAX_MANIFEST_BYTES, MAX_LEDGER_BYTES, PROJECT_DEPTH, MIN_VERDICT_SERVER, OWN_SOURCE_FORMS, PATH_LAUNCHERS, REQUIREMENTS_DEPTH, REQUIREMENTS_FILES, CONFIG_WRITE_VERBS, INERT_CONFIG_KEYS, FETCH_VERBS, INERT_MANIFEST_KEYS, REQUIREMENTS_INERT_OPTIONS, CARGO_ENTRY_KEYS, CONFIG_FILES, CONFIG_INERT_KEYS, CALL_PIECE_MAX, CMD_SPECIAL, CONFIG_READERS, BUILDS_COMMAND, manifestKind, callData, windowsPath, namesDataSegment };
 
 /** Where the manager's own arguments start in `words` (after the program, or after `-m pip`). */
 function managerStart(key, words) {
@@ -9382,7 +9462,7 @@ const ADVICE_VERBS = new Map([
 // Round 27 (F12): the updates the manager chooses (npm audit fix, pnpm audit --fix, dedupe, go mod
 // tidy, uv lock --upgrade, poetry lock) are advised too.
 const NPM_ADVICE_COMMANDS = new Set(["install", "install-test", "ci", "install-ci-test", "update", "link", "audit", "dedupe"]);
-// THE CONTRACT, P6: ADVICE_VERBS lists npm too (its words read through npm's own abbreviations).
+// THE CONTRACT, L3 (advice): ADVICE_VERBS lists npm too (its words read through npm's own abbreviations).
 ADVICE_VERBS.set("npm", NPM_ADVICE_COMMANDS);
 /** L6: whether a simple command runs a manager with one of ADVICE_VERBS (a manager's own program, not text). */
 function advisedRun(words) {

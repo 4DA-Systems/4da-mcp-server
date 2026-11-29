@@ -4,7 +4,8 @@
  * The block is extracted and held to its own rules (each sentence carries a test reference that
  * exists; a bounded length; no banned word without a reference; no list restated; each constant
  * and function it names exists, each constant exported), and the sentences that name this file
- * are pinned here.
+ * are pinned here. Round 36: the reading of commands and of requirements files is best effort (L3);
+ * the tests of it below pin what the hook does (a1125-w2-hook-round36 pins the narrowing).
  */
 
 import { spawnSync } from "node:child_process";
@@ -90,7 +91,7 @@ describe("THE CONTRACT is held to its own rules", () => {
     expect(TEXT).toContain("LATEST_WINDOW_MS (1 hour)");
   });
   it("each function it names exists in the file", () => {
-    for (const f of ["managerWord", "detectsInstall", "manifestKind", "manifestBaseName", "accountCall", "judge", "boundsNothing", "sourceVerdict", "urlDependency", "dataCommand", "ledgerCall", "rawHold", "advisedRun", "dataDir", "readLedger"]) {
+    for (const f of ["managerWord", "detectsInstall", "manifestKind", "manifestBaseName", "accountCall", "judge", "boundsNothing", "sourceVerdict", "urlDependency", "ledgerCall", "rawHold", "advisedRun", "dataDir", "readLedger"]) {
       expect(TEXT.includes(f), f).toBe(true);
       expect(new RegExp(`function ${f}\\(`).test(SOURCE), f).toBe(true);
     }
@@ -131,7 +132,7 @@ describe("the modes", () => {
   });
 });
 
-describe("P1, generated over MANAGERS, VERBS and the manifest lists", () => {
+describe("P1 (edits) and L3 (commands): detection, generated over MANAGERS, VERBS and the manifest lists", () => {
   const verbs = mod.VERBS as Record<string, string[]>;
   it("each manager on MANAGERS followed by each of its VERBS is detected, as written and with quotes taken out", () => {
     expect(mod.MANAGERS).toEqual(Object.keys(verbs));
@@ -166,7 +167,7 @@ describe("P1, generated over MANAGERS, VERBS and the manifest lists", () => {
   });
 });
 
-describe("P2: an option the hook does not read, beside a named package, is denied as not read (each manager)", () => {
+describe("L3 (commands): an option the hook does not read, beside a named package, is denied as not read (each manager)", () => {
   it.each(["npm install --zzq-unknown lodash@4.17.21", "pnpm add --zzq-unknown lodash@4.17.21", "yarn add --zzq-unknown lodash@4.17.21", "bun add --zzq-unknown lodash@4.17.21", "pip install --zzq-unknown six==1.17.0", "uv add --zzq-unknown six==1.17.0", "poetry add --zzq-unknown six==1.17.0", "cargo add --zzq-unknown regex@=1.11.0", "go get -zzq golang.org/x/text@v0.21.0"])("%s", (command) => {
     const r = run(command);
     expect(r.decision, r.text).toBe("deny");
@@ -213,7 +214,7 @@ describe("P3: which answers count", () => {
   });
 });
 
-describe("P4: a data program's text is not judged; written into a manifest it is", () => {
+describe("the notes (was P4): a data program's text is not judged; written into a manifest it is", () => {
   it("an inert setting keeps it text; another setting on the line does not", () => {
     expect(run("GIT_AUTHOR_NAME=x git commit -m 'npm install lodash@4.17.20'").decision).toBe("allow");
     expect(run("FOO=1 echo npm install lodash@4.17.20").decision).toBe("deny");
