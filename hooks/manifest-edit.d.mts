@@ -35,6 +35,8 @@ export const MANIFEST_NAME_RULES: ReadonlyArray<{ kind: string; name: RegExp; fo
 export const UNREAD_MANIFESTS: readonly string[];
 /** Round 36: the manifest kinds whose reading in an edit is promised (THE CONTRACT, WHAT IT IS). */
 export const PROMISED_MANIFESTS: readonly string[];
+/** Round 37: the go.mod and go.work directives that pick no release; any other unread directive an edit adds, changes or removes is held. */
+export const GO_INERT_DIRECTIVES: readonly string[];
 export const DATA_SPECS: Record<string, unknown>;
 export const SINK_SPECS: Record<string, unknown>;
 export const ADVICE_VERBS: ReadonlyMap<string, ReadonlySet<string>>;

@@ -55,7 +55,9 @@
  * read as straight ones in the old text and the file, is the edit read from its own old and new
  * text [test: a1125-w2-hook-round23, a1125-w2-hook-round7, a1125-w2-hook-round16]. P2: a Write is
  * read from the content it writes, and an examined edit the hook cannot read in these ways is
- * denied as not read [test: a1125-w2-hook-round17, a1125-w2-hook-round23]. P2: the file an examined
+ * denied as not read, an Edit or MultiEdit step whose old or new text is not a string, and a
+ * MultiEdit whose edits are not a list of such steps, included [test: a1125-w2-hook-round17,
+ * a1125-w2-hook-round23, a1125-w2-hook-round37]. P2: the file an examined
  * edit makes is read with the hook's strict reading of its kind (JSON for the JavaScript manifest,
  * with no comment, trailing comma or single quote that a manager may accept; TOML, its escapes and
  * multi-line strings decoded; the Go module grammar), a reading at least as strict as the kind's
@@ -70,8 +72,11 @@
  * a review answer, for example for a low or moderate advisory, lets it through as a proceed answer
  * does [test: a1125-w2-hook-forms, a1125-w2-hook-round20, a1123-guard-hook]. P3: among the answers
  * that count for a reading, the newest proceed, review, avoid or wait answer decides, an avoid or
- * wait one denies the call, and an unknown answer decides nothing [test: a651-hook-ledger-order,
- * a1125-w2-hook-ledger-unknown, a1125-w2-hook-forms, a1125-w2-hook-round20]. P3: an answer counts
+ * wait one denies the call, an unknown answer decides nothing, and a ledger line for the name whose
+ * verdict is none of these five makes the name's verdict unknown from that line on, so the call is
+ * denied until a newer answer is recorded (readLedger) [test: a651-hook-ledger-order,
+ * a1125-w2-hook-ledger-unknown, a1125-w2-hook-forms, a1125-w2-hook-round20,
+ * a1125-w2-hook-round37]. P3: an answer counts
  * for a reading when it was recorded for that reading; besides, a latest answer counts for the
  * release it records, an avoid or wait answer for a release also counts for a Cargo bare version of
  * it (which Cargo reads as a range that a lockfile holding the release keeps), and where no answer
@@ -90,12 +95,20 @@
  * is denied, with the advice to name the version [test: a1125-w2-hook-bare-names]. P3: for an edit,
  * the releases it names are the dependency entries it adds or changes, each section of the manifest
  * compared on its own: an entry is added or changed when its section did not hold that spec for the
- * name before, so an entry moved into another section is judged there, and an entry its section
- * already held unchanged is not judged again (diffVersions) [test: a1125-w2-hook-round23,
- * a1125-w2-hook-round18, a1123-guard-hook]. P3: an edit that adds or changes the toolchain
- * directive of a Go module file, or raises its language version directive, makes the Go command
- * fetch that toolchain release, and is denied as not read (wholeFileChanges) [test:
- * a1125-w2-hook-round35]. P3: a release the call takes from a source the hook reads as the
+ * name before, the spec being the entry's whole declaration (its version, its condition and its
+ * source: every part of a requirement string, every key and value of a table entry, and the
+ * mappings that make the name the project's own, for example a marker, an extra, a platform or
+ * python key, a path key, a patch or replace entry, or a uv source), so an entry moved into another
+ * section, or whose declaration changed in any way, is judged there as if added, and an entry its
+ * section already held unchanged is not judged again (diffVersions) [test: a1125-w2-hook-round23,
+ * a1125-w2-hook-round18, a1123-guard-hook, a1125-w2-hook-round37]. P3: an edit that adds or
+ * changes the toolchain directive of a Go module file, or raises its language version directive,
+ * makes the Go command fetch that toolchain release, and is denied as not read (wholeFileChanges);
+ * each other directive line of a Go module or workspace file, on one line or in a block, is read
+ * (its requirements and replacements) or has its keyword on GO_INERT_DIRECTIVES, and an edit that
+ * adds, changes or removes any other directive line is denied as not read, the denial naming the
+ * directive (goDirectiveChange) [test: a1125-w2-hook-round35, a1125-w2-hook-round37]. P3: a
+ * release the call takes from a source the hook reads as the
  * project's own, for example a local path, git, or a host private by its shape, is not judged
  * (sourceVerdict, urlDependency) [test: a1125-w2-hook-round18, a1125-w2-hook-round19,
  * a1123-hookfix-local-sources]. P3: a dependency entry that names an index, a registry or a source
@@ -133,7 +146,8 @@
  * notes list each format's lines), and compared key by key with the file on disk, and it is denied
  * as not read when it adds, changes or removes a key that is not on that file's CONFIG_INERT_KEYS,
  * when the hook cannot read either text, or, for a file that is code, when it changes the file at
- * all (configFileChange) [test: a1125-w2-hook-round25b, a1125-w2-hook-round29]. P3: where no
+ * all (configFileChange) [test: a1125-w2-hook-round25b, a1125-w2-hook-round29,
+ * a1125-w2-hook-round37]. P3: where no
  * proceed, review, avoid or wait answer counts for a reading, a private record lets the release
  * through when it is the name's newest withheld line, newer than the name's last answer for that
  * reading, and it applies: a record of a name on the user's own list applies in every folder; a
@@ -157,10 +171,11 @@
  * dot or hyphen directly before it and, after it, the end of the text or a character that is not an
  * ASCII letter, digit, underscore or hyphen, a run of dots and blanks counting as nothing where it
  * ends the text, holds a blank or is followed by such a character, or the 8.3 short form of the
- * base name (its first six ASCII letters, digits, underscores and hyphens, a tilde and a digit; a
- * hashed short form is not covered) (namesDataSegment), is denied unless it is one plain read
- * command (ledgerCall), whether or not a ledger has been started [test:
- * a1125-w2-hook-ledger-writes, a1125-w2-hook-ledger-spellings, a1125-w2-hook-round23]. P5 (the
+ * data folder's base name or of the ledger file's base name without its extension (its first six
+ * ASCII letters, digits, underscores and hyphens, a tilde and a digit, set off as above; a hashed
+ * short form is not covered) (namesDataSegment), is denied unless it is one plain read command
+ * (ledgerCall), whether or not a ledger has been started [test: a1125-w2-hook-ledger-writes,
+ * a1125-w2-hook-ledger-spellings, a1125-w2-hook-round23, a1125-w2-hook-round37]. P5 (the
  * failure rule): in the blocking mode, where a ledger has been started, a call the hook cannot
  * finish reading (READ_BUDGET_MS of reading, and WALL_LIMIT_MS of wall clock for a payload over
  * WORKER_ABOVE_CHARS characters), a call on which it meets an error of its own, and a payload it
@@ -442,6 +457,21 @@
  *
  * WHAT GOES AHEAD
  *
+ * (Round 37.) go.mod and go.work: a directive line other than require, replace, go and toolchain is
+ * read only when its keyword is on GO_INERT_DIRECTIVES (module, retract, godebug, use); an edit that
+ * adds, changes or removes an `exclude`, `tool`, `ignore` or unknown directive line is held, the
+ * `tool` denial saying to add the module with `require <module> <version>` after a dependency_check,
+ * the `exclude` denial saying to name the exact version to move to in `require`. An entry is the same
+ * entry only when its whole declaration is: a PEP 508 string's extras and marker (blanks outside
+ * quotes taken out; its specifier compared in PEP 440 normal form as before), every key of a Cargo,
+ * Poetry or pixi table entry but its version (key order and the table or string spelling of a lone
+ * version do not count), the value as written where it is more than the version read from it (an
+ * npm alias or patch, a pnpm integrity), and, for the name, its [patch.*] and [replace] entries
+ * (Cargo) and its [tool.uv.sources] entry and Poetry source keys (pyproject); a changed one is judged
+ * again as if added. An .npmrc `audit` key is inert (CONFIG_INERT_KEYS). An Edit or MultiEdit whose
+ * steps are not objects with a string old_string and new_string is held as not read. The ledger
+ * guard matches `CHECK-~1` (the 8.3 form of check-ledger.jsonl) as it matches the folder's.
+ *
  * (Round 25b.) An edit of a package manager's configuration file (CONFIG_FILES: .npmrc, read by npm,
  * pnpm, Yarn 1 and Bun; .yarnrc for Yarn 1; .yarnrc.yml for Yarn 2+; bunfig.toml for Bun; .cargo/config.toml
  * and .cargo/config for Cargo; pip.conf and pip.ini for pip; uv.toml for uv; poetry.toml for Poetry;
@@ -606,8 +636,10 @@
  * Cargo version string it cannot read is kept as written, so a changed one is judged as that version.
  * package.yaml and package.json5, manifests pnpm reads, are held ("write it as package.json"). pnpm-workspace.yaml is read only when every line of the file
  * is plain (a `key:` header, a `- 'entry'` item, or `key: value` with a plain or simply quoted
- * value), and a change under a top-level key that is neither read (catalog, catalogs, overrides,
- * packageExtensions, configDependencies) nor on PNPM_INERT_LIST (settings known to put no registry
+ * value; round 37: also a top-level `packages:` line whose value is a flow list of quoted strings,
+ * `packages: []` or `packages: ['pk/*', "apps/*"]`, no quote or backslash inside an item, no trailing
+ * comma), and a change under a top-level key that is neither read (catalog, catalogs, overrides,
+ * packageExtensions, configDependencies) nor on PNPM_INERT_KEYS (settings known to put no registry
  * release into node_modules or the lockfile, each with its reason) is held. A package the server
  * recorded private goes ahead at any version unless an avoid or wait for that version came first, and
  * only where the record applies (round 22, S2): `private_rule: "listed"` (FOURDA_PRIVATE_PACKAGES) in
@@ -1279,6 +1311,19 @@ function cargoDependencies(entries, more = null) {
     else dep(section, name).fields.version = value;
   });
   const out = [];
+  // Round 37 (item 3): the own-source mappings of each crate ([patch.<source>] and [replace] entries),
+  // by crate name: part of the declaration of every other entry of that crate, so adding, changing or
+  // removing one judges those entries again (as a dropped go replace or uv source already is).
+  const patched = new Map();
+  const isPatch = (section) => section === "replace" || String(section).startsWith("patch.");
+  for (const d of deps.values()) {
+    if (!isPatch(d.section)) continue;
+    const fields = { ...(more?.get(`${d.section}\0${d.name}`) ?? {}), ...d.fields };
+    const crate = nameKey("crates.io", typeof fields.package?.s === "string" ? fields.package.s : d.name);
+    patched.set(crate, `${patched.get(crate) ?? ""}|${d.section}=${fieldsFingerprint(fields)}`);
+  }
+  // Shortened once per crate, not once per entry that carries it.
+  for (const [crate, text] of patched) patched.set(crate, shortDecl(text));
   for (const d of deps.values()) {
     const fields = { ...(more?.get(`${d.section}\0${d.name}`) ?? {}), ...d.fields };
     // Round 25 (S4): the keys of a dependency entry are read on a known list; any other is held.
@@ -1311,7 +1356,10 @@ function cargoDependencies(entries, more = null) {
     // version (and held until a verdict names it), as an unchanged one is not.
     if (typeof version !== "string") continue;
     if (fields.package && typeof fields.package.s !== "string") continue;
-    out.push({ name: fields.package ? fields.package.s : d.name, section: d.section, spec: version });
+    const crate = fields.package ? fields.package.s : d.name;
+    // Round 37 (item 3): every key and value of the entry but its version, and the crate's patches.
+    const decl = `${fieldsFingerprint(fields, ["version"])}${isPatch(d.section) ? "" : (patched.get(nameKey("crates.io", crate)) ?? "")}`;
+    out.push({ name: crate, section: d.section, spec: version, decl });
   }
   return out;
 }
@@ -1427,19 +1475,40 @@ function requirementString(text) {
   const m = PEP508_NAME.exec(s);
   if (!m) return notRead();
   let rest = s.slice(m[0].length);
+  // Round 37 (item 3): the rest of the declaration: its extras and its marker, blanks outside quotes
+  // taken out (a change in either is a changed entry, judged again).
+  const semi = s.indexOf(";");
+  const extras = m[0].slice(m[1].length).replace(/[\s[\]]+/g, "").toLowerCase();
+  const decl = `${extras ? `[${[...new Set(extras.split(",").filter(Boolean))].sort().join(",")}]` : ""}${semi >= 0 ? `;${pep508Blankless(s.slice(semi + 1))}` : ""}`;
   // M2: a direct reference (`name @ URL`) by the one URL rule.
   if (rest.startsWith("@")) {
     const u = /^@\s*([a-z][a-z0-9+.-]*:\/\/[^\s;]+)/i.exec(rest);
-    return u ? urlDependency(m[1], u[1], "PyPI") : notRead();
+    const d = u ? urlDependency(m[1], u[1], "PyPI") : notRead();
+    return d ? { ...d, decl } : d;
   }
   rest = withoutMarker(rest);
   const paren = parenthesised(rest);
   if (paren === undefined) return notRead();
   if (paren !== null) rest = paren;
   // Round 15 (H2): a name alone installs the newest release.
-  if (rest.trim() === "") return { name: m[1], spec: "latest" };
+  if (rest.trim() === "") return { name: m[1], spec: "latest", decl };
   const spec = PEP440_SPECIFIERS.exec(rest);
-  return spec && spec[1].length === rest.length ? { name: m[1], spec: spec[1].replace(/\s+/g, "") } : notRead();
+  return spec && spec[1].length === rest.length ? { name: m[1], spec: spec[1].replace(/\s+/g, ""), decl } : notRead();
+}
+/** Round 37 (item 3): a PEP 508 marker with its blanks outside quoted strings taken out (linear). */
+function pep508Blankless(text) {
+  let out = "";
+  let quote = null;
+  for (const ch of String(text)) {
+    if (quote) {
+      if (ch === quote) quote = null;
+      out += ch;
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+      out += ch;
+    } else if (!/\s/.test(ch)) out += ch;
+  }
+  return out;
 }
 
 /**
@@ -1516,11 +1585,14 @@ function pyprojectDependencies(entries, local = new Set()) {
       // W3: a Poetry version that is no string (`requests = 2`) is held.
       if (f.version !== undefined && typeof f.version.s !== "string") refuse(`${callData(d.name)}: a Poetry version that is not a string, which this hook does not read`);
       const version = f.version?.s;
-      if (typeof version === "string" && VERSION_SHAPED.test(version)) out.push({ name: d.name, section: d.section, spec: version });
+      // Round 37 (item 3): every key and value of the alternative but its version (python, markers,
+      // platform, optional, extras, source) is part of its declaration.
+      const decl = fieldsFingerprint(f, ["version"]);
+      if (typeof version === "string" && VERSION_SHAPED.test(version)) out.push({ name: d.name, section: d.section, spec: version, decl });
       // Round 15 (H2): `"*"` bounds nothing: the request latest.
-      else if (typeof version === "string" && boundsNothing(version)) out.push({ name: d.name, section: d.section, spec: "latest" });
+      else if (typeof version === "string" && boundsNothing(version)) out.push({ name: d.name, section: d.section, spec: "latest", decl });
       // Round 24 (Y1 b): any other version string is kept as written: judged, or held as not read (repeatable).
-      else if (typeof version === "string") out.push({ name: d.name, section: d.section, spec: version });
+      else if (typeof version === "string") out.push({ name: d.name, section: d.section, spec: version, decl });
     }
   }
   for (const { table, keys, value } of entries) {
@@ -1554,7 +1626,7 @@ function pyprojectDependencies(entries, local = new Set()) {
                 continue;
               }
               const r = requirementString(s.s);
-              if (r) out.push({ name: r.name, section: at, spec: r.spec });
+              if (r) out.push({ name: r.name, section: at, spec: r.spec, decl: r.decl });
             }
           } else if (v.s !== undefined || v.bare || v.t) refuse(`${callData(at)}: a requirement list that is not an array, which this hook does not read`);
           return;
@@ -1569,12 +1641,12 @@ function pyprojectDependencies(entries, local = new Set()) {
     }
     for (const v of strings) {
       const r = typeof v.s === "string" ? requirementString(v.s) : null;
-      if (r) out.push({ name: r.name, section, spec: r.spec });
+      if (r) out.push({ name: r.name, section, spec: r.spec, decl: r.decl });
     }
   }
   // M2: a uv or Poetry `url` source by the one URL rule (the name's other entries left out as before).
   const urls = [];
-  for (const d of poetry.values()) for (const f of d.alternatives) if (typeof f.url?.s === "string") urls.push({ name: d.name, section: d.section, url: f.url.s });
+  for (const d of poetry.values()) for (const f of d.alternatives) if (typeof f.url?.s === "string") urls.push({ name: d.name, section: d.section, url: f.url.s, decl: fieldsFingerprint(f, ["url"]) });
   for (const { table, keys, value } of entries) {
     if (!keys || !table) continue;
     const path = [...table, ...keys];
@@ -1592,7 +1664,7 @@ function pyprojectDependencies(entries, local = new Set()) {
     const d = urlDependency(u.name, u.url, "PyPI");
     if (!d) continue;
     if (u.section === "tool.uv.sources") uvUrl.set(nameKey("PyPI", u.name), d);
-    else fromUrls.push({ name: d.name, section: u.section, spec: d.spec });
+    else fromUrls.push({ name: d.name, section: u.section, spec: d.spec, decl: u.decl });
   }
   for (const d of out) {
     const at = uvUrl.get(nameKey("PyPI", d.name));
@@ -1603,7 +1675,13 @@ function pyprojectDependencies(entries, local = new Set()) {
   // (unlike Cargo, whose package and publish resolve a version beside a path from the registry).
   // Round 31 (K1): a requirement a uv source maps to the project's own source is kept, marked: it is
   // judged only against an avoid or wait verdict on record (pip and other front ends read the index).
-  return out.map((d) => (others.has(nameKey("PyPI", d.name)) ? { ...d, section: `${d.section ?? ""}${OWN_MAPPED}` } : d)).concat(fromUrls);
+  // Round 37 (item 3): each name's own-source mappings are part of every one of its declarations.
+  const mappings = pySourceMappings(entries, poetry);
+  const mapped = (d) => {
+    const m = mappings.get(nameKey("PyPI", d.name));
+    return m ? { ...d, decl: `${d.decl ?? ""}${m}` } : d;
+  };
+  return out.map((d) => (others.has(nameKey("PyPI", d.name)) ? { ...d, section: `${d.section ?? ""}${OWN_MAPPED}` } : d)).concat(fromUrls).map(mapped);
 }
 
 /**
@@ -1618,7 +1696,8 @@ function pixiDependency(path, value) {
   const spec = typeof value.s === "string" ? value.s : typeof value.t?.version?.s === "string" ? value.t.version.s : null;
   if (spec === null) return null;
   const r = requirementString(spec.trim() === "*" ? path[at + 1] : `${path[at + 1]}${spec}`);
-  return r ? { name: r.name, section: path.slice(0, at + 1).join("."), spec: r.spec } : null;
+  // Round 37 (item 3): a table form's other keys are part of its declaration.
+  return r ? { name: r.name, section: path.slice(0, at + 1).join("."), spec: r.spec, decl: value.t ? fieldsFingerprint(value.t, ["version"]) : "" } : null;
 }
 
 /**
@@ -1685,23 +1764,12 @@ function pyFieldTypeError(fields) {
  * resolved: such a dependency is judged as a public release, and a private name is released by its
  * private record. A Poetry alternative that is a path or git exempts only itself (pyprojectDependencies).
  */
-function pyOtherSourceNames(entries) {
-  const names = new Set();
-  // Round 27 (F1, F13): an alternative is own when it is a literal path, a git source, workspace = true,
-  // or a URL (then read by the URL rule), and carries no condition (marker, extra, group, python,
-  // platform): uv falls back to the registry where a condition does not hold. A list of alternatives
-  // is conditional by its form.
-  const CONDITIONS = ["marker", "markers", "extra", "group", "python", "platform"];
-  // Round 33 (T3): a URL is own only where the one URL rule makes it the project's own (quietly: a URL
-  // the rule keeps is read as the requirement's release, pyprojectDependencies).
-  const ownUrl = (u) => quietly(() => urlDependency("x", u, "PyPI")) === null;
-  const own = (f) => !CONDITIONS.some((k) => k in f) && (typeof f.path?.s === "string" || typeof f.git?.s === "string" || f.workspace?.raw === "true" || (typeof f.url?.s === "string" && ownUrl(f.url.s)));
-  // Each name's source, its fields gathered over every line that sets one (`[tool.uv.sources.x]`
-  // with `path` and `marker` on lines of their own is one source).
-  const sources = new Map();
-  // Round 31 (K1): one rule for both spellings: an inline table above the source entries
-  // (`[tool.uv]` with `sources = { x = { path = ".." } }`, `[tool]` with `uv = { sources = .. }`) is
-  // read as the table form is, its keys put on the path.
+/**
+ * Round 31 (K1): one rule for both spellings: an inline table above the source entries (`[tool.uv]`
+ * with `sources = { x = { path = ".." } }`, `[tool]` with `uv = { sources = .. }`) is read as the
+ * table form is, its keys put on the path. The entries, with such inline tables expanded.
+ */
+function uvSourcesFlat(entries) {
   const flat = [];
   const SOURCES_PATH = ["tool", "uv", "sources"];
   for (const e of entries) {
@@ -1718,7 +1786,52 @@ function pyOtherSourceNames(entries) {
       expand(path, e.value);
     } else flat.push(e);
   }
-  for (const { table, keys, value } of flat) {
+  return flat;
+}
+/**
+ * Round 37 (item 3): each name's own-source mappings in a pyproject (its [tool.uv.sources] entry, and
+ * the source keys of its Poetry dependencies), by PEP 503 name, as one stable string: part of the
+ * declaration of every requirement of that name.
+ */
+function pySourceMappings(entries, poetry) {
+  const out = new Map();
+  const add = (name, text) => {
+    const key = nameKey("PyPI", name);
+    out.set(key, `${out.get(key) ?? ""}|${text}`);
+  };
+  for (const { table, keys, value } of uvSourcesFlat(entries)) {
+    if (!keys || !table) continue;
+    const path = [...table, ...keys];
+    if (path[0] !== "tool" || path[1] !== "uv" || path[2] !== "sources" || path.length < 4) continue;
+    add(path[3], `uv:${path.slice(4).join(".")}=${tomlFingerprint(value)}`);
+  }
+  for (const d of poetry.values()) {
+    for (const f of d.alternatives) {
+      const own = Object.create(null);
+      for (const k of [...POETRY_OTHER_SOURCE, "source"]) if (k in f) own[k] = f[k];
+      const text = fieldsFingerprint(own);
+      if (text) add(d.name, `poetry:${d.section}=${text}`);
+    }
+  }
+  // Shortened once per name, not once per requirement that carries it.
+  for (const [name, text] of out) out.set(name, shortDecl(text));
+  return out;
+}
+function pyOtherSourceNames(entries) {
+  const names = new Set();
+  // Round 27 (F1, F13): an alternative is own when it is a literal path, a git source, workspace = true,
+  // or a URL (then read by the URL rule), and carries no condition (marker, extra, group, python,
+  // platform): uv falls back to the registry where a condition does not hold. A list of alternatives
+  // is conditional by its form.
+  const CONDITIONS = ["marker", "markers", "extra", "group", "python", "platform"];
+  // Round 33 (T3): a URL is own only where the one URL rule makes it the project's own (quietly: a URL
+  // the rule keeps is read as the requirement's release, pyprojectDependencies).
+  const ownUrl = (u) => quietly(() => urlDependency("x", u, "PyPI")) === null;
+  const own = (f) => !CONDITIONS.some((k) => k in f) && (typeof f.path?.s === "string" || typeof f.git?.s === "string" || f.workspace?.raw === "true" || (typeof f.url?.s === "string" && ownUrl(f.url.s)));
+  // Each name's source, its fields gathered over every line that sets one (`[tool.uv.sources.x]`
+  // with `path` and `marker` on lines of their own is one source).
+  const sources = new Map();
+  for (const { table, keys, value } of uvSourcesFlat(entries)) {
     if (!keys || !table) continue;
     const path = [...table, ...keys];
     if (path[0] !== "tool" || path[1] !== "uv" || path[2] !== "sources" || path.length < 4) continue;
@@ -2135,7 +2248,7 @@ function pnpmWorkspaceVersions(text, out) {
       }
       if (ext === null || extSection === null || indent <= extSectionIndent || !PNPM_EXTENSION_SECTIONS.has(extSection)) continue;
       const d = npmDeclared(key, value);
-      if (d) put(out, d.name, `packageExtensions.${ext}.${extSection}`, d.spec);
+      if (d) put(out, d.name, withDecl(`packageExtensions.${ext}.${extSection}`, value.trim() === d.spec ? "" : value.trim()), d.spec);
       continue;
     }
     if (value === null) continue;
@@ -2169,7 +2282,8 @@ function pnpmWorkspaceVersions(text, out) {
     if (yamlKeysSeen.has(seenKey)) refuse(`the key ${callData(key)} given twice under pnpm-workspace.yaml's ${callData(section)}, which this hook does not read`);
     yamlKeysSeen.add(seenKey);
     // A selector, parent-path or alias key is judged, but declares no version of the name (NARROW).
-    put(out, name, name === key ? section : `${section}${NARROW}${key}`, spec);
+    // Round 37 (item 3): the value as written is part of the declaration (an alias, an integrity).
+    put(out, name, withDecl(name === key ? section : `${section}${NARROW}${key}`, value.trim() === spec ? "" : value.trim()), spec);
   }
 }
 
@@ -2265,13 +2379,15 @@ function npmWholeDependencies(text) {
   const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
   if (!isObject(doc)) return null;
   const out = [];
+  // Round 37 (item 3): the value as written, where it is more than the spec read from it (an alias, a patch).
+  const declOf = (raw, d) => (typeof raw === "string" && raw.trim() !== d.spec ? raw.trim() : "");
   for (const section of NPM_PLAIN_SECTIONS) {
     // Round 26b (F10): a dependency section that is not an object (a string, a list, a number) is not read.
     if (doc[section] !== undefined && !isObject(doc[section])) refuse(`package.json's ${callData(section)} is not an object, which this hook does not read`);
     if (!isObject(doc[section])) continue;
     for (const [name, spec] of Object.entries(doc[section])) {
       const d = npmValue(name, spec);
-      if (d) out.push({ name: d.name, section, spec: d.spec });
+      if (d) out.push({ name: d.name, section, spec: d.spec, decl: declOf(spec, d) });
     }
   }
   const overrides = (obj, section, parent, depth) => {
@@ -2286,7 +2402,7 @@ function npmWholeDependencies(text) {
       if (typeof value === "string") {
         const d = npmDeclared(name, value);
         // Under a parent, behind a selector or parent path, or an alias: judged, but no declaration of the name (NARROW).
-        if (d) out.push({ name: d.name, section: depth > 0 || name !== key || d.name !== name ? `${section}${NARROW}${key}` : section, spec: d.spec });
+        if (d) out.push({ name: d.name, section: depth > 0 || name !== key || d.name !== name ? `${section}${NARROW}${key}` : section, spec: d.spec, decl: declOf(value, d) });
       } else if (isObject(value) && depth < 32) overrides(value, `${section}/${key}`, name, depth + 1);
       // F10: an override value that is neither a string nor an object is not read.
       else if (!isObject(value)) refuse(`${callData(key)}: an override value of a type the managers do not take, which this hook does not read`);
@@ -2316,7 +2432,7 @@ function npmWholeDependencies(text) {
         if (!isObject(entry[sec])) continue;
         for (const [name, spec] of Object.entries(entry[sec])) {
           const d = npmValue(name, spec);
-          if (d) out.push({ name: d.name, section: `${prefix}.${selector}.${sec}`, spec: d.spec });
+          if (d) out.push({ name: d.name, section: `${prefix}.${selector}.${sec}`, spec: d.spec, decl: declOf(spec, d) });
         }
       }
     }
@@ -2326,7 +2442,7 @@ function npmWholeDependencies(text) {
   const catalog = (obj, section) => {
     for (const [name, spec] of Object.entries(obj)) {
       const d = npmValue(name, spec);
-      if (d) out.push({ name: d.name, section, spec: d.spec });
+      if (d) out.push({ name: d.name, section, spec: d.spec, decl: declOf(spec, d) });
     }
   };
   // The top-level pair only in a workspace root (a `workspaces` field): elsewhere `catalog` is any
@@ -2510,8 +2626,12 @@ const GO_LOCAL_PATH = /^(?:\.{1,2}(?:[\\/]|$)|[\\/]|[A-Za-z]:[\\/])/;
 /**
  * go.mod's directives, line and block form: `requires` the versions `require` sets; `local` the
  * modules `replace` points at a local directory ({ name, version }, version null for every
- * version); `block` the block open at the end of the text. `exclude` and `retract` name versions
- * that are kept out, and the left side of `replace` the version replaced: none is introduced.
+ * version); `block` the block open at the end of the text. The left side of `replace` names the
+ * version replaced, which is not introduced. Round 37 (item 2): `exclude` is NOT inert: a version
+ * it keeps out makes the go command pick another release of that module (since Go 1.16), and
+ * removing one lets the excluded release back in; `tool` names a package whose module go then
+ * requires at a release it picks. Neither is read here: goUnreadDirectives holds an edit that adds,
+ * changes or removes such a line (GO_INERT_DIRECTIVES lists the directives that are inert).
  * `block` is the block the text starts in (a snippet), null at the top level; a line outside any
  * block that is not a directive is read as a requirement, as a snippet from a require block is.
  */
@@ -2564,6 +2684,118 @@ function goDirectives(text, block = null) {
     }
   }
   return { requires, local, block };
+}
+
+/**
+ * Round 37 (items 1, 2): THE CONTRACT, P3: the go.mod and go.work directives that cannot change which
+ * release of a dependency the go command resolves for this module. Default deny: a directive line is
+ * either read (`require` and `replace` by goDirectives; `go` and `toolchain` by their own rule in
+ * wholeFileChanges), or its keyword is on this list, or an edit that adds, changes or removes such a
+ * line is denied as not read (goUnreadDirectives).
+ * - module: the module's own path.
+ * - retract: versions of THIS module that its consumers should not use; it changes nothing this
+ *   module resolves.
+ * - godebug: runtime GODEBUG defaults of the built program; no module is fetched for it.
+ * - use: go.work's list of local module folders (a `use` line in a go.mod is refused by go, so it
+ *   resolves nothing there either).
+ * Not on it, held: `exclude` (go picks another release in place of an excluded one, and removing an
+ * exclude lets that release back in), `tool` (go requires the tool's module, at a release it picks
+ * when no requirement names one), and `ignore` (Go 1.25: it takes folders out of the `all` and `./...`
+ * patterns; removing one brings that folder's imports back into the module's package set, whose
+ * missing requirements `go mod tidy` adds at releases the go command picks: the safer side is to hold
+ * it), and any directive this hook does not know.
+ */
+const GO_INERT_DIRECTIVES = Object.freeze(["module", "retract", "godebug", "use"]);
+/** Round 37: the directives read elsewhere (goDirectives, and the toolchain rule in wholeFileChanges). */
+const GO_READ_DIRECTIVES = new Set(["require", "replace", "go", "toolchain"]);
+/**
+ * Round 37 (items 1, 2): the directive lines of a go.mod or go.work text whose keyword is neither read
+ * nor on GO_INERT_DIRECTIVES, each as `keyword arguments` (comment dropped, quotes and blanks
+ * normalised as goDirectives reads them), one entry per line, block lines included.
+ */
+function goUnreadDirectives(text) {
+  const out = [];
+  let block = null;
+  for (const raw of String(text ?? "").replace(/^\uFEFF/, "").split(/\r?\n/)) {
+    tick();
+    const line = raw.replace(/\/\/.*$/, "").replace(/"([^"\\]*)"/g, "$1").replace(/`([^`]*)`/g, "$1").trim().replace(/\s+/g, " ");
+    if (!line) continue;
+    if (line === ")") {
+      block = null;
+      continue;
+    }
+    const empty = /^([a-z]+) ?\( ?\)$/.exec(line);
+    if (empty) continue;
+    const open = /^([a-z]+) ?\($/.exec(line);
+    if (open) {
+      block = open[1];
+      continue;
+    }
+    const one = /^([a-z]+) (.*)$/.exec(line);
+    const verb = block ?? (one ? one[1] : line);
+    const args = block ? line : one ? one[2] : "";
+    if (GO_READ_DIRECTIVES.has(verb) || GO_INERT_DIRECTIVES.includes(verb)) continue;
+    out.push(`${verb} ${args}`.trim().slice(0, 400));
+  }
+  return out;
+}
+/** Round 37: the first unread directive line one text holds more often than the other, or null. */
+function goDirectiveChange(before, after) {
+  const count = (list) => list.reduce((m, l) => m.set(l, (m.get(l) ?? 0) + 1), new Map());
+  const was = count(goUnreadDirectives(before));
+  const now = count(goUnreadDirectives(after));
+  for (const [l, n] of now) if ((was.get(l) ?? 0) < n) return { line: l, how: "adds or changes" };
+  for (const [l, n] of was) if ((now.get(l) ?? 0) < n) return { line: l, how: "removes or changes" };
+  return null;
+}
+
+/**
+ * Round 37 (item 3): an entry counts as unchanged only when its WHOLE declaration is unchanged. The
+ * readers give each entry, beside its spec, `decl`: the rest of its declaration (a PEP 508 string's
+ * extras and marker, every other key and value of a table entry, the own-source mappings of its name),
+ * and declaredVersions keeps it in the entry's section after DECL, so an entry whose declaration
+ * changed in any way is in a section that did not hold it before, and is judged again as if added.
+ */
+const DECL = "\u0004";
+/** A TOML value as tomlAssignments gives it, as one stable string (table keys sorted). */
+function tomlFingerprint(v) {
+  tick();
+  if (v === null || typeof v !== "object") return JSON.stringify(v ?? null);
+  if (v.s !== undefined) return JSON.stringify(v.s);
+  if (Array.isArray(v.a)) return `[${v.a.map(tomlFingerprint).join(",")}]`;
+  if (v.t) return `{${Object.keys(v.t).sort().map((k) => `${JSON.stringify(k)}:${tomlFingerprint(v.t[k])}`).join(",")}}`;
+  if (v.bare) return String(v.raw);
+  return "?";
+}
+/** The fields of a table entry, `skip` left out, as one stable string ("" when none is left). */
+function fieldsFingerprint(fields, skip = []) {
+  const t = Object.create(null);
+  for (const [k, v] of Object.entries(fields ?? {})) if (!skip.includes(k)) t[k] = v;
+  return Object.keys(t).length === 0 ? "" : tomlFingerprint({ t });
+}
+/** Two string hashes (cyrb53 with two seeds), so a long declaration is keyed by a short stand-in. */
+function declHash(text, seed) {
+  let h1 = 0xdeadbeef ^ seed;
+  let h2 = 0x41c6ce57 ^ seed;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+}
+/** A declaration as a key part: control characters out (the section marks never come from the file), a long one by a short stand-in. */
+function shortDecl(decl) {
+  // eslint-disable-next-line no-control-regex -- the section marks (NARROW, OWN_MAPPED, DECL) are control characters
+  const clean = String(decl).replace(/[\u0000-\u001f]/g, " ");
+  return clean.length <= 200 ? clean : `${clean.slice(0, 80)}#${clean.length}#${declHash(clean, 1)}${declHash(clean, 7)}`;
+}
+/** A section with an entry's declaration after DECL. */
+function withDecl(section, decl) {
+  if (typeof decl !== "string" || decl === "") return section;
+  return `${section ?? ""}${DECL}${shortDecl(decl)}`;
 }
 
 /** Adds `spec` for `name` to a declaredVersions map, under `section` when it is not null. */
@@ -2638,7 +2870,7 @@ function declaredVersions(file, text, disk = () => null, place = -1, whole = fal
     // Round 29: a whole file that is not strict JSON is read leniently (JSONC) for what it declared.
     const deps = whole ? (npmWholeDependencies(text) ?? npmWholeDependencies(jsoncAsJson(text))) : null;
     if (deps) {
-      for (const d of deps) put(out, d.name, d.section, d.spec);
+      for (const d of deps) put(out, d.name, withDecl(d.section, d.decl), d.spec);
       return out;
     }
     const at = (index) => (place >= 0 ? place + index : -1);
@@ -2656,12 +2888,12 @@ function declaredVersions(file, text, disk = () => null, place = -1, whole = fal
     if (!entries) return out;
     if (file === "Cargo.toml") {
       const more = whole ? null : cargoFieldsOf(disk()?.assignments());
-      for (const d of cargoDependencies(entries, more)) put(out, d.name, section(d.section), d.spec);
+      for (const d of cargoDependencies(entries, more)) put(out, d.name, withDecl(section(d.section), d.decl), d.spec);
     } else {
       const onDiskEntries = whole ? null : disk()?.assignments();
       const local = onDiskEntries ? pyOtherSourceNames(onDiskEntries) : new Set();
       // Round 31 (K1): a snippet keeps the own-source mark (the section itself is not known there).
-      for (const d of pyprojectDependencies(entries, local)) put(out, nameKey("PyPI", d.name), whole ? d.section : String(d.section ?? "").includes(OWN_MAPPED) ? OWN_MAPPED : null, d.spec);
+      for (const d of pyprojectDependencies(entries, local)) put(out, nameKey("PyPI", d.name), withDecl(whole ? d.section : String(d.section ?? "").includes(OWN_MAPPED) ? OWN_MAPPED : null, d.decl), d.spec);
       // Round 25 (S3): setuptools reads dynamic dependencies from requirements files: read them as such.
       if (whole) {
         for (const { table, keys, value } of entries) {
@@ -2831,8 +3063,15 @@ function yamlScalarOk(v) {
   if (YAML_INDICATORS.has(v[0])) return false;
   return !/[[\]{}]/.test(v) && !v.includes(": ") && !v.endsWith(":") && !/\s#/.test(v);
 }
+/**
+ * Round 37 (item 7): a flow sequence of quoted strings, the one flow form read, and only as the value
+ * of a top-level `packages:` line of pnpm-workspace.yaml (`packages: []`, `packages: ['pk/*', "x"]`):
+ * single-quoted items with no quote inside, double-quoted items with no quote or backslash inside,
+ * comma-separated, no trailing comma. `packages` is on PNPM_INERT_KEYS (it picks folders, no release).
+ */
+const PNPM_FLOW_PACKAGES = /^\[ *(?:(?:'[^'\n]*'|"[^"\\\n]*")(?: *, *(?:'[^'\n]*'|"[^"\\\n]*"))*)? *\]$/;
 /** R7: the first line of a pnpm-workspace.yaml text that is not plain YAML (null when every line is). */
-export function pnpmUnplainLine(text) {
+export function pnpmUnplainLine(text, flowPackages = false) {
   let content = false;
   for (const raw of String(text).split(/\r\n|\r|\n/)) {
     tick();
@@ -2872,6 +3111,7 @@ export function pnpmUnplainLine(text) {
     }
     if (!yamlScalarOk(s.slice(0, k))) return raw;
     const value = s.slice(k + 1).trim();
+    if (flowPackages && line === s && s.slice(0, k) === "packages" && PNPM_FLOW_PACKAGES.test(value)) continue;
     if (value !== "" && !yamlScalarOk(value)) return raw;
   }
   return null;
@@ -3121,6 +3361,18 @@ function wholeFileChangesOf(file, before, after) {
       l.startsWith("toolchain ") ? !was.includes(l) : oldGo.length > 0 && oldGo.every((v) => goVersionAbove(l.slice(3), v)),
     );
     if (added) refuse(`${callData(added)}, a go.mod \`go\` or \`toolchain\` line this edit adds or changes (the go command fetches that toolchain release)`, "Check the toolchain release you need, then make this edit by hand.");
+    // Round 37 (items 1, 2): default deny: a directive that is neither read nor on GO_INERT_DIRECTIVES.
+    const directive = goDirectiveChange(typeof before === "string" ? before : "", after);
+    if (directive) {
+      const keyword = directive.line.split(" ")[0];
+      const remedy =
+        keyword === "tool"
+          ? "No dependency_check verdict releases a `tool` line: it makes the go command require the tool's module at a release it picks. Add the module first as `require <module> <version>`, with the exact version checked by dependency_check (that line is judged as any other), then add the `tool` line in an edit of its own by hand."
+          : keyword === "exclude"
+            ? "No dependency_check verdict releases an `exclude` line, added or removed: it makes the go command pick another release of that module. Instead name the exact version to move to in the module's `require` line, checked by dependency_check (that line is judged as any other)."
+            : `No dependency_check verdict releases a go.mod \`${keyword.slice(0, 40)}\` line: it may change which release of a dependency the go command resolves. Make this change by hand.`;
+      refuse(`${callData(directive.line)}, a go.mod or go.work \`${keyword.slice(0, 40)}\` directive this edit ${directive.how}, which this hook does not read`, remedy);
+    }
   }
   // Round 25 (S3): a new or changed resolver setting that is no dependency value is held.
   {
@@ -3136,7 +3388,7 @@ function wholeFileChangesOf(file, before, after) {
     // Round 14 (R7): a positive grammar. The edit is read only when every line of the file it makes
     // is a plain one; any other line (a tag, an anchor or alias, a block scalar, an explicit key, a
     // merge key, a flow mapping or sequence, a second document) holds an edit that changes the file.
-    const odd = pnpmUnplainLine(after);
+    const odd = pnpmUnplainLine(after, true);
     if (odd !== null) {
       const was = pnpmContentLines(before);
       if (was.length !== now.length || was.some((line, i) => line !== now[i])) {
@@ -3572,7 +3824,10 @@ const CONFIG_FILES = Object.freeze([
 const CREDENTIAL_KEYS = ["_authtoken", "_auth", "_password", "username", "email", "always-auth", "certfile", "keyfile"];
 const CONFIG_INERT_KEYS = Object.freeze({
   // .npmrc: INERT_CONFIG_KEYS and the credentials (configInert adds INERT_CONFIG_KEYS).
-  ".npmrc": Object.freeze([...CREDENTIAL_KEYS, "engine-strict", "shamefully-hoist"]),
+  // Round 37 (item 7): `audit` only says whether npm sends an audit report after an install; it
+  // changes no release the install resolves (npm config docs: "submit audit reports alongside the
+  // current npm command"; pnpm, Yarn 1 and Bun pick no release by it).
+  ".npmrc": Object.freeze([...CREDENTIAL_KEYS, "engine-strict", "shamefully-hoist", "audit"]),
   ".yarnrc": Object.freeze(["yarn-offline-mirror-pruning", "email", "username", "lastupdatecheck", "disable-self-update-check", "save-exact", "save-prefix", "init-author-name", "init-license"]),
   ".yarnrc.yml": Object.freeze(["enabletelemetry", "nodelinker", "enableglobalcache", "cachefolder", "compressionlevel", "enablecolors", "enableprogressbars", "enableinlinebuilds", "npmauthtoken", "npmalwaysauth", "npmauthident", "defaultsemverrangeprefix", "enablescripts"]),
   "bunfig.toml": Object.freeze(["install.exact", "install.cache.*", "install.globaldir", "install.globalbindir", "telemetry", "loglevel", "run.*", "test.*", "smol"]),
@@ -3795,8 +4050,11 @@ function foldQuotes(text) {
 const foldEdit = (e) => ({ ...e, old_string: foldQuotes(e.old_string), new_string: foldQuotes(e.new_string) });
 
 function editsOf(toolName, toolInput) {
-  if (toolName === "Edit") return [{ old_string: toolInput.old_string, new_string: toolInput.new_string, replace_all: toolInput.replace_all }];
-  if (toolName === "MultiEdit" && Array.isArray(toolInput.edits)) return toolInput.edits.filter((e) => e && typeof e === "object");
+  // Round 37 (item 5): an edit whose old or new text is not a string, a MultiEdit whose `edits` is not
+  // an array, and a step that is not an object, is no edit this hook reads (null: denied as not read).
+  const step = (e) => e !== null && typeof e === "object" && !Array.isArray(e) && typeof e.old_string === "string" && typeof e.new_string === "string";
+  if (toolName === "Edit") return step(toolInput) ? [{ old_string: toolInput.old_string, new_string: toolInput.new_string, replace_all: toolInput.replace_all }] : null;
+  if (toolName === "MultiEdit" && Array.isArray(toolInput.edits) && toolInput.edits.every(step)) return toolInput.edits;
   return null;
 }
 
@@ -3818,7 +4076,8 @@ function introducedByEdit(kind, toolName, toolInput, path) {
     return wholeFileChanges(kind, disk ?? "", toolInput.content);
   }
   const edits = editsOf(toolName, toolInput);
-  if (!edits) return [];
+  // Round 37 (item 5): an edit the hook cannot read in its shape is denied as not read (P2).
+  if (!edits) return refuse(`a ${toolName === "MultiEdit" ? "MultiEdit whose edits are not a list of steps each with a string old_string and new_string" : "Edit whose old_string or new_string is not a string"}`) ?? [];
   // Round 23 (V2): an Edit or MultiEdit is judged from the file it changes; a file the hook cannot
   // read at the path the edit names (not found, unreadable, over the bound) holds the edit.
   if (disk === null) {
@@ -7480,7 +7739,7 @@ const NAMED_OPTIONS = {
 const NAMED_TABLES = Object.fromEntries(Object.entries(NAMED_OPTIONS).map(([k, rows]) => [k, optionTable(rows.map((r) => r[0]).join(" "))]));
 export { NAMED_OPTIONS };
 // THE CONTRACT's constants (a1125-w2-hook-contract.test.ts asserts each exists and is exported).
-export { PROMISED_MANIFESTS, RUNNER_FETCH_FORMS, PATH_NO_PACKAGE, SUBCOMMAND_PATHS, NO_PACKAGE_SUBCOMMANDS, ACCOUNT_TABLES, CREDENTIAL_KEYS, JS_MANAGERS, PNPM_INERT_KEYS, RUNNER_OPTIONS, MANAGER_GLOBAL_OPTIONS, CONFIG_SOURCE_OPTIONS, INDEX_TABLE_KEYS, NPM_OPTIONS, INERT_SETTING, MANAGERS, VERBS, MANIFESTS, MANIFEST_NAME_RULES, UNREAD_MANIFESTS, DATA_SPECS, SINK_SPECS, ADVICE_VERBS, LEDGER_WINDOW_MS, LATEST_WINDOW_MS, READ_BUDGET_MS, WALL_LIMIT_MS, WORKER_ABOVE_CHARS, SELF_LIMIT_MS, MAX_INPUT_CHARS, MAX_PARSE_CHARS, MAX_ACCOUNT_CHARS, MAX_MANIFEST_BYTES, MAX_LEDGER_BYTES, PROJECT_DEPTH, MIN_VERDICT_SERVER, OWN_SOURCE_FORMS, PATH_LAUNCHERS, REQUIREMENTS_DEPTH, REQUIREMENTS_FILES, CONFIG_WRITE_VERBS, INERT_CONFIG_KEYS, FETCH_VERBS, INERT_MANIFEST_KEYS, REQUIREMENTS_INERT_OPTIONS, CARGO_ENTRY_KEYS, CONFIG_FILES, CONFIG_INERT_KEYS, CALL_PIECE_MAX, CMD_SPECIAL, CONFIG_READERS, BUILDS_COMMAND, manifestKind, callData, windowsPath, namesDataSegment };
+export { PROMISED_MANIFESTS, GO_INERT_DIRECTIVES, RUNNER_FETCH_FORMS, PATH_NO_PACKAGE, SUBCOMMAND_PATHS, NO_PACKAGE_SUBCOMMANDS, ACCOUNT_TABLES, CREDENTIAL_KEYS, JS_MANAGERS, PNPM_INERT_KEYS, RUNNER_OPTIONS, MANAGER_GLOBAL_OPTIONS, CONFIG_SOURCE_OPTIONS, INDEX_TABLE_KEYS, NPM_OPTIONS, INERT_SETTING, MANAGERS, VERBS, MANIFESTS, MANIFEST_NAME_RULES, UNREAD_MANIFESTS, DATA_SPECS, SINK_SPECS, ADVICE_VERBS, LEDGER_WINDOW_MS, LATEST_WINDOW_MS, READ_BUDGET_MS, WALL_LIMIT_MS, WORKER_ABOVE_CHARS, SELF_LIMIT_MS, MAX_INPUT_CHARS, MAX_PARSE_CHARS, MAX_ACCOUNT_CHARS, MAX_MANIFEST_BYTES, MAX_LEDGER_BYTES, PROJECT_DEPTH, MIN_VERDICT_SERVER, OWN_SOURCE_FORMS, PATH_LAUNCHERS, REQUIREMENTS_DEPTH, REQUIREMENTS_FILES, CONFIG_WRITE_VERBS, INERT_CONFIG_KEYS, FETCH_VERBS, INERT_MANIFEST_KEYS, REQUIREMENTS_INERT_OPTIONS, CARGO_ENTRY_KEYS, CONFIG_FILES, CONFIG_INERT_KEYS, CALL_PIECE_MAX, CMD_SPECIAL, CONFIG_READERS, BUILDS_COMMAND, manifestKind, callData, windowsPath, namesDataSegment };
 
 /** Where the manager's own arguments start in `words` (after the program, or after `-m pip`). */
 function managerStart(key, words) {
@@ -8947,11 +9206,14 @@ function namesDataSegment(text, env) {
     }
   }
   // S8: the 8.3 short name of the base name (`4DA-MC~1`): its first six name characters, then ~ and a digit.
-  const short = base.replace(/[^a-z0-9_-]/g, "").slice(0, 6);
-  if (short.length > 0) {
+  // Round 37 (item 6): the same rule for the ledger file's base name before its extension
+  // (`CHECK-~1.JSO`, the short form of check-ledger.jsonl; the `.JSO` after it is no name character).
+  for (const stem of [base, "check-ledger"]) {
+    const short = stem.replace(/[^a-z0-9_-]/g, "").slice(0, 6);
+    if (short.length === 0) continue;
     const re = new RegExp(`(?<![a-z0-9_.-])${short.replace(/[-]/g, "\\-")}~\\d+(?![a-z0-9_-])`);
     if (re.test(lower)) {
-      segmentMatched = base;
+      segmentMatched = stem === base ? base : null;
       return true;
     }
   }
@@ -9065,8 +9327,10 @@ function introducedBy(input) {
     let after = null;
     if (toolName === "Write") after = typeof toolInput.content === "string" ? toolInput.content : null;
     else if (disk !== null) {
-      after = disk;
-      for (const e of editsOf(toolName, toolInput) ?? []) after = after === null ? null : (applyEdit(after, e.old_string, e.new_string, e.replace_all) ?? applyEdit(foldQuotes(after), foldQuotes(e.old_string), foldQuotes(e.new_string), e.replace_all));
+      // Round 37 (item 5): an edit not read in its shape makes the file not read (after stays null).
+      const edits = editsOf(toolName, toolInput);
+      after = edits ? disk : null;
+      for (const e of edits ?? []) after = after === null ? null : (applyEdit(after, e.old_string, e.new_string, e.replace_all) ?? applyEdit(foldQuotes(after), foldQuotes(e.old_string), foldQuotes(e.new_string), e.replace_all));
     }
     if (after === null) refuse(`${callData(manifestBaseName(toolInput.file_path))}, a configuration file the hook could not read at that path with this edit applied`, CONFIG_REMEDY);
     else configFileChange(config, toolName === "Write" ? (disk ?? "") : disk, after);

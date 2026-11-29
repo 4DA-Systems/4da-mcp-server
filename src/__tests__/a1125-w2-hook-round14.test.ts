@@ -46,7 +46,9 @@ describe("R7: pnpm-workspace.yaml is read only when every line is plain", () => 
     ["an explicit key in a section", "catalog:\n  ? lodash\n  : 4.17.20\n"],
     ["a merge key", "base: &b\n  lodash: 4.17.20\ncatalog:\n  <<: *b\n"],
     ["a flow mapping", "catalog: { lodash: 4.17.20 }\n"],
-    ["a flow sequence", "packages: ['a', 'b']\ncatalog:\n  lodash: 4.17.20\n"],
+    // Round 37 (item 7) changed this row: `packages: ['a', 'b']` (quoted items) is read now; a flow
+    // sequence of unquoted items is still not.
+    ["a flow sequence", "packages: [a, b]\ncatalog:\n  lodash: 4.17.20\n"],
     ["a second document", "catalog:\n  ms: 2.1.3\n---\ncatalog:\n  lodash: 4.17.20\n"],
     ["a value on the next line", "catalog:\n  lodash:\n    4.17.20\n"],
     ["a range starting with an indicator, unquoted", "catalog:\n  lodash: >=4.17.20\n"],
