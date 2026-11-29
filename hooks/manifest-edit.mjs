@@ -1345,8 +1345,10 @@ function tomlKeyText(parts) {
   return parts.map((p) => (/^[A-Za-z0-9_-]+$/.test(p) ? p : JSON.stringify(p))).join(".");
 }
 /** Round 38 (F2): whether a key path starts with the parts of `prefix` (a dotted text of bare parts, `*` any one part). */
+const KEY_PATH_PARTS = new Map();
 function keyPathUnder(parts, prefix) {
-  const want = prefix.split(".");
+  let want = KEY_PATH_PARTS.get(prefix);
+  if (!want) KEY_PATH_PARTS.set(prefix, (want = prefix.split(".")));
   return parts.length >= want.length && want.every((w, i) => w === "*" || w === parts[i]);
 }
 
@@ -1624,7 +1626,6 @@ function tomlDocumentOf(text, bom) {
     if (src[pos] !== delim) return [pos, result + delim];
     return [pos + 1, result + delim + delim];
   };
-  const pad = (n, w) => String(n).padStart(w, "0");
   const timeText = (h, mi, s, frac) => `${h}:${mi}:${s}${frac && Number(frac.padEnd(6, "0")) !== 0 ? `.${frac.padEnd(6, "0")}` : ""}`;
   const daysIn = (y, m) => [31, (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0 ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m - 1];
   const sticky = (re, pos) => {
@@ -3000,6 +3001,19 @@ function jsonDuplicateKey(text) {
   return null;
 }
 
+/**
+ * Round 38 (B3): the dependency entries the hook reads in a whole package.json text, each as
+ * { section, name, raw } (raw: the value as the hook read it), or null when it holds the text;
+ * for the differential test against JSON.parse (bench/hook-diff).
+ */
+export function npmView(text) {
+  return quietly(() => {
+    unreadPart = null;
+    const deps = npmWholeDependencies(String(text));
+    if (deps === null || unreadPart !== null) return null;
+    return deps.map((d) => ({ section: d.section, name: d.name, raw: d.decl !== "" && d.decl !== undefined ? d.decl : d.spec }));
+  });
+}
 function npmWholeDependencies(text) {
   const dup = jsonDuplicateKey(text);
   if (dup !== null) {
@@ -3255,8 +3269,12 @@ function urlDependency(name, url, eco) {
   return { name, spec: url.slice(0, 400) };
 }
 
-/** A module path and version as go.mod's `require` gives them. */
-const GO_REQUIREMENT = /^([a-z0-9.-]+\.[a-z]{2,}\/\S+)\s+(v\d\S*)/;
+/**
+ * A module path and version as go.mod's `require` gives them. Round 38 (B4): the version a full
+ * semantic version (vMAJOR.MINOR.PATCH, a pre-release, a build), as the go command canonicalises
+ * it: `v1.2` is read by go as v1.2.0, so a shorter one is not read (held, "name the version").
+ */
+const GO_REQUIREMENT = /^([a-z0-9.-]+\.[a-z]{2,}\/\S+)\s+(v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)(?=\s|$)/;
 /** A `replace` target that is a directory on this machine, not a module: `./x`, `../x`, `/x`, `C:\x`. */
 const GO_LOCAL_PATH = /^(?:\.{1,2}(?:[\\/]|$)|[\\/]|[A-Za-z]:[\\/])/;
 
@@ -3275,6 +3293,9 @@ const GO_LOCAL_PATH = /^(?:\.{1,2}(?:[\\/]|$)|[\\/]|[A-Za-z]:[\\/])/;
 function goDirectives(text, block = null) {
   const requires = [];
   const local = [];
+  // Round 38 (B4): the modules (and versions) replaced so far.
+  const replaced = new Set();
+  let replacedNow = null;
   for (const raw of text.split(/\r?\n/)) {
     tick();
     // go.mod allows a module path or version in double quotes (`replace x => "github.com/fork/x" v1.0.0`).
@@ -3313,16 +3334,40 @@ function goDirectives(text, block = null) {
       }
     } else if (verb === "replace") {
       const m = /^(\S+)(?:\s+(v\S+))?\s*=>\s*(\S+)(?:\s+(v\S+))?/.exec(args);
-      if (m && GO_LOCAL_PATH.test(m[3])) local.push({ name: m[1], version: m[2] ?? null });
+      if (m) replacedNow = `${m[1]} ${m[2] ?? ""}`;
+      // Round 38 (B4): a replaced version that is no full semantic version (go reads `v1.2` as v1.2.0) is not read.
+      if (m && m[2] !== undefined && !GO_REQUIREMENT.test(`${m[1].includes("/") ? m[1] : `x.io/${m[1]}`} ${m[2]}`)) refuse(`${callData(args)}, a go.mod or go.work replace of a version this hook does not read: write its exact version (v1.2.3)`);
+      // B4: the same module (and version) replaced twice: the go command keeps one of them.
+      else if (m && replaced.has(`${m[1]} ${m[2] ?? ""}`)) refuse(`${callData(m[1])}, a module a go.mod or go.work replaces twice, which this hook does not read: keep one replace line for it`);
+      else if (m && GO_LOCAL_PATH.test(m[3])) local.push({ name: m[1], version: m[2] ?? null });
       // A replacement by a module version is what gets built, as an npm override is: read as its requirement.
       else if (m && m[4] && GO_REQUIREMENT.test(`${m[3]} ${m[4]}`)) requires.push({ name: m[3], spec: m[4], kind: "replace" });
       // Y1 b: a replace that is neither a local path nor a module at an exact version is held.
       else if (args.trim() !== "") refuse(`${callData(args)}, a go.mod or go.work replace this hook does not read: replace with a local path or a module at its exact version`);
+      if (replacedNow !== null) replaced.add(replacedNow);
+      replacedNow = null;
     }
   }
   return { requires, local, block };
 }
 
+/**
+ * Round 38 (B4): what the hook reads in a whole go.mod or go.work text: the requirements (and the
+ * module versions replacements name), the replacements by a local folder, the go and toolchain
+ * lines, and the directive lines it holds when they change; null when it holds the text (not valid
+ * by its grammar, or a line its reader does not read). For the differential test against
+ * `go mod edit -json` and `go work edit -json` (bench/hook-diff).
+ */
+export function goView(text) {
+  return quietly(() => {
+    unreadPart = null;
+    const t = String(text);
+    if (manifestSyntaxError("go.mod", t) !== null) return null;
+    const read = goDirectives(t);
+    if (unreadPart !== null) return null;
+    return { requires: read.requires, local: read.local, runtime: goRuntimeLines(t), unread: goUnreadDirectives(t) };
+  });
+}
 /**
  * Round 37 (items 1, 2): THE CONTRACT, P3: the go.mod and go.work directives that cannot change which
  * release of a dependency the go command resolves for this module. Default deny: a directive line is
@@ -3705,25 +3750,26 @@ function yamlScalarOk(v) {
  * comma-separated, no trailing comma. `packages` is on PNPM_INERT_KEYS (it picks folders, no release).
  */
 const PNPM_FLOW_PACKAGES = /^\[ *(?:(?:'[^'\n]*'|"[^"\\\n]*")(?: *, *(?:'[^'\n]*'|"[^"\\\n]*"))*)? *\]$/;
+/** A YAML line without its comment (from a `#` at the start or after a blank, outside quotes) and trailing blanks. */
+function yamlLineContent(raw) {
+  let quote = null;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+    } else if (ch === "'" || ch === '"') quote = ch;
+    else if (ch === "#" && (i === 0 || raw[i - 1] === " " || raw[i - 1] === "\t")) return raw.slice(0, i).trimEnd();
+  }
+  return raw.trimEnd();
+}
 /** R7: the first line of a pnpm-workspace.yaml text that is not plain YAML (null when every line is). */
 export function pnpmUnplainLine(text, flowPackages = false) {
   let content = false;
+  // Round 38 (B2): the top-level key whose block the line is in.
+  let top = null;
   for (const raw of String(text).split(/\r\n|\r|\n/)) {
     tick();
-    // a comment: from a `#` at the start or after a blank, outside quotes
-    let end = raw.length;
-    let quote = null;
-    for (let i = 0; i < raw.length; i++) {
-      const ch = raw[i];
-      if (quote) {
-        if (ch === quote) quote = null;
-      } else if (ch === "'" || ch === '"') quote = ch;
-      else if (ch === "#" && (i === 0 || raw[i - 1] === " " || raw[i - 1] === "\t")) {
-        end = i;
-        break;
-      }
-    }
-    const line = raw.slice(0, end).trimEnd();
+    const line = yamlLineContent(raw);
     const s = line.trimStart();
     if (s === "") continue;
     if (s === "---" && !content && line === s) continue;
@@ -3744,12 +3790,92 @@ export function pnpmUnplainLine(text, flowPackages = false) {
       if (!m) return raw;
       k = m.index;
     }
-    if (!yamlScalarOk(s.slice(0, k))) return raw;
+    const key = s.slice(0, k);
+    if (!yamlScalarOk(key)) return raw;
+    // Round 38 (B2): a plain key the version reader's pattern does not take (a colon or hash inside),
+    // or one YAML reads as no string (null, a boolean, a number, a date, the merge key), is not plain.
+    if (key[0] !== "'" && key[0] !== '"' && (/[:#]/.test(key) || key === "<<" || yamlPlainNotString(key))) return raw;
     const value = s.slice(k + 1).trim();
-    if (flowPackages && line === s && s.slice(0, k) === "packages" && PNPM_FLOW_PACKAGES.test(value)) continue;
+    if (line === s) top = key.trim().replace(/^(['"])(.*)\1$/, "$2");
+    if (flowPackages && line === s && key === "packages" && PNPM_FLOW_PACKAGES.test(value)) continue;
     if (value !== "" && !yamlScalarOk(value)) return raw;
+    // B2: a plain value YAML reads as no string, in a section whose values are read as versions.
+    // (A number whose shortest text is the value as written, `18` or `7.6`, reads the same either way.)
+    if (PNPM_VERSION_SECTIONS.has(top) && value !== "" && value[0] !== "'" && value[0] !== '"' && yamlPlainNotString(value) && String(Number(value)) !== value) return raw;
   }
   return null;
+}
+/**
+ * Round 38 (B2): whether YAML's default schema (pnpm's parser, js-yaml 4, and the YAML 1.1 forms
+ * other readers still take) reads a plain scalar as something other than a string: null, a
+ * boolean, an integer or float (bases, underscores, sexagesimal, .inf, .nan), or a timestamp.
+ */
+function yamlPlainNotString(v) {
+  return (
+    /^(?:~|null|Null|NULL|true|True|TRUE|false|False|FALSE|y|Y|yes|Yes|YES|n|N|no|No|NO|on|On|ON|off|Off|OFF)$/.test(v) ||
+    /^[-+]?(?:0[box][0-9a-fA-F_]+|[0-9][0-9_]*(?::[0-5]?[0-9])*)$/.test(v) ||
+    /^[-+]?(?:[0-9][0-9_]*(?::[0-5]?[0-9])*)?(?:\.[0-9_]*)?(?:[eE][-+]?[0-9]+)?$/.test(v) ||
+    /^[-+]?\.(?:inf|Inf|INF)$|^\.(?:nan|NaN|NAN)$/.test(v) ||
+    /^[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}/.test(v)
+  );
+}
+
+/**
+ * Round 38 (B2): what the hook's line readers take a pnpm-workspace.yaml text to say, as a tree
+ * (mappings, sequences, scalars as their text), or null when the hook holds the text (a line not
+ * plain, or one its version reader does not read). Each `key:` line with no value opens the block of
+ * the deeper lines after it (or of `- ` items at its own indentation), as the hook's readers nest
+ * them; "unmodeled" when a line stands where no block is open. For the differential test against
+ * pnpm's own YAML parser (bench/hook-diff).
+ */
+export function pnpmPlainView(text, flowPackages = true) {
+  return quietly(() => {
+    unreadPart = null;
+    const body = String(text).replace(/^﻿/, "");
+    if (pnpmUnplainLine(body, flowPackages) !== null) return null;
+    pnpmWorkspaceVersions(body, new Map());
+    if (unreadPart !== null) return null;
+    const root = Object.create(null);
+    const stack = [{ indent: -1, node: root }];
+    let open = null;
+    let seen = false;
+    for (const raw of body.split(/\r\n?|\n/)) {
+      const trimmed = yamlLineContent(raw).trim();
+      if (!trimmed) continue;
+      if (trimmed === "---" && !seen && yamlLineContent(raw) === trimmed) continue;
+      seen = true;
+      const indent = raw.length - raw.trimStart().length;
+      const item = trimmed === "-" || trimmed.startsWith("- ");
+      if (open) {
+        const node = indent > open.indent || (item && indent === open.indent) ? (item ? [] : Object.create(null)) : null;
+        open.parent[open.key] = node;
+        if (node) stack.push({ indent, node });
+        open = null;
+      }
+      while (stack.length > 1 && (stack[stack.length - 1].indent > indent || (stack[stack.length - 1].indent === indent && Array.isArray(stack[stack.length - 1].node) !== item))) stack.pop();
+      const top = stack[stack.length - 1];
+      if (stack.length > 1 && top.indent !== indent) return "unmodeled";
+      if (item) {
+        if (!Array.isArray(top.node)) return "unmodeled";
+        top.node.push(yamlScalar(trimmed.slice(1)));
+        continue;
+      }
+      const m = /^\s*(?:'([^'\n]{1,214})'|"([^"\n]{1,214})"|([^\s:#'"][^:#\n]{0,213}?))\s*:(?:\s+(.*))?$/.exec(raw);
+      if (!m || Array.isArray(top.node)) return "unmodeled";
+      const key = m[1] ?? m[2] ?? m[3];
+      if (Object.hasOwn(top.node, key)) return "unmodeled";
+      const rest = (m[4] ?? "").trim();
+      if (flowPackages && indent === 0 && key === "packages" && PNPM_FLOW_PACKAGES.test(rest)) {
+        top.node[key] = [...rest.matchAll(/'([^'\n]*)'|"([^"\\\n]*)"/g)].map((x) => x[1] ?? x[2]);
+        continue;
+      }
+      const value = yamlScalar(m[4]);
+      if (value === null) open = { indent, parent: top.node, key };
+      else top.node[key] = value;
+    }
+    if (open) open.parent[open.key] = null;
+    return root;
+  });
 }
 
 /** Changed or added dependency versions between two whole texts of one manifest (both show every section). */
@@ -3828,7 +3954,7 @@ function resolverSettings(file, text) {
         for (const [k, v] of Object.entries(value.t)) emit([...parts, k], v, instance);
         return;
       }
-      if (!pyResolverPath(parts) || isInert(parts) || pyValuePath(parts)) return;
+      if (!pyResolverPath(parts) || pyValuePath(parts) || isInert(parts)) return;
       const kind = indexKind(parts);
       if (kind && value.a && value.a.every((v) => v.t && harmlessIndex(kind)(v.t))) return;
       out.add(`${instance ? `#${instance} ` : ""}${tomlKeyText(parts)} = ${value.s !== undefined ? JSON.stringify(value.s) : (value.raw ?? JSON.stringify(value))}`);
@@ -4547,6 +4673,12 @@ function configKeys(config, text) {
     return out;
   }
   return null;
+}
+/** Round 38 (B2): a configuration file's keys as the hook reads them (configKeys), or null when it does not read the text; for the differential test (bench/hook-diff). */
+export function configView(name, text) {
+  const config = CONFIG_FILES.find((c) => c.name === name);
+  const keys = config ? quietly(() => configKeys(config, String(text))) : null;
+  return keys ? Object.fromEntries(keys) : null;
 }
 /** Round 25b: the pip-sync options that change no release it installs. */
 const PIP_SYNC_OPTIONS = new Set(["-n", "--dry-run", "-q", "--quiet", "-v", "--verbose", "-a", "--ask", "--force"]);

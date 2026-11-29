@@ -26,7 +26,19 @@ export function poetryToPep440(spec: string): string;
 /** Round 14 (R1): the options each manager may carry beside a named package, each with its reason. */
 export const NAMED_OPTIONS: Record<string, Array<[string, string]>>;
 /** Round 14 (R7): the first pnpm-workspace.yaml line that is not plain YAML, or null. */
-export function pnpmUnplainLine(text: string): string | null;
+export function pnpmUnplainLine(text: string, flowPackages?: boolean): string | null;
+/** Round 38 (B1): the hook's key and value view of a whole TOML text (null: held); `bom`: Cargo's reading of a byte order mark. */
+export function tomlView(text: string, bom?: boolean): Record<string, unknown> | null;
+/** Round 38 (B1): tomllib's reading of a TOML text as the hook ports it, or null when tomllib refuses it. */
+export function tomlParsed(text: string, bom?: boolean): Record<string, unknown> | null;
+/** Round 38 (B2): what the hook's line readers take a pnpm-workspace.yaml text to say (null: held; "unmodeled": a line it cannot place). */
+export function pnpmPlainView(text: string, flowPackages?: boolean): Record<string, unknown> | "unmodeled" | null;
+/** Round 38 (B2): a configuration file's keys as the hook reads them, or null when it does not read the text. */
+export function configView(name: string, text: string): Record<string, string> | null;
+/** Round 38 (B3): the dependency entries the hook reads in a whole package.json text, or null when it holds it. */
+export function npmView(text: string): Array<{ section: string; name: string; raw: string }> | null;
+/** Round 38 (B4): what the hook reads in a whole go.mod or go.work text, or null when it holds it. */
+export function goView(text: string): { requires: Array<{ name: string; spec: string; kind: string }>; local: Array<{ name: string; version: string | null }>; runtime: string[]; unread: string[] } | null;
 /** THE CONTRACT's constants (a1125-w2-hook-contract.test.ts). */
 export const MANAGERS: readonly string[];
 export const VERBS: Readonly<Record<string, readonly string[]>>;
