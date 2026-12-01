@@ -6,7 +6,11 @@ packages: []
 
 # --- Supply-chain policy (same values as the 4DA app's pnpm-workspace.yaml) ---
 minimumReleaseAge: 4320
-minimumReleaseAgeExclude: []
+# Exceptions: "package@version" with the advisory it fixes; drop the line once the release is 3 days old.
+#   cross-spawn@7.1.2 (released 2026-11-29): fixes GHSA-ghv9-86vm-4v8m (critical, published 2026-12-01),
+#   which fails the lockfile audit of every pull request. Drop after 2026-12-02.
+minimumReleaseAgeExclude:
+  - cross-spawn@7.1.2
 trustPolicy: no-downgrade
 # Exceptions: "package@version" with the reason in a comment.
 trustPolicyExclude: []
