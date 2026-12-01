@@ -20,7 +20,8 @@
  *
  *     Fails unless the entries recorded by the selected test files are exactly
  *     the entries the whole run recorded (every kind, statement, probe, call
- *     site and issuing function), naming for each missing entry the test files
+ *     site and issuing function; a placeholder list after IN or VALUES counts
+ *     as one statement whatever its length, see normalizeSql), naming for each missing entry the test files
  *     that do issue it. It also fails on a listed file that does not exist or
  *     recorded nothing. ci.yml's Linux / Node 22 test leg records the full
  *     suite and runs this on every pull request and push, so a new test that
@@ -56,9 +57,29 @@ export function readCorpus(dir) {
     );
 }
 
-/** An entry without the test file it came from: what the contract checks. */
+/** `(?, ?, ?)`: a parenthesised list made only of `?` placeholders. */
+const PLACEHOLDERS = String.raw`\(\s*\?(?:\s*,\s*\?)*\s*\)`;
+const IN_LIST = new RegExp(String.raw`\bIN\s*${PLACEHOLDERS}`, "gi");
+const VALUES_ROWS = new RegExp(String.raw`\bVALUES\s*${PLACEHOLDERS}(?:\s*,\s*${PLACEHOLDERS})*`, "gi");
+
+/**
+ * The statement as the selection compares it: a placeholder list after `IN`, and the rows of
+ * placeholders after `VALUES`, of any length become one form. Server code builds those lists to
+ * the number of values it has, and some tests race a clock, so their length differs from run to
+ * run (a 32-key and a 38-key batch read in two runs of the same suite). A list that holds
+ * anything but `?` is left as it is. The contract itself still prepares every recorded spelling.
+ */
+export function normalizeSql(sql) {
+  return sql.replace(IN_LIST, "IN (?...)").replace(VALUES_ROWS, "VALUES (?...)");
+}
+
+/**
+ * An entry without the test file it came from, with its statement normalised (normalizeSql):
+ * what the selection must cover. Kind, call site, function, table and column stay as recorded.
+ */
 export function entryKey(entry) {
   const { test: _test, ...rest } = entry;
+  if (typeof rest.sql === "string") rest.sql = normalizeSql(rest.sql);
   return JSON.stringify(Object.fromEntries(Object.keys(rest).sort().map((k) => [k, rest[k]])));
 }
 

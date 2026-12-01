@@ -60,13 +60,17 @@ and a query here cannot see each other. This folder is where they meet.
 
 Recording the whole suite took over 20 minutes on a CI runner by 6.6.0, and
 the app's merge queue waits on this check. Most test files reach no server SQL,
-and of those that do, a few dozen together reach every statement the rest
+and of those that do, about 25 together reach every statement the rest
 reach. The recording tags each entry with the test file that issued it, so the
 whole suite's corpus shows exactly what a smaller set misses:
 `node scripts/contract-selection.mjs check <corpus>` fails unless the listed
 files record the same entries (every statement, DDL batch, `hasColumn()` probe,
 call site and issuing function) as the whole run, and names the files that
-record whatever is missing. It also fails on a listed file that is gone or no
+record whatever is missing. A placeholder list after `IN` or `VALUES` counts
+as one statement whatever its length (`IN (?,?,?)` and `IN (?)` are the same
+entry): server code sizes those lists to the values it has, some tests race a
+clock, and the length then differs from run to run, which would make an exact
+comparison fail at random. A list with anything but `?` in it stays as written. It also fails on a listed file that is gone or no
 longer records anything.
 
 That check runs on every pull request and push: `ci.yml`'s Linux / Node 22 test

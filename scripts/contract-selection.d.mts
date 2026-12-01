@@ -8,6 +8,7 @@ export interface CorpusEntry {
 }
 export const SELECTION_FILE: string;
 export function readCorpus(dir: string): CorpusEntry[];
+export function normalizeSql(sql: string): string;
 export function entryKey(entry: CorpusEntry): string;
 export function schemaDependentTests(repoRoot?: string): string[];
 export function listedTests(repoRoot?: string): string[];

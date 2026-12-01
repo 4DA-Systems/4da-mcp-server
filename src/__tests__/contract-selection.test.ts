@@ -14,6 +14,7 @@ import {
   entryKey,
   listedTests,
   missingTests,
+  normalizeSql,
   schemaDependentTests,
   selectionFindings,
   type CorpusEntry,
@@ -49,6 +50,40 @@ describe("selectionFindings", () => {
   it("flags a selected file that recorded nothing, and an entry with no test file", () => {
     expect(selectionFindings([stmt("SELECT 1", A)], [A, B])).toEqual([`${B} is selected but recorded no SQL in this run: remove it from contract/sql-tests.json`]);
     expect(selectionFindings([stmt("SELECT 1", A), stmt("SELECT 1", "?")], [A])[0]).toContain("outside any test file");
+  });
+});
+
+describe("normalizeSql: the length of a placeholder list is not part of a statement's identity", () => {
+  it("collapses an IN list or VALUES rows made only of placeholders, whatever their length", () => {
+    expect(normalizeSql("SELECT a FROM t WHERE k IN (?,?,?)")).toBe(normalizeSql("SELECT a FROM t WHERE k IN (?)"));
+    expect(normalizeSql("SELECT a FROM t WHERE k in ( ?, ? ,?)")).toBe("SELECT a FROM t WHERE k IN (?...)");
+    expect(normalizeSql("INSERT INTO t (a, b) VALUES (?, ?), (?, ?)")).toBe(normalizeSql("INSERT INTO t (a, b) VALUES (?, ?)"));
+    expect(normalizeSql("DELETE FROM t WHERE a IN (?,?) AND b IN (?)")).toBe("DELETE FROM t WHERE a IN (?...) AND b IN (?...)");
+  });
+
+  it("leaves a list holding anything but placeholders, and a statement with no list, as it is", () => {
+    for (const sql of [
+      "SELECT a FROM t WHERE k IN (?, 'x')",
+      "SELECT a FROM t WHERE k IN (1, 2)",
+      "SELECT a FROM t WHERE k IN (SELECT ? FROM u)",
+      "INSERT INTO t (a, b) VALUES (?, datetime('now'))",
+      "SELECT a FROM t WHERE k = ? AND j = ?",
+      "SELECT coalesce(?, ?) FROM t",
+    ]) {
+      expect(normalizeSql(sql)).toBe(sql);
+    }
+  });
+
+  it("keeps statements over different columns or tables distinct", () => {
+    expect(normalizeSql("SELECT a FROM t WHERE k IN (?,?)")).not.toBe(normalizeSql("SELECT a FROM t WHERE j IN (?,?)"));
+    expect(normalizeSql("INSERT INTO t (a, b) VALUES (?, ?)")).not.toBe(normalizeSql("INSERT INTO t (a, c) VALUES (?, ?)"));
+    expect(normalizeSql("SELECT a FROM t WHERE k IN (?)")).not.toBe(normalizeSql("SELECT a FROM u WHERE k IN (?)"));
+  });
+
+  it("makes two entries that differ only in placeholder count one entry, and nothing else", () => {
+    expect(entryKey(stmt("SELECT a FROM t WHERE k IN (?,?,?)", A))).toBe(entryKey(stmt("SELECT a FROM t WHERE k IN (?)", B)));
+    expect(entryKey(stmt("SELECT a FROM t WHERE k IN (?)", A, "10"))).not.toBe(entryKey(stmt("SELECT a FROM t WHERE k IN (?)", A, "11")));
+    expect(selectionFindings([stmt("SELECT a FROM t WHERE k IN (?,?)", A), stmt("SELECT a FROM t WHERE k IN (?,?,?,?)", B)], [A])).toEqual([]);
   });
 });
 
