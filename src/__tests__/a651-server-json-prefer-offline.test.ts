@@ -50,7 +50,7 @@ describe("server.json starts the server as the other install surfaces do", () =>
 
   it("is the command the plugin and the Gemini extension run", () => {
     const command = ["npx", ...npm!.runtimeArguments!.map((a) => a.value), `${npm!.identifier}@${npm!.version}`];
-    for (const file of [".claude-plugin/plugin.json", "gemini-extension.json"]) {
+    for (const file of ["plugin/.claude-plugin/plugin.json", "gemini-extension.json"]) {
       const entry = read(file).mcpServers["4da"] as { command: string; args: string[] };
       expect([entry.command, ...entry.args], file).toEqual(command);
     }

@@ -25,7 +25,7 @@ const ARGS = ["-y", "--prefer-offline", `@4da/mcp-server@${version}`];
 
 describe("npx starts a cached pinned version without the registry", () => {
   it("the Claude Code plugin and the Gemini CLI extension run npx -y --prefer-offline <pinned>", () => {
-    for (const file of [".claude-plugin/plugin.json", "gemini-extension.json"]) {
+    for (const file of ["plugin/.claude-plugin/plugin.json", "gemini-extension.json"]) {
       expect(read(file).mcpServers["4da"], file).toEqual({ command: "npx", args: ARGS });
     }
   });

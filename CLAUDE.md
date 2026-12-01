@@ -36,7 +36,7 @@ pnpm run inspect                 # MCP Inspector
   this package is Apache-2.0.
 - **No tool counts in static listing text** (npm description, server.json, directory copy):
   every count written there went stale.
-- **Five manifests carry the version** (package.json, server.json x2, .claude-plugin/plugin.json
+- **Five manifests carry the version** (package.json, server.json x2, plugin/.claude-plugin/plugin.json
   incl. the npx pin, .claude-plugin/marketplace.json, gemini-extension.json).
   `manifest-versions.test.ts` holds them together; `scripts/release.mjs` bumps them together.
 - **A new tool** needs an `inputSchema` on its `xxxTool`, a registry entry with `definition:`,

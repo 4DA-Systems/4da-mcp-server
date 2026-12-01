@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
- * The plugin hook as a guard (hooks/manifest-edit.mjs, PreToolUse): before an edit or an install
+ * The plugin hook as a guard (plugin/hooks/manifest-edit.mjs, PreToolUse): before an edit or an install
  * command writes a dependency version, it reads the check ledger dependency_check writes in the
  * data folder, and denies a version that has no recent verdict or whose verdict is avoid, naming
  * the call to make. Run the way Claude Code runs it: a separate Node process, the payload on stdin,
@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { dataDir, installsIn, poetryToPep440, simpleCommands } from "../../hooks/manifest-edit.mjs";
+import { dataDir, installsIn, poetryToPep440, simpleCommands } from "../../plugin/hooks/manifest-edit.mjs";
 import { LEDGER_FILE, recordVerdicts, type LedgerEntry } from "../check-ledger.js";
 import { serverDataDir, type FourDADatabase } from "../db.js";
 import { LiveIntelligence } from "../live/index.js";
@@ -29,7 +29,7 @@ import { emptyNet, npmDoc, onlineForTests, stubNet } from "./helpers/a1119-check
 import "./helpers/a1125-manager-stubs.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
-const HOOK = join(root, "hooks", "manifest-edit.mjs");
+const HOOK = join(root, "plugin", "hooks", "manifest-edit.mjs");
 const HOUR = 3_600_000;
 
 let home: string;
@@ -101,7 +101,7 @@ function lodashEdit(to: string, from = "4.17.21") {
 }
 
 describe("registration", () => {
-  const hooks = JSON.parse(readFileSync(join(root, "hooks", "hooks.json"), "utf8")) as { hooks: Record<string, Array<{ matcher: string; hooks: Array<Record<string, unknown>> }>> };
+  const hooks = JSON.parse(readFileSync(join(root, "plugin", "hooks", "hooks.json"), "utf8")) as { hooks: Record<string, Array<{ matcher: string; hooks: Array<Record<string, unknown>> }>> };
 
   it("runs before Edit, MultiEdit, Write, NotebookEdit, Bash and PowerShell, and a hook that cannot run never blocks", () => {
     const [entry] = hooks.hooks.PreToolUse;

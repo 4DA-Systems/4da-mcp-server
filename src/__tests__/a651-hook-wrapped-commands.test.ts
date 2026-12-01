@@ -10,7 +10,7 @@
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { installsIn } from "../../hooks/manifest-edit.mjs";
+import { installsIn } from "../../plugin/hooks/manifest-edit.mjs";
 import { sandbox, type Sandbox } from "./helpers/a1123-hookfix-run.js";
 
 let s: Sandbox;

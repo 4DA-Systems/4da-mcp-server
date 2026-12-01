@@ -18,7 +18,7 @@ import { sandbox } from "./helpers/a1123-hookfix-run.js";
 // The hook's PATH lookups see a stub for each manager and runner word, whatever the machine (Windows).
 import "./helpers/a1125-manager-stubs.js";
 
-const HOOK = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "hooks", "manifest-edit.mjs");
+const HOOK = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "plugin", "hooks", "manifest-edit.mjs");
 const bash = (command: string) => ({ session_id: "s", cwd: tmpdir(), hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command } });
 
 describe("a ledger that keeps changing while it is read holds the call", () => {

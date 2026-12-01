@@ -11,7 +11,7 @@
 
 import { describe, expect, it } from "vitest";
 
-import { installsIn, simpleCommands } from "../../hooks/manifest-edit.mjs";
+import { installsIn, simpleCommands } from "../../plugin/hooks/manifest-edit.mjs";
 
 const names = (command: string) => installsIn(command, "powershell").map((r) => `${r.name}@${r.spec}`);
 

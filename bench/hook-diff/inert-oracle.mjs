@@ -594,7 +594,7 @@ if (process.argv[1]?.endsWith("inert-oracle.mjs")) {
   const jobs = Number(arg("jobs", "6"));
   const only = arg("only", "all");
   MATCH = arg("match", null);
-  const hook = await import("../../hooks/manifest-edit.mjs");
+  const hook = await import("../../plugin/hooks/manifest-edit.mjs");
   const inert = [...hook.INERT_MANIFEST_KEYS["pyproject.toml"]];
   const prior = existsSync(FIXTURE) ? JSON.parse(readFileSync(FIXTURE, "utf8")) : { rows: [] };
   const keep = prior.rows.filter((r) => only !== "all" && !((only === "py" ? r.file === "pyproject.toml" : only === "cargo" ? r.file === "Cargo.toml" : r.file === "package.json") && (MATCH === null || String(r.key).includes(MATCH))));

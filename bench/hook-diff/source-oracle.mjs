@@ -30,7 +30,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const HOOK = join(HERE, "..", "..", "hooks", "manifest-edit.mjs");
+const HOOK = join(HERE, "..", "..", "plugin", "hooks", "manifest-edit.mjs");
 const FIXTURE = join(HERE, "..", "..", "src", "__tests__", "fixtures", "a1125-w2-hook-round41-source-oracle.json");
 
 /** The pinned releases (the newest of each on PyPI on 2026-11-30, and the old ones a row needs). */

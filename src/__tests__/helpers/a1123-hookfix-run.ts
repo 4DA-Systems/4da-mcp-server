@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
- * Runs the plugin hook (hooks/manifest-edit.mjs) the way Claude Code runs it, for the manifest
+ * Runs the plugin hook (plugin/hooks/manifest-edit.mjs) the way Claude Code runs it, for the manifest
  * tests: a temporary data folder with a started ledger (so the hook can deny), a temporary project,
  * the payload on stdin, the decision read from stdout.
  */
@@ -15,7 +15,7 @@ import { expect } from "vitest";
 // The hook's PATH lookups see a stub for each manager and runner word, whatever the machine (Windows).
 import "./a1125-manager-stubs.js";
 
-const HOOK = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "hooks", "manifest-edit.mjs");
+const HOOK = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "plugin", "hooks", "manifest-edit.mjs");
 
 export interface HookRun {
   /** "deny", "allow" (no output) or "advise" (PostToolUse context). */

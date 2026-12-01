@@ -32,7 +32,7 @@ const PACKAGE = "@4da/mcp-server";
 export const VERSION_FILES = [
   "package.json",
   "server.json",
-  ".claude-plugin/plugin.json",
+  "plugin/.claude-plugin/plugin.json",
   ".claude-plugin/marketplace.json",
   "gemini-extension.json",
   "README.md",
@@ -66,7 +66,7 @@ export function bumpVersionFiles(files, current, next) {
     server.version = next;
     server.packages[0].version = next;
   });
-  edit(".claude-plugin/plugin.json", (plugin) => {
+  edit("plugin/.claude-plugin/plugin.json", (plugin) => {
     plugin.version = next;
     plugin.mcpServers["4da"].args = pinArgs(plugin.mcpServers["4da"].args, next);
   });

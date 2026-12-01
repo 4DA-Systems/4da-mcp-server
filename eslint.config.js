@@ -4,7 +4,7 @@
  * (a lost promise rejection, `==` coercion, an unreachable branch, dead code), never taste.
  *
  * Scope: src/**\/*.ts (type-aware, through tsconfig.test.json so the tests are read with their
- * types), hooks/*.mjs and scripts/*.mjs. Everything else is ignored.
+ * types), plugin/hooks/*.mjs and scripts/*.mjs. Everything else is ignored.
  *
  * TypeScript 7 has no compiler API yet, so typescript-eslint reads TypeScript 6's: package.json
  * aliases `typescript` to @typescript/typescript6 (what typescript-eslint imports) and
@@ -31,14 +31,14 @@ const unusedVars = {
 
 export default defineConfig(
   {
-    ignores: ["**/*", "!src/", "!src/**/", "!src/**/*.ts", "!hooks/", "!hooks/*.mjs", "!scripts/", "!scripts/*.mjs"],
+    ignores: ["**/*", "!src/", "!src/**/", "!src/**/*.ts", "!plugin/", "!plugin/hooks/", "!plugin/hooks/*.mjs", "!scripts/", "!scripts/*.mjs"],
   },
   {
     // A disable comment must suppress a real finding of an enabled rule.
     linterOptions: { reportUnusedDisableDirectives: "error" },
   },
   {
-    files: ["src/**/*.ts", "hooks/*.mjs", "scripts/*.mjs"],
+    files: ["src/**/*.ts", "plugin/hooks/*.mjs", "scripts/*.mjs"],
     rules: {
       // `x == null` (null or undefined) is the one deliberate loose comparison.
       eqeqeq: ["error", "always", { null: "ignore" }],

@@ -20,7 +20,7 @@ import { SWEEP_KINDS, SWEEP_LEDGER, SWEEP_RECORD_KINDS, sweepBases, sweepCases, 
 import { runSweep } from "../../bench/hook-diff/unknown-sweep.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const SOURCE = readFileSync(join(HERE, "..", "..", "hooks", "manifest-edit.mjs"), "utf8");
+const SOURCE = readFileSync(join(HERE, "..", "..", "plugin", "hooks", "manifest-edit.mjs"), "utf8");
 /** The audit table: the notes section the contract names. */
 const AUDIT = (() => {
   const start = SOURCE.indexOf(" * WHERE AN UNKNOWN THING GOES AHEAD, AND WHY (round 39)");

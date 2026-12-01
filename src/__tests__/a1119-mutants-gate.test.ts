@@ -44,11 +44,11 @@ function fixture(list: object[]): string {
   put(root, "scripts/mutation/mutations.mjs", `${SPDX}export const mutations = ${JSON.stringify(list)};\n`);
   put(root, "src/a.ts", SOURCE);
   put(root, "src/__tests__/a.test.ts", `${SPDX}// reads process.env.${CORPUS_ENV}\n`);
-  mkdirSync(join(root, "hooks"));
+  mkdirSync(join(root, "plugin", "hooks"), { recursive: true });
   mkdirSync(join(root, "bench"));
   put(root, "README.md", "fixture\n");
   put(root, "server.json", "{}\n");
-  put(root, ".claude-plugin/plugin.json", "{}\n");
+  put(root, "plugin/.claude-plugin/plugin.json", "{}\n");
   put(root, "package.json", `${JSON.stringify({ name: "fixture", packageManager: "pnpm@10.0.0" })}\n`);
   put(root, "pnpm-workspace.yaml", 'overrides:\n  example: "1.0.0"\n');
   put(

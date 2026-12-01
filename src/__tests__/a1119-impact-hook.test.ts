@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
- * The plugin's PostToolUse hook (hooks/manifest-edit.mjs) reads an edit and tells the agent which
+ * The plugin's PostToolUse hook (plugin/hooks/manifest-edit.mjs) reads an edit and tells the agent which
  * dependency versions changed. Its words reach the agent, and the names and versions in them
  * come from the edit's own text, so:
  * - only a shaped name and the version-specifier part of a value are repeated (text placed after
@@ -21,7 +21,7 @@ import { afterEach, describe, expect, it } from "vitest";
 // The hook's PATH lookups see a stub for each manager and runner word, whatever the machine (Windows).
 import "./helpers/a1125-manager-stubs.js";
 
-const HOOK = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "hooks", "manifest-edit.mjs");
+const HOOK = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "plugin", "hooks", "manifest-edit.mjs");
 
 /** The advice after an edit (PostToolUse, FOURDA_GUARD=advise). */
 function run(payload: Record<string, unknown>): { status: number | null; stdout: string } {

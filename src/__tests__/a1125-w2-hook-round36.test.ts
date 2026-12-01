@@ -14,12 +14,12 @@ import { fileURLToPath } from "node:url";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import * as hook from "../../hooks/manifest-edit.mjs";
+import * as hook from "../../plugin/hooks/manifest-edit.mjs";
 import { sandbox, type Sandbox } from "./helpers/a1123-hookfix-run.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, "..", "..");
-const SOURCE = readFileSync(join(ROOT, "hooks", "manifest-edit.mjs"), "utf8");
+const SOURCE = readFileSync(join(ROOT, "plugin", "hooks", "manifest-edit.mjs"), "utf8");
 const README = readFileSync(join(ROOT, "README.md"), "utf8");
 const mod = hook as unknown as Record<string, unknown>;
 const PROMISED = mod.PROMISED_MANIFESTS as readonly string[];

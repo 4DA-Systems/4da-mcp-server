@@ -10,7 +10,7 @@ import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { CONFIG_SOURCE_OPTIONS, INDEX_TABLE_KEYS, MANAGER_GLOBAL_OPTIONS, RUNNER_OPTIONS, installsIn } from "../../hooks/manifest-edit.mjs";
+import { CONFIG_SOURCE_OPTIONS, INDEX_TABLE_KEYS, MANAGER_GLOBAL_OPTIONS, RUNNER_OPTIONS, installsIn } from "../../plugin/hooks/manifest-edit.mjs";
 import { sandbox, type Sandbox } from "./helpers/a1123-hookfix-run.js";
 
 let s: Sandbox;

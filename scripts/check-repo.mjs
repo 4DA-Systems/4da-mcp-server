@@ -63,7 +63,7 @@ function walk(dir, keep) {
 const sources = [
   ...walk(join(root, "src"), (p) => /\.(ts|mts|js|mjs)$/.test(p)),
   ...walk(join(root, "scripts"), (p) => /\.(mjs|cjs|js)$/.test(p)),
-  ...walk(join(root, "hooks"), (p) => /\.(mjs|cjs|js)$/.test(p)),
+  ...walk(join(root, "plugin", "hooks"), (p) => /\.(mjs|cjs|js)$/.test(p)),
   // bench/*/tasks and runs are generated task projects and run copies, never committed.
   ...walk(join(root, "bench"), (p) => /\.(mjs|cjs|js)$/.test(p) && !/[\\/](tasks|runs)[\\/]/.test(p)),
 ];
@@ -99,7 +99,7 @@ const RETIRED = [
 const shipped = [
   join(root, "README.md"),
   join(root, "server.json"),
-  join(root, ".claude-plugin", "plugin.json"),
+  join(root, "plugin", ".claude-plugin", "plugin.json"),
   join(root, "package.json"),
   ...walk(join(root, "src"), (p) => /\.ts$/.test(p) && !p.replaceAll("\\", "/").includes("/__tests__/")),
 ];

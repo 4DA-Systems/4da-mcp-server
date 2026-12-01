@@ -14,7 +14,7 @@
  *   node bench/hook-diff/json-diff.mjs --seed 38 --count 5000
  */
 
-import { npmView } from "../../hooks/manifest-edit.mjs";
+import { npmView } from "../../plugin/hooks/manifest-edit.mjs";
 import { rng } from "./rng.mjs";
 
 const SECTIONS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"];

@@ -1,5 +1,10 @@
 # Changelog
 
+## 6.6.1 — unreleased
+
+- The Claude Code plugin lives in a folder of its own (`plugin/`: its manifest and the hook), and the marketplace entry points at it. With the repository root as the plugin, every `claude plugin install 4da@4da` copied the whole repository into Claude Code's plugin cache (1,369 files, 25.6 MB) and Claude Code 2.1.333 printed "The packages it lists were not installed, because it uses a yarn or pnpm lockfile, which plugin installs do not support. If it needs those packages, parts of it may not work". The plugin needs no packages, and its files are unchanged byte for byte. A plugin installed before this keeps working as it is. This takes effect for new installs when it reaches the default branch; it needs no npm release.
+- README, Install: run the pinned line once in a terminal before adding it to a client, and how to recover when a client ended the first download part-way. A first `npx` start that is ended while npm unpacks (a client's start-up timeout, or quitting the editor) leaves a half-unpacked copy in npm's `_npx` cache, and every later start of the same line then fails at once with a Node or shell error; the server never runs, so it cannot report it.
+
 ## 6.6.0 — 2026-11-29
 
 ### Behaviour changes to know before upgrading

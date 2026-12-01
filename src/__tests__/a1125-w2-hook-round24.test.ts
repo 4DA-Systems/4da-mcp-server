@@ -17,7 +17,7 @@ import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import * as hook from "../../hooks/manifest-edit.mjs";
+import * as hook from "../../plugin/hooks/manifest-edit.mjs";
 import { sandbox, type Sandbox } from "./helpers/a1123-hookfix-run.js";
 // The hook's PATH lookups see a stub for each manager and runner word, whatever the machine (Windows).
 import "./helpers/a1125-manager-stubs.js";
@@ -242,7 +242,7 @@ describe("Z5: every piece of call text in a denial goes through callData", () =>
 describe("Z7: an unparseable payload's event is searched in all of it", () => {
   it("PostToolUse after 64 KB: no decision", () => {
     const text = `{"session_id":"s","cwd":"x","pad":"${"p".repeat(70_000)}","hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"npm i lod`;
-    const out = spawnSync(process.execPath, [join(import.meta.dirname, "..", "..", "hooks", "manifest-edit.mjs")], { input: text, encoding: "utf8", env: { ...process.env, FOURDA_MCP_HOME: s.home, FOURDA_GUARD: "" } }).stdout;
+    const out = spawnSync(process.execPath, [join(import.meta.dirname, "..", "..", "plugin", "hooks", "manifest-edit.mjs")], { input: text, encoding: "utf8", env: { ...process.env, FOURDA_MCP_HOME: s.home, FOURDA_GUARD: "" } }).stdout;
     expect(out).toBe("");
   });
 });

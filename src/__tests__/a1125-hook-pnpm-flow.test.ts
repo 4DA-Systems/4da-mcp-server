@@ -23,7 +23,7 @@ import { fileURLToPath } from "node:url";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { pnpmUnplainLine } from "../../hooks/manifest-edit.mjs";
+import { pnpmUnplainLine } from "../../plugin/hooks/manifest-edit.mjs";
 import { sandbox, type Sandbox } from "./helpers/a1123-hookfix-run.js";
 import { answerDenial, timed, timedWithin } from "./helpers/a1125-hook-run.js";
 

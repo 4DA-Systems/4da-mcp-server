@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
- * The plugin hook's advice after an edit (hooks/manifest-edit.mjs, PostToolUse with
+ * The plugin hook's advice after an edit (plugin/hooks/manifest-edit.mjs, PostToolUse with
  * FOURDA_GUARD=advise), exercised the way Claude Code runs it: a separate Node process reading the
  * edit on stdin. It must speak only when a manifest edit changes a dependency version, and must
  * never fail or delay an edit it does not understand. The default PreToolUse guard is covered in
@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 // The hook's PATH lookups see a stub for each manager and runner word, whatever the machine (Windows).
 import "./helpers/a1125-manager-stubs.js";
 
-const HOOK = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "hooks", "manifest-edit.mjs");
+const HOOK = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "plugin", "hooks", "manifest-edit.mjs");
 
 function run(payload: unknown): { status: number | null; stdout: string } {
   const event = payload && typeof payload === "object" && Object.keys(payload).length > 0 ? { hook_event_name: "PostToolUse", ...payload } : payload;

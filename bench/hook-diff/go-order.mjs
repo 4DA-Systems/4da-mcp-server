@@ -15,7 +15,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { goVersionCompare } from "../../hooks/manifest-edit.mjs";
+import { goVersionCompare } from "../../plugin/hooks/manifest-edit.mjs";
 import { rng } from "./rng.mjs";
 
 /** `count` pairs of go version texts (without the `go` prefix) from `seed`. */
