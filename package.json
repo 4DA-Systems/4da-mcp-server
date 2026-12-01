@@ -33,7 +33,8 @@
     "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json",
     "lint": "eslint .",
     "contract": "node scripts/app-schema-contract.mjs",
-    "contract:sync": "node scripts/sync-app-schema.mjs"
+    "contract:sync": "node scripts/sync-app-schema.mjs",
+    "contract:select": "node scripts/contract-selection.mjs write"
   },
   "keywords": [
     "mcp",

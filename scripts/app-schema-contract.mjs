@@ -8,10 +8,15 @@
  * `src-tauri/contract/app-schema.sql`; `contract/app-schema.sql` here is a copy.
  *
  * What it does:
- *   1. Runs the whole test suite with statement recording on
- *      (FOURDA_SQL_CORPUS, see src/test-setup.ts). The suite includes
+ *   1. Runs the test files that reach server SQL with statement recording on
+ *      (FOURDA_SQL_CORPUS, see src/test-setup.ts): those listed in
+ *      contract/sql-tests.json and every one that reads FOURDA_APP_SCHEMA
+ *      (scripts/contract-selection.mjs). They include
  *      app-schema-contract.test.ts, which calls every tool against the app
- *      schema; the other suites reach code paths that need specific data.
+ *      schema; the others reach code paths that need specific data. CI
+ *      checks on every run that these files record exactly what the whole
+ *      suite records; `--full` records the whole suite instead (and runs that
+ *      check too).
  *   2. Loads the app schema into an empty database, applies the DDL this
  *      server runs on its OWN files (live_cache in cache.db, the embedding
  *      columns of its standalone store; it never creates or alters anything in
@@ -24,10 +29,13 @@
  *      reached, and fails below a floor so coverage cannot quietly erode.
  *
  * Usage:
- *   node scripts/app-schema-contract.mjs [--schema <app-schema.sql>] [--corpus <dir>] [--min-coverage 0.8]
- *     --schema  the schema to check against (default contract/app-schema.sql;
- *               the app's CI passes its own, freshly generated file)
- *     --corpus  reuse a recorded corpus instead of running the suite
+ *   node scripts/app-schema-contract.mjs [--schema <app-schema.sql>] [--full] [--corpus <dir>] [--keep-corpus <dir>] [--min-coverage 0.8]
+ *     --schema       the schema to check against (default contract/app-schema.sql;
+ *                    the app's CI passes its own, freshly generated file)
+ *     --full         record the whole suite, not only the selected files, and
+ *                    also check that the selection records the same entries
+ *     --corpus       reuse a recorded corpus instead of running the tests
+ *     --keep-corpus  record into this directory and leave it there
  */
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, existsSync, statSync } from "node:fs";
@@ -36,6 +44,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
 import { loadAppSchema, SCHEMA_ERROR } from "./app-schema-loader.mjs";
+import { missingTests, readCorpus, selectedTests, selectionFindings, SELECTION_FILE } from "./contract-selection.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -66,14 +75,29 @@ if (!existsSync(schemaPath)) {
 }
 
 // --- 1. Record --------------------------------------------------------------
+const full = process.argv.includes("--full");
 let corpusDir = arg("corpus", null);
 let ownCorpus = false;
 if (!corpusDir) {
-  corpusDir = mkdtempSync(join(tmpdir(), "4da-sql-corpus-"));
-  ownCorpus = true;
+  const keep = arg("keep-corpus", null);
+  corpusDir = keep ? resolve(keep) : mkdtempSync(join(tmpdir(), "4da-sql-corpus-"));
+  ownCorpus = !keep;
   const vitest = join(root, "node_modules", "vitest", "vitest.mjs");
-  console.log(`Recording the suite's SQL (vitest run) against ${relative(root, schemaPath) || schemaPath} ...`);
-  const run = spawnSync(process.execPath, [vitest, "run", "--reporter=dot"], {
+  const files = [];
+  if (!full) {
+    const selected = selectedTests();
+    const missing = missingTests(selected);
+    if (missing.length) {
+      console.error(`app-schema contract: ${SELECTION_FILE} names test files that do not exist: ${missing.join(", ")}`);
+      console.error("Regenerate it with `pnpm run contract:select`.");
+      process.exit(1);
+    }
+    files.push(...selected);
+  }
+  const what = full ? "the suite's SQL (vitest run)" : `the SQL of ${files.length} test files (vitest run, ${SELECTION_FILE})`;
+  console.log(`Recording ${what} against ${relative(root, schemaPath) || schemaPath} ...`);
+  // No coverage and no watch: this run only records statements.
+  const run = spawnSync(process.execPath, [vitest, "run", "--reporter=dot", "--coverage.enabled=false", ...files], {
     cwd: root,
     stdio: "inherit",
     env: { ...process.env, FOURDA_SQL_CORPUS: corpusDir, FOURDA_APP_SCHEMA: schemaPath },
@@ -84,14 +108,7 @@ if (!corpusDir) {
   }
 }
 
-const recorded = readdirSync(corpusDir)
-  .filter((f) => f.endsWith(".jsonl"))
-  .flatMap((f) =>
-    readFileSync(join(corpusDir, f), "utf8")
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => JSON.parse(line)),
-  );
+const recorded = readCorpus(corpusDir);
 const entries = recorded.filter((e) => !STANDALONE_ONLY.has(e.fn));
 if (ownCorpus) rmSync(corpusDir, { recursive: true, force: true });
 if (entries.length === 0) {
@@ -114,6 +131,10 @@ const db = new Database(":memory:");
 const { schemaVersion } = loadAppSchema(db, readFileSync(schemaPath, "utf8"));
 
 const failures = [];
+// A whole-suite corpus also shows whether the selection records the same entries.
+if (full) {
+  for (const f of selectionFindings(recorded, selectedTests())) failures.push({ kind: "selection", where: SELECTION_FILE, error: f });
+}
 const where = (e) => `${e.file}:${e.line} (${e.fn})`;
 
 // The DDL the server runs on its own files is applied first, because the
@@ -221,6 +242,11 @@ if (failures.length) {
   console.error(`\n${failures.length} contract failure(s):`);
   for (const f of failures) {
     console.error(`  [${f.kind}] ${f.where}\n    ${f.error}${f.sql ? `\n    ${f.sql.slice(0, 400)}` : ""}`);
+  }
+  if (failures.some((f) => f.kind === "selection")) {
+    console.error(
+      `\n[selection]: the default run, which records only the files in ${SELECTION_FILE}, would miss those entries. Add a test file that records them, or run \`pnpm run contract:select\`.`,
+    );
   }
   console.error(
     "\nThe server and the desktop app disagree about the database. Either the server must follow the app's schema change, or the app change must keep what the server reads. See contract/README.md.",
