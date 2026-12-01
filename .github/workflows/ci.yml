@@ -108,6 +108,12 @@ jobs:
       - name: Lint
         run: pnpm run lint
 
+      # The G7 harness (bench/g7, not shipped): agent adapters, and the runner and scorer end to end with a fake
+      # agent against the pinned truth. Offline, no model, a few seconds.
+      - name: G7 harness tests (agent adapters, runner + scorer)
+        working-directory: bench/g7
+        run: npm ci --ignore-scripts && npm test
+
       # npm retired the audit endpoint pnpm <= 10 uses (HTTP 410, 2026-07-14);
       # pnpm 11 speaks the bulk advisory endpoint. It reads the overrides from
       # pnpm-workspace.yaml (it ignores package.json's `pnpm` field, issue #9).
