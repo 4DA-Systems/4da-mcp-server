@@ -56,6 +56,12 @@ function fixture(list: object[]): string {
     ".github/workflows/ci.yml",
     [
       "jobs:",
+      "  test:",
+      "    steps:",
+      "      - run: pnpm test",
+      "        env:",
+      "          FOURDA_SQL_CORPUS: corpus",
+      "      - run: node scripts/contract-selection.mjs check corpus",
       "  conformance:",
       "    steps:",
       "      - run: pnpm exec vitest run src/__tests__/a.test.ts",
@@ -63,7 +69,7 @@ function fixture(list: object[]): string {
       '          FOURDA_REQUIRE_CONFORMANCE: "1"',
       "      - run: node scripts/ci-gates.mjs tests-ran report.json",
       "  nightly-report:",
-      "    needs: [conformance]",
+      "    needs: [test, conformance]",
       "",
     ].join("\n"),
   );
