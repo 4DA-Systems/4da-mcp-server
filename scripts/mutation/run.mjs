@@ -3,7 +3,7 @@
  * Mutation check: does the test suite notice when the code it guards is wrong?
  *
  *   node scripts/mutation/run.mjs --check             every mutant still applies (nothing is changed)
- *   node scripts/mutation/run.mjs [--only ID,ID] [--out DIR] [--stage-timeout-ms N]
+ *   node scripts/mutation/run.mjs [--only ID,ID] [--out DIR] [--stage-timeout-ms N] [--baseline-timeout-ms N]
  *
  * Every mutant in mutations.mjs is validated before anything is changed: its `find` text must
  * occur exactly once in its file (or at its `nth` occurrence) and its `tests` must exist, or the
@@ -13,6 +13,13 @@
  * and only when those all pass the full suite. Any failing test kills it. The file is restored
  * from memory after every mutant and compared byte for byte; dist/ is rebuilt from pristine
  * source at the end.
+ *
+ * Time limits: the baseline suite has --baseline-timeout-ms (60 minutes), and a baseline that
+ * runs out of it is said as that. A mutant's build and its `tests` have --stage-timeout-ms
+ * (15 minutes); its full-suite stage has three times what the baseline took, never less than the
+ * stage timeout. A stage that runs out of time counts as killed (a mutant can loop forever), so a
+ * limit near the suite's own duration would end the stage early and count a surviving mutant as
+ * killed: the limit follows the suite as it grows.
  *
  * Writes results.jsonl, summary.md and survivors.txt to --out (default: a folder under the OS
  * temp directory). Exit 0 when every mutant was killed or is listed `equivalent`; 1 when one
@@ -32,10 +39,11 @@ import { applied, failures, locate, validate } from "./lib.mjs";
 import { mutations } from "./mutations.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
-const USAGE = "usage: node scripts/mutation/run.mjs [--check] [--only ID,ID] [--out DIR] [--stage-timeout-ms N]";
+const USAGE = "usage: node scripts/mutation/run.mjs [--check] [--only ID,ID] [--out DIR] [--stage-timeout-ms N] [--baseline-timeout-ms N]";
+const minutes = (ms) => `${Math.round(ms / 60_000)} min`;
 
 function parseArgs(argv) {
-  const opts = { check: false, only: null, out: null, stageTimeoutMs: 15 * 60_000 };
+  const opts = { check: false, only: null, out: null, stageTimeoutMs: 15 * 60_000, baselineTimeoutMs: 60 * 60_000 };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const value = () => {
@@ -46,10 +54,12 @@ function parseArgs(argv) {
     else if (a === "--only") opts.only = value().split(",").map((s) => s.trim()).filter(Boolean);
     else if (a === "--out") opts.out = resolve(value());
     else if (a === "--stage-timeout-ms") opts.stageTimeoutMs = Number(value());
+    else if (a === "--baseline-timeout-ms") opts.baselineTimeoutMs = Number(value());
     else if (a === "--help" || a === "-h") { console.log(USAGE); process.exit(0); }
     else fail(`unknown argument ${a}\n${USAGE}`, 2);
   }
   if (!Number.isFinite(opts.stageTimeoutMs) || opts.stageTimeoutMs <= 0) fail("--stage-timeout-ms must be a positive number", 2);
+  if (!Number.isFinite(opts.baselineTimeoutMs) || opts.baselineTimeoutMs <= 0) fail("--baseline-timeout-ms must be a positive number", 2);
   return opts;
 }
 
@@ -112,9 +122,15 @@ console.log(`mutation: ${selected.length} of ${mutations.length} mutants at ${he
 // The baseline: a suite that already fails would kill every mutant.
 const baseBuild = sh("pnpm run build", { timeout: opts.stageTimeoutMs });
 if (baseBuild.status !== 0) fail(`the pristine source does not build:\n${baseBuild.tail}`, 2);
-const baseline = testStage([], out, "baseline", opts.stageTimeoutMs);
-if (!baseline.passed) fail(`the full suite fails on pristine source, so no mutant can be judged:\n  ${(baseline.report?.failed ?? [baseline.tail]).slice(0, 20).join("\n  ")}`, 2);
-console.log(`baseline: build ok, ${baseline.report?.passed} of ${baseline.report?.total} tests pass (${Math.round(baseline.ms / 1000)} s)`);
+const baseline = testStage([], out, "baseline", opts.baselineTimeoutMs);
+if (baseline.timedOut) fail(`the full suite did not finish on pristine source within ${minutes(opts.baselineTimeoutMs)} (--baseline-timeout-ms), so no mutant can be judged`, 2);
+if (!baseline.passed) {
+  const why = baseline.report?.failed?.length ? baseline.report.failed.slice(0, 20) : [baseline.tail || "vitest exited with an error and reported no failed test"];
+  fail(`the full suite fails on pristine source, so no mutant can be judged:\n  ${why.join("\n  ")}`, 2);
+}
+// A mutant's full-suite stage may take three times what the suite took unmutated: see "Time limits" above.
+const fullTimeoutMs = Math.max(opts.stageTimeoutMs, baseline.ms * 3);
+console.log(`baseline: build ok, ${baseline.report?.passed} of ${baseline.report?.total} tests pass (${Math.round(baseline.ms / 1000)} s); a mutant's full-suite stage may take ${minutes(fullTimeoutMs)}`);
 
 let current = null; // { path, text } of the file now mutated
 const restore = () => {
@@ -139,7 +155,7 @@ selected.forEach((m, index) => {
     } else {
       const stages = [];
       if (m.tests?.length) stages.push(["likely", testStage(m.tests, out, `${m.id}-likely`, opts.stageTimeoutMs)]);
-      if (stages.every(([, s]) => s.passed)) stages.push(["full", testStage([], out, `${m.id}-full`, opts.stageTimeoutMs)]);
+      if (stages.every(([, s]) => s.passed)) stages.push(["full", testStage([], out, `${m.id}-full`, fullTimeoutMs)]);
       const killer = stages.find(([, s]) => !s.passed);
       rec.stages = stages.map(([name, s]) => ({ name, passed: s.passed, timedOut: s.timedOut, ms: s.ms, failed: s.report?.failed.slice(0, 10) ?? null, tail: s.passed || s.report?.failed.length ? undefined : s.tail }));
       if (killer) {
