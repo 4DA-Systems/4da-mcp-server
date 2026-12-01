@@ -30,6 +30,9 @@ jobs:
         include:
           - { os: ubuntu-latest, node: "22" }
           - { os: ubuntu-latest, node: "24" }
+          # The Active LTS line since 2026-10. Until this leg, Node 26 was only checked by hand
+          # (start-up, the handshake and a scan on Windows, Debian and Alpine: assessment 2026-12-01).
+          - { os: ubuntu-latest, node: "26" }
           - { os: windows-latest, node: "22" }
           - { os: macos-latest, node: "22" }
           # The last Node without node:sqlite: the server falls back to
