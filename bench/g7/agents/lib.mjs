@@ -47,7 +47,7 @@ export function npmShimEntry(cmdPath) {
   try { txt = fs.readFileSync(cmdPath, "utf8"); } catch { return null; }
   const m = txt.match(/"%~?dp0%?\\([^"]+\.(?:c|m)?js)"/i);
   if (!m) return null;
-  const entry = path.join(path.dirname(cmdPath), m[1]);
+  const entry = path.join(path.dirname(cmdPath), ...m[1].split("\\"));
   return fs.existsSync(entry) ? entry : null;
 }
 
