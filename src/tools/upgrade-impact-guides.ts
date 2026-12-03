@@ -32,6 +32,8 @@ export interface GuideContext {
   /** Member and function names used in this project's files that import the package. */
   projectNames: ReadonlySet<string>;
   format: "concise" | "detailed";
+  /** The package, so a guide titled with its name and a major ("PyMongo 4 Migration Guide") is read as one about these versions. */
+  pkg?: string;
 }
 
 export interface GuideSectionOut {
@@ -49,6 +51,9 @@ export interface ShapedGuide {
   ref_note?: string;
   /** The version line its path names, when it names one this upgrade crosses or starts from. */
   names_version?: string;
+  /** "versions": about moving between versions of this package; "general": general upgrade advice, not about these versions. */
+  kind: "versions" | "general";
+  kind_note?: string;
   headings: string[];
   headings_total: number;
   sections: GuideSectionOut[];
@@ -58,8 +63,8 @@ export interface ShapedGuide {
 }
 
 const LIMITS = {
-  concise: { guides: 2, sections: 8, chars: 550, totalChars: 4_500, headings: 30 },
-  detailed: { guides: 4, sections: 40, chars: 1_600, totalChars: 48_000, headings: 150 },
+  concise: { guides: 2, sections: 8, chars: 550, totalChars: 4_500, headings: 200, mustWin: 16, minChars: 220 },
+  detailed: { guides: 4, sections: 40, chars: 1_600, totalChars: 48_000, headings: 200, mustWin: 40, minChars: 400 },
 } as const;
 const HEADING_MAX = 100;
 /** Words too common to say a section is about this project's code. */
@@ -88,6 +93,12 @@ export function namesUsedIn(source: string, into: Set<string>, cap = 20_000): vo
     if (into.size >= cap) return;
     into.add(m[1] ?? m[2]);
   }
+  // A package qualifier the code reads names from (Go `primitive.ObjectID`): kept as "primitive.", matched
+  // only against guide headings ("Primitive Package"), since the package's own name is in every section.
+  for (const m of source.matchAll(/(?<![\w.])([a-z][a-z0-9_]{3,40})\.[A-Za-z_]/g)) {
+    if (into.size >= cap) return;
+    into.add(`${m[1]}.`);
+  }
 }
 
 /** Member and function names used in the project's files that import the package (your_code.files, at most 50, 1 MB each). Read locally. */
@@ -112,6 +123,7 @@ export async function projectNamesUsed(root: string | null, files: ReadonlyArray
 }
 
 interface Scored {
+  telling?: boolean;
   index: number;
   section: DocSection;
   score: number;
@@ -153,6 +165,39 @@ function excerpt(prose: string, matched: string[], max: number): string {
     gap = false;
   }
   return sanitizeThirdParty(text, max);
+}
+
+/** Words that say a document is about upgrading this package, as opposed to a feature named "migration". */
+const UPGRADE_WORDS = /upgrad|what'?s[-_ ]?new|whatsnew|breaking[-_ ]?changes?|release[-_ ]?notes|changelog|migrat\w*[-_ ](?:to|from|guide)|migration[-_ ]guide|migrating\b/i;
+
+/**
+ * Whether a document found by its path is a guide to this upgrade. Its path names a crossed (or the
+ * installed) version, or its title does: "versions". Its name or title speaks of upgrading without
+ * a version (Django's `howto/upgrade-version.txt`): "general" advice, said as such. A document
+ * that only has "migration" in its name documents a feature (Django's `topics/migrations.txt`,
+ * `ref/migration-operations.txt` are database migrations): null, never offered as an upgrade guide.
+ */
+export function guideKind(path: string, sections: DocSection[], rank: 1 | 2 | 3, span: UpgradeSpan, pkg?: string): "versions" | "general" | null {
+  if (rank < 3) return "versions";
+  // The package's own name and a major ("PyMongo 4 Migration Guide", `migrate-to-pymongo4.rst`).
+  const word = (pkg ?? "").split("/").filter((s) => !/^v\d+$/.test(s)).pop()?.toLowerCase().replace(/[^a-z0-9]+/g, "[-_ ]?") ?? "";
+  if (word.length >= 3) {
+    const named = new RegExp(`${word}[-_ ]?v?(\\d{1,3})(?![\\d])`, "i");
+    for (const text of [path.split("/").pop() ?? "", ...sections.filter((s) => s.heading).slice(0, 3).map((s) => s.heading)]) {
+      const m = named.exec(text);
+      if (m && lineRelation({ major: Number(m[1]), minor: null }, span) !== "other") return "versions";
+    }
+  }
+  const top = sections.reduce((n, s) => (s.heading && s.level < n ? s.level : n), 99);
+  const title = sections.find((s) => s.heading && s.level === top)?.heading ?? "";
+  // A title or any heading naming a crossed version ("Migrating to Vitest 4.0") makes it a guide to these versions.
+  if (sections.some((s) => s.heading && textRelation(s.heading, span) === "crossed") || textRelation(title, span) === "from") return "versions";
+  const stem = (path.split("/").pop() ?? path).replace(/\.\w+$/, "");
+  const dirs = path.split("/").slice(0, -1);
+  // A root (or docs/) MIGRATION.md / UPGRADING.md is the project's upgrade notes; `topics/migrations.txt` is a feature.
+  const rootLevel = dirs.length === 0 || (dirs.length === 1 && /^docs?$/i.test(dirs[0]));
+  if ((rootLevel && /^(?:migrat(?:e|ion|ing)|upgrad\w*)$/i.test(stem)) || UPGRADE_WORDS.test(stem.replace(/[-_]/g, " ")) || UPGRADE_WORDS.test(title) || dirs.some((d) => /^(?:upgrad\w*|whats-?new|release-?notes)$/i.test(d))) return "general";
+  return null;
 }
 
 /** Read, scope, rank and trim the guides found for one upgrade. */
@@ -198,6 +243,8 @@ function shapeOne(doc: GuideDoc, rank: 1 | 2 | 3, ctx: GuideContext, charBudget:
     if (scope !== "other") kept.push(s);
   }
   if (kept.length === 0) return null;
+  const kind = guideKind(doc.path, all, rank, ctx.span, ctx.pkg);
+  if (!kind) return null;
   const bodies = kept.filter((s) => s.prose.length > 0);
   // A document that covers several versions ("Migrating to Vitest 4.0", "Migrating to Vitest 3.0"):
   // what sits outside a crossed version's part ("Migrating from Jest") is about another move, and
@@ -205,18 +252,26 @@ function shapeOne(doc: GuideDoc, rank: 1 | 2 | 3, ctx: GuideContext, charBudget:
   const scoped = bodies.some((s) => scopeOf.get(s) === "crossed") && all.some((s) => scopeOf.get(s) === "other");
   // A symbol named in most sections (BaseModel in pydantic's guide) says little about any one of them.
   const spread = new Map<string, number>();
+  // The package's own name (`pydantic.`, Go `mongo.` of mongo-driver) heads most sections and tells nothing.
+  const own = (ctx.pkg ?? "").toLowerCase();
+  const qualifiers = [...ctx.projectNames].filter((n) => n.endsWith(".")).map((n) => n.slice(0, -1)).filter((q) => !own.includes(q.toLowerCase()));
   const matchedOf = bodies.map((s) => {
     const text = `${s.heading}\n${s.prose}`;
     const symbols = matchSymbols(text, ctx.symbols);
     const names = codeNames(s.heading, s.prose).filter((n) => ctx.projectNames.has(n));
     const m = [...new Set([...symbols, ...names])];
     for (const x of m) spread.set(x, (spread.get(x) ?? 0) + 1);
-    return { symbols, names, headingNames: codeNames(s.heading, "").filter((n) => ctx.projectNames.has(n)) };
+    const headingQualifiers = qualifiers.filter((q) => new RegExp(`(?<![\\w])${q}(?![\\w])`, "i").test(s.heading));
+    for (const q of headingQualifiers) spread.set(q, (spread.get(q) ?? 0) + 1);
+    return { symbols, names: [...names, ...headingQualifiers], headingNames: [...codeNames(s.heading, "").filter((n) => ctx.projectNames.has(n)), ...headingQualifiers] };
   });
   const weight = (x: string) => {
     const share = (spread.get(x) ?? 0) / Math.max(1, bodies.length);
     return share <= 0.25 ? 1 : share <= 0.5 ? 0.5 : 0.2;
   };
+  // A guide with parts per version (vitest's "Migrating to Vitest 4.0", "... 3.0", "Migrating from Jest"):
+  // only the crossed versions' parts may claim a place ahead of the size limits.
+  const anyCrossed = bodies.some((s) => scopeOf.get(s) === "crossed");
   const scored: Scored[] = bodies.map((section, index) => {
     const m = matchedOf[index];
     // Most telling first: rarer in this guide, then a name the code calls before one it imports.
@@ -225,21 +280,31 @@ function shapeOne(doc: GuideDoc, rank: 1 | 2 | 3, ctx: GuideContext, charBudget:
     const breaking = BREAKING_WORDS.test(section.heading) || classifyEntry(section.heading, null) !== "change" ? 1 : 0;
     const scope = scopeOf.get(section);
     const place = scope === "crossed" ? 3 : scope === "from" ? 1 : scoped ? -3 : 0;
-    return { index, section, score: touch * 2 + breaking + place, matched, touches: matched.length > 0 };
+    // A telling match: a name rare in this guide, or one the heading names; such a section is never left out for size.
+    const telling = matched.some((x) => weight(x) >= 0.5) || m.headingNames.length > 0;
+    return { index, section, score: touch * 2 + breaking + place, matched, touches: matched.length > 0, telling: telling && (anyCrossed ? scope === "crossed" : scope !== "other") };
   });
   const order = [...scored].sort((a, b) => b.score - a.score || a.index - b.index);
-  const chosen: Scored[] = [];
-  let used = 0;
+  // When a guide is the only source, the sections naming what the project calls win over the size
+  // limits (mongo-driver v2: "The `context.Context` parameter has been removed from `mongo.Connect()`";
+  // the Primitive Package section): every telling section first, then the rest while room is left.
+  const mustWin = order.filter((s) => s.telling).slice(0, limit.mustWin);
+  const chosen: Scored[] = [...mustWin];
+  let used = mustWin.reduce((n, s) => n + Math.min(limit.chars, s.section.prose.length) + s.section.heading.length, 0);
   for (const s of order) {
+    if (chosen.includes(s)) continue;
     if (chosen.length >= limit.sections || used >= charBudget) break;
     if (s.score <= 0 && ctx.format === "concise" && chosen.length >= 3) break;
     chosen.push(s);
     used += Math.min(limit.chars, s.section.prose.length) + s.section.heading.length;
   }
   chosen.sort((a, b) => a.index - b.index);
+  // More sections than the allowance holds at full length: each excerpt is shortened, never below minChars.
+  const per = chosen.length > 0 ? Math.max(limit.minChars, Math.min(limit.chars, Math.floor(charBudget / chosen.length))) : limit.chars;
   const sections: GuideSectionOut[] = chosen.map((s) => ({
     heading: sanitizeThirdParty(s.section.heading, HEADING_MAX),
-    text: excerpt(s.section.prose, s.matched, limit.chars),
+    // The excerpt follows the names rare in this guide; one in most sections (the package's own `pydantic.`) would fill it.
+    text: excerpt(s.section.prose, s.matched.some((x) => weight(x) >= 0.5) ? s.matched.filter((x) => weight(x) >= 0.5) : s.matched, per),
     ...(s.touches ? { touches_your_code: true as const, matched: s.matched.slice(0, 8) } : {}),
   }));
   const headings = kept.filter((s) => s.heading).map((s) => sanitizeThirdParty(`${"#".repeat(Math.max(1, s.level))} ${s.heading}`, HEADING_MAX));
@@ -252,6 +317,8 @@ function shapeOne(doc: GuideDoc, rank: 1 | 2 | 3, ctx: GuideContext, charBudget:
     ...(doc.ref ? { ref: doc.ref } : {}),
     ...(doc.refNote ? { ref_note: doc.refNote } : {}),
     ...(rank < 3 && named ? { names_version: named.minor === null ? `${named.major}` : `${named.major}.${named.minor}` } : {}),
+    kind,
+    ...(kind === "general" ? { kind_note: "general upgrade advice from the project, not a guide to the versions this upgrade crosses" } : {}),
     headings: headings.slice(0, limit.headings),
     headings_total: headings.length,
     sections,

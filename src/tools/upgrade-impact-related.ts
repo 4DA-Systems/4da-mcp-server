@@ -105,7 +105,7 @@ export function shapeRelated(found: ResolvedRelated, symbols: string[], projectN
       supplemented: new Set(resolved.supplemented),
     });
     const { sections, leftOut } = keepFlagged(shaped.sections, majorStart);
-    const guides = span ? shapeGuides(resolved.guides, { span, symbols, projectNames, format: "concise" }).slice(0, 1) : [];
+    const guides = span ? shapeGuides(resolved.guides, { span, symbols, projectNames, format: "concise", pkg: r.index.name }).slice(0, 1) : [];
     const counted = resolved.changelog.found && resolved.range.sections.length > 0;
     clauses.push(
       counted

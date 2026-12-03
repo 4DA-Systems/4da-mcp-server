@@ -64,6 +64,25 @@ export interface ShapeOptions {
   prerelease?: (version: string) => boolean;
   /** Versions whose notes came from GitHub releases into another changelog (upgrade-impact-changelog.ts). */
   supplemented?: ReadonlySet<string>;
+  /**
+   * Member names the project's importing files call (`request.is_ajax()`): an entry that names one in
+   * code formatting (Django 4.0 "``HttpRequest.is_ajax()`` is removed") touches the code, as an
+   * imported symbol does. Only code-formatted names count, so a prose word never matches.
+   */
+  calledNames?: ReadonlySet<string>;
+}
+
+/**
+ * The member an entry names in code formatting: the last part of a dotted name (``HttpRequest.is_ajax()``
+ * gives is_ajax; ``django.db.models.Foo`` gives Foo, never the qualifiers `django` or `models`).
+ */
+export function codeFormattedNames(text: string): string[] {
+  const out = new Set<string>();
+  for (const m of text.matchAll(/`+([^`\n]{1,120})`+/g)) {
+    const id = /([A-Za-z_]\w{3,40})\s*(?:\(\s*\))?\s*$/.exec(m[1].trim());
+    if (id) out.add(id[1]);
+  }
+  return [...out];
 }
 
 export interface ShapedChangelog {
@@ -157,7 +176,8 @@ export function shapeChangelog(
       if (e.kind === "breaking" || e.kind === "deprecation") {
         // The nested points name the affected functions (date-fns 3.0) as often as the entry does.
         const text = [e.text, ...(e.details ?? [])].join(" ");
-        const matched = matchSymbols(text, symbols);
+        const called = opts.calledNames ? codeFormattedNames(text).filter((n) => opts.calledNames!.has(n)) : [];
+        const matched = [...new Set([...matchSymbols(text, symbols), ...called])];
         const matchedFeatures = matchFeatures(text, features);
         if (matched.length > 0) entry.matched_symbols = matched;
         if (matchedFeatures.length > 0) entry.matched_features = matchedFeatures;

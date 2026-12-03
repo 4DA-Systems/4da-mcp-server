@@ -13,7 +13,7 @@
  */
 
 import { inflateRawSync } from "node:zlib";
-import { ArchiveError, ArchiveTextFiles, MAX_ARCHIVE_TEXT_BYTES, MAX_ARCHIVE_TEXT_FILES, MAX_COMPRESSED_BYTES, MAX_ENTRY_PATH, MAX_FILE_BYTES } from "./package-archive.js";
+import { ArchiveError, ArchiveTextFiles, MAX_ARCHIVE_TEXT_BYTES, MAX_ARCHIVE_TEXT_FILES, MAX_COMPRESSED_BYTES, MAX_ENTRY_PATH, MAX_FILE_BYTES, type ReadLimits } from "./package-archive.js";
 
 const EOCD_SIG = 0x06054b50;
 const CDH_SIG = 0x02014b50;
@@ -59,7 +59,10 @@ export function readZipTextFiles(
   buf: Buffer,
   accept: (rel: string) => boolean,
   root: string | null = null,
+  limits: ReadLimits = {},
 ): ArchiveTextFiles {
+  const maxFiles = limits.files ?? MAX_ARCHIVE_TEXT_FILES;
+  const maxBytes = limits.bytes ?? MAX_ARCHIVE_TEXT_BYTES;
   if (buf.length > MAX_COMPRESSED_BYTES) {
     throw new ArchiveError(`archive is ${buf.length} bytes compressed (cap ${MAX_COMPRESSED_BYTES})`);
   }
@@ -112,7 +115,7 @@ export function readZipTextFiles(
     if (data.includes(0)) continue;
     // A few root-level text files are wanted, so a few are kept: every accepted entry costs up
     // to MAX_FILE_BYTES of memory, and an archive may list hundreds of thousands of them.
-    if (files.size >= MAX_ARCHIVE_TEXT_FILES || kept + data.length > MAX_ARCHIVE_TEXT_BYTES) {
+    if (files.size >= maxFiles || kept + data.length > maxBytes) {
       files.stoppedAtLimit = true;
       break;
     }
