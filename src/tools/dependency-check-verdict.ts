@@ -9,6 +9,7 @@ import type { AdvisoryRanges } from "../live/osv-ranges.js";
 import type { CheckEcosystem, PackageReleaseIndex, RegistryLookup } from "../live/release-metadata.js";
 import { andList } from "../live/held-dependencies.js";
 import { goPathMajor, goVersionMajor } from "../live/upgrade-go.js";
+import { projectReleaseAgeHold } from "../live/release-age.js";
 import { quoteThirdParty } from "../untrusted-text.js";
 import { closestPopularPypi } from "./briefing-names.js";
 import { closestPopularNpm, maliciousSignal, type MaliciousName } from "./dependency-check-malicious.js";
@@ -90,8 +91,18 @@ export function itemResults(plans: Plan[], a: AnswerInputs): ItemResult[] {
     const bad = malicious.get(p.item);
     const nameCheck = nameChecks.get(p.item);
     if (p.blocked) return blockedResult(p, { extra, bad, nameCheck }, a);
-    return judgedResult(p, { extra, bad, nameCheck }, a);
+    return withProjectReleaseAge(judgedResult(p, { extra, bad, nameCheck }, a), p, a);
   });
+}
+
+/**
+ * The project's own release-age gate (pnpm minimumReleaseAge, npm min-release-age, ...; live/release-age.ts) is
+ * not this tool's hold and is never waived here: when it holds `to` back, the reason says so (fix round a1201, L1).
+ */
+function withProjectReleaseAge(result: ItemResult, p: Plan, a: AnswerInputs): ItemResult {
+  const releases = p.index?.releases;
+  const gate = releases ? projectReleaseAgeHold(a.ctx.liveIntel.getProjectRoot(), p.item.ecosystem, p.item.package, p.item.to, releases, a.ctx.now.getTime()) : null;
+  return gate ? { ...result, reason: `${result.reason} | project_release_age: ${gate.text}`, ...{ project_release_age: gate } } : result;
 }
 
 /** No release metadata, or no single version: only the advisory lookup and the name check can still speak. */

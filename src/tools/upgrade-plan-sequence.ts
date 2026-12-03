@@ -18,6 +18,7 @@ import { pushAll } from "../array-utils.js";
 import { pypiCompileCommand } from "../live/pypi-advice.js";
 import type { ReleaseMetadataSource } from "../live/release-metadata.js";
 import { isShellSafeDir, isShellSafeName, isShellSafeVersion, unsafeDirLabel } from "../live/shell-safe.js";
+import { computeSemverDistance } from "../live/semver-utils.js";
 import { compareVersions } from "../live/version-compare.js";
 import { overrideCommandsOf } from "./upgrade-plan-overrides.js";
 import { peerConflictReader, type PeerContext } from "./upgrade-plan-peers.js";
@@ -117,13 +118,18 @@ export function attachCommands<R extends CommandRow>(rows: R[], ctx: (row: R) =>
 }
 
 // ---------------------------------------------------------------------------
-// run_order: the rows shown as one script, safe to run from the first step to the last
+// run_order: the rows shown as one script, ordered so that no step lowers what is installed or
+// what an earlier step sets (called safe to run only when every row shown was checked in the call)
 // ---------------------------------------------------------------------------
 
 export interface RunOrderStep {
   n: number;
   dir: string;
   run: string;
+  /** The packages this step moves across a major version (a 0.x minor counts), from the installed version the rows read. */
+  crosses_major?: MajorCrossing[];
+  /** With crosses_major: what to read before running this step. */
+  review?: string;
   /** Project-relative files the step changes (upgrade-plan-protocol.ts). */
   changes?: string[];
   /** How to put back what the step can leave edited when it fails (upgrade-plan-protocol.ts); absent when a failure writes nothing. */
@@ -292,6 +298,11 @@ export interface RunOrderOptions {
    * moved first and a later step never names a version an earlier one already moved.
    */
   cargoDependsOn?: (dir: string, dependent: string, dependency: string) => boolean;
+  /**
+   * Set when rows shown were not checked within the call's time budget (upgrade-plan-review.ts):
+   * the note then says the script is incomplete and makes no claim that it is safe to run.
+   */
+  incomplete?: { rows: number; why: string };
 }
 
 export interface PeerConflict {
@@ -376,12 +387,96 @@ export function buildRunOrder(opts: RunOrderOptions): RunOrder {
     );
   }
   // Never a step in a directory whose name is not a plain path, whatever produced it.
-  const steps = graph
+  const steps: RunOrderStep[] = graph
     .order()
     .filter((n) => isShellSafeDir(n.dir))
-    .map((n, i) => ({ n: i + 1, dir: n.dir, run: n.run, fixes: [...n.fixes].sort() }));
-  const note = runOrderNote(opts, runnable, peerBlocked, steps.length, graph.notes, steps.some((s) => s.run.startsWith("cargo update ")));
+    .map((n, i) => {
+      const fixes = [...n.fixes].sort();
+      // A step that crosses a major says so on the step (fix round a1201, C6): the order puts upgrades first.
+      const crossings = stepCrossings({ dir: n.dir, run: n.run, fixes }, opts.rows);
+      return { n: i + 1, dir: n.dir, run: n.run, ...(crossings.length > 0 ? { crosses_major: crossings, review: majorReview(crossings) } : {}), fixes };
+    });
+  const note = runOrderNote(opts, runnable, peerBlocked, steps, graph.notes);
   return { run_order: steps, run_order_note: note, peerBlocked };
+}
+
+/** One package a step moves across a major version. */
+export interface MajorCrossing {
+  package: string;
+  from: string;
+  to: string;
+}
+
+/** "multer 1.4.5-lts.1 -> 2.0.2 crosses a major version: ..." */
+function majorReview(crossings: MajorCrossing[]): string {
+  const moves = crossings.map((c) => `${c.package} ${c.from} -> ${c.to}`);
+  const one = crossings.length === 1;
+  return `${andList(moves)} cross${one ? "es" : ""} a major version: breaking changes are expected. Read upgrade_impact for ${andList(crossings.map((c) => `${c.package} ${c.to}`))} (what changes and the files that import ${one ? "it" : "them"}) before running this step.`;
+}
+
+/** Every `name@version` spec of a version-setting command, with the operator it is written with. */
+const SPECS = /"?((?:@[^/\s"@]+\/)?[^@\s"-][^@\s"]*)@([=^~]?)v?([0-9][^"\s]*)"?/g;
+
+/**
+ * The packages a run_order step moves across a major version (a 0.x minor, or a 0.0.x patch, counts,
+ * as upgrade_impact and dependency_check count it): each package the step names, from the
+ * installed version the rows read in its directory (a row's own copy, or a lever's), to the release
+ * the command names, or for a refresh to the target of the rows it serves.
+ */
+export function stepCrossings(step: { dir: string; run: string; fixes: string[] }, rows: SequencedRow[]): MajorCrossing[] {
+  const out: MajorCrossing[] = [];
+  const add = (pkg: string, from: string | null | undefined, to: string | null | undefined) => {
+    if (!from || !to || out.some((c) => c.package === pkg && c.from === from)) return;
+    if (computeSemverDistance(from, to)?.label === "major") out.push({ package: pkg, from, to });
+  };
+  // The copies this very step moves: rows whose own commands include it. `fixes` names packages, not copies, and
+  // another copy of the package (prettier's minimatch 9.0.2, a parent upgrade with no command) is not moved by a
+  // refresh of the 3.1.2 copy.
+  const served = rows.filter((r) => step.fixes.includes(keyOf(r)) && r.commands.some((c) => c.dir === step.dir && c.run === step.run));
+  // What is installed of `pkg`: the copies rows in this directory move, then any row's copy of it.
+  const installedOf = (pkg: string, ecosystem: string): string[] => {
+    const here = new Set<string>();
+    for (const r of rows) {
+      const inDir = r.commands.some((c) => c.dir === step.dir);
+      if (r.package === pkg && r.ecosystem === ecosystem && r.currentVersion && inDir) here.add(r.currentVersion);
+      for (const u of r.parentUpgrades ?? []) for (const l of u.levers) if (l.name === pkg && (l.commands ?? []).some((c) => c.dir === step.dir)) here.add(l.version);
+    }
+    if (here.size === 0) for (const r of rows) if (r.package === pkg && r.ecosystem === ecosystem && r.currentVersion) here.add(r.currentVersion);
+    return [...here];
+  };
+  const tool = step.run.split(" ")[0];
+  const p = parseCommand(step.run);
+  if (p.kind === "refresh") {
+    const eco = p.tool === "uv" || p.tool === "poetry" ? "PyPI" : "npm";
+    for (const r of served) if (r.package === p.pkg && r.ecosystem === eco) add(r.package, r.currentVersion, r.targetVersion);
+    return out;
+  }
+  if (p.kind === "precise") {
+    add(p.pkg, p.from, p.to);
+    return out;
+  }
+  if (p.kind === "goget") {
+    for (const m of p.mods) for (const from of installedOf(m.module, "Go")) add(m.module, from, m.version);
+    return out;
+  }
+  if (p.kind === "compile") {
+    for (const u of p.upgrades) for (const from of installedOf(u.pkg, "PyPI")) add(u.pkg, from, u.version);
+    return out;
+  }
+  if (tool === "uv") {
+    for (const m of step.run.matchAll(/--upgrade-package ([A-Za-z0-9._-]+)==(\S+)/g)) for (const from of installedOf(m[1], "PyPI")) add(m[1], from, m[2]);
+    return out;
+  }
+  const override = /^npm pkg set "(?:overrides|resolutions|pnpm\.overrides)\.(?:[^"=]+\.)?((?:@[^/".=]+\/)?[^".=]+)=([^"]+)"$/.exec(step.run);
+  if (override) {
+    for (const r of served) if (r.package === override[1] && r.ecosystem === "npm") add(r.package, r.currentVersion, override[2].replace(/^[=^~]/, ""));
+    return out;
+  }
+  if (["npm", "pnpm", "yarn", "cargo"].includes(tool) && /^(?:npm install|pnpm (?:up|add)|yarn (?:upgrade|up|add|workspace)|cargo add) /.test(step.run)) {
+    const eco = tool === "cargo" ? "crates.io" : "npm";
+    for (const m of step.run.matchAll(SPECS)) for (const from of installedOf(m[1], eco)) add(m[1], from, m[3]);
+  }
+  return out;
 }
 
 /**
@@ -821,6 +916,8 @@ export interface SequenceContext {
   withheldSteps?: RunOrderOptions["withheldSteps"];
   /** RunOrderOptions.cargoDependsOn. */
   cargoDependsOn?: RunOrderOptions["cargoDependsOn"];
+  /** RunOrderOptions.incomplete. */
+  incomplete?: RunOrderOptions["incomplete"];
   /** Time the go.mod reads may take. */
   budgetMs: number;
 }
@@ -872,7 +969,7 @@ export async function sequencePlan(rows: SequencedRow[], ctx: SequenceContext): 
   const goRequires = await goRequirements(rows, ctx.goSource, Date.now() + ctx.budgetMs);
   const peers = ctx.peers;
   const jsLockfileOf = peers ? (dir: string) => peers.lockfileFor(path.resolve(peers.root, dir)) : undefined;
-  const result = buildRunOrder({ rows, totalRows: ctx.totalRows, heldUnclean: ctx.heldUnclean, goRequires, peerConflict: peers ? peerConflictReader(peers) : undefined, declaredOperator: ctx.declaredOperator, withheldSteps: ctx.withheldSteps, cargoDependsOn: ctx.cargoDependsOn, jsLockfileOf });
+  const result = buildRunOrder({ rows, totalRows: ctx.totalRows, heldUnclean: ctx.heldUnclean, goRequires, peerConflict: peers ? peerConflictReader(peers) : undefined, declaredOperator: ctx.declaredOperator, withheldSteps: ctx.withheldSteps, cargoDependsOn: ctx.cargoDependsOn, jsLockfileOf, incomplete: ctx.incomplete });
   for (const [row, why] of result.peerBlocked) if (!row.reasons.includes(why)) row.reasons.push(why);
   return { run_order: result.run_order, run_order_note: result.run_order_note };
 }
@@ -888,15 +985,37 @@ function named(rows: SequencedRow[]): string {
 }
 
 /** What the script covers (the rows shown that a command fixes here) and what it leaves out, by why. */
-function runOrderNote(opts: RunOrderOptions, runnable: SequencedRow[], peerBlocked: Map<SequencedRow, string>, steps: number, notes: string[], cargoMoves = false): string {
+function runOrderNote(opts: RunOrderOptions, runnable: SequencedRow[], peerBlocked: Map<SequencedRow, string>, stepList: RunOrderStep[], notes: string[]): string {
+  const steps = stepList.length;
+  const cargoMoves = stepList.some((s) => s.run.startsWith("cargo update "));
   const ran = runnable.filter((r) => !peerBlocked.has(r));
   const parts: string[] = [];
   const shown = opts.rows.length;
-  parts.push(
-    steps === 0
-      ? `run_order is empty: none of the ${shown} row${shown === 1 ? "" : "s"} shown is fixed on this host by a command`
-      : `run_order is ${steps} step${steps === 1 ? "" : "s"} for ${ran.length} of the ${shown} row${shown === 1 ? "" : "s"} shown, in an order that is safe to run from the first step to the last (no step lowers a version that is installed or that an earlier step sets), each in the directory it names: ${cargoMoves ? "Cargo's pre-updates and `--precise` moves before anything else in their directory (a crate before the crates that depend on it; each `--precise` names the version it moves, so it fails rather than lowers one an earlier step moved), then " : ""}upgrades first, then in-range refreshes (which never lower what an upgrade set), and every parent upgrade before the refreshes that follow it`,
-  );
+  const order = `${cargoMoves ? "Cargo's pre-updates and `--precise` moves before anything else in their directory (a crate before the crates that depend on it; each `--precise` names the version it moves, so it fails rather than lowers one an earlier step moved), then " : ""}upgrades first, then in-range refreshes (which never lower what an upgrade set), and every parent upgrade before the refreshes that follow it`;
+  const missing = opts.incomplete;
+  if (missing && missing.rows > 0) {
+    // A partial plan is never called safe to run (fix round a1201, C5): the rows not checked have no step here.
+    const rows = `${missing.rows} row${missing.rows === 1 ? " was" : "s were"} not checked in this call (${missing.why}) and ${missing.rows === 1 ? "has" : "have"} no step here`;
+    parts.push(
+      steps === 0
+        ? `run_order is empty and INCOMPLETE: ${rows}; call upgrade_planner again`
+        : `run_order is INCOMPLETE: ${steps} step${steps === 1 ? "" : "s"} for ${ran.length} of the ${shown} row${shown === 1 ? "" : "s"} shown, while ${rows}; call upgrade_planner again before running it. The steps are ordered so that no step lowers a version that is installed or that an earlier step sets, each in the directory it names: ${order}`,
+    );
+  } else {
+    parts.push(
+      steps === 0
+        ? `run_order is empty: none of the ${shown} row${shown === 1 ? "" : "s"} shown is fixed on this host by a command`
+        : `run_order is ${steps} step${steps === 1 ? "" : "s"} for ${ran.length} of the ${shown} row${shown === 1 ? "" : "s"} shown, in an order that is safe to run from the first step to the last (no step lowers a version that is installed or that an earlier step sets), each in the directory it names: ${order}`,
+    );
+  }
+  // The steps to review before running the script, said apart from the order, which stays (fix round a1201, C6).
+  const majors = stepList.filter((s) => s.crosses_major);
+  if (majors.length > 0) {
+    const one = majors.length === 1;
+    parts.push(
+      `${one ? "Step" : "Steps"} ${andList(majors.map((s) => String(s.n)))} cross${one ? "es" : ""} a major version (crosses_major on the step): read upgrade_impact for ${one ? "it" : "each"} before running the script; the order is kept, since later steps can depend on ${one ? "it" : "them"}`,
+    );
+  }
   // The order is checked, and each upgraded release's first-level dependencies; nothing deeper.
   // held-second-level.ts: an npm target's dependencies' exact pins are judged; nothing deeper is.
   if (steps > 0) parts.push("An upgraded package's own dependencies are checked one level down, and on npm their exact pins two levels down; a range at that level, anything deeper and a copy bundled inside a package are not, so run vulnerability_scan again after running it");

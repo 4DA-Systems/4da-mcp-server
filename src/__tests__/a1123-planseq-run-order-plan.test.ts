@@ -33,6 +33,9 @@ describe("(a) one command per package per directory", () => {
         n: lev[0].n,
         dir: ".",
         run: "npm install lev@3.0.0 --save-exact",
+        // lev 1.0.0 -> 3.0.0 crosses a major (fix round a1201, C6).
+        crosses_major: [{ package: "lev", from: "1.0.0", to: "3.0.0" }],
+        review: expect.stringContaining("lev 1.0.0 -> 3.0.0 crosses a major version"),
         changes: ["package.json", "package-lock.json"],
         if_it_fails: 'if this command fails, check package.json: set dependencies.lev back to "1.0.0" if it changed',
         fixes: ["npm:a", "npm:b"],
