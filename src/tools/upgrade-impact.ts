@@ -61,7 +61,8 @@ import { parseGoMod } from "../live/lockfile-parsers-pygo.js";
 import { MAX_PAGES as RELEASE_PAGES } from "../live/github-releases.js";
 import { enrichGoVersions, goBasePath, goMajorPath, goPathMajor, goTagPrefix, goVersionMajor, type GoInfo } from "../live/upgrade-go.js";
 import { matchSymbols, scanCallSites, type CallSiteReport } from "./upgrade-impact-callsites.js";
-import { crossedMajorStarts, resolveChangelog, type SourceRecord } from "./upgrade-impact-changelog.js";
+import { cargoImportNames, cargoRowsAsBuilt, earlierNameCandidates } from "./upgrade-impact-project.js";
+import { countMajorLines, crossedMajorStarts, resolveChangelog, type SourceRecord } from "./upgrade-impact-changelog.js";
 import { codeNames, memberShapedNames, projectNamesUsed, shapeGuides } from "./upgrade-impact-guides.js";
 import type { ChangelogSection } from "../live/changelog.js";
 import { resolveRelated, shapeRelated } from "./upgrade-impact-related.js";
@@ -69,7 +70,7 @@ import { pythonImportNames, type PythonImportNames } from "./upgrade-impact-impo
 import { featuresMissing, projectCargoFeatures, targetCargoFeatures } from "./upgrade-impact-features.js";
 import { flagOldSyntax } from "./upgrade-impact-literals.js";
 import { countFixedAdvisories } from "./upgrade-impact-advisories.js";
-import { distinctiveName, semverish, shapeChangelog, summarize, upgradeType, type ReportSection, type ResponseFormat } from "./upgrade-impact-report.js";
+import { distinctiveName, majorsCrossed, semverish, shapeChangelog, summarize, upgradeType, type ReportSection, type ResponseFormat } from "./upgrade-impact-report.js";
 import { quoteThirdParty, thirdPartyUrl, UNTRUSTED_TEXT_FIELDS } from "../untrusted-text.js";
 import { githubMode, isOfflineMode, type GithubMode } from "../env-flags.js";
 import { recordedCallHosts, withinCallBudget } from "../call-budget.js";
@@ -386,6 +387,10 @@ export async function analyzeUpgradeImpact(
   const pkg = typeof params.package === "string" ? unquotePackageName(params.package) : "";
   if (!pkg) return { error: "`package` is required." };
   const eco = chooseEcosystem({ ...params, package: pkg }, ctx.installed);
+  // crates.io: a workspace member's own Cargo.lock is ignored by cargo when the workspace root locks
+  // it (gstreamer 0.11.0 came from one; H4), and a dependency the manifests name (`workspace = true`,
+  // `gst = { package = "gstreamer" }`) is direct whatever the lockfile rows say.
+  const installedRows = typeof eco === "string" && eco === "crates.io" ? cargoRowsAsBuilt(ctx.installed, pkg) : ctx.installed;
   if (typeof eco !== "string") return eco;
   if (!isValidPackageName(pkg, eco)) {
     return { error: `"${pkg}" is not a valid ${eco} ${eco === "Go" ? "module path" : "package name"}.` };
@@ -400,7 +405,7 @@ export async function analyzeUpgradeImpact(
     if (!g.ok) return { error: goPathNotCheckedText(pkg, g), not_checked: "module_path", ...(g.canonical ? { canonical_module_path: g.canonical } : {}) };
   }
   const order = versionOrder(eco);
-  const go = eco === "Go" ? goModules(pkg, ctx.installed, params.to_version, ctx.projectRoot) : null;
+  const go = eco === "Go" ? goModules(pkg, installedRows, params.to_version, ctx.projectRoot) : null;
   const fromName = go?.fromModule ?? pkg;
   const targetName = go?.targetModule ?? pkg;
 
@@ -420,16 +425,20 @@ export async function analyzeUpgradeImpact(
   }
   const published = index.versions.map((v) => v.version);
 
-  let from = params.from_version ? normalizeVersion(params.from_version, eco) : installedVersion(ctx.installed, fromName, eco);
+  let from = params.from_version ? normalizeVersion(params.from_version, eco) : installedVersion(installedRows, fromName, eco);
   let fromChoice: string | null = null;
   if (!from) {
     // Only a manifest names it: that requirement is not an installed version, so it is not used as one.
-    const declared = declaredRequirements(ctx.installed, fromName, eco, ctx.projectRoot);
+    const declared = declaredRequirements(installedRows, fromName, eco, ctx.projectRoot);
     if (declared.length > 0) {
       const said = declared.map((d) => `${d.requirement} in ${d.declared_in.join(", ") || "a manifest"}`).join("; ");
       return { error: `No lockfile in this project pins "${fromName}": its manifests only require it (${said}), which is not an installed version. Pass from_version, or create the lockfile and ask again.`, declared_requirements: declared };
     }
-    return { error: `No installed version of "${fromName}" found in this project's lockfiles. Pass from_version.` };
+    const earlier = earlierNameCandidates(installedRows, fromName, eco);
+    return {
+      error: `No installed version of "${fromName}" found in this project's lockfiles. Pass from_version.${earlier.length > 0 ? ` The project depends on ${earlier.map((d) => `"${d.name}" ${d.version}`).join(", ")}, which shares a name with ${fromName} and may be its earlier name or module path: ask about ${earlier.length === 1 ? "it" : "them"} by name, or pass from_version to compare from ${earlier.length === 1 ? "its" : "a"} version.` : ""}`,
+      ...(earlier.length > 0 ? { similar_dependencies: earlier.map((d) => ({ name: d.name, version: d.version })) } : {}),
+    };
   }
   if (!isReadableVersion(from, eco)) {
     return { error: `from_version "${from}" is not a readable ${eco === "PyPI" ? "PEP 440" : "semantic"} version.` };
@@ -451,7 +460,7 @@ export async function analyzeUpgradeImpact(
   // workspace members, 3.0.3 in a fourth, was answered "nothing to upgrade"; H3). The oldest copy older
   // than the target, a direct one first, is the from-version, and the answer says so.
   if (!pathChange && !params.from_version && (order(from, to) ?? 0) >= 0) {
-    const older = lockedRows(ctx.installed).filter((d) => d.ecosystem === eco && d.version && sameUpgradeName(d.name, fromName, eco) && (order(d.version, to) ?? 0) < 0);
+    const older = lockedRows(installedRows).filter((d) => d.ecosystem === eco && d.version && sameUpgradeName(d.name, fromName, eco) && (order(d.version, to) ?? 0) < 0);
     if (older.length > 0) {
       const pool = older.some((d) => d.isDirect) ? older.filter((d) => d.isDirect) : older;
       const pick = pool.reduce((a, b) => ((order(b.version!, a.version!) ?? 0) < 0 ? b : a));
@@ -505,7 +514,9 @@ export async function analyzeUpgradeImpact(
   const holds = eco === "npm" && (index.heldSpecs === undefined || Boolean(index.heldSpecs[to]));
   const upType = upgradeType(semverish(from, eco), semverish(to, eco));
   // A major upgrade looks for migration guides, crossed X.0.0 notes and same-repository packages.
-  const span = upType === "major" ? parseSpan(semverish(from, eco), semverish(to, eco)) : null;
+  // A pre-release target on a later major (diesel 1.4.8 -> 2.0.0-rc.0; H4) crosses that major too.
+  const crossesMajor = upType === "major" || (upType === "prerelease" && majorsCrossed(semverish(from, eco).replace(/-.*$/, ""), semverish(to, eco).replace(/-.*$/, "")) > 0);
+  const span = crossesMajor ? parseSpan(semverish(from, eco), semverish(to, eco)) : null;
   // Where reading GitHub releases may stop: the earliest registry publish time in (from, to], pre-releases included.
   const publishedInRange = [
     ...(pathChange ? (fromIndex?.versions ?? []).filter((v) => (order(v.version, from) ?? 0) > 0) : []),
@@ -521,7 +532,7 @@ export async function analyzeUpgradeImpact(
   const goSha = origin?.Hash && /^[0-9a-f]{40}$/.test(origin.Hash) ? origin.Hash : null;
   const goDir = origin?.Subdir && /^[\w.@+-]+(?:\/[\w.@+-]+)*$/.test(origin.Subdir) ? origin.Subdir : null;
   // The local code scan runs alongside the network reads, not after them.
-  const [resolved, advFrom, advTo, yourCode, heldImpact, relatedFound] = await Promise.all([
+  const [resolved, advFrom, advTo, firstScan, heldImpact, relatedFound] = await Promise.all([
     resolveChangelog({
       net: ctx.net,
       index,
@@ -543,15 +554,24 @@ export async function analyzeUpgradeImpact(
     getOsvAdvisories(ctx.net, eco, fromIndex?.name ?? index.name, from),
     getOsvAdvisories(ctx.net, eco, index.name, to),
     ctx.projectRoot
-      ? scanCallSites(ctx.projectRoot, eco === "Go" ? fromName : index.name, eco, { importNames: py?.names })
+      ? scanCallSites(ctx.projectRoot, eco === "Go" ? fromName : index.name, eco, { importNames: py?.names ?? (eco === "crates.io" ? cargoImportNames(installedRows, index.name, ctx.projectRoot) : undefined) })
       : Promise.resolve<CallSiteReport>({ total_files: 0, files: [], symbols_used: [] }),
     holds ? judgeTargetHeld(ctx.held, index.name, from, to) : Promise.resolve<HeldImpact | null>(null),
     span
-      ? resolveRelated({ net: ctx.net, ecosystem: eco, pkg: index.name, to, repository, installed: lockedRows(ctx.installed), github, npmFacts }).catch(() => null)
+      ? resolveRelated({ net: ctx.net, ecosystem: eco, pkg: index.name, to, repository, installed: lockedRows(installedRows), github, npmFacts }).catch(() => null)
       : Promise.resolve(null),
   ]);
   // A same-repository package the project itself depends on that has no release on the target's line.
-  const leftBehind = span ? await findLeftBehind({ net: ctx.net, ecosystem: eco, pkg: index.name, repository, to, installed: lockedRows(ctx.installed) }).catch(() => []) : [];
+  const leftBehind = span ? await findLeftBehind({ net: ctx.net, ecosystem: eco, pkg: index.name, repository, to, installed: lockedRows(installedRows) }).catch(() => []) : [];
+  // PyPI: when the import name was a guess (no virtualenv metadata), the archive's own top-level
+  // names decide it (ruamel.yaml is imported as `ruamel`, python-telegram-bot as `telegram`; H4).
+  let yourCode = firstScan;
+  let importFrom: { names: string[]; note: string } | null = null;
+  const top = resolved.pyTopLevel;
+  if (py && py.source !== "installed-metadata" && top && top.length > 0 && ctx.projectRoot && top.join(",") !== py.names.join(",")) {
+    yourCode = await scanCallSites(ctx.projectRoot, index.name, eco, { importNames: top });
+    importFrom = { names: top, note: `Import names read from the ${to} archive (${top.length === 1 ? "its top-level package" : "its top-level packages"}: ${top.join(", ")}); no virtualenv metadata was found to confirm them.` };
+  }
   const { changelog, range } = resolved;
   // The release named clean in its place is asked of OSV.dev by itself too: the planner's search
   // judged it from the package's advisory list, and a name this tool gives is one an agent writes.
@@ -568,7 +588,7 @@ export async function analyzeUpgradeImpact(
         };
 
   // Cargo features this project enables on the crate: a renamed or removed one is a breaking change symbols cannot see.
-  const features = eco === "crates.io" ? projectCargoFeatures(ctx.projectRoot, index.name, ctx.installed) : [];
+  const features = eco === "crates.io" ? projectCargoFeatures(ctx.projectRoot, index.name, installedRows) : [];
   // An enabled feature the target no longer offers makes cargo refuse the upgrade: named, or null when the target's features were not read.
   const removedFeatures = features.length > 0 ? await targetCargoFeatures(ctx.net, index.name, to).then((offered) => (offered ? featuresMissing(features, offered) : null)) : undefined;
   const featureNote =
@@ -603,8 +623,8 @@ export async function analyzeUpgradeImpact(
   const earlier = removedAt.length > 0 && changelog.sections ? deprecationsBefore(changelog.sections, from, order, symbolsAll, projectNames, range.sections.flatMap((s) => s.entries.filter((e) => removesUnnamedDeprecations(e.text)).map((e) => ({ version: s.version, text: quoteThirdParty(e.text) || e.text }))).slice(0, 3)) : null;
   const related = relatedFound ? shapeRelated(relatedFound, symbolsAll, projectNames, { source: changelog.source, url: changelog.url, file: changelog.file, entryTexts: new Set(range.sections.flatMap((s) => s.entries.map((e) => e.text))) }) : null;
 
-  const copies = params.from_version ? null : installedCopies(ctx.installed, fromName, eco, ctx.projectRoot);
-  const declared = params.from_version ? [] : declaredRequirements(ctx.installed, fromName, eco, ctx.projectRoot);
+  const copies = params.from_version ? null : installedCopies(installedRows, fromName, eco, ctx.projectRoot);
+  const declared = params.from_version ? [] : declaredRequirements(installedRows, fromName, eco, ctx.projectRoot);
   const changelogFrom =
     changelog.source === "github-releases"
       ? "GitHub release notes"
@@ -652,6 +672,7 @@ export async function analyzeUpgradeImpact(
     ...(between.length > MAX_LISTED_VERSIONS ? { versions_between_note: `showing the newest ${MAX_LISTED_VERSIONS} of ${between.length}` } : {}),
     version_count: between.length,
     upgrade_type: upType,
+    ...(upType === "prerelease" && crossesMajor ? { crosses_major: true, crosses_major_note: `${to} is a pre-release of a later major than ${from}: the upgrade crosses that major` } : {}),
     changelog: changelog.found
       ? {
           found: true,
@@ -670,6 +691,12 @@ export async function analyzeUpgradeImpact(
       : { found: false, ...(changelog.file ? { file: changelog.file } : {}), reason: changelog.reason, ...(resolved.prereleaseNote ? { prerelease_note: resolved.prereleaseNote } : {}) },
     changelog_sources: resolved.sources,
     ...(resolved.github_fallback ? { github_fallback: resolved.github_fallback } : {}),
+    ...(resolved.rawDocuments && resolved.rawDocuments.length > 0
+      ? {
+          raw_documents: resolved.rawDocuments,
+          raw_documents_note: "These documents name versions in this range, but this tool could not split them by version: shown is their top and the text around each mention of a range version, as upstream wrote it. Open the path for the rest.",
+        }
+      : {}),
     ...(guides.length > 0 ? { migration_guides: guides } : {}),
     ...(resolved.pointsElsewhere ? { notes_point_elsewhere: resolved.pointsElsewhere } : {}),
     ...(leftBehind.length > 0
@@ -693,7 +720,9 @@ export async function analyzeUpgradeImpact(
       ? { counts_note: "The changelog does not cover every release in this range; the counts are lower bounds." }
       : {}),
     your_code: py
-      ? { ...yourCode, import_names: py.names, import_name_source: py.source, import_name_note: importNameNote(py, index.name) }
+      ? importFrom
+        ? { ...yourCode, import_names: importFrom.names, import_name_source: "archive", import_name_note: importFrom.note }
+        : { ...yourCode, import_names: py.names, import_name_source: py.source, import_name_note: importNameNote(py, index.name) }
       : features.length > 0
         ? {
             ...yourCode,
@@ -723,7 +752,8 @@ export async function analyzeUpgradeImpact(
       fromLabel: from,
       toLabel: to,
       releases: between.length,
-      majorLines: span ? crossedMajorStarts(span, to, publishedInRange.map((v) => v.version)).length : 0,
+      majorLines: countMajorLines(publishedInRange.map((v) => v.version), semverish(from, eco)),
+      rawDocuments: (resolved.rawDocuments ?? []).map((d) => `${d.path} (${d.source})`),
       breaking: shaped.breaking,
       touching: shaped.touching,
       touchingSymbols: shaped.touchingSymbols,
@@ -846,7 +876,7 @@ function compactSections(sections: ReportSection[], format: ResponseFormat): Rec
 function searchedText(sources: SourceRecord[]): string | null {
   const changelogSources = sources.filter((s) => s.source === "archive" || s.source === "repository file" || s.source === "repository" || s.source === "GitHub releases");
   if (changelogSources.length <= 1) return null;
-  const word: Record<SourceRecord["status"], string> = { covers: "covers the range", part: "covers part", none: "none", found: "found", unread: "could not be read", cut: `not read past page ${RELEASE_PAGES}, before this range` };
+  const word: Record<SourceRecord["status"], string> = { covers: "covers the range", part: "covers part", none: "none", found: "found", unread: "could not be read", cut: `not read past page ${RELEASE_PAGES}, before this range`, raw: "could not be split by version, raw text returned" };
   const label: Record<string, string> = { archive: "package archive", "repository file": "repository changelog file", repository: "repository", "GitHub releases": "GitHub releases" };
   return changelogSources.map((s) => `${label[s.source] ?? s.source}: ${word[s.status]}`).join("; ");
 }

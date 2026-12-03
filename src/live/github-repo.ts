@@ -21,7 +21,7 @@
 import { CHANGELOG_INCOMPLETE_NOTE, findChangelogFile, isChangelogName, parseChangelogWithin } from "./changelog.js";
 import { githubApi, githubRaw, GithubUnavailable, sharedFetch, type GithubSession } from "./github-client.js";
 import { guideRank, isGuidePath, upgradeSectionsOf, type UpgradeSpan } from "./upgrade-guides.js";
-import { anyReleaseNotesVersion, isDocChangelogPath, isRootReadme, releaseNotesSections } from "./upgrade-sources.js";
+import { anyReleaseNotesVersion, isChangelogLikeName, isDocChangelogPath, isRootReadme, releaseNotesSections } from "./upgrade-sources.js";
 import type { ChangelogResult, UpgradeEcosystem } from "./upgrade-sources.js";
 
 const CACHE_SOURCE = "upgrade-impact";
@@ -113,7 +113,7 @@ export interface RepoListing {
 
 /** The repository listing at `ref`, kept to the paths that matter here. Null when GitHub has no such ref. */
 export async function listRepository(s: GithubSession, repo: Repo, where: RepoWhere): Promise<RepoListing | null> {
-  const cacheKey = `upgrade-impact:github-tree:v3:${repo.owner}/${repo.repo}@${where.ref}`;
+  const cacheKey = `upgrade-impact:github-tree:v4:${repo.owner}/${repo.repo}@${where.ref}`;
   const cached = s.net.cache?.get<RepoListing>(cacheKey);
   if (cached) return cached;
   return sharedFetch(`tree:${repo.owner}/${repo.repo}@${where.ref}`, SHARED_MS, async () => {
@@ -125,7 +125,7 @@ export async function listRepository(s: GithubSession, repo: Repo, where: RepoWh
       .map((e) => e.path as string)
       .filter((p) => {
         const parts = p.split("/");
-        return (parts.length <= 5 && isChangelogName(parts[parts.length - 1])) || isGuidePath(p) || isDocChangelogPath(p) || anyReleaseNotesVersion(p) !== null || isRootReadme(p.split("/").pop() ?? "");
+        return (parts.length <= 5 && isChangelogName(parts[parts.length - 1])) || isGuidePath(p) || isDocChangelogPath(p) || anyReleaseNotesVersion(p) !== null || isRootReadme(p.split("/").pop() ?? "") || (parts.length <= 2 && isChangelogLikeName(parts[parts.length - 1]));
       });
     const listing: RepoListing = { paths, truncated: doc.truncated === true };
     s.net.cache?.set(cacheKey, listing, CACHE_SOURCE, refTtl(where.kind));
@@ -147,7 +147,7 @@ export async function repositoryChangelog(s: GithubSession, repo: Repo, where: R
   // A monorepo package's own directory when the release does not name it (a crate archive without
   // .cargo_vcs_info.json): a changelog in a directory named for the package (crates/toml/CHANGELOG.md).
   const own = range?.pkg ? listing.paths.filter((p) => p.split("/").length <= 4 && p.split("/").slice(-2, -1)[0]?.toLowerCase() === range.pkg!.toLowerCase().split("/").pop() && isChangelogName(p.split("/").pop() ?? "")) : [];
-  const path = (where.dir ? findChangelogFile(inDir(where.dir)) : null) ?? findChangelogFile(inDir("")) ?? own[0] ?? listing.paths.filter(isDocChangelogPath).sort((a, b) => a.split("/").length - b.split("/").length)[0] ?? null;
+  const path = (where.dir ? findChangelogFile(inDir(where.dir)) : null) ?? findChangelogFile(inDir("")) ?? own[0] ?? listing.paths.filter(isDocChangelogPath).sort((a, b) => a.split("/").length - b.split("/").length)[0] ?? inDir("").find((p) => isChangelogLikeName(p)) ?? null;
   const at = where.kind === "default-branch" ? "the default branch" : where.ref.length === 40 ? `commit ${where.ref.slice(0, 12)}` : where.ref;
   // No changelog file: one notes file per release (Pillow `docs/releasenotes/10.0.0.rst`), the range's read.
   if (!path && range) {
@@ -158,7 +158,7 @@ export async function repositoryChangelog(s: GithubSession, repo: Repo, where: R
     const places = `${where.dir ? `${where.dir}/ and the root` : "the root"}${range?.pkg ? `, a directory named ${range.pkg.split("/").pop()}` : ""}`;
     return { found: false, reason: `looked in ${places} of github.com/${repo.owner}/${repo.repo} at ${at} (and its documentation and release-notes folders): no changelog file found${listing.truncated ? " (GitHub cut the listing of this large repository; a file beyond it was not seen)" : ""}` };
   }
-  const cacheKey = `upgrade-impact:github-file:v1:${repo.owner}/${repo.repo}@${where.ref}:${path}`;
+  const cacheKey = `upgrade-impact:github-file:v2:${repo.owner}/${repo.repo}@${where.ref}:${path}`;
   const cached = s.net.cache?.get<ChangelogResult & { path?: string }>(cacheKey);
   if (cached) return cached;
   const text = await githubRaw(s, repo.owner, repo.repo, where.ref, path, `${path} at ${at}`);
@@ -167,8 +167,8 @@ export async function repositoryChangelog(s: GithubSession, repo: Repo, where: R
   const url = blobUrl(repo, where, path);
   const result: ChangelogResult & { path?: string } =
     parsed.sections.length === 0
-      ? { found: false, file: path, url, reason: parsed.complete ? `${path} has no version headings this parser recognises` : `${path} could not be read within the time allowed for one changelog` }
-      : { found: true, file: path, path, url, sections: parsed.sections, source: "repository-file", ...(parsed.complete ? {} : { incomplete: CHANGELOG_INCOMPLETE_NOTE }) };
+      ? { found: false, file: path, url, rawText: text.slice(0, 1536 * 1024), reason: parsed.complete ? `${path} has no version headings this parser recognises` : `${path} could not be read within the time allowed for one changelog` }
+      : { found: true, file: path, path, url, rawText: text.slice(0, 1536 * 1024), sections: parsed.sections, source: "repository-file", ...(parsed.complete ? {} : { incomplete: CHANGELOG_INCOMPLETE_NOTE }) };
   if (parsed.complete) s.net.cache?.set(cacheKey, result, CACHE_SOURCE, refTtl(where.kind));
   return result;
 }

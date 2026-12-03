@@ -42,7 +42,9 @@ interface World {
   oldModule?: string;
   archiveTooLarge?: boolean;
   archive?: Record<string, string>;
-  repo: { owner: string; repo: string; files: Record<string, string>; releases: Array<{ tag: string; date: string; body: string }> } | null;
+  repo: { owner: string; repo: string; files: Record<string, string>; releases: Array<{ tag: string; date: string; body?: string; bodyText?: string }> } | null;
+  /** The world's answer is a refusal, and it must say this. */
+  expectError?: string;
   installed?: Array<{ name: string; version: string; isDirect: boolean; dirs: string[] }>;
   project: Record<string, string>;
 }
@@ -117,7 +119,7 @@ function repoFiles(w: World): Record<string, string> {
 function router(w: World): (url: string) => Response {
   const regs = registries(w.id);
   const repoName = w.repo ? `${w.repo.owner}/${w.repo.repo}` : null;
-  const releases = (w.repo?.releases ?? []).map((r) => ({ tag_name: r.tag, name: r.tag, body: read(w.id, r.body), draft: false, published_at: `${r.date}T00:00:00Z`, created_at: `${r.date}T00:00:00Z` }));
+  const releases = (w.repo?.releases ?? []).map((r) => ({ tag_name: r.tag, name: r.tag, body: r.bodyText ?? read(w.id, r.body!), draft: false, published_at: `${r.date}T00:00:00Z`, created_at: `${r.date}T00:00:00Z` }));
   const archive = archiveFiles(w);
   const repo = repoFiles(w);
   const MANIFESTS = ["package.json", "pyproject.toml", "setup.py", "Cargo.toml", "go.mod"];
@@ -290,6 +292,10 @@ describe("every statement an answer makes holds in its world", () => {
       { package: w.package, ecosystem: w.ecosystem, to_version: w.to },
       { net: createUpgradeNet(seeded(w), fetchFn), projectRoot: root, installed, offline: false, github: "anonymous" },
     )) as Record<string, any>;
+    if (w.expectError) {
+      expect(r.error).toContain(w.expectError);
+      return;
+    }
     expect(r.error, `${w.id} answered an error`).toBeUndefined();
     const t = truth(w);
     const problems: string[] = [];
@@ -323,12 +329,96 @@ describe("every statement an answer makes holds in its world", () => {
     }
     if (r.changelog?.found === false && /archive .*no changelog file found/.test(r.changelog.reason ?? "") && t.archiveChangelog) say(`changelog.reason "${r.changelog.reason}" but the world holds a changelog`);
 
+    // Retriever first: a changelog-like file of the world that names range versions is delivered, sectioned or raw.
+    const order = versionOrder(w.ecosystem);
+    const reg = registries(w.id).find((x) => x.name === w.package)!;
+    const inRange = reg.versions.map((v) => v[0]).filter((v) => (order(v, r.from_version) ?? 0) > 0 && (order(v, r.to_version) ?? 1) <= 0);
+    const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const files = { ...Object.fromEntries(Object.entries(archiveFiles(w)).map(([p, x]) => [p.replace(/^package\//, ""), x])), ...repoFiles(w) };
+    for (const [p, text] of Object.entries(files)) {
+      const named = inRange.filter((v) => new RegExp(`(?<![\\w.])v?${esc(v.replace(/^v/, ""))}(?![\\w]|\\.\\d)`).test(text));
+      if (/readme|top_level/i.test(p) || named.length < 2) continue;
+      const file = String(r.changelog?.file ?? "");
+      const sectioned = Boolean(file) && (r.changelog?.sections?.length ?? 0) > 0 && (file === p || file.endsWith(`/${p}`) || p.endsWith(file));
+      const raw = ((r.raw_documents ?? []) as Array<{ path: string; text: string }>).some((d) => (d.path === p || p.endsWith(d.path)) && named.some((v) => d.text.includes(v.replace(/^v/, ""))));
+      const guide = ((r.migration_guides ?? []) as Array<{ path: string }>).some((g) => String(g.path).split("#")[0] === p);
+      if (!sectioned && !raw && !guide) say(`${p} names ${named.slice(0, 3).join(", ")} (in range) but the answer neither sections it nor returns its text`);
+    }
+
+    // Project side: a zero is an absence claim too. Every world's project imports the package (H4: ruamel, gstreamer read 0).
+    if (r.your_code?.total_files === 0) say(`your_code.total_files is 0, but the world's project imports ${w.package} (${Object.keys(w.project).join(", ")})`);
+
     // Guides offered exist.
     for (const g of r.migration_guides ?? []) if (!t.paths.has(String(g.path).split("#")[0])) say(`offers guide ${g.path}, not in the world`);
 
     // Offline: only the world was asked.
     const own = [`https://registry.npmjs.org/${w.package}`, `https://crates.io/api/v1/crates/${w.package}`, `https://pypi.org/pypi/${normalizePypiName(w.package)}/json`];
     expect(called.filter((u) => own.includes(u)), "the package's registry document comes from the seeded cache").toEqual([]);
+    if (process.env.HARNESS_PRINT) console.log(`${w.id}: ${r.summary}\n  sources: ${JSON.stringify(r.changelog_sources?.map((s: { source: string; status: string }) => `${s.source}=${s.status}`))}\n  raw: ${JSON.stringify((r.raw_documents ?? []).map((d: { path: string; versions_mentioned: string[] }) => [d.path, d.versions_mentioned.length]))}`);
     expect(problems, `${w.id}: ${r.summary}`).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------- property: heading styles
+
+/**
+ * One changelog, written in the heading styles real projects use (and some no parser here knows):
+ * whatever the style, the text of every release in the range must reach the answer, split by version
+ * or raw (retriever first). Each release carries a marker line; every in-range marker must appear.
+ */
+describe("whatever the heading style, the range's text is delivered", () => {
+  const versions: Array<[string, string]> = [["1.0.0", "2023-01-01"], ["1.5.0", "2023-06-01"], ["2.0.0-rc.0", "2023-12-01"], ["2.0.0", "2024-01-10"], ["2.1.0", "2024-03-01"]];
+  const releases = ["2.1.0", "2.0.0", "2.0.0-rc.0", "1.5.0", "1.0.0"];
+  const marker = (v: string) => `marker_${v.replace(/\W/g, "_")}`;
+  const rc = (v: string, style: (base: string, n: string) => string) => {
+    const m = /^(.*)-rc\.(\d+)$/.exec(v);
+    return m ? style(m[1], m[2]) : v;
+  };
+  const styles: Record<string, (v: string, date: string) => string> = {
+    plain: (v) => `## ${v}`,
+    brackets: (v, d) => `## [${v}] - ${d}`,
+    vprefix: (v) => `## v${v}`,
+    dateParen: (v, d) => `## ${v} (${d})`,
+    versionWord: (v) => `Version ${v}\n${"=".repeat(8 + v.length)}`,
+    bracketComma: (v, d) => `[${v}, ${d}]:`,
+    spacedRc: (v, d) => `## [${rc(v, (b, n) => `${b} Rc${n}`)}] ${d}`,
+    compactRc: (v) => `## ${rc(v, (b, n) => `${b}rc${n}`)}`,
+    bareMajor: (v) => (/^\d+\.0\.0$/.test(v) ? `## ${v.split(".")[0]}` : `## ${v}`),
+    releaseWord: (v) => `### Release ${v}`,
+    equalsBanner: (v) => `== ${v} ==`,
+    starred: (v) => `**${v}**`,
+  };
+  const body = (v: string, fenced: boolean) => {
+    const lines = [`- ${marker(v)}: removed \`old_${v.replace(/\W/g, "_")}()\``, "- other change"];
+    return fenced ? ["```", ...lines, "```"].join("\n") : lines.join("\n");
+  };
+
+  it.each(Object.keys(styles).flatMap((s) => [[s, false], [s, true]] as const))("%s (bodies in code fences: %s)", async (style, fenced) => {
+    const text = ["# Changelog", "", ...releases.flatMap((v) => [styles[style](v, versions.find((x) => x[0] === v)![1]), "", body(v, fenced), ""])].join("\n");
+    const w: World = { id: "mut", ecosystem: "npm", package: "zqmut", from: "1.0.0", to: "2.1.0", archive: { "package/CHANGELOG.md": "" }, repo: null, project: { "a.js": "const m = require('zqmut');\nm.run();\n" } };
+    const fetchFn = async (url: string) => {
+      if (url === "https://api.osv.dev/v1/query") return Response.json({ vulns: [] });
+      if (url === "https://registry.npmjs.org/zqmut/-/zqmut-2.1.0.tgz") return new Response(new Uint8Array(tgz({ "package/CHANGELOG.md": text, "package/package.json": "{}" })));
+      if (/^https:\/\/(?:registry\.npmjs\.org|api\.github\.com|raw\.githubusercontent\.com)\//.test(url)) return new Response("not found", { status: 404 });
+      throw new Error(`unserved ${url}`);
+    };
+    vi.stubGlobal("fetch", async (input: string | URL) => fetchFn(String(input)));
+    const cache = new MemCache();
+    cache.store.set("upgrade-impact:index:v4:npm:zqmut", {
+      name: "zqmut", ecosystem: "npm", repository: null, heldSpecs: {},
+      versions: versions.map(([version, d]) => ({ version, published: `${d}T00:00:00Z`, tarball: `https://registry.npmjs.org/zqmut/-/zqmut-${version}.tgz` })),
+    });
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "a1201-mut-"));
+    roots.push(root);
+    fs.writeFileSync(path.join(root, "a.js"), w.project["a.js"]);
+    const r = (await analyzeUpgradeImpact(
+      { package: "zqmut", ecosystem: "npm", from_version: "1.0.0", to_version: "2.1.0", response_format: "detailed" },
+      { net: createUpgradeNet(cache, fetchFn), projectRoot: root, installed: [], offline: false, github: "off" },
+    )) as Record<string, any>;
+    const answer = JSON.stringify(r);
+    const missing = ["1.5.0", "2.0.0-rc.0", "2.0.0", "2.1.0"].map(marker).filter((m) => !answer.includes(m));
+    expect(missing, `${style}${fenced ? " fenced" : ""}: ${r.summary}`).toEqual([]);
+    // Nothing in hand is called absent.
+    expect(answer).not.toMatch(/no changelog file found|none is tagged/);
   });
 });

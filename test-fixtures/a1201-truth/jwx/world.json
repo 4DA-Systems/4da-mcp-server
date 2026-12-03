@@ -1,0 +1,22 @@
+{
+  "id": "jwx",
+  "ecosystem": "Go",
+  "package": "github.com/lestrrat-go/jwx/v2",
+  "from": "v0.9.0",
+  "to": "v2.0.1",
+  "oldModule": "github.com/lestrrat-go/jwx",
+  "archive": {
+    "Changes": "jwx-Changes",
+    "Changes-v2.md": "jwx-Changes-v2.md"
+  },
+  "repo": {
+    "owner": "lestrrat-go",
+    "repo": "jwx",
+    "files": {},
+    "releases": []
+  },
+  "project": {
+    "tok.go": "package tok\n\nimport \"github.com/lestrrat-go/jwx/jwt\"\n\nfunc P(b []byte) { jwt.ParseBytes(b) }\n"
+  },
+  "trimmed": []
+}
