@@ -230,7 +230,7 @@ One command to install. No API keys. No accounts. Your code never leaves your ma
 
 ## Install
 
-Requires Node.js 22 or later; below it the server stops at once and says why (`--version` and `--help` still answer). CI runs the suite on Node 22 (the newest 22.x on Linux, Windows and macOS, and 22.12, where the server falls back to `better-sqlite3`) and on Node 24 and Node 26 (Linux); other versions are not tested.
+Requires Node.js 22.13 or later; below it the server stops at once with one line that says so, and `--version` and `--doctor` say the same. CI runs the suite on Node 22 (the newest 22.x on Linux, Windows and macOS, and 22.13 on Linux) and on Node 24 and Node 26 (Linux); other versions are not tested.
 
 The server uses Node's built-in `node:sqlite` (Node 22.13 and later), so it needs no install script and works with npm 12's default of blocking them. On Node 22.0-22.12 it uses the optional `better-sqlite3`, whose native module npm 10 and 11 build on install. `npx @4da/mcp-server@6.6.0 --doctor` shows which one is in use.
 
