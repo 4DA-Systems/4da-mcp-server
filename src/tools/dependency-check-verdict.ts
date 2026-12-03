@@ -9,6 +9,7 @@ import type { AdvisoryRanges } from "../live/osv-ranges.js";
 import type { CheckEcosystem, PackageReleaseIndex, RegistryLookup } from "../live/release-metadata.js";
 import { andList } from "../live/held-dependencies.js";
 import { goPathMajor, goVersionMajor } from "../live/upgrade-go.js";
+import { projectReleaseAgeHold } from "../live/release-age.js";
 import { quoteThirdParty } from "../untrusted-text.js";
 import { closestPopularPypi } from "./briefing-names.js";
 import { closestPopularNpm, maliciousSignal, type MaliciousName } from "./dependency-check-malicious.js";
@@ -181,7 +182,10 @@ function judgedResult(p: Plan, { extra, bad, nameCheck }: PlanFacts, a: AnswerIn
     upgradeTypeSignal(item, releasesBack(item, index!)),
   ];
   const decided = decide(signals, item.ecosystem);
-  return { ...head(item), verdict: decided.verdict, reason: withAlternatives(decided.reason, item, decided.verdict), signals, ...extra, ...noticesOf(advisories) };
+  // The project's own release-age gate (pnpm minimumReleaseAge, ...) is not this tool's hold and is never waived here: said in the reason (lane P2, fix round a1201 L1).
+  const gate = projectReleaseAgeHold(a.ctx.liveIntel.getProjectRoot(), item.ecosystem, item.package, item.to, index!.releases, now.getTime());
+  const reason = withAlternatives(decided.reason, item, decided.verdict) + (gate ? ` | project_release_age: ${gate.text}` : "");
+  return { ...head(item), verdict: decided.verdict, reason, signals, ...(gate ? { project_release_age: gate } : {}), ...extra, ...noticesOf(advisories) };
 }
 
 /** The unmaintained-package notices an advisories signal carries, as the answer's field. */
