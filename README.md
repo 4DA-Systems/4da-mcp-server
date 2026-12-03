@@ -46,6 +46,8 @@ claude plugin marketplace add 4DA-Systems/4da-mcp-server
 claude plugin install 4da@4da
 ```
 
+The plugin comes from the git tag of the release it pins (`mcp-v<version>`), not from the repository's newest commit, so its hook and its server are the reviewed release; `claude plugin marketplace update 4da` and then `claude plugin update 4da@4da` move it when a new release is published.
+
 The hook runs before an edit or a command and holds a dependency version that neither `dependency_check` nor a `what_should_i_know` call that declared the package `public: true` has cleared. What it promises is its reading of edits to the manifests it reads; its reading of shell commands and of requirements files is best effort. What it holds, what it lets through and what it does not see: [The guard hook](#the-guard-hook).
 
 <details>
