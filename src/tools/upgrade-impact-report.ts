@@ -93,7 +93,7 @@ const CONCISE_ENTRY_CAP = 150;
  * of them and zod 3 -> 4's 37 KB (fix round a1201), where Track E measured 12 KB as the median
  * concise answer. The same rank order decides what stays.
  */
-const CONCISE_TEXT_CAP = 12_000;
+const CONCISE_TEXT_CAP = 7_000;
 const entryChars = (e: ReportEntry): number => e.text.length + (e.details ?? []).reduce((n, d) => n + d.length, 0);
 const KIND_ORDER: Record<EntryKind, number> = { breaking: 0, security: 1, deprecation: 2, change: 3 };
 /**

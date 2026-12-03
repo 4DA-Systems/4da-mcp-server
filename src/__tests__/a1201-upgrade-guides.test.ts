@@ -247,9 +247,9 @@ describe("the entry cap keeps the crossed major's own notes", () => {
     const long = parseChangelog(`## 2.0.0\n\n${Array.from({ length: 140 }, (_, i) => `- BREAKING: ${"word ".repeat(70)}${i}`).join("\n")}\n`);
     const shaped = shapeChangelog(long, [], "concise");
     const chars = shaped.sections.flatMap((s) => s.entries).reduce((n, e) => n + e.text.length, 0);
-    expect(chars).toBeLessThanOrEqual(12_000 + 400);
+    expect(chars).toBeLessThanOrEqual(7_000 + 400);
     expect(shaped.breaking).toBe(140);
-    expect(shaped.truncated).toMatch(/12,000 characters of entry text \(the character cap was reached\)/);
+    expect(shaped.truncated).toMatch(/7,000 characters of entry text \(the character cap was reached\)/);
   });
 });
 

@@ -23,9 +23,9 @@ import { shapeGuides } from "./upgrade-impact-guides.js";
 import { semverish, shapeChangelog, type ReportSection } from "./upgrade-impact-report.js";
 
 /** Entries kept per related package: the flagged ones and those touching your code. */
-const RELATED_ENTRY_CAP = 20;
+const RELATED_ENTRY_CAP = 12;
 /** Characters of entry text (with details) kept per related package. */
-const RELATED_TEXT_CAP = 5_000;
+const RELATED_TEXT_CAP = 3_000;
 
 export interface ResolvedRelated {
   ecosystem: UpgradeEcosystem;

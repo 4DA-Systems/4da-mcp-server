@@ -198,6 +198,22 @@ describe("GitHub is cheap to read and cheap to fail", () => {
     expect(r.changelog_sources.find((s: { source: string }) => s.source === "GitHub releases").result).toMatch(/has no GitHub release for zqrel between 1\.3\.0 and 2\.0\.5$/);
   });
 
+  it("concise lists releases with no entry shown in one line each, not as empty sections; detailed keeps them", async () => {
+    const w = world();
+    const changelog = Array.from({ length: 120 }, (_, i) => `## 1.${120 - i}.0\n\n- ${"Improved the thing that does work ".repeat(4)}${i}\n`).join("\n") + "\n## 1.0.0\n\n- first\n";
+    npmPackage(w, "zqlong", {
+      versions: Object.fromEntries([["1.0.0", { date: "2024-01-01T00:00:00Z" }], ...Array.from({ length: 120 }, (_, i) => [`1.${i + 1}.0`, { date: "2025-01-01T00:00:00Z", ...(i === 119 ? { files: { "package/CHANGELOG.md": changelog } } : {}) }])]),
+    });
+    const concise = await run(w, { package: "zqlong", ecosystem: "npm", from_version: "1.0.0", to_version: "1.120.0" }, { github: "off" });
+    expect(concise.changelog.sections.every((s: { entries: unknown[] }) => s.entries.length > 0)).toBe(true);
+    expect(concise.changelog.releases_not_shown.length).toBe(120 - concise.changelog.sections.length);
+    expect(concise.changelog.releases_not_shown[0]).toMatch(/^1\.\d+\.0: 1 plain left out$/);
+    expect(concise.changelog.releases_not_shown_note).toMatch(/response_format "detailed" lists them/);
+    const detailed = await run(w, { package: "zqlong", ecosystem: "npm", from_version: "1.0.0", to_version: "1.120.0", response_format: "detailed" }, { github: "off" });
+    expect(detailed.changelog.sections).toHaveLength(120);
+    expect(detailed.changelog.releases_not_shown).toBeUndefined();
+  });
+
   it("a call that runs out of its GitHub allowance names what it did not read", async () => {
     const w = world();
     npmPackage(w, "zqslow", {

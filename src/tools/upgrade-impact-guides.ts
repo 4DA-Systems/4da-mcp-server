@@ -58,7 +58,7 @@ export interface ShapedGuide {
 }
 
 const LIMITS = {
-  concise: { guides: 2, sections: 10, chars: 600, totalChars: 6_500, headings: 40 },
+  concise: { guides: 2, sections: 8, chars: 550, totalChars: 4_500, headings: 30 },
   detailed: { guides: 4, sections: 40, chars: 1_600, totalChars: 48_000, headings: 150 },
 } as const;
 const HEADING_MAX = 100;

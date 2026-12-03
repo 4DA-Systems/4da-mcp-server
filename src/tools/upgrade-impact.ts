@@ -64,7 +64,7 @@ import { resolveRelated, shapeRelated } from "./upgrade-impact-related.js";
 import { pythonImportNames, type PythonImportNames } from "./upgrade-impact-imports.js";
 import { featuresMissing, projectCargoFeatures, targetCargoFeatures } from "./upgrade-impact-features.js";
 import { flagOldSyntax } from "./upgrade-impact-literals.js";
-import { semverish, shapeChangelog, summarize, upgradeType, type ResponseFormat } from "./upgrade-impact-report.js";
+import { semverish, shapeChangelog, summarize, upgradeType, type ReportSection, type ResponseFormat } from "./upgrade-impact-report.js";
 import { quoteThirdParty, thirdPartyUrl, UNTRUSTED_TEXT_FIELDS } from "../untrusted-text.js";
 import { githubMode, isOfflineMode, type GithubMode } from "../env-flags.js";
 import { recordedCallHosts, withinCallBudget } from "../call-budget.js";
@@ -591,7 +591,7 @@ export async function analyzeUpgradeImpact(
           ...(changelog.incomplete ? { incomplete: changelog.incomplete } : {}),
           ...(resolved.prereleaseNote ? { prerelease_note: resolved.prereleaseNote } : {}),
           ...(resolved.supplemented.length > 0 ? { supplemented_note: `The notes of ${resolved.supplemented.join(", ")} are not in ${changelog.file}; they were read from GitHub releases (from_source on each).` } : {}),
-          sections: shaped.sections,
+          ...compactSections(shaped.sections, format),
           ...(shaped.truncated ? { truncated: shaped.truncated } : {}),
           ...(shaped.duplicates ? { duplicates_omitted: shaped.duplicates } : {}),
         }
@@ -657,6 +657,29 @@ export async function analyzeUpgradeImpact(
       pathChange: pathChange ? { from: fromName, to: targetName, files: yourCode.total_files } : null,
       held: heldNote,
     })}${featureNote ? ` ${featureNote}` : ""}`,
+  };
+}
+
+/**
+ * Concise: the releases whose entries are all left out (or that have none) are listed in one line
+ * each, not as empty sections. clap 3 -> 4 crosses 164 releases; its concise answer carried 164
+ * sections for 61 entries shown, 13 KB of the 38 (fix round a1201). Detailed keeps every section.
+ */
+function compactSections(sections: ReportSection[], format: ResponseFormat): Record<string, unknown> {
+  if (format !== "concise") return { sections };
+  const shown = sections.filter((s) => s.entries.length > 0);
+  const hidden = sections.filter((s) => s.entries.length === 0);
+  if (hidden.length === 0) return { sections };
+  const left = (s: ReportSection) => {
+    const flagged = s.omitted_flagged ?? 0;
+    const plain = s.omitted_changes ?? 0;
+    if (flagged + plain === 0) return `${s.version}: no entries`;
+    return `${s.version}: ${[flagged > 0 ? `${flagged} flagged` : null, plain > 0 ? `${plain} plain` : null].filter(Boolean).join(", ")} left out`;
+  };
+  return {
+    sections: shown,
+    releases_not_shown: hidden.map(left),
+    releases_not_shown_note: `${hidden.length} release${hidden.length === 1 ? " has" : "s have"} no entry in this concise answer (each line says how many were left out, or that it has none); response_format "detailed" lists them.`,
   };
 }
 
