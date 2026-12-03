@@ -388,6 +388,21 @@ export class FixPathSources {
   }
 
   /**
+   * npm: every dependency release `name@version` declares (dependencies and optionalDependencies,
+   * name -> range), from the same cached document and record as parentRequirements; null when unread.
+   */
+  async releaseDependencies(name: string, version: string): Promise<Record<string, string> | null> {
+    const key = `fixpath:v${CACHE_VERSION}:npm-version-deps:${name}@${version}`;
+    const hit = this.cached<Record<string, string>>(key);
+    if (hit) return hit;
+    const release = (await this.npmDocument(name))?.versions?.[version];
+    if (!release) return null;
+    const deps = { ...release.optionalDependencies, ...release.dependencies };
+    this.store(key, deps, "npm", VERSION_DEPS_TTL);
+    return deps;
+  }
+
+  /**
    * npm: the peer ranges release `name@version` declares itself (name -> range), and which of them
    * it marks optional. A target whose own peer range excludes what the project installs does not
    * install beside it: terser-webpack-plugin 5.3.17 declares webpack "^5.1.0", and `npm install` in

@@ -8,7 +8,9 @@
  *
  * A family is read from the lockfile: installed packages at one version that require one another at
  * exactly that version (preset-classic 2.0.0-rc.1 -> plugin-content-docs "2.0.0-rc.1" -> core
- * "2.0.0-rc.1"); pnpm records no ranges, so there one npm scope at one version, linked by edges, is
+ * "2.0.0-rc.1"), or that both require the same package of their npm scope at exactly it
+ * (@sentry/browser and @sentry/integrations 6.2.5 -> @sentry/utils "6.2.5": Track C's 6.6.0 run left
+ * excalidraw on @sentry/browser 7 beside @sentry/integrations 6); pnpm records no ranges, so there one npm scope at one version, linked by edges, is
  * read as the pin. Of a family, the members a manifest declares move together. A step that moves one
  * member across a major while another declared member ends on another major is not offered: an
  * upgrade_direct row becomes a hand edit, an upgrade_parent row is not verified, and the reason says
@@ -54,6 +56,23 @@ function pinners(index: ParentIndex, name: string, version: string): Set<string>
       out.add(e.parent);
       queue.push(e.parent);
     }
+  }
+  return out;
+}
+
+/**
+ * The packages of `name`'s own npm scope that `name@version` requires at exactly that version (its
+ * children in the family): @sentry/browser 6.2.5 and @sentry/integrations 6.2.5 pin no each other,
+ * but both pin @sentry/utils and @sentry/types "6.2.5". Read from the lockfile's text for the names.
+ */
+function pinnedChildren(index: ParentIndex, lockText: string, name: string, version: string): Set<string> {
+  const scope = scopeOf(name);
+  const out = new Set<string>();
+  if (scope === null) return out;
+  const names = new Set(lockText.match(new RegExp(`${scope.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/[a-z0-9][a-z0-9._-]*`, "g")) ?? []);
+  for (const c of names) {
+    if (c === name) continue;
+    if (index.parents(c, version).some((e) => e.parent === name && e.parentVersion === version && (e.range !== null ? exactAt(e.range, version) : index.format === "pnpm"))) out.add(c);
   }
   return out;
 }
@@ -107,22 +126,29 @@ export function withLockstepFamilies(steps: FixPathStep[], liveIntel: Intel): vo
     const held = final.get(k);
     if (!held || compareVersions(m.to, held, "npm") > 0) final.set(k, m.to);
   }
-  const families = new Map<string, Map<string, { installed: string; family: Set<string> }>>();
+  const families = new Map<string, Map<string, { installed: string; family: Set<string>; children: Set<string> }>>();
   const familyIn = (dir: string) => {
     const hit = families.get(dir);
     if (hit) return hit;
-    const out = new Map<string, { installed: string; family: Set<string> }>();
+    const out = new Map<string, { installed: string; family: Set<string>; children: Set<string> }>();
     families.set(dir, out);
     const abs = path.resolve(root, dir);
     const lockfile = liveIntel.lockfileFor(abs, "npm");
     const index = lockfile ? lockfileParentIndex(lockfile) : null;
     if (!lockfile || !index) return out;
+    let text = "";
+    try {
+      text = fs.readFileSync(lockfile, "utf-8");
+    } catch {
+      return out;
+    }
     for (const name of declaredNames(abs)) {
       const installed = declaredInstalled(lockfile, abs, name);
-      if (installed) out.set(name, { installed, family: pinners(index, name, installed) });
+      if (installed) out.set(name, { installed, family: pinners(index, name, installed), children: pinnedChildren(index, text, name, installed) });
     }
     return out;
   };
+  const meets = (a: Set<string>, b: Set<string>) => [...a].some((x) => b.has(x));
   const withheld = new Set<FixPathStep>();
   for (const m of moves) {
     if (withheld.has(m.row) || lineOf(m.from) === lineOf(m.to)) continue;
@@ -130,7 +156,9 @@ export function withLockstepFamilies(steps: FixPathStep[], liveIntel: Intel): vo
     const own = declared.get(m.name);
     if (!own || own.installed !== m.from) continue;
     // Declared members of its family: they pin it (or one another) at its installed version, or it pins them.
-    const members = [...declared.entries()].filter(([n, d]) => n !== m.name && d.installed === m.from && (d.family.has(m.name) || own.family.has(n) || [...d.family].some((x) => own.family.has(x))));
+    const members = [...declared.entries()].filter(
+      ([n, d]) => n !== m.name && d.installed === m.from && (d.family.has(m.name) || own.family.has(n) || meets(d.family, own.family) || meets(d.children, own.children)),
+    );
     const behind = members
       .map(([n, d]) => ({ name: n, ends: final.get(`${m.dir}\0${n}`) ?? d.installed }))
       .filter((x) => lineOf(x.ends) !== lineOf(m.to));
@@ -138,7 +166,7 @@ export function withLockstepFamilies(steps: FixPathStep[], liveIntel: Intel): vo
     const where = m.dir === "." ? "the project root" : relativeDir(path.resolve(root, m.dir), root);
     const left = behind.map((b) => `${b.name} ${b.ends}${b.ends === m.from ? "" : " (this plan moves it there)"}`).join(", ");
     const names = [m.name, ...behind.map((b) => b.name)].join(", ");
-    const text = `Lockstep family split: ${m.name} ${m.from} is released together with ${behind.map((b) => b.name).join(", ")} (installed packages of one version that require one another at exactly ${m.from}), and moving ${m.name} to ${m.to} in ${where} leaves ${left} on another major line: one project would install two majors of one framework. Upgrade ${names} together, each to a release on ${m.to}'s major line that dependency_check confirms; this plan names no such step, so this move is left out of run_order and the row is not counted as fixed`;
+    const text = `Lockstep family split: ${m.name} ${m.from} is released together with ${behind.map((b) => b.name).join(", ")} (installed at one version, they require one another, or the same packages of their scope, at exactly ${m.from}), and moving ${m.name} to ${m.to} in ${where} leaves ${left} on another major line: one project would install two majors of one framework. Upgrade ${names} together, each to a release on ${m.to}'s major line that dependency_check confirms; this plan names no such step, so this move is left out of run_order and the row is not counted as fixed`;
     if (!m.row.reasons.includes(text)) m.row.reasons.push(text);
     if (m.kind === "lever") m.row.action = "upgrade_parent_unverified";
     else {

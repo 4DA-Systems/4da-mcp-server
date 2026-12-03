@@ -157,6 +157,15 @@ export function outsideDeclared(dir: string, format: LockfileFormat, name: strin
   return [...new Set(out)];
 }
 
+/** Forget a row's override commands in one directory (the row's `commands` drop them too): its refresh is then a hand step again. */
+export function dropOverrideCommands(row: { commands?: Array<{ dir: string; run: string }> }, dir: string): void {
+  const kept = (COMMANDS.get(row) ?? []).filter((c) => c.dir !== dir);
+  const dropped = (COMMANDS.get(row) ?? []).filter((c) => c.dir === dir);
+  if (kept.length > 0) COMMANDS.set(row, kept);
+  else COMMANDS.delete(row);
+  if (row.commands) row.commands = row.commands.filter((c) => !dropped.some((d) => d.dir === c.dir && d.command === c.run));
+}
+
 /** Carry a draft row's recorded commands to the row it is committed to (the planner verifies rows on drafts). */
 export function carryOverrideCommands(from: object, to: object): void {
   const cmds = COMMANDS.get(from);

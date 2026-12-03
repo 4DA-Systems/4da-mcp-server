@@ -48,6 +48,7 @@ import { MAX_REQUIRED_TARGETS, REQUIRES_AFFECTED_REASON, REQUIRES_CAP_REASON, RE
 import { unconfirmedTargetNote, withholdUnconfirmedTargets } from "./unconfirmed-targets.js";
 import { dedupeParentCommands } from "./upgrade-planner-dedupe.js";
 import { SHARED_COPY_REASON, withdrawUnrunMoves } from "./upgrade-planner-shared-copy.js";
+import { withIntroducedDependents } from "./upgrade-plan-introduced.js";
 import { isDevOnlyCopy, rankedSeverity } from "../live/severity-scope.js";
 import { discoveryNote, exclusionNotes, incompleteLockfiles, unreadableNotes } from "../project-tree.js";
 import { vulnerabilityCoverage } from "../live/scan-coverage.js";
@@ -975,7 +976,10 @@ async function executeStandalonePlanner(
   let sequence = await sequenceOnce();
   // A row cleared of other holders only because another row's step moves them counts on that step
   // being in run_order; when it is not, the row is judged again and run_order built again (lane p1, C3).
-  if (await withdrawUnrunMoves(limited, liveIntel, sequence.run_order, Date.now() + withinCallBudget(SEQUENCE_BUDGET_MS, 500))) sequence = await sequenceOnce();
+  // An unscoped resolution a major step of run_order in the same lockfile may meet (upgrade-plan-introduced.ts).
+  const withdrawn = await withdrawUnrunMoves(limited, liveIntel, sequence.run_order, Date.now() + withinCallBudget(SEQUENCE_BUDGET_MS, 500));
+  const introduced = await withIntroducedDependents(limited, sequence.run_order, liveIntel, Date.now() + withinCallBudget(SEQUENCE_BUDGET_MS, 500));
+  if (withdrawn || introduced) sequence = await sequenceOnce();
   // A direct upgrade after which other packages keep an affected copy of the package fixes only the project's own (upgrade-planner-shared-copy.ts).
   // A uv refresh with no version pinned, run inside the one `uv lock` of its lockfile: the resolver decides (upgrade-plan-sequence.ts).
   unpinnedInMergedUvLock(limited, sequence.run_order);

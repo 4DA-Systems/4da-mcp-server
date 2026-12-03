@@ -390,6 +390,61 @@ describe("C2: lockstep families and resolutions", () => {
     expect(stepsFixing(result, "npm:@docusaurus/core")).toHaveLength(0);
   });
 
+  it("a family linked by the packages of its scope that both pin (excalidraw: @sentry/browser 7 beside @sentry/integrations 6)", async () => {
+    h.ADVISORIES = { "@sentry/browser": [adv("GHSA-0000-sent-0000", "@sentry/browser", fixedIn("7.0.0"))] };
+    h.NPM = {
+      "@sentry/browser": { latest: "7.0.0", versions: { "6.2.5": { dependencies: { "@sentry/utils": "6.2.5" } }, "7.0.0": { dependencies: { "@sentry/utils": "7.0.0" } } } },
+      "@sentry/integrations": { latest: "7.0.0", versions: { "6.2.5": { dependencies: { "@sentry/utils": "6.2.5" } }, "7.0.0": { dependencies: { "@sentry/utils": "7.0.0" } } } },
+      "@sentry/utils": { latest: "7.0.0", versions: { "6.2.5": {}, "7.0.0": {} } },
+    };
+    h.npmProject({ "@sentry/browser": "6.2.5", "@sentry/integrations": "6.2.5" }, {}, {
+      "@sentry/browser": { version: "6.2.5", dependencies: { "@sentry/utils": "6.2.5" } },
+      "@sentry/integrations": { version: "6.2.5", dependencies: { "@sentry/utils": "6.2.5" } },
+      "@sentry/utils": { version: "6.2.5" },
+    });
+    const { result, step } = await h.plan();
+    expect(reasonsOf(step("@sentry/browser"))).toContain("Lockstep family split: @sentry/browser 6.2.5 is released together with @sentry/integrations");
+    expect(stepsFixing(result, "npm:@sentry/browser")).toHaveLength(0);
+  });
+
+  for (const [title, cssDeps, meets] of [
+    ["a resolution that a major step's new packages require outside is not written (excalidraw dev-docs, Docusaurus 3)", { "postcss-selector-parser": "^7.0.0" }, true],
+    ["a resolution that the major step's packages do not meet stays a command", { other: "^1.0.0" }, false],
+  ] as const) {
+    it(title, async () => {
+      h.ADVISORIES = {
+        "postcss-selector-parser": [adv("GHSA-rj75-hqrm-r3gf", "postcss-selector-parser", fixedIn("6.1.5"))],
+        framework: [adv("GHSA-0000-fram-0000", "framework", fixedIn("2.0.0"))],
+      };
+      h.NPM = {
+        "postcss-selector-parser": { latest: "7.0.0", versions: { "6.0.10": {}, "6.1.6": {}, "7.0.0": {} } },
+        host: { latest: "1.0.0", versions: { "1.0.0": { dependencies: { "postcss-selector-parser": "^6.0.4" } } } },
+        framework: { latest: "2.0.0", versions: { "1.0.0": {}, "2.0.0": { dependencies: { css: "^1.0.0" } } } },
+        css: { latest: "1.0.0", versions: { "1.0.0": { dependencies: cssDeps } } },
+        other: { latest: "1.0.0", versions: { "1.0.0": {} } },
+      };
+      h.write("package.json", JSON.stringify({ name: "docs", version: "0.0.0", dependencies: { framework: "1.0.0", host: "^1.0.0" } }));
+      h.write(
+        "yarn.lock",
+        yarnLock({
+          "framework@1.0.0": { version: "1.0.0" },
+          "host@^1.0.0": { version: "1.0.0", dependencies: { "postcss-selector-parser": "^6.0.4" } },
+          "postcss-selector-parser@^6.0.4": { version: "6.0.10" },
+        }),
+      );
+      const { result, step } = await h.plan();
+      const row = step("postcss-selector-parser");
+      expect(stepsFixing(result, "npm:framework").length).toBeGreaterThan(0);
+      if (meets) {
+        expect(reasonsOf(row)).toContain('The resolution this row writes also applies to what this plan\'s step `yarn upgrade framework@2.0.0` brings in (a major upgrade), and css 1.0.0 requires postcss-selector-parser "^7.0.0", which 6.1.6 is outside');
+        expect(stepsFixing(result, "npm:postcss-selector-parser")).toHaveLength(0);
+      } else {
+        expect(reasonsOf(row)).not.toMatch(/The resolution this row writes also applies/);
+        expect(stepsFixing(result, "npm:postcss-selector-parser").map((s) => s.run)).toContain('npm pkg set "resolutions.postcss-selector-parser=6.1.6"');
+      }
+    });
+  }
+
   it("a resolution written for a refresh never forces a version past a dependent's exact pin", () => {
     h.write("package.json", JSON.stringify({ name: "docs", version: "0.0.0", dependencies: { mdx: "1.6.22", core: "^2.0.0" } }));
     h.write(
