@@ -21,6 +21,7 @@
 import { classifyHeading, type EntryKind } from "../live/changelog-classify.js";
 import type { ChangelogSection } from "../live/changelog.js";
 import { compareVersionPrecedence, parseSemverPrecedence } from "../live/semver-precedence.js";
+import { parsePep440 } from "../live/version-compare.js";
 import { matchSymbols } from "./upgrade-impact-callsites.js";
 import { matchFeatures } from "./upgrade-impact-features.js";
 
@@ -49,6 +50,20 @@ export interface ReportSection {
   omitted_changes?: number;
   /** How many breaking, security or deprecation entries of this release the answer's entry cap left out. */
   omitted_flagged?: number;
+  /** A pre-release's notes (4.0.0-beta): shown because they hold the major's changes. */
+  prerelease?: true;
+  /** Where this release's notes came from when not from the changelog named above (a crossed X.0.0 the changelog lacks). */
+  from_source?: "github-releases";
+}
+
+/** Optional facts shapeChangelog uses to order and label sections. */
+export interface ShapeOptions {
+  /** True for X.0.0 of a crossed major and its pre-releases: those sections keep their entries first under the cap. */
+  majorStart?: (version: string) => boolean;
+  /** True for a pre-release version. */
+  prerelease?: (version: string) => boolean;
+  /** Versions whose notes came from GitHub releases into another changelog (upgrade-impact-changelog.ts). */
+  supplemented?: ReadonlySet<string>;
 }
 
 export interface ShapedChangelog {
@@ -72,6 +87,14 @@ const DETAILED_ENTRY_CAP = 400;
  * a changelog whose every line reads as breaking came back whole (19,110 entries, 3 MB of text).
  */
 const CONCISE_ENTRY_CAP = 150;
+/**
+ * Characters of entry text (with its details) a concise answer carries in all. Since 6.7.0 GitHub
+ * release notes are read by default, and they run long: vitest 3 -> 4's concise changelog held 47 KB
+ * of them and zod 3 -> 4's 37 KB (fix round a1201), where Track E measured 12 KB as the median
+ * concise answer. The same rank order decides what stays.
+ */
+const CONCISE_TEXT_CAP = 7_000;
+const entryChars = (e: ReportEntry): number => e.text.length + (e.details ?? []).reduce((n, d) => n + d.length, 0);
 const KIND_ORDER: Record<EntryKind, number> = { breaking: 0, security: 1, deprecation: 2, change: 3 };
 /**
  * What the entry cap keeps first: an entry that names something this project uses, then breaking,
@@ -89,6 +112,7 @@ export function shapeChangelog(
   format: ResponseFormat,
   /** Cargo features the project enables on the crate (upgrade-impact-features.ts). */
   features: string[] = [],
+  opts: ShapeOptions = {},
 ): ShapedChangelog {
   const out: ShapedChangelog = {
     sections: [], breaking: 0, deprecations: 0, security: 0, touching: 0, touchingSymbols: [],
@@ -159,7 +183,13 @@ export function shapeChangelog(
     );
 
     let kept = entries;
-    const shaped: ReportSection = { version: section.version, date: section.date, entries: [] };
+    const shaped: ReportSection = {
+      version: section.version,
+      date: section.date,
+      entries: [],
+      ...(opts.prerelease?.(section.version) ? { prerelease: true as const } : {}),
+      ...(opts.supplemented?.has(section.version) ? { from_source: "github-releases" as const } : {}),
+    };
     if (format === "concise") {
       const important = entries.filter((e) => e.kind !== "change");
       const others = entries.filter((e) => e.kind === "change");
@@ -180,23 +210,35 @@ export function shapeChangelog(
     out.sections.push(shaped);
   }
 
-  // The entry cap, over the whole answer: by capRank, and within a rank from the newest release back.
+  // The entry cap, over the whole answer: by capRank, and within a rank the first release of each
+  // crossed major (and its pre-releases) first, then from the newest release back. The X.0.0 notes
+  // are where a major says what it breaks in prose too: pgx 5.0.0 opens with "pgconn ... now
+  // included in the main pgx repository", a plain line the cap dropped behind 32 later releases.
   const cap = format === "concise" ? CONCISE_ENTRY_CAP : DETAILED_ENTRY_CAP;
+  const textCap = format === "concise" ? CONCISE_TEXT_CAP : Number.POSITIVE_INFINITY;
   const total = staged.reduce((n, s) => n + s.kept.length, 0);
+  const totalChars = staged.reduce((n, s) => n + s.kept.reduce((m, e) => m + entryChars(e), 0), 0);
   let droppedFlagged = 0;
   let droppedPlain = 0;
-  if (total <= cap) {
+  let cutByText = false;
+  if (total <= cap && totalChars <= textCap) {
     for (const s of staged) s.shaped.entries = s.kept;
   } else {
     const chosen = new Set<ReportEntry>();
-    for (let rank = 0; rank <= 1 + KIND_ORDER.change && chosen.size < cap; rank++) {
-      for (const s of staged) {
+    let chars = 0;
+    const isStart = (s: { shaped: ReportSection }) => Boolean(opts.majorStart?.(s.shaped.version));
+    const capOrder = [...staged].sort((a, b) => Number(isStart(b)) - Number(isStart(a)));
+    for (let rank = 0; rank <= 1 + KIND_ORDER.change && chosen.size < cap && chars < textCap; rank++) {
+      for (const s of capOrder) {
         for (const e of s.kept) {
-          if (chosen.size >= cap) break;
-          if (capRank(e) === rank) chosen.add(e);
+          if (chosen.size >= cap || chars >= textCap) break;
+          if (capRank(e) !== rank) continue;
+          chosen.add(e);
+          chars += entryChars(e);
         }
       }
     }
+    cutByText = chars >= textCap;
     for (const s of staged) {
       s.shaped.entries = s.kept.filter((e) => chosen.has(e));
       const left = s.kept.filter((e) => !chosen.has(e));
@@ -215,12 +257,25 @@ export function shapeChangelog(
       droppedFlagged === 0
         ? `every breaking, security and deprecation entry is shown, and ${count(droppedPlain, "plain change was", "plain changes were")} left out`
         : `${count(droppedFlagged, "breaking, security or deprecation entry", "breaking, security or deprecation entries")}${droppedPlain > 0 ? ` and ${count(droppedPlain, "plain change", "plain changes")}` : ""} ${droppedFlagged + droppedPlain === 1 ? "was" : "were"} left out`;
+    const kept = opts.majorStart ? "the first release of each crossed major and the newest releases are kept first" : "the newest releases are kept first";
     out.truncated =
       format === "concise"
-        ? `concise output is capped at ${CONCISE_ENTRY_CAP} entries; ${what}, from the oldest releases first (counts still include them; each release says how many under omitted_changes and omitted_flagged; ask for response_format "detailed" or a narrower version range to read them)`
-        : `detailed output is capped at ${DETAILED_ENTRY_CAP} entries; ${what}, from the oldest releases first (counts still include them; each release says how many under omitted_changes and omitted_flagged; ask for a narrower version range to read them)`;
+        ? `concise output is capped at ${CONCISE_ENTRY_CAP} entries and ${CONCISE_TEXT_CAP.toLocaleString("en-US")} characters of entry text${cutByText ? " (the character cap was reached)" : ""}; ${what}; ${kept} (counts still include them; each release says how many under omitted_changes and omitted_flagged; ask for response_format "detailed" or a narrower version range to read them)`
+        : `detailed output is capped at ${DETAILED_ENTRY_CAP} entries; ${what}; ${kept} (counts still include them; each release says how many under omitted_changes and omitted_flagged; ask for a narrower version range to read them)`;
   }
   return out;
+}
+
+/**
+ * MAJOR.MINOR.PATCH(-pre) for the semver-based helpers (upgrade type, majors crossed): PEP 440
+ * `3.0rc1` -> `3.0.0-pre`, Go `v1.2.3` -> `1.2.3`.
+ */
+export function semverish(v: string, eco: string): string {
+  if (eco !== "PyPI") return v.replace(/^v(?=\d)/, "");
+  const p = parsePep440(v);
+  if (!p) return v;
+  const [a = 0, b = 0, c = 0] = p.release;
+  return `${a}.${b}.${c}${p.pre || p.dev !== null ? "-pre" : ""}`;
 }
 
 export type UpgradeType = "patch" | "minor" | "major" | "prerelease" | "unknown";
@@ -311,6 +366,18 @@ export interface SummaryInput {
    * clean target for express 4.21.2 (pre-publish round 10, W6).
    */
   held?: string | null;
+  /**
+   * Where a changelog was looked for and what each place gave, in a few words ("package archive:
+   * none; repository: none at v4.1.12; GitHub releases: covers part"). When present, a missing
+   * changelog is said of these places, not of the archive alone.
+   */
+  searched?: string | null;
+  /** Migration guides shown in the answer ("docs/guide/migration.md (repository, 2 sections touch your code)"). */
+  guides?: string[];
+  /** Same-repository packages reported beside it, one short clause each. */
+  related?: string[];
+  /** Why GitHub could not be read (rate limit, unreachable), when it could not. */
+  githubProblem?: string | null;
 }
 
 /** The one sentence a human or agent reads first. */
@@ -323,26 +390,44 @@ export function summarize(input: SummaryInput): string {
   let breaking: string;
   const atLeast = input.changelog === "partial" ? "at least " : "";
   const hint = input.githubHint ? `; ${input.githubHint}` : "";
-  if (input.changelog === "missing") breaking = `no changelog in the package archive, so breaking changes are unknown (see release_notes_url${hint})`;
-  else if (input.changelog === "no_entries") {
-    breaking = `the package's changelog has no entries for these releases, so breaking changes are unknown (see release_notes_url${hint})`;
+  const guides = input.guides && input.guides.length > 0 ? input.guides : null;
+  const readGuides = guides ? `; read the migration guide${guides.length === 1 ? "" : "s"} in migration_guides: ${guides.join("; ")}` : "";
+  if (input.changelog === "missing" || input.changelog === "no_entries") {
+    // Said of the places actually read, and never as "nothing in the archive" beside a guide found there.
+    const why = input.searched
+      ? `no changelog for these releases was found (${input.searched})`
+      : guides
+        ? "the package archive ships a migration guide but no changelog for these releases"
+        : input.changelog === "missing"
+          ? "no changelog in the package archive"
+          : "the package's changelog has no entries for these releases";
+    // A guide found where no changelog was: the guide is where the breaks are written, and it is named.
+    breaking = guides ? `${why}, so no entries are flagged${readGuides}` : `${why}, so breaking changes are unknown (see release_notes_url${hint})`;
   } else {
     // "flagged", not "N breaking changes": the flags come from headings and
     // wording and are neither exhaustive nor always right (_meta.classification).
-    const flagged = `${atLeast}${input.breaking} entr${input.breaking === 1 ? "y" : "ies"} flagged breaking`;
+    // None flagged on a major is not "nothing breaks": golang-jwt v5's release notes are prose and its
+    // breaks are in MIGRATION_GUIDE.md (fix round a1201).
+    const flagged =
+      input.breaking === 0 && majors > 0
+        ? `${atLeast ? "at least the releases read have " : ""}no entry flagged breaking, which on a major upgrade means the changes are written as prose or in a migration guide, not that nothing breaks`
+        : `${atLeast}${input.breaking} entr${input.breaking === 1 ? "y" : "ies"} flagged breaking`;
     if (input.touching > 0) {
       const names = input.touchingSymbols.slice(0, 5).join(", ");
       const verb = input.breaking === 1 ? "it touches" : `${input.touching} touch`;
       breaking = `${flagged} (${verb} your code: ${names})`;
     } else breaking = flagged;
     if (input.changelogFrom) breaking += ` (from ${input.changelogFrom})`;
-    if (input.changelog === "partial" && input.githubHint) breaking += ` (the changelog covers only part of the range${hint})`;
+    if (input.changelog === "partial" && (input.githubHint || input.searched)) breaking += ` (the changelog covers only part of the range${input.searched ? `: ${input.searched}` : ""}${hint})`;
+    breaking += readGuides;
   }
+  if (input.githubProblem) breaking += `; GitHub could not be read: ${input.githubProblem}`;
+  const related = input.related && input.related.length > 0 ? `; ${input.related.join("; ")}` : "";
   const advisories =
     input.advisoriesFixed === null ? "advisories unknown (OSV unreachable)" : `${input.advisoriesFixed} ${input.advisoriesFixed === 1 ? "advisory" : "advisories"} fixed`;
   const path = input.pathChange
     ? `, module path changes to ${input.pathChange.to} (${input.pathChange.files} ${input.pathChange.files === 1 ? "file imports" : "files import"} ${input.pathChange.from})`
     : "";
   const held = input.held ? (input.held.startsWith("NOT CHECKED") ? `; ${input.held}` : `; but ${input.held}`) : "";
-  return `${input.pkg} ${input.fromLabel ?? input.from} -> ${input.toLabel ?? input.to}: ${parts.join(", ")}${path}, ${breaking}, ${advisories}${held}.`;
+  return `${input.pkg} ${input.fromLabel ?? input.from} -> ${input.toLabel ?? input.to}: ${parts.join(", ")}${path}, ${breaking}, ${advisories}${held}${related}.`;
 }

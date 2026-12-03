@@ -37,7 +37,7 @@ export function escapeGoPath(path: string): string {
 export interface GoInfo {
   Version?: string;
   Time?: string;
-  Origin?: { VCS?: string; URL?: string; Subdir?: string; Ref?: string };
+  Origin?: { VCS?: string; URL?: string; Subdir?: string; Ref?: string; Hash?: string };
 }
 
 /** The major version a module path carries: `/v5` -> 5, `gopkg.in/yaml.v3` -> 3, none -> null (0 or 1). */

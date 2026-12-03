@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
- * upgrade_impact for PyPI and Go, and the opt-in GitHub release-notes
- * fallback (FOURDA_GITHUB_CHANGELOG). Offline: every response is a recorded
+ * upgrade_impact for PyPI and Go, and GitHub release notes (read by default since 6.7.0;
+ * FOURDA_GITHUB_CHANGELOG=false turns them off). Offline: every response is a recorded
  * one (src/__tests__/fixtures/upgrade-impact/, captured 2026-10-11 from
  * pypi.org, files.pythonhosted.org, proxy.golang.org and api.github.com),
- * served by a fake fetch that fails on any URL it does not know.
+ * served by a fake fetch that fails on any URL it does not know (a GitHub file or listing it
+ * does not know is a 404).
  */
 
 import { describe, it, expect, beforeAll, afterAll, afterEach } from "vitest";
@@ -15,7 +16,9 @@ import { deflateRawSync, gzipSync } from "node:zlib";
 import { analyzeUpgradeImpact, type InstalledDep, type UpgradeImpactParams } from "../tools/upgrade-impact.js";
 import { createUpgradeNet, type UpgradeCache } from "../live/upgrade-sources.js";
 import { CHANGELOG_PARSER_VERSION, isChangelogName, parseChangelog } from "../live/changelog.js";
-import { githubCacheKey, githubChangelogEnabled, rawChangelogUrl, releasesToSections, versionFromTag } from "../live/github-releases.js";
+import { githubCacheKey, rawChangelogUrl, releasesToSections, resetReleasePages, versionFromTag } from "../live/github-releases.js";
+import { resetGithubMemory, resetGithubShared } from "../live/github-client.js";
+import { githubMode, type GithubMode } from "../env-flags.js";
 import { readZipRootTextFiles } from "../live/zip-archive.js";
 import { goMajorPath, goTagPrefix } from "../live/upgrade-go.js";
 import { goImportInModule, goPackageName, pythonImportNames, scanGoSource, scanPythonSource } from "../tools/upgrade-impact-imports.js";
@@ -99,6 +102,7 @@ function recorded(routes: Record<string, () => Response>): Recorded {
     headers.push({ ...((init?.headers as Record<string, string>) ?? {}) });
     if (url === "https://api.osv.dev/v1/query") return Response.json({ vulns: [] });
     const route = routes[url];
+    if (!route && (url.startsWith("https://raw.githubusercontent.com/") || /^https:\/\/api\.github\.com\/repos\/[^/]+\/[^/]+\/git\/trees\//.test(url))) return new Response("Not Found", { status: 404 });
     if (!route) throw new Error(`unrecorded URL ${url}`);
     return route();
   };
@@ -200,15 +204,18 @@ afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 
 afterEach(() => {
   delete process.env.GITHUB_TOKEN;
+  resetGithubMemory();
+  resetGithubShared();
+  resetReleasePages();
 });
 
-function run(params: UpgradeImpactParams, f: Recorded, opts: { installed?: InstalledDep[]; github?: boolean; cache?: UpgradeCache } = {}) {
+function run(params: UpgradeImpactParams, f: Recorded, opts: { installed?: InstalledDep[]; github?: GithubMode; cache?: UpgradeCache } = {}) {
   return analyzeUpgradeImpact(params, {
     net: createUpgradeNet(opts.cache ?? null, f.fetch),
     projectRoot: root,
     installed: opts.installed ?? [],
     offline: false,
-    githubChangelog: opts.github ?? false,
+    github: opts.github ?? "off",
   });
 }
 
@@ -280,7 +287,7 @@ describe("upgrade_impact on PyPI", () => {
     expect(r.changelog.found).toBe(false);
     expect(r.changelog.reason).toMatch(/no source distribution on PyPI/);
     expect(r.breaking_changes_count).toBeNull();
-    expect(r.github_fallback.how_to_enable).toMatch(/FOURDA_GITHUB_CHANGELOG=true .*github\.com\/pallets\/flask/);
+    expect(r.github_fallback.how_to_enable).toMatch(/FOURDA_GITHUB_CHANGELOG is set to off.*github\.com\/pallets\/flask/);
   });
 });
 
@@ -344,54 +351,99 @@ describe("upgrade_impact on Go", () => {
 describe("GitHub release-notes fallback", () => {
   const cobra: UpgradeImpactParams = { package: "github.com/spf13/cobra", ecosystem: "Go", from_version: "v1.8.0", to_version: "v1.10.2" };
 
-  it("is off by default: says the changelog is unavailable and how to enable the fallback, and never contacts GitHub", async () => {
+  /** A request to GitHub itself (the Go proxy's URLs name github.com in their path). */
+  const GITHUB_HOST = /^https:\/\/(?:api\.github\.com|raw\.githubusercontent\.com)\//;
+  const releaseCalls = (f: Recorded) => f.calls.filter((u) => /^https:\/\/api\.github\.com\/repos\/[^/]+\/[^/]+\/releases/.test(u));
+  const apiCalls = (f: Recorded) => f.calls.filter((u) => u.startsWith("https://api.github.com/"));
+
+  it("with FOURDA_GITHUB_CHANGELOG=false: says the changelog is unavailable and how to allow GitHub, and never contacts it", async () => {
     const f = recorded(cobraRoutes("absent"));
-    const r = (await run(cobra, f)) as Record<string, any>;
+    const r = (await run(cobra, f, { github: "off" })) as Record<string, any>;
     expect(r.changelog).toMatchObject({ found: false });
     expect(r.changelog.reason).toMatch(/ships no changelog file/);
     expect(r.breaking_changes_count).toBeNull();
     expect(r.github_fallback).toEqual({
       enabled: false,
-      how_to_enable: expect.stringMatching(/^Set FOURDA_GITHUB_CHANGELOG=true .* on github\.com\/spf13\/cobra/),
+      how_to_enable: expect.stringMatching(/^FOURDA_GITHUB_CHANGELOG is set to off, so GitHub was not asked\. Unset it .* on github\.com\/spf13\/cobra/),
     });
-    expect(r.summary).toMatch(/breaking changes are unknown .*FOURDA_GITHUB_CHANGELOG=true/);
-    expect(f.calls.some((u) => u.includes("github.com/repos"))).toBe(false);
+    expect(r.summary).toMatch(/breaking changes are unknown .*FOURDA_GITHUB_CHANGELOG is off/);
+    expect(f.calls.some((u) => GITHUB_HOST.test(u))).toBe(false);
     expect(r._meta.sources).toEqual(["api.osv.dev", "proxy.golang.org"]);
   });
 
-  it("when enabled, reads the repository's releases (named by the proxy's VCS origin) as the changelog", async () => {
+  it("by default reads the repository's releases (named by the proxy's VCS origin) without sending GITHUB_TOKEN", async () => {
     process.env.GITHUB_TOKEN = "test-token";
     const f = recorded(cobraRoutes("ok"));
-    const r = (await run(cobra, f, { github: true })) as Record<string, any>;
+    const r = (await run(cobra, f, { github: githubMode({}) })) as Record<string, any>;
     expect(r.changelog).toMatchObject({ found: true, source: "github-releases", url: "https://github.com/spf13/cobra/releases", covers_range: true });
     expect(r.changelog.sections.map((s: { version: string }) => s.version)).toEqual(["1.10.2", "1.10.1", "1.10.0", "1.9.1", "1.9.0", "1.8.1"]);
-    expect(r.github_fallback).toMatchObject({ enabled: true, used: true, source: "github-releases" });
+    expect(r.github_fallback).toMatchObject({ enabled: true, mode: expect.stringMatching(/^anonymous/), used: true, source: "github-releases" });
     const entries = r.changelog.sections.flatMap((s: { entries: Array<{ text: string }> }) => s.entries.map((e) => e.text));
     expect(entries.some((t: string) => /made their first contribution|Full Changelog/i.test(t))).toBe(false);
     expect(r.summary).toMatch(/\(from GitHub release notes\)/);
-    expect(r._meta.sources).toEqual(["api.github.com", "api.osv.dev", "proxy.golang.org"]);
-    expect(r._meta.privacy).toMatch(/FOURDA_GITHUB_CHANGELOG is on/);
-    const apiCall = f.calls.findIndex((u) => u.startsWith("https://api.github.com/"));
-    expect(f.headers[apiCall].Authorization).toBe("Bearer test-token");
+    expect(r._meta.sources).toContain("api.github.com");
+    expect(r._meta.privacy).toMatch(/GITHUB_TOKEN is sent only with FOURDA_GITHUB_CHANGELOG=true/);
+    // Anonymous: no request carries the token, wherever it goes.
+    expect(f.headers.every((h) => h.Authorization === undefined)).toBe(true);
   });
 
-  it("reports a rate limit with its reset time, and does not cache it", async () => {
+  it("with FOURDA_GITHUB_CHANGELOG=true sends GITHUB_TOKEN to api.github.com and nowhere else", async () => {
+    process.env.GITHUB_TOKEN = "test-token";
+    const f = recorded(cobraRoutes("ok"));
+    await run(cobra, f, { github: "token" });
+    f.calls.forEach((u, i) => {
+      if (u.startsWith("https://api.github.com/")) expect(f.headers[i].Authorization).toBe("Bearer test-token");
+      else expect(f.headers[i].Authorization).toBeUndefined();
+    });
+    expect(apiCalls(f).length).toBeGreaterThan(0);
+  });
+
+  it("reports a rate limit with its reset time and how to raise it, and does not ask again while it lasts", async () => {
     const cache = new MemCache();
     const f = recorded(cobraRoutes("limited"));
-    const r = (await run(cobra, f, { github: true, cache })) as Record<string, any>;
+    const r = (await run(cobra, f, { github: "anonymous", cache })) as Record<string, any>;
     expect(r.changelog.found).toBe(false);
     expect(r.github_fallback.used).toBe(false);
-    expect(r.github_fallback.reason).toMatch(/rate limit reached \(resets at 2026-10-11T.*\); set GITHUB_TOKEN/);
-    await run(cobra, f, { github: true, cache });
-    expect(f.calls.filter((u) => u.startsWith("https://api.github.com/")).length).toBe(2);
+    expect(r.github_fallback.unavailable).toMatch(/anonymous API rate limit .* is spent; it resets at 2026-10-11T.*; set FOURDA_GITHUB_CHANGELOG=true and GITHUB_TOKEN/);
+    expect(r.summary).toMatch(/GitHub could not be read: .*rate limit/);
+    const asked = apiCalls(f).length;
+    // Remembered in the process until GitHub's reset time: the next call spends nothing on it.
+    const again = (await run(cobra, f, { github: "anonymous", cache })) as Record<string, any>;
+    expect(apiCalls(f).length).toBe(asked);
+    expect(again.github_fallback.unavailable).toMatch(/rate limit/);
+    // Not stored in the cache: a new process asks again.
+    resetGithubMemory();
+    await run(cobra, f, { github: "anonymous", cache });
+    expect(apiCalls(f).length).toBeGreaterThan(asked);
+  });
+
+  it("an unreachable GitHub costs one short failure, is said plainly, and is not asked again for minutes", async () => {
+    const routes = cobraRoutes("absent");
+    const f = recorded(routes);
+    const failing: FetchFn = async (url, init, timeout) => {
+      if (GITHUB_HOST.test(url)) {
+        f.calls.push(url);
+        throw new Error("getaddrinfo ENOTFOUND api.github.com");
+      }
+      return f.fetch(url, init, timeout);
+    };
+    const r = (await run(cobra, { ...f, fetch: failing }, { github: "anonymous" })) as Record<string, any>;
+    expect(r.changelog.found).toBe(false);
+    expect(r.github_fallback.unavailable).toMatch(/could not be reached .*not asked again for 5 minutes/);
+    const asked = f.calls.filter((u) => GITHUB_HOST.test(u)).length;
+    expect(asked).toBeLessThanOrEqual(3);
+    await run(cobra, { ...f, fetch: failing }, { github: "anonymous" });
+    expect(f.calls.filter((u) => GITHUB_HOST.test(u)).length).toBe(asked);
   });
 
   it("caches release notes under a key that carries the parser version", async () => {
     const cache = new MemCache();
     const f = recorded(cobraRoutes("ok"));
-    await run(cobra, f, { github: true, cache });
-    await run(cobra, f, { github: true, cache });
-    expect(f.calls.filter((u) => u.startsWith("https://api.github.com/")).length).toBe(1);
+    await run(cobra, f, { github: "anonymous", cache });
+    resetGithubShared();
+    resetReleasePages();
+    await run(cobra, f, { github: "anonymous", cache });
+    expect(releaseCalls(f).length).toBe(1);
     const keys = [...cache.store.keys()].filter((k) => k.startsWith("upgrade-impact:github:"));
     expect(keys.length).toBe(1);
     expect(keys[0]).toContain(`:p${CHANGELOG_PARSER_VERSION}:`);
@@ -400,11 +452,14 @@ describe("GitHub release-notes fallback", () => {
     ).toContain(`:p${CHANGELOG_PARSER_VERSION}:`);
   });
 
-  it("is enabled only by an explicit truthy FOURDA_GITHUB_CHANGELOG", () => {
-    expect(githubChangelogEnabled({})).toBe(false);
-    expect(githubChangelogEnabled({ FOURDA_GITHUB_CHANGELOG: "0" })).toBe(false);
-    expect(githubChangelogEnabled({ FOURDA_GITHUB_CHANGELOG: "false" })).toBe(false);
-    for (const v of ["1", "true", "TRUE", "yes", "on"]) expect(githubChangelogEnabled({ FOURDA_GITHUB_CHANGELOG: v })).toBe(true);
+  it("FOURDA_GITHUB_CHANGELOG has three states: unset reads anonymously, true sends the token, false never asks", () => {
+    expect(githubMode({})).toBe("anonymous");
+    expect(githubMode({ FOURDA_GITHUB_CHANGELOG: "" })).toBe("anonymous");
+    expect(githubMode({ FOURDA_GITHUB_CHANGELOG: "  " })).toBe("anonymous");
+    for (const v of ["0", "false", "no", "off", "OFF"]) expect(githubMode({ FOURDA_GITHUB_CHANGELOG: v })).toBe("off");
+    for (const v of ["1", "true", "TRUE", "yes", "on"]) expect(githubMode({ FOURDA_GITHUB_CHANGELOG: v })).toBe("token");
+    // A value that is neither is read as the side that sends nothing.
+    expect(githubMode({ FOURDA_GITHUB_CHANGELOG: "sure" })).toBe("off");
   });
 
   it("reads versions from release tags, skipping other packages' tags in a monorepo", () => {

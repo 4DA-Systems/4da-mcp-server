@@ -1017,6 +1017,13 @@ async function refreshOrUpstream(input: FixPathInput, sources: FixPathSources, l
   if (verdicts.every((v) => v.verdict.refreshFixes)) {
     step.action = "lockfile_refresh";
     step.refreshCommands = verdicts.map((v) => ({ dir: where(v.dir), command: v.verdict.command }));
+    // Cargo (a1201 C1): no release the parents admit resolves in this lockfile. The command stays for the
+    // plan's Cargo pass, which names none for it and says what holds the crate (upgrade-planner-cargo-steps.ts).
+    const cargoHeld = verdicts.flatMap((v) => (v.verdict.cargoHeld ? [v.verdict.cargoHeld] : []));
+    if (cargoHeld.length > 0) {
+      replaceReason(`Transitive dependency: every parent's declared requirement admits ${target}, but no ${step.package} release they admit resolves in this Cargo.lock, so a lockfile refresh cannot fix it here (the Cargo reason says what holds it)`);
+      return;
+    }
     if (verdicts.some((v) => v.verdict.inferred)) {
       // 4DA AD-055 ¶1: nothing readable falls back to semver compatibility, and says so.
       step.refreshInferred = true;
@@ -2169,8 +2176,24 @@ async function parentRefresh(
   }
   const admits = (text: string, v: string) => requirementAdmits({ parent, text, dialect }, v) === true;
   let resolvesTo: string | null = null;
+  /** Cargo: fixing releases passed over because they cannot resolve in this lockfile (a1201 C1), in words. */
+  const unresolvable: string[] = [];
+  let cargoCommand: string | null = null;
   if (isCargo) {
-    resolvesTo = releases.sort((x, y) => compareVersions(x, y, ctx.ecosystem)).find((v) => fixes(v) && held.every((h) => admits(h.text, v))) ?? null;
+    // The smallest fixing release that resolves in this lock, not the smallest whose requirement admits the fix:
+    // starship's zbus 1.9.2 brings nix 0.20.2, which needs a bitflags below the locked 1.3.2 (cargo-precise.ts).
+    const CARGO_PARENT_CANDIDATES = 6;
+    for (const v of releases.sort((x, y) => compareVersions(x, y, ctx.ecosystem)).filter((x) => fixes(x) && held.every((h) => admits(h.text, x))).slice(0, CARGO_PARENT_CANDIDATES)) {
+      const verdict = await refreshVerdict(ctx.sources, ctx.ecosystem, b.lockfile, parent, from, v, null, facts.versions).catch(() => null);
+      if (!verdict?.refreshFixes || verdict.inferred) return null;
+      if (verdict.cargoHeld || verdict.cargoUnchecked) {
+        unresolvable.push((verdict.cargoHeld ?? verdict.cargoUnchecked)!);
+        continue;
+      }
+      resolvesTo = v;
+      cargoCommand = verdict.command;
+      break;
+    }
   } else {
     for (const h of held) {
       const newest = releases.filter((v) => admits(h.text, v)).sort((x, y) => compareVersions(y, x, ctx.ecosystem))[0];
@@ -2180,16 +2203,14 @@ async function parentRefresh(
   }
   if (resolvesTo === null) return null;
   let command = refreshFor(ctx, b, parent, from, resolvesTo);
-  if (isCargo) {
-    const verdict = await refreshVerdict(ctx.sources, ctx.ecosystem, b.lockfile, parent, from, resolvesTo, null, facts.versions).catch(() => null);
-    if (!verdict?.refreshFixes || verdict.inferred) return null;
-    command = { dir: command.dir, command: verdict.command };
-  }
+  if (cargoCommand !== null) command = { dir: command.dir, command: cargoCommand };
   const words = [...new Set(held.map((h) => h.words))];
   const shown = words.slice(0, 3).join(", ");
-  const clause = forced
-    ? `${shown}, which replaces every parent's own requirement and admits it`
-    : `${words.length === 1 ? "The one installed parent" : "Every installed parent"} of ${parent} already admits it (${shown}${words.length > 3 ? `, and ${words.length - 3} more` : ""})`;
+  const clause =
+    (forced
+      ? `${shown}, which replaces every parent's own requirement and admits it`
+      : `${words.length === 1 ? "The one installed parent" : "Every installed parent"} of ${parent} already admits it (${shown}${words.length > 3 ? `, and ${words.length - 3} more` : ""})`) +
+    (unresolvable.length > 0 ? `; ${unresolvable.join("; ")}` : "");
   return { resolvesTo, clause, command };
 }
 

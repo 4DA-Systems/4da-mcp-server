@@ -11,7 +11,9 @@
  *   to put back exactly what the step changed, from the requirement the plan read. Never a blanket
  *   `git checkout`, which would also throw away the steps before it and the developer's own edits.
  *   A step whose command writes nothing when it fails (`cargo update`, `go get`, `uv lock`,
- *   `poetry update`, `uv pip compile`, `pip-compile`) has none.
+ *   `poetry update`, `uv pip compile`, `pip-compile`) has none, except `cargo update --precise`,
+ *   which says that a failure leaves the lockfile as it was and what to do next (a1201 C1: one
+ *   failed on starship with no word on the step).
  * - `after_run` (the plan's): what to do when the steps have run, and what the plan cannot promise.
  *
  * JavaScript steps (npm, pnpm, Yarn, Bun) are filled by `jsStepProtocol`: their `changes` (the manifest and the
@@ -132,6 +134,13 @@ export function stepProtocol(root: string, dir: string, run: string): StepProtoc
   const tool = run.split(" ")[0];
   if (tool === "cargo") {
     const lock = nearest(root, dir, "Cargo.lock");
+    // A `--precise` step can still fail on what the plan could not read (a1201 C1: every one says what a failure leaves).
+    if (/^cargo update -p \S+ --precise \S+$/.test(run)) {
+      return {
+        changes: [lock],
+        if_it_fails: `cargo update writes ${lock} only when the whole resolution succeeds, so a failure leaves nothing to put back: ${lock} is as it was before this step. Cargo's message names the crate it could not settle ("failed to select a version for ..."); the steps after this one were planned on the lockfile as it is now, and after the run call vulnerability_scan and upgrade_planner again: this row's advisory stays listed until a step clears it`,
+      };
+    }
     if (!run.startsWith("cargo add ")) return { changes: [lock] };
     const add = cargoAddTarget(run);
     const manifest = joinRel(dir, "Cargo.toml");

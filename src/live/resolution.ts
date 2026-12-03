@@ -32,6 +32,7 @@ import { AMBIGUOUS_SPEC_MARK, AMBIGUOUS_SPEC_START, UNREAD_CATALOG_MARK } from "
 import { allOverrideSpecs } from "./overrides.js";
 import { lockfileCandidates, manifestCandidate, manifestProblemText, manifestSyntaxProblem, resolveVersionSourceSteps } from "./lockfile-parsers.js";
 import { lockScopeOf, mapEcosystem, resolveAuditVersionsFrom, resolveVersionsFrom } from "./version-resolver.js";
+import { cargoPlatformRecheckDue, cargoPlatformStatus } from "./cargo-platform.js";
 import { parsePyprojectDependencies } from "../project-manifests.js";
 import { scanCurrentProject } from "../project-scanner.js";
 import { workspaceSearchDirs } from "../project-tree.js";
@@ -94,6 +95,8 @@ export interface GroupResolution {
    * as a digest. When only these moved and the digest holds, the group is not re-resolved.
    */
   digests?: Array<{ file: string; digest: string }>;
+  /** Cargo: resolved while cargo had not said which crates this host builds (it failed, or had not answered yet). */
+  platformUnfiltered?: true;
   resolvedAt: string;
 }
 
@@ -461,6 +464,8 @@ export function* resolveGroupSteps(group: ResolutionGroup): Steps<GroupResolutio
   }
 
   yield;
+  // Cargo: whether cargo had answered which crates this host builds, read where the audit reads it (a1201 L2).
+  const platformAtAudit = ecosystem === "crates.io" ? cargoPlatformStatus(group.dir) : null;
   const audit = [
     ...resolveAuditVersionsFrom(
       group.dir,
@@ -485,6 +490,9 @@ export function* resolveGroupSteps(group: ResolutionGroup): Steps<GroupResolutio
   const pinned = ranges ? read.instances.length : 0;
   const unresolved = ranges && read.source && ranges.size + pinned > 0 ? { manifest: read.source, ranges: ranges.size, pinned } : null;
   const unpinned = [...(read.unpinned ?? []), ...(ecosystem === "PyPI" && !read.source ? pyprojectUnpinned(group.dir, read.uncheckable ?? []) : [])];
+  // Resolved without the host-platform filter: resolved again once cargo is asked again (cargo-platform.ts), so
+  // a failed `cargo tree` (crates not fetched yet after a pull) is not this lockfile's answer for the session.
+  const platformUnfiltered = platformAtAudit !== null && !platformAtAudit.filtered && platformAtAudit.retryAt !== undefined;
 
   return {
     group,
@@ -508,6 +516,7 @@ export function* resolveGroupSteps(group: ResolutionGroup): Steps<GroupResolutio
     ...(notRegistry.length > 0 ? { notRegistry } : {}),
     signatures,
     digests,
+    ...(platformUnfiltered ? { platformUnfiltered: true as const } : {}),
     resolvedAt,
   };
 }
@@ -604,6 +613,8 @@ export function unlockedPythonGroups(root: string, manifests: ReadonlyArray<{ pa
 
 /** True when any file the resolution depended on changed, appeared, or vanished. */
 export function groupIsStale(result: GroupResolution): boolean {
+  // Resolved without the host-platform filter: again once cargo has answered or can be asked again (a1201 L2).
+  if (result.platformUnfiltered && cargoPlatformRecheckDue(result.group.dir)) return true;
   if (!anySignatureChanged(result.signatures)) return false;
   const digests = new Map((result.digests ?? []).map((d) => [d.file, d.digest]));
   const moved: string[] = [];
