@@ -764,6 +764,9 @@ function lineLabel(v: string): string {
  */
 export function removesUnnamedDeprecations(text: string): boolean {
   if (/\b(?:will|to)\s+be\s+removed\b|\bin a (?:future|later|next)\b|\bare now errors\b/i.test(text)) return false;
+  // Not code: warnings dropped ("Drop deprecation warnings"), or documentation tidied ("Remove deprecated arguments from docs"; PyJWT 2.0.0, H3).
+  if (/\bdeprecation warnings?\b(?![^.]*\bthat\b)/i.test(text) && !/\bcode that issued\b/i.test(text)) return false;
+  if (/\bfrom (?:the )?(?:docs|documentation|readme|examples?)\b/i.test(text)) return false;
   const says =
     /\b(?:remov\w*|drop\w*|delet\w*)\s+(?:all\s+|the\s+|of\s+|support\s+for\s+)*(?:previously\s+|long[-\s]?|old\s+)?deprecat\w*/i.test(text) ||
     /\bdeprecat\w*\s+(?:\w+\s+){0,3}(?:(?:has|have|were|was|are|is)\s+)?(?:been\s+)?removed\b/i.test(text) ||

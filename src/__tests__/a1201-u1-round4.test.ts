@@ -11,6 +11,7 @@ import { parseSpan, upgradeSectionsOf, isGuidePath } from "../live/upgrade-guide
 import { findNotesPointer } from "../live/notes-pointer.js";
 import { crossedMajorStarts } from "../tools/upgrade-impact-changelog.js";
 import { distinctiveName } from "../tools/upgrade-impact-report.js";
+import { removesUnnamedDeprecations } from "../tools/upgrade-impact.js";
 import { memberShapedNames, shapeGuides } from "../tools/upgrade-impact-guides.js";
 
 describe("changelogs the parser missed", () => {
@@ -76,5 +77,16 @@ describe("relevance needs code that is this package's", () => {
     const guide = { origin: "repository" as const, path: "docs/upgrade-to-v9.md", text: "# Upgrade to v9\n\n## Accordion props\n\nThe `title` and `content` props are removed.\n" };
     const shaped = shapeGuides([guide], { span, symbols: ["Box"], projectNames: new Set(["props", "title", "content"]), format: "concise" });
     expect(shaped[0].sections.every((s) => !s.touches_your_code)).toBe(true);
+  });
+});
+
+describe("an entry about deprecation warnings or the docs is not a removal of deprecated code", () => {
+  it.each([
+    ["Drop deprecation warnings (#515) by @jpadilla", false],
+    ["Remove deprecated arguments from docs (#544) by @jdufresne", false],
+    ["Remove code that issued deprecation warnings in version 0.15.", true],
+    ["Remove previously deprecated code. :pr:`2276`", true],
+  ])("%s -> %s", (text, expected) => {
+    expect(removesUnnamedDeprecations(text)).toBe(expected);
   });
 });
