@@ -406,7 +406,12 @@ export function summarize(input: SummaryInput): string {
   } else {
     // "flagged", not "N breaking changes": the flags come from headings and
     // wording and are neither exhaustive nor always right (_meta.classification).
-    const flagged = `${atLeast}${input.breaking} entr${input.breaking === 1 ? "y" : "ies"} flagged breaking`;
+    // None flagged on a major is not "nothing breaks": golang-jwt v5's release notes are prose and its
+    // breaks are in MIGRATION_GUIDE.md (fix round a1201).
+    const flagged =
+      input.breaking === 0 && majors > 0
+        ? `${atLeast ? "at least the releases read have " : ""}no entry flagged breaking, which on a major upgrade means the changes are written as prose or in a migration guide, not that nothing breaks`
+        : `${atLeast}${input.breaking} entr${input.breaking === 1 ? "y" : "ies"} flagged breaking`;
     if (input.touching > 0) {
       const names = input.touchingSymbols.slice(0, 5).join(", ");
       const verb = input.breaking === 1 ? "it touches" : `${input.touching} touch`;

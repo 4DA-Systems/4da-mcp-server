@@ -261,6 +261,8 @@ describe("the summary says what was read", () => {
     [{ changelog: "missing" as const, guides: ["MIGRATION.md (package archive)"] }, /the package archive ships a migration guide but no changelog for these releases, so no entries are flagged; read the migration guide in migration_guides: MIGRATION\.md \(package archive\)/],
     [{ changelog: "complete" as const, breaking: 2, guides: ["docs/migration.md (repository)"] }, /2 entries flagged breaking; read the migration guide in migration_guides: docs\/migration\.md \(repository\)/],
     [{ changelog: "missing" as const, githubProblem: "GitHub's anonymous API rate limit ... is spent" }, /; GitHub could not be read: GitHub's anonymous API rate limit/],
+    // jwt v5: the release notes are prose, the breaks are in the guide; zero flags is not "nothing breaks".
+    [{ changelog: "complete" as const, breaking: 0, guides: ["MIGRATION_GUIDE.md (package archive)"] }, /no entry flagged breaking, which on a major upgrade means the changes are written as prose or in a migration guide, not that nothing breaks; read the migration guide/],
   ])("%j", (extra, pattern) => {
     const text = summarize({ ...base, ...extra });
     expect(text).toMatch(pattern);
