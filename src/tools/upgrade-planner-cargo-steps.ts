@@ -359,6 +359,22 @@ export function unusedLockWords(root: string, dir: string): string | null {
   return `${safe(rel(pkgDir))} is a member of the workspace at ${safe(rel(wsRoot))}, which locks it in ${safe(rel(used))}: cargo does not read ${safe(relLock)}, so it is not what a build installs and no command is named for it (the workspace's own rows cover what is installed)`;
 }
 
+/** One command's judgement: kept (maybe with pre-updates, maybe with a note for the row), words, or untouched (null). */
+type Judged = { command: string; note?: string } | { words: string } | null;
+
+/** The start of the row reason that names what a Cargo check took as given. */
+export const CARGO_ASSUMED_START = "Cargo: the check of ";
+
+/** The holders whose requirement a check took as `^locked` (cargo-precise.ts), said on the row. */
+function assumedWords(command: string, assumed: string[]): string {
+  const names = assumed.filter((a) => /^[A-Za-z0-9_.+ -]{1,100}$/.test(a));
+  const list = names.length > 0 ? `${names.slice(0, 4).join(", ")}${names.length > 4 ? ` and ${names.length - 4} more` : ""}` : "some locked crates";
+  return (
+    `${CARGO_ASSUMED_START}\`${command}\` took ${list} to accept any release compatible with the copy each has locked: ${names.length === 1 ? "it comes" : "they come"} from git or a path, and the crates.io index does not hold ${names.length === 1 ? "its" : "their"} requirements. ` +
+    `If cargo stops with "failed to select a version", one of them pins that crate: cargo writes nothing then, and this row stays listed`
+  );
+}
+
 /**
  * Rewrites the rows' Cargo commands (see the module comment). `deadline` bounds the index reads.
  */
@@ -375,11 +391,18 @@ export async function withCargoStepPreconditions(rows: CargoStepRow[], root: str
   };
   const prereqsCache = new Map<string, Promise<CargoPreciseVerdict | null>>();
   /** The fix of one command: kept (maybe with a pre-update), or taken off as words. */
-  const judge = async (c: Field): Promise<{ command: string } | { words: string } | null> => {
+  const judge = async (c: Field): Promise<Judged> => {
     // A lockfile cargo does not use here: what it lists is not what a build installs (a1201 C9).
     const unused = unusedLockWords(root, c.dir);
     if (unused) return { words: `\`${c.command}\`: ${unused}` };
-    if (c.command.includes("&&")) return null;
+    if (c.command.includes("&&")) {
+      // Already carries its pre-updates (the refresh that named it checked it): only what that check
+      // assumed is said, from the check it kept.
+      const last = PRECISE.exec(c.command.slice(c.command.lastIndexOf(" && ") + 4));
+      const lock = lockOf(c.dir);
+      const kept = last && lock && sources ? await (cargoPreciseKept(sources, lock.file, lock.content, last[1], last[2], last[3]) ?? null) : null;
+      return kept?.kind === "ok" && kept.assumed ? { command: c.command, note: assumedWords(c.command, kept.assumed) } : null;
+    }
     const precise = PRECISE.exec(c.command);
     if (precise) {
       const [, name, installed, target] = precise;
@@ -410,7 +433,8 @@ export async function withCargoStepPreconditions(rows: CargoStepRow[], root: str
       if (verdict?.kind !== "ok") return { words: preciseWords(name, installed, target, verdict?.kind === "unknown" ? verdict.why : null) };
       const chained = cargoStepCommand(verdict, c.command);
       if (chained === null) return { words: preciseWords(name, installed, target, "a crate it needs moved first has a name or version that is not safe in a command") };
-      return chained === c.command ? null : { command: chained };
+      const note = verdict.assumed ? assumedWords(chained, verdict.assumed) : undefined;
+      return chained === c.command && !note ? null : { command: chained, ...(note ? { note } : {}) };
     }
     const add = ADD.exec(c.command);
     if (add) {
@@ -429,7 +453,7 @@ export async function withCargoStepPreconditions(rows: CargoStepRow[], root: str
   };
   // Every command's checks start at once and share the deadline: one after another, the last ones
   // of a large project ran out of time under a slow index and were left as words.
-  const judged = new Map<string, Promise<{ command: string } | { words: string } | null>>();
+  const judged = new Map<string, Promise<Judged>>();
   const judgeOnce = (c: Field) => {
     const key = `${c.dir}\0${c.command}`;
     if (!judged.has(key)) judged.set(key, judge(c));
@@ -455,8 +479,10 @@ export async function withCargoStepPreconditions(rows: CargoStepRow[], root: str
       for (const c of list) {
         const j = await judgeOnce(c);
         if (j === null) kept.push(c);
-        else if ("command" in j) kept.push({ ...c, command: j.command });
-        else {
+        else if ("command" in j) {
+          kept.push({ ...c, command: j.command });
+          if (j.note) say(j.note);
+        } else {
           instructions.push({ dir: c.dir, instruction: `no command: ${j.words}` });
           say(`${CARGO_STEP_REASON_START}${j.words}`);
         }

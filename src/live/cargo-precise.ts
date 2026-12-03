@@ -93,6 +93,8 @@ export type CargoPreciseVerdict =
       precise: CargoPrePrecise[];
       /** The step moves a copy crates outside its tree also depend on (a plain `cargo update` may stop short of it). */
       movesShared?: true;
+      /** Crates (git, a path, another registry) whose requirement was not read and was taken as `^locked`. */
+      assumed?: string[];
     }
   | { kind: "held"; hold: CargoHold }
   | { kind: "unknown"; why: string };
@@ -382,9 +384,32 @@ class Check {
       const entries = r?.reqs[version]?.[dep];
       reqs = entries && entries.length > 0 ? entries.map((e) => e.req) : null;
     }
-    if (!reqs || reqs.length === 0) throw new Unknown(`what ${name}${src === null ? "" : ` ${version}`} requires of ${dep} could not be read`);
+    if (!reqs || reqs.length === 0) {
+      // A crates.io release whose record did not answer: unknown, and asking again may answer.
+      if (src !== null && CRATES_IO_SOURCE.test(src)) throw new Unknown(`what ${name} ${version} requires of ${dep} could not be read`);
+      // From git, another registry or a path whose manifest was not found: the index does not hold its
+      // requirements. Taken as a compatible release of what it locks, and said on the step; a hold never
+      // rests on it (holdOn). Unknown for every such holder lost loqui-iced's tokio, chrono and
+      // notify-rust steps, which 6.6.0 offered unchecked and which ran.
+      this.assumed.add(src === null ? name : `${name} ${version}`);
+      this.assumedKeys.add(holder);
+      return [`^${lockedVersion}`];
+    }
     const matching = reqs.filter((r) => admits(r, lockedVersion));
     return matching.length > 0 ? matching : reqs;
+  }
+
+  /** Holders whose requirement was taken as `^locked` (git, another registry, or an unread path manifest). */
+  readonly assumed = new Set<string>();
+  private readonly assumedKeys = new Set<string>();
+
+  /** A hold resting on a requirement that was not read is not stated: unknown instead. */
+  private holdOn(blocking: string[], dep: string): void {
+    const assumed = blocking.find((h) => this.assumedKeys.has(h));
+    if (assumed) {
+      const [n, v] = splitKey(assumed);
+      throw new Unknown(`whether ${n}${this.graph.source.get(assumed) === null ? "" : ` ${v}`} admits the ${dep} release this step needs could not be read: it comes from git or a path, whose requirements the crates.io index does not hold`);
+    }
   }
 
   /** `--precise`: the pre-updates it needs, or why it cannot resolve. Throws Unknown. */
@@ -447,6 +472,7 @@ class Check {
               const pick = onLine.find(fits);
               if (!pick) {
                 const blocking = held.filter((x) => !onLine.some((v) => x.reqs.every((r) => admits(r, v))));
+                this.holdOn((blocking.length > 0 ? blocking : held).map((x) => x.h), dep);
                 const shown = (blocking.length > 0 ? blocking : held).map((x) => {
                   const [hn, hv] = splitKey(x.h);
                   return { name: hn, version: g.source.get(x.h) === null ? null : hv, req: x.reqs[0] };
@@ -507,6 +533,7 @@ class Check {
       if (fitting.length === 0) {
         const first = entry.needs.find((n) => !admitted.some((v) => admits(n.req, v))) ?? entry.needs[0];
         const blocking = held.filter((x) => !(r.versions ?? []).some((v) => admits(first.req, v) && x.reqs.every((q) => admits(q, v))));
+        this.holdOn((blocking.length > 0 ? blocking : held).map((x) => x.h), entry.dep);
         const shown = (blocking.length > 0 ? blocking : held).map((x) => {
           const [hn, hv] = splitKey(x.h);
           return { name: hn, version: g.source.get(x.h) === null ? null : hv, req: x.reqs[0] };
@@ -591,8 +618,10 @@ export function cargoPreciseCheck(sources: CargoIndexReader, lockfile: string | 
   const now = Date.now();
   const hit = byReader.get(key);
   if (hit && now - hit.at < KEPT_MS) return hit.verdict;
-  const verdict = new Check(sources, content, lockfile ? path.dirname(lockfile) : null)
+  const check = new Check(sources, content, lockfile ? path.dirname(lockfile) : null);
+  const verdict = check
     .run(name, installed, target)
+    .then((v): CargoPreciseVerdict => (v.kind === "ok" && check.assumed.size > 0 ? { ...v, assumed: [...check.assumed].sort() } : v))
     .catch((e: unknown): CargoPreciseVerdict => ({ kind: "unknown", why: e instanceof Unknown ? e.message : "the check failed" }));
   if (byReader.size >= KEPT_MAX) for (const [k, v] of byReader) if (now - v.at >= KEPT_MS || byReader.size >= KEPT_MAX) byReader.delete(k);
   byReader.set(key, { at: now, verdict });
@@ -606,9 +635,8 @@ export function cargoPreciseKept(sources: CargoIndexReader, lockfile: string | n
 }
 
 /**
- * The smallest of `candidates` (ascending) whose `--precise` resolves; the holds of the ones passed
- * over. Stops at the first unknown: a later release is never named as the smallest that resolves
- * while an earlier one is undecided.
+ * The first of `candidates` (ascending) whose `--precise` resolves; the ones passed over, held
+ * (`passed`) or undecided (`unchecked`, said as such, never as not resolving).
  */
 export async function cargoSmallestResolving(
   sources: CargoIndexReader,
@@ -617,15 +645,21 @@ export async function cargoSmallestResolving(
   name: string,
   installed: string,
   candidates: string[],
-): Promise<{ kind: "ok"; version: string; verdict: Extract<CargoPreciseVerdict, { kind: "ok" }>; passed: Array<{ version: string; hold: CargoHold }> } | { kind: "held"; passed: Array<{ version: string; hold: CargoHold }> } | { kind: "unknown"; why: string }> {
+): Promise<
+  | { kind: "ok"; version: string; verdict: Extract<CargoPreciseVerdict, { kind: "ok" }>; passed: Array<{ version: string; hold: CargoHold }>; unchecked: Array<{ version: string; why: string }> }
+  | { kind: "held"; passed: Array<{ version: string; hold: CargoHold }> }
+  | { kind: "unknown"; why: string; version: string }
+> {
   const passed: Array<{ version: string; hold: CargoHold }> = [];
+  // An undecided release is passed over and said (`unchecked`), never called one that does not resolve.
+  const unchecked: Array<{ version: string; why: string }> = [];
   for (const version of candidates) {
     const v = await cargoPreciseCheck(sources, lockfile, content, name, installed, version);
-    if (v.kind === "unknown") return v;
-    if (v.kind === "ok") return { kind: "ok", version, verdict: v, passed };
-    passed.push({ version, hold: v.hold });
+    if (v.kind === "ok") return { kind: "ok", version, verdict: v, passed, unchecked };
+    if (v.kind === "held") passed.push({ version, hold: v.hold });
+    else unchecked.push({ version, why: v.why });
   }
-  return { kind: "held", passed };
+  return unchecked.length > 0 ? { kind: "unknown", why: unchecked[0].why, version: unchecked[0].version } : { kind: "held", passed };
 }
 
 // ---------------------------------------------------------------------------

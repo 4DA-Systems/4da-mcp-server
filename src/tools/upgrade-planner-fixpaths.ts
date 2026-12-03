@@ -2081,8 +2081,8 @@ async function parentRefresh(
     for (const v of releases.sort((x, y) => compareVersions(x, y, ctx.ecosystem)).filter((x) => fixes(x) && held.every((h) => admits(h.text, x))).slice(0, CARGO_PARENT_CANDIDATES)) {
       const verdict = await refreshVerdict(ctx.sources, ctx.ecosystem, b.lockfile, parent, from, v, null, facts.versions).catch(() => null);
       if (!verdict?.refreshFixes || verdict.inferred) return null;
-      if (verdict.cargoHeld) {
-        unresolvable.push(verdict.cargoHeld);
+      if (verdict.cargoHeld || verdict.cargoUnchecked) {
+        unresolvable.push((verdict.cargoHeld ?? verdict.cargoUnchecked)!);
         continue;
       }
       resolvesTo = v;

@@ -1381,6 +1381,8 @@ export interface RefreshVerdict {
    * The command is kept so the caller can say what it would have been; nothing offers it as runnable.
    */
   cargoHeld?: string;
+  /** Cargo: whether that `--precise` resolves could not be worked out, and why; nothing offers it as runnable either. */
+  cargoUnchecked?: string;
 }
 
 /**
@@ -2047,6 +2049,7 @@ export async function refreshVerdict(
   const named = refreshCommand(parents.format, name, installed, target, parents.format === "pnpm" && isPnpmWorkspaceRoot(lockfile));
   let command = named ?? manualRefreshSteps(parents.format === "bun" ? "bun" : "yarn", name);
   let cargoHeld: string | undefined;
+  let cargoUnchecked: string | undefined;
   if (isCargo && refreshFixes) {
     let content: string;
     try {
@@ -2059,8 +2062,11 @@ export async function refreshVerdict(
     const later = advisories === null ? [] : releases.filter((v) => compareVersions(v, target, ecosystem) > 0 && clean(v) && reqs.every((r) => requirementAdmits(r, v) === true));
     const candidates = [target, ...later.sort((a, b) => compareVersions(a, b, ecosystem))].slice(0, CARGO_REFRESH_CANDIDATES);
     const pick = await cargoSmallestResolving(sources, lockfile, content, name, installed, candidates);
-    if (pick.kind === "unknown") return null;
-    if (pick.kind === "ok") {
+    // Undecided: for a row's own refresh the conservative label stays (null); for a parent's release
+    // (advisories null: parentRefresh) the reason goes back with it, so the next release can be tried.
+    if (pick.kind === "unknown" && advisories !== null) return null;
+    if (pick.kind === "unknown") cargoUnchecked = `${name} ${pick.version} could not be checked against this Cargo.lock: ${pick.why}`;
+    else if (pick.kind === "ok") {
       const at = pick.version === target ? command : (refreshCommand("cargo", name, installed, pick.version) ?? command);
       const chained = cargoStepCommand(pick.verdict, at);
       if (chained === null) return null;
@@ -2082,6 +2088,7 @@ export async function refreshVerdict(
     resolvesTo: refreshFixes ? resolvesTo : null,
     ...(forced ? { override: { spec: forced.spec, where: forced.where, admits: overrideAdmits, reaches: !overrideBlocks } } : {}),
     ...(cargoHeld ? { cargoHeld } : {}),
+    ...(cargoUnchecked ? { cargoUnchecked } : {}),
   };
 }
 

@@ -434,3 +434,48 @@ describe("a1201: pre-updates run dependency first", () => {
     });
   });
 });
+
+describe("a1201: a crate from git is a holder whose requirement the index does not hold", () => {
+  const gitSource = 'source = "git+https://github.com/example-org/example-repo?rev=abc#abc"';
+  const withGit = (lock: string, crate: string, version: string) =>
+    lock.replace(`name = "${crate}"\nversion = "${version}"\nsource = "registry+https://github.com/rust-lang/crates.io-index"`, `name = "${crate}"\nversion = "${version}"\n${gitSource}`);
+
+  it("a hold that would rest on its unread requirement is unknown, never held", async () => {
+    const lock = withGit(STARSHIP_LOCK, "nix", "0.23.0");
+    expect(lock).toContain(gitSource);
+    const index: Index = { ...STARSHIP_INDEX };
+    const v = await cargoPreciseCheck(reader(index), null, lock, "zbus", "1.9.1", "1.9.2");
+    expect(v).toEqual({ kind: "unknown", why: "whether nix 0.23.0 admits the bitflags release this step needs could not be read: it comes from git or a path, whose requirements the crates.io index does not hold" });
+  });
+
+  it("a step it does not block is a command, and says what it took as given", async () => {
+    const lock = withGit(
+      lockText([
+        ["app", "0.1.0", ["tempfile", "other"], true],
+        ["tempfile", "3.2.0", ["remove_dir_all"]],
+        ["remove_dir_all", "0.5.3"],
+        ["other", "1.0.0", ["fastrand"]],
+        ["fastrand", "1.5.0"],
+      ]),
+      "other",
+      "1.0.0",
+    );
+    const index: Index = { tempfile: { "3.2.0": { remove_dir_all: "^0.5" }, "3.4.0": { fastrand: "^1.6.0" } }, fastrand: { "1.5.0": {}, "1.6.0": {}, "1.9.0": {} } };
+    const v = await cargoPreciseCheck(reader(index), null, lock, "tempfile", "3.2.0", "3.4.0");
+    expect(v).toEqual({ kind: "ok", prereqs: ["fastrand@1.5.0"], precise: [], assumed: ["other 1.0.0"] });
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "a1201-cargo-git-")));
+    try {
+      fs.writeFileSync(path.join(dir, "Cargo.toml"), '[package]\nname = "app"\nversion = "0.1.0"\n');
+      fs.writeFileSync(path.join(dir, "Cargo.lock"), lock);
+      const row: CargoStepRow = { package: "remove_dir_all", ecosystem: "crates.io", currentVersion: "0.5.3", reasons: [], refreshCommands: [{ dir: ".", command: "cargo update -p tempfile@3.2.0 --precise 3.4.0" }] };
+      await withCargoStepPreconditions([row], dir, reader(index) as never, Date.now() + 10_000);
+      expect(row.refreshCommands).toEqual([{ dir: ".", command: "cargo update -p fastrand@1.5.0 && cargo update -p tempfile@3.2.0 --precise 3.4.0" }]);
+      expect(hasCargoPrecondition(row)).toBe(false);
+      expect(row.reasons).toEqual([
+        'Cargo: the check of `cargo update -p fastrand@1.5.0 && cargo update -p tempfile@3.2.0 --precise 3.4.0` took other 1.0.0 to accept any release compatible with the copy each has locked: it comes from git or a path, and the crates.io index does not hold its requirements. If cargo stops with "failed to select a version", one of them pins that crate: cargo writes nothing then, and this row stays listed',
+      ]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
