@@ -167,7 +167,7 @@ describe("etherpad: an npm lockfile of version 1", () => {
     expect(result.run_order).toHaveLength(0);
     const row = step("ansi-regex");
     expect(reasonsOf(row)).toMatch(/is an npm lockfile of version 1.*not counted as fixed/);
-    expect(row.upgradeInstructions).toEqual(expect.arrayContaining([expect.objectContaining({ instruction: expect.stringMatching(/^run `npm install --package-lock-only --ignore-scripts`/) })]));
+    expect(row.upgradeInstructions).toEqual(expect.arrayContaining([expect.objectContaining({ instruction: expect.stringMatching(/^run `npm install --package-lock-only --ignore-scripts && npm dedupe --package-lock-only --ignore-scripts`/) })]));
   });
 });
 

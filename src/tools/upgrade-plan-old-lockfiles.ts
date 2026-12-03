@@ -7,6 +7,11 @@
  * `npm install log4js@6.4.0 --save-exact` changed 164 entries, 13 rows counted as fixed stayed, and 71
  * advisory rows came in that no row named.
  *
+ * The conversion is `npm install --package-lock-only` and then `npm dedupe --package-lock-only`: measured on
+ * etherpad (npm 10.9.9, 2026-12-04), the install alone wrote version 3 with 1,274 entries and the next
+ * install added the peers (1,915 entries); install and dedupe wrote 1,922 with the peers, and a later
+ * install changed 6 (fix/p1/measure/etherpad-convert.log).
+ *
  * Every step of a row in such a lockfile's directory (commands, refreshes, parent levers, overrides) is
  * taken off the row; the row gets the hand step instead (convert the lockfile, then plan again) and is
  * not counted as fixed. run_order holds nothing for that lockfile, so nothing runs on a tree the first
@@ -45,7 +50,7 @@ export function isNpmLockfileV1(lockfile: string): boolean {
 
 /** The step words: what to run first, and why. */
 function convertStep(rel: string, dir: string): string {
-  return `${rel} is an npm lockfile of version 1, which npm 7 and later rewrite on their first command (as version 3) and extend with the peer dependencies it never recorded, so the tree that first command leaves is not the one these rows were read from: in ${dir}, run \`npm install --package-lock-only --ignore-scripts\` first, review what it adds, then call upgrade_planner again`;
+  return `${rel} is an npm lockfile of version 1, which npm 7 and later rewrite on their first command (as version 3) and extend with the peer dependencies it never recorded, so the tree that first command leaves is not the one these rows were read from: in ${dir}, run \`npm install --package-lock-only --ignore-scripts && npm dedupe --package-lock-only --ignore-scripts\` first, review what it adds, then call upgrade_planner again`;
 }
 
 /**
@@ -109,7 +114,7 @@ export function withheldOnOldLockfiles(rows: Row[], root: string): string[] {
       hit.add(rel);
       const text = `${convertStep(rel, dir)}. This row's steps there are withheld, so it is not counted as fixed and is a hand edit, not in run_order`;
       if (!r.reasons.includes(text)) r.reasons.push(text);
-      const instruction = `run \`npm install --package-lock-only --ignore-scripts\` to convert ${rel} to the lockfile version this npm writes, then call upgrade_planner again`;
+      const instruction = `run \`npm install --package-lock-only --ignore-scripts && npm dedupe --package-lock-only --ignore-scripts\` to convert ${rel} to the lockfile version this npm writes, then call upgrade_planner again`;
       r.upgradeInstructions = [...(r.upgradeInstructions ?? []).filter((i) => !(i.dir === dir && i.instruction === instruction)), { dir, instruction }];
     }
   }
@@ -119,5 +124,5 @@ export function withheldOnOldLockfiles(rows: Row[], root: string): string[] {
 /** The plan's first sentence for those lockfiles. */
 export function oldLockfilesLead(files: string[]): string {
   const shown = files.slice(0, 4).join(", ") + (files.length > 4 ? ` and ${files.length - 4} more` : "");
-  return `NOT RUN AS PLANNED: ${shown} ${files.length === 1 ? "is an npm lockfile" : "are npm lockfiles"} of version 1, which npm 7 and later rewrite on their first command and extend with peer dependencies ${files.length === 1 ? "it" : "they"} never recorded, so no row is counted as fixed there and run_order holds no step there: convert ${files.length === 1 ? "it" : "each"} first (\`npm install --package-lock-only --ignore-scripts\` in ${files.length === 1 ? "its" : "each one's"} directory), then call upgrade_planner again`;
+  return `NOT RUN AS PLANNED: ${shown} ${files.length === 1 ? "is an npm lockfile" : "are npm lockfiles"} of version 1, which npm 7 and later rewrite on their first command and extend with peer dependencies ${files.length === 1 ? "it" : "they"} never recorded, so no row is counted as fixed there and run_order holds no step there: convert ${files.length === 1 ? "it" : "each"} first (\`npm install --package-lock-only --ignore-scripts && npm dedupe --package-lock-only --ignore-scripts\` in ${files.length === 1 ? "its" : "each one's"} directory), then call upgrade_planner again`;
 }
