@@ -12,7 +12,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as path from "node:path";
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 import { LiveIntelligence } from "../live/index.js";
 import { resolveVersionSource } from "../live/lockfile-parsers.js";
 import type { LockfileProblem } from "../live/lockfile-types.js";

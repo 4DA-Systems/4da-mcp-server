@@ -15,7 +15,7 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 import { LiveIntelligence } from "../live/index.js";
 import { executeUpgradePlanner } from "../tools/upgrade-planner.js";
 import { standalonePlan } from "./helpers/standalone-plan.js";

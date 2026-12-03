@@ -1,35 +1,35 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
- * The SQLite driver: Node's built-in `node:sqlite` when the runtime has it,
- * otherwise better-sqlite3, behind one interface.
+ * The SQLite driver: Node's built-in `node:sqlite`, the only one.
  *
- * Why: npm 12 blocks dependency install scripts unless allowed, so a default
- * `npx @4da/mcp-server` or `npm install` left better-sqlite3's native module
- * unbuilt and every tool failed (measured 2026-10-03 on npm 12.2.0, see
- * native-bindings.ts). `node:sqlite` ships inside Node: no install script, no
- * native download. It is available without a flag from Node 22.13.0 (and
- * 23.4.0); npm 12 itself requires Node ^22.22.2 || ^24.15.0 || >=26, so every
- * npm 12 install has it. better-sqlite3 is an optional dependency now, used on
- * Node 22.0-22.12 where it builds (npm 10 and 11 run its install script).
+ * `node:sqlite` ships inside Node: no install script, no native download. It is
+ * available without a flag from Node 22.13.0 (and 23.4.0), the floor this
+ * package requires (package.json `engines`; node-gate.ts stops an older Node
+ * with one line before anything else loads).
  *
- * The interface is the subset of better-sqlite3 this server uses: open
- * options `readonly` / `fileMustExist`, prepare().get/all/run (positional
- * parameters, arrays flattened, or one object of named parameters), exec,
- * pragma (incl. `{ simple: true }`), transaction (nested calls become
+ * Until 6.7.0 better-sqlite3 was an optional dependency, the driver on Node
+ * 22.0-22.12. Every install paid for it, on every Node: a 12 MB fetch, an install
+ * script, npm's "deprecated prebuild-install" warning, and an 80 s compile when
+ * the prebuilt download failed (assessment 2026-12-01, track D: 17 of 17 cold
+ * installs, for a module Node 22.13 and later never loaded); the Windows CI legs
+ * failed on 2026-12-02 when that download failed. It is gone, with its fallback.
+ *
+ * The interface is the subset of better-sqlite3's API this server was written
+ * against: open options `readonly` / `fileMustExist`, prepare().get/all/run
+ * (positional parameters, arrays flattened, or one object of named parameters),
+ * exec, pragma (incl. `{ simple: true }`), transaction (nested calls become
  * savepoints), close, and the `open` / `readonly` / `name` properties.
- * better-sqlite3's Database satisfies it as is; node:sqlite is adapted
- * (NodeSqliteDatabase) so that rows, BLOBs, error codes and the 5 s busy
- * timeout match what the server's code already expects.
+ * node:sqlite is adapted (NodeSqliteDatabase) so that rows, BLOBs, error codes
+ * and the 5 s busy timeout match what the server's code expects.
  *
- * `FOURDA_SQLITE_DRIVER=node|better` forces one driver (tests, diagnostics):
- * a forced driver that cannot load is reported, never silently replaced.
- * `none` simulates a host where neither works.
+ * A Node.js built without SQLite (`./configure --without-sqlite`) has no
+ * node:sqlite at any version: the server then runs its dependency tools without
+ * a database and says why. `FOURDA_SQLITE_DRIVER=none` simulates that host
+ * (tests, diagnostics).
  */
 
 import * as fs from "node:fs";
 import { createRequire } from "node:module";
-
-import { checkNativeBindings, nativeBindingRemedy } from "./native-bindings.js";
 
 export interface SqliteRunResult {
   changes: number;
@@ -47,7 +47,7 @@ export interface SqliteOpenOptions {
   fileMustExist?: boolean;
 }
 
-/** The subset of better-sqlite3's Database the server uses; both drivers provide it. */
+/** The database interface the server uses (the subset of better-sqlite3's API its code was written against). */
 export interface SqliteDatabase {
   prepare(source: string): SqliteStatement;
   exec(source: string): unknown;
@@ -59,14 +59,14 @@ export interface SqliteDatabase {
   readonly name: string;
 }
 
-export type SqliteDriverName = "node:sqlite" | "better-sqlite3";
+export type SqliteDriverName = "node:sqlite";
 
 export interface SqliteDriver {
   name: SqliteDriverName;
   open(file: string, options?: SqliteOpenOptions): SqliteDatabase;
 }
 
-/** Thrown by sqliteDriver() when neither driver can open a database here. */
+/** Thrown by sqliteDriver() when node:sqlite cannot open a database here. */
 export class SqliteUnavailableError extends Error {
   readonly code = "FOURDA_NO_SQLITE";
 }
@@ -332,84 +332,71 @@ export function loadNodeSqlite(): NativeDatabaseCtor {
   }
 }
 
-type BetterCtor = new (file: string, options?: { readonly?: boolean; fileMustExist?: boolean }) => SqliteDatabase;
-
-export function loadBetterSqlite3(): BetterCtor {
-  const mod = require("better-sqlite3") as BetterCtor | { default: BetterCtor };
-  return typeof mod === "function" ? mod : mod.default;
-}
-
 export interface DriverLoaders {
   node: () => NativeDatabaseCtor;
-  better: () => BetterCtor;
 }
 
 export interface DriverResolution {
   driver: SqliteDriver | null;
-  /** Why each driver tried was not used (empty when the first one worked). */
+  /** Why node:sqlite was not used (empty when it was). */
   rejected: { name: SqliteDriverName; reason: string }[];
-  /** The actionable message when no driver is usable. */
+  /** The actionable message when there is no driver. */
   problem: string | null;
+  /** A FOURDA_SQLITE_DRIVER value this server does not read, said by --doctor; null when there is none. */
+  ignored: string | null;
 }
 
 function firstLine(error: unknown): string {
   return (error instanceof Error ? error.message : String(error)).split("\n")[0].trim();
 }
 
-function forcedDriver(env: NodeJS.ProcessEnv): SqliteDriverName | "none" | null {
-  const raw = env.FOURDA_SQLITE_DRIVER?.trim().toLowerCase();
-  if (!raw) return null;
-  if (raw === "node" || raw === "node:sqlite") return "node:sqlite";
-  if (raw === "better" || raw === "better-sqlite3") return "better-sqlite3";
-  if (raw === "none") return "none";
-  return null;
+/** What FOURDA_SQLITE_DRIVER asks for: "none" (SQLite off), nothing, or a value that is not read. */
+function driverSetting(env: NodeJS.ProcessEnv): { none: boolean; ignored: string | null } {
+  const raw = env.FOURDA_SQLITE_DRIVER?.trim() ?? "";
+  const value = raw.toLowerCase();
+  if (value === "none") return { none: true, ignored: null };
+  if (value === "" || value === "node" || value === "node:sqlite") return { none: false, ignored: null };
+  return {
+    none: false,
+    ignored: `FOURDA_SQLITE_DRIVER=${raw} is not read: node:sqlite is the only SQLite driver since 6.7.0 (better-sqlite3 was removed); unset it`,
+  };
+}
+
+/** What to do when node:sqlite is not usable on the Node.js that runs the server (`nodeVersion`, default the running one). */
+export function noSqliteRemedy(nodeVersion: string = process.versions.node): string {
+  return (
+    `The official Node.js builds have node:sqlite from 22.13 (and 23.4 on the 23 line); this Node.js (${nodeVersion}) ` +
+    "is a build without it. Install Node.js from https://nodejs.org (or your platform's official package), then start the server again."
+  );
 }
 
 /**
- * Pick the driver: node:sqlite, then better-sqlite3 if its native module
- * actually opens a database (importing it succeeds without one). Pure apart
- * from the loaders, so tests can make either one fail.
+ * The driver: node:sqlite, if it opens an in-memory database. Pure apart from
+ * the loader, so tests can make it fail.
  */
 export function resolveSqliteDriver(
-  loaders: DriverLoaders = { node: loadNodeSqlite, better: loadBetterSqlite3 },
+  loaders: DriverLoaders = { node: loadNodeSqlite },
   env: NodeJS.ProcessEnv = process.env,
 ): DriverResolution {
-  const forced = forcedDriver(env);
-  // "none" simulates a host where neither driver works (tests, diagnostics).
-  const order: SqliteDriverName[] = forced === "none" ? [] : forced ? [forced] : ["node:sqlite", "better-sqlite3"];
-  const rejected: DriverResolution["rejected"] = [];
-  for (const name of order) {
-    if (name === "node:sqlite") {
-      try {
-        const Ctor = loaders.node();
-        new NodeSqliteDatabase(Ctor, ":memory:").close();
-        return { driver: { name, open: (file, options) => new NodeSqliteDatabase(Ctor, file, options) }, rejected, problem: null };
-      } catch (error) {
-        rejected.push({ name, reason: `not available in Node ${process.versions.node} (${firstLine(error)})` });
-      }
-    } else {
-      let Ctor: BetterCtor;
-      try {
-        Ctor = loaders.better();
-      } catch (error) {
-        rejected.push({ name, reason: `not installed (${firstLine(error)})` });
-        continue;
-      }
-      const problem = checkNativeBindings(Ctor);
-      if (problem) {
-        rejected.push({ name, reason: problem });
-        continue;
-      }
-      return { driver: { name, open: (file, options) => new Ctor(file, options) }, rejected, problem: null };
-    }
+  const setting = driverSetting(env);
+  if (setting.none) {
+    // Simulates a host without node:sqlite (tests, diagnostics).
+    return {
+      driver: null,
+      rejected: [],
+      problem: "FOURDA_SQLITE_DRIVER=none turns SQLite off: the database tools are unavailable. Unset it to use node:sqlite.",
+      ignored: null,
+    };
   }
-  const tried = rejected.map((r) => `${r.name}: ${r.reason}`).join("; ");
-  const problem = forced === "none"
-    ? "FOURDA_SQLITE_DRIVER=none disables SQLite: the database tools are unavailable. Unset it to let the server choose a driver."
-    : forced
-    ? `FOURDA_SQLITE_DRIVER=${env.FOURDA_SQLITE_DRIVER} forces ${forced}, which cannot be used here (${tried}). Unset it to let the server choose.`
-    : `No SQLite driver is usable (${tried}). ${nativeBindingRemedy()}`;
-  return { driver: null, rejected, problem };
+  const name: SqliteDriverName = "node:sqlite";
+  try {
+    const Ctor = loaders.node();
+    new NodeSqliteDatabase(Ctor, ":memory:").close();
+    return { driver: { name, open: (file, options) => new NodeSqliteDatabase(Ctor, file, options) }, rejected: [], problem: null, ignored: setting.ignored };
+  } catch (error) {
+    const reason = `not available in Node.js ${process.versions.node} (${firstLine(error)})`;
+    return { driver: null, rejected: [{ name, reason }], problem: `No SQLite driver: node:sqlite is ${reason}. ${noSqliteRemedy()}`, ignored: setting.ignored };
+  }
 }
 
 let resolved: DriverResolution | null = null;
@@ -423,7 +410,7 @@ export function sqliteDriverStatus(): DriverResolution {
 /** The driver in use; throws SqliteUnavailableError with the fix when there is none. */
 export function sqliteDriver(): SqliteDriver {
   const status = sqliteDriverStatus();
-  if (!status.driver) throw new SqliteUnavailableError(status.problem ?? "No SQLite driver is usable.");
+  if (!status.driver) throw new SqliteUnavailableError(status.problem ?? "No SQLite driver: node:sqlite is not available.");
   return status.driver;
 }
 

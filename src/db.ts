@@ -31,16 +31,7 @@ import {
   SqliteUnavailableError,
   type SqliteDatabase,
 } from "./sqlite-driver.js";
-import { isNativeBindingError, nativeBindingMessage } from "./native-bindings.js";
 import { pinnedNpx, RUNNING_VERSION } from "./usage.js";
-
-/**
- * Null when a SQLite driver (node:sqlite, or better-sqlite3 with a working
- * native module) can open a database here; otherwise why not, with the fix.
- */
-export function nativeBindingProblem(): string | null {
-  return sqliteDriverStatus().problem;
-}
 
 import type {
   SourceItem,
@@ -1203,11 +1194,9 @@ export class FourDADatabase {
       if (error instanceof SqliteUnavailableError || error instanceof DatabaseUnavailableError) throw error;
       const detail = error instanceof Error ? error.message : String(error);
       throw new DatabaseUnavailableError(
-        isNativeBindingError(error)
-          ? nativeBindingMessage(error)
-          : isUnreadableDbError(error)
-            ? unreadableDbMessage(absolutePath, error)
-            : `Failed to open 4DA database at ${absolutePath}: ${detail}`,
+        isUnreadableDbError(error)
+          ? unreadableDbMessage(absolutePath, error)
+          : `Failed to open 4DA database at ${absolutePath}: ${detail}`,
         `The database at ${absolutePath} cannot be opened (${detail}), ${FROM_DISK_ONLY}.`,
       );
     }
@@ -1499,7 +1488,7 @@ export class FourDADatabase {
   /**
    * Execute a database operation with retry logic for SQLITE_BUSY / SQLITE_LOCKED.
    *
-   * better-sqlite3 is synchronous, so contention with the Tauri backend (which
+   * The SQLite driver is synchronous, so contention with the Tauri backend (which
    * also writes to the same WAL database) can occasionally surface as BUSY/LOCKED.
    * A single retry after a short pause is sufficient in practice.
    *

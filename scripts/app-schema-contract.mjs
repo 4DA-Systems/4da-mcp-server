@@ -42,8 +42,23 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, existsSync, statSync } 
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import Database from "better-sqlite3";
+import { createRequire } from "node:module";
 import { loadAppSchema, SCHEMA_ERROR } from "./app-schema-loader.mjs";
+
+// node:sqlite, the server's own driver (src/sqlite-driver.ts), loaded without its one-time
+// "SQLite is an experimental feature" warning.
+const { DatabaseSync } = (() => {
+  const emit = process.emitWarning;
+  process.emitWarning = (warning, ...rest) => {
+    if (/^SQLite is an experimental feature/.test(String(warning?.message ?? warning))) return;
+    return emit.call(process, warning, ...rest);
+  };
+  try {
+    return createRequire(import.meta.url)("node:sqlite");
+  } finally {
+    process.emitWarning = emit;
+  }
+})();
 import { missingTests, readCorpus, selectedTests, selectionFindings, SELECTION_FILE } from "./contract-selection.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -127,7 +142,7 @@ const allowedStatement = (sql) => {
   return Boolean(hit);
 };
 
-const db = new Database(":memory:");
+const db = new DatabaseSync(":memory:");
 const { schemaVersion } = loadAppSchema(db, readFileSync(schemaPath, "utf8"));
 
 const failures = [];
@@ -176,7 +191,7 @@ for (const [sql, e] of statements) {
 // --- 3. Check hasColumn() probes ---------------------------------------------
 const columns = (table) => {
   try {
-    return new Set(db.pragma(`table_info("${table}")`).map((c) => c.name));
+    return new Set(db.prepare(`PRAGMA table_info("${table}")`).all().map((c) => c.name));
   } catch {
     return new Set();
   }

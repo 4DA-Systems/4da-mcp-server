@@ -310,7 +310,7 @@ describe("the scan's coverage says a partial yarn.lock is partial, not unreadabl
   it("vulnerability_scan names yarn.lock, the skipped count and PARTIAL", async () => {
     const { LiveIntelligence } = await import("../live/index.js");
     const { executeVulnerabilityScan } = await import("../tools/vulnerability-scan.js");
-    const Database = (await import("better-sqlite3")).default;
+    const Database = (await import("./helpers/sqlite-database.js")).default;
     const { vi } = await import("vitest");
     const long = `"${Array.from({ length: 1200 }, () => "x@^1").join(", ")}":\n  version "1.0.0"\n`;
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "yarn-long-scan-"));

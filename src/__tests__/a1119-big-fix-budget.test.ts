@@ -8,7 +8,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 import { LiveCache } from "../live/cache.js";
 import { FixPathSources, verifyFixTargets, type FixTargetResult } from "../live/fix-paths.js";
 import { RateLimiter, DEFAULT_RATE_LIMITS } from "../live/rate-limiter.js";

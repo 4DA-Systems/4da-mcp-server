@@ -95,8 +95,8 @@ describe("the own store's WAL switch waits for a lock another server holds", () 
       [
         "--no-warnings",
         "-e",
-        // node:sqlite where this Node has it (22.13+), else the packaged driver (Node 22.12 has no node:sqlite without a flag).
-        "let d;try{const {DatabaseSync}=require('node:sqlite');d=new DatabaseSync(process.argv[1]);}catch{d=new (require('better-sqlite3'))(process.argv[1]);}d.exec('BEGIN IMMEDIATE');console.log('held');setTimeout(()=>{d.exec('COMMIT');d.close();},400);",
+        // node:sqlite: every Node.js this package supports (22.13 and later) has it.
+        "const {DatabaseSync}=require('node:sqlite');const d=new DatabaseSync(process.argv[1]);d.exec('BEGIN IMMEDIATE');console.log('held');setTimeout(()=>{d.exec('COMMIT');d.close();},400);",
         file,
       ],
       { stdio: ["ignore", "pipe", "inherit"] },
