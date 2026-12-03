@@ -110,8 +110,7 @@ export function holdLineText(item: Resolved, rc: RangeCheck): string {
   if (settled !== null) {
     return `Settled release to write instead: ${settled}, the newest ${where} past the 3-day hold with no known advisory (safe.newest), or wait until ${item.to} clears the hold.`;
   }
-  const keep = item.from ? ` Keep ${item.from} until ${item.to} clears the hold.` : ` Wait until ${item.to} clears the hold.`;
-  return `No release ${where}${above} is past the 3-day hold with no known advisory, so none is named to write instead.${keep}`;
+  return `No release ${where}${above} is past the 3-day hold with no known advisory, so none is named to write instead: wait until ${item.to} clears the hold.`;
 }
 
 /** The batch query names advisories for releases that the list's own ranges do not show as affected. */

@@ -132,10 +132,10 @@ describe.each(CASES)("$eco: every release an answer names is one a direct check 
     await expectWritable(eco, pkg, named(r));
   });
 
-  it("B4: with `from` already the newest settled release, no release is named and the answer says keep it", async () => {
+  it("B4: with `from` already the newest settled release, no release is named and the answer says to wait", async () => {
     const [r] = (await check([{ ecosystem: eco, package: pkg, from: v("1.0.3"), to: pin("1.0.5") }])).results;
     expect(r.verdict).toBe("wait");
-    expect(r.reason).toContain(`Keep ${v("1.0.3")} until ${v("1.0.5")} clears the hold`);
+    expect(r.reason).toContain(`above ${v("1.0.3")} is past the 3-day hold with no known advisory, so none is named to write instead: wait until ${v("1.0.5")} clears the hold`);
     expect(r.range_check).toBeUndefined();
   });
 
