@@ -35,7 +35,7 @@ import { compareIn, isPrereleaseIn, type RangeCheck } from "./dependency-check-v
 import { head, lookupKey, type ItemResult, type Resolved } from "./dependency-check-items.js";
 import { mapLimit, REGISTRY_CONCURRENCY, type Lookups, type PassContext } from "./dependency-check-lookups.js";
 import type { Findings } from "./dependency-check-findings.js";
-import { batchUnreadText, listGapText, withAlternatives } from "./dependency-check-reason.js";
+import { batchUnreadText, holdLineText, listGapText, settledRelease, withAlternatives } from "./dependency-check-reason.js";
 
 /** First-publish lookups for newly introduced dependencies, per call (each is a registry read). */
 const MAX_NEW_DEP_LOOKUPS = 40;
@@ -85,7 +85,8 @@ interface PlanFacts {
 export function itemResults(plans: Plan[], a: AnswerInputs): ItemResult[] {
   const { malicious, nameChecks } = a.findings;
   return plans.map((p) => {
-    const extra = p.item.rangeCheck ? { range_check: p.item.rangeCheck } : {};
+    // A young `to`'s line (holdLine) is shown by judgedResult, under a wait only.
+    const extra = p.item.rangeCheck && !p.item.holdLine ? { range_check: p.item.rangeCheck } : {};
     const bad = malicious.get(p.item);
     const nameCheck = nameChecks.get(p.item);
     if (p.blocked) return blockedResult(p, { extra, bad, nameCheck }, a);
@@ -181,6 +182,17 @@ function judgedResult(p: Plan, { extra, bad, nameCheck }: PlanFacts, a: AnswerIn
     upgradeTypeSignal(item, releasesBack(item, index!)),
   ];
   const decided = decide(signals, item.ecosystem);
+  // a1201 (B4): the line of a young `to` is the settled release to write instead of waiting, so it
+  // is part of a `wait` answer only (a hold waived or a security fix answers proceed without it).
+  if (item.holdLine && item.rangeCheck) {
+    const { rangeCheck: line, holdLine: _held, ...asBefore } = item;
+    const reason = withAlternatives(decided.reason, asBefore, decided.verdict);
+    // An incomplete advisory list names no release (withAlternatives said why).
+    if (decided.verdict !== "wait" || item.listGap || item.batchUnread) return { ...head(item), verdict: decided.verdict, reason, signals, ...noticesOf(advisories) };
+    // With no settled release to write instead, the line names nothing to write: it is left out.
+    const settled = settledRelease(item, line);
+    return { ...head(item), verdict: decided.verdict, reason: `${reason} | ${holdLineText(item, line)}`, signals, ...(settled ? { range_check: line } : {}), ...noticesOf(advisories) };
+  }
   return { ...head(item), verdict: decided.verdict, reason: withAlternatives(decided.reason, item, decided.verdict), signals, ...extra, ...noticesOf(advisories) };
 }
 

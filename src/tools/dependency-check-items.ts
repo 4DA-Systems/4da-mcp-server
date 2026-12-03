@@ -99,6 +99,11 @@ export interface Resolved extends CheckItem {
   asked?: string;
   /** npm: `to` is npm's pick (npmPick) and Yarn or pnpm can install `highest`, which is judged too (round 10, W2). */
   npmAlso?: { highest: string; why: NpmWhy };
+  /**
+   * An exact `to` with no known advisory inside the release-age hold: `rangeCheck` is its line, for
+   * the settled release to write instead, shown only when the verdict is `wait` (a1201, B4).
+   */
+  holdLine?: true;
 }
 
 export interface ListGap {

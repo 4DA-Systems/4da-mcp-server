@@ -27,7 +27,7 @@ import type { RateLimiter } from "./rate-limiter.js";
 import { fetchWithTimeout } from "./http-utils.js";
 import { compareVersionPrecedence, parseSemverPrecedence } from "./semver-precedence.js";
 import { cargoReqAdmits } from "./range-satisfies.js";
-import { UNREADABLE_NAME } from "../untrusted-text.js";
+import { sanitizeThirdParty, UNREADABLE_NAME } from "../untrusted-text.js";
 import type {
   PackageReleaseIndex,
   RegistryLookup,
@@ -48,6 +48,8 @@ interface CratesVersion {
   num: string;
   created_at?: string;
   yanked?: boolean;
+  /** Why it was yanked, when the publisher said (crates.io keeps it per version). */
+  yank_message?: string | null;
   published_by?: { login?: string } | null;
   trustpub_data?: { provider?: string; repository?: string } | null;
 }
@@ -434,7 +436,9 @@ function toRecord(v: CratesVersion): ReleaseRecord {
       ? `trusted publisher (${[tp.provider, tp.repository].filter(Boolean).join(" ") || "OIDC"})`
       : `no trusted publisher${who}`,
     installScripts: null,
-    deprecated: null,
+    // The yank reason crates.io keeps, as PyPI's (pypi-releases.ts): third-party text, sanitised here
+    // and quoted wherever it is shown (a1201, N1).
+    deprecated: v.yanked && typeof v.yank_message === "string" && sanitizeThirdParty(v.yank_message) ? `yanked: ${sanitizeThirdParty(v.yank_message)}` : null,
     withdrawn: v.yanked ? "yanked" : null,
     dependencies: null,
   };
