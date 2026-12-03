@@ -23,7 +23,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { pushAll } from "../array-utils.js";
-import { cargoHoldText, cargoPreciseCheck, cargoPreciseKept, type CargoHold, type CargoPreciseVerdict } from "../live/cargo-precise.js";
+import { cargoHoldWords, cargoPreciseCheck, cargoPreciseKept, cargoStepCommand, type CargoHold, type CargoPreciseVerdict } from "../live/cargo-precise.js";
 import type { FixPathSources } from "../live/fix-paths.js";
 import { parseCargoLockPackages } from "../live/lockfile-parsers.js";
 import { cargoReqAdmits } from "../live/range-satisfies.js";
@@ -268,9 +268,11 @@ function linksWords(crate: string, installed: string, target: string, c: LinksCo
   );
 }
 
-function preciseWords(name: string, installed: string, target: string): string {
+function preciseWords(name: string, installed: string, target: string, why: string | null = null): string {
+  // The check's own reason when it gave one (a1201: "the index did not answer" was said for every kind of unknown).
+  const reason = why === null ? "the crates.io index did not answer for every crate it needs in time" : why.replace(/[^\x20-\x7e]/g, "?").slice(0, 300);
   return (
-    `\`cargo update -p ${name}@${installed} --precise ${target}\`: what ${name} ${target} requires could not be compared with the locked versions in this call (the crates.io index did not answer for every crate it needs in time, or the walk is too large), so whether other locked crates must move first is not known. ` +
+    `\`cargo update -p ${name}@${installed} --precise ${target}\`: what ${name} ${target} requires could not be compared with the locked versions in this call (${reason}), so whether it resolves here, and what must move first, is not known. ` +
     `Run it, and if cargo reports that it failed to select a version for a crate, run \`cargo update -p <that crate>\` first and then run it again`
   );
 }
@@ -279,7 +281,7 @@ function preciseWords(name: string, installed: string, target: string): string {
 function heldWords(name: string, installed: string, target: string, hold: CargoHold, holders: string[]): string {
   const parents = holders.length > 0 ? `${holders.slice(0, 3).join(", ")}${holders.length > 3 ? ` (and ${holders.length - 3} more)` : ""}` : null;
   return (
-    `\`cargo update -p ${name}@${installed} --precise ${target}\`: it cannot resolve in this Cargo.lock: ${cargoHoldText(hold)} (cargo would stop with "failed to select a version for ${isShellSafeName(hold.crate, "crates.io") ? hold.crate : "a crate"}"). ` +
+    `\`cargo update -p ${name}@${installed} --precise ${target}\`: it cannot resolve in this Cargo.lock: ${cargoHoldWords(hold)} (cargo would stop with "failed to select a version for ${isShellSafeName(hold.crate, "crates.io") ? hold.crate : "a crate"}"). ` +
     (parents
       ? `What requires ${name} ${installed} (${parents}) has to move to a release that takes a ${name} which resolves here, or the crate that holds ${isShellSafeName(hold.crate, "crates.io") ? hold.crate : "it"} has to move first`
       : `The crate that holds ${isShellSafeName(hold.crate, "crates.io") ? hold.crate : "it"} has to move first`)
@@ -405,9 +407,10 @@ export async function withCargoStepPreconditions(rows: CargoStepRow[], root: str
           .filter((t) => /^[A-Za-z0-9_.' +-]{1,100}$/.test(t));
         return { words: heldWords(name, installed, target, verdict.hold, holders) };
       }
-      const prereqs = verdict?.kind === "ok" ? verdict.prereqs : null;
-      if (prereqs === null || prereqs.some((p) => !/^[A-Za-z0-9_-]+(?:@[0-9A-Za-z.+_-]+)?$/.test(p))) return { words: preciseWords(name, installed, target) };
-      return prereqs.length > 0 ? { command: `cargo update ${prereqs.map((p) => `-p ${p}`).join(" ")} && ${c.command}` } : null;
+      if (verdict?.kind !== "ok") return { words: preciseWords(name, installed, target, verdict?.kind === "unknown" ? verdict.why : null) };
+      const chained = cargoStepCommand(verdict, c.command);
+      if (chained === null) return { words: preciseWords(name, installed, target, "a crate it needs moved first has a name or version that is not safe in a command") };
+      return chained === c.command ? null : { command: chained };
     }
     const add = ADD.exec(c.command);
     if (add) {

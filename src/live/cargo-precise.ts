@@ -62,22 +62,49 @@ export interface CargoHold {
   need: string;
   by: string;
   byVersion: string;
+  /**
+   * `holders`: in the moved tree, and crates outside it keep it on a release the requirement excludes.
+   * `kept`: outside the moved tree, and what the crates that depend on it require admits no release
+   * that meets it. `lowers`: only a release below the locked one meets it.
+   */
   why:
     | { kind: "holders"; holders: CargoHolder[]; more: number }
-    | { kind: "lowers"; to: string }
-    | { kind: "reach"; reach: string };
+    | { kind: "kept"; holders: CargoHolder[]; more: number }
+    | { kind: "lowers"; to: string };
+  /** Set when the hold is in the `--precise` pre-update this step needs: which crate, and what required it. */
+  via?: { crate: string; locked: string; need: string; by: string; byVersion: string };
 }
 
-export type CargoPreciseVerdict = { kind: "ok"; prereqs: string[] } | { kind: "held"; hold: CargoHold } | { kind: "unknown"; why: string };
+/** A `cargo update -p crate@from --precise to` the step needs run before it. */
+export interface CargoPrePrecise {
+  crate: string;
+  from: string;
+  to: string;
+}
+
+/**
+ * `ok`: the plain pre-update specs (`crate@locked`, one `cargo update -p a -p b` first) and the
+ * `--precise` pre-updates (in order, after it) the step needs; then the step resolves.
+ */
+export type CargoPreciseVerdict =
+  | {
+      kind: "ok";
+      prereqs: string[];
+      precise: CargoPrePrecise[];
+      /** The step moves a copy crates outside its tree also depend on (a plain `cargo update` may stop short of it). */
+      movesShared?: true;
+    }
+  | { kind: "held"; hold: CargoHold }
+  | { kind: "unknown"; why: string };
 
 /** How many crates one walk reads before it answers unknown (each is one cached index record). */
 const MAX_WALK = 150;
-/** How many evaluations the pre-update reach may make before it answers unknown. */
-const MAX_REACH_STEPS = 4_000;
-/** How many releases of a crate new to a line are tried, newest first, when reach looks for one that fits. */
-const FRESH_TRIES = 25;
-/** How many releases above the locked one the reach looks at, newest first. */
-const MAX_REACH_CANDIDATES = 250;
+/** How deep pre-updates of pre-updates are checked; deeper, a plain pre-update is trusted for a floor only. */
+const MAX_DEPTH = 2;
+/** How many releases a `--precise` pre-update tries, newest first. */
+const MAX_PRE_TRIES = 3;
+/** How many pre-update checks one step's check makes before it answers unknown. */
+const MAX_NESTED = 40;
 
 const CRATES_IO_SOURCE = /^(?:registry\+https:\/\/github\.com\/rust-lang\/crates\.io-index|sparse\+https:\/\/index\.crates\.io\/?)$/;
 
@@ -140,6 +167,31 @@ function closureOf(graph: LockGraph, roots: Iterable<string>): Set<string> {
     for (const d of graph.deps.get(k) ?? []) stack.push(d);
   }
   return seen;
+}
+
+/**
+ * `--precise` pre-updates in the order they can run: a crate before the crates whose locked trees
+ * hold it, since moving those moves it too and its own step would then find its version gone
+ * (starship: futures-util's --precise moved quote 1.0.9, and `-p quote@1.0.9` after it failed).
+ * The sequencer orders steps of different rows by the same rule (cargoDependsOn).
+ */
+function dependenciesFirst(g: LockGraph, list: CargoPrePrecise[]): CargoPrePrecise[] {
+  const seen = new Set<string>();
+  const unique = list.filter((p) => {
+    const k = keyOf(p.crate, p.from);
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+  const trees = new Map(unique.map((p) => [keyOf(p.crate, p.from), closureOf(g, [keyOf(p.crate, p.from)])]));
+  const left = [...unique];
+  const out: CargoPrePrecise[] = [];
+  while (left.length > 0) {
+    // One whose tree holds none of the others left goes next; a cycle keeps the order given.
+    const i = left.findIndex((p) => !left.some((q) => q !== p && trees.get(keyOf(p.crate, p.from))!.has(keyOf(q.crate, q.from))));
+    out.push(...left.splice(i < 0 ? 0 : i, 1));
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -222,10 +274,24 @@ function memberManifests(lockDir: string): { root: string | null; members: Map<s
   if (root === null) return { root, members };
   const own = packageName(root);
   if (own) members.set(own, root);
-  for (const dir of memberDirs(lockDir, workspaceMembers(root))) {
-    const text = readText(path.join(dir, "Cargo.toml"));
-    const name = text === null ? null : packageName(text);
-    if (text !== null && name && !members.has(name)) members.set(name, text);
+  // Listed members, and path dependencies inside the workspace (Cargo makes them members too:
+  // starship's `starship_module_config_derive = { path = "..." }`), followed from each manifest read.
+  const top = path.resolve(lockDir);
+  const queue: Array<[string, string]> = [[top, root], ...memberDirs(lockDir, workspaceMembers(root)).map((d) => [path.resolve(d), ""] as [string, string])];
+  const seen = new Set<string>([top]);
+  while (queue.length > 0 && seen.size < 300) {
+    const [dir, known] = queue.shift()!;
+    const text = known || readText(path.join(dir, "Cargo.toml"));
+    if (!text) continue;
+    const name = packageName(text);
+    if (name && !members.has(name)) members.set(name, text);
+    for (const m of text.matchAll(/\bpath\s*=\s*["']([^"']+)["']/g)) {
+      const at = path.resolve(dir, m[1]);
+      const rel = path.relative(top, at);
+      if (rel.startsWith("..") || path.isAbsolute(rel) || seen.has(at)) continue;
+      seen.add(at);
+      queue.push([at, ""]);
+    }
   }
   return { root, members };
 }
@@ -240,7 +306,7 @@ class Check {
   private readonly graph: LockGraph;
   private readonly records = new Map<string, Promise<CratesSparse | null>>();
   private manifests: ReturnType<typeof memberManifests> | null = null;
-  private reachSteps = 0;
+  private nestedRuns = 0;
 
   constructor(
     private readonly sources: CargoIndexReader,
@@ -322,7 +388,7 @@ class Check {
   }
 
   /** `--precise`: the pre-updates it needs, or why it cannot resolve. Throws Unknown. */
-  async run(name: string, installed: string, target: string): Promise<CargoPreciseVerdict> {
+  async run(name: string, installed: string, target: string, depth = 0): Promise<CargoPreciseVerdict> {
     const g = this.graph;
     const moved = closureOf(g, [keyOf(name, installed)]);
     // The copies the build will hold, per crate and line: the lock's, then what this move places.
@@ -337,6 +403,7 @@ class Check {
     const preNeeds = new Map<string, { dep: string; locked: string; needs: Array<{ req: string; by: string; byVersion: string }> }>();
 
     const visited = new Set<string>();
+    let movesShared = false;
     const queue: Array<[string, string]> = [[name, target]];
     while (queue.length > 0) {
       const [crate, version] = queue.shift()!;
@@ -393,7 +460,11 @@ class Check {
               }
               placed.get(dep)!.set(line, pick);
               lineNeeds.set(needKey, [...earlier, req]);
-              if (pick !== lockedHere) queue.push([dep, pick]);
+              if (pick !== lockedHere) {
+                queue.push([dep, pick]);
+                // A copy crates outside this tree share, moved: a plain update gets there only if the resolver tries it first.
+                if (outside.length > 0) movesShared = true;
+              }
               settled = true;
               break;
             }
@@ -412,88 +483,95 @@ class Check {
       }
     }
 
-    if (preNeeds.size === 0) return { kind: "ok", prereqs: [] };
-    // The pre-update is one `cargo update -p a -p b ...`: each named crate's tree is unlocked with it.
-    const named = new Set(preNeeds.keys());
-    const unlocked = closureOf(g, named);
-    for (const entry of preNeeds.values()) {
-      const reach = await this.reach(entry.dep, entry.locked, named, unlocked);
-      const missed = entry.needs.find((n) => !admits(n.req, reach));
-      if (missed) return { kind: "held", hold: { crate: entry.dep, locked: entry.locked, need: missed.req, by: missed.by, byVersion: missed.byVersion, why: { kind: "reach", reach } } };
-    }
-    return { kind: "ok", prereqs: [...named].sort() };
-  }
-
-  /**
-   * The release a plain `cargo update -p dep@locked` (with the other pre-updates in `named`) moves
-   * `dep` to: the newest one every crate that depends on it admits and whose own requirements are met
-   * without moving a copy those updates share with crates outside their trees.
-   */
-  private async reach(dep: string, locked: string, named: Set<string>, unlocked: Set<string>): Promise<string> {
-    const g = this.graph;
-    const lockedKey = keyOf(dep, locked);
-    const holders = (g.holders.get(lockedKey) ?? []).filter((h) => !named.has(h));
-    const held = await Promise.all(holders.map((h) => this.holderReqs(h, dep, locked)));
-    const r = await this.record(dep);
-    if (!r) throw new Unknown(`the crates.io index could not be read for ${dep}`);
-    const candidates = r.versions
-      .filter((v) => !isPrereleaseVersion(v, "crates.io") && compareVersions(v, locked, "crates.io") > 0 && held.every((reqs) => reqs.every((q) => admits(q, v))))
-      .sort((a, b) => compareVersions(b, a, "crates.io"))
-      .slice(0, MAX_REACH_CANDIDATES);
-    const namedCrates = new Set([...named].map((k) => splitKey(k)[0]));
-    const memo = new Map<string, boolean>();
-    for (const v of candidates) if (await this.fitsInPlace(dep, v, namedCrates, unlocked, memo)) return v;
-    return locked;
-  }
-
-  /** Whether `crate@version`'s requirements are met by what stays (see reach); new crates are walked the same way. */
-  private async fitsInPlace(crate: string, version: string, named: Set<string>, unlocked: Set<string>, memo: Map<string, boolean>): Promise<boolean> {
-    const at = keyOf(crate, version);
-    const known = memo.get(at);
-    if (known !== undefined) return known;
-    if (++this.reachSteps > MAX_REACH_STEPS) throw new Unknown(`how far a pre-update reaches took more steps than this check makes (${MAX_REACH_STEPS})`);
-    memo.set(at, true); // a cycle reads as met while it is being decided
-    const g = this.graph;
-    const reqs = await this.requirementsOf(crate, version);
-    const enabled = await this.enabledOptional(crate, version);
-    let ok = true;
-    outer: for (const [dep, entries] of Object.entries(reqs)) {
-      for (const { req, optional } of entries) {
-        if (optional && !enabled.has(dep)) continue;
-        if ((g.locked.get(dep) ?? []).some((v) => admits(req, v))) continue;
-        if (named.has(dep)) continue; // moved by the same pre-update
-        const matching = await this.releasesMatching(dep, req);
-        let met = false;
-        for (const line of [...new Set(matching.map(cargoLine))]) {
-          const onLine = matching.filter((v) => cargoLine(v) === line);
-          const lockedHere = (g.locked.get(dep) ?? []).find((v) => cargoLine(v) === line);
-          if (lockedHere) {
-            const k = keyOf(dep, lockedHere);
-            // A copy only the updated trees use moves with them; one shared with other crates stays.
-            const privateCopy = unlocked.has(k) && (g.holders.get(k) ?? []).every((h) => unlocked.has(h));
-            if (!privateCopy) continue;
-            if (await this.fitsInPlace(dep, onLine[0], named, unlocked, memo)) {
-              met = true;
-              break;
-            }
-            continue;
-          }
-          for (const v of onLine.slice(0, FRESH_TRIES)) {
-            if (await this.fitsInPlace(dep, v, named, unlocked, memo)) {
-              met = true;
-              break;
-            }
-          }
-          if (met) break;
-        }
-        if (!met) {
-          ok = false;
-          break outer;
+    // Locked copies outside the moved tree: a pre-update moves each first. How far a plain `cargo
+    // update -p crate@locked` goes is the resolver's choice, which this check cannot tell (it took
+    // futures-util 0.3.17 to 0.3.34 and moved the proc-macro2 it shares, but kept the proc-macro2
+    // cxx-build shares and stopped cxx-build at 1.0.92, short of the "=1.0.195" cxx needed). So the
+    // pre-update is a `--precise` of its own, to the newest release that meets every requirement,
+    // that the crates depending on the copy admit, and that resolves, checked as a step the same way.
+    // Past MAX_DEPTH a plain pre-update is named, as before this check, for floors only.
+    const plain = new Set<string>();
+    /** The release a plain pre-update was checked to reach. */
+    const plainNewest = new Map<string, string>();
+    const precise: CargoPrePrecise[] = [];
+    for (const [lockedKey, entry] of preNeeds) {
+      const holders = g.holders.get(lockedKey) ?? [];
+      const held = await Promise.all(holders.map(async (h) => ({ h, reqs: await this.holderReqs(h, entry.dep, entry.locked) })));
+      const r = await this.record(entry.dep);
+      if (!r) throw new Unknown(`the crates.io index could not be read for ${entry.dep}`);
+      const admitted = r.versions
+        .filter((v) => !isPrereleaseVersion(v, "crates.io") && compareVersions(v, entry.locked, "crates.io") > 0 && held.every((x) => x.reqs.every((q) => admits(q, v))))
+        .sort((a, b) => compareVersions(b, a, "crates.io"));
+      const meets = (v: string) => entry.needs.every((n) => admits(n.req, v));
+      const fitting = admitted.filter(meets);
+      if (fitting.length === 0) {
+        const first = entry.needs.find((n) => !admitted.some((v) => admits(n.req, v))) ?? entry.needs[0];
+        const blocking = held.filter((x) => !(r.versions ?? []).some((v) => admits(first.req, v) && x.reqs.every((q) => admits(q, v))));
+        const shown = (blocking.length > 0 ? blocking : held).map((x) => {
+          const [hn, hv] = splitKey(x.h);
+          return { name: hn, version: g.source.get(x.h) === null ? null : hv, req: x.reqs[0] };
+        });
+        return { kind: "held", hold: { crate: entry.dep, locked: entry.locked, need: first.req, by: first.by, byVersion: first.byVersion, why: { kind: "kept", holders: shown.slice(0, 3), more: Math.max(0, shown.length - 3) } } };
+      }
+      if (depth >= MAX_DEPTH) {
+        // Deeper than this check goes: the plain pre-update, as before this check existed, only when the
+        // newest release the dependents admit meets every requirement.
+        if (!meets(admitted[0])) throw new Unknown(`${entry.dep} ${entry.locked} has to move to a release that ${entry.needs[0].by} ${entry.needs[0].byVersion} requires below its newest, deeper than this check follows`);
+        plain.add(lockedKey);
+        continue;
+      }
+      // A plain pre-update when it reliably gets there: the newest release the dependents admit meets every
+      // requirement, resolves, needs nothing moved first, and moves no copy shared outside its own tree.
+      if (meets(admitted[0])) {
+        const newest = await this.nested(entry.dep, entry.locked, admitted[0], depth);
+        if (newest.kind === "ok" && !newest.movesShared && newest.prereqs.length === 0 && newest.precise.length === 0) {
+          plain.add(lockedKey);
+          plainNewest.set(lockedKey, admitted[0]);
+          continue;
         }
       }
+      // A `--precise` pre-update: the newest release that meets every requirement and resolves.
+      let last: CargoPreciseVerdict | null = null;
+      for (const v of fitting.slice(0, MAX_PRE_TRIES)) {
+        last = await this.nested(entry.dep, entry.locked, v, depth);
+        if (last.kind === "ok") {
+          for (const p of last.prereqs) plain.add(p);
+          pushAll(precise, last.precise);
+          precise.push({ crate: entry.dep, from: entry.locked, to: v });
+          break;
+        }
+      }
+      if (!last || last.kind === "held") {
+        const n = entry.needs[0];
+        return last?.kind === "held" ? { kind: "held", hold: { ...last.hold, via: { crate: entry.dep, locked: entry.locked, need: n.req, by: n.by, byVersion: n.byVersion } } } : { kind: "unknown", why: `no release of ${entry.dep} that meets what ${n.by} ${n.byVersion} requires was checked` };
+      }
+      if (last.kind === "unknown") return last;
     }
-    memo.set(at, ok);
-    return ok;
+    // A crate a --precise pre-update moves is not also pre-updated plainly: the second would find it gone.
+    for (const p of precise) plain.delete(keyOf(p.crate, p.from));
+    // The plain pre-update runs first: one whose tree holds a --precise target could move it away, so it
+    // becomes a --precise to the release it was checked at.
+    const targets = new Set(precise.map((p) => keyOf(p.crate, p.from)));
+    for (const k of [...plain]) {
+      const to = plainNewest.get(k);
+      if (to && [...closureOf(g, [k])].some((x) => x !== k && targets.has(x))) {
+        plain.delete(k);
+        const [crate, from] = splitKey(k);
+        precise.push({ crate, from, to });
+      }
+    }
+    return { kind: "ok", prereqs: [...plain].sort(), precise: dependenciesFirst(g, precise), ...(movesShared ? { movesShared: true as const } : {}) };
+  }
+
+  /** `cargo update -p crate@from --precise to` checked as a step of its own, one level deeper. */
+  private async nested(crate: string, from: string, to: string, depth: number): Promise<CargoPreciseVerdict> {
+    if (++this.nestedRuns > MAX_NESTED) throw new Unknown(`the pre-updates this step needs took more checks than this check makes (${MAX_NESTED})`);
+    try {
+      return await this.run(crate, from, to, depth + 1);
+    } catch (e) {
+      if (e instanceof Unknown) return { kind: "unknown", why: e.message };
+      throw e;
+    }
   }
 }
 
@@ -539,12 +617,12 @@ export async function cargoSmallestResolving(
   name: string,
   installed: string,
   candidates: string[],
-): Promise<{ kind: "ok"; version: string; prereqs: string[]; passed: Array<{ version: string; hold: CargoHold }> } | { kind: "held"; passed: Array<{ version: string; hold: CargoHold }> } | { kind: "unknown"; why: string }> {
+): Promise<{ kind: "ok"; version: string; verdict: Extract<CargoPreciseVerdict, { kind: "ok" }>; passed: Array<{ version: string; hold: CargoHold }> } | { kind: "held"; passed: Array<{ version: string; hold: CargoHold }> } | { kind: "unknown"; why: string }> {
   const passed: Array<{ version: string; hold: CargoHold }> = [];
   for (const version of candidates) {
     const v = await cargoPreciseCheck(sources, lockfile, content, name, installed, version);
     if (v.kind === "unknown") return v;
-    if (v.kind === "ok") return { kind: "ok", version, prereqs: v.prereqs, passed };
+    if (v.kind === "ok") return { kind: "ok", version, verdict: v, passed };
     passed.push({ version, hold: v.hold });
   }
   return { kind: "held", passed };
@@ -574,7 +652,35 @@ export function cargoHoldText(hold: CargoHold): string {
     }
     case "lowers":
       return `${head}, which only a release below the locked ${crate} ${versionText(hold.locked)} meets (${versionText(hold.why.to)}); this plan does not lower a locked crate`;
-    case "reach":
-      return `${head}; the locked ${crate} ${versionText(hold.locked)} is kept by crates outside what this update moves, and \`cargo update -p ${crate}@${versionText(hold.locked)}\` moves it to ${versionText(hold.why.reach)} at most here (its later releases need crates newer than copies this lockfile shares with other crates), which that requirement excludes`;
+    case "kept": {
+      const who = hold.why.holders.map((h) => `${h.version === null ? `this project's ${nameText(h.name)}` : `${nameText(h.name)} ${versionText(h.version)}`} requires ${reqText(h.req)}`).join(", ");
+      const more = hold.why.more > 0 ? `, and ${hold.why.more} more locked crate${hold.why.more === 1 ? "" : "s"}` : "";
+      return `${head}; the locked ${crate} ${versionText(hold.locked)} is kept by crates outside what this update moves (${who}${more}), and no ${crate} release they admit meets that requirement`;
+    }
   }
+}
+
+/** A hold in words, with the pre-update it was found in. */
+export function cargoHoldWords(hold: CargoHold): string {
+  if (!hold.via) return cargoHoldText(hold);
+  const v = hold.via;
+  return `${nameText(v.by)} ${versionText(v.byVersion)} requires ${nameText(v.crate)} ${reqText(v.need)}, so ${nameText(v.crate)} ${versionText(v.locked)} has to move first, and that move cannot resolve here: ${cargoHoldText(hold)}`;
+}
+
+const SPEC = /^[A-Za-z0-9_-]+@[0-9A-Za-z.+_-]+$/;
+
+/**
+ * The step's command with the pre-updates its verdict names before it:
+ * `cargo update -p a -p b && cargo update -p c@x --precise y && <step>`. Null when a name or a
+ * version is not one that is safe in a command.
+ */
+export function cargoStepCommand(verdict: Extract<CargoPreciseVerdict, { kind: "ok" }>, step: string): string | null {
+  if (verdict.prereqs.some((p) => !SPEC.test(p))) return null;
+  if (verdict.precise.some((p) => !SAFE_NAME.test(p.crate) || !SAFE_VERSION.test(p.from) || !SAFE_VERSION.test(p.to))) return null;
+  const parts = [
+    ...(verdict.prereqs.length > 0 ? [`cargo update ${verdict.prereqs.map((p) => `-p ${p}`).join(" ")}`] : []),
+    ...verdict.precise.map((p) => `cargo update -p ${p.crate}@${p.from} --precise ${p.to}`),
+    step,
+  ];
+  return parts.join(" && ");
 }

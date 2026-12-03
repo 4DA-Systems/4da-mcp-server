@@ -38,7 +38,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { yieldIfDue } from "./yield-point.js";
 import { lockfileFormatOf, prepareLockfileParents, type LockfileFormat, type ParentEdge } from "./lockfile-parents.js";
-import { cargoHoldText, cargoPreciseCheck, cargoSmallestResolving } from "./cargo-precise.js";
+import { cargoHoldWords, cargoPreciseCheck, cargoSmallestResolving, cargoStepCommand } from "./cargo-precise.js";
 import { compiledRequirements, confinedInclude, parseGoMod, requirementOptions } from "./lockfile-parsers-pygo.js";
 import { requirementFiles } from "./lockfile-parsers-pygo.js";
 import { pyprojectDirectFix } from "./pypi-direct.js";
@@ -2061,15 +2061,16 @@ export async function refreshVerdict(
     const pick = await cargoSmallestResolving(sources, lockfile, content, name, installed, candidates);
     if (pick.kind === "unknown") return null;
     if (pick.kind === "ok") {
-      if (pick.prereqs.some((p) => !/^[A-Za-z0-9_-]+(?:@[0-9A-Za-z.+_-]+)?$/.test(p))) return null;
       const at = pick.version === target ? command : (refreshCommand("cargo", name, installed, pick.version) ?? command);
-      command = pick.prereqs.length > 0 ? `cargo update ${pick.prereqs.map((p) => `-p ${p}`).join(" ")} && ${at}` : at;
+      const chained = cargoStepCommand(pick.verdict, at);
+      if (chained === null) return null;
+      command = chained;
       if (!rule.inferred) resolvesTo = pick.version;
     } else {
       // None resolves here: the target's own command stays for the caller, with why; the plan's Cargo
       // pass names no command for it (upgrade-planner-cargo-steps.ts).
       const first = pick.passed[0];
-      cargoHeld = `${name} ${first.version} cannot resolve in this Cargo.lock: ${cargoHoldText(first.hold)}`;
+      cargoHeld = `${name} ${first.version} cannot resolve in this Cargo.lock: ${cargoHoldWords(first.hold)}`;
     }
   }
   return {
@@ -2116,5 +2117,5 @@ export async function cargoPrecisePrerequisites(
   lockfile: string | null = null,
 ): Promise<string[] | null> {
   const verdict = await cargoPreciseCheck(sources, lockfile, lockContent, name, installed, target);
-  return verdict.kind === "ok" ? verdict.prereqs : null;
+  return verdict.kind === "ok" && verdict.precise.length === 0 ? verdict.prereqs : null;
 }

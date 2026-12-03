@@ -23,6 +23,7 @@ import { executeUpgradePlanner } from "../tools/upgrade-planner.js";
 import { advisoryAffects, advisoryRanges, smallestCleanVersion } from "../live/osv-ranges.js";
 import { extractFixedVersion } from "../live/osv-scanner.js";
 import { cargoReqAdmits, npmRangeAdmits } from "../live/range-satisfies.js";
+import { cargoPreciseCheck } from "../live/cargo-precise.js";
 import { cargoPrecisePrerequisites, npmDirectCommand, manualRefreshSteps, overrideReaches, refreshCommand, refreshCommandFor, type CratesSparse, type FixPathSources } from "../live/fix-paths.js";
 import { bunParents, cargoParents, packageLockParents, pnpmParents, yarnParents } from "../live/lockfile-parents.js";
 import type { FourDADatabase } from "../db.js";
@@ -305,7 +306,15 @@ describe("cargo --precise prerequisites", () => {
 
   it("names the locked crates outside openssl's own tree that 0.10.80 needs newer (nushell, 2026-10-10)", async () => {
     // openssl-sys moves with openssl (its own tree); quote and proc-macro2 are rstest's, so cargo keeps them.
-    expect(await cargoPrecisePrerequisites(sources, lock, "openssl", "0.10.38", "0.10.80")).toEqual(["proc-macro2@1.0.36", "quote@1.0.15"]);
+    // a1201: proc-macro2's newest release needs nothing moved, so a plain pre-update reaches it; quote's
+    // newest needs a newer proc-macro2, a copy syn shares, which a plain update may keep: quote moves by --precise.
+    expect(await cargoPreciseCheck(sources, null, lock, "openssl", "0.10.38", "0.10.80")).toEqual({
+      kind: "ok",
+      prereqs: ["proc-macro2@1.0.36"],
+      precise: [{ crate: "quote", from: "1.0.15", to: "1.0.47" }],
+    });
+    // The plain-only form says null when a --precise pre-update is needed.
+    expect(await cargoPrecisePrerequisites(sources, lock, "openssl", "0.10.38", "0.10.80")).toBeNull();
   });
 
   it("needs nothing when every requirement is already met", async () => {
