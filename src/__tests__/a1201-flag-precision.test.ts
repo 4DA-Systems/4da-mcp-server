@@ -148,6 +148,11 @@ describe("a1201: each class, beyond the sample", () => {
     ["Fix renaming of `foo` to `bar` in generated code", "change"],
     ["Remove orphaned route when the same module is mocked twice", "change"],
     ["Drop vite 8.beta support", "change"],
+    ["**utils**: Remove ast export", "breaking"],
+    ["Remove `parseAst` and `walk` exports", "breaking"],
+    ["Remove unused export", "change"],
+    ["Remove loupe dependencies from `optimizeDeps.include` for browser mode", "change"],
+    ["Remove `onCancel` when worker is terminated", "change"],
   ] as const)("under a fixes heading: %s", (text, expected) => {
     expect(classifyEntry(text, "fixes")).toBe(expected);
   });

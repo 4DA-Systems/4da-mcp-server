@@ -127,6 +127,12 @@ const isPlainAddition = (text: string): boolean => LEADING_ADDITION.test(text) &
 const CODE_RENAME =
   /^\W*(?:\*\*[^*]{1,40}\*\*:?\s*)?renam(?:e|es|ed|ing)\s+(?:the\s+)?(?:\w+\s+)?\x60[^\x60]+\x60\s+(?:to|into|as)\s+\x60|\x60[^\x60]+\x60\s+(?:is |was |has been |have been )?renamed\s+(?:to|into|as)\s+\x60/i;
 /**
+ * A removed export, under a fixes heading too: "**utils**: Remove ast export" (vitest 4.0.0, filed under
+ * "Bug Fixes", which reading vitest's entity-written headings made a fixes context).
+ */
+const REMOVED_EXPORT =
+  /^\W*(?:\*\*[^*]{1,40}\*\*:?\s*)?remove[sd]?\s+(?:the\s+)?(?:\x60[^\x60]+\x60|[\w$.-]+)(?:\s*(?:,|and)\s*(?:\x60[^\x60]+\x60|[\w$.-]+))*\s+(?:re-?)?exports?\b/i;
+/**
  * Inline labels that say an entry is NOT a breaking change (axum's
  * `**fixed:** Removed the warning about breaking changes from README`,
  * conventional `fix:` / `docs:`). Such entries keep only their security and
@@ -447,7 +453,7 @@ export function classifyEntry(raw: string, context: EntryContext | null): EntryK
       STATED_COMPATIBLE.test(text) || STATED_UNCHANGED.test(text) || UNDO.test(text) || REVERTED.test(text) || RELAXED_TO_WARNING.test(text) || SCOPED_NON_API.test(text) || NON_BREAKING_LABEL.test(text);
     if (!quiet && !META_BREAKING.test(text)) {
       if (RUNTIME_SUPPORT.test(text)) return "breaking";
-      if (CODE_RENAME.test(text) && !isInternal(text) && !LEADING_FIX.test(text)) return "breaking";
+      if ((CODE_RENAME.test(text) || REMOVED_EXPORT.test(text)) && !isInternal(text) && !LEADING_FIX.test(text)) return "breaking";
       if (context === "additive" && MADE_PRIVATE.test(text) && !LEADING_FIX.test(text)) return "breaking";
       if (context === "additive" && API_CHANGE.test(text) && !isInternal(text) && !LEADING_FIX.test(text)) return "breaking";
     }
