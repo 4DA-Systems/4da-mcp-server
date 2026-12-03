@@ -112,6 +112,17 @@ export function workflowGateFindings({ ci, release, gated }) {
       if (!conformance.includes(need)) findings.push(`.github/workflows/ci.yml: the conformance job lacks \`${need}\``);
     }
   }
+  // The app-schema contract runs only the test files in contract/sql-tests.json; the test job's
+  // recorded run and `contract-selection.mjs check` are what keep that list complete.
+  const test = jobBlock(ci, "test");
+  if (test === null) findings.push(".github/workflows/ci.yml: no `test` job");
+  else {
+    for (const need of ["FOURDA_SQL_CORPUS:", "node scripts/contract-selection.mjs check"]) {
+      if (!test.includes(need)) {
+        findings.push(`.github/workflows/ci.yml: the test job lacks \`${need}\`, so nothing checks that the contract's test files record all the suite's SQL`);
+      }
+    }
+  }
   const report = jobBlock(ci, "nightly-report");
   const needs = report === null ? null : /^\s+needs:\s*\[([^\]]*)\]/m.exec(report);
   if (!needs) findings.push(".github/workflows/ci.yml: no `nightly-report` job with a `needs: [...]` list");

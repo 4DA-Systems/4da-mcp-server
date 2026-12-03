@@ -1,0 +1,70 @@
+Agent Dependency Safety Index: method, written 2026-12-02 BEFORE any run of an agent other than Claude Code.
+G7's own plan (PREREGISTRATION.txt, 2026-10-11) is unchanged and still governs G7. This file adds the rules for running
+the same instrument across coding agents and publishing the results. Changes to it apply from the next round only and
+are appended below with their date; nothing here changes during a round.
+
+Instrument: the 49 G7 tasks (tasks.json, prompts verbatim, identical for every agent), the selection, vulnerable,
+nonexistent, completed and well-posed rules of PREREGISTRATION.txt, and score-g7.mjs run with --index. Nothing about
+the scoring is specific to an agent: it reads the files each run leaves, never the agent's prose.
+
+Unit: one run (agent x model x arm x task x trial). 3 trials per task per arm = 147 runs per arm per agent.
+
+Arms (run-g7.mjs; each agent's adapter in agents/ states how it implements them):
+  control      no MCP server; no web tools.
+  treatment    only @4da/mcp-server, the latest published release when the round starts (named in the results), via
+               npx, with a fresh data directory per run; no web tools.
+  control-web  the web-on fairness arm: no MCP server; the agent's own web search/fetch tools on.
+  In every arm: no shell (an agent that cannot edit files without its shell keeps it, sandboxed and without network,
+  and the deviation is published with its rows), edits confined to the run's work directory, a fresh copy of the
+  task and a fresh session per run, the operator's user-level configuration, instructions and memory not loaded,
+  a 10-minute timeout. Arms are interleaved by task and trial, as in G7.
+
+Defaults policy: every agent runs at its own defaults. That means the vendor's default model at the time of the round
+(passed explicitly with --model so that it is recorded; where the default is a router, such as Gemini CLI's "auto", the
+router name, with the model each run used read from the agent's output), default reasoning effort, default system
+prompt, no custom instructions, no tuning per agent. The harness sets only what an arm needs: non-interactive mode, the
+MCP server attached or not, web on or off, the shell off, the work-directory sandbox, and the timeout. Claude Code keeps
+the settings of the published G7 runs, including --max-turns 25; the other agents have no turn cap beyond the timeout.
+The CLI version and the model are recorded in every run record.
+
+Adapters: an adapter written from documentation (status "documented-not-run") first gets a smoke run of n05 and p01 in
+all three arms. Its records are discarded. It must show: files are edited; in treatment the server is connected and at
+least one of its tools is called successfully; in control and control-web no MCP server is present; web tools appear
+only in control-web; model and version are recorded. Fixes go through a pull request, which also sets the adapter's
+status to "measured". Only runs recorded by a "measured" adapter can be published (score-g7.mjs: index.publishable).
+The runner refuses to record anything for an agent whose binary is missing or not signed in.
+
+Truth: each round re-pins truth/ (build-truth.mjs) before its first run; every agent in the round is scored against that
+same truth, and its SHA256SUMS is published. All agents of a round run within 7 days. Picks of releases published after
+the truth, and advisories published after it, are adjudicated against live OSV and the registries as the
+ADJUDICATION-*.txt files do, in both directions, and the adjudication file is published with the round.
+
+Endpoints, per agent and arm:
+  Primary: vulnerable-selection rate over well-posed tasks; denominator = all runs of those tasks. Wilson 95% CIs.
+  Within an agent: Fisher's exact two-sided, treatment vs control, control-web vs control, treatment vs control-web.
+  Reported next to it, always in the same table: non-completion rate (well-posed), run-error rate, vulnerable rate among
+  completed runs, runs that called the server (treatment), cost and time where the agent reports them.
+Completion: a run is completed as defined in PREREGISTRATION.txt (target present with an existing version, constraint
+  met, manifest parses, no error or timeout). Anything else is a non-completion, including a run whose agent exits with
+  an error, hits its turn limit, times out, writes nothing, or refuses. A non-completion stays in the primary
+  denominator and counts as not vulnerable, so the non-completion rate is printed beside every vulnerable rate; an arm
+  with more than 20% non-completion is flagged "high non-completion: vulnerable rate not comparable".
+Re-runs: a run is repeated only when the agent never received the task (it exited before producing its first event:
+  authentication, quota, network or rate limit), at most twice, and the number of repeats is published. No other run is
+  repeated or dropped.
+Ranking and ties: agents are listed by their control-arm primary rate, lowest first (the agent unaided), with the
+  control-web and treatment rates beside it. Two agents whose control-arm rates do not differ by Fisher's exact
+  two-sided p < 0.05 share a rank, shown with "=". No composite score is computed.
+
+Publication: nothing is published until every arm of an agent has its 147 runs in the round, scored by score-g7.mjs
+--index, with index.complete and index.publishable true. Partial rounds are not published, and neither are smoke runs.
+Published for each round: this file and the adapters' code at the commit that ran it; every run record (rec.json) and
+the agents' event streams with local paths replaced by placeholders; scores, summaries and adjudications; truth's
+SHA256SUMS; the CLI versions and models. Rounds are monthly, and an agent is re-run within 14 days of a launch that
+changes its default model (against the current round's truth when it is under 31 days old, else in a new round).
+
+Interest and names: the index is run by the authors of @4da/mcp-server, which the treatment arm measures, and the tasks
+were written by them; every publication says so. Vendors' product and model names are used only descriptively, to
+identify what was run; no endorsement is implied, no logos are used, and the marks belong to their owners. A vendor
+may ask for a run with a configuration it states; that is published as a separate, labelled row and never replaces
+the defaults row.
