@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { expect } from "vitest";
 
 import type { HookRun, Sandbox } from "./a1123-hookfix-run.js";
-import { expectUnderScaled, scaledLimit } from "./machine-speed.js";
+import { expectUnderScaled, scaledLimit, speedFactor } from "./machine-speed.js";
 // The hook's PATH lookups see a stub for each manager and runner word, whatever the machine (Windows).
 import "./a1125-manager-stubs.js";
 
@@ -73,6 +73,20 @@ export function timed(home: string, payload: unknown): TimedRun {
   expect(r.status).toBe(0);
   const out = r.stdout ? (JSON.parse(r.stdout) as { hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string } }).hookSpecificOutput : undefined;
   return { ms, cpu, decision: out ? (out.permissionDecision ?? "other") : "allow", text: out?.permissionDecisionReason ?? "" };
+}
+
+/** What the hook says when its own reading budget ran out (plugin/hooks/manifest-edit.mjs OVER_BUDGET). */
+const OVER_BUDGET = "reading it did not finish inside the hook's time budget";
+
+/**
+ * The hook held this call because its own reading budget ran out (2 s of reading, a wall-clock deadline in the hook
+ * itself, absolute by design: a call it cannot read in time is held, never let through), on a machine at least 1.5 times
+ * as slow as the reference (machine-speed.ts). That is still a hold, but not the answer a test of a multi-megabyte
+ * payload checks: a machine that slow cannot read 7 MB inside 2 s (seen in a --cpus 0.5 container). On a faster
+ * machine it is not excused.
+ */
+export function heldForTime(r: { decision: string; text: string }): boolean {
+  return r.decision === "deny" && r.text.includes(OVER_BUDGET) && speedFactor() >= 1.5;
 }
 
 /**

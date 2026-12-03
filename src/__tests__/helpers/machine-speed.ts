@@ -16,11 +16,12 @@
 import { expect } from "vitest";
 
 /**
- * The calibration workload's median wall time on the reference machine, the one most of these limits were written on
- * (a 16-thread Windows desktop, Node 22.16; 2026-12-04, 15 medians of 5 runs at 82% machine load: 32-41 ms), rounded
- * down: a machine as fast gets the written limits, a slower or busier one proportionally more.
+ * One calibration run's wall time on the reference machine, the one most of these limits were written on (a 16-thread
+ * Windows desktop, Node 22.16; 2026-12-04, blocks of 8 runs: 21.6-25.6 ms at moderate load, 32-41 ms at 82% load). On a
+ * --cpus 0.5 container on the same machine it read 40-58 ms. A machine as fast gets the written limits, a slower or
+ * busier one proportionally more.
  */
-export const REFERENCE_MS = 30;
+export const REFERENCE_MS = 24;
 /** The largest slowdown a limit is scaled by: beyond it, a cost is a blow-up or a hang, whatever the machine. */
 export const MAX_FACTOR = 8;
 
@@ -42,17 +43,17 @@ export function calibrationWork(): void {
   sink += acc;
 }
 
-/** Median wall time of `runs` calibration runs, in ms. */
-export function calibrationMs(runs = 5): number {
-  const times: number[] = [];
+/**
+ * Wall time of one calibration run, in ms: `runs` runs back to back, timed together. Together, not one by one: a
+ * container limited to half a CPU (`docker run --cpus 0.5`) runs a single 20 ms run at full speed inside one scheduler
+ * period and throttles only longer work (measured 2026-12-04: single runs read 20-26 ms there, as on the unlimited
+ * host), so only a block longer than a few periods sees the limit the measured work sees.
+ */
+export function calibrationMs(runs = 8): number {
   calibrationWork(); // warm: the first run includes the compile
-  for (let i = 0; i < runs; i++) {
-    const t0 = performance.now();
-    calibrationWork();
-    times.push(performance.now() - t0);
-  }
-  times.sort((a, b) => a - b);
-  return times[Math.floor(times.length / 2)];
+  const t0 = performance.now();
+  for (let i = 0; i < runs; i++) calibrationWork();
+  return (performance.now() - t0) / runs;
 }
 
 /** How much slower this machine is now than the reference: at least 1, at most MAX_FACTOR. */
