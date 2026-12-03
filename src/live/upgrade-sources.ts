@@ -325,7 +325,7 @@ const MAX_GUIDE_TEXT = 2 * 1024 * 1024;
 
 /** Archive docs cache key: carries the guide reader's version as the changelog key carries the parser's. */
 function archiveDocsKey(ecosystem: string, name: string, version: string): string {
-  return `upgrade-impact:archive-docs:g4:${ecosystem}:${name}:${version}`;
+  return `upgrade-impact:archive-docs:g5:${ecosystem}:${name}:${version}`;
 }
 
 /** The documentation-folder pass reads many small files (Django ships one notes file per release). */
@@ -644,7 +644,8 @@ export async function getArchiveDocs(net: UpgradeNet, index: RegistryIndex, vers
   for (const [archivePath, text] of texts) {
     const rel = zipRoot && archivePath.startsWith(zipRoot) ? archivePath.slice(zipRoot.length) : archivePath.split("/").slice(1).join("/") || archivePath;
     const base = rel.split("/").pop() ?? rel;
-    if (!CHANGELOG_LIKE.test(base) && !isChangelogByContent(text, all)) continue;
+    // A README, PKG-INFO or METADATA names versions in install notes and badges: not a changelog by content (ruamel.yaml; H4).
+    if (!CHANGELOG_LIKE.test(base) && (/^(?:readme|pkg-info|metadata|setup\.cfg)/i.test(base) || !isChangelogByContent(text, all))) continue;
     if (docBytes + text.length > MAX_DOCUMENT_TEXT) continue;
     docBytes += text.length;
     documents.push({ path: displayArchivePath(rel), text });

@@ -441,7 +441,9 @@ function withRawDocuments(r: ResolvedChangelog, archiveDocs: Array<{ path: strin
   if (repoFile) add("repository", repoFile);
   if (out.length === 0) return r;
   const sources = r.sources.map((s) => {
-    const mine = out.filter((d) => (s.source === "archive" && d.source === "package archive") || (s.source === "repository file" && d.source === "repository"));
+    // The same file read from both places (jwx `Changes` in the module zip and the repository) is one raw document for both.
+    const repoName = repoFile?.path ?? null;
+    const mine = out.filter((d) => (s.source === "archive" && d.source === "package archive") || (s.source === "repository file" && (d.source === "repository" || (repoName !== null && (d.path === repoName || repoName.endsWith(`/${d.path}`))))));
     if (mine.length === 0) return s;
     return { ...s, status: "raw" as const, result: `${mine.map((d) => d.path).join(", ")}: could not be split by version; the text around ${mine.flatMap((d) => d.versions_mentioned).slice(0, 4).join(", ")} is returned raw in raw_documents (${s.result})` };
   });
