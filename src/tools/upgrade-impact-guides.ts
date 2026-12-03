@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Which sections of a migration guide `upgrade_impact` shows (live/upgrade-guides.ts finds and reads
+ * the guides): the parts about the versions the upgrade crosses, ranked by what THIS project imports
+ * and calls, trimmed to a size an agent reads. Every heading and excerpt is third-party text and goes
+ * through sanitizeThirdParty.
+ */
+
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { classifyEntry } from "../live/changelog-classify.js";
+import { guideOrder, guideRank, lineRelation, parseGuideSections, textRelation, versionLines, type DocSection, type UpgradeSpan } from "../live/upgrade-guides.js";
+import { sanitizeThirdParty } from "../untrusted-text.js";
+import { matchSymbols } from "./upgrade-impact-callsites.js";
+
+export interface GuideDoc {
+  origin: "archive" | "repository";
+  /** Path as shown: below the package root (archive) or the repository root (repository). */
+  path: string;
+  text: string;
+  /** github.com page of the file at the ref it was read at (repository guides). */
+  url?: string;
+  ref?: string;
+  /** Present when the ref is the default branch, not the target release. */
+  refNote?: string;
+}
+
+export interface GuideContext {
+  span: UpgradeSpan;
+  /** Symbols this project imports from the package (your_code.symbols_used). */
+  symbols: string[];
+  /** Member and function names used in this project's files that import the package. */
+  projectNames: ReadonlySet<string>;
+  format: "concise" | "detailed";
+}
+
+export interface GuideSectionOut {
+  heading: string;
+  text: string;
+  touches_your_code?: true;
+  matched?: string[];
+}
+
+export interface ShapedGuide {
+  source: "archive" | "repository";
+  path: string;
+  url?: string;
+  ref?: string;
+  ref_note?: string;
+  /** The version line its path names, when it names one this upgrade crosses or starts from. */
+  names_version?: string;
+  headings: string[];
+  headings_total: number;
+  sections: GuideSectionOut[];
+  sections_total: number;
+  sections_left_out: number;
+  left_out_note?: string;
+}
+
+const LIMITS = {
+  concise: { guides: 2, sections: 10, chars: 600, totalChars: 6_500, headings: 40 },
+  detailed: { guides: 4, sections: 40, chars: 1_600, totalChars: 48_000, headings: 150 },
+} as const;
+const HEADING_MAX = 100;
+/** Words too common to say a section is about this project's code. */
+const COMMON_NAMES = new Set(["true", "false", "null", "none", "self", "this", "default", "string", "number", "object", "function", "class", "import", "export", "return", "async", "await", "const", "value", "values", "type", "types", "name", "names", "data", "options", "option", "config", "then", "catch", "length", "push", "keys", "items", "args", "kwargs", "init", "main", "test", "tests", "file", "path"]);
+const BREAKING_WORDS = /\b(?:remov|drop|renam|no longer|replac|deprecat|breaking|moved?\b|incompatib|changes? to|now (?:requires?|returns?|throws?|raises?))/i;
+
+/** Names a guide section writes as code: `x.y()`, ``Query.get()``, `name()` in its heading. Last segment, without `()` or a leading `.`. */
+export function codeNames(heading: string, prose: string): string[] {
+  const names = new Set<string>();
+  const add = (raw: string) => {
+    const last = raw.replace(/\(.*$/, "").split(/[.:#/]+/).filter(Boolean).pop() ?? "";
+    if (/^[A-Za-z_]\w{3,40}$/.test(last) && !COMMON_NAMES.has(last.toLowerCase())) names.add(last);
+  };
+  for (const m of `${heading}\n${prose}`.matchAll(/`([^`\n]{1,80})`/g)) add(m[1].trim());
+  for (const m of heading.matchAll(/\b([A-Za-z_][\w.]{2,60})\(\)/g)) add(m[1]);
+  return [...names];
+}
+
+/**
+ * Member and function names used in source text: `.name` and `name(`. Read from the files that
+ * import the package, so a guide section saying "`.errors` was removed" ranks first in a project
+ * that reads `.errors`.
+ */
+export function namesUsedIn(source: string, into: Set<string>, cap = 20_000): void {
+  for (const m of source.matchAll(/(?:\.|\b)([A-Za-z_]\w{3,40})\s*\(|\.([A-Za-z_]\w{3,40})\b/g)) {
+    if (into.size >= cap) return;
+    into.add(m[1] ?? m[2]);
+  }
+}
+
+/** Member and function names used in the project's files that import the package (your_code.files, at most 50, 1 MB each). Read locally. */
+export async function projectNamesUsed(root: string | null, files: ReadonlyArray<{ path: string }>): Promise<Set<string>> {
+  const names = new Set<string>();
+  if (!root) return names;
+  const base = path.resolve(root);
+  await Promise.all(
+    files.slice(0, 50).map(async (f) => {
+      try {
+        const abs = path.resolve(base, f.path);
+        if (abs !== base && !abs.startsWith(base + path.sep)) return;
+        const stat = await fs.promises.stat(abs);
+        if (!stat.isFile() || stat.size > 1024 * 1024) return;
+        namesUsedIn(await fs.promises.readFile(abs, "utf8"), names);
+      } catch {
+        // an unreadable file adds no names
+      }
+    }),
+  );
+  return names;
+}
+
+interface Scored {
+  index: number;
+  section: DocSection;
+  score: number;
+  matched: string[];
+  touches: boolean;
+}
+
+/**
+ * What of a section is shown: the whole of it when it fits; otherwise its opening (most of the
+ * allowance, so the sentence that states the change is whole), then the later lines that name what
+ * this project uses (`matched`, most telling first): pydantic's "Changes to BaseModel" opens with
+ * what changed, and its table rows for `dict()` and `parse_obj()` follow.
+ */
+function excerpt(prose: string, matched: string[], max: number): string {
+  const raw = prose.split("\n").map((l) => l.replace(/\s+/g, " ").trim());
+  const lines = raw.filter(Boolean);
+  if (lines.length === 0) return "";
+  const whole = lines.join(" ");
+  if (whole.length <= max) return sanitizeThirdParty(whole, max);
+  // The opening paragraph whole when it fits in most of the allowance (it usually states the change), else 60% of it.
+  const firstBreak = raw.findIndex((l, n) => l === "" && raw.slice(0, n).some(Boolean));
+  const first = (firstBreak < 0 ? raw : raw.slice(0, firstBreak)).filter(Boolean).join(" ");
+  const head = first.length <= Math.floor(max * 0.9) ? first.length : Math.floor(max * 0.6);
+  let text = "";
+  let i = 0;
+  for (; i < lines.length && text.length + lines[i].length + 1 <= head + 1; i++) text += `${text ? " " : ""}${lines[i]}`;
+  if (text === "") {
+    text = lines[0].slice(0, head);
+    i = 1;
+  }
+  const names = matched.map((m) => new RegExp(`(?<![\\w$])${m.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w$])`));
+  let gap = false;
+  for (; i < lines.length && text.length < max; i++) {
+    if (!names.some((re) => re.test(lines[i]))) {
+      gap = true;
+      continue;
+    }
+    text += `${gap ? " ..." : ""} ${lines[i]}`;
+    gap = false;
+  }
+  return sanitizeThirdParty(text, max);
+}
+
+/** Read, scope, rank and trim the guides found for one upgrade. */
+export function shapeGuides(docs: GuideDoc[], ctx: GuideContext): ShapedGuide[] {
+  const limit = LIMITS[ctx.format];
+  const ranked = docs
+    .map((doc) => ({ doc, rank: guideRank(doc.path, ctx.span) }))
+    .filter((d): d is { doc: GuideDoc; rank: 1 | 2 | 3 } => d.rank !== null)
+    .map((d) => ({ ...d, key: guideOrder(d.doc.path, ctx.span) }))
+    .sort((a, b) => a.rank - b.rank || a.key[0] - b.key[0] || a.key[1] - b.key[1] || Number(a.doc.origin === "repository") - Number(b.doc.origin === "repository") || a.doc.path.length - b.doc.path.length || a.doc.path.localeCompare(b.doc.path));
+  const out: ShapedGuide[] = [];
+  let budget: number = limit.totalChars;
+  // The best-fitting guide gets most of the allowance (a migration guide for the target's major is
+  // read section by section); the next one what is left, so the answer still names it.
+  const share = ranked.length > 1 && limit.guides > 1 ? Math.ceil(limit.totalChars * 0.75) : limit.totalChars;
+  for (const { doc, rank } of ranked) {
+    if (out.length >= limit.guides || budget <= 0) break;
+    const shaped = shapeOne(doc, rank, ctx, out.length === 0 ? Math.min(budget, share) : budget);
+    if (!shaped) continue;
+    budget -= shaped.sections.reduce((n, s) => n + s.text.length + s.heading.length, 0);
+    out.push(shaped);
+  }
+  return out;
+}
+
+function shapeOne(doc: GuideDoc, rank: 1 | 2 | 3, ctx: GuideContext, charBudget: number): ShapedGuide | null {
+  const limit = LIMITS[ctx.format];
+  const all = parseGuideSections(doc.path, doc.text);
+  // Keep the parts about the versions crossed: a heading that names only other versions ("Migrating
+  // to Vitest 3.0", "Migration Guide (v4.0.0)" on a v4 -> v5 upgrade) drops its part of the document;
+  // inside a part about a crossed version every sub-section stays.
+  type Scope = "crossed" | "from" | "other" | "none";
+  const kept: DocSection[] = [];
+  const scopeOf = new Map<DocSection, Scope>();
+  const stack: Array<{ level: number; scope: Scope }> = [];
+  for (const s of all) {
+    while (stack.length > 0 && stack[stack.length - 1].level >= s.level && s.level > 0) stack.pop();
+    const inherited = stack.length > 0 ? stack[stack.length - 1].scope : "none";
+    const own = s.heading ? textRelation(s.heading, ctx.span) : "none";
+    const scope = inherited === "crossed" || inherited === "other" ? inherited : own === "none" ? inherited : own;
+    if (s.level > 0) stack.push({ level: s.level, scope });
+    scopeOf.set(s, scope);
+    if (scope !== "other") kept.push(s);
+  }
+  if (kept.length === 0) return null;
+  const bodies = kept.filter((s) => s.prose.length > 0);
+  // A document that covers several versions ("Migrating to Vitest 4.0", "Migrating to Vitest 3.0"):
+  // what sits outside a crossed version's part ("Migrating from Jest") is about another move, and
+  // comes after it. A document about one migration (pydantic's) keeps its unlabelled parts level.
+  const scoped = bodies.some((s) => scopeOf.get(s) === "crossed") && all.some((s) => scopeOf.get(s) === "other");
+  // A symbol named in most sections (BaseModel in pydantic's guide) says little about any one of them.
+  const spread = new Map<string, number>();
+  const matchedOf = bodies.map((s) => {
+    const text = `${s.heading}\n${s.prose}`;
+    const symbols = matchSymbols(text, ctx.symbols);
+    const names = codeNames(s.heading, s.prose).filter((n) => ctx.projectNames.has(n));
+    const m = [...new Set([...symbols, ...names])];
+    for (const x of m) spread.set(x, (spread.get(x) ?? 0) + 1);
+    return { symbols, names, headingNames: codeNames(s.heading, "").filter((n) => ctx.projectNames.has(n)) };
+  });
+  const weight = (x: string) => {
+    const share = (spread.get(x) ?? 0) / Math.max(1, bodies.length);
+    return share <= 0.25 ? 1 : share <= 0.5 ? 0.5 : 0.2;
+  };
+  const scored: Scored[] = bodies.map((section, index) => {
+    const m = matchedOf[index];
+    // Most telling first: rarer in this guide, then a name the code calls before one it imports.
+    const matched = [...new Set([...m.names, ...m.symbols])].sort((a, b) => weight(b) - weight(a));
+    const touch = Math.min(3, matched.reduce((n, x) => n + weight(x), 0)) + (m.headingNames.length > 0 ? 2 : 0);
+    const breaking = BREAKING_WORDS.test(section.heading) || classifyEntry(section.heading, null) !== "change" ? 1 : 0;
+    const scope = scopeOf.get(section);
+    const place = scope === "crossed" ? 3 : scope === "from" ? 1 : scoped ? -3 : 0;
+    return { index, section, score: touch * 2 + breaking + place, matched, touches: matched.length > 0 };
+  });
+  const order = [...scored].sort((a, b) => b.score - a.score || a.index - b.index);
+  const chosen: Scored[] = [];
+  let used = 0;
+  for (const s of order) {
+    if (chosen.length >= limit.sections || used >= charBudget) break;
+    if (s.score <= 0 && ctx.format === "concise" && chosen.length >= 3) break;
+    chosen.push(s);
+    used += Math.min(limit.chars, s.section.prose.length) + s.section.heading.length;
+  }
+  chosen.sort((a, b) => a.index - b.index);
+  const sections: GuideSectionOut[] = chosen.map((s) => ({
+    heading: sanitizeThirdParty(s.section.heading, HEADING_MAX),
+    text: excerpt(s.section.prose, s.matched, limit.chars),
+    ...(s.touches ? { touches_your_code: true as const, matched: s.matched.slice(0, 8) } : {}),
+  }));
+  const headings = kept.filter((s) => s.heading).map((s) => sanitizeThirdParty(`${"#".repeat(Math.max(1, s.level))} ${s.heading}`, HEADING_MAX));
+  const left = bodies.length - chosen.length;
+  const named = versionLines(doc.path).find((l) => lineRelation(l, ctx.span) !== "other");
+  return {
+    source: doc.origin,
+    path: doc.path,
+    ...(doc.url ? { url: doc.url } : {}),
+    ...(doc.ref ? { ref: doc.ref } : {}),
+    ...(doc.refNote ? { ref_note: doc.refNote } : {}),
+    ...(rank < 3 && named ? { names_version: named.minor === null ? `${named.major}` : `${named.major}.${named.minor}` } : {}),
+    headings: headings.slice(0, limit.headings),
+    headings_total: headings.length,
+    sections,
+    sections_total: bodies.length,
+    sections_left_out: left,
+    ...(left > 0
+      ? {
+          left_out_note:
+            ctx.format === "concise"
+              ? `${left} of ${bodies.length} sections are left out: shown are those that name something this project imports or calls, then those that read as a removal or change. Ask with response_format "detailed" for up to ${LIMITS.detailed.sections}, or read the whole guide${doc.url ? ` at url` : ` (${doc.path} in the package archive)`}.`
+              : `${left} of ${bodies.length} sections are left out; read the whole guide${doc.url ? ` at url` : ` (${doc.path} in the package archive)`}.`,
+        }
+      : {}),
+  };
+}

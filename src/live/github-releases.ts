@@ -1,21 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
- * Opt-in changelog fallback for `upgrade_impact`: GitHub releases, and a
- * changelog FILE a PyPI project links from `project_urls` when that file is
- * on GitHub (Decision 1, option B, approved 2026-10-11).
+ * GitHub releases as a changelog for `upgrade_impact`, and a changelog FILE a PyPI project links
+ * from `project_urls` when that file is on GitHub.
  *
- * Off by default. The default contract stays option A: only the package's own
- * registry and OSV.dev are contacted. A user who wants release notes for the
- * many packages whose archive ships no changelog (vite, zod, cobra, most Go
- * modules) sets FOURDA_GITHUB_CHANGELOG=true; GitHub then learns the
- * repository and the version range, nothing else. GITHUB_TOKEN, when set, is
- * sent as a bearer token (5,000 requests an hour instead of 60).
+ * Read by default since 6.7.0 (github-client.ts: anonymous unless FOURDA_GITHUB_CHANGELOG=true,
+ * never with FOURDA_GITHUB_CHANGELOG=false). GitHub learns the repository and which releases
+ * were read, nothing else.
  *
- * What is parsed is what the project itself published as release notes: the
- * release body (Markdown), read by the same parser and classifier as an
- * archive changelog, one section per release whose tag names a version of
- * this package. A docs page (HTML) is never parsed. Rate limits are reported,
- * not retried: the answer says when the limit resets and how to raise it.
+ * What is parsed is what the project itself published as release notes: the release body
+ * (Markdown), read by the same parser and classifier as an archive changelog, one section per
+ * release whose tag names a version of this package. A docs page (HTML) is never parsed.
+ *
+ * Paging. Releases come newest first, 100 a page. Projects that keep two lines alive publish
+ * them interleaved: zod 3.25.76 sits near the end of page 1 among 4.x releases and v4.0.0-beta on
+ * page 2, vitest 3.2.7 above v4.0.0. Stopping at the first release at or below `from` (6.6.0)
+ * never reached the crossed major's notes. The stop is now a date: the earliest publish time the
+ * registry gives any version in (from, to], less SINCE_SLACK_MS; without one, the old rule. When
+ * MAX_PAGES ends the read first, the answer says the notes are incomplete.
  */
 
 import {
@@ -28,10 +29,10 @@ import {
   type ParsedChangelog,
   type VersionOrder,
 } from "./changelog.js";
-import { ArchiveError, MAX_FILE_BYTES } from "./package-archive.js";
-import type { ChangelogResult, UpgradeNet } from "./upgrade-sources.js";
+import { MAX_FILE_BYTES } from "./package-archive.js";
+import type { ChangelogResult } from "./upgrade-sources.js";
 import { pushAll } from "../array-utils.js";
-import { envFlag } from "../env-flags.js";
+import { githubApi, githubRaw, GithubUnavailable, type GithubSession } from "./github-client.js";
 
 export const GITHUB_CHANGELOG_ENV = "FOURDA_GITHUB_CHANGELOG";
 const CACHE_SOURCE = "upgrade-impact";
@@ -39,14 +40,14 @@ const CACHE_SOURCE = "upgrade-impact";
 const FOUND_TTL = 24 * 3600;
 const MISS_TTL = 3600;
 const PER_PAGE = 100;
-const MAX_PAGES = 5;
-const GITHUB_TIMEOUT_MS = 15_000;
-const USER_AGENT = "4da-mcp-server (https://4da.ai; upgrade_impact)";
-
-/** True when the user opted in: FOURDA_GITHUB_CHANGELOG is 1 / true / yes / on. */
-export function githubChangelogEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return envFlag(GITHUB_CHANGELOG_ENV, env);
-}
+/** Pages of releases one repository is read to (anonymous budget: about 3 API requests a major upgrade). */
+export const MAX_PAGES = 4;
+/** A GitHub release is often created a little before the registry publish it announces. */
+const SINCE_SLACK_MS = 14 * 86_400_000;
+/** Releases of one repository are shared by the calls of this process for this long. */
+const SHARED_RELEASES_MS = 10 * 60_000;
+/** The most of one release body that is kept (a body is Markdown; vitest 4.0.0's is 31 KB). */
+const MAX_BODY_CHARS = 256 * 1024;
 
 /** `owner/repo` of a GitHub URL (https, git+https, git@, shorthand), or null. */
 export function parseGithubRepo(url: string | null | undefined): { owner: string; repo: string } | null {
@@ -73,37 +74,6 @@ interface GithubRelease {
   published_at?: string | null;
   created_at?: string | null;
   html_url?: string;
-}
-
-export class GithubRateLimitError extends Error {}
-
-function headers(): Record<string, string> {
-  const h: Record<string, string> = {
-    Accept: "application/vnd.github+json",
-    "X-GitHub-Api-Version": "2022-11-28",
-    "User-Agent": USER_AGENT,
-  };
-  const token = process.env.GITHUB_TOKEN?.trim();
-  if (token) h.Authorization = `Bearer ${token}`;
-  return h;
-}
-
-/** A 403/429 that is a rate limit, with when it lifts. */
-function rateLimitMessage(res: Response): string | null {
-  if (res.status !== 403 && res.status !== 429) return null;
-  const remaining = res.headers.get("x-ratelimit-remaining");
-  const retryAfter = res.headers.get("retry-after");
-  if (remaining !== "0" && !retryAfter && res.status !== 429) return null;
-  const reset = Number(res.headers.get("x-ratelimit-reset"));
-  const when = Number.isFinite(reset) && reset > 0
-    ? `resets at ${new Date(reset * 1000).toISOString()}`
-    : retryAfter
-      ? `retry after ${retryAfter} s`
-      : "try again later";
-  const auth = process.env.GITHUB_TOKEN?.trim()
-    ? "GITHUB_TOKEN is set; its hourly limit is spent"
-    : "set GITHUB_TOKEN to raise the limit from 60 to 5,000 requests an hour";
-  return `GitHub API rate limit reached (${when}); ${auth}`;
 }
 
 const KNOWN_TAG_PREFIX = /^(?:v|version[-_]?|release[-_]?|rel[-_]?)?$/i;
@@ -168,35 +138,72 @@ export function releasesToSectionsWithin(releases: GithubRelease[], pkg: string,
   return { sections, complete: true };
 }
 
+/** A repository's releases as read so far: newest first, and whether the read reached the end or the bound. */
+export interface ReleasePages {
+  releases: GithubRelease[];
+  pages: number;
+  /** The last page was short: every release of the repository is here. */
+  exhausted: boolean;
+}
+
+function releaseTime(r: GithubRelease): number {
+  const t = Date.parse(r.published_at ?? r.created_at ?? "");
+  return Number.isFinite(t) ? t : Number.NaN;
+}
+
+/** Release pages read in this process, per repository, and the reads in progress (one at a time per repository). */
+const readPages = new Map<string, { at: number; state: ReleasePages }>();
+const readLocks = new Map<string, Promise<unknown>>();
+
+/** Tests: forget the release pages read in this process. */
+export function resetReleasePages(): void {
+  readPages.clear();
+  readLocks.clear();
+}
+
 /**
- * Release notes for `pkg` from `owner/repo`, newest first, paging until a
- * release at or below `from` is seen (at most MAX_PAGES pages of 100).
+ * Release pages of `owner/repo`, newest first, until `enough(pagesSoFar)` holds, the list ends or
+ * MAX_PAGES. Shared by the calls of this process for SHARED_RELEASES_MS: a sibling package from the
+ * same repository waits for a read in progress and continues from the pages already in hand.
  */
-async function fetchReleases(
-  net: UpgradeNet,
-  repo: { owner: string; repo: string },
-  stop: (version: string) => boolean,
-  pkg: string,
-  tagPrefix: string | null,
-): Promise<GithubRelease[]> {
-  const out: GithubRelease[] = [];
-  for (let page = 1; page <= MAX_PAGES; page++) {
-    const url = `https://api.github.com/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.repo)}/releases?per_page=${PER_PAGE}&page=${page}`;
-    const res = await net.fetch(url, { headers: headers() }, GITHUB_TIMEOUT_MS);
-    const limited = rateLimitMessage(res);
-    if (limited) throw new GithubRateLimitError(limited);
-    if (res.status === 404) throw new Error(`github.com/${repo.owner}/${repo.repo} has no public releases API (not found or private)`);
-    if (!res.ok) throw new Error(`GitHub API HTTP ${res.status}`);
-    const batch = (await res.json()) as GithubRelease[];
-    if (!Array.isArray(batch)) throw new Error("GitHub API returned an unexpected releases payload");
-    pushAll(out, batch);
-    const reachedFrom = batch.some((r) => {
-      const v = typeof r.tag_name === "string" ? versionFromTag(r.tag_name, pkg, tagPrefix) : null;
-      return v !== null && stop(v);
-    });
-    if (batch.length < PER_PAGE || reachedFrom) break;
+async function readReleasePages(s: GithubSession, owner: string, repo: string, enough: (p: ReleasePages) => boolean): Promise<ReleasePages> {
+  const key = `${owner}/${repo}`.toLowerCase();
+  const prev = readLocks.get(key) ?? Promise.resolve();
+  const run = prev.catch(() => undefined).then(() => extendReleasePages(s, key, owner, repo, enough));
+  readLocks.set(key, run);
+  try {
+    return await run;
+  } finally {
+    if (readLocks.get(key) === run) readLocks.delete(key);
   }
-  return out;
+}
+
+async function extendReleasePages(s: GithubSession, key: string, owner: string, repo: string, enough: (p: ReleasePages) => boolean): Promise<ReleasePages> {
+  const kept = readPages.get(key);
+  const fresh = kept !== undefined && Date.now() - kept.at < SHARED_RELEASES_MS;
+  const startedAt = fresh ? kept.at : Date.now();
+  let state: ReleasePages = fresh ? kept.state : { releases: [], pages: 0, exhausted: false };
+  while (!state.exhausted && state.pages < MAX_PAGES && (state.pages === 0 || !enough(state))) {
+    const page = state.pages + 1;
+    const { status, json } = await githubApi(s, `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases?per_page=${PER_PAGE}&page=${page}`, `releases page ${page} of ${owner}/${repo}`);
+    if (status === 404) throw new Error(`github.com/${owner}/${repo} has no public releases API (not found or private)`);
+    if (!Array.isArray(json)) throw new Error("GitHub API returned an unexpected releases payload");
+    const batch = (json as GithubRelease[]).map((r) => ({
+      tag_name: r?.tag_name,
+      name: null,
+      body: typeof r?.body === "string" ? r.body.slice(0, MAX_BODY_CHARS) : null,
+      draft: r?.draft,
+      published_at: r?.published_at,
+      created_at: r?.created_at,
+    }));
+    const releases: GithubRelease[] = [...state.releases];
+    pushAll(releases, batch);
+    state = { releases, pages: page, exhausted: batch.length < PER_PAGE };
+    // The deeper read replaces the shared one, so the next caller starts from here.
+    readPages.set(key, { at: startedAt, state });
+    if (readPages.size > 32) readPages.delete(readPages.keys().next().value as string);
+  }
+  return state;
 }
 
 export interface GithubFallbackInput {
@@ -210,9 +217,11 @@ export interface GithubFallbackInput {
   /** Go: the module's subdirectory in its repository, which prefixes its tags. */
   tagPrefix?: string | null;
   order: VersionOrder;
+  /** The earliest registry publish time of a version in (from, to]: where the paging may stop. */
+  since?: string | null;
 }
 
-/** `https://github.com/o/r/blob/<ref>/<path>` (or raw.githubusercontent.com) to a raw file URL, when it names a changelog file. */
+/** `https://github.com/o/r/blob/<ref>/<path>` (or raw.githubusercontent.com) as owner/repo/ref/path, when it names a changelog file. */
 export function rawChangelogUrl(link: string): string | null {
   let m = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/(?:blob|raw)\/([^?#]+)$/i.exec(link.trim());
   let rawUrl: string | null = m ? `https://raw.githubusercontent.com/${m[1]}/${m[2]}/${m[3]}` : null;
@@ -225,18 +234,6 @@ export function rawChangelogUrl(link: string): string | null {
   return isChangelogName(base) ? rawUrl : null;
 }
 
-async function fetchChangelogFile(net: UpgradeNet, url: string): Promise<ParsedChangelog> {
-  const res = await net.fetch(url, { headers: { "User-Agent": USER_AGENT } }, GITHUB_TIMEOUT_MS);
-  const limited = rateLimitMessage(res);
-  if (limited) throw new GithubRateLimitError(limited);
-  if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
-  const declared = Number(res.headers.get("content-length"));
-  if (Number.isFinite(declared) && declared > MAX_FILE_BYTES) throw new ArchiveError(`${url} is over ${MAX_FILE_BYTES} bytes`);
-  const text = await res.text();
-  if (text.length > MAX_FILE_BYTES) throw new ArchiveError(`${url} is over ${MAX_FILE_BYTES} bytes`);
-  return parseChangelogWithin(text);
-}
-
 function inRangeCount(sections: ChangelogSection[], from: string, to: string, order: VersionOrder): number {
   return sections.filter((s) => (order(s.version, from) ?? 0) > 0 && (order(s.version, to) ?? 1) <= 0).length;
 }
@@ -245,44 +242,49 @@ export function githubCacheKey(kind: string, where: string, input: GithubFallbac
   return `upgrade-impact:github:p${CHANGELOG_PARSER_VERSION}:${kind}:${where}:${input.tagPrefix ?? ""}:${input.ecosystem}:${input.pkg}:${input.from}:${input.to}`;
 }
 
-/**
- * The fallback: a GitHub changelog file the project links (PyPI), then the
- * repository's releases. Caller checks the opt-in. Returns a not-found result
- * with the reason (no GitHub repository, rate limit, no matching releases).
- */
-export async function getGithubChangelog(net: UpgradeNet, input: GithubFallbackInput): Promise<ChangelogResult> {
-  const reasons: string[] = [];
-
+/** A changelog file a PyPI project links on GitHub, read from raw.githubusercontent.com. */
+async function linkedChangelog(s: GithubSession, input: GithubFallbackInput, reasons: string[]): Promise<ChangelogResult | null> {
   for (const link of input.changelogLinks ?? []) {
     const raw = rawChangelogUrl(link);
     if (!raw) continue;
     const key = githubCacheKey("file", raw, input);
-    const hit = net.cache?.get<ChangelogResult>(key);
+    const hit = s.net.cache?.get<ChangelogResult>(key);
     if (hit) return hit;
+    const [owner, repo, ...rest] = raw.replace("https://raw.githubusercontent.com/", "").split("/");
     try {
-      const { sections, complete } = await fetchChangelogFile(net, raw);
+      // `rest` is <ref...>/<path...>: the ref is the first segment (a branch or tag with a `/` reads as a path; GitHub resolves it the same way).
+      const text = await githubRaw(s, owner, repo, rest[0], rest.slice(1).join("/"), `the changelog the project links (${link})`);
+      if (text === null) {
+        reasons.push(`the changelog the project links (${link}) was not found`);
+        continue;
+      }
+      const { sections, complete } = parseChangelogWithin(text);
       if (inRangeCount(sections, input.from, input.to, input.order) > 0) {
-        const result: ChangelogResult = {
-          found: true,
-          file: raw.split("/").pop(),
-          sections,
-          source: "github-file",
-          url: link,
-          ...(complete ? {} : { incomplete: CHANGELOG_INCOMPLETE_NOTE }),
-        };
-        // A cut-off parse depends on how busy the machine was, so it is kept only briefly.
-        net.cache?.set(key, result, CACHE_SOURCE, complete ? FOUND_TTL : MISS_TTL);
+        const result: ChangelogResult = { found: true, file: raw.split("/").pop(), sections, source: "github-file", url: link, ...(complete ? {} : { incomplete: CHANGELOG_INCOMPLETE_NOTE }) };
+        s.net.cache?.set(key, result, CACHE_SOURCE, complete ? FOUND_TTL : MISS_TTL);
         return result;
       }
-      reasons.push(
-        complete
-          ? `the changelog the project links (${link}) has no section for these releases`
-          : `the changelog the project links (${link}) could not be read within the time allowed for one changelog`,
-      );
+      reasons.push(complete ? `the changelog the project links (${link}) has no section for these releases` : `the changelog the project links (${link}) could not be read within the time allowed for one changelog`);
     } catch (err) {
-      if (err instanceof GithubRateLimitError) return { found: false, reason: err.message };
+      if (err instanceof GithubUnavailable) throw err;
       reasons.push(`the changelog the project links could not be read: ${(err as Error).message}`);
     }
+  }
+  return null;
+}
+
+/**
+ * Release notes for the range: a GitHub changelog file the project links (PyPI), then the
+ * repository's releases. Returns a not-found result with the reason (no GitHub repository, rate
+ * limit, no matching releases). `pagesRead` and `pagesCapped` say how deep the releases were read.
+ */
+export async function getGithubChangelog(s: GithubSession, input: GithubFallbackInput): Promise<ChangelogResult & { pagesCapped?: boolean }> {
+  const reasons: string[] = [];
+  try {
+    const linked = await linkedChangelog(s, input, reasons);
+    if (linked) return linked;
+  } catch (err) {
+    return { found: false, reason: (err as Error).message };
   }
 
   const repo = parseGithubRepo(input.repository);
@@ -292,26 +294,49 @@ export async function getGithubChangelog(net: UpgradeNet, input: GithubFallbackI
   }
   const where = `${repo.owner}/${repo.repo}`;
   const key = githubCacheKey("releases", where, input);
-  const hit = net.cache?.get<ChangelogResult>(key);
+  const hit = s.net.cache?.get<ChangelogResult & { pagesCapped?: boolean }>(key);
   if (hit) return hit;
   const releasesUrl = `https://github.com/${where}/releases`;
+  const tagPrefix = input.tagPrefix ?? null;
+  const since = input.since ? Date.parse(input.since) - SINCE_SLACK_MS : Number.NaN;
+  // The bound: the date, when the registry gives one; otherwise a release at or below `from` (6.6.0's rule).
+  const enough = (p: ReleasePages): boolean => {
+    if (Number.isFinite(since)) {
+      const oldest = p.releases.length > 0 ? releaseTime(p.releases[p.releases.length - 1]) : Number.NaN;
+      return Number.isFinite(oldest) && oldest < since;
+    }
+    return p.releases.some((r) => {
+      const v = typeof r.tag_name === "string" ? versionFromTag(r.tag_name, input.pkg, tagPrefix) : null;
+      return v !== null && (input.order(v, input.from) ?? 1) <= 0;
+    });
+  };
   try {
-    const releases = await fetchReleases(net, repo, (v) => (input.order(v, input.from) ?? 1) <= 0, input.pkg, input.tagPrefix ?? null);
-    const { sections, complete } = releasesToSectionsWithin(releases, input.pkg, input.tagPrefix ?? null);
+    const pages = await readReleasePages(s, repo.owner, repo.repo, enough);
+    const capped = !pages.exhausted && !enough(pages);
+    const { sections, complete } = releasesToSectionsWithin(pages.releases, input.pkg, tagPrefix);
     const hits = inRangeCount(sections, input.from, input.to, input.order);
-    const missed = complete
-      ? `${where} has no GitHub release for ${input.pkg} between ${input.from} and ${input.to}`
-      : `the release notes of ${where} could not be read within the time allowed for one changelog`;
-    const result: ChangelogResult =
+    const cut = capped ? `the releases of ${where} were read to ${MAX_PAGES} pages of ${PER_PAGE}, which ended before the oldest release of this range; older release notes were not read` : null;
+    const missed = !complete
+      ? `the release notes of ${where} could not be read within the time allowed for one changelog`
+      : `${where} has no GitHub release for ${input.pkg} between ${input.from} and ${input.to}${cut ? ` (${cut})` : ""}`;
+    const result: ChangelogResult & { pagesCapped?: boolean } =
       hits > 0
-        ? { found: true, file: "GitHub releases", sections, source: "github-releases", url: releasesUrl, ...(complete ? {} : { incomplete: CHANGELOG_INCOMPLETE_NOTE }) }
+        ? {
+            found: true,
+            file: "GitHub releases",
+            sections,
+            source: "github-releases",
+            url: releasesUrl,
+            ...(complete && !cut ? {} : { incomplete: cut ?? CHANGELOG_INCOMPLETE_NOTE }),
+            ...(capped ? { pagesCapped: true } : {}),
+          }
         : { found: false, url: releasesUrl, reason: [...reasons, missed].join("; ") };
-    const targetFound = sections.some((s) => input.order(s.version, input.to) === 0);
+    const targetFound = sections.some((sec) => input.order(sec.version, input.to) === 0);
     // A cut-off parse depends on how busy the machine was, so it is kept only briefly.
-    net.cache?.set(key, result, CACHE_SOURCE, complete && targetFound ? FOUND_TTL : MISS_TTL);
+    s.net.cache?.set(key, result, CACHE_SOURCE, complete && targetFound && !capped ? FOUND_TTL : MISS_TTL);
     return result;
   } catch (err) {
-    // A rate limit or network failure is not remembered: the next call may succeed.
+    // A rate limit or network failure is not remembered here (github-client.ts remembers it for the process).
     return { found: false, url: releasesUrl, reason: [...reasons, `GitHub releases could not be read: ${(err as Error).message}`].join("; ") };
   }
 }

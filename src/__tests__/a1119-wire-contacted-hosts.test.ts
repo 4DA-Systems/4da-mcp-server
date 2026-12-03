@@ -181,6 +181,6 @@ describe("upgrade_impact _meta.sources and privacy", () => {
   it("outside a call the first hops stand, GitHub named when it was asked", () => {
     const meta = impactSources(new Set(["registry.npmjs.org", "api.osv.dev", "api.github.com"]));
     expect(meta.sources).toEqual(["api.github.com", "api.osv.dev", "registry.npmjs.org"]);
-    expect(meta.privacy).toMatch(/GitHub for release notes/);
+    expect(meta.privacy).toMatch(/GitHub \(api\.github\.com, raw\.githubusercontent\.com\) for the changelog, migration guides and release notes/);
   });
 });

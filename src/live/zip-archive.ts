@@ -47,6 +47,19 @@ export function readZipRootTextFiles(
   accept: (basename: string) => boolean,
   root: string | null = null,
 ): ArchiveTextFiles {
+  return readZipTextFiles(buf, (rel) => !rel.includes("/") && accept(rel), root);
+}
+
+/**
+ * Text files whose path below `root` (or, when `root` is null, below the archive's one top
+ * directory) `accept` approves: `rel` is that path (`MIGRATION_GUIDE.md`, `docs/upgrade.md`).
+ * Same caps and refusals as readZipRootTextFiles.
+ */
+export function readZipTextFiles(
+  buf: Buffer,
+  accept: (rel: string) => boolean,
+  root: string | null = null,
+): ArchiveTextFiles {
   if (buf.length > MAX_COMPRESSED_BYTES) {
     throw new ArchiveError(`archive is ${buf.length} bytes compressed (cap ${MAX_COMPRESSED_BYTES})`);
   }
@@ -78,7 +91,8 @@ export function readZipRootTextFiles(
     if (nameLen > MAX_ENTRY_PATH) continue;
     const name = buf.subarray(nameStart, nameStart + nameLen).toString("utf8");
 
-    if (name.endsWith("/") || !isRootFile(name, root) || !accept(name.split("/").pop() ?? "")) continue;
+    const rel = relativeName(name, root);
+    if (name.endsWith("/") || rel === null || !accept(rel)) continue;
     if (flags & 0x1 || (method !== 0 && method !== 8) || size > MAX_FILE_BYTES) continue;
     // The sizes are the archive's own claims, so each is held to the cap: a stored entry is as
     // long as it says it is, and no accepted file needs more compressed bytes than the cap.
@@ -108,8 +122,10 @@ export function readZipRootTextFiles(
   return files;
 }
 
-function isRootFile(name: string, root: string | null): boolean {
-  if (root !== null) return name.startsWith(root) && !name.slice(root.length).includes("/") && name.length > root.length;
+/** The entry's path below `root` (or below the archive's top directory), or null when it is not under it. */
+function relativeName(name: string, root: string | null): string | null {
+  if (root !== null) return name.startsWith(root) && name.length > root.length ? name.slice(root.length) : null;
   const parts = name.split("/").filter(Boolean);
-  return parts.length > 0 && parts.length <= 2;
+  if (parts.length === 0) return null;
+  return parts.length === 1 ? parts[0] : parts.slice(1).join("/");
 }

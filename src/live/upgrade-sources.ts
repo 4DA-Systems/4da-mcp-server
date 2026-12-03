@@ -23,12 +23,13 @@
 import { compareVersionPrecedence, parseSemverPrecedence } from "./semver-precedence.js";
 import { osvAdvisoryId, quoteThirdParty, thirdPartyTimestamp, thirdPartyUrl, URL_MAX } from "../untrusted-text.js";
 import { isMalwareRecord } from "./malware.js";
-import { ArchiveError, defaultFetch, displayArchivePath, fetchArchiveBytes, readRootTextFiles, stoppedAtLimit, type FetchFn } from "./package-archive.js";
+import { ArchiveError, defaultFetch, displayArchivePath, fetchArchiveBytes, gunzipArchive, readTarTextFiles, stoppedAtLimit, type FetchFn } from "./package-archive.js";
+import { isGuidePath } from "./upgrade-guides.js";
 import { registryEchoedName, registryVersionText } from "./registry-fields.js";
 import { CHANGELOG_INCOMPLETE_NOTE, CHANGELOG_PARSER_VERSION, findChangelogFile, isChangelogName, parseChangelogWithin, type ChangelogSection, type VersionOrder } from "./changelog.js";
 import { compareVersions, isComparable } from "./version-compare.js";
 import { isPrereleaseVersion } from "./osv-ranges.js";
-import { looksLikeZip, readZipRootTextFiles } from "./zip-archive.js";
+import { looksLikeZip, readZipRootTextFiles, readZipTextFiles } from "./zip-archive.js";
 import { loadPypiIndex, normalizePypiName, PYPI_NAME } from "./upgrade-pypi.js";
 import { GO_MODULE, goZipUrl, loadGoIndex } from "./upgrade-go.js";
 import { heldSpecsOf } from "./held-dependencies.js";
@@ -105,9 +106,9 @@ export interface ChangelogResult {
   file?: string;
   sections?: ChangelogSection[];
   reason?: string;
-  /** Where the sections came from: the registry archive (default), or the opt-in GitHub fallback. */
-  source?: "archive" | "github-releases" | "github-file";
-  /** The page or API the GitHub fallback read. */
+  /** Where the sections came from: the registry archive, the changelog file in the repository, GitHub releases, or a changelog file a PyPI project links. */
+  source?: "archive" | "repository-file" | "github-releases" | "github-file";
+  /** The page the sections were read from (repository file, releases page, linked file). */
   url?: string;
   /** Present when the changelog was not read to its end (changelog.ts parseChangelogWithin). */
   incomplete?: string;
@@ -294,42 +295,117 @@ export function changelogCacheKey(ecosystem: string, name: string, version: stri
   return `upgrade-impact:changelog:p${CHANGELOG_PARSER_VERSION}:${ecosystem}:${name}:${version}`;
 }
 
+/** What one version's registry archive holds for upgrade_impact: its changelog, its guides, where it was built from. */
+export interface ArchiveDocs {
+  changelog: ChangelogResult;
+  /** Migration / upgrade guides (upgrade-guides.ts isGuidePath), path below the package root. */
+  guides: Array<{ path: string; text: string }>;
+  /** crates.io `.cargo_vcs_info.json`: the commit the crate was packaged from and its directory in the repository. */
+  vcs: { sha: string; dir: string } | null;
+  /** The archive could not be read at all (network): guides and vcs are unknown, not absent. */
+  unread?: boolean;
+}
+
+/** Guide text kept per archive, in all (the parsed form is cached for a week). */
+const MAX_GUIDE_TEXT = 2 * 1024 * 1024;
+
+/** Archive docs cache key: carries the guide reader's version as the changelog key carries the parser's. */
+function archiveDocsKey(ecosystem: string, name: string, version: string): string {
+  return `upgrade-impact:archive-docs:g1:${ecosystem}:${name}:${version}`;
+}
+
 /** Parsed changelog shipped inside one version's archive (cached 7 days per version). */
-export async function getChangelog(
-  net: UpgradeNet,
-  index: RegistryIndex,
-  version: PublishedVersion,
-): Promise<ChangelogResult> {
+export async function getChangelog(net: UpgradeNet, index: RegistryIndex, version: PublishedVersion): Promise<ChangelogResult> {
+  return (await getArchiveDocs(net, index, version)).changelog;
+}
+
+/** The `.cargo_vcs_info.json` a crate archive carries at its root, read as {sha, dir} when it is one. */
+export function readCargoVcsInfo(text: string | undefined): { sha: string; dir: string } | null {
+  if (!text) return null;
+  try {
+    const doc = JSON.parse(text) as { git?: { sha1?: unknown }; path_in_vcs?: unknown };
+    const sha = doc.git?.sha1;
+    const dir = typeof doc.path_in_vcs === "string" ? doc.path_in_vcs : "";
+    if (typeof sha !== "string" || !/^[0-9a-f]{40}$/.test(sha)) return null;
+    // A directory is plain path segments, never `..` or an absolute path.
+    if (dir.length > 200 || !/^(?:[\w.@+-]+(?:\/[\w.@+-]+)*)?$/.test(dir) || dir.split("/").some((d) => d === ".." || d === ".")) return { sha, dir: "" };
+    return { sha, dir };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * One version's archive, read once: the changelog at its root (cached 7 days per version and
+ * parser version), the migration guides anywhere in it (root and documentation folders: a
+ * SQLAlchemy sdist ships `doc/build/changelog/migration_20.rst`, a golang-jwt module zip
+ * `MIGRATION_GUIDE.md`), and a crate's `.cargo_vcs_info.json`.
+ */
+export async function getArchiveDocs(net: UpgradeNet, index: RegistryIndex, version: PublishedVersion): Promise<ArchiveDocs> {
   const url = archiveUrl(index, version);
   if (!url) {
     return {
-      found: false,
-      reason:
-        index.ecosystem === "PyPI" && !version.tarball
-          ? `${version.version} has no source distribution on PyPI (wheels only), so there is no archive changelog to read`
-          : "the version's archive is not hosted on the package's own registry",
+      changelog: {
+        found: false,
+        reason:
+          index.ecosystem === "PyPI" && !version.tarball
+            ? `${version.version} has no source distribution on PyPI (wheels only), so there is no archive changelog to read`
+            : "the version's archive is not hosted on the package's own registry",
+      },
+      guides: [],
+      vcs: null,
     };
   }
   // The parser version is in the key: a parser fix must not wait out the 7-day TTL.
   const key = changelogCacheKey(index.ecosystem, index.name, version.version);
+  const docsKey = archiveDocsKey(index.ecosystem, index.name, version.version);
   const hit = net.cache?.get<ChangelogResult>(key);
-  if (hit) return hit;
+  const docsHit = net.cache?.get<{ guides: ArchiveDocs["guides"]; vcs: ArchiveDocs["vcs"] }>(docsKey);
+  if (hit && docsHit) return { changelog: hit, guides: docsHit.guides, vcs: docsHit.vcs };
 
   const headers: Record<string, string> = index.ecosystem === "crates.io" ? { "User-Agent": CRATES_USER_AGENT } : {};
   let files: ReadonlyMap<string, string>;
+  let docs: ReadonlyMap<string, string>;
+  // A Go module zip holds its files under `<module>@<version>/`; a zip sdist and every tar one directory deep.
+  const zipRoot = index.ecosystem === "Go" ? `${index.name}@${version.version}/` : null;
+  const isDocFile = (rel: string) => isGuidePath(rel) || rel === ".cargo_vcs_info.json";
   try {
     const bytes = await fetchArchiveBytes(url, net.fetch, headers);
-    // A Go module zip holds its files under `<module>@<version>/`; a zip sdist and every tar one directory deep.
-    files = looksLikeZip(bytes)
-      ? readZipRootTextFiles(bytes, isChangelogName, index.ecosystem === "Go" ? `${index.name}@${version.version}/` : null)
-      : readRootTextFiles(bytes, isChangelogName);
+    if (looksLikeZip(bytes)) {
+      files = readZipRootTextFiles(bytes, isChangelogName, zipRoot);
+      docs = readZipTextFiles(bytes, isDocFile, zipRoot);
+    } else {
+      const tar = gunzipArchive(bytes);
+      files = readTarTextFiles(tar, (rel) => !rel.includes("/") && isChangelogName(rel));
+      docs = readTarTextFiles(tar, isDocFile);
+    }
   } catch (err) {
     const result = { found: false, reason: `could not read the ${version.version} archive: ${(err as Error).message}` };
     // A published archive never changes, so a cap or format refusal is permanent;
     // a network failure is not, and must not be remembered for a week.
-    if (err instanceof ArchiveError) net.cache?.set(key, result, CACHE_SOURCE, CHANGELOG_TTL);
-    return result;
+    if (err instanceof ArchiveError) {
+      net.cache?.set(key, result, CACHE_SOURCE, CHANGELOG_TTL);
+      net.cache?.set(docsKey, { guides: [], vcs: null }, CACHE_SOURCE, CHANGELOG_TTL);
+      return { changelog: result, guides: [], vcs: null };
+    }
+    return { changelog: result, guides: [], vcs: null, unread: true };
   }
+  const guides: ArchiveDocs["guides"] = [];
+  let vcs: ArchiveDocs["vcs"] = null;
+  let kept = 0;
+  for (const [archivePath, text] of docs) {
+    const rel = zipRoot && archivePath.startsWith(zipRoot) ? archivePath.slice(zipRoot.length) : archivePath.split("/").slice(1).join("/") || archivePath;
+    if (rel === ".cargo_vcs_info.json") {
+      vcs = readCargoVcsInfo(text);
+      continue;
+    }
+    if (kept + text.length > MAX_GUIDE_TEXT) continue;
+    kept += text.length;
+    // The path is shown, so it is held to plain segments as a changelog path is (displayArchivePath).
+    guides.push({ path: displayArchivePath(rel), text });
+  }
+  net.cache?.set(docsKey, { guides, vcs }, CACHE_SOURCE, CHANGELOG_TTL);
+  if (hit) return { changelog: hit, guides, vcs };
   const archivePath = findChangelogFile(files.keys());
   const parsed = archivePath ? parseChangelogWithin(files.get(archivePath) ?? "") : { sections: [], complete: true };
   const sections = parsed.sections;
@@ -352,7 +428,7 @@ export async function getChangelog(
       : { found: true, file, sections, source: "archive", ...(parsed.complete ? {} : { incomplete: INCOMPLETE_NOTE }) };
   // A cut-off parse depends on how busy the machine was, so it is not remembered for a week.
   net.cache?.set(key, result, CACHE_SOURCE, parsed.complete ? CHANGELOG_TTL : INCOMPLETE_TTL);
-  return result;
+  return { changelog: result, guides, vcs };
 }
 
 /** OSV advisory ids affecting one version, or null when OSV could not be reached. */
