@@ -53,6 +53,41 @@ describe("nothing depends on better-sqlite3", () => {
   });
 });
 
+// node:sqlite has no fts5 module before Node.js 22.16 (22.13.1 and 22.15.0 measured), and the desktop app's
+// schema has an fts5 table: every app-mode fixture failed to build on Node 22.13 ("no such module: fts5",
+// 14 test files in a container run). The loader stubs it there; the server never reads or writes it.
+describe("the app-schema loader on a node:sqlite without fts5 (Node.js 22.13-22.15)", () => {
+  const schema = read("contract/app-schema.sql");
+  it("stubs each fts5 table with its columns, drops the triggers that write it, and loads the rest", async () => {
+    // @ts-expect-error -- plain ESM helper
+    const { loadAppSchema, hasFts5 } = await import("../../scripts/app-schema-loader.mjs");
+    const { default: Database } = await import("./helpers/sqlite-database.js");
+    const raw = new Database(":memory:");
+    try {
+      expect(hasFts5(raw)).toBe(true);
+      // This node:sqlite has fts5; the wrapper makes the probe fail as on 22.13-22.15.
+      const without = { exec: (sql: string) => (sql.includes("fourda_fts5_probe") ? (() => { throw new Error("no such module: fts5"); })() : raw.exec(sql)) };
+      const loaded = loadAppSchema(without, schema) as { ftsStubs: string[]; vecTables: string[] };
+      expect(loaded.ftsStubs).toEqual(["source_items_fts"]);
+      const master = raw.prepare("SELECT type, name, sql FROM sqlite_master").all() as { type: string; name: string; sql: string | null }[];
+      expect(master.filter((m) => /USING fts5/i.test(m.sql ?? ""))).toEqual([]);
+      expect(master.find((m) => m.name === "source_items_fts")?.sql).toBe("CREATE TABLE source_items_fts (title, content)");
+      expect(master.filter((m) => m.type === "trigger" && /source_items_fts/.test(m.sql ?? "")).map((m) => m.name)).toEqual([]);
+      // Every other trigger and table is there: as many as the full load makes, less the fts5 table's own.
+      const full = new Database(":memory:");
+      loadAppSchema(full, schema);
+      const count = (db: InstanceType<typeof Database>, type: string) => (db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = ? AND name NOT LIKE 'source_items_fts%'").get(type) as { n: number }).n;
+      for (const type of ["table", "index", "view"]) expect(count(raw, type), type).toBe(count(full, type));
+      expect(count(raw, "trigger")).toBe(count(full, "trigger") - 3);
+      full.close();
+      raw.prepare("INSERT INTO source_items (id, source_type, source_id, url, title, content, content_hash, embedding) VALUES (1, 'hackernews', 's1', 'https://example.com/1', 't', 'c', 'h1', X'00')").run();
+      expect(raw.prepare("SELECT title FROM source_items WHERE id = 1").get()).toEqual({ title: "t" });
+    } finally {
+      raw.close();
+    }
+  });
+});
+
 interface ToolResult {
   isError?: boolean;
   content?: { text?: string }[];
