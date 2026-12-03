@@ -33,7 +33,17 @@ describe("(a) one command per package per directory, at the highest target any r
       parentRow("ms", "mocha", "2.5.3", 'npm install "mocha@^4.0.0"'),
     ];
     const out = plan(rows);
-    expect(out.run_order).toEqual([{ n: 1, dir: ".", run: 'npm install "mocha@^7.1.2"', fixes: ["npm:debug", "npm:minimist", "npm:ms"] }]);
+    expect(out.run_order).toEqual([
+      {
+        n: 1,
+        dir: ".",
+        run: 'npm install "mocha@^7.1.2"',
+        // mocha 2.5.3 -> 7.1.2 crosses a major (fix round a1201, C6).
+        crosses_major: [{ package: "mocha", from: "2.5.3", to: "7.1.2" }],
+        review: expect.stringContaining("mocha 2.5.3 -> 7.1.2 crosses a major version"),
+        fixes: ["npm:debug", "npm:minimist", "npm:ms"],
+      },
+    ]);
     expect(out.run_order_note).toMatch(/mocha is set once in the project root, at 7\.1\.2, for rows that named 3\.0\.0, 4\.0\.0 and 7\.1\.2/);
     expect(out.run_order_note).toMatch(/was not confirmed \(re-scan after running\)/);
   });

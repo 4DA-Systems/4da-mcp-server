@@ -124,6 +124,10 @@ export const DEFAULT_RATE_LIMITS = {
   // Fix-path lookups on registry CDNs (crates.io sparse index, abbreviated npm
   // documents): separate from the API buckets so a plan never starves health checks.
   "fixpath-registry": { maxPerMinute: 600 },
+  // The scan's yank check (yanked-installed.ts): one crates.io sparse-index read per installed crate
+  // name, as `cargo update` and `cargo deny check` read every crate of a lockfile (fix round a1201,
+  // N1). Its own bucket, so a large Cargo.lock never starves the fix paths.
+  "yank-index": { maxPerMinute: 1200 },
   hn: { maxPerMinute: 30 },
   npm: { maxPerMinute: 120 },
   crates: { maxPerMinute: 50 },

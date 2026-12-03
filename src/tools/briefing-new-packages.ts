@@ -55,6 +55,7 @@ import {
   checkableSpec,
   closestPopularPypi,
   ENGLISH_TASK_WORDS,
+  FUNCTION_WORDS,
   installedGoModule,
   isManifestFile,
   isTomlEntry,
@@ -196,7 +197,7 @@ const FILLERS = new Set(["the", "a", "an", "new", "this", "another", "npm", "pnp
 const PACKAGE_WORDS = new Set(["package", "packages", "library", "libraries", "lib", "crate", "crates", "module", "modules", "dependency", "dependencies", "dep", "deps", "plugin", "sdk"]);
 /** Never a package name in prose, whatever stands around it. */
 const NOT_A_NAME = new Set([
-  "for", "to", "in", "on", "of", "with", "from", "into", "as", "at", "by", "and", "or", "so", "that", "which", "it", "its", "this", "these", "those", "them", "is", "are", "be",
+  ...FUNCTION_WORDS,
   "missing", "more", "some", "all", "any", "other", "extra", "needed", "required", "optional", "latest", "version", "versions", "support", "tests", "test", "unit", "logging",
   "error", "errors", "handling", "feature", "features", "validation", "types", "typing", "docs", "documentation", "comments", "code", "function", "method", "class", "endpoint",
   "route", "page", "button", "field", "column", "table", "index", "config", "option", "flag", "check", "checks", "new", "dev", "peer", "runtime", "production", "project", "repo",

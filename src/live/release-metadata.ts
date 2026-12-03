@@ -68,6 +68,12 @@ export interface PackageReleaseIndex {
    * withdraws no deprecated release (withdrawn-releases.ts). Absent elsewhere.
    */
   latest?: string | null;
+  /**
+   * Go: the module is deprecated by its author (a "Deprecated:" comment on the `module` directive of
+   * the newest release's go.mod, go-releases.ts parseModuleDeprecation): every release of the module
+   * path, not one. `message` is third-party text, sanitised; quoted wherever it is shown.
+   */
+  moduleDeprecated?: { message: string; in: string | null };
 }
 
 /** A read this server did not make because its own request limit for that registry was reached (rate-limiter.ts). */
