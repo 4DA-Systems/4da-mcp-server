@@ -2,10 +2,10 @@
 /**
  * Registry package archive reader (gzip tar), Node built-ins only.
  *
- * `upgrade_impact` reads the changelog a package ships INSIDE its own registry
- * archive (npm `.tgz`, crates.io `.crate`). That keeps the privacy contract
- * simple: the only host contacted is the package's own registry, which the
- * agent was going to download from anyway — never GitHub or a docs site.
+ * `upgrade_impact` reads the changelog and migration guides a package ships
+ * INSIDE its own registry archive (npm `.tgz`, crates.io `.crate`, PyPI sdist)
+ * first: the registry is a host the agent was going to download from anyway.
+ * GitHub is read only for what the archive does not hold (github-client.ts).
  *
  * Why a hand-rolled tar reader: adding `tar` as a dependency for the one job
  * of pulling a few root-level text files would grow the published server's
@@ -170,27 +170,48 @@ function segments(path: string): string[] {
  * files are skipped.
  */
 export function readRootTextFiles(gz: Buffer, accept: (basename: string) => boolean): ArchiveTextFiles {
+  return readTextFiles(gz, (rel) => !rel.includes("/") && accept(rel));
+}
+
+/**
+ * Text files from a gzip tar whose path below the archive's one top directory (`package/`,
+ * `<name>-<version>/`) `accept` approves: `rel` is that path (`CHANGELOG.md`,
+ * `doc/build/changelog/migration_20.rst`). Same caps as readRootTextFiles.
+ */
+export function readTextFiles(gz: Buffer, accept: (rel: string) => boolean): ArchiveTextFiles {
+  return readTarTextFiles(gunzipArchive(gz), accept);
+}
+
+/** A gzip archive inflated, held to MAX_COMPRESSED_BYTES in and MAX_UNCOMPRESSED_BYTES out. */
+export function gunzipArchive(gz: Buffer): Buffer {
   if (gz.length > MAX_COMPRESSED_BYTES) {
     throw new ArchiveError(`archive is ${gz.length} bytes compressed (cap ${MAX_COMPRESSED_BYTES})`);
   }
-  let tar: Buffer;
   try {
-    tar = gunzipSync(gz, { maxOutputLength: MAX_UNCOMPRESSED_BYTES });
+    return gunzipSync(gz, { maxOutputLength: MAX_UNCOMPRESSED_BYTES });
   } catch (err) {
     if (err instanceof RangeError || (err as NodeJS.ErrnoException).code === "ERR_BUFFER_TOO_LARGE") {
       throw new ArchiveError(`archive exceeds ${MAX_UNCOMPRESSED_BYTES} bytes uncompressed`);
     }
     throw new ArchiveError(`archive is not valid gzip: ${(err as Error).message}`);
   }
+}
 
+/**
+ * readTextFiles on an already inflated tar, so one archive can be read for two kinds of file
+ * (the changelog and the guides), each under its own limits.
+ */
+export function readTarTextFiles(tar: Buffer, accept: (rel: string) => boolean): ArchiveTextFiles {
   const files = new ArchiveTextFiles();
   let kept = 0;
   for (const entry of iterateTar(tar)) {
     if (entry.type !== "0" && entry.type !== "7") continue;
     if (entry.path.length > MAX_ENTRY_PATH) continue;
     const parts = segments(entry.path);
-    if (parts.length === 0 || parts.length > 2) continue;
-    if (!accept(parts[parts.length - 1])) continue;
+    if (parts.length === 0) continue;
+    // A one-directory archive's files sit below its top directory; a bare file at the top is read as itself.
+    const rel = parts.length === 1 ? parts[0] : parts.slice(1).join("/");
+    if (!accept(rel)) continue;
     if (entry.data.length > MAX_FILE_BYTES || entry.data.includes(0)) continue;
     if (files.size >= MAX_ARCHIVE_TEXT_FILES || kept + entry.data.length > MAX_ARCHIVE_TEXT_BYTES) {
       files.stoppedAtLimit = true;

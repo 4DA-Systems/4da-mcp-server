@@ -9,15 +9,16 @@
  * (breaking / deprecation / security), and cross-references the breaking
  * ones against the symbols this project actually imports from the package.
  *
- * Why the changelog comes from the archive first: an agent asked to bump
- * fastembed 5 -> 7 otherwise reads GitHub release pages one by one, or
- * guesses from the version number. The archive is on the registry the
- * package manager already trusts, so reading it discloses nothing new
- * (Decision 1, option A). When the archive has no changelog for the range,
- * GitHub release notes are read only if the user opted in
- * (FOURDA_GITHUB_CHANGELOG, Decision 1 option B); otherwise the report says
- * the changelog is unavailable, how to enable the fallback, and gives
- * `release_notes_url`. It never fetches a docs page itself.
+ * Where the changelog comes from (upgrade-impact-changelog.ts): the target's
+ * registry archive first, which the package manager already trusts; when it
+ * does not cover the range, the package's changelog file in its repository,
+ * then its GitHub releases. On a major upgrade it also looks for migration
+ * guides (archive, then repository) and reports same-repository packages
+ * that cross a major with it (upgrade-impact-related.ts). GitHub is read by
+ * default, anonymously; FOURDA_GITHUB_CHANGELOG=true sends GITHUB_TOKEN and
+ * =false never contacts it (Decision 34 item 4, 2026-12-04, superseding
+ * Decision 1 option A). It never fetches a docs page, and when nothing is
+ * found it says so, with `release_notes_url`, instead of guessing.
  *
  * Ecosystems: npm, crates.io, PyPI (PEP 440 versions, sdist changelogs,
  * distribution -> import-name mapping) and Go (module proxy, module-zip
@@ -33,8 +34,9 @@ import * as path from "node:path";
 import type { FourDADatabase } from "../db.js";
 import type { LiveIntelligence } from "../live/index.js";
 import { LiveCache } from "../live/cache.js";
-import { githubChangelogEnabled } from "../live/github-releases.js";
-import { parsePep440 } from "../live/version-compare.js";
+import { createGithubSession, GITHUB_ALLOWANCE_MS } from "../live/github-client.js";
+import { parseSpan } from "../live/upgrade-guides.js";
+import { npmTargetFacts, type TargetFacts } from "../live/upgrade-related.js";
 import {
   createUpgradeNet,
   getOsvAdvisories,
@@ -56,15 +58,17 @@ import { notPublishedText, targetFactsText } from "./upgrade-impact-refusals.js"
 import { unquotePackageName } from "./package-name.js";
 import { enrichGoVersions, goBasePath, goMajorPath, goPathMajor, goTagPrefix, goVersionMajor, type GoInfo } from "../live/upgrade-go.js";
 import { scanCallSites, type CallSiteReport } from "./upgrade-impact-callsites.js";
-import { resolveChangelog } from "./upgrade-impact-changelog.js";
+import { crossedMajorStarts, resolveChangelog, type SourceRecord } from "./upgrade-impact-changelog.js";
+import { projectNamesUsed, shapeGuides } from "./upgrade-impact-guides.js";
+import { resolveRelated, shapeRelated } from "./upgrade-impact-related.js";
 import { pythonImportNames, type PythonImportNames } from "./upgrade-impact-imports.js";
 import { featuresMissing, projectCargoFeatures, targetCargoFeatures } from "./upgrade-impact-features.js";
 import { flagOldSyntax } from "./upgrade-impact-literals.js";
 import { countFixedAdvisories } from "./upgrade-impact-advisories.js";
-import { shapeChangelog, summarize, upgradeType, type ResponseFormat } from "./upgrade-impact-report.js";
+import { semverish, shapeChangelog, summarize, upgradeType, type ReportSection, type ResponseFormat } from "./upgrade-impact-report.js";
 import { quoteThirdParty, thirdPartyUrl, UNTRUSTED_TEXT_FIELDS } from "../untrusted-text.js";
-import { isOfflineMode } from "../env-flags.js";
-import { recordedCallHosts } from "../call-budget.js";
+import { githubMode, isOfflineMode, type GithubMode } from "../env-flags.js";
+import { recordedCallHosts, withinCallBudget } from "../call-budget.js";
 import { heldAffectedRows, heldImpactText, judgeTargetHeld, type HeldContext, type HeldImpact } from "./upgrade-impact-held.js";
 import { escapeUnsafeDirs, liveUnsafeDirs } from "../live/shell-safe.js";
 
@@ -84,14 +88,44 @@ export interface InstalledDep {
   isDirect: boolean;
   /** Manifest directories pinning this copy, when known. */
   sourceDirs?: string[];
+  /**
+   * Set when no lockfile pins this row: the requirement a manifest declares (live/types.ts
+   * ResolvedDependency.declaredRange), and `version` is only that requirement's floor.
+   */
+  declaredRange?: string;
+}
+
+/**
+ * The rows that are installed copies: a lockfile (or an install) pins them. A row read from a
+ * manifest no lockfile covers carries the requirement's floor as its `version` (`reqwest =
+ * "0.11.20"` in a Cargo workspace member that is also an npm project, its own resolution group,
+ * while the workspace Cargo.lock holds 0.11.24): it is a requirement, never an installed copy, and
+ * 6.6.0 reported it as one, from_version included (fix round a1201, found by an independent check).
+ */
+export function lockedRows(installed: InstalledDep[]): InstalledDep[] {
+  return installed.filter((d) => !d.declaredRange);
+}
+
+/** What the project's manifests require of the package where no lockfile pins it, for the answer to say beside the installed copies. */
+function declaredRequirements(installed: InstalledDep[], name: string, eco: UpgradeEcosystem, root: string | null): Array<{ requirement: string; declared_in: string[] }> {
+  const byRange = new Map<string, Set<string>>();
+  for (const d of installed) {
+    if (!d.declaredRange || d.ecosystem !== eco || !sameUpgradeName(d.name, name, eco)) continue;
+    const dirs = byRange.get(d.declaredRange) ?? new Set<string>();
+    for (const dir of d.sourceDirs ?? []) dirs.add(root ? path.relative(root, dir).replace(/\\/g, "/") || "." : dir);
+    byRange.set(d.declaredRange, dirs);
+  }
+  return [...byRange].map(([requirement, dirs]) => ({ requirement: quoteThirdParty(requirement, 60), declared_in: [...dirs].sort() }));
 }
 
 /**
  * Every installed copy of the package, when there is more than one version:
  * vite was pinned at 8.3.1 at the root and 7.3.5 in mcp-4da-server, and an
  * agent eval could not tell which copy the answer described (2026-10-02).
+ * Only locked rows are copies (lockedRows).
  */
-function installedCopies(installed: InstalledDep[], name: string, eco: UpgradeEcosystem, root: string | null) {
+function installedCopies(all: InstalledDep[], name: string, eco: UpgradeEcosystem, root: string | null) {
+  const installed = lockedRows(all);
   const byVersion = new Map<string, { version: string; direct: boolean; dirs: Set<string> }>();
   for (const d of installed) {
     if (d.ecosystem !== eco || !d.version || !sameUpgradeName(d.name, name, eco)) continue;
@@ -111,8 +145,12 @@ export interface UpgradeImpactContext {
   projectRoot: string | null;
   installed: InstalledDep[];
   offline: boolean;
-  /** FOURDA_GITHUB_CHANGELOG: read GitHub release notes when the archive has none (opt-in, default off). */
-  githubChangelog?: boolean;
+  /**
+   * How GitHub may be read (env-flags.ts githubMode). The tool reads FOURDA_GITHUB_CHANGELOG, whose
+   * default is "anonymous"; a direct caller that leaves this out gets "off", so nothing it did not
+   * ask for is contacted.
+   */
+  github?: GithubMode;
   /**
    * npm: the planner's sources and the shared advisory lookup, to judge what the target exact-pins
    * or narrowly ranges (upgrade-impact-held.ts). Absent or null: a target that holds something is
@@ -138,7 +176,7 @@ export function impactSources(contacted: Set<string>): { sources: string[]; priv
 
 const PRIVACY = "Only the package's own registry and OSV.dev were contacted; a private package's name is never sent (it is refused); nothing about your code left the machine";
 const PRIVACY_GITHUB =
-  "The package's own registry and OSV.dev were contacted, and GitHub for release notes because FOURDA_GITHUB_CHANGELOG is on (repository name and versions only); a private package's name is never sent; nothing about your code left the machine";
+  "The package's own registry and OSV.dev were contacted, and GitHub (api.github.com, raw.githubusercontent.com) for the changelog, migration guides and release notes of the repository the registry names (repository name and the files and releases read only; GITHUB_TOKEN is sent only with FOURDA_GITHUB_CHANGELOG=true, and FOURDA_GITHUB_CHANGELOG=false stops these requests); a private package's name is never sent; nothing about your code left the machine";
 /**
  * What a flag means, stated in every answer so an agent never reads the flags as exhaustive or exact.
  * It states no precision figure (fix round a1201). Measured: gate G3 (g3-breaking-precision.test.ts,
@@ -164,8 +202,8 @@ export const upgradeImpactTool = {
     "Also reports OSV advisories the upgrade fixes and any that remain. npm, crates.io, PyPI and Go " +
     "(PyPI: changelog from the sdist, import sites matched on the module name the distribution installs, and the answer says how that name was established; " +
     "Go: module proxy versions and module-zip changelogs, and a major version 2+ is reported as a module path change). " +
-    "When the archive has no changelog for the range, GitHub release notes are read only if the user set FOURDA_GITHUB_CHANGELOG=true; otherwise the answer says the changelog is unavailable and how to enable that. " +
-    "Privacy: by default contacts only the package's own registry and OSV.dev with the package name and versions; your code is scanned locally and never sent.",
+    "When the archive's changelog does not cover the range, it reads the package's changelog file in its repository and then its GitHub releases; on a major upgrade it also returns migration guides (migration_guides: the sections about the versions crossed, those naming what this project uses first) and same-repository packages that cross a major with it (related_packages). changelog_sources says what was read and what could not be. " +
+    "Privacy: contacts the package's own registry, OSV.dev, and GitHub (api.github.com, raw.githubusercontent.com) for the repository the registry names, with package names, versions and that repository only; GitHub is read without credentials unless FOURDA_GITHUB_CHANGELOG=true (then GITHUB_TOKEN is sent), and never with FOURDA_GITHUB_CHANGELOG=false. Your code is scanned locally and never sent.",
   inputSchema: {
     type: "object" as const,
     properties: {
@@ -205,7 +243,8 @@ const ECOSYSTEM_ALIASES: Record<string, UpgradeEcosystem> = {
 };
 
 function installedVersion(installed: InstalledDep[], name: string, eco: UpgradeEcosystem): string | null {
-  const rows = installed.filter((d) => d.ecosystem === eco && d.version && sameUpgradeName(d.name, name, eco));
+  // A requirement's floor is not an installed version (lockedRows).
+  const rows = lockedRows(installed).filter((d) => d.ecosystem === eco && d.version && sameUpgradeName(d.name, name, eco));
   // A direct dependency is the one an upgrade edits; among several (or none),
   // the oldest copy, whose upgrade crosses the most releases. Was "the first
   // row", which read zod 4.3.6 for one tree and could read 4.6.5 for another.
@@ -244,18 +283,6 @@ function normalizeVersion(v: string, eco: UpgradeEcosystem): string {
   return t.replace(/^v(?=\d)/, "");
 }
 
-/**
- * MAJOR.MINOR.PATCH(-pre) for the semver-based report helpers (upgrade type,
- * majors crossed): PEP 440 `3.0rc1` -> `3.0.0-pre`, Go `v1.2.3` -> `1.2.3`.
- */
-function semverish(v: string, eco: UpgradeEcosystem): string {
-  if (eco !== "PyPI") return v.replace(/^v(?=\d)/, "");
-  const p = parsePep440(v);
-  if (!p) return v;
-  const [a = 0, b = 0, c = 0] = p.release;
-  return `${a}.${b}.${c}${p.pre || p.dev !== null ? "-pre" : ""}`;
-}
-
 /** The newest stable, non-yanked release, or on a line ("7", "7.x", "7.1") the newest of that line. */
 function pickTarget(index: RegistryIndex, eco: UpgradeEcosystem, wanted: string | null): PublishedVersion | undefined {
   const order = versionOrder(eco);
@@ -292,7 +319,7 @@ interface GoModules {
  * lives at the path for the requested major.
  */
 function goModules(pkg: string, installed: InstalledDep[], toVersion: string | undefined): GoModules {
-  const sameBase = installed.filter((d) => d.ecosystem === "Go" && d.version && goBasePath(d.name) === goBasePath(pkg));
+  const sameBase = lockedRows(installed).filter((d) => d.ecosystem === "Go" && d.version && goBasePath(d.name) === goBasePath(pkg));
   const fromModule = sameBase.some((d) => d.name === pkg) || sameBase.length === 0
     ? pkg
     : [...sameBase].sort((a, b) => (goPathMajor(a.name) ?? 1) - (goPathMajor(b.name) ?? 1))[0].name;
@@ -356,7 +383,15 @@ export async function analyzeUpgradeImpact(
   const published = index.versions.map((v) => v.version);
 
   const from = params.from_version ? normalizeVersion(params.from_version, eco) : installedVersion(ctx.installed, fromName, eco);
-  if (!from) return { error: `No installed version of "${fromName}" found in this project's lockfiles. Pass from_version.` };
+  if (!from) {
+    // Only a manifest names it: that requirement is not an installed version, so it is not used as one.
+    const declared = declaredRequirements(ctx.installed, fromName, eco, ctx.projectRoot);
+    if (declared.length > 0) {
+      const said = declared.map((d) => `${d.requirement} in ${d.declared_in.join(", ") || "a manifest"}`).join("; ");
+      return { error: `No lockfile in this project pins "${fromName}": its manifests only require it (${said}), which is not an installed version. Pass from_version, or create the lockfile and ask again.`, declared_requirements: declared };
+    }
+    return { error: `No installed version of "${fromName}" found in this project's lockfiles. Pass from_version.` };
+  }
   if (!isReadableVersion(from, eco)) {
     return { error: `from_version "${from}" is not a readable ${eco === "PyPI" ? "PEP 440" : "semantic"} version.` };
   }
@@ -416,8 +451,25 @@ export async function analyzeUpgradeImpact(
   // path-to-regexp 0.1.12, and the answer said no advisory remained). A release the index says
   // holds nothing needs no lookup; an index without the facts is judged, never assumed clean.
   const holds = eco === "npm" && (index.heldSpecs === undefined || Boolean(index.heldSpecs[to]));
+  const upType = upgradeType(semverish(from, eco), semverish(to, eco));
+  // A major upgrade looks for migration guides, crossed X.0.0 notes and same-repository packages.
+  const span = upType === "major" ? parseSpan(semverish(from, eco), semverish(to, eco)) : null;
+  // Where reading GitHub releases may stop: the earliest registry publish time in (from, to], pre-releases included.
+  const publishedInRange = [
+    ...(pathChange ? (fromIndex?.versions ?? []).filter((v) => (order(v.version, from) ?? 0) > 0) : []),
+    ...index.versions.filter((v) => (pathChange || (order(v.version, from) ?? 0) > 0) && (order(v.version, to) ?? 1) <= 0),
+  ];
+  const since = publishedInRange.map((v) => v.published).filter((p): p is string => Boolean(p)).sort()[0] ?? null;
+  const mode = ctx.github ?? "off";
+  // One GitHub allowance for the call, inside its budget, shared by the package and its related packages.
+  const github = mode === "off" ? null : createGithubSession(ctx.net, mode, withinCallBudget(GITHUB_ALLOWANCE_MS, 4_000));
+  // npm's version document (gitHead, repository.directory, dependencies), asked for only when needed.
+  let npmFactsOnce: Promise<TargetFacts | null> | null = null;
+  const npmFacts = () => (npmFactsOnce ??= eco === "npm" ? npmTargetFacts(ctx.net, index.name, to) : Promise.resolve(null));
+  const goSha = origin?.Hash && /^[0-9a-f]{40}$/.test(origin.Hash) ? origin.Hash : null;
+  const goDir = origin?.Subdir && /^[\w.@+-]+(?:\/[\w.@+-]+)*$/.test(origin.Subdir) ? origin.Subdir : null;
   // The local code scan runs alongside the network reads, not after them.
-  const [resolved, advFrom, advTo, yourCode, heldImpact] = await Promise.all([
+  const [resolved, advFrom, advTo, yourCode, heldImpact, relatedFound] = await Promise.all([
     resolveChangelog({
       net: ctx.net,
       index,
@@ -426,9 +478,12 @@ export async function analyzeUpgradeImpact(
       to,
       firstInRange: between[0]?.version ?? to,
       order,
-      githubEnabled: ctx.githubChangelog === true,
+      github,
       repository,
       tagPrefix: go ? goTagPrefix(targetName, to, origin) : null,
+      ...(go ? { sha: goSha, dir: goDir } : { facts: () => npmFacts().then((f) => (f ? { sha: f.gitHead, dir: f.directory } : null)) }),
+      since,
+      span,
     }),
     getOsvAdvisories(ctx.net, eco, fromIndex?.name ?? index.name, from),
     getOsvAdvisories(ctx.net, eco, index.name, to),
@@ -436,6 +491,9 @@ export async function analyzeUpgradeImpact(
       ? scanCallSites(ctx.projectRoot, eco === "Go" ? fromName : index.name, eco, { importNames: py?.names })
       : Promise.resolve<CallSiteReport>({ total_files: 0, files: [], symbols_used: [] }),
     holds ? judgeTargetHeld(ctx.held, index.name, from, to) : Promise.resolve<HeldImpact | null>(null),
+    span
+      ? resolveRelated({ net: ctx.net, ecosystem: eco, pkg: index.name, to, repository, installed: lockedRows(ctx.installed), github, npmFacts }).catch(() => null)
+      : Promise.resolve(null),
   ]);
   const { changelog, range } = resolved;
   // The release named clean in its place is asked of OSV.dev by itself too: the planner's search
@@ -460,7 +518,13 @@ export async function analyzeUpgradeImpact(
     removedFeatures && removedFeatures.length > 0
       ? `This project enables ${removedFeatures.length === 1 ? "feature" : "features"} ${removedFeatures.map((f) => `"${f}"`).join(", ")} on ${index.name}, which ${index.name} ${to} does not offer: cargo refuses the upgrade ("unrecognized feature") until the manifest's features are changed.`
       : null;
-  const shaped = shapeChangelog(range.sections, yourCode.symbols_used, params.response_format === "detailed" ? "detailed" : "concise", features);
+  const format: ResponseFormat = params.response_format === "detailed" ? "detailed" : "concise";
+  const starts = span ? crossedMajorStarts(span, to) : [];
+  const shaped = shapeChangelog(range.sections, yourCode.symbols_used, format, features, {
+    majorStart: (v) => starts.some((x) => order(v, x) === 0 || order(v.replace(/^(v?\d+(?:\.\d+)*).*$/, "$1"), x) === 0),
+    prerelease: (v) => isPrerelease(v, eco),
+    supplemented: new Set(resolved.supplemented),
+  });
   // Route and pattern syntax the upgrade retires, found in this project's string literals.
   const literal = await flagOldSyntax(shaped.sections, yourCode.files, ctx.projectRoot);
   shaped.touching += literal.newlyTouching;
@@ -470,8 +534,23 @@ export async function analyzeUpgradeImpact(
   // One vulnerability listed under a GO- and a GHSA- id is one advisory fixed (upgrade-impact-advisories.ts).
   const advisoriesFixedCount = advisoriesFixed ? await countFixedAdvisories(ctx.net, eco, fromIndex?.name ?? index.name, from, advisoriesFixed) : null;
 
+  // Guides and related packages are ranked by what this project uses: its imports, and the member names its importing files call.
+  const wantsNames = span !== null && (resolved.guides.length > 0 || (relatedFound?.items.some((i) => i.resolved.guides.length > 0) ?? false));
+  const projectNames = wantsNames ? await projectNamesUsed(ctx.projectRoot, yourCode.files) : new Set<string>();
+  const guides = span ? shapeGuides(resolved.guides, { span, symbols: yourCode.symbols_used, projectNames, format }) : [];
+  const related = relatedFound ? shapeRelated(relatedFound, yourCode.symbols_used, projectNames, { source: changelog.source, url: changelog.url, file: changelog.file }) : null;
+
   const copies = params.from_version ? null : installedCopies(ctx.installed, fromName, eco, ctx.projectRoot);
-  const fromGithub = changelog.source === "github-releases" || changelog.source === "github-file";
+  const declared = params.from_version ? [] : declaredRequirements(ctx.installed, fromName, eco, ctx.projectRoot);
+  const changelogFrom =
+    changelog.source === "github-releases"
+      ? "GitHub release notes"
+      : changelog.source === "github-file"
+        ? "the changelog the project links on GitHub"
+        : changelog.source === "repository-file"
+          ? `${changelog.file} in the repository`
+          : null;
+  const githubProblem = typeof resolved.github_fallback?.unavailable === "string" ? resolved.github_fallback.unavailable : null;
   return {
     package: index.name,
     ecosystem: eco,
@@ -492,6 +571,12 @@ export async function analyzeUpgradeImpact(
           installed_copies_note: `This project has ${copies.length} versions of ${index.name}; from_version is the ${copies.some((c) => c.direct) ? "oldest direct dependency" : "oldest copy (none is a direct dependency)"}. Pass from_version for another copy.`,
         }
       : {}),
+    ...(declared.length > 0
+      ? {
+          declared_requirements: declared,
+          declared_requirements_note: `Where no lockfile covers a manifest, it only requires ${index.name} (${declared.map((d) => `${d.requirement} in ${d.declared_in.join(", ") || "a manifest"}`).join("; ")}): a requirement, not an installed copy, so it is not counted as one and from_version comes from the lockfile.`,
+        }
+      : {}),
     versions_between: between.slice(-MAX_LISTED_VERSIONS).map((v) => ({
       version: v.version,
       published: v.published,
@@ -500,7 +585,7 @@ export async function analyzeUpgradeImpact(
     })),
     ...(between.length > MAX_LISTED_VERSIONS ? { versions_between_note: `showing the newest ${MAX_LISTED_VERSIONS} of ${between.length}` } : {}),
     version_count: between.length,
-    upgrade_type: upgradeType(semverish(from, eco), semverish(to, eco)),
+    upgrade_type: upType,
     changelog: changelog.found
       ? {
           found: true,
@@ -508,12 +593,18 @@ export async function analyzeUpgradeImpact(
           ...(changelog.source && changelog.source !== "archive" ? { source: changelog.source, url: changelog.url } : {}),
           covers_range: range.coversRange,
           ...(changelog.incomplete ? { incomplete: changelog.incomplete } : {}),
-          sections: shaped.sections,
+          ...(resolved.prereleaseNote ? { prerelease_note: resolved.prereleaseNote } : {}),
+          ...(resolved.supplemented.length > 0 ? { supplemented_note: `The notes of ${resolved.supplemented.join(", ")} are not in ${changelog.file}; they were read from GitHub releases (from_source on each).` } : {}),
+          ...compactSections(shaped.sections, format),
           ...(shaped.truncated ? { truncated: shaped.truncated } : {}),
           ...(shaped.duplicates ? { duplicates_omitted: shaped.duplicates } : {}),
         }
-      : { found: false, ...(changelog.file ? { file: changelog.file } : {}), reason: changelog.reason },
+      : { found: false, ...(changelog.file ? { file: changelog.file } : {}), reason: changelog.reason, ...(resolved.prereleaseNote ? { prerelease_note: resolved.prereleaseNote } : {}) },
+    changelog_sources: resolved.sources,
     ...(resolved.github_fallback ? { github_fallback: resolved.github_fallback } : {}),
+    ...(guides.length > 0 ? { migration_guides: guides } : {}),
+    ...(related && related.related.length > 0 ? { related_packages: related.related } : {}),
+    ...(related?.note ? { related_packages_note: related.note } : {}),
     // Without changelog entries for these releases the counts are unknown, not
     // zero: an agent eval read "0 breaking changes" on vite 7 -> 8 as "nothing
     // breaks" (2026-10-02), and semver 7.0.0 ships a changelog that stops at 6.3.0.
@@ -558,15 +649,57 @@ export async function analyzeUpgradeImpact(
       touching: shaped.touching,
       touchingSymbols: shaped.touchingSymbols,
       changelog: !changelog.found ? "missing" : !counted ? "no_entries" : range.coversRange ? "complete" : "partial",
-      changelogFrom: fromGithub ? "GitHub release notes" : null,
+      changelogFrom,
       githubHint: resolved.github_fallback?.how_to_enable
-        ? "to read the GitHub release notes, set FOURDA_GITHUB_CHANGELOG=true in this MCP server's environment (opt-in; see github_fallback)"
+        ? "GitHub was not read because FOURDA_GITHUB_CHANGELOG is off; unset it or set it to true to read the repository's changelog, guides and release notes (see github_fallback)"
         : null,
+      searched: searchedText(resolved.sources),
+      guides: guides.map((g) => {
+        const touching = g.sections.filter((x) => x.touches_your_code).length;
+        return `${g.path} (${g.source === "archive" ? "package archive" : "repository"}${touching > 0 ? `, ${touching} section${touching === 1 ? "" : "s"} name${touching === 1 ? "s" : ""} what your code uses` : ""})`;
+      }),
+      related: related?.clauses ?? [],
+      githubProblem,
       advisoriesFixed: advisoriesFixedCount,
       pathChange: pathChange ? { from: fromName, to: targetName, files: yourCode.total_files } : null,
       held: heldNote,
     })}${featureNote ? ` ${featureNote}` : ""}`,
   };
+}
+
+/**
+ * Concise: the releases whose entries are all left out (or that have none) are listed in one line
+ * each, not as empty sections. clap 3 -> 4 crosses 164 releases; its concise answer carried 164
+ * sections for 61 entries shown, 13 KB of the 38 (fix round a1201). Detailed keeps every section.
+ */
+function compactSections(sections: ReportSection[], format: ResponseFormat): Record<string, unknown> {
+  if (format !== "concise") return { sections };
+  const shown = sections.filter((s) => s.entries.length > 0);
+  const hidden = sections.filter((s) => s.entries.length === 0);
+  if (hidden.length === 0) return { sections };
+  const left = (s: ReportSection) => {
+    const flagged = s.omitted_flagged ?? 0;
+    const plain = s.omitted_changes ?? 0;
+    if (flagged + plain === 0) return `${s.version}: no entries`;
+    return `${s.version}: ${[flagged > 0 ? `${flagged} flagged` : null, plain > 0 ? `${plain} plain` : null].filter(Boolean).join(", ")} left out`;
+  };
+  return {
+    sections: shown,
+    releases_not_shown: hidden.map(left),
+    releases_not_shown_note: `${hidden.length} release${hidden.length === 1 ? " has" : "s have"} no entry in this concise answer (each line says how many were left out, or that it has none); response_format "detailed" lists them.`,
+  };
+}
+
+/**
+ * The changelog sources read, in a few words for the summary: "package archive: none; repository
+ * file: none; GitHub releases: covers part". Null when only the archive was read.
+ */
+function searchedText(sources: SourceRecord[]): string | null {
+  const changelogSources = sources.filter((s) => s.source === "archive" || s.source === "repository file" || s.source === "repository" || s.source === "GitHub releases");
+  if (changelogSources.length <= 1) return null;
+  const word: Record<SourceRecord["status"], string> = { covers: "covers the range", part: "covers part", none: "none", found: "found", unread: "could not be read" };
+  const label: Record<string, string> = { archive: "package archive", "repository file": "repository changelog file", repository: "repository", "GitHub releases": "GitHub releases" };
+  return changelogSources.map((s) => `${label[s.source] ?? s.source}: ${word[s.status]}`).join("; ");
 }
 
 /** A newer major of a Go module lives at another path: say so when the module is already at its newest release. */
@@ -632,7 +765,7 @@ export async function executeUpgradeImpact(
     projectRoot: path.resolve(root),
     installed,
     offline: isOfflineMode() || (liveIntel !== null && !liveIntel.isEnabled()),
-    githubChangelog: githubChangelogEnabled(),
+    github: githubMode(),
     held,
   });
   const answer = await (typeof liveIntel?.runInContext === "function" ? liveIntel.runInContext(analyze) : analyze());

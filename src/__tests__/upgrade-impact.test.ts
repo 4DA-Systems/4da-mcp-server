@@ -230,7 +230,7 @@ describe("cross-referencing", () => {
     const big = [{ version: "2.0.0", date: null, entries: Array.from({ length: 450 }, (_, i) => ({ kind: "change" as const, text: `e${i}` })) }];
     const shaped = shapeChangelog(big, [], "detailed");
     expect(shaped.sections[0].entries).toHaveLength(400);
-    expect(shaped.truncated).toMatch(/and 50 plain changes were left out, from the oldest releases first/);
+    expect(shaped.truncated).toMatch(/and 50 plain changes were left out; the newest releases are kept first/);
     expect(shaped.sections[0].omitted_changes).toBe(50);
   });
 });
