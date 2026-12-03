@@ -195,8 +195,15 @@ export async function withIntroducedAdvisories(rows: Row[], runOrder: Array<{ di
     if (served.length === 0) continue;
     const at = s.dir === "." ? "" : ` in ${s.dir}`;
     if (found === "unknown") {
-      const text = `What \`${s.run}\`${at} brings in below ${s.pkg} ${s.version} was not read in full (more than ${MAX_NODES} releases, or one could not be read): whether it brings in releases that advisories affect was not established; run vulnerability_scan after it`;
-      for (const r of served) if (!r.reasons.includes(text)) r.reasons.push(text);
+      // Not read is never clean: the step is held, and the next call (its lookups cached) reads further.
+      // cinny-desktop under load (2026-12-04 re-run): the walk ran out of time, the step stayed, and the
+      // 18 advisory rows it brings in came in.
+      const text = `NOT CHECKED: what \`${s.run}\`${at} brings in below ${s.pkg} ${s.version} was not read in full (more than ${MAX_NODES} releases, or the call's time ran out), so whether the releases it holds are affected was NOT CHECKED (call upgrade_planner again: the lookups made so far are kept)`;
+      for (const r of served) {
+        if (r.reasons.includes(text)) continue;
+        r.reasons.push(text);
+        changed = true;
+      }
       continue;
     }
     if (found.length === 0) continue;

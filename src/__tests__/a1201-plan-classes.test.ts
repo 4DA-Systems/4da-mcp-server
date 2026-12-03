@@ -189,4 +189,15 @@ describe("cinny-desktop: a major step that brings in affected releases below it"
     expect(reasonsOf(row)).toMatch(/gh 6\.0\.0 is NOT a clean fix/);
     expect(stepsFixing(result, "npm:gh")).toHaveLength(0);
   });
+  it("holds the step as NOT CHECKED when what it brings in could not be read in full", async () => {
+    h.ADVISORIES = { gh: [adv("GHSA-0000-ghgh-0000", "gh", fixedIn("6.0.0"))] };
+    h.NPM = {
+      gh: { latest: "6.0.0", versions: { "5.1.1": { dependencies: { hc: "^2.0.1" } }, "6.0.0": { dependencies: { hc: "^2.2.0" } } } },
+      hc: { latest: "2.2.3", versions: { "2.0.1": {}, "2.2.3": { dependencies: { gone: "^1.0.0" } } } },
+    };
+    h.npmProject({ gh: "5.1.1" }, {}, { gh: { version: "5.1.1", dependencies: { hc: "^2.0.1" } }, hc: { version: "2.0.1" } });
+    const { result, step } = await h.plan();
+    expect(reasonsOf(step("gh"))).toMatch(/NOT CHECKED: what `npm install gh@6\.0\.0 --save-exact` brings in below gh 6\.0\.0 was not read in full/);
+    expect(stepsFixing(result, "npm:gh")).toHaveLength(0);
+  });
 });
