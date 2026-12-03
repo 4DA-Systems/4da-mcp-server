@@ -7,7 +7,7 @@
  */
 
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from "vitest";
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 import { LiveIntelligence } from "../live/index.js";
 import { releaseRequirements, requirementSources, resolveRequirement } from "../live/release-requirements.js";
 import { executeDependencyCheck } from "../tools/dependency-check.js";

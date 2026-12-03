@@ -7,7 +7,7 @@
  */
 import * as path from "node:path";
 import * as os from "node:os";
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 import { describe, expect, it } from "vitest";
 
 import { InstallResolver } from "../tools/knowledge-gap-installs.js";

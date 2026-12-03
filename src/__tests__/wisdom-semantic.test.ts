@@ -9,7 +9,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 import { FourDADatabase } from "../db.js";
 import { executeWhatShouldIKnow } from "../tools/what-should-i-know.js";
 import { executeDecisionMemory } from "../tools/decision-memory.js";

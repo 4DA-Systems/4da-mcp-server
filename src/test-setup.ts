@@ -136,11 +136,10 @@ if (process.env.FOURDA_SQL_CORPUS) {
 
   if (!g.__fourdaCorpusPatched) {
     g.__fourdaCorpusPatched = true;
-    // Both drivers (sqlite-driver.ts): better-sqlite3's Database, and the
-    // node:sqlite adapter the server uses when the runtime has node:sqlite.
-    const BetterSqlite3 = (await import("better-sqlite3")).default;
+    // The node:sqlite adapter (sqlite-driver.ts), the server's one driver. The tests' fixture class
+    // (helpers/sqlite-database.ts) extends it; its calls carry no server frame, so they are not recorded.
     const { NodeSqliteDatabase } = await import("./sqlite-driver.js");
-    for (const Ctor of [BetterSqlite3, NodeSqliteDatabase]) {
+    for (const Ctor of [NodeSqliteDatabase]) {
       const proto = Ctor.prototype as unknown as {
         prepare: (sql: string) => unknown;
         exec: (sql: string) => unknown;

@@ -252,8 +252,8 @@ describe("the other numbers the docs state", () => {
     expect(NODE_SERVER_FLOOR).toBe("2.1.6");
     expect(readme).toContain(`refuses to start when the copy\nit would load is older than ${NODE_SERVER_FLOOR}`);
     expect(next).toContain(`refuses to start when it is below ${NODE_SERVER_FLOOR}`);
-    expect(text("src/node-gate.ts")).toMatch(/export const MIN_NODE_MAJOR = 22;/);
-    expect(readme).toContain("Requires Node.js 22 or later; below it the server stops at once");
+    expect(text("src/node-gate.ts")).toMatch(/export const MIN_NODE = "22\.13\.0";/);
+    expect(readme).toContain("Requires Node.js 22.13 or later; below it the server stops at once");
   });
 
   it("dependency_check's age note starts at 5 minutes, and after_run says to scan again", () => {

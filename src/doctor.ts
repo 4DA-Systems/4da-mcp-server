@@ -3,8 +3,8 @@
  * 4DA MCP Doctor — Installation health checker
  *
  * Validates that the MCP server can run correctly:
- * 1. Node.js version is sufficient
- * 2. A SQLite driver opens a database (node:sqlite, else better-sqlite3)
+ * 1. Node.js version is sufficient (22.13 or newer, node-gate.ts)
+ * 2. node:sqlite opens a database
  * 3. The data folder, the server's own database, the cache and the app's
  *    database, each named by its path with its state (dataFolderChecks)
  * 4. The embedding provider for semantic recall, when one is configured (optional)
@@ -32,6 +32,7 @@ import {
 import { closeServerCacheDb, getServerCacheDb, serverCacheState } from "./live/cache.js";
 import { openDatabase, sqliteDriverStatus } from "./sqlite-driver.js";
 import { checkBuildStaleness } from "./build-staleness.js";
+import { MIN_NODE, nodeTooOldLine } from "./node-gate.js";
 import { configureProxy } from "./proxy.js";
 import { checkLookupReachability } from "./doctor-network.js";
 import { pushAll } from "./array-utils.js";
@@ -243,34 +244,23 @@ export async function runDoctor(): Promise<void> {
 
   const checks: Check[] = [];
 
-  // 1. Node.js version
-  const nodeVersion = process.version;
-  const major = parseInt(nodeVersion.slice(1).split(".")[0], 10);
-  // 22, matching package.json engines: better-sqlite3 >= 12.10 ships no Node 20
-  // prebuild, so a Node 20 install compiles from source and fails without a
-  // C++ toolchain (measured 2026-10-03 on node:20-bookworm-slim and alpine).
-  const nodeRequired = 22;
+  // 1. Node.js version: the floor node-gate.ts enforces (package.json engines). On an older Node.js
+  // the gate has already stopped --doctor with its line; this row is for the record.
+  const tooOld = nodeTooOldLine();
   checks.push({
     name: "Node.js version",
-    status: major >= nodeRequired ? "pass" : "fail",
-    detail: major >= nodeRequired
-      ? `${nodeVersion} (>= ${nodeRequired} required)`
-      : `${nodeVersion} — Node.js ${nodeRequired}+ required`,
+    status: tooOld ? "fail" : "pass",
+    detail: tooOld ?? `${process.version} (${MIN_NODE} or newer required)`,
   });
 
-  // 2. SQLite driver — opening a database, not just importing a package:
-  // better-sqlite3's import succeeds without its compiled module (npm 12
-  // blocking its install script left none, and this check used to say "loaded").
+  // 2. SQLite driver: node:sqlite opening an in-memory database, not just a module that loads.
   const sqlite = sqliteDriverStatus();
-  const passedOver = sqlite.rejected.map((r) => `${r.name} not used: ${r.reason}`).join("; ");
   checks.push({
     name: "SQLite driver",
-    status: sqlite.driver ? "pass" : "fail",
+    status: sqlite.driver ? (sqlite.ignored ? "warn" : "pass") : "fail",
     detail: !sqlite.driver
       ? (sqlite.problem ?? "no SQLite driver")
-      : sqlite.driver.name === "node:sqlite"
-        ? `node:sqlite (built into Node ${process.versions.node}) opened an in-memory database`
-        : `better-sqlite3 opened an in-memory database (${passedOver || "node:sqlite needs Node 22.13+ or 23.4+"})`,
+      : `node:sqlite (built into Node.js ${process.versions.node}) opened an in-memory database${sqlite.ignored ? `. ${sqlite.ignored}` : ""}`,
   });
 
   // 3. The data folder and every database the tools use, by path. Opening them needs a driver.

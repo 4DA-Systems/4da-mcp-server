@@ -14,7 +14,7 @@
  * `critical` (AD-040 rule 2 — the tier comes from the advisory itself).
  */
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 import { FourDADatabase } from "../db.js";
 import { executeKnowledgeGaps } from "../tools/knowledge-gaps.js";
 

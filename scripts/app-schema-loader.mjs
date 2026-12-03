@@ -6,16 +6,16 @@
  * the contract runner (scripts/app-schema-contract.mjs) so both read the file
  * the same way.
  *
- * sqlite-vec's `vec0` module is not available to better-sqlite3, and the
+ * sqlite-vec's `vec0` module is not available to node:sqlite, and the
  * server never queries vector tables, so each vec0 table becomes a plain stub
- * with the same name. FTS5 is compiled into better-sqlite3 and loads as is.
+ * with the same name. FTS5 is compiled into node:sqlite and loads as is.
  */
 
 /** Matches one `CREATE VIRTUAL TABLE ... USING vec0(...);` statement. */
 const VEC0 = /CREATE VIRTUAL TABLE (?:IF NOT EXISTS )?("?)(\w+)\1 USING vec0\([\s\S]*?\);/g;
 
 /**
- * @param {import("better-sqlite3").Database} db an empty database
+ * @param {{ exec(sql: string): unknown }} db an empty database (node:sqlite, or the server's adapter)
  * @param {string} sql the contents of app-schema.sql
  * @returns {{ vecTables: string[], schemaVersion: number | null }}
  */

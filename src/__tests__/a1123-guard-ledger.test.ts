@@ -11,7 +11,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { LEDGER_FILE, LEDGER_MAX_BYTES, LEDGER_PREVIOUS_FILE, ledgerEntries, recordVerdicts, type LedgerEntry } from "../check-ledger.js";

@@ -4,7 +4,7 @@ Thanks for looking. Issues and pull requests are welcome.
 
 ## Setup
 
-Node.js 22 or later and pnpm (the version in `package.json` `packageManager`;
+Node.js 22.13 or later and pnpm (the version in `package.json` `packageManager`;
 `corepack enable` picks it up).
 
 ```bash

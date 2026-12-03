@@ -9,7 +9,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 import { FourDADatabase } from "../db.js";
 
 /** Reads the `is_direct` column the current standalone schema declares, as a stored row is read. */
@@ -138,7 +138,7 @@ describe("FourDADatabase.validateDatabase", () => {
     const { unlinkSync } = await import("fs");
     const { join } = await import("path");
 
-    // Create a real SQLite file via better-sqlite3
+    // Create a real SQLite file (node:sqlite, helpers/sqlite-database.ts)
     const tmpPath = join(tmpdir(), `4da-test-validate-${Date.now()}.db`);
     const tempDb = new Database(tmpPath);
     tempDb.exec("CREATE TABLE test_table (id INTEGER PRIMARY KEY)");

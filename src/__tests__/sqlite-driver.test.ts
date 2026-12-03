@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
- * The SQLite driver (sqlite-driver.ts): node:sqlite and better-sqlite3 must
- * behave the same for everything the server does with a database, and the
- * selection must never leave the server without a working driver when one
- * exists.
+ * The SQLite driver (sqlite-driver.ts): node:sqlite, adapted to the interface
+ * the server's code was written against (better-sqlite3's), for everything the
+ * server does with a database.
  *
  * Origin: npm 12 blocks dependency install scripts, so better-sqlite3's native
  * module was never built and every tool failed (2026-10-03, npm 12.2.0). The
- * server now prefers node:sqlite, which ships inside Node.
+ * server moved to node:sqlite, which ships inside Node; 6.7.0 removed
+ * better-sqlite3 and requires Node.js 22.13 (assessment 2026-12-01, track D).
  */
 import { describe, it, expect, afterEach } from "vitest";
 import * as fs from "node:fs";
@@ -15,7 +15,6 @@ import * as os from "node:os";
 import * as path from "node:path";
 import {
   NodeSqliteDatabase,
-  loadBetterSqlite3,
   loadNodeSqlite,
   resolveSqliteDriver,
   sqliteCodeName,
@@ -34,19 +33,14 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
 
-/** node:sqlite exists from Node 22.13; CI also runs Node 22.12, where only better-sqlite3 does. */
-const [major, minor] = process.versions.node.split(".").map(Number);
-const HAS_NODE_SQLITE = major > 22 || (major === 22 && minor >= 13);
-
 describe("node:sqlite availability", () => {
-  it("matches the documented minimum (22.13.0 on the 22 line)", () => {
-    expect(resolveSqliteDriver(undefined, { FOURDA_SQLITE_DRIVER: "node" }).driver !== null).toBe(HAS_NODE_SQLITE);
+  it("every Node.js this package supports (22.13 and later) has it", () => {
+    expect(resolveSqliteDriver(undefined, {}).driver?.name).toBe("node:sqlite");
   });
 });
 
-const drivers: SqliteDriver[] = (HAS_NODE_SQLITE ? (["node", "better"] as const) : (["better"] as const)).map((force) => {
-  const { driver, problem } = resolveSqliteDriver(undefined, { FOURDA_SQLITE_DRIVER: force });
-  if (!driver) throw new Error(`driver ${force} unavailable in the test environment: ${problem}`);
+const drivers: SqliteDriver[] = [resolveSqliteDriver(undefined, {})].map(({ driver, problem }) => {
+  if (!driver) throw new Error(`node:sqlite unavailable in the test environment: ${problem}`);
   return driver;
 });
 
@@ -226,65 +220,41 @@ describe("sqliteCodeName", () => {
 });
 
 describe("driver selection", () => {
-  const missingBindings = () =>
-    class {
-      constructor() {
-        throw new Error("Could not locate the bindings file. Tried:\n → build/better_sqlite3.node");
-      }
-    } as never;
   const noNodeSqlite = () => {
     throw Object.assign(new Error("No such built-in module: node:sqlite"), { code: "ERR_UNKNOWN_BUILTIN_MODULE" });
   };
 
-  it.runIf(HAS_NODE_SQLITE)("prefers node:sqlite", () => {
-    const r = resolveSqliteDriver({ node: loadNodeSqlite, better: missingBindings }, {});
+  it("uses node:sqlite", () => {
+    const r = resolveSqliteDriver({ node: loadNodeSqlite }, {});
     expect(r.driver?.name).toBe("node:sqlite");
-    expect(r.problem).toBeNull();
-  });
-
-  it.runIf(HAS_NODE_SQLITE)("uses node:sqlite when better-sqlite3's native module was never built (npm 12, scripts blocked)", () => {
-    const r = resolveSqliteDriver({ node: loadNodeSqlite, better: missingBindings }, { FOURDA_SQLITE_DRIVER: "" });
+    expect([r.problem, r.ignored]).toEqual([null, null]);
     const db = r.driver!.open(":memory:");
     expect(db.prepare("SELECT sqlite_version() AS v").get()).toEqual({ v: expect.any(String) });
     db.close();
   });
 
-  it("falls back to better-sqlite3 when the runtime has no node:sqlite", () => {
-    const r = resolveSqliteDriver({ node: noNodeSqlite, better: loadBetterSqlite3 }, {});
-    expect(r.driver?.name).toBe("better-sqlite3");
+  it("a Node.js built without node:sqlite: no driver, the cause, and what to install", () => {
+    const r = resolveSqliteDriver({ node: noNodeSqlite }, {});
+    expect(r.driver).toBeNull();
     expect(r.rejected.map((x) => x.name)).toEqual(["node:sqlite"]);
+    expect(r.problem).toContain("No such built-in module: node:sqlite");
+    expect(r.problem).toContain("Install Node.js from https://nodejs.org");
+    expect(r.problem).not.toMatch(/better-sqlite3|reinstall/);
   });
 
-  it("rejects a better-sqlite3 whose import succeeds but whose native module is missing", () => {
-    const r = resolveSqliteDriver({ node: noNodeSqlite, better: missingBindings }, {});
-    expect(r.driver).toBeNull();
-    // Audit 2026-11-25 (H-5): the remedy for this Node line, in words, once; no npm 12 steps.
-    expect(r.problem).toContain("reinstall @4da/mcp-server with the Node.js that runs it");
-    expect(r.problem).toContain("Could not locate the bindings file");
-    expect(r.problem).not.toContain("npm install-scripts approve better-sqlite3");
-  });
-
-  it("reports better-sqlite3 as not installed when it is absent (an optional dependency)", () => {
-    const absent = () => {
-      throw new Error("Cannot find module 'better-sqlite3'");
-    };
-    const r = resolveSqliteDriver({ node: noNodeSqlite, better: absent }, {});
-    expect(r.driver).toBeNull();
-    expect(r.rejected[1].reason).toMatch(/^not installed/);
-  });
-
-  it.runIf(HAS_NODE_SQLITE)("honours FOURDA_SQLITE_DRIVER and never silently replaces a forced driver", () => {
-    expect(resolveSqliteDriver(undefined, { FOURDA_SQLITE_DRIVER: "better" }).driver?.name).toBe("better-sqlite3");
+  it("FOURDA_SQLITE_DRIVER: none turns SQLite off; node is the default; any other value is not read, and that is said", () => {
     expect(resolveSqliteDriver(undefined, { FOURDA_SQLITE_DRIVER: "node:sqlite" }).driver?.name).toBe("node:sqlite");
-    const forced = resolveSqliteDriver({ node: loadNodeSqlite, better: missingBindings }, { FOURDA_SQLITE_DRIVER: "better" });
-    expect(forced.driver).toBeNull();
-    expect(forced.problem).toContain("FOURDA_SQLITE_DRIVER=better");
+    expect(resolveSqliteDriver(undefined, { FOURDA_SQLITE_DRIVER: "node" }).ignored).toBeNull();
     const none = resolveSqliteDriver(undefined, { FOURDA_SQLITE_DRIVER: "none" });
     expect(none.driver).toBeNull();
     expect(none.problem).toContain("FOURDA_SQLITE_DRIVER=none");
+    // The removed fallback's switch: node:sqlite runs, and --doctor says the setting is not read.
+    const better = resolveSqliteDriver(undefined, { FOURDA_SQLITE_DRIVER: "better" });
+    expect(better.driver?.name).toBe("node:sqlite");
+    expect(better.ignored).toContain("FOURDA_SQLITE_DRIVER=better is not read");
   });
 
-  it.runIf(HAS_NODE_SQLITE)("NodeSqliteDatabase closes idempotently and refuses use after close", () => {
+  it("NodeSqliteDatabase closes idempotently and refuses use after close", () => {
     const db = new NodeSqliteDatabase(loadNodeSqlite(), ":memory:");
     db.close();
     db.close();
