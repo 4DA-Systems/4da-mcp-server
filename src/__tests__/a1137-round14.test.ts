@@ -17,6 +17,7 @@ import { TOOL_REGISTRY } from "../schema-registry.js";
 import { createHarness, type Harness } from "./helpers/a1119-planner-harness.js";
 import { SHAPES } from "./helpers/credential-samples.js";
 import { resultText, serverEntry, stdioSession } from "./helpers/stdio-session.js";
+import { expectUnderScaled } from "./helpers/machine-speed.js";
 
 describe("X1: the output screen, generated from CREDENTIAL_SHAPES", () => {
   it("every alternative of the constant has a sample, and each sample is a match of the constant", () => {
@@ -42,7 +43,7 @@ describe("X1: the output screen, generated from CREDENTIAL_SHAPES", () => {
     const text = "eyJ".repeat(70_000);
     const t0 = process.hrtime.bigint();
     screenText(text);
-    expect(Number(process.hrtime.bigint() - t0) / 1e6).toBeLessThan(3000);
+    expectUnderScaled(Number(process.hrtime.bigint() - t0) / 1e6, 3000, "a1137-round14:45");
   });
   it("the echoed task of what_should_i_know is the exemption; every other field and every error text is screened", () => {
     const tok = SHAPES[0];

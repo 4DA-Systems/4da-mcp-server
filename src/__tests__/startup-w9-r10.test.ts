@@ -16,7 +16,7 @@ import { readPnpmLock } from "../live/js-lockfile-readers.js";
 import { InstanceSet } from "../live/lockfile-types.js";
 
 const here = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1"));
-const indexSource = fs.readFileSync(path.join(here, "..", "index.ts"), "utf8");
+const indexSource = fs.readFileSync(path.join(here, "..", "main.ts"), "utf8");
 
 describe("the first tool call's init yields before it runs", () => {
   it("tools/call awaits prepareDatabase before databaseFor", () => {

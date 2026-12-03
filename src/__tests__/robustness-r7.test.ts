@@ -46,6 +46,7 @@ import { processErrorOutcome } from "../process-guards.js";
 import { setFixPathWarming, verifyFixPaths } from "../tools/upgrade-planner-fixpaths.js";
 import type { FourDADatabase } from "../db.js";
 import { serverEntry } from "./helpers/stdio-session.js";
+import { expectUnderScaled } from "./helpers/machine-speed.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const noDb = null as unknown as FourDADatabase;
@@ -284,7 +285,7 @@ describe("5: lockfile reading is linear", () => {
     const ms = performance.now() - t;
     expect(read.instances.size).toBe(60_000);
     // Quadratic (5d709ff): ~4 s here. Linear: ~0.2 s.
-    expect(ms).toBeLessThan(2_000);
+    expectUnderScaled(ms, 2_000, "robustness-r7:287");
   });
 
   it("bun: trailing commas are dropped in one pass, strings untouched", () => {
@@ -297,7 +298,7 @@ describe("5: lockfile reading is linear", () => {
     const ms = performance.now() - t;
     expect(Object.keys(JSON.parse(out))).toHaveLength(400_000);
     // Character by character (5d709ff): ~2 s for these 20 MB. One pass with slices: ~0.1 s.
-    expect(ms).toBeLessThan(800);
+    expectUnderScaled(ms, 800, "robustness-r7:300");
   });
 
   it("rows the call's budget left unstarted are worked out in the background, so the next call finds them cached", async () => {

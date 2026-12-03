@@ -7,6 +7,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { liveUnsafeDirs } from "../live/shell-safe.js";
+import { expectUnderScaled } from "./helpers/machine-speed.js";
 
 const ROOT = "/work/proj";
 
@@ -45,6 +46,6 @@ describe("liveUnsafeDirs judges each directory once (audit 2026-11-25, F-M1)", (
     const ms = performance.now() - t0;
     expect([...out].sort()).toEqual(["packages/a;b", "tools/$t"]);
     // Judged once per directory: about 50 ms here (2026-11-27); judging each of the 1,000,000 again took 1.6-2.0 s.
-    expect(ms).toBeLessThan(1_000);
+    expectUnderScaled(ms, 1_000, "a1125-w2-perf-unsafe-dirs:48");
   });
 });

@@ -19,6 +19,7 @@ import { runDependencyCheck } from "../tools/dependency-check.js";
 import { screenValue } from "../output-screen.js";
 import { createHarness, type Harness } from "./helpers/a1119-planner-harness.js";
 import { childCpu as childCpuFigures } from "./helpers/child-cpu.js";
+import { expectUnderScaled } from "./helpers/machine-speed.js";
 
 let h: Harness;
 let live: Awaited<ReturnType<Harness["live"]>> | null = null;
@@ -149,14 +150,14 @@ describe("U4: blanks are collapsed; a run of blanks costs nothing", () => {
       for (const n of [3000, 6000, 50_000])
         for (const c of [" ", "\t"]) {
           const task = shape(c.repeat(n));
-          expect(childCpu(JSON.stringify({ task }), h.dir), `${shape(" ").slice(0, 30)} ${n} ${JSON.stringify(c)}`).toBeLessThan(3000);
+          expectUnderScaled(childCpu(JSON.stringify({ task }), h.dir), 3000, `${shape(" ").slice(0, 30)} ${n} ${JSON.stringify(c)}`);
         }
   }, 900_000);
   it.skipIf(!fs.existsSync(dist))("the same in a requirements file on disk", () => {
     for (const n of [3000, 6000, 50_000]) {
       const b = " ".repeat(n);
       h.write("big.txt", `zqx-vuln-py${b}==${b}1.0.0${b};${b}python_version${b}>${b}"3"\na${b}b\n`);
-      expect(childCpu(JSON.stringify({ task: "pip install -r big.txt" }), h.dir), String(n)).toBeLessThan(3000);
+      expectUnderScaled(childCpu(JSON.stringify({ task: "pip install -r big.txt" }), h.dir), 3000, String(n));
     }
   }, 300_000);
 });

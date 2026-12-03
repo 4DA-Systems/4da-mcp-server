@@ -16,6 +16,7 @@ import { RAW_SOURCE } from "../tools/briefing-command-check.js";
 import { serverDataDir } from "../db.js";
 import { LEDGER_FILE } from "../check-ledger.js";
 import { createHarness, fixedIn, adv, type Harness } from "./helpers/a1119-planner-harness.js";
+import { expectUnderScaled } from "./helpers/machine-speed.js";
 
 let h: Harness;
 let live: Awaited<ReturnType<Harness["live"]>> | null = null;
@@ -142,6 +143,6 @@ describe("F5: the source check stays linear", () => {
     const t0 = process.cpuUsage();
     RAW_SOURCE.test("pip install x ".repeat(15_000));
     const used = process.cpuUsage(t0);
-    expect((used.user + used.system) / 1000).toBeLessThan(500);
+    expectUnderScaled((used.user + used.system) / 1000, 500, "a1130-round7c:145");
   });
 });

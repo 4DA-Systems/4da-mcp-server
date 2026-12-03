@@ -22,9 +22,11 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { speedFactor } from "./machine-speed.js";
+
 /** The built briefing module the children import. */
 export const BRIEFING_DIST = path.resolve(__dirname, "..", "..", "..", "dist", "tools", "what-should-i-know.js");
-/** The wall timeout of one child: a backstop, not a measure (the measure is the child's CPU). */
+/** The wall timeout of one child on the reference machine: a backstop, not a measure (the measure is the child's CPU). Scaled by machine-speed.ts. */
 export const CHILD_TIMEOUT_MS = 120_000;
 const FIGURES = /^@@cpu (\[[\d.,e+-]*\])$/m;
 const STAGE = /@@stage (\S+)/g;
@@ -42,7 +44,7 @@ export interface ChildCpuCall {
 }
 
 /** The child's CPU time for each briefing call, in ms. */
-export function childCpu({ input, calls, timeoutMs = CHILD_TIMEOUT_MS }: ChildCpuCall): number[] {
+export function childCpu({ input, calls, timeoutMs = Math.round(CHILD_TIMEOUT_MS * speedFactor()) }: ChildCpuCall): number[] {
   const home = mkdtempSync(path.join(os.tmpdir(), "4da-childcpu-home-"));
   const cwd = mkdtempSync(path.join(os.tmpdir(), "4da-childcpu-cwd-"));
   const script = `
@@ -64,7 +66,15 @@ export function childCpu({ input, calls, timeoutMs = CHILD_TIMEOUT_MS }: ChildCp
     }
     process.stdout.write("@@cpu " + JSON.stringify(figures) + "\\n", () => process.exit(0));`;
   try {
-    return runChildScript(script, { input, timeoutMs, cwd, home });
+    try {
+      return runChildScript(script, { input, timeoutMs, cwd, home });
+    } catch (error) {
+      // A child that printed nothing within the wall timeout, once: on a hosted macOS runner one child in several hundred
+      // stalled past 120 s while its siblings took a second (2026-11 and 2026-12-04, a1135-round12 R2). Run once more; a
+      // briefing that is really slow on this input is slow again and fails (its CPU limit fails it long before).
+      if (!/did not finish in the child/.test(String((error as Error).message))) throw error;
+      return runChildScript(script, { input, timeoutMs, cwd, home });
+    }
   } finally {
     for (const dir of [home, cwd]) {
       try {
