@@ -358,11 +358,12 @@ function specsOf(text: string, name: (n: string) => string = (n) => n): Wanted[]
  * move and the release each is meant to reach (empty when not known).
  */
 export function commandInstalls(run: string, targetsOf: (name: string) => RefreshTarget[]): CommandInstalls | null {
-  const refreshOf = (tool: GateTool, name: string): CommandInstalls | null => {
-    const releases = targetsOf(name).map((t) => ({ name, version: t.to, exact: false, from: t.from }));
+  const refreshOf = (tool: GateTool, names: string): CommandInstalls | null => {
+    const releases = names.split(" ").flatMap((name) => targetsOf(name).map((t) => ({ name, version: t.to, exact: false, from: t.from })));
     return releases.length > 0 ? { tool, form: "refresh", releases } : null;
   };
-  let m = /^pnpm update (?:-r )?(\S+)(?: --depth Infinity)?(?: --no-save)?$/.exec(run);
+  // Several names: a workspace member's own dependency named beside the copy (lane P1, fix-paths.ts pnpmMemberOwners).
+  let m = /^pnpm update (?:-r )?((?:(?!--)\S+)(?: (?!--)\S+)*)(?: --depth Infinity)?(?: --no-save)?$/.exec(run);
   if (m) return refreshOf("pnpm", m[1]);
   m = /^npm update (\S+)$/.exec(run);
   if (m) return refreshOf("npm", m[1]);

@@ -54,6 +54,12 @@ describe("each tool's gate, the command forms it holds, and what it says", () =>
     expect(hold!.text).toMatch(/\. Measured with [^.]*(pnpm|npm|Yarn|uv|Bun) \d/);
   });
 
+  it("a pnpm refresh that names several packages is read for each", () => {
+    write("pnpm-workspace.yaml", "minimumReleaseAge: 10080\n");
+    const hold = commandHold(dir, ".", "pnpm update -r json5 cross-spawn --depth Infinity --no-save", refresh, times, NOW);
+    expect(hold).toMatchObject({ held: true, package: "cross-spawn", version: "7.1.0" });
+  });
+
   it("clears at publish time plus the gate, of the first release that would serve the command", () => {
     write("pnpm-workspace.yaml", "minimumReleaseAge: 10080\n");
     // Target 7.1.0: 7.1.0, 7.1.1 and 7.1.2 serve a refresh; 7.1.0 is the first to clear.
