@@ -26,6 +26,7 @@ import { osvAdvisoryId, quoteThirdParty, thirdPartyTimestamp, thirdPartyUrl, URL
 import { isMalwareRecord } from "./malware.js";
 import { ArchiveError, defaultFetch, displayArchivePath, fetchArchiveBytes, gunzipArchive, readTarTextFiles, stoppedAtLimit, type FetchFn } from "./package-archive.js";
 import { isGuidePath, upgradeSectionsOf } from "./upgrade-guides.js";
+import { isChangelogByContent } from "./raw-retrieval.js";
 import { registryEchoedName, registryVersionText } from "./registry-fields.js";
 import { CHANGELOG_INCOMPLETE_NOTE, CHANGELOG_PARSER_VERSION, findChangelogFile, isChangelogName, parseChangelogWithin, type ChangelogSection, type VersionOrder } from "./changelog.js";
 import { compareVersions, isComparable } from "./version-compare.js";
@@ -111,6 +112,8 @@ export interface ChangelogResult {
   source?: "archive" | "repository-file" | "github-releases" | "github-file";
   /** The page the sections were read from (repository file, releases page, linked file). */
   url?: string;
+  /** The document's text as fetched, when it came from the repository: returned raw when it cannot be split by version. */
+  rawText?: string;
   /** Where the changelog was found when not at the archive root (a documentation folder, per-release notes files). */
   note?: string;
   /** Present when the changelog was not read to its end (changelog.ts parseChangelogWithin). */
@@ -307,6 +310,14 @@ export interface ArchiveDocs {
   vcs: { sha: string; dir: string } | null;
   /** The archive could not be read at all (network): guides and vcs are unknown, not absent. */
   unread?: boolean;
+  /**
+   * Text files at the root or in a docs folder that are changelogs by name or by content (they name
+   * two or more versions of the package: jwx `Changes`, `Changes-v2.md`; H4), whether or not the
+   * parser can split them. resolveChangelog returns the range's raw text of those it cannot split.
+   */
+  documents?: Array<{ path: string; text: string }>;
+  /** PyPI: the import names the archive shows (`*.egg-info/top_level.txt`, else its top-level packages). */
+  pyTopLevel?: string[];
 }
 
 /** Guide text kept per archive, in all (the parsed form is cached for a week). */
@@ -314,7 +325,7 @@ const MAX_GUIDE_TEXT = 2 * 1024 * 1024;
 
 /** Archive docs cache key: carries the guide reader's version as the changelog key carries the parser's. */
 function archiveDocsKey(ecosystem: string, name: string, version: string): string {
-  return `upgrade-impact:archive-docs:g3:${ecosystem}:${name}:${version}`;
+  return `upgrade-impact:archive-docs:g5:${ecosystem}:${name}:${version}`;
 }
 
 /** The documentation-folder pass reads many small files (Django ships one notes file per release). */
@@ -440,6 +451,37 @@ export function simpleTablesAsRows(text: string): string {
   return out.join("\n");
 }
 
+/** Root and docs-folder text files read for changelogs by content (H4: jwx `Changes`, `Changes-v2.md`, `NEWS`). */
+const TEXT_DOC_LIMITS = { files: 80, bytes: 6 * 1024 * 1024 };
+const MAX_DOCUMENT_TEXT = 1536 * 1024;
+const CHANGELOG_LIKE = /^(?:change(?:log|s)?|history|news|release[-_ ]?notes|whats[-_]?new)(?:[-_. ].*)?$/i;
+/** A file named as a changelog in any of the common spellings: `Changes`, `Changes-v2.md`, `NEWS`, `HISTORY.rst`. */
+export function isChangelogLikeName(base: string): boolean {
+  return CHANGELOG_LIKE.test(base) && (!base.includes(".") || /\.(?:md|markdown|rst|txt)$/i.test(base));
+}
+function isTextDoc(rel: string): boolean {
+  const parts = rel.split("/").filter(Boolean);
+  if (parts.length === 0 || parts.length > 2 || (parts.length === 2 && !/^docs?$/i.test(parts[0]))) return false;
+  const base = parts[parts.length - 1];
+  if (/^(?:license|licence|copying|notice|authors|contributors|code_of_conduct|security|makefile|dockerfile)/i.test(base)) return false;
+  return !base.includes(".") || /\.(?:md|markdown|rst|txt)$/i.test(base);
+}
+/** PyPI: `<name>.egg-info/top_level.txt`, and the `__init__.py` of each top-level package. */
+const PY_TOP_LIMITS = { files: 200, bytes: 512 * 1024 };
+function isPyTopFile(rel: string): boolean {
+  return /^(?:[^/]+\.egg-info\/top_level\.txt|(?:src\/)?[A-Za-z_][\w]*\/__init__\.py|[A-Za-z_]\w*\.py)$/.test(rel) && !/^(?:setup|conftest|noxfile|tasks)\.py$/.test(rel);
+}
+function pyTopLevelOf(files: ReadonlyMap<string, string>, zipRoot: string | null): string[] | undefined {
+  const rels = [...files.keys()].map((p) => (zipRoot && p.startsWith(zipRoot) ? p.slice(zipRoot.length) : p.split("/").slice(1).join("/")));
+  const top = [...files].find(([p]) => /\.egg-info\/top_level\.txt$/.test(p));
+  if (top) {
+    const names = top[1].split(/\r?\n/).map((s) => s.trim()).filter((s) => /^[A-Za-z_][\w]*$/.test(s));
+    if (names.length > 0) return names;
+  }
+  const pkgs = rels.map((r) => /^(?:src\/)?([A-Za-z_]\w*)\/__init__\.py$/.exec(r)?.[1] ?? /^([A-Za-z_]\w*)\.py$/.exec(r)?.[1]).filter((s): s is string => Boolean(s) && !(s as string).startsWith("_") && !/^(?:tests?|docs?|examples?|benchmarks?)$/i.test(s as string));
+  return pkgs.length > 0 ? [...new Set(pkgs)] : undefined;
+}
+
 /** The archive's or repository's own README at its root (README.md, README.rst, README). */
 export function isRootReadme(rel: string): boolean {
   return /^readme(?:\.(?:md|markdown|rst|txt))?$/i.test(rel);
@@ -530,8 +572,8 @@ export async function getArchiveDocs(net: UpgradeNet, index: RegistryIndex, vers
   const key = changelogCacheKey(index.ecosystem, index.name, version.version);
   const docsKey = archiveDocsKey(index.ecosystem, index.name, version.version);
   const hit = net.cache?.get<ChangelogResult>(key);
-  const docsHit = net.cache?.get<{ guides: ArchiveDocs["guides"]; vcs: ArchiveDocs["vcs"] }>(docsKey);
-  if (hit && docsHit) return { changelog: hit, guides: docsHit.guides, vcs: docsHit.vcs };
+  const docsHit = net.cache?.get<{ guides: ArchiveDocs["guides"]; vcs: ArchiveDocs["vcs"]; documents?: ArchiveDocs["documents"]; pyTopLevel?: string[] }>(docsKey);
+  if (hit && docsHit) return { changelog: hit, guides: docsHit.guides, vcs: docsHit.vcs, documents: docsHit.documents ?? [], ...(docsHit.pyTopLevel ? { pyTopLevel: docsHit.pyTopLevel } : {}) };
 
   const headers: Record<string, string> = index.ecosystem === "crates.io" ? { "User-Agent": CRATES_USER_AGENT } : {};
   let files: ReadonlyMap<string, string>;
@@ -544,17 +586,23 @@ export async function getArchiveDocs(net: UpgradeNet, index: RegistryIndex, vers
   // `docs/releases/4.0.txt`): read in a pass of their own, with room for many small files.
   const isDeeper = (rel: string) => isDocChangelogPath(rel) || releaseNotesVersion(rel, version.version) !== null;
   let deeper: ReadonlyMap<string, string>;
+  let texts: ReadonlyMap<string, string>;
+  let pyFiles: ReadonlyMap<string, string> = new Map();
   try {
     const bytes = await fetchArchiveBytes(url, net.fetch, headers);
     if (looksLikeZip(bytes)) {
       files = readZipRootTextFiles(bytes, isChangelogName, zipRoot);
       docs = readZipTextFiles(bytes, isDocFile, zipRoot);
       deeper = readZipTextFiles(bytes, isDeeper, zipRoot, DEEPER_LIMITS);
+      texts = readZipTextFiles(bytes, isTextDoc, zipRoot, TEXT_DOC_LIMITS);
+      if (index.ecosystem === "PyPI") pyFiles = readZipTextFiles(bytes, isPyTopFile, zipRoot, PY_TOP_LIMITS);
     } else {
       const tar = gunzipArchive(bytes);
       files = readTarTextFiles(tar, (rel) => !rel.includes("/") && isChangelogName(rel));
       docs = readTarTextFiles(tar, isDocFile);
       deeper = readTarTextFiles(tar, isDeeper, DEEPER_LIMITS);
+      texts = readTarTextFiles(tar, isTextDoc, TEXT_DOC_LIMITS);
+      if (index.ecosystem === "PyPI") pyFiles = readTarTextFiles(tar, isPyTopFile, PY_TOP_LIMITS);
     }
   } catch (err) {
     const result = { found: false, reason: `could not read the ${version.version} archive: ${(err as Error).message}` };
@@ -589,8 +637,23 @@ export async function getArchiveDocs(net: UpgradeNet, index: RegistryIndex, vers
     // The path is shown, so it is held to plain segments as a changelog path is (displayArchivePath).
     guides.push({ path: displayArchivePath(rel), text });
   }
-  net.cache?.set(docsKey, { guides, vcs }, CACHE_SOURCE, CHANGELOG_TTL);
-  if (hit) return { changelog: hit, guides, vcs };
+  // Changelogs by name or by content, kept whole (bounded) for raw retrieval of what cannot be split.
+  const all = index.versions.map((v) => v.version);
+  const documents: NonNullable<ArchiveDocs["documents"]> = [];
+  let docBytes = 0;
+  for (const [archivePath, text] of texts) {
+    const rel = zipRoot && archivePath.startsWith(zipRoot) ? archivePath.slice(zipRoot.length) : archivePath.split("/").slice(1).join("/") || archivePath;
+    const base = rel.split("/").pop() ?? rel;
+    // A README, PKG-INFO or METADATA names versions in install notes and badges: not a changelog by content (ruamel.yaml; H4).
+    if (!CHANGELOG_LIKE.test(base) && (/^(?:readme|pkg-info|metadata|setup\.cfg)/i.test(base) || !isChangelogByContent(text, all))) continue;
+    if (docBytes + text.length > MAX_DOCUMENT_TEXT) continue;
+    docBytes += text.length;
+    documents.push({ path: displayArchivePath(rel), text });
+  }
+  const pyTopLevel = pyTopLevelOf(pyFiles, zipRoot);
+  net.cache?.set(docsKey, { guides, vcs, documents, ...(pyTopLevel ? { pyTopLevel } : {}) }, CACHE_SOURCE, CHANGELOG_TTL);
+  const extra = { documents, ...(pyTopLevel ? { pyTopLevel } : {}) };
+  if (hit) return { changelog: hit, guides, vcs, ...extra };
   const archivePath = findChangelogFile(files.keys());
   const parsed = archivePath ? parseChangelogWithin(files.get(archivePath) ?? "") : { sections: [], complete: true };
   const sections = parsed.sections;
@@ -605,7 +668,17 @@ export async function getArchiveDocs(net: UpgradeNet, index: RegistryIndex, vers
     const fallback = deeperChangelog(deeper, zipRoot, index.ecosystem, file, version.version);
     if (fallback) {
       net.cache?.set(key, fallback.result, CACHE_SOURCE, fallback.complete ? CHANGELOG_TTL : INCOMPLETE_TTL);
-      return { changelog: fallback.result, guides, vcs };
+      return { changelog: fallback.result, guides, vcs, ...extra };
+    }
+  }
+  // A changelog by content or by a looser name (ruamel.yaml `CHANGES`, jwx `Changes-v2.md`; H4): parsed when it can be.
+  if (sections.length === 0) {
+    for (const d of documents) {
+      const p2 = parseChangelogWithin(d.text);
+      if (p2.sections.length < 2) continue;
+      const fromDoc: ChangelogResult = { found: true, file: d.path, sections: p2.sections, source: "archive", ...(p2.complete ? {} : { incomplete: INCOMPLETE_NOTE }) };
+      net.cache?.set(key, fromDoc, CACHE_SOURCE, p2.complete ? CHANGELOG_TTL : INCOMPLETE_TTL);
+      return { changelog: fromDoc, guides, vcs, ...extra };
     }
   }
   // Never "ships no changelog" when one is there below a documentation folder and could not be read as releases.
@@ -625,7 +698,7 @@ export async function getArchiveDocs(net: UpgradeNet, index: RegistryIndex, vers
       : { found: true, file, sections, source: "archive", ...(parsed.complete ? {} : { incomplete: INCOMPLETE_NOTE }) };
   // A cut-off parse depends on how busy the machine was, so it is not remembered for a week.
   net.cache?.set(key, result, CACHE_SOURCE, parsed.complete ? CHANGELOG_TTL : INCOMPLETE_TTL);
-  return { changelog: result, guides, vcs };
+  return { changelog: result, guides, vcs, ...extra };
 }
 
 /** OSV advisory ids affecting one version, or null when OSV could not be reached. */

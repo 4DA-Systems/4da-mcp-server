@@ -29,7 +29,7 @@ import { classifyEntry, classifyHeading, sanitizeEntry, type EntryContext, type 
  * for a week unless this changes: bump it with every change to parseChangelog
  * or changelog-classify.ts that can alter a section or an entry's kind.
  */
-export const CHANGELOG_PARSER_VERSION = 7;
+export const CHANGELOG_PARSER_VERSION = 8;
 
 export interface ChangelogEntry {
   kind: EntryKind;
@@ -54,6 +54,8 @@ export interface ChangelogSection {
   version: string;
   date: string | null;
   entries: ChangelogEntry[];
+  /** Release notes the parser could not split into entries (prose, a code fence), kept raw and bounded (retriever first). */
+  raw_text?: string;
 }
 
 const NAME_STEMS = ["changelog", "changes", "history", "releases", "release-notes", "release_notes", "releasenotes", "news"];
@@ -83,7 +85,8 @@ export function findChangelogFile(paths: Iterable<string>): string | null {
   return best?.path ?? null;
 }
 
-const VERSION = String.raw`\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?`;
+// A PEP 440 pre-release written on the number ("20.0a0", "4.0rc1"; python-telegram-bot, H4) is part of the version.
+const VERSION = String.raw`\d+\.\d+(?:\.\d+)?(?:(?:a|b|rc)\d+|-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?`;
 const ISO_DATE = /\b(\d{4})[-/.](\d{2})[-/.](\d{2})\b/;
 const MONTH_DATE =
   /\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.? \d{1,2}(?:st|nd|rd|th)?,? \d{4}\b|\b\d{1,2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*,? \d{4}\b/i;
@@ -124,6 +127,9 @@ export function parseVersionHeading(raw: string): { version: string; date: strin
     // A reStructuredText link as the title (PyJWT: `` `v2.4.0 <https://github.com/.../compare/2.3.0...2.4.0>`__ ``):
     // its text is the heading; the whole CHANGELOG.rst read as having no versions until this (H3).
     .replace(/`([^`<]+?)\s*<[^<>`]*>`_{1,2}/g, "$1")
+    // "[0.18.0, 2023-10-23]" (ruamel.yaml CHANGES) and "[2.0.0 Rc0]" (diesel): a bracketed version with a date or a spaced pre-release (H4).
+    .replace(/^\[\s*(v?\d+\.\d+(?:\.\d+)?)\s*,\s*([^\]]*)\]/, "$1 ($2)")
+    .replace(/^\[?\s*(v?\d+\.\d+(?:\.\d+)?)\s+(rc|beta|alpha|pre)\.?\s*(\d+)\s*\]?/i, (_m, v: string, tag: string, n: string) => `${v}-${tag.toLowerCase()}.${n}`)
     .replace(/<\/?[A-Za-z][^<>]*>/g, " ")
     .trim()
     .replace(/^\*\*|\*\*$/g, "")
@@ -448,12 +454,22 @@ export function parseChangelogWithin(text: string, budgetMs: number = PARSE_BUDG
     }
     if (LINK_DEF.test(line)) continue;
 
+    // A version alone on its line, in brackets, as a heading (ruamel.yaml CHANGES: "[0.18.6, 2024-02-07]:"; H4).
+    const plain = /^\[\s*v?\d+\.\d+[^\]\n]{0,40}\]:?\s*$/.exec(line);
+    if (plain) {
+      const heading = parseVersionHeading(line.replace(/:\s*$/, "").trim());
+      if (heading) {
+        openSection(state, heading, 2);
+        continue;
+      }
+    }
     const atx = parseAtx(line);
     if (atx) {
       const [level, text] = atx;
       // A bare major as a release heading (glob's changelog: "## 13", "## 12", then "## 11.1"): read as
       // the line's first minor, X.0, as glob writes "## 11.0" (fix round a1201, H3). Level 2 and deeper only.
-      const bare = level >= 2 ? /^v?(\d{1,4})$/.exec(text.trim()) : null;
+      // "## v9 2023-01-30" (go-redis) as well: a bare major with a date after it.
+      const bare = level >= 2 ? /^v?(\d{1,4})(?:\s+\(?\d{4}-\d{2}-\d{2}\)?)?$/.exec(text.trim()) : null;
       const heading = bare ? { version: `${bare[1]}.0`, date: null } : parseVersionHeading(text);
       if (heading) openSection(state, heading, level);
       else subHeading(state, text, level);

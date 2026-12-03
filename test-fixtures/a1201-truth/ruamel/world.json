@@ -1,0 +1,16 @@
+{
+  "id": "ruamel",
+  "ecosystem": "PyPI",
+  "package": "ruamel.yaml",
+  "from": "0.17.40",
+  "to": "0.18.6",
+  "archive": {
+    "CHANGES": "ruamel-CHANGES",
+    "ruamel.yaml.egg-info/top_level.txt": "ruamel-top_level.txt"
+  },
+  "project": {
+    "conf.py": "from ruamel.yaml import YAML\n\nyaml = YAML()\ndata = yaml.load(open('x.yml'))\n"
+  },
+  "repo": null,
+  "trimmed": []
+}

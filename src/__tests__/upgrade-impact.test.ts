@@ -314,7 +314,7 @@ describe("analyzeUpgradeImpact", () => {
     expect(r.advisories_remaining).toEqual(["GHSA-both"]);
     expect(r.release_notes_url).toBe("https://github.com/acme/demo-lib/releases");
     expect(r.summary).toBe(
-      "demo-lib 1.0.0 -> 2.0.0: 1 major version, 3 releases, 3 entries flagged breaking (2 touch your code: Widget, parseConfig); changes the notes do not describe (written as prose this tool does not flag, or made only in code) are not detected, 1 advisory fixed.",
+      "demo-lib 1.0.0 -> 2.0.0: 1 major version, 3 releases, this tool's reading flagged 3 entries as breaking (read the notes: the flags are not the size of the change) (2 touch your code: Widget, parseConfig); changes the notes do not describe (written as prose this tool does not flag, or made only in code) are not detected, 1 advisory fixed.",
     );
   });
 
@@ -331,7 +331,7 @@ describe("analyzeUpgradeImpact", () => {
     const r = await run({ package: "demo-lib" }, fakeNpm({ changelogText: text }));
     expect(r.breaking_changes_count).toBe(1);
     expect(r.counts_note).toMatch(/lower bounds/);
-    expect(r.summary).toMatch(/at least 1 entry flagged breaking/);
+    expect(r.summary).toMatch(/this tool's reading flagged at least 1 entry as breaking/);
   });
 
   it("contacts only the registry and OSV, and reports exactly those hosts", async () => {

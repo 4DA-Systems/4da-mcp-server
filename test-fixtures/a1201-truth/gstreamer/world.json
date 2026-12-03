@@ -1,0 +1,35 @@
+{
+  "id": "gstreamer",
+  "ecosystem": "crates.io",
+  "package": "gstreamer",
+  "from": null,
+  "to": "0.22.2",
+  "installed": [
+    {
+      "name": "gstreamer",
+      "version": "0.21.2",
+      "isDirect": false,
+      "dirs": [
+        "."
+      ]
+    },
+    {
+      "name": "gstreamer",
+      "version": "0.11.0",
+      "isDirect": false,
+      "dirs": [
+        "plugin"
+      ]
+    }
+  ],
+  "archive": {
+    "CHANGELOG.md": "gstreamer-CHANGELOG.md"
+  },
+  "project": {
+    "Cargo.toml": "[workspace]\nmembers = [\"plugin\"]\n\n[workspace.dependencies]\ngst = { package = \"gstreamer\", version = \"0.21\" }\n",
+    "plugin/Cargo.toml": "[package]\nname = \"plugin\"\n\n[dependencies]\ngst = { workspace = true }\n",
+    "plugin/src/lib.rs": "use gst::prelude::*;\npub fn start() { gst::init().unwrap(); }\n"
+  },
+  "repo": null,
+  "trimmed": []
+}

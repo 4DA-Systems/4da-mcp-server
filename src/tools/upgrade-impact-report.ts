@@ -46,6 +46,8 @@ export interface ReportSection {
   version: string;
   date: string | null;
   entries: ReportEntry[];
+  /** The release's notes as written, when they could not be split into entries. */
+  raw_text?: string;
   /** How many plain `change` entries of this release were left out (the concise per-release trim, and the answer's entry cap). */
   omitted_changes?: number;
   /** How many breaking, security or deprecation entries of this release the answer's entry cap left out. */
@@ -216,6 +218,7 @@ export function shapeChangelog(
       version: section.version,
       date: section.date,
       entries: [],
+      ...(section.raw_text ? { raw_text: section.raw_text } : {}),
       ...(opts.prerelease?.(section.version) ? { prerelease: true as const } : {}),
       ...(opts.supplemented?.has(section.version) ? { from_source: "github-releases" as const } : {}),
     };
@@ -376,6 +379,8 @@ export interface SummaryInput {
    * own version list. uuid 3.4.0 -> 8.3.2 crosses 2 (7 and 8: there is no 4, 5 or 6), not 5.
    */
   majorLines?: number;
+  /** Documents returned raw because they could not be split by version ("Changes (package archive)"). */
+  rawDocuments?: string[];
   from: string;
   to: string;
   releases: number;
@@ -429,14 +434,16 @@ export function summarize(input: SummaryInput): string {
   if (input.changelog === "missing" || input.changelog === "no_entries") {
     // Said of the places actually read, and never as "nothing in the archive" beside a guide found there.
     const why = input.searched
-      ? `no changelog for these releases was ${/not read past page/.test(input.searched) ? "read" : "found"} (${input.searched})`
+      ? input.rawDocuments && input.rawDocuments.length > 0
+        ? `no changelog for these releases could be split by version (${input.searched})`
+        : `no changelog for these releases was ${/not read past page/.test(input.searched) ? "read" : "found"} (${input.searched})`
       : guides
         ? "the package archive ships a migration guide but no changelog for these releases"
         : input.changelog === "missing"
           ? "no changelog found in the package archive"
           : "the package's changelog has no entries for these releases";
     // A guide found where no changelog was: the guide is where the breaks are written, and it is named.
-    breaking = guides ? `${why}, so no entries are flagged${readGuides}` : `${why}, so breaking changes are unknown (see release_notes_url${hint})`;
+    breaking = guides ? `${why}, so no entries are flagged${readGuides}` : input.rawDocuments && input.rawDocuments.length > 0 ? `${why}, so no entries are flagged` : `${why}, so breaking changes are unknown (see release_notes_url${hint})`;
   } else {
     // "flagged", not "N breaking changes": the flags come from headings and
     // wording and are neither exhaustive nor always right (_meta.classification).
@@ -444,8 +451,8 @@ export function summarize(input: SummaryInput): string {
     // breaks are in MIGRATION_GUIDE.md (fix round a1201).
     const flagged =
       input.breaking === 0 && majors > 0
-        ? `${atLeast ? "at least the releases read have " : ""}no entry flagged breaking`
-        : `${atLeast}${input.breaking} entr${input.breaking === 1 ? "y" : "ies"} flagged breaking`;
+        ? `this tool's reading flagged no entry as breaking${atLeast ? " in the releases read" : ""}`
+        : `this tool's reading flagged ${atLeast}${input.breaking} entr${input.breaking === 1 ? "y" : "ies"} as breaking (read the notes: the flags are not the size of the change)`;
     if (input.touching > 0) {
       const names = input.touchingSymbols.slice(0, 5).join(", ");
       const verb = input.breaking === 1 ? "it touches" : `${input.touching} touch`;
@@ -457,6 +464,7 @@ export function summarize(input: SummaryInput): string {
     // On a major, the notes are what is read: a change made only in code is not seen (fix round a1201, H3).
     if (majors > 0) breaking += "; changes the notes do not describe (written as prose this tool does not flag, or made only in code) are not detected";
   }
+  if (input.rawDocuments && input.rawDocuments.length > 0) breaking += `; could not be split by version, so returned as raw text in raw_documents: ${input.rawDocuments.join(", ")}`;
   if (input.githubProblem) breaking += `; GitHub could not be read: ${input.githubProblem}`;
   const related = input.related && input.related.length > 0 ? `; ${input.related.join("; ")}` : "";
   const advisories =

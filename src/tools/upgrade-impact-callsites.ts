@@ -192,13 +192,14 @@ export async function scanCallSites(
   const hits: Array<{ path: string; matches: number }> = [];
   // PyPI: the module names the distribution is imported as (upgrade-impact-imports.ts).
   const importNames = opts.importNames ?? [pkg];
-  const needles = ecosystem === "PyPI" ? importNames : [ecosystem === "crates.io" ? pkg.replace(/-/g, "_") : pkg];
+  // crates.io: the names the project's manifests give the crate (`gst = { package = "gstreamer" }`; H4), the crate's own by default.
+  const needles = ecosystem === "PyPI" ? importNames : ecosystem === "crates.io" ? importNames.map((n) => n.replace(/-/g, "_")) : [pkg];
   const scan = (source: string): number => {
     switch (ecosystem) {
       case "npm":
         return scanNpmSource(source, pkg, symbols);
       case "crates.io":
-        return scanRustSource(source, pkg, symbols);
+        return importNames.reduce((n, name) => n + scanRustSource(source, name, symbols), 0);
       case "PyPI":
         return scanPythonSource(source, importNames, symbols);
       case "Go":

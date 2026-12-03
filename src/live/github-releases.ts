@@ -129,11 +129,20 @@ export function releasesToSectionsWithin(releases: GithubRelease[], pkg: string,
     // version heading opens the same version again, and those entries are kept too.
     const parsed = parseChangelogWithin(`# ${version}\n\n${(r.body ?? "").slice(0, MAX_FILE_BYTES)}`, left);
     if (!parsed.complete) return { sections, complete: false };
-    const entries = parsed.sections
+    let entries = parsed.sections
       .filter((s, i) => i === 0 || s.version.replace(/^v/, "") === version.replace(/^v/, ""))
       .flatMap((s) => s.entries)
       .filter((e) => !NOISE.test(e.text) && !(e.under && /^\W*new contributors\W*$/i.test(e.under)));
-    sections.push({ version, date, entries });
+    // A body the parser reads as empty is not an empty release (jwx writes its notes inside a code
+    // fence; H4): the fence is opened and read again, and failing that the body is kept as one raw entry.
+    const body = (r.body ?? "").trim();
+    if (entries.length === 0 && body.replace(/```\w*/g, "").trim().length > 0) {
+      const unfenced = parseChangelogWithin(`# ${version}\n\n${body.replace(/^```\w*\s*$/gm, "").slice(0, MAX_FILE_BYTES)}`, Math.max(1, deadline - Date.now()));
+      entries = unfenced.sections.flatMap((s) => s.entries).filter((e) => !NOISE.test(e.text));
+    }
+    // Still nothing split out: the notes are kept raw on the section (a prose-only release body), never dropped.
+    const raw = entries.length === 0 && body.replace(/```\w*/g, "").trim().length > 0 ? body.replace(/```\w*/g, "").trim().slice(0, 2000) : null;
+    sections.push({ version, date, entries, ...(raw ? { raw_text: raw } : {}) });
   }
   return { sections, complete: true };
 }
@@ -221,6 +230,8 @@ export interface GithubFallbackInput {
   since?: string | null;
   /** The registry versions in (from, to], oldest first: read by tag when the paging stops before them. */
   rangeVersions?: string[];
+  /** Registry versions in (from, to] with their publish times: releases whose tags name no version are matched by date. */
+  registryDates?: Array<[string, string | null]>;
 }
 
 /** Releases read by tag when the page cap stopped the paging before the range (openai: 1.x is on page 5). */
@@ -365,9 +376,31 @@ export async function getGithubChangelog(s: GithubSession, input: GithubFallback
         return [] as GithubRelease[];
       })).filter((r) => !seen.has(r.tag_name));
     }
-    const all = tagged.length > 0 ? [...pages.releases, ...tagged] : pages.releases;
-    const { sections, complete } = releasesToSectionsWithin(all, input.pkg, tagPrefix);
-    const hits = inRangeCount(sections, input.from, input.to, input.order);
+    let all = tagged.length > 0 ? [...pages.releases, ...tagged] : pages.releases;
+    let { sections, complete } = releasesToSectionsWithin(all, input.pkg, tagPrefix);
+    let hits = inRangeCount(sections, input.from, input.to, input.order);
+    // Tags that name no version in the registry's spelling (three.js `r155` for 0.155.0; H4): a release
+    // published within two days of one registry version in the range is read as that version, said so.
+    let byDate: string[] = [];
+    const unmapped = all.filter((r) => typeof r.tag_name === "string" && versionFromTag(r.tag_name, input.pkg, tagPrefix) === null);
+    if (hits === 0 && unmapped.length > 0 && input.registryDates?.length) {
+      const mapped: GithubRelease[] = [];
+      for (const r of unmapped) {
+        const t = releaseTime(r);
+        if (!Number.isFinite(t)) continue;
+        const near = input.registryDates.filter(([, d]) => d && Math.abs(Date.parse(d) - t) <= 2 * 86_400_000);
+        if (near.length !== 1) continue;
+        mapped.push({ ...r, tag_name: near[0][0] });
+        byDate.push(`${r.tag_name} as ${near[0][0]}`);
+      }
+      if (mapped.length > 0) {
+        all = mapped;
+        ({ sections, complete } = releasesToSectionsWithin(mapped, input.pkg, null));
+        hits = inRangeCount(sections, input.from, input.to, input.order);
+      }
+    }
+    if (hits === 0) byDate = [];
+    const tagNames = unmapped.slice(0, 8).map((r) => r.tag_name as string);
     const cut = capped
       ? `release pages not read past page ${MAX_PAGES} (${PER_PAGE} per page), which stopped before the oldest release of this range${tagged.length > 0 ? `; ${tagged.length} release${tagged.length === 1 ? "" : "s"} of the range read by tag` : ""}, so other releases in the range may have notes not read`
       : null;
@@ -376,7 +409,9 @@ export async function getGithubChangelog(s: GithubSession, input: GithubFallback
       ? `the release notes of ${where} could not be read within the time allowed for one changelog`
       : capped
         ? `the releases of ${where} were not read past page ${MAX_PAGES} (${PER_PAGE} per page), which is newer than this range: whether ${where} has release notes for ${input.pkg} between ${input.from} and ${input.to} is not known`
-        : `read ${pages.releases.length} release${pages.releases.length === 1 ? "" : "s"} of ${where} (${pages.pages} page${pages.pages === 1 ? "" : "s"}, to the end of the list or back past this range): none is tagged for ${input.pkg} between ${input.from} and ${input.to}`;
+        : unmapped.length > 0
+          ? `read ${pages.releases.length} release${pages.releases.length === 1 ? "" : "s"} of ${where} (${pages.pages} page${pages.pages === 1 ? "" : "s"}); their tags (${tagNames.join(", ")}${unmapped.length > tagNames.length ? ", ..." : ""}) could not be mapped to versions of ${input.pkg} between ${input.from} and ${input.to}, by name or by publish date`
+          : `read ${pages.releases.length} release${pages.releases.length === 1 ? "" : "s"} of ${where} (${pages.pages} page${pages.pages === 1 ? "" : "s"}, to the end of the list or back past this range): none is tagged for ${input.pkg} between ${input.from} and ${input.to}`;
     const result: ChangelogResult & { pagesCapped?: boolean } =
       hits > 0
         ? {
@@ -387,6 +422,7 @@ export async function getGithubChangelog(s: GithubSession, input: GithubFallback
             url: releasesUrl,
             ...(complete && !cut ? {} : { incomplete: cut ?? CHANGELOG_INCOMPLETE_NOTE }),
             ...(capped ? { pagesCapped: true } : {}),
+            ...(byDate.length > 0 ? { note: `${byDate.length} release${byDate.length === 1 ? "" : "s"} matched to a version by publish date, not by tag (${byDate.slice(0, 5).join("; ")}${byDate.length > 5 ? "; ..." : ""})` } : {}),
           }
         : { found: false, url: releasesUrl, reason: [...reasons, missed].join("; ") };
     const targetFound = sections.some((sec) => input.order(sec.version, input.to) === 0);
