@@ -6,7 +6,7 @@
 
 import { andList } from "../live/held-dependencies.js";
 import type { Verdict } from "./dependency-check-signals.js";
-import type { RangeCheck } from "./dependency-check-versions.js";
+import { compareIn, type RangeCheck } from "./dependency-check-versions.js";
 import type { ListGap, Resolved } from "./dependency-check-items.js";
 
 /**
@@ -90,6 +90,28 @@ export function withAlternatives(reason: string, item: Resolved, verdict: Verdic
     ? ` Pin exactly ${pin}; the range as written resolves to ${item.to} (${verdict}).`
     : "";
   return `${reason} | ${safe}${pinIt}`;
+}
+
+/**
+ * A `wait` on an exact version (a1201, B4): the release to write now instead, by the rule a
+ * constraint's picks follow (the newest safe release on the line past the hold, applyHold), or
+ * that there is none. A young pick (no settled one exists) is not offered as the release to write.
+ */
+export function settledRelease(item: Resolved, rc: RangeCheck): string | null {
+  const newest = rc.newest_safe_in_range;
+  if (newest === null || newest === item.to || (rc.too_new ?? []).includes(newest) || (rc.age_unread ?? []).includes(newest)) return null;
+  return !item.from || compareIn(item.ecosystem, newest, item.from) > 0 ? newest : null;
+}
+
+export function holdLineText(item: Resolved, rc: RangeCheck): string {
+  const where = `on ${item.to}'s line (${rc.range})`;
+  const settled = settledRelease(item, rc);
+  const above = item.from ? ` above ${item.from}` : "";
+  if (settled !== null) {
+    return `Settled release to write instead: ${settled}, the newest ${where} past the 3-day hold with no known advisory (safe.newest), or wait until ${item.to} clears the hold.`;
+  }
+  const keep = item.from ? ` Keep ${item.from} until ${item.to} clears the hold.` : ` Wait until ${item.to} clears the hold.`;
+  return `No release ${where}${above} is past the 3-day hold with no known advisory, so none is named to write instead.${keep}`;
 }
 
 /** The batch query names advisories for releases that the list's own ranges do not show as affected. */

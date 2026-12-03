@@ -7,7 +7,8 @@
  */
 
 import type { AdvisoryFacts, CheckItem } from "./dependency-check-signals.js";
-import { checkRange, compareIn, isPrereleaseIn, lineOf, ownSafeInRange, type RangeCheck } from "./dependency-check-versions.js";
+import { checkRange, compareIn, isPrereleaseIn, lineOf, ownSafeInRange } from "./dependency-check-versions.js";
+import { dateGoPicks, namedPicks, noteUndatedPicks } from "./dependency-check-godates.js";
 import { adviseNoSafeRelease, judgedRangeCandidates as rangeCandidates, minimumsCaveat, offerRequirementCleanOutside } from "./dependency-check-held.js";
 import { lacksProjectPython, pythonRangeFilter } from "./dependency-check-python.js";
 import { installedNotJudged, lookupKey, yieldToEventLoop, type Resolved } from "./dependency-check-items.js";
@@ -26,12 +27,20 @@ export async function findAffectedExact(ctx: PassContext, lookups: Lookups, item
   };
   // An exact `to` an advisory affects (its own, or one it holds), or that does not support the
   // project's Python: the safe releases on its own line.
-  const affectedExact = items.filter(
-    (i) =>
-      !i.unresolved &&
-      !i.rangeCheck &&
-      ((advisoriesFor(i).available && hasRealAdvisory(advisoriesFor(i))) || heldAffected(i) || lacksPython(i)),
-  );
+  // Fix round a1201 (B4): an exact `to` held back for its age gets the same: the newest release on
+  // its line past the hold with no known advisory is what to write instead (the constraint answer's
+  // rule). `holdLine` marks it, so the line is shown only when the verdict is that wait.
+  const heldForAge = (i: Resolved) => {
+    const lookup = indexes.get(lookupKey(i));
+    return lookup?.status === "ok" && advisoriesFor(i).available && !hasRealAdvisory(advisoriesFor(i)) && isYoung(lookup.data.releases[i.to]?.publishedAt, ctx.now);
+  };
+  const affectedExact = items.filter((i) => {
+    if (i.unresolved || i.rangeCheck) return false;
+    if ((advisoriesFor(i).available && hasRealAdvisory(advisoriesFor(i))) || heldAffected(i) || lacksPython(i)) return true;
+    if (!heldForAge(i)) return false;
+    i.holdLine = true;
+    return true;
+  });
   const moreLists = await packageAdvisoryLists(affectedExact.filter((i) => !advisoryLists.has(lookupKey(i))));
   for (const [k, v] of moreLists) advisoryLists.set(k, v);
   return affectedExact;
@@ -67,18 +76,27 @@ export async function checkSameLines(ctx: PassContext, lookups: Lookups, affecte
     const filter = judgeOf(item.ecosystem)?.rangeFilter(item.package) ?? undefined;
     const python = pythonRangeFilter(pythons.of(item), item.ecosystem, index);
     // The safe releases on the line of a stable `to` are stable ones; of a prerelease `to`, prereleases too.
-    item.rangeCheck = checkRange({
-      ecosystem: item.ecosystem,
-      index,
-      range: line,
-      basis: "same_line",
-      advisories,
-      from: item.from,
-      allowPrerelease: isPrereleaseIn(item.ecosystem, item.to),
-      ...(filter ? { held: filter } : {}),
-      ...(python ? { python } : {}),
-      young: (v) => isYoung(index.releases[v]?.publishedAt, now),
-    });
+    const check = () =>
+      checkRange({
+        ecosystem: item.ecosystem,
+        index,
+        range: line,
+        basis: "same_line",
+        advisories,
+        from: item.from,
+        allowPrerelease: isPrereleaseIn(item.ecosystem, item.to),
+        ...(filter ? { held: filter } : {}),
+        ...(python ? { python } : {}),
+        young: (v) => isYoung(index.releases[v]?.publishedAt, now),
+      });
+    if (item.ecosystem !== "Go") {
+      item.rangeCheck = check();
+      continue;
+    }
+    // Go (a1201, B1): the releases the line names are dated first, so each obeys the release-age hold.
+    const { result, undated } = await dateGoPicks(ctx.sources.Go, item.package, index, () => ({ rangeCheck: check() }));
+    noteUndatedPicks(result.rangeCheck, undated);
+    item.rangeCheck = result.rangeCheck;
   }
 }
 
@@ -141,7 +159,3 @@ export async function adviseNpmNoSafeRelease(ctx: PassContext, lookups: Lookups,
   }
 }
 
-/** The releases a range check names (smallest, smallest above `from`, newest, newest outside the range). */
-function namedPicks(rc: RangeCheck): string[] {
-  return [...new Set([rc.smallest_safe_in_range, rc.smallest_safe_upgrade, rc.newest_safe_in_range, rc.newest_safe_outside_range].filter((v): v is string => typeof v === "string"))];
-}

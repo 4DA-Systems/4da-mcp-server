@@ -233,6 +233,11 @@ export interface RangeCheck {
   too_new?: string[];
   too_new_note?: string;
   /**
+   * Go: named releases whose publish date the proxy did not give in this call, so whether they are
+   * inside the release-age hold was not checked (dependency-check-godates.ts); `too_new_note` says so.
+   */
+  age_unread?: string[];
+  /**
    * Releases in range that no advisory affects but the registry withdrew (yanked; npm
    * deprecated with a later clean release on its line), below the smallest safe pick (all of
    * them when none is safe), and why in plain words (FX-H5).

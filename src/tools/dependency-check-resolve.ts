@@ -17,6 +17,7 @@ import { pythonRangeFilter } from "./dependency-check-python.js";
 import { npmPick, type NpmWhy } from "./dependency-check-resolution.js";
 import { installedNotJudged, lookupKey, provisional, yieldToEventLoop, type Requested, type Resolved } from "./dependency-check-items.js";
 import { fetchIndexes, type Lookups, type PassContext } from "./dependency-check-lookups.js";
+import { dateGoPicks, noteUndatedPicks } from "./dependency-check-godates.js";
 
 const DAY_MS = 86_400_000;
 /** Releases below a named safe pick judged per round, and the rounds a call spends on them. */
@@ -62,7 +63,19 @@ export async function redateGoTargets(ctx: PassContext, lookups: Lookups, items:
         : item,
     );
   }
-  return items;
+  // Fix round a1201 (B1): and so do the releases the range names, whose dates the list does not
+  // carry either: each is dated, and the range resolved again, until none named is undated.
+  return Promise.all(
+    items.map(async (item, i) => {
+      const lookup = indexes.get(lookupKey(item));
+      if (item.ecosystem !== "Go" || item.unresolved || item.rangeCheck?.basis !== "requested" || lookup?.status !== "ok") return item;
+      const { result, undated } = await dateGoPicks(sources.Go, item.package, lookup.data, () =>
+        resolveTarget(requested[i], lookup, advisoryLists.get(lookupKey(item)), now, undefined, pythons.of(item)),
+      );
+      if (result.rangeCheck) noteUndatedPicks(result.rangeCheck, undated);
+      return result;
+    }),
+  );
 }
 
 /** What each release brings with it, judged; a constraint is then resolved again among the releases that bring nothing affected. */

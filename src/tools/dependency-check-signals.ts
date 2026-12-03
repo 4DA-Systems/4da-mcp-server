@@ -472,11 +472,13 @@ export function releaseAgeSignal(item: CheckItem, to: ReleaseRecord, advisories:
         `Tell the user this version is ${value.days} day${value.days === 1 ? "" : "s"} old.`,
     };
   }
+  // The time it clears the hold, so a wait says when to ask again (a1201, B4 and N1).
+  const clears = new Date(Date.parse(to.publishedAt) + WAIT_DAYS * DAY_MS).toISOString();
   return {
     id: "release_age",
-    value,
+    value: { ...value, hold_clears_at: clears },
     effect: "wait",
-    evidence: `${ageText}; releases younger than ${WAIT_DAYS} days are held so a compromised publish can be caught and pulled first.`,
+    evidence: `${ageText}; releases younger than ${WAIT_DAYS} days are held so a compromised publish can be caught and pulled first. It clears the hold at ${clears}.`,
   };
 }
 
