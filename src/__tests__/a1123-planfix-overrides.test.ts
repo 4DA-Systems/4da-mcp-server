@@ -87,7 +87,8 @@ describe("what a command can write exactly", () => {
   it("pnpm and Yarn classic keep their scope syntax; Yarn's install follows", () => {
     const root = project({ name: "x" });
     expect(record(root, "pnpm", "child", ["par"])).toEqual(['npm pkg set "pnpm.overrides.par>child=1.0.2"', "pnpm install"]);
-    expect(record(root, "yarn", "child", ["par"])).toEqual(['npm pkg set "resolutions.par/child=1.0.2"', "yarn install"]);
+    // Yarn classic: one step with its install (a1201 p1 round 2: a `yarn upgrade` placed between them failed).
+    expect(record(root, "yarn", "child", ["par"])).toEqual(['npm pkg set "resolutions.par/child=1.0.2" && yarn install']);
     expect(record(root, "yarn-berry", "child")).toEqual(['npm pkg set "resolutions.child=1.0.2"', "yarn install"]);
   });
 

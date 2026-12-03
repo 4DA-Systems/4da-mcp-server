@@ -92,6 +92,10 @@ function commandsFor(format: LockfileFormat, root: string, dir: string, name: st
   }
   // pnpm 10 reads overrides from pnpm-workspace.yaml first: there the snippet is a hand edit.
   if (format === "pnpm" && fs.existsSync(path.join(abs, "pnpm-workspace.yaml")) && /^overrides:/m.test(fs.readFileSync(path.join(abs, "pnpm-workspace.yaml"), "utf-8"))) return null;
+  // Yarn classic: the resolution and its install are one step. Written apart, a `yarn upgrade` of
+  // another row that run_order placed between them failed with "Outdated lockfile. Please run `yarn
+  // install`" (hyper v3.4.1 app/, blind set re-run 2026-12-04, lane p1 round 2).
+  if (format === "yarn") return [{ dir, command: `${paths.map((keys) => `npm pkg set "${keys.join(".")}=${target}"`).join(" && ")} && yarn install` }];
   const install = format === "package-lock" ? "npm install" : format === "pnpm" ? "pnpm install" : format === "bun" ? "bun install" : "yarn install";
   return [...paths.map((keys) => ({ dir, command: `npm pkg set "${keys.join(".")}=${target}"` })), { dir, command: install }];
 }

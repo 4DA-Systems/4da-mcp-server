@@ -60,8 +60,11 @@ describe("hyper: Yarn classic keeps the entry another range keys", () => {
     expect(row.commands).toEqual(expect.arrayContaining([{ dir: ".", run: "yarn upgrade lodash@4.18.1" }]));
     expect(reasonsOf(row)).toContain('helper 1.0.0 ("^4.17.21") also holds lodash 4.17.21: Yarn classic keeps that locked copy when only the declared entry moves');
     // Every copy is on the 4.x line at or below the fix: an exact resolution moves the other entry, in run_order.
-    expect(row.commands).toEqual(expect.arrayContaining([{ dir: ".", run: 'npm pkg set "resolutions.lodash=4.18.1"' }]));
-    expect(stepsFixing(result, "npm:lodash").map((s) => s.run)).toEqual(expect.arrayContaining(['npm pkg set "resolutions.lodash=4.18.1"', "yarn upgrade lodash@4.18.1"]));
+    expect(row.commands).toEqual(expect.arrayContaining([{ dir: ".", run: 'npm pkg set "resolutions.lodash=4.18.1" && yarn install' }]));
+    expect(stepsFixing(result, "npm:lodash").map((s) => s.run)).toEqual(expect.arrayContaining(['npm pkg set "resolutions.lodash=4.18.1" && yarn install', "yarn upgrade lodash@4.18.1"]));
+    // The resolution and its install are one step: a `yarn upgrade` between them fails ("Outdated lockfile").
+    const steps = result.run_order as Array<{ run: string; changes?: string[] }>;
+    expect(steps.find((s) => s.run.startsWith("npm pkg set"))?.changes).toEqual(["package.json", "yarn.lock"]);
   });
 
   it("is a hand edit, not counted as fixed and not 'upgradable directly', where no resolution can be written", async () => {

@@ -194,8 +194,26 @@ export function jsStepProtocol(root: string, dir: string, run: string): StepProt
   const lock = lockOf();
   const where = isShellSafeDir(manifest) ? manifest : "the package.json of this step's directory";
 
+  // An override or resolution chained to its install (Yarn classic resolutions; a pnpm override of
+  // one copy): the manifest entries, then the lockfile of the tool that installs.
+  const chained = /^npm pkg set "[^"=]+=[^"]*"(?: && npm pkg set "[^"=]+=[^"]*")* && (npm|pnpm|yarn|bun) install$/.exec(run);
+  if (chained) {
+    const files = LOCKS[chained[1]];
+    let chainLock = joinRel(dir, files[0]);
+    for (const d of upTo(root, path.resolve(root, dir))) {
+      const f = files.find((x) => fs.existsSync(path.join(d, x)));
+      if (f) {
+        chainLock = rel(root, path.join(d, f));
+        break;
+      }
+    }
+    return {
+      changes: [manifest, chainLock],
+      if_it_fails: `npm pkg set writes ${where} at once: if this step fails, remove the entries it added from ${where} again (they were not there when the plan was made), and put ${chainLock} back as it was`,
+    };
+  }
   // An override or resolution: the plan writes one only where the key is absent.
-  const pkgSet = /^npm pkg set "([^"=]+)=[^"]*"$/.exec(run);
+  const pkgSet =/^npm pkg set "([^"=]+)=[^"]*"$/.exec(run);
   if (pkgSet) {
     const key = pkgSet[1];
     const plainKey = /^[A-Za-z0-9@/._>*-]{1,256}$/.test(key);

@@ -44,7 +44,8 @@ interface Row {
   parentUpgrades?: Array<{ levers: Array<{ name: string; version: string }> }>;
 }
 
-const UNSCOPED = /^npm pkg set "(?:resolutions|overrides|pnpm\.overrides)\.([^"=]+)=([^"]+)"$/;
+// Written alone, or chained to its install (a Yarn classic resolution is one step with its `yarn install`).
+const UNSCOPED = /^npm pkg set "(?:resolutions|overrides|pnpm\.overrides)\.([^"=]+)=([^"]+)"(?: && (?:npm|pnpm|yarn|bun) install)?$/;
 const SET = /^(?:npm install|pnpm up|pnpm add(?: -[DO])?|yarn (?:upgrade|up|add)|yarn workspace \S+ add) "?((?:@[^/\s"@]+\/)?[^@\s"]+)@[=^~]?([^"\s]+)"?/;
 
 const lineOf = (v: string) => {
