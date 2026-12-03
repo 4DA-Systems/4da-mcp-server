@@ -337,16 +337,116 @@ export function isDocChangelogPath(rel: string): boolean {
  * before it are read (the folder can hold hundreds). Null otherwise.
  */
 export function releaseNotesVersion(rel: string, target: string): string | null {
+  const v = anyReleaseNotesVersion(rel);
+  if (!v) return null;
+  const t = /^v?(\d+)/.exec(target);
+  const major = Number(v.split(".")[0]);
+  if (!t || major > Number(t[1]) || major < Number(t[1]) - 2) return null;
+  return v;
+}
+
+/**
+ * Per-release notes files as one changelog, newest first: each file is that release's section, its
+ * own titles read as sub-headings (Django `docs/releases/4.0.txt`, Pillow `docs/releasenotes/10.0.0.rst`).
+ */
+export function releaseNotesSections(notes: Array<{ text: string; version: string }>, ecosystem: UpgradeEcosystem): { sections: ChangelogSection[]; complete: boolean } {
+  const order = versionOrder(ecosystem);
+  const sections: ChangelogSection[] = [];
+  const deadline = Date.now() + 3000;
+  let complete = true;
+  for (const n of notes) {
+    if (Date.now() > deadline) {
+      complete = false;
+      break;
+    }
+    const parsed = parseChangelogWithin(`# ${n.version}\n\n${notesAsSubheadings(n.text)}`);
+    sections.push({ version: n.version, date: null, entries: parsed.sections.flatMap((s) => s.entries) });
+  }
+  sections.sort((a, b) => order(b.version, a.version) ?? 0);
+  return { sections, complete };
+}
+
+/**
+ * One release's notes file with its reStructuredText titles as Markdown sub-headings (`##` and deeper,
+ * in the order the adornments first appear), and its own title (the version, "Django 4.0 release
+ * notes") dropped: a title that names a version would otherwise open a section of its own and leave
+ * the changes under "Backwards Incompatible Changes" outside any release (Pillow 10.0.0.rst).
+ */
+export function notesAsSubheadings(text: string): string {
+  const lines = simpleTablesAsRows(text.replace(/\r\n?/g, "\n")).split("\n");
+  const ADORN = /^([=\-~^"'`#*+:._])\1{2,}\s*$/;
+  const levels: string[] = [];
+  const out: string[] = [];
+  let titled = false;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const over = ADORN.test(line) && i + 2 < lines.length && lines[i + 1].trim() !== "" && ADORN.test(lines[i + 2]) && lines[i + 2].trim()[0] === line.trim()[0];
+    const under = !ADORN.test(line) && line.trim() !== "" && i + 1 < lines.length && ADORN.test(lines[i + 1]) && lines[i + 1].trim().length >= Math.min(3, line.trim().length);
+    if (!over && !under) {
+      out.push(line);
+      continue;
+    }
+    const title = over ? lines[i + 1].trim() : line.trim();
+    const key = `${over ? "o" : "u"}${(over ? line : lines[i + 1]).trim()[0]}`;
+    if (!levels.includes(key)) levels.push(key);
+    i += over ? 2 : 1;
+    // The file's own title: the first heading when it names the version or says "release notes".
+    if (!titled && (/^v?\d+(?:\.\d+)+\b/.test(title) || /release notes|what.?s new/i.test(title))) {
+      titled = true;
+      continue;
+    }
+    titled = true;
+    out.push(`${"#".repeat(Math.min(6, levels.indexOf(key) + 2))} ${title}`);
+  }
+  return out.join("\n");
+}
+
+/**
+ * reStructuredText simple tables as one bullet per row, each cell labelled with its column heading:
+ * Pillow 10.0.0's "Removed | Use instead" table becomes "- Removed: ``ImageDraw.textsize()``; Use
+ * instead: ...", so a removal listed only in a table reads as one (it read as one run-on paragraph).
+ */
+export function simpleTablesAsRows(text: string): string {
+  const lines = text.split("\n");
+  const BORDER = /^\s*=+(?:\s+=+)+\s*$/;
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!BORDER.test(lines[i])) {
+      out.push(lines[i]);
+      continue;
+    }
+    // Column spans from the border; the header runs to the second border, the rows to the third.
+    const spans: Array<[number, number]> = [];
+    for (const m of lines[i].matchAll(/=+/g)) spans.push([m.index ?? 0, (m.index ?? 0) + m[0].length]);
+    const second = lines.findIndex((l, n) => n > i && BORDER.test(l));
+    const third = second > 0 ? lines.findIndex((l, n) => n > second && BORDER.test(l)) : -1;
+    if (second < 0) {
+      out.push(lines[i]);
+      continue;
+    }
+    const cells = (line: string) =>
+      spans.map(([a], k) => line.slice(a, k === spans.length - 1 ? undefined : spans[k + 1][0]).trim());
+    const hasHeader = third > 0;
+    const header = hasHeader ? cells(lines.slice(i + 1, second).join(" ")) : null;
+    const rows = lines.slice(hasHeader ? second + 1 : i + 1, hasHeader ? third : second).filter((l) => l.trim() !== "");
+    out.push("");
+    for (const row of rows) {
+      const c = cells(row);
+      out.push(`- ${c.map((v, k) => (header?.[k] ? `${header[k]}: ${v}` : v)).filter((v) => v.replace(/^[^:]*:\s*$/, "") !== "").join("; ")}`);
+    }
+    out.push("");
+    i = hasHeader ? third : second;
+  }
+  return out.join("\n");
+}
+
+/** A per-release notes file of any version (`docs/releasenotes/10.0.0.rst`): its version, else null. */
+export function anyReleaseNotesVersion(rel: string): string | null {
   const parts = rel.split("/").filter(Boolean);
   if (parts.length < 2 || parts.length > 5 || !NOTES_DIR.test(parts[parts.length - 2])) return null;
   const base = parts[parts.length - 1];
-  if (!NOTES_EXT.test(base)) return null;
-  const m = /^v?(\d+(?:\.\d+){1,3})$/i.exec(base.replace(NOTES_EXT, ""));
-  if (!m) return null;
-  const t = /^v?(\d+)/.exec(target);
-  const major = Number(m[1].split(".")[0]);
-  if (!t || major > Number(t[1]) || major < Number(t[1]) - 2) return null;
-  return m[1];
+  const m = NOTES_EXT.test(base) ? /^v?(\d+(?:\.\d+){1,3})$/i.exec(base.replace(NOTES_EXT, "")) : null;
+  return m ? m[1] : null;
 }
 
 /** The changelog the documentation-folder pass found: a changelog file, else the per-release notes as one changelog. */
@@ -369,20 +469,7 @@ function deeperChangelog(
   }
   const notes = entries.map((e) => ({ ...e, version: releaseNotesVersion(e.rel, target) })).filter((e): e is { rel: string; text: string; version: string } => e.version !== null);
   if (notes.length === 0) return null;
-  const order = versionOrder(ecosystem);
-  const sections: ChangelogSection[] = [];
-  const deadline = Date.now() + 3000;
-  let complete = true;
-  for (const n of notes) {
-    if (Date.now() > deadline) {
-      complete = false;
-      break;
-    }
-    // One release per file: a synthetic heading opens it, and the file's own titles read as its sub-headings.
-    const parsed = parseChangelogWithin(`# ${n.version}\n\n${n.text}`);
-    sections.push({ version: n.version, date: null, entries: parsed.sections.flatMap((s) => s.entries) });
-  }
-  sections.sort((a, b) => order(b.version, a.version) ?? 0);
+  const { sections, complete } = releaseNotesSections(notes, ecosystem);
   const dir = displayArchivePath(notes[0].rel.split("/").slice(0, -1).join("/"));
   const file = `${dir}/ (one notes file per release)`;
   return {

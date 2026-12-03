@@ -67,7 +67,7 @@ export async function resolveRelated(args: {
       const stable = inRange.filter((v) => !isPrerelease(v.version, ecosystem));
       const span = parseSpan(semverish(r.from, ecosystem), semverish(r.to, ecosystem));
       const since = inRange.map((v) => v.published).filter((p): p is string => Boolean(p)).sort()[0] ?? null;
-      const resolved = await resolveChangelog({ net, index: r.index, target, from: r.from, to: r.to, firstInRange: stable[0]?.version ?? r.to, order, github: args.github, repository: r.repository, since, span });
+      const resolved = await resolveChangelog({ net, index: r.index, target, from: r.from, to: r.to, firstInRange: stable[0]?.version ?? r.to, order, github: args.github, repository: r.repository, since, rangeVersions: stable.map((v) => v.version), span });
       return { r, resolved, span };
     }),
   );

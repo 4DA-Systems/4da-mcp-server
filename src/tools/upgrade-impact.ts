@@ -30,13 +30,14 @@
  */
 
 import { checkGoModulePath, goPathNotCheckedText } from "../live/go-path.js";
+import * as fs from "node:fs";
 import * as path from "node:path";
 import type { FourDADatabase } from "../db.js";
 import type { LiveIntelligence } from "../live/index.js";
 import { LiveCache } from "../live/cache.js";
 import { createGithubSession, GITHUB_ALLOWANCE_MS } from "../live/github-client.js";
 import { parseSpan } from "../live/upgrade-guides.js";
-import { npmTargetFacts, type TargetFacts } from "../live/upgrade-related.js";
+import { findLeftBehind, npmTargetFacts, type TargetFacts } from "../live/upgrade-related.js";
 import {
   createUpgradeNet,
   getOsvAdvisories,
@@ -56,6 +57,8 @@ import {
 import { getOsvRecordFacts } from "../live/upgrade-sources.js";
 import { notPublishedText, targetFactsText } from "./upgrade-impact-refusals.js";
 import { unquotePackageName } from "./package-name.js";
+import { parseGoMod } from "../live/lockfile-parsers-pygo.js";
+import { MAX_PAGES as RELEASE_PAGES } from "../live/github-releases.js";
 import { enrichGoVersions, goBasePath, goMajorPath, goPathMajor, goTagPrefix, goVersionMajor, type GoInfo } from "../live/upgrade-go.js";
 import { matchSymbols, scanCallSites, type CallSiteReport } from "./upgrade-impact-callsites.js";
 import { crossedMajorStarts, resolveChangelog, type SourceRecord } from "./upgrade-impact-changelog.js";
@@ -312,6 +315,10 @@ interface GoModules {
   fromModule: string;
   /** The module the target version lives in: a different path across a major. */
   targetModule: string;
+  /** Copies of the same module base in other go.mod files, never the from-version. */
+  otherModules?: Array<{ module: string; version: string; go_mod: string; requirement: string }>;
+  /** Said when the module the code imports is not the path the caller named. */
+  choiceNote?: string;
 }
 
 /**
@@ -319,17 +326,47 @@ interface GoModules {
  * is the one named, or an installed module with the same base path; the target
  * lives at the path for the requested major.
  */
-function goModules(pkg: string, installed: InstalledDep[], toVersion: string | undefined): GoModules {
+export function goModules(pkg: string, installed: InstalledDep[], toVersion: string | undefined, root: string | null = null): GoModules {
   const sameBase = lockedRows(installed).filter((d) => d.ecosystem === "Go" && d.version && goBasePath(d.name) === goBasePath(pkg));
-  const fromModule = sameBase.some((d) => d.name === pkg) || sameBase.length === 0
-    ? pkg
-    : [...sameBase].sort((a, b) => (goPathMajor(a.name) ?? 1) - (goPathMajor(b.name) ?? 1))[0].name;
+  // The copy that answers the question is the one the importing code's own module requires: a direct
+  // (not `// indirect`) requirement, the project's root module first. A nested module's copy (prow's
+  // `hack/tools/go.mod` requiring golang-lru/v2 indirectly, while the root module imports v1) is
+  // another copy in another module, said by file, never the from-version (fix round a1201, H2).
+  const placed = sameBase.flatMap((d) => (d.sourceDirs?.length ? d.sourceDirs : [null]).map((dir) => ({ d, dir, how: goRequirementKind(dir, d.name) })));
+  const rank = (x: (typeof placed)[number]) =>
+    (x.how === "direct" ? 4 : x.how === "indirect" ? 0 : 2) + (root && x.dir && path.resolve(x.dir) === path.resolve(root) ? 1 : 0);
+  const best = [...placed].sort((a, b) => rank(b) - rank(a) || Number(b.d.name === pkg) - Number(a.d.name === pkg) || (goPathMajor(a.d.name) ?? 1) - (goPathMajor(b.d.name) ?? 1))[0];
+  const fromModule = best ? best.d.name : pkg;
+  const rel = (dir: string | null) => (dir && root ? path.relative(root, dir).replace(/\\/g, "/") || "." : dir ?? "?");
+  const others = placed
+    .filter((x) => x.d.name !== fromModule)
+    .map((x) => ({ module: x.d.name, version: x.d.version as string, go_mod: `${rel(x.dir) === "." ? "" : `${rel(x.dir)}/`}go.mod`, requirement: x.how ?? "unknown" }));
+  const fromFile = best ? `${rel(best.dir) === "." ? "" : `${rel(best.dir)}/`}go.mod` : null;
+  // Said only when the named path is itself a copy elsewhere (prow: golang-lru/v2 in hack/tools/go.mod).
+  const named = others.filter((o) => o.module === pkg);
+  const note =
+    fromModule !== pkg && best && named.length > 0
+      ? `This project's code imports ${fromModule} (${best.d.version}, required${best.how === "direct" ? " directly" : ""} by ${fromFile}); ${pkg} is only ${named.map((o) => `${o.requirement === "indirect" ? "an indirect requirement" : "a requirement"} of ${o.go_mod} (${o.version})`).join(", ")}. This answers the upgrade from ${fromModule} ${best.d.version} to ${pkg}.`
+      : null;
+  const extra = { ...(others.length > 0 ? { otherModules: others } : {}), ...(note ? { choiceNote: note } : {}) };
   const wanted = toVersion?.trim();
-  const major = wanted ? goVersionMajor(wanted.replace(/^v?/, "v")) : null;
-  if (major === null || /\+incompatible$/.test(wanted ?? "")) return { fromModule, targetModule: fromModule };
+  const major = wanted ? goVersionMajor(wanted.replace(/^v?/, "v")) : (goPathMajor(pkg) ?? null);
+  if (major === null || /\+incompatible$/.test(wanted ?? "")) return { fromModule, targetModule: fromModule, ...extra };
   const pathMajor = goPathMajor(fromModule) ?? 1;
   const targetModule = major === pathMajor || (major <= 1 && pathMajor <= 1) ? fromModule : goMajorPath(fromModule, major);
-  return { fromModule, targetModule };
+  return { fromModule, targetModule, ...extra };
+}
+
+/** How the go.mod in `dir` requires `module`: "direct", "indirect" (`// indirect`), or null when unread. */
+function goRequirementKind(dir: string | null, module: string): "direct" | "indirect" | null {
+  if (!dir) return null;
+  try {
+    const mod = parseGoMod(fs.readFileSync(path.join(dir, "go.mod"), "utf8"));
+    const req = mod.rawRequires.find((r) => r.module === module);
+    return req ? (req.indirect ? "indirect" : "direct") : null;
+  } catch {
+    return null;
+  }
 }
 
 function importNameNote(py: PythonImportNames, dist: string): string {
@@ -363,7 +400,7 @@ export async function analyzeUpgradeImpact(
     if (!g.ok) return { error: goPathNotCheckedText(pkg, g), not_checked: "module_path", ...(g.canonical ? { canonical_module_path: g.canonical } : {}) };
   }
   const order = versionOrder(eco);
-  const go = eco === "Go" ? goModules(pkg, ctx.installed, params.to_version) : null;
+  const go = eco === "Go" ? goModules(pkg, ctx.installed, params.to_version, ctx.projectRoot) : null;
   const fromName = go?.fromModule ?? pkg;
   const targetName = go?.targetModule ?? pkg;
 
@@ -484,6 +521,7 @@ export async function analyzeUpgradeImpact(
       tagPrefix: go ? goTagPrefix(targetName, to, origin) : null,
       ...(go ? { sha: goSha, dir: goDir } : { facts: () => npmFacts().then((f) => (f ? { sha: f.gitHead, dir: f.directory } : null)) }),
       since,
+      rangeVersions: between.map((v) => v.version),
       span,
     }),
     getOsvAdvisories(ctx.net, eco, fromIndex?.name ?? index.name, from),
@@ -496,6 +534,8 @@ export async function analyzeUpgradeImpact(
       ? resolveRelated({ net: ctx.net, ecosystem: eco, pkg: index.name, to, repository, installed: lockedRows(ctx.installed), github, npmFacts }).catch(() => null)
       : Promise.resolve(null),
   ]);
+  // A same-repository package the project itself depends on that has no release on the target's line.
+  const leftBehind = span ? await findLeftBehind({ net: ctx.net, ecosystem: eco, pkg: index.name, repository, to, installed: lockedRows(ctx.installed) }).catch(() => []) : [];
   const { changelog, range } = resolved;
   // The release named clean in its place is asked of OSV.dev by itself too: the planner's search
   // judged it from the package's advisory list, and a name this tool gives is one an agent writes.
@@ -525,7 +565,7 @@ export async function analyzeUpgradeImpact(
   const symbolsAll = yourCode.allSymbols ?? yourCode.symbols_used;
   // Guides, related packages and (on a major) changelog entries are matched against what this project uses:
   // its imports, and the member names its importing files call.
-  const removedAt = range.sections.filter((s) => s.entries.some((e) => REMOVES_DEPRECATED.test(e.text))).map((s) => s.version);
+  const removedAt = range.sections.filter((s) => s.entries.some((e) => removesUnnamedDeprecations(e.text))).map((s) => s.version);
   const wantsNames = span !== null || removedAt.length > 0;
   const projectNames = wantsNames ? await projectNamesUsed(ctx.projectRoot, yourCode.files) : new Set<string>();
   const shaped = shapeChangelog(range.sections, symbolsAll, format, features, {
@@ -569,9 +609,11 @@ export async function analyzeUpgradeImpact(
             from: fromName,
             to: targetName,
             note: `Go major versions 2 and up are separate modules: every import of ${fromName} must change to ${targetName} (go get ${targetName}@${to}). Both majors can be built side by side while migrating.`,
+            ...(go?.choiceNote ? { which_module: go.choiceNote } : {}),
           },
         }
       : {}),
+    ...(go?.otherModules ? { other_module_copies: go.otherModules, other_module_copies_note: "Copies of the same module in other go.mod files of this repository (another module each): not the from-version." } : {}),
     ...(copies
       ? {
           installed_copies: copies,
@@ -611,6 +653,13 @@ export async function analyzeUpgradeImpact(
     changelog_sources: resolved.sources,
     ...(resolved.github_fallback ? { github_fallback: resolved.github_fallback } : {}),
     ...(guides.length > 0 ? { migration_guides: guides } : {}),
+    ...(resolved.pointsElsewhere ? { notes_point_elsewhere: resolved.pointsElsewhere } : {}),
+    ...(leftBehind.length > 0
+      ? {
+          same_repository_left_behind: leftBehind.map((l) => ({ package: l.name, installed: l.installed, newest_release: l.newest })),
+          same_repository_left_behind_note: `${leftBehind.map((l) => l.name).join(", ")} ${leftBehind.length === 1 ? "is" : "are"} published from the same repository as ${index.name}, and this project depends on ${leftBehind.length === 1 ? "it" : "them"} directly, but ${leftBehind.length === 1 ? "it has" : "they have"} no ${lineLabel(to)} release (newest: ${leftBehind.map((l) => `${l.name} ${l.newest}`).join(", ")}). Moving ${index.name} to ${to} leaves ${leftBehind.length === 1 ? "it" : "them"} behind: what ${leftBehind.length === 1 ? "it provided" : "they provided"} has likely moved into ${index.name} or been removed with this major. Look for ${leftBehind.length === 1 ? "its" : "their"} names in the changelog and guides.`,
+        }
+      : {}),
     ...(related && related.related.length > 0 ? { related_packages: related.related } : {}),
     ...(related?.note ? { related_packages_note: related.note } : {}),
     ...(earlier ? { deprecations_removed: earlier } : {}),
@@ -667,7 +716,7 @@ export async function analyzeUpgradeImpact(
         const touching = g.sections.filter((x) => x.touches_your_code).length;
         return `${g.path} (${g.source === "archive" ? "package archive" : "repository"}${g.kind === "general" ? ", general upgrade advice, not about these versions" : ""}${touching > 0 ? `, ${touching} section${touching === 1 ? "" : "s"} name${touching === 1 ? "s" : ""} what your code uses` : ""})`;
       }),
-      related: [...(earlier ? [`${earlier.entries.length} deprecation${earlier.entries.length === 1 ? "" : "s"} announced before ${from} that your code uses ${earlier.entries.length === 1 ? "is" : "are"} removed in ${removedAt[removedAt.length - 1]} ("previously deprecated code" removed): see deprecations_removed`] : []), ...(related?.clauses ?? [])],
+      related: [...(go?.choiceNote ? [`the from-version is the copy the code imports (${fromName}); ${pkg} ${go.otherModules?.filter((o) => o.module === pkg).map((o) => `${o.version} is only ${o.requirement === "indirect" ? "an indirect requirement" : "a requirement"} of ${o.go_mod}`).join(", ")}: see module_path_change.which_module`] : []), ...(resolved.pointsElsewhere ? [resolved.pointsElsewhere] : []), ...(leftBehind.length > 0 ? [`${leftBehind.map((l) => l.name).join(", ")} (same repository, a direct dependency) ${leftBehind.length === 1 ? "has" : "have"} no ${lineLabel(to)} release: see same_repository_left_behind`] : []), ...(earlier ? [`${earlier.entries.length} deprecation${earlier.entries.length === 1 ? "" : "s"} announced before ${from} that your code uses ${earlier.entries.length === 1 ? "is" : "are"} likely removed in ${removedAt[removedAt.length - 1]}, whose notes remove deprecated code without naming it: see deprecations_removed`] : []), ...(related?.clauses ?? [])],
       githubProblem,
       advisoriesFixed: advisoriesFixedCount,
       pathChange: pathChange ? { from: fromName, to: targetName, files: yourCode.total_files } : null,
@@ -676,8 +725,30 @@ export async function analyzeUpgradeImpact(
   };
 }
 
-/** An in-range entry that says code deprecated earlier is now gone (Werkzeug 3.0.0: "Remove previously deprecated code"). */
-const REMOVES_DEPRECATED = /\bremov\w*\s+(?:all\s+)?(?:of\s+the\s+)?(?:previously\s+|the\s+)?deprecated\b|\bdeprecated\s+(?:code|items?|apis?|features?|functions?|methods?|parameters?|attributes?)\s+(?:have|has)?\s*(?:been\s+)?removed\b/i;
+/** A version's release line as people write it: 8.2.1 -> "8.x", 0.7.6 -> "0.7.x". */
+function lineLabel(v: string): string {
+  const m = /^v?(\d+)\.(\d+)/.exec(v);
+  return m ? (m[1] === "0" ? `0.${m[2]}.x` : `${m[1]}.x`) : v;
+}
+
+/**
+ * An in-range entry that says code deprecated earlier is now gone without naming it: Werkzeug 3.0.0
+ * "Remove previously deprecated code", Pillow 10.0.0 "Remove deprecations for Pillow 10.0.0", Bun
+ * "Remove all deprecations from Bun SDK", "The following old deprecated code was removed". Not a
+ * removal that names what goes ("Remove deprecated `jest.genMockFromModule()`"), nor a future one
+ * ("is deprecated and will be removed"). Wordings collected from the Track E, H and H2 upstream texts.
+ */
+export function removesUnnamedDeprecations(text: string): boolean {
+  if (/\b(?:will|to)\s+be\s+removed\b|\bin a (?:future|later|next)\b|\bare now errors\b/i.test(text)) return false;
+  const says =
+    /\b(?:remov\w*|drop\w*|delet\w*)\s+(?:all\s+|the\s+|of\s+|support\s+for\s+)*(?:previously\s+|long[-\s]?|old\s+)?deprecat\w*/i.test(text) ||
+    /\bdeprecat\w*\s+(?:\w+\s+){0,3}(?:(?:has|have|were|was|are|is)\s+)?(?:been\s+)?removed\b/i.test(text) ||
+    /\bremov\w*\s+(?:of\s+)?(?:things|code|features?|apis?|functionality)\s+that\s+(?:were|was|had been|issued)\s+(?:\w+\s+)?deprecat/i.test(text) ||
+    /\bdeprecated and removed\b/i.test(text);
+  if (!says) return false;
+  // A removal that names what goes in code formatting needs no earlier notes (issue and PR roles are not names).
+  return !/`[^`\s][^`]*`/.test(text.replace(/:(?:pr|issue|user|ref|doc):`[^`]*`/g, ""));
+}
 
 /**
  * The deprecations a release at or before `from` announced that this project's code still uses, for an
@@ -703,7 +774,7 @@ function deprecationsBefore(
     for (const e of s.entries) {
       const text = [e.text, ...(e.details ?? [])].join(" ");
       // The entry itself announces a deprecation (not a refactor that mentions one in passing, not an earlier removal).
-      if (!/deprecat/i.test(e.text) || REMOVES_DEPRECATED.test(e.text)) continue;
+      if (!/deprecat/i.test(e.text) || removesUnnamedDeprecations(e.text) || (/\bremov/i.test(e.text) && !/\b(?:will|to)\s+be\s+removed\b/i.test(e.text))) continue;
       const matched = [...new Set([...matchSymbols(text, symbols), ...codeNames("", text).filter((n) => names.has(n))])];
       if (matched.length === 0) continue;
       out.push({ version: s.version, text: e.text, ...(e.under ? { under: e.under } : {}), matched: matched.slice(0, 6) });
@@ -748,7 +819,7 @@ function compactSections(sections: ReportSection[], format: ResponseFormat): Rec
 function searchedText(sources: SourceRecord[]): string | null {
   const changelogSources = sources.filter((s) => s.source === "archive" || s.source === "repository file" || s.source === "repository" || s.source === "GitHub releases");
   if (changelogSources.length <= 1) return null;
-  const word: Record<SourceRecord["status"], string> = { covers: "covers the range", part: "covers part", none: "none", found: "found", unread: "could not be read" };
+  const word: Record<SourceRecord["status"], string> = { covers: "covers the range", part: "covers part", none: "none", found: "found", unread: "could not be read", cut: `not read past page ${RELEASE_PAGES}, before this range` };
   const label: Record<string, string> = { archive: "package archive", "repository file": "repository changelog file", repository: "repository", "GitHub releases": "GitHub releases" };
   return changelogSources.map((s) => `${label[s.source] ?? s.source}: ${word[s.status]}`).join("; ");
 }
