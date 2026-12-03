@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { respond } from "../../hooks/manifest-edit.mjs";
+import { respond } from "../../plugin/hooks/manifest-edit.mjs";
 import { LEDGER_FILE } from "../check-ledger.js";
 import { CREDENTIAL_REFUSAL } from "../argument-screen.js";
 import { WORD_SCAN_CAP } from "../call-budget.js";
@@ -31,13 +31,13 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const text = (file: string) => readFileSync(join(root, file), "utf8");
 const readme = text("README.md");
 const changelog = text("CHANGELOG.md");
-const hookSource = text("hooks/manifest-edit.mjs");
+const hookSource = text("plugin/hooks/manifest-edit.mjs");
 /** The changelog's section for the next release, up to the 6.5.1 section. */
 const next = changelog.slice(changelog.indexOf("## 6.6.0 "), changelog.indexOf("\n## 6.5.1 "));
 /** A `const NAME = <expression>;` of the hook, evaluated (the hook keeps its bounds module-private). */
 function hookConst(name: string): number {
   const m = new RegExp(`^const ${name} = ([0-9_ *]+);`, "m").exec(hookSource);
-  expect(m, `hooks/manifest-edit.mjs no longer defines ${name}`).not.toBeNull();
+  expect(m, `plugin/hooks/manifest-edit.mjs no longer defines ${name}`).not.toBeNull();
   return m![1]!.replace(/_/g, "").split("*").reduce((a, b) => a * Number(b.trim()), 1);
 }
 const MB = 1024 * 1024;
@@ -274,7 +274,7 @@ describe("the other numbers the docs state", () => {
     expect(section).toContain("A payload over 8 MB that does not parse, or one over 64 MB, is not read whole and is held like a failure of the hook:");
     expect(hookConst("SELF_LIMIT_MS")).toBe(8000);
     expect(section).toContain("still open after 8 s");
-    expect(JSON.parse(text("hooks/hooks.json")).hooks.PreToolUse[0].hooks[0].timeout).toBe(10);
+    expect(JSON.parse(text("plugin/hooks/hooks.json")).hooks.PreToolUse[0].hooks[0].timeout).toBe(10);
     expect(section).toContain("Claude Code stops a hook after 10 s");
     expect(hookConst("MAX_LINE_CHARS")).toBe(65536);
     expect(hookConst("MAX_VERSION_CHARS")).toBe(80);

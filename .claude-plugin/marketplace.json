@@ -10,7 +10,7 @@
   "plugins": [
     {
       "name": "4da",
-      "source": "./",
+      "source": "./plugin",
       "description": "What changes between the version you run and the one you want, which of your files it touches, which vulnerabilities it fixes; a hook holds a dependency version an agent writes into a manifest, and best effort one it installs by a command, until dependency_check has judged it (FOURDA_GUARD=advise to advise instead).",
       "version": "6.6.0",
       "homepage": "https://4da.ai/mcp/",

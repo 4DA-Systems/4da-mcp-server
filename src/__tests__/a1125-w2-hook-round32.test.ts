@@ -11,7 +11,7 @@ import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { ACCOUNT_TABLES, CONFIG_SOURCE_OPTIONS, NAMED_OPTIONS, NO_PACKAGE_SUBCOMMANDS, SUBCOMMAND_PATHS, VERBS, detectsInstall } from "../../hooks/manifest-edit.mjs";
+import { ACCOUNT_TABLES, CONFIG_SOURCE_OPTIONS, NAMED_OPTIONS, NO_PACKAGE_SUBCOMMANDS, SUBCOMMAND_PATHS, VERBS, detectsInstall } from "../../plugin/hooks/manifest-edit.mjs";
 import { sandbox, type Sandbox } from "./helpers/a1123-hookfix-run.js";
 
 const FIXTURE = JSON.parse(readFileSync(join(__dirname, "fixtures", "a1125-subcommands.json"), "utf8")) as Record<string, { version: string; commands: string[] }>;

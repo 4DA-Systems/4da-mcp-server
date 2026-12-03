@@ -15,7 +15,7 @@ import { join } from "node:path";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { respond } from "../../hooks/manifest-edit.mjs";
+import { respond } from "../../plugin/hooks/manifest-edit.mjs";
 // The hook's PATH lookups see a stub for each manager and runner word, whatever the machine (Windows).
 import "./helpers/a1125-manager-stubs.js";
 

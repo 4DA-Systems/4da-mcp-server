@@ -14,7 +14,7 @@ import { execFile } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { goView } from "../../hooks/manifest-edit.mjs";
+import { goView } from "../../plugin/hooks/manifest-edit.mjs";
 import { goDigest, goFormOfJson, goFormOfView } from "./go-compare.mjs";
 import { goDocuments } from "./go-gen.mjs";
 

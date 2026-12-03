@@ -15,7 +15,7 @@ import { writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 
-import { configView, pnpmPlainView } from "../../hooks/manifest-edit.mjs";
+import { configView, pnpmPlainView } from "../../plugin/hooks/manifest-edit.mjs";
 import { yamlDigest, yamlDocForm } from "./yaml-compare.mjs";
 import { yamlDocuments } from "./yaml-gen.mjs";
 

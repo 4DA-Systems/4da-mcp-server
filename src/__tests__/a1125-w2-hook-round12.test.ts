@@ -36,7 +36,7 @@ function releases(command: string, tool = "Bash"): void {
 
 const I = "npm i lodash@4.17.20";
 const HERE = dirname(fileURLToPath(import.meta.url));
-const HOOK = join(HERE, "..", "..", "hooks", "manifest-edit.mjs");
+const HOOK = join(HERE, "..", "..", "plugin", "hooks", "manifest-edit.mjs");
 const STALL = pathToFileURL(join(HERE, "helpers", "a1125-stall-preload.mjs")).href;
 
 /** The hook run on raw stdin text with extra env (and node options); its stdout. */

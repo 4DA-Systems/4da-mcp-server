@@ -16,7 +16,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { tomlParsed, tomlView } from "../../hooks/manifest-edit.mjs";
+import { tomlParsed, tomlView } from "../../plugin/hooks/manifest-edit.mjs";
 import { canonical, digest, hookTagged } from "./toml-compare.mjs";
 import { tomlDocuments } from "./toml-gen.mjs";
 

@@ -20,7 +20,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { CONFIG_READERS, JS_MANAGERS, MANAGERS, PATH_LAUNCHERS, RUNNER_FETCH_FORMS } from "../../../hooks/manifest-edit.mjs";
+import { CONFIG_READERS, JS_MANAGERS, MANAGERS, PATH_LAUNCHERS, RUNNER_FETCH_FORMS } from "../../../plugin/hooks/manifest-edit.mjs";
 
 /** The interpreters the hook's readers name in code (`python -m pip`, `py -3 -m pip`, `node <npm-cli.js>`): no constant lists them. */
 const INTERPRETERS = ["python", "python3", "py", "pythonw", "node"];

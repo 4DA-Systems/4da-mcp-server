@@ -3,7 +3,7 @@
  * Every manifest that names this package's version must name the same one.
  *
  * Five files carry it: package.json (npm), server.json (MCP Registry, twice),
- * .claude-plugin/plugin.json (the plugin, which also pins the npx version),
+ * plugin/.claude-plugin/plugin.json (the plugin, which also pins the npx version),
  * .claude-plugin/marketplace.json and gemini-extension.json (which pins it
  * too). 4.6.0 and 6.0.0 both shipped with one of them stale; `scripts/release.mjs`
  * bumps them together and this test keeps them together.
@@ -14,7 +14,7 @@
  * what the page says, so those are held to the version and bumped with it.
  */
 import { describe, it, expect } from "vitest";
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -35,10 +35,33 @@ describe("manifest versions", () => {
   });
 
   it("the Claude Code plugin and its marketplace entry declare it, and npx pins it", () => {
-    const plugin = read(".claude-plugin/plugin.json");
+    const plugin = read("plugin/.claude-plugin/plugin.json");
     expect(plugin.version).toBe(version);
     expect(plugin.mcpServers["4da"].args).toContain(`@4da/mcp-server@${version}`);
     expect(read(".claude-plugin/marketplace.json").plugins[0].version).toBe(version);
+  });
+
+  // Claude Code copies the plugin's whole source folder into its cache and, when that folder holds a
+  // package.json beside a lockfile, tries to install its packages. With the repository root as the
+  // source (until 6.6.0) every install copied 1,369 files (25.6 MB) and printed "The packages it
+  // lists were not installed, because it uses a yarn or pnpm lockfile ... parts of it may not work"
+  // (Claude Code 2.1.333, 2026-12-01). The plugin needs none of them: it is a manifest and one hook file.
+  it("the plugin is a folder of its own that holds only the plugin", () => {
+    expect(read(".claude-plugin/marketplace.json").plugins[0].source).toBe("./plugin");
+    const walk = (dir: string): string[] =>
+      readdirSync(join(root, dir), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(`${dir}/${e.name}`) : [`${dir}/${e.name}`]));
+    expect(walk("plugin").sort()).toEqual([
+      "plugin/.claude-plugin/plugin.json",
+      "plugin/hooks/hooks.json",
+      "plugin/hooks/manifest-edit.d.mts",
+      "plugin/hooks/manifest-edit.mjs",
+    ]);
+    // The hook is started from the plugin's own root, wherever Claude Code copied it.
+    for (const entry of Object.values(read("plugin/hooks/hooks.json").hooks).flat() as Array<{ hooks: Array<{ command: string }> }>) {
+      for (const hook of entry.hooks) expect(hook.command).toBe('node "${CLAUDE_PLUGIN_ROOT}/hooks/manifest-edit.mjs"');
+    }
+    expect(existsSync(join(root, ".claude-plugin", "plugin.json"))).toBe(false);
+    expect(existsSync(join(root, "hooks"))).toBe(false);
   });
 
   it("the Gemini CLI extension declares it, and npx pins it", () => {
@@ -59,7 +82,7 @@ describe("manifest versions", () => {
   });
 
   // The files whose text is shown to users as commands to copy, and the manifests an editor runs.
-  describe.each(["README.md", "SECURITY.md", "gemini-extension.json", ".claude-plugin/plugin.json"])("%s", (file) => {
+  describe.each(["README.md", "SECURITY.md", "gemini-extension.json", "plugin/.claude-plugin/plugin.json"])("%s", (file) => {
     it("every pin of the package names this version, never another release or a tag such as @latest", () => {
       const pins = [...text(file).matchAll(/@4da\/mcp-server@([^\s"'`),;]+)/g)].map((m) => m[1]);
       expect(pins.length).toBeGreaterThan(0);
@@ -73,7 +96,7 @@ describe("manifest versions", () => {
     });
   });
 
-  it.each(["gemini-extension.json", ".claude-plugin/plugin.json"])("%s runs the package with a version, never bare", (file) => {
+  it.each(["gemini-extension.json", "plugin/.claude-plugin/plugin.json"])("%s runs the package with a version, never bare", (file) => {
     const args: string[] = read(file).mcpServers["4da"].args;
     expect(args.filter((arg) => arg.startsWith(PACKAGE))).toEqual([`${PACKAGE}@${version}`]);
   });
@@ -90,7 +113,7 @@ describe("manifest versions", () => {
 
     it("covers the five manifests, the README and SECURITY.md", () => {
       expect([...(VERSION_FILES as string[])].sort()).toEqual(
-        [".claude-plugin/marketplace.json", ".claude-plugin/plugin.json", "README.md", "SECURITY.md", "gemini-extension.json", "package.json", "server.json"].sort(),
+        [".claude-plugin/marketplace.json", "plugin/.claude-plugin/plugin.json", "README.md", "SECURITY.md", "gemini-extension.json", "package.json", "server.json"].sort(),
       );
       expect(Object.keys(after).sort()).toEqual(Object.keys(before).sort());
     });
@@ -100,7 +123,7 @@ describe("manifest versions", () => {
       expect(json("package.json").version).toBe(next);
       expect(json("server.json").version).toBe(next);
       expect(json("server.json").packages[0].version).toBe(next);
-      expect(json(".claude-plugin/plugin.json").version).toBe(next);
+      expect(json("plugin/.claude-plugin/plugin.json").version).toBe(next);
       expect(json(".claude-plugin/marketplace.json").plugins[0].version).toBe(next);
       expect(json("gemini-extension.json").version).toBe(next);
     });
@@ -113,7 +136,7 @@ describe("manifest versions", () => {
         pins += count(after[file], `${PACKAGE}@${next}`);
       }
       expect(pins).toBeGreaterThan(15);
-      for (const file of ["README.md", "SECURITY.md", "gemini-extension.json", ".claude-plugin/plugin.json"]) {
+      for (const file of ["README.md", "SECURITY.md", "gemini-extension.json", "plugin/.claude-plugin/plugin.json"]) {
         expect(count(after[file], `${PACKAGE}@${next}`), file).toBeGreaterThan(0);
       }
     });
@@ -125,7 +148,7 @@ describe("manifest versions", () => {
     });
 
     it("keeps npx's own options, and their place before the package, in the manifests that run it", () => {
-      for (const file of [".claude-plugin/plugin.json", "gemini-extension.json"]) {
+      for (const file of ["plugin/.claude-plugin/plugin.json", "gemini-extension.json"]) {
         expect(JSON.parse(after[file]).mcpServers["4da"].args, file).toEqual(["-y", "--prefer-offline", `${PACKAGE}@${next}`]);
       }
     });

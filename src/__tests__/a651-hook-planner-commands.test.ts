@@ -19,7 +19,7 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { installsIn } from "../../hooks/manifest-edit.mjs";
+import { installsIn } from "../../plugin/hooks/manifest-edit.mjs";
 
 const read = (command: string, dialect: "bash" | "powershell" = "bash") => installsIn(command, dialect).map((r) => `${r.ecosystem} ${r.name} ${r.spec}`);
 

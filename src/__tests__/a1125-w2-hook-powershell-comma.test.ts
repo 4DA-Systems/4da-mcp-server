@@ -12,7 +12,7 @@
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { simpleCommands } from "../../hooks/manifest-edit.mjs";
+import { simpleCommands } from "../../plugin/hooks/manifest-edit.mjs";
 import { sandbox, type Sandbox } from "./helpers/a1123-hookfix-run.js";
 import { record, timedWithin } from "./helpers/a1125-hook-run.js";
 

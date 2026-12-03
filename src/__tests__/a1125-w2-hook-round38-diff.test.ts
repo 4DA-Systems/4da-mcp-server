@@ -23,7 +23,7 @@ import { yamlDocuments } from "../../bench/hook-diff/yaml-gen.mjs";
 import { goDigest, goFormOfView } from "../../bench/hook-diff/go-compare.mjs";
 import { goDocuments } from "../../bench/hook-diff/go-gen.mjs";
 import { jsonDisagreements, jsonDocuments } from "../../bench/hook-diff/json-diff.mjs";
-import * as hook from "../../hooks/manifest-edit.mjs";
+import * as hook from "../../plugin/hooks/manifest-edit.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const fixture = (name: string) => JSON.parse(readFileSync(join(HERE, "fixtures", name), "utf8")) as { seed: number; count: number; holds: number; bomHolds?: number; expected: string; bom?: Record<string, string> };

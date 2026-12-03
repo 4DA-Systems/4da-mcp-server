@@ -26,12 +26,12 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { PrivatePackageRules } from "../live/private-packages.js";
 import { newDependenciesSignal } from "../tools/dependency-check-signals.js";
 import { LEDGER_SERVER_VERSION, compareVersions, ledgerEntries } from "../check-ledger.js";
-import * as hook from "../../hooks/manifest-edit.mjs";
+import * as hook from "../../plugin/hooks/manifest-edit.mjs";
 import { sandbox, type Sandbox } from "./helpers/a1123-hookfix-run.js";
 // The hook's PATH lookups see a stub for each manager and runner word, whatever the machine (Windows).
 import "./helpers/a1125-manager-stubs.js";
 
-const HOOK = join(import.meta.dirname, "..", "..", "hooks", "manifest-edit.mjs");
+const HOOK = join(import.meta.dirname, "..", "..", "plugin", "hooks", "manifest-edit.mjs");
 
 let s: Sandbox;
 beforeEach(() => {

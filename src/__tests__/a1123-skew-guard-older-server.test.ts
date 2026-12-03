@@ -24,7 +24,7 @@ import { serverEntry } from "./helpers/stdio-session.js";
 import "./helpers/a1125-manager-stubs.js";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
-const HOOK = path.join(root, "hooks", "manifest-edit.mjs");
+const HOOK = path.join(root, "plugin", "hooks", "manifest-edit.mjs");
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "a1123-skew-"));
 afterAll(() => {
   try {

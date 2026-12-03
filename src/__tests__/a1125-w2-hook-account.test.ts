@@ -11,7 +11,7 @@
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { detectsInstall } from "../../hooks/manifest-edit.mjs";
+import { detectsInstall } from "../../plugin/hooks/manifest-edit.mjs";
 import { sandbox, type Sandbox } from "./helpers/a1123-hookfix-run.js";
 import { answerDenial, followRemedy, timedWithin } from "./helpers/a1125-hook-run.js";
 

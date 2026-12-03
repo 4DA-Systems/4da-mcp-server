@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
- * Round 21 (T2): THE CONTRACT block of hooks/manifest-edit.mjs, as the independent checks read it.
+ * Round 21 (T2): THE CONTRACT block of plugin/hooks/manifest-edit.mjs, as the independent checks read it.
  * The block is extracted and held to its own rules (each sentence carries a test reference that
  * exists; a bounded length; no banned word without a reference; no list restated; each constant
  * and function it names exists, each constant exported), and the sentences that name this file
@@ -16,13 +16,13 @@ import { fileURLToPath } from "node:url";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import * as hook from "../../hooks/manifest-edit.mjs";
+import * as hook from "../../plugin/hooks/manifest-edit.mjs";
 import { sandbox, type Sandbox } from "./helpers/a1123-hookfix-run.js";
 // The hook's PATH lookups see a stub for each manager and runner word, whatever the machine (Windows).
 import "./helpers/a1125-manager-stubs.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const HOOK_FILE = join(HERE, "..", "..", "hooks", "manifest-edit.mjs");
+const HOOK_FILE = join(HERE, "..", "..", "plugin", "hooks", "manifest-edit.mjs");
 const SOURCE = readFileSync(HOOK_FILE, "utf8");
 const mod = hook as unknown as Record<string, unknown>;
 
@@ -100,7 +100,7 @@ describe("THE CONTRACT is held to its own rules", () => {
 
 describe("WHAT IT IS, pinned", () => {
   it("hooks.json registers it before Bash, PowerShell, Edit, MultiEdit, Write and NotebookEdit, and after Bash, PowerShell, Edit, MultiEdit and Write", () => {
-    const json = JSON.parse(readFileSync(join(HERE, "..", "..", "hooks", "hooks.json"), "utf8")) as { hooks: Record<string, Array<{ matcher: string }>> };
+    const json = JSON.parse(readFileSync(join(HERE, "..", "..", "plugin", "hooks", "hooks.json"), "utf8")) as { hooks: Record<string, Array<{ matcher: string }>> };
     const tools = (event: string) => new Set(json.hooks[event].flatMap((h) => h.matcher.split("|")));
     expect([...tools("PreToolUse")].sort()).toEqual(["Bash", "Edit", "MultiEdit", "NotebookEdit", "PowerShell", "Write"]);
     expect([...tools("PostToolUse")].sort()).toEqual(["Bash", "Edit", "MultiEdit", "PowerShell", "Write"]);

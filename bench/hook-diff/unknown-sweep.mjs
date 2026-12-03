@@ -13,7 +13,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
-import { respond } from "../../hooks/manifest-edit.mjs";
+import { respond } from "../../plugin/hooks/manifest-edit.mjs";
 import { SWEEP_KINDS, SWEEP_LEDGER, SWEEP_RECORD_KINDS, sweepCases } from "./unknown-sweep-gen.mjs";
 
 const arg = (name, fallback) => {
