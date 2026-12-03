@@ -23,6 +23,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { resolveVersionSource } from "../live/lockfile-parsers.js";
 import type { OsvEcosystem } from "../live/types.js";
+import { expectUnderScaled } from "./helpers/machine-speed.js";
 
 let dir: string;
 beforeEach(() => {
@@ -412,14 +413,14 @@ describe("F1: the comparison is bounded on a manifest an attacker writes", () =>
     const spaces = " ".repeat(4000);
     const lines = [...Array.from({ length: 120 }, () => `gem${spaces}x`), ...Array.from({ length: 120 }, () => `rake do${spaces}end`), "gem 'rake'"];
     write({ Gemfile: lines.join("\n"), "Gemfile.lock": GEMFILE_LOCK_RAKE });
-    expect(timed(() => read("RubyGems"))).toBeLessThan(1500);
+    expectUnderScaled(timed(() => read("RubyGems")), 1500, "a1125-lock-stale-manifest:415");
     expect(problems("RubyGems")).toEqual([]);
   });
 
   it("a Gemfile nested 30,000 groups deep with a gem on every level", () => {
     const lines = [...Array.from({ length: 30000 }, () => "group :a do\ngem 'rake'"), ...Array.from({ length: 30000 }, () => "end")];
     write({ Gemfile: lines.join("\n"), "Gemfile.lock": GEMFILE_LOCK_RAKE });
-    expect(timed(() => read("RubyGems"))).toBeLessThan(1500);
+    expectUnderScaled(timed(() => read("RubyGems")), 1500, "a1125-lock-stale-manifest:422");
     expect(problems("RubyGems")).toEqual([]);
   });
 
@@ -431,13 +432,13 @@ describe("F1: the comparison is bounded on a manifest an attacker writes", () =>
       "pyproject.toml": `[tool.poetry]\nname = "d"\n[tool.poetry.dependencies]\ny = ${table}\n`,
       "poetry.lock": POETRY_LOCK([["six", "1.16.0", `z = ${table}`]]),
     });
-    expect(timed(() => read("PyPI"))).toBeLessThan(3000);
+    expectUnderScaled(timed(() => read("PyPI")), 3000, "a1125-lock-stale-manifest:434");
   });
 
   it("a pdm.lock whose dependencies hold an unclosed quote per entry", () => {
     const deps = Array.from({ length: 50000 }, () => '"a\\').join(",");
     write({ "pdm.lock": PDM_LOCK([["six", "1.16.0", [deps]]]), "pyproject.toml": '[project]\nname = "d"\ndependencies = ["six"]\n' });
-    expect(timed(() => read("PyPI"))).toBeLessThan(3000);
+    expectUnderScaled(timed(() => read("PyPI")), 3000, "a1125-lock-stale-manifest:440");
   });
 });
 

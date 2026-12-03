@@ -24,6 +24,7 @@ import { LiveIntelligence } from "../live/index.js";
 import { resolveGroup } from "../live/resolution.js";
 import { executeVulnerabilityScan } from "../tools/vulnerability-scan.js";
 import { resultText, serverEntry, stdioSession } from "./helpers/stdio-session.js";
+import { expectUnderScaled } from "./helpers/machine-speed.js";
 
 let dir: string;
 beforeEach(() => {
@@ -56,7 +57,7 @@ describe(".gitignore matching: no pattern can make it backtrack", () => {
     const rules = new IgnoreRules(dir);
     const run = timed(() => [rules.ignores(LONG_NAME, true), rules.ignores(`${LONG_NAME}/package-lock.json`, false), rules.ignores(`${LONG_NAME}b`, true)]);
     expect(run.value).toEqual([false, false, true]);
-    expect(run.ms).toBeLessThan(50);
+    expectUnderScaled(run.ms, 50, "hostile-repository:59");
   });
 
   it("many stars, many `?`, long names, every shape that made a backtracking matcher explode", () => {
@@ -75,13 +76,13 @@ describe(".gitignore matching: no pattern can make it backtrack", () => {
     const deep = Array.from({ length: 30 }, () => name).join("/");
     const run = timed(() => [rules.ignores(name, true), rules.ignores(deep, true), rules.ignores(`${deep}/Cargo.lock`, false)]);
     expect(run.value).toEqual([false, false, false]);
-    expect(run.ms).toBeLessThan(250);
+    expectUnderScaled(run.ms, 250, "hostile-repository:78");
   });
 
   it("a line of 200,000 spaces before one character is trimmed in one pass", () => {
     write(".gitignore", `build/\n${" ".repeat(200_000)}x\nout${" ".repeat(200_000)}\n`);
     const run = timed(() => new IgnoreRules(dir));
-    expect(run.ms).toBeLessThan(250);
+    expectUnderScaled(run.ms, 250, "hostile-repository:84");
     expect(run.value.ignores("build", true)).toBe(true);
     expect(run.value.ignores("out", true)).toBe(true);
   });
@@ -261,7 +262,7 @@ describe(".gitignore limits: over a cap means scan more, never hide a lockfile",
   it("rules past the per-file count are not read, and then nothing below that file is skipped", () => {
     write(".gitignore", `${Array.from({ length: MAX_RULES_PER_FILE }, (_, i) => `n${i}/`).join("\n")}\nlast/\n`);
     const run = timed(() => new IgnoreRules(dir));
-    expect(run.ms).toBeLessThan(500);
+    expectUnderScaled(run.ms, 500, "hostile-repository:264");
     expect(run.value.ignores("n1", true)).toBe(false);
     expect(run.value.ignores("last", true)).toBe(false);
     // Exactly at the cap every rule applies.
@@ -378,7 +379,7 @@ describe("Cargo.toml: the crate name is read in one pass", () => {
   it("2 MB of [package] headers (minutes for the regular expression it replaced)", () => {
     const run = timed(() => cargoPackageName("[package]\n".repeat(200_000)));
     expect(run.value).toBeNull();
-    expect(run.ms).toBeLessThan(250);
+    expectUnderScaled(run.ms, 250, "hostile-repository:381");
   });
 });
 

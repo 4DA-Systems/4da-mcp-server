@@ -263,3 +263,66 @@ export async function findRelatedPackages(args: {
   found.sort((a, b) => rank(a.name) - rank(b.name));
   return { related: found.slice(0, MAX_RELATED), leftOut: found.slice(MAX_RELATED).map((r) => r.name), unchecked: crossing.length - checked.length };
 }
+
+/** A dependency of the project from the target's repository that has no release on the target's line. */
+export interface LeftBehind {
+  name: string;
+  installed: string;
+  newest: string;
+  repository: string;
+}
+
+/** Registry lookups for the left-behind check: same-scope / same-stem direct dependencies only. */
+const MAX_LEFT_BEHIND_LOOKUPS = 8;
+
+/**
+ * The project's own direct dependencies published from the same repository as `pkg` that have no
+ * release on the line `to` is on (@sentry/integrations for @sentry/node 7 -> 8: its newest release is
+ * 7.x, because 8 folded it into the SDK). The strongest sign a sibling package goes away with the major.
+ * Only names that share the package's npm scope or its first word are looked up.
+ */
+export async function findLeftBehind(args: {
+  net: UpgradeNet;
+  ecosystem: UpgradeEcosystem;
+  pkg: string;
+  repository: string | null;
+  to: string;
+  installed: Array<InstalledCopy & { isDirect?: boolean }>;
+}): Promise<LeftBehind[]> {
+  const { net, ecosystem, pkg, to } = args;
+  if (ecosystem === "Go") return [];
+  const home = parseGithubRepo(args.repository);
+  if (!home) return [];
+  const line = lineOf(to, ecosystem);
+  if (!line) return [];
+  const scope = /^@[^/]+\//.exec(pkg)?.[0] ?? null;
+  const stem = (n: string) => n.toLowerCase().replace(/^@[^/]+\//, "").split(/[-_./]/)[0];
+  const mine = stem(pkg);
+  const order = versionOrder(ecosystem);
+  const seen = new Set<string>();
+  const candidates = args.installed.filter((d) => {
+    if (d.ecosystem !== ecosystem || !d.version || d.isDirect === false || sameUpgradeName(d.name, pkg, ecosystem) || seen.has(d.name)) return false;
+    seen.add(d.name);
+    return scope ? d.name.startsWith(scope) : stem(d.name) === mine && mine.length >= 3;
+  }).slice(0, MAX_LEFT_BEHIND_LOOKUPS);
+  const out: LeftBehind[] = [];
+  await Promise.all(
+    candidates.map(async (d) => {
+      let index: RegistryIndex | null = null;
+      try {
+        index = await getRegistryIndex(net, ecosystem, d.name);
+      } catch {
+        return;
+      }
+      const r = parseGithubRepo(index?.repository ?? null);
+      if (!index || !r || r.owner.toLowerCase() !== home.owner.toLowerCase() || r.repo.toLowerCase() !== home.repo.toLowerCase()) return;
+      const stable = index.versions.filter((v) => !v.yanked && !isPrerelease(v.version, ecosystem));
+      if (stable.length === 0 || stable.some((v) => lineOf(v.version, ecosystem) === line)) return;
+      const newest = stable.reduce((a, b) => ((order(b.version, a.version) ?? 0) > 0 ? b : a)).version;
+      // Only a package left on an older line: one already past the target's line is not left behind.
+      if ((order(newest, to) ?? 1) >= 0) return;
+      out.push({ name: index.name, installed: d.version as string, newest, repository: index.repository as string });
+    }),
+  );
+  return out.sort((a, b) => a.name.localeCompare(b.name));
+}

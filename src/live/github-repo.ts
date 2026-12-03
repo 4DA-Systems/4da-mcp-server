@@ -21,6 +21,7 @@
 import { CHANGELOG_INCOMPLETE_NOTE, findChangelogFile, isChangelogName, parseChangelogWithin } from "./changelog.js";
 import { githubApi, githubRaw, GithubUnavailable, sharedFetch, type GithubSession } from "./github-client.js";
 import { guideRank, isGuidePath, type UpgradeSpan } from "./upgrade-guides.js";
+import { anyReleaseNotesVersion, isDocChangelogPath, releaseNotesSections } from "./upgrade-sources.js";
 import type { ChangelogResult, UpgradeEcosystem } from "./upgrade-sources.js";
 
 const CACHE_SOURCE = "upgrade-impact";
@@ -112,7 +113,7 @@ export interface RepoListing {
 
 /** The repository listing at `ref`, kept to the paths that matter here. Null when GitHub has no such ref. */
 export async function listRepository(s: GithubSession, repo: Repo, where: RepoWhere): Promise<RepoListing | null> {
-  const cacheKey = `upgrade-impact:github-tree:v1:${repo.owner}/${repo.repo}@${where.ref}`;
+  const cacheKey = `upgrade-impact:github-tree:v2:${repo.owner}/${repo.repo}@${where.ref}`;
   const cached = s.net.cache?.get<RepoListing>(cacheKey);
   if (cached) return cached;
   return sharedFetch(`tree:${repo.owner}/${repo.repo}@${where.ref}`, SHARED_MS, async () => {
@@ -124,7 +125,7 @@ export async function listRepository(s: GithubSession, repo: Repo, where: RepoWh
       .map((e) => e.path as string)
       .filter((p) => {
         const parts = p.split("/");
-        return (parts.length <= 5 && isChangelogName(parts[parts.length - 1])) || isGuidePath(p);
+        return (parts.length <= 5 && isChangelogName(parts[parts.length - 1])) || isGuidePath(p) || isDocChangelogPath(p) || anyReleaseNotesVersion(p) !== null;
       });
     const listing: RepoListing = { paths, truncated: doc.truncated === true };
     s.net.cache?.set(cacheKey, listing, CACHE_SOURCE, refTtl(where.kind));
@@ -141,10 +142,15 @@ export function blobUrl(repo: Repo, where: RepoWhere, path: string): string {
  * The package's changelog file in its repository: in the package's directory first, then at the
  * root. Read and parsed like an archive changelog. Not found is a result with a reason.
  */
-export async function repositoryChangelog(s: GithubSession, repo: Repo, where: RepoWhere, listing: RepoListing): Promise<ChangelogResult & { path?: string }> {
+export async function repositoryChangelog(s: GithubSession, repo: Repo, where: RepoWhere, listing: RepoListing, range?: NotesRange): Promise<ChangelogResult & { path?: string }> {
   const inDir = (dir: string) => listing.paths.filter((p) => (dir ? p.startsWith(`${dir}/`) && !p.slice(dir.length + 1).includes("/") : !p.includes("/")));
-  const path = (where.dir ? findChangelogFile(inDir(where.dir)) : null) ?? findChangelogFile(inDir(""));
+  const path = (where.dir ? findChangelogFile(inDir(where.dir)) : null) ?? findChangelogFile(inDir("")) ?? listing.paths.filter(isDocChangelogPath).sort((a, b) => a.split("/").length - b.split("/").length)[0] ?? null;
   const at = where.kind === "default-branch" ? "the default branch" : where.ref.length === 40 ? `commit ${where.ref.slice(0, 12)}` : where.ref;
+  // No changelog file: one notes file per release (Pillow `docs/releasenotes/10.0.0.rst`), the range's read.
+  if (!path && range) {
+    const notes = await repositoryReleaseNotes(s, repo, where, listing, range);
+    if (notes) return notes;
+  }
   if (!path) {
     const places = where.dir ? `${where.dir}/ or the root` : "the root";
     return { found: false, reason: `github.com/${repo.owner}/${repo.repo} has no changelog file in ${places} at ${at}${listing.truncated ? " (GitHub cut the listing of this large repository; a file beyond it was not seen)" : ""}` };
@@ -203,4 +209,52 @@ export async function repositoryGuides(s: GithubSession, repo: Repo, where: Repo
     }),
   );
   return read.filter((g): g is RepoGuide => g !== null);
+}
+
+/** The upgrade's ends, for reading per-release notes files in range. */
+export interface NotesRange {
+  from: string;
+  to: string;
+  order: (a: string, b: string) => number | null;
+  ecosystem: UpgradeEcosystem;
+}
+
+/** Per-release notes files read per call: the first release of each crossed major, the target, then newest first. */
+const MAX_NOTES_FILES = 12;
+
+export async function repositoryReleaseNotes(s: GithubSession, repo: Repo, where: RepoWhere, listing: RepoListing, range: NotesRange, only?: (version: string) => boolean): Promise<(ChangelogResult & { path?: string }) | null> {
+  const files = listing.paths
+    .map((p) => ({ p, version: anyReleaseNotesVersion(p) }))
+    .filter((f): f is { p: string; version: string } => f.version !== null && (range.order(f.version, range.from) ?? 0) > 0 && (range.order(f.version, range.to) ?? 1) <= 0 && (!only || only(f.version)));
+  if (files.length === 0) return null;
+  const major = (v: string) => /^v?(\d+)/.exec(v)?.[1] ?? "";
+  const newestFirst = [...files].sort((a, b) => range.order(b.version, a.version) ?? 0);
+  const starts = newestFirst.filter((f) => major(f.version) !== major(range.from) && !newestFirst.some((g) => major(g.version) === major(f.version) && (range.order(g.version, f.version) ?? 0) < 0));
+  const pick = [...new Set([...starts, ...newestFirst])].slice(0, MAX_NOTES_FILES);
+  const read = await Promise.all(
+    pick.map(async (f) => {
+      try {
+        const text = await githubRaw(s, repo.owner, repo.repo, where.ref, f.p, `release notes ${f.p}`);
+        return text === null ? null : { text, version: f.version };
+      } catch (err) {
+        if (err instanceof GithubUnavailable) throw err;
+        return null;
+      }
+    }),
+  );
+  const got = read.filter((r): r is { text: string; version: string } => r !== null);
+  if (got.length === 0) return null;
+  const { sections, complete } = releaseNotesSections(got, range.ecosystem);
+  const dir = pick[0].p.split("/").slice(0, -1).join("/");
+  const left = files.length - got.length;
+  return {
+    found: true,
+    file: `${dir}/ (one notes file per release)`,
+    path: `${dir}/`,
+    url: `https://github.com/${repo.owner}/${repo.repo}/tree/${where.ref}/${dir}`,
+    sections,
+    source: "repository-file",
+    note: `the project writes one release-notes file per release in ${dir}/; ${got.length} of the ${files.length} in this range ${got.length === 1 ? "was" : "were"} read, each as that release's section`,
+    ...(left > 0 || !complete ? { incomplete: left > 0 ? `${left} release-notes file${left === 1 ? "" : "s"} in ${dir}/ for this range ${left === 1 ? "was" : "were"} not read (at most ${MAX_NOTES_FILES} a call; the first release of each crossed major and the newest come first)` : CHANGELOG_INCOMPLETE_NOTE } : {}),
+  };
 }

@@ -219,6 +219,46 @@ export interface GithubFallbackInput {
   order: VersionOrder;
   /** The earliest registry publish time of a version in (from, to]: where the paging may stop. */
   since?: string | null;
+  /** The registry versions in (from, to], oldest first: read by tag when the paging stops before them. */
+  rangeVersions?: string[];
+}
+
+/** Releases read by tag when the page cap stopped the paging before the range (openai: 1.x is on page 5). */
+const TAG_PROBES = 6;
+
+/** The in-range versions worth a tag read, most telling first: the first release of each crossed major, the target, then newest first. */
+export function tagProbeOrder(versions: string[], from: string, to: string): string[] {
+  const major = (v: string) => /^v?(\d+)/.exec(v)?.[1] ?? "";
+  const starts: string[] = [];
+  let last = major(from);
+  for (const v of versions) {
+    if (major(v) !== last) starts.push(v);
+    last = major(v);
+  }
+  const rest = [...versions].reverse();
+  return [...new Set([...starts, to, ...rest])];
+}
+
+async function releasesByTag(s: GithubSession, owner: string, repo: string, versions: string[], tagPrefix: string | null): Promise<GithubRelease[]> {
+  const out: GithubRelease[] = [];
+  let spent = 0;
+  let withV = true;
+  for (const version of versions) {
+    const bare = version.replace(/^v(?=\d)/, "");
+    const forms: boolean[] = withV ? [true, false] : [false, true];
+    for (const v of forms) {
+      if (spent >= TAG_PROBES) return out;
+      spent++;
+      const tag = `${tagPrefix ?? ""}${v ? "v" : ""}${bare}`;
+      const { status, json } = await githubApi(s, `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases/tags/${encodeURIComponent(tag)}`, `release ${tag} of ${owner}/${repo}`);
+      if (status !== 200 || !json || typeof json !== "object") continue;
+      const r = json as GithubRelease;
+      out.push({ tag_name: r.tag_name, name: null, body: typeof r.body === "string" ? r.body.slice(0, MAX_BODY_CHARS) : null, draft: r.draft, published_at: r.published_at, created_at: r.created_at });
+      withV = v;
+      break;
+    }
+  }
+  return out;
 }
 
 /** `https://github.com/o/r/blob/<ref>/<path>` (or raw.githubusercontent.com) as owner/repo/ref/path, when it names a changelog file. */
@@ -316,12 +356,27 @@ export async function getGithubChangelog(s: GithubSession, input: GithubFallback
   try {
     const pages = await readReleasePages(s, repo.owner, repo.repo, enough);
     const capped = !pages.exhausted && !enough(pages);
-    const { sections, complete } = releasesToSectionsWithin(pages.releases, input.pkg, tagPrefix);
+    // The page cap stopped short of the range: the range's own releases by tag (a few requests) instead of more pages.
+    let tagged: GithubRelease[] = [];
+    if (capped && input.rangeVersions?.length) {
+      const seen = new Set(pages.releases.map((r) => r.tag_name));
+      tagged = (await releasesByTag(s, repo.owner, repo.repo, tagProbeOrder(input.rangeVersions, input.from, input.to), tagPrefix).catch((err: unknown) => {
+        if (err instanceof GithubUnavailable) throw err;
+        return [] as GithubRelease[];
+      })).filter((r) => !seen.has(r.tag_name));
+    }
+    const all = tagged.length > 0 ? [...pages.releases, ...tagged] : pages.releases;
+    const { sections, complete } = releasesToSectionsWithin(all, input.pkg, tagPrefix);
     const hits = inRangeCount(sections, input.from, input.to, input.order);
-    const cut = capped ? `the releases of ${where} were read to ${MAX_PAGES} pages of ${PER_PAGE}, which ended before the oldest release of this range; older release notes were not read` : null;
+    const cut = capped
+      ? `release pages not read past page ${MAX_PAGES} (${PER_PAGE} per page), which stopped before the oldest release of this range${tagged.length > 0 ? `; ${tagged.length} release${tagged.length === 1 ? "" : "s"} of the range read by tag` : ""}, so other releases in the range may have notes not read`
+      : null;
+    // Never "has no GitHub release" when the read stopped before the range: what is known is how far it read.
     const missed = !complete
       ? `the release notes of ${where} could not be read within the time allowed for one changelog`
-      : `${where} has no GitHub release for ${input.pkg} between ${input.from} and ${input.to}${cut ? ` (${cut})` : ""}`;
+      : capped
+        ? `the releases of ${where} were not read past page ${MAX_PAGES} (${PER_PAGE} per page), which is newer than this range: whether ${where} has release notes for ${input.pkg} between ${input.from} and ${input.to} is not known`
+        : `${where} has no GitHub release for ${input.pkg} between ${input.from} and ${input.to}`;
     const result: ChangelogResult & { pagesCapped?: boolean } =
       hits > 0
         ? {

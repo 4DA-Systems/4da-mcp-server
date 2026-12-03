@@ -10,7 +10,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { sandbox, type Sandbox } from "./helpers/a1123-hookfix-run.js";
-import { answerDenial, timedWithin } from "./helpers/a1125-hook-run.js";
+import { answerDenial, heldForTime, timedWithin } from "./helpers/a1125-hook-run.js";
 
 const HEAD = '[tool.poetry]\nname = "a"\nversion = "0.1.0"\n';
 const AVOID = { ecosystem: "PyPI", package: "requests", version: "2.19.0", verdict: "avoid", reason: "PYSEC-2018-28" };
@@ -124,8 +124,11 @@ describe("size", () => {
       const write = (content: string) => ({ hook_event_name: "PreToolUse", tool_name: "Write", tool_input: { file_path: file, content } });
       const held = timedWithin(s.home, write(before.replace('requests = "2.19.1"', 'requests = "2.19.0"')), limit);
       expect(held.decision).toBe("deny");
-      expect(held.text).toContain("answered avoid");
-      expect(timedWithin(s.home, write(before), limit).decision).toBe("allow");
+      if (!heldForTime(held)) expect(held.text).toContain("answered avoid");
+      {
+        const r = timedWithin(s.home, write(before), limit);
+        if (!heldForTime(r)) expect(r.decision, r.text).toBe("allow");
+      }
     }
   });
 });

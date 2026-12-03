@@ -79,8 +79,23 @@ export function lineRelation(line: VersionLine, span: UpgradeSpan): "crossed" | 
   return "other";
 }
 
+/**
+ * The line a text says it moves TO: `v6-to-v7`, `6_to_7`, "from 6.x to 7.x", "v6 -> v7" arrive at 7.
+ * Null when the text names no move.
+ */
+export function arrivalLine(text: string): VersionLine | null {
+  const lower = text.toLowerCase();
+  const m = /(?:^|[^a-z0-9.])v?(\d{1,3})(?:\.(?:\d{1,3}|x))*\s*(?:[-_ ]+to[-_ ]+|\s*(?:->|=>|\u2192)\s*)v?(\d{1,3})(?:\.(\d{1,3}|x))?/.exec(lower);
+  if (!m) return null;
+  return { major: Number(m[2]), minor: m[3] === undefined || m[3] === "x" ? null : Number(m[3]) };
+}
+
 /** The best relation among the lines a text names: crossed, then from, then other; none when it names no line. */
 export function textRelation(text: string, span: UpgradeSpan): "crossed" | "from" | "other" | "none" {
+  // A move names where it arrives: "v6 to v7" is about arriving at 7, so for 7 -> 8 it is another move,
+  // not the way out of 7 (@sentry/node 7 -> 8 was offered docs/migration/v6-to-v7.md; fix round a1201, H2).
+  const arrives = arrivalLine(text);
+  if (arrives) return lineRelation(arrives, span) === "crossed" ? "crossed" : "other";
   const lines = versionLines(text);
   if (lines.length === 0) return "none";
   const rel = lines.map((l) => lineRelation(l, span));

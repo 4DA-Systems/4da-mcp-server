@@ -14,6 +14,7 @@ import { executeWhatShouldIKnow } from "../tools/what-should-i-know.js";
 import { requirementsPairs } from "../tools/briefing-command-check.js";
 import { createHarness, type Harness } from "./helpers/a1119-planner-harness.js";
 import { childCpu } from "./helpers/child-cpu.js";
+import { expectUnderScaled } from "./helpers/machine-speed.js";
 
 // The child-CPU cases run through helpers/child-cpu.ts (its wall timeout, environment, exit and folder are said there).
 
@@ -121,7 +122,7 @@ describe("R2: single characters repeated to 199,990: under 3 s of child CPU each
       const fill = c.repeat(Math.ceil(199_990 / c.length)).slice(0, 199_990);
       for (const task of [fill, `npm ${fill.slice(0, 199_970)} zqxfoo`]) {
         const ms = run(JSON.stringify({ task, np: true }));
-        for (const m of ms) expect(m, `${JSON.stringify(c)} ${task.length}`).toBeLessThan(3000);
+        for (const m of ms) expectUnderScaled(m, 3000, `${JSON.stringify(c)} ${task.length}`);
       }
     }
   }, 900_000);

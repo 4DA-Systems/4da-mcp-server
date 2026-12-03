@@ -22,6 +22,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { respond } from "../../plugin/hooks/manifest-edit.mjs";
 // The hook's PATH lookups see a stub for each manager and runner word, whatever the machine (Windows).
 import "./helpers/a1125-manager-stubs.js";
+import { expectUnderScaled, scaledLimit } from "./helpers/machine-speed.js";
 
 const HOOK = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "plugin", "hooks", "manifest-edit.mjs");
 const LIMIT_MS = 500;
@@ -130,7 +131,8 @@ function run(payload: unknown, ledgerHome: string = home): Run {
  */
 function best(payload: unknown, ledgerHome?: string, limit: number = LIMIT_MS): Run {
   let r = run(payload, ledgerHome);
-  for (let tries = 1; tries < 3 && r.ms >= limit; tries++) {
+  const wall = scaledLimit(limit).limit;
+  for (let tries = 1; tries < 3 && r.ms >= wall; tries++) {
     const again = run(payload, ledgerHome);
     const cpu = Math.min(Number.isNaN(r.cpu) ? Infinity : r.cpu, Number.isNaN(again.cpu) ? Infinity : again.cpu);
     r = { ...(again.ms < r.ms ? again : r), cpu: cpu === Infinity ? Number.NaN : cpu };
@@ -151,11 +153,12 @@ function best(payload: unknown, ledgerHome?: string, limit: number = LIMIT_MS): 
  * for, against 0.14 s here for the slowest 500 ms row and 0.55 s for a ledger row), so the CPU bound
  * catches one on any machine. Twice the bound, not the bound: CPU time is steadier than the wall
  * clock, not constant (a slower runner core, a busy sibling thread: up to 1.5 times here under
- * load). A run that reports no CPU time fails.
+ * load). A run that reports no CPU time fails. Both bounds are scaled to this machine's speed at the moment
+ * (helpers/machine-speed.ts, fix round a1201: runners slower than the machine they were written on failed them).
  */
 function expectWithin(r: Run, limit: number): void {
-  if (r.ms < limit) return;
-  expect(r.cpu, `the hook's CPU time (wall clock ${r.ms.toFixed(0)} ms against ${limit} ms)`).toBeLessThan(2 * limit);
+  if (r.ms < scaledLimit(limit).limit) return;
+  expectUnderScaled(r.cpu, 2 * limit, `the hook's CPU time (wall clock ${r.ms.toFixed(0)} ms against ${limit} ms)`);
 }
 
 describe("a call that could not be read in time is held, never let through", () => {

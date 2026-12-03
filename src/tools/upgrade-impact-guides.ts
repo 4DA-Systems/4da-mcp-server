@@ -23,6 +23,8 @@ export interface GuideDoc {
   ref?: string;
   /** Present when the ref is the default branch, not the target release. */
   refNote?: string;
+  /** The section a release note points to for the list of differences (notes-pointer.ts): a guide to the crossed major. */
+  pointed?: true;
 }
 
 export interface GuideContext {
@@ -185,7 +187,7 @@ export function guideKind(path: string, sections: DocSection[], rank: 1 | 2 | 3,
     const named = new RegExp(`${word}[-_ ]?v?(\\d{1,3})(?![\\d])`, "i");
     for (const text of [path.split("/").pop() ?? "", ...sections.filter((s) => s.heading).slice(0, 3).map((s) => s.heading)]) {
       const m = named.exec(text);
-      if (m && lineRelation({ major: Number(m[1]), minor: null }, span) !== "other") return "versions";
+      if (m && lineRelation({ major: Number(m[1]), minor: null }, span) === "crossed") return "versions";
     }
   }
   const top = sections.reduce((n, s) => (s.heading && s.level < n ? s.level : n), 99);
@@ -207,14 +209,22 @@ export function shapeGuides(docs: GuideDoc[], ctx: GuideContext): ShapedGuide[] 
     .map((doc) => ({ doc, rank: guideRank(doc.path, ctx.span) }))
     .filter((d): d is { doc: GuideDoc; rank: 1 | 2 | 3 } => d.rank !== null)
     .map((d) => ({ ...d, key: guideOrder(d.doc.path, ctx.span) }))
-    .sort((a, b) => a.rank - b.rank || a.key[0] - b.key[0] || a.key[1] - b.key[1] || Number(a.doc.origin === "repository") - Number(b.doc.origin === "repository") || a.doc.path.length - b.doc.path.length || a.doc.path.localeCompare(b.doc.path));
+    .map((d) => ({ ...d, kind: guideKind(d.doc.path, parseGuideSections(d.doc.path, d.doc.text), d.rank, ctx.span, ctx.pkg) }))
+    .filter((d) => d.kind !== null)
+    // A guide to the crossed majors (its path names one, or its headings do: sentry's MIGRATION.md
+    // "Upgrading from 7.x to 8.x") comes first; when there is one, guides about other moves and
+    // general advice are not offered.
+    .map((d) => ({ ...d, crossed: d.rank === 1 || d.doc.pointed === true || (d.rank === 3 && d.kind === "versions") }))
+    .sort((a, b) => Number(b.crossed) - Number(a.crossed) || a.rank - b.rank || a.key[0] - b.key[0] || a.key[1] - b.key[1] || Number(a.doc.origin === "repository") - Number(b.doc.origin === "repository") || a.doc.path.length - b.doc.path.length || a.doc.path.localeCompare(b.doc.path));
+  const anyCrossed = ranked.some((d) => d.crossed);
   const out: ShapedGuide[] = [];
   let budget: number = limit.totalChars;
   // The best-fitting guide gets most of the allowance (a migration guide for the target's major is
   // read section by section); the next one what is left, so the answer still names it.
   const share = ranked.length > 1 && limit.guides > 1 ? Math.ceil(limit.totalChars * 0.75) : limit.totalChars;
-  for (const { doc, rank } of ranked) {
+  for (const { doc, rank, crossed } of ranked) {
     if (out.length >= limit.guides || budget <= 0) break;
+    if (anyCrossed && !crossed) continue;
     const shaped = shapeOne(doc, rank, ctx, out.length === 0 ? Math.min(budget, share) : budget);
     if (!shaped) continue;
     budget -= shaped.sections.reduce((n, s) => n + s.text.length + s.heading.length, 0);

@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 import { expect } from "vitest";
 
 import type { HookRun, Sandbox } from "./a1123-hookfix-run.js";
+import { expectUnderScaled, scaledLimit, speedFactor } from "./machine-speed.js";
 // The hook's PATH lookups see a stub for each manager and runner word, whatever the machine (Windows).
 import "./a1125-manager-stubs.js";
 
@@ -74,14 +75,32 @@ export function timed(home: string, payload: unknown): TimedRun {
   return { ms, cpu, decision: out ? (out.permissionDecision ?? "other") : "allow", text: out?.permissionDecisionReason ?? "" };
 }
 
-/** Within `limit` on the wall clock, or under twice `limit` of the hook's own CPU time (best of up to three runs). */
+/** What the hook says when its own reading budget ran out (plugin/hooks/manifest-edit.mjs OVER_BUDGET). */
+const OVER_BUDGET = "reading it did not finish inside the hook's time budget";
+
+/**
+ * The hook held this call because its own reading budget ran out (2 s of reading, a wall-clock deadline in the hook
+ * itself, absolute by design: a call it cannot read in time is held, never let through), on a machine at least 1.5 times
+ * as slow as the reference (machine-speed.ts). That is still a hold, but not the answer a test of a multi-megabyte
+ * payload checks: a machine that slow cannot read 7 MB inside 2 s (seen in a --cpus 0.5 container). On a faster
+ * machine it is not excused.
+ */
+export function heldForTime(r: { decision: string; text: string }): boolean {
+  return r.decision === "deny" && r.text.includes(OVER_BUDGET) && speedFactor() >= 1.5;
+}
+
+/**
+ * Within `limit` on the wall clock, or under twice `limit` of the hook's own CPU time (best of up to three runs), both
+ * scaled to this machine's speed now (machine-speed.ts: a slow or loaded runner gets proportionally more, at most 8x).
+ */
 export function timedWithin(home: string, payload: unknown, limit: number): TimedRun {
+  const wall = scaledLimit(limit).limit;
   let r = timed(home, payload);
-  for (let tries = 1; tries < 3 && r.ms >= limit; tries++) {
+  for (let tries = 1; tries < 3 && r.ms >= wall; tries++) {
     const again = timed(home, payload);
     r = { ...(again.ms < r.ms ? again : r), cpu: Math.min(r.cpu, again.cpu) };
   }
-  if (r.ms >= limit) expect(r.cpu, `CPU time (wall clock ${r.ms.toFixed(0)} ms against ${limit} ms)`).toBeLessThan(2 * limit);
+  if (r.ms >= wall) expectUnderScaled(r.cpu, 2 * limit, `the hook's CPU time (wall clock ${r.ms.toFixed(0)} ms against ${limit} ms)`);
   return r;
 }
 

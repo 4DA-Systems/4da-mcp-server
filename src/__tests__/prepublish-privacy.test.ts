@@ -12,6 +12,7 @@ import { LiveIntelligence } from "../live/index.js";
 import { executeWhatShouldIKnow } from "../tools/what-should-i-know.js";
 import { executeDependencyCheck } from "../tools/dependency-check.js";
 import { scanProjectTree, treeResolutionGroups } from "../project-tree.js";
+import { expectUnderScaled } from "./helpers/machine-speed.js";
 
 let scratch: string;
 let sent: string[];
@@ -310,7 +311,7 @@ describe("blind audit 2026-11-14: a private name in any spelling, under any gues
     let wrong = 0;
     for (let i = 0; i < N; i++) if (live.privateReason("npm", `pkg-${i}`)) wrong++;
     // 72 ms measured locally; quadratic (main 9a6d48e) took 7.8 s at half this size.
-    expect(performance.now() - start).toBeLessThan(3_000);
+    expectUnderScaled(performance.now() - start, 3_000, "prepublish-privacy:313");
     expect(wrong).toBe(0);
     expect(live.privateReason("npm", "acme-zeta-hidden@1.0.0")).not.toBeNull();
   });

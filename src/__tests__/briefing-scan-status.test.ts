@@ -486,7 +486,7 @@ describe("LiveIntelligence.ensureVulnerabilities", () => {
 
 describe("server init makes no lookup", () => {
   const indexSource = readFileSync(
-    join(dirname(fileURLToPath(import.meta.url)), "..", "index.ts"),
+    join(dirname(fileURLToPath(import.meta.url)), "..", "main.ts"),
     "utf8",
   );
 
