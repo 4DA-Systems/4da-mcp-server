@@ -38,7 +38,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { yieldIfDue } from "./yield-point.js";
 import { lockfileFormatOf, prepareLockfileParents, type LockfileFormat, type ParentEdge } from "./lockfile-parents.js";
-import { parseCargoLockPackages } from "./lockfile-parsers.js";
+import { cargoHoldText, cargoPreciseCheck, cargoSmallestResolving } from "./cargo-precise.js";
 import { compiledRequirements, confinedInclude, parseGoMod, requirementOptions } from "./lockfile-parsers-pygo.js";
 import { requirementFiles } from "./lockfile-parsers-pygo.js";
 import { pyprojectDirectFix } from "./pypi-direct.js";
@@ -1376,6 +1376,11 @@ export interface RefreshVerdict {
    * for it, and the step is to change the override.
    */
   override?: { spec: string; where: string; admits: boolean; reaches: boolean };
+  /**
+   * Cargo: the `--precise` this verdict names cannot resolve in the lockfile, and why (cargo-precise.ts).
+   * The command is kept so the caller can say what it would have been; nothing offers it as runnable.
+   */
+  cargoHeld?: string;
 }
 
 /**
@@ -2041,6 +2046,7 @@ export async function refreshVerdict(
   const refreshFixes = rule.verdict === "refresh" && blocking.length === 0 && !overrideBlocks;
   const named = refreshCommand(parents.format, name, installed, target, parents.format === "pnpm" && isPnpmWorkspaceRoot(lockfile));
   let command = named ?? manualRefreshSteps(parents.format === "bun" ? "bun" : "yarn", name);
+  let cargoHeld: string | undefined;
   if (isCargo && refreshFixes) {
     let content: string;
     try {
@@ -2048,10 +2054,23 @@ export async function refreshVerdict(
     } catch {
       return null;
     }
-    const prereqs = await cargoPrecisePrerequisites(sources, content, name, installed, target);
-    if (prereqs === null) return null;
-    if (prereqs.some((p) => !/^[A-Za-z0-9_-]+(?:@[0-9A-Za-z.+_-]+)?$/.test(p))) return null;
-    if (prereqs.length > 0) command = `cargo update ${prereqs.map((p) => `-p ${p}`).join(" ")} && ${command}`;
+    // The smallest release that resolves in this lock (cargo-precise.ts, audit a1201 C1): the target,
+    // else, when its advisories were read, the next clean release every parent admits.
+    const later = advisories === null ? [] : releases.filter((v) => compareVersions(v, target, ecosystem) > 0 && clean(v) && reqs.every((r) => requirementAdmits(r, v) === true));
+    const candidates = [target, ...later.sort((a, b) => compareVersions(a, b, ecosystem))].slice(0, CARGO_REFRESH_CANDIDATES);
+    const pick = await cargoSmallestResolving(sources, lockfile, content, name, installed, candidates);
+    if (pick.kind === "unknown") return null;
+    if (pick.kind === "ok") {
+      if (pick.prereqs.some((p) => !/^[A-Za-z0-9_-]+(?:@[0-9A-Za-z.+_-]+)?$/.test(p))) return null;
+      const at = pick.version === target ? command : (refreshCommand("cargo", name, installed, pick.version) ?? command);
+      command = pick.prereqs.length > 0 ? `cargo update ${pick.prereqs.map((p) => `-p ${p}`).join(" ")} && ${at}` : at;
+      if (!rule.inferred) resolvesTo = pick.version;
+    } else {
+      // None resolves here: the target's own command stays for the caller, with why; the plan's Cargo
+      // pass names no command for it (upgrade-planner-cargo-steps.ts).
+      const first = pick.passed[0];
+      cargoHeld = `${name} ${first.version} cannot resolve in this Cargo.lock: ${cargoHoldText(first.hold)}`;
+    }
   }
   return {
     refreshFixes,
@@ -2061,8 +2080,12 @@ export async function refreshVerdict(
     blocking,
     resolvesTo: refreshFixes ? resolvesTo : null,
     ...(forced ? { override: { spec: forced.spec, where: forced.where, admits: overrideAdmits, reaches: !overrideBlocks } } : {}),
+    ...(cargoHeld ? { cargoHeld } : {}),
   };
 }
+
+/** How many Cargo releases a refresh tries, smallest first, for one that resolves in the lock. */
+const CARGO_REFRESH_CANDIDATES = 6;
 
 async function requirementsOf(sources: FixPathSources, ecosystem: OsvEcosystem, edge: ParentEdge, name: string): Promise<string[] | null> {
   if (edge.range !== null) return [edge.range];
@@ -2074,31 +2097,15 @@ async function requirementsOf(sources: FixPathSources, ecosystem: OsvEcosystem, 
 // Cargo: what `--precise` needs moved first
 // ---------------------------------------------------------------------------
 
-/** Cargo's compatibility line: one copy per line per lockfile ("1", "0.10", "0.0.3"). */
-function cargoLine(version: string): string {
-  const [major, minor, patch] = version.split(/[.+-]/);
-  return major !== "0" ? major : minor !== "0" ? `0.${minor}` : `0.0.${patch}`;
-}
-
-const MAX_CLOSURE_CRATES = 60;
-
 /**
- * The locked crates `cargo update -p name@installed --precise target` cannot
- * move by itself, as `crate@lockedVersion` specs to update first; null when it
- * cannot be worked out (a registry read failed, or the walk is too large).
+ * The locked crates `cargo update -p name@installed --precise target` cannot move by itself, as
+ * `crate@lockedVersion` specs to update first; null when the step cannot resolve in this lock or it
+ * cannot be worked out (cargo-precise.ts, which says which and why).
  *
- * Measured on nushell (2026-10-10): `cargo update -p openssl@0.10.38
- * --precise 0.10.80` fails. 0.10.80 needs openssl-macros 0.1.1 -> syn 2 ->
- * quote ^1.0.25, and quote 1.0.15 is locked by rstest, outside openssl's own
- * dependency tree, so cargo keeps it and reports a conflict. `cargo update -p
- * quote` first, then the precise update, works. Crates in the installed
- * version's own tree may move with it (openssl-sys did) and are not listed.
- *
- * The walk follows the target's normal and build dependencies (optional ones
- * only when the crate is already in the lockfile): a requirement a locked copy
- * satisfies is reused; one whose compatibility line holds a locked copy that
- * does not satisfy it names that copy; anything else is a new crate, walked
- * at its newest matching version.
+ * Measured on nushell (2026-10-10): `cargo update -p openssl@0.10.38 --precise 0.10.80` fails.
+ * 0.10.80 needs openssl-macros 0.1.1 -> syn 2 -> quote ^1.0.25, and quote 1.0.15 is locked by
+ * rstest, outside openssl's own dependency tree, so cargo keeps it and reports a conflict. `cargo
+ * update -p quote` first, then the precise update, works.
  */
 export async function cargoPrecisePrerequisites(
   sources: FixPathSources,
@@ -2106,61 +2113,8 @@ export async function cargoPrecisePrerequisites(
   name: string,
   installed: string,
   target: string,
+  lockfile: string | null = null,
 ): Promise<string[] | null> {
-  const packages = parseCargoLockPackages(lockContent);
-  const locked = new Map<string, string[]>();
-  for (const p of packages) locked.set(p.name, [...(locked.get(p.name) ?? []), p.version]);
-
-  // The installed version's own dependency tree, which cargo may move with it.
-  const byKey = new Map(packages.map((p) => [`${p.name}@${p.version}`, p]));
-  const own = new Set<string>();
-  const stack = [`${name}@${installed}`];
-  while (stack.length > 0) {
-    const key = stack.pop()!;
-    if (own.has(key)) continue;
-    own.add(key);
-    for (const dep of byKey.get(key)?.dependencies ?? []) {
-      const [depName, depVersion] = dep.split(" ");
-      const version = depVersion ?? (locked.get(depName)?.length === 1 ? locked.get(depName)![0] : null);
-      if (version) stack.push(`${depName}@${version}`);
-    }
-  }
-
-  const prereqs = new Set<string>();
-  const visited = new Set<string>();
-  const queue: Array<[string, string]> = [[name, target]];
-  while (queue.length > 0) {
-    const [crate, version] = queue.shift()!;
-    if (visited.has(`${crate}@${version}`)) continue;
-    visited.add(`${crate}@${version}`);
-    if (visited.size > MAX_CLOSURE_CRATES) return null;
-    let record = await sources.cratesSparse(crate);
-    // A record cached before the default features were read is read again (chrono 0.4.30 needs iana-time-zone by default).
-    // An unanswered re-read is unknown, never the old record's guess (an unfinished check never reads as a pass).
-    if (record && record.defaultDeps === undefined) record = await sources.cratesSparse(crate, true);
-    const deps = record?.reqs[version];
-    if (!deps) return null;
-    const byDefault = new Set(record?.defaultDeps?.[version] ?? []);
-    for (const [dep, entries] of Object.entries(deps)) {
-      const lockedVersions = locked.get(dep) ?? [];
-      for (const { req, optional } of entries) {
-        // An optional dependency no locked copy and no default feature brings in: a feature this build does not enable.
-        if (optional && lockedVersions.length === 0 && !byDefault.has(dep)) continue;
-        if (lockedVersions.some((v) => cargoReqAdmits(req, v) === true)) continue;
-        const available = (await sources.cratesSparse(dep))?.versions;
-        if (!available) return null;
-        const best = available
-          .filter((v) => !isPrereleaseVersion(v, "crates.io") && cargoReqAdmits(req, v) === true)
-          .sort((a, b) => compareVersions(b, a, "crates.io"))[0];
-        if (!best) return null;
-        const sameLine = lockedVersions.find((v) => cargoLine(v) === cargoLine(best));
-        if (sameLine) {
-          if (!own.has(`${dep}@${sameLine}`)) prereqs.add(`${dep}@${sameLine}`);
-        } else if (!visited.has(`${dep}@${best}`)) {
-          queue.push([dep, best]);
-        }
-      }
-    }
-  }
-  return [...prereqs].sort();
+  const verdict = await cargoPreciseCheck(sources, lockfile, lockContent, name, installed, target);
+  return verdict.kind === "ok" ? verdict.prereqs : null;
 }

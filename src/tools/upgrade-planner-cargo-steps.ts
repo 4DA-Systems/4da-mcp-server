@@ -23,7 +23,8 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { pushAll } from "../array-utils.js";
-import { cargoPrecisePrerequisites, type FixPathSources } from "../live/fix-paths.js";
+import { cargoHoldText, cargoPreciseCheck, cargoPreciseKept, type CargoHold, type CargoPreciseVerdict } from "../live/cargo-precise.js";
+import type { FixPathSources } from "../live/fix-paths.js";
 import { parseCargoLockPackages } from "../live/lockfile-parsers.js";
 import { cargoReqAdmits } from "../live/range-satisfies.js";
 import { isShellSafeName, isShellSafeVersion } from "../live/shell-safe.js";
@@ -274,23 +275,108 @@ function preciseWords(name: string, installed: string, target: string): string {
   );
 }
 
+/** A `--precise` that cannot resolve in this lockfile (cargo-precise.ts): what holds it, and what moves it. */
+function heldWords(name: string, installed: string, target: string, hold: CargoHold, holders: string[]): string {
+  const parents = holders.length > 0 ? `${holders.slice(0, 3).join(", ")}${holders.length > 3 ? ` (and ${holders.length - 3} more)` : ""}` : null;
+  return (
+    `\`cargo update -p ${name}@${installed} --precise ${target}\`: it cannot resolve in this Cargo.lock: ${cargoHoldText(hold)} (cargo would stop with "failed to select a version for ${isShellSafeName(hold.crate, "crates.io") ? hold.crate : "a crate"}"). ` +
+    (parents
+      ? `What requires ${name} ${installed} (${parents}) has to move to a release that takes a ${name} which resolves here, or the crate that holds ${isShellSafeName(hold.crate, "crates.io") ? hold.crate : "it"} has to move first`
+      : `The crate that holds ${isShellSafeName(hold.crate, "crates.io") ? hold.crate : "it"} has to move first`)
+  );
+}
+
+const WORKSPACE_TABLE = /^\s*\[workspace\]\s*(?:#.*)?$/m;
+
+/** A `[workspace]` table's `members` or `exclude` patterns, as written. */
+function workspaceList(manifest: string, key: "members" | "exclude"): string[] {
+  const at = manifest.search(WORKSPACE_TABLE);
+  if (at < 0) return [];
+  const body = manifest.slice(at).split(/\n\s*\[(?!\s*")/)[0] ?? "";
+  const list = new RegExp(`(?:^|\\n)\\s*${key}\\s*=\\s*\\[([\\s\\S]*?)\\]`).exec(body);
+  return list ? [...list[1].matchAll(/["']([^"']+)["']/g)].map((m) => m[1].replace(/\\/g, "/").replace(/\/+$/, "")).slice(0, 300) : [];
+}
+
+/** Whether a workspace pattern (`crates/*`, `linux/uhid-sys`) names the relative directory `rel`. */
+function patternNames(pattern: string, rel: string): boolean {
+  const p = pattern.replace(/^\.\//, "").split("/");
+  const r = rel.split("/");
+  if (p.length !== r.length) return false;
+  return p.every((seg, i) => new RegExp(`^${seg.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]")}$`).test(r[i]));
+}
+
+/**
+ * Why the Cargo.lock nearest a step's directory is not the one cargo uses there, or null when it is
+ * (a1201 C9). cargo works on the nearest Cargo.toml at or above the directory and locks the whole
+ * workspace in its root's Cargo.lock: rust-u2f's `linux/Cargo.lock` has no manifest beside it, and
+ * `u2f-core/Cargo.lock` belongs to a workspace member, so neither is read by a build, and a command
+ * run there acts on the root's lockfile, where the versions differ.
+ */
+export function unusedLockWords(root: string, dir: string): string | null {
+  const lock = cargoLockFor(root, dir);
+  if (!lock) return null;
+  const top = path.resolve(root);
+  const lockDir = path.dirname(lock);
+  const rel = (p: string) => path.relative(top, p).replace(/\\/g, "/") || ".";
+  const relLock = rel(lock);
+  const safe = (s: string) => (/^[A-Za-z0-9_./-]{1,200}$/.test(s) ? s : "this folder");
+  // The package cargo works on: the nearest Cargo.toml at or above the step's directory.
+  let pkgDir: string | null = null;
+  for (let at = path.resolve(top, dir), i = 0; i < 32; i++) {
+    if (fs.existsSync(path.join(at, "Cargo.toml"))) {
+      pkgDir = at;
+      break;
+    }
+    const r = path.relative(top, at);
+    if (r === "" || r.startsWith("..") || path.isAbsolute(r)) break;
+    at = path.dirname(at);
+  }
+  if (!pkgDir) return `${safe(relLock)} has no Cargo.toml beside it or above it in this project, so cargo never reads it and a build does not install what it lists; no command is named for it (remove it if it is left over)`;
+  // Its workspace root: itself when it declares [workspace], else the nearest one above that lists it as a member.
+  let wsRoot = pkgDir;
+  const own = readText(path.join(pkgDir, "Cargo.toml")) ?? "";
+  if (!WORKSPACE_TABLE.test(own)) {
+    for (let at = path.dirname(pkgDir), i = 0; i < 32; i++) {
+      const r = path.relative(top, at);
+      if (r.startsWith("..") || path.isAbsolute(r)) break;
+      const text = readText(path.join(at, "Cargo.toml"));
+      if (text !== null && WORKSPACE_TABLE.test(text)) {
+        const member = path.relative(at, pkgDir).replace(/\\/g, "/");
+        if (workspaceList(text, "members").some((m) => patternNames(m, member)) && !workspaceList(text, "exclude").some((m) => patternNames(m, member))) wsRoot = at;
+        break;
+      }
+      if (r === "") break;
+      at = path.dirname(at);
+    }
+  }
+  if (path.resolve(wsRoot) === path.resolve(lockDir)) return null;
+  const used = path.join(wsRoot, "Cargo.lock");
+  if (pkgDir !== lockDir) {
+    return `${safe(relLock)} has no Cargo.toml beside it: cargo run in ${safe(rel(path.resolve(top, dir)))} works on ${safe(rel(path.join(pkgDir, "Cargo.toml")))} and its workspace's ${safe(rel(used))}, so ${safe(relLock)} is not what a build installs and no command is named for it (remove it if it is left over)`;
+  }
+  return `${safe(rel(pkgDir))} is a member of the workspace at ${safe(rel(wsRoot))}, which locks it in ${safe(rel(used))}: cargo does not read ${safe(relLock)}, so it is not what a build installs and no command is named for it (the workspace's own rows cover what is installed)`;
+}
+
 /**
  * Rewrites the rows' Cargo commands (see the module comment). `deadline` bounds the index reads.
  */
 export async function withCargoStepPreconditions(rows: CargoStepRow[], root: string, sources: FixPathSources | null, deadline: number): Promise<void> {
-  const graphs = new Map<string, { content: string; graph: CargoGraph } | null>();
+  const graphs = new Map<string, { file: string; content: string; graph: CargoGraph } | null>();
   const lockOf = (dir: string) => {
     const file = cargoLockFor(root, dir);
     if (!file) return null;
     if (!graphs.has(file)) {
       const content = readText(file);
-      graphs.set(file, content === null ? null : { content, graph: graphOf(content) });
+      graphs.set(file, content === null ? null : { file, content, graph: graphOf(content) });
     }
     return graphs.get(file) ?? null;
   };
-  const prereqsCache = new Map<string, Promise<string[] | null>>();
+  const prereqsCache = new Map<string, Promise<CargoPreciseVerdict | null>>();
   /** The fix of one command: kept (maybe with a pre-update), or taken off as words. */
   const judge = async (c: Field): Promise<{ command: string } | { words: string } | null> => {
+    // A lockfile cargo does not use here: what it lists is not what a build installs (a1201 C9).
+    const unused = unusedLockWords(root, c.dir);
+    if (unused) return { words: `\`${c.command}\`: ${unused}` };
     if (c.command.includes("&&")) return null;
     const precise = PRECISE.exec(c.command);
     if (precise) {
@@ -303,14 +389,23 @@ export async function withCargoStepPreconditions(rows: CargoStepRow[], root: str
         prereqsCache.set(
           key,
           left <= 0
-            ? Promise.resolve(null)
+            ? // Past the deadline only a check already made (by the refresh that named this step) is used.
+              (cargoPreciseKept(sources, lock.file, lock.content, name, installed, target) ?? Promise.resolve(null))
             : Promise.race([
-                cargoPrecisePrerequisites(sources, lock.content, name, installed, target).catch(() => null),
+                cargoPreciseCheck(sources, lock.file, lock.content, name, installed, target).catch(() => null),
                 new Promise<null>((resolve) => setTimeout(() => resolve(null), left).unref?.()),
               ]),
         );
       }
-      const prereqs = await prereqsCache.get(key)!;
+      const verdict = await prereqsCache.get(key)!;
+      if (verdict?.kind === "held") {
+        const holders = lock.graph.packages
+          .filter((p) => (lock.graph.deps.get(`${p.name}@${p.version}`) ?? []).includes(`${name}@${installed}`))
+          .map((p) => (p.source === null ? `this project's ${p.name}` : `${p.name} ${p.version}`))
+          .filter((t) => /^[A-Za-z0-9_.' +-]{1,100}$/.test(t));
+        return { words: heldWords(name, installed, target, verdict.hold, holders) };
+      }
+      const prereqs = verdict?.kind === "ok" ? verdict.prereqs : null;
       if (prereqs === null || prereqs.some((p) => !/^[A-Za-z0-9_-]+(?:@[0-9A-Za-z.+_-]+)?$/.test(p))) return { words: preciseWords(name, installed, target) };
       return prereqs.length > 0 ? { command: `cargo update ${prereqs.map((p) => `-p ${p}`).join(" ")} && ${c.command}` } : null;
     }

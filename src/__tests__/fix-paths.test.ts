@@ -295,9 +295,11 @@ describe("cargo --precise prerequisites", () => {
     openssl: { versions: ["0.10.38", "0.10.80"], reqs: { "0.10.80": { "openssl-sys": [{ req: "^0.9.117", optional: false }], "openssl-macros": [{ req: "^0.1.1", optional: false }], foreign: [{ req: "^0.3", optional: true }] } } },
     "openssl-sys": { versions: ["0.9.72", "0.9.117"], reqs: { "0.9.117": {} } },
     "openssl-macros": { versions: ["0.1.1"], reqs: { "0.1.1": { syn: [{ req: "^2", optional: false }], quote: [{ req: "^1", optional: false }] } } },
-    syn: { versions: ["1.0.86", "2.0.119"], reqs: { "2.0.119": { quote: [{ req: "^1.0.35", optional: false }], "proc-macro2": [{ req: "^1.0.91", optional: false }] } } },
-    quote: { versions: ["1.0.15", "1.0.47"], reqs: {} },
-    "proc-macro2": { versions: ["1.0.36", "1.0.106"], reqs: {} },
+    syn: { versions: ["1.0.86", "2.0.119"], reqs: { "1.0.86": { quote: [{ req: "^1.0", optional: false }], "proc-macro2": [{ req: "^1.0.32", optional: false }] }, "2.0.119": { quote: [{ req: "^1.0.35", optional: false }], "proc-macro2": [{ req: "^1.0.91", optional: false }] } } },
+    quote: { versions: ["1.0.15", "1.0.47"], reqs: { "1.0.15": { "proc-macro2": [{ req: "^1.0.36", optional: false }] }, "1.0.47": { "proc-macro2": [{ req: "^1.0.80", optional: false }] } } },
+    "proc-macro2": { versions: ["1.0.36", "1.0.106"], reqs: { "1.0.106": {} } },
+    // What keeps quote and proc-macro2 (a1201: how far their pre-update reaches is read from these).
+    rstest: { versions: ["0.12.0"], reqs: { "0.12.0": { quote: [{ req: "^1.0.15", optional: false }], syn: [{ req: "^1.0.86", optional: false }] } } },
   };
   const sources = { cratesSparse: async (name: string) => sparseOf[name] ?? null } as unknown as FixPathSources;
 
