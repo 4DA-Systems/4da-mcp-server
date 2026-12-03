@@ -238,8 +238,10 @@ describe("C: pnpm at a workspace root, a direct row whose holders include one an
       rollup: { latest: "4.69.3", versions: { "3.22.0": {}, "3.30.0": {}, "4.69.3": {} } },
       vite: { latest: "6.4.5", versions: { "4.3.8": { dependencies: { rollup: "^3.21.0" } }, "6.4.5": { dependencies: { rollup: "^4.34.9" } } } },
       plugin: { latest: "1.0.0", versions: { "1.0.0": { dependencies: { rollup: "^3.0.0" } } } },
+      // vite-node keeps vite 4.3.8, so vite's own row is a hand edit and its move is not in run_order.
+      "vite-node": { latest: "0.31.1", versions: { "0.31.1": { dependencies: { vite: "^3.0.0 || ^4.0.0" } } } },
     };
-    h.write("package.json", JSON.stringify({ name: "ws", version: "1.0.0", private: true, devDependencies: { rollup: "^3.22.0", plugin: "^1.0.0" } }));
+    h.write("package.json", JSON.stringify({ name: "ws", version: "1.0.0", private: true, devDependencies: { rollup: "^3.22.0", plugin: "^1.0.0", "vite-node": "^0.31.1" } }));
     h.write("pnpm-workspace.yaml", "packages:\n  - 'packages/*'\n");
     h.write("packages/playground/package.json", JSON.stringify({ name: "playground", version: "1.0.0", devDependencies: { vite: "^4.3.8" } }));
     h.write(
@@ -257,6 +259,9 @@ describe("C: pnpm at a workspace root, a direct row whose holders include one an
         "      rollup:",
         "        specifier: ^3.22.0",
         "        version: 3.22.0",
+        "      vite-node:",
+        "        specifier: ^0.31.1",
+        "        version: 0.31.1",
         "",
         "  packages/playground:",
         "    devDependencies:",
@@ -282,13 +287,22 @@ describe("C: pnpm at a workspace root, a direct row whose holders include one an
         "      rollup: 3.22.0",
         "    dev: true",
         "",
+        "  /vite-node@0.31.1:",
+        "    resolution: {integrity: sha512-vitenode}",
+        "    dependencies:",
+        "      vite: 4.3.8",
+        "    dev: true",
+        "",
       ].join("\n"),
     );
     const { step } = await h.plan();
+    expect(step("vite", "4.3.8").reasons.join(" ")).toMatch(/Other packages that use this copy of vite/);
     const row = step("rollup", "3.22.0");
+    // Said once, with every holder pnpm keeps (vite 4.3.8 too, once its own move is known not to run).
+    expect(row.reasons.filter((r: string) => / also holds? rollup 3\.22\.0: /.test(r))).toHaveLength(1);
     expect(row.action).toBe("upgrade_direct");
     expect(row.commands).toEqual(expect.arrayContaining([{ dir: ".", run: "pnpm update -r rollup vite --depth Infinity --no-save" }]));
-    expect(reasonsOf(row)).toContain('plugin 1.0.0 ("^3.0.0") also holds rollup 3.22.0');
+    expect(reasonsOf(row)).toContain('plugin 1.0.0 ("^3.0.0"), vite 4.3.8 ("^3.21.0") also hold rollup 3.22.0');
   });
 });
 

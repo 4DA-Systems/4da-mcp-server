@@ -38,6 +38,9 @@ type Intel = Pick<LiveIntelligence, "getFixPathSources" | "lockfileFor" | "getPr
 /** The first words of the reason written here: upgrade_planner counts such a row apart from its fixes. */
 export const SHARED_COPY_REASON = /^Other packages that use this copy of \S+ keep one on its old line after this upgrade/;
 
+/** The sentence lockedCopies writes when the row also runs the manager's refresh of every edge. */
+const LOCKED_REASON = /^\S.* also holds? \S+ \S+: (?:Yarn Berry|at a pnpm workspace root pnpm) keeps that locked copy when only the declared entry moves, so this row also runs /;
+
 /** Holders named per row; the rest are counted. */
 const MAX_NAMED = 4;
 /** Holders whose requirement is read per lockfile (pnpm lockfiles record none; the registry is asked). */
@@ -155,11 +158,15 @@ export async function withdrawUnrunMoves(steps: FixPathStep[], liveIntel: Intel,
       if (unrun.length === 0) continue;
       const moves = planMoves(steps);
       for (const k of unrun) moves.delete(k);
+      // The first pass's sentence about locked copies is replaced by the new one, never kept beside it.
+      const prior = step.reasons.filter((r) => LOCKED_REASON.test(r));
+      step.reasons = step.reasons.filter((r) => !LOCKED_REASON.test(r));
       const before = step.reasons.length;
       await sharedCopy(step, dir, sources, liveIntel, moves, deadline).catch(() => undefined);
       const added = step.reasons.slice(before);
+      if (!added.some((r) => LOCKED_REASON.test(r) || SHARED_COPY_REASON.test(r))) step.reasons.splice(before, 0, ...prior);
       // Only what is new: a reason the first pass already wrote is not said twice.
-      step.reasons = [...step.reasons.slice(0, before), ...added.filter((r) => !step.reasons.slice(0, before).includes(r))];
+      step.reasons = [...new Set(step.reasons)];
       if (added.some((r) => SHARED_COPY_REASON.test(r))) {
         const one = unrun.length === 1;
         const who = unrun.map((k) => k.replace(/@([^@]*)$/, " $1")).join(", ");
