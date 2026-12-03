@@ -64,6 +64,7 @@ import { resolveRelated, shapeRelated } from "./upgrade-impact-related.js";
 import { pythonImportNames, type PythonImportNames } from "./upgrade-impact-imports.js";
 import { featuresMissing, projectCargoFeatures, targetCargoFeatures } from "./upgrade-impact-features.js";
 import { flagOldSyntax } from "./upgrade-impact-literals.js";
+import { countFixedAdvisories } from "./upgrade-impact-advisories.js";
 import { semverish, shapeChangelog, summarize, upgradeType, type ReportSection, type ResponseFormat } from "./upgrade-impact-report.js";
 import { quoteThirdParty, thirdPartyUrl, UNTRUSTED_TEXT_FIELDS } from "../untrusted-text.js";
 import { githubMode, isOfflineMode, type GithubMode } from "../env-flags.js";
@@ -177,18 +178,18 @@ const PRIVACY = "Only the package's own registry and OSV.dev were contacted; a p
 const PRIVACY_GITHUB =
   "The package's own registry and OSV.dev were contacted, and GitHub (api.github.com, raw.githubusercontent.com) for the changelog, migration guides and release notes of the repository the registry names (repository name and the files and releases read only; GITHUB_TOKEN is sent only with FOURDA_GITHUB_CHANGELOG=true, and FOURDA_GITHUB_CHANGELOG=false stops these requests); a private package's name is never sent; nothing about your code left the machine";
 /**
- * How far `kind` can be trusted. Gate G3, 2026-10-11 (src/__tests__/
- * g3-breaking-precision.test.ts, re-run on every test run): 40 upgrades across
- * npm, crates.io, PyPI and Go, 1,618 entries, gold = majority of 3 blind raters
- * with verbatim evidence (Fleiss kappa 0.984). Rules were changed from the 20
- * dev pairs' errors only; on the 20 held-out pairs precision is 94.8% (95% CI
- * 89.1-97.6%) and recall 71.7%; over all 40, 97.2% and 74.8%. Go release
- * notes written as prose are the weakest (recall 54%). The 2026-10-03 panel
- * (47 npm / crates.io upgrades) measured 98.6% and about 65%. Stated in every
- * answer so an agent never reads the flags as exhaustive.
+ * What a flag means, stated in every answer so an agent never reads the flags as exhaustive or exact.
+ * It states no precision figure (fix round a1201). Measured: gate G3 (g3-breaking-precision.test.ts,
+ * re-run on every test run: 40 upgrades, gold = majority of
+ * three blind raters, each a model instance, 2026-10-11), 94.8% precision and 71.7% recall on the 20 held-out pairs; then a sample of 76 flags from 8
+ * real majors (Track E, 2026-12-01, one rater) found 59 breaking, 78%: additions under an "API
+ * changes" heading, revert notes and bug fixes were flagged. The rules added from that sample
+ * (changelog-classify.ts, a1201-flag-precision.test.ts) leave G3's flagged set unchanged, but a figure
+ * measured on the sample they were made from would overstate, so the next fresh sample is the honest
+ * number, and none is stated until one is measured.
  */
 const CLASSIFICATION =
-  "Entries are flagged from the changelog's headings and wording, not by reading code. On 20 upgrades across npm, crates.io, PyPI and Go held out from rule-making (three blind raters, each a model instance, 2026-10-11), 95% of entries flagged breaking were breaking and about 72% of breaking entries were flagged; behaviour changes filed under fixes and release notes written as prose are the usual misses. Read every entry of a major upgrade, using `under` for each entry's heading."
+  "Entries are flagged from the changelog's headings and wording, not by reading code. An entry is flagged breaking when its heading or a label marks it (\"Breaking Changes\", \"BREAKING\", \"⚠\", \"Migration\", a list of removals) or its wording reads as a removal, rename or move, a changed signature, type or default, or a raised minimum runtime version. A flag is a pre-sort, not a verdict: some flagged entries are additions or fixes worded like changes, and some breaking changes are not flagged (behaviour changes filed under fixes, release notes written as prose, changes described only in a migration guide). Read every entry of a major upgrade, using `under` for each entry's heading."
 
 export const upgradeImpactTool = {
   name: "upgrade_impact",
@@ -196,8 +197,8 @@ export const upgradeImpactTool = {
     "What changes if you upgrade ONE dependency from its installed version to a target — call before bumping a package, especially across a major. " +
     "Lists the releases in between (publish dates, npm deprecations, crates yanks), reads the changelog shipped inside the target version's registry archive, " +
     "returns its entries with the heading each sits under (`under`), flags likely breaking / deprecation / security entries from the changelog's headings and wording, " +
-    "and marks the ones that mention symbols or route syntax THIS project uses (touches_your_code). The flags are a pre-sort, not a verdict: " +
-    "read every entry of a major upgrade yourself (_meta.classification states how often the flags are right). " +
+    "and marks the ones that name, as code, symbols or route syntax THIS project uses (touches_your_code). The flags are a pre-sort, not a verdict: " +
+    "read every entry of a major upgrade yourself (_meta.classification says what a flag means). " +
     "Also reports OSV advisories the upgrade fixes and any that remain. npm, crates.io, PyPI and Go " +
     "(PyPI: changelog from the sdist, import sites matched on the module name the distribution installs, and the answer says how that name was established; " +
     "Go: module proxy versions and module-zip changelogs, and a major version 2+ is reported as a module path change). " +
@@ -221,7 +222,8 @@ export const upgradeImpactTool = {
       response_format: {
         type: "string",
         enum: ["concise", "detailed"],
-        description: "concise (default): every breaking/deprecation/security entry plus up to 3 others per version. detailed: all entries, capped at 400.",
+        description:
+          "concise (default): every breaking/deprecation/security entry plus up to 20 others per release (3 under fixes or additions), 150 in all. detailed: all entries, at most 400.",
       },
     },
     required: ["package"],
@@ -529,6 +531,8 @@ export async function analyzeUpgradeImpact(
   shaped.touchingSymbols = [...shaped.touchingSymbols, ...literal.examples];
   const counted = changelog.found && range.sections.length > 0;
   const advisoriesFixed = advFrom && advTo ? advFrom.filter((id) => !advTo.includes(id)) : null;
+  // One vulnerability listed under a GO- and a GHSA- id is one advisory fixed (upgrade-impact-advisories.ts).
+  const advisoriesFixedCount = advisoriesFixed ? await countFixedAdvisories(ctx.net, eco, fromIndex?.name ?? index.name, from, advisoriesFixed) : null;
 
   // Guides and related packages are ranked by what this project uses: its imports, and the member names its importing files call.
   const wantsNames = span !== null && (resolved.guides.length > 0 || (relatedFound?.items.some((i) => i.resolved.guides.length > 0) ?? false));
@@ -621,6 +625,9 @@ export async function analyzeUpgradeImpact(
           }
         : yourCode,
     advisories_fixed: advisoriesFixed,
+    ...(advisoriesFixed && advisoriesFixedCount !== null && advisoriesFixedCount < advisoriesFixed.length
+      ? { advisories_fixed_note: `${advisoriesFixed.length} ids, ${advisoriesFixedCount} ${advisoriesFixedCount === 1 ? "advisory" : "advisories"}: OSV.dev lists one advisory under more than one id (aliases such as a GO- and a GHSA- record), and the summary counts each advisory once` }
+      : {}),
     // The package's own advisories; what the target holds is in held_dependencies_affected (W6).
     advisories_remaining: advTo,
     ...(advFrom === null || advTo === null ? { advisories_note: "OSV.dev could not be reached; advisory fields are null, not empty." } : {}),
@@ -653,7 +660,7 @@ export async function analyzeUpgradeImpact(
       }),
       related: related?.clauses ?? [],
       githubProblem,
-      advisoriesFixed: advisoriesFixed ? advisoriesFixed.length : null,
+      advisoriesFixed: advisoriesFixedCount,
       pathChange: pathChange ? { from: fromName, to: targetName, files: yourCode.total_files } : null,
       held: heldNote,
     })}${featureNote ? ` ${featureNote}` : ""}`,

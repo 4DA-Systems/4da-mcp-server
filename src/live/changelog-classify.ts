@@ -76,6 +76,63 @@ const NEGATED_BREAKING = /\b(?:not|no|without|never|none|cannot|[a-z]+n't)\b(?:(
 /** A yank notice mentions breakage without being a change to the API ("Yanked ... due to unforeseen breaking change"). */
 const YANK_NOTICE = /\byanked\b/i;
 /**
+ * A change undone, or a thing brought back: "The change has been fully reverted in this release" (express 5.2.1,
+ * about 5.2.0's "erroneous breaking change"), "reverting a change to the supported ... signatures" (pydantic
+ * 2.12.3), "Back in functional form after being removed as a method" (zod 4.5.0), "commits ... were reverted"
+ * (zod 4.6.6, a note about the repository). Each was flagged breaking for the words of what was undone (Track E
+ * sample of real majors, 2026-12-01). Checked before the prose "breaking change", which names what was reverted.
+ */
+const REVERTED =
+  /\brevert(?:s|ed|ing)?\b|\brevert of\b|\b(?:rolled|rolls|rolling) back\b|^\W*(?:\*\*[^*]{1,40}\*\*:?\s*)?back (?:in|as|to)\b|\b(?:is|are) back (?:in|as|to)\b|\bbrought back\b/i;
+/**
+ * The entry says the API behaves as before: "`z.email()` accepts and rejects exactly what it did before"
+ * (zod 4.6.0, under a "⚠" heading about its pattern). The author's heading marks a section; the entry's own
+ * text saying nothing changes for callers is the G3 rubric's exception ("unless the entry's own text says it is
+ * not breaking").
+ */
+const STATED_UNCHANGED =
+  /\bexactly (?:what|as) (?:it|they) did before\b|\b(?:behaves?|works?) exactly as before\b|\bno (?:user-visible|observable|behaviou?r(?:al)?) changes?\b|\bbehaviou?r is unchanged\b/i;
+/**
+ * A pointer to a guide, with no change of its own: "Be sure to check out our migration guide for instructions
+ * on how to update your applications from Express v4 to v5" (express 5.0.0, under "Migration"). Text about
+ * breaking changes, like META_BREAKING, never one. A line that names code (a backticked name) is read as usual,
+ * and so is one that also says the release breaks something ("This release includes a few minor breaking
+ * changes. Read the upgrade guide", viper 1.20 in the G3 panel, labelled breaking).
+ */
+const GUIDE_POINTER =
+  /\b(?:see|check out|read|refer to|consult|follow|visit)\b[^.]{0,40}\b(?:migration|migrating|upgrade|upgrading|porting)\s+(?:guides?|notes|documents?|documentation|instructions)\b/i;
+const isGuidePointer = (text: string): boolean => GUIDE_POINTER.test(text) && !/\x60|\bbreak/i.test(text);
+/**
+ * An error relaxed to a warning: "We decided to emit a deprecation warning instead" (pydantic 2.12.3, where
+ * 2.12.0 raised an error). The old code keeps working; the words around it ("function signature") are prose.
+ */
+const RELAXED_TO_WARNING =
+  /\b(?:emit|emits|raise|raises|issue|issues|show|shows|log|logs)\s+an?\s+(?:deprecation\s+)?warning\s+instead\b|\bwarn(?:s|ing)?\s+instead\s+of\s+(?:raising|throwing|failing|erroring)\b|\ba\s+(?:deprecation\s+)?warning\s+(?:instead of|rather than)\s+an?\s+(?:error|exception)\b/i;
+/**
+ * An addition, by its leading verb: "Add fn `RngCore::read_adapter`", "Add traits `TryRngCore`", "Add
+ * `UniformUsize`" (rand 0.9 files them under "API changes: ...", a removal heading). Read as additions unless the
+ * same line also removes, renames, moves or changes something ("Add `pub` module ..., moving `WeightedIndex` there").
+ */
+const LEADING_ADDITION =
+  /^\W*(?:\*\*[^*]{1,40}\*\*:?\s*)?(?:add|adds|added|adding|new|introduce[sd]?|introducing|implement(?:s|ed)?|expose[sd]?|support(?:s|ed)?)\b/i;
+// "Add trait `CryptoBlockRng`; make `trait CryptoRng: RngCore`" (rand 0.9) adds a bound in its second clause.
+const CHANGES_SOMETHING =
+  /\bremov|\brenam|\bmov(?:e|ed|es|ing)\b|\breplac|\bdrop|\bdelet|\bno longer\b|\binstead of\b|\bnow (?:requires?|returns?|takes?|accepts?)\b|\bprivate\b|\bbreak|\bincompatib|\bsignature|\brequires?\b|\bchang(?:e|ed|es)\b|\bma(?:ke|kes|king|de)\b|\bbounds?\b|\bsplit|\bmerg/i;
+const isPlainAddition = (text: string): boolean => LEADING_ADDITION.test(text) && !CHANGES_SOMETHING.test(text);
+/**
+ * A rename written with both names as code, "Rename `collect` to `import`, remove `prepare`" (vitest 4.0.14,
+ * filed under "Bug Fixes"): breaking under a fixes heading too, where other API-shaped wording is not.
+ * "Rename `groupId` to `groupOrder` in error message" is confined to a message (SCOPED_NON_API).
+ */
+const CODE_RENAME =
+  /^\W*(?:\*\*[^*]{1,40}\*\*:?\s*)?renam(?:e|es|ed|ing)\s+(?:the\s+)?(?:\w+\s+)?\x60[^\x60]+\x60\s+(?:to|into|as)\s+\x60|\x60[^\x60]+\x60\s+(?:is |was |has been |have been )?renamed\s+(?:to|into|as)\s+\x60/i;
+/**
+ * A removed export, under a fixes heading too: "**utils**: Remove ast export" (vitest 4.0.0, filed under
+ * "Bug Fixes", which reading vitest's entity-written headings made a fixes context).
+ */
+const REMOVED_EXPORT =
+  /^\W*(?:\*\*[^*]{1,40}\*\*:?\s*)?remove[sd]?\s+(?:the\s+)?(?:\x60[^\x60]+\x60|[\w$.-]+)(?:\s*(?:,|and)\s*(?:\x60[^\x60]+\x60|[\w$.-]+))*\s+(?:re-?)?exports?\b/i;
+/**
  * Inline labels that say an entry is NOT a breaking change (axum's
  * `**fixed:** Removed the warning about breaking changes from README`,
  * conventional `fix:` / `docs:`). Such entries keep only their security and
@@ -147,7 +204,12 @@ const BREAKING_HEURISTIC = new RegExp(
     "\\bnow (?:receives?|uses?)\\b[^.]{0,30}`",
     "\\bmoved (?:in)?to (?:the |a )?(?:new |separate )?`?[\\w-]+`? (?:crate|package|module)\\b",
     "\\bto keep the (?:old|previous|former) behaviou?r\\b",
-    "\\bincompatib",
+    // Incompatibility of the change itself, not of data the entry describes: "Allow scanning NULL even if PG and
+    // Go types are incompatible" (pgx 5.0.2) and "Raise error if an incompatible `pydantic-core` version is
+    // installed" (pydantic 2.12.0) were flagged on the bare word (Track E sample, 2026-12-01).
+    "\\bincompatib\\w*\\s+(?:changes?|api|apis|update|release|versions? of (?:the |this )?(?:api|library|package|crate|module))\\b",
+    "\\bincompatib\\w*\\s+with\\s+(?:the\\s+)?(?:previous|prior|earlier|older|old|existing|former|current|v?\\d)",
+    "\\b(?:is|are) now incompatib|\\bmade incompatib|\\bbecomes? incompatib|\\bapi[- ]incompatib",
   ].join("|"),
   "i",
 );
@@ -175,8 +237,11 @@ const STATED_COMPATIBLE =
  * swapped dependency ("Move from `winapi` to `windows` crate").
  */
 const UNDO = /\bremov\w*\s+(?:the\s+)?(?:[\w`]+\s+)?(?:bounds?|restrictions?|limitations?|limits?|requirements?|constraints?|need for)\b|\brenam\w*\s+(?:the\s+)?(?:github\s+)?repo(?:sitory)?\b|\bmov(?:e|ed|es)\s+from\s+\x60[^\x60]+\x60\s+to\s+\x60[^\x60]+\x60\s+(?:crate|package|library)\b|\bremov\w*\s+(?:the\s+)?deprecation\s+(?:notices?|warnings?|messages?)\b|\bun-?deprecat|\b(?:restore[sd]?|restoring|re-?add(?:ed|s)?|reintroduc\w*)\b/i;
-/** A change confined to examples, docs, tests or CI: "Drop support for Go 1.21 in dice example". */
-const SCOPED_NON_API = /\bin (?:the )?(?:[\w-]+ )?(?:examples?|docs?|documentation|tests?|ci|workflows?|benchmarks?|readme)\b/i;
+/**
+ * A change confined to examples, docs, tests or CI: "Drop support for Go 1.21 in dice example"; or to a message's
+ * wording: "Rename `groupId` to `groupOrder` in error message" (vitest 4.0.5).
+ */
+const SCOPED_NON_API = /\bin (?:the )?(?:[\w-]+ )?(?:examples?|docs?|documentation|tests?|ci|workflows?|benchmarks?|readme|(?:error|log|warning) messages?)\b/i;
 const LEAD = String.raw`^\W*(?:\*\*[^*]{1,40}\*\*:?\s*)?`;
 /**
  * Runtime and language support: dropped versions and raised minimums ("drop
@@ -230,9 +295,35 @@ const API_CHANGE = new RegExp(
  * read as a docs change), GitHub's "by @user in <PR url>" suffix dropped.
  */
 export function classificationText(text: string): string {
-  return dropLinkTargets(text.replace(/``/g, "`"))
+  return dropLinkTargets(decodeEntities(text).replace(/``/g, "`"))
     .replace(/\bby @[\w-]+(?:\[bot\])? in\s+\S+/g, " ")
     .replace(/https?:\/\/\S+/g, " ");
+}
+/**
+ * The HTML entities release bodies carry, read as what they stand for: vitest's headings are
+ * "### &nbsp;&nbsp;&nbsp;🐞 Bug Fixes", which no heading rule read, so its bug fixes were classified as if
+ * they had no heading (four of the ten vitest flags in the Track E sample, 2026-12-01).
+ */
+const ENTITY = /&(nbsp|ensp|emsp|thinsp|amp|lt|gt|quot|apos|#39|#160|#x0*a0);/gi;
+function decodeEntities(text: string): string {
+  if (!text.includes("&")) return text;
+  return text.replace(ENTITY, (_m, name: string) => {
+    switch (name.toLowerCase()) {
+      case "amp":
+        return "&";
+      case "lt":
+        return "<";
+      case "gt":
+        return ">";
+      case "quot":
+        return '"';
+      case "apos":
+      case "#39":
+        return "'";
+      default:
+        return " ";
+    }
+  });
 }
 /**
  * `[label](target)` read as `[label]`. Scanned by hand: a pattern for it rescans to the end of the
@@ -264,19 +355,21 @@ export function classifyText(raw: string): EntryKind {
   const text = classificationText(raw);
   if (META_BREAKING.test(text)) return SECURITY.test(text) ? "security" : "change";
   if (EXPLICIT_BREAKING_MARKER.test(text)) return "breaking";
-  if (STATED_COMPATIBLE.test(text)) return DEPRECATION.test(text) ? "deprecation" : "change";
+  if (isGuidePointer(text)) return "change";
+  if (STATED_COMPATIBLE.test(text) || STATED_UNCHANGED.test(text)) return DEPRECATION.test(text) ? "deprecation" : "change";
   if (NON_BREAKING_LABEL.test(text)) {
     if (SECURITY.test(text)) return "security";
     return DEPRECATION.test(text) ? "deprecation" : "change";
   }
   if (YANK_NOTICE.test(text)) return "change";
+  if (REVERTED.test(text)) return SECURITY.test(text) ? "security" : DEPRECATION.test(text) ? "deprecation" : "change";
   if (LEADING_DEPRECATION.test(text)) return "deprecation";
   // A rename that keeps the old name working ("Rename `x => y`, deprecating the old name").
   if (/\brenam/i.test(text) && DEPRECATION.test(text) && !/\bremov/i.test(text)) return "deprecation";
   if (EXPLICIT_BREAKING_PROSE.test(text) && !NEGATED_BREAKING.test(text)) return "breaking";
   if (SECURITY.test(text)) return "security";
   if (FUTURE_INTENT.test(text)) return DEPRECATION.test(text) ? "deprecation" : "change";
-  if (UNDO.test(text)) return DEPRECATION.test(text) ? "deprecation" : "change";
+  if (UNDO.test(text) || RELAXED_TO_WARNING.test(text)) return DEPRECATION.test(text) ? "deprecation" : "change";
   if (!SCOPED_NON_API.test(text)) {
     if (RUNTIME_SUPPORT.test(text) || BREAKING_HEURISTIC.test(text)) return "breaking";
     if (MADE_PRIVATE.test(text) && !LEADING_FIX.test(text)) return "breaking";
@@ -309,7 +402,9 @@ const ADDITIVE_HEADING =
   /^\W*(?:added|adds|new|new features?|features?|enhancements?|improvements?|fixed|fixes|bug ?fixes|performance(?: improvements)?|perf|optimi[sz]ations?|docs?|documentation|tests?|testing|internal|chores?|ci|build|refactor(?:ing)?)\W*$/i;
 
 /** Context implied by a heading or label, or null when it carries no signal ("### Changed"). */
-export function classifyHeading(heading: string): EntryContext | null {
+export function classifyHeading(raw: string): EntryContext | null {
+  // "### &nbsp;&nbsp;&nbsp;🐞 Bug Fixes" (vitest's release bodies) is a fixes heading.
+  const heading = decodeEntities(raw);
   // "BREAK CHANGES" is gin's spelling of the same heading: its `RemoteIP()` signature change read as a plain change.
   if (/(?<!-)\bbreaking\b|\bbreak changes?\b|⚠|incompatib|migration|\bmajor changes?\b/i.test(heading)) return "breaking";
   // "Removed", "Removals", "Deprecated and Removed", "API changes": a category.
@@ -328,15 +423,22 @@ export function classifyHeading(heading: string): EntryContext | null {
 
 /** Final kind: an explicit heading or bullet parent wins; removal and additive contexts refine the line's wording. */
 export function classifyEntry(raw: string, context: EntryContext | null): EntryKind {
-  if (context === "breaking" || context === "security" || context === "deprecation") {
-    // A security line under "Breaking" stays breaking: the heading is the author's own call.
-    return context;
+  if (context === "security" || context === "deprecation") return context;
+  if (context === "breaking") {
+    // A security line under "Breaking" stays breaking: the heading is the author's own call. Two exceptions,
+    // both the entry's own words: it says the API behaves as before, or it only points to a guide.
+    const text = classificationText(raw);
+    return STATED_UNCHANGED.test(text) || isGuidePointer(text) ? "change" : "breaking";
   }
   const text = classificationText(raw);
   if (context === "removal") {
     if (META_BREAKING.test(text)) return "change";
     if (EXPLICIT_BREAKING_MARKER.test(text)) return "breaking";
-    if (STATED_COMPATIBLE.test(text) || UNDO.test(text)) return DEPRECATION.test(text) ? "deprecation" : "change";
+    if (STATED_COMPATIBLE.test(text) || STATED_UNCHANGED.test(text) || UNDO.test(text) || REVERTED.test(text) || RELAXED_TO_WARNING.test(text)) {
+      return DEPRECATION.test(text) ? "deprecation" : "change";
+    }
+    // "API changes" is a removal heading, and rand 0.9 files its additions there too.
+    if (isPlainAddition(text) || isGuidePointer(text)) return DEPRECATION.test(text) ? "deprecation" : "change";
     // A deprecation filed under Removed is one when it leads with it; "`x` (deprecated in 3.24.0)" was removed.
     if (LEADING_DEPRECATION.test(text) || (DEPRECATION.test(text) && !/\bremov|\(deprecated (?:in|since)\b|\bno longer\b|\bwere replaced\b/i.test(text))) {
       return "deprecation";
@@ -347,9 +449,11 @@ export function classifyEntry(raw: string, context: EntryContext | null): EntryK
     if (!META_BREAKING.test(text) && EXPLICIT_BREAKING_MARKER.test(text)) return "breaking";
     // An API removal, rename or raised runtime minimum is breaking under "Features" too
     // (uuid 11 lists "remove UMD build" there; hyper 1.0 "rename to `Http2ClientConnExec`").
-    const quiet = STATED_COMPATIBLE.test(text) || UNDO.test(text) || SCOPED_NON_API.test(text) || NON_BREAKING_LABEL.test(text);
+    const quiet =
+      STATED_COMPATIBLE.test(text) || STATED_UNCHANGED.test(text) || UNDO.test(text) || REVERTED.test(text) || RELAXED_TO_WARNING.test(text) || SCOPED_NON_API.test(text) || NON_BREAKING_LABEL.test(text);
     if (!quiet && !META_BREAKING.test(text)) {
       if (RUNTIME_SUPPORT.test(text)) return "breaking";
+      if ((CODE_RENAME.test(text) || REMOVED_EXPORT.test(text)) && !isInternal(text) && !LEADING_FIX.test(text)) return "breaking";
       if (context === "additive" && MADE_PRIVATE.test(text) && !LEADING_FIX.test(text)) return "breaking";
       if (context === "additive" && API_CHANGE.test(text) && !isInternal(text) && !LEADING_FIX.test(text)) return "breaking";
     }

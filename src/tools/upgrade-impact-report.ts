@@ -424,7 +424,7 @@ export function summarize(input: SummaryInput): string {
   if (input.githubProblem) breaking += `; GitHub could not be read: ${input.githubProblem}`;
   const related = input.related && input.related.length > 0 ? `; ${input.related.join("; ")}` : "";
   const advisories =
-    input.advisoriesFixed === null ? "advisories unknown (OSV unreachable)" : `${input.advisoriesFixed} advisories fixed`;
+    input.advisoriesFixed === null ? "advisories unknown (OSV unreachable)" : `${input.advisoriesFixed} ${input.advisoriesFixed === 1 ? "advisory" : "advisories"} fixed`;
   const path = input.pathChange
     ? `, module path changes to ${input.pathChange.to} (${input.pathChange.files} ${input.pathChange.files === 1 ? "file imports" : "files import"} ${input.pathChange.from})`
     : "";

@@ -98,6 +98,27 @@ export function parseRetractions(goMod: string): Retraction[] {
   return out;
 }
 
+/**
+ * The deprecation a go.mod declares for its module, as the go command reads it (x/mod modfile
+ * parseDeprecation; `go list -m -u` reports it): a paragraph starting "Deprecated:" in the comment
+ * lines directly above the `module` directive or after it on the same line, running to the end of
+ * that paragraph (an empty `//` line ends it). Null when there is none, or its message is empty.
+ * Third-party text: sanitised here, quoted wherever it is shown (fix round a1201, B2: a module whose
+ * go.mod said "Deprecated: Use the google.golang.org/protobuf module instead." was answered as current).
+ */
+export function parseModuleDeprecation(goMod: string): string | null {
+  const lines = goModLines(goMod);
+  const at = lines.findIndex((l) => /^\s*module\s/.test(l));
+  if (at < 0) return null;
+  const comments: string[] = [];
+  for (let i = at - 1; i >= 0 && /^\s*\/\//.test(lines[i]); i--) comments.unshift(lines[i].trim().slice(2).trim());
+  const suffix = /\/\/(.*)$/.exec(lines[at]);
+  if (suffix) comments.push(suffix[1].trim());
+  const m = /(?:^|\n\n)Deprecated: *([\s\S]*?)(?:$|\n\n)/.exec(comments.join("\n"));
+  const message = m ? sanitizeThirdParty(m[1].replace(/\s+/g, " ").trim()) : "";
+  return message ? message : null;
+}
+
 /** A module path as go.mod writes one: path elements of letters, digits and `. _ ~ -`, the first with a dot (a host). */
 const GO_MODULE_PATH = /^[A-Za-z0-9][A-Za-z0-9._~-]*\.[A-Za-z0-9._~-]+(?:\/[A-Za-z0-9._~-]+)*$/;
 const GO_MODULE_PATH_MAX = 255;
@@ -143,6 +164,13 @@ export function parseGoRequires(goMod: string): ReleaseRequirements {
 interface CachedList {
   versions: string[];
   retractions: Retraction[];
+  /**
+   * The module's deprecation message from the same go.mod (parseModuleDeprecation), null when it
+   * declares none. A row cached before it was read (no field) is read again.
+   */
+  deprecated?: string | null;
+  /** The release whose go.mod that was. */
+  deprecatedIn?: string | null;
   /** Set on a row that says its retractions were not read: such a row is never an answer. */
   retractionsNote?: string | null;
 }
@@ -196,7 +224,7 @@ export class GoReleasesReader implements ReleaseMetadataSource {
     try {
       const list = await this.list(module, credit);
       if (list.status !== "ok") return list;
-      const { versions, retractions } = list.data;
+      const { versions, retractions, deprecated, deprecatedIn } = list.data;
       const releases: Record<string, ReleaseRecord> = {};
       for (const version of versions) releases[version] = record(version, null, retractions);
 
@@ -211,7 +239,7 @@ export class GoReleasesReader implements ReleaseMetadataSource {
         const time = info.Time ?? pseudoVersionTime(version);
         releases[version] = { ...(releases[version] ?? record(version, null, retractions)), publishedAt: time ?? null };
       }
-      return { status: "ok", data: { ecosystem: "Go", name: module, createdAt: null, releases } };
+      return { status: "ok", data: { ecosystem: "Go", name: module, createdAt: null, releases, ...(deprecated ? { moduleDeprecated: { message: deprecated, in: deprecatedIn ?? null } } : {}) } };
     } finally {
       this.rateLimiter.refund("go", credit.left);
     }
@@ -252,7 +280,7 @@ export class GoReleasesReader implements ReleaseMetadataSource {
 
   private cachedList(module: string): CachedList | null {
     const hit = this.cache.get<CachedList>(listKey(module));
-    return hit && !hit.retractionsNote ? hit : null;
+    return hit && !hit.retractionsNote && hit.deprecated !== undefined ? hit : null;
   }
 
   private async list(module: string, credit?: Credit): Promise<RegistryLookup<CachedList>> {
@@ -300,6 +328,7 @@ export class GoReleasesReader implements ReleaseMetadataSource {
 
     // Retractions live in the newest version's go.mod.
     let retractions: Retraction[] = [];
+    let deprecated: string | null = null;
     const newest = versions.reduce<string | null>((max, v) => (max === null || compareVersions(v, max, "Go") > 0 ? v : max), null);
     if (newest) {
       const where = `the go.mod of ${newest}`;
@@ -308,13 +337,15 @@ export class GoReleasesReader implements ReleaseMetadataSource {
         if (!res.ok) return { status: "unreachable", detail: `Go module proxy answered HTTP ${res.status} for ${where}`, withdrawalsUnread: where };
         const goMod = await res.text();
         retractions = parseRetractions(goMod);
+        // The module's deprecation lives in the same file (the go command reads it from there too).
+        deprecated = parseModuleDeprecation(goMod);
         // The same file is what the newest release requires (getRequirements).
         this.cache.set(requiresKey(module, newest), parseGoRequires(goMod), "go", INFO_TTL);
       } catch (err) {
         return { ...failure(err, where), withdrawalsUnread: where };
       }
     }
-    const data: CachedList = { versions, retractions };
+    const data: CachedList = { versions, retractions, deprecated, deprecatedIn: deprecated ? newest : null };
     this.cache.set(listKey(module), data, "go", LIST_TTL);
     return { status: "ok", data };
   }

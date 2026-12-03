@@ -44,6 +44,8 @@ export interface CallSiteReport {
   symbols_used: string[];
   /** Present when the walk stopped at the file cap: counts are then lower bounds. */
   truncated?: string;
+  /** Present when `files` lists fewer files than `total_files` counts. */
+  files_note?: string;
 }
 
 function escapeRegex(text: string): string {
@@ -234,6 +236,10 @@ export async function scanCallSites(
     files: hits.slice(0, MAX_REPORTED_FILES),
     symbols_used: [...symbols].sort().slice(0, MAX_SYMBOLS),
   };
+  // The list stopped at 50 with nothing said (react-router-dom: 50 files listed of 77 counted; Track E, 2026-12-01).
+  if (hits.length > MAX_REPORTED_FILES) {
+    report.files_note = `files lists the ${MAX_REPORTED_FILES} files with the most matches of the ${hits.length} that use ${pkg}; the other ${hits.length - MAX_REPORTED_FILES} are counted in total_files but not listed (search the project for the package's import to list them all)`;
+  }
   if (budget.left <= 0) report.truncated = `stopped after ${MAX_FILES} source files; counts are lower bounds`;
   else if (timedOut) report.truncated = `stopped after ${Math.round((opts.timeBudgetMs ?? CALLSITE_TIME_BUDGET_MS) / 1000)} s with ${files.length - next} of ${files.length} files unread; counts are lower bounds`;
   return report;
@@ -242,21 +248,57 @@ export async function scanCallSites(
 const CALLSITE_TIME_BUDGET_MS = 10_000;
 
 /**
- * Symbols (≥ 3 chars) that `text` names at a word boundary, case-sensitively.
- * Shorter names (`fs`, `Ok`) would match ordinary prose, so they never flag.
- * A plain lowercase word (`new`, `params`, `default` — Rust paths and
- * CommonJS bindings yield plenty) counts only when the entry marks it as
- * code: in backticks, called `name(`, or reached through `::` / `.`.
- * Measured on the first live run: `TextEmbedding::new` put `new` in the
- * symbol set, which would have flagged every "Add new model" entry.
+ * A name that is also an ordinary word: all lower case (`new`, `params`, `test`), one capitalised word
+ * (`Express`, `Json`, `Router`, `Conn`), or a short all-capitals word (`URL`, `JSON`). Prose uses these
+ * words for other things: "update your applications from Express v4 to v5" named the `Express` type
+ * express exports, and was marked as touching every project that imports it (Track E, 2026-12-01).
  */
-export function matchSymbols(text: string, symbols: string[]): string[] {
+const ORDINARY_WORD = /^(?:[a-z]+|[A-Z][a-z]+|[A-Z]{2,5})$/;
+
+/**
+ * The entry without its advice on what to use instead: a later sentence that starts "Use ..." / "Instead
+ * use ..." / "Prefer ...", and a clause ", use `X` instead". That advice names the replacement, which the
+ * project does not yet use for what changed: "Removed the `BoxBody` type alias ... Use
+ * `axum::body::Body::new` instead" marked every project that uses axum's `Body` (Track E's axum case,
+ * denokv: 14 marks, 6 right by hand). The entry's first sentence is always read: "Use positional-only
+ * `self` in `BaseModel` constructor" (pydantic 2.6) is the change itself.
+ */
+function withoutReplacementAdvice(text: string): string {
+  const sentences = text.split(/(?<=[.!?])\s+(?=\S)/);
+  return sentences
+    .filter((s, i) => i === 0 || !/^\W*(?:use|instead,?(?:\s+use)?|prefer|migrate to|switch to)\b/i.test(s))
+    .join(" ")
+    .replace(/[,;]\s*(?:use|instead use)\s+[^.;]*?\binstead\b/gi, "")
+    // ", instead disable them (`Command::disable_help_flag`, ...)" (clap 4); never "instead of", which names the old thing.
+    .replace(/[,;]\s*instead\b(?!\s+of\b)[^.;]*/gi, "");
+}
+
+/** The contents of the entry's code spans (`...`). */
+function codeSpans(text: string): string[] {
+  return [...text.matchAll(/\x60([^\x60]{1,400})\x60/g)].map((m) => m[1]);
+}
+
+/**
+ * Symbols (≥ 3 chars) that `text` names, case-sensitively. Shorter names (`fs`, `Ok`) would match
+ * ordinary prose, so they never flag. A distinctive identifier (`BaseModel`, `thread_rng`,
+ * `useNavigate`) counts at a word boundary. A name that is also an ordinary word (ORDINARY_WORD)
+ * counts only where the entry marks it as code: inside backticks (`Json`, `*Conn`,
+ * `axum::body::Body`, `arg!`), called `name(`, generic `Name<`, or reached through `::` / `.`. Inside
+ * backticks a lower-case name followed by `.member` is a namespace the member is read from
+ * (`express.query`, `test.poolOptions`): the member is what the entry names. Measured on the first
+ * live run: `TextEmbedding::new` put `new` in the symbol set, which would have flagged every "Add
+ * new model" entry.
+ */
+export function matchSymbols(entryText: string, symbols: string[]): string[] {
+  const text = withoutReplacementAdvice(entryText);
+  const spans = codeSpans(text);
   return symbols.filter((s) => {
     if (s.length < 3) return false;
     const e = escapeRegex(s);
-    const pattern = /^[a-z]+$/.test(s)
-      ? String.raw`\x60${e}(?:\(\))?\x60|(?<![\w$])${e}\(|(?:::|\.)${e}(?![\w$])|(?<![\w$])${e}::`
-      : String.raw`(?<![\w$])${e}(?![\w$])`;
-    return new RegExp(pattern).test(text);
+    const word = new RegExp(String.raw`(?<![\w$])${e}(?![\w$])`);
+    if (!ORDINARY_WORD.test(s)) return word.test(text);
+    const inSpan = /^[a-z]+$/.test(s) ? new RegExp(String.raw`(?<![\w$])${e}(?![\w$]|\.[A-Za-z_$])`) : word;
+    if (spans.some((span) => inSpan.test(span))) return true;
+    return new RegExp(String.raw`(?<![\w$])${e}(?:\(|::|<[\w$\s,'&*]*>|!\()|(?:::|(?<=[\w$\])])\.)${e}(?![\w$])`).test(text);
   });
 }

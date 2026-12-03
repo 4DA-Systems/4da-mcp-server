@@ -66,7 +66,9 @@ describe("tool registry", () => {
     const chars = JSON.stringify(getSlimToolList()).length;
     // 20,000 until upgrade_planner's description grew by ~240 characters (audit 2026-11-25).
     // 21,300 from wave 2: what_should_i_know takes `packages` and `not_packages` (the package confirmation loop), ~1,000 characters.
-    expect(chars, `tools/list is ${chars} chars`).toBeLessThanOrEqual(21_300);
+    // 21,340 from fix round a1201: upgrade_impact's response_format text says what concise keeps (20 others per release, 3 under
+    // fixes or additions, 150 in all); it said "up to 3 others per version", which the code never did (+40 characters).
+    expect(chars, `tools/list is ${chars} chars`).toBeLessThanOrEqual(21_340);
   });
 
   it("every tool has a title and honest read/write annotations", () => {
