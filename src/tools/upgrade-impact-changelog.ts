@@ -424,11 +424,17 @@ function withRawDocuments(r: ResolvedChangelog, archiveDocs: Array<{ path: strin
   // The range versions the chosen notes do not deliver: no section, or a section the parser read as
   // empty (entries inside a code fence; H4). Only their text is returned raw.
   const missing = all.filter((v) => !r.range.sections.some((s) => s.entries.length > 0 && (req.order(s.version, v) === 0 || s.version.replace(/^v/, "") === v.replace(/^v/, ""))));
-  if (missing.length === 0) return r;
+  const chosenFile = r.range.sections.length > 0 ? r.changelog.file ?? null : null;
+  const isChosen = (path: string) => Boolean(chosenFile) && (chosenFile === path || chosenFile!.endsWith(`/${path}`));
   const out: RawDocument[] = [];
   const add = (source: RawDocument["source"], d: { path: string; text: string }) => {
     if (out.length >= RAW_DOCS || out.some((x) => x.path === d.path)) return;
-    const ex = rawExcerpt(d.text, missing, RAW_PER_DOC);
+    // The chosen notes' file: only the range versions it does not deliver. Any other document in hand
+    // (jwx `Changes`, which the parser could not split while the releases covered most of the range;
+    // H4): its text for the whole range, so it is never left as "none".
+    const want = isChosen(d.path) ? missing : all;
+    if (want.length === 0) return;
+    const ex = rawExcerpt(d.text, want, RAW_PER_DOC);
     if (ex) out.push({ source, path: d.path, status: "could not be split by version", ...ex });
   };
   for (const d of archiveDocs) add("package archive", d);

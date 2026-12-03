@@ -276,7 +276,13 @@ function chooseEcosystem(params: UpgradeImpactParams, installed: InstalledDep[])
     return { error: `"${params.package}" is a dependency on ${on} in this project. Pass ecosystem: ${found.map((e) => `"${e}"`).join(" or ")}.` };
   }
   if (found.length === 0) {
-    return { error: `"${params.package}" is not among this project's resolved dependencies, so its registry cannot be inferred. Pass ecosystem: "npm", "crates.io", "PyPI" or "Go" (and from_version).` };
+    // A package the project depends on under an earlier name or module path (react-query for
+    // @tanstack/react-query, go-redis/redis/v7 for redis/go-redis/v9; H4) is named, never assumed.
+    const earlier = UPGRADE_ECOSYSTEMS.flatMap((e) => earlierNameCandidates(installed, params.package, e).map((d) => ({ ...d, e })));
+    return {
+      error: `"${params.package}" is not among this project's resolved dependencies, so its registry cannot be inferred. Pass ecosystem: "npm", "crates.io", "PyPI" or "Go" (and from_version).${earlier.length > 0 ? ` The project depends on ${earlier.map((d) => `"${d.name}" ${d.version} (${d.e})`).join(", ")}, which shares a name with ${params.package} and may be its earlier name or module path: ask about ${earlier.length === 1 ? "it" : "them"} by name, or pass ecosystem and from_version to compare from ${earlier.length === 1 ? "its" : "a"} version.` : ""}`,
+      ...(earlier.length > 0 ? { similar_dependencies: earlier.map((d) => ({ name: d.name, version: d.version, ecosystem: d.e })) } : {}),
+    } as { error: string };
   }
   return found[0];
 }
@@ -612,8 +618,10 @@ export async function analyzeUpgradeImpact(
   });
   // Route and pattern syntax the upgrade retires, found in this project's string literals.
   const literal = await flagOldSyntax(shaped.sections, yourCode.files, ctx.projectRoot);
-  shaped.touching += literal.newlyTouching;
-  shaped.touchingSymbols = [...shaped.touchingSymbols, ...literal.examples];
+  // The project's own string literals (routes, paths, URLs) are not identifiers of this package: they
+  // stay on the entries (matched_literals) but no longer count as touching the code (pdfjs, three; H4).
+  void literal;
+  for (const s of shaped.sections) for (const e of s.entries) if (e.matched_literals && !e.matched_symbols?.length && !e.matched_features?.length) delete e.touches_your_code;
   const counted = changelog.found && range.sections.length > 0;
   const advisoriesFixed = advFrom && advTo ? advFrom.filter((id) => !advTo.includes(id)) : null;
   // One vulnerability listed under a GO- and a GHSA- id is one advisory fixed (upgrade-impact-advisories.ts).
