@@ -359,6 +359,29 @@ export function unusedLockWords(root: string, dir: string): string | null {
   return `${safe(rel(pkgDir))} is a member of the workspace at ${safe(rel(wsRoot))}, which locks it in ${safe(rel(used))}: cargo does not read ${safe(relLock)}, so it is not what a build installs and no command is named for it (the workspace's own rows cover what is installed)`;
 }
 
+/**
+ * The yanked crates' `cargo update -p … --precise …` steps (yanked_installed, yanked-advice.ts) put through the
+ * same checks as the rows' (it resolves in this lock, the lockfile is the one cargo uses): a step that does not
+ * resolve is no command and its note says why; one that needs pre-updates gets them, one command each, in order.
+ */
+export async function withYankedCargoChecks(
+  block: { packages: Array<{ ecosystem: string; package: string; current_version: string; move_to_note: string; commands?: Array<{ dir: string; command: string }> }> } | null,
+  root: string,
+  sources: FixPathSources | null,
+  deadline: number,
+): Promise<void> {
+  for (const y of block?.packages ?? []) {
+    if (y.ecosystem !== "crates.io" || !y.commands?.length) continue;
+    const row: CargoStepRow = { package: y.package, ecosystem: "crates.io", currentVersion: y.current_version, reasons: [], upgradeCommands: y.commands.map((c) => ({ ...c })) };
+    await withCargoStepPreconditions([row], root, sources, deadline);
+    const kept = (row.upgradeCommands ?? []).flatMap((c) => c.command.split(" && ").map((command) => ({ dir: c.dir, command })));
+    if (kept.length > 0) y.commands = kept;
+    else delete y.commands;
+    const words = row.reasons.filter((r) => r.startsWith(CARGO_STEP_REASON_START) || r.startsWith(CARGO_ASSUMED_START));
+    if (words.length > 0) y.move_to_note = `${y.move_to_note} ${words.join(" ")}`;
+  }
+}
+
 /** One command's judgement: kept (maybe with pre-updates, maybe with a note for the row), words, or untouched (null). */
 type Judged = { command: string; note?: string } | { words: string } | null;
 

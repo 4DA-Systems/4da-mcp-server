@@ -21,7 +21,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { CratesSparse } from "../live/fix-paths.js";
 import { cargoHoldText, cargoHoldWords, cargoPreciseCheck, cargoSmallestResolving, cargoStepCommand, type CargoIndexReader } from "../live/cargo-precise.js";
@@ -545,5 +545,26 @@ describe("a1201: a renamed optional dependency, and a copy its holder pins (loqu
     const { weakDefaultDependencies } = await import("../live/cargo-precise.js");
     const line = { features: {}, features2: { alloc: ["serde_core?/alloc"], default: ["std"], std: ["alloc"], serde: ["dep:serde_core", "time-macros?/serde"], formatting: ["dep:itoa", "std"] } };
     expect([...weakDefaultDependencies(line)]).toEqual(["serde_core"]);
+  });
+});
+
+describe("a1201: a yanked crate's --precise goes through the same check", () => {
+  it("one that cannot resolve is no command, and its note says why", async () => {
+    const { withYankedCargoChecks } = await import("../tools/upgrade-planner-cargo-steps.js");
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "a1201-cargo-yank-")));
+    try {
+      fs.writeFileSync(path.join(dir, "Cargo.toml"), '[package]\nname = "starship"\nversion = "1.0.0"\n');
+      fs.writeFileSync(path.join(dir, "Cargo.lock"), STARSHIP_LOCK);
+      const block = { packages: [
+        { ecosystem: "crates.io", package: "zbus", current_version: "1.9.1", move_to_note: "1.9.2 is the smallest release above 1.9.1.", commands: [{ dir: ".", command: "cargo update -p zbus@1.9.1 --precise 1.9.2" }] },
+        { ecosystem: "crates.io", package: "zbus", current_version: "1.9.1", move_to_note: "x.", commands: [{ dir: ".", command: "cargo update -p zbus@1.9.1 --precise 1.9.3" }] },
+      ] };
+      await withYankedCargoChecks(block, dir, reader(STARSHIP_INDEX) as never, Date.now() + 10_000);
+      expect(block.packages[0].commands).toBeUndefined();
+      expect(block.packages[0].move_to_note).toMatch(/Cargo: no command is named for `cargo update -p zbus@1\.9\.1 --precise 1\.9\.2`: it cannot resolve in this Cargo\.lock: nix 0\.20\.2 requires bitflags/);
+      expect(block.packages[1].commands).toEqual([{ dir: ".", command: "cargo update -p zbus@1.9.1 --precise 1.9.3" }]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
