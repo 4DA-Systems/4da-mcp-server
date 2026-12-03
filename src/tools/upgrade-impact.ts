@@ -87,14 +87,44 @@ export interface InstalledDep {
   isDirect: boolean;
   /** Manifest directories pinning this copy, when known. */
   sourceDirs?: string[];
+  /**
+   * Set when no lockfile pins this row: the requirement a manifest declares (live/types.ts
+   * ResolvedDependency.declaredRange), and `version` is only that requirement's floor.
+   */
+  declaredRange?: string;
+}
+
+/**
+ * The rows that are installed copies: a lockfile (or an install) pins them. A row read from a
+ * manifest no lockfile covers carries the requirement's floor as its `version` (`reqwest =
+ * "0.11.20"` in a Cargo workspace member that is also an npm project, its own resolution group,
+ * while the workspace Cargo.lock holds 0.11.24): it is a requirement, never an installed copy, and
+ * 6.6.0 reported it as one, from_version included (fix round a1201, found by an independent check).
+ */
+export function lockedRows(installed: InstalledDep[]): InstalledDep[] {
+  return installed.filter((d) => !d.declaredRange);
+}
+
+/** What the project's manifests require of the package where no lockfile pins it, for the answer to say beside the installed copies. */
+function declaredRequirements(installed: InstalledDep[], name: string, eco: UpgradeEcosystem, root: string | null): Array<{ requirement: string; declared_in: string[] }> {
+  const byRange = new Map<string, Set<string>>();
+  for (const d of installed) {
+    if (!d.declaredRange || d.ecosystem !== eco || !sameUpgradeName(d.name, name, eco)) continue;
+    const dirs = byRange.get(d.declaredRange) ?? new Set<string>();
+    for (const dir of d.sourceDirs ?? []) dirs.add(root ? path.relative(root, dir).replace(/\\/g, "/") || "." : dir);
+    byRange.set(d.declaredRange, dirs);
+  }
+  return [...byRange].map(([requirement, dirs]) => ({ requirement: quoteThirdParty(requirement, 60), declared_in: [...dirs].sort() }));
 }
 
 /**
  * Every installed copy of the package, when there is more than one version:
  * vite was pinned at 8.3.1 at the root and 7.3.5 in mcp-4da-server, and an
  * agent eval could not tell which copy the answer described (2026-10-02).
+ * Only locked rows are copies (lockedRows).
  */
-function installedCopies(installed: InstalledDep[], name: string, eco: UpgradeEcosystem, root: string | null) {
+function installedCopies(all: InstalledDep[], name: string, eco: UpgradeEcosystem, root: string | null) {
+  const installed = lockedRows(all);
   const byVersion = new Map<string, { version: string; direct: boolean; dirs: Set<string> }>();
   for (const d of installed) {
     if (d.ecosystem !== eco || !d.version || !sameUpgradeName(d.name, name, eco)) continue;
@@ -211,7 +241,8 @@ const ECOSYSTEM_ALIASES: Record<string, UpgradeEcosystem> = {
 };
 
 function installedVersion(installed: InstalledDep[], name: string, eco: UpgradeEcosystem): string | null {
-  const rows = installed.filter((d) => d.ecosystem === eco && d.version && sameUpgradeName(d.name, name, eco));
+  // A requirement's floor is not an installed version (lockedRows).
+  const rows = lockedRows(installed).filter((d) => d.ecosystem === eco && d.version && sameUpgradeName(d.name, name, eco));
   // A direct dependency is the one an upgrade edits; among several (or none),
   // the oldest copy, whose upgrade crosses the most releases. Was "the first
   // row", which read zod 4.3.6 for one tree and could read 4.6.5 for another.
@@ -286,7 +317,7 @@ interface GoModules {
  * lives at the path for the requested major.
  */
 function goModules(pkg: string, installed: InstalledDep[], toVersion: string | undefined): GoModules {
-  const sameBase = installed.filter((d) => d.ecosystem === "Go" && d.version && goBasePath(d.name) === goBasePath(pkg));
+  const sameBase = lockedRows(installed).filter((d) => d.ecosystem === "Go" && d.version && goBasePath(d.name) === goBasePath(pkg));
   const fromModule = sameBase.some((d) => d.name === pkg) || sameBase.length === 0
     ? pkg
     : [...sameBase].sort((a, b) => (goPathMajor(a.name) ?? 1) - (goPathMajor(b.name) ?? 1))[0].name;
@@ -350,7 +381,15 @@ export async function analyzeUpgradeImpact(
   const published = index.versions.map((v) => v.version);
 
   const from = params.from_version ? normalizeVersion(params.from_version, eco) : installedVersion(ctx.installed, fromName, eco);
-  if (!from) return { error: `No installed version of "${fromName}" found in this project's lockfiles. Pass from_version.` };
+  if (!from) {
+    // Only a manifest names it: that requirement is not an installed version, so it is not used as one.
+    const declared = declaredRequirements(ctx.installed, fromName, eco, ctx.projectRoot);
+    if (declared.length > 0) {
+      const said = declared.map((d) => `${d.requirement} in ${d.declared_in.join(", ") || "a manifest"}`).join("; ");
+      return { error: `No lockfile in this project pins "${fromName}": its manifests only require it (${said}), which is not an installed version. Pass from_version, or create the lockfile and ask again.`, declared_requirements: declared };
+    }
+    return { error: `No installed version of "${fromName}" found in this project's lockfiles. Pass from_version.` };
+  }
   if (!isReadableVersion(from, eco)) {
     return { error: `from_version "${from}" is not a readable ${eco === "PyPI" ? "PEP 440" : "semantic"} version.` };
   }
@@ -451,7 +490,7 @@ export async function analyzeUpgradeImpact(
       : Promise.resolve<CallSiteReport>({ total_files: 0, files: [], symbols_used: [] }),
     holds ? judgeTargetHeld(ctx.held, index.name, from, to) : Promise.resolve<HeldImpact | null>(null),
     span
-      ? resolveRelated({ net: ctx.net, ecosystem: eco, pkg: index.name, to, repository, installed: ctx.installed, github, npmFacts }).catch(() => null)
+      ? resolveRelated({ net: ctx.net, ecosystem: eco, pkg: index.name, to, repository, installed: lockedRows(ctx.installed), github, npmFacts }).catch(() => null)
       : Promise.resolve(null),
   ]);
   const { changelog, range } = resolved;
@@ -498,6 +537,7 @@ export async function analyzeUpgradeImpact(
   const related = relatedFound ? shapeRelated(relatedFound, yourCode.symbols_used, projectNames, { source: changelog.source, url: changelog.url, file: changelog.file }) : null;
 
   const copies = params.from_version ? null : installedCopies(ctx.installed, fromName, eco, ctx.projectRoot);
+  const declared = params.from_version ? [] : declaredRequirements(ctx.installed, fromName, eco, ctx.projectRoot);
   const changelogFrom =
     changelog.source === "github-releases"
       ? "GitHub release notes"
@@ -525,6 +565,12 @@ export async function analyzeUpgradeImpact(
       ? {
           installed_copies: copies,
           installed_copies_note: `This project has ${copies.length} versions of ${index.name}; from_version is the ${copies.some((c) => c.direct) ? "oldest direct dependency" : "oldest copy (none is a direct dependency)"}. Pass from_version for another copy.`,
+        }
+      : {}),
+    ...(declared.length > 0
+      ? {
+          declared_requirements: declared,
+          declared_requirements_note: `Where no lockfile covers a manifest, it only requires ${index.name} (${declared.map((d) => `${d.requirement} in ${d.declared_in.join(", ") || "a manifest"}`).join("; ")}): a requirement, not an installed copy, so it is not counted as one and from_version comes from the lockfile.`,
         }
       : {}),
     versions_between: between.slice(-MAX_LISTED_VERSIONS).map((v) => ({

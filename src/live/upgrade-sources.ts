@@ -3,21 +3,22 @@
  * Network sources for `upgrade_impact`: registry version index, the target
  * version's changelog (read from its registry archive) and OSV advisories.
  *
- * Privacy rule (Decision 1, option A): by default the only hosts contacted
- * are the package's own registry (registry.npmjs.org; crates.io +
+ * Hosts: the package's own registry (registry.npmjs.org; crates.io +
  * static.crates.io; pypi.org + files.pythonhosted.org; proxy.golang.org) and
- * api.osv.dev. A changelog is read from GitHub only when the user opts in
- * (Decision 1, option B: FOURDA_GITHUB_CHANGELOG, github-releases.ts) and the
- * archive has none for the range; otherwise the report hands the agent a
- * `release_notes_url` built from registry metadata and says how to enable the
- * fallback. Every request goes through `UpgradeNet`, which records the host
- * so `_meta.sources` is a fact, not a claim, and which tests replace with a
+ * api.osv.dev; and, since 6.7.0 by default (Decision 34 item 4, superseding
+ * Decision 1 option A), GitHub for the repository the registry names, when
+ * the archive's changelog does not cover the range or a major upgrade looks
+ * for guides (github-client.ts; FOURDA_GITHUB_CHANGELOG=false turns it off).
+ * Every request goes through `UpgradeNet`, which records the host so
+ * `_meta.sources` is a fact, not a claim, and which tests replace with a
  * fake fetch.
  *
  * Request budget per call: index (1) + archive (1) + OSV for from/to (2) = 4,
- * each cached (index 6 h, parsed changelog 7 d, OSV 1 h). The npm packument
- * is large (vite's is ~39 MB, measured 2026-10-02), so only a reduced index
- * is cached — never the raw document.
+ * each cached (index 6 h, parsed changelog and guides 7 d, OSV 1 h); a major
+ * upgrade adds the target's dependency list (1) and the registry entries of
+ * dependencies that cross a major with it (upgrade-related.ts). The npm
+ * packument is large (vite's is ~39 MB, measured 2026-10-02), so only a
+ * reduced index is cached — never the raw document.
  */
 
 import { compareVersionPrecedence, parseSemverPrecedence } from "./semver-precedence.js";

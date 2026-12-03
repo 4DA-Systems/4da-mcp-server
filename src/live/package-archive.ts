@@ -2,10 +2,10 @@
 /**
  * Registry package archive reader (gzip tar), Node built-ins only.
  *
- * `upgrade_impact` reads the changelog a package ships INSIDE its own registry
- * archive (npm `.tgz`, crates.io `.crate`). That keeps the privacy contract
- * simple: the only host contacted is the package's own registry, which the
- * agent was going to download from anyway — never GitHub or a docs site.
+ * `upgrade_impact` reads the changelog and migration guides a package ships
+ * INSIDE its own registry archive (npm `.tgz`, crates.io `.crate`, PyPI sdist)
+ * first: the registry is a host the agent was going to download from anyway.
+ * GitHub is read only for what the archive does not hold (github-client.ts).
  *
  * Why a hand-rolled tar reader: adding `tar` as a dependency for the one job
  * of pulling a few root-level text files would grow the published server's

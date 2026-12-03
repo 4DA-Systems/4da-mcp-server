@@ -132,6 +132,24 @@ function offBlock(repo: { owner: string; repo: string } | null, links: string[])
 export async function resolveChangelog(req: ChangelogRequest): Promise<ResolvedChangelog> {
   const sources: SourceRecord[] = [];
   const archiveWhere = `${req.index.name} ${req.to} registry archive`;
+  const repo = parseGithubRepo(req.repository);
+  /** Where the release sits in its repository, and the listing there (one api.github.com request). */
+  const locateAndList = async (s: GithubSession, r: { owner: string; repo: string }, vcs: { sha: string; dir: string } | null): Promise<{ where: RepoWhere; listing: Awaited<ReturnType<typeof listRepository>> }> => {
+    const facts = req.facts ? await req.facts().catch(() => null) : null;
+    const opts = { sha: req.sha ?? facts?.sha ?? vcs?.sha ?? null, dir: (req.dir ?? facts?.dir ?? vcs?.dir ?? "").replace(/^\/+|\/+$/g, ""), pkg: req.index.name, version: req.to, ecosystem: req.index.ecosystem, tagPrefix: req.tagPrefix ?? null };
+    let where = await locateRelease(s, r, opts);
+    let listing = await listRepository(s, r, where);
+    // A recorded commit GitHub does not have (published from an unpushed checkout): the release's tag instead.
+    if (!listing && where.kind === "commit") {
+      where = await locateRelease(s, r, { ...opts, sha: null });
+      listing = await listRepository(s, r, where);
+    }
+    return { where, listing };
+  };
+  // A major upgrade nearly always needs the repository's listing (its guides, its changelog file), so
+  // it is asked for while the archive downloads; a crate names its commit only inside the archive.
+  const early = req.github && repo && req.span && req.index.ecosystem !== "crates.io" ? locateAndList(req.github, repo, null) : null;
+  early?.catch(() => undefined);
   const archive = await getArchiveDocs(req.net, req.index, req.target);
   let chosen = archive.changelog;
   let range = rangeOf(chosen, req);
@@ -145,29 +163,19 @@ export async function resolveChangelog(req: ChangelogRequest): Promise<ResolvedC
   const needGuides = span !== null && !archiveGuide;
   const starts = span ? crossedMajorStarts(span, req.to) : [];
   const gaps = () => starts.filter((x) => !hasOwnNotes(range.sections, x, req.order));
-  const repo = parseGithubRepo(req.repository);
   const links = (req.index.changelogLinks ?? []).filter((l) => /^https:\/\/(?:github\.com|raw\.githubusercontent\.com)\//i.test(l));
   const supplemented: string[] = [];
 
-  if (!needFile && !needGuides && gaps().length === 0) return { changelog: chosen, range, guides, sources, supplemented };
+  if (!needFile && !needGuides && gaps().length === 0 && !early) return { changelog: chosen, range, guides, sources, supplemented };
   // GitHub off: said when the changelog is what it would have found (as before 6.7.0); a guide alone is not worth the line.
   if (!req.github) return { changelog: chosen, range, guides, sources, supplemented, ...(needFile ? { github_fallback: offBlock(repo, links) } : {}), ...prerelease(range, starts, req) };
   const s = req.github;
   const used: string[] = [];
-  let where: RepoWhere | null = null;
 
   if (repo && (needFile || needGuides)) {
     const repoName = `github.com/${repo.owner}/${repo.repo}`;
     try {
-      const facts = req.facts ? await req.facts().catch(() => null) : null;
-      const opts = { sha: req.sha ?? facts?.sha ?? archive.vcs?.sha ?? null, dir: (req.dir ?? facts?.dir ?? archive.vcs?.dir ?? "").replace(/^\/+|\/+$/g, ""), pkg: req.index.name, version: req.to, ecosystem: req.index.ecosystem, tagPrefix: req.tagPrefix ?? null };
-      where = await locateRelease(s, repo, opts);
-      let listing = await listRepository(s, repo, where);
-      // A recorded commit GitHub does not have (published from an unpushed checkout): the release's tag instead.
-      if (!listing && where.kind === "commit") {
-        where = await locateRelease(s, repo, { ...opts, sha: null });
-        listing = await listRepository(s, repo, where);
-      }
+      const { where, listing } = await (early ?? locateAndList(s, repo, archive.vcs));
       const at = where.kind === "default-branch" ? "the default branch" : where.kind === "commit" ? `commit ${where.ref.slice(0, 12)} (${req.to})` : `tag ${where.ref}`;
       if (!listing) sources.push({ source: "repository", where: repoName, status: "unread", result: `GitHub has no listing of ${repoName} at ${at} (not found or private)` });
       else {
