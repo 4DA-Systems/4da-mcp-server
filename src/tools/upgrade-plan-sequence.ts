@@ -183,8 +183,7 @@ const SET_FORMS: Array<[RegExp, string]> = [
 const REFRESH_FORMS: Array<[RegExp, string]> = [
   [/^npm update (\S+)$/, "npm"],
   // `--depth Infinity --no-save`: every edge of a copy pnpm keeps at a workspace root (upgrade-planner-shared-copy.ts).
-  // Several names: a workspace member's own dependency that holds the copy is named beside it (fix-paths.ts pnpmMemberOwners).
-  [/^pnpm update (?:-r )?(\S+(?: (?!--)\S+)*) (?:--no-save|--depth Infinity(?: --no-save)?)$/, "pnpm"],
+  [/^pnpm update (?:-r )?(\S+) (?:--no-save|--depth Infinity(?: --no-save)?)$/, "pnpm"],
   [/^yarn (?:upgrade|up -R) (\S+)$/, "yarn"],
   [/^uv lock --upgrade-package (\S+)$/, "uv"],
   [/^poetry update (\S+)$/, "poetry"],
@@ -237,7 +236,8 @@ const PHASE = { pre: 0, precise: 1, set: 2, compile: 2, uvlock: 2, goget: 2, oth
 /** The npm-family tools whose steps are ordered by the lockfile they act on. */
 const JS_TOOLS = new Set(["npm", "pnpm", "yarn", "bun"]);
 /** An override or resolution written by `npm pkg set` (upgrade-plan-overrides.ts). */
-const OVERRIDE_SET = /^npm pkg set "(?:overrides|resolutions|pnpm\.overrides)\./;
+// `pnpm.overrides[<name>@<version>]`: an override of exactly one copy (fix-paths.ts pnpmCopyOverride).
+const OVERRIDE_SET = /^npm pkg set "(?:overrides|resolutions|pnpm\.overrides)[.[]/;
 /** An npm override scoped to a parent's subtree: `npm pkg set "overrides.<parent>.<name>=<version>"`. */
 const SCOPED_NPM_OVERRIDE = /^npm pkg set "overrides\.[^".=]+\.[^"=]+=/;
 

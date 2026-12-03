@@ -1431,15 +1431,14 @@ export interface RefreshVerdict {
  * Infinity` is the form the fix-path oracle applied (2026-10-10, U04/U10);
  * pnpm 8.15 to 10.34 also moved a root project's transitive copy without it.
  */
-export function refreshCommand(format: LockfileFormat, name: string, installed: string, target: string, workspaceRoot = false, owners: string[] = []): string | null {
+export function refreshCommand(format: LockfileFormat, name: string, installed: string, target: string, workspaceRoot = false): string | null {
   const ecosystem = format === "cargo" ? "crates.io" : "npm";
   if (!isShellSafeName(name, ecosystem) || !isShellSafeVersion(installed) || !isShellSafeVersion(target)) return null;
   switch (format) {
     case "package-lock":
       return `npm update ${name}`;
     case "pnpm":
-      // A workspace member's own dependency is named too: its edge moves only then (pnpmMemberOwners).
-      return `pnpm update ${workspaceRoot ? "-r " : ""}${[name, ...owners].join(" ")} --depth Infinity`;
+      return `pnpm update ${workspaceRoot ? "-r " : ""}${name} --depth Infinity`;
     case "yarn-berry":
       return `yarn up -R ${name}`;
     case "yarn":
@@ -2000,41 +1999,95 @@ export function refreshCommandFor(lockfile: string, name: string, installed: str
   const format = lockfileFormatOf(lockfile);
   if (!format) return null;
   const root = format === "pnpm" && isPnpmWorkspaceRoot(lockfile);
-  return refreshCommand(format, name, installed, target, root, (root ? pnpmMemberOwners(lockfile, name, installed) : []) ?? []);
+  if (root && pnpmKeptBy(lockfile, name, installed).length > 0) return pnpmCopyOverride(lockfile, name, installed, target);
+  return refreshCommand(format, name, installed, target, root);
 }
 
 /**
- * pnpm at a workspace root: the installed packages that hold `name@installed` and that a workspace
- * member other than the root declares itself. `pnpm update -r <name> --depth Infinity` does not
- * re-resolve their own dependencies. Measured with pnpm 8.15.9 on pinia 2.1.4's lockfile
- * (2026-12-04, scripts off): every other edge of rollup 3.22.0 and semver 7.5.1 moved, but vite
- * 4.3.8 (declared by packages/playground), tsup 6.7.0 (packages/testing), vue-tsc 1.6.5 and
- * @nuxt/kit 3.5.0 (packages/nuxt) kept theirs, also with `--depth=Infinity`, run twice, or run in each
- * member; naming them in the same command (`pnpm update -r rollup semver vite tsup vue-tsc @nuxt/kit
- * --depth Infinity --no-save`) moved every copy and left semver 7.3.8, which "~7.3.0" holds. Naming
- * them also refreshes them inside the range their member declares. Sorted; empty when there are
- * none; null when one of their names cannot be carried in a command.
+ * pnpm at a workspace root: the installed packages that a workspace member other than the root
+ * declares itself and that hold `name@installed`, when an importer (the root or a member) also
+ * declares `name`: `pnpm update -r <name> --depth Infinity` leaves their edge on the installed copy.
+ * Measured with pnpm 8.15.9 on pinia 2.1.4's lockfile (2026-12-04, scripts off): rollup and semver,
+ * which the root declares, kept 3.22.0 / 3.20.2 / 7.5.1 under vite 4.3.8 (declared by
+ * packages/playground), tsup 6.7.0 (packages/testing), vue-tsc 1.6.5 and @nuxt/kit 3.5.0
+ * (packages/nuxt), also with `--depth=Infinity`, run twice, or run in each member, while every other
+ * edge moved; postcss and defu, which no importer declares, moved under those same packages. Naming
+ * those packages in the refresh moved the copies but refreshed them (nuxt to 3.21.11, vite to 4.5.14)
+ * and brought in releases no step checked (25 more advisory rows on pinia, this lane's gate), so the
+ * copy is replaced by an override of exactly that version instead (pnpmCopyOverride). Sorted; empty
+ * when the refresh moves every edge.
  */
-export function pnpmMemberOwners(lockfile: string, name: string, installed: string): string[] | null {
+export function pnpmKeptBy(lockfile: string, name: string, installed: string): string[] {
   if (!isPnpmWorkspaceRoot(lockfile)) return [];
+  // Only the lockfile pnpm 8 writes (v6): pnpm 7.33.7 and 10.34.6 moved such an edge with the
+  // recursive refresh (vue core's json5 -> minimist, upgrade-planner-shared-copy.ts keepsLocked).
+  let head = "";
+  try {
+    head = fs.readFileSync(lockfile, "utf-8").slice(0, 200);
+  } catch {
+    return [];
+  }
+  if (/^lockfileVersion: ['"]?(\d+)/m.exec(head)?.[1] !== "6") return [];
   const index = lockfileParentIndex(lockfile);
-  if (!index || index.format !== "pnpm") return [];
+  if (!index || index.format !== "pnpm" || !pnpmImporterDeclares(lockfile, name)) return [];
   const owners = new Set<string>();
   for (const e of index.parents(name, installed)) {
     if (e.local || e.parentVersion === null || e.parent === name) continue;
     if (index.parents(e.parent, e.parentVersion).some((x) => x.local && x.dir !== undefined && x.dir !== ".")) owners.add(e.parent);
   }
-  const out = [...owners].sort();
-  return out.every((o) => isShellSafeName(o, "npm")) ? out : null;
+  return [...owners].sort();
 }
 
-/** For a pnpm refresh that names owners beside `name` (pnpmMemberOwners): why they are named; "" otherwise. */
-export function pnpmOwnersNote(command: string, name: string): string {
-  const m = /^pnpm update (?:-r )?(\S+(?: (?!--)\S+)*) --/.exec(command);
-  const owners = m ? m[1].split(" ").filter((n) => n !== name) : [];
-  if (owners.length === 0) return "";
+/** Whether an importer of a pnpm lockfile (the root or a workspace member) declares `name`, at any version. */
+function pnpmImporterDeclares(lockfile: string, name: string): boolean {
+  let content: string;
+  try {
+    content = fs.readFileSync(lockfile, "utf-8");
+  } catch {
+    return false;
+  }
+  let inImporters = false;
+  for (const line of content.split(/\r?\n/)) {
+    if (/^\S/.test(line)) {
+      inImporters = line.trimEnd() === "importers:";
+      continue;
+    }
+    if (!inImporters) continue;
+    const dep = /^ {6}('[^']+'|"[^"]+"|[^\s:]+):/.exec(line);
+    if (dep && dep[1].replace(/^['"]|['"]$/g, "") === name) return true;
+  }
+  return false;
+}
+
+/**
+ * The override that replaces exactly `name@installed` with `target` at a pnpm workspace root, then
+ * the install: `npm pkg set "pnpm.overrides[<name>@<installed>]=<target>" && pnpm install` (npm
+ * 10.9.2 writes the bracketed key whole). Measured on pinia 2.1.4 with pnpm 8.15.9: overrides of
+ * exactly rollup 3.22.0, 3.20.2 and semver 7.5.1 moved every copy of them, left semver 7.3.8 (which
+ * "~7.3.0" holds) alone, and the lockfile then installed with --frozen-lockfile. Every holder's
+ * requirement admits `target` (the refresh verdict the caller made). Null when it cannot be written
+ * as a command: a name or version unsafe in one, a key already in package.json, or overrides kept in
+ * pnpm-workspace.yaml (pnpm 10 reads them there first): then no command is named.
+ */
+export function pnpmCopyOverride(lockfile: string, name: string, installed: string, target: string): string | null {
+  if (!isShellSafeName(name, "npm") || !isShellSafeVersion(installed) || !isShellSafeVersion(target)) return null;
+  const dir = path.dirname(lockfile);
+  try {
+    if (/^overrides:/m.test(fs.readFileSync(path.join(dir, "pnpm-workspace.yaml"), "utf-8"))) return null;
+    const pkg = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf-8")) as { pnpm?: { overrides?: Record<string, unknown> } };
+    if (pkg.pnpm !== undefined && (typeof pkg.pnpm !== "object" || pkg.pnpm === null)) return null;
+    if (pkg.pnpm?.overrides !== undefined && (typeof pkg.pnpm.overrides !== "object" || pkg.pnpm.overrides === null || `${name}@${installed}` in pkg.pnpm.overrides)) return null;
+  } catch {
+    return null;
+  }
+  return `npm pkg set "pnpm.overrides[${name}@${installed}]=${target}" && pnpm install`;
+}
+
+/** For a command pnpmCopyOverride wrote: what it does and why; "" for any other command. */
+export function pnpmOverrideNote(command: string, name: string, installed: string, owners: string[]): string {
+  if (!command.startsWith(`npm pkg set "pnpm.overrides[${name}@${installed}]=`)) return "";
   const one = owners.length === 1;
-  return ` (it also names ${owners.join(", ")}: a workspace member declares ${one ? "it" : "them"}, and pnpm 8 re-resolves ${one ? "its" : "their"} own dependency on ${name} only when ${one ? "it is" : "they are"} named, which also refreshes ${one ? "it" : "them"} inside the range the member declares)`;
+  return ` (an override of exactly ${name} ${installed}: ${owners.join(", ")}, which a workspace member declares ${one ? "itself, holds" : "themselves, hold"} it, and \`pnpm update -r ${name}\` leaves such an edge where it is; the override stays in package.json, so remove it once ${one ? "that package holds" : "those packages hold"} the fix by ${one ? "its" : "their"} own requirement)`;
 }
 
 /**
@@ -2116,11 +2169,13 @@ export async function refreshVerdict(
       }
     }
   }
-  const refreshFixes = rule.verdict === "refresh" && blocking.length === 0 && !overrideBlocks;
   const wsRoot = parents.format === "pnpm" && isPnpmWorkspaceRoot(lockfile);
-  // An owner name a command cannot carry is not one npm publishes: the plain refresh stays.
-  const owners = (wsRoot ? pnpmMemberOwners(lockfile, name, installed) : []) ?? [];
-  const named = refreshCommand(parents.format, name, installed, target, wsRoot, owners);
+  // pnpm leaves the edge of a workspace member's own dependency on the installed copy: an override of
+  // exactly that copy moves it (pnpmKeptBy); where none can be written as a command, no refresh is named.
+  const kept = wsRoot ? pnpmKeptBy(lockfile, name, installed) : [];
+  const override = kept.length > 0 ? pnpmCopyOverride(lockfile, name, installed, target) : null;
+  const refreshFixes = rule.verdict === "refresh" && blocking.length === 0 && !overrideBlocks && (kept.length === 0 || override !== null);
+  const named = kept.length > 0 ? override : refreshCommand(parents.format, name, installed, target, wsRoot);
   let command = named ?? manualRefreshSteps(parents.format === "bun" ? "bun" : "yarn", name);
   if (isCargo && refreshFixes) {
     let content: string;

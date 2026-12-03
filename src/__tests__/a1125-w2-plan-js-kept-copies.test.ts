@@ -132,13 +132,11 @@ describe("pnpm at a workspace root: a copy another importer's package also holds
     const { result, step } = await h.plan();
     const row = step("minimist");
     expect(row.upgradeCommands).toEqual([{ dir: ".", command: "pnpm update minimist --no-save", refresh: true }]);
-    // json5 is a workspace member's own dependency: pnpm 8.15.9 re-resolves its edge only when json5
-    // is named in the same refresh (fix round a1201, lane p1: pinia's vite, tsup, vue-tsc, @nuxt/kit).
-    expect(row.refreshCommands).toEqual([{ dir: ".", command: "pnpm update -r minimist json5 --depth Infinity --no-save" }]);
-    expect(reasonsOf(row)).toContain("json5 1.0.1 (\"^1.2.0\") also holds minimist 1.2.5: at a pnpm workspace root pnpm keeps that locked copy when only the declared entry moves, so this row also runs `pnpm update -r minimist json5 --depth Infinity --no-save`, which resolves their requirement to minimist 1.2.8 (no advisory affects it)");
+    expect(row.refreshCommands).toEqual([{ dir: ".", command: "pnpm update -r minimist --depth Infinity --no-save" }]);
+    expect(reasonsOf(row)).toContain("json5 1.0.1 (\"^1.2.0\") also holds minimist 1.2.5: at a pnpm workspace root pnpm keeps that locked copy when only the declared entry moves, so this row also runs `pnpm update -r minimist --depth Infinity --no-save`, which resolves their requirement to minimist 1.2.8 (no advisory affects it)");
     const runs = (result.run_order as Step[]).map((s) => s.run);
     const direct = runs.indexOf("pnpm update minimist --no-save");
-    const refresh = runs.indexOf("pnpm update -r minimist json5 --depth Infinity --no-save");
+    const refresh = runs.indexOf("pnpm update -r minimist --depth Infinity --no-save");
     expect(direct).toBeGreaterThanOrEqual(0);
     expect(refresh).toBeGreaterThan(direct);
     expect((result.run_order as Step[])[refresh].fixes).toContain("npm:minimist");

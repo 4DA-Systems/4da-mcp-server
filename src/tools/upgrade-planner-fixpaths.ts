@@ -40,7 +40,8 @@ import {
   heldNote,
   manualRefreshSteps,
   overrideReaches,
-  pnpmOwnersNote,
+  pnpmKeptBy,
+  pnpmOverrideNote,
   refreshCommandFor,
   refreshVerdict,
   REGISTRY_UNREAD_NOTE,
@@ -1036,7 +1037,7 @@ async function refreshOrUpstream(input: FixPathInput, sources: FixPathSources, l
       return;
     }
     replaceReason(
-      `Transitive dependency: every parent's declared requirement already admits ${target}${to}, so a lockfile refresh is enough, no parent upgrade: ${verdicts.map((v) => `\`${v.verdict.command}\` in ${where(v.dir)}${pnpmOwnersNote(v.verdict.command, step.package)}`).join("; ")}`,
+      `Transitive dependency: every parent's declared requirement already admits ${target}${to}, so a lockfile refresh is enough, no parent upgrade: ${verdicts.map((v) => `\`${v.verdict.command}\` in ${where(v.dir)}${pnpmOverrideNote(v.verdict.command, step.package, installed, pnpmKeptBy(v.lockfile, step.package, installed))}`).join("; ")}`,
     );
     return;
   }

@@ -173,14 +173,17 @@ describe("B: copies in another lockfile of the same repository", () => {
 });
 
 describe("C: pnpm at a workspace root, a member's own dependency", () => {
-  it("names the member's dependency in the refresh, or pnpm 8 keeps its edge", async () => {
+  // Measured with pnpm 8.15.9 on pinia 2.1.4: rollup and semver, which an importer declares, kept their
+  // copies under a member's own dependency; postcss and defu, which no importer declares, moved.
+  for (const declared of [true, false]) {
+    it(declared ? "the package an importer also declares: an override of exactly that copy" : "a package no importer declares: the recursive refresh moves it", async () => {
     h.ADVISORIES = { rollup: [adv("GHSA-gcx4-mw62-g8wm", "rollup", fixedIn("3.29.5"))] };
     h.NPM = {
-      rollup: { latest: "3.30.0", versions: { "3.22.0": {}, "3.30.0": {} } },
+      rollup: { latest: "3.30.0", versions: { "3.22.0": {}, "3.30.0": {}, "3.31.0": {} } },
       vite: { latest: "4.3.8", versions: { "4.3.8": { dependencies: { rollup: "^3.21.0" } } } },
       plugin: { latest: "1.0.0", versions: { "1.0.0": { dependencies: { rollup: "^3.0.0" } } } },
     };
-    h.write("package.json", JSON.stringify({ name: "ws", version: "1.0.0", private: true, devDependencies: { plugin: "^1.0.0" } }));
+    h.write("package.json", JSON.stringify({ name: "ws", version: "1.0.0", private: true, devDependencies: { plugin: "^1.0.0", ...(declared ? { rollup: "3.31.0" } : {}) } }));
     h.write("pnpm-workspace.yaml", "packages:\n  - 'packages/*'\n");
     h.write("packages/playground/package.json", JSON.stringify({ name: "playground", version: "1.0.0", devDependencies: { vite: "^4.3.8" } }));
     h.write(
@@ -195,6 +198,7 @@ describe("C: pnpm at a workspace root, a member's own dependency", () => {
         "      plugin:",
         "        specifier: ^1.0.0",
         "        version: 1.0.0",
+        ...(declared ? ["      rollup:", "        specifier: 3.31.0", "        version: 3.31.0"] : []),
         "",
         "  packages/playground:",
         "    devDependencies:",
@@ -214,6 +218,7 @@ describe("C: pnpm at a workspace root, a member's own dependency", () => {
         "    resolution: {integrity: sha512-rollup}",
         "    dev: true",
         "",
+        ...(declared ? ["  /rollup@3.31.0:", "    resolution: {integrity: sha512-rollup331}", "    dev: true", ""] : []),
         "  /vite@4.3.8:",
         "    resolution: {integrity: sha512-vite}",
         "    dependencies:",
@@ -223,12 +228,17 @@ describe("C: pnpm at a workspace root, a member's own dependency", () => {
       ].join("\n"),
     );
     const { result, step } = await h.plan();
-    const row = step("rollup");
+    const row = step("rollup", "3.22.0");
     expect(row.action).toBe("lockfile_refresh");
-    expect(row.commands).toEqual([{ dir: ".", run: "pnpm update -r rollup vite --depth Infinity" }]);
-    // run_order keeps it a refresh step (after the upgrades), not an unparsed command.
-    expect(stepsFixing(result, "npm:rollup").map((s) => s.run)).toEqual(["pnpm update -r rollup vite --depth Infinity"]);
+    if (declared) {
+      expect(row.commands).toEqual([{ dir: ".", run: 'npm pkg set "pnpm.overrides[rollup@3.22.0]=3.30.0"' }, { dir: ".", run: "pnpm install" }]);
+      expect(reasonsOf(row)).toContain("(an override of exactly rollup 3.22.0: vite, which a workspace member declares itself, holds it");
+      expect(stepsFixing(result, "npm:rollup").map((s) => s.run)).toEqual(['npm pkg set "pnpm.overrides[rollup@3.22.0]=3.30.0"', "pnpm install"]);
+    } else {
+      expect(row.commands).toEqual([{ dir: ".", run: "pnpm update -r rollup --depth Infinity" }]);
+    }
   });
+  }
 });
 
 describe("C: pnpm at a workspace root, a direct row whose holders include one another row moves", () => {
@@ -301,7 +311,7 @@ describe("C: pnpm at a workspace root, a direct row whose holders include one an
     // Said once, with every holder pnpm keeps (vite 4.3.8 too, once its own move is known not to run).
     expect(row.reasons.filter((r: string) => / also holds? rollup 3\.22\.0: /.test(r))).toHaveLength(1);
     expect(row.action).toBe("upgrade_direct");
-    expect(row.commands).toEqual(expect.arrayContaining([{ dir: ".", run: "pnpm update -r rollup vite --depth Infinity --no-save" }]));
+    expect(row.commands).toEqual(expect.arrayContaining([{ dir: ".", run: 'npm pkg set "pnpm.overrides[rollup@3.22.0]=3.30.0"' }, { dir: ".", run: "pnpm install" }]));
     expect(reasonsOf(row)).toContain('plugin 1.0.0 ("^3.0.0"), vite 4.3.8 ("^3.21.0") also hold rollup 3.22.0');
   });
 });

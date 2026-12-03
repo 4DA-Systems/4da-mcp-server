@@ -20,7 +20,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { HELD_UNCLEAN_REASON, pnpmMemberOwners, pnpmOwnersNote, type FixPathSources, type PackageReleaseFacts } from "../live/fix-paths.js";
+import { HELD_UNCLEAN_REASON, pnpmCopyOverride, pnpmKeptBy, pnpmOverrideNote, type FixPathSources, type PackageReleaseFacts } from "../live/fix-paths.js";
 import { byDeadline } from "../live/held-dependencies.js";
 import type { LiveIntelligence } from "../live/index.js";
 import { prepareLockfileParents, type LockfileFormat, type ParentEdge } from "../live/lockfile-parents.js";
@@ -164,7 +164,7 @@ export async function withdrawUnrunMoves(steps: FixPathStep[], liveIntel: Intel,
       const before = step.reasons.length;
       await sharedCopy(step, dir, sources, liveIntel, moves, deadline).catch(() => undefined);
       const added = step.reasons.slice(before);
-      if (!added.some((r) => LOCKED_REASON.test(r) || SHARED_COPY_REASON.test(r))) step.reasons.splice(before, 0, ...prior);
+      if (!added.some((r) => LOCKED_REASON.test(r) || SHARED_COPY_REASON.test(r))) step.reasons = [...step.reasons.slice(0, before), ...prior, ...added];
       // Only what is new: a reason the first pass already wrote is not said twice.
       step.reasons = [...new Set(step.reasons)];
       if (added.some((r) => SHARED_COPY_REASON.test(r))) {
@@ -195,7 +195,7 @@ async function sharedCopy(step: FixPathStep, dir: string, sources: FixPathSource
     byDeadline(sources.packageAdvisories("npm", name), deadline, null),
   ]);
   // pnpm at a workspace root and Yarn Berry keep the locked copy for an edge whose range admits the target too.
-  const full = fullRefresh(index.format, name, lockfile, installed);
+  const full = fullRefresh(index.format, name, lockfile, installed, target);
   const locked = keepsLocked(index.format, lockfile) && !(step.upgradeCommands ?? []).some((c) => full !== null && c.command === full) && !(index.format === "yarn-berry" && (step.upgradeCommands ?? []).some((c) => c.command === `yarn up -R ${name}`));
   const lockKept: Holder[] = [];
   const holders: Holder[] = [];
@@ -248,7 +248,7 @@ async function sharedCopy(step: FixPathStep, dir: string, sources: FixPathSource
   }
   if (holders.length === 0 && lockKept.length > 0) {
     const unexamined = Math.max(0, edges.length - MAX_HOLDERS);
-    return lockedCopies(step, { name, installed, target, unexamined }, lockKept, index.format, lockDir(lockfile, liveIntel), facts, listed, full);
+    return lockedCopies(step, { name, installed, target, unexamined }, lockKept, index.format, lockDir(lockfile, liveIntel), facts, listed, full, lockfile);
   }
   if (holders.length === 0) return;
   const more = Math.max(0, edges.length - MAX_HOLDERS);
@@ -261,7 +261,7 @@ async function sharedCopy(step: FixPathStep, dir: string, sources: FixPathSource
     // Those holders keep only clean copies; the ones whose manager keeps the locked copy still need
     // their refresh. pinia 2.1.4: vite 4.3.8 (moved by its own row to 6.4.5, on rollup 4) was such a
     // holder, and the rollup 3.22.0 row lost the refresh three other holders needed (lane p1, C3).
-    if (lockKept.length > 0) return lockedCopies(step, { name, installed, target, unexamined: Math.max(0, edges.length - MAX_HOLDERS) }, lockKept, index.format, lockDir(lockfile, liveIntel), facts, listed, full);
+    if (lockKept.length > 0) return lockedCopies(step, { name, installed, target, unexamined: Math.max(0, edges.length - MAX_HOLDERS) }, lockKept, index.format, lockDir(lockfile, liveIntel), facts, listed, full, lockfile);
     return;
   }
 
@@ -320,11 +320,12 @@ function keepsLocked(format: LockfileFormat, lockfile: string): boolean {
  * `update -r ... --depth Infinity --no-save` (every importer, every depth; without --no-save it
  * rewrote the root's ^1.2.0 to ^1.2.8). Null for a name that cannot be carried in a command.
  */
-function fullRefresh(format: LockfileFormat, name: string, lockfile: string, installed: string): string | null {
+function fullRefresh(format: LockfileFormat, name: string, lockfile: string, installed: string, target: string): string | null {
   if (!isShellSafeName(name, "npm")) return null;
   if (format === "yarn-berry") return `yarn up -R ${name}`;
-  // A workspace member's own dependency that holds the copy is named too, or its edge stays (pnpmMemberOwners).
-  if (format === "pnpm") return `pnpm update -r ${[name, ...(pnpmMemberOwners(lockfile, name, installed) ?? [])].join(" ")} --depth Infinity --no-save`;
+  // A workspace member's own dependency that holds the copy keeps its edge for the refresh: an
+  // override of exactly that copy moves it (fix-paths.ts pnpmKeptBy), or nothing is named.
+  if (format === "pnpm") return pnpmKeptBy(lockfile, name, installed).length > 0 ? pnpmCopyOverride(lockfile, name, installed, target) : `pnpm update -r ${name} --depth Infinity --no-save`;
   return null;
 }
 
@@ -348,6 +349,7 @@ function lockedCopies(
   facts: PackageReleaseFacts | null,
   listed: AdvisoryRanges[] | null,
   command: string | null,
+  lockfileOf: string,
 ): void {
   const { name, installed, target, unexamined } = copy;
   const manager = format === "yarn-berry" ? "Yarn Berry" : "at a pnpm workspace root pnpm";
@@ -385,7 +387,9 @@ function lockedCopies(
     const to = [...resolves].sort((a, b) => compareVersions(a, b, "npm"));
     step.refreshCommands = [...(step.refreshCommands ?? []).filter((c) => !(c.dir === dir && c.command === command)), { dir, command }];
     step.reasons.push(
-      `${named} also ${one ? "holds" : "hold"} ${name} ${installed}: ${manager} keeps that locked copy when only the declared entry moves, so this row also runs \`${command}\`, which resolves their requirement to ${name} ${to.join(", ")} (no advisory affects ${to.length === 1 ? "it" : "them"})${pnpmOwnersNote(command, name)}`,
+      command.startsWith("npm pkg set ")
+        ? `${named} also ${one ? "holds" : "hold"} ${name} ${installed}: ${manager} keeps that locked copy when only the declared entry moves, so this row also runs \`${command}\`, which moves ${one ? "its" : "their"} copy to ${name} ${target} (no advisory affects it; ${one ? "its requirement admits" : "their requirements admit"} it)${pnpmOverrideNote(command, name, installed, pnpmKeptBy(lockfileOf, name, installed))}`
+        : `${named} also ${one ? "holds" : "hold"} ${name} ${installed}: ${manager} keeps that locked copy when only the declared entry moves, so this row also runs \`${command}\`, which resolves their requirement to ${name} ${to.join(", ")} (no advisory affects ${to.length === 1 ? "it" : "them"})`,
     );
     return;
   }
