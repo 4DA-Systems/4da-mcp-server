@@ -242,6 +242,21 @@ jobs:
           npm ls --all --omit=dev || true
           node "$GITHUB_WORKSPACE/scripts/smoke-installed.mjs" .
 
+      # The route the README gives, `npx -y --prefer-offline <package>`, as a client's first start: an
+      # empty npm cache, a folder of its own. It must start, and npm must print no warning (until 6.7.0
+      # every first start printed "npm warn deprecated prebuild-install", and ran an install script).
+      - name: First npx start of the tarball, empty npm cache
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/npx-first"
+          cd "$RUNNER_TEMP/npx-first"
+          cp "$RUNNER_TEMP"/pack/*.tgz .
+          export npm_config_cache="$RUNNER_TEMP/npx-first-cache" npm_config_update_notifier=false
+          start=$(date +%s)
+          npx -y --prefer-offline ./*.tgz --version > npx.out 2> npx.err || { cat npx.out npx.err; echo "::error::npx could not start the tarball"; exit 1; }
+          echo "first npx start: $(( $(date +%s) - start )) s, $(cat npx.out)"
+          if grep -i '^npm warn' npx.err; then echo "::error::npm printed a warning on the first npx start"; exit 1; fi
+
   # The Claude Desktop bundle, built the way release.yml builds it: production
   # node_modules from pnpm-lock.yaml (the tested versions) and the mcpb CLI
   # from tools/mcpb's lockfile, then its server smoked over stdio. Linux only
