@@ -141,9 +141,9 @@ const PRIVACY_GITHUB =
   "The package's own registry and OSV.dev were contacted, and GitHub for release notes because FOURDA_GITHUB_CHANGELOG is on (repository name and versions only); a private package's name is never sent; nothing about your code left the machine";
 /**
  * What a flag means, stated in every answer so an agent never reads the flags as exhaustive or exact.
- * It states no precision figure (fix round a1201). Measured: gate G3, 2026-10-11
- * (g3-breaking-precision.test.ts, re-run on every test run: 40 upgrades, gold = majority of 3 blind
- * raters), 94.8% precision and 71.7% recall on the 20 held-out pairs; then a sample of 76 flags from 8
+ * It states no precision figure (fix round a1201). Measured: gate G3 (g3-breaking-precision.test.ts,
+ * re-run on every test run: 40 upgrades, gold = majority of
+ * three blind raters, each a model instance, 2026-10-11), 94.8% precision and 71.7% recall on the 20 held-out pairs; then a sample of 76 flags from 8
  * real majors (Track E, 2026-12-01, one rater) found 59 breaking, 78%: additions under an "API
  * changes" heading, revert notes and bug fixes were flagged. The rules added from that sample
  * (changelog-classify.ts, a1201-flag-precision.test.ts) leave G3's flagged set unchanged, but a figure
@@ -159,8 +159,8 @@ export const upgradeImpactTool = {
     "What changes if you upgrade ONE dependency from its installed version to a target — call before bumping a package, especially across a major. " +
     "Lists the releases in between (publish dates, npm deprecations, crates yanks), reads the changelog shipped inside the target version's registry archive, " +
     "returns its entries with the heading each sits under (`under`), flags likely breaking / deprecation / security entries from the changelog's headings and wording, " +
-    "and marks the ones that name a symbol THIS project imports from the package, or route syntax in its string literals (touches_your_code; a name that is also an ordinary word, such as `Router` or `test`, counts only where the entry writes it as code). The flags are a pre-sort, not a verdict: " +
-    "read every entry of a major upgrade yourself (_meta.classification says what a flag means and what it misses). " +
+    "and marks the ones that name, as code, symbols or route syntax THIS project uses (touches_your_code). The flags are a pre-sort, not a verdict: " +
+    "read every entry of a major upgrade yourself (_meta.classification says what a flag means). " +
     "Also reports OSV advisories the upgrade fixes and any that remain. npm, crates.io, PyPI and Go " +
     "(PyPI: changelog from the sdist, import sites matched on the module name the distribution installs, and the answer says how that name was established; " +
     "Go: module proxy versions and module-zip changelogs, and a major version 2+ is reported as a module path change). " +
@@ -185,7 +185,7 @@ export const upgradeImpactTool = {
         type: "string",
         enum: ["concise", "detailed"],
         description:
-          "concise (default): every breaking, deprecation and security entry, plus per release up to 20 other entries under an API or unlabelled heading and up to 3 under an additions, fixes or docs heading; at most 150 entries in all, those touching your code and the flagged ones kept first. detailed: all entries, at most 400. Each release says how many it left out.",
+          "concise (default): every breaking/deprecation/security entry plus up to 20 others per release (3 under fixes or additions), 150 in all. detailed: all entries, at most 400.",
       },
     },
     required: ["package"],
