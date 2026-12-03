@@ -438,6 +438,9 @@ class Check {
       if (visited.size > MAX_WALK) throw new Unknown(`${name} ${target} brings in more crates than this check reads (${MAX_WALK})`);
       const reqs = await this.requirementsOf(crate, version);
       const enabled = await this.enabledOptional(crate, version);
+      // Read every record this release may need at once (each is one index read, kept for the check):
+      // one after another, a cold first plan spent its call's time waiting on them (a1201 gate).
+      for (const [dep, entries] of Object.entries(reqs)) if (entries.some((e) => !e.optional || enabled.has(dep))) void this.record(dep);
       for (const [dep, entries] of Object.entries(reqs)) {
         for (const { req, optional } of entries) {
           // An optional dependency no default feature and no locked copy turns on: a feature this build does not enable.
@@ -520,7 +523,8 @@ class Check {
     /** The release a plain pre-update was checked to reach. */
     const plainNewest = new Map<string, string>();
     const precise: CargoPrePrecise[] = [];
-    for (const [lockedKey, entry] of preNeeds) {
+    type Decision = { kind: "plain"; key: string; newest: string | null } | { kind: "precise"; prereqs: string[]; precise: CargoPrePrecise[] } | { kind: "stop"; verdict: CargoPreciseVerdict };
+    const decide = async (lockedKey: string, entry: { dep: string; locked: string; needs: Array<{ req: string; by: string; byVersion: string }> }): Promise<Decision> => {
       const holders = g.holders.get(lockedKey) ?? [];
       const held = await Promise.all(holders.map(async (h) => ({ h, reqs: await this.holderReqs(h, entry.dep, entry.locked) })));
       const r = await this.record(entry.dep);
@@ -538,41 +542,50 @@ class Check {
           const [hn, hv] = splitKey(x.h);
           return { name: hn, version: g.source.get(x.h) === null ? null : hv, req: x.reqs[0] };
         });
-        return { kind: "held", hold: { crate: entry.dep, locked: entry.locked, need: first.req, by: first.by, byVersion: first.byVersion, why: { kind: "kept", holders: shown.slice(0, 3), more: Math.max(0, shown.length - 3) } } };
+        return { kind: "stop", verdict: { kind: "held", hold: { crate: entry.dep, locked: entry.locked, need: first.req, by: first.by, byVersion: first.byVersion, why: { kind: "kept", holders: shown.slice(0, 3), more: Math.max(0, shown.length - 3) } } } };
       }
       if (depth >= MAX_DEPTH) {
         // Deeper than this check goes: the plain pre-update, as before this check existed, only when the
         // newest release the dependents admit meets every requirement.
         if (!meets(admitted[0])) throw new Unknown(`${entry.dep} ${entry.locked} has to move to a release that ${entry.needs[0].by} ${entry.needs[0].byVersion} requires below its newest, deeper than this check follows`);
-        plain.add(lockedKey);
-        continue;
+        return { kind: "plain", key: lockedKey, newest: null };
       }
       // A plain pre-update when it reliably gets there: the newest release the dependents admit meets every
       // requirement, resolves, needs nothing moved first, and moves no copy shared outside its own tree.
       if (meets(admitted[0])) {
         const newest = await this.nested(entry.dep, entry.locked, admitted[0], depth);
         if (newest.kind === "ok" && !newest.movesShared && newest.prereqs.length === 0 && newest.precise.length === 0) {
-          plain.add(lockedKey);
-          plainNewest.set(lockedKey, admitted[0]);
-          continue;
+          return { kind: "plain", key: lockedKey, newest: admitted[0] };
         }
       }
       // A `--precise` pre-update: the newest release that meets every requirement and resolves.
       let last: CargoPreciseVerdict | null = null;
       for (const v of fitting.slice(0, MAX_PRE_TRIES)) {
         last = await this.nested(entry.dep, entry.locked, v, depth);
-        if (last.kind === "ok") {
-          for (const p of last.prereqs) plain.add(p);
-          pushAll(precise, last.precise);
-          precise.push({ crate: entry.dep, from: entry.locked, to: v });
-          break;
-        }
+        if (last.kind === "ok") return { kind: "precise", prereqs: last.prereqs, precise: [...last.precise, { crate: entry.dep, from: entry.locked, to: v }] };
       }
       if (!last || last.kind === "held") {
         const n = entry.needs[0];
-        return last?.kind === "held" ? { kind: "held", hold: { ...last.hold, via: { crate: entry.dep, locked: entry.locked, need: n.req, by: n.by, byVersion: n.byVersion } } } : { kind: "unknown", why: `no release of ${entry.dep} that meets what ${n.by} ${n.byVersion} requires was checked` };
+        return { kind: "stop", verdict: last?.kind === "held" ? { kind: "held", hold: { ...last.hold, via: { crate: entry.dep, locked: entry.locked, need: n.req, by: n.by, byVersion: n.byVersion } } } : { kind: "unknown", why: `no release of ${entry.dep} that meets what ${n.by} ${n.byVersion} requires was checked` } };
       }
-      if (last.kind === "unknown") return last;
+      return { kind: "stop", verdict: last };
+    };
+    // Every pre-update is decided at once (each its own index reads); the first that stops, in order, answers.
+    const decisions = await Promise.all(
+      [...preNeeds].map(([k, e]) => decide(k, e).catch((err: unknown): Decision => {
+        if (err instanceof Unknown) return { kind: "stop", verdict: { kind: "unknown", why: err.message } };
+        throw err;
+      })),
+    );
+    for (const d of decisions) {
+      if (d.kind === "stop") return d.verdict;
+      if (d.kind === "plain") {
+        plain.add(d.key);
+        if (d.newest) plainNewest.set(d.key, d.newest);
+      } else {
+        for (const p of d.prereqs) plain.add(p);
+        pushAll(precise, d.precise);
+      }
     }
     // A crate a --precise pre-update moves is not also pre-updated plainly: the second would find it gone.
     for (const p of precise) plain.delete(keyOf(p.crate, p.from));
