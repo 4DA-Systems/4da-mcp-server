@@ -479,3 +479,71 @@ describe("a1201: a crate from git is a holder whose requirement the index does n
     }
   });
 });
+
+describe("a1201: a renamed optional dependency, and a copy its holder pins (loqui-iced's time 0.3.47)", () => {
+  // time 0.3.47 renames its optional `serde` dependency to the serde_core package; serde_core pins
+  // serde_derive exactly, and the locked serde_derive 1.0.136 is pinned by serde 1.0.136. Run on
+  // loqui-iced, `cargo update -p time@0.3.7 --precise 0.3.47` failed on serde_derive (a1201 gate).
+  const lock = lockText([
+    ["app", "0.1.0", ["time", "serde"], true],
+    ["time", "0.3.7", ["serde"]],
+    ["serde", "1.0.136", ["serde_derive"]],
+    ["serde_derive", "1.0.136"],
+  ]);
+  const index: Index = {
+    time: { "0.3.7": { serde: "?^1.0.126" }, "0.3.47": { serde_core: "?^1.0.220" } },
+    serde: { "1.0.136": { serde_derive: "?=1.0.136" }, "1.0.220": { serde_core: "=1.0.220", serde_derive: "?=1.0.220" } },
+    serde_core: { "1.0.220": { serde_derive: "=1.0.220" } },
+    serde_derive: { "1.0.136": {}, "1.0.220": {} },
+  };
+  const renamed = (i: Index): CargoIndexReader => ({
+    cratesSparse: async (name: string) => {
+      const r = i[name] ? record(i[name]) : null;
+      if (r && name === "time") r.renames = { "0.3.47": { serde_core: "serde" } };
+      else if (r) r.renames = {};
+      return r;
+    },
+  });
+
+  it("moves serde (and the serde_derive it pins) first, by its own --precise", async () => {
+    const v = await cargoPreciseCheck(renamed(index), null, lock, "time", "0.3.7", "0.3.47");
+    expect(v).toMatchObject({ kind: "ok", precise: [{ crate: "serde", from: "1.0.136", to: "1.0.220" }] });
+    if (v.kind === "ok") expect(cargoStepCommand(v, "cargo update -p time@0.3.7 --precise 0.3.47")).toBe("cargo update -p serde@1.0.136 --precise 1.0.220 && cargo update -p time@0.3.7 --precise 0.3.47");
+  });
+
+  it("without the rename read, the optional dependency was taken as off and the step passed: the defect", async () => {
+    const v = await cargoPreciseCheck(reader(index), null, lock, "time", "0.3.7", "0.3.47");
+    expect(v).toMatchObject({ kind: "ok", precise: [] });
+  });
+
+  it("as on loqui-iced: time 0.3.7 used no serde, and 0.3.47's default features name serde_core weakly (`serde_core?/alloc`)", async () => {
+    // Cargo's lockfile resolution brings in an optional dependency a default feature names weakly; a
+    // build does not. Measured: the step resolved serde_core and failed on serde_derive.
+    const plainLock = lockText([
+      ["app", "0.1.0", ["time", "serde"], true],
+      ["time", "0.3.7", ["itoa"]],
+      ["itoa", "1.0.1"],
+      ["serde", "1.0.136", ["serde_derive"]],
+      ["serde_derive", "1.0.136"],
+    ]);
+    const weakIndex: Index = { ...index, time: { "0.3.7": { itoa: "?^1.0.1" }, "0.3.47": { serde_core: "?^1.0.220" } }, itoa: { "1.0.1": {} } };
+    const weak = (withWeak: boolean): CargoIndexReader => ({
+      cratesSparse: async (name: string) => {
+        const r = weakIndex[name] ? record(weakIndex[name]) : null;
+        if (r) {
+          r.renames = {};
+          r.weakDeps = withWeak && name === "time" ? { "0.3.47": ["serde_core"] } : {};
+        }
+        return r;
+      },
+    });
+    expect(await cargoPreciseCheck(weak(true), null, plainLock, "time", "0.3.7", "0.3.47")).toMatchObject({ kind: "ok", precise: [{ crate: "serde", from: "1.0.136", to: "1.0.220" }] });
+    expect(await cargoPreciseCheck(weak(false), null, plainLock, "time", "0.3.7", "0.3.47")).toMatchObject({ kind: "ok", precise: [] });
+  });
+
+  it("reads the weak names from an index line's features", async () => {
+    const { weakDefaultDependencies } = await import("../live/cargo-precise.js");
+    const line = { features: {}, features2: { alloc: ["serde_core?/alloc"], default: ["std"], std: ["alloc"], serde: ["dep:serde_core", "time-macros?/serde"], formatting: ["dep:itoa", "std"] } };
+    expect([...weakDefaultDependencies(line)]).toEqual(["serde_core"]);
+  });
+});

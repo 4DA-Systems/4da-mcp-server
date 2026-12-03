@@ -38,7 +38,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { yieldIfDue } from "./yield-point.js";
 import { lockfileFormatOf, prepareLockfileParents, type LockfileFormat, type ParentEdge } from "./lockfile-parents.js";
-import { cargoHoldWords, cargoPreciseCheck, cargoSmallestResolving, cargoStepCommand } from "./cargo-precise.js";
+import { cargoHoldWords, cargoPreciseCheck, cargoSmallestResolving, cargoStepCommand, weakDefaultDependencies } from "./cargo-precise.js";
 import { compiledRequirements, confinedInclude, parseGoMod, requirementOptions } from "./lockfile-parsers-pygo.js";
 import { requirementFiles } from "./lockfile-parsers-pygo.js";
 import { pyprojectDirectFix } from "./pypi-direct.js";
@@ -149,6 +149,18 @@ export interface CratesSparse {
    * their requirements too (chrono 0.4.30's iana-time-zone). Absent on a record cached before it was read.
    */
   defaultDeps?: Record<string, string[]>;
+  /**
+   * version -> crate -> the name the release uses for it, where it renames one (`serde = { package =
+   * "serde_core" }` in time 0.3.47): a feature named after the old crate turns on the renamed one.
+   * Absent on a record cached before it was read (cargo-precise.ts reads such a record again).
+   */
+  renames?: Record<string, Record<string, string>>;
+  /**
+   * version -> the optional dependencies its default features name only weakly (`serde_core?/alloc`).
+   * A build leaves them off, but Cargo's lockfile resolution brings them in (time 0.3.47's serde_core):
+   * cargo-precise.ts counts them. Absent on a record cached before it was read.
+   */
+  weakDeps?: Record<string, string[]>;
 }
 
 /** npm's abbreviated document: per version, the fields fix paths read. */
@@ -501,7 +513,7 @@ export class FixPathSources {
     try {
       const res = await fetchWithTimeout(sparseIndexUrl(name), { headers: { "User-Agent": CRATES_USER_AGENT } }, TIMEOUT_MS);
       if (!res.ok) return null;
-      const out: CratesSparse = { versions: [], yanked: [], reqs: {}, rustVersions: {}, links: {}, defaultDeps: {} };
+      const out: CratesSparse = { versions: [], yanked: [], reqs: {}, rustVersions: {}, links: {}, defaultDeps: {}, renames: {}, weakDeps: {} };
       for (const line of (await res.text()).split("\n")) {
         if (!line.trim()) continue;
         try {
@@ -525,11 +537,14 @@ export class FixPathSources {
           const optional = new Map((entry.deps ?? []).filter((d) => d.optional === true).map((d) => [d.name, d.package ?? d.name] as const));
           const byDefault = [...defaultEnabledDependencies(entry as Parameters<typeof defaultEnabledDependencies>[0])].filter((d) => optional.has(d)).map((d) => optional.get(d)!);
           if (byDefault.length > 0) out.defaultDeps![entry.vers] = byDefault;
+          const weak = [...weakDefaultDependencies(entry)].filter((d) => optional.has(d)).map((d) => optional.get(d)!);
+          if (weak.length > 0) out.weakDeps![entry.vers] = weak;
           const reqs: Record<string, CrateDepReq[]> = {};
           for (const d of entry.deps ?? []) {
             if (d.kind === "dev") continue;
             const crate = d.package ?? d.name;
             (reqs[crate] ??= []).push({ req: d.req, optional: d.optional === true });
+            if (d.package && d.package !== d.name) (out.renames![entry.vers] ??= {})[crate] = d.name;
           }
           out.reqs[entry.vers] = reqs;
         } catch {

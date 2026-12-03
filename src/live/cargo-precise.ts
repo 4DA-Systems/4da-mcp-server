@@ -110,6 +110,38 @@ const MAX_NESTED = 40;
 
 const CRATES_IO_SOURCE = /^(?:registry\+https:\/\/github\.com\/rust-lang\/crates\.io-index|sparse\+https:\/\/index\.crates\.io\/?)$/;
 
+/**
+ * The optional dependencies (by the name the release uses) that its default features name only as
+ * `x?/feature`. A build leaves them off; Cargo's lockfile resolution brings them in: time 0.3.47's
+ * "alloc" (default -> std -> alloc) says `serde_core?/alloc`, and `cargo update -p time --precise
+ * 0.3.47` resolved serde_core and failed on the serde_derive it pins (loqui-iced, measured 2026-12-04).
+ */
+export function weakDefaultDependencies(line: { features?: unknown; features2?: unknown }): Set<string> {
+  const features = new Map<string, string[]>();
+  for (const table of [line.features, line.features2]) {
+    if (!table || typeof table !== "object" || Array.isArray(table)) continue;
+    for (const [name, values] of Object.entries(table as Record<string, unknown>)) {
+      if (Array.isArray(values)) features.set(name, [...(features.get(name) ?? []), ...values.filter((v): v is string => typeof v === "string")]);
+    }
+  }
+  const weak = new Set<string>();
+  const seen = new Set<string>();
+  const stack = ["default"];
+  while (stack.length > 0 && seen.size < 1_000) {
+    const feature = stack.pop()!;
+    if (seen.has(feature)) continue;
+    seen.add(feature);
+    for (const value of features.get(feature) ?? []) {
+      if (value.startsWith("dep:")) continue;
+      const slash = value.indexOf("/");
+      if (slash > 0) {
+        if (value[slash - 1] === "?") weak.add(value.slice(0, slash - 1));
+      } else stack.push(value);
+    }
+  }
+  return weak;
+}
+
 /** Cargo's compatibility line: one copy per line per lockfile ("1", "0.10", "0.0.3"). */
 export function cargoLine(version: string): string {
   const [major, minor, patch] = version.split(/[.+-]/);
@@ -324,7 +356,8 @@ class Check {
       hit = (async () => {
         let r = await this.sources.cratesSparse(name).catch(() => null);
         // A record cached before the default features were read is read again (chrono 0.4.30 needs iana-time-zone by default).
-        if (r && r.defaultDeps === undefined) r = await this.sources.cratesSparse(name, true).catch(() => null);
+        // So is one cached before renamed dependencies were kept (time 0.3.47's `serde` is serde_core).
+        if (r && (r.defaultDeps === undefined || r.renames === undefined || r.weakDeps === undefined)) r = await this.sources.cratesSparse(name, true).catch(() => null);
         return r;
       })();
       this.records.set(name, hit);
@@ -344,8 +377,15 @@ class Check {
    * on, and those a locked copy of `crate` already depends on (a feature the build enables).
    */
   private async enabledOptional(crate: string, version: string): Promise<Set<string>> {
-    const out = new Set((await this.record(crate))?.defaultDeps?.[version] ?? []);
-    for (const v of this.graph.locked.get(crate) ?? []) for (const d of this.graph.deps.get(keyOf(crate, v)) ?? []) out.add(splitKey(d)[0]);
+    const r = await this.record(crate);
+    // What the default features turn on, and what they name weakly, which the lockfile resolution brings in.
+    const out = new Set([...(r?.defaultDeps?.[version] ?? []), ...(r?.weakDeps?.[version] ?? [])]);
+    const used = new Set<string>();
+    for (const v of this.graph.locked.get(crate) ?? []) for (const d of this.graph.deps.get(keyOf(crate, v)) ?? []) used.add(splitKey(d)[0]);
+    for (const d of used) out.add(d);
+    // A dependency the release renames is on when the locked copy used a crate of that name: the
+    // feature is the name (time 0.3.7 used serde; 0.3.47's `serde` is the serde_core package).
+    for (const [dep, local] of Object.entries(r?.renames?.[version] ?? {})) if (used.has(local)) out.add(dep);
     return out;
   }
 
@@ -429,6 +469,12 @@ class Check {
 
     const visited = new Set<string>();
     let movesShared = false;
+    const rootKey = keyOf(name, installed);
+    /** Copies in the moved tree this walk moved: their old release's requirements no longer bind. */
+    const walkMoved = new Set<string>();
+    /** Pre-updates the walk itself found it needs (a holder that pins a copy, moved first). */
+    const walkPrereqs: string[] = [];
+    const walkPrecise: CargoPrePrecise[] = [];
     const queue: Array<[string, string]> = [[name, target]];
     while (queue.length > 0) {
       const [crate, version] = queue.shift()!;
@@ -468,13 +514,33 @@ class Check {
             }
             const lockedKey = keyOf(dep, lockedHere);
             if (moved.has(lockedKey)) {
-              // In the moved tree: it may move, within what every crate outside that tree requires of it.
-              const outside = (g.holders.get(lockedKey) ?? []).filter((h) => !moved.has(h));
+              // In the moved tree: it may move, within what the crates that keep it in the build require of
+              // it: those outside the tree, and those inside it that stay (crates outside hold them) and that
+              // this walk does not move. Cargo keeps such a holder where it is: serde 1.0.136 stayed and its
+              // "=1.0.136" kept serde_derive (loqui-iced, time 0.3.47).
+              const stays = (h: string) => !moved.has(h) || (h !== rootKey && !walkMoved.has(h) && (g.holders.get(h) ?? []).some((hh) => !moved.has(hh)));
+              const outside = (g.holders.get(lockedKey) ?? []).filter(stays);
               const held = await Promise.all(outside.map(async (h) => ({ h, reqs: await this.holderReqs(h, dep, lockedHere) })));
               const fits = (v: string) => earlier.every((r) => admits(r, v)) && held.every((x) => x.reqs.every((r) => admits(r, v)));
               const pick = onLine.find(fits);
               if (!pick) {
                 const blocking = held.filter((x) => !onLine.some((v) => x.reqs.every((r) => admits(r, v))));
+                // The holders that pin it move first, by their own --precise, when a release of theirs takes it where it must go.
+                if (blocking.length > 0 && depth < MAX_DEPTH) {
+                  const moves = await this.moveHolders({ dep, locked: lockedHere, needs: [...earlier, req].map((r) => ({ req: r })) }, blocking, held, depth);
+                  const others = held.filter((x) => !blocking.includes(x));
+                  const lands = moves ? onLine.find((v) => admits(req, v) && earlier.every((r) => admits(r, v)) && others.every((x) => x.reqs.every((r) => admits(r, v)))) : undefined;
+                  if (moves && lands && compareVersions(lands, lockedHere, "crates.io") >= 0) {
+                    pushAll(walkPrereqs, moves.prereqs);
+                    pushAll(walkPrecise, moves.precise);
+                    placed.get(dep)!.set(line, lands);
+                    lineNeeds.set(needKey, [...earlier, req]);
+                    walkMoved.add(lockedKey);
+                    if (lands !== lockedHere) queue.push([dep, lands]);
+                    settled = true;
+                    break;
+                  }
+                }
                 this.holdOn((blocking.length > 0 ? blocking : held).map((x) => x.h), dep);
                 const shown = (blocking.length > 0 ? blocking : held).map((x) => {
                   const [hn, hv] = splitKey(x.h);
@@ -490,6 +556,7 @@ class Check {
               placed.get(dep)!.set(line, pick);
               lineNeeds.set(needKey, [...earlier, req]);
               if (pick !== lockedHere) {
+                walkMoved.add(lockedKey);
                 queue.push([dep, pick]);
                 // A copy crates outside this tree share, moved: a plain update gets there only if the resolver tries it first.
                 if (outside.length > 0) movesShared = true;
@@ -519,10 +586,10 @@ class Check {
     // pre-update is a `--precise` of its own, to the newest release that meets every requirement,
     // that the crates depending on the copy admit, and that resolves, checked as a step the same way.
     // Past MAX_DEPTH a plain pre-update is named, as before this check, for floors only.
-    const plain = new Set<string>();
+    const plain = new Set<string>(walkPrereqs);
     /** The release a plain pre-update was checked to reach. */
     const plainNewest = new Map<string, string>();
-    const precise: CargoPrePrecise[] = [];
+    const precise: CargoPrePrecise[] = [...walkPrecise];
     type Decision = { kind: "plain"; key: string; newest: string | null } | { kind: "precise"; prereqs: string[]; precise: CargoPrePrecise[] } | { kind: "stop"; verdict: CargoPreciseVerdict };
     const decide = async (lockedKey: string, entry: { dep: string; locked: string; needs: Array<{ req: string; by: string; byVersion: string }> }): Promise<Decision> => {
       const holders = g.holders.get(lockedKey) ?? [];
@@ -537,6 +604,13 @@ class Check {
       if (fitting.length === 0) {
         const first = entry.needs.find((n) => !admitted.some((v) => admits(n.req, v))) ?? entry.needs[0];
         const blocking = held.filter((x) => !(r.versions ?? []).some((v) => admits(first.req, v) && x.reqs.every((q) => admits(q, v))));
+        // A copy its holder pins (serde 1.0.136 pins serde_derive "=1.0.136"): the holder moves first, to a
+        // release whose pin meets the requirement, checked as a step (loqui-iced's time 0.3.47 needs
+        // serde_core, which pins serde_derive "=1.0.229").
+        if (blocking.length > 0 && depth < MAX_DEPTH) {
+          const moved = await this.moveHolders(entry, blocking, held, depth);
+          if (moved) return moved;
+        }
         this.holdOn((blocking.length > 0 ? blocking : held).map((x) => x.h), entry.dep);
         const shown = (blocking.length > 0 ? blocking : held).map((x) => {
           const [hn, hv] = splitKey(x.h);
@@ -601,6 +675,62 @@ class Check {
       }
     }
     return { kind: "ok", prereqs: [...plain].sort(), precise: dependenciesFirst(g, precise), ...(movesShared ? { movesShared: true as const } : {}) };
+  }
+
+  /**
+   * The holders that keep `entry.dep` where its requirement cannot be met, each moved by its own
+   * `--precise` to the newest release its own dependents admit whose requirement brings a release of
+   * the crate that meets it (the newest the other holders admit too), checked as a step. Null when one
+   * of them cannot move so, or its requirements were not read.
+   */
+  private async moveHolders(
+    entry: { dep: string; locked: string; needs: Array<{ req: string }> },
+    blocking: Array<{ h: string; reqs: string[] }>,
+    held: Array<{ h: string; reqs: string[] }>,
+    depth: number,
+  ): Promise<{ kind: "precise"; prereqs: string[]; precise: CargoPrePrecise[] } | null> {
+    const g = this.graph;
+    const prereqs: string[] = [];
+    const precise: CargoPrePrecise[] = [];
+    const others = held.filter((x) => !blocking.includes(x));
+    const depRecord = await this.record(entry.dep);
+    if (!depRecord) return null;
+    for (const b of blocking) {
+      const src = g.source.get(b.h) ?? null;
+      if (this.assumedKeys.has(b.h) || src === null || !CRATES_IO_SOURCE.test(src)) return null;
+      const [hn, hv] = splitKey(b.h);
+      const hrec = await this.record(hn);
+      if (!hrec) return null;
+      let theirs: string[][];
+      try {
+        theirs = await Promise.all((g.holders.get(b.h) ?? []).map((h) => this.holderReqs(h, hn, hv)));
+      } catch (e) {
+        if (e instanceof Unknown) return null;
+        throw e;
+      }
+      const candidates = hrec.versions
+        .filter((v) => !isPrereleaseVersion(v, "crates.io") && compareVersions(v, hv, "crates.io") > 0 && theirs.every((reqs) => reqs.every((q) => admits(q, v))))
+        .sort((x, y) => compareVersions(y, x, "crates.io"))
+        .slice(0, MAX_PRE_TRIES * 2);
+      let moved = false;
+      for (const v of candidates) {
+        const pins = (hrec.reqs[v]?.[entry.dep] ?? []).map((e) => e.req);
+        if (pins.length === 0) continue;
+        const lands = depRecord.versions
+          .filter((x) => !isPrereleaseVersion(x, "crates.io") && pins.every((q) => admits(q, x)) && others.every((o) => o.reqs.every((q) => admits(q, x))))
+          .sort((x, y) => compareVersions(y, x, "crates.io"))[0];
+        if (!lands || compareVersions(lands, entry.locked, "crates.io") < 0 || !entry.needs.every((n) => admits(n.req, lands))) continue;
+        const nested = await this.nested(hn, hv, v, depth);
+        if (nested.kind !== "ok") continue;
+        pushAll(prereqs, nested.prereqs);
+        pushAll(precise, nested.precise);
+        precise.push({ crate: hn, from: hv, to: v });
+        moved = true;
+        break;
+      }
+      if (!moved) return null;
+    }
+    return { kind: "precise", prereqs, precise };
   }
 
   /** `cargo update -p crate@from --precise to` checked as a step of its own, one level deeper. */
