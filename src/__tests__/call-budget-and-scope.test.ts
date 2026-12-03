@@ -19,7 +19,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 import { callBudgetMs, raceCallBudget, remainingCallBudgetMs, runWithCallBudget, scanUnfinishedText, settleWithin, withinCallBudget } from "../call-budget.js";
 import { lateAnswer } from "../late-answer.js";
 import { setLiveIntelligence } from "../live-singleton.js";

@@ -10,7 +10,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import Database from "better-sqlite3";
+import Database from "./sqlite-database.js";
 import { FourDADatabase } from "../../db.js";
 import { LiveIntelligence } from "../../live/index.js";
 import type { OsvVulnerability } from "../../live/types.js";
@@ -194,17 +194,17 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const APP_SCHEMA = fs.readFileSync(path.resolve(here, "..", "..", "..", "contract", "app-schema.sql"), "utf-8");
 
 /** An app database built from contract/app-schema.sql, with nothing in it. */
-export function appDb(): { db: FourDADatabase; raw: Database.Database } {
+export function appDb(): { db: FourDADatabase; raw: Database } {
   const raw = new Database(":memory:");
   loadAppSchema(raw, APP_SCHEMA);
   const db = Object.create(FourDADatabase.prototype) as FourDADatabase;
-  (db as unknown as { db: Database.Database }).db = raw;
+  (db as unknown as { db: Database }).db = raw;
   return { db, raw };
 }
 
 /** A feed row as the app stores one: `hoursAgo` old, structured source rows unjudged. */
 export function feedRow(
-  raw: Database.Database,
+  raw: Database,
   row: { source_type: string; source_id: string; title: string; content?: string; hoursAgo?: number; signal_type?: string | null; signal_priority?: string | null; relevance?: number; content_type?: string | null },
 ): number {
   const created = new Date(Date.now() - (row.hoursAgo ?? 1) * 3_600_000).toISOString().replace("T", " ").slice(0, 19);

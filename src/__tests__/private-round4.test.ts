@@ -16,7 +16,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 import { FourDADatabase } from "../db.js";
 import { LiveIntelligence } from "../live/index.js";
 import { fetchWithTimeout } from "../live/http-utils.js";
@@ -52,7 +52,7 @@ const liveFor = (dir: string) => {
 };
 const memoryDb = (): FourDADatabase => {
   const instance = Object.create(FourDADatabase.prototype) as FourDADatabase;
-  (instance as unknown as { db: Database.Database }).db = new Database(":memory:");
+  (instance as unknown as { db: Database }).db = new Database(":memory:");
   return instance;
 };
 

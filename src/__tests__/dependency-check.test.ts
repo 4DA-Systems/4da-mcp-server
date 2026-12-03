@@ -15,7 +15,7 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } 
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 import { LiveIntelligence } from "../live/index.js";
 import { executeDependencyCheck } from "../tools/dependency-check.js";
 import { decide, upgradeType, upgradeTypeSignal, type Signal } from "../tools/dependency-check-signals.js";

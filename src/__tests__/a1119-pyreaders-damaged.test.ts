@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 import { cargoDeclaredPackages, resolveVersionSource } from "../live/lockfile-parsers.js";
 import { pyprojectRequirements } from "../live/pyproject-requirements.js";
 import { LiveIntelligence } from "../live/index.js";

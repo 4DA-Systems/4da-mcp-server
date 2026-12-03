@@ -16,7 +16,7 @@ import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from "vitest
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 import { LiveIntelligence } from "../live/index.js";
 import { restampDepContext } from "../live/osv-scanner.js";
 import { installFixFor, readInstalledVersion } from "../live/install-state.js";

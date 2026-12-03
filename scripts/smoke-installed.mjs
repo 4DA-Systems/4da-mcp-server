@@ -12,9 +12,17 @@
  * --bundle smokes the Claude Desktop bundle's server as built (no bins: Claude
  * Desktop runs `node server/dist/index.js`), so the stdio checks only.
  *
- * Checks: `4da-mcp --version` prints the package version; the stdio server
- * answers initialize and lists its standalone tools; `4da-mcp-setup --dry-run`
- * runs (prints its header) with HOME pointed at an empty scratch directory.
+ * Checks: no installed package has an install script or a native binary (below);
+ * `4da-mcp --version` prints the package version; the stdio server answers
+ * initialize and lists its standalone tools; `4da-mcp-setup --dry-run` runs
+ * (prints its header) with HOME pointed at an empty scratch directory.
+ *
+ * No install script, no native binary (6.7.0): the optional better-sqlite3 cost
+ * every install a 12 MB fetch, an install script, npm's "deprecated
+ * prebuild-install" warning and, when its prebuilt download failed, an 80 s
+ * compile (assessment 2026-12-01, track D), for a module the server no longer
+ * loaded. A dependency that brings one back fails here, in CI's install smoke
+ * and bundle jobs, with its name.
  */
 import { spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
@@ -47,6 +55,68 @@ function runBin(name, args) {
   // .cmd shims need a shell on Windows; on POSIX the bin is the symlink npm made.
   const result = spawnSync(bin(name), args, { env, encoding: "utf8", shell: process.platform === "win32", timeout: 60_000 });
   return { code: result.status, out: `${result.stdout ?? ""}${result.stderr ?? ""}` };
+}
+
+/**
+ * Every installed package folder (node_modules/<name>, node_modules/@scope/<name>, and the same inside a
+ * package's own node_modules), and every native binary (a `.node` file) anywhere below.
+ */
+function installedTree(nodeModules) {
+  const list = (dir) => {
+    try {
+      return fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return [];
+    }
+  };
+  const packages = [];
+  const natives = [];
+  const findNatives = (dir) => {
+    for (const e of list(dir)) {
+      const p = path.join(dir, e.name);
+      if (e.isFile() && e.name.endsWith(".node")) natives.push(path.relative(nodeModules, p).replaceAll("\\", "/"));
+      else if (e.isDirectory() && !e.isSymbolicLink()) findNatives(p);
+    }
+  };
+  const packagesIn = (modules) => {
+    for (const e of list(modules)) {
+      if (!e.isDirectory() || e.name.startsWith(".")) continue;
+      const dirs = e.name.startsWith("@") ? list(path.join(modules, e.name)).filter((s) => s.isDirectory()).map((s) => path.join(modules, e.name, s.name)) : [path.join(modules, e.name)];
+      for (const dir of dirs) {
+        packages.push(dir);
+        packagesIn(path.join(dir, "node_modules"));
+      }
+    }
+  };
+  packagesIn(nodeModules);
+  findNatives(nodeModules);
+  return { packages, natives };
+}
+
+{
+  const nodeModules = path.join(project, "node_modules");
+  const { packages, natives } = installedTree(nodeModules);
+  const scripted = [];
+  for (const dir of packages) {
+    let manifest;
+    try {
+      manifest = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
+    } catch {
+      continue;
+    }
+    if (typeof manifest.name !== "string" || typeof manifest.version !== "string") continue;
+    const scripts = ["preinstall", "install", "postinstall"].filter((s) => typeof manifest.scripts?.[s] === "string");
+    if (manifest.gypfile === true || fs.existsSync(path.join(dir, "binding.gyp"))) scripts.push("node-gyp build");
+    if (scripts.length > 0) scripted.push(`${manifest.name}@${manifest.version} (${scripts.join(", ")})`);
+  }
+  if (packages.length === 0) fail(`no installed package found under ${nodeModules}`);
+  if (scripted.length > 0 || natives.length > 0) {
+    fail(
+      `the installed tree must run no install script and carry no native binary (every npx start pays for one, and npm 12 blocks them): ` +
+        [...scripted.map((s) => `install script: ${s}`), ...natives.map((n) => `native binary: ${n}`)].join("; "),
+    );
+  }
+  console.log(`installed tree: ${packages.length} package folders, no install script, no native binary`);
 }
 
 if (!bundle) {

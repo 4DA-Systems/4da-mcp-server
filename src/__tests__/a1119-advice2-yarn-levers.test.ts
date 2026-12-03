@@ -7,7 +7,7 @@
  * mkdirp 0.5.1, which pins minimist 0.0.8) is planned from npm, yarn classic and berry lockfiles.
  */
 
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LiveIntelligence } from "../live/index.js";
 import { scanProjectTree, treeResolutionGroups } from "../project-tree.js";

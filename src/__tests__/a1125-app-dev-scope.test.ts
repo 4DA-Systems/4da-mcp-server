@@ -9,7 +9,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { applyInstanceDevScope, canonicalStoragePath } from "../live/dev-scope.js";
@@ -74,7 +74,7 @@ describe("G-2: the app's dev rows never lower a grade", () => {
     const other = path.join(root, "other");
     fs.mkdirSync(other, { recursive: true });
     const db = appDb([{ name: "split", isDev: 0, scope: "runtime" }]);
-    (db as unknown as Database.Database)
+    (db as unknown as Database)
       .prepare("INSERT INTO dependency_instances (project_path, ecosystem, package_name, version, is_dev, scope) VALUES (?, 'npm', 'split', '1.0.0', 1, 'dev')")
       .run(canonicalStoragePath(other));
     const [out] = applyInstanceDevScope(db, [dep("split", { sourceDirs: [dir, other] })]);

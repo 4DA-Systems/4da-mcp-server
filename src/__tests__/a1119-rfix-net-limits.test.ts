@@ -10,7 +10,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { gzipSync } from "node:zlib";
 
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 import { Agent, EnvHttpProxyAgent } from "undici";
 import { afterEach, describe, expect, it, vi } from "vitest";
 

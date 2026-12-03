@@ -12,7 +12,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { directFix } from "../live/fix-paths.js";
 import { LiveIntelligence } from "../live/index.js";

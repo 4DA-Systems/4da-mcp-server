@@ -8,7 +8,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 import { LiveIntelligence } from "../live/index.js";
 import { clearNpmDownloadsMemo } from "../live/npm-downloads.js";
 import { executeDependencyCheck } from "../tools/dependency-check.js";
@@ -76,7 +76,7 @@ const ITEMS = [
   { ecosystem: "npm", package: "ms", to: "2.1.3" },
 ];
 const run = async (li: LiveIntelligence, format?: "detailed") => (await executeDependencyCheck(noDb, { items: ITEMS, ...(format ? { response_format: format } : {}) } as never, li)) as unknown as Answer;
-const backDate = (db: Database.Database, like: string, minutes: number) => db.prepare(`UPDATE live_cache SET fetched_at = datetime('now', '-${minutes} minutes') WHERE cache_key LIKE ?`).run(like).changes;
+const backDate = (db: Database, like: string, minutes: number) => db.prepare(`UPDATE live_cache SET fetched_at = datetime('now', '-${minutes} minutes') WHERE cache_key LIKE ?`).run(like).changes;
 
 describe("C-3: an answer read from the cache says how old its advisory data is", () => {
   it("read live: no age, osv_cached false, no note", async () => {

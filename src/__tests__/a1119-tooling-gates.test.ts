@@ -99,9 +99,9 @@ describe("the workflows as they are", () => {
   it("ci.yml: the job that fetches the cargo fixture's crates requires a cargo result", () => {
     const test = jobBlock(ci, "test") as string;
     expect(test).toContain("cargo fetch --manifest-path test-fixtures/cargo-platform/Cargo.toml");
-    // Every `pnpm test` of that job, the better-sqlite3 pass included.
-    expect(test.match(/run: pnpm test/g)).toHaveLength(2);
-    expect(test.match(/FOURDA_REQUIRE_CARGO: "1"/g)).toHaveLength(2);
+    // Every `pnpm test` of that job (one since 6.7.0: the better-sqlite3 pass went with that driver).
+    expect(test.match(/run: pnpm test/g)).toHaveLength(1);
+    expect(test.match(/FOURDA_REQUIRE_CARGO: "1"/g)).toHaveLength(1);
   });
 
   it("release.yml: verify has the corpus and the cargo crates, requires both, and checks the report", () => {

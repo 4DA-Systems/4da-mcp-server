@@ -7,7 +7,7 @@
  */
 
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from "vitest";
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 import { LiveIntelligence } from "../live/index.js";
 import { executeDependencyCheck, runDependencyCheck } from "../tools/dependency-check.js";
 import type { OsvVulnerability } from "../live/types.js";

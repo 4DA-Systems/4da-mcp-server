@@ -15,7 +15,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 import { LiveIntelligence } from "../live/index.js";
 import { heldSpecsOf, npmAliasTarget } from "../live/held-dependencies.js";
 import type { OsvVulnerability } from "../live/types.js";

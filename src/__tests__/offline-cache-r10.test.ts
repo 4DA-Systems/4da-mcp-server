@@ -7,7 +7,7 @@
  */
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 import { LiveCache } from "../live/cache.js";
 import { LiveIntelligence } from "../live/index.js";
 import { OsvHttpSource, OsvScanner } from "../live/osv-scanner.js";
@@ -22,7 +22,7 @@ const dep = (name: string, version = "1.0.0"): ResolvedDependency => ({
 const advisory = (pkg: string, version: string): VulnerabilityEntry =>
   ({ package: pkg, currentVersion: version, ecosystem: "npm", isDev: false, isDirect: false, devScopeKnown: false, vulnId: "GHSA-test-0001", aliases: [], summary: "test", severity: "high", fixedVersion: "2.0.0", platformActive: true, references: [] }) as unknown as VulnerabilityEntry;
 
-function seed(db: Database.Database, key: string, data: unknown, fetched: string, expires: string, source = "osv"): void {
+function seed(db: Database, key: string, data: unknown, fetched: string, expires: string, source = "osv"): void {
   db.prepare(`INSERT OR REPLACE INTO live_cache (cache_key, data, source, fetched_at, expires_at) VALUES (?, ?, ?, datetime('now', ?), datetime('now', ?))`).run(key, JSON.stringify(data), source, fetched, expires);
 }
 

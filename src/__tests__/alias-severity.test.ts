@@ -17,7 +17,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 import { LiveCache } from "../live/cache.js";
 import { LiveIntelligence } from "../live/index.js";
 import { MAX_ALIAS_LOOKUPS, OsvScanner, type AdvisorySource } from "../live/osv-scanner.js";

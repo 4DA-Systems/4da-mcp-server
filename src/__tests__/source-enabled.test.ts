@@ -14,7 +14,7 @@ import { describe, it, expect, vi } from "vitest";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 import { FourDADatabase } from "../db.js";
 import { dispatchTool, sourcesNote } from "../tool-dispatch.js";
 import { loadCandidates } from "../tools/knowledge-gap-citations.js";
@@ -32,7 +32,7 @@ type Variant = "current" | "no-enabled-column" | "no-sources-table";
  * hackernews: turned off. reddit: on. osv: on (a stack source).
  * lobsters: items but no `sources` row at all.
  */
-function appDb(variant: Variant = "current"): { db: FourDADatabase; raw: Database.Database } {
+function appDb(variant: Variant = "current"): { db: FourDADatabase; raw: Database } {
   const raw = new Database(":memory:");
   loadAppSchema(raw, SCHEMA);
   if (variant !== "current") raw.exec("DROP TABLE sources");
@@ -67,7 +67,7 @@ function appDb(variant: Variant = "current"): { db: FourDADatabase; raw: Databas
     judge.run(id);
   }
   const db = Object.create(FourDADatabase.prototype) as FourDADatabase;
-  (db as unknown as { db: Database.Database }).db = raw;
+  (db as unknown as { db: Database }).db = raw;
   return { db, raw };
 }
 
