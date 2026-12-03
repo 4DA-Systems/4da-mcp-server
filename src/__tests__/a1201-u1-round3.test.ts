@@ -83,7 +83,7 @@ describe("4. a read the page cap stopped is never 'no GitHub release'", () => {
     if (tagRoute) w.routes[api("zq/zqoai", "releases/tags/v1.0.0")] = () => Response.json(release("v1.0.0", "2023-11-06", "### Breaking\n- `openai.Completion` is removed: use `client.completions.create`"));
     return w;
   }
-  const params = { package: "zqoai", ecosystem: "npm", from_version: "0.28.1", to_version: "1.3.5" };
+  const params = { package: "zqoai", ecosystem: "npm" as const, from_version: "0.28.1", to_version: "1.3.5" };
   const run = (w: ReturnType<typeof world>) =>
     analyzeUpgradeImpact(params, { net: createUpgradeNet(null, w.fetch), projectRoot: null, installed: [], offline: false, github: "anonymous" }) as Promise<Record<string, any>>;
 
