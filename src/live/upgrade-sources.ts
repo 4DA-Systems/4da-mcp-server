@@ -111,6 +111,8 @@ export interface ChangelogResult {
   source?: "archive" | "repository-file" | "github-releases" | "github-file";
   /** The page the sections were read from (repository file, releases page, linked file). */
   url?: string;
+  /** Where the changelog was found when not at the archive root (a documentation folder, per-release notes files). */
+  note?: string;
   /** Present when the changelog was not read to its end (changelog.ts parseChangelogWithin). */
   incomplete?: string;
 }
@@ -312,7 +314,81 @@ const MAX_GUIDE_TEXT = 2 * 1024 * 1024;
 
 /** Archive docs cache key: carries the guide reader's version as the changelog key carries the parser's. */
 function archiveDocsKey(ecosystem: string, name: string, version: string): string {
-  return `upgrade-impact:archive-docs:g1:${ecosystem}:${name}:${version}`;
+  return `upgrade-impact:archive-docs:g2:${ecosystem}:${name}:${version}`;
+}
+
+/** The documentation-folder pass reads many small files (Django ships one notes file per release). */
+const DEEPER_LIMITS = { files: 200, bytes: 8 * 1024 * 1024 };
+const DOC_DIR = /^(?:doc|docs|documentation|doc-src|site)$/i;
+const NOTES_DIR = /^(?:releases?|release[-_]?notes|changelogs?|changes|news|whatsnew)$/i;
+const NOTES_EXT = /\.(?:rst|txt|md|markdown)$/i;
+
+/** A changelog-named file below a documentation folder, at most four levels down (`doc/changelog.rst`, `doc/en/changelog.rst`). */
+export function isDocChangelogPath(rel: string): boolean {
+  const parts = rel.split("/").filter(Boolean);
+  if (parts.length < 2 || parts.length > 4 || !DOC_DIR.test(parts[0])) return false;
+  const base = parts[parts.length - 1];
+  return isChangelogName(base) || /^(?:changelog|changes|history|news|release[-_]?notes)\.(?:rst|md|txt|markdown)$/i.test(base);
+}
+
+/**
+ * The version a per-release notes file names (`docs/releases/4.0.txt` -> 4.0), when it sits in a
+ * release-notes folder and is not newer than the target; only the target's major and the two
+ * before it are read (the folder can hold hundreds). Null otherwise.
+ */
+export function releaseNotesVersion(rel: string, target: string): string | null {
+  const parts = rel.split("/").filter(Boolean);
+  if (parts.length < 2 || parts.length > 5 || !NOTES_DIR.test(parts[parts.length - 2])) return null;
+  const base = parts[parts.length - 1];
+  if (!NOTES_EXT.test(base)) return null;
+  const m = /^v?(\d+(?:\.\d+){1,3})$/i.exec(base.replace(NOTES_EXT, ""));
+  if (!m) return null;
+  const t = /^v?(\d+)/.exec(target);
+  const major = Number(m[1].split(".")[0]);
+  if (!t || major > Number(t[1]) || major < Number(t[1]) - 2) return null;
+  return m[1];
+}
+
+/** The changelog the documentation-folder pass found: a changelog file, else the per-release notes as one changelog. */
+function deeperChangelog(
+  deeper: ReadonlyMap<string, string>,
+  zipRoot: string | null,
+  ecosystem: UpgradeEcosystem,
+  rootFile: string | null,
+  target: string,
+): { result: ChangelogResult; complete: boolean } | null {
+  const relOf = (p: string) => (zipRoot && p.startsWith(zipRoot) ? p.slice(zipRoot.length) : p.split("/").slice(1).join("/") || p);
+  const entries = [...deeper].map(([p, text]) => ({ rel: relOf(p), text }));
+  const stub = rootFile ? ` (the root ${rootFile.split("/").pop()} has no release sections of its own)` : "";
+  const docs = entries.filter((e) => isDocChangelogPath(e.rel)).sort((a, b) => a.rel.split("/").length - b.rel.split("/").length || a.rel.localeCompare(b.rel));
+  for (const doc of docs) {
+    const parsed = parseChangelogWithin(doc.text);
+    if (parsed.sections.length === 0) continue;
+    const file = displayArchivePath(doc.rel);
+    return { result: { found: true, file, sections: parsed.sections, source: "archive", ...(stub ? { note: `read from ${file}${stub}` } : {}), ...(parsed.complete ? {} : { incomplete: INCOMPLETE_NOTE }) }, complete: parsed.complete };
+  }
+  const notes = entries.map((e) => ({ ...e, version: releaseNotesVersion(e.rel, target) })).filter((e): e is { rel: string; text: string; version: string } => e.version !== null);
+  if (notes.length === 0) return null;
+  const order = versionOrder(ecosystem);
+  const sections: ChangelogSection[] = [];
+  const deadline = Date.now() + 3000;
+  let complete = true;
+  for (const n of notes) {
+    if (Date.now() > deadline) {
+      complete = false;
+      break;
+    }
+    // One release per file: a synthetic heading opens it, and the file's own titles read as its sub-headings.
+    const parsed = parseChangelogWithin(`# ${n.version}\n\n${n.text}`);
+    sections.push({ version: n.version, date: null, entries: parsed.sections.flatMap((s) => s.entries) });
+  }
+  sections.sort((a, b) => order(b.version, a.version) ?? 0);
+  const dir = displayArchivePath(notes[0].rel.split("/").slice(0, -1).join("/"));
+  const file = `${dir}/ (one notes file per release)`;
+  return {
+    result: { found: true, file, sections, source: "archive", note: `the project writes one release-notes file per release in ${dir}/; each file is read as that release's section${stub}`, ...(complete ? {} : { incomplete: INCOMPLETE_NOTE }) },
+    complete,
+  };
 }
 
 /** Parsed changelog shipped inside one version's archive (cached 7 days per version). */
@@ -370,15 +446,22 @@ export async function getArchiveDocs(net: UpgradeNet, index: RegistryIndex, vers
   // A Go module zip holds its files under `<module>@<version>/`; a zip sdist and every tar one directory deep.
   const zipRoot = index.ecosystem === "Go" ? `${index.name}@${version.version}/` : null;
   const isDocFile = (rel: string) => isGuidePath(rel) || rel === ".cargo_vcs_info.json";
+  // The changelog may live below a documentation folder (pymongo `doc/changelog.rst`, pytest
+  // `doc/en/changelog.rst` behind a root stub) or be one notes file per release (Django
+  // `docs/releases/4.0.txt`): read in a pass of their own, with room for many small files.
+  const isDeeper = (rel: string) => isDocChangelogPath(rel) || releaseNotesVersion(rel, version.version) !== null;
+  let deeper: ReadonlyMap<string, string>;
   try {
     const bytes = await fetchArchiveBytes(url, net.fetch, headers);
     if (looksLikeZip(bytes)) {
       files = readZipRootTextFiles(bytes, isChangelogName, zipRoot);
       docs = readZipTextFiles(bytes, isDocFile, zipRoot);
+      deeper = readZipTextFiles(bytes, isDeeper, zipRoot, DEEPER_LIMITS);
     } else {
       const tar = gunzipArchive(bytes);
       files = readTarTextFiles(tar, (rel) => !rel.includes("/") && isChangelogName(rel));
       docs = readTarTextFiles(tar, isDocFile);
+      deeper = readTarTextFiles(tar, isDeeper, DEEPER_LIMITS);
     }
   } catch (err) {
     const result = { found: false, reason: `could not read the ${version.version} archive: ${(err as Error).message}` };
@@ -391,6 +474,9 @@ export async function getArchiveDocs(net: UpgradeNet, index: RegistryIndex, vers
     }
     return { changelog: result, guides: [], vcs: null, unread: true };
   }
+  // The changelog may live below a documentation folder (pymongo `doc/changelog.rst`, pytest
+  // `doc/en/changelog.rst` behind a root stub) or be one notes file per release (Django
+  // `docs/releases/4.0.txt`). Read in their own pass, with room for many small files.
   const guides: ArchiveDocs["guides"] = [];
   let vcs: ArchiveDocs["vcs"] = null;
   let kept = 0;
@@ -416,8 +502,20 @@ export async function getArchiveDocs(net: UpgradeNet, index: RegistryIndex, vers
   // A read that stopped at the archive limits did not see every changelog-named file, so
   // "none" or "no headings" is said of the files read, not of the archive.
   const unseen = stoppedAtLimit(files) ? `the ${version.version} archive holds more changelog-named files than are read` : null;
+  // Nothing usable at the root (none, or a stub): the changelog below a documentation folder, else per-release notes.
+  if (sections.length === 0 && parsed.complete) {
+    const fallback = deeperChangelog(deeper, zipRoot, index.ecosystem, file, version.version);
+    if (fallback) {
+      net.cache?.set(key, fallback.result, CACHE_SOURCE, fallback.complete ? CHANGELOG_TTL : INCOMPLETE_TTL);
+      return { changelog: fallback.result, guides, vcs };
+    }
+  }
+  // Never "ships no changelog" when one is there below a documentation folder and could not be read as releases.
+  const docOnly = [...deeper.keys()].map((p) => (zipRoot && p.startsWith(zipRoot) ? p.slice(zipRoot.length) : p.split("/").slice(1).join("/"))).find(isDocChangelogPath);
   const result: ChangelogResult = !file
-    ? { found: false, reason: unseen ?? `the ${version.version} archive ships no changelog file` }
+    ? docOnly
+      ? { found: false, file: displayArchivePath(docOnly), reason: `${displayArchivePath(docOnly)} has no version headings this parser recognises` }
+      : { found: false, reason: unseen ?? `the ${version.version} archive ships no changelog file` }
     : sections.length === 0
       ? {
           found: false,

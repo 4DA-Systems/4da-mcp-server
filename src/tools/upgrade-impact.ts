@@ -57,9 +57,10 @@ import { getOsvRecordFacts } from "../live/upgrade-sources.js";
 import { notPublishedText, targetFactsText } from "./upgrade-impact-refusals.js";
 import { unquotePackageName } from "./package-name.js";
 import { enrichGoVersions, goBasePath, goMajorPath, goPathMajor, goTagPrefix, goVersionMajor, type GoInfo } from "../live/upgrade-go.js";
-import { scanCallSites, type CallSiteReport } from "./upgrade-impact-callsites.js";
+import { matchSymbols, scanCallSites, type CallSiteReport } from "./upgrade-impact-callsites.js";
 import { crossedMajorStarts, resolveChangelog, type SourceRecord } from "./upgrade-impact-changelog.js";
-import { projectNamesUsed, shapeGuides } from "./upgrade-impact-guides.js";
+import { codeNames, projectNamesUsed, shapeGuides } from "./upgrade-impact-guides.js";
+import type { ChangelogSection } from "../live/changelog.js";
 import { resolveRelated, shapeRelated } from "./upgrade-impact-related.js";
 import { pythonImportNames, type PythonImportNames } from "./upgrade-impact-imports.js";
 import { featuresMissing, projectCargoFeatures, targetCargoFeatures } from "./upgrade-impact-features.js";
@@ -520,7 +521,15 @@ export async function analyzeUpgradeImpact(
       : null;
   const format: ResponseFormat = params.response_format === "detailed" ? "detailed" : "concise";
   const starts = span ? crossedMajorStarts(span, to) : [];
-  const shaped = shapeChangelog(range.sections, yourCode.symbols_used, format, features, {
+  // Matched against every symbol the code uses, not the capped list it prints.
+  const symbolsAll = yourCode.allSymbols ?? yourCode.symbols_used;
+  // Guides, related packages and (on a major) changelog entries are matched against what this project uses:
+  // its imports, and the member names its importing files call.
+  const removedAt = range.sections.filter((s) => s.entries.some((e) => REMOVES_DEPRECATED.test(e.text))).map((s) => s.version);
+  const wantsNames = span !== null || removedAt.length > 0;
+  const projectNames = wantsNames ? await projectNamesUsed(ctx.projectRoot, yourCode.files) : new Set<string>();
+  const shaped = shapeChangelog(range.sections, symbolsAll, format, features, {
+    ...(span !== null ? { calledNames: projectNames } : {}),
     majorStart: (v) => starts.some((x) => order(v, x) === 0 || order(v.replace(/^(v?\d+(?:\.\d+)*).*$/, "$1"), x) === 0),
     prerelease: (v) => isPrerelease(v, eco),
     supplemented: new Set(resolved.supplemented),
@@ -534,11 +543,9 @@ export async function analyzeUpgradeImpact(
   // One vulnerability listed under a GO- and a GHSA- id is one advisory fixed (upgrade-impact-advisories.ts).
   const advisoriesFixedCount = advisoriesFixed ? await countFixedAdvisories(ctx.net, eco, fromIndex?.name ?? index.name, from, advisoriesFixed) : null;
 
-  // Guides and related packages are ranked by what this project uses: its imports, and the member names its importing files call.
-  const wantsNames = span !== null && (resolved.guides.length > 0 || (relatedFound?.items.some((i) => i.resolved.guides.length > 0) ?? false));
-  const projectNames = wantsNames ? await projectNamesUsed(ctx.projectRoot, yourCode.files) : new Set<string>();
-  const guides = span ? shapeGuides(resolved.guides, { span, symbols: yourCode.symbols_used, projectNames, format }) : [];
-  const related = relatedFound ? shapeRelated(relatedFound, yourCode.symbols_used, projectNames, { source: changelog.source, url: changelog.url, file: changelog.file }) : null;
+  const guides = span ? shapeGuides(resolved.guides, { span, symbols: symbolsAll, projectNames, format, pkg: index.name }) : [];
+  const earlier = removedAt.length > 0 && changelog.sections ? deprecationsBefore(changelog.sections, from, order, symbolsAll, projectNames, removedAt) : null;
+  const related = relatedFound ? shapeRelated(relatedFound, symbolsAll, projectNames, { source: changelog.source, url: changelog.url, file: changelog.file }) : null;
 
   const copies = params.from_version ? null : installedCopies(ctx.installed, fromName, eco, ctx.projectRoot);
   const declared = params.from_version ? [] : declaredRequirements(ctx.installed, fromName, eco, ctx.projectRoot);
@@ -592,6 +599,7 @@ export async function analyzeUpgradeImpact(
           file: changelog.file,
           ...(changelog.source && changelog.source !== "archive" ? { source: changelog.source, url: changelog.url } : {}),
           covers_range: range.coversRange,
+          ...(changelog.note ? { note: changelog.note } : {}),
           ...(changelog.incomplete ? { incomplete: changelog.incomplete } : {}),
           ...(resolved.prereleaseNote ? { prerelease_note: resolved.prereleaseNote } : {}),
           ...(resolved.supplemented.length > 0 ? { supplemented_note: `The notes of ${resolved.supplemented.join(", ")} are not in ${changelog.file}; they were read from GitHub releases (from_source on each).` } : {}),
@@ -605,6 +613,7 @@ export async function analyzeUpgradeImpact(
     ...(guides.length > 0 ? { migration_guides: guides } : {}),
     ...(related && related.related.length > 0 ? { related_packages: related.related } : {}),
     ...(related?.note ? { related_packages_note: related.note } : {}),
+    ...(earlier ? { deprecations_removed: earlier } : {}),
     // Without changelog entries for these releases the counts are unknown, not
     // zero: an agent eval read "0 breaking changes" on vite 7 -> 8 as "nothing
     // breaks" (2026-10-02), and semver 7.0.0 ships a changelog that stops at 6.3.0.
@@ -656,14 +665,56 @@ export async function analyzeUpgradeImpact(
       searched: searchedText(resolved.sources),
       guides: guides.map((g) => {
         const touching = g.sections.filter((x) => x.touches_your_code).length;
-        return `${g.path} (${g.source === "archive" ? "package archive" : "repository"}${touching > 0 ? `, ${touching} section${touching === 1 ? "" : "s"} name${touching === 1 ? "s" : ""} what your code uses` : ""})`;
+        return `${g.path} (${g.source === "archive" ? "package archive" : "repository"}${g.kind === "general" ? ", general upgrade advice, not about these versions" : ""}${touching > 0 ? `, ${touching} section${touching === 1 ? "" : "s"} name${touching === 1 ? "s" : ""} what your code uses` : ""})`;
       }),
-      related: related?.clauses ?? [],
+      related: [...(earlier ? [`${earlier.entries.length} deprecation${earlier.entries.length === 1 ? "" : "s"} announced before ${from} that your code uses ${earlier.entries.length === 1 ? "is" : "are"} removed in ${removedAt[removedAt.length - 1]} ("previously deprecated code" removed): see deprecations_removed`] : []), ...(related?.clauses ?? [])],
       githubProblem,
       advisoriesFixed: advisoriesFixedCount,
       pathChange: pathChange ? { from: fromName, to: targetName, files: yourCode.total_files } : null,
       held: heldNote,
     })}${featureNote ? ` ${featureNote}` : ""}`,
+  };
+}
+
+/** An in-range entry that says code deprecated earlier is now gone (Werkzeug 3.0.0: "Remove previously deprecated code"). */
+const REMOVES_DEPRECATED = /\bremov\w*\s+(?:all\s+)?(?:of\s+the\s+)?(?:previously\s+|the\s+)?deprecated\b|\bdeprecated\s+(?:code|items?|apis?|features?|functions?|methods?|parameters?|attributes?)\s+(?:have|has)?\s*(?:been\s+)?removed\b/i;
+
+/**
+ * The deprecations a release at or before `from` announced that this project's code still uses, for an
+ * upgrade whose in-range notes only say "Remove previously deprecated code": the names that break
+ * are in the older section (Werkzeug 2.3.0 deprecated `werkzeug.urls.url_quote` and
+ * `Response.charset`; 3.0.0 removed them). Null when none touches the project.
+ */
+function deprecationsBefore(
+  sections: ChangelogSection[],
+  from: string,
+  order: (a: string, b: string) => number | null,
+  symbols: string[],
+  names: ReadonlySet<string>,
+  removedAt: string[],
+): { note: string; entries: Array<{ version: string; text: string; under?: string; matched: string[] }> } | null {
+  const fromMajor = Number(/^v?(\d+)/.exec(from)?.[1] ?? NaN);
+  const out: Array<{ version: string; text: string; under?: string; matched: string[] }> = [];
+  for (const s of sections) {
+    if ((order(s.version, from) ?? 1) > 0) continue;
+    const major = Number(/^v?(\d+)/.exec(s.version)?.[1] ?? NaN);
+    // The installed major's line: what a major removes is what its predecessor line deprecated.
+    if (Number.isFinite(fromMajor) && Number.isFinite(major) && major !== fromMajor) continue;
+    for (const e of s.entries) {
+      const text = [e.text, ...(e.details ?? [])].join(" ");
+      // The entry itself announces a deprecation (not a refactor that mentions one in passing, not an earlier removal).
+      if (!/deprecat/i.test(e.text) || REMOVES_DEPRECATED.test(e.text)) continue;
+      const matched = [...new Set([...matchSymbols(text, symbols), ...codeNames("", text).filter((n) => names.has(n))])];
+      if (matched.length === 0) continue;
+      out.push({ version: s.version, text: e.text, ...(e.under ? { under: e.under } : {}), matched: matched.slice(0, 6) });
+      if (out.length >= 12) break;
+    }
+    if (out.length >= 12) break;
+  }
+  if (out.length === 0) return null;
+  return {
+    note: `${removedAt.join(", ")} remove${removedAt.length === 1 ? "s" : ""} code deprecated earlier without naming it. These deprecations were announced at or before ${from} (the installed version), and your code uses what they name, so they are likely what is removed now; read each against the removal.`,
+    entries: out,
   };
 }
 

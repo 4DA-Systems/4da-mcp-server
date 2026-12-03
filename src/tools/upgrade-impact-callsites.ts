@@ -39,6 +39,8 @@ const MAX_SYMBOLS = 100;
 const MAX_IMPORT_CLAUSE = 4000;
 
 export interface CallSiteReport {
+  /** Every symbol found (non-enumerable: matched against, never printed); symbols_used is capped. */
+  allSymbols?: string[];
   total_files: number;
   files: Array<{ path: string; matches: number }>;
   symbols_used: string[];
@@ -240,6 +242,9 @@ export async function scanCallSites(
   if (hits.length > MAX_REPORTED_FILES) {
     report.files_note = `files lists the ${MAX_REPORTED_FILES} files with the most matches of the ${hits.length} that use ${pkg}; the other ${hits.length - MAX_REPORTED_FILES} are counted in total_files but not listed (search the project for the package's import to list them all)`;
   }
+  // Every symbol, for matching changelog entries (the listed ones stop at MAX_SYMBOLS, alphabetically: Django's
+  // `ugettext_lazy` fell past 100 and its removal never matched; fix round a1201). Not part of the answer.
+  Object.defineProperty(report, "allSymbols", { value: [...symbols].sort(), enumerable: false });
   if (budget.left <= 0) report.truncated = `stopped after ${MAX_FILES} source files; counts are lower bounds`;
   else if (timedOut) report.truncated = `stopped after ${Math.round((opts.timeBudgetMs ?? CALLSITE_TIME_BUDGET_MS) / 1000)} s with ${files.length - next} of ${files.length} files unread; counts are lower bounds`;
   return report;
