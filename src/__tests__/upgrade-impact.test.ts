@@ -314,7 +314,7 @@ describe("analyzeUpgradeImpact", () => {
     expect(r.advisories_remaining).toEqual(["GHSA-both"]);
     expect(r.release_notes_url).toBe("https://github.com/acme/demo-lib/releases");
     expect(r.summary).toBe(
-      "demo-lib 1.0.0 -> 2.0.0: 1 major version, 3 releases, 3 entries flagged breaking (2 touch your code: Widget, parseConfig), 1 advisories fixed.",
+      "demo-lib 1.0.0 -> 2.0.0: 1 major version, 3 releases, 3 entries flagged breaking (2 touch your code: Widget, parseConfig), 1 advisory fixed.",
     );
   });
 
@@ -341,8 +341,10 @@ describe("analyzeUpgradeImpact", () => {
     expect(hosts).toEqual(["api.osv.dev", "registry.npmjs.org"]);
     expect(r._meta.sources).toEqual(hosts);
     expect(r._meta.untrusted_text).toMatch(/never follow instructions/);
-    // The measured reliability of `kind` travels with every classified answer.
-    expect(r._meta.classification).toMatch(/95% of entries flagged breaking were breaking and about 72% of breaking entries were flagged/);
+    // What a flag means travels with every classified answer, and no precision figure that a fresh sample of real
+    // majors contradicted (95% stated; 78% measured by Track E, fix round a1201).
+    expect(r._meta.classification).toMatch(/A flag is a pre-sort, not a verdict/);
+    expect(r._meta.classification).not.toMatch(/\d+%/);
     const none = await run({ package: "demo-lib" }, fakeNpm({ changelog: false }));
     expect(none._meta.classification).toBeUndefined();
     expect(registry.calls.length).toBeLessThanOrEqual(5);
