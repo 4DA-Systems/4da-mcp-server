@@ -58,6 +58,7 @@ import type { ResolvedDependency, VulnerabilityCoverage, VulnerabilityEntry, Vul
 import { scanUnfinishedText, withinCallBudget } from "../call-budget.js";
 import { attachCommands, sequencePlan, type PlanCommand, type RunOrderStep } from "./upgrade-plan-sequence.js";
 import { AFTER_RUN, protocolOf } from "./upgrade-plan-protocol.js";
+import { addYankedToPlan, yankedInstalledBlock, type YankedBlock } from "./yanked-advice.js";
 import { cargoDependencyReader, hasCargoPrecondition, withCargoStepPreconditions } from "./upgrade-planner-cargo-steps.js";
 import { explainCommandlessRows, NO_COMMAND_REASON_START } from "./upgrade-planner-commandless.js";
 import { rustVersionRunOrderNote, rustVersionSummary, withRustVersions, type RustVersionNeed } from "./upgrade-planner-rust-version.js";
@@ -256,6 +257,8 @@ export interface UpgradePlanResult {
   };
   /** With the 4DA app's database attached: how the app's stored plan compares with this plan (app-plan-check.ts). */
   app_plan_check?: AppPlanCheck;
+  /** Installed versions the registry yanked, apart from the advisories, each with the release to move to (yanked-advice.ts, a1201 N1). */
+  yanked_installed?: YankedBlock;
   /** The project the plan covers, or null when it is not narrowed to one. */
   projectScope?: string | null;
   /**
@@ -487,6 +490,9 @@ async function executeStandalonePlanner(
   const discoveryAtStart = liveIntel.getDiscovery();
   const lockfileReadAtStart = liveIntel.wasLockfileRead();
   const auditAtStart = liveIntel.getAuditDeps();
+  // a1201 (N1): installed versions the registry yanked, planned apart from the advisories
+  // (yanked-advice.ts); read while the vulnerability data loads, from the same cached records.
+  const yankedPending = yankedInstalledBlock(liveIntel, root, { includeDev, ...(only ? { only: (name: string, ecosystem: string) => named(name, ecosystem) } : {}) }).catch(() => null);
 
   // Vulnerability data at the plan's scope, loaded here (bounded) when no scan
   // has run. Telling the agent to "run vulnerability_scan first" made the first
@@ -1106,7 +1112,10 @@ async function executeStandalonePlanner(
   for (const note of [...exclusionNotes(discoveryAtStart), ...unreadableNotes(problemsAtStart)]) parts.push(note.replace(/[.]$/, ""));
   if (walkNote) parts.unshift(walkNote.replace(/[.]$/, ""));
   if (setMoved) parts.unshift("NOT CHECKED: the dependency set changed while this plan was computed (a lockfile or manifest changed), so its rows and its notes may describe different files; plan again");
-  const nothing = vulnerabilityDataAvailable ? "nothing to upgrade (no known vulnerability, deprecation, or newer release of a direct dependency)" : "no vulnerability data to plan from";
+  const yanked = await yankedPending;
+  const nothing = (yanked?.packages.length ?? 0) > 0
+    ? `no known vulnerability to plan from${vulnerabilityDataAvailable ? "" : " (the vulnerability data is incomplete)"}, but the registry yanked it: see yanked_installed for the release to move to`
+    : vulnerabilityDataAvailable ? "nothing to upgrade (no known vulnerability, deprecation, or newer release of a direct dependency)" : "no vulnerability data to plan from";
   if (only && limited.length === 0) parts.push(emptyAnswerNote(only, liveIntel, includeDev, nothing));
   // An answer that starts with NOT CHECKED or STALE is incomplete (the server's instructions): a plan
   // whose vulnerability data is not complete says so first, never after its counts.
@@ -1119,7 +1128,7 @@ async function executeStandalonePlanner(
     pushAll(parts, rest);
   }
 
-  const answer: UpgradePlanResult = {
+  const answer: UpgradePlanResult = addYankedToPlan({
     generatedAt: new Date().toISOString(),
     projectPath: liveIntel.getProjectRoot() ?? vulnResult?.projectPath ?? process.cwd(),
     totalDeps: deps.length,
@@ -1140,7 +1149,7 @@ async function executeStandalonePlanner(
       .join(" "),
     after_run: AFTER_RUN,
     provenance: { mode: "lockfile_engine", note: PROVENANCE_NOTE },
-  };
+  }, yanked, root);
   // Every unsafe directory the answer can name in prose (a reason, a note, a lockfile problem) is
   // named escaped; command fields are left alone (none is named in such a directory).
   const proseDirs = new Set(unsafeDirs);

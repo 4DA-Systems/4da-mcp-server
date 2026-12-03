@@ -288,11 +288,15 @@ const PYPI_CANDIDATES_EACH_END = 3;
  * each costs a request naming that release, so `installed` (the `from` version, when it is not the
  * one being judged) is never among them: its version never reaches the registry.
  */
-export function judgedRangeCandidates(ecosystem: string, ownSafe: string[], above: (v: string) => boolean, installed?: string | null): string[] {
+export function judgedRangeCandidates(ecosystem: string, ownSafe: string[], above: (v: string) => boolean, installed?: string | null, settled?: (v: string) => boolean): string[] {
   if (ecosystem === "Go") return [];
   if (ecosystem === "PyPI") {
     const pool = installed ? ownSafe.filter((v) => v !== installed) : ownSafe;
-    return [...new Set([...pool.filter(above).slice(0, PYPI_CANDIDATES_EACH_END), ...pool.slice(-PYPI_CANDIDATES_EACH_END)])];
+    // The newest few past the release-age hold too (a1201, B3): the newest pick is the newest settled
+    // safe release (applyHold), and with only the newest few judged, all inside the hold, it fell back
+    // to the smallest end (boto3 "~=1.44" named 1.44.2 while 1.44.13, past the hold, proceeds).
+    const newestSettled = settled ? pool.filter(settled).slice(-PYPI_CANDIDATES_EACH_END) : [];
+    return [...new Set([...pool.filter(above).slice(0, PYPI_CANDIDATES_EACH_END), ...pool.slice(-PYPI_CANDIDATES_EACH_END), ...newestSettled])];
   }
   return heldRangeCandidates(ownSafe, above);
 }

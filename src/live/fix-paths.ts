@@ -75,6 +75,9 @@ const MAX_OSV_PAGES = 10;
  * 17: `heldSpecs` carry wide ranges and npm aliases too, so a v16 entry would read mocha 10.6.0 as holding nothing: round 10, W13).
  */
 const CACHE_VERSION = 17;
+/** How long a crate's yanked releases are kept for the scan's yank check (a1201, N1). */
+const YANKS_TTL = 6 * 3600;
+const crateYanksKey = (name: string) => `fixpath:v${CACHE_VERSION}:crate-yanks:${name}`;
 /** How long "the registry does not serve this version" is believed: it may be published later. */
 const ABSENT_TTL = 3600;
 
@@ -230,6 +233,54 @@ export class FixPathSources {
     this.memo.set(key, { at: Date.now(), value: FREEZE_MEMO ? deepFreeze(value) : value });
     while (this.memo.size > MEMO_KEPT) this.memo.delete(this.memo.keys().next().value!);
   }
+
+  /**
+   * A package's withdrawn releases from the cache alone, no request (fix round a1201, N1: the scan's
+   * yank check reads every installed crate and PyPI project, so it reads the cache first and asks the
+   * registry for a bounded few). crates.io: the sparse index's yanked releases; PyPI: the releases
+   * whose every file is yanked, with the yank reason quoted. Undefined when nothing is cached.
+   */
+  readonly cachedWithdrawals = (ecosystem: OsvEcosystem, name: string): { withdrawn: string[]; withdrawnQuote: Record<string, string> } | undefined => {
+    if (ecosystem === "crates.io") {
+      const sparse = this.cached<CratesSparse>(`fixpath:v${CACHE_VERSION}:crates-sparse:${name}`);
+      const yanks = sparse ? (sparse.yanked ?? []) : this.cached<string[]>(crateYanksKey(name));
+      return yanks ? { withdrawn: yanks, withdrawnQuote: {} } : undefined;
+    }
+    if (ecosystem === "PyPI") {
+      const facts = this.cached<{ withdrawn: string[]; withdrawnQuote: Record<string, string> }>(`fixpath:v${CACHE_VERSION}:pypi-facts:${name}`);
+      return facts ? { withdrawn: facts.withdrawn, withdrawnQuote: facts.withdrawnQuote ?? {} } : undefined;
+    }
+    return undefined;
+  };
+
+  /**
+   * A crate's yanked releases, from its sparse-index entry, keeping only that list (the scan's yank
+   * check reads every installed crate; the whole record is kept for the fix paths' own reads only).
+   * Null when the index could not be read or the request limit was reached.
+   */
+  readonly crateYanks = async (name: string): Promise<string[] | null> => {
+    const cached = this.cachedWithdrawals("crates.io", name);
+    if (cached) return cached.withdrawn;
+    if (!this.rateLimiter.consume("yank-index")) return null;
+    try {
+      const res = await fetchWithTimeout(sparseIndexUrl(name), { headers: { "User-Agent": CRATES_USER_AGENT } }, TIMEOUT_MS);
+      if (!res.ok) return null;
+      const yanked: string[] = [];
+      for (const line of (await res.text()).split(/\r?\n/)) {
+        if (!line.trim()) continue;
+        try {
+          const entry = JSON.parse(line) as { vers?: unknown; yanked?: unknown };
+          if (entry.yanked === true && typeof entry.vers === "string") yanked.push(entry.vers);
+        } catch {
+          // a malformed line
+        }
+      }
+      this.store(crateYanksKey(name), yanked, "crates", YANKS_TTL);
+      return yanked;
+    } catch {
+      return null;
+    }
+  };
 
   /** Advisory lists to ask OSV.dev for again at their next read (a forced refresh). */
   private refreshDue = new Set<string>();

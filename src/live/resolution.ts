@@ -23,7 +23,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { oversize, tooLargeText } from "./bounded-read.js";
 import { anySignatureChanged, fileSignature, signatureMap, signatureMtime, type FileSignature } from "./file-signature.js";
-import { requirementFiles } from "./lockfile-parsers-pygo.js";
+import { normalizePythonName, requirementFiles } from "./lockfile-parsers-pygo.js";
 import { checkInstallState } from "./install-state.js";
 import { expandWorkspaces, memberNamesOf, pnpmYamlList, readManifestDeclarations } from "./js-manifests.js";
 import { lazyNpmCatalogs } from "./npm-catalog.js";
@@ -277,6 +277,34 @@ function nonRegistryDirect(dir: string, read: VersionSource, watched: Set<string
   return [...out.values()];
 }
 
+/** A name as a non-npm lockfile reader keys it (PyPI: PEP 503). */
+function lockName(ecosystem: string, name: string): string {
+  return ecosystem === "PyPI" ? normalizePythonName(name) : name;
+}
+
+/** Those names as the group's non-registry entries (NotRegistryDependency), with where each comes from, in the lock's words. */
+function lockNotRegistryEntries(read: VersionSource, ecosystem: string): NotRegistryDependency[] {
+  const out: NotRegistryDependency[] = [];
+  for (const name of lockOnlyNotRegistry(read, ecosystem)) {
+    const entry = (read.privateIndex ?? []).find((p) => lockName(ecosystem, p.name) === name);
+    const u = (read.uncheckable ?? []).find((x) => lockName(ecosystem, x.name) === name);
+    out.push({ name, file: entry?.file ?? u?.file ?? read.source ?? "", from: entry?.registry ?? "a source other than the registry" });
+  }
+  return out;
+}
+
+/**
+ * Non-npm: the names the lockfile installs only from git, a URL or an archive (no registry copy of the
+ * name) that its reader also withholds (`privateIndex`: local code, git, a private host). A direct
+ * reference to the registry's own files (files.pythonhosted.org) is neither, and keeps its row.
+ */
+function lockOnlyNotRegistry(read: VersionSource, ecosystem: string): Set<string> {
+  if (ecosystem === "npm" || !read.source || !read.uncheckable?.length) return new Set();
+  const registry = new Set([...read.versions.keys()].map((n) => lockName(ecosystem, n)));
+  const withheld = new Set((read.privateIndex ?? []).map((p) => lockName(ecosystem, p.name)));
+  return new Set(read.uncheckable.map((u) => lockName(ecosystem, u.name)).filter((n) => !registry.has(n) && withheld.has(n)));
+}
+
 /**
  * The target named by an `npm:` alias that npm refuses (an alias of an alias, a target with a URL or
  * path behind it): nothing installs it, and it was written by the project, so it is withheld too.
@@ -392,12 +420,21 @@ export function* resolveGroupSteps(group: ResolutionGroup): Steps<GroupResolutio
   // (the pnpm, Yarn and Bun readers record none: review 2026-11-24, the key went to the registry).
   const manifestAliases = new Map<string, string>();
   const catalogProblems: Array<{ file: string; why: string; names: string[] }> = [];
-  const notRegistry = ecosystem === "npm" ? nonRegistryDirect(group.dir, read, watched, manifestAliases, catalogProblems) : [];
+  // a1201 (A3): every other ecosystem's names its lockfile installs only from git, a URL or an archive
+  // (lockOnlyNotRegistry) join the same list, so they stay withheld here and in other projects.
+  const notRegistry = ecosystem === "npm" ? nonRegistryDirect(group.dir, read, watched, manifestAliases, catalogProblems) : lockNotRegistryEntries(read, ecosystem);
   const aliasOf = (name: string) => read.aliases?.get(name) ?? manifestAliases.get(name) ?? name;
   const real = (names: string[]) => (read.aliases || manifestAliases.size > 0 ? [...new Set(names.map(aliasOf))] : names);
   for (const file of watched) if (!signatures.has(file)) signatures.set(file, signatureMap([file]).get(file) ?? "absent");
   const elsewhere = new Set(notRegistry.map((d) => d.name));
-  const registryOnly = (names: string[]) => (elsewhere.size > 0 ? names.filter((name) => !elsewhere.has(name)) : names);
+  // a1201 (A3): the same for the other ecosystems' lockfiles: a declared name the lockfile installs
+  // only from git, a URL or an archive (never a registry release of it) is not the registry package of
+  // its name. It got a direct row with no version, which made it a private dependency and the whole
+  // scan NOT CHECKED (pydantic's uv.lock, pydantic-extra-types from git). It is set aside as npm's
+  // are: listed under coverage.not_checkable, its name withheld (never sent), the rest checked.
+  const lockNotRegistry = lockOnlyNotRegistry(read, ecosystem);
+  const registryOnly = (names: string[]) =>
+    elsewhere.size > 0 || lockNotRegistry.size > 0 ? names.filter((name) => !elsewhere.has(name) && !lockNotRegistry.has(lockName(ecosystem, name))) : names;
   const deps = registryOnly(real(fromLock ? fromLock.deps : group.deps));
   const devDeps = registryOnly(real(fromLock ? fromLock.devDeps : group.devDeps));
   const lockScope = lockScopeOf(read);

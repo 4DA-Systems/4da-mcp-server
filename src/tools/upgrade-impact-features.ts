@@ -218,16 +218,23 @@ export function featuresMissing(enabled: string[], offered: string[]): string[] 
 }
 
 /**
- * The enabled features an entry names as a feature: in backticks, or as a
- * whole word in an entry that talks about features. `default` never counts
- * (every crate has it; "default" is ordinary prose).
+ * The enabled features an entry names as a feature: in backticks or quotes, or in an entry that talks
+ * about features, as a whole word. A feature named with an ordinary word (`json`, `full`, `macros`)
+ * counts there only beside the word "feature" ("the json feature", "feature json"), as symbol names that
+ * are ordinary words count only as code (upgrade-impact-callsites.ts matchSymbols): "Add new features:
+ * json bodies are parsed lazily" names no feature. `default` never counts (every crate has it; "default"
+ * is ordinary prose).
  */
 export function matchFeatures(text: string, features: string[]): string[] {
   const aboutFeatures = /\bfeatures?\b/i.test(text);
   return features.filter((f) => {
     if (f === "default" || f.length < 2) return false;
     const e = escapeRegex(f);
-    if (new RegExp(String.raw`\x60${e}\x60`).test(text)) return true;
-    return aboutFeatures && new RegExp(String.raw`(?<![\w-])${e}(?![\w-])`).test(text);
+    if (new RegExp(String.raw`\x60${e}\x60|"${e}"|'${e}'`).test(text)) return true;
+    if (!aboutFeatures) return false;
+    if (/^[a-z]+$/.test(f)) {
+      return new RegExp(String.raw`(?<![\w-])${e}(?![\w-])(?:\s+(?:cargo\s+)?features?\b)|\bfeatures?\s+(?:flags?\s+)?${e}(?![\w-])`, "i").test(text);
+    }
+    return new RegExp(String.raw`(?<![\w-])${e}(?![\w-])`).test(text);
   });
 }
