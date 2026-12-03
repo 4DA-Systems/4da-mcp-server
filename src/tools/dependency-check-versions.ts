@@ -212,7 +212,10 @@ export interface RangeCheck {
    * prerelease is never offered as the safe release unless the caller asked for one.
    */
   prereleases_not_offered?: number;
-  /** How many of them a known advisory affects. */
+  /**
+   * How many of them a known advisory affects, their own or one on what they hold or require. A
+   * release whose holdings or requirements were not examined is not counted here: `held_not_checked`.
+   */
   vulnerable_in_range: number;
   smallest_safe_in_range: string | null;
   newest_safe_in_range: string | null;
@@ -475,11 +478,14 @@ export function checkRange(input: {
   const pythonLeft = input.python ? allOwnSafe.filter((v) => input.python!.unsupported(v)) : [];
   const ownSafe = pythonLeft.length > 0 ? allOwnSafe.filter((v) => !input.python!.unsupported(v)) : allOwnSafe;
   const safe = input.held ? ownSafe.filter((v) => !input.held!.unsafe(v)) : ownSafe;
+  // Left out only because what they hold or require was not examined: NOT CHECKED, never counted as
+  // vulnerable (a1201, B3: boto3 "~=1.44" counted 11 unexamined releases under vulnerable_in_range).
+  const notExamined = input.held?.notChecked ? ownSafe.filter((v) => input.held!.notChecked!(v)).length : 0;
   const out: RangeCheck = {
     range,
     basis,
     releases_in_range: candidates.length,
-    vulnerable_in_range: candidates.length - pythonLeft.length - safe.length,
+    vulnerable_in_range: candidates.length - pythonLeft.length - safe.length - notExamined,
     smallest_safe_in_range: safe[0] ?? null,
     newest_safe_in_range: safe[safe.length - 1] ?? null,
     safe_versions: safe.slice(-8),
@@ -504,9 +510,8 @@ export function checkRange(input: {
   if (input.held && safe.length < ownSafe.length) {
     out.held_excluded = ownSafe.length - safe.length;
     out.held_note = input.held.note;
-    const notChecked = input.held.notChecked ? ownSafe.filter((v) => input.held!.notChecked!(v)).length : 0;
-    if (notChecked > 0) {
-      out.held_not_checked = notChecked;
+    if (notExamined > 0) {
+      out.held_not_checked = notExamined;
       out.held_not_checked_reason = input.held.reason ?? "the dependencies they hold could not be judged";
       // Nothing in range is safe only because it could not be checked: a release outside the range
       // is no answer to the question asked (a healthy run names one in range), so none is offered (r7).

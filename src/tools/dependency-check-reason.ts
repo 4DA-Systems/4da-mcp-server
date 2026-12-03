@@ -76,7 +76,9 @@ export function withAlternatives(reason: string, item: Resolved, verdict: Verdic
   // FX-H5: a withdrawn release the pick steps over is named (the registry's words are quoted beside it).
   const withheld = rc.withheld_note ? ` ${rc.withheld_note}.${quoted}` : "";
   // audit 6.2.5 D-4: releases passed over for what they hold are counted, never dropped silently.
-  const heldOut = rc.held_excluded ? ` ${rc.held_excluded} release${rc.held_excluded === 1 ? "" : "s"} clear of ${item.package}'s own advisories left out: ${rc.held_note}.` : "";
+  const unexamined = rc.held_not_checked ?? 0;
+  const notCounted = unexamined > 0 ? ` (${unexamined} of them because what they ${item.ecosystem === "npm" ? "hold" : "require"} was not examined: NOT CHECKED, not counted as vulnerable)` : "";
+  const heldOut = rc.held_excluded ? ` ${rc.held_excluded} release${rc.held_excluded === 1 ? "" : "s"} clear of ${item.package}'s own advisories left out: ${rc.held_note}${notCounted}.` : "";
   const pythonOut = rc.python_excluded ? ` ${rc.python_excluded} release${rc.python_excluded === 1 ? "" : "s"} clear of advisories left out for the project's Python: ${rc.python_note}.` : "";
   // Blind audit round 4: a safe release inside the release-age hold is never named silently.
   const tooNew = rc.too_new_note ? ` ${rc.too_new_note}.` : "";

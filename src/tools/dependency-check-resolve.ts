@@ -101,6 +101,11 @@ export async function judgeReleaseContents(ctx: PassContext, lookups: Lookups, i
     return ownSafeInRange({ ecosystem: eco, index: lookup.data, range: item.rangeCheck.range, advisories, allowPrerelease: rangeNamesPrerelease(eco, item.rangeCheck.range) }).filter(supportsPython(item, lookup.data));
   };
   const above = (item: Resolved) => (v: string) => !item.from || compareIn(item.ecosystem, v, item.from) > 0;
+  /** A release past the release-age hold (the newest pick is the newest of these: applyHold). */
+  const settledIn = (item: Resolved) => {
+    const lookup = indexes.get(lookupKey(item));
+    return (v: string) => lookup?.status === "ok" && !isYoung(lookup.data.releases[v]?.publishedAt, now);
+  };
   const resolveFiltered = () =>
     items.map((item, i) => {
       const filter = isJudged(item) && item.rangeCheck?.basis === "requested" ? judgeOf(item.ecosystem)!.rangeFilter(item.package) : null;
@@ -113,7 +118,7 @@ export async function judgeReleaseContents(ctx: PassContext, lookups: Lookups, i
     items.filter(isJudged).map((item) => ({
       ecosystem: item.ecosystem,
       pkg: item.package,
-      versions: [item.to, ...rangeCandidates(item.ecosystem, ownSafeOf(item), above(item), installedNotJudged(item))],
+      versions: [item.to, ...rangeCandidates(item.ecosystem, ownSafeOf(item), above(item), installedNotJudged(item), settledIn(item))],
     })),
   );
   items = resolveFiltered();

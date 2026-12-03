@@ -68,6 +68,7 @@ export async function checkSameLines(ctx: PassContext, lookups: Lookups, affecte
           ownSafeInRange({ ecosystem: l.item.ecosystem, index: l.index, range: l.line, advisories: l.advisories, allowPrerelease: isPrereleaseIn(l.item.ecosystem, l.item.to) }).filter(supportsPython(l.item, l.index)),
           (v) => !l.item.from || compareIn(l.item.ecosystem, v, l.item.from) > 0,
           installedNotJudged(l.item),
+          (v) => !isYoung(l.index.releases[v]?.publishedAt, now),
         ),
       })),
   );
