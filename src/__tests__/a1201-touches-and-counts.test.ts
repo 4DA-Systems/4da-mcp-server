@@ -46,6 +46,13 @@ describe("a1201: a name that is also an ordinary word touches your code only as 
     ["Log deprecated `test.poolOptions` if it's set", ["test"], []],
     ["Remove deprecated order from test() API", ["test"], ["test"]],
     ["Set mode to `todo` if no function is passed down to `test` or `describe`", ["test", "describe"], ["test", "describe"]],
+    ["Removed the `BoxBody` type alias and its `box_body` constructor. Use `axum::body::Body::new` instead ([#1789])", ["Body"], []],
+    ["Removed re-exports of `Empty` and `Full`. Use `axum::body::Body::empty` and `axum::body::Body::from` respectively", ["Body"], []],
+    ["The following types no longer implement `IntoResponse`: `Full`, use `Body::from` instead", ["Body", "IntoResponse"], ["IntoResponse"]],
+    ["Removed `axum::Server` as it was removed in hyper 1.0. Instead use `axum::serve(listener, service)`", ["Server", "serve"], ["Server"]],
+    ["axum no longer re-exports `hyper::Body`. Instead axum has its own body type at `axum::body::Body`", ["Body"], ["Body"]],
+    ["Use positional-only `self` in `BaseModel` constructor, so no field name can ever conflict with it", ["BaseModel"], ["BaseModel"]],
+    ["`arg!(--flag <value>)` is now optional, instead of required. Add `.required(true)` at the end", ["arg"], ["arg"]],
     ["Add new model", ["new"], []],
     ["TextEmbedding::new is fallible", ["new", "TextEmbedding"], ["new", "TextEmbedding"]],
   ] as const)("%s", (text, symbols, expected) => {

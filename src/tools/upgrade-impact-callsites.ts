@@ -255,6 +255,22 @@ const CALLSITE_TIME_BUDGET_MS = 10_000;
  */
 const ORDINARY_WORD = /^(?:[a-z]+|[A-Z][a-z]+|[A-Z]{2,5})$/;
 
+/**
+ * The entry without its advice on what to use instead: a later sentence that starts "Use ..." / "Instead
+ * use ..." / "Prefer ...", and a clause ", use `X` instead". That advice names the replacement, which the
+ * project does not yet use for what changed: "Removed the `BoxBody` type alias ... Use
+ * `axum::body::Body::new` instead" marked every project that uses axum's `Body` (Track E's axum case,
+ * denokv: 14 marks, 6 right by hand). The entry's first sentence is always read: "Use positional-only
+ * `self` in `BaseModel` constructor" (pydantic 2.6) is the change itself.
+ */
+function withoutReplacementAdvice(text: string): string {
+  const sentences = text.split(/(?<=[.!?])\s+(?=\S)/);
+  return sentences
+    .filter((s, i) => i === 0 || !/^\W*(?:use|instead,?(?:\s+use)?|prefer|migrate to|switch to)\b/i.test(s))
+    .join(" ")
+    .replace(/[,;]\s*(?:use|instead use)\s+[^.;]*?\binstead\b/gi, "");
+}
+
 /** The contents of the entry's code spans (`...`). */
 function codeSpans(text: string): string[] {
   return [...text.matchAll(/\x60([^\x60]{1,400})\x60/g)].map((m) => m[1]);
@@ -271,7 +287,8 @@ function codeSpans(text: string): string[] {
  * live run: `TextEmbedding::new` put `new` in the symbol set, which would have flagged every "Add
  * new model" entry.
  */
-export function matchSymbols(text: string, symbols: string[]): string[] {
+export function matchSymbols(entryText: string, symbols: string[]): string[] {
+  const text = withoutReplacementAdvice(entryText);
   const spans = codeSpans(text);
   return symbols.filter((s) => {
     if (s.length < 3) return false;
