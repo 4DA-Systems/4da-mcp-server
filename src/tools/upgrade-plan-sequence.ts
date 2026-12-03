@@ -15,11 +15,14 @@
 
 import * as path from "node:path";
 import { pushAll } from "../array-utils.js";
+import { normalizePythonName } from "../live/lockfile-parsers-pygo.js";
 import { pypiCompileCommand } from "../live/pypi-advice.js";
 import type { ReleaseMetadataSource } from "../live/release-metadata.js";
 import { isShellSafeDir, isShellSafeName, isShellSafeVersion, unsafeDirLabel } from "../live/shell-safe.js";
 import { computeSemverDistance } from "../live/semver-utils.js";
 import { compareVersions } from "../live/version-compare.js";
+import { goJointTargets, type GoJoint } from "./upgrade-plan-go-joint.js";
+import { pythonRelocks, type PyJoint, type PyRelock } from "./upgrade-plan-py-joint.js";
 import { overrideCommandsOf } from "./upgrade-plan-overrides.js";
 import { peerConflictReader, type PeerContext } from "./upgrade-plan-peers.js";
 
@@ -225,9 +228,10 @@ export function parseCommand(run: string): Parsed {
   const goget = /^go get (\S+@\S+(?: \S+@\S+)*)$/.exec(run);
   if (goget) return { kind: "goget", mods: goget[1].split(" ").map((a) => ({ module: a.slice(0, a.lastIndexOf("@")), version: a.slice(a.lastIndexOf("@") + 1) })) };
   if (run === "go mod tidy") return { kind: "tidy" };
-  const compile = /^((?:uv pip compile \S+ -o \S+)|(?:pip-compile \S+ --output-file \S+))((?: --upgrade-package "[^"=]+==[^"]+")+)$/.exec(run);
+  const compile = /^((?:uv pip compile \S+ -o \S+)|(?:pip-compile \S+ --output-file \S+))((?: --upgrade-package "[^"=<>]+(?:==|>=)[^"]+")+)$/.exec(run);
   if (compile) {
-    const upgrades = [...compile[2].matchAll(/--upgrade-package "([^"=]+)==([^"]+)"/g)].map((m) => ({ pkg: m[1], version: m[2] }));
+    // `"x>=v"`: a locked package the re-compile frees no lower than v, or a pin raised to v (compileRun).
+    const upgrades = [...compile[2].matchAll(/--upgrade-package "([^"=<>]+)(?:==|>=)([^"]+)"/g)].map((m) => ({ pkg: m[1], version: m[2] }));
     return { kind: "compile", head: compile[1], upgrades };
   }
   return { kind: "other" };
@@ -282,6 +286,15 @@ export interface RunOrderOptions {
    * not be read, undefined when it was not looked up.
    */
   goRequires?: (module: string, version: string) => Map<string, string> | null | undefined;
+  /** Go: per directory, the named modules other targets' module graphs require higher (upgrade-plan-go-joint.ts). */
+  goJoint?: (dir: string) => GoJoint | undefined;
+  /**
+   * Python: one re-lock's pins checked together (upgrade-plan-py-joint.ts), by directory and the
+   * command head (`pip-compile in --output-file out`, `uv pip compile in -o out`, or "uv lock").
+   */
+  pyJoint?: (dir: string, head: string) => PyJoint | undefined;
+  /** Python: why a directory's uv.lock cannot be read by uv itself (it contradicts itself); null when it can. */
+  uvLockBroken?: (dir: string) => string | null;
   /** How setting `pkg` to `version` in `dir` breaks a peer range installed direct dependencies declare (which, and why); null when it does not. */
   peerConflict?: (dir: string, pkg: string, version: string) => PeerConflict | null;
   /** The operator of `name`'s declaration in `dir`/package.json ("^", "~", "" for an exact pin); null when it is not declared there or not read. */
@@ -371,9 +384,12 @@ function installedVersions(rows: SequencedRow[]): Map<string, string[]> {
 export function buildRunOrder(opts: RunOrderOptions): RunOrder {
   const peerBlocked = new Map<SequencedRow, string>();
   const runnable = opts.rows.filter(isRunnable(opts));
+  // A re-lock pin another package holds, and a uv.lock uv cannot read, leave their rows out (a1201 blind set).
+  const relockHeld = pythonRelockHeld(runnable, opts);
+  for (const [row, why] of relockHeld) peerBlocked.set(row, why);
   const groups: string[][] = [];
   const extra: ExtraSet[] = [];
-  let graph = buildGraph(runnable, opts, groups, extra);
+  let graph = buildGraph(runnable.filter((r) => !relockHeld.has(r)), opts, groups, extra);
   // A target that breaks a peer range runs in one command with the holder's own upgrade when the
   // script upgrades the holder too, or a row moves the holder to a release that brings the target
   // in; otherwise its rows are left out entirely and the rest re-merged.
@@ -401,7 +417,7 @@ export function buildRunOrder(opts: RunOrderOptions): RunOrder {
       const crossings = stepCrossings({ dir: n.dir, run: n.run, fixes }, opts.rows);
       return { n: i + 1, dir: n.dir, run: n.run, ...(crossings.length > 0 ? { crosses_major: crossings, review: majorReview(crossings) } : {}), fixes };
     });
-  const note = runOrderNote(opts, runnable, peerBlocked, steps, graph.notes);
+  const note = runOrderNote(opts, runnable, peerBlocked, steps, graph.notes, relockHeld);
   return { run_order: steps, run_order_note: note, peerBlocked };
 }
 
@@ -706,7 +722,7 @@ function buildGraph(rows: SequencedRow[], opts: RunOrderOptions, groups: string[
           const held = ups.get(u.pkg);
           if (!held || compareVersions(u.version, held, "PyPI") > 0) ups.set(u.pkg, u.version);
         }
-        return node(key, c.dir, PHASE.compile, p.head, () => `${p.head} ${[...ups].map(([pkg, v]) => `--upgrade-package "${pkg}==${v}"`).join(" ")}`);
+        return node(key, c.dir, PHASE.compile, p.head, () => compileRun(c.dir, p.head, ups, opts, notes));
       }
       case "uvlock": {
         // Every uv row of one lockfile in ONE `uv lock`: uv resolves every pin at once, so no pin can
@@ -718,9 +734,11 @@ function buildGraph(rows: SequencedRow[], opts: RunOrderOptions, groups: string[
         uvLocks.set(key, ups);
         const held = ups.get(p.pkg);
         if (held === undefined || (p.version !== null && (held === null || compareVersions(p.version, held, "PyPI") > 0))) ups.set(p.pkg, p.version);
-        return node(key, c.dir, PHASE.uvlock, "uv lock", () =>
-          `uv lock ${[...ups].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([pkg, v]) => `--upgrade-package ${v === null ? pkg : `${pkg}==${v}`}`).join(" ")}`,
-        );
+        return node(key, c.dir, PHASE.uvlock, "uv lock", () => {
+          const joint = opts.pyJoint?.(c.dir, "uv lock");
+          if (joint?.incomplete) notes.push(`what the pins of ${dirWords(c.dir)}'s uv lock require of each other and of the locked packages was not read in full (${joint.unread.join("; ")}): if uv reports no solution, the package it names holds a pin`);
+          return `uv lock ${[...ups].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([pkg, v]) => `--upgrade-package ${v === null || joint?.raised.has(normalizePythonName(pkg)) ? pkg : `${pkg}==${v}`}`).join(" ")}`;
+        });
       }
       case "reinstall":
         return node(`${c.dir}\0reinstall\0${c.run}`, c.dir, PHASE.reinstall, c.run, () => c.run);
@@ -864,7 +882,66 @@ function goGet(dir: string, mods: Map<string, { version: string; fixes: Set<stri
     notes.push(`the go.mod of ${andList(unread.map((u) => `${u} ${mods.get(u)!.version}`))} could not be read, so whether ${unread.length === 1 ? "it requires" : "they require"} another named module above its target was not checked: if go get reports a conflict, raise that module to the version it names`);
   }
   const kept = names.filter((m) => !dropped.has(m));
-  return `go get ${kept.map((m) => `${m}@${mods.get(m)!.version}`).join(" ")}`;
+  // What the targets require of each other through their module graphs, which Go resolves together: a
+  // named version below that is refused ("indirectly requires ..., not ..."; frp v0.48.0, a1201 blind set).
+  const joint = names.length > 1 ? opts.goJoint?.(dir) : undefined;
+  const at = (m: string) => {
+    const r = joint?.raised.get(m);
+    return r && compareVersions(r.version, mods.get(m)!.version, "Go") > 0 ? r : null;
+  };
+  for (const m of kept) {
+    const r = at(m);
+    if (r) notes.push(`${m} is named at ${r.version} in ${dirWords(dir)}'s go get, above its target ${mods.get(m)!.version}: ${r.by}'s module graph requires ${r.version}, and Go refuses a named version below what the others require`);
+  }
+  if (joint?.incomplete) notes.push(`the module graphs of ${dirWords(dir)}'s go get targets were not read in full, so whether one requires another above its named version was not checked: if go get reports "indirectly requires", name that module at the version it gives`);
+  return `go get ${kept.map((m) => `${m}@${at(m)?.version ?? mods.get(m)!.version}`).join(" ")}`;
+}
+
+/**
+ * A compiled requirements file's re-compile: every pin, and each locked package a pin needs moved,
+ * freed no lower than its locked version (upgrade-plan-py-joint.ts; aider v0.40.0 in the a1201 blind
+ * set: pip-compile keeps every pin it is not told to upgrade, and litellm 1.100.4 needs newer openai).
+ */
+function compileRun(dir: string, head: string, ups: Map<string, string>, opts: RunOrderOptions, notes: string[]): string {
+  const joint = opts.pyJoint?.(dir, head);
+  const pins = [...ups].map(([pkg, v]) => {
+    const up = joint?.raised.get(normalizePythonName(pkg));
+    if (!up) return `--upgrade-package "${pkg}==${v}"`;
+    notes.push(`${pkg} is named at ${up.to} or later in ${dirWords(dir)}'s re-compile, above its target ${v}: ${up.why}`);
+    return `--upgrade-package "${pkg}>=${up.to}"`;
+  });
+  const frees = [...(joint?.free ?? new Map<string, { at: string; why: string }>())].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  for (const [pkg, f] of frees) notes.push(`${pkg} is freed in ${dirWords(dir)}'s re-compile, no lower than its locked ${f.at}: ${f.why}`);
+  if (joint?.incomplete) notes.push(`what the pins of ${dirWords(dir)}'s re-compile require of each other and of the locked packages was not read in full (${joint.unread.join("; ")}): if pip reports conflicting dependencies, free the package it names with --upgrade-package`);
+  return `${head} ${[...pins, ...frees.map(([pkg, f]) => `--upgrade-package "${pkg}>=${f.at}"`)].join(" ")}`;
+}
+
+/**
+ * Rows whose re-lock cannot run as planned: a pin a locked package holds (no release of it admits
+ * the pin, upgrade-plan-py-joint.ts), or a uv.lock uv itself refuses to read.
+ */
+function pythonRelockHeld(rows: SequencedRow[], opts: RunOrderOptions): Map<SequencedRow, string> {
+  const out = new Map<SequencedRow, string>();
+  if (!opts.pyJoint && !opts.uvLockBroken) return out;
+  for (const r of rows) {
+    for (const c of r.commands) {
+      const p = parseCommand(c.run);
+      if (p.kind === "uvlock") {
+        const broken = opts.uvLockBroken?.(c.dir) ?? null;
+        if (broken) {
+          out.set(r, `${dirWords(c.dir)}'s uv.lock contradicts itself (${broken}): uv refuses to read it, so its uv lock step cannot run and the row is not counted as fixed. Regenerate the lockfile first (move uv.lock aside and run uv lock, then compare), then run upgrade_planner again`);
+          break;
+        }
+      }
+      const named = p.kind === "compile" ? { head: p.head, pkgs: p.upgrades.map((u) => u.pkg) } : p.kind === "uvlock" ? { head: "uv lock", pkgs: [p.pkg] } : null;
+      const why = named && named.pkgs.map((pkg) => opts.pyJoint?.(c.dir, named.head)?.held.get(normalizePythonName(pkg))).find((w) => w !== undefined);
+      if (why) {
+        out.set(r, `not in ${dirWords(c.dir)}'s re-lock and not counted as fixed: ${why}`);
+        break;
+      }
+    }
+  }
+  return out;
 }
 
 /**
@@ -914,6 +991,9 @@ export interface SequenceContext {
   heldUnclean: (row: SequencedRow) => boolean;
   /** The Go release reader (each release's own go.mod), for one `go get` per module directory. */
   goSource?: Pick<ReleaseMetadataSource, "getRequirements"> | null;
+  /** The PyPI release reader and the project root, for a Python re-lock's pins checked together. */
+  pypiSource?: Pick<ReleaseMetadataSource, "getRequirements" | "getReleases"> | null;
+  root?: string;
   peers?: PeerContext;
   /** RunOrderOptions.declaredOperator. */
   declaredOperator?: RunOrderOptions["declaredOperator"];
@@ -927,6 +1007,28 @@ export interface SequenceContext {
   budgetMs: number;
 }
 
+/** Every Python re-lock the rows name: one per directory and command head, with every pin there. */
+function relocksOf(rows: SequencedRow[]): PyRelock[] {
+  const out = new Map<string, PyRelock>();
+  for (const r of rows) {
+    if (!FIX_ACTIONS.has(r.action)) continue;
+    for (const c of r.commands) {
+      const p = parseCommand(c.run);
+      const head = p.kind === "compile" ? p.head : p.kind === "uvlock" ? "uv lock" : null;
+      if (head === null) continue;
+      const key = `${c.dir}\0${head}`;
+      const relock = out.get(key) ?? { dir: c.dir, head, pins: new Map<string, string>() };
+      out.set(key, relock);
+      const pins = p.kind === "compile" ? p.upgrades : p.kind === "uvlock" && p.version !== null ? [{ pkg: p.pkg, version: p.version }] : [];
+      for (const u of pins) {
+        const had = relock.pins.get(u.pkg);
+        if (!had || compareVersions(u.version, had, "PyPI") > 0) relock.pins.set(u.pkg, u.version);
+      }
+    }
+  }
+  return [...out.values()];
+}
+
 /** At most this many go.mod files are read per plan to combine its `go get` targets. */
 const MAX_GO_MOD_READS = 24;
 
@@ -935,8 +1037,8 @@ const MAX_GO_MOD_READS = 24;
  * more than one module (one is never combined with anything). The reads go through the Go release
  * reader's cache and rate limit, and the private-name guard every release read runs under.
  */
-async function goRequirements(rows: SequencedRow[], source: SequenceContext["goSource"], deadline: number): Promise<RunOrderOptions["goRequires"]> {
-  if (!source?.getRequirements) return undefined;
+async function goRequirements(rows: SequencedRow[], source: SequenceContext["goSource"], deadline: number): Promise<Pick<RunOrderOptions, "goRequires" | "goJoint">> {
+  if (!source?.getRequirements) return {};
   const perDir = new Map<string, Set<string>>();
   for (const r of rows) {
     if (!FIX_ACTIONS.has(r.action)) continue;
@@ -949,7 +1051,7 @@ async function goRequirements(rows: SequencedRow[], source: SequenceContext["goS
     }
   }
   const wanted = [...new Set([...perDir.values()].filter((s) => new Set([...s].map((x) => x.slice(0, x.lastIndexOf("@")))).size > 1).flatMap((s) => [...s]))].sort().slice(0, MAX_GO_MOD_READS);
-  if (wanted.length === 0) return undefined;
+  if (wanted.length === 0) return {};
   const read = new Map<string, Map<string, string> | null>();
   await Promise.all(
     wanted.map(async (key) => {
@@ -963,7 +1065,28 @@ async function goRequirements(rows: SequencedRow[], source: SequenceContext["goS
       read.set(key, answer && answer.status === "ok" ? new Map(answer.data.requirements.map((q) => [q.name, q.spec.startsWith("v") ? q.spec : `v${q.spec}`])) : null);
     }),
   );
-  return (module, version) => read.get(`${module}@${version}`);
+  // The targets computed together, from each one's module graph (upgrade-plan-go-joint.ts).
+  const targets = new Map<string, Map<string, string>>();
+  for (const [dir, set] of perDir) {
+    const t = new Map<string, string>();
+    for (const x of set) {
+      const at = x.lastIndexOf("@");
+      const [m, v] = [x.slice(0, at), x.slice(at + 1)];
+      if (!t.has(m) || compareVersions(v, t.get(m)!, "Go") > 0) t.set(m, v);
+    }
+    if (t.size > 1) targets.set(dir, t);
+  }
+  const readMod = async (module: string, version: string) => {
+    const left = deadline - Date.now();
+    if (left <= 0) return null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), left)));
+    const answer = await Promise.race([source.getRequirements!(module, version).catch(() => null), late]);
+    if (timer !== undefined) clearTimeout(timer);
+    return answer && answer.status === "ok" ? new Map(answer.data.requirements.map((q) => [q.name, q.spec.startsWith("v") ? q.spec : `v${q.spec}`])) : null;
+  };
+  const joint = await goJointTargets(targets, readMod);
+  return { goRequires: (module, version) => read.get(`${module}@${version}`), goJoint: (dir) => joint.get(dir) };
 }
 
 /**
@@ -971,10 +1094,11 @@ async function goRequirements(rows: SequencedRow[], source: SequenceContext["goS
  * range says so in its reasons, as rule (e) asks.
  */
 export async function sequencePlan(rows: SequencedRow[], ctx: SequenceContext): Promise<{ run_order: RunOrderStep[]; run_order_note: string }> {
-  const goRequires = await goRequirements(rows, ctx.goSource, Date.now() + ctx.budgetMs);
+  const deadline = Date.now() + ctx.budgetMs;
+  const [{ goRequires, goJoint }, py] = await Promise.all([goRequirements(rows, ctx.goSource, deadline), ctx.root ? pythonRelocks(relocksOf(rows), ctx.root, ctx.pypiSource, deadline) : undefined]);
   const peers = ctx.peers;
   const jsLockfileOf = peers ? (dir: string) => peers.lockfileFor(path.resolve(peers.root, dir)) : undefined;
-  const result = buildRunOrder({ rows, totalRows: ctx.totalRows, heldUnclean: ctx.heldUnclean, goRequires, peerConflict: peers ? peerConflictReader(peers) : undefined, declaredOperator: ctx.declaredOperator, withheldSteps: ctx.withheldSteps, cargoDependsOn: ctx.cargoDependsOn, jsLockfileOf, incomplete: ctx.incomplete });
+  const result = buildRunOrder({ rows, totalRows: ctx.totalRows, heldUnclean: ctx.heldUnclean, goRequires, goJoint, ...(py ?? {}), peerConflict: peers ? peerConflictReader(peers) : undefined, declaredOperator: ctx.declaredOperator, withheldSteps: ctx.withheldSteps, cargoDependsOn: ctx.cargoDependsOn, jsLockfileOf, incomplete: ctx.incomplete });
   for (const [row, why] of result.peerBlocked) if (!row.reasons.includes(why)) row.reasons.push(why);
   return { run_order: result.run_order, run_order_note: result.run_order_note };
 }
@@ -990,7 +1114,7 @@ function named(rows: SequencedRow[]): string {
 }
 
 /** What the script covers (the rows shown that a command fixes here) and what it leaves out, by why. */
-function runOrderNote(opts: RunOrderOptions, runnable: SequencedRow[], peerBlocked: Map<SequencedRow, string>, stepList: RunOrderStep[], notes: string[]): string {
+function runOrderNote(opts: RunOrderOptions, runnable: SequencedRow[], peerBlocked: Map<SequencedRow, string>, stepList: RunOrderStep[], notes: string[], relockHeld: Map<SequencedRow, string> = new Map()): string {
   const steps = stepList.length;
   const cargoMoves = stepList.some((s) => s.run.startsWith("cargo update "));
   const ran = runnable.filter((r) => !peerBlocked.has(r));
@@ -1057,7 +1181,8 @@ function runOrderNote(opts: RunOrderOptions, runnable: SequencedRow[], peerBlock
       "have nothing to run (waiting on upstream, no fix, not determined, not checked, hold, or remove)",
       rows.filter((r) => !FIX_ACTIONS.has(r.action) && !["override_or_replace", "upgrade_parent_unverified", "not_built_on_this_host"].includes(r.action)),
     ],
-    ["break a peer range an installed dependency declares (their reasons say which and what to upgrade with them)", [...peerBlocked.keys()]],
+    ["break a peer range an installed dependency declares (their reasons say which and what to upgrade with them)", [...peerBlocked.keys()].filter((r) => !relockHeld.has(r))],
+    ["cannot be re-locked as planned (another locked package holds the pin, or the lockfile contradicts itself; their reasons say which)", [...relockHeld.keys()]],
   ];
   const left = groups.filter(([, rows]) => rows.length > 0).map(([why, rows]) => `${rows.length} that ${why}: ${named(rows)}`);
   if (left.length > 0) parts.push(`Left out: ${left.join("; ")}`);

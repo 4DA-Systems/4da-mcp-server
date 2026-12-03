@@ -1035,6 +1035,8 @@ async function executeStandalonePlanner(
       totalRows: filtered.length,
       heldUnclean: (r) => r.reasons.some((x) => HELD_UNCLEAN_REASON.test(x) || x.startsWith(NOT_A_FIX_START)),
       goSource: liveIntel.getReleaseSources().Go,
+      pypiSource: liveIntel.getReleaseSources().PyPI,
+      root,
       peers: { root, lockfileFor: (dir) => liveIntel.lockfileFor(dir, "npm"), isDirect: (name, version) => declaredNpm.has(`${name}\0${version}`) },
       declaredOperator: (dir, name) => declaredNpmOperator(root, dir, name),
       withheldSteps: withheldStepsOf,
