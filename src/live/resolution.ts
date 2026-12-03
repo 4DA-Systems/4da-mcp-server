@@ -282,11 +282,27 @@ function lockName(ecosystem: string, name: string): string {
   return ecosystem === "PyPI" ? normalizePythonName(name) : name;
 }
 
-/** Non-npm: the names the lockfile installs only from git, a URL or an archive (no registry copy of the name). */
+/** Those names as the group's non-registry entries (NotRegistryDependency), with where each comes from, in the lock's words. */
+function lockNotRegistryEntries(read: VersionSource, ecosystem: string): NotRegistryDependency[] {
+  const out: NotRegistryDependency[] = [];
+  for (const name of lockOnlyNotRegistry(read, ecosystem)) {
+    const entry = (read.privateIndex ?? []).find((p) => lockName(ecosystem, p.name) === name);
+    const u = (read.uncheckable ?? []).find((x) => lockName(ecosystem, x.name) === name);
+    out.push({ name, file: entry?.file ?? u?.file ?? read.source ?? "", from: entry?.registry ?? "a source other than the registry" });
+  }
+  return out;
+}
+
+/**
+ * Non-npm: the names the lockfile installs only from git, a URL or an archive (no registry copy of the
+ * name) that its reader also withholds (`privateIndex`: local code, git, a private host). A direct
+ * reference to the registry's own files (files.pythonhosted.org) is neither, and keeps its row.
+ */
 function lockOnlyNotRegistry(read: VersionSource, ecosystem: string): Set<string> {
   if (ecosystem === "npm" || !read.source || !read.uncheckable?.length) return new Set();
   const registry = new Set([...read.versions.keys()].map((n) => lockName(ecosystem, n)));
-  return new Set(read.uncheckable.map((u) => lockName(ecosystem, u.name)).filter((n) => !registry.has(n)));
+  const withheld = new Set((read.privateIndex ?? []).map((p) => lockName(ecosystem, p.name)));
+  return new Set(read.uncheckable.map((u) => lockName(ecosystem, u.name)).filter((n) => !registry.has(n) && withheld.has(n)));
 }
 
 /**
@@ -404,7 +420,9 @@ export function* resolveGroupSteps(group: ResolutionGroup): Steps<GroupResolutio
   // (the pnpm, Yarn and Bun readers record none: review 2026-11-24, the key went to the registry).
   const manifestAliases = new Map<string, string>();
   const catalogProblems: Array<{ file: string; why: string; names: string[] }> = [];
-  const notRegistry = ecosystem === "npm" ? nonRegistryDirect(group.dir, read, watched, manifestAliases, catalogProblems) : [];
+  // a1201 (A3): every other ecosystem's names its lockfile installs only from git, a URL or an archive
+  // (lockOnlyNotRegistry) join the same list, so they stay withheld here and in other projects.
+  const notRegistry = ecosystem === "npm" ? nonRegistryDirect(group.dir, read, watched, manifestAliases, catalogProblems) : lockNotRegistryEntries(read, ecosystem);
   const aliasOf = (name: string) => read.aliases?.get(name) ?? manifestAliases.get(name) ?? name;
   const real = (names: string[]) => (read.aliases || manifestAliases.size > 0 ? [...new Set(names.map(aliasOf))] : names);
   for (const file of watched) if (!signatures.has(file)) signatures.set(file, signatureMap([file]).get(file) ?? "absent");
