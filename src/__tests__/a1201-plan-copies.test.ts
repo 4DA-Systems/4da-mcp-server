@@ -151,6 +151,31 @@ describe("B: copies in another lockfile of the same repository", () => {
     expect(stepsFixing(result, "npm:lodash")).toHaveLength(0);
   });
 
+  it("B2: the refresh there is by hand (Yarn 1, no resolution allowed): the row says it is a hand edit, not counted as fixed", async () => {
+    h.ADVISORIES = { lodash: [adv("GHSA-r5fr-rjxr-66jc", "lodash", fixedIn("4.18.0"))] };
+    h.NPM = {
+      lodash: { latest: "4.18.0", versions: { "4.17.20": {}, "4.17.21": {}, "4.18.0": {} } },
+      docs: { latest: "1.0.0", versions: { "1.0.0": { dependencies: { lodash: "^4.17.20" } } } },
+      pinner: { latest: "1.0.0", versions: { "1.0.0": { dependencies: { lodash: "4.17.20" } } } },
+    };
+    npmAt(".", { lodash: "^4.17.21" }, { lodash: { version: "4.17.21" } });
+    h.write("website/package.json", JSON.stringify({ name: "website", version: "1.0.0", dependencies: { docs: "^1.0.0", pinner: "1.0.0" } }));
+    h.write(
+      "website/yarn.lock",
+      yarnLock({
+        "docs@^1.0.0": { version: "1.0.0", dependencies: { lodash: "^4.17.20" } },
+        "pinner@1.0.0": { version: "1.0.0", dependencies: { lodash: "4.17.20" } },
+        "lodash@^4.17.20": { version: "4.17.21" },
+        "lodash@4.17.20": { version: "4.17.20" },
+      }),
+    );
+    const { result, step } = await h.plan();
+    const row = step("lodash", "4.17.21");
+    expect(reasonsOf(row)).toContain("website/yarn.lock also holds lodash 4.17.21");
+    expect(reasonsOf(row)).toContain("Part of this row's fix is a step by hand (in website; the reasons above say which), so the row is a hand edit: it is not in run_order and is not counted as fixed");
+    expect(stepsFixing(result, "npm:lodash").filter((s) => s.dir === ".")).toHaveLength(0);
+  });
+
   it("B3: the same blocking parent in two lockfiles is moved in both", async () => {
     h.ADVISORIES = { "on-headers": [adv("GHSA-76c9-3jph-rj3q", "on-headers", fixedIn("1.1.0"))] };
     h.NPM = {

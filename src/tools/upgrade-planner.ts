@@ -49,6 +49,7 @@ import { unconfirmedTargetNote, withholdUnconfirmedTargets } from "./unconfirmed
 import { dedupeParentCommands } from "./upgrade-planner-dedupe.js";
 import { SHARED_COPY_REASON, withdrawUnrunMoves } from "./upgrade-planner-shared-copy.js";
 import { withIntroducedDependents } from "./upgrade-plan-introduced.js";
+import { sayHandEdits } from "./upgrade-planner-hand-edits.js";
 import { isDevOnlyCopy, rankedSeverity } from "../live/severity-scope.js";
 import { discoveryNote, exclusionNotes, incompleteLockfiles, unreadableNotes } from "../project-tree.js";
 import { vulnerabilityCoverage } from "../live/scan-coverage.js";
@@ -986,6 +987,8 @@ async function executeStandalonePlanner(
   const withdrawn = await withdrawUnrunMoves(limited, liveIntel, sequence.run_order, Date.now() + withinCallBudget(SEQUENCE_BUDGET_MS, 2000));
   const introduced = await withIntroducedDependents(limited, sequence.run_order, liveIntel, Date.now() + withinCallBudget(SEQUENCE_BUDGET_MS, 2000));
   if (withdrawn || introduced) sequence = await sequenceOnce();
+  // A fix row partly by hand says so on the row, not only in run_order_note (upgrade-planner-hand-edits.ts).
+  sayHandEdits(limited);
   // A direct upgrade after which other packages keep an affected copy of the package fixes only the project's own (upgrade-planner-shared-copy.ts).
   // A uv refresh with no version pinned, run inside the one `uv lock` of its lockfile: the resolver decides (upgrade-plan-sequence.ts).
   unpinnedInMergedUvLock(limited, sequence.run_order);
