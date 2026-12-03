@@ -470,7 +470,7 @@ describe("Go", () => {
 
 describe("privacy and honesty", () => {
   it("npm registry requests never carry a version; PyPI is asked only for a judged release's own metadata, never the installed version; Go reads .info only for the versions judged", async () => {
-    await check([
+    const answer = await check([
       { ecosystem: "npm", package: "ws", to: "7.x" },
       { ecosystem: "PyPI", package: "jinja2", from: "3.1.2", to: "3.1.6" },
       { ecosystem: "Go", package: "golang.org/x/net", to: "v0.23.0" },
@@ -484,7 +484,13 @@ describe("privacy and honesty", () => {
     expect(pypi.filter((u) => /\d+\.\d+\.\d+/.test(u))).toEqual(["https://pypi.org/pypi/jinja2/3.1.6/json"]);
     expect(pypi.filter((u) => u.includes("3.1.2"))).toEqual([]);
     const goInfo = router.requests.filter((u) => u.endsWith(".info")).map((u) => /@v\/(.+)\.info$/.exec(u)![1]);
-    expect(goInfo).toEqual(["v0.23.0"]);
+    // `to`, and (a1201, B1) the safe releases the answer names on its line, so each obeys the release-age hold.
+    const line = answer.results[2].range_check!;
+    const named = [line.smallest_safe_in_range, line.newest_safe_in_range].filter((v): v is string => typeof v === "string");
+    expect(named.length).toBeGreaterThan(0);
+    expect(goInfo).toContain("v0.23.0");
+    for (const v of named) expect(goInfo).toContain(v);
+    expect(goInfo.filter((v) => v !== "v0.23.0" && !line.safe_versions.includes(v) && !named.includes(v))).toEqual([]);
   });
 
   it("OSV down: a constraint names no safe version and the verdict is unknown, never proceed", async () => {
