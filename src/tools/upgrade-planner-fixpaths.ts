@@ -2595,7 +2595,7 @@ export async function reconcileDirectTargets(steps: FixPathStep[], inputs: FixPa
   // A direct upgrade moves only the project's own copy: copies other packages keep are said (upgrade-planner-shared-copy.ts).
   // Beside it, the own peer ranges of every release a step installs, which run_order's peer rule reads
   // (upgrade-plan-peers.ts): read at the same time, so a first call on a cold cache waits for neither twice.
-  const deadline = Date.now() + withinCallBudget(HELD_BUDGET_MS, 500);
+  const deadline = Date.now() + withinCallBudget(HELD_BUDGET_MS, 2000);
   await Promise.all([withSharedCopies(steps, inputs, liveIntel, deadline), readTargetPeers(steps, liveIntel.getFixPathSources(), deadline)]);
 }
 
