@@ -189,7 +189,7 @@ function dependenciesFirst(g: LockGraph, list: CargoPrePrecise[]): CargoPrePreci
   while (left.length > 0) {
     // One whose tree holds none of the others left goes next; a cycle keeps the order given.
     const i = left.findIndex((p) => !left.some((q) => q !== p && trees.get(keyOf(p.crate, p.from))!.has(keyOf(q.crate, q.from))));
-    out.push(...left.splice(i < 0 ? 0 : i, 1));
+    pushAll(out, left.splice(i < 0 ? 0 : i, 1));
   }
   return out;
 }
