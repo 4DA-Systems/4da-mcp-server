@@ -117,8 +117,18 @@ if (process.env.FOURDA_SQL_CORPUS) {
     }
     return null;
   };
+  // Each entry names the test file that recorded it, so the whole suite's corpus
+  // shows whether the files the contract runs (contract/sql-tests.json) record
+  // everything the suite does (scripts/contract-selection.mjs).
+  const { relative: relPath } = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+  const repoRoot = join(fileURLToPath(new URL(".", import.meta.url)), "..");
+  const testFile = (): string => {
+    const path = (globalThis as { expect?: { getState(): { testPath?: string } } }).expect?.getState().testPath;
+    return path ? relPath(repoRoot, path).replaceAll("\\", "/") : "?";
+  };
   const record = (entry: Record<string, string>) => {
-    const key = JSON.stringify(entry);
+    const key = JSON.stringify({ ...entry, test: testFile() });
     if (seen.has(key)) return;
     seen.add(key);
     appendFileSync(out, key + "\n");
