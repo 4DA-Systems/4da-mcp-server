@@ -87,19 +87,29 @@ describe(".gitignore matching: no pattern can make it backtrack", () => {
   });
 
   it("cost grows with the input, not with a power of it: 4x the name and the stars, well under 16x the time", () => {
-    const cost = (n: number) => {
+    const cost = (n: number, reps: number) => {
       write(".gitignore", `${"ab*".repeat(n)}c\n`);
       const rules = new IgnoreRules(dir);
       const name = "ab".repeat(n * 4);
-      // Enough repetitions to measure, the same number for both sizes.
       return timed(() => {
-        for (let i = 0; i < 300; i++) rules.ignores(`${name}${i}`, true);
+        for (let i = 0; i < reps; i++) rules.ignores(`${name}${i}`, true);
       }).ms;
     };
-    cost(50); // warm-up
+    // Both sizes run before either is measured. Measured cold, the larger size ran before the
+    // compiler had seen its shape: on a starved hosted Windows runner all five of its runs read 21 ms
+    // against 1.4 ms (15x, a nightly failure on 2026-11-27), while the matcher's real cost is about 2x.
+    for (let i = 0; i < 3; i++) {
+      cost(50, 2000);
+      cost(200, 2000);
+    }
+    // The same number of repetitions for both sizes, raised until the small size takes tens of
+    // milliseconds: 300 repetitions take under a millisecond, and a measurement that short is
+    // decided by one pause or one compile, not by the matcher.
+    let reps = 2000;
+    while (reps < 512_000 && cost(50, reps) < 25) reps *= 2;
     // The smallest of five runs each: a runner that pauses this process mid-measurement (seen on a hosted
     // macOS runner, 35x once) lengthens one run, never the shortest one.
-    const best = (n: number) => Math.min(...Array.from({ length: 5 }, () => cost(n)));
+    const best = (n: number) => Math.min(...Array.from({ length: 5 }, () => cost(n, reps)));
     const small = best(50);
     const large = best(200);
     expect(large).toBeLessThan(Math.max(small, 1) * 12);
