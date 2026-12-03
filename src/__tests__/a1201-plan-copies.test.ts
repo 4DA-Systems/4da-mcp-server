@@ -489,7 +489,7 @@ describe("C2: lockstep families and resolutions", () => {
         expect(stepsFixing(result, "npm:postcss-selector-parser")).toHaveLength(0);
       } else {
         expect(reasonsOf(row)).not.toMatch(/The resolution this row writes also applies/);
-        expect(stepsFixing(result, "npm:postcss-selector-parser").map((s) => s.run)).toContain('npm pkg set "resolutions.postcss-selector-parser=6.1.6"');
+        expect(stepsFixing(result, "npm:postcss-selector-parser").map((s) => s.run)).toContain('npm pkg set "resolutions.postcss-selector-parser=6.1.6" && yarn install');
       }
     });
   }

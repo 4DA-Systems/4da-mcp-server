@@ -1511,6 +1511,17 @@ export interface RefreshVerdict {
  * Infinity` is the form the fix-path oracle applied (2026-10-10, U04/U10);
  * pnpm 8.15 to 10.34 also moved a root project's transitive copy without it.
  */
+/**
+ * The refresh upgrade_planner runs: refreshCommand, with pnpm's --no-save. Without it `-r` rewrote every
+ * member manifest that declares the package (vue-router v4.2.4, blind set 2026-12-03:
+ * packages/router/package.json, a file the step did not list); the lockfile moves the same with it
+ * (js-command-effects.ts refreshForm, measured on pnpm 8.15.9 and 9.15.9).
+ */
+export function plannedRefreshCommand(format: LockfileFormat, name: string, installed: string, target: string, workspaceRoot = false): string | null {
+  const command = refreshCommand(format, name, installed, target, workspaceRoot);
+  return command !== null && format === "pnpm" ? refreshForm("pnpm", name, workspaceRoot) : command;
+}
+
 export function refreshCommand(format: LockfileFormat, name: string, installed: string, target: string, workspaceRoot = false): string | null {
   const ecosystem = format === "cargo" ? "crates.io" : "npm";
   if (!isShellSafeName(name, ecosystem) || !isShellSafeVersion(installed) || !isShellSafeVersion(target)) return null;
@@ -1518,10 +1529,9 @@ export function refreshCommand(format: LockfileFormat, name: string, installed: 
     case "package-lock":
       return refreshForm("npm", name, false);
     case "pnpm":
-      // --no-save: without it `-r` rewrote every member manifest that declares the package (vue-router
-      // v4.2.4, blind set 2026-12-03: packages/router/package.json, a file the step did not list); the
-      // lockfile moves the same with it (js-command-effects.ts, measured on pnpm 8.15.9 and 9.15.9).
-      return refreshForm("pnpm", name, workspaceRoot);
+      // The shared rule vectors' form (4DA AD-055 paragraph 4, fc-005..fc-008); upgrade_planner runs it
+      // with --no-save (plannedRefreshCommand).
+      return `pnpm update ${workspaceRoot ? "-r " : ""}${name} --depth Infinity`;
     case "yarn-berry":
       return refreshForm("yarn-berry", name, false);
     case "yarn":
@@ -2086,6 +2096,13 @@ export function refreshCommandFor(lockfile: string, name: string, installed: str
   return refreshCommand(format, name, installed, target, root);
 }
 
+/** refreshCommandFor as upgrade_planner runs it (plannedRefreshCommand: pnpm's --no-save). */
+export function plannedRefreshCommandFor(lockfile: string, name: string, installed: string, target: string): string | null {
+  const command = refreshCommandFor(lockfile, name, installed, target);
+  const format = lockfileFormatOf(lockfile);
+  return command !== null && format === "pnpm" && command.startsWith("pnpm update ") ? plannedRefreshCommand(format, name, installed, target, isPnpmWorkspaceRoot(lockfile)) : command;
+}
+
 /**
  * pnpm at a workspace root: the installed packages that a workspace member other than the root
  * declares itself and that hold `name@installed`, when an importer (the root or a member) also
@@ -2268,7 +2285,7 @@ export async function refreshVerdict(
   const kept = wsRoot ? pnpmKeptBy(lockfile, name, installed) : [];
   const override = kept.length > 0 ? pnpmCopyOverride(lockfile, name, installed, target) : null;
   const refreshFixes = rule.verdict === "refresh" && blocking.length === 0 && !overrideBlocks && (kept.length === 0 || override !== null);
-  const named = kept.length > 0 ? override : refreshCommand(parents.format, name, installed, target, wsRoot);
+  const named = kept.length > 0 ? override : plannedRefreshCommand(parents.format, name, installed, target, wsRoot);
   let command = named ?? manualRefreshSteps(parents.format === "bun" ? "bun" : "yarn", name);
   let cargoHeld: string | undefined;
   let cargoUnchecked: string | undefined;

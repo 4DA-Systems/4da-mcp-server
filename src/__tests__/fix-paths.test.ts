@@ -645,9 +645,9 @@ describe("refreshCommand", () => {
     try {
       const lock = path.join(dir, "pnpm-lock.yaml");
       fs.writeFileSync(lock, "lockfileVersion: '9.0'\n");
-      expect(refreshCommandFor(lock, "picomatch", "2.3.1", "2.3.2")).toBe("pnpm update picomatch --depth Infinity --no-save");
+      expect(refreshCommandFor(lock, "picomatch", "2.3.1", "2.3.2")).toBe("pnpm update picomatch --depth Infinity");
       fs.writeFileSync(path.join(dir, "pnpm-workspace.yaml"), "packages:\n  - 'packages/*'\n");
-      expect(refreshCommandFor(lock, "picomatch", "2.3.1", "2.3.2")).toBe("pnpm update -r picomatch --depth Infinity --no-save");
+      expect(refreshCommandFor(lock, "picomatch", "2.3.1", "2.3.2")).toBe("pnpm update -r picomatch --depth Infinity");
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -655,8 +655,8 @@ describe("refreshCommand", () => {
 
   it("the other formats keep their one-line commands", () => {
     expect(refreshCommand("package-lock", "braces", "3.0.2", "3.0.3")).toBe("npm update braces");
-    expect(refreshCommand("pnpm", "braces", "3.0.2", "3.0.3")).toBe("pnpm update braces --depth Infinity --no-save");
-    expect(refreshCommand("pnpm", "braces", "3.0.2", "3.0.3", true)).toBe("pnpm update -r braces --depth Infinity --no-save");
+    expect(refreshCommand("pnpm", "braces", "3.0.2", "3.0.3")).toBe("pnpm update braces --depth Infinity");
+    expect(refreshCommand("pnpm", "braces", "3.0.2", "3.0.3", true)).toBe("pnpm update -r braces --depth Infinity");
     expect(refreshCommand("bun", "braces", "3.0.2", "3.0.3")).toBeNull();
     expect(refreshCommand("yarn-berry", "braces", "3.0.2", "3.0.3")).toBe("yarn up -R braces");
     expect(refreshCommand("cargo", "mio", "0.8.10", "0.8.11")).toBe("cargo update -p mio@0.8.10 --precise 0.8.11");

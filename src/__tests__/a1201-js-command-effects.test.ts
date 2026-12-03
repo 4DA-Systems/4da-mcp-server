@@ -11,7 +11,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import { keepsOtherRanges, keepsOutsideRange, memberOverrideApplies, refreshForm, rootOverrideOfDeclared, type JsManager } from "../live/js-command-effects.js";
-import { refreshCommand } from "../live/fix-paths.js";
+import { plannedRefreshCommand } from "../live/fix-paths.js";
 
 interface Measured {
   tool: string;
@@ -43,9 +43,9 @@ describe("a1201 p1 round 2: the measured command table", () => {
     for (const m of MANAGERS) {
       for (const [fixture, ws] of [["single", false], ["ws", true]] as const) {
         const form = refreshForm(m, "lodash", ws);
-        // The planner's refreshCommand is the same form.
+        // The refresh the planner runs is the same form.
         const lockfile = m === "npm" ? "package-lock" : m === "pnpm" ? "pnpm" : m === "yarn-berry" ? "yarn-berry" : "yarn";
-        expect(refreshCommand(lockfile, "lodash", "4.17.19", "4.17.21", ws)).toBe(form);
+        expect(plannedRefreshCommand(lockfile, "lodash", "4.17.19", "4.17.21", ws)).toBe(form);
         const measured = form === null ? rows({ manager: m, fixture, package: "lodash", form: "delete X entries + yarn install", dir: "." }) : rows({ manager: m, fixture, package: "lodash", form: formOf(form) });
         expect(measured.length, `${m} ${fixture} ${form}`).toBeGreaterThan(0);
         for (const r of measured) expect(r.observed, `${r.tool} ${fixture} ${r.form} in ${r.dir}`).toBe("all");

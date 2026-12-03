@@ -42,7 +42,7 @@ import {
   overrideReaches,
   pnpmKeptBy,
   pnpmOverrideNote,
-  refreshCommandFor,
+  plannedRefreshCommandFor,
   refreshVerdict,
   REGISTRY_UNREAD_NOTE,
   targetNote,
@@ -1554,7 +1554,7 @@ function refreshFor(ctx: MoveContext, b: Blocking, name: string, installed: stri
   const root = ctx.intel.getProjectRoot() ?? process.cwd();
   const dir = relativeDir(path.dirname(b.lockfile), root);
   const command =
-    refreshCommandFor(b.lockfile, name, installed, target) ?? manualRefreshSteps(b.format === "bun" ? "bun" : "yarn", name);
+    plannedRefreshCommandFor(b.lockfile, name, installed, target) ?? manualRefreshSteps(b.format === "bun" ? "bun" : "yarn", name);
   return { dir, command };
 }
 
