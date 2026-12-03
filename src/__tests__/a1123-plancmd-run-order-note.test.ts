@@ -27,7 +27,7 @@ describe("run_order_note", () => {
       /^run_order is 1 step for 1 of the 1 row shown, in an order that is safe to run from the first step to the last \(no step lowers a version that is installed or that an earlier step sets\), each in the directory it names: /,
     );
     expect(out.run_order_note).toContain(
-      ". An upgraded package's own dependencies are checked one level down, and on npm their exact pins two levels down; a range at that level, anything deeper and a copy bundled inside a package are not, so run vulnerability_scan again after running it.",
+      ". An upgraded package's own dependencies are checked one level down, and on npm their exact pins two levels down; what an npm step that crosses a major installs is read below that too (at most 80 releases); otherwise a range at that level, anything deeper and a copy bundled inside a package are not, so run vulnerability_scan again after running it.",
     );
     expect(out.run_order_note).not.toContain("\n");
   });

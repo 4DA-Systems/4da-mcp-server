@@ -109,8 +109,8 @@ describe("L1: the project's release-age gate on the plan's commands", () => {
     pnpmGated(10080);
     const { result, step } = await h.plan();
     const row = step("cross-spawn");
-    expect(row.refreshCommands).toMatchObject([{ dir: ".", command: "pnpm update -r cross-spawn --depth Infinity", release_age: { held: true, version: "7.1.2" } }]);
-    const s = (result.run_order as Step[]).find((x) => x.run === "pnpm update -r cross-spawn --depth Infinity")!;
+    expect(row.refreshCommands).toMatchObject([{ dir: ".", command: "pnpm update -r cross-spawn --depth Infinity --no-save", release_age: { held: true, version: "7.1.2" } }]);
+    const s = (result.run_order as Step[]).find((x) => x.run === "pnpm update -r cross-spawn --depth Infinity --no-save")!;
     expect(s.release_age).toMatchObject({ held: true, package: "cross-spawn", version: "7.1.2", gate: "minimumReleaseAge: 10080 in pnpm-workspace.yaml" });
     // 7.1.2 was published 2 days ago; a 7-day gate clears it 5 days from now.
     const clears = Date.parse(s.release_age!.clears_at);
@@ -126,7 +126,7 @@ describe("L1: the project's release-age gate on the plan's commands", () => {
     pnpmGated(10080);
     const scan = await h.scan({ response_format: "detailed" });
     const target = scan.fix_targets?.["cross-spawn@7.0.6"];
-    expect(target?.commands).toMatchObject([{ dir: ".", command: "pnpm update -r cross-spawn --depth Infinity", release_age: { held: true, version: "7.1.2" } }]);
+    expect(target?.commands).toMatchObject([{ dir: ".", command: "pnpm update -r cross-spawn --depth Infinity --no-save", release_age: { held: true, version: "7.1.2" } }]);
     expect(target.commands[0].release_age.text).toContain("this command exits 0 and changes nothing");
   });
 

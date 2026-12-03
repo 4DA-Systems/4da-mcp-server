@@ -532,7 +532,7 @@ describe("upgrade_planner — fix paths are verified against every advisory and 
     const li = intel(pnpmDir, "javascript", ["chokidar"], entriesFor(BRACES, "braces", "npm", "3.0.2", pnpmDir));
     const plan = (await executeUpgradePlanner(noDb, { include_dev: true }, li)) as Record<string, any>;
     const step = plan.recommendations.find((s: { package: string }) => s.package === "braces");
-    expect(step).toMatchObject({ targetVersion: "3.0.3", action: "lockfile_refresh", refreshCommands: [{ command: "pnpm update braces --depth Infinity" }] });
+    expect(step).toMatchObject({ targetVersion: "3.0.3", action: "lockfile_refresh", refreshCommands: [{ command: "pnpm update braces --depth Infinity --no-save" }] });
     expect(step.reasons.join(" ")).toMatch(/GHSA-vfj7-8cjw-p6xm also affects 3\.0\.3 and every newer release/);
     // Read from each parent's whole-package document: the installed version is never in the URL.
     expect(calls).toContain("https://registry.npmjs.org/chokidar");
@@ -596,7 +596,7 @@ describe("upgrade_planner — fix paths are verified against every advisory and 
     const li = intel(pnpmDir, "javascript", ["chokidar"], entriesFor(BRACES, "braces", "npm", "3.0.2", pnpmDir));
     const plan = (await executeUpgradePlanner(noDb, { include_dev: true }, li)) as Record<string, any>;
     const step = plan.recommendations.find((s: { package: string }) => s.package === "braces");
-    expect(step).toMatchObject({ targetVersion: "3.0.3", action: "lockfile_refresh", refreshInferred: true, refreshCommands: [{ command: "pnpm update braces --depth Infinity" }] });
+    expect(step).toMatchObject({ targetVersion: "3.0.3", action: "lockfile_refresh", refreshInferred: true, refreshCommands: [{ command: "pnpm update braces --depth Infinity --no-save" }] });
     expect(step.reasons.join(" ")).toMatch(/3\.0\.3 is semver-compatible with 3\.0\.2, so a lockfile refresh should reach it \(inferred, not read from the parents\)/);
   });
 
@@ -645,9 +645,9 @@ describe("refreshCommand", () => {
     try {
       const lock = path.join(dir, "pnpm-lock.yaml");
       fs.writeFileSync(lock, "lockfileVersion: '9.0'\n");
-      expect(refreshCommandFor(lock, "picomatch", "2.3.1", "2.3.2")).toBe("pnpm update picomatch --depth Infinity");
+      expect(refreshCommandFor(lock, "picomatch", "2.3.1", "2.3.2")).toBe("pnpm update picomatch --depth Infinity --no-save");
       fs.writeFileSync(path.join(dir, "pnpm-workspace.yaml"), "packages:\n  - 'packages/*'\n");
-      expect(refreshCommandFor(lock, "picomatch", "2.3.1", "2.3.2")).toBe("pnpm update -r picomatch --depth Infinity");
+      expect(refreshCommandFor(lock, "picomatch", "2.3.1", "2.3.2")).toBe("pnpm update -r picomatch --depth Infinity --no-save");
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -655,8 +655,8 @@ describe("refreshCommand", () => {
 
   it("the other formats keep their one-line commands", () => {
     expect(refreshCommand("package-lock", "braces", "3.0.2", "3.0.3")).toBe("npm update braces");
-    expect(refreshCommand("pnpm", "braces", "3.0.2", "3.0.3")).toBe("pnpm update braces --depth Infinity");
-    expect(refreshCommand("pnpm", "braces", "3.0.2", "3.0.3", true)).toBe("pnpm update -r braces --depth Infinity");
+    expect(refreshCommand("pnpm", "braces", "3.0.2", "3.0.3")).toBe("pnpm update braces --depth Infinity --no-save");
+    expect(refreshCommand("pnpm", "braces", "3.0.2", "3.0.3", true)).toBe("pnpm update -r braces --depth Infinity --no-save");
     expect(refreshCommand("bun", "braces", "3.0.2", "3.0.3")).toBeNull();
     expect(refreshCommand("yarn-berry", "braces", "3.0.2", "3.0.3")).toBe("yarn up -R braces");
     expect(refreshCommand("cargo", "mio", "0.8.10", "0.8.11")).toBe("cargo update -p mio@0.8.10 --precise 0.8.11");

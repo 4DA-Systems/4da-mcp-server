@@ -25,6 +25,7 @@
  */
 
 import { NotFoundMemory } from "./npm-packument.js";
+import { refreshForm } from "./js-command-effects.js";
 import { withinCallBudget } from "../call-budget.js";
 import { isShellSafeCargoTarget, isShellSafeDir, isShellSafeName, isShellSafeVersion, unsafeDirLabel } from "./shell-safe.js";
 import type { LiveCache } from "./cache.js";
@@ -1490,6 +1491,12 @@ export interface RefreshVerdict {
   cargoHeld?: string;
   /** Cargo: whether that `--precise` resolves could not be worked out, and why; nothing offers it as runnable either. */
   cargoUnchecked?: string;
+  /**
+   * npm family, when some parent blocks: the other parents, whose requirement admits the target, with
+   * the release a refresh resolves each to (null when none it admits was found or the list was not
+   * read) and whether an advisory affects it. Moving the blocking parent leaves their copy where it is.
+   */
+  admitting?: Array<{ parent: string; parentVersion: string | null; requirement: string; newest: string | null; clean: boolean }>;
 }
 
 /**
@@ -1509,11 +1516,14 @@ export function refreshCommand(format: LockfileFormat, name: string, installed: 
   if (!isShellSafeName(name, ecosystem) || !isShellSafeVersion(installed) || !isShellSafeVersion(target)) return null;
   switch (format) {
     case "package-lock":
-      return `npm update ${name}`;
+      return refreshForm("npm", name, false);
     case "pnpm":
-      return `pnpm update ${workspaceRoot ? "-r " : ""}${name} --depth Infinity`;
+      // --no-save: without it `-r` rewrote every member manifest that declares the package (vue-router
+      // v4.2.4, blind set 2026-12-03: packages/router/package.json, a file the step did not list); the
+      // lockfile moves the same with it (js-command-effects.ts, measured on pnpm 8.15.9 and 9.15.9).
+      return refreshForm("pnpm", name, workspaceRoot);
     case "yarn-berry":
-      return `yarn up -R ${name}`;
+      return refreshForm("yarn-berry", name, false);
     case "yarn":
     case "bun":
       return null;
@@ -2242,6 +2252,16 @@ export async function refreshVerdict(
       }
     }
   }
+  // The parents that admit the target beside the ones that block: what a refresh gives each of them.
+  const admitting: NonNullable<RefreshVerdict["admitting"]> = [];
+  if (!isCargo && blocking.length > 0) {
+    const named = new Set(blocking.map((b) => `${b.parent}@${b.parentVersion}`));
+    for (const r of reqs) {
+      if (r.edge.bundled || r.text === null || overridden(r) || named.has(`${r.edge.parent}@${r.edge.parentVersion}`) || requirementAdmits(r, target) !== true) continue;
+      const newest = releases.filter((v) => requirementAdmits(r, v) === true).sort((a, b) => compareVersions(b, a, ecosystem))[0] ?? null;
+      admitting.push({ parent: r.edge.parent, parentVersion: r.edge.parentVersion, requirement: r.text, newest, clean: newest !== null && compareVersions(newest, target, ecosystem) >= 0 && clean(newest) && advisories !== null });
+    }
+  }
   const wsRoot = parents.format === "pnpm" && isPnpmWorkspaceRoot(lockfile);
   // pnpm leaves the edge of a workspace member's own dependency on the installed copy: an override of
   // exactly that copy moves it (pnpmKeptBy); where none can be written as a command, no refresh is named.
@@ -2291,6 +2311,7 @@ export async function refreshVerdict(
     ...(forced ? { override: { spec: forced.spec, where: forced.where, admits: overrideAdmits, reaches: !overrideBlocks } } : {}),
     ...(cargoHeld ? { cargoHeld } : {}),
     ...(cargoUnchecked ? { cargoUnchecked } : {}),
+    ...(admitting.length > 0 ? { admitting } : {}),
   };
 }
 
