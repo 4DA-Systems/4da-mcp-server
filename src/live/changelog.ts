@@ -29,7 +29,7 @@ import { classifyEntry, classifyHeading, sanitizeEntry, type EntryContext, type 
  * for a week unless this changes: bump it with every change to parseChangelog
  * or changelog-classify.ts that can alter a section or an entry's kind.
  */
-export const CHANGELOG_PARSER_VERSION = 5;
+export const CHANGELOG_PARSER_VERSION = 6;
 
 export interface ChangelogEntry {
   kind: EntryKind;
@@ -124,7 +124,10 @@ export function parseVersionHeading(raw: string): { version: string; date: strin
     .replace(/<\/?[A-Za-z][^<>]*>/g, " ")
     .trim()
     .replace(/^\*\*|\*\*$/g, "")
-    .trim();
+    .trim()
+    // "Changes in Version 4.7.2 (2024/05/07)" (pymongo), "Release notes for 2.1.0": the words before
+    // the version keyword introduce it, as "Version 4.7.2" alone does.
+    .replace(/^(?:changes|changelog|what'?s\s+new|release\s+notes?|news)\s+(?:in|for|of)\s+(?=(?:version|release)\s)/i, "");
   const m = HEADING.exec(text);
   if (!m) return null;
   const [, keyword, namePrefix, version, rest] = m;

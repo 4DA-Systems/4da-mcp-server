@@ -201,7 +201,15 @@ export function gunzipArchive(gz: Buffer): Buffer {
  * readTextFiles on an already inflated tar, so one archive can be read for two kinds of file
  * (the changelog and the guides), each under its own limits.
  */
-export function readTarTextFiles(tar: Buffer, accept: (rel: string) => boolean): ArchiveTextFiles {
+/** Per-read limits: how many files and bytes one read keeps (defaults MAX_ARCHIVE_TEXT_FILES and MAX_ARCHIVE_TEXT_BYTES). */
+export interface ReadLimits {
+  files?: number;
+  bytes?: number;
+}
+
+export function readTarTextFiles(tar: Buffer, accept: (rel: string) => boolean, limits: ReadLimits = {}): ArchiveTextFiles {
+  const maxFiles = limits.files ?? MAX_ARCHIVE_TEXT_FILES;
+  const maxBytes = limits.bytes ?? MAX_ARCHIVE_TEXT_BYTES;
   const files = new ArchiveTextFiles();
   let kept = 0;
   for (const entry of iterateTar(tar)) {
@@ -213,7 +221,7 @@ export function readTarTextFiles(tar: Buffer, accept: (rel: string) => boolean):
     const rel = parts.length === 1 ? parts[0] : parts.slice(1).join("/");
     if (!accept(rel)) continue;
     if (entry.data.length > MAX_FILE_BYTES || entry.data.includes(0)) continue;
-    if (files.size >= MAX_ARCHIVE_TEXT_FILES || kept + entry.data.length > MAX_ARCHIVE_TEXT_BYTES) {
+    if (files.size >= maxFiles || kept + entry.data.length > maxBytes) {
       files.stoppedAtLimit = true;
       break;
     }
