@@ -7,6 +7,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { emptyReadReport, readPnpmLock } from "../live/js-lockfile-readers.js";
+import { expectUnderScaled } from "./helpers/machine-speed.js";
 
 function lockOf(n: number): string {
   const lines = ["lockfileVersion: '9.0'", "", "importers:", "  .:", "    dependencies:", "      pkg0:", "        specifier: ^1.0.0", "        version: 1.0.0", "", "packages:"];
@@ -27,6 +28,6 @@ describe("readPnpmLock scale", () => {
     expect(versions.size).toBe(30_000);
     expect(added).toBeGreaterThanOrEqual(30_000);
     // Linear: ~0.1 s here. The O(n²) loop took ~15 s at this size.
-    expect(ms).toBeLessThan(5_000);
+    expectUnderScaled(ms, 5_000, "pnpm-lock-scale:30");
   });
 });
