@@ -44,8 +44,10 @@ const MB = 1024 * 1024;
 
 describe("the changelog's section for 6.6.0", () => {
   it("is the one section for 6.6.0, in the heading form scripts/release.mjs requires: unreleased before the release, dated by it", () => {
-    // scripts/release.mjs turns "— unreleased" into "— <date>" in the same change that sets package.json to 6.6.0.
-    const released = (JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { version: string }).version === "6.6.0";
+    // scripts/release.mjs turns "— unreleased" into "— <date>" in the same change that sets package.json to 6.6.0;
+    // every later version keeps it dated (a 6.7.0 release rehearsal failed here when this compared with 6.6.0 alone).
+    const [major, minor] = (JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { version: string }).version.split(".").map(Number);
+    const released = major > 6 || (major === 6 && minor >= 6);
     expect(changelog).toMatch(released ? /^## 6\.6\.0 — \d{4}-\d{2}-\d{2}$/m : /^## 6\.6\.0 — unreleased$/m);
     expect(changelog.match(/^## 6\.6\.0 /gm)).toHaveLength(1);
     expect(changelog).not.toMatch(/^## 6\.5\.2 /m);
