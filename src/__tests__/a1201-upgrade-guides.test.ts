@@ -256,16 +256,16 @@ describe("the entry cap keeps the crossed major's own notes", () => {
 describe("the summary says what was read", () => {
   const base = { pkg: "x", from: "1.0.0", to: "2.0.0", releases: 3, breaking: 0, touching: 0, touchingSymbols: [], advisoriesFixed: 0 };
   it.each([
-    [{ changelog: "missing" as const }, /no changelog in the package archive, so breaking changes are unknown/],
+    [{ changelog: "missing" as const }, /no changelog found in the package archive, so breaking changes are unknown/],
     [{ changelog: "missing" as const, searched: "package archive: none; repository changelog file: none; GitHub releases: none" }, /no changelog for these releases was found \(package archive: none; repository changelog file: none; GitHub releases: none\), so breaking changes are unknown/],
     [{ changelog: "missing" as const, guides: ["MIGRATION.md (package archive)"] }, /the package archive ships a migration guide but no changelog for these releases, so no entries are flagged; read the migration guide in migration_guides: MIGRATION\.md \(package archive\)/],
     [{ changelog: "complete" as const, breaking: 2, guides: ["docs/migration.md (repository)"] }, /2 entries flagged breaking; read the migration guide in migration_guides: docs\/migration\.md \(repository\)/],
     [{ changelog: "missing" as const, githubProblem: "GitHub's anonymous API rate limit ... is spent" }, /; GitHub could not be read: GitHub's anonymous API rate limit/],
     // jwt v5: the release notes are prose, the breaks are in the guide; zero flags is not "nothing breaks".
-    [{ changelog: "complete" as const, breaking: 0, guides: ["MIGRATION_GUIDE.md (package archive)"] }, /no entry flagged breaking, which on a major upgrade means the changes are written as prose or in a migration guide, not that nothing breaks; read the migration guide/],
+    [{ changelog: "complete" as const, breaking: 0, guides: ["MIGRATION_GUIDE.md (package archive)"] }, /no entry flagged breaking; read the migration guide in migration_guides: MIGRATION_GUIDE\.md \(package archive\); changes the notes do not describe \(written as prose this tool does not flag, or made only in code\) are not detected/],
   ])("%j", (extra, pattern) => {
     const text = summarize({ ...base, ...extra });
     expect(text).toMatch(pattern);
-    if ("guides" in extra) expect(text).not.toMatch(/no changelog in the package archive/);
+    if ("guides" in extra) expect(text).not.toMatch(/no changelog found in the package archive/);
   });
 });

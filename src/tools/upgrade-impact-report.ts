@@ -74,7 +74,9 @@ export interface ShapeOptions {
 
 /** A member name specific enough to identify a call: it has an underscore or an inner capital, or is long. */
 export function distinctiveName(n: string): boolean {
-  return /[a-z0-9]_[a-z0-9]/i.test(n) || /[a-z][A-Z]/.test(n) || n.length >= 8;
+  // An exported Go/TS-style name (`Connect`, `Widget`) is not a prose word in code formatting; `props` and `title` are.
+  // No length rule: `secondary` and `indicator` are prop names the project also uses, not calls into this package (MUI, H3).
+  return /[a-z0-9]_[a-z0-9]/i.test(n) || /[a-z][A-Z]/.test(n) || (/^[A-Z][a-z0-9]/.test(n) && n.length >= 5);
 }
 
 /**
@@ -369,6 +371,11 @@ export function nearestVersions(published: string[], requested: string, count = 
 
 export interface SummaryInput {
   pkg: string;
+  /**
+   * Major lines that have a published release in (from, to] (0.x: minor lines), from the registry's
+   * own version list. uuid 3.4.0 -> 8.3.2 crosses 2 (7 and 8: there is no 4, 5 or 6), not 5.
+   */
+  majorLines?: number;
   from: string;
   to: string;
   releases: number;
@@ -409,7 +416,7 @@ export interface SummaryInput {
 
 /** The one sentence a human or agent reads first. */
 export function summarize(input: SummaryInput): string {
-  const majors = majorsCrossed(input.from, input.to);
+  const majors = input.majorLines ?? majorsCrossed(input.from, input.to);
   const parts = [
     majors > 0 ? `${majors} major version${majors === 1 ? "" : "s"}` : null,
     `${input.releases} release${input.releases === 1 ? "" : "s"}`,
@@ -426,7 +433,7 @@ export function summarize(input: SummaryInput): string {
       : guides
         ? "the package archive ships a migration guide but no changelog for these releases"
         : input.changelog === "missing"
-          ? "no changelog in the package archive"
+          ? "no changelog found in the package archive"
           : "the package's changelog has no entries for these releases";
     // A guide found where no changelog was: the guide is where the breaks are written, and it is named.
     breaking = guides ? `${why}, so no entries are flagged${readGuides}` : `${why}, so breaking changes are unknown (see release_notes_url${hint})`;
@@ -437,7 +444,7 @@ export function summarize(input: SummaryInput): string {
     // breaks are in MIGRATION_GUIDE.md (fix round a1201).
     const flagged =
       input.breaking === 0 && majors > 0
-        ? `${atLeast ? "at least the releases read have " : ""}no entry flagged breaking, which on a major upgrade means the changes are written as prose or in a migration guide, not that nothing breaks`
+        ? `${atLeast ? "at least the releases read have " : ""}no entry flagged breaking`
         : `${atLeast}${input.breaking} entr${input.breaking === 1 ? "y" : "ies"} flagged breaking`;
     if (input.touching > 0) {
       const names = input.touchingSymbols.slice(0, 5).join(", ");
@@ -447,6 +454,8 @@ export function summarize(input: SummaryInput): string {
     if (input.changelogFrom) breaking += ` (from ${input.changelogFrom})`;
     if (input.changelog === "partial" && (input.githubHint || input.searched)) breaking += ` (the changelog covers only part of the range${input.searched ? `: ${input.searched}` : ""}${hint})`;
     breaking += readGuides;
+    // On a major, the notes are what is read: a change made only in code is not seen (fix round a1201, H3).
+    if (majors > 0) breaking += "; changes the notes do not describe (written as prose this tool does not flag, or made only in code) are not detected";
   }
   if (input.githubProblem) breaking += `; GitHub could not be read: ${input.githubProblem}`;
   const related = input.related && input.related.length > 0 ? `; ${input.related.join("; ")}` : "";

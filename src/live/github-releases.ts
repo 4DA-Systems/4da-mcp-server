@@ -186,7 +186,7 @@ async function extendReleasePages(s: GithubSession, key: string, owner: string, 
   while (!state.exhausted && state.pages < MAX_PAGES && (state.pages === 0 || !enough(state))) {
     const page = state.pages + 1;
     const { status, json } = await githubApi(s, `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases?per_page=${PER_PAGE}&page=${page}`, `releases page ${page} of ${owner}/${repo}`);
-    if (status === 404) throw new Error(`github.com/${owner}/${repo} has no public releases API (not found or private)`);
+    if (status === 404) throw new Error(`github.com/${owner}/${repo} answered 404 to the releases API (not found or private)`);
     if (!Array.isArray(json)) throw new Error("GitHub API returned an unexpected releases payload");
     const batch = (json as GithubRelease[]).map((r) => ({
       tag_name: r?.tag_name,
@@ -376,7 +376,7 @@ export async function getGithubChangelog(s: GithubSession, input: GithubFallback
       ? `the release notes of ${where} could not be read within the time allowed for one changelog`
       : capped
         ? `the releases of ${where} were not read past page ${MAX_PAGES} (${PER_PAGE} per page), which is newer than this range: whether ${where} has release notes for ${input.pkg} between ${input.from} and ${input.to} is not known`
-        : `${where} has no GitHub release for ${input.pkg} between ${input.from} and ${input.to}`;
+        : `read ${pages.releases.length} release${pages.releases.length === 1 ? "" : "s"} of ${where} (${pages.pages} page${pages.pages === 1 ? "" : "s"}, to the end of the list or back past this range): none is tagged for ${input.pkg} between ${input.from} and ${input.to}`;
     const result: ChangelogResult & { pagesCapped?: boolean } =
       hits > 0
         ? {

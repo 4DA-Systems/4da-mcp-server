@@ -20,8 +20,8 @@
 
 import { CHANGELOG_INCOMPLETE_NOTE, findChangelogFile, isChangelogName, parseChangelogWithin } from "./changelog.js";
 import { githubApi, githubRaw, GithubUnavailable, sharedFetch, type GithubSession } from "./github-client.js";
-import { guideRank, isGuidePath, type UpgradeSpan } from "./upgrade-guides.js";
-import { anyReleaseNotesVersion, isDocChangelogPath, releaseNotesSections } from "./upgrade-sources.js";
+import { guideRank, isGuidePath, upgradeSectionsOf, type UpgradeSpan } from "./upgrade-guides.js";
+import { anyReleaseNotesVersion, isDocChangelogPath, isRootReadme, releaseNotesSections } from "./upgrade-sources.js";
 import type { ChangelogResult, UpgradeEcosystem } from "./upgrade-sources.js";
 
 const CACHE_SOURCE = "upgrade-impact";
@@ -113,7 +113,7 @@ export interface RepoListing {
 
 /** The repository listing at `ref`, kept to the paths that matter here. Null when GitHub has no such ref. */
 export async function listRepository(s: GithubSession, repo: Repo, where: RepoWhere): Promise<RepoListing | null> {
-  const cacheKey = `upgrade-impact:github-tree:v2:${repo.owner}/${repo.repo}@${where.ref}`;
+  const cacheKey = `upgrade-impact:github-tree:v3:${repo.owner}/${repo.repo}@${where.ref}`;
   const cached = s.net.cache?.get<RepoListing>(cacheKey);
   if (cached) return cached;
   return sharedFetch(`tree:${repo.owner}/${repo.repo}@${where.ref}`, SHARED_MS, async () => {
@@ -125,7 +125,7 @@ export async function listRepository(s: GithubSession, repo: Repo, where: RepoWh
       .map((e) => e.path as string)
       .filter((p) => {
         const parts = p.split("/");
-        return (parts.length <= 5 && isChangelogName(parts[parts.length - 1])) || isGuidePath(p) || isDocChangelogPath(p) || anyReleaseNotesVersion(p) !== null;
+        return (parts.length <= 5 && isChangelogName(parts[parts.length - 1])) || isGuidePath(p) || isDocChangelogPath(p) || anyReleaseNotesVersion(p) !== null || isRootReadme(p.split("/").pop() ?? "");
       });
     const listing: RepoListing = { paths, truncated: doc.truncated === true };
     s.net.cache?.set(cacheKey, listing, CACHE_SOURCE, refTtl(where.kind));
@@ -144,7 +144,10 @@ export function blobUrl(repo: Repo, where: RepoWhere, path: string): string {
  */
 export async function repositoryChangelog(s: GithubSession, repo: Repo, where: RepoWhere, listing: RepoListing, range?: NotesRange): Promise<ChangelogResult & { path?: string }> {
   const inDir = (dir: string) => listing.paths.filter((p) => (dir ? p.startsWith(`${dir}/`) && !p.slice(dir.length + 1).includes("/") : !p.includes("/")));
-  const path = (where.dir ? findChangelogFile(inDir(where.dir)) : null) ?? findChangelogFile(inDir("")) ?? listing.paths.filter(isDocChangelogPath).sort((a, b) => a.split("/").length - b.split("/").length)[0] ?? null;
+  // A monorepo package's own directory when the release does not name it (a crate archive without
+  // .cargo_vcs_info.json): a changelog in a directory named for the package (crates/toml/CHANGELOG.md).
+  const own = range?.pkg ? listing.paths.filter((p) => p.split("/").length <= 4 && p.split("/").slice(-2, -1)[0]?.toLowerCase() === range.pkg!.toLowerCase().split("/").pop() && isChangelogName(p.split("/").pop() ?? "")) : [];
+  const path = (where.dir ? findChangelogFile(inDir(where.dir)) : null) ?? findChangelogFile(inDir("")) ?? own[0] ?? listing.paths.filter(isDocChangelogPath).sort((a, b) => a.split("/").length - b.split("/").length)[0] ?? null;
   const at = where.kind === "default-branch" ? "the default branch" : where.ref.length === 40 ? `commit ${where.ref.slice(0, 12)}` : where.ref;
   // No changelog file: one notes file per release (Pillow `docs/releasenotes/10.0.0.rst`), the range's read.
   if (!path && range) {
@@ -152,8 +155,8 @@ export async function repositoryChangelog(s: GithubSession, repo: Repo, where: R
     if (notes) return notes;
   }
   if (!path) {
-    const places = where.dir ? `${where.dir}/ or the root` : "the root";
-    return { found: false, reason: `github.com/${repo.owner}/${repo.repo} has no changelog file in ${places} at ${at}${listing.truncated ? " (GitHub cut the listing of this large repository; a file beyond it was not seen)" : ""}` };
+    const places = `${where.dir ? `${where.dir}/ and the root` : "the root"}${range?.pkg ? `, a directory named ${range.pkg.split("/").pop()}` : ""}`;
+    return { found: false, reason: `looked in ${places} of github.com/${repo.owner}/${repo.repo} at ${at} (and its documentation and release-notes folders): no changelog file found${listing.truncated ? " (GitHub cut the listing of this large repository; a file beyond it was not seen)" : ""}` };
   }
   const cacheKey = `upgrade-impact:github-file:v1:${repo.owner}/${repo.repo}@${where.ref}:${path}`;
   const cached = s.net.cache?.get<ChangelogResult & { path?: string }>(cacheKey);
@@ -208,7 +211,18 @@ export async function repositoryGuides(s: GithubSession, repo: Repo, where: Repo
       }
     }),
   );
-  return read.filter((g): g is RepoGuide => g !== null);
+  const found = read.filter((g): g is RepoGuide => g !== null);
+  // The README of the package's directory (else the root): its "Upgrading ..." sections, each as a guide (cron, uuid; H3).
+  const readme = [where.dir, ""].map((d) => listing.paths.find((p) => (d ? p.startsWith(`${d}/`) && !p.slice(d.length + 1).includes("/") : !p.includes("/")) && isRootReadme(p.split("/").pop() ?? ""))).find(Boolean);
+  if (readme) {
+    try {
+      const text = await githubRaw(s, repo.owner, repo.repo, where.ref, readme, `${readme} (for its upgrade sections)`);
+      if (text !== null) for (const sec of upgradeSectionsOf(readme, text.slice(0, MAX_GUIDE_CHARS))) found.push({ path: sec.path, text: sec.text, url: `${blobUrl(repo, where, readme)}#${sec.path.split("#")[1]}` });
+    } catch (err) {
+      if (err instanceof GithubUnavailable) throw err;
+    }
+  }
+  return found;
 }
 
 /** The upgrade's ends, for reading per-release notes files in range. */
@@ -217,6 +231,8 @@ export interface NotesRange {
   to: string;
   order: (a: string, b: string) => number | null;
   ecosystem: UpgradeEcosystem;
+  /** The package's name, for a monorepo directory named after it. */
+  pkg?: string;
 }
 
 /** Per-release notes files read per call: the first release of each crossed major, the target, then newest first. */

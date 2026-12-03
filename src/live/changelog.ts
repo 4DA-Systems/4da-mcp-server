@@ -29,7 +29,7 @@ import { classifyEntry, classifyHeading, sanitizeEntry, type EntryContext, type 
  * for a week unless this changes: bump it with every change to parseChangelog
  * or changelog-classify.ts that can alter a section or an entry's kind.
  */
-export const CHANGELOG_PARSER_VERSION = 6;
+export const CHANGELOG_PARSER_VERSION = 7;
 
 export interface ChangelogEntry {
   kind: EntryKind;
@@ -121,6 +121,9 @@ export function parseVersionHeading(raw: string): { version: string; date: strin
   // `## <a id="23-0-0"></a>23.0.0 - 2026-09-30`, and until 6.0.2 no stripe
   // release was found (changelog.found: false, 2026-10-07).
   const text = raw
+    // A reStructuredText link as the title (PyJWT: `` `v2.4.0 <https://github.com/.../compare/2.3.0...2.4.0>`__ ``):
+    // its text is the heading; the whole CHANGELOG.rst read as having no versions until this (H3).
+    .replace(/`([^`<]+?)\s*<[^<>`]*>`_{1,2}/g, "$1")
     .replace(/<\/?[A-Za-z][^<>]*>/g, " ")
     .trim()
     .replace(/^\*\*|\*\*$/g, "")
@@ -448,7 +451,10 @@ export function parseChangelogWithin(text: string, budgetMs: number = PARSE_BUDG
     const atx = parseAtx(line);
     if (atx) {
       const [level, text] = atx;
-      const heading = parseVersionHeading(text);
+      // A bare major as a release heading (glob's changelog: "## 13", "## 12", then "## 11.1"): read as
+      // the line's first minor, X.0, as glob writes "## 11.0" (fix round a1201, H3). Level 2 and deeper only.
+      const bare = level >= 2 ? /^v?(\d{1,4})$/.exec(text.trim()) : null;
+      const heading = bare ? { version: `${bare[1]}.0`, date: null } : parseVersionHeading(text);
       if (heading) openSection(state, heading, level);
       else subHeading(state, text, level);
       continue;

@@ -14,6 +14,14 @@ import { parseGuideSections } from "./upgrade-guides.js";
 
 /** Words that make a link or a mention a pointer to the list of changes, not any link. */
 const DIFF_WORDS = /\b(?:differences?|migrat\w*|upgrad\w*|breaking|what'?s new|changes between|porting)\b/i;
+/**
+ * What an entry must say for its link to be read as "the list of differences is there": go-toml 2.0.0
+ * "The readme contains a list of differences between v1 and v2". Not any link beside the word
+ * "breaking" (prettier 3.0.0-alpha.0 linked one bullet's file, changelog_unreleased/api/13220.md; H3).
+ */
+const POINTER_WORDS = /\b(?:list of (?:the )?(?:differences|changes|breaking changes)|differences between|migration guide|upgrade guide|upgrading guide|how to (?:migrate|upgrade)|migrating from|upgrading from)\b/i;
+/** The linked document must itself be a README or named for migrating, upgrading or the differences. */
+const POINTER_TARGET = /(?:^|\/)readme[^/]*$|migrat|upgrad|differen|breaking|whats?[-_]?new/i;
 /** Words that say the release is a rewrite, so its entries cannot list every change. */
 // Said of the whole package ("rebuilt from the ground up", "a complete rewrite"), not "Rewrite the span exporter".
 const REWRITE_WORDS = /\b(?:complete|full|total|ground-up)\s+rewrite\b|\b(?:rewritten|rebuilt|redesigned|re-?written)\s+(?:entirely|completely|from\s+(?:the\s+ground\s+up|scratch))\b|\bfrom the ground up\b|\bfrom scratch\b/i;
@@ -24,6 +32,8 @@ export interface NotesPointer {
   /** Path in the repository (README.md when the link names a tree), and the anchor it names, if any. */
   path: string;
   anchor: string | null;
+  /** The entry that points, as upstream wrote it (trimmed): quoted beside anything this tool says about it. */
+  quote: string;
 }
 
 /** GitHub's heading anchor: lower case, punctuation dropped, spaces as dashes. */
@@ -45,15 +55,17 @@ export function findNotesPointer(sections: ChangelogSection[], owner: string, re
     const before: NotesPointer | null = found;
     for (const e of s.entries) {
       const text = [e.text, ...(e.details ?? [])].join(" ");
-      if (!DIFF_WORDS.test(text)) continue;
+      if (!POINTER_WORDS.test(text)) continue;
+      const quote = text.replace(/\s+/g, " ").trim().slice(0, 240);
       const m = link.exec(text);
       if (m) {
         // `tree/<ref>` names the repository root (its README); `blob/<ref>/<path>` a file.
         const rest = m[1].split("/");
         const path = rest.length > 1 && /\.(?:md|rst|txt|adoc|markdown)$/i.test(rest[rest.length - 1]) ? rest.slice(1).join("/") : "README.md";
-        found = { version: s.version, path, anchor: m[2] ?? null };
+        if (!POINTER_TARGET.test(path) && !POINTER_TARGET.test(m[2] ?? "")) continue;
+        found = { version: s.version, path, anchor: m[2] ?? null, quote };
       } else if (/\breadme\b/i.test(text)) {
-        found = { version: s.version, path: "README.md", anchor: null };
+        found = { version: s.version, path: "README.md", anchor: null, quote };
       }
     }
     if (found !== before && found && !/-/.test(found.version)) stable = found;

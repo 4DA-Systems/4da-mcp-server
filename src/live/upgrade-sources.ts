@@ -25,7 +25,7 @@ import { compareVersionPrecedence, parseSemverPrecedence } from "./semver-preced
 import { osvAdvisoryId, quoteThirdParty, thirdPartyTimestamp, thirdPartyUrl, URL_MAX } from "../untrusted-text.js";
 import { isMalwareRecord } from "./malware.js";
 import { ArchiveError, defaultFetch, displayArchivePath, fetchArchiveBytes, gunzipArchive, readTarTextFiles, stoppedAtLimit, type FetchFn } from "./package-archive.js";
-import { isGuidePath } from "./upgrade-guides.js";
+import { isGuidePath, upgradeSectionsOf } from "./upgrade-guides.js";
 import { registryEchoedName, registryVersionText } from "./registry-fields.js";
 import { CHANGELOG_INCOMPLETE_NOTE, CHANGELOG_PARSER_VERSION, findChangelogFile, isChangelogName, parseChangelogWithin, type ChangelogSection, type VersionOrder } from "./changelog.js";
 import { compareVersions, isComparable } from "./version-compare.js";
@@ -314,7 +314,7 @@ const MAX_GUIDE_TEXT = 2 * 1024 * 1024;
 
 /** Archive docs cache key: carries the guide reader's version as the changelog key carries the parser's. */
 function archiveDocsKey(ecosystem: string, name: string, version: string): string {
-  return `upgrade-impact:archive-docs:g2:${ecosystem}:${name}:${version}`;
+  return `upgrade-impact:archive-docs:g3:${ecosystem}:${name}:${version}`;
 }
 
 /** The documentation-folder pass reads many small files (Django ships one notes file per release). */
@@ -440,12 +440,18 @@ export function simpleTablesAsRows(text: string): string {
   return out.join("\n");
 }
 
+/** The archive's or repository's own README at its root (README.md, README.rst, README). */
+export function isRootReadme(rel: string): boolean {
+  return /^readme(?:\.(?:md|markdown|rst|txt))?$/i.test(rel);
+}
+
 /** A per-release notes file of any version (`docs/releasenotes/10.0.0.rst`): its version, else null. */
 export function anyReleaseNotesVersion(rel: string): string | null {
   const parts = rel.split("/").filter(Boolean);
   if (parts.length < 2 || parts.length > 5 || !NOTES_DIR.test(parts[parts.length - 2])) return null;
   const base = parts[parts.length - 1];
-  const m = NOTES_EXT.test(base) ? /^v?(\d+(?:\.\d+){1,3})$/i.exec(base.replace(NOTES_EXT, "")) : null;
+  // `4.0.txt`, `10.0.0.rst`, numpy's `2.0.0-changelog.rst`, `v1.2.0-notes.md`, `changelog-1.2.0.md`.
+  const m = NOTES_EXT.test(base) ? /^(?:v|changelog[-_]|release[-_]?notes[-_]|release[-_])?v?(\d+(?:\.\d+){1,3})(?:[-_](?:changelog|changes|notes|release[-_]?notes))?$/i.exec(base.replace(NOTES_EXT, "")) : null;
   return m ? m[1] : null;
 }
 
@@ -532,7 +538,7 @@ export async function getArchiveDocs(net: UpgradeNet, index: RegistryIndex, vers
   let docs: ReadonlyMap<string, string>;
   // A Go module zip holds its files under `<module>@<version>/`; a zip sdist and every tar one directory deep.
   const zipRoot = index.ecosystem === "Go" ? `${index.name}@${version.version}/` : null;
-  const isDocFile = (rel: string) => isGuidePath(rel) || rel === ".cargo_vcs_info.json";
+  const isDocFile = (rel: string) => isGuidePath(rel) || rel === ".cargo_vcs_info.json" || isRootReadme(rel);
   // The changelog may live below a documentation folder (pymongo `doc/changelog.rst`, pytest
   // `doc/en/changelog.rst` behind a root stub) or be one notes file per release (Django
   // `docs/releases/4.0.txt`): read in a pass of their own, with room for many small files.
@@ -575,6 +581,11 @@ export async function getArchiveDocs(net: UpgradeNet, index: RegistryIndex, vers
     }
     if (kept + text.length > MAX_GUIDE_TEXT) continue;
     kept += text.length;
+    // A README is not a guide; its "Upgrading ..." sections are, each by itself (uuid's README; H3).
+    if (isRootReadme(rel)) {
+      for (const sec of upgradeSectionsOf(displayArchivePath(rel), text)) guides.push(sec);
+      continue;
+    }
     // The path is shown, so it is held to plain segments as a changelog path is (displayArchivePath).
     guides.push({ path: displayArchivePath(rel), text });
   }
@@ -602,7 +613,7 @@ export async function getArchiveDocs(net: UpgradeNet, index: RegistryIndex, vers
   const result: ChangelogResult = !file
     ? docOnly
       ? { found: false, file: displayArchivePath(docOnly), reason: `${displayArchivePath(docOnly)} has no version headings this parser recognises` }
-      : { found: false, reason: unseen ?? `the ${version.version} archive ships no changelog file` }
+      : { found: false, reason: unseen ?? `looked in the ${version.version} archive (its root, documentation folders and release-notes folders): no changelog file found` }
     : sections.length === 0
       ? {
           found: false,

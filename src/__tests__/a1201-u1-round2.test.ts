@@ -99,7 +99,7 @@ describe("a guide's sections naming what the project calls win over size limits"
   it("every telling section is shown, excerpts shortened to fit, and the heading list is complete", () => {
     const filler = Array.from({ length: 30 }, (_, i) => `## Topic ${i}\n\nThe ${"general ".repeat(60)}text ${i}.\n`).join("\n");
     const guide = `# Migration Guide 2.0\n\n${filler}\n## Connect\n\nThe \`context.Context\` parameter has been removed from \`mongo.Connect()\`.\n\n## Primitive Package\n\nThe \`bson/primitive\` package has been merged into the \`bson\` package.\n`;
-    const shaped = shapeGuides([{ origin: "archive", path: "docs/migration-2.0.md", text: guide }], { span: parseSpan("v1.9.0", "v2.10.0")!, symbols: [], projectNames: new Set(["Connect", "primitive."]), format: "concise" });
+    const shaped = shapeGuides([{ origin: "archive", path: "docs/migration-2.0.md", text: guide }], { span: parseSpan("v1.9.0", "v2.10.0")!, symbols: ["primitive"], projectNames: new Set(["Connect"]), format: "concise" });
     const headings = shaped[0].sections.map((s) => s.heading);
     expect(headings).toEqual(expect.arrayContaining(["Connect", "Primitive Package"]));
     expect(shaped[0].headings).toHaveLength(33);
@@ -136,9 +136,8 @@ describe("removed 'previously deprecated code': the deprecations announced befor
     const r = (await analyzeUpgradeImpact({ package: "zqwerk", ecosystem: "npm", from_version: "2.3.8", to_version: "3.0.0" }, { net: createUpgradeNet(null, w.fetch), projectRoot: root, installed: [], offline: false, github: "off" })) as Record<string, any>;
     expect(r.deprecations_removed.entries.map((e: { version: string; text: string }) => `${e.version}: ${e.text}`)).toEqual([
       "2.3.0: Deprecate the `zqwerk.urls` module: `url_quote` and the rest.",
-      "2.3.0: The `Response.charset` attribute is deprecated.",
     ]);
-    expect(r.deprecations_removed.note).toMatch(/^3\.0\.0 removes code deprecated earlier without naming it\. These deprecations were announced at or before 2\.3\.8/);
-    expect(r.summary).toMatch(/2 deprecations announced before 2\.3\.8 that your code uses are likely removed in 3\.0\.0, whose notes remove deprecated code without naming it/);
+    expect(r.deprecations_removed.note).toMatch(/^This tool's reading, not upstream's statement: 3\.0\.0 says "Remove previously deprecated code\."\. Listed are the deprecations announced at or before 2\.3\.8/);
+    expect(r.summary).toMatch(/1 deprecation announced before 2\.3\.8 names code your code imports from zqwerk, and a later entry says deprecated code was removed: see deprecations_removed/);
   });
 });

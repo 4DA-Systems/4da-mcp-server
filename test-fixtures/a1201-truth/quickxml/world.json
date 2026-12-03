@@ -1,0 +1,20 @@
+{
+  "id": "quickxml",
+  "ecosystem": "crates.io",
+  "package": "quick-xml",
+  "from": "0.23.1",
+  "to": "0.29.0",
+  "repo": {
+    "owner": "tafia",
+    "repo": "quick-xml",
+    "files": {
+      "Changelog.md": "quickxml-Changelog.md"
+    },
+    "releases": []
+  },
+  "project": {
+    "src/read.rs": "use quick_xml::Reader;\nfn r(s: &str) { let mut r = Reader::from_str(s); let x = Vec::new(); }\n"
+  },
+  "archive": {},
+  "trimmed": []
+}

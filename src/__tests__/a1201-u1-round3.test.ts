@@ -14,7 +14,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { analyzeUpgradeImpact, goModules, removesUnnamedDeprecations, type InstalledDep } from "../tools/upgrade-impact.js";
 import { createUpgradeNet, releaseNotesSections } from "../live/upgrade-sources.js";
 import { createGithubSession, resetGithubMemory, resetGithubShared } from "../live/github-client.js";
@@ -31,6 +31,7 @@ import { npmPackage, release, world } from "./helpers/a1201-world.js";
 const dirs: string[] = [];
 afterAll(() => dirs.forEach((d) => fs.rmSync(d, { recursive: true, force: true })));
 afterEach(() => {
+  vi.unstubAllGlobals();
   resetGithubMemory();
   resetGithubShared();
   resetReleasePages();
@@ -155,7 +156,7 @@ describe("6. notes that point elsewhere for the differences", () => {
     ] },
   ];
   it("finds the pointer, the anchor and the rewrite", () => {
-    expect(findNotesPointer(notes, "zq", "ztoml")).toEqual({ version: "2.0.0", path: "README.md", anchor: "migrating-from-v1" });
+    expect(findNotesPointer(notes, "zq", "ztoml")).toMatchObject({ version: "2.0.0", path: "README.md", anchor: "migrating-from-v1", quote: expect.stringMatching(/^The readme contains a \[list of differences\]/) });
     expect(saysRewrite(notes)).toBe(true);
     // A component rewritten is not the package rewritten (sentry 8.0.0-beta: "Rewrite ... to use OpenTelemetry").
     expect(saysRewrite([{ version: "8.0.0-beta.1", date: null, entries: [{ kind: "change", text: "feat(core): Rewrite the span exporter to use OpenTelemetry (#10000)" }] }])).toBe(false);
@@ -178,6 +179,11 @@ describe("6. notes that point elsewhere for the differences", () => {
     w.routes["https://proxy.golang.org/github.com/zq/ztoml/v2/@v/list"] = () => new Response("v2.0.0\nv2.1.0\n");
     for (const v of ["v2.0.0", "v2.1.0"]) w.routes[`https://proxy.golang.org/github.com/zq/ztoml/v2/@v/${v}.info`] = () => Response.json({ Version: v, Time: v === "v2.0.0" ? "2022-05-01T00:00:00Z" : "2022-08-01T00:00:00Z" });
     w.routes["https://proxy.golang.org/github.com/zq/ztoml/@v/list"] = () => new Response("v1.9.5\n");
+    // The module-path check (go-path.ts) fetches through the global fetch: served by this world too, so a
+    // made-up module never reaches the real proxy (round 4: round 3 sent it there; privacy rule).
+    w.routes["https://proxy.golang.org/github.com/zq/ztoml/v2/@latest"] = () => Response.json({ Version: "v2.1.0" });
+    w.routes["https://proxy.golang.org/github.com/zq/ztoml/v2/@v/v2.1.0.mod"] = () => new Response("module github.com/zq/ztoml/v2\n");
+    vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => w.fetch(String(input), init));
     w.routes["https://proxy.golang.org/github.com/zq/ztoml/@v/v1.9.5.info"] = () => Response.json({ Version: "v1.9.5", Time: "2021-04-01T00:00:00Z" });
     w.routes[api("zq/ztoml", "releases?per_page=100&page=1")] = () =>
       Response.json([release("v2.1.0", "2022-08-01", "- fix"), release("v2.0.0", "2022-05-01", notes[0].entries.map((e) => `- ${e.text}`).join("\n"))]);
@@ -188,7 +194,8 @@ describe("6. notes that point elsewhere for the differences", () => {
     )) as Record<string, any>;
     expect(r.error).toBeUndefined();
     expect(r.migration_guides?.[0]).toMatchObject({ path: "README.md#migrating-from-v1", ref: "v2.0.0" });
-    expect(r.notes_point_elsewhere).toMatch(/the 2\.0\.0 release notes point to README\.md#migrating-from-v1 for the list of differences, so the entries flagged here are not the full list \(the notes also say the package was rewritten\)/);
+    // Upstream's line quoted, this tool's reading said as such; no "not the full list" inference (fix round a1201, H3).
+    expect(r.notes_point_elsewhere).toMatch(/^the 2\.0\.0 release notes say: "The readme contains a \[list of differences\]\(https:\/\/github\.com\/zq\/ztoml\/tree\/v2#migrating-from-v1\) between v1 and v2[^"]*"; this tool read README\.md#migrating-from-v1 at v2\.0\.0 and shows it in migration_guides$/);
   });
 });
 

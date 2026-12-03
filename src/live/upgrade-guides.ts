@@ -22,7 +22,8 @@ import { isChangelogName } from "./changelog.js";
 // ---------------------------------------------------------------------------------------------
 
 const DOC_EXT = /\.(?:md|mdx|markdown|rst|txt|adoc)$/i;
-const GUIDE_WORD = /(?:migrat|upgrad|whats-?new|what-s-new|breaking[-_ ]?changes?)/i;
+// `whats_new.md` (fiber) as well as `whats-new.md`: the underscore form was never read (H3).
+const GUIDE_WORD = /(?:migrat|upgrad|whats[-_]?new|what-s-new|breaking[-_ ]?changes?)/i;
 /** Directories whose files are not the project's own guide: tests, fixtures, vendored code, translations. */
 const SKIP_SEGMENT = /^(?:node_modules|tests?|__tests__|fixtures?|vendor|third[-_]party|\.github|benchmarks?|i18n|locales?|translations?|site-packages)$/i;
 const LOCALE = /^(?:zh|ja|ko|fr|de|es|pt|ru|it|tr|pl|uk|vi|id|cn|tw|zh-cn|zh-tw|zh-hans|zh-hant|pt-br|es-es|fr-fr|ja-jp|ko-kr|ru-ru|de-de)$/i;
@@ -145,7 +146,7 @@ export function guideOrder(rel: string, span: UpgradeSpan): [number, number] {
   const crossed = versionLines(rel.replace(DOC_EXT, "")).filter((l) => lineRelation(l, span) === "crossed");
   const newest = crossed.reduce((n, l) => Math.max(n, l.major * 1000 + (l.minor ?? 0)), -1);
   const base = rel.split("/").pop() ?? rel;
-  const word = /migrat|upgrad/i.test(base) ? 0 : /breaking/i.test(base) ? 1 : /whats-?new|what-s-new/i.test(base) ? 2 : /migrat|upgrad/i.test(rel) ? 3 : 4;
+  const word = /migrat|upgrad/i.test(base) ? 0 : /breaking/i.test(base) ? 1 : /whats[-_]?new|what-s-new/i.test(base) ? 2 : /migrat|upgrad/i.test(rel) ? 3 : 4;
   return [-newest, word];
 }
 
@@ -294,3 +295,33 @@ export function parseGuideSections(path: string, text: string): DocSection[] {
   return /\.rst$/i.test(path) ? parseRstSections(text) : parseMarkdownSections(text);
 }
 
+
+/** A heading that opens upgrade advice inside a larger document: "Upgrading From uuid@3.x", "Migration guide". */
+const UPGRADE_HEADING = /^(?:upgrad\w*|migrat\w*)\b|\b(?:upgrading|migrating|migration guide|upgrade guide|upgrade notes|breaking changes)\b/i;
+
+/** GitHub's heading anchor: lower case, punctuation dropped, spaces as dashes. */
+function slugOf(heading: string): string {
+  return heading.toLowerCase().trim().replace(/[^\p{L}\p{N}\s_-]/gu, "").replace(/\s/g, "-");
+}
+
+/**
+ * The upgrade sections of a document that is not itself a guide (a README: uuid's "Upgrading From
+ * uuid@3.x", cron's "Upgrading to v3"), each with its sub-sections, as `<path>#<anchor>` documents.
+ * The document's other parts are not read as a guide (H3: "no migration or upgrade guide" was said of
+ * projects whose README holds one).
+ */
+export function upgradeSectionsOf(path: string, text: string): Array<{ path: string; text: string }> {
+  const all = parseGuideSections(path, text);
+  const out: Array<{ path: string; text: string }> = [];
+  for (let i = 0; i < all.length && out.length < 4; i++) {
+    const s = all[i];
+    if (!s.heading || s.level === 0 || !UPGRADE_HEADING.test(s.heading)) continue;
+    const parts = [s];
+    let j = i + 1;
+    for (; j < all.length && (all[j].level === 0 || all[j].level > s.level); j++) parts.push(all[j]);
+    const body = parts.map((x) => `${x.heading ? `${"#".repeat(Math.max(1, x.level))} ${x.heading}\n\n` : ""}${x.prose}`).join("\n\n");
+    if (body.replace(/\s+/g, "").length > s.heading.length + 40) out.push({ path: `${path}#${slugOf(s.heading)}`, text: body });
+    i = j - 1;
+  }
+  return out;
+}

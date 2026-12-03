@@ -195,7 +195,7 @@ describe("GitHub is cheap to read and cheap to fail", () => {
     for (let p = 1; p <= MAX_PAGES; p++) w.routes[api("zq/rel", `releases?per_page=100&page=${p}`)] = () => Response.json(Array.from({ length: 100 }, (_, i) => release(`rel_2_0_${p * 100 + i}`, "2024-01-01", "- x")));
     const r = await run(w, { package: "zqrel", ecosystem: "npm", from_version: "1.3.0", to_version: "2.0.5" });
     expect(w.api().filter((u) => u.includes("/releases?")).length).toBe(1);
-    expect(r.changelog_sources.find((s: { source: string }) => s.source === "GitHub releases").result).toMatch(/has no GitHub release for zqrel between 1\.3\.0 and 2\.0\.5$/);
+    expect(r.changelog_sources.find((s: { source: string }) => s.source === "GitHub releases").result).toMatch(/^read 100 releases of zq\/rel \(1 page, to the end of the list or back past this range\): none is tagged for zqrel between 1\.3\.0 and 2\.0\.5$/);
   });
 
   it("concise lists releases with no entry shown in one line each, not as empty sections; detailed keeps them", async () => {

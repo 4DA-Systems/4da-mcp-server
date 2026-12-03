@@ -67,7 +67,7 @@ export async function resolveRelated(args: {
       const stable = inRange.filter((v) => !isPrerelease(v.version, ecosystem));
       const span = parseSpan(semverish(r.from, ecosystem), semverish(r.to, ecosystem));
       const since = inRange.map((v) => v.published).filter((p): p is string => Boolean(p)).sort()[0] ?? null;
-      const resolved = await resolveChangelog({ net, index: r.index, target, from: r.from, to: r.to, firstInRange: stable[0]?.version ?? r.to, order, github: args.github, repository: r.repository, since, rangeVersions: stable.map((v) => v.version), span });
+      const resolved = await resolveChangelog({ net, index: r.index, target, from: r.from, to: r.to, firstInRange: stable[0]?.version ?? r.to, order, github: args.github, repository: r.repository, since, rangeVersions: stable.map((v) => v.version), publishedInRange: inRange.map((v) => v.version), span });
       return { r, resolved, span };
     }),
   );
@@ -79,7 +79,7 @@ export async function resolveRelated(args: {
  * notes are the package's own (the same GitHub releases, the same file: @vitest/spy and vitest
  * share vitest's releases) or who has no notes and no guide adds nothing, and is only named.
  */
-export function shapeRelated(found: ResolvedRelated, symbols: string[], projectNames: ReadonlySet<string>, main: { source?: string; url?: string; file?: string }): RelatedReport {
+export function shapeRelated(found: ResolvedRelated, symbols: string[], projectNames: ReadonlySet<string>, main: { source?: string; url?: string; file?: string; entryTexts?: ReadonlySet<string> }): RelatedReport {
   const { ecosystem, pkg, to } = found;
   const order = versionOrder(ecosystem);
   const related: Array<Record<string, unknown>> = [];
@@ -88,7 +88,11 @@ export function shapeRelated(found: ResolvedRelated, symbols: string[], projectN
   const empty: string[] = [];
   for (const { r, resolved, span } of found.items) {
     const c = resolved.changelog;
-    const same = c.found && c.source === main.source && (c.url ?? c.file) === (main.url ?? main.file) && c.source !== "archive";
+    // The same notes, by source or by text: a monorepo's one CHANGELOG read for @mui/system repeated
+    // Material UI's entries "under its name" (H3). Most of its in-range entries already in the main answer = the same notes.
+    const texts = resolved.range.sections.flatMap((s) => s.entries.map((e) => e.text));
+    const overlap = main.entryTexts && texts.length > 0 ? texts.filter((x) => main.entryTexts!.has(x)).length / texts.length : 0;
+    const same = (c.found && c.source === main.source && (c.url ?? c.file) === (main.url ?? main.file) && c.source !== "archive") || overlap >= 0.6;
     if (same) {
       shared.push(r.index.name);
       continue;
@@ -97,7 +101,7 @@ export function shapeRelated(found: ResolvedRelated, symbols: string[], projectN
       empty.push(`${r.index.name} ${r.from} -> ${r.to}`);
       continue;
     }
-    const starts = span ? crossedMajorStarts(span, r.to) : [];
+    const starts = span ? crossedMajorStarts(span, r.to, r.index.versions.filter((v) => (order(v.version, r.from) ?? 0) > 0 && (order(v.version, r.to) ?? 1) <= 0).map((v) => v.version)) : [];
     const majorStart = (v: string) => starts.some((x) => order(v, x) === 0 || order(v.replace(/^(v?\d+(?:\.\d+)*).*$/, "$1"), x) === 0);
     const shaped = shapeChangelog(resolved.range.sections, symbols, "concise", [], {
       majorStart,
@@ -110,13 +114,13 @@ export function shapeRelated(found: ResolvedRelated, symbols: string[], projectN
     clauses.push(
       counted
         ? `also ${r.name} ${r.from} -> ${r.to} (same repository, required by ${pkg} ${to}): ${shaped.breaking} entr${shaped.breaking === 1 ? "y" : "ies"} flagged breaking${shaped.touching > 0 ? ` (${shaped.touching} touch your code: ${shaped.touchingSymbols.slice(0, 4).join(", ")})` : ""}, in related_packages`
-        : `also ${r.name} ${r.from} -> ${r.to} (same repository, required by ${pkg} ${to}): no changelog found for it either, see related_packages`,
+        : `also ${r.name} ${r.from} -> ${r.to} (same repository, required by ${pkg} ${to}): no changelog found for it where this tool looked, see related_packages`,
     );
     related.push({
       package: r.index.name,
       from_version: r.from,
       to_version: r.to,
-      reason: `${pkg} ${to} requires ${r.name} ${quoteThirdParty(r.spec, 40)}, published from the same repository (${r.repository}); this project has ${r.name} ${r.from} installed, so the upgrade moves it across a major too, and the changes are written under its name.`,
+      reason: `${pkg} ${to} requires ${r.name} ${quoteThirdParty(r.spec, 40)}, published from the same repository (${r.repository}); this project has ${r.name} ${r.from} installed, so the upgrade moves it across a major too. Shown are the notes found for ${r.name} itself.`,
       changelog: resolved.changelog.found
         ? {
             found: true,
@@ -135,7 +139,7 @@ export function shapeRelated(found: ResolvedRelated, symbols: string[], projectN
   }
   const notes: string[] = [];
   if (shared.length > 0) notes.push(`${shared.join(", ")} ${shared.length === 1 ? "comes" : "come"} from the same repository and ${shared.length === 1 ? "crosses" : "cross"} a major too, with the same release notes as ${pkg} (shown above)`);
-  if (empty.length > 0) notes.push(`${empty.join(", ")}: from the same repository and across a major too, but no changelog or guide of ${empty.length === 1 ? "its" : "their"} own was found`);
+  if (empty.length > 0) notes.push(`${empty.join(", ")}: from the same repository and across a major too, and no changelog or guide for ${empty.length === 1 ? "it" : "them"} was found where this tool looked`);
   const { leftOut, unchecked } = found.search;
   if (leftOut.length > 0) notes.push(`${leftOut.length} more same-repository ${leftOut.length === 1 ? "package crosses" : "packages cross"} a major and ${leftOut.length === 1 ? "is" : "are"} not shown (at most ${MAX_RELATED}): ${leftOut.join(", ")}; call upgrade_impact for each`);
   if (unchecked > 0) notes.push(`${unchecked} more dependenc${unchecked === 1 ? "y crosses" : "ies cross"} a major for this project, but whether ${unchecked === 1 ? "it comes" : "they come"} from the same repository was not looked up`);

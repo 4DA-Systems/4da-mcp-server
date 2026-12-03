@@ -1,0 +1,21 @@
+{
+  "id": "openai",
+  "ecosystem": "PyPI",
+  "package": "openai",
+  "from": "0.28.1",
+  "to": "1.3.5",
+  "repo": {
+    "owner": "openai",
+    "repo": "openai-python",
+    "files": {
+      "CHANGELOG.md": "openai-CHANGELOG.md",
+      "README.md": "openai-README.md"
+    },
+    "releases": []
+  },
+  "project": {
+    "bot.py": "import openai\n\nopenai.ChatCompletion.create(model='x', messages=[])\n"
+  },
+  "archive": {},
+  "trimmed": []
+}

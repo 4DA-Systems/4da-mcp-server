@@ -1,0 +1,20 @@
+{
+  "id": "lru-cache",
+  "ecosystem": "npm",
+  "package": "lru-cache",
+  "from": "7.17.0",
+  "to": "11.5.2",
+  "archive": {},
+  "repo": {
+    "owner": "isaacs",
+    "repo": "node-lru-cache",
+    "files": {
+      "CHANGELOG.md": "lru-cache-CHANGELOG.md"
+    },
+    "releases": []
+  },
+  "project": {
+    "src/cache.js": "const LRU = require('lru-cache');\nmodule.exports = new LRU({ max: 10 });\n"
+  },
+  "trimmed": []
+}

@@ -360,7 +360,7 @@ describe("GitHub release-notes fallback", () => {
     const f = recorded(cobraRoutes("absent"));
     const r = (await run(cobra, f, { github: "off" })) as Record<string, any>;
     expect(r.changelog).toMatchObject({ found: false });
-    expect(r.changelog.reason).toMatch(/ships no changelog file/);
+    expect(r.changelog.reason).toMatch(/^looked in the v1\.10\.2 archive \(its root, documentation folders and release-notes folders\): no changelog file found$/);
     expect(r.breaking_changes_count).toBeNull();
     expect(r.github_fallback).toEqual({
       enabled: false,

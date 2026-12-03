@@ -314,7 +314,7 @@ describe("analyzeUpgradeImpact", () => {
     expect(r.advisories_remaining).toEqual(["GHSA-both"]);
     expect(r.release_notes_url).toBe("https://github.com/acme/demo-lib/releases");
     expect(r.summary).toBe(
-      "demo-lib 1.0.0 -> 2.0.0: 1 major version, 3 releases, 3 entries flagged breaking (2 touch your code: Widget, parseConfig), 1 advisory fixed.",
+      "demo-lib 1.0.0 -> 2.0.0: 1 major version, 3 releases, 3 entries flagged breaking (2 touch your code: Widget, parseConfig); changes the notes do not describe (written as prose this tool does not flag, or made only in code) are not detected, 1 advisory fixed.",
     );
   });
 
@@ -358,9 +358,9 @@ describe("analyzeUpgradeImpact", () => {
 
   it("reports a missing changelog honestly and still gives release_notes_url", async () => {
     const r = await run({ package: "demo-lib" }, fakeNpm({ changelog: false }));
-    expect(r.changelog).toEqual({ found: false, reason: "the 2.0.0 archive ships no changelog file" });
+    expect(r.changelog).toEqual({ found: false, reason: "looked in the 2.0.0 archive (its root, documentation folders and release-notes folders): no changelog file found" });
     expect(r.release_notes_url).toBe("https://github.com/acme/demo-lib/releases");
-    expect(r.summary).toMatch(/no changelog in the package archive/);
+    expect(r.summary).toMatch(/no changelog found in the package archive/);
     // Unknown, not zero: an eval agent read "0 breaking changes" as "nothing breaks".
     expect(r.breaking_changes_count).toBeNull();
     expect(r.deprecations_count).toBeNull();

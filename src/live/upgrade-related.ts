@@ -317,7 +317,8 @@ export async function findLeftBehind(args: {
       const r = parseGithubRepo(index?.repository ?? null);
       if (!index || !r || r.owner.toLowerCase() !== home.owner.toLowerCase() || r.repo.toLowerCase() !== home.repo.toLowerCase()) return;
       const stable = index.versions.filter((v) => !v.yanked && !isPrerelease(v.version, ecosystem));
-      if (stable.length === 0 || stable.some((v) => lineOf(v.version, ecosystem) === line)) return;
+      // Any published version on the line counts, pre-releases included (@mui/lab has 9.0.0 alphas and betas; H3).
+      if (stable.length === 0 || index.versions.some((v) => lineOf(v.version, ecosystem) === line)) return;
       const newest = stable.reduce((a, b) => ((order(b.version, a.version) ?? 0) > 0 ? b : a)).version;
       // Only a package left on an older line: one already past the target's line is not left behind.
       if ((order(newest, to) ?? 1) >= 0) return;

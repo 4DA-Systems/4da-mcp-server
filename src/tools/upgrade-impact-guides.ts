@@ -12,6 +12,7 @@ import { classifyEntry } from "../live/changelog-classify.js";
 import { guideOrder, guideRank, lineRelation, parseGuideSections, textRelation, versionLines, type DocSection, type UpgradeSpan } from "../live/upgrade-guides.js";
 import { sanitizeThirdParty } from "../untrusted-text.js";
 import { matchSymbols } from "./upgrade-impact-callsites.js";
+import { distinctiveName } from "./upgrade-impact-report.js";
 
 export interface GuideDoc {
   origin: "archive" | "repository";
@@ -86,6 +87,24 @@ export function codeNames(heading: string, prose: string): string[] {
 }
 
 /**
+ * Names written as a member or a call in code formatting: `.errors`, `decode()`, `Response.charset`,
+ * `Spanned::start`: such a span is code whatever the word, unlike `props` or `title` alone.
+ */
+export function memberShapedNames(text: string, imported: ReadonlySet<string> = new Set()): string[] {
+  const out = new Set<string>();
+  for (const m of text.matchAll(/`+([^`\n]{1,80})`+/g)) {
+    const span = m[1].trim();
+    const call = /^(?:[A-Za-z_][\w]*(?:\.|::))*([A-Za-z_]\w{2,40})\(\s*\)$/.exec(span);
+    const lead = /^\.([A-Za-z_]\w{2,40})$/.exec(span);
+    // `Type.member` counts when the type is one the project imports from this package, or the member is distinctive.
+    const qual = /^([A-Za-z_][\w]*)(?:\.|::)([A-Za-z_]\w{2,40})$/.exec(span);
+    const name = call?.[1] ?? lead?.[1] ?? (qual && (imported.has(qual[1]) || distinctiveName(qual[2])) ? qual[2] : undefined);
+    if (name && !COMMON_NAMES.has(name.toLowerCase())) out.add(name);
+  }
+  return [...out];
+}
+
+/**
  * Member and function names used in source text: `.name` and `name(`. Read from the files that
  * import the package, so a guide section saying "`.errors` was removed" ranks first in a project
  * that reads `.errors`.
@@ -94,12 +113,6 @@ export function namesUsedIn(source: string, into: Set<string>, cap = 20_000): vo
   for (const m of source.matchAll(/(?:\.|\b)([A-Za-z_]\w{3,40})\s*\(|\.([A-Za-z_]\w{3,40})\b/g)) {
     if (into.size >= cap) return;
     into.add(m[1] ?? m[2]);
-  }
-  // A package qualifier the code reads names from (Go `primitive.ObjectID`): kept as "primitive.", matched
-  // only against guide headings ("Primitive Package"), since the package's own name is in every section.
-  for (const m of source.matchAll(/(?<![\w.])([a-z][a-z0-9_]{3,40})\.[A-Za-z_]/g)) {
-    if (into.size >= cap) return;
-    into.add(`${m[1]}.`);
   }
 }
 
@@ -262,18 +275,14 @@ function shapeOne(doc: GuideDoc, rank: 1 | 2 | 3, ctx: GuideContext, charBudget:
   const scoped = bodies.some((s) => scopeOf.get(s) === "crossed") && all.some((s) => scopeOf.get(s) === "other");
   // A symbol named in most sections (BaseModel in pydantic's guide) says little about any one of them.
   const spread = new Map<string, number>();
-  // The package's own name (`pydantic.`, Go `mongo.` of mongo-driver) heads most sections and tells nothing.
-  const own = (ctx.pkg ?? "").toLowerCase();
-  const qualifiers = [...ctx.projectNames].filter((n) => n.endsWith(".")).map((n) => n.slice(0, -1)).filter((q) => !own.includes(q.toLowerCase()));
   const matchedOf = bodies.map((s) => {
     const text = `${s.heading}\n${s.prose}`;
     const symbols = matchSymbols(text, ctx.symbols);
-    const names = codeNames(s.heading, s.prose).filter((n) => ctx.projectNames.has(n));
+    // A called member counts only when written as code and distinctive: MUI's guide matched `props`, `title`, `content` (H3).
+    const names = [...new Set([...codeNames(s.heading, s.prose).filter((n) => ctx.projectNames.has(n) && distinctiveName(n)), ...memberShapedNames(`${s.heading}\n${s.prose}`, new Set(ctx.symbols)).filter((n) => ctx.projectNames.has(n))])];
     const m = [...new Set([...symbols, ...names])];
     for (const x of m) spread.set(x, (spread.get(x) ?? 0) + 1);
-    const headingQualifiers = qualifiers.filter((q) => new RegExp(`(?<![\\w])${q}(?![\\w])`, "i").test(s.heading));
-    for (const q of headingQualifiers) spread.set(q, (spread.get(q) ?? 0) + 1);
-    return { symbols, names: [...names, ...headingQualifiers], headingNames: [...codeNames(s.heading, "").filter((n) => ctx.projectNames.has(n)), ...headingQualifiers] };
+    return { symbols, names, headingNames: codeNames(s.heading, "").filter((n) => ctx.projectNames.has(n) && distinctiveName(n)) };
   });
   const weight = (x: string) => {
     const share = (spread.get(x) ?? 0) / Math.max(1, bodies.length);
