@@ -26,7 +26,12 @@ const lengthen = (s: string) => (s.startsWith("eyJ") ? s : `${s}Q9wE7rT5yU3iO1pA
 function ordinaryTexts(): string[] {
   const words = new Set<string>();
   const walk = (d: string): string[] => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.name === "fixtures" ? [] : e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]));
-  for (const f of walk(path.join(__dirname, ".."))) if (f.endsWith(".ts")) for (const m of fs.readFileSync(f, "utf8").toLowerCase().matchAll(/[a-z]{2,}/g)) words.add(m[0]);
+  // A word that is itself the literal start of a credential shape ("glpat", harvested from the source
+  // that defines the shapes) is not an ordinary word: paired with any 20-letter word it is that shape.
+  // Which word it meets depends on how many words the source holds, so one added word elsewhere in
+  // src/ turned this test red on Linux ("glpat-withuvworkspacelocks", 2026-12-01).
+  const shapeStarts = new Set(ALTS.map((a) => /^(?:\\b)?([A-Za-z]{2,})/.exec(a)?.[1].toLowerCase()).filter((s): s is string => Boolean(s)));
+  for (const f of walk(path.join(__dirname, ".."))) if (f.endsWith(".ts")) for (const m of fs.readFileSync(f, "utf8").toLowerCase().matchAll(/[a-z]{2,}/g)) if (!shapeStarts.has(m[0])) words.add(m[0]);
   const C = "bcdfghjklmnprstvwxyz";
   const V = "aeiou";
   let seed = 7;

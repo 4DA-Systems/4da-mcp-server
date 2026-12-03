@@ -45,8 +45,10 @@ export interface ReportSection {
   version: string;
   date: string | null;
   entries: ReportEntry[];
-  /** Concise mode only: how many plain `change` entries were left out. */
+  /** How many plain `change` entries of this release were left out (the concise per-release trim, and the answer's entry cap). */
   omitted_changes?: number;
+  /** How many breaking, security or deprecation entries of this release the answer's entry cap left out. */
+  omitted_flagged?: number;
 }
 
 export interface ShapedChangelog {
@@ -71,6 +73,14 @@ const DETAILED_ENTRY_CAP = 400;
  */
 const CONCISE_ENTRY_CAP = 150;
 const KIND_ORDER: Record<EntryKind, number> = { breaking: 0, security: 1, deprecation: 2, change: 3 };
+/**
+ * What the entry cap keeps first: an entry that names something this project uses, then breaking,
+ * security and deprecation entries, then plain changes. The cap used to fill release by release,
+ * newest first, so on a major followed by many releases it was the X.0.0 section, the one holding
+ * the breaking list, that came back empty (pgx v4 -> v5.10.0: "28 entries flagged breaking
+ * (2 touch your code)" in the summary, 2 of them and neither touching entry in the answer).
+ */
+const capRank = (e: ReportEntry): number => (e.touches_your_code ? 0 : 1 + KIND_ORDER[e.kind]);
 
 /** Flag, order and trim changelog sections. Counts always cover every entry, trimmed or not. */
 export function shapeChangelog(
@@ -84,8 +94,7 @@ export function shapeChangelog(
     sections: [], breaking: 0, deprecations: 0, security: 0, touching: 0, touchingSymbols: [],
   };
   const touched = new Set<string>();
-  let emitted = 0;
-  let dropped = 0;
+  const staged: Array<{ shaped: ReportSection; kept: ReportEntry[] }> = [];
   // A release's notes often repeat its prereleases' (axum 0.8.0 repeats the
   // 0.8.0-alpha/rc entries): read once, in the newest section, and counted
   // once. Measured 2026-10-02 in an agent eval: axum 0.7.9 -> 0.8.4 reported
@@ -167,22 +176,49 @@ export function shapeChangelog(
         shaped.omitted_changes = others.length - keptOthers.length;
       }
     }
-    const room = Math.max(0, (format === "concise" ? CONCISE_ENTRY_CAP : DETAILED_ENTRY_CAP) - emitted);
-    if (kept.length > room) {
-      dropped += kept.length - room;
-      kept = kept.slice(0, room);
-    }
-    emitted += kept.length;
-    shaped.entries = kept;
+    staged.push({ shaped, kept });
     out.sections.push(shaped);
   }
 
+  // The entry cap, over the whole answer: by capRank, and within a rank from the newest release back.
+  const cap = format === "concise" ? CONCISE_ENTRY_CAP : DETAILED_ENTRY_CAP;
+  const total = staged.reduce((n, s) => n + s.kept.length, 0);
+  let droppedFlagged = 0;
+  let droppedPlain = 0;
+  if (total <= cap) {
+    for (const s of staged) s.shaped.entries = s.kept;
+  } else {
+    const chosen = new Set<ReportEntry>();
+    for (let rank = 0; rank <= 1 + KIND_ORDER.change && chosen.size < cap; rank++) {
+      for (const s of staged) {
+        for (const e of s.kept) {
+          if (chosen.size >= cap) break;
+          if (capRank(e) === rank) chosen.add(e);
+        }
+      }
+    }
+    for (const s of staged) {
+      s.shaped.entries = s.kept.filter((e) => chosen.has(e));
+      const left = s.kept.filter((e) => !chosen.has(e));
+      const plain = left.filter((e) => e.kind === "change").length;
+      if (plain > 0) s.shaped.omitted_changes = (s.shaped.omitted_changes ?? 0) + plain;
+      if (left.length > plain) s.shaped.omitted_flagged = left.length - plain;
+      droppedPlain += plain;
+      droppedFlagged += left.length - plain;
+    }
+  }
+
   out.touchingSymbols = [...touched].sort();
-  if (dropped > 0) {
+  if (droppedFlagged + droppedPlain > 0) {
+    const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+    const what =
+      droppedFlagged === 0
+        ? `every breaking, security and deprecation entry is shown, and ${count(droppedPlain, "plain change was", "plain changes were")} left out`
+        : `${count(droppedFlagged, "breaking, security or deprecation entry", "breaking, security or deprecation entries")}${droppedPlain > 0 ? ` and ${count(droppedPlain, "plain change", "plain changes")}` : ""} ${droppedFlagged + droppedPlain === 1 ? "was" : "were"} left out`;
     out.truncated =
       format === "concise"
-        ? `concise output is capped at ${CONCISE_ENTRY_CAP} entries; ${dropped} later entries were left out (counts still include them; ask for a narrower version range to read them)`
-        : `detailed output is capped at ${DETAILED_ENTRY_CAP} entries; ${dropped} later entries were left out (counts still include them)`;
+        ? `concise output is capped at ${CONCISE_ENTRY_CAP} entries; ${what}, from the oldest releases first (counts still include them; each release says how many under omitted_changes and omitted_flagged; ask for response_format "detailed" or a narrower version range to read them)`
+        : `detailed output is capped at ${DETAILED_ENTRY_CAP} entries; ${what}, from the oldest releases first (counts still include them; each release says how many under omitted_changes and omitted_flagged; ask for a narrower version range to read them)`;
   }
   return out;
 }
