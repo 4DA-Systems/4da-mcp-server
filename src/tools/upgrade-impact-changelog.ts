@@ -28,12 +28,15 @@ import { pushAll } from "../array-utils.js";
 import { selectRange, type ChangelogSection, type VersionOrder } from "../live/changelog.js";
 import { githubSpendText, raiseLimitText, type GithubSession } from "../live/github-client.js";
 import { GITHUB_CHANGELOG_ENV, getGithubChangelog, parseGithubRepo } from "../live/github-releases.js";
-import { defaultBranchNote, listRepository, locateRelease, repositoryChangelog, repositoryGuides, type RepoWhere } from "../live/github-repo.js";
+import { defaultBranchNote, listRepository, locateRelease, repositoryChangelog, repositoryGuides, repositoryReleaseNotes, type RepoWhere } from "../live/github-repo.js";
 import { guideRank, type UpgradeSpan } from "../live/upgrade-guides.js";
 import { getArchiveDocs, isPrerelease, type ChangelogResult, type PublishedVersion, type RegistryIndex, type UpgradeNet } from "../live/upgrade-sources.js";
 import type { GuideDoc } from "./upgrade-impact-guides.js";
+import { findNotesPointer, pointedSection, readPointed, saysRewrite } from "../live/notes-pointer.js";
 
 export interface ResolvedChangelog {
+  /** Said when the crossed major's notes point to another document for the differences, or say the package was rewritten. */
+  pointsElsewhere?: string;
   changelog: ChangelogResult;
   range: { sections: ChangelogSection[]; coversRange: boolean };
   /** Present when GitHub was asked, or would have been asked had FOURDA_GITHUB_CHANGELOG allowed it. */
@@ -49,10 +52,10 @@ export interface ResolvedChangelog {
 }
 
 export interface SourceRecord {
-  source: "archive" | "archive guides" | "repository file" | "repository guides" | "repository" | "GitHub releases";
+  source: "archive" | "archive guides" | "repository file" | "repository guides" | "repository" | "GitHub releases" | "linked document" | "repository release notes";
   where: string;
   /** covers / part / none: what a changelog source gave; found: guides; unread: it could not be read. */
-  status: "covers" | "part" | "none" | "found" | "unread";
+  status: "covers" | "part" | "none" | "found" | "unread" | "cut";
   result: string;
 }
 
@@ -78,16 +81,21 @@ export interface ChangelogRequest {
   facts?: () => Promise<{ sha: string | null; dir: string | null } | null>;
   /** The earliest registry publish time of a version in (from, to]: where reading releases may stop. */
   since?: string | null;
+  /** Registry versions in (from, to], oldest first: GitHub releases read by tag past the page cap. */
+  rangeVersions?: string[];
   /** The upgrade's span when it crosses a major (guides and pre-release notes are looked for); null otherwise. */
   span: UpgradeSpan | null;
 }
 
-function rangeOf(result: ChangelogResult, req: ChangelogRequest) {
-  return result.found && result.sections ? selectRange(result.sections, req.from, req.to, req.firstInRange, req.order) : { sections: [], coversRange: false };
+function rangeOf(result: ChangelogResult & { pagesCapped?: boolean }, req: ChangelogRequest) {
+  if (!result.found || !result.sections) return { sections: [], coversRange: false };
+  const r = selectRange(result.sections, req.from, req.to, req.firstInRange, req.order);
+  // Releases read by tag past the page cap are some of the range, never all of it (openai: 6 of 16).
+  return result.pagesCapped ? { ...r, coversRange: false } : r;
 }
 
 function statusOf(result: ChangelogResult, range: { sections: ChangelogSection[]; coversRange: boolean }): SourceRecord["status"] {
-  return !result.found ? (/could not be read|could not be reached|rate limit|ran out/i.test(result.reason ?? "") ? "unread" : "none") : range.coversRange ? "covers" : range.sections.length > 0 ? "part" : "none";
+  return !result.found ? (/not read past page/i.test(result.reason ?? "") ? "cut" : /could not be read|could not be reached|rate limit|ran out/i.test(result.reason ?? "") ? "unread" : "none") : range.coversRange ? "covers" : range.sections.length > 0 ? "part" : "none";
 }
 
 function describe(result: ChangelogResult, range: { sections: ChangelogSection[]; coversRange: boolean }): string {
@@ -181,7 +189,7 @@ export async function resolveChangelog(req: ChangelogRequest): Promise<ResolvedC
       else {
         const found = where;
         const [file, repoGuides] = await Promise.all([
-          needFile ? repositoryChangelog(s, repo, found, listing).catch((err: Error) => ({ found: false, reason: err.message }) as ChangelogResult) : Promise.resolve(null),
+          needFile ? repositoryChangelog(s, repo, found, listing, { from: req.from, to: req.to, order: req.order, ecosystem: req.index.ecosystem }).catch((err: Error) => ({ found: false, reason: err.message }) as ChangelogResult) : Promise.resolve(null),
           needGuides && span ? repositoryGuides(s, repo, found, listing, span).catch((err: Error) => {
             sources.push({ source: "repository guides", where: `${repoName} at ${at}`, status: "unread", result: `could not be read: ${err.message}` });
             return [];
@@ -195,6 +203,30 @@ export async function resolveChangelog(req: ChangelogRequest): Promise<ResolvedC
             chosen = found.kind === "default-branch" ? { ...file, incomplete: [file.incomplete, defaultBranchNote(req.to)].filter(Boolean).join("; ") } : file;
             range = fileRange;
             used.push("repository changelog file");
+          }
+        }
+        // One notes file per release beside the changelog (Pillow `docs/releasenotes/10.0.0.rst`, where
+        // CHANGES.rst only says "Remove deprecations for Pillow 10.0.0"): the crossed majors' first
+        // releases are read from them and their entries added to those releases.
+        if (span && starts.length > 0 && !(chosen.file ?? "").includes("one notes file per release")) {
+          const notes = await repositoryReleaseNotes(s, repo, found, listing, { from: req.from, to: req.to, order: req.order, ecosystem: req.index.ecosystem }, (v) => starts.some((x) => belongsTo(v, x, req.order))).catch(() => null);
+          if (notes?.found && notes.sections && notes.sections.length > 0) {
+            const merged = range.sections.map((sec) => ({ ...sec, entries: [...sec.entries] }));
+            let added = 0;
+            for (const n of notes.sections) {
+              const same = merged.find((sec) => req.order(sec.version, n.version) === 0);
+              const fresh = n.entries.filter((e) => !same?.entries.some((x) => x.text === e.text));
+              if (fresh.length === 0) continue;
+              added += fresh.length;
+              if (same) pushAll(same.entries, fresh);
+              else merged.push({ ...n, entries: fresh });
+            }
+            if (added > 0) {
+              merged.sort((a, b) => req.order(b.version, a.version) ?? 0);
+              range = { sections: merged, coversRange: range.coversRange };
+              used.push(`release-notes files in ${notes.path ?? "the repository"}`);
+            }
+            sources.push({ source: "repository release notes", where: `${repoName} at ${at}`, status: "found", result: `${notes.file}: ${notes.sections.map((x) => x.version).join(", ")} read${added > 0 ? `, ${added} entries added to those releases` : ", nothing beyond the changelog"}` });
           }
         }
         if (needGuides) {
@@ -220,6 +252,7 @@ export async function resolveChangelog(req: ChangelogRequest): Promise<ResolvedC
       tagPrefix: req.tagPrefix ?? null,
       order: req.order,
       since: req.since ?? null,
+      ...(req.rangeVersions ? { rangeVersions: req.rangeVersions } : {}),
     });
     const ghRange = rangeOf(gh, req);
     sources.push({ source: "GitHub releases", where: gh.url ?? (repo ? `https://github.com/${repo.owner}/${repo.repo}/releases` : "GitHub"), status: statusOf(gh, ghRange), result: `${describe(gh, ghRange)}${gh.incomplete ? ` (${gh.incomplete})` : ""}` });
@@ -243,6 +276,34 @@ export async function resolveChangelog(req: ChangelogRequest): Promise<ResolvedC
     sources.push({ source: "repository", where: req.repository ?? "(none)", status: "none", result: "the package names no GitHub repository, so neither its changelog file, its guides nor its release notes could be read" });
   }
 
+  // The crossed major's notes point to a document for the list of differences (go-toml 2.0.0: the README),
+  // or say the package was rewritten: the pointed section is read as a guide, and the entries are not the full list.
+  let pointsElsewhere: string | undefined;
+  if (span && repo && range.sections.length > 0) {
+    const majorNotes = range.sections.filter((sec) => starts.some((x) => belongsTo(sec.version, x, req.order)));
+    const pointer = findNotesPointer(majorNotes, repo.owner, repo.repo);
+    const rewrite = saysRewrite(majorNotes);
+    if (pointer) {
+      try {
+        const read = await readPointed(s, repo.owner, repo.repo, pointer, req.tagPrefix ?? null);
+        const section = read ? pointedSection(pointer.path, read.text, pointer.anchor) : null;
+        const shown = `${pointer.path}${pointer.anchor ? `#${pointer.anchor}` : ""}`;
+        if (read && section) {
+          guides.unshift({ origin: "repository", path: shown, text: section, url: `https://github.com/${repo.owner}/${repo.repo}/blob/${read.ref}/${pointer.path}${pointer.anchor ? `#${pointer.anchor}` : ""}`, ref: read.ref, refNote: `linked from the ${pointer.version} release notes`, pointed: true });
+          sources.push({ source: "linked document", where: `github.com/${repo.owner}/${repo.repo} at ${read.ref}`, status: "found", result: `${shown}: the ${pointer.version} release notes point to it for the differences` });
+          used.push(`${shown}, linked from the release notes`);
+        } else {
+          sources.push({ source: "linked document", where: `github.com/${repo.owner}/${repo.repo}`, status: "none", result: `the ${pointer.version} release notes point to ${shown} for the differences; ${read ? "that section was not found in it" : "it could not be read at the release's tag"}` });
+        }
+        pointsElsewhere = `the ${pointer.version} release notes point to ${shown} for the list of differences, so the entries flagged here are not the full list${rewrite ? " (the notes also say the package was rewritten)" : ""}`;
+      } catch (err) {
+        sources.push({ source: "linked document", where: `github.com/${repo.owner}/${repo.repo}`, status: "unread", result: `could not be read: ${(err as Error).message}` });
+      }
+    } else if (rewrite) {
+      pointsElsewhere = `the notes of ${majorNotes.find((sec) => saysRewrite([sec]))?.version ?? "the new major"} say the package was rewritten, so the entries flagged here are unlikely to be the full list of changes`;
+    }
+  }
+
   const block: Record<string, unknown> = {
     enabled: true,
     mode: s.mode === "token" ? "token (GITHUB_TOKEN sent when set)" : "anonymous (no credentials sent)",
@@ -255,7 +316,7 @@ export async function resolveChangelog(req: ChangelogRequest): Promise<ResolvedC
     ...(!repo && links.length === 0 ? { note: "The package names no GitHub repository; see release_notes_url." } : {}),
   };
   if (s.unavailable && s.mode === "anonymous" && !/raise the limit/.test(s.unavailable)) block.how_to_raise = raiseLimitText(s.mode);
-  return { changelog: chosen, range, guides, sources, supplemented, github_fallback: block, ...prerelease(range, starts, req) };
+  return { changelog: chosen, range, guides, sources, supplemented, github_fallback: block, ...prerelease(range, starts, req), ...(pointsElsewhere ? { pointsElsewhere } : {}) };
 }
 
 /** The note for crossed majors whose X.0.0 has no notes of its own, saying what stands in for them. */

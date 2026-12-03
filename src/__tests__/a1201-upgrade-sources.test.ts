@@ -96,7 +96,7 @@ describe("release pages are read to a date bound that holds for interleaved rele
     }
     const r = await run(w, { package: "zqzod", ecosystem: "npm", from_version: "3.25.76", to_version: "4.1.0" });
     expect(w.api().filter((u) => u.includes("/releases?")).length).toBe(MAX_PAGES);
-    expect(r.changelog.incomplete).toMatch(new RegExp(`read to ${MAX_PAGES} pages of 100, which ended before the oldest release of this range`));
+    expect(r.changelog.incomplete).toMatch(new RegExp(`release pages not read past page ${MAX_PAGES} \\(100 per page\\), which stopped before the oldest release of this range`));
   });
 });
 

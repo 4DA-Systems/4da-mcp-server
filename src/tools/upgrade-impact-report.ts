@@ -72,6 +72,11 @@ export interface ShapeOptions {
   calledNames?: ReadonlySet<string>;
 }
 
+/** A member name specific enough to identify a call: it has an underscore or an inner capital, or is long. */
+export function distinctiveName(n: string): boolean {
+  return /[a-z0-9]_[a-z0-9]/i.test(n) || /[a-z][A-Z]/.test(n) || n.length >= 8;
+}
+
 /**
  * The member an entry names in code formatting: the last part of a dotted name (``HttpRequest.is_ajax()``
  * gives is_ajax; ``django.db.models.Foo`` gives Foo, never the qualifiers `django` or `models`).
@@ -176,7 +181,9 @@ export function shapeChangelog(
       if (e.kind === "breaking" || e.kind === "deprecation") {
         // The nested points name the affected functions (date-fns 3.0) as often as the entry does.
         const text = [e.text, ...(e.details ?? [])].join(" ");
-        const called = opts.calledNames ? codeFormattedNames(text).filter((n) => opts.calledNames!.has(n)) : [];
+        // Only a distinctive name: `is_ajax`, `getServerSideProps`, `ugettext_lazy`; a bare common word
+        // (toml's `Spanned::start`, against a project calling some other `.start()`) says nothing.
+        const called = opts.calledNames ? codeFormattedNames(text).filter((n) => opts.calledNames!.has(n) && distinctiveName(n)) : [];
         const matched = [...new Set([...matchSymbols(text, symbols), ...called])];
         const matchedFeatures = matchFeatures(text, features);
         if (matched.length > 0) entry.matched_symbols = matched;
@@ -415,7 +422,7 @@ export function summarize(input: SummaryInput): string {
   if (input.changelog === "missing" || input.changelog === "no_entries") {
     // Said of the places actually read, and never as "nothing in the archive" beside a guide found there.
     const why = input.searched
-      ? `no changelog for these releases was found (${input.searched})`
+      ? `no changelog for these releases was ${/not read past page/.test(input.searched) ? "read" : "found"} (${input.searched})`
       : guides
         ? "the package archive ships a migration guide but no changelog for these releases"
         : input.changelog === "missing"

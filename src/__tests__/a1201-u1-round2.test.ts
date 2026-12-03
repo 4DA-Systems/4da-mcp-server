@@ -139,6 +139,6 @@ describe("removed 'previously deprecated code': the deprecations announced befor
       "2.3.0: The `Response.charset` attribute is deprecated.",
     ]);
     expect(r.deprecations_removed.note).toMatch(/^3\.0\.0 removes code deprecated earlier without naming it\. These deprecations were announced at or before 2\.3\.8/);
-    expect(r.summary).toMatch(/2 deprecations announced before 2\.3\.8 that your code uses are removed in 3\.0\.0/);
+    expect(r.summary).toMatch(/2 deprecations announced before 2\.3\.8 that your code uses are likely removed in 3\.0\.0, whose notes remove deprecated code without naming it/);
   });
 });
