@@ -268,7 +268,9 @@ function withoutReplacementAdvice(text: string): string {
   return sentences
     .filter((s, i) => i === 0 || !/^\W*(?:use|instead,?(?:\s+use)?|prefer|migrate to|switch to)\b/i.test(s))
     .join(" ")
-    .replace(/[,;]\s*(?:use|instead use)\s+[^.;]*?\binstead\b/gi, "");
+    .replace(/[,;]\s*(?:use|instead use)\s+[^.;]*?\binstead\b/gi, "")
+    // ", instead disable them (`Command::disable_help_flag`, ...)" (clap 4); never "instead of", which names the old thing.
+    .replace(/[,;]\s*instead\b(?!\s+of\b)[^.;]*/gi, "");
 }
 
 /** The contents of the entry's code spans (`...`). */

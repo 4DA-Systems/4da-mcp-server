@@ -53,6 +53,9 @@ describe("a1201: a name that is also an ordinary word touches your code only as 
     ["axum no longer re-exports `hyper::Body`. Instead axum has its own body type at `axum::body::Body`", ["Body"], ["Body"]],
     ["Use positional-only `self` in `BaseModel` constructor, so no field name can ever conflict with it", ["BaseModel"], ["BaseModel"]],
     ["`arg!(--flag <value>)` is now optional, instead of required. Add `.required(true)` at the end", ["arg"], ["arg"]],
+    ["`mut_arg` can no longer be used to customize help and version arguments, instead disable them (`Command::disable_help_flag`)", ["Command", "mut_arg"], ["mut_arg"]],
+    ["`Arg::default_value` now returns `Option<&str>` instead of `&str`", ["Arg"], ["Arg"]],
+    ["`Frame::render` takes `&mut Buffer` instead of `Buffer`, instead pass a reference", ["Buffer"], ["Buffer"]],
     ["Add new model", ["new"], []],
     ["TextEmbedding::new is fallible", ["new", "TextEmbedding"], ["new", "TextEmbedding"]],
   ] as const)("%s", (text, symbols, expected) => {
