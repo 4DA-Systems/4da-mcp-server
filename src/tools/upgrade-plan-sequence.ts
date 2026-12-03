@@ -223,9 +223,10 @@ export function parseCommand(run: string): Parsed {
   const goget = /^go get (\S+@\S+(?: \S+@\S+)*)$/.exec(run);
   if (goget) return { kind: "goget", mods: goget[1].split(" ").map((a) => ({ module: a.slice(0, a.lastIndexOf("@")), version: a.slice(a.lastIndexOf("@") + 1) })) };
   if (run === "go mod tidy") return { kind: "tidy" };
-  const compile = /^((?:uv pip compile \S+ -o \S+)|(?:pip-compile \S+ --output-file \S+))((?: --upgrade-package "[^"=]+==[^"]+")+)$/.exec(run);
+  const compile = /^((?:uv pip compile \S+ -o \S+)|(?:pip-compile \S+ --output-file \S+))((?: --upgrade-package "[^"=<>]+(?:==|>=)[^"]+")+)$/.exec(run);
   if (compile) {
-    const upgrades = [...compile[2].matchAll(/--upgrade-package "([^"=]+)==([^"]+)"/g)].map((m) => ({ pkg: m[1], version: m[2] }));
+    // `"x>=v"`: a locked package the re-compile frees no lower than v, or a pin raised to v (compileRun).
+    const upgrades = [...compile[2].matchAll(/--upgrade-package "([^"=<>]+)(?:==|>=)([^"]+)"/g)].map((m) => ({ pkg: m[1], version: m[2] }));
     return { kind: "compile", head: compile[1], upgrades };
   }
   return { kind: "other" };

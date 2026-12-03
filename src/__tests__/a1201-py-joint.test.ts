@@ -23,7 +23,7 @@ import { describe, expect, it } from "vitest";
 import { compiledRequiredBy, compiledRequirements } from "../live/lockfile-parsers-pygo.js";
 import { parseRequiresDist } from "../live/pypi-releases.js";
 import { pythonJointPins, uvLockContradiction, type PyReaders } from "../tools/upgrade-plan-py-joint.js";
-import { sequencePlan, type SequencedRow } from "../tools/upgrade-plan-sequence.js";
+import { parseCommand, sequencePlan, stepCrossings, type SequencedRow } from "../tools/upgrade-plan-sequence.js";
 
 const DIR = path.join(__dirname, "..", "..", "test-fixtures", "a1201-py-joint");
 const PYPI = JSON.parse(fs.readFileSync(path.join(DIR, "aider-v0.40.0-pypi.json"), "utf8")) as Record<string, string[] | string | null>;
@@ -85,8 +85,19 @@ describe("a1201: a re-compile's pins checked together", () => {
     expect(run).toContain('--upgrade-package "tiktoken>=0.7.0"');
     expect(run).not.toContain("pillow");
     expect(out.run_order[0].fixes).toEqual(["PyPI:litellm"]);
+    // The step is still read as a re-compile with the frees in it: litellm 1.40.21 -> 1.100.4 is not a major, so nothing is marked.
+    expect(parseCommand(run)).toMatchObject({ kind: "compile", head });
     expect(rows[1].reasons.join(" ")).toMatch(/not in the project root's re-lock and not counted as fixed: pillow 13\.0\.0 needs/);
     expect(out.run_order_note).toMatch(/openai is freed in the project root's re-compile, no lower than its locked 1\.35\.3: litellm 1\.100\.4 requires openai<3\.0\.0,>=2\.20\.0/);
+  });
+});
+
+describe("a1201: a re-compile with frees still says the major it crosses", () => {
+  it("aider dev-requirements: pytest 8.2.1 -> 9.0.3 is marked although the step frees other packages (the blind-set gate found it unmarked)", () => {
+    const head = "pip-compile dev-requirements.in --output-file dev-requirements.txt";
+    const pytest: SequencedRow = { package: "pytest", ecosystem: "PyPI", currentVersion: "8.2.1", targetVersion: "9.0.3", action: "upgrade_direct", reasons: [], commands: [{ dir: ".", run: `${head} --upgrade-package "pytest==9.0.3"` }] };
+    const run = `${head} --upgrade-package "pytest==9.0.3" --upgrade-package "packaging>=24.0"`;
+    expect(stepCrossings({ dir: ".", run, fixes: ["PyPI:pytest"] }, [pytest])).toEqual([{ package: "pytest", from: "8.2.1", to: "9.0.3" }]);
   });
 });
 
