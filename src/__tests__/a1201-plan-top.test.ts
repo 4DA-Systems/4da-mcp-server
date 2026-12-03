@@ -223,6 +223,21 @@ describe("C6: the plan as a document", () => {
     }
   });
 
+  it("a refresh is marked only by the copies it serves (prettier: minimatch 3.1.2 refreshed, 9.0.2 waits on a parent)", () => {
+    const refreshed: SequencedRow = { ...row("minimatch", "3.1.2", "3.1.4", "yarn up -R minimatch"), action: "lockfile_refresh", upgradeCommands: undefined, refreshCommands: [{ dir: ".", command: "yarn up -R minimatch" }] };
+    const waiting: SequencedRow = { package: "minimatch", ecosystem: "npm", currentVersion: "9.0.2", targetVersion: "11.0.8", action: "upgrade_parent_unverified", reasons: [], commands: [] };
+    const out = buildRunOrder({ rows: [refreshed, waiting], totalRows: 2, heldUnclean: () => false });
+    expect(out.run_order.map((s) => s.run)).toEqual(["yarn up -R minimatch"]);
+    expect(out.run_order[0].crosses_major).toBeUndefined();
+  });
+
+  it("a resolution step is marked only by the copies whose rows run it (excalidraw: postcss 8.4.8 served, 7.0.39 not)", () => {
+    const served: SequencedRow = { package: "postcss", ecosystem: "npm", currentVersion: "8.4.8", targetVersion: "8.5.23", action: "lockfile_refresh", reasons: [], commands: [{ dir: "a", run: 'npm pkg set "resolutions.postcss=8.5.34"' }, { dir: "a", run: "yarn install" }] };
+    const other: SequencedRow = { package: "postcss", ecosystem: "npm", currentVersion: "7.0.39", targetVersion: "8.5.23", action: "override_or_replace", reasons: [], commands: [] };
+    const out = buildRunOrder({ rows: [served, other], totalRows: 2, heldUnclean: () => false });
+    expect(out.run_order.some((s) => s.crosses_major)).toBe(false);
+  });
+
   it("a parent upgrade that moves the lever across a major is marked on the lever's step", () => {
     const r: SequencedRow = {
       package: "postcss",
@@ -253,11 +268,26 @@ describe("C5: a plan this call's time cut short", () => {
     const result = (await runWithCallBudget(Date.now(), () => executeUpgradePlanner(null as never, { project_path: h.dir, max_recommendations: 50 }, live))) as Record<string, any>;
     expect(result.partial).toBe(true);
     expect(result.rows_not_checked).toBeGreaterThan(0);
-    expect(result.summary).toMatch(/^INCOMPLETE: \d+ of the \d+ rows? shown (was|were) not checked within this call's time budget \(3 s\)/);
+    expect(result.summary).toMatch(/^INCOMPLETE: \d+ of the \d+ rows? shown (was|were) not checked in this call \(this call's time budget \(3 s\) ran out before it could check them\)/);
     expect(result.summary).toContain("Call upgrade_planner again");
     expect(result.run_order_note).not.toMatch(/safe to run/i);
     expect(JSON.stringify(result.summary)).not.toMatch(/safe to run/i);
   }, 20_000);
+
+  it("a lookup that ran out of time inside a call with time to spare: partial until the set stops changing, never forever", async () => {
+    const { BudgetWatch, decidePartial } = await import("../tools/upgrade-plan-review.js");
+    const timed = (pkg: string) => ({ ecosystem: "npm", package: pkg, currentVersion: "1.0.0", action: "lockfile_refresh", risk: "high", reasons: [`whether the dependencies ${pkg} 2.0.0 holds are affected was NOT CHECKED (the OSV.dev lookup did not finish in time)`] });
+    const persistent = { ecosystem: "npm", package: "z", currentVersion: "1.0.0", action: "upgrade_direct", risk: "high", reasons: ["NOT CHECKED: 2.0.0 was not confirmed free of z's known advisories, so no target is given"] };
+    const key = `settling-${Date.now()}`;
+    // First call: two time-marked rows, nothing remembered: partial ("settling").
+    expect(decidePartial(key, [timed("a"), timed("b"), persistent], new BudgetWatch())).toEqual({ why: "settling", notChecked: 3 });
+    // Second call: one settled; the set changed: still partial.
+    expect(decidePartial(key, [timed("a"), persistent], new BudgetWatch())).toEqual({ why: "settling", notChecked: 2 });
+    // Third call: the same set: not time, so not partial (the rows still say NOT CHECKED).
+    expect(decidePartial(key, [timed("a"), persistent], new BudgetWatch())).toEqual({ why: null, notChecked: 2 });
+    // A row with no time words never makes a plan partial on its own.
+    expect(decidePartial(`${key}-2`, [persistent], new BudgetWatch())).toEqual({ why: null, notChecked: 1 });
+  });
 
   it("a complete plan: partial false, no INCOMPLETE, the note as before", async () => {
     h.ADVISORIES = { "lodash.template": [adv("GHSA-35jh-r3h4-6jhm", "lodash.template", fixedIn("4.5.1"), "npm", "HIGH")] };

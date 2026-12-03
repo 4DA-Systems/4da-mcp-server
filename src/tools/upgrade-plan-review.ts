@@ -95,12 +95,47 @@ export function budgetWords(): string {
   return secondsText(callBudgetMs());
 }
 
+/** A not-checked row whose words say a lookup ran out of time (a per-lookup timeout inside a stage, not only the call's budget). */
+const TIME_WORDS = /\bin time\b|\bin this call\b|\btime budget\b|\btime ran out\b|\bran out before\b/;
+
+/** Per plan (project and parameters), the time-marked rows the previous call left not checked: at most this many plans kept. */
+const MEMORY = new Map<string, string>();
+const MEMORY_MAX = 64;
+
+export type PartialWhy = "budget" | "settling" | null;
+
+/**
+ * Whether the plan is partial, and why. `budget`: the call's time ran out (BudgetWatch) with rows not
+ * checked. `settling`: the call had time, but rows say a lookup ran out of time and their set differs
+ * from what the previous call of this same plan left (starship v1.0.0: two rows a stage's own lookup
+ * timeout left NOT DETERMINED in the second call were checked by the third). A set that did not
+ * change between two calls is not time: it is never called partial again, so asking again always
+ * ends (at most one call more than needed).
+ */
+export function decidePartial(key: string, rows: Array<Pick<ReviewRow, "ecosystem" | "package" | "currentVersion" | "action" | "risk" | "reasons">>, watch: BudgetWatch): { why: PartialWhy; notChecked: number } {
+  const notChecked = rows.filter(rowNotChecked);
+  const timed = notChecked.filter((r) => r.reasons.some((x) => TIME_WORDS.test(x)) || r.action === "not_determined").map((r) => `${r.ecosystem}:${r.package}@${r.currentVersion ?? ""}`).sort().join("\n");
+  const before = MEMORY.get(key);
+  MEMORY.delete(key);
+  MEMORY.set(key, timed);
+  while (MEMORY.size > MEMORY_MAX) MEMORY.delete(MEMORY.keys().next().value!);
+  if (notChecked.length === 0) return { why: null, notChecked: 0 };
+  if (watch.ranOut()) return { why: "budget", notChecked: notChecked.length };
+  if (timed !== "" && timed !== before) return { why: "settling", notChecked: notChecked.length };
+  return { why: null, notChecked: notChecked.length };
+}
+
+/** Why the plan is partial, in words. */
+export function partialWhyWords(why: Exclude<PartialWhy, null>): string {
+  return why === "budget" ? `this call's time budget (${budgetWords()}) ran out before it could check them` : "lookups this call or the one before started are still finishing (some ran out of time)";
+}
+
 /** The first sentence of a plan this call could not finish checking. */
-export function incompleteLead(notChecked: number, shown: number, steps: number): string {
+export function incompleteLead(notChecked: number, shown: number, steps: number, why: Exclude<PartialWhy, null>): string {
   const one = notChecked === 1;
   return (
-    `INCOMPLETE: ${notChecked} of the ${shown} row${shown === 1 ? "" : "s"} shown ${one ? "was" : "were"} not checked within this call's time budget (${budgetWords()}), so ${one ? "its" : "their"} steps are missing from run_order (${steps} step${steps === 1 ? "" : "s"} now) or ${one ? "it names" : "they name"} no target. ` +
-    `Call upgrade_planner again: the lookups this call started keep running and fill the cache, so the next call checks more; repeat until the summary no longer starts with INCOMPLETE (the rows' reasons say what was not checked)`
+    `INCOMPLETE: ${notChecked} of the ${shown} row${shown === 1 ? "" : "s"} shown ${one ? "was" : "were"} not checked in this call (${partialWhyWords(why)}), so ${one ? "its" : "their"} steps are missing from run_order (${steps} step${steps === 1 ? "" : "s"} now) or ${one ? "it names" : "they name"} no target. ` +
+    `Call upgrade_planner again: the lookups started keep running and fill the cache, so the next call checks more; repeat until the summary no longer starts with INCOMPLETE (each row's reasons say what was not checked; a row that stays so is not about time)`
   );
 }
 

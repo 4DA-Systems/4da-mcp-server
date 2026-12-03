@@ -63,7 +63,7 @@ import { rustVersionRunOrderNote, rustVersionSummary, withRustVersions, type Rus
 import { declaredNpmOperator, hasUnsafeDir, withheldStepsOf, staleLocksNote, uvWorkspaces, withholdUnsafeDirs, withoutOwnPackageUpgrades, hasSelfRequiringTarget, withoutSelfRequiringTargets, withPythonFloorHolds, withPythonSupport, withUvWorkspaceLocks, withYarnClassicResolutions, workspaceOwnNames } from "./upgrade-plan-runnable.js";
 import { escapeUnsafeDirs, isShellSafeCargoTarget, isShellSafeDir, liveUnsafeDirs } from "../live/shell-safe.js";
 import { walkNotReadNote } from "./what-should-i-know.js";
-import { BudgetWatch, budgetWords, incompleteLead, majorsSentence, releaseAgeSentence, rowNotChecked, runOrderReleaseAgeHolds, RELEASE_AGE_BUDGET_MS } from "./upgrade-plan-review.js";
+import { BudgetWatch, decidePartial, incompleteLead, majorsSentence, partialWhyWords, releaseAgeSentence, runOrderReleaseAgeHolds, RELEASE_AGE_BUDGET_MS } from "./upgrade-plan-review.js";
 import { withReleaseAgeHolds, type ReleaseAgeHold, type ReleasesReader } from "../live/release-age.js";
 import * as path from "node:path";
 
@@ -1008,9 +1008,10 @@ async function executeStandalonePlanner(
       .filter((d) => d.isDirect && d.ecosystem === "npm")
       .map((d) => `${d.name}\0${d.version}`),
   );
-  // Rows whose check did not finish in this call; the plan is partial when the call's time ran out on them (C5).
-  const rowsNotChecked = limited.filter(rowNotChecked).length;
-  const partial = rowsNotChecked > 0 && watch.ranOut();
+  // Rows whose check did not finish in this call; the plan is partial when time ran out on them (C5).
+  const decided = decidePartial(JSON.stringify([root, includeDev, only ?? null, threshold, maxRecs]), limited, watch);
+  const rowsNotChecked = decided.notChecked;
+  const partial = decided.why !== null;
   const sequence = await sequencePlan(limited, {
     totalRows: filtered.length,
     heldUnclean: (r) => r.reasons.some((x) => HELD_UNCLEAN_REASON.test(x) || x.startsWith(NOT_A_FIX_START)),
@@ -1019,7 +1020,7 @@ async function executeStandalonePlanner(
     declaredOperator: (dir, name) => declaredNpmOperator(root, dir, name),
     withheldSteps: withheldStepsOf,
     cargoDependsOn: cargoDependencyReader(root),
-    ...(partial ? { incomplete: { rows: rowsNotChecked, budget: budgetWords() } } : {}),
+    ...(decided.why ? { incomplete: { rows: rowsNotChecked, why: partialWhyWords(decided.why) } } : {}),
     budgetMs: withinCallBudget(SEQUENCE_BUDGET_MS, 500),
   });
   // A direct upgrade after which other packages keep an affected copy of the package fixes only the project's own (upgrade-planner-shared-copy.ts).
@@ -1169,7 +1170,7 @@ async function executeStandalonePlanner(
     pushAll(parts, rest);
   }
   // A plan this call's time budget cut short says so before anything else, with the count and what to do (C5).
-  if (partial) parts.unshift(incompleteLead(rowsNotChecked, limited.length, sequence.run_order.length));
+  if (decided.why) parts.unshift(incompleteLead(rowsNotChecked, limited.length, sequence.run_order.length, decided.why));
 
   // What to read first comes first: the rows, which can be most of the bytes, come last (C6).
   const answer: UpgradePlanResult = {

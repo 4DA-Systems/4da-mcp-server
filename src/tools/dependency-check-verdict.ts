@@ -90,8 +90,18 @@ export function itemResults(plans: Plan[], a: AnswerInputs): ItemResult[] {
     const bad = malicious.get(p.item);
     const nameCheck = nameChecks.get(p.item);
     if (p.blocked) return blockedResult(p, { extra, bad, nameCheck }, a);
-    return judgedResult(p, { extra, bad, nameCheck }, a);
+    return withProjectReleaseAge(judgedResult(p, { extra, bad, nameCheck }, a), p, a);
   });
+}
+
+/**
+ * The project's own release-age gate (pnpm minimumReleaseAge, npm min-release-age, ...; live/release-age.ts) is
+ * not this tool's hold and is never waived here: when it holds `to` back, the reason says so (fix round a1201, L1).
+ */
+function withProjectReleaseAge(result: ItemResult, p: Plan, a: AnswerInputs): ItemResult {
+  const releases = p.index?.releases;
+  const gate = releases ? projectReleaseAgeHold(a.ctx.liveIntel.getProjectRoot(), p.item.ecosystem, p.item.package, p.item.to, releases, a.ctx.now.getTime()) : null;
+  return gate ? { ...result, reason: `${result.reason} | project_release_age: ${gate.text}`, ...{ project_release_age: gate } } : result;
 }
 
 /** No release metadata, or no single version: only the advisory lookup and the name check can still speak. */
@@ -182,10 +192,7 @@ function judgedResult(p: Plan, { extra, bad, nameCheck }: PlanFacts, a: AnswerIn
     upgradeTypeSignal(item, releasesBack(item, index!)),
   ];
   const decided = decide(signals, item.ecosystem);
-  // The project's own release-age gate (pnpm minimumReleaseAge, ...) is not this tool's hold and is never waived here: said in the reason (lane P2, fix round a1201 L1).
-  const gate = projectReleaseAgeHold(a.ctx.liveIntel.getProjectRoot(), item.ecosystem, item.package, item.to, index!.releases, now.getTime());
-  const reason = withAlternatives(decided.reason, item, decided.verdict) + (gate ? ` | project_release_age: ${gate.text}` : "");
-  return { ...head(item), verdict: decided.verdict, reason, signals, ...(gate ? { project_release_age: gate } : {}), ...extra, ...noticesOf(advisories) };
+  return { ...head(item), verdict: decided.verdict, reason: withAlternatives(decided.reason, item, decided.verdict), signals, ...extra, ...noticesOf(advisories) };
 }
 
 /** The unmaintained-package notices an advisories signal carries, as the answer's field. */

@@ -301,7 +301,7 @@ export interface RunOrderOptions {
    * Set when rows shown were not checked within the call's time budget (upgrade-plan-review.ts):
    * the note then says the script is incomplete and makes no claim that it is safe to run.
    */
-  incomplete?: { rows: number; budget: string };
+  incomplete?: { rows: number; why: string };
 }
 
 export interface PeerConflict {
@@ -428,7 +428,10 @@ export function stepCrossings(step: { dir: string; run: string; fixes: string[] 
     if (!from || !to || out.some((c) => c.package === pkg && c.from === from)) return;
     if (computeSemverDistance(from, to)?.label === "major") out.push({ package: pkg, from, to });
   };
-  const served = rows.filter((r) => step.fixes.includes(keyOf(r)));
+  // The copies this very step moves: rows whose own commands include it. `fixes` names packages, not copies, and
+  // another copy of the package (prettier's minimatch 9.0.2, a parent upgrade with no command) is not moved by a
+  // refresh of the 3.1.2 copy.
+  const served = rows.filter((r) => step.fixes.includes(keyOf(r)) && r.commands.some((c) => c.dir === step.dir && c.run === step.run));
   // What is installed of `pkg`: the copies rows in this directory move, then any row's copy of it.
   const installedOf = (pkg: string, ecosystem: string): string[] => {
     const here = new Set<string>();
@@ -991,7 +994,7 @@ function runOrderNote(opts: RunOrderOptions, runnable: SequencedRow[], peerBlock
   const missing = opts.incomplete;
   if (missing && missing.rows > 0) {
     // A partial plan is never called safe to run (fix round a1201, C5): the rows not checked have no step here.
-    const rows = `${missing.rows} row${missing.rows === 1 ? " was" : "s were"} not checked within this call's time budget (${missing.budget}) and ${missing.rows === 1 ? "has" : "have"} no step here`;
+    const rows = `${missing.rows} row${missing.rows === 1 ? " was" : "s were"} not checked in this call (${missing.why}) and ${missing.rows === 1 ? "has" : "have"} no step here`;
     parts.push(
       steps === 0
         ? `run_order is empty and INCOMPLETE: ${rows}; call upgrade_planner again`
