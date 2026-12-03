@@ -788,7 +788,13 @@ async function withTransitiveCopies(input: FixPathInput, sources: FixPathSources
   if (step.ecosystem !== "npm" || step.scope !== "direct" || step.action !== "upgrade_direct" || !step.currentVersion) return;
   const installed = step.currentVersion;
   const root = liveIntel.getProjectRoot() ?? process.cwd();
-  const lockOf = (dir: string) => liveIntel.lockfileFor(dir, "npm");
+  // A workspace member's directory has no lockfile of its own: the nearest one above it holds it.
+  const lockOf = (dir: string) => {
+    for (let d = dir; ; d = path.dirname(d)) {
+      const l = liveIntel.lockfileFor(d, "npm");
+      if (l !== null || path.relative(root, d) === "" || path.dirname(d) === d) return l;
+    }
+  };
   const named = [...(step.upgradeCommands ?? []), ...(step.upgradeInstructions ?? [])];
   // Nothing is named at all: explainCommandlessRows says why, for every directory.
   if (named.length === 0) return;
@@ -802,6 +808,8 @@ async function withTransitiveCopies(input: FixPathInput, sources: FixPathSources
   const [all, published] = await Promise.all([sources.packageAdvisories("npm", step.package).catch(() => null), sources.publishedVersions("npm", step.package).catch(() => null)]);
   const advisories = all?.filter((a) => !unfixable.includes(a.id)) ?? null;
   for (const [lockfile, dir] of others) {
+    // Declared there after all (the project or a workspace member): the declaration's own step moves it.
+    if ((await prepareLockfileParents(lockfile))?.parents(step.package, installed).some((e) => e.local)) continue;
     const where = relativeDir(dir, root);
     const file = path.basename(lockfile);
     const verdict = await refreshVerdict(sources, "npm", lockfile, step.package, installed, target, advisories, published).catch(() => null);
