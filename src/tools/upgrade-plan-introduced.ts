@@ -17,6 +17,7 @@
 
 import * as path from "node:path";
 import type { FixPathSources } from "../live/fix-paths.js";
+import { byDeadline } from "../live/held-dependencies.js";
 import type { LiveIntelligence } from "../live/index.js";
 import { npmRangeAdmits } from "../live/range-satisfies.js";
 import { isPrereleaseVersion } from "../live/osv-ranges.js";
@@ -60,11 +61,12 @@ async function closureOf(sources: FixPathSources, pkg: string, version: string, 
     const key = `${n}@${v}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    const deps = await sources.releaseDependencies(n, v).catch(() => null);
+    // Each read is held to the deadline: one slow registry answer never keeps the call past it.
+    const deps = await byDeadline(sources.releaseDependencies(n, v).catch(() => null), deadline, null);
     if (deps === null) return "unknown";
     for (const [d, range] of Object.entries(deps)) {
       reqs.set(d, [...(reqs.get(d) ?? []), { by: key, range }]);
-      const facts = await sources.releaseFacts("npm", d).catch(() => null);
+      const facts = await byDeadline(sources.releaseFacts("npm", d).catch(() => null), deadline, null);
       if (!facts) return "unknown";
       // A range that names no registry release (a git or file spec): nothing below it is read.
       const pick = facts.versions.filter((x) => !isPrereleaseVersion(x, "npm") && npmRangeAdmits(range, x) === true).sort((a, b) => compareVersions(b, a, "npm"))[0];

@@ -65,12 +65,11 @@ function pinners(index: ParentIndex, name: string, version: string): Set<string>
  * children in the family): @sentry/browser 6.2.5 and @sentry/integrations 6.2.5 pin no each other,
  * but both pin @sentry/utils and @sentry/types "6.2.5". Read from the lockfile's text for the names.
  */
-function pinnedChildren(index: ParentIndex, lockText: string, name: string, version: string): Set<string> {
+function pinnedChildren(index: ParentIndex, scoped: Map<string, Set<string>>, name: string, version: string): Set<string> {
   const scope = scopeOf(name);
   const out = new Set<string>();
   if (scope === null) return out;
-  const names = new Set(lockText.match(new RegExp(`${scope.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/[a-z0-9][a-z0-9._-]*`, "g")) ?? []);
-  for (const c of names) {
+  for (const c of scoped.get(scope) ?? []) {
     if (c === name) continue;
     if (index.parents(c, version).some((e) => e.parent === name && e.parentVersion === version && (e.range !== null ? exactAt(e.range, version) : index.format === "pnpm"))) out.add(c);
   }
@@ -142,9 +141,15 @@ export function withLockstepFamilies(steps: FixPathStep[], liveIntel: Intel): vo
     } catch {
       return out;
     }
+    // Every scoped name the lockfile mentions, read once per lockfile.
+    const scoped = new Map<string, Set<string>>();
+    for (const n of text.match(/@[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*/g) ?? []) {
+      const s = n.slice(0, n.indexOf("/"));
+      (scoped.get(s) ?? scoped.set(s, new Set()).get(s)!).add(n);
+    }
     for (const name of declaredNames(abs)) {
       const installed = declaredInstalled(lockfile, abs, name);
-      if (installed) out.set(name, { installed, family: pinners(index, name, installed), children: pinnedChildren(index, text, name, installed) });
+      if (installed) out.set(name, { installed, family: pinners(index, name, installed), children: pinnedChildren(index, scoped, name, installed) });
     }
     return out;
   };
