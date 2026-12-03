@@ -260,7 +260,7 @@ describe("C: pnpm at a workspace root, a member's own dependency", () => {
       expect(reasonsOf(row)).toContain("(an override of exactly rollup 3.22.0: vite, which a workspace member declares itself, holds it");
       expect(stepsFixing(result, "npm:rollup").map((s) => s.run)).toEqual(['npm pkg set "pnpm.overrides[rollup@3.22.0]=3.30.0"', "pnpm install"]);
     } else {
-      expect(row.commands).toEqual([{ dir: ".", run: "pnpm update -r rollup --depth Infinity" }]);
+      expect(row.commands).toEqual([{ dir: ".", run: "pnpm update -r rollup --depth Infinity --no-save" }]);
     }
   });
   }
@@ -489,7 +489,7 @@ describe("C2: lockstep families and resolutions", () => {
         expect(stepsFixing(result, "npm:postcss-selector-parser")).toHaveLength(0);
       } else {
         expect(reasonsOf(row)).not.toMatch(/The resolution this row writes also applies/);
-        expect(stepsFixing(result, "npm:postcss-selector-parser").map((s) => s.run)).toContain('npm pkg set "resolutions.postcss-selector-parser=6.1.6"');
+        expect(stepsFixing(result, "npm:postcss-selector-parser").map((s) => s.run)).toContain('npm pkg set "resolutions.postcss-selector-parser=6.1.6" && yarn install');
       }
     });
   }

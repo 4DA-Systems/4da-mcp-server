@@ -532,7 +532,7 @@ describe("upgrade_planner — fix paths are verified against every advisory and 
     const li = intel(pnpmDir, "javascript", ["chokidar"], entriesFor(BRACES, "braces", "npm", "3.0.2", pnpmDir));
     const plan = (await executeUpgradePlanner(noDb, { include_dev: true }, li)) as Record<string, any>;
     const step = plan.recommendations.find((s: { package: string }) => s.package === "braces");
-    expect(step).toMatchObject({ targetVersion: "3.0.3", action: "lockfile_refresh", refreshCommands: [{ command: "pnpm update braces --depth Infinity" }] });
+    expect(step).toMatchObject({ targetVersion: "3.0.3", action: "lockfile_refresh", refreshCommands: [{ command: "pnpm update braces --depth Infinity --no-save" }] });
     expect(step.reasons.join(" ")).toMatch(/GHSA-vfj7-8cjw-p6xm also affects 3\.0\.3 and every newer release/);
     // Read from each parent's whole-package document: the installed version is never in the URL.
     expect(calls).toContain("https://registry.npmjs.org/chokidar");
@@ -596,7 +596,7 @@ describe("upgrade_planner — fix paths are verified against every advisory and 
     const li = intel(pnpmDir, "javascript", ["chokidar"], entriesFor(BRACES, "braces", "npm", "3.0.2", pnpmDir));
     const plan = (await executeUpgradePlanner(noDb, { include_dev: true }, li)) as Record<string, any>;
     const step = plan.recommendations.find((s: { package: string }) => s.package === "braces");
-    expect(step).toMatchObject({ targetVersion: "3.0.3", action: "lockfile_refresh", refreshInferred: true, refreshCommands: [{ command: "pnpm update braces --depth Infinity" }] });
+    expect(step).toMatchObject({ targetVersion: "3.0.3", action: "lockfile_refresh", refreshInferred: true, refreshCommands: [{ command: "pnpm update braces --depth Infinity --no-save" }] });
     expect(step.reasons.join(" ")).toMatch(/3\.0\.3 is semver-compatible with 3\.0\.2, so a lockfile refresh should reach it \(inferred, not read from the parents\)/);
   });
 

@@ -40,8 +40,7 @@ describe("Yarn classic: one entry keyed by the declared range and transitive one
     const row = step("@babel/core");
     // Every copy is on the 7.x line at or below the target: an exact resolution moves them all.
     expect(row.commands).toEqual([
-      { dir: ".", run: 'npm pkg set "resolutions.@babel/core=7.20.0"' },
-      { dir: ".", run: "yarn install" },
+      { dir: ".", run: 'npm pkg set "resolutions.@babel/core=7.20.0" && yarn install' },
     ]);
     expect(row.upgradeInstructions).toEqual([{ dir: ".", instruction: 'delete every yarn.lock entry that resolves to @babel/core (keys "@babel/core@…" and alias keys "…@npm:@babel/core@…"), then run yarn install' }]);
     expect(row.reasons.join(" ")).toMatch(/yarn\.lock holds @babel\/core 7\.19\.6 under one entry keyed by 3 ranges/);

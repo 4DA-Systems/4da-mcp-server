@@ -18,6 +18,7 @@ import { yarnBlockVersion, yarnHeaderSpecs } from "../live/js-lockfile-readers.j
 import { lockfileParentIndex, type LockfileFormat } from "../live/lockfile-parents.js";
 import { npmRangeAdmits } from "../live/range-satisfies.js";
 import { isShellSafeName, isShellSafeVersion } from "../live/shell-safe.js";
+import { rootOverrideOfDeclared } from "../live/js-command-effects.js";
 
 export interface OverrideCommand {
   dir: string;
@@ -47,6 +48,19 @@ function entryAt(dir: string, keys: string[]): "absent" | "object" | "value" | "
   return node !== null && typeof node === "object" && !Array.isArray(node) ? "object" : "value";
 }
 
+/** Whether `dir`/package.json declares `name` itself with a spec other than exactly `target`. */
+function declaresOtherwise(dir: string, name: string, target: string): boolean {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf-8")) as Record<string, Record<string, unknown> | undefined>;
+    return ["dependencies", "devDependencies", "optionalDependencies"].some((s) => {
+      const spec = pkg?.[s]?.[name];
+      return spec !== undefined && spec !== target;
+    });
+  } catch {
+    return false;
+  }
+}
+
 /** One override's commands for one lockfile directory; null when it is not written as commands. */
 function commandsFor(format: LockfileFormat, root: string, dir: string, name: string, target: string, parents: string[] | null): OverrideCommand[] | null {
   const plain = (n: string) => isShellSafeName(n, "npm") && !n.includes(".");
@@ -67,6 +81,10 @@ function commandsFor(format: LockfileFormat, root: string, dir: string, name: st
               ? [["overrides", name]]
               : [];
   if (paths.length === 0) return null;
+  // npm refuses a bare override of a package the project itself declares at another spec: "EOVERRIDE
+  // Override for semver@7.3.5 conflicts with direct dependency" (npm 10.9.9, 2026-12-04,
+  // src/__tests__/fixtures/a1201-js-command-effects.json). That override is a hand edit.
+  if (format === "package-lock" && !parents && declaresOtherwise(abs, name, target)) return null;
   // Every key above the new one is an object or absent, and the new one is not there yet.
   for (const keys of paths) {
     if (entryAt(abs, keys) !== "absent") return null;
@@ -74,6 +92,10 @@ function commandsFor(format: LockfileFormat, root: string, dir: string, name: st
   }
   // pnpm 10 reads overrides from pnpm-workspace.yaml first: there the snippet is a hand edit.
   if (format === "pnpm" && fs.existsSync(path.join(abs, "pnpm-workspace.yaml")) && /^overrides:/m.test(fs.readFileSync(path.join(abs, "pnpm-workspace.yaml"), "utf-8"))) return null;
+  // Yarn classic: the resolution and its install are one step. Written apart, a `yarn upgrade` of
+  // another row that run_order placed between them failed with "Outdated lockfile. Please run `yarn
+  // install`" (hyper v3.4.1 app/, blind set re-run 2026-12-04, lane p1 round 2).
+  if (format === "yarn") return [{ dir, command: `${paths.map((keys) => `npm pkg set "${keys.join(".")}=${target}"`).join(" && ")} && yarn install` }];
   const install = format === "package-lock" ? "npm install" : format === "pnpm" ? "pnpm install" : format === "bun" ? "bun install" : "yarn install";
   return [...paths.map((keys) => ({ dir, command: `npm pkg set "${keys.join(".")}=${target}"` })), { dir, command: install }];
 }
@@ -148,13 +170,27 @@ export function outsideDeclared(dir: string, format: LockfileFormat, name: strin
   const index = lockfileParentIndex(lockfile);
   if (!index) return [];
   const out: string[] = [];
+  // Yarn classic leaves the root project's own declaration where it is under a resolution (it is not
+  // forced; its own row's step moves it): js-command-effects.ts rootOverrideOfDeclared.
+  const rootName = format === "yarn" && rootOverrideOfDeclared("yarn-classic") === "kept" ? manifestName(dir) : null;
   for (const v of heldVersions(lockfile, format, name)) {
     for (const e of index.parents(name, v)) {
       if (e.range === null || e.bundled) continue;
+      if (rootName !== null && e.local && (e.parent === rootName || e.parent === ".")) continue;
       if (npmRangeAdmits(e.range, target) === false) out.push(`${e.parent}${e.parentVersion ? ` ${e.parentVersion}` : ""} requires "${e.range}"`);
     }
   }
   return [...new Set(out)];
+}
+
+/** The `name` of `dir`/package.json, else "." (how a lockfile index names a project without one). */
+function manifestName(dir: string): string {
+  try {
+    const n = (JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf-8")) as { name?: unknown }).name;
+    return typeof n === "string" && n !== "" ? n : ".";
+  } catch {
+    return ".";
+  }
 }
 
 /** Forget a row's override commands in one directory (the row's `commands` drop them too): its refresh is then a hand step again. */

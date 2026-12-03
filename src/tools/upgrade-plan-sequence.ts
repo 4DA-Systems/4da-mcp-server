@@ -64,8 +64,13 @@ export function isManualStep(text: string): boolean {
   return MANUAL_STEP.test(text);
 }
 
+const YARN_RESOLUTION_STEP = /^npm pkg set "resolutions\.[^"=]+=[^"]+"(?: && npm pkg set "resolutions\.[^"=]+=[^"]+")* && yarn install$/;
+
 /** One command per entry: `a && b` (the Cargo pre-update before `--precise`) is two, run in order. */
 function splitCompound(command: string): string[] {
+  // A Yarn classic resolution and its install stay one step: a `yarn upgrade` placed between them
+  // fails with "Outdated lockfile" (hyper v3.4.1 app/, lane p1 round 2; upgrade-plan-overrides.ts).
+  if (YARN_RESOLUTION_STEP.test(command)) return [command];
   return command
     .split(" && ")
     .map((c) => c.trim())
@@ -1142,7 +1147,7 @@ function runOrderNote(opts: RunOrderOptions, runnable: SequencedRow[], peerBlock
   }
   // The order is checked, and each upgraded release's first-level dependencies; nothing deeper.
   // held-second-level.ts: an npm target's dependencies' exact pins are judged; nothing deeper is.
-  if (steps > 0) parts.push("An upgraded package's own dependencies are checked one level down, and on npm their exact pins two levels down; a range at that level, anything deeper and a copy bundled inside a package are not, so run vulnerability_scan again after running it");
+  if (steps > 0) parts.push("An upgraded package's own dependencies are checked one level down, and on npm their exact pins two levels down; what an npm step to a new major version installs is read below that too (at most 80 releases); otherwise a range at that level, anything deeper and a copy bundled inside a package are not, so run vulnerability_scan again after running it");
   if (opts.totalRows > shown) parts.push(`it covers only the rows shown, not the other ${opts.totalRows - shown} (raise max_recommendations for them)`);
   const forced = ran.filter((r) => overrideCommandsOf(r).length > 0);
   if (forced.length > 0) parts.push(`${forced.length} of them force a version with an override or resolution written by \`npm pkg set\` (${named(forced)}): it applies to every copy its key names, so re-scan after running`);

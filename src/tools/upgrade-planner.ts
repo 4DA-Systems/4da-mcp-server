@@ -48,8 +48,9 @@ import { MAX_REQUIRED_TARGETS, REQUIRES_AFFECTED_REASON, REQUIRES_CAP_REASON, RE
 import { unconfirmedTargetNote, withholdUnconfirmedTargets } from "./unconfirmed-targets.js";
 import { dedupeParentCommands } from "./upgrade-planner-dedupe.js";
 import { SHARED_COPY_REASON, withdrawUnrunMoves } from "./upgrade-planner-shared-copy.js";
-import { withIntroducedDependents } from "./upgrade-plan-introduced.js";
-import { sayHandEdits } from "./upgrade-planner-hand-edits.js";
+import { withIntroducedAdvisories, withIntroducedDependents } from "./upgrade-plan-introduced.js";
+import { oldLockfilesLead, withheldOnOldLockfiles } from "./upgrade-plan-old-lockfiles.js";
+import { HAND_EDIT_REASON, sayHandEdits } from "./upgrade-planner-hand-edits.js";
 import { isDevOnlyCopy, rankedSeverity } from "../live/severity-scope.js";
 import { discoveryNote, exclusionNotes, incompleteLockfiles, unreadableNotes } from "../project-tree.js";
 import { vulnerabilityCoverage } from "../live/scan-coverage.js";
@@ -997,6 +998,8 @@ async function executeStandalonePlanner(
   // A directory name comes from the repository: a step in one that is not a plain path names no
   // command and no directory, only words (audit 2026-11-25 B-B1; shell-safe.ts isShellSafeDir).
   const unsafeDirs = withholdUnsafeDirs(limited, installDirsOf);
+  // A version 1 npm lockfile, which npm 7 and later rewrite on their first command: nothing runs there (upgrade-plan-old-lockfiles.ts).
+  const oldLockfiles = withheldOnOldLockfiles(limited, root);
   // A command whose release is younger than the project's own release-age gate: the command carries
   // `release_age` and the row says what it does until then (live/release-age.ts; fix round a1201, L1).
   // Publish times are read only for packages a gate applies to.
@@ -1047,7 +1050,9 @@ async function executeStandalonePlanner(
   // An unscoped resolution a major step of run_order in the same lockfile may meet (upgrade-plan-introduced.ts).
   const withdrawn = await withdrawUnrunMoves(limited, liveIntel, sequence.run_order, Date.now() + withinCallBudget(SEQUENCE_BUDGET_MS, 2000));
   const introduced = await withIntroducedDependents(limited, sequence.run_order, liveIntel, Date.now() + withinCallBudget(SEQUENCE_BUDGET_MS, 2000));
-  if (withdrawn || introduced) sequence = await sequenceOnce();
+  // A major step of run_order that brings in releases advisories affect is not a clean fix (upgrade-plan-introduced.ts).
+  const brings = await withIntroducedAdvisories(limited, sequence.run_order, liveIntel, Date.now() + withinCallBudget(SEQUENCE_BUDGET_MS, 2000));
+  if (withdrawn || introduced || brings) sequence = await sequenceOnce();
   // A fix row partly by hand says so on the row, not only in run_order_note (upgrade-planner-hand-edits.ts).
   sayHandEdits(limited);
   // A direct upgrade after which other packages keep an affected copy of the package fixes only the project's own (upgrade-planner-shared-copy.ts).
@@ -1058,8 +1063,12 @@ async function executeStandalonePlanner(
   const ageHolds = await runOrderReleaseAgeHolds(root, sequence.run_order, limited, ageTimes, npmReleases, withinCallBudget(RELEASE_AGE_BUDGET_MS / 2, 300));
   const sharedLeft = (r: (typeof limited)[number]) => r.reasons.some((x) => SHARED_COPY_REASON.test(x));
   const directRows = limited.filter((r) => r.scope === "direct" && r.action === "upgrade_direct" && !notCounted(r) && r.targetVersion !== null);
-  const upgrades = directRows.filter((r) => !sharedLeft(r));
-  const partlyDirect = directRows.length - upgrades.length;
+  // A direct row partly by hand (another lockfile's copy, a workspace member, a locked copy no command
+  // moves) is not "upgradable directly": it is counted apart, as it is in run_order_note (round 1 summary miscount).
+  const handLeft = (r: (typeof limited)[number]) => !sharedLeft(r) && r.reasons.some((x) => HAND_EDIT_REASON.test(x) || /not counted as fixed/.test(x));
+  const upgrades = directRows.filter((r) => !sharedLeft(r) && !handLeft(r));
+  const partlyDirect = directRows.filter(sharedLeft).length;
+  const partlyByHand = directRows.filter(handLeft).length;
   // Rows whose advisories OSV.dev did not answer for, or whose newer release was not confirmed (r7).
   const unknownRisk = limited.filter((r) => r.risk === "unknown").length;
   const unconfirmedNewer = limited.filter((r) => r.scope === "direct" && r.action === "upgrade_direct" && r.targetVersion === null && r.fixPathChecked === undefined && !heldUnclean(r)).length;
@@ -1102,6 +1111,7 @@ async function executeStandalonePlanner(
       `${partlyDirect} direct upgrade${partlyDirect !== 1 ? "s" : ""} that move${partlyDirect === 1 ? "s" : ""} only this project's own copy: other packages keep an affected copy on the old line, moved by hand (their reasons say which; not counted as fixed, not in run_order)`,
     );
   }
+  if (partlyByHand > 0) parts.push(`${partlyByHand} direct upgrade${partlyByHand !== 1 ? "s" : ""} partly by hand (${partlyByHand === 1 ? "its reasons say" : "their reasons say"} which step; not counted as fixed, not in run_order)`);
   if (reinstalls > 0) parts.push(`${reinstalls} need only a reinstall (node_modules behind the lockfile)`);
   if (lockfileRefreshes > 0) {
     parts.push(
@@ -1201,6 +1211,7 @@ async function executeStandalonePlanner(
     pushAll(parts, said);
     pushAll(parts, rest);
   }
+  if (oldLockfiles.length > 0) parts.unshift(oldLockfilesLead(oldLockfiles));
   // A plan this call's time budget cut short says so before anything else, with the count and what to do (C5).
   if (decided.why) parts.unshift(incompleteLead(rowsNotChecked, limited.length, sequence.run_order.length, decided.why));
 

@@ -1,0 +1,3753 @@
+{
+ "about": "What each JavaScript command form upgrade_planner emits did to locked copies, measured on small fixtures of public packages (fix round a1201, lane p1, round 2). observed: all = no copy stays on the old version; some = one stays (another moved or was added); none = nothing changed; error = the command failed. Fixtures (fix/p1/measure/measure.mjs): single = one project with async 2.6.4 and cheerio 1.0.0-rc.3 (lodash ^4.17.14 and ^4.15.0, one shared copy 4.17.19), semver declared exactly 7.3.5 and held by node-abi 3.30.0 (^7.3.5), @vue/shared pinned exactly 3.2.47 by @vue/compiler-dom 3.2.47; ws = a workspace (root async; member m cheerio and node-abi; member n semver exactly 7.3.5); nd = semver declared exactly 5.7.1 and held by normalize-package-data 2.5.0 (\"2 || 3 || 4 || 5\"); wr = a workspace whose member p declares lodash ^4.17.14 and member q holds it through cheerio. Scripts off; npm --package-lock-only, pnpm --lockfile-only, Yarn Berry --mode update-lockfile.",
+ "measured": "2026-12-04",
+ "node": "22 (image a1201-i-runner, node:22-bookworm)",
+ "tools": {
+  "pnpm8": "8.15.9",
+  "pnpm9": "9.15.9",
+  "yarn1": "1.22.22",
+  "berry4": "4.5.3",
+  "berry3": "3.4.1",
+  "npm": "10.9.9"
+ },
+ "rows": [
+  {
+   "tool": "berry3",
+   "manager": "yarn-berry",
+   "fixture": "nd",
+   "package": "semver",
+   "from": "5.7.1",
+   "to": "7.5.4",
+   "form": "resolutions X=T + yarn install",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: resolutions: null -> {\"semver\":\"7.5.4\"}"
+   ]
+  },
+  {
+   "tool": "berry3",
+   "manager": "yarn-berry",
+   "fixture": "nd",
+   "package": "semver",
+   "from": "5.7.1",
+   "to": "7.5.4",
+   "form": "yarn up -R X",
+   "dir": ".",
+   "observed": "some"
+  },
+  {
+   "tool": "berry3",
+   "manager": "yarn-berry",
+   "fixture": "nd",
+   "package": "semver",
+   "from": "5.7.1",
+   "to": "7.5.4",
+   "form": "yarn up X@T",
+   "dir": ".",
+   "observed": "some",
+   "manifests": [
+    ".: dependencies: {\"normalize-package-data\":\"2.5.0\",\"semver\":\"5.7.1\"} -> {\"normalize-package-data\":\"2.5.0\",\"semver\":\"7.5.4\"}"
+   ]
+  },
+  {
+   "tool": "berry3",
+   "manager": "yarn-berry",
+   "fixture": "nd",
+   "package": "semver",
+   "from": "5.7.1",
+   "to": "7.5.4",
+   "form": "yarn up X",
+   "dir": ".",
+   "observed": "some",
+   "manifests": [
+    ".: dependencies: {\"normalize-package-data\":\"2.5.0\",\"semver\":\"5.7.1\"} -> {\"normalize-package-data\":\"2.5.0\",\"semver\":\"^7.8.6\"}"
+   ]
+  },
+  {
+   "tool": "berry3",
+   "manager": "yarn-berry",
+   "fixture": "single",
+   "package": "@vue/shared",
+   "from": "3.2.47",
+   "to": "3.3.4",
+   "form": "resolutions X=T + yarn install",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: resolutions: null -> {\"@vue/shared\":\"3.3.4\"}"
+   ]
+  },
+  {
+   "tool": "berry3",
+   "manager": "yarn-berry",
+   "fixture": "single",
+   "package": "@vue/shared",
+   "from": "3.2.47",
+   "to": "3.3.4",
+   "form": "yarn up -R X",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "berry3",
+   "manager": "yarn-berry",
+   "fixture": "single",
+   "package": "@vue/shared",
+   "from": "3.2.47",
+   "to": "3.3.4",
+   "form": "yarn up X@T",
+   "dir": ".",
+   "observed": "error"
+  },
+  {
+   "tool": "berry3",
+   "manager": "yarn-berry",
+   "fixture": "single",
+   "package": "@vue/shared",
+   "from": "3.2.47",
+   "to": "3.3.4",
+   "form": "yarn up X",
+   "dir": ".",
+   "observed": "error"
+  },
+  {
+   "tool": "berry3",
+   "manager": "yarn-berry",
+   "fixture": "single",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "resolutions X=T + yarn install",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: resolutions: null -> {\"lodash\":\"4.17.21\"}"
+   ]
+  },
+  {
+   "tool": "berry3",
+   "manager": "yarn-berry",
+   "fixture": "single",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "yarn up -R X",
+   "dir": ".",
+   "observed": "all"
+  },
+  {
+   "tool": "berry3",
+   "manager": "yarn-berry",
+   "fixture": "single",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "yarn up X@T",
+   "dir": ".",
+   "observed": "error"
+  },
+  {
+   "tool": "berry3",
+   "manager": "yarn-berry",
+   "fixture": "single",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "yarn up X",
+   "dir": ".",
+   "observed": "error"
+  },
+  {
+   "tool": "berry3",
+   "manager": "yarn-berry",
+   "fixture": "single",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "resolutions X=T + yarn install",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: resolutions: null -> {\"semver\":\"7.5.2\"}"
+   ]
+  },
+  {
+   "tool": "berry3",
+   "manager": "yarn-berry",
+   "fixture": "single",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "yarn up -R X",
+   "dir": ".",
+   "observed": "some"
+  },
+  {
+   "tool": "berry3",
+   "manager": "yarn-berry",
+   "fixture": "single",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "yarn up X@T",
+   "dir": ".",
+   "observed": "some",
+   "manifests": [
+    ".: dependencies: {\"@vue/compiler-dom\":\"3.2.47\",\"async\":\"2.6.4\",\"cheerio\":\"1.0.0-rc.3\",\"node-abi\":\"3.30.0\",\"semver\":\"7.3.5\"} -> {\"@vue/compiler-dom\":\"3.2.47\",\"async\":\"2.6.4\",\"cheerio\":\"1.0.0-rc.3\",\"node-abi\":\"3.30.0\",\"semver\":\"7.5.2\"}"
+   ]
+  },
+  {
+   "tool": "berry3",
+   "manager": "yarn-berry",
+   "fixture": "single",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "yarn up X",
+   "dir": ".",
+   "observed": "some",
+   "manifests": [
+    ".: dependencies: {\"@vue/compiler-dom\":\"3.2.47\",\"async\":\"2.6.4\",\"cheerio\":\"1.0.0-rc.3\",\"node-abi\":\"3.30.0\",\"semver\":\"7.3.5\"} -> {\"@vue/compiler-dom\":\"3.2.47\",\"async\":\"2.6.4\",\"cheerio\":\"1.0.0-rc.3\",\"node-abi\":\"3.30.0\",\"semver\":\"^7.8.6\"}"
+   ]
+  },
+  {
+   "tool": "berry3",
+   "manager": "yarn-berry",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "resolutions X=T + yarn install",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: resolutions: null -> {\"lodash\":\"4.17.21\"}"
+   ]
+  },
+  {
+   "tool": "berry3",
+   "manager": "yarn-berry",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "resolutions X=T + yarn install",
+   "dir": "packages/p",
+   "observed": "none",
+   "manifests": [
+    "packages/p: resolutions: null -> {\"lodash\":\"4.17.21\"}"
+   ]
+  },
+  {
+   "tool": "berry3",
+   "manager": "yarn-berry",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "yarn up -R X",
+   "dir": ".",
+   "observed": "all"
+  },
+  {
+   "tool": "berry3",
+   "manager": "yarn-berry",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "yarn up -R X",
+   "dir": "packages/p",
+   "observed": "all"
+  },
+  {
+   "tool": "berry3",
+   "manager": "yarn-berry",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "yarn up X@T",
+   "dir": ".",
+   "observed": "some",
+   "manifests": [
+    "packages/p: dependencies: {\"lodash\":\"^4.17.14\"} -> {\"lodash\":\"4.17.21\"}"
+   ]
+  },
+  {
+   "tool": "berry3",
+   "manager": "yarn-berry",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "yarn up X@T",
+   "dir": "packages/p",
+   "observed": "some",
+   "manifests": [
+    "packages/p: dependencies: {\"lodash\":\"^4.17.14\"} -> {\"lodash\":\"4.17.21\"}"
+   ]
+  },
+  {
+   "tool": "berry3",
+   "manager": "yarn-berry",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "yarn up X",
+   "dir": ".",
+   "observed": "some",
+   "manifests": [
+    "packages/p: dependencies: {\"lodash\":\"^4.17.14\"} -> {\"lodash\":\"^4.18.1\"}"
+   ]
+  },
+  {
+   "tool": "berry3",
+   "manager": "yarn-berry",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "yarn up X",
+   "dir": "packages/p",
+   "observed": "some",
+   "manifests": [
+    "packages/p: dependencies: {\"lodash\":\"^4.17.14\"} -> {\"lodash\":\"^4.18.1\"}"
+   ]
+  },
+  {
+   "tool": "berry3",
+   "manager": "yarn-berry",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "resolutions X=T + yarn install",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: resolutions: null -> {\"lodash\":\"4.17.21\"}"
+   ]
+  },
+  {
+   "tool": "berry3",
+   "manager": "yarn-berry",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "resolutions X=T + yarn install",
+   "dir": "packages/m",
+   "observed": "none",
+   "manifests": [
+    "packages/m: resolutions: null -> {\"lodash\":\"4.17.21\"}"
+   ]
+  },
+  {
+   "tool": "berry3",
+   "manager": "yarn-berry",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "yarn up -R X",
+   "dir": ".",
+   "observed": "all"
+  },
+  {
+   "tool": "berry3",
+   "manager": "yarn-berry",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "yarn up -R X",
+   "dir": "packages/m",
+   "observed": "all"
+  },
+  {
+   "tool": "berry3",
+   "manager": "yarn-berry",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "yarn up X@T",
+   "dir": ".",
+   "observed": "error"
+  },
+  {
+   "tool": "berry3",
+   "manager": "yarn-berry",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "yarn up X@T",
+   "dir": "packages/m",
+   "observed": "error"
+  },
+  {
+   "tool": "berry3",
+   "manager": "yarn-berry",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "yarn up X",
+   "dir": ".",
+   "observed": "error"
+  },
+  {
+   "tool": "berry3",
+   "manager": "yarn-berry",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "yarn up X",
+   "dir": "packages/m",
+   "observed": "error"
+  },
+  {
+   "tool": "berry3",
+   "manager": "yarn-berry",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "resolutions X=T + yarn install",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: resolutions: null -> {\"semver\":\"7.5.2\"}"
+   ]
+  },
+  {
+   "tool": "berry3",
+   "manager": "yarn-berry",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "resolutions X=T + yarn install",
+   "dir": "packages/m",
+   "observed": "none",
+   "manifests": [
+    "packages/m: resolutions: null -> {\"semver\":\"7.5.2\"}"
+   ]
+  },
+  {
+   "tool": "berry3",
+   "manager": "yarn-berry",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "yarn up -R X",
+   "dir": ".",
+   "observed": "some"
+  },
+  {
+   "tool": "berry3",
+   "manager": "yarn-berry",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "yarn up -R X",
+   "dir": "packages/m",
+   "observed": "some"
+  },
+  {
+   "tool": "berry3",
+   "manager": "yarn-berry",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "yarn up X@T",
+   "dir": ".",
+   "observed": "some",
+   "manifests": [
+    "packages/n: dependencies: {\"semver\":\"7.3.5\"} -> {\"semver\":\"7.5.2\"}"
+   ]
+  },
+  {
+   "tool": "berry3",
+   "manager": "yarn-berry",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "yarn up X@T",
+   "dir": "packages/m",
+   "observed": "some",
+   "manifests": [
+    "packages/n: dependencies: {\"semver\":\"7.3.5\"} -> {\"semver\":\"7.5.2\"}"
+   ]
+  },
+  {
+   "tool": "berry3",
+   "manager": "yarn-berry",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "yarn up X",
+   "dir": ".",
+   "observed": "some",
+   "manifests": [
+    "packages/n: dependencies: {\"semver\":\"7.3.5\"} -> {\"semver\":\"^7.8.6\"}"
+   ]
+  },
+  {
+   "tool": "berry3",
+   "manager": "yarn-berry",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "yarn up X",
+   "dir": "packages/m",
+   "observed": "some",
+   "manifests": [
+    "packages/n: dependencies: {\"semver\":\"7.3.5\"} -> {\"semver\":\"^7.8.6\"}"
+   ]
+  },
+  {
+   "tool": "berry4",
+   "manager": "yarn-berry",
+   "fixture": "nd",
+   "package": "semver",
+   "from": "5.7.1",
+   "to": "7.5.4",
+   "form": "resolutions X=T + yarn install",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: resolutions: null -> {\"semver\":\"7.5.4\"}"
+   ]
+  },
+  {
+   "tool": "berry4",
+   "manager": "yarn-berry",
+   "fixture": "nd",
+   "package": "semver",
+   "from": "5.7.1",
+   "to": "7.5.4",
+   "form": "yarn up -R X",
+   "dir": ".",
+   "observed": "some"
+  },
+  {
+   "tool": "berry4",
+   "manager": "yarn-berry",
+   "fixture": "nd",
+   "package": "semver",
+   "from": "5.7.1",
+   "to": "7.5.4",
+   "form": "yarn up X@T",
+   "dir": ".",
+   "observed": "some",
+   "manifests": [
+    ".: dependencies: {\"normalize-package-data\":\"2.5.0\",\"semver\":\"5.7.1\"} -> {\"normalize-package-data\":\"2.5.0\",\"semver\":\"7.5.4\"}"
+   ]
+  },
+  {
+   "tool": "berry4",
+   "manager": "yarn-berry",
+   "fixture": "nd",
+   "package": "semver",
+   "from": "5.7.1",
+   "to": "7.5.4",
+   "form": "yarn up X",
+   "dir": ".",
+   "observed": "some",
+   "manifests": [
+    ".: dependencies: {\"normalize-package-data\":\"2.5.0\",\"semver\":\"5.7.1\"} -> {\"normalize-package-data\":\"2.5.0\",\"semver\":\"^7.8.6\"}"
+   ]
+  },
+  {
+   "tool": "berry4",
+   "manager": "yarn-berry",
+   "fixture": "single",
+   "package": "@vue/shared",
+   "from": "3.2.47",
+   "to": "3.3.4",
+   "form": "resolutions X=T + yarn install",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: resolutions: null -> {\"@vue/shared\":\"3.3.4\"}"
+   ]
+  },
+  {
+   "tool": "berry4",
+   "manager": "yarn-berry",
+   "fixture": "single",
+   "package": "@vue/shared",
+   "from": "3.2.47",
+   "to": "3.3.4",
+   "form": "yarn up -R X",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "berry4",
+   "manager": "yarn-berry",
+   "fixture": "single",
+   "package": "@vue/shared",
+   "from": "3.2.47",
+   "to": "3.3.4",
+   "form": "yarn up X@T",
+   "dir": ".",
+   "observed": "error"
+  },
+  {
+   "tool": "berry4",
+   "manager": "yarn-berry",
+   "fixture": "single",
+   "package": "@vue/shared",
+   "from": "3.2.47",
+   "to": "3.3.4",
+   "form": "yarn up X",
+   "dir": ".",
+   "observed": "error"
+  },
+  {
+   "tool": "berry4",
+   "manager": "yarn-berry",
+   "fixture": "single",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "resolutions X=T + yarn install",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: resolutions: null -> {\"lodash\":\"4.17.21\"}"
+   ]
+  },
+  {
+   "tool": "berry4",
+   "manager": "yarn-berry",
+   "fixture": "single",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "yarn up -R X",
+   "dir": ".",
+   "observed": "all"
+  },
+  {
+   "tool": "berry4",
+   "manager": "yarn-berry",
+   "fixture": "single",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "yarn up X@T",
+   "dir": ".",
+   "observed": "error"
+  },
+  {
+   "tool": "berry4",
+   "manager": "yarn-berry",
+   "fixture": "single",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "yarn up X",
+   "dir": ".",
+   "observed": "error"
+  },
+  {
+   "tool": "berry4",
+   "manager": "yarn-berry",
+   "fixture": "single",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "resolutions X=T + yarn install",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: resolutions: null -> {\"semver\":\"7.5.2\"}"
+   ]
+  },
+  {
+   "tool": "berry4",
+   "manager": "yarn-berry",
+   "fixture": "single",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "yarn up -R X",
+   "dir": ".",
+   "observed": "some"
+  },
+  {
+   "tool": "berry4",
+   "manager": "yarn-berry",
+   "fixture": "single",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "yarn up X@T",
+   "dir": ".",
+   "observed": "some",
+   "manifests": [
+    ".: dependencies: {\"@vue/compiler-dom\":\"3.2.47\",\"async\":\"2.6.4\",\"cheerio\":\"1.0.0-rc.3\",\"node-abi\":\"3.30.0\",\"semver\":\"7.3.5\"} -> {\"@vue/compiler-dom\":\"3.2.47\",\"async\":\"2.6.4\",\"cheerio\":\"1.0.0-rc.3\",\"node-abi\":\"3.30.0\",\"semver\":\"7.5.2\"}"
+   ]
+  },
+  {
+   "tool": "berry4",
+   "manager": "yarn-berry",
+   "fixture": "single",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "yarn up X",
+   "dir": ".",
+   "observed": "some",
+   "manifests": [
+    ".: dependencies: {\"@vue/compiler-dom\":\"3.2.47\",\"async\":\"2.6.4\",\"cheerio\":\"1.0.0-rc.3\",\"node-abi\":\"3.30.0\",\"semver\":\"7.3.5\"} -> {\"@vue/compiler-dom\":\"3.2.47\",\"async\":\"2.6.4\",\"cheerio\":\"1.0.0-rc.3\",\"node-abi\":\"3.30.0\",\"semver\":\"^7.8.6\"}"
+   ]
+  },
+  {
+   "tool": "berry4",
+   "manager": "yarn-berry",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "resolutions X=T + yarn install",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: resolutions: null -> {\"lodash\":\"4.17.21\"}"
+   ]
+  },
+  {
+   "tool": "berry4",
+   "manager": "yarn-berry",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "resolutions X=T + yarn install",
+   "dir": "packages/p",
+   "observed": "none",
+   "manifests": [
+    "packages/p: resolutions: null -> {\"lodash\":\"4.17.21\"}"
+   ]
+  },
+  {
+   "tool": "berry4",
+   "manager": "yarn-berry",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "yarn up -R X",
+   "dir": ".",
+   "observed": "all"
+  },
+  {
+   "tool": "berry4",
+   "manager": "yarn-berry",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "yarn up -R X",
+   "dir": "packages/p",
+   "observed": "all"
+  },
+  {
+   "tool": "berry4",
+   "manager": "yarn-berry",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "yarn up X@T",
+   "dir": ".",
+   "observed": "some",
+   "manifests": [
+    "packages/p: dependencies: {\"lodash\":\"^4.17.14\"} -> {\"lodash\":\"4.17.21\"}"
+   ]
+  },
+  {
+   "tool": "berry4",
+   "manager": "yarn-berry",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "yarn up X@T",
+   "dir": "packages/p",
+   "observed": "some",
+   "manifests": [
+    "packages/p: dependencies: {\"lodash\":\"^4.17.14\"} -> {\"lodash\":\"4.17.21\"}"
+   ]
+  },
+  {
+   "tool": "berry4",
+   "manager": "yarn-berry",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "yarn up X",
+   "dir": ".",
+   "observed": "some",
+   "manifests": [
+    "packages/p: dependencies: {\"lodash\":\"^4.17.14\"} -> {\"lodash\":\"^4.18.1\"}"
+   ]
+  },
+  {
+   "tool": "berry4",
+   "manager": "yarn-berry",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "yarn up X",
+   "dir": "packages/p",
+   "observed": "some",
+   "manifests": [
+    "packages/p: dependencies: {\"lodash\":\"^4.17.14\"} -> {\"lodash\":\"^4.18.1\"}"
+   ]
+  },
+  {
+   "tool": "berry4",
+   "manager": "yarn-berry",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "resolutions X=T + yarn install",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: resolutions: null -> {\"lodash\":\"4.17.21\"}"
+   ]
+  },
+  {
+   "tool": "berry4",
+   "manager": "yarn-berry",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "resolutions X=T + yarn install",
+   "dir": "packages/m",
+   "observed": "none",
+   "manifests": [
+    "packages/m: resolutions: null -> {\"lodash\":\"4.17.21\"}"
+   ]
+  },
+  {
+   "tool": "berry4",
+   "manager": "yarn-berry",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "yarn up -R X",
+   "dir": ".",
+   "observed": "all"
+  },
+  {
+   "tool": "berry4",
+   "manager": "yarn-berry",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "yarn up -R X",
+   "dir": "packages/m",
+   "observed": "all"
+  },
+  {
+   "tool": "berry4",
+   "manager": "yarn-berry",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "yarn up X@T",
+   "dir": ".",
+   "observed": "error"
+  },
+  {
+   "tool": "berry4",
+   "manager": "yarn-berry",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "yarn up X@T",
+   "dir": "packages/m",
+   "observed": "error"
+  },
+  {
+   "tool": "berry4",
+   "manager": "yarn-berry",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "yarn up X",
+   "dir": ".",
+   "observed": "error"
+  },
+  {
+   "tool": "berry4",
+   "manager": "yarn-berry",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "yarn up X",
+   "dir": "packages/m",
+   "observed": "error"
+  },
+  {
+   "tool": "berry4",
+   "manager": "yarn-berry",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "resolutions X=T + yarn install",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: resolutions: null -> {\"semver\":\"7.5.2\"}"
+   ]
+  },
+  {
+   "tool": "berry4",
+   "manager": "yarn-berry",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "resolutions X=T + yarn install",
+   "dir": "packages/m",
+   "observed": "none",
+   "manifests": [
+    "packages/m: resolutions: null -> {\"semver\":\"7.5.2\"}"
+   ]
+  },
+  {
+   "tool": "berry4",
+   "manager": "yarn-berry",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "yarn up -R X",
+   "dir": ".",
+   "observed": "some"
+  },
+  {
+   "tool": "berry4",
+   "manager": "yarn-berry",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "yarn up -R X",
+   "dir": "packages/m",
+   "observed": "some"
+  },
+  {
+   "tool": "berry4",
+   "manager": "yarn-berry",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "yarn up X@T",
+   "dir": ".",
+   "observed": "some",
+   "manifests": [
+    "packages/n: dependencies: {\"semver\":\"7.3.5\"} -> {\"semver\":\"7.5.2\"}"
+   ]
+  },
+  {
+   "tool": "berry4",
+   "manager": "yarn-berry",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "yarn up X@T",
+   "dir": "packages/m",
+   "observed": "some",
+   "manifests": [
+    "packages/n: dependencies: {\"semver\":\"7.3.5\"} -> {\"semver\":\"7.5.2\"}"
+   ]
+  },
+  {
+   "tool": "berry4",
+   "manager": "yarn-berry",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "yarn up X",
+   "dir": ".",
+   "observed": "some",
+   "manifests": [
+    "packages/n: dependencies: {\"semver\":\"7.3.5\"} -> {\"semver\":\"^7.8.6\"}"
+   ]
+  },
+  {
+   "tool": "berry4",
+   "manager": "yarn-berry",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "yarn up X",
+   "dir": "packages/m",
+   "observed": "some",
+   "manifests": [
+    "packages/n: dependencies: {\"semver\":\"7.3.5\"} -> {\"semver\":\"^7.8.6\"}"
+   ]
+  },
+  {
+   "tool": "npm",
+   "manager": "npm",
+   "fixture": "nd",
+   "package": "semver",
+   "from": "5.7.1",
+   "to": "7.5.4",
+   "form": "npm install X@T",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: dependencies: {\"semver\":\"5.7.1\",\"normalize-package-data\":\"2.5.0\"} -> {\"normalize-package-data\":\"2.5.0\",\"semver\":\"^7.5.4\"}"
+   ]
+  },
+  {
+   "tool": "npm",
+   "manager": "npm",
+   "fixture": "nd",
+   "package": "semver",
+   "from": "5.7.1",
+   "to": "7.5.4",
+   "form": "npm update X",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "npm",
+   "manager": "npm",
+   "fixture": "nd",
+   "package": "semver",
+   "from": "5.7.1",
+   "to": "7.5.4",
+   "form": "overrides X=T + npm install",
+   "dir": ".",
+   "observed": "error",
+   "manifests": [
+    ".: overrides: null -> {\"semver\":\"7.5.4\"}"
+   ]
+  },
+  {
+   "tool": "npm",
+   "manager": "npm",
+   "fixture": "single",
+   "package": "@vue/shared",
+   "from": "3.2.47",
+   "to": "3.3.4",
+   "form": "npm install X@T",
+   "dir": ".",
+   "observed": "some",
+   "manifests": [
+    ".: dependencies: {\"async\":\"2.6.4\",\"cheerio\":\"1.0.0-rc.3\",\"node-abi\":\"3.30.0\",\"semver\":\"7.3.5\",\"@vue/compiler-dom\":\"3.2.47\"} -> {\"@vue/compiler-dom\":\"3.2.47\",\"@vue/shared\":\"^3.3.4\",\"async\":\"2.6.4\",\"cheerio\":\"1.0.0-rc.3\",\"node-abi\":\"3.30.0\",\"semver\":\"7.3.5\"}"
+   ]
+  },
+  {
+   "tool": "npm",
+   "manager": "npm",
+   "fixture": "single",
+   "package": "@vue/shared",
+   "from": "3.2.47",
+   "to": "3.3.4",
+   "form": "npm update X",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "npm",
+   "manager": "npm",
+   "fixture": "single",
+   "package": "@vue/shared",
+   "from": "3.2.47",
+   "to": "3.3.4",
+   "form": "overrides X=T + npm install",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: overrides: null -> {\"@vue/shared\":\"3.3.4\"}"
+   ]
+  },
+  {
+   "tool": "npm",
+   "manager": "npm",
+   "fixture": "single",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "npm install X@T",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: dependencies: {\"async\":\"2.6.4\",\"cheerio\":\"1.0.0-rc.3\",\"node-abi\":\"3.30.0\",\"semver\":\"7.3.5\",\"@vue/compiler-dom\":\"3.2.47\"} -> {\"@vue/compiler-dom\":\"3.2.47\",\"async\":\"2.6.4\",\"cheerio\":\"1.0.0-rc.3\",\"lodash\":\"^4.17.21\",\"node-abi\":\"3.30.0\",\"semver\":\"7.3.5\"}"
+   ]
+  },
+  {
+   "tool": "npm",
+   "manager": "npm",
+   "fixture": "single",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "npm update X",
+   "dir": ".",
+   "observed": "all"
+  },
+  {
+   "tool": "npm",
+   "manager": "npm",
+   "fixture": "single",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "overrides X=T + npm install",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: overrides: null -> {\"lodash\":\"4.17.21\"}"
+   ]
+  },
+  {
+   "tool": "npm",
+   "manager": "npm",
+   "fixture": "single",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "npm install X@T",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: dependencies: {\"async\":\"2.6.4\",\"cheerio\":\"1.0.0-rc.3\",\"node-abi\":\"3.30.0\",\"semver\":\"7.3.5\",\"@vue/compiler-dom\":\"3.2.47\"} -> {\"@vue/compiler-dom\":\"3.2.47\",\"async\":\"2.6.4\",\"cheerio\":\"1.0.0-rc.3\",\"node-abi\":\"3.30.0\",\"semver\":\"^7.5.2\"}"
+   ]
+  },
+  {
+   "tool": "npm",
+   "manager": "npm",
+   "fixture": "single",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "npm update X",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "npm",
+   "manager": "npm",
+   "fixture": "single",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "overrides X=T + npm install",
+   "dir": ".",
+   "observed": "error",
+   "manifests": [
+    ".: overrides: null -> {\"semver\":\"7.5.2\"}"
+   ]
+  },
+  {
+   "tool": "npm",
+   "manager": "npm",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "npm install X@T",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: dependencies: {\"async\":\"2.6.4\"} -> {\"async\":\"2.6.4\",\"lodash\":\"^4.17.21\"}"
+   ]
+  },
+  {
+   "tool": "npm",
+   "manager": "npm",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "npm install X@T",
+   "dir": "packages/p",
+   "observed": "all",
+   "manifests": [
+    "packages/p: dependencies: {\"lodash\":\"^4.17.14\"} -> {\"lodash\":\"^4.17.21\"}"
+   ]
+  },
+  {
+   "tool": "npm",
+   "manager": "npm",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "npm update X",
+   "dir": ".",
+   "observed": "all"
+  },
+  {
+   "tool": "npm",
+   "manager": "npm",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "npm update X",
+   "dir": "packages/p",
+   "observed": "all"
+  },
+  {
+   "tool": "npm",
+   "manager": "npm",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "overrides X=T + npm install",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: overrides: null -> {\"lodash\":\"4.17.21\"}"
+   ]
+  },
+  {
+   "tool": "npm",
+   "manager": "npm",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "overrides X=T + npm install",
+   "dir": "packages/p",
+   "observed": "none",
+   "manifests": [
+    "packages/p: overrides: null -> {\"lodash\":\"4.17.21\"}"
+   ]
+  },
+  {
+   "tool": "npm",
+   "manager": "npm",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "npm install X@T",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: dependencies: {\"async\":\"2.6.4\"} -> {\"async\":\"2.6.4\",\"lodash\":\"^4.17.21\"}"
+   ]
+  },
+  {
+   "tool": "npm",
+   "manager": "npm",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "npm install X@T",
+   "dir": "packages/m",
+   "observed": "all",
+   "manifests": [
+    "packages/m: dependencies: {\"cheerio\":\"1.0.0-rc.3\",\"node-abi\":\"3.30.0\"} -> {\"cheerio\":\"1.0.0-rc.3\",\"lodash\":\"^4.17.21\",\"node-abi\":\"3.30.0\"}"
+   ]
+  },
+  {
+   "tool": "npm",
+   "manager": "npm",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "npm update X",
+   "dir": ".",
+   "observed": "all"
+  },
+  {
+   "tool": "npm",
+   "manager": "npm",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "npm update X",
+   "dir": "packages/m",
+   "observed": "all"
+  },
+  {
+   "tool": "npm",
+   "manager": "npm",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "overrides X=T + npm install",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: overrides: null -> {\"lodash\":\"4.17.21\"}"
+   ]
+  },
+  {
+   "tool": "npm",
+   "manager": "npm",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "overrides X=T + npm install",
+   "dir": "packages/m",
+   "observed": "none",
+   "manifests": [
+    "packages/m: overrides: null -> {\"lodash\":\"4.17.21\"}"
+   ]
+  },
+  {
+   "tool": "npm",
+   "manager": "npm",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "npm install X@T",
+   "dir": ".",
+   "observed": "some",
+   "manifests": [
+    ".: dependencies: {\"async\":\"2.6.4\"} -> {\"async\":\"2.6.4\",\"semver\":\"^7.5.2\"}"
+   ]
+  },
+  {
+   "tool": "npm",
+   "manager": "npm",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "npm install X@T",
+   "dir": "packages/m",
+   "observed": "some",
+   "manifests": [
+    "packages/m: dependencies: {\"cheerio\":\"1.0.0-rc.3\",\"node-abi\":\"3.30.0\"} -> {\"cheerio\":\"1.0.0-rc.3\",\"node-abi\":\"3.30.0\",\"semver\":\"^7.5.2\"}"
+   ]
+  },
+  {
+   "tool": "npm",
+   "manager": "npm",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "npm update X",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "npm",
+   "manager": "npm",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "npm update X",
+   "dir": "packages/m",
+   "observed": "none"
+  },
+  {
+   "tool": "npm",
+   "manager": "npm",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "overrides X=T + npm install",
+   "dir": ".",
+   "observed": "none",
+   "manifests": [
+    ".: overrides: null -> {\"semver\":\"7.5.2\"}"
+   ]
+  },
+  {
+   "tool": "npm",
+   "manager": "npm",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "overrides X=T + npm install",
+   "dir": "packages/m",
+   "observed": "none",
+   "manifests": [
+    "packages/m: overrides: null -> {\"semver\":\"7.5.2\"}"
+   ]
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "nd",
+   "package": "semver",
+   "from": "5.7.1",
+   "to": "7.5.4",
+   "form": "pnpm up X@T",
+   "dir": ".",
+   "observed": "some",
+   "manifests": [
+    ".: dependencies: {\"semver\":\"5.7.1\",\"normalize-package-data\":\"2.5.0\"} -> {\"normalize-package-data\":\"2.5.0\",\"semver\":\"7.5.4\"}"
+   ]
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "nd",
+   "package": "semver",
+   "from": "5.7.1",
+   "to": "7.5.4",
+   "form": "pnpm update -r X --depth Infinity --no-save",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "nd",
+   "package": "semver",
+   "from": "5.7.1",
+   "to": "7.5.4",
+   "form": "pnpm update -r X --depth Infinity",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "nd",
+   "package": "semver",
+   "from": "5.7.1",
+   "to": "7.5.4",
+   "form": "pnpm update X --depth Infinity --no-save",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "nd",
+   "package": "semver",
+   "from": "5.7.1",
+   "to": "7.5.4",
+   "form": "pnpm update X",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "nd",
+   "package": "semver",
+   "from": "5.7.1",
+   "to": "7.5.4",
+   "form": "pnpm.overrides X@old=T + pnpm install",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: pnpm: null -> {\"overrides\":{\"semver@5.7.1\":\"7.5.4\"}}"
+   ]
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "nd",
+   "package": "semver",
+   "from": "5.7.1",
+   "to": "7.5.4",
+   "form": "pnpm.overrides X=T + pnpm install",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: pnpm: null -> {\"overrides\":{\"semver\":\"7.5.4\"}}"
+   ]
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "single",
+   "package": "@vue/shared",
+   "from": "3.2.47",
+   "to": "3.3.4",
+   "form": "pnpm up X@T",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "single",
+   "package": "@vue/shared",
+   "from": "3.2.47",
+   "to": "3.3.4",
+   "form": "pnpm update -r X --depth Infinity --no-save",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "single",
+   "package": "@vue/shared",
+   "from": "3.2.47",
+   "to": "3.3.4",
+   "form": "pnpm update -r X --depth Infinity",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "single",
+   "package": "@vue/shared",
+   "from": "3.2.47",
+   "to": "3.3.4",
+   "form": "pnpm update X --depth Infinity --no-save",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "single",
+   "package": "@vue/shared",
+   "from": "3.2.47",
+   "to": "3.3.4",
+   "form": "pnpm update X",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "single",
+   "package": "@vue/shared",
+   "from": "3.2.47",
+   "to": "3.3.4",
+   "form": "pnpm.overrides X@old=T + pnpm install",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: pnpm: null -> {\"overrides\":{\"@vue/shared@3.2.47\":\"3.3.4\"}}"
+   ]
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "single",
+   "package": "@vue/shared",
+   "from": "3.2.47",
+   "to": "3.3.4",
+   "form": "pnpm.overrides X=T + pnpm install",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: pnpm: null -> {\"overrides\":{\"@vue/shared\":\"3.3.4\"}}"
+   ]
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "single",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm up X@T",
+   "dir": ".",
+   "observed": "some"
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "single",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm update -r X --depth Infinity --no-save",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "single",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm update -r X --depth Infinity",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "single",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm update X --depth Infinity --no-save",
+   "dir": ".",
+   "observed": "all"
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "single",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm update X",
+   "dir": ".",
+   "observed": "all"
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "single",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm.overrides X@old=T + pnpm install",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: pnpm: null -> {\"overrides\":{\"lodash@4.17.19\":\"4.17.21\"}}"
+   ]
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "single",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm.overrides X=T + pnpm install",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: pnpm: null -> {\"overrides\":{\"lodash\":\"4.17.21\"}}"
+   ]
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "single",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "pnpm up X@T",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: dependencies: {\"async\":\"2.6.4\",\"cheerio\":\"1.0.0-rc.3\",\"node-abi\":\"3.30.0\",\"semver\":\"7.3.5\",\"@vue/compiler-dom\":\"3.2.47\"} -> {\"@vue/compiler-dom\":\"3.2.47\",\"async\":\"2.6.4\",\"cheerio\":\"1.0.0-rc.3\",\"node-abi\":\"3.30.0\",\"semver\":\"7.5.2\"}"
+   ]
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "single",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "pnpm update -r X --depth Infinity --no-save",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "single",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "pnpm update -r X --depth Infinity",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "single",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "pnpm update X --depth Infinity --no-save",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "single",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "pnpm update X",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "single",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "pnpm.overrides X@old=T + pnpm install",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: pnpm: null -> {\"overrides\":{\"semver@7.3.5\":\"7.5.2\"}}"
+   ]
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "single",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "pnpm.overrides X=T + pnpm install",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: pnpm: null -> {\"overrides\":{\"semver\":\"7.5.2\"}}"
+   ]
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm up X@T",
+   "dir": ".",
+   "observed": "all"
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm up X@T",
+   "dir": "packages/p",
+   "observed": "none",
+   "manifests": [
+    "packages/p: dependencies: {\"lodash\":\"^4.17.14\"} -> {\"lodash\":\"^4.17.21\"}"
+   ]
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm update -r X --depth Infinity --no-save",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm update -r X --depth Infinity --no-save",
+   "dir": "packages/p",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm update -r X --depth Infinity",
+   "dir": ".",
+   "observed": "none",
+   "manifests": [
+    "packages/p: dependencies: {\"lodash\":\"^4.17.14\"} -> {\"lodash\":\"^4.18.1\"}"
+   ]
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm update -r X --depth Infinity",
+   "dir": "packages/p",
+   "observed": "none",
+   "manifests": [
+    "packages/p: dependencies: {\"lodash\":\"^4.17.14\"} -> {\"lodash\":\"^4.18.1\"}"
+   ]
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm update X --depth Infinity --no-save",
+   "dir": ".",
+   "observed": "all"
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm update X --depth Infinity --no-save",
+   "dir": "packages/p",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm update X",
+   "dir": ".",
+   "observed": "all"
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm update X",
+   "dir": "packages/p",
+   "observed": "none",
+   "manifests": [
+    "packages/p: dependencies: {\"lodash\":\"^4.17.14\"} -> {\"lodash\":\"^4.18.1\"}"
+   ]
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm.overrides X@old=T + pnpm install",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: pnpm: null -> {\"overrides\":{\"lodash@4.17.19\":\"4.17.21\"}}"
+   ]
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm.overrides X@old=T + pnpm install",
+   "dir": "packages/p",
+   "observed": "none",
+   "manifests": [
+    "packages/p: pnpm: null -> {\"overrides\":{\"lodash@4.17.19\":\"4.17.21\"}}"
+   ]
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm.overrides X=T + pnpm install",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: pnpm: null -> {\"overrides\":{\"lodash\":\"4.17.21\"}}"
+   ]
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm.overrides X=T + pnpm install",
+   "dir": "packages/p",
+   "observed": "none",
+   "manifests": [
+    "packages/p: pnpm: null -> {\"overrides\":{\"lodash\":\"4.17.21\"}}"
+   ]
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm up X@T",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm up X@T",
+   "dir": "packages/m",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm update -r X --depth Infinity --no-save",
+   "dir": ".",
+   "observed": "all"
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm update -r X --depth Infinity --no-save",
+   "dir": "packages/m",
+   "observed": "all"
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm update -r X --depth Infinity",
+   "dir": ".",
+   "observed": "all"
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm update -r X --depth Infinity",
+   "dir": "packages/m",
+   "observed": "all"
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm update X --depth Infinity --no-save",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm update X --depth Infinity --no-save",
+   "dir": "packages/m",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm update X",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm update X",
+   "dir": "packages/m",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm.overrides X@old=T + pnpm install",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: pnpm: null -> {\"overrides\":{\"lodash@4.17.19\":\"4.17.21\"}}"
+   ]
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm.overrides X@old=T + pnpm install",
+   "dir": "packages/m",
+   "observed": "none",
+   "manifests": [
+    "packages/m: pnpm: null -> {\"overrides\":{\"lodash@4.17.19\":\"4.17.21\"}}"
+   ]
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm.overrides X=T + pnpm install",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: pnpm: null -> {\"overrides\":{\"lodash\":\"4.17.21\"}}"
+   ]
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm.overrides X=T + pnpm install",
+   "dir": "packages/m",
+   "observed": "none",
+   "manifests": [
+    "packages/m: pnpm: null -> {\"overrides\":{\"lodash\":\"4.17.21\"}}"
+   ]
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "pnpm up X@T",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "pnpm up X@T",
+   "dir": "packages/m",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "pnpm update -r X --depth Infinity --no-save",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "pnpm update -r X --depth Infinity --no-save",
+   "dir": "packages/m",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "pnpm update -r X --depth Infinity",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "pnpm update -r X --depth Infinity",
+   "dir": "packages/m",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "pnpm update X --depth Infinity --no-save",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "pnpm update X --depth Infinity --no-save",
+   "dir": "packages/m",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "pnpm update X",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "pnpm update X",
+   "dir": "packages/m",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "pnpm.overrides X@old=T + pnpm install",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: pnpm: null -> {\"overrides\":{\"semver@7.3.5\":\"7.5.2\"}}"
+   ]
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "pnpm.overrides X@old=T + pnpm install",
+   "dir": "packages/m",
+   "observed": "none",
+   "manifests": [
+    "packages/m: pnpm: null -> {\"overrides\":{\"semver@7.3.5\":\"7.5.2\"}}"
+   ]
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "pnpm.overrides X=T + pnpm install",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: pnpm: null -> {\"overrides\":{\"semver\":\"7.5.2\"}}"
+   ]
+  },
+  {
+   "tool": "pnpm8",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "pnpm.overrides X=T + pnpm install",
+   "dir": "packages/m",
+   "observed": "none",
+   "manifests": [
+    "packages/m: pnpm: null -> {\"overrides\":{\"semver\":\"7.5.2\"}}"
+   ]
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "nd",
+   "package": "semver",
+   "from": "5.7.1",
+   "to": "7.5.4",
+   "form": "pnpm up X@T",
+   "dir": ".",
+   "observed": "some",
+   "manifests": [
+    ".: dependencies: {\"semver\":\"5.7.1\",\"normalize-package-data\":\"2.5.0\"} -> {\"normalize-package-data\":\"2.5.0\",\"semver\":\"7.5.4\"}"
+   ]
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "nd",
+   "package": "semver",
+   "from": "5.7.1",
+   "to": "7.5.4",
+   "form": "pnpm update -r X --depth Infinity --no-save",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "nd",
+   "package": "semver",
+   "from": "5.7.1",
+   "to": "7.5.4",
+   "form": "pnpm update -r X --depth Infinity",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "nd",
+   "package": "semver",
+   "from": "5.7.1",
+   "to": "7.5.4",
+   "form": "pnpm update X --depth Infinity --no-save",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "nd",
+   "package": "semver",
+   "from": "5.7.1",
+   "to": "7.5.4",
+   "form": "pnpm update X",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "nd",
+   "package": "semver",
+   "from": "5.7.1",
+   "to": "7.5.4",
+   "form": "pnpm.overrides X@old=T + pnpm install",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: pnpm: null -> {\"overrides\":{\"semver@5.7.1\":\"7.5.4\"}}"
+   ]
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "nd",
+   "package": "semver",
+   "from": "5.7.1",
+   "to": "7.5.4",
+   "form": "pnpm.overrides X=T + pnpm install",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: pnpm: null -> {\"overrides\":{\"semver\":\"7.5.4\"}}"
+   ]
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "single",
+   "package": "@vue/shared",
+   "from": "3.2.47",
+   "to": "3.3.4",
+   "form": "pnpm up X@T",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "single",
+   "package": "@vue/shared",
+   "from": "3.2.47",
+   "to": "3.3.4",
+   "form": "pnpm update -r X --depth Infinity --no-save",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "single",
+   "package": "@vue/shared",
+   "from": "3.2.47",
+   "to": "3.3.4",
+   "form": "pnpm update -r X --depth Infinity",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "single",
+   "package": "@vue/shared",
+   "from": "3.2.47",
+   "to": "3.3.4",
+   "form": "pnpm update X --depth Infinity --no-save",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "single",
+   "package": "@vue/shared",
+   "from": "3.2.47",
+   "to": "3.3.4",
+   "form": "pnpm update X",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "single",
+   "package": "@vue/shared",
+   "from": "3.2.47",
+   "to": "3.3.4",
+   "form": "pnpm.overrides X@old=T + pnpm install",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: pnpm: null -> {\"overrides\":{\"@vue/shared@3.2.47\":\"3.3.4\"}}"
+   ]
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "single",
+   "package": "@vue/shared",
+   "from": "3.2.47",
+   "to": "3.3.4",
+   "form": "pnpm.overrides X=T + pnpm install",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: pnpm: null -> {\"overrides\":{\"@vue/shared\":\"3.3.4\"}}"
+   ]
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "single",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm up X@T",
+   "dir": ".",
+   "observed": "all"
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "single",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm update -r X --depth Infinity --no-save",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "single",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm update -r X --depth Infinity",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "single",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm update X --depth Infinity --no-save",
+   "dir": ".",
+   "observed": "all"
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "single",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm update X",
+   "dir": ".",
+   "observed": "all"
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "single",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm.overrides X@old=T + pnpm install",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: pnpm: null -> {\"overrides\":{\"lodash@4.17.19\":\"4.17.21\"}}"
+   ]
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "single",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm.overrides X=T + pnpm install",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: pnpm: null -> {\"overrides\":{\"lodash\":\"4.17.21\"}}"
+   ]
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "single",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "pnpm up X@T",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: dependencies: {\"async\":\"2.6.4\",\"cheerio\":\"1.0.0-rc.3\",\"node-abi\":\"3.30.0\",\"semver\":\"7.3.5\",\"@vue/compiler-dom\":\"3.2.47\"} -> {\"@vue/compiler-dom\":\"3.2.47\",\"async\":\"2.6.4\",\"cheerio\":\"1.0.0-rc.3\",\"node-abi\":\"3.30.0\",\"semver\":\"7.5.2\"}"
+   ]
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "single",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "pnpm update -r X --depth Infinity --no-save",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "single",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "pnpm update -r X --depth Infinity",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "single",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "pnpm update X --depth Infinity --no-save",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "single",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "pnpm update X",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "single",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "pnpm.overrides X@old=T + pnpm install",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: pnpm: null -> {\"overrides\":{\"semver@7.3.5\":\"7.5.2\"}}"
+   ]
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "single",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "pnpm.overrides X=T + pnpm install",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: pnpm: null -> {\"overrides\":{\"semver\":\"7.5.2\"}}"
+   ]
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm up X@T",
+   "dir": ".",
+   "observed": "all"
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm up X@T",
+   "dir": "packages/p",
+   "observed": "none",
+   "manifests": [
+    "packages/p: dependencies: {\"lodash\":\"^4.17.14\"} -> {\"lodash\":\"^4.17.21\"}"
+   ]
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm update -r X --depth Infinity --no-save",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm update -r X --depth Infinity --no-save",
+   "dir": "packages/p",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm update -r X --depth Infinity",
+   "dir": ".",
+   "observed": "none",
+   "manifests": [
+    "packages/p: dependencies: {\"lodash\":\"^4.17.14\"} -> {\"lodash\":\"^4.18.1\"}"
+   ]
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm update -r X --depth Infinity",
+   "dir": "packages/p",
+   "observed": "none",
+   "manifests": [
+    "packages/p: dependencies: {\"lodash\":\"^4.17.14\"} -> {\"lodash\":\"^4.18.1\"}"
+   ]
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm update X --depth Infinity --no-save",
+   "dir": ".",
+   "observed": "all"
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm update X --depth Infinity --no-save",
+   "dir": "packages/p",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm update X",
+   "dir": ".",
+   "observed": "all"
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm update X",
+   "dir": "packages/p",
+   "observed": "none",
+   "manifests": [
+    "packages/p: dependencies: {\"lodash\":\"^4.17.14\"} -> {\"lodash\":\"^4.18.1\"}"
+   ]
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm.overrides X@old=T + pnpm install",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: pnpm: null -> {\"overrides\":{\"lodash@4.17.19\":\"4.17.21\"}}"
+   ]
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm.overrides X@old=T + pnpm install",
+   "dir": "packages/p",
+   "observed": "none",
+   "manifests": [
+    "packages/p: pnpm: null -> {\"overrides\":{\"lodash@4.17.19\":\"4.17.21\"}}"
+   ]
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm.overrides X=T + pnpm install",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: pnpm: null -> {\"overrides\":{\"lodash\":\"4.17.21\"}}"
+   ]
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm.overrides X=T + pnpm install",
+   "dir": "packages/p",
+   "observed": "none",
+   "manifests": [
+    "packages/p: pnpm: null -> {\"overrides\":{\"lodash\":\"4.17.21\"}}"
+   ]
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm up X@T",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm up X@T",
+   "dir": "packages/m",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm update -r X --depth Infinity --no-save",
+   "dir": ".",
+   "observed": "all"
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm update -r X --depth Infinity --no-save",
+   "dir": "packages/m",
+   "observed": "all"
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm update -r X --depth Infinity",
+   "dir": ".",
+   "observed": "all"
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm update -r X --depth Infinity",
+   "dir": "packages/m",
+   "observed": "all"
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm update X --depth Infinity --no-save",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm update X --depth Infinity --no-save",
+   "dir": "packages/m",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm update X",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm update X",
+   "dir": "packages/m",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm.overrides X@old=T + pnpm install",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: pnpm: null -> {\"overrides\":{\"lodash@4.17.19\":\"4.17.21\"}}"
+   ]
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm.overrides X@old=T + pnpm install",
+   "dir": "packages/m",
+   "observed": "none",
+   "manifests": [
+    "packages/m: pnpm: null -> {\"overrides\":{\"lodash@4.17.19\":\"4.17.21\"}}"
+   ]
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm.overrides X=T + pnpm install",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: pnpm: null -> {\"overrides\":{\"lodash\":\"4.17.21\"}}"
+   ]
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "pnpm.overrides X=T + pnpm install",
+   "dir": "packages/m",
+   "observed": "none",
+   "manifests": [
+    "packages/m: pnpm: null -> {\"overrides\":{\"lodash\":\"4.17.21\"}}"
+   ]
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "pnpm up X@T",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "pnpm up X@T",
+   "dir": "packages/m",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "pnpm update -r X --depth Infinity --no-save",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "pnpm update -r X --depth Infinity --no-save",
+   "dir": "packages/m",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "pnpm update -r X --depth Infinity",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "pnpm update -r X --depth Infinity",
+   "dir": "packages/m",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "pnpm update X --depth Infinity --no-save",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "pnpm update X --depth Infinity --no-save",
+   "dir": "packages/m",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "pnpm update X",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "pnpm update X",
+   "dir": "packages/m",
+   "observed": "none"
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "pnpm.overrides X@old=T + pnpm install",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: pnpm: null -> {\"overrides\":{\"semver@7.3.5\":\"7.5.2\"}}"
+   ]
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "pnpm.overrides X@old=T + pnpm install",
+   "dir": "packages/m",
+   "observed": "none",
+   "manifests": [
+    "packages/m: pnpm: null -> {\"overrides\":{\"semver@7.3.5\":\"7.5.2\"}}"
+   ]
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "pnpm.overrides X=T + pnpm install",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: pnpm: null -> {\"overrides\":{\"semver\":\"7.5.2\"}}"
+   ]
+  },
+  {
+   "tool": "pnpm9",
+   "manager": "pnpm",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "pnpm.overrides X=T + pnpm install",
+   "dir": "packages/m",
+   "observed": "none",
+   "manifests": [
+    "packages/m: pnpm: null -> {\"overrides\":{\"semver\":\"7.5.2\"}}"
+   ]
+  },
+  {
+   "tool": "yarn1",
+   "manager": "yarn-classic",
+   "fixture": "nd",
+   "package": "semver",
+   "from": "5.7.1",
+   "to": "7.5.4",
+   "form": "delete X entries + yarn install",
+   "dir": ".",
+   "observed": "some"
+  },
+  {
+   "tool": "yarn1",
+   "manager": "yarn-classic",
+   "fixture": "nd",
+   "package": "semver",
+   "from": "5.7.1",
+   "to": "7.5.4",
+   "form": "resolutions X=T + yarn install",
+   "dir": ".",
+   "observed": "some",
+   "manifests": [
+    ".: resolutions: null -> {\"semver\":\"7.5.4\"}"
+   ]
+  },
+  {
+   "tool": "yarn1",
+   "manager": "yarn-classic",
+   "fixture": "nd",
+   "package": "semver",
+   "from": "5.7.1",
+   "to": "7.5.4",
+   "form": "yarn upgrade X@^T",
+   "dir": ".",
+   "observed": "some",
+   "manifests": [
+    ".: dependencies: {\"semver\":\"5.7.1\",\"normalize-package-data\":\"2.5.0\"} -> {\"normalize-package-data\":\"2.5.0\",\"semver\":\"^7.5.4\"}"
+   ]
+  },
+  {
+   "tool": "yarn1",
+   "manager": "yarn-classic",
+   "fixture": "nd",
+   "package": "semver",
+   "from": "5.7.1",
+   "to": "7.5.4",
+   "form": "yarn upgrade X@T",
+   "dir": ".",
+   "observed": "some",
+   "manifests": [
+    ".: dependencies: {\"semver\":\"5.7.1\",\"normalize-package-data\":\"2.5.0\"} -> {\"normalize-package-data\":\"2.5.0\",\"semver\":\"7.5.4\"}"
+   ]
+  },
+  {
+   "tool": "yarn1",
+   "manager": "yarn-classic",
+   "fixture": "nd",
+   "package": "semver",
+   "from": "5.7.1",
+   "to": "7.5.4",
+   "form": "yarn upgrade X",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "yarn1",
+   "manager": "yarn-classic",
+   "fixture": "single",
+   "package": "@vue/shared",
+   "from": "3.2.47",
+   "to": "3.3.4",
+   "form": "delete X entries + yarn install",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "yarn1",
+   "manager": "yarn-classic",
+   "fixture": "single",
+   "package": "@vue/shared",
+   "from": "3.2.47",
+   "to": "3.3.4",
+   "form": "resolutions X=T + yarn install",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: resolutions: null -> {\"@vue/shared\":\"3.3.4\"}"
+   ]
+  },
+  {
+   "tool": "yarn1",
+   "manager": "yarn-classic",
+   "fixture": "single",
+   "package": "@vue/shared",
+   "from": "3.2.47",
+   "to": "3.3.4",
+   "form": "yarn upgrade X@^T",
+   "dir": ".",
+   "observed": "some",
+   "manifests": [
+    ".: dependencies: {\"async\":\"2.6.4\",\"cheerio\":\"1.0.0-rc.3\",\"node-abi\":\"3.30.0\",\"semver\":\"7.3.5\",\"@vue/compiler-dom\":\"3.2.47\"} -> {\"@vue/compiler-dom\":\"3.2.47\",\"@vue/shared\":\"^3.3.4\",\"async\":\"2.6.4\",\"cheerio\":\"1.0.0-rc.3\",\"node-abi\":\"3.30.0\",\"semver\":\"7.3.5\"}"
+   ]
+  },
+  {
+   "tool": "yarn1",
+   "manager": "yarn-classic",
+   "fixture": "single",
+   "package": "@vue/shared",
+   "from": "3.2.47",
+   "to": "3.3.4",
+   "form": "yarn upgrade X@T",
+   "dir": ".",
+   "observed": "some",
+   "manifests": [
+    ".: dependencies: {\"async\":\"2.6.4\",\"cheerio\":\"1.0.0-rc.3\",\"node-abi\":\"3.30.0\",\"semver\":\"7.3.5\",\"@vue/compiler-dom\":\"3.2.47\"} -> {\"@vue/compiler-dom\":\"3.2.47\",\"@vue/shared\":\"3.3.4\",\"async\":\"2.6.4\",\"cheerio\":\"1.0.0-rc.3\",\"node-abi\":\"3.30.0\",\"semver\":\"7.3.5\"}"
+   ]
+  },
+  {
+   "tool": "yarn1",
+   "manager": "yarn-classic",
+   "fixture": "single",
+   "package": "@vue/shared",
+   "from": "3.2.47",
+   "to": "3.3.4",
+   "form": "yarn upgrade X",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "yarn1",
+   "manager": "yarn-classic",
+   "fixture": "single",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "delete X entries + yarn install",
+   "dir": ".",
+   "observed": "all"
+  },
+  {
+   "tool": "yarn1",
+   "manager": "yarn-classic",
+   "fixture": "single",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "resolutions X=T + yarn install",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: resolutions: null -> {\"lodash\":\"4.17.21\"}"
+   ]
+  },
+  {
+   "tool": "yarn1",
+   "manager": "yarn-classic",
+   "fixture": "single",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "yarn upgrade X@^T",
+   "dir": ".",
+   "observed": "some",
+   "manifests": [
+    ".: dependencies: {\"async\":\"2.6.4\",\"cheerio\":\"1.0.0-rc.3\",\"node-abi\":\"3.30.0\",\"semver\":\"7.3.5\",\"@vue/compiler-dom\":\"3.2.47\"} -> {\"@vue/compiler-dom\":\"3.2.47\",\"async\":\"2.6.4\",\"cheerio\":\"1.0.0-rc.3\",\"lodash\":\"^4.17.21\",\"node-abi\":\"3.30.0\",\"semver\":\"7.3.5\"}"
+   ]
+  },
+  {
+   "tool": "yarn1",
+   "manager": "yarn-classic",
+   "fixture": "single",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "yarn upgrade X@T",
+   "dir": ".",
+   "observed": "some",
+   "manifests": [
+    ".: dependencies: {\"async\":\"2.6.4\",\"cheerio\":\"1.0.0-rc.3\",\"node-abi\":\"3.30.0\",\"semver\":\"7.3.5\",\"@vue/compiler-dom\":\"3.2.47\"} -> {\"@vue/compiler-dom\":\"3.2.47\",\"async\":\"2.6.4\",\"cheerio\":\"1.0.0-rc.3\",\"lodash\":\"4.17.21\",\"node-abi\":\"3.30.0\",\"semver\":\"7.3.5\"}"
+   ]
+  },
+  {
+   "tool": "yarn1",
+   "manager": "yarn-classic",
+   "fixture": "single",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "yarn upgrade X",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "yarn1",
+   "manager": "yarn-classic",
+   "fixture": "single",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "delete X entries + yarn install",
+   "dir": ".",
+   "observed": "some"
+  },
+  {
+   "tool": "yarn1",
+   "manager": "yarn-classic",
+   "fixture": "single",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "resolutions X=T + yarn install",
+   "dir": ".",
+   "observed": "some",
+   "manifests": [
+    ".: resolutions: null -> {\"semver\":\"7.5.2\"}"
+   ]
+  },
+  {
+   "tool": "yarn1",
+   "manager": "yarn-classic",
+   "fixture": "single",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "yarn upgrade X@^T",
+   "dir": ".",
+   "observed": "some",
+   "manifests": [
+    ".: dependencies: {\"async\":\"2.6.4\",\"cheerio\":\"1.0.0-rc.3\",\"node-abi\":\"3.30.0\",\"semver\":\"7.3.5\",\"@vue/compiler-dom\":\"3.2.47\"} -> {\"@vue/compiler-dom\":\"3.2.47\",\"async\":\"2.6.4\",\"cheerio\":\"1.0.0-rc.3\",\"node-abi\":\"3.30.0\",\"semver\":\"^7.5.2\"}"
+   ]
+  },
+  {
+   "tool": "yarn1",
+   "manager": "yarn-classic",
+   "fixture": "single",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "yarn upgrade X@T",
+   "dir": ".",
+   "observed": "some",
+   "manifests": [
+    ".: dependencies: {\"async\":\"2.6.4\",\"cheerio\":\"1.0.0-rc.3\",\"node-abi\":\"3.30.0\",\"semver\":\"7.3.5\",\"@vue/compiler-dom\":\"3.2.47\"} -> {\"@vue/compiler-dom\":\"3.2.47\",\"async\":\"2.6.4\",\"cheerio\":\"1.0.0-rc.3\",\"node-abi\":\"3.30.0\",\"semver\":\"7.5.2\"}"
+   ]
+  },
+  {
+   "tool": "yarn1",
+   "manager": "yarn-classic",
+   "fixture": "single",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "yarn upgrade X",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "yarn1",
+   "manager": "yarn-classic",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "delete X entries + yarn install",
+   "dir": ".",
+   "observed": "all"
+  },
+  {
+   "tool": "yarn1",
+   "manager": "yarn-classic",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "delete X entries + yarn install",
+   "dir": "packages/p",
+   "observed": "error"
+  },
+  {
+   "tool": "yarn1",
+   "manager": "yarn-classic",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "resolutions X=T + yarn install",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: resolutions: null -> {\"lodash\":\"4.17.21\"}"
+   ]
+  },
+  {
+   "tool": "yarn1",
+   "manager": "yarn-classic",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "resolutions X=T + yarn install",
+   "dir": "packages/p",
+   "observed": "none",
+   "manifests": [
+    "packages/p: resolutions: null -> {\"lodash\":\"4.17.21\"}"
+   ]
+  },
+  {
+   "tool": "yarn1",
+   "manager": "yarn-classic",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "yarn upgrade X@^T",
+   "dir": ".",
+   "observed": "some",
+   "manifests": [
+    ".: dependencies: {\"async\":\"2.6.4\"} -> {\"async\":\"2.6.4\",\"lodash\":\"^4.17.21\"}"
+   ]
+  },
+  {
+   "tool": "yarn1",
+   "manager": "yarn-classic",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "yarn upgrade X@^T",
+   "dir": "packages/p",
+   "observed": "some",
+   "manifests": [
+    "packages/p: dependencies: {\"lodash\":\"^4.17.14\"} -> {\"lodash\":\"^4.17.21\"}"
+   ]
+  },
+  {
+   "tool": "yarn1",
+   "manager": "yarn-classic",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "yarn upgrade X@T",
+   "dir": ".",
+   "observed": "some",
+   "manifests": [
+    ".: dependencies: {\"async\":\"2.6.4\"} -> {\"async\":\"2.6.4\",\"lodash\":\"4.17.21\"}"
+   ]
+  },
+  {
+   "tool": "yarn1",
+   "manager": "yarn-classic",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "yarn upgrade X@T",
+   "dir": "packages/p",
+   "observed": "some",
+   "manifests": [
+    "packages/p: dependencies: {\"lodash\":\"^4.17.14\"} -> {\"lodash\":\"4.17.21\"}"
+   ]
+  },
+  {
+   "tool": "yarn1",
+   "manager": "yarn-classic",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "yarn upgrade X",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "yarn1",
+   "manager": "yarn-classic",
+   "fixture": "wr",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "yarn upgrade X",
+   "dir": "packages/p",
+   "observed": "none"
+  },
+  {
+   "tool": "yarn1",
+   "manager": "yarn-classic",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "delete X entries + yarn install",
+   "dir": ".",
+   "observed": "all"
+  },
+  {
+   "tool": "yarn1",
+   "manager": "yarn-classic",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "delete X entries + yarn install",
+   "dir": "packages/m",
+   "observed": "error"
+  },
+  {
+   "tool": "yarn1",
+   "manager": "yarn-classic",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "resolutions X=T + yarn install",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: resolutions: null -> {\"lodash\":\"4.17.21\"}"
+   ]
+  },
+  {
+   "tool": "yarn1",
+   "manager": "yarn-classic",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "resolutions X=T + yarn install",
+   "dir": "packages/m",
+   "observed": "none",
+   "manifests": [
+    "packages/m: resolutions: null -> {\"lodash\":\"4.17.21\"}"
+   ]
+  },
+  {
+   "tool": "yarn1",
+   "manager": "yarn-classic",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "yarn upgrade X@^T",
+   "dir": ".",
+   "observed": "some",
+   "manifests": [
+    ".: dependencies: {\"async\":\"2.6.4\"} -> {\"async\":\"2.6.4\",\"lodash\":\"^4.17.21\"}"
+   ]
+  },
+  {
+   "tool": "yarn1",
+   "manager": "yarn-classic",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "yarn upgrade X@^T",
+   "dir": "packages/m",
+   "observed": "some",
+   "manifests": [
+    "packages/m: dependencies: {\"cheerio\":\"1.0.0-rc.3\",\"node-abi\":\"3.30.0\"} -> {\"cheerio\":\"1.0.0-rc.3\",\"lodash\":\"^4.17.21\",\"node-abi\":\"3.30.0\"}"
+   ]
+  },
+  {
+   "tool": "yarn1",
+   "manager": "yarn-classic",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "yarn upgrade X@T",
+   "dir": ".",
+   "observed": "some",
+   "manifests": [
+    ".: dependencies: {\"async\":\"2.6.4\"} -> {\"async\":\"2.6.4\",\"lodash\":\"4.17.21\"}"
+   ]
+  },
+  {
+   "tool": "yarn1",
+   "manager": "yarn-classic",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "yarn upgrade X@T",
+   "dir": "packages/m",
+   "observed": "some",
+   "manifests": [
+    "packages/m: dependencies: {\"cheerio\":\"1.0.0-rc.3\",\"node-abi\":\"3.30.0\"} -> {\"cheerio\":\"1.0.0-rc.3\",\"lodash\":\"4.17.21\",\"node-abi\":\"3.30.0\"}"
+   ]
+  },
+  {
+   "tool": "yarn1",
+   "manager": "yarn-classic",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "yarn upgrade X",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "yarn1",
+   "manager": "yarn-classic",
+   "fixture": "ws",
+   "package": "lodash",
+   "from": "4.17.19",
+   "to": "4.17.21",
+   "form": "yarn upgrade X",
+   "dir": "packages/m",
+   "observed": "none"
+  },
+  {
+   "tool": "yarn1",
+   "manager": "yarn-classic",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "delete X entries + yarn install",
+   "dir": ".",
+   "observed": "some"
+  },
+  {
+   "tool": "yarn1",
+   "manager": "yarn-classic",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "delete X entries + yarn install",
+   "dir": "packages/m",
+   "observed": "error"
+  },
+  {
+   "tool": "yarn1",
+   "manager": "yarn-classic",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "resolutions X=T + yarn install",
+   "dir": ".",
+   "observed": "all",
+   "manifests": [
+    ".: resolutions: null -> {\"semver\":\"7.5.2\"}"
+   ]
+  },
+  {
+   "tool": "yarn1",
+   "manager": "yarn-classic",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "resolutions X=T + yarn install",
+   "dir": "packages/m",
+   "observed": "none",
+   "manifests": [
+    "packages/m: resolutions: null -> {\"semver\":\"7.5.2\"}"
+   ]
+  },
+  {
+   "tool": "yarn1",
+   "manager": "yarn-classic",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "yarn upgrade X@^T",
+   "dir": ".",
+   "observed": "some",
+   "manifests": [
+    ".: dependencies: {\"async\":\"2.6.4\"} -> {\"async\":\"2.6.4\",\"semver\":\"^7.5.2\"}"
+   ]
+  },
+  {
+   "tool": "yarn1",
+   "manager": "yarn-classic",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "yarn upgrade X@^T",
+   "dir": "packages/m",
+   "observed": "some",
+   "manifests": [
+    "packages/m: dependencies: {\"cheerio\":\"1.0.0-rc.3\",\"node-abi\":\"3.30.0\"} -> {\"cheerio\":\"1.0.0-rc.3\",\"node-abi\":\"3.30.0\",\"semver\":\"^7.5.2\"}"
+   ]
+  },
+  {
+   "tool": "yarn1",
+   "manager": "yarn-classic",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "yarn upgrade X@T",
+   "dir": ".",
+   "observed": "some",
+   "manifests": [
+    ".: dependencies: {\"async\":\"2.6.4\"} -> {\"async\":\"2.6.4\",\"semver\":\"7.5.2\"}"
+   ]
+  },
+  {
+   "tool": "yarn1",
+   "manager": "yarn-classic",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "yarn upgrade X@T",
+   "dir": "packages/m",
+   "observed": "some",
+   "manifests": [
+    "packages/m: dependencies: {\"cheerio\":\"1.0.0-rc.3\",\"node-abi\":\"3.30.0\"} -> {\"cheerio\":\"1.0.0-rc.3\",\"node-abi\":\"3.30.0\",\"semver\":\"7.5.2\"}"
+   ]
+  },
+  {
+   "tool": "yarn1",
+   "manager": "yarn-classic",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "yarn upgrade X",
+   "dir": ".",
+   "observed": "none"
+  },
+  {
+   "tool": "yarn1",
+   "manager": "yarn-classic",
+   "fixture": "ws",
+   "package": "semver",
+   "from": "7.3.5",
+   "to": "7.5.2",
+   "form": "yarn upgrade X",
+   "dir": "packages/m",
+   "observed": "none"
+  }
+ ]
+}

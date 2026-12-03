@@ -9,9 +9,10 @@
  * From the lockfile's own edges, the packages whose requirement on that copy excludes the target
  * are found, with the copy each keeps. Measured 2026-11-23 with semver 5.7.1 shared by the project
  * ("5.7.1") and normalize-package-data 2.5.0 ("2 || 3 || 4 || 5"), the project moved to 7.5.4: npm
- * 10.9.2 and Yarn 1.22.22 gave normalize-package-data a new copy, 5.7.3, the newest release its
- * requirement admits (npm nests it); pnpm 9.3.0 and Yarn 4.9.1 kept 5.7.1, the copy the lockfile
- * entry holds. When a copy they keep is affected (or that could not be established), the row says
+ * 10.9.2 gave normalize-package-data a new copy, 5.7.3, the newest release its requirement admits
+ * (npm nests it); pnpm 9.3.0 and Yarn 4.9.1 kept 5.7.1, the copy the lockfile entry holds, and so did
+ * Yarn 1.22.22 when measured again on 2026-12-04 (`yarn upgrade semver@7.5.4`: the entry keyed
+ * "2 || 3 || 4 || 5" stayed on 5.7.1; src/__tests__/fixtures/a1201-js-command-effects.json). When a copy they keep is affected (or that could not be established), the row says
  * which packages, their requirements and the copy, whether a release inside those requirements
  * clears it, and the hand step that moves them (upgradeInstructions). A row whose fix is partly by
  * hand is left out of run_order, which never claims to serve a row it does not finish, and the
@@ -20,11 +21,12 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { HELD_UNCLEAN_REASON, pnpmCopyOverride, pnpmKeptBy, pnpmOverrideNote, type FixPathSources, type PackageReleaseFacts } from "../live/fix-paths.js";
+import { HELD_UNCLEAN_REASON, manualRefreshSteps, pnpmCopyOverride, pnpmKeptBy, pnpmOverrideNote, type FixPathSources, type PackageReleaseFacts } from "../live/fix-paths.js";
 import { byDeadline } from "../live/held-dependencies.js";
 import type { LiveIntelligence } from "../live/index.js";
 import { prepareLockfileParents, type LockfileFormat, type ParentEdge } from "../live/lockfile-parents.js";
 import { advisoryAffects, cleanReleases, isPrereleaseVersion, type AdvisoryRanges } from "../live/osv-ranges.js";
+import { keepsOtherRanges, keepsOutsideRange, type JsManager } from "../live/js-command-effects.js";
 import { npmRangeAdmits } from "../live/range-satisfies.js";
 import { computeSemverDistance } from "../live/semver-utils.js";
 import { isShellSafeName } from "../live/shell-safe.js";
@@ -39,7 +41,7 @@ type Intel = Pick<LiveIntelligence, "getFixPathSources" | "lockfileFor" | "getPr
 export const SHARED_COPY_REASON = /^Other packages that use this copy of \S+ keep one on its old line after this upgrade/;
 
 /** The sentence lockedCopies writes when the row also runs the manager's refresh of every edge. */
-const LOCKED_REASON = /^\S.* also holds? \S+ \S+: (?:Yarn Berry|at a pnpm workspace root pnpm) keeps that locked copy when only the declared entry moves, so this row also runs /;
+const LOCKED_REASON = /^\S.* also holds? \S+ \S+: (?:Yarn Berry|Yarn classic|at a pnpm workspace root pnpm) keeps that locked copy when only the declared entry moves, so this row also (?:runs|needs) /;
 
 /** Holders named per row; the rest are counted. */
 const MAX_NAMED = 4;
@@ -237,8 +239,8 @@ async function sharedCopy(step: FixPathStep, dir: string, sources: FixPathSource
       continue;
     }
     const requirement = await requirementOf(e, name, sources, deadline);
-    // A requirement that admits the target shares the upgraded copy (npm, Yarn 1, pnpm outside a
-    // workspace root); pnpm at a workspace root and Yarn Berry keep the locked one for it.
+    // A requirement that admits the target shares the upgraded copy (npm, pnpm outside a workspace
+    // root); pnpm at a workspace root, Yarn classic and Yarn Berry keep the locked one for it.
     if (requirement !== null && npmRangeAdmits(requirement, target) === true) {
       if (locked && !e.bundled) lockKept.push({ name: e.parent, version: e.parentVersion!, requirement, keeps: installed });
       continue;
@@ -308,10 +310,14 @@ async function sharedCopy(step: FixPathStep, dir: string, sources: FixPathSource
  * stayed on 3.3.4 after `yarn workspace docs add "nanoid@^3.3.18"`); pnpm 7.33.7 / 10.34.6 at a
  * workspace root (vue core: json5's edge stayed on minimist 1.2.5 after the root's
  * `pnpm update minimist --no-save`, with or without `--depth Infinity`), but not in a project that
- * is no workspace, where the root's own update or `pnpm up` moved the json5 edge too.
+ * is no workspace, where the root's own update or `pnpm up` moved the json5 edge too. Yarn classic
+ * 1.22.22 always (2026-12-04, src/__tests__/fixtures/a1201-js-command-effects.json): `yarn upgrade
+ * lodash@4.17.21` gave the declared spec an entry of its own and left the entry async ("^4.17.14") and
+ * cheerio ("^4.15.0") share on 4.17.19, in a single project and at a workspace root alike.
  */
 function keepsLocked(format: LockfileFormat, lockfile: string): boolean {
-  return format === "yarn-berry" || (format === "pnpm" && fs.existsSync(path.join(path.dirname(lockfile), "pnpm-workspace.yaml")));
+  const manager = jsManagerOf(format);
+  return manager !== null && keepsOtherRanges(manager, format === "pnpm" && fs.existsSync(path.join(path.dirname(lockfile), "pnpm-workspace.yaml")));
 }
 
 /**
@@ -323,6 +329,9 @@ function keepsLocked(format: LockfileFormat, lockfile: string): boolean {
 function fullRefresh(format: LockfileFormat, name: string, lockfile: string, installed: string, target: string): string | null {
   if (!isShellSafeName(name, "npm")) return null;
   if (format === "yarn-berry") return `yarn up -R ${name}`;
+  // Yarn classic has no command that refreshes one package: the hand step (withYarnClassicResolutions
+  // turns it into an exact resolution where every copy sits on one line at or below the release).
+  if (format === "yarn") return manualRefreshSteps("yarn", name);
   // A workspace member's own dependency that holds the copy keeps its edge for the refresh: an
   // override of exactly that copy moves it (fix-paths.ts pnpmKeptBy), or nothing is named.
   if (format === "pnpm") return pnpmKeptBy(lockfile, name, installed).length > 0 ? pnpmCopyOverride(lockfile, name, installed, target) : `pnpm update -r ${name} --depth Infinity --no-save`;
@@ -352,7 +361,7 @@ function lockedCopies(
   lockfileOf: string,
 ): void {
   const { name, installed, target, unexamined } = copy;
-  const manager = format === "yarn-berry" ? "Yarn Berry" : "at a pnpm workspace root pnpm";
+  const manager = format === "yarn-berry" ? "Yarn Berry" : format === "yarn" ? "Yarn classic" : "at a pnpm workspace root pnpm";
   const shown = kept.slice(0, MAX_NAMED).map((h) => `${h.name} ${h.version}${h.movedTo ? `, which this plan moves to ${h.movedTo},` : ""} ("${h.requirement}")`);
   const rest = kept.length - shown.length + unexamined;
   const named = `${shown.join(", ")}${rest > 0 ? ` and ${rest} more` : ""}`;
@@ -387,7 +396,9 @@ function lockedCopies(
     const to = [...resolves].sort((a, b) => compareVersions(a, b, "npm"));
     step.refreshCommands = [...(step.refreshCommands ?? []).filter((c) => !(c.dir === dir && c.command === command)), { dir, command }];
     step.reasons.push(
-      command.startsWith("npm pkg set ")
+      command.startsWith("delete every ")
+        ? `${named} also ${one ? "holds" : "hold"} ${name} ${installed}: ${manager} keeps that locked copy when only the declared entry moves, so this row also needs a refresh of every ${name} entry, which Yarn classic has no command for: ${command} (it resolves ${one ? "its requirement" : "their requirements"} to ${name} ${to.join(", ")}, which no advisory affects)`
+        : command.startsWith("npm pkg set ")
         ? `${named} also ${one ? "holds" : "hold"} ${name} ${installed}: ${manager} keeps that locked copy when only the declared entry moves, so this row also runs \`${command}\`, which moves ${one ? "its" : "their"} copy to ${name} ${target} (no advisory affects it; ${one ? "its requirement admits" : "their requirements admit"} it)${pnpmOverrideNote(command, name, installed, pnpmKeptBy(lockfileOf, name, installed))}`
         : `${named} also ${one ? "holds" : "hold"} ${name} ${installed}: ${manager} keeps that locked copy when only the declared entry moves, so this row also runs \`${command}\`, which resolves their requirement to ${name} ${to.join(", ")} (no advisory affects ${to.length === 1 ? "it" : "them"})`,
     );
@@ -408,11 +419,17 @@ async function requirementOf(e: ParentEdge, name: string, sources: FixPathSource
 }
 
 /** Lockfiles whose tool resolves a new copy for the other packages, rather than keeping the locked one. */
-const RESOLVES_ANEW = new Set<LockfileFormat>(["package-lock", "yarn"]);
+const RESOLVES_ANEW = new Set<LockfileFormat>((["package-lock", "pnpm", "yarn", "yarn-berry"] as const).filter((f) => !keepsOutsideRange(jsManagerOf(f)!)));
+
+/** The JavaScript package manager that writes a lockfile format (js-command-effects.ts); null for the others. */
+function jsManagerOf(format: LockfileFormat): JsManager | null {
+  return format === "package-lock" ? "npm" : format === "pnpm" ? "pnpm" : format === "yarn" ? "yarn-classic" : format === "yarn-berry" ? "yarn-berry" : null;
+}
 
 /**
- * The copy a holder keeps: npm's pick for its requirement (package-lock), Yarn 1's (the highest
- * release it admits, established only where that is npm's pick too), or the locked copy (pnpm, Yarn 4).
+ * The copy a holder keeps: npm's pick for its requirement (package-lock), or the locked copy (pnpm,
+ * Yarn classic, Yarn Berry). Yarn 1.22.22 kept normalize-package-data 2.5.0's "2 || 3 || 4 || 5" on the
+ * locked semver 5.7.1 after `yarn upgrade semver@7.5.4` (a1201 p1 round 2, command-behaviour fixture).
  */
 function keptCopy(format: LockfileFormat, requirement: string | null, installed: string, facts: PackageReleaseFacts | null): string | null {
   if (!RESOLVES_ANEW.has(format)) return installed;
@@ -422,9 +439,7 @@ function keptCopy(format: LockfileFormat, requirement: string | null, installed:
   if (admitted.length === 0) return null;
   const deprecated = new Set([...facts.withdrawn, ...Object.keys(facts.lineNotices ?? {})]);
   const pick = npmPick({ latest: facts.latest, releases: Object.fromEntries(every.map((v) => [v, { deprecated: deprecated.has(v) ? "deprecated" : null }])) }, admitted)?.version ?? null;
-  if (format === "package-lock") return pick;
-  const highest = admitted.reduce((m, v) => (compareVersions(v, m, "npm") > 0 ? v : m));
-  return pick === highest ? pick : null;
+  return pick;
 }
 
 /** The newest release inside every holder's requirement that no advisory affects (one per distinct requirement); null when not established. */

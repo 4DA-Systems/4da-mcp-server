@@ -42,7 +42,7 @@ import {
   overrideReaches,
   pnpmKeptBy,
   pnpmOverrideNote,
-  refreshCommandFor,
+  plannedRefreshCommandFor,
   refreshVerdict,
   REGISTRY_UNREAD_NOTE,
   targetNote,
@@ -89,6 +89,7 @@ import { projectPythons } from "./dependency-check-python.js";
 import { carryOverrideCommands, recordOverrideCommands } from "./upgrade-plan-overrides.js";
 import { readTargetPeers } from "./upgrade-plan-peers.js";
 import { withLockstepFamilies } from "./upgrade-planner-lockstep.js";
+import { withMemberMismatches } from "./upgrade-planner-members.js";
 
 /** One dependency the project declares that moves a blocking parent. */
 export interface ParentLever {
@@ -741,6 +742,8 @@ function withUpgradeCommands(input: FixPathInput, liveIntel: Pick<LiveIntelligen
   delete step.upgradeInstructions;
   if (fixes.commands) step.upgradeCommands = fixes.commands;
   if (fixes.instructions) step.upgradeInstructions = fixes.instructions;
+  // An npm workspace member whose lockfile does not hold what it declares, or whose folder is gone (upgrade-planner-members.ts).
+  if (step.ecosystem === "npm") withMemberMismatches(step, input.sourceDirs, liveIntel.getProjectRoot() ?? process.cwd());
   if (step.ecosystem === "Go" && !fixes.commands && !fixes.instructions) {
     // go.mod replaces the module: `go get` would leave the replacement built (audit 2026-11-12, S7).
     const root = liveIntel.getProjectRoot() ?? process.cwd();
@@ -1086,6 +1089,36 @@ async function refreshOrUpstream(input: FixPathInput, sources: FixPathSources, l
     for (const c of plainRefreshes) if (!all.some((x) => x.dir === c.dir && x.command === c.command)) all.push(c);
     step.refreshCommands = all;
   };
+  // In a lockfile where a parent blocks, the parents beside it whose requirement admits the fix keep
+  // their copy when only that parent moves: react-spring v9.7.1 (blind set, 2026-12-03) ran
+  // `yarn up -R express` for serve-static 1.15.0 and two @react-native-community packages ("^1.13.1")
+  // kept it. Their refresh joins the row when it reaches a clean release; otherwise the row says so.
+  const withSiblingRefreshes = () => {
+    for (const v of verdicts) {
+      const siblings = v.verdict.blocking.length > 0 ? (v.verdict.admitting ?? []) : [];
+      if (siblings.length === 0) continue;
+      const dir = where(v.dir);
+      const one = siblings.length === 1;
+      const names = `${siblings.slice(0, 4).map((s) => `${s.parent}${s.parentVersion ? ` ${s.parentVersion}` : ""} ("${s.requirement}")`).join(", ")}${siblings.length > 4 ? ` and ${siblings.length - 4} more` : ""}`;
+      const head = `In ${dir}, ${names} also ${one ? "holds" : "hold"} ${step.package} ${installed} through ${one ? "a requirement" : "requirements"} that ${one ? "admits" : "admit"} ${target}, and moving the parent above leaves ${one ? "its" : "their"} copy where it is`;
+      const command = v.verdict.command;
+      if (siblings.every((s) => s.clean) && !command.startsWith("npm pkg set ")) {
+        const to = [...new Set(siblings.map((s) => s.newest!))].sort((a, b) => compareVersions(a, b, ecosystem));
+        const all = [...(step.refreshCommands ?? [])];
+        if (!all.some((c) => c.dir === dir && c.command === command)) all.push({ dir, command });
+        step.refreshCommands = all;
+        const text = `${head}, so this row also refreshes ${step.package} there: \`${command}\` in ${dir} resolves ${one ? "it" : "them"} to ${step.package} ${to.join(", ")}, which no advisory affects`;
+        if (!step.reasons.includes(text)) step.reasons.push(text);
+        continue;
+      }
+      const bad = siblings.find((s) => !s.clean)!;
+      const why = bad.newest === null ? `no release "${bad.requirement}" admits was read` : `"${bad.requirement}" resolves to ${step.package} ${bad.newest}, which is below the fix or affected by an advisory`;
+      const text = `${head}, and a refresh there does not clear it (${why}), so this row is not counted as fixed and is a hand edit, not in run_order`;
+      if (!step.reasons.includes(text)) step.reasons.push(text);
+      const instruction = `after moving the parent above, move the copy of ${step.package} ${installed} that ${one ? `${siblings[0].parent} keeps` : `${siblings.length} other packages keep`} in ${dir} (${why}), then run vulnerability_scan`;
+      step.upgradeInstructions = [...(step.upgradeInstructions ?? []).filter((i) => i.instruction !== instruction), { dir, instruction }];
+    }
+  };
   // A bundled copy ships inside its owner's tarball: no lockfile refresh and no override reaches it
   // (npm 10.9.2, checked 2026-10-15), so the only moves are a new owner release or replacing the owner.
   if (!overrideReaches(blocking)) {
@@ -1179,6 +1212,7 @@ async function refreshOrUpstream(input: FixPathInput, sources: FixPathSources, l
     for (const m of moves) for (const c of m.upgrade.refreshCommands ?? []) if (!commands.some((x) => x.dir === c.dir && x.command === c.command)) commands.push(c);
     step.refreshCommands = commands;
     withPlainRefreshes();
+    withSiblingRefreshes();
     delete step.parentUpgrades;
     if (undecided.length > 0) {
       // A lockfile whose refresh was not decided either way: the row does not say it is fixed there.
@@ -1200,6 +1234,7 @@ async function refreshOrUpstream(input: FixPathInput, sources: FixPathSources, l
     const verified = undecided.length === 0 && moves.every((m) => m.refresh || (m.upgrade.levers.length > 0 && m.upgrade.levers.every((l) => l.to !== null) && everyPath(m)));
     step.action = verified ? "upgrade_parent" : "upgrade_parent_unverified";
     withPlainRefreshes();
+    withSiblingRefreshes();
     const partial = moves.some((m) => m.upgrade.paths !== undefined);
     const texts = `${uniqueTexts(moves)}${plainText()}`;
     replaceReason(
@@ -1519,7 +1554,7 @@ function refreshFor(ctx: MoveContext, b: Blocking, name: string, installed: stri
   const root = ctx.intel.getProjectRoot() ?? process.cwd();
   const dir = relativeDir(path.dirname(b.lockfile), root);
   const command =
-    refreshCommandFor(b.lockfile, name, installed, target) ?? manualRefreshSteps(b.format === "bun" ? "bun" : "yarn", name);
+    plannedRefreshCommandFor(b.lockfile, name, installed, target) ?? manualRefreshSteps(b.format === "bun" ? "bun" : "yarn", name);
   return { dir, command };
 }
 

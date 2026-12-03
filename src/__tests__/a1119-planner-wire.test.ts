@@ -62,7 +62,7 @@ describe("npm: parent requirements come from the whole-package document", () => 
     pnpmProject();
     const { step } = await h.plan();
     // Read, not inferred: chokidar "~3.0.2" and micromatch "^3.0.2" both admit 3.0.3.
-    expect(step("braces")).toMatchObject({ action: "lockfile_refresh", targetVersion: "3.0.3", refreshCommands: [{ command: "pnpm update braces --depth Infinity" }] });
+    expect(step("braces")).toMatchObject({ action: "lockfile_refresh", targetVersion: "3.0.3", refreshCommands: [{ command: "pnpm update braces --depth Infinity --no-save" }] });
     expect(step("braces").refreshInferred).toBeUndefined();
     const urls = npmRequests();
     expect(urls).toContain("https://registry.npmjs.org/chokidar");
