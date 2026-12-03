@@ -37,7 +37,7 @@ import { computeSemverDistance } from "./semver-utils.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { yieldIfDue } from "./yield-point.js";
-import { lockfileFormatOf, prepareLockfileParents, type LockfileFormat, type ParentEdge } from "./lockfile-parents.js";
+import { lockfileFormatOf, lockfileParentIndex, prepareLockfileParents, type LockfileFormat, type ParentEdge } from "./lockfile-parents.js";
 import { parseCargoLockPackages } from "./lockfile-parsers.js";
 import { compiledRequirements, confinedInclude, parseGoMod, requirementOptions } from "./lockfile-parsers-pygo.js";
 import { requirementFiles } from "./lockfile-parsers-pygo.js";
@@ -155,7 +155,13 @@ export interface CratesSparse {
 interface NpmAbbreviatedDoc {
   versions?: Record<
     string,
-    { deprecated?: unknown; dependencies?: Record<string, string>; optionalDependencies?: Record<string, string>; peerDependencies?: Record<string, string> }
+    {
+      deprecated?: unknown;
+      dependencies?: Record<string, string>;
+      optionalDependencies?: Record<string, string>;
+      peerDependencies?: Record<string, string>;
+      peerDependenciesMeta?: Record<string, { optional?: boolean } | undefined>;
+    }
   >;
   "dist-tags"?: { latest?: string };
 }
@@ -378,6 +384,26 @@ export class FixPathSources {
             : { reqs: [], peer: false };
     }
     this.store(key, out, "npm", VERSIONS_TTL);
+    return out;
+  }
+
+  /**
+   * npm: the peer ranges release `name@version` declares itself (name -> range), and which of them
+   * it marks optional. A target whose own peer range excludes what the project installs does not
+   * install beside it: terser-webpack-plugin 5.3.17 declares webpack "^5.1.0", and `npm install` in
+   * axios v1.4.0, which declares webpack 4, ended in ERESOLVE (Track C, 2026-12-01, finding C4).
+   * Read from the package's whole document, as every other release fact; null when unread.
+   */
+  async peerRanges(name: string, version: string): Promise<{ peers: Record<string, string>; optional: string[] } | null> {
+    const key = `fixpath:v${CACHE_VERSION}:npm-version-peers:${name}@${version}`;
+    const hit = this.cached<{ peers: Record<string, string>; optional: string[] }>(key);
+    if (hit) return hit;
+    const release = (await this.npmDocument(name))?.versions?.[version];
+    if (!release) return null;
+    const peers = Object.fromEntries(Object.entries(release.peerDependencies ?? {}).filter(([, r]) => typeof r === "string"));
+    const optional = Object.entries(release.peerDependenciesMeta ?? {}).filter(([, m]) => m?.optional === true).map(([n]) => n);
+    const out = { peers, optional };
+    this.store(key, out, "npm", VERSION_DEPS_TTL);
     return out;
   }
 
@@ -1390,14 +1416,15 @@ export interface RefreshVerdict {
  * Infinity` is the form the fix-path oracle applied (2026-10-10, U04/U10);
  * pnpm 8.15 to 10.34 also moved a root project's transitive copy without it.
  */
-export function refreshCommand(format: LockfileFormat, name: string, installed: string, target: string, workspaceRoot = false): string | null {
+export function refreshCommand(format: LockfileFormat, name: string, installed: string, target: string, workspaceRoot = false, owners: string[] = []): string | null {
   const ecosystem = format === "cargo" ? "crates.io" : "npm";
   if (!isShellSafeName(name, ecosystem) || !isShellSafeVersion(installed) || !isShellSafeVersion(target)) return null;
   switch (format) {
     case "package-lock":
       return `npm update ${name}`;
     case "pnpm":
-      return `pnpm update ${workspaceRoot ? "-r " : ""}${name} --depth Infinity`;
+      // A workspace member's own dependency is named too: its edge moves only then (pnpmMemberOwners).
+      return `pnpm update ${workspaceRoot ? "-r " : ""}${[name, ...owners].join(" ")} --depth Infinity`;
     case "yarn-berry":
       return `yarn up -R ${name}`;
     case "yarn":
@@ -1956,7 +1983,43 @@ function isPnpmWorkspaceRoot(lockfile: string): boolean {
 /** The refresh command for the project whose lockfile is `lockfile`; null when no command is named for it. */
 export function refreshCommandFor(lockfile: string, name: string, installed: string, target: string): string | null {
   const format = lockfileFormatOf(lockfile);
-  return format ? refreshCommand(format, name, installed, target, format === "pnpm" && isPnpmWorkspaceRoot(lockfile)) : null;
+  if (!format) return null;
+  const root = format === "pnpm" && isPnpmWorkspaceRoot(lockfile);
+  return refreshCommand(format, name, installed, target, root, (root ? pnpmMemberOwners(lockfile, name, installed) : []) ?? []);
+}
+
+/**
+ * pnpm at a workspace root: the installed packages that hold `name@installed` and that a workspace
+ * member other than the root declares itself. `pnpm update -r <name> --depth Infinity` does not
+ * re-resolve their own dependencies. Measured with pnpm 8.15.9 on pinia 2.1.4's lockfile
+ * (2026-12-04, scripts off): every other edge of rollup 3.22.0 and semver 7.5.1 moved, but vite
+ * 4.3.8 (declared by packages/playground), tsup 6.7.0 (packages/testing), vue-tsc 1.6.5 and
+ * @nuxt/kit 3.5.0 (packages/nuxt) kept theirs, also with `--depth=Infinity`, run twice, or run in each
+ * member; naming them in the same command (`pnpm update -r rollup semver vite tsup vue-tsc @nuxt/kit
+ * --depth Infinity --no-save`) moved every copy and left semver 7.3.8, which "~7.3.0" holds. Naming
+ * them also refreshes them inside the range their member declares. Sorted; empty when there are
+ * none; null when one of their names cannot be carried in a command.
+ */
+export function pnpmMemberOwners(lockfile: string, name: string, installed: string): string[] | null {
+  if (!isPnpmWorkspaceRoot(lockfile)) return [];
+  const index = lockfileParentIndex(lockfile);
+  if (!index || index.format !== "pnpm") return [];
+  const owners = new Set<string>();
+  for (const e of index.parents(name, installed)) {
+    if (e.local || e.parentVersion === null || e.parent === name) continue;
+    if (index.parents(e.parent, e.parentVersion).some((x) => x.local && x.dir !== undefined && x.dir !== ".")) owners.add(e.parent);
+  }
+  const out = [...owners].sort();
+  return out.every((o) => isShellSafeName(o, "npm")) ? out : null;
+}
+
+/** For a pnpm refresh that names owners beside `name` (pnpmMemberOwners): why they are named; "" otherwise. */
+export function pnpmOwnersNote(command: string, name: string): string {
+  const m = /^pnpm update (?:-r )?(\S+(?: (?!--)\S+)*) --/.exec(command);
+  const owners = m ? m[1].split(" ").filter((n) => n !== name) : [];
+  if (owners.length === 0) return "";
+  const one = owners.length === 1;
+  return ` (it also names ${owners.join(", ")}: a workspace member declares ${one ? "it" : "them"}, and pnpm 8 re-resolves ${one ? "its" : "their"} own dependency on ${name} only when ${one ? "it is" : "they are"} named, which also refreshes ${one ? "it" : "them"} inside the range the member declares)`;
 }
 
 /**
@@ -2039,7 +2102,10 @@ export async function refreshVerdict(
     }
   }
   const refreshFixes = rule.verdict === "refresh" && blocking.length === 0 && !overrideBlocks;
-  const named = refreshCommand(parents.format, name, installed, target, parents.format === "pnpm" && isPnpmWorkspaceRoot(lockfile));
+  const wsRoot = parents.format === "pnpm" && isPnpmWorkspaceRoot(lockfile);
+  // An owner name a command cannot carry is not one npm publishes: the plain refresh stays.
+  const owners = (wsRoot ? pnpmMemberOwners(lockfile, name, installed) : []) ?? [];
+  const named = refreshCommand(parents.format, name, installed, target, wsRoot, owners);
   let command = named ?? manualRefreshSteps(parents.format === "bun" ? "bun" : "yarn", name);
   if (isCargo && refreshFixes) {
     let content: string;

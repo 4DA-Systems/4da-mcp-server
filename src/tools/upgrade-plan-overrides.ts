@@ -14,7 +14,9 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { LockfileFormat } from "../live/lockfile-parents.js";
+import { yarnBlockVersion, yarnHeaderSpecs } from "../live/js-lockfile-readers.js";
+import { lockfileParentIndex, type LockfileFormat } from "../live/lockfile-parents.js";
+import { npmRangeAdmits } from "../live/range-satisfies.js";
 import { isShellSafeName, isShellSafeVersion } from "../live/shell-safe.js";
 
 export interface OverrideCommand {
@@ -83,7 +85,14 @@ function commandsFor(format: LockfileFormat, root: string, dir: string, name: st
  */
 export function recordOverrideCommands(row: object, lockfiles: Array<{ format: LockfileFormat; dir: string }>, root: string, name: string, target: string, parents: string[] | null): void {
   const out: OverrideCommand[] = [];
+  // A row that is not an override (a refresh written as an exact resolution) forces nothing past what
+  // a dependent declares: an entry that would is no command, and the row's refresh stays a hand step.
+  const refreshLike = (row as { action?: string }).action !== "override_or_replace";
   for (const l of lockfiles) {
+    if (refreshLike && parents === null && outsideDeclared(path.resolve(root, l.dir), l.format, name, target).length > 0) {
+      COMMANDS.delete(row);
+      return;
+    }
     const cmds = commandsFor(l.format, root, l.dir, name, target, parents);
     if (!cmds) {
       COMMANDS.delete(row);
@@ -93,6 +102,59 @@ export function recordOverrideCommands(row: object, lockfiles: Array<{ format: L
   }
   if (out.length > 0) COMMANDS.set(row, out);
   else COMMANDS.delete(row);
+}
+
+const LOCKFILE_OF: Partial<Record<LockfileFormat, string>> = { "package-lock": "package-lock.json", yarn: "yarn.lock", "yarn-berry": "yarn.lock", pnpm: "pnpm-lock.yaml", bun: "bun.lock" };
+
+/** Every version of `name` a lockfile holds (package-lock `packages`, yarn.lock entries); empty when not read here. */
+function heldVersions(lockfile: string, format: LockfileFormat, name: string): string[] {
+  let content: string;
+  try {
+    content = fs.readFileSync(lockfile, "utf-8");
+  } catch {
+    return [];
+  }
+  const out = new Set<string>();
+  if (format === "package-lock") {
+    try {
+      const lock = JSON.parse(content) as { packages?: Record<string, { version?: string; name?: string }> };
+      for (const [where, e] of Object.entries(lock.packages ?? {})) if ((where.endsWith(`node_modules/${name}`) || e.name === name) && typeof e.version === "string") out.add(e.version);
+    } catch {
+      return [];
+    }
+  } else if (format === "yarn" || format === "yarn-berry") {
+    for (const block of content.split(/\r?\n(?=\S)/)) {
+      const first = block.split(/\r?\n/, 1)[0] ?? "";
+      if (first.startsWith("#") || !first.trimEnd().endsWith(":")) continue;
+      if (!yarnHeaderSpecs(first).some((s) => s.startsWith(`${name}@`))) continue;
+      const v = yarnBlockVersion(block);
+      if (v) out.add(v);
+    }
+  }
+  return [...out];
+}
+
+/**
+ * The dependents in the lockfile of `dir` whose declared range on `name` excludes `target` (the
+ * project's own declaration included): an unscoped override or resolution would force `target` on
+ * them anyway, and Yarn only warns. excalidraw dev-docs held @babel/core 7.12.9 under @mdx-js/mdx's
+ * exact "7.12.9"; a `resolutions.@babel/core=7.29.16` written as a refresh would have forced it.
+ * pnpm lockfiles record no ranges: nothing is said for them here.
+ */
+export function outsideDeclared(dir: string, format: LockfileFormat, name: string, target: string): string[] {
+  const file = LOCKFILE_OF[format];
+  if (!file) return [];
+  const lockfile = path.join(dir, file);
+  const index = lockfileParentIndex(lockfile);
+  if (!index) return [];
+  const out: string[] = [];
+  for (const v of heldVersions(lockfile, format, name)) {
+    for (const e of index.parents(name, v)) {
+      if (e.range === null || e.bundled) continue;
+      if (npmRangeAdmits(e.range, target) === false) out.push(`${e.parent}${e.parentVersion ? ` ${e.parentVersion}` : ""} requires "${e.range}"`);
+    }
+  }
+  return [...new Set(out)];
 }
 
 /** Carry a draft row's recorded commands to the row it is committed to (the planner verifies rows on drafts). */

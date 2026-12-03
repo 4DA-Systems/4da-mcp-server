@@ -20,7 +20,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { HELD_UNCLEAN_REASON, type FixPathSources, type PackageReleaseFacts } from "../live/fix-paths.js";
+import { HELD_UNCLEAN_REASON, pnpmMemberOwners, pnpmOwnersNote, type FixPathSources, type PackageReleaseFacts } from "../live/fix-paths.js";
 import { byDeadline } from "../live/held-dependencies.js";
 import type { LiveIntelligence } from "../live/index.js";
 import { prepareLockfileParents, type LockfileFormat, type ParentEdge } from "../live/lockfile-parents.js";
@@ -64,22 +64,44 @@ interface Holder {
  * step moves is judged at the release it moves to (the kuma plan's cypress upgrade replaces
  * @cypress/request 2.88.12, which held qs "~6.10.3"). A row whose target is not a clean fix moves nothing here.
  */
-function planMoves(steps: FixPathStep[]): Map<string, string> {
-  const out = new Map<string, string>();
+/** A move another row's step makes: the release it moves a package to, and the installs that make it (each must run). */
+interface PlannedMove {
+  to: string;
+  /** `name@version` set by a command, or `name` for an in-range refresh of it. */
+  needs: Array<{ name: string; version: string | null }>;
+}
+
+function planMoves(steps: FixPathStep[]): Map<string, PlannedMove> {
+  const out = new Map<string, PlannedMove>();
   for (const s of steps) {
     if (s.ecosystem !== "npm" || s.reasons.some((r) => HELD_UNCLEAN_REASON.test(r))) continue;
-    if (s.action === "upgrade_direct" && s.targetVersion && s.currentVersion && s.upgradeCommands?.length) out.set(`${s.package}@${s.currentVersion}`, s.targetVersion);
+    if (s.action === "upgrade_direct" && s.targetVersion && s.currentVersion && s.upgradeCommands?.length) {
+      const refresh = s.upgradeCommands.every((c) => c.refresh);
+      out.set(`${s.package}@${s.currentVersion}`, { to: s.targetVersion, needs: [{ name: s.package, version: refresh ? null : s.targetVersion }] });
+    }
     if (s.action !== "upgrade_parent") continue;
     for (const u of s.parentUpgrades ?? []) {
       const named = u.levers.filter((l) => l.to !== null);
       if (named.length === 0 || named.length !== u.levers.length || named.some((l) => !l.commands?.length && l.sameCommandsAs === undefined)) continue;
-      for (const l of named) out.set(`${l.name}@${l.version}`, l.to!);
+      const needs = named.map((l) => ({ name: l.name, version: (l.commands ?? []).every((c) => c.refresh) && l.commands?.length ? null : l.to }));
+      for (const l of named) out.set(`${l.name}@${l.version}`, { to: l.to!, needs });
       const brings = [...new Set(named.map((l) => l.brings ?? u.to))];
-      if (u.to && brings.length === 1 && brings[0]) out.set(`${u.parent}@${u.from}`, brings[0]);
+      if (u.to && brings.length === 1 && brings[0]) out.set(`${u.parent}@${u.from}`, { to: brings[0], needs });
     }
   }
   return out;
 }
+
+/**
+ * Per row, per source directory: the holders the row was judged clear of only because another row's
+ * step moves them (the row then counts on that step running). Read after run_order is built
+ * (withdrawUnrunMoves): a lever left out of run_order (a peer range, a hand edit) moves nothing.
+ * axios v1.4.0 (2026-12-01): form-data 4.0.0 was judged clear of release-it 15.5.1's exact "4.0.0"
+ * because another row moved release-it to 17.0.0, which drops form-data; that step was left out of
+ * run_order for @release-it/conventional-changelog's peer range, and `npm update form-data` left the
+ * critical copy where it was.
+ */
+const CREDITS = new WeakMap<FixPathStep, Map<string, Map<string, PlannedMove>>>();
 
 export async function withSharedCopies(steps: FixPathStep[], inputs: FixPathInput[], liveIntel: Intel, deadline: number): Promise<void> {
   const sources = liveIntel.getFixPathSources();
@@ -97,7 +119,60 @@ export async function withSharedCopies(steps: FixPathStep[], inputs: FixPathInpu
   }
 }
 
-async function sharedCopy(step: FixPathStep, dir: string, sources: FixPathSources, liveIntel: Intel, moves: Map<string, string>, deadline: number): Promise<void> {
+/** Whether a run_order step installs `name@version` (any operator, quoted or not), or refreshes `name` when `version` is null. */
+function stepInstalls(run: string, name: string, version: string | null): boolean {
+  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+  if (version !== null) return new RegExp(`(?:^|\\s)"?${esc(name)}@[=^~]?${esc(version)}"?(?:\\s|$)`).test(run);
+  return new RegExp(`^(?:npm update|pnpm update(?: -r)?|yarn up -R|yarn upgrade)(?: \\S+)* ${esc(name)}(?:\\s|$)`).test(run);
+}
+
+/**
+ * After run_order is built: a row whose holders were cleared by another row's step (CREDITS) is
+ * judged again without the moves no step of run_order makes, against the same lockfile. True when a
+ * row changed (it now says which packages keep the copy and is a hand edit), so the caller builds
+ * run_order again. The lookups it repeats are the ones the first pass made, answered from the cache.
+ */
+export async function withdrawUnrunMoves(steps: FixPathStep[], liveIntel: Intel, runOrder: Array<{ dir: string; run: string }>, deadline: number): Promise<boolean> {
+  const sources = liveIntel.getFixPathSources();
+  if (!sources) return false;
+  const root = liveIntel.getProjectRoot() ?? process.cwd();
+  // A workspace member's directory has no lockfile of its own: the nearest one above it holds it.
+  const lockOf = (rel: string) => {
+    for (let dir = path.resolve(root, rel); ; dir = path.dirname(dir)) {
+      const l = liveIntel.lockfileFor(dir, "npm");
+      if (l !== null || path.relative(root, dir) === "" || path.dirname(dir) === dir) return l;
+    }
+  };
+  const runs = (lockfile: string | null, m: PlannedMove) =>
+    m.needs.every((n) => runOrder.some((s) => (lockfile === null || lockOf(s.dir) === lockfile) && stepInstalls(s.run, n.name, n.version)));
+  let changed = false;
+  for (const step of steps) {
+    const credits = CREDITS.get(step);
+    if (!credits || step.reasons.some((r) => SHARED_COPY_REASON.test(r))) continue;
+    for (const [dir, used] of credits) {
+      const lockfile = liveIntel.lockfileFor(dir, "npm");
+      const unrun = [...used].filter(([, m]) => !runs(lockfile, m)).map(([k]) => k);
+      if (unrun.length === 0) continue;
+      const moves = planMoves(steps);
+      for (const k of unrun) moves.delete(k);
+      const before = step.reasons.length;
+      await sharedCopy(step, dir, sources, liveIntel, moves, deadline).catch(() => undefined);
+      const added = step.reasons.slice(before);
+      // Only what is new: a reason the first pass already wrote is not said twice.
+      step.reasons = [...step.reasons.slice(0, before), ...added.filter((r) => !step.reasons.slice(0, before).includes(r))];
+      if (added.some((r) => SHARED_COPY_REASON.test(r))) {
+        const one = unrun.length === 1;
+        const who = unrun.map((k) => k.replace(/@([^@]*)$/, " $1")).join(", ");
+        step.reasons.push(`${who}: another row's step would move ${one ? "it" : "them"}, but that step is not in run_order (that row's reasons say why), so ${one ? "it keeps" : "they keep"} ${step.package} ${step.currentVersion}`);
+        changed = true;
+        break;
+      }
+    }
+  }
+  return changed;
+}
+
+async function sharedCopy(step: FixPathStep, dir: string, sources: FixPathSources, liveIntel: Intel, moves: Map<string, PlannedMove>, deadline: number): Promise<void> {
   const name = step.package;
   const installed = step.currentVersion!;
   const target = step.targetVersion!;
@@ -113,7 +188,7 @@ async function sharedCopy(step: FixPathStep, dir: string, sources: FixPathSource
     byDeadline(sources.packageAdvisories("npm", name), deadline, null),
   ]);
   // pnpm at a workspace root and Yarn Berry keep the locked copy for an edge whose range admits the target too.
-  const full = fullRefresh(index.format, name);
+  const full = fullRefresh(index.format, name, lockfile, installed);
   const locked = keepsLocked(index.format, lockfile) && !(step.upgradeCommands ?? []).some((c) => full !== null && c.command === full) && !(index.format === "yarn-berry" && (step.upgradeCommands ?? []).some((c) => c.command === `yarn up -R ${name}`));
   const lockKept: Holder[] = [];
   const holders: Holder[] = [];
@@ -125,17 +200,32 @@ async function sharedCopy(step: FixPathStep, dir: string, sources: FixPathSource
     // A peer holds no copy of its own: it is resolved from the tree (a peer range the target leaves is run_order's rule e).
     const history = await byDeadline(sources.requirementHistory("npm", e.parent, name), deadline, null);
     if (history?.[e.parentVersion!]?.peer === true) continue;
-    const movedTo = e.bundled ? undefined : moves.get(key);
-    if (movedTo !== undefined) {
-      // Another step moves it: what that release requires decides which copy it keeps.
+    const move = e.bundled ? undefined : moves.get(key);
+    const movedTo = move?.to;
+    if (move !== undefined && movedTo !== undefined) {
+      // Another step moves it: what that release requires decides which copy it keeps. The row now
+      // counts on that step running; withdrawUnrunMoves checks it against run_order.
+      const credit = () => {
+        const byDir = CREDITS.get(step) ?? new Map<string, Map<string, PlannedMove>>();
+        CREDITS.set(step, byDir);
+        const used = byDir.get(dir) ?? new Map<string, PlannedMove>();
+        byDir.set(dir, used);
+        used.set(key, move);
+      };
       const reqs = await byDeadline(sources.parentRequirements("npm", e.parent, movedTo, name), deadline, null);
-      if (reqs !== null && reqs.length === 0) continue;
+      if (reqs !== null && reqs.length === 0) {
+        credit();
+        continue;
+      }
       const requirement = reqs?.length === 1 ? reqs[0] : null;
       if (requirement !== null && npmRangeAdmits(requirement, target) === true) {
+        credit();
         if (locked) lockKept.push({ name: e.parent, version: e.parentVersion!, requirement, keeps: installed, movedTo });
         continue;
       }
       const keeps = requirement === null ? null : npmRangeAdmits(requirement, installed) === true ? keptCopy(index.format, requirement, installed, facts) : keptCopy("package-lock", requirement, installed, facts);
+      // Judged at the release it moves to, which only that step makes: credited as well.
+      credit();
       holders.push({ name: e.parent, version: e.parentVersion!, requirement, keeps, movedTo });
       continue;
     }
@@ -151,7 +241,7 @@ async function sharedCopy(step: FixPathStep, dir: string, sources: FixPathSource
   }
   if (holders.length === 0 && lockKept.length > 0) {
     const unexamined = Math.max(0, edges.length - MAX_HOLDERS);
-    return lockedCopies(step, { name, installed, target, unexamined }, lockKept, index.format, lockDir(lockfile, liveIntel), facts, listed);
+    return lockedCopies(step, { name, installed, target, unexamined }, lockKept, index.format, lockDir(lockfile, liveIntel), facts, listed, full);
   }
   if (holders.length === 0) return;
   const more = Math.max(0, edges.length - MAX_HOLDERS);
@@ -160,7 +250,13 @@ async function sharedCopy(step: FixPathStep, dir: string, sources: FixPathSource
   const kept = [...new Set(holders.map((h) => h.keeps))];
   const affected = kept.flatMap((v) => (v === null ? [] : (ids(v) ?? [])));
   const unknown = !listed || kept.includes(null) || holders.some((h) => h.requirement === null);
-  if (!unknown && affected.length === 0) return;
+  if (!unknown && affected.length === 0) {
+    // Those holders keep only clean copies; the ones whose manager keeps the locked copy still need
+    // their refresh. pinia 2.1.4: vite 4.3.8 (moved by its own row to 6.4.5, on rollup 4) was such a
+    // holder, and the rollup 3.22.0 row lost the refresh three other holders needed (lane p1, C3).
+    if (lockKept.length > 0) return lockedCopies(step, { name, installed, target, unexamined: Math.max(0, edges.length - MAX_HOLDERS) }, lockKept, index.format, lockDir(lockfile, liveIntel), facts, listed, full);
+    return;
+  }
 
   const root = liveIntel.getProjectRoot() ?? process.cwd();
   const where = relativeDir(path.dirname(lockfile), root);
@@ -217,10 +313,11 @@ function keepsLocked(format: LockfileFormat, lockfile: string): boolean {
  * `update -r ... --depth Infinity --no-save` (every importer, every depth; without --no-save it
  * rewrote the root's ^1.2.0 to ^1.2.8). Null for a name that cannot be carried in a command.
  */
-function fullRefresh(format: LockfileFormat, name: string): string | null {
+function fullRefresh(format: LockfileFormat, name: string, lockfile: string, installed: string): string | null {
   if (!isShellSafeName(name, "npm")) return null;
   if (format === "yarn-berry") return `yarn up -R ${name}`;
-  if (format === "pnpm") return `pnpm update -r ${name} --depth Infinity --no-save`;
+  // A workspace member's own dependency that holds the copy is named too, or its edge stays (pnpmMemberOwners).
+  if (format === "pnpm") return `pnpm update -r ${[name, ...(pnpmMemberOwners(lockfile, name, installed) ?? [])].join(" ")} --depth Infinity --no-save`;
   return null;
 }
 
@@ -243,6 +340,7 @@ function lockedCopies(
   dir: string,
   facts: PackageReleaseFacts | null,
   listed: AdvisoryRanges[] | null,
+  command: string | null,
 ): void {
   const { name, installed, target, unexamined } = copy;
   const manager = format === "yarn-berry" ? "Yarn Berry" : "at a pnpm workspace root pnpm";
@@ -250,7 +348,6 @@ function lockedCopies(
   const rest = kept.length - shown.length + unexamined;
   const named = `${shown.join(", ")}${rest > 0 ? ` and ${rest} more` : ""}`;
   const one = kept.length + unexamined === 1;
-  const command = fullRefresh(format, name);
 
   // What a refresh installs for each of their requirements: the newest release it admits.
   let why: string | null = null;
@@ -281,7 +378,7 @@ function lockedCopies(
     const to = [...resolves].sort((a, b) => compareVersions(a, b, "npm"));
     step.refreshCommands = [...(step.refreshCommands ?? []).filter((c) => !(c.dir === dir && c.command === command)), { dir, command }];
     step.reasons.push(
-      `${named} also ${one ? "holds" : "hold"} ${name} ${installed}: ${manager} keeps that locked copy when only the declared entry moves, so this row also runs \`${command}\`, which resolves their requirement to ${name} ${to.join(", ")} (no advisory affects ${to.length === 1 ? "it" : "them"})`,
+      `${named} also ${one ? "holds" : "hold"} ${name} ${installed}: ${manager} keeps that locked copy when only the declared entry moves, so this row also runs \`${command}\`, which resolves their requirement to ${name} ${to.join(", ")} (no advisory affects ${to.length === 1 ? "it" : "them"})${pnpmOwnersNote(command, name)}`,
     );
     return;
   }

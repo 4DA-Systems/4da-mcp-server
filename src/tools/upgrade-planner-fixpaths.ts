@@ -40,6 +40,7 @@ import {
   heldNote,
   manualRefreshSteps,
   overrideReaches,
+  pnpmOwnersNote,
   refreshCommandFor,
   refreshVerdict,
   REGISTRY_UNREAD_NOTE,
@@ -85,6 +86,8 @@ import { withSharedCopies } from "./upgrade-planner-shared-copy.js";
 import { yieldIfDue } from "../live/yield-point.js";
 import { projectPythons } from "./dependency-check-python.js";
 import { carryOverrideCommands, recordOverrideCommands } from "./upgrade-plan-overrides.js";
+import { readTargetPeers } from "./upgrade-plan-peers.js";
+import { withLockstepFamilies } from "./upgrade-planner-lockstep.js";
 
 /** One dependency the project declares that moves a blocking parent. */
 export interface ParentLever {
@@ -580,6 +583,7 @@ async function verifyOne(input: FixPathInput, sources: FixPathSources, liveIntel
   }
   withLineWords(step, clean);
   withUpgradeCommands(input, liveIntel);
+  await withTransitiveCopies(input, sources, liveIntel, clean.target, clean.unfixable);
   await withGoDirective(input, sources);
   // Held dependencies affected with no clean release found, or not checked: never "all_advisories".
   return heldUnclean ? "held" : "verified";
@@ -768,6 +772,58 @@ function withUpgradeCommands(input: FixPathInput, liveIntel: Pick<LiveIntelligen
   const list = (cs: typeof cmds) => cs.map((c) => `\`${c.command}\`${cmds.length > 1 ? ` in ${c.dir}` : ""}`).join("; ");
   if (cmds.length > 0 && cmds.every((c) => c.refresh) && !fixes.instructions) step.reasons.push(`${REFRESH_ROW}: ${list(cmds)}`);
   else if (cmds.some((c) => c.refresh)) step.reasons.push(`${list(cmds.filter((c) => c.refresh))}${REFRESH_LABEL}`);
+}
+
+/**
+ * A declared npm dependency whose copy is also installed, as a transitive dependency, in another
+ * lockfile of the repository that no manifest of this row declares it in: the upgrade's commands
+ * run where it is declared and never reach that copy. excalidraw v0.14.2: @babel/core 7.18.9 is
+ * declared by src/packages/excalidraw and src/packages/utils, and dev-docs/yarn.lock holds the same
+ * version under @docusaurus/core ("^7.18.6"); the row ran `yarn upgrade` in the two packages and
+ * dev-docs kept 7.18.9 (lane p1, C3 sub-class B2). Where every parent there admits the target, the
+ * lockfile's refresh joins the row; otherwise the row says what holds that copy and is a hand edit.
+ */
+async function withTransitiveCopies(input: FixPathInput, sources: FixPathSources, liveIntel: Intel, target: string, unfixable: string[]): Promise<void> {
+  const { step } = input;
+  if (step.ecosystem !== "npm" || step.scope !== "direct" || step.action !== "upgrade_direct" || !step.currentVersion) return;
+  const installed = step.currentVersion;
+  const root = liveIntel.getProjectRoot() ?? process.cwd();
+  const lockOf = (dir: string) => liveIntel.lockfileFor(dir, "npm");
+  const named = [...(step.upgradeCommands ?? []), ...(step.upgradeInstructions ?? [])];
+  // Nothing is named at all: explainCommandlessRows says why, for every directory.
+  if (named.length === 0) return;
+  const covered = new Set(named.map((c) => lockOf(path.resolve(root, c.dir))).filter((l): l is string => l !== null));
+  const others = new Map<string, string>();
+  for (const dir of new Set(input.sourceDirs)) {
+    const l = lockOf(dir);
+    if (l !== null && !covered.has(l) && !others.has(l)) others.set(l, dir);
+  }
+  if (others.size === 0) return;
+  const [all, published] = await Promise.all([sources.packageAdvisories("npm", step.package).catch(() => null), sources.publishedVersions("npm", step.package).catch(() => null)]);
+  const advisories = all?.filter((a) => !unfixable.includes(a.id)) ?? null;
+  for (const [lockfile, dir] of others) {
+    const where = relativeDir(dir, root);
+    const file = path.basename(lockfile);
+    const verdict = await refreshVerdict(sources, "npm", lockfile, step.package, installed, target, advisories, published).catch(() => null);
+    if (verdict?.refreshFixes) {
+      const command = { dir: where, command: verdict.command };
+      step.refreshCommands = [...(step.refreshCommands ?? []).filter((c) => !(c.dir === command.dir && c.command === command.command)), command];
+      const to = verdict.resolvesTo ? ` (a refresh resolves it to ${verdict.resolvesTo})` : "";
+      const text = `${where === "." ? file : `${where}/${file}`} also holds ${step.package} ${installed}, as a transitive dependency no manifest there declares, and the upgrade above does not move it; every parent there already admits ${target}${to}, so a lockfile refresh moves it: \`${verdict.command}\` in ${where}`;
+      if (!step.reasons.includes(text)) step.reasons.push(text);
+      continue;
+    }
+    const why =
+      verdict === null
+        ? "what its parents there require could not be read"
+        : verdict.blocking.length > 0
+          ? verdict.blocking.slice(0, 3).map((b) => (b.bundled ? `${b.parent}${b.parentVersion ? ` ${b.parentVersion}` : ""} ships it bundled` : `${b.parent}${b.parentVersion ? ` ${b.parentVersion}` : ""} requires "${b.requirement}"`)).join(", ") + (verdict.blocking.length > 3 ? ` and ${verdict.blocking.length - 3} more` : "")
+          : "whether a lockfile refresh there reaches a clean version was not established";
+    const text = `${where === "." ? file : `${where}/${file}`} also holds ${step.package} ${installed}, as a transitive dependency no manifest there declares (${why}), and the upgrade above does not move it: its fix there is that parent's upgrade or an override (vulnerability_scan or upgrade_planner on ${where} says which), so this row is not counted as fixed and is a hand edit, not in run_order`;
+    if (!step.reasons.includes(text)) step.reasons.push(text);
+    const instruction = `move the transitive copy of ${step.package} ${installed} in ${where} (${why}), then run vulnerability_scan`;
+    step.upgradeInstructions = [...(step.upgradeInstructions ?? []).filter((i) => i.instruction !== instruction), { dir: where, instruction }];
+  }
 }
 
 /** The header specs of every yarn.lock (classic) entry that resolves to `name@version`. */
@@ -972,20 +1028,25 @@ async function refreshOrUpstream(input: FixPathInput, sources: FixPathSources, l
       return;
     }
     replaceReason(
-      `Transitive dependency: every parent's declared requirement already admits ${target}${to}, so a lockfile refresh is enough, no parent upgrade: ${verdicts.map((v) => `\`${v.verdict.command}\` in ${where(v.dir)}`).join("; ")}`,
+      `Transitive dependency: every parent's declared requirement already admits ${target}${to}, so a lockfile refresh is enough, no parent upgrade: ${verdicts.map((v) => `\`${v.verdict.command}\` in ${where(v.dir)}${pnpmOwnersNote(v.verdict.command, step.package)}`).join("; ")}`,
     );
     return;
   }
   // Inferred from semver with nothing read that blocks: the conservative label and its reason stay.
   if (verdicts.every((v) => v.verdict.blocking.length === 0)) return;
+  // One blocking parent per lockfile: the same parent in three lockfiles is moved in each of them.
+  // Keyed without the lockfile, excalidraw v0.14.2's compression 1.7.4 ("~1.0.2") in `.`, dev-docs
+  // and src/packages/excalidraw was judged and moved in `.` only, and dev-docs kept on-headers 1.0.2
+  // (lane p1, C3 sub-class B3).
   const seen = new Set<string>();
   const blocking: Blocking[] = verdicts
     .flatMap((v) => v.verdict.blocking.map((b) => ({ ...b, lockfile: v.lockfile, format: v.verdict.format })))
     .filter((b) => {
-      const key = `${b.parent} ${b.parentVersion} ${b.requirement}`;
+      const key = `${b.lockfile}\0${b.parent} ${b.parentVersion} ${b.requirement}`;
       return !seen.has(key) && Boolean(seen.add(key));
     });
-  const named = blocking
+  const shownBlocking = [...new Map(blocking.map((b) => [`${b.parent} ${b.parentVersion} ${b.requirement} ${b.bundled === true}`, b])).values()];
+  const named = shownBlocking
     .slice(0, 3)
     .map((b) =>
       b.bundled
@@ -993,7 +1054,22 @@ async function refreshOrUpstream(input: FixPathInput, sources: FixPathSources, l
         : `${b.parent}${b.parentVersion ? ` ${b.parentVersion}` : ""} requires "${b.requirement}"`,
     )
     .join(", ");
-  const more = blocking.length > 3 ? ` and ${blocking.length - 3} more` : "";
+  const more = shownBlocking.length > 3 ? ` and ${shownBlocking.length - 3} more` : "";
+  // The lockfiles where every parent already admits the fix: their refresh is part of the row's fix.
+  // Without it, prettier 3.0.0's lodash 4.17.21 row moved the root's copy (a parent upgrade) and left
+  // website/yarn.lock's, whose parents all admit 4.18.1, untouched (lane p1, C3 sub-class B1).
+  const plainRefreshes = verdicts.filter((v) => v.verdict.blocking.length === 0 && v.verdict.refreshFixes).map((v) => ({ dir: where(v.dir), command: v.verdict.command }));
+  const undecided = verdicts.filter((v) => v.verdict.blocking.length === 0 && !v.verdict.refreshFixes).map((v) => where(v.dir));
+  const plainText = () =>
+    plainRefreshes.length === 0
+      ? ""
+      : `; in ${plainRefreshes.map((c) => c.dir).join(", ")} every parent already admits ${target}, so a lockfile refresh moves that copy: ${plainRefreshes.map((c) => `\`${c.command}\` in ${c.dir}`).join("; ")}`;
+  const withPlainRefreshes = () => {
+    if (plainRefreshes.length === 0) return;
+    const all = [...(step.refreshCommands ?? [])];
+    for (const c of plainRefreshes) if (!all.some((x) => x.dir === c.dir && x.command === c.command)) all.push(c);
+    step.refreshCommands = all;
+  };
   // A bundled copy ships inside its owner's tarball: no lockfile refresh and no override reaches it
   // (npm 10.9.2, checked 2026-10-15), so the only moves are a new owner release or replacing the owner.
   if (!overrideReaches(blocking)) {
@@ -1038,7 +1114,9 @@ async function refreshOrUpstream(input: FixPathInput, sources: FixPathSources, l
     readers: new Map(),
     advisories: new Map(),
   };
-  const considered = blocking.filter((b) => b.parentVersion !== null).slice(0, MAX_PARENTS);
+  // At most MAX_PARENTS distinct parents, each in every lockfile that holds it.
+  const firstParents = [...new Set(blocking.filter((b) => b.parentVersion !== null).map((b) => `${b.parent}@${b.parentVersion}`))].slice(0, MAX_PARENTS);
+  const considered = blocking.filter((b) => b.parentVersion !== null && firstParents.includes(`${b.parent}@${b.parentVersion}`));
   const standings = await Promise.all(considered.map((b) => parentStanding(ctx, b)));
   STANDINGS.set(step, considered.map((b, i) => ({ parent: b.parent, from: b.parentVersion!, standing: standings[i] })));
   const malicious = standings.filter((s): s is Extract<Standing, { kind: "malicious" }> => s.kind === "malicious");
@@ -1081,12 +1159,20 @@ async function refreshOrUpstream(input: FixPathInput, sources: FixPathSources, l
   if (moves.length > 0 && moves.length === blocking.length && moves.every((m) => m.refresh)) {
     // Every blocking parent is itself moved by a refresh: the step is a lockfile refresh, with the
     // exact commands, never a parent upgrade (audit 2026-11-11, M7).
-    step.action = "lockfile_refresh";
     const commands: Array<{ dir: string; command: string }> = [];
     for (const m of moves) for (const c of m.upgrade.refreshCommands ?? []) if (!commands.some((x) => x.dir === c.dir && x.command === c.command)) commands.push(c);
     step.refreshCommands = commands;
+    withPlainRefreshes();
     delete step.parentUpgrades;
-    replaceReason(`Transitive dependency: ${moves.map((m) => m.text).join("; ")}`);
+    if (undecided.length > 0) {
+      // A lockfile whose refresh was not decided either way: the row does not say it is fixed there.
+      step.action = "upgrade_parent_unverified";
+      step.parentUpgrades = moves.map((m) => m.upgrade);
+      replaceReason(`Transitive dependency, not verified: ${uniqueTexts(moves)}${plainText()}; in ${undecided.join(", ")} whether a lockfile refresh reaches a clean version was not established, so this is not counted as fixed: refresh ${step.package} there and run vulnerability_scan`);
+      return;
+    }
+    step.action = "lockfile_refresh";
+    replaceReason(`Transitive dependency: ${uniqueTexts(moves)}${plainText()}`);
     return;
   }
   if (moves.length > 0 && moves.length === blocking.length) {
@@ -1095,15 +1181,19 @@ async function refreshOrUpstream(input: FixPathInput, sources: FixPathSources, l
     // rand through tauri, NodeGoat braces and nconf through forever).
     // And only when the levers cover every holder of the parent: one path moved is not the copy fixed.
     const everyPath = (m: (typeof moves)[number]) => !m.upgrade.paths || m.upgrade.paths.named === m.upgrade.paths.total;
-    const verified = moves.every((m) => m.refresh || (m.upgrade.levers.length > 0 && m.upgrade.levers.every((l) => l.to !== null) && everyPath(m)));
+    const verified = undecided.length === 0 && moves.every((m) => m.refresh || (m.upgrade.levers.length > 0 && m.upgrade.levers.every((l) => l.to !== null) && everyPath(m)));
     step.action = verified ? "upgrade_parent" : "upgrade_parent_unverified";
+    withPlainRefreshes();
     const partial = moves.some((m) => m.upgrade.paths !== undefined);
+    const texts = `${uniqueTexts(moves)}${plainText()}`;
     replaceReason(
       verified
-        ? `Transitive dependency: ${moves.map((m) => m.text).join("; ")}`
-        : partial
-          ? `Transitive dependency, not verified: ${moves.map((m) => m.text).join("; ")}. Not every path to ${step.package} ${installed} has a release that moves it, so this is not counted as fixed: check what is named above before upgrading`
-          : `Transitive dependency, not verified: ${moves.map((m) => m.text).join("; ")}. No release of what this project declares was verified to bring the fixed parent in, so this is not counted as fixed: check the releases named above before upgrading`,
+        ? `Transitive dependency: ${texts}`
+        : undecided.length > 0 && moves.every((m) => m.refresh || (m.upgrade.levers.length > 0 && m.upgrade.levers.every((l) => l.to !== null) && everyPath(m)))
+          ? `Transitive dependency, not verified: ${texts}; in ${undecided.join(", ")} whether a lockfile refresh reaches a clean version was not established, so this is not counted as fixed: refresh ${step.package} there and run vulnerability_scan`
+          : partial
+            ? `Transitive dependency, not verified: ${texts}. Not every path to ${step.package} ${installed} has a release that moves it, so this is not counted as fixed: check what is named above before upgrading`
+            : `Transitive dependency, not verified: ${texts}. No release of what this project declares was verified to bring the fixed parent in, so this is not counted as fixed: check the releases named above before upgrading`,
     );
     return;
   }
@@ -1138,6 +1228,11 @@ async function refreshOrUpstream(input: FixPathInput, sources: FixPathSources, l
  * step keeps its pending reason beside it, so no tool reads it as waiting on upstream.
  */
 export const FIX_PATH_UNDETERMINED = "Fix path NOT DETERMINED: ";
+
+/** The moves' sentences, each once (one parent judged in several lockfiles can read the same). */
+function uniqueTexts(moves: Array<{ text: string }>): string {
+  return [...new Set(moves.map((m) => m.text))].join("; ");
+}
 
 /** "request 2.88.2 requires "^3.3.2"", or the bundled form. */
 function blockingText(b: Blocking): string {
@@ -1277,7 +1372,7 @@ type Standing =
 /** The declared dependencies a parent arrives through, or why none can be named. */
 type Route =
   | { kind: "direct"; dirs: string[] }
-  | { kind: "through"; levers: Array<{ name: string; version: string; adjacent: boolean; dirs: string[] }>; more: number }
+  | { kind: "through"; levers: Array<{ name: string; version: string; adjacent: boolean; dirs: string[]; heldOver?: string }>; more: number }
   | { kind: "unknown"; why: string };
 
 /**
@@ -1972,7 +2067,8 @@ async function parentStanding(ctx: MoveContext, b: Blocking): Promise<Standing> 
       if (!hop) {
         levers.push({ name: l.name, version: l.version, to: null, breaking: false });
         const latest = newestOfLever.get(l.name) ?? null;
-        leverTexts.push(`upgrade ${l.name} to a release that brings in ${parent} >= ${found.version} (${latest ? `${l.name} ${latest} is its newest release; ` : ""}check that it does)`);
+        const over = l.heldOver ? `${l.heldOver}; ` : "";
+        leverTexts.push(`upgrade ${l.name} to a release that brings in ${parent} >= ${found.version} (${over}${latest ? `${l.name} ${latest} is its newest release; ` : ""}check that it does)`);
         continue;
       }
       const v = lifts.get(l.name) ?? hop.version;
@@ -2315,6 +2411,22 @@ function parentsReader(ctx: MoveContext, lockfile: string): ((name: string, vers
 }
 
 /**
+ * Whether the manager of `lockfile` keeps every other holder's locked copy of a package when the
+ * project's declaration of it moves: Yarn 1 keys an entry by each range and re-resolves only the
+ * declared one (zustand, yarn 1.22.22, 2026-11-23); Yarn Berry and pnpm at a workspace root keep a
+ * locked copy for an edge the step does not name (upgrade-planner-shared-copy.ts keepsLocked).
+ */
+function holdersKeepOld(lockfile: string): boolean {
+  const format = lockfileParentIndex(lockfile)?.format;
+  return format === "yarn" || format === "yarn-berry" || (format === "pnpm" && fs.existsSync(path.join(path.dirname(lockfile), "pnpm-workspace.yaml")));
+}
+
+/** A requirement that admits only `version` itself ("2.0.0-rc.1", "=1.2.3"): no upgrade of the copy satisfies it. */
+function exactPin(range: string | null, version: string): boolean {
+  return range !== null && range.trim().replace(/^=\s*/, "").replace(/^v/, "") === version;
+}
+
+/**
  * The declared dependencies a parent moves through (the app's `Through`). `direct` only when the
  * lockfile has the project or a workspace member requiring it AND a manifest the plan read
  * declares it; `through` with EVERY declared dependency above it (walked to the first declared
@@ -2331,10 +2443,12 @@ function findRoute(ctx: MoveContext, lockfile: string, parent: string, version: 
     return dirs.length > 0 ? { kind: "direct", dirs } : { kind: "unknown", why: `no manifest this plan read declares ${parent} ${version}` };
   }
   if (start.length === 0) return { kind: "unknown", why: `the lockfile names no parent of ${parent} ${version}` };
-  const found = new Map<string, { name: string; version: string; adjacent: boolean; dirs: string[] }>();
+  type Node = { name: string; version: string; adjacent: boolean; heldOver?: string };
+  const found = new Map<string, Node & { dirs: string[] }>();
   const undeclared: string[] = [];
-  const queue = start.filter((e) => e.parentVersion !== null).map((e) => ({ name: e.parent, version: e.parentVersion!, adjacent: true }));
+  const queue: Node[] = start.filter((e) => e.parentVersion !== null).map((e) => ({ name: e.parent, version: e.parentVersion!, adjacent: true }));
   const seen = new Set<string>([`${parent}@${version}`]);
+  const keepsOld = holdersKeepOld(lockfile);
   while (queue.length > 0) {
     if (seen.size >= MAX_THROUGH_NODES) {
       return { kind: "unknown", why: `the walk up the lockfile stopped after ${MAX_THROUGH_NODES} entries before it reached every declared dependency above ${parent}` };
@@ -2348,12 +2462,22 @@ function findRoute(ctx: MoveContext, lockfile: string, parent: string, version: 
       const dirs = localDeclarers(ctx, lockfile, edges, node.name, node.version);
       if (dirs.length > 0) {
         if (!found.has(key)) found.set(key, { ...node, dirs });
+        // Upgrading the declaration moves the project's own copy of it, not the one other installed
+        // packages hold where their requirement pins it, or where their manager keeps their locked
+        // entry (Yarn 1, Yarn Berry, a pnpm workspace root): that copy, and the path to the package
+        // through it, stays. excalidraw v0.14.2 dev-docs: @docusaurus/core 2.0.0-rc.1 is declared and
+        // also pinned "2.0.0-rc.1" by ten @docusaurus packages under preset-classic; after `yarn upgrade
+        // @docusaurus/core@3.0.0` they kept core 2.x, wait-on 6.0.1 and axios 0.25.0 (lane p1, C3 D).
+        for (const e of edges) {
+          if (e.local || e.parentVersion === null || !(keepsOld || exactPin(e.range, node.version))) continue;
+          queue.push({ name: e.parent, version: e.parentVersion, adjacent: false, heldOver: node.heldOver ?? `on this path ${e.parent} ${e.parentVersion} ${e.range ? `requires ${node.name} "${e.range}"` : `holds ${node.name} ${node.version}`}, so it keeps ${node.name} ${node.version}, which upgrading ${node.name} alone leaves in place` });
+        }
         continue;
       }
       undeclared.push(key);
     }
     if (edges.length === 0) undeclared.push(key);
-    for (const e of edges) if (!e.local && e.parentVersion !== null) queue.push({ name: e.parent, version: e.parentVersion, adjacent: false });
+    for (const e of edges) if (!e.local && e.parentVersion !== null) queue.push({ name: e.parent, version: e.parentVersion, adjacent: false, ...(node.heldOver ? { heldOver: node.heldOver } : {}) });
   }
   if (undeclared.length > 0 || found.size === 0) {
     return { kind: "unknown", why: found.size === 0 ? `no declared dependency above ${parent} in the lockfile` : `${undeclared[0]} leads to no declared dependency` };
@@ -2457,8 +2581,12 @@ export async function reconcileDirectTargets(steps: FixPathStep[], inputs: FixPa
   // A range command installs the release its package manager picks: that release is checked as the
   // target was, or the command names the target exactly (upgrade-planner-installs.ts).
   await withInstalledReleases(steps, liveIntel, Date.now() + withinCallBudget(INSTALLS_BUDGET_MS, 500));
+  // Packages released together at one version are not split across majors (upgrade-planner-lockstep.ts).
+  withLockstepFamilies(steps, liveIntel);
   // A direct upgrade moves only the project's own copy: copies other packages keep are said (upgrade-planner-shared-copy.ts).
   await withSharedCopies(steps, inputs, liveIntel, Date.now() + withinCallBudget(HELD_BUDGET_MS, 500));
+  // The own peer ranges of every release a step installs, which run_order's peer rule reads (upgrade-plan-peers.ts).
+  await readTargetPeers(steps, liveIntel.getFixPathSources(), Date.now() + withinCallBudget(HELD_BUDGET_MS, 500));
 }
 
 async function reconcileTargets(steps: FixPathStep[], inputs: FixPathInput[], liveIntel: Intel, budgetMs: number): Promise<void> {

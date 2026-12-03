@@ -183,7 +183,8 @@ const SET_FORMS: Array<[RegExp, string]> = [
 const REFRESH_FORMS: Array<[RegExp, string]> = [
   [/^npm update (\S+)$/, "npm"],
   // `--depth Infinity --no-save`: every edge of a copy pnpm keeps at a workspace root (upgrade-planner-shared-copy.ts).
-  [/^pnpm update (?:-r )?(\S+) (?:--no-save|--depth Infinity(?: --no-save)?)$/, "pnpm"],
+  // Several names: a workspace member's own dependency that holds the copy is named beside it (fix-paths.ts pnpmMemberOwners).
+  [/^pnpm update (?:-r )?(\S+(?: (?!--)\S+)*) (?:--no-save|--depth Infinity(?: --no-save)?)$/, "pnpm"],
   [/^yarn (?:upgrade|up -R) (\S+)$/, "yarn"],
   [/^uv lock --upgrade-package (\S+)$/, "uv"],
   [/^poetry update (\S+)$/, "poetry"],

@@ -47,7 +47,7 @@ import { HELD_UNCLEAN_REASON } from "../live/fix-paths.js";
 import { MAX_REQUIRED_TARGETS, REQUIRES_AFFECTED_REASON, REQUIRES_CAP_REASON, REQUIRES_UNEXAMINED_REASON } from "../live/required-targets.js";
 import { unconfirmedTargetNote, withholdUnconfirmedTargets } from "./unconfirmed-targets.js";
 import { dedupeParentCommands } from "./upgrade-planner-dedupe.js";
-import { SHARED_COPY_REASON } from "./upgrade-planner-shared-copy.js";
+import { SHARED_COPY_REASON, withdrawUnrunMoves } from "./upgrade-planner-shared-copy.js";
 import { isDevOnlyCopy, rankedSeverity } from "../live/severity-scope.js";
 import { discoveryNote, exclusionNotes, incompleteLockfiles, unreadableNotes } from "../project-tree.js";
 import { vulnerabilityCoverage } from "../live/scan-coverage.js";
@@ -961,16 +961,21 @@ async function executeStandalonePlanner(
       .filter((d) => d.isDirect && d.ecosystem === "npm")
       .map((d) => `${d.name}\0${d.version}`),
   );
-  const sequence = await sequencePlan(limited, {
-    totalRows: filtered.length,
-    heldUnclean: (r) => r.reasons.some((x) => HELD_UNCLEAN_REASON.test(x) || x.startsWith(NOT_A_FIX_START)),
-    goSource: liveIntel.getReleaseSources().Go,
-    peers: { root, lockfileFor: (dir) => liveIntel.lockfileFor(dir, "npm"), isDirect: (name, version) => declaredNpm.has(`${name}\0${version}`) },
-    declaredOperator: (dir, name) => declaredNpmOperator(root, dir, name),
-    withheldSteps: withheldStepsOf,
-    cargoDependsOn: cargoDependencyReader(root),
-    budgetMs: withinCallBudget(SEQUENCE_BUDGET_MS, 500),
-  });
+  const sequenceOnce = () =>
+    sequencePlan(limited, {
+      totalRows: filtered.length,
+      heldUnclean: (r) => r.reasons.some((x) => HELD_UNCLEAN_REASON.test(x) || x.startsWith(NOT_A_FIX_START)),
+      goSource: liveIntel.getReleaseSources().Go,
+      peers: { root, lockfileFor: (dir) => liveIntel.lockfileFor(dir, "npm"), isDirect: (name, version) => declaredNpm.has(`${name}\0${version}`) },
+      declaredOperator: (dir, name) => declaredNpmOperator(root, dir, name),
+      withheldSteps: withheldStepsOf,
+      cargoDependsOn: cargoDependencyReader(root),
+      budgetMs: withinCallBudget(SEQUENCE_BUDGET_MS, 500),
+    });
+  let sequence = await sequenceOnce();
+  // A row cleared of other holders only because another row's step moves them counts on that step
+  // being in run_order; when it is not, the row is judged again and run_order built again (lane p1, C3).
+  if (await withdrawUnrunMoves(limited, liveIntel, sequence.run_order, Date.now() + withinCallBudget(SEQUENCE_BUDGET_MS, 500))) sequence = await sequenceOnce();
   // A direct upgrade after which other packages keep an affected copy of the package fixes only the project's own (upgrade-planner-shared-copy.ts).
   // A uv refresh with no version pinned, run inside the one `uv lock` of its lockfile: the resolver decides (upgrade-plan-sequence.ts).
   unpinnedInMergedUvLock(limited, sequence.run_order);
