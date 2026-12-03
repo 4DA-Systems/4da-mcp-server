@@ -861,8 +861,9 @@ function deprecationsBefore(
  */
 function compactSections(sections: ReportSection[], format: ResponseFormat): Record<string, unknown> {
   if (format !== "concise") return { sections };
-  const shown = sections.filter((s) => s.entries.length > 0);
-  const hidden = sections.filter((s) => s.entries.length === 0);
+  // A release whose notes are kept raw (not split into entries) is shown: its text is the delivery.
+  const shown = sections.filter((s) => s.entries.length > 0 || s.raw_text);
+  const hidden = sections.filter((s) => s.entries.length === 0 && !s.raw_text);
   if (hidden.length === 0) return { sections };
   const left = (s: ReportSection) => {
     const flagged = s.omitted_flagged ?? 0;

@@ -54,6 +54,8 @@ export interface ChangelogSection {
   version: string;
   date: string | null;
   entries: ChangelogEntry[];
+  /** Release notes the parser could not split into entries (prose, a code fence), kept raw and bounded (retriever first). */
+  raw_text?: string;
 }
 
 const NAME_STEMS = ["changelog", "changes", "history", "releases", "release-notes", "release_notes", "releasenotes", "news"];

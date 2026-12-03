@@ -46,6 +46,8 @@ export interface ReportSection {
   version: string;
   date: string | null;
   entries: ReportEntry[];
+  /** The release's notes as written, when they could not be split into entries. */
+  raw_text?: string;
   /** How many plain `change` entries of this release were left out (the concise per-release trim, and the answer's entry cap). */
   omitted_changes?: number;
   /** How many breaking, security or deprecation entries of this release the answer's entry cap left out. */
@@ -216,6 +218,7 @@ export function shapeChangelog(
       version: section.version,
       date: section.date,
       entries: [],
+      ...(section.raw_text ? { raw_text: section.raw_text } : {}),
       ...(opts.prerelease?.(section.version) ? { prerelease: true as const } : {}),
       ...(opts.supplemented?.has(section.version) ? { from_source: "github-releases" as const } : {}),
     };

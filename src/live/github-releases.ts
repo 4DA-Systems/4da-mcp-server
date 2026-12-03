@@ -139,9 +139,10 @@ export function releasesToSectionsWithin(releases: GithubRelease[], pkg: string,
     if (entries.length === 0 && body.replace(/```\w*/g, "").trim().length > 0) {
       const unfenced = parseChangelogWithin(`# ${version}\n\n${body.replace(/^```\w*\s*$/gm, "").slice(0, MAX_FILE_BYTES)}`, Math.max(1, deadline - Date.now()));
       entries = unfenced.sections.flatMap((s) => s.entries).filter((e) => !NOISE.test(e.text));
-      if (entries.length === 0) entries = [{ kind: "change", text: body.replace(/```\w*/g, "").trim().slice(0, 2000), under: "release notes, not split into entries" }];
     }
-    sections.push({ version, date, entries });
+    // Still nothing split out: the notes are kept raw on the section (a prose-only release body), never dropped.
+    const raw = entries.length === 0 && body.replace(/```\w*/g, "").trim().length > 0 ? body.replace(/```\w*/g, "").trim().slice(0, 2000) : null;
+    sections.push({ version, date, entries, ...(raw ? { raw_text: raw } : {}) });
   }
   return { sections, complete: true };
 }
