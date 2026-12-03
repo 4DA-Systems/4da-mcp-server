@@ -185,6 +185,19 @@ describe("GitHub is cheap to read and cheap to fail", () => {
     expect(r.github_fallback.requests).toMatch(new RegExp(`^${w.api().length} api\\.github\\.com requests?; .*57 of 60 API requests left this hour`));
   });
 
+  it("stops reading releases after a page whose tags name no version of the package", async () => {
+    const w = world();
+    npmPackage(w, "zqrel", {
+      repository: { url: "git+https://github.com/zq/rel.git" },
+      versions: { "1.3.0": { date: "2020-01-01T00:00:00Z" }, "2.0.5": { date: "2025-06-01T00:00:00Z", gitHead: SHA } },
+    });
+    // Tagged rel_2_0_5 and the like: no tag reads as a version of zqrel, on this page or any later one.
+    for (let p = 1; p <= MAX_PAGES; p++) w.routes[api("zq/rel", `releases?per_page=100&page=${p}`)] = () => Response.json(Array.from({ length: 100 }, (_, i) => release(`rel_2_0_${p * 100 + i}`, "2024-01-01", "- x")));
+    const r = await run(w, { package: "zqrel", ecosystem: "npm", from_version: "1.3.0", to_version: "2.0.5" });
+    expect(w.api().filter((u) => u.includes("/releases?")).length).toBe(1);
+    expect(r.changelog_sources.find((s: { source: string }) => s.source === "GitHub releases").result).toMatch(/has no GitHub release for zqrel between 1\.3\.0 and 2\.0\.5$/);
+  });
+
   it("a call that runs out of its GitHub allowance names what it did not read", async () => {
     const w = world();
     npmPackage(w, "zqslow", {

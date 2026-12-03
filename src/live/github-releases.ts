@@ -301,6 +301,9 @@ export async function getGithubChangelog(s: GithubSession, input: GithubFallback
   const since = input.since ? Date.parse(input.since) - SINCE_SLACK_MS : Number.NaN;
   // The bound: the date, when the registry gives one; otherwise a release at or below `from` (6.6.0's rule).
   const enough = (p: ReleasePages): boolean => {
+    // A full page whose tags name no version of this package (SQLAlchemy tags `rel_2_0_54`): the
+    // next pages are tagged the same way, so reading on spends the API limit for nothing.
+    if (p.releases.length > 0 && !p.releases.some((r) => typeof r.tag_name === "string" && versionFromTag(r.tag_name, input.pkg, tagPrefix) !== null)) return true;
     if (Number.isFinite(since)) {
       const oldest = p.releases.length > 0 ? releaseTime(p.releases[p.releases.length - 1]) : Number.NaN;
       return Number.isFinite(oldest) && oldest < since;
