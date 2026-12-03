@@ -15,6 +15,12 @@
  * environment, then publishes to npm through trusted publishing (with
  * provenance), to the MCP Registry, and attaches the .mcpb bundles to a GitHub
  * release.
+ *
+ * The same tag is where `claude plugin install 4da@4da` takes the plugin from:
+ * the marketplace entry (.claude-plugin/marketplace.json) is a git-subdir source
+ * pinned to `mcp-v<version>`, which this script writes. From the merge until the
+ * tag is pushed, a new plugin install fails ("Remote branch mcp-v<version> not
+ * found"), so push the tag right after the merge.
  */
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -38,6 +44,9 @@ export const VERSION_FILES = [
   "README.md",
   "SECURITY.md",
 ];
+
+/** The git tag of a release: release.yml publishes on `mcp-v*` tags, and the plugin's marketplace entry is installed from it. */
+export const releaseTag = (version) => `mcp-v${version}`;
 
 /** An `args` list with the package's npx spec pinned to `next`. */
 const pinArgs = (args, next) => args.map((arg) => (arg.startsWith(PACKAGE) ? `${PACKAGE}@${next}` : arg));
@@ -72,6 +81,9 @@ export function bumpVersionFiles(files, current, next) {
   });
   edit(".claude-plugin/marketplace.json", (market) => {
     market.plugins[0].version = next;
+    // The plugin is installed from this release's tag (git-subdir source), not from the head of main:
+    // a relative "./plugin" source gave new installers whatever main held that day.
+    market.plugins[0].source.ref = releaseTag(next);
   });
   edit("gemini-extension.json", (gemini) => {
     gemini.version = next;
@@ -137,9 +149,16 @@ function main() {
   console.log(`
 Committed on ${branch}. Next:
   1. git push -u origin ${branch}   and open a pull request; merge it when CI is green.
-  2. When CI is green on the merge commit: git tag mcp-v${next} <merge-sha> && git push origin mcp-v${next}
-     (the release workflow refuses a commit whose CI run did not pass, and waits for one still running)
-  3. Approve the "release" environment on the workflow run.`);
+  2. Right after the merge: git tag ${releaseTag(next)} <merge-sha> && git push origin ${releaseTag(next)}
+     (the release workflow waits for CI's run of that commit and refuses one that did not pass; until the tag
+     exists, \`claude plugin install 4da@4da\` fails, because the marketplace entry now installs the plugin from it)
+  3. Approve the "release" environment on the workflow run.
+  4. Check the plugin installs from the tag, in a scratch config folder (PowerShell):
+       $env:CLAUDE_CONFIG_DIR = "<an empty folder>"
+       claude plugin marketplace add 4DA-Systems/4da-mcp-server
+       claude plugin install 4da@4da
+     installed_plugins.json there must say version ${next} and a gitCommitSha equal to the tag's commit
+     (git rev-parse ${releaseTag(next)}^{commit}).`);
 }
 
 /** True when this file is the script node was started with (drive-letter case differs between shells on Windows). */

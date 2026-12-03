@@ -80,8 +80,8 @@ const DISPATCH_MAP: Record<string, ToolExecutor> = {
 
 /**
  * Tools that answer from the project's files and the registries, so they still
- * run when no database can be used: no SQLite driver (sqlite-driver.ts: Node <
- * 22.13 with better-sqlite3 unbuilt), or a selected database that is missing,
+ * run when no database can be used: no SQLite driver (sqlite-driver.ts: a
+ * Node.js built without node:sqlite), or a selected database that is missing,
  * has no tables or cannot be opened. Their executors accept a null database:
  * upgrade_planner then has no app plan to compare, what_should_i_know says its
  * stored parts are absent (stored_data_note), ecosystem_pulse searches the

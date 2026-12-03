@@ -23,7 +23,7 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 import { LiveIntelligence } from "../live/index.js";
 import { standalonePlan } from "./helpers/standalone-plan.js";
 import { executeKnowledgeGaps } from "../tools/knowledge-gaps.js";
@@ -252,7 +252,7 @@ describe("version-resolver — import spellings resolve to the lockfile's canoni
 describe("knowledge_gaps — version fallback and generic-word evidence", () => {
   // The server opens an app database read-only, so fixtures are written through
   // a separate writable connection (`seed`), closed with the server's handle.
-  function makeGapsDb(): { db: FourDADatabase; dir: string; seed: Database.Database } {
+  function makeGapsDb(): { db: FourDADatabase; dir: string; seed: Database } {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "4da-gaps-"));
     const dbPath = path.join(dir, "test.db");
     const raw = new Database(dbPath);

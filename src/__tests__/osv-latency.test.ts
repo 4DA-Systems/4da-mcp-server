@@ -8,7 +8,7 @@
  */
 
 import { describe, it, expect, afterEach, vi } from "vitest";
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 import { LiveCache } from "../live/cache.js";
 import { LiveIntelligence } from "../live/index.js";
 import { HYDRATE_CONCURRENCY, OsvScanner } from "../live/osv-scanner.js";

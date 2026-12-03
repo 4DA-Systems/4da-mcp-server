@@ -15,7 +15,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { dataDir, installsIn, poetryToPep440, simpleCommands } from "../../plugin/hooks/manifest-edit.mjs";

@@ -33,7 +33,7 @@
  * connection/request, so 2025-era hosts (classic `initialize` handshake) and
  * 2026-07-28 hosts (stateless `server/discover`) are both supported.
  */
-// First, before any other module runs: below Node.js 22 the process stops here with one line (node-gate.ts).
+// First, before any other module runs: below Node.js 22.13 the process stops here with one line (node-gate.ts).
 import "./node-gate.js";
 import { screenJsonRpc, screenText, screenToolResult, screenWireText } from "./output-screen.js";
 import { serveStdio, StdioServerTransport } from "@modelcontextprotocol/server/stdio";
@@ -296,8 +296,8 @@ function finishInit(step: { db: FourDADatabase; live: LiveIntelligence }, prepar
 }
 
 /**
- * No SQLite driver is usable (Node < 22.13 and better-sqlite3's native module
- * unbuilt): the live layer alone, from a project scan and an in-memory cache,
+ * No SQLite driver (a Node.js built without node:sqlite, or FOURDA_SQLITE_DRIVER=none):
+ * the live layer alone, from a project scan and an in-memory cache,
  * so the dependency tools (DATABASE_FREE_TOOLS) still answer. Every other
  * tool returns the driver error, which says how to fix it.
  */
@@ -317,12 +317,16 @@ function initWithoutDatabase(why: string): void {
   }
 }
 
-/** The startup line for a directory with no lockfile this server reads: what it did find, never just "nothing". */
+/**
+ * The startup line for a directory with no lockfile this server reads: what it did find, never just
+ * "nothing". It said "tools will return empty results" while the tools answer that nothing was
+ * checked (assessment 2026-12-01, track D).
+ */
 function noSupportedProjectNote(cwd: string, discovery: TreeDiscovery): string {
   const notes = exclusionNotes(discovery);
   return notes.length > 0
     ? `No lockfile of a supported ecosystem in ${cwd}. ${notes.join(" ")}`
-    : `No project manifests found in ${cwd} — tools will return empty results`;
+    : `No project manifests found in ${cwd}: the dependency tools have nothing to check here and say so; pass project_path to point them at a project.`;
 }
 
 /**

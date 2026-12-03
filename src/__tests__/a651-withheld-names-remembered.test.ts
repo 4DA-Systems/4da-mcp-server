@@ -11,7 +11,7 @@
  */
 
 import * as path from "node:path";
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LiveIntelligence } from "../live/index.js";
 import { resetPrivateGuard } from "../live/private-guard.js";

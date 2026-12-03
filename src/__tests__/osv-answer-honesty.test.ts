@@ -16,7 +16,7 @@
  */
 
 import { describe, it, expect, afterEach, vi } from "vitest";
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 import { LiveCache } from "../live/cache.js";
 import { LiveIntelligence, MAX_STORED_SCAN_AGE_MS } from "../live/index.js";
 import { OsvHttpSource, OsvScanner } from "../live/osv-scanner.js";

@@ -12,7 +12,7 @@ import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from "vitest
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 import { LiveIntelligence } from "../live/index.js";
 import { restampDepContext } from "../live/osv-scanner.js";
 import { canonicalStoragePath } from "../live/dev-scope.js";
@@ -143,7 +143,7 @@ function scanOf(deps: ResolvedDependency[], projectPath: string): VulnerabilityS
 }
 
 /** The app's `dependency_instances` table, as its Phase 92 migration creates it. */
-function inventoryDb(row?: { isDev: number; scope?: string }): Database.Database {
+function inventoryDb(row?: { isDev: number; scope?: string }): Database {
   const db = new Database(":memory:");
   db.exec(`CREATE TABLE dependency_instances (
     id INTEGER PRIMARY KEY, project_path TEXT NOT NULL, ecosystem TEXT NOT NULL,
@@ -159,7 +159,7 @@ function inventoryDb(row?: { isDev: number; scope?: string }): Database.Database
   return db;
 }
 
-async function scanPaddle(db: Database.Database): Promise<Record<string, any>> {
+async function scanPaddle(db: Database): Promise<Record<string, any>> {
   const prior = process.env.FOURDA_OFFLINE;
   delete process.env.FOURDA_OFFLINE;
   const li = new LiveIntelligence(db);

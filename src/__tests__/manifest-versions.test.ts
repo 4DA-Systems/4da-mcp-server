@@ -18,7 +18,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { VERSION_FILES, bumpVersionFiles } from "../../scripts/release.mjs";
+import { VERSION_FILES, bumpVersionFiles, releaseTag } from "../../scripts/release.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const text = (file: string) => readFileSync(join(root, file), "utf8");
@@ -46,8 +46,26 @@ describe("manifest versions", () => {
   // source (until 6.6.0) every install copied 1,369 files (25.6 MB) and printed "The packages it
   // lists were not installed, because it uses a yarn or pnpm lockfile ... parts of it may not work"
   // (Claude Code 2.1.333, 2026-12-01). The plugin needs none of them: it is a manifest and one hook file.
+  // Fix round a1201: a relative "./plugin" source installed the plugin from the head of the default
+  // branch, so a new install could be newer than the published server its plugin.json pins. The entry
+  // is a git-subdir source pinned to this version's release tag (Claude Code's marketplace reference:
+  // `git-subdir` takes `url`, `path`, `ref`). The URL is https: the `owner/repo` shorthand cloned over
+  // SSH and failed with "Permission denied (publickey)" for anyone without a GitHub SSH key
+  // (Claude Code 2.1.334, 2026-12-04, fix/d/plugin-proof).
+  it("the marketplace entry installs the plugin folder from this version's release tag, over https", () => {
+    expect(read(".claude-plugin/marketplace.json").plugins[0].source).toEqual({
+      source: "git-subdir",
+      url: "https://github.com/4DA-Systems/4da-mcp-server.git",
+      path: "plugin",
+      ref: `mcp-v${version}`,
+    });
+    expect(releaseTag(version)).toBe(`mcp-v${version}`);
+    // release.yml publishes on exactly these tags.
+    expect(text(".github/workflows/release.yml")).toMatch(/tags:\n\s+- "mcp-v\*"/);
+  });
+
   it("the plugin is a folder of its own that holds only the plugin", () => {
-    expect(read(".claude-plugin/marketplace.json").plugins[0].source).toBe("./plugin");
+    expect(read(".claude-plugin/marketplace.json").plugins[0].source.path).toBe("plugin");
     const walk = (dir: string): string[] =>
       readdirSync(join(root, dir), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(`${dir}/${e.name}`) : [`${dir}/${e.name}`]));
     expect(walk("plugin").sort()).toEqual([
@@ -126,6 +144,11 @@ describe("manifest versions", () => {
       expect(json("plugin/.claude-plugin/plugin.json").version).toBe(next);
       expect(json(".claude-plugin/marketplace.json").plugins[0].version).toBe(next);
       expect(json("gemini-extension.json").version).toBe(next);
+    });
+
+    it("moves the plugin's marketplace pin to the new release tag, and nothing else in its source", () => {
+      const source = JSON.parse(after[".claude-plugin/marketplace.json"]).plugins[0].source;
+      expect(source).toEqual({ ...JSON.parse(before[".claude-plugin/marketplace.json"]).plugins[0].source, ref: `mcp-v${next}` });
     });
 
     it("moves every pin, in the manifests and the docs, and leaves none on the old version", () => {

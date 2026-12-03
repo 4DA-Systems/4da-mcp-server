@@ -23,7 +23,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { request as httpRequest } from "node:http";
 import { fileURLToPath } from "node:url";
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 import { InMemoryTransport, Server } from "@modelcontextprotocol/server";
 
 import { maxOf, pushAll } from "../array-utils.js";
