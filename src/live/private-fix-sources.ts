@@ -64,6 +64,14 @@ export class PrivateAwareFixPathSources extends FixPathSources {
     return this.refused(ecosystem, name) ? null : this.owner.runInContext(() => super.releaseFacts(ecosystem, name));
   }
 
+  override async peerRanges(name: string, version: string): ReturnType<FixPathSources["peerRanges"]> {
+    return this.refused("npm", name) ? null : this.owner.runInContext(() => super.peerRanges(name, version));
+  }
+
+  override async releaseDependencies(name: string, version: string): ReturnType<FixPathSources["releaseDependencies"]> {
+    return this.refused("npm", name) ? null : this.owner.runInContext(() => super.releaseDependencies(name, version));
+  }
+
   override async cratesSparse(name: string, fresh = false): ReturnType<FixPathSources["cratesSparse"]> {
     return this.refused("crates.io", name) ? null : this.owner.runInContext(() => super.cratesSparse(name, fresh));
   }
