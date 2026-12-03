@@ -60,9 +60,17 @@ jobs:
       - name: Fetch the cargo fixture's crates
         run: cargo fetch --manifest-path test-fixtures/cargo-platform/Cargo.toml
 
+      # On one leg the run also records the SQL each test file reaches (src/test-setup.ts),
+      # and the next step checks that the test files the app-schema contract runs
+      # (contract/sql-tests.json) record every statement the whole suite does.
       - run: pnpm test
         env:
           FOURDA_REQUIRE_CARGO: "1"
+          FOURDA_SQL_CORPUS: ${{ (matrix.os == 'ubuntu-latest' && matrix.node == '22') && format('{0}/sql-corpus', runner.temp) || '' }}
+
+      - name: The contract's test files record all the suite's SQL
+        if: matrix.os == 'ubuntu-latest' && matrix.node == '22'
+        run: node scripts/contract-selection.mjs check "$RUNNER_TEMP/sql-corpus"
 
       # The run above uses node:sqlite where the runtime has it. Once more on
       # better-sqlite3, forced, so both drivers pass the whole suite.
@@ -108,6 +116,12 @@ jobs:
       - name: Lint
         run: pnpm run lint
 
+      # The G7 harness (bench/g7, not shipped): agent adapters, and the runner and scorer end to end with a fake
+      # agent against the pinned truth. Offline, no model, a few seconds.
+      - name: G7 harness tests (agent adapters, runner + scorer)
+        working-directory: bench/g7
+        run: npm ci --ignore-scripts && npm test
+
       # npm retired the audit endpoint pnpm <= 10 uses (HTTP 410, 2026-07-14);
       # pnpm 11 speaks the bulk advisory endpoint. It reads the overrides from
       # pnpm-workspace.yaml (it ignores package.json's `pnpm` field, issue #9).
@@ -132,9 +146,10 @@ jobs:
       - name: App-schema contract (vendored contract/app-schema.sql)
         run: pnpm run contract
 
-  # Its own job: each contract run records the whole suite's SQL (about ten
-  # minutes since the vendored review sets), and two of them in one job passed
-  # the 20-minute limit.
+  # Its own job: a contract run used to record the whole suite's SQL (over 20
+  # minutes by 6.6.0). It now runs only the test files in contract/sql-tests.json;
+  # the nightly run still records the whole suite (--full), which also checks
+  # that selection.
   contract-upstream:
     name: App-schema contract (4DA main)
     runs-on: ubuntu-latest
@@ -161,7 +176,7 @@ jobs:
           # a schema that moved or was deleted would otherwise leave this step
           # green with nothing but the vendored copy checked.
           [ "$code" = "200" ] || { echo "::error::$url -> HTTP $code: the desktop app's current schema was not checked. If the file moved, update this URL and scripts/sync-app-schema.mjs."; exit 1; }
-          pnpm run contract -- --schema upstream-schema.sql
+          pnpm run contract -- --schema upstream-schema.sql ${{ github.event_name == 'schedule' && '--full' || '' }}
           if ! cmp -s <(tr -d '\r' < upstream-schema.sql) <(tr -d '\r' < contract/app-schema.sql); then
             echo "::warning::contract/app-schema.sql is behind 4DA main. The server passes against both; refresh it with 'pnpm run contract:sync'."
           fi

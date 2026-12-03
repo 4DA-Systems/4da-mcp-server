@@ -173,6 +173,12 @@ describe("the workflow gates fail on the workflows they exist for", () => {
     expect(workflowGateFindings({ ci: notRequired, release, gated })).toEqual(['.github/workflows/ci.yml: the conformance job lacks `FOURDA_REQUIRE_CONFORMANCE: "1"`']);
   });
 
+  it.each(["node scripts/contract-selection.mjs check", "FOURDA_SQL_CORPUS:"])("a test job without `%s`", (needle) => {
+    const findings: string[] = workflowGateFindings({ ci: without(ci, needle), release, gated });
+    expect(findings).toHaveLength(1);
+    expect(findings[0]).toContain("the test job lacks");
+  });
+
   it("a nightly report that leaves a job out", () => {
     const findings: string[] = workflowGateFindings({ ci: ci.replace("install-smoke, bundle, ", ""), release, gated });
     expect(findings).toEqual([

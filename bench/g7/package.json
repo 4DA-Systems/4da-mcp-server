@@ -6,7 +6,8 @@
   "scripts": {
     "gen-tasks": "node gen-tasks.mjs",
     "build-truth": "node build-truth.mjs",
-    "score": "node score-g7.mjs"
+    "score": "node score-g7.mjs",
+    "test": "node --test test/agents.test.mjs"
   },
   "dependencies": {
     "semver": "7.7.2"
