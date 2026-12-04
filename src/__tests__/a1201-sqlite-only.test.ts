@@ -64,8 +64,8 @@ describe("the app-schema loader on a node:sqlite without fts5 (Node.js 22.13-22.
     const { default: Database } = await import("./helpers/sqlite-database.js");
     const raw = new Database(":memory:");
     try {
-      expect(hasFts5(raw)).toBe(true);
-      // This node:sqlite has fts5; the wrapper makes the probe fail as on 22.13-22.15.
+      // Where this node:sqlite has fts5 the wrapper makes the probe fail as on 22.13-22.15; on those versions it fails by itself.
+      const real = hasFts5(raw) as boolean;
       const without = { exec: (sql: string) => (sql.includes("fourda_fts5_probe") ? (() => { throw new Error("no such module: fts5"); })() : raw.exec(sql)) };
       const loaded = loadAppSchema(without, schema) as { ftsStubs: string[]; vecTables: string[] };
       expect(loaded.ftsStubs).toEqual(["source_items_fts"]);
@@ -78,7 +78,8 @@ describe("the app-schema loader on a node:sqlite without fts5 (Node.js 22.13-22.
       loadAppSchema(full, schema);
       const count = (db: InstanceType<typeof Database>, type: string) => (db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = ? AND name NOT LIKE 'source_items_fts%'").get(type) as { n: number }).n;
       for (const type of ["table", "index", "view"]) expect(count(raw, type), type).toBe(count(full, type));
-      expect(count(raw, "trigger")).toBe(count(full, "trigger") - 3);
+      // On a Node.js without fts5 the full load is stubbed too, so both sides lack the fts5 table's three triggers.
+      expect(count(raw, "trigger")).toBe(count(full, "trigger") - (real ? 3 : 0));
       full.close();
       raw.prepare("INSERT INTO source_items (id, source_type, source_id, url, title, content, content_hash, embedding) VALUES (1, 'hackernews', 's1', 'https://example.com/1', 't', 'c', 'h1', X'00')").run();
       expect(raw.prepare("SELECT title FROM source_items WHERE id = 1").get()).toEqual({ title: "t" });
