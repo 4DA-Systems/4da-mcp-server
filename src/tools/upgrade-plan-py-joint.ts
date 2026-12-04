@@ -45,6 +45,11 @@ export interface PyJointInput {
   locked: Map<string, string>;
   /** The packages the lock says require `name` (not the project or an input file). */
   parents(name: string): string[];
+  /**
+   * Packages a file the compile is built under pins exactly (`-r pip.txt` holding `certifi==2023.7.22`):
+   * the compile cannot free them, so a pin that needs one moved is held. name -> why, in words.
+   */
+  fixed?: Map<string, string>;
 }
 
 export interface PyJoint {
@@ -129,6 +134,11 @@ export async function pythonJointPins(input: PyJointInput, readers: PyReaders, b
         const ok = pep440SpecAdmits(r.spec, at);
         if (ok === null) miss(`${r.name}${r.spec}`);
         if (ok !== false) continue;
+        const pinnedBy = input.fixed?.get(r.name);
+        if (pinnedBy && !r.conditional) {
+          hold(m.root, via(m, x) + `${x} ${m.use} requires ${r.name}${r.spec}, and ${pinnedBy}`);
+          continue;
+        }
         const top = await newest(r.name);
         if (!top) {
           miss(`the releases of ${r.name}`);
@@ -159,6 +169,11 @@ export async function pythonJointPins(input: PyJointInput, readers: PyReaders, b
         const need = `${k} ${kv} requires ${x}${cap}, which excludes ${x} ${m.floor}`;
         if (mk) {
           hold(m.root, via(m, x) + need);
+          continue;
+        }
+        const kPinned = input.fixed?.get(k);
+        if (kPinned) {
+          hold(m.root, via(m, x) + `${need}, and ${kPinned}`);
           continue;
         }
         const top = await newest(k);
@@ -260,11 +275,115 @@ export async function pythonRelocks(relocks: PyRelock[], root: string, source: S
       text = null;
     }
     if (uv) broken.set(r.dir, text === null ? null : uvLockContradiction(text));
-    if (text === null || !readers || (uv && broken.get(r.dir))) continue;
+    const pins = new Map([...r.pins].map(([n, v]) => [normalizePythonName(n), v]));
+    // What the compile's input file and the files it includes (-r, -c) say of each pin (a1201 lane r3a).
+    const inputs = uv ? null : compileInputs(root, r.dir, r.head);
+    const inputHeld = new Map<string, string>();
+    for (const [n, v] of pins) {
+      const why = inputs?.excludes(n, v);
+      if (why) inputHeld.set(n, why);
+    }
+    const key = `${r.dir}\0${r.head}`;
+    if (text === null || !readers || (uv && broken.get(r.dir))) {
+      if (inputHeld.size > 0) joint.set(key, { free: new Map(), held: inputHeld, raised: new Map(), incomplete: false, unread: [] });
+      continue;
+    }
     const lock = uv ? uvLockGraph(text) : compiledGraph(text);
-    joint.set(`${r.dir}\0${r.head}`, await pythonJointPins({ pins: new Map([...r.pins].map(([n, v]) => [normalizePythonName(n), v])), locked: lock.locked, parents: lock.parents }, readers, budget));
+    const rest = new Map([...pins].filter(([n]) => !inputHeld.has(n)));
+    const j = await pythonJointPins({ pins: rest, locked: lock.locked, parents: lock.parents, ...(inputs ? { fixed: inputs.fixed } : {}) }, readers, budget);
+    for (const [n, why] of inputHeld) j.held.set(n, why);
+    joint.set(key, j);
   }
   return { pyJoint: (dir, head) => joint.get(`${dir}\0${head}`), uvLockBroken: (dir) => broken.get(dir) ?? null };
+}
+
+/** How many files one compile's input and its includes are read from, and how deep. */
+const MAX_INPUT_FILES = 12;
+const MAX_INPUT_DEPTH = 3;
+const SAFE_LINE = /^[A-Za-z0-9._\-[\],<>=!~* ]{1,120}$/;
+const SAFE_PATH = /^[A-Za-z0-9._/-]{1,200}$/;
+
+interface InputLine {
+  name: string;
+  spec: string;
+  file: string;
+  line: number;
+  text: string;
+  /** The `-r` / `-c` line of the compile's own input that brought this file in; null for the input itself. */
+  via: { file: string; line: number; text: string } | null;
+  /** The file is pip-compile's or uv's own output (its header says so). */
+  compiled: boolean;
+}
+
+/**
+ * What a `pip-compile IN --output-file OUT` (or `uv pip compile IN -o OUT`) is built under: the
+ * requirement lines of IN and of every file IN includes with `-r` / `-c` (resolved from the including
+ * file's directory, as pip does). readthedocs 10.0.0 (a1201 blind set): testing.in says `yamale<3.0`,
+ * so `--upgrade-package "yamale==3.0.8"` failed with ResolutionImpossible; deploy.in says `-r pip.txt`,
+ * whose `certifi==2023.7.22` made the deploy re-compile fail the same way. A pin such a line excludes is
+ * not a re-compile (`excludes`), and a package an included file pins exactly cannot be freed (`fixed`).
+ */
+export function compileInputs(root: string, dir: string, head: string): { excludes(name: string, version: string): string | null; fixed: Map<string, string> } | null {
+  const m = /^(?:pip-compile|uv pip compile) (\S+) /.exec(head);
+  if (!m) return null;
+  const top = path.resolve(root);
+  const relOf = (abs: string) => path.relative(top, abs).replace(/\\/g, "/");
+  const shown = (p: string) => (SAFE_PATH.test(p) ? p : "an input file");
+  const lines: InputLine[] = [];
+  const seen = new Set<string>();
+  const walk = (file: string, via: InputLine["via"], depth: number) => {
+    const r = path.relative(top, file);
+    if (seen.has(file) || seen.size >= MAX_INPUT_FILES || depth > MAX_INPUT_DEPTH || r.startsWith("..") || path.isAbsolute(r)) return;
+    seen.add(file);
+    let text: string;
+    try {
+      text = readTextFile(file);
+    } catch {
+      return;
+    }
+    const compiled = /autogenerated by (?:pip-compile|uv)/i.test(text.slice(0, 600));
+    text.split(/\r?\n/).forEach((raw, i) => {
+      const line = raw.replace(/(?:^|\s)#.*$/, "").trim();
+      if (!line) return;
+      const inc = /^(?:-r|--requirement|-c|--constraint)(?:\s+|=)(\S+)$/.exec(line);
+      if (inc) {
+        walk(path.resolve(path.dirname(file), inc[1]), via ?? { file: relOf(file), line: i + 1, text: line }, depth + 1);
+        return;
+      }
+      if (line.startsWith("-") || line.includes("://")) return;
+      const req = /^([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*([^;\\]*?)\s*(;.*?)?\s*\\?$/.exec(line);
+      // A line with an environment marker is not judged here.
+      if (!req || req[3]) return;
+      lines.push({ name: normalizePythonName(req[1]), spec: req[2].trim(), file: relOf(file), line: i + 1, text: line.replace(/\s*\\$/, ""), via, compiled });
+    });
+  };
+  walk(path.resolve(root, dir, m[1]), null, 0);
+  const quote = (l: InputLine) => (SAFE_LINE.test(l.text) ? `\`${l.text}\`` : "a requirement");
+  const fixed = new Map<string, string>();
+  for (const l of lines) {
+    const exact = /^===?\s*([0-9][0-9A-Za-z.+!-]*)$/.exec(l.spec);
+    if (!exact || fixed.has(l.name)) continue;
+    fixed.set(
+      l.name,
+      l.via
+        ? `${shown(l.via.file)} builds this compile under ${shown(l.file)} (line ${l.via.line}), which pins ${quote(l)}, so this compile cannot move it`
+        : `${shown(l.file)} line ${l.line} pins ${quote(l)}, so this compile cannot move it`,
+    );
+  }
+  return {
+    fixed,
+    excludes(name, version) {
+      for (const l of lines) {
+        if (l.name !== name || l.spec === "" || pep440SpecAdmits(l.spec, version) !== false) continue;
+        if (!l.via) {
+          return `${shown(l.file)} line ${l.line} says ${quote(l)}, which excludes ${name} ${version}: a re-compile cannot move it past its own input file, so this is a hand edit of that line. It must admit ${version} (for example \`${name}>=${version}\`; check why it was capped first), then re-compile`;
+        }
+        const first = l.compiled ? `re-compile ${shown(l.file)} (from its own input) with this upgrade first, then this file` : `that line has to admit ${version} first, then re-compile`;
+        return `${shown(l.via.file)} line ${l.via.line} (${SAFE_LINE.test(l.via.text) ? `\`${l.via.text}\`` : "an include"}) builds it under ${shown(l.file)}, which says ${quote(l)}, which excludes ${name} ${version}: ${first}`;
+      }
+      return null;
+    },
+  };
 }
 
 /** The file a compile head writes (`--output-file out` / `-o out`), inside the project. */

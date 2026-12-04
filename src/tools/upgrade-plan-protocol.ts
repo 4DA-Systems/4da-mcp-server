@@ -153,6 +153,15 @@ export function stepProtocol(root: string, dir: string, run: string): StepProtoc
         : `cargo add writes ${where} before it resolves, so a failure leaves the new requirement there: put back the ${add?.key ?? "dependency"} entry as it was before this step (this plan could not quote it exactly); ${lock} is not written when it fails`,
     };
   }
+  if (run === "go mod vendor") {
+    // The vendor tree is rewritten; `changes` names its index file (a path, never a directory, so a
+    // tool that saves the listed files before a step can read each one), and the words name the tree.
+    const tree = joinRel(dir, "vendor/");
+    return {
+      changes: [joinRel(dir, "vendor/modules.txt")],
+      if_it_fails: `go mod vendor rewrites the whole ${tree} tree (every vendored module's files and vendor/modules.txt), not only the file listed in changes. If it fails (most often a module it cannot download), put ${tree} back as it was before this step, for example from version control for that directory alone: no earlier step of this plan writes it. go.mod and go.sum are as the go get steps left them; the build reads ${tree} until it matches them`,
+    };
+  }
   if (tool === "go") return { changes: [joinRel(dir, "go.mod"), joinRel(dir, "go.sum")] };
   if (tool === "uv" && run.startsWith("uv lock")) return { changes: [nearest(root, dir, "uv.lock")] };
   if (tool === "poetry") return { changes: [joinRel(dir, "poetry.lock")] };

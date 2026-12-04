@@ -230,7 +230,7 @@ export function withheldOnOldLockfiles(rows: Row[], root: string, verdicts: Map<
       const dirs = new Set([...(r.commands ?? []).map((c) => c.dir), ...(r.upgradeCommands ?? []).map((c) => c.dir), ...(r.refreshCommands ?? []).map((c) => c.dir)]);
       if (![...dirs].some((d) => npmLockfileOf(path.resolve(root, d), root) === lockfile)) continue;
       const v = verdicts.get(lockfile)!;
-      const text = `${relativeDir(lockfile, root)} is an npm lockfile of version 1, which npm 7 and later rewrite as version 3 on their first command; none of its ${v.total} locked releases declares a peer it has no entry for (each release's peers read from the registry), so that first command adds no package and these steps stand (measured on webpack-dev-server 3.11.2: npm 10.9.9 rewrote its 1,266 releases with none added or removed); the first command also rewrites the whole file, so review that diff`;
+      const text = `${relativeDir(lockfile, root)} is an npm lockfile of version 1, which npm 7 and later rewrite as version 3 on their first command; none of its ${v.total} locked releases declares a peer it has no entry for (read from each release's own manifest on registry.npmjs.org: one request per locked release on the first call, here ${v.total}; later calls read the cache), so that first command adds no package and these steps stand (measured on webpack-dev-server 3.11.2: npm 10.9.9 rewrote its 1,266 releases with none added or removed); the first command also rewrites the whole file, so review that diff`;
       if (!r.reasons.includes(text)) r.reasons.push(text);
     }
   }

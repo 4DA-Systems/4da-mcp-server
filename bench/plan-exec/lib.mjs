@@ -91,7 +91,9 @@ export function prepareCommand(argv, { yarnFlavor = "classic" } = {}) {
   if (!allowed) return { refused: `${tool} is not a package manager this harness runs (it may run a package's own code)` };
   if (!allowed.includes(sub) && !(tool === "yarn" && sub.startsWith("-"))) return { refused: `\`${tool} ${sub}\` is not a lockfile or manifest change this harness runs` };
   if (tool === "npm" && sub === "pkg" && argv[2] !== "set") return { refused: "only `npm pkg set` is run" };
-  if (tool === "go" && sub === "mod" && argv[2] !== "tidy") return { refused: "only `go mod tidy` is run" };
+  // `go mod vendor` copies the module sources go.mod names into vendor/ and runs no package code (a1201 lane r3a:
+  // a vendoring module's plan ends with it).
+  if (tool === "go" && sub === "mod" && argv[2] !== "tidy" && argv[2] !== "vendor") return { refused: "only `go mod tidy` and `go mod vendor` are run" };
   if (tool === "yarn" && sub === "workspace" && (argv.length < 5 || argv[3] !== "add")) return { refused: "only `yarn workspace <member> add <spec>` is run" };
   const has = (f) => argv.includes(f);
   const added = [];

@@ -17,7 +17,10 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { LiveCache } from "../live/cache.js";
+import { PrivateAwareFixPathSources } from "../live/private-fix-sources.js";
+import { DEFAULT_RATE_LIMITS, RateLimiter } from "../live/rate-limiter.js";
 import { buildRunOrder, stepCrossings, type SequencedRow } from "../tools/upgrade-plan-sequence.js";
 import { adv, createHarness, fixedIn, type Harness } from "./helpers/a1119-planner-harness.js";
 
@@ -173,6 +176,57 @@ describe("the measured rows these rules rest on (fixture a1201-js-command-effect
   it("npm 10 leaves that hoisted copy once any root overrides entry exists; npm 11 moves it", () => {
     for (const fixture of ["wsm", "lit"]) {
       for (const r of rows({ fixture, form: "pending root override (left-pad), then npm update X (in member dir)" })) expect(r.observed, `${fixture} ${r.tool}`).toBe(r.tool === "npm10" ? "none" : "all");
+    }
+  });
+});
+
+describe("privacy: the version 1 peer reads never name a private package", () => {
+  const v1WithPrivate = () => {
+    h.ADVISORIES = { "ansi-regex": [adv("GHSA-93q8-gq69-wqmw", "ansi-regex", fixedIn("4.1.1"))] };
+    h.NPM = { "ansi-regex": { latest: "4.1.1", versions: { "4.1.0": {}, "4.1.1": {} } } };
+    h.write("package.json", JSON.stringify({ name: "x", version: "1.0.0", dependencies: { "ansi-regex": "^4.1.0", "@acme/client": "^1.0.0", "zqx-acme-widget": "^2.0.0" } }));
+    h.write("package-lock.json", JSON.stringify({ name: "x", version: "1.0.0", lockfileVersion: 1, requires: true, dependencies: { "ansi-regex": { version: "4.1.0" }, "@acme/client": { version: "1.0.0" }, "zqx-acme-widget": { version: "2.0.0" } } }));
+  };
+  for (const [how, setup] of [
+    ["a scope mapped to another registry (.npmrc)", () => h.write(".npmrc", "@acme:registry=https://npm.acme.example/\n")],
+    ["FOURDA_PRIVATE_PACKAGES", () => { process.env.FOURDA_PRIVATE_PACKAGES = "npm:@acme/*"; }],
+  ] as const) {
+    it(`a private locked release (${how}) is never requested from the public registry and counts as not read`, async () => {
+      const prior = process.env.FOURDA_PRIVATE_PACKAGES;
+      process.env.FOURDA_PRIVATE_PACKAGES = "npm:zqx-acme-widget";
+      try {
+        v1WithPrivate();
+        setup();
+        if (how === "FOURDA_PRIVATE_PACKAGES") process.env.FOURDA_PRIVATE_PACKAGES = "npm:@acme/*,npm:zqx-acme-widget";
+        const { result } = await h.plan();
+        expect(h.requests.filter((u) => /acme/.test(u))).toEqual([]);
+        expect(h.requests.some((u) => /registry\.npmjs\.org\/ansi-regex\/4\.1\.0$/.test(u))).toBe(true);
+        expect(result.summary).toMatch(/^NOT RUN AS PLANNED: .*the peers of 2 of its 3 locked releases could not be read/);
+      } finally {
+        if (prior === undefined) delete process.env.FOURDA_PRIVATE_PACKAGES;
+        else process.env.FOURDA_PRIVATE_PACKAGES = prior;
+      }
+    });
+  }
+});
+
+describe("privacy: PrivateAwareFixPathSources guards lockedReleasePeers itself", () => {
+  it("a private name answers null with no request and is recorded as refused; a public one is asked", async () => {
+    const asked: string[] = [];
+    vi.stubGlobal("fetch", async (u: string | URL) => {
+      asked.push(String(u));
+      return new Response(JSON.stringify({ peerDependencies: {} }), { status: 200, headers: { "content-type": "application/json" } });
+    });
+    try {
+      const owner = { privateReason: (_e: string, n: string) => (n.startsWith("@acme/") ? "a scope mapped to another registry" : null), runInContext: <T>(fn: () => T) => fn() };
+      const sources = new PrivateAwareFixPathSources(new LiveCache(null), new RateLimiter(DEFAULT_RATE_LIMITS), owner);
+      expect(await sources.lockedReleasePeers("@acme/client", "1.0.0")).toBeNull();
+      expect(sources.refusals.get("@acme/client")).toBe("a scope mapped to another registry");
+      expect(asked).toEqual([]);
+      expect(await sources.lockedReleasePeers("ansi-regex", "4.1.0")).toEqual({ peers: {}, optional: [] });
+      expect(asked).toEqual(["https://registry.npmjs.org/ansi-regex/4.1.0"]);
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 });

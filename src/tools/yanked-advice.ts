@@ -181,11 +181,15 @@ export function addYankedToPlan<P extends { summary: string; run_order: Array<{ 
   plan: P,
   block: YankedBlock | null,
   root: string,
+  /** `ecosystem:package` of yanked crates whose steps run_order already sequences with the rows' (upgrade-plan-sequence.ts extraSteps). */
+  sequenced: Set<string> = new Set(),
 ): P & { yanked_installed?: YankedBlock } {
   if (!block) return plan;
   const steps = [...plan.run_order];
   let added = 0;
+  const inOrder = block.packages.filter((r) => sequenced.has(`${r.ecosystem}:${r.package}`) && steps.some((s) => s.fixes.includes(`${r.ecosystem}:${r.package}`))).length;
   for (const row of block.packages) {
+    if (sequenced.has(`${row.ecosystem}:${row.package}`)) continue;
     for (const c of row.commands ?? []) {
       if (steps.some((s) => s.dir === c.dir && s.run.startsWith(`cargo update -p ${row.package}@${row.current_version} `))) continue;
       steps.push({ n: steps.length + 1, dir: c.dir, run: c.command, ...protocolOf(root, c.dir, c.command), fixes: [`${row.ecosystem}:${row.package}`] });
@@ -199,6 +203,7 @@ export function addYankedToPlan<P extends { summary: string; run_order: Array<{ 
   const named = block.packages.slice(0, 3).map((r) => `${r.package}@${r.current_version}${r.move_to ? ` -> ${r.move_to}` : ""}`).join(", ");
   const summary = `${n} installed version${n === 1 ? " is" : "s are"} yanked by the registry (${named}${n > 3 ? ", ..." : ""}): not advisories, planned apart in yanked_installed`;
   const why = [
+    inOrder > 0 ? `${inOrder} yanked crate${inOrder === 1 ? " moves" : "s move"} by steps ordered with the rows' (their fixes name ${inOrder === 1 ? "it" : "them"}) to the release yanked_installed names` : null,
     added > 0 ? `the last ${added} step${added === 1 ? " moves a yanked crate" : "s move yanked crates"} to the release yanked_installed names` : null,
     held > 0 ? `${held} yanked version${held === 1 ? "'s" : "s'"} release to move to ${held === 1 ? "is" : "are"} inside the 3-day hold, so ${held === 1 ? "it has" : "they have"} no step until ${held === 1 ? "it clears it" : "they clear it"} (hold_clears_at)` : null,
     none > 0 ? `${none} yanked version${none === 1 ? " has" : "s have"} no release to move to named (move_to_note says why)` : null,

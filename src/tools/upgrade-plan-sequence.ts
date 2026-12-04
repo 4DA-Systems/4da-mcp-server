@@ -181,6 +181,7 @@ type Parsed =
   | { kind: "refresh"; tool: string; pkg: string }
   | { kind: "goget"; mods: Array<{ module: string; version: string }> }
   | { kind: "tidy" }
+  | { kind: "vendor" }
   | { kind: "precise"; pkg: string; from: string; to: string }
   | { kind: "pre"; specs: string[] }
   | { kind: "compile"; head: string; upgrades: Array<{ pkg: string; version: string }> }
@@ -230,6 +231,7 @@ export function parseCommand(run: string): Parsed {
   const goget = /^go get (\S+@\S+(?: \S+@\S+)*)$/.exec(run);
   if (goget) return { kind: "goget", mods: goget[1].split(" ").map((a) => ({ module: a.slice(0, a.lastIndexOf("@")), version: a.slice(a.lastIndexOf("@") + 1) })) };
   if (run === "go mod tidy") return { kind: "tidy" };
+  if (run === "go mod vendor") return { kind: "vendor" };
   const compile = /^((?:uv pip compile \S+ -o \S+)|(?:pip-compile \S+ --output-file \S+))((?: --upgrade-package "[^"=<>]+(?:==|>=)[^"]+")+)$/.exec(run);
   if (compile) {
     // `"x>=v"`: a locked package the re-compile frees no lower than v, or a pin raised to v (compileRun).
@@ -248,7 +250,7 @@ const ECOSYSTEM_OF_TOOL: Record<string, string> = { npm: "npm", pnpm: "npm", yar
  * upgrade run after a refresh can (fastapi-frontend: @hey-api/openapi-ts 0.97.3 pins, through
  * @hey-api/json-schema-ref-parser 1.4.2, js-yaml 4.1.1, below the 4.3.2 `npm update js-yaml` had set).
  */
-const PHASE = { pre: 0, precise: 1, set: 2, compile: 2, uvlock: 2, goget: 2, other: 2, refresh: 3, tidy: 4, reinstall: 5 } as const;
+const PHASE = { pre: 0, precise: 1, set: 2, compile: 2, uvlock: 2, goget: 2, other: 2, refresh: 3, tidy: 4, vendor: 5, reinstall: 5 } as const;
 
 /** The npm-family tools whose steps are ordered by the lockfile they act on. */
 const JS_TOOLS = new Set(["npm", "pnpm", "yarn", "bun"]);
@@ -318,6 +320,15 @@ export interface RunOrderOptions {
    * moved first and a later step never names a version an earlier one already moved.
    */
   cargoDependsOn?: (dir: string, dependent: string, dependency: string) => boolean;
+  /**
+   * Cargo steps no row owns (a yanked crate's move, yanked-advice.ts), each list in its own order:
+   * merged and ordered with the rows' steps, so a pre-update or a `--precise` move is named once and
+   * runs before the steps that would otherwise move its crate away (a1201 lane r3a: appended after
+   * neovide's `cargo add lru@0.18.2`, `cargo update -p ahash@0.7.6 --precise 0.7.7` found ahash 0.7.6 gone).
+   */
+  extraSteps?: Array<{ fix: string; commands: PlanCommand[] }>;
+  /** Cargo: the ordered steps rewritten against the lock as each earlier step leaves it (upgrade-planner-cargo-steps.ts cargoRunOrderSettler). */
+  settleCargo?: (steps: Array<{ dir: string; run: string; fixes: Set<string> }>) => { steps: Array<{ dir: string; run: string; fixes: Set<string> }>; notes: string[] };
   /**
    * Set when rows shown were not checked within the call's time budget (upgrade-plan-review.ts):
    * the note then says the script is incomplete and makes no claim that it is safe to run.
@@ -409,9 +420,14 @@ export function buildRunOrder(opts: RunOrderOptions): RunOrder {
       extra.filter((e) => e.rows.some((r) => !peerBlocked.has(r))),
     );
   }
+  let ordered = graph.order();
+  if (opts.settleCargo) {
+    const settled = opts.settleCargo(ordered);
+    ordered = settled.steps;
+    pushAll(graph.notes, settled.notes);
+  }
   // Never a step in a directory whose name is not a plain path, whatever produced it.
-  const steps: RunOrderStep[] = graph
-    .order()
+  const steps: RunOrderStep[] = ordered
     .filter((n) => isShellSafeDir(n.dir))
     .map((n, i) => {
       const fixes = [...n.fixes].sort();
@@ -686,14 +702,26 @@ function buildGraph(rows: SequencedRow[], opts: RunOrderOptions, groups: string[
     if (p.kind !== "set") continue;
     for (const row of e.rows.filter((r) => rows.includes(r))) place(p, { dir: e.dir, run: e.run }, row, keyOf(row)).fixes.add(keyOf(row));
   }
+  // Cargo steps no row owns (RunOrderOptions.extraSteps): merged with the rows' pre-updates and moves.
+  for (const x of opts.extraSteps ?? []) {
+    let previous: string | null = null;
+    for (const c of x.commands) {
+      const p = parseCommand(c.run);
+      if (p.kind !== "precise" && p.kind !== "pre") continue;
+      const n = place(p, c, null, x.fix);
+      n.fixes.add(x.fix);
+      if (previous) edge(previous, n.key);
+      previous = n.key;
+    }
+  }
 
-  function place(p: Parsed, c: PlanCommand, row: SequencedRow, fix: string): Node {
+  function place(p: Parsed, c: PlanCommand, row: SequencedRow | null, fix: string): Node {
     switch (p.kind) {
       case "set": {
         const key = `${c.dir}\0set\0${p.tool}\0${p.pkg}\0${p.flags}`;
         const state = sets.get(key) ?? newSet(ECOSYSTEM_OF_TOOL[p.tool] ?? "npm");
         sets.set(key, state);
-        state.candidates.push({ version: p.version, run: c.run, fix, row });
+        if (row) state.candidates.push({ version: p.version, run: c.run, fix, row });
         const group = groups.find((g) => g.includes(key));
         if (group) {
           // Run as one command with the steps it must not run without (rule e).
@@ -725,6 +753,9 @@ function buildGraph(rows: SequencedRow[], opts: RunOrderOptions, groups: string[
         if (goNodes.has(c.dir)) edge(`${c.dir}\0goget`, key);
         return node(key, c.dir, PHASE.tidy, "go mod tidy", () => "go mod tidy");
       }
+      case "vendor":
+        // Once per module directory, after every go get and go mod tidy there (edges below).
+        return node(`${c.dir}\0vendor`, c.dir, PHASE.vendor, "go mod vendor", () => "go mod vendor");
       case "precise": {
         const key = `${c.dir}\0precise\0${p.pkg}@${p.from}`;
         const held = precises.get(key);
@@ -788,6 +819,11 @@ function buildGraph(rows: SequencedRow[], opts: RunOrderOptions, groups: string[
     return below ? null : chosen.run;
   }
 
+  // A vendoring module's `go mod vendor` after every go get and go mod tidy of its directory (upgrade-planner-pygo.ts withGoVendorSteps).
+  for (const n of nodes.values()) {
+    if (!n.key.endsWith("\0vendor") || n.label !== "go mod vendor") continue;
+    for (const k of [`${n.dir}\0goget`, `${n.dir}\0tidy`]) if (nodes.has(k)) edge(k, n.key);
+  }
   // A pre-update before every --precise of its directory; a crate it no longer names moves by its own --precise first.
   for (const [dir] of pres) {
     for (const [key, p] of precises) {
@@ -1033,6 +1069,10 @@ export interface SequenceContext {
   withheldSteps?: RunOrderOptions["withheldSteps"];
   /** RunOrderOptions.cargoDependsOn. */
   cargoDependsOn?: RunOrderOptions["cargoDependsOn"];
+  /** RunOrderOptions.extraSteps. */
+  extraSteps?: RunOrderOptions["extraSteps"];
+  /** RunOrderOptions.settleCargo. */
+  settleCargo?: RunOrderOptions["settleCargo"];
   /** RunOrderOptions.incomplete. */
   incomplete?: RunOrderOptions["incomplete"];
   /** Time the go.mod reads may take. */
@@ -1133,7 +1173,7 @@ export async function sequencePlan(rows: SequencedRow[], ctx: SequenceContext): 
   // packages/benchmarks: its `npm update tachometer` changes the root package-lock.json), so its steps are ordered
   // with that lockfile's (fix round a1201, R3B).
   const jsLockfileOf = peers ? (dir: string) => peers.lockfileFor(path.resolve(peers.root, dir)) ?? npmLockfileOf(path.resolve(peers.root, dir), peers.root) : undefined;
-  const result = buildRunOrder({ rows, totalRows: ctx.totalRows, heldUnclean: ctx.heldUnclean, goRequires, goJoint, ...(py ?? {}), peerConflict: peers ? peerConflictReader(peers) : undefined, declaredOperator: ctx.declaredOperator, withheldSteps: ctx.withheldSteps, cargoDependsOn: ctx.cargoDependsOn, jsLockfileOf, incomplete: ctx.incomplete });
+  const result = buildRunOrder({ rows, totalRows: ctx.totalRows, heldUnclean: ctx.heldUnclean, goRequires, goJoint, ...(py ?? {}), peerConflict: peers ? peerConflictReader(peers) : undefined, declaredOperator: ctx.declaredOperator, withheldSteps: ctx.withheldSteps, cargoDependsOn: ctx.cargoDependsOn, extraSteps: ctx.extraSteps, settleCargo: ctx.settleCargo, jsLockfileOf, incomplete: ctx.incomplete });
   for (const [row, why] of result.peerBlocked) if (!row.reasons.includes(why)) row.reasons.push(why);
   return { run_order: result.run_order, run_order_note: result.run_order_note };
 }
