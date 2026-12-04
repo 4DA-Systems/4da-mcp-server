@@ -177,3 +177,12 @@ describe("extra: an AsciiDoc guide is a guide (elasticsearch docs/guide/migratio
     expect(isGuidePath(p)).toBe(true);
   });
 });
+
+describe("kind 5, the Security API namespace: a changed API under a 'Security' heading is not a fix", () => {
+  it.each([
+    ["Changed the `security.activate_user_profile` API from **beta** to **stable**", "change"],
+    ["Updated `requests` to 2.31.0", "security"],
+  ])("%s", (text, kind) => {
+    expect(classifyEntry(text, classifyHeading("Security"))).toBe(kind);
+  });
+});

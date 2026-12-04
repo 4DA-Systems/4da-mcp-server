@@ -151,6 +151,13 @@ const ADVISORY_ID = /\bCVE-\d{4}-\d+|\bGHSA-[\w-]+|\bRUSTSEC-\d{4}-\d+|\bPYSEC-\
 const VULN_FIX =
   /\b(?:fix(?:es|ed|ing)?|patch(?:es|ed)?|address(?:es|ed)?|resolv(?:e|es|ed)|mitigat(?:e|es|ed)|prevent(?:s|ed)?|clos(?:e|es|ed))\b[^.]{0,80}?(?:\bvulnerab|\bsecurity (?:issue|flaw|bug|hole|problem|risk|vulnerab))|(?:\bvulnerab\w*|\bsecurity (?:issue|flaw|bug|hole|problem))\b[^.]{0,40}?\b(?:fixed|patched|addressed|resolved|mitigated|closed)\b|\bsecurity (?:fix(?:es)?|patch(?:es)?|release|advisor(?:y|ies)|update)\b|\b(?:an?|the|potential|possible|reported|known)\s+(?:[\w-]+\s+)?vulnerabilit/i;
 const isSecurityFix = (text: string): boolean => ADVISORY_ID.test(text) || (VULN_FIX.test(text) && !isPlainAddition(text));
+/**
+ * Under a security heading, an entry that is a plain addition, or a change to a named API or parameter, with
+ * no fix wording: a product's Security API namespace (elasticsearch files "Changed the
+ * `security.activate_user_profile` API from beta to stable" there; H6), not a security fix.
+ */
+const API_NOTE = /^\W*(?:\*\*[^*]{1,40}\*\*:?\s*)?(?:add(?:s|ed)?|chang(?:e|es|ed)|remov(?:e|es|ed)|deprecat(?:e|es|ed)|renam(?:e|es|ed)|updat(?:e|es|ed)|mark(?:s|ed)?)\b(?:[^.]|\.(?=\S)){0,160}?\b(?:API|APIs|parameters?|endpoints?|fields?)\b/i;
+const notASecurityFix = (text: string): boolean => !isSecurityFix(text) && (isPlainAddition(text) || API_NOTE.test(text));
 /** The kind of an entry the security words matched: security when it is a fix, else what it would have been. */
 const securityOr = (text: string, otherwise: EntryKind): EntryKind => (isSecurityFix(text) ? "security" : otherwise);
 /**
@@ -441,7 +448,7 @@ export function classifyEntry(raw: string, context: EntryContext | null): EntryK
   // (elasticsearch files its Security API namespace's new parameters under "Security"; H6).
   if (context === "security") {
     const text = classificationText(raw);
-    return isPlainAddition(text) && !isSecurityFix(text) ? "change" : "security";
+    return notASecurityFix(text) ? "change" : "security";
   }
   if (context === "breaking") {
     // A security line under "Breaking" stays breaking: the heading is the author's own call. Two exceptions,
@@ -490,5 +497,5 @@ export function classifyEntry(raw: string, context: EntryContext | null): EntryK
 export function hasSecurityEvidence(text: string, under?: string | null): boolean {
   const t = classificationText(text);
   if (isSecurityFix(t)) return true;
-  return Boolean(under && classifyHeading(under) === "security" && !isPlainAddition(t));
+  return Boolean(under && classifyHeading(under) === "security" && !notASecurityFix(t));
 }
