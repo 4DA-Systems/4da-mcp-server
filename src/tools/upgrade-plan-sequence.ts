@@ -317,6 +317,15 @@ export interface RunOrderOptions {
    */
   cargoDependsOn?: (dir: string, dependent: string, dependency: string) => boolean;
   /**
+   * Cargo steps no row owns (a yanked crate's move, yanked-advice.ts), each list in its own order:
+   * merged and ordered with the rows' steps, so a pre-update or a `--precise` move is named once and
+   * runs before the steps that would otherwise move its crate away (a1201 lane r3a: appended after
+   * neovide's `cargo add lru@0.18.2`, `cargo update -p ahash@0.7.6 --precise 0.7.7` found ahash 0.7.6 gone).
+   */
+  extraSteps?: Array<{ fix: string; commands: PlanCommand[] }>;
+  /** Cargo: the ordered steps rewritten against the lock as each earlier step leaves it (upgrade-planner-cargo-steps.ts cargoRunOrderSettler). */
+  settleCargo?: (steps: Array<{ dir: string; run: string; fixes: Set<string> }>) => { steps: Array<{ dir: string; run: string; fixes: Set<string> }>; notes: string[] };
+  /**
    * Set when rows shown were not checked within the call's time budget (upgrade-plan-review.ts):
    * the note then says the script is incomplete and makes no claim that it is safe to run.
    */
@@ -407,9 +416,14 @@ export function buildRunOrder(opts: RunOrderOptions): RunOrder {
       extra.filter((e) => e.rows.some((r) => !peerBlocked.has(r))),
     );
   }
+  let ordered = graph.order();
+  if (opts.settleCargo) {
+    const settled = opts.settleCargo(ordered);
+    ordered = settled.steps;
+    pushAll(graph.notes, settled.notes);
+  }
   // Never a step in a directory whose name is not a plain path, whatever produced it.
-  const steps: RunOrderStep[] = graph
-    .order()
+  const steps: RunOrderStep[] = ordered
     .filter((n) => isShellSafeDir(n.dir))
     .map((n, i) => {
       const fixes = [...n.fixes].sort();
@@ -654,14 +668,26 @@ function buildGraph(rows: SequencedRow[], opts: RunOrderOptions, groups: string[
     if (p.kind !== "set") continue;
     for (const row of e.rows.filter((r) => rows.includes(r))) place(p, { dir: e.dir, run: e.run }, row, keyOf(row)).fixes.add(keyOf(row));
   }
+  // Cargo steps no row owns (RunOrderOptions.extraSteps): merged with the rows' pre-updates and moves.
+  for (const x of opts.extraSteps ?? []) {
+    let previous: string | null = null;
+    for (const c of x.commands) {
+      const p = parseCommand(c.run);
+      if (p.kind !== "precise" && p.kind !== "pre") continue;
+      const n = place(p, c, null, x.fix);
+      n.fixes.add(x.fix);
+      if (previous) edge(previous, n.key);
+      previous = n.key;
+    }
+  }
 
-  function place(p: Parsed, c: PlanCommand, row: SequencedRow, fix: string): Node {
+  function place(p: Parsed, c: PlanCommand, row: SequencedRow | null, fix: string): Node {
     switch (p.kind) {
       case "set": {
         const key = `${c.dir}\0set\0${p.tool}\0${p.pkg}\0${p.flags}`;
         const state = sets.get(key) ?? newSet(ECOSYSTEM_OF_TOOL[p.tool] ?? "npm");
         sets.set(key, state);
-        state.candidates.push({ version: p.version, run: c.run, fix, row });
+        if (row) state.candidates.push({ version: p.version, run: c.run, fix, row });
         const group = groups.find((g) => g.includes(key));
         if (group) {
           // Run as one command with the steps it must not run without (rule e).
@@ -1001,6 +1027,10 @@ export interface SequenceContext {
   withheldSteps?: RunOrderOptions["withheldSteps"];
   /** RunOrderOptions.cargoDependsOn. */
   cargoDependsOn?: RunOrderOptions["cargoDependsOn"];
+  /** RunOrderOptions.extraSteps. */
+  extraSteps?: RunOrderOptions["extraSteps"];
+  /** RunOrderOptions.settleCargo. */
+  settleCargo?: RunOrderOptions["settleCargo"];
   /** RunOrderOptions.incomplete. */
   incomplete?: RunOrderOptions["incomplete"];
   /** Time the go.mod reads may take. */
@@ -1098,7 +1128,7 @@ export async function sequencePlan(rows: SequencedRow[], ctx: SequenceContext): 
   const [{ goRequires, goJoint }, py] = await Promise.all([goRequirements(rows, ctx.goSource, deadline), ctx.root ? pythonRelocks(relocksOf(rows), ctx.root, ctx.pypiSource, deadline) : undefined]);
   const peers = ctx.peers;
   const jsLockfileOf = peers ? (dir: string) => peers.lockfileFor(path.resolve(peers.root, dir)) : undefined;
-  const result = buildRunOrder({ rows, totalRows: ctx.totalRows, heldUnclean: ctx.heldUnclean, goRequires, goJoint, ...(py ?? {}), peerConflict: peers ? peerConflictReader(peers) : undefined, declaredOperator: ctx.declaredOperator, withheldSteps: ctx.withheldSteps, cargoDependsOn: ctx.cargoDependsOn, jsLockfileOf, incomplete: ctx.incomplete });
+  const result = buildRunOrder({ rows, totalRows: ctx.totalRows, heldUnclean: ctx.heldUnclean, goRequires, goJoint, ...(py ?? {}), peerConflict: peers ? peerConflictReader(peers) : undefined, declaredOperator: ctx.declaredOperator, withheldSteps: ctx.withheldSteps, cargoDependsOn: ctx.cargoDependsOn, extraSteps: ctx.extraSteps, settleCargo: ctx.settleCargo, jsLockfileOf, incomplete: ctx.incomplete });
   for (const [row, why] of result.peerBlocked) if (!row.reasons.includes(why)) row.reasons.push(why);
   return { run_order: result.run_order, run_order_note: result.run_order_note };
 }

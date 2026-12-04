@@ -308,18 +308,26 @@ describe("cargo --precise prerequisites", () => {
     // openssl-sys moves with openssl (its own tree); quote and proc-macro2 are rstest's, so cargo keeps them.
     // a1201: proc-macro2's newest release needs nothing moved, so a plain pre-update reaches it; quote's
     // newest needs a newer proc-macro2, a copy syn shares, which a plain update may keep: quote moves by --precise.
-    expect(await cargoPreciseCheck(sources, null, lock, "openssl", "0.10.38", "0.10.80")).toEqual({
+    // a1201 lane r3a: the verdict also carries what each command moves (run_order's lock state), and the
+    // project `nu`, with no manifest beside this lock, is a holder of openssl whose requirement is taken as given.
+    expect(await cargoPreciseCheck(sources, null, lock, "openssl", "0.10.38", "0.10.80")).toMatchObject({
       kind: "ok",
       prereqs: ["proc-macro2@1.0.36"],
       precise: [{ crate: "quote", from: "1.0.15", to: "1.0.47" }],
+      assumed: ["nu"],
+      moves: [
+        { crate: "openssl", from: "0.10.38", to: "0.10.80" },
+        { crate: "openssl-sys", from: "0.9.72", to: "0.9.117" },
+      ],
     });
     // The plain-only form says null when a --precise pre-update is needed.
     expect(await cargoPrecisePrerequisites(sources, lock, "openssl", "0.10.38", "0.10.80")).toBeNull();
   });
 
   it("needs nothing when every requirement is already met", async () => {
-    const plain = { cratesSparse: async () => ({ versions: ["0.8.11"], reqs: { "0.8.11": {} } }) } as unknown as FixPathSources;
-    expect(await cargoPrecisePrerequisites(plain, lock, "openssl", "0.10.38", "0.8.11")).toEqual([]);
+    // A target its holders admit (a1201 lane r3a: every crate that depends on the moved copy is asked).
+    const plain = { cratesSparse: async () => ({ versions: ["0.10.80"], reqs: { "0.10.80": {} } }) } as unknown as FixPathSources;
+    expect(await cargoPrecisePrerequisites(plain, lock, "openssl", "0.10.38", "0.10.80")).toEqual([]);
   });
 
   it("is unknown (null) when a registry record is missing", async () => {

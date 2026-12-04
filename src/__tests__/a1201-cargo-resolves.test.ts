@@ -24,7 +24,7 @@ import * as path from "node:path";
 import Database from "./helpers/sqlite-database.js";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { CratesSparse } from "../live/fix-paths.js";
-import { cargoHoldText, cargoHoldWords, cargoPreciseCheck, cargoSmallestResolving, cargoStepCommand, type CargoIndexReader } from "../live/cargo-precise.js";
+import { cargoHoldText, cargoHoldWords, cargoPreciseCheck, cargoSmallestResolving, cargoStepCommand, type CargoIndexReader, type CargoPreciseVerdict } from "../live/cargo-precise.js";
 import { LiveIntelligence } from "../live/index.js";
 import type { OsvVulnerability, VulnerabilityEntry, VulnerabilityScanResult } from "../live/types.js";
 import { hasCargoPrecondition, withCargoStepPreconditions, type CargoStepRow } from "../tools/upgrade-planner-cargo-steps.js";
@@ -51,6 +51,12 @@ function record(versions: Record<string, Record<string, string>>): CratesSparse 
   return { versions: Object.keys(versions), yanked: [], reqs, rustVersions: {}, links: {}, defaultDeps: {} };
 }
 const reader = (index: Index): CargoIndexReader => ({ cratesSparse: async (name: string) => (index[name] ? record(index[name]) : null) });
+/** A verdict without what it models for run_order (moves, prereqTo; a1201 lane r3a), for the assertions written before them. */
+const core = (v: CargoPreciseVerdict): CargoPreciseVerdict => {
+  if (v.kind !== "ok") return v;
+  const { moves: _m, prereqTo: _p, ...rest } = v;
+  return { ...rest, precise: rest.precise.map(({ moves: _x, ...p }) => p) };
+};
 
 // ---------------------------------------------------------------------------
 // starship v1.0.0: zbus 1.9.1 -> nix 0.17.0; bitflags 1.3.2 shared with starship's nix 0.23.0 and clap
@@ -93,7 +99,7 @@ describe("a1201 C1: the smallest release that resolves in this lock, not the sma
     expect(cargoHoldText(at192.hold)).toBe(
       'nix 0.20.2 requires bitflags ">= 1.1.0, < 1.3.0", while the locked bitflags 1.3.2 is also required by crates outside what this update moves (nix 0.23.0 requires "^1.3.1"), and Cargo allows one bitflags 1.x in a build, so no bitflags release meets both',
     );
-    expect(await cargoPreciseCheck(sources, null, STARSHIP_LOCK, "zbus", "1.9.1", "1.9.3")).toEqual({ kind: "ok", prereqs: [], precise: [] });
+    expect(core(await cargoPreciseCheck(sources, null, STARSHIP_LOCK, "zbus", "1.9.1", "1.9.3"))).toEqual({ kind: "ok", prereqs: [], precise: [] });
     const smallest = await cargoSmallestResolving(sources, null, STARSHIP_LOCK, "zbus", "1.9.1", ["1.9.2", "1.9.3"]);
     expect(smallest).toMatchObject({ kind: "ok", version: "1.9.3", verdict: { prereqs: [], precise: [] }, passed: [{ version: "1.9.2" }] });
   });
@@ -107,7 +113,7 @@ describe("a1201 C1: the smallest release that resolves in this lock, not the sma
       ["bitflags", "1.3.2"],
       ["libc", "0.2.100"],
     ]);
-    const index: Index = { ...STARSHIP_INDEX, notify: { "5.0.0-pre.13": { bitflags: "^1.3.2" } } };
+    const index: Index = { ...STARSHIP_INDEX, notify: { "5.0.0-pre.13": { bitflags: "^1.3.2" } }, x11rb: { "0.8.1": { nix: "^0.20" } } };
     const v = await cargoPreciseCheck(reader(index), null, lock, "nix", "0.20.0", "0.20.2");
     expect(v).toMatchObject({ kind: "held", hold: { crate: "bitflags", locked: "1.3.2", why: { kind: "holders", holders: [{ name: "notify", version: "5.0.0-pre.13", req: "^1.3.2" }] } } });
   });
@@ -164,7 +170,7 @@ describe("a1201 C1: the smallest release that resolves in this lock, not the sma
     const v = await cargoPreciseCheck(reader(index), null, lock, "cxx", "1.0.90", "1.0.195");
     // The exact pin is met by a --precise pre-update, which moves the proc-macro2 and quote cxx-build shares
     // (within what serde_derive admits), as `cargo update -p cxx-build@1.0.90 --precise 1.0.93` did on gitui.
-    expect(v).toEqual({ kind: "ok", prereqs: [], precise: [{ crate: "cxx-build", from: "1.0.90", to: "1.0.195" }] });
+    expect(core(v)).toEqual({ kind: "ok", prereqs: [], precise: [{ crate: "cxx-build", from: "1.0.90", to: "1.0.195" }] });
     if (v.kind === "ok") expect(cargoStepCommand(v, "cargo update -p cxx@1.0.90 --precise 1.0.195")).toBe("cargo update -p cxx-build@1.0.90 --precise 1.0.195 && cargo update -p cxx@1.0.90 --precise 1.0.195");
     // A holder that pins cxx-build where it is: no release meets both, and the words say which crate keeps it.
     const pinned: Index = { ...index, "iana-time-zone-haiku": { "0.1.1": { cxx: "^1.0.34", "cxx-build": "=1.0.90" } } };
@@ -186,7 +192,7 @@ describe("a1201 C1: the smallest release that resolves in this lock, not the sma
       fastrand: { "1.5.0": {}, "1.6.0": {}, "1.9.0": { instant: "?^0.1" } },
       other: { "1.0.0": { fastrand: "^1.4" } },
     };
-    expect(await cargoPreciseCheck(reader(index), null, lock, "tempfile", "3.2.0", "3.4.0")).toEqual({ kind: "ok", prereqs: ["fastrand@1.5.0"], precise: [] });
+    expect(core(await cargoPreciseCheck(reader(index), null, lock, "tempfile", "3.2.0", "3.4.0"))).toEqual({ kind: "ok", prereqs: ["fastrand@1.5.0"], precise: [], assumed: ["app"] });
   });
 
   it("a move that only a lower version of a locked crate would satisfy is held: the plan never lowers a version", async () => {
@@ -201,7 +207,7 @@ describe("a1201 C1: the smallest release that resolves in this lock, not the sma
     delete index.clap;
     const v = await cargoPreciseCheck(reader(index), null, STARSHIP_LOCK, "zbus", "1.9.1", "1.9.3");
     // 1.9.3 keeps bitflags where it is, so clap's requirement is not needed.
-    expect(v).toEqual({ kind: "ok", prereqs: [], precise: [] });
+    expect(core(v)).toEqual({ kind: "ok", prereqs: [], precise: [] });
     const at192 = await cargoPreciseCheck(reader(index), null, STARSHIP_LOCK, "zbus", "1.9.1", "1.9.2");
     expect(at192).toEqual({ kind: "unknown", why: "what clap 2.33.3 requires of bitflags could not be read" });
   });
@@ -424,13 +430,15 @@ describe("a1201: pre-updates run dependency first", () => {
       "proc-macro2": { "1.0.29": {}, "1.0.107": {} },
     };
     const v = await cargoPreciseCheck(reader(index), null, lock, "x", "1.0.0", "1.1.0");
-    expect(v).toEqual({
+    expect(core(v)).toEqual({
       kind: "ok",
       prereqs: [],
       precise: [
         { crate: "quote", from: "1.0.9", to: "1.0.47" },
         { crate: "futures-util", from: "0.3.17", to: "0.3.34" },
       ],
+      // The project itself holds x; with no manifest beside this lock its requirement is taken as given (a1201 lane r3a).
+      assumed: ["app"],
     });
   });
 });
@@ -462,10 +470,11 @@ describe("a1201: a crate from git is a holder whose requirement the index does n
     );
     const index: Index = { tempfile: { "3.2.0": { remove_dir_all: "^0.5" }, "3.4.0": { fastrand: "^1.6.0" } }, fastrand: { "1.5.0": {}, "1.6.0": {}, "1.9.0": {} } };
     const v = await cargoPreciseCheck(reader(index), null, lock, "tempfile", "3.2.0", "3.4.0");
-    expect(v).toEqual({ kind: "ok", prereqs: ["fastrand@1.5.0"], precise: [], assumed: ["other 1.0.0"] });
+    expect(core(v)).toEqual({ kind: "ok", prereqs: ["fastrand@1.5.0"], precise: [], assumed: ["app", "other 1.0.0"] });
     const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "a1201-cargo-git-")));
     try {
-      fs.writeFileSync(path.join(dir, "Cargo.toml"), '[package]\nname = "app"\nversion = "0.1.0"\n');
+      // The project declares what it depends on: its own requirement of tempfile is read (a1201 lane r3a).
+      fs.writeFileSync(path.join(dir, "Cargo.toml"), '[package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\ntempfile = "3.2"\n');
       fs.writeFileSync(path.join(dir, "Cargo.lock"), lock);
       const row: CargoStepRow = { package: "remove_dir_all", ecosystem: "crates.io", currentVersion: "0.5.3", reasons: [], refreshCommands: [{ dir: ".", command: "cargo update -p tempfile@3.2.0 --precise 3.4.0" }] };
       await withCargoStepPreconditions([row], dir, reader(index) as never, Date.now() + 10_000);
