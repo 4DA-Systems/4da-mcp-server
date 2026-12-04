@@ -363,8 +363,8 @@ function shapeOne(doc: GuideDoc, rank: 1 | 2 | 3, ctx: GuideContext, charBudget:
       ? {
           left_out_note:
             ctx.format === "concise"
-              ? `${left} of ${bodies.length} sections are left out: shown are those that name something this project imports or calls, then those that read as a removal or change. Ask with response_format "detailed" for up to ${LIMITS.detailed.sections}, or read the whole guide${doc.url ? ` at url` : ` (${doc.path} in the package archive)`}.`
-              : `${left} of ${bodies.length} sections are left out; read the whole guide${doc.url ? ` at url` : ` (${doc.path} in the package archive)`}.`,
+              ? `${left} of ${allBodies} sections are left out: shown are those that name something this project imports or calls, then those that read as a removal or change. Ask with response_format "detailed" for up to ${LIMITS.detailed.sections}, or read the whole guide${doc.url ? ` at url` : ` (${doc.path} in the package archive)`}.`
+              : `${left} of ${allBodies} sections are left out; read the whole guide${doc.url ? ` at url` : ` (${doc.path} in the package archive)`}.`,
         }
       : {}),
   };
