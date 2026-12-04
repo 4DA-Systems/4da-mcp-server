@@ -11,7 +11,6 @@ import * as path from "node:path";
 import { classifyEntry } from "../live/changelog-classify.js";
 import { guideOrder, guideRank, lineRelation, parseGuideSections, textRelation, versionLines, type DocSection, type UpgradeSpan } from "../live/upgrade-guides.js";
 import { sanitizeThirdParty } from "../untrusted-text.js";
-import { matchSymbols } from "./upgrade-impact-callsites.js";
 import { distinctiveName, relevantSymbols } from "./upgrade-impact-report.js";
 
 export interface GuideDoc {

@@ -60,7 +60,7 @@ import { unquotePackageName } from "./package-name.js";
 import { parseGoMod } from "../live/lockfile-parsers-pygo.js";
 import { MAX_PAGES as RELEASE_PAGES } from "../live/github-releases.js";
 import { enrichGoVersions, goBasePath, goMajorPath, goPathMajor, goTagPrefix, goVersionMajor, type GoInfo } from "../live/upgrade-go.js";
-import { matchSymbols, scanCallSites, type CallSiteReport } from "./upgrade-impact-callsites.js";
+import { scanCallSites, type CallSiteReport } from "./upgrade-impact-callsites.js";
 import { finishAnswer } from "./upgrade-impact-check.js";
 import { cargoImportNames, cargoRowsAsBuilt, declaredInManifests, earlierNameCandidates } from "./upgrade-impact-project.js";
 import { countMajorLines, crossedMajorStarts, resolveChangelog, type SourceRecord } from "./upgrade-impact-changelog.js";
@@ -257,8 +257,8 @@ function installedVersion(installed: InstalledDep[], name: string, eco: UpgradeE
   const direct = rows.some((d) => d.isDirect) ? rows.filter((d) => d.isDirect) : rows;
   // The application's own manifest first: the copy locked at the shallowest directory (the project root's
   // poetry.lock over docs/requirements.txt; python-gitlab, H5), then the oldest.
-  const depth = (d: InstalledDep) => Math.min(...(d.sourceDirs?.length ? d.sourceDirs : [""]).map((s) => (root && s ? path.relative(root, s).split(/[\\/]/).filter(Boolean).length : 0)));
-  const shallowest = Math.min(...direct.map(depth));
+  const depth = (d: InstalledDep) => (d.sourceDirs?.length ? d.sourceDirs : [""]).reduce((m, s) => Math.min(m, root && s ? path.relative(root, s).split(/[\\/]/).filter(Boolean).length : 0), Infinity);
+  const shallowest = direct.reduce((m, d) => Math.min(m, depth(d)), Infinity);
   const pool = direct.filter((d) => depth(d) === shallowest);
   const order = versionOrder(eco);
   const oldest = pool.reduce<InstalledDep | null>(
