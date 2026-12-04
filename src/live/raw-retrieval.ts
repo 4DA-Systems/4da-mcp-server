@@ -94,10 +94,14 @@ export function rawExcerpt(text: string, versions: string[], budget = 4000): Raw
     out += piece;
     gap = false;
   }
+  // Only the versions the returned text names: typeorm's excerpt was said to hold "the text around
+  // 0.3.0, 0.3.1, ..." when the budget ended before any of them (H6).
+  const outLines = out.split("\n");
   const mentioned = versions.filter((v) => {
     const one = rangePattern([v]);
-    return one !== null && lines.some((l) => one.test(l));
+    return one !== null && outLines.some((l) => one.test(l));
   });
+  if (mentioned.length === 0) return null;
   return { text: out, versions_mentioned: mentioned.slice(0, 20), omitted_chars: Math.max(0, text.length - out.length) };
 }
 

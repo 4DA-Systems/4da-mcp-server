@@ -47,6 +47,23 @@ interface World {
   expectError?: string;
   installed?: Array<{ name: string; version: string; isDirect: boolean; dirs: string[] }>;
   project: Record<string, string>;
+  /**
+   * Facts of this world the answer must bear out (sixth blind set, H6): a JSON path into the answer
+   * (dot-separated; `sections[version=7.0.0]` picks one) and what it must hold.
+   */
+  expect?: Array<{ path: string; contains?: string; notContains?: string; atLeast?: number; equals?: unknown; absent?: boolean }>;
+}
+
+/** The value at a dot path; `name[key=value]` picks the array element whose key is value; `length` of an array. */
+function pick(o: unknown, p: string): unknown {
+  let cur: unknown = o;
+  for (const part of p.split(/\.(?![^[]*\])/)) {
+    if (cur === undefined || cur === null) return undefined;
+    const m = /^(\w+)\[(\w+)=(.+)\]$/.exec(part);
+    if (m) cur = ((cur as Record<string, unknown[]>)[m[1]] ?? []).find((x) => String((x as Record<string, unknown>)[m[2]]) === m[3]);
+    else cur = (cur as Record<string, unknown>)[part];
+  }
+  return cur;
 }
 
 interface Registry {
@@ -348,12 +365,24 @@ describe("every statement an answer makes holds in its world", () => {
     // Project side: a zero is an absence claim too. Every world's project imports the package (H4: ruamel, gstreamer read 0).
     if (r.your_code?.total_files === 0) say(`your_code.total_files is 0, but the world's project imports ${w.package} (${Object.keys(w.project).join(", ")})`);
 
+    // The world's own facts.
+    for (const e of w.expect ?? []) {
+      const val = pick(r, e.path);
+      const text = typeof val === "string" ? val : JSON.stringify(val ?? null);
+      if (e.absent && val !== undefined) say(`${e.path} should be absent, is ${text.slice(0, 160)}`);
+      if (e.contains !== undefined && !text.includes(e.contains)) say(`${e.path} does not contain "${e.contains}": ${text.slice(0, 240)}`);
+      if (e.notContains !== undefined && text.includes(e.notContains)) say(`${e.path} contains "${e.notContains}": ${text.slice(0, 240)}`);
+      if (e.atLeast !== undefined && !(Number(val) >= e.atLeast)) say(`${e.path} is ${text}, expected at least ${e.atLeast}`);
+      if (e.equals !== undefined && JSON.stringify(val) !== JSON.stringify(e.equals)) say(`${e.path} is ${text}, expected ${JSON.stringify(e.equals)}`);
+    }
+
     // Guides offered exist.
     for (const g of r.migration_guides ?? []) if (!t.paths.has(String(g.path).split("#")[0])) say(`offers guide ${g.path}, not in the world`);
 
     // Offline: only the world was asked.
     const own = [`https://registry.npmjs.org/${w.package}`, `https://crates.io/api/v1/crates/${w.package}`, `https://pypi.org/pypi/${normalizePypiName(w.package)}/json`];
     expect(called.filter((u) => own.includes(u)), "the package's registry document comes from the seeded cache").toEqual([]);
+    if (process.env.HARNESS_DUMP) fs.writeFileSync(path.join(process.env.HARNESS_DUMP, `${w.id}.json`), JSON.stringify(r, null, 1));
     if (process.env.HARNESS_PRINT) console.log(`${w.id}: ${r.summary}\n  sources: ${JSON.stringify(r.changelog_sources?.map((s: { source: string; status: string }) => `${s.source}=${s.status}`))}\n  raw: ${JSON.stringify((r.raw_documents ?? []).map((d: { path: string; versions_mentioned: string[] }) => [d.path, d.versions_mentioned.length]))}`);
     expect(problems, `${w.id}: ${r.summary}`).toEqual([]);
   });

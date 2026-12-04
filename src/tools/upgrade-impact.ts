@@ -633,6 +633,13 @@ export async function analyzeUpgradeImpact(
   const publishedOn = new Map<string, string>();
   for (const v of [...(fromIndex?.versions ?? []), ...index.versions]) if (v.published) publishedOn.set(v.version.replace(/^v/, ""), v.published.slice(0, 10));
   for (const s of shaped.sections) s.date = publishedOn.get(s.version.replace(/^v/, "")) ?? null;
+  // A release section whose version the registry never published is said to be so (notify's shared
+  // changelog read "## debouncer-full 0.3.1" as a release of notify-debouncer-mini; H6).
+  const known = [...(fromIndex?.versions ?? []), ...index.versions].map((v) => v.version);
+  for (const s of shaped.sections) {
+    if (s.prerelease || s.from_source || known.some((k) => order(k, s.version) === 0 || k.replace(/^v/, "") === s.version.replace(/^v/, ""))) continue;
+    s.not_in_registry = true;
+  }
   // Route and pattern syntax the upgrade retires, found in this project's string literals.
   const literal = await flagOldSyntax(shaped.sections, yourCode.files, ctx.projectRoot);
   // The project's own string literals (routes, paths, URLs) are not identifiers of this package: they
@@ -709,7 +716,7 @@ export async function analyzeUpgradeImpact(
           ...(changelog.incomplete ? { incomplete: changelog.incomplete } : {}),
           ...(resolved.prereleaseNote ? { prerelease_note: resolved.prereleaseNote } : {}),
           ...(resolved.supplemented.length > 0 ? { supplemented_note: `The notes of ${resolved.supplemented.join(", ")} are not in ${changelog.file}; they were read from GitHub releases (from_source on each).` } : {}),
-          ...compactSections(shaped.sections, format),
+          ...compactSections(shaped.sections, format, (resolved.rawDocuments ?? []).map((d) => ({ text: d.text, versions: d.versions_mentioned }))),
           ...(shaped.truncated ? { truncated: shaped.truncated } : {}),
           ...(shaped.duplicates ? { duplicates_omitted: shaped.duplicates } : {}),
         }
@@ -719,7 +726,7 @@ export async function analyzeUpgradeImpact(
     ...(resolved.rawDocuments && resolved.rawDocuments.length > 0
       ? {
           raw_documents: resolved.rawDocuments,
-          raw_documents_note: "These documents name versions in this range, but this tool could not split them by version: shown is their top and the text around each mention of a range version, as upstream wrote it. Open the path for the rest.",
+          raw_documents_note: "These documents name versions in this range whose notes this tool did not read into entries (status says whether the document could not be split by version at all, or was split but has no entries read for these versions): shown is their top and the text around each mention of a range version, as upstream wrote it. Open the path for the rest.",
         }
       : {}),
     ...(guides.length > 0 ? { migration_guides: guides } : {}),
@@ -877,7 +884,7 @@ function deprecationsBefore(
  * each, not as empty sections. clap 3 -> 4 crosses 164 releases; its concise answer carried 164
  * sections for 61 entries shown, 13 KB of the 38 (fix round a1201). Detailed keeps every section.
  */
-function compactSections(sections: ReportSection[], format: ResponseFormat): Record<string, unknown> {
+function compactSections(sections: ReportSection[], format: ResponseFormat, raw: Array<{ text: string; versions: string[] }> = []): Record<string, unknown> {
   if (format !== "concise") return { sections };
   // A release whose notes are kept raw (not split into entries) is shown: its text is the delivery.
   const shown = sections.filter((s) => s.entries.length > 0 || s.raw_text);
@@ -886,7 +893,15 @@ function compactSections(sections: ReportSection[], format: ResponseFormat): Rec
   const left = (s: ReportSection) => {
     const flagged = s.omitted_flagged ?? 0;
     const plain = s.omitted_changes ?? 0;
-    if (flagged + plain === 0) return s.same_entries_as?.length ? `${s.version}: same entries as ${s.same_entries_as.join(", ")} (shown there)` : s.raw_text ? `${s.version}: notes kept raw` : `${s.version}: no entries`;
+    if (flagged + plain === 0) {
+      // Each entry repeats one first read under a newer release: said so, not "the same entries" (the bodies may differ; H6).
+      const shownThere = (s.same_entries_as ?? []).filter((v) => shown.some((x) => x.version === v && x.entries.length > 0));
+      if (s.same_entries_as?.length) return `${s.version}: each entry also appears under ${s.same_entries_as.join(", ")}${shownThere.length === s.same_entries_as.length ? " (shown there)" : ""}`;
+      if (s.raw_text) return `${s.version}: notes kept raw`;
+      // A release this parse read as empty whose text raw_documents holds is not "no entries" (ginkgo 2.23.1; H6).
+      if (raw.some((d) => d.versions.some((v) => v.replace(/^v/, "") === s.version.replace(/^v/, "")))) return `${s.version}: no entries read; its text is in raw_documents`;
+      return `${s.version}: no entries`;
+    }
     return `${s.version}: ${[flagged > 0 ? `${flagged} flagged` : null, plain > 0 ? `${plain} plain` : null].filter(Boolean).join(", ")} left out`;
   };
   return {
@@ -903,7 +918,7 @@ function compactSections(sections: ReportSection[], format: ResponseFormat): Rec
 function searchedText(sources: SourceRecord[]): string | null {
   const changelogSources = sources.filter((s) => s.source === "archive" || s.source === "repository file" || s.source === "repository" || s.source === "GitHub releases");
   if (changelogSources.length <= 1) return null;
-  const word: Record<SourceRecord["status"], string> = { covers: "covers the range", part: "covers part", none: "none", found: "found", unread: "could not be read", cut: `not read past page ${RELEASE_PAGES}, before this range`, raw: "could not be split by version, raw text returned" };
+  const word: Record<SourceRecord["status"], string> = { covers: "covers the range", part: "covers part", none: "none", found: "found", unread: "could not be read", cut: `not read past page ${RELEASE_PAGES}, before this range`, raw: "some releases' text returned raw" };
   const label: Record<string, string> = { archive: "package archive", "repository file": "repository changelog file", repository: "repository", "GitHub releases": "GitHub releases" };
   return changelogSources.map((s) => `${label[s.source] ?? s.source}: ${word[s.status]}`).join("; ");
 }

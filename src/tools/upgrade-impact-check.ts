@@ -11,6 +11,9 @@
  * repairs and logs what it changed. The check reads only the answer, so it also runs over saved ones.
  */
 
+import { hasSecurityEvidence } from "../live/changelog-classify.js";
+import { mentionsRange } from "../live/raw-retrieval.js";
+
 type Json = Record<string, any>;
 
 /** A version as a key: no `v`, no trailing `.0`s ("2.0" and "2.0.0" are one release heading). */
@@ -173,17 +176,200 @@ function checkCounts(a: Json, v: string[]): void {
   }
 }
 
+/** How many releases the answer's range holds: versions_between, or the total its note gives when the list is cut. */
+function listedTotal(a: Json): number | null {
+  if (!Array.isArray(a.versions_between)) return null;
+  const m = /of (\d+)/.exec(String(a.versions_between_note ?? ""));
+  return m ? Number(m[1]) : a.versions_between.length;
+}
+
+/**
+ * C11 (sixth blind set, H6): "K of the N releases" and "covers the range (K releases)" count one set, the
+ * listed releases. K never exceeds N, N is the answer's own count, and a covering source names all of them.
+ */
+function checkRangeCounts(where: string, o: Json, total: number | null, v: string[]): void {
+  for (const s of (o.changelog_sources ?? []) as Json[]) {
+    let r = String(s.result ?? "");
+    const part = /has sections for (\d+) of the (\d+) releases in the range/.exec(r);
+    if (part) {
+      const k = Number(part[1]);
+      const n = Number(part[2]);
+      const want = total ?? n;
+      if (k > want || n !== want) {
+        v.push(`${where}: changelog_sources says "${part[0]}", but the range lists ${want} releases`);
+        r = r.replace(part[0], `has sections for ${Math.min(k, want)} of the ${want} releases in the range`);
+      }
+    }
+    const cov = /covers the range \((\d+) releases?\)/.exec(r);
+    if (cov && total !== null && Number(cov[1]) !== total) {
+      v.push(`${where}: changelog_sources says "${cov[0]}", but the range lists ${total} release${total === 1 ? "" : "s"}`);
+      r = r.replace(cov[0], `covers the range (${total} release${total === 1 ? "" : "s"})`);
+    }
+    s.result = r;
+  }
+}
+
+/** A version written in a raw text: as a word of its own, `v` optional. */
+const escapeVersion = (version: string) => version.replace(/^v/, "").replace(/[.+]/g, (c) => `\\${c}`);
+const RAW_CAP = 2000;
+const CUT_MARK = "[cut here:";
+
+/**
+ * C12-C16 (H6), statements about raw text that the answer's own blocks must bear out: the versions "the
+ * text around" names are in raw_documents; a file the answer split is not one that "could not be split";
+ * "X: no entries" is not said of a release whose raw text has a heading for it; "same entries as" is not
+ * claimed (the answer does not hold the release's own entries to compare); a raw text cut at the cap says so.
+ */
+function checkRaw(where: string, o: Json, v: string[]): void {
+  const docs = (o.raw_documents ?? []) as Json[];
+  const rawText = docs.map((d) => String(d.text ?? "")).join("\n");
+  const c = o.changelog as Json | undefined;
+  const splitFile = c?.found === true && ((c.sections ?? []) as Json[]).length > 0 && typeof c.file === "string" ? String(c.file) : null;
+  const sameFile = (a: string) => splitFile !== null && (a === splitFile || splitFile.endsWith(`/${a}`) || a.endsWith(`/${splitFile}`));
+  for (const s of (o.changelog_sources ?? []) as Json[]) {
+    let r = String(s.result ?? "");
+    // C12
+    const around = /the text around ([^;()]+?) is returned raw in raw_documents/.exec(r);
+    if (around && docs.length > 0) {
+      const named = around[1].replace(/ and \d+ more$/, "").split(/,\s*/).filter(Boolean);
+      // Any spelling the retriever accepts ("2.0.0 rc0" for 2.0.0-rc.0).
+      const absent = named.filter((x) => !mentionsRange(rawText, [x]));
+      if (absent.length > 0) {
+        v.push(`${where}: changelog_sources says the text around ${absent.join(", ")} is returned raw, but raw_documents does not hold ${absent.length === 1 ? "it" : "them"}`);
+        const kept = named.filter((x) => !absent.includes(x));
+        r = r.replace(around[0], kept.length > 0 ? `the text around ${kept.join(", ")} is returned raw in raw_documents` : "the top of the document is returned raw in raw_documents, with no text around these releases");
+      }
+    }
+    // C13
+    const unsplit = /^([^;:]+?): could not be split by version/.exec(r);
+    if (unsplit) {
+      const paths = unsplit[1].split(/,\s*/);
+      const wrong = paths.filter(sameFile);
+      if (wrong.length > 0) {
+        v.push(`${where}: changelog_sources says ${wrong.join(", ")} could not be split by version, but the answer shows its sections`);
+        const rest = paths.filter((x) => !wrong.includes(x));
+        r = r.replace(unsplit[0], `${wrong.join(", ")}: split by version, but no entries were read for some releases${rest.length > 0 ? `; ${rest.join(", ")}: could not be split by version` : ""}`);
+      }
+    }
+    s.result = r;
+  }
+  for (const d of docs) {
+    if (d.status === "could not be split by version" && sameFile(String(d.path ?? ""))) {
+      v.push(`${where}: raw_documents says ${d.path} could not be split by version, but the answer shows its sections`);
+      d.status = "split by version, no entries read for these versions";
+    }
+  }
+  if (!c || c.found !== true) return;
+  // C14, C15
+  if (Array.isArray(c.releases_not_shown)) {
+    c.releases_not_shown = (c.releases_not_shown as string[]).map((line) => {
+      const ver = VERSION_PREFIX.exec(line)?.[1];
+      if (ver && /: no entries$/.test(line) && new RegExp(`^\\s*(?:#{1,6}|\\[)\\s*v?${escapeVersion(ver)}\\b`, "m").test(rawText)) {
+        v.push(`${where}: releases_not_shown says "${line}", but raw_documents holds a section for ${ver}`);
+        return `${ver}: no entries read; its text is in raw_documents`;
+      }
+      const same = /^(\S+): same entries as (.+?)(?: \(shown there\))?$/.exec(line);
+      if (same) {
+        v.push(`${where}: releases_not_shown says "${line}", a sameness the answer cannot show (the release's own entries are not held)`);
+        return `${same[1]}: each entry also appears under ${same[2]}`;
+      }
+      return line;
+    });
+  }
+  // C16
+  for (const sec of (c.sections ?? []) as Json[]) {
+    const t = sec.raw_text;
+    if (typeof t === "string" && t.length >= RAW_CAP && !t.includes(CUT_MARK)) {
+      v.push(`${where}: section ${sec.version} raw_text stops at ${RAW_CAP} characters with no note that it was cut`);
+      const end = t.lastIndexOf("\n");
+      sec.raw_text = `${(end > RAW_CAP / 2 ? t.slice(0, end) : t).trimEnd()}\n${CUT_MARK} the rest is in the release notes]`;
+    }
+  }
+}
+
+/**
+ * C17 (H6): the cap's figures add up. The "N plain changes were left out" and "K breaking, security or
+ * deprecation entries" of the truncation note are the sums of the per-release omitted_changes and
+ * omitted_flagged (sections shown and releases_not_shown), and "every ... entry is shown" means none was left out.
+ */
+function checkOmitted(where: string, c: Json | undefined, v: string[]): void {
+  if (!c || typeof c.truncated !== "string") return;
+  let plain = 0;
+  let flagged = 0;
+  for (const s of (c.sections ?? []) as Json[]) {
+    plain += s.omitted_changes ?? 0;
+    flagged += s.omitted_flagged ?? 0;
+  }
+  for (const line of (c.releases_not_shown ?? []) as string[]) {
+    plain += Number(/(\d+) plain/.exec(line)?.[1] ?? 0);
+    flagged += Number(/(\d+) flagged/.exec(line)?.[1] ?? 0);
+  }
+  let t = c.truncated as string;
+  const p = /(\d+) plain changes? (?:was |were )?(?:left out)?/.exec(t);
+  if (p && Number(p[1]) !== plain) {
+    v.push(`${where}: truncated says ${p[1]} plain changes were left out, the releases' omitted_changes add up to ${plain}`);
+    t = t.replace(p[0], p[0].replace(p[1], String(plain)));
+  }
+  if (/every breaking, security and deprecation entry is shown/.test(t) && flagged > 0) {
+    v.push(`${where}: truncated says every breaking, security and deprecation entry is shown, but ${flagged} are left out`);
+    t = t.replace("every breaking, security and deprecation entry is shown", `${flagged} breaking, security or deprecation entries were left out`);
+  }
+  const f = /(\d+) breaking, security or deprecation entr(?:y|ies)/.exec(t);
+  if (f && Number(f[1]) !== flagged) {
+    v.push(`${where}: truncated says ${f[1]} flagged entries were left out, the releases' omitted_flagged add up to ${flagged}`);
+    t = t.replace(f[0], f[0].replace(f[1], String(flagged)));
+  }
+  c.truncated = t;
+}
+
+/** C18 (H6): a section whose stable version the registry does not list says so (not_in_registry): it may be another package's heading. */
+function checkForeignSections(where: string, a: Json, v: string[]): void {
+  const c = a.changelog as Json | undefined;
+  if (!c || c.found !== true || !Array.isArray(a.versions_between) || a.versions_between_note || a.versions_between.length === 0) return;
+  const listed = new Set((a.versions_between as Json[]).map((x) => vkey(x.version)));
+  const keep = ((c.sections ?? []) as Json[]).filter((s) => {
+    if (s.prerelease || s.from_source || s.not_in_registry || !/^v?\d+(?:\.\d+)*$/.test(String(s.version)) || listed.has(vkey(s.version))) return true;
+    v.push(`${where}: section ${s.version} is not a release in versions_between and does not say so (a heading of another package, or an unpublished version)`);
+    s.not_in_registry = true;
+    return true;
+  });
+  c.sections = keep;
+}
+
+/** C19 (H6): an entry is "security" only with the evidence the classifier needs, not the word alone. */
+function checkSecurity(where: string, o: Json, v: string[], counted: boolean): void {
+  let wrong = 0;
+  for (const s of (o.changelog?.sections ?? []) as Json[]) {
+    for (const e of (s.entries ?? []) as Json[]) {
+      if (e.kind !== "security" || hasSecurityEvidence(String(e.text ?? ""), e.under)) continue;
+      v.push(`${where}: ${s.version} entry "${String(e.text).slice(0, 60)}" is marked security with no advisory id, vulnerability fix or security heading over a fix`);
+      e.kind = "change";
+      wrong++;
+    }
+  }
+  if (counted && wrong > 0 && typeof o.security_fixes_count === "number") o.security_fixes_count = Math.max(0, o.security_fixes_count - wrong);
+}
+
 /** All invariants over one answer; repairs in place on a copy. */
 export function checkAnswer(answer: Json): CheckResult {
   if (!answer || typeof answer !== "object" || answer.error) return { answer, violations: [] };
   const a = JSON.parse(JSON.stringify(answer)) as Json;
   const v: string[] = [];
+  checkForeignSections("changelog", a, v);
+  checkSecurity("answer", a, v, true);
   checkChangelog("changelog", a.changelog, a.versions_between, a.raw_documents, v);
+  checkRaw("answer", a, v);
+  checkOmitted("changelog", a.changelog, v);
+  checkRangeCounts("answer", a, listedTotal(a), v);
   checkGuides("migration_guides", a.migration_guides, v);
   checkCounts(a, v);
   checkPointers("answer", a, ["summary", "changelog_sources"], v);
   for (const [i, r] of ((a.related_packages ?? []) as Json[]).entries()) {
+    checkSecurity(`related_packages[${i}]`, r, v, false);
     checkChangelog(`related_packages[${i}]`, r.changelog, undefined, r.raw_documents, v);
+    checkRaw(`related_packages[${i}]`, r, v);
+    checkOmitted(`related_packages[${i}].changelog`, r.changelog, v);
+    checkRangeCounts(`related_packages[${i}]`, r, null, v);
     checkGuides(`related_packages[${i}].migration_guides`, r.migration_guides, v);
     checkPointers(`related_packages[${i}]`, r, ["changelog_sources"], v);
   }

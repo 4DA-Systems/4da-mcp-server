@@ -110,7 +110,7 @@ describe("the concise answer has an entry cap", () => {
     const shown = shaped.sections.reduce((n, s) => n + s.entries.length, 0);
     expect(shown).toBe(150);
     expect(shaped.breaking).toBe(5000);
-    expect(shaped.truncated).toBe('concise output is capped at 150 entries and 7,000 characters of entry text; 4850 breaking, security or deprecation entries were left out; the newest releases are kept first (counts still include them; each release says how many under omitted_changes and omitted_flagged; ask for response_format "detailed" or a narrower version range to read them)');
+    expect(shaped.truncated).toBe('concise output is capped at 150 entries and 7,000 characters of entry text; 4850 breaking, security or deprecation entries were left out; the newest releases are kept first (counts still include them; each release says how many under omitted_changes and omitted_flagged, and these add up to the figures here; ask for response_format "detailed" or a narrower version range to read them)');
     expect(shaped.sections[0].omitted_flagged).toBe(4850);
   });
 
@@ -135,7 +135,7 @@ describe("the concise answer has an entry cap", () => {
     expect(shaped.sections.reduce((n, s) => n + s.entries.length, 0)).toBe(150);
     expect(shaped).toMatchObject({ breaking: 2, deprecations: 1, touching: 1 });
     // 241 plain changes in all, 147 shown beside the 3 flagged entries.
-    expect(shaped.truncated).toBe('concise output is capped at 150 entries and 7,000 characters of entry text; every breaking, security and deprecation entry is shown, and 94 plain changes were left out; the newest releases are kept first (counts still include them; each release says how many under omitted_changes and omitted_flagged; ask for response_format "detailed" or a narrower version range to read them)');
+    expect(shaped.truncated).toBe('concise output is capped at 150 entries and 7,000 characters of entry text; every breaking, security and deprecation entry is shown, and 94 plain changes were left out; the newest releases are kept first (counts still include them; each release says how many under omitted_changes and omitted_flagged, and these add up to the figures here; ask for response_format "detailed" or a narrower version range to read them)');
     // Newest first among the plain changes: the newest releases are whole, the oldest carry the cut.
     expect(shaped.sections[0].entries).toHaveLength(20);
     expect(shaped.sections[0].omitted_changes).toBeUndefined();

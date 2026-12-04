@@ -50,6 +50,8 @@ export interface ReportSection {
   raw_text?: string;
   /** Every entry of this release repeats one of these releases' (the notes were folded as duplicates). */
   same_entries_as?: string[];
+  /** The registry lists no such version of this package (a heading of another package, or a release never published). */
+  not_in_registry?: true;
   /** How many plain `change` entries of this release were left out (the concise per-release trim, and the answer's entry cap). */
   omitted_changes?: number;
   /** How many breaking, security or deprecation entries of this release the answer's entry cap left out. */
@@ -259,7 +261,9 @@ export function shapeChangelog(
       ...(opts.prerelease?.(section.version) ? { prerelease: true as const } : {}),
       ...(opts.supplemented?.has(section.version) ? { from_source: "github-releases" as const } : {}),
     };
-    if (format === "concise") {
+    // The first release of a crossed major is not trimmed per release: its notes are where the major says
+    // what it breaks in prose (ajv 7.0.0's "support for JSON-Schema draft-04 is removed"; H6). The cap still applies.
+    if (format === "concise" && !opts.majorStart?.(section.version)) {
       const important = entries.filter((e) => e.kind !== "change");
       const others = entries.filter((e) => e.kind === "change");
       const additive = (e: ReportEntry) => {
@@ -289,6 +293,9 @@ export function shapeChangelog(
   const totalChars = staged.reduce((n, s) => n + s.kept.reduce((m, e) => m + entryChars(e), 0), 0);
   let droppedFlagged = 0;
   let droppedPlain = 0;
+  // Plain changes the concise per-release trim left out before the cap: the global figure counts both, so
+  // it is the sum of every omitted_changes (two figures that never reconciled; H6).
+  const trimmed = staged.reduce((n, s) => n + (s.shaped.omitted_changes ?? 0), 0);
   let cutByText = false;
   if (total <= cap && totalChars <= textCap) {
     for (const s of staged) s.shaped.entries = s.kept;
@@ -324,13 +331,14 @@ export function shapeChangelog(
     const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
     const what =
       droppedFlagged === 0
-        ? `every breaking, security and deprecation entry is shown, and ${count(droppedPlain, "plain change was", "plain changes were")} left out`
-        : `${count(droppedFlagged, "breaking, security or deprecation entry", "breaking, security or deprecation entries")}${droppedPlain > 0 ? ` and ${count(droppedPlain, "plain change", "plain changes")}` : ""} ${droppedFlagged + droppedPlain === 1 ? "was" : "were"} left out`;
+        ? `every breaking, security and deprecation entry is shown, and ${count(droppedPlain + trimmed, "plain change was", "plain changes were")} left out`
+        : `${count(droppedFlagged, "breaking, security or deprecation entry", "breaking, security or deprecation entries")}${droppedPlain + trimmed > 0 ? ` and ${count(droppedPlain + trimmed, "plain change", "plain changes")}` : ""} ${droppedFlagged + droppedPlain + trimmed === 1 ? "was" : "were"} left out`;
+    const parts = trimmed > 0 && droppedPlain > 0 ? ` (${trimmed} by the per-release limit on plain changes, ${droppedPlain} by the cap)` : trimmed > 0 ? ` (by the per-release limit on plain changes)` : "";
     const kept = opts.majorStart ? "the first release of each crossed major and the newest releases are kept first" : "the newest releases are kept first";
     out.truncated =
       format === "concise"
-        ? `concise output is capped at ${CONCISE_ENTRY_CAP} entries and ${CONCISE_TEXT_CAP.toLocaleString("en-US")} characters of entry text${cutByText ? " (the character cap was reached)" : ""}; ${what}; ${kept} (counts still include them; each release says how many under omitted_changes and omitted_flagged; ask for response_format "detailed" or a narrower version range to read them)`
-        : `detailed output is capped at ${DETAILED_ENTRY_CAP} entries; ${what}; ${kept} (counts still include them; each release says how many under omitted_changes and omitted_flagged; ask for a narrower version range to read them)`;
+        ? `concise output is capped at ${CONCISE_ENTRY_CAP} entries and ${CONCISE_TEXT_CAP.toLocaleString("en-US")} characters of entry text${cutByText ? " (the character cap was reached)" : ""}; ${what}${parts}; ${kept} (counts still include them; each release says how many under omitted_changes and omitted_flagged, and these add up to the figures here; ask for response_format "detailed" or a narrower version range to read them)`
+        : `detailed output is capped at ${DETAILED_ENTRY_CAP} entries; ${what}${parts}; ${kept} (counts still include them; each release says how many under omitted_changes and omitted_flagged, and these add up to the figures here; ask for a narrower version range to read them)`;
   }
   return out;
 }
@@ -505,7 +513,7 @@ export function summarize(input: SummaryInput): string {
     // On a major, the notes are what is read: a change made only in code is not seen (fix round a1201, H3).
     if (majors > 0) breaking += "; changes the notes do not describe (written as prose this tool does not flag, or made only in code) are not detected";
   }
-  if (input.rawDocuments && input.rawDocuments.length > 0) breaking += `; could not be split by version, so returned as raw text in raw_documents: ${input.rawDocuments.join(", ")}`;
+  if (input.rawDocuments && input.rawDocuments.length > 0) breaking += `; notes not read into entries for some releases, so their text is returned raw in raw_documents: ${input.rawDocuments.join(", ")}`;
   if (input.githubProblem) breaking += `; GitHub could not be read: ${input.githubProblem}`;
   const related = input.related && input.related.length > 0 ? `; ${input.related.join("; ")}` : "";
   const advisories =

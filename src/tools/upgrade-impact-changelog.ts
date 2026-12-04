@@ -27,7 +27,7 @@
 import { pushAll } from "../array-utils.js";
 import { quoteThirdParty } from "../untrusted-text.js";
 import { rawExcerpt } from "../live/raw-retrieval.js";
-import { selectRange, type ChangelogSection, type VersionOrder } from "../live/changelog.js";
+import { ownSections, selectRange, type ChangelogSection, type VersionOrder } from "../live/changelog.js";
 import { githubSpendText, raiseLimitText, type GithubSession } from "../live/github-client.js";
 import { GITHUB_CHANGELOG_ENV, getGithubChangelog, parseGithubRepo } from "../live/github-releases.js";
 import { defaultBranchNote, listRepository, locateRelease, repositoryChangelog, repositoryGuides, repositoryReleaseNotes, type RepoWhere } from "../live/github-repo.js";
@@ -100,30 +100,37 @@ export interface ChangelogRequest {
   span: UpgradeSpan | null;
 }
 
-type RangeView = { sections: ChangelogSection[]; coversRange: boolean; inRange?: number; of?: number };
+type RangeView = { sections: ChangelogSection[]; coversRange: boolean; inRange?: number; of?: number; others?: number };
 
 function rangeOf(result: ChangelogResult & { pagesCapped?: boolean }, req: ChangelogRequest): RangeView {
   if (!result.found || !result.sections) return { sections: [], coversRange: false };
-  const r = selectRange(result.sections, req.from, req.to, req.firstInRange, req.order);
+  // A shared changelog's headings that name another package of the repository are not this one's (H6).
+  const r = selectRange(ownSections(result.sections, req.index.name), req.from, req.to, req.firstInRange, req.order);
   // Only the sections strictly inside (from, to] are the range's (nom said "covers the range (2 releases)" for 1; H5).
   const inside = r.sections.filter((s) => (req.order(s.version, req.from) ?? 1) > 0 && (req.order(s.version, req.to) ?? 1) <= 0);
   // "Covers the range" means a section for every release in versions_between, by the registry's list
   // (http-proxy-middleware said it for 1 of 7; H5). Releases read by tag past the page cap never cover it.
   const listed = req.rangeVersions ?? [];
-  const every = listed.length === 0 || listed.every((v) => inside.some((s) => req.order(s.version, v) === 0));
-  return { sections: r.sections, coversRange: r.coversRange && every && !result.pagesCapped, inRange: inside.length, of: listed.length };
+  // K of N count one set, the listed releases: a section for a pre-release or for a version the list does
+  // not hold is a separate, labelled number ("68 of the 47" counted ajv's betas in K; H6).
+  const matched = listed.filter((v) => inside.some((s) => req.order(s.version, v) === 0)).length;
+  const others = listed.length === 0 ? 0 : inside.filter((s) => !listed.some((v) => req.order(s.version, v) === 0)).length;
+  const every = listed.length === 0 || matched === listed.length;
+  return { sections: r.sections, coversRange: r.coversRange && every && !result.pagesCapped, inRange: listed.length === 0 ? inside.length : matched, of: listed.length, others };
 }
 
 function statusOf(result: ChangelogResult, range: { sections: ChangelogSection[]; coversRange: boolean }): SourceRecord["status"] {
   return !result.found ? (/not read past page/i.test(result.reason ?? "") ? "cut" : /could not be read|could not be reached|rate limit|ran out/i.test(result.reason ?? "") ? "unread" : "none") : range.coversRange ? "covers" : range.sections.length > 0 ? "part" : "none";
 }
 
-function describe(result: ChangelogResult, range: { sections: ChangelogSection[]; coversRange: boolean; inRange?: number; of?: number }): string {
+function describe(result: ChangelogResult, range: RangeView): string {
   if (!result.found) return result.reason ?? "no changelog";
   const n = range.inRange ?? range.sections.length;
-  if (range.coversRange) return `${result.file ?? "changelog"}: covers the range (${n} release${n === 1 ? "" : "s"})`;
-  if (n === 0) return `${result.file ?? "changelog"}: no section for these releases`;
-  return `${result.file ?? "changelog"}: has sections for ${n}${range.of ? ` of the ${range.of}` : ""} releases in the range, not all`;
+  const o = range.others ?? 0;
+  const also = o > 0 ? `; notes for ${o} other version${o === 1 ? "" : "s"} in the range (pre-releases, or versions versions_between does not list) were read too` : "";
+  if (range.coversRange) return `${result.file ?? "changelog"}: covers the range (${n} release${n === 1 ? "" : "s"})${also}`;
+  if (n === 0) return `${result.file ?? "changelog"}: no section for these releases${also}`;
+  return `${result.file ?? "changelog"}: has sections for ${n}${range.of ? ` of the ${range.of}` : ""} releases in the range, not all${also}`;
 }
 
 /** How many major lines (0.x: minor lines) other than `from`'s have a published version in the list: uncapped (three.js 0.128 -> 0.185 crosses 57). */
@@ -231,8 +238,8 @@ export async function resolveChangelog(req: ChangelogRequest): Promise<ResolvedC
   const links = (req.index.changelogLinks ?? []).filter((l) => /^https:\/\/(?:github\.com|raw\.githubusercontent\.com)\//i.test(l));
   const supplemented: string[] = [];
 
-  let repoFileDoc: { path: string; text: string } | null = null;
-  const finish = (r: ResolvedChangelog): ResolvedChangelog => ({ ...withRawDocuments(r, archive.documents ?? [], repoFileDoc, req), ...(archive.pyTopLevel ? { pyTopLevel: archive.pyTopLevel } : {}) });
+  let repoFileDoc: { path: string; text: string; parsed: ChangelogResult } | null = null;
+  const finish = (r: ResolvedChangelog): ResolvedChangelog => ({ ...withRawDocuments(r, archive.documents ?? [], repoFileDoc, req, [archive.changelog, repoFileDoc?.parsed ?? null]), ...(archive.pyTopLevel ? { pyTopLevel: archive.pyTopLevel } : {}) });
   if (!needFile && !needGuides && gaps().length === 0 && !early) return finish({ changelog: chosen, range, guides, sources, supplemented });
   // GitHub off: said when the changelog is what it would have found (as before 6.7.0); a guide alone is not worth the line.
   if (!req.github) return finish({ changelog: chosen, range, guides, sources, supplemented, ...(needFile ? { github_fallback: offBlock(repo, links) } : {}), ...prerelease(range, starts, req) });
@@ -256,7 +263,7 @@ export async function resolveChangelog(req: ChangelogRequest): Promise<ResolvedC
         ]);
         const caveat = found.kind === "default-branch" ? `; ${defaultBranchNote(req.to)}` : "";
         if (file) {
-          if (file.rawText && file.file) repoFileDoc = { path: file.file, text: file.rawText };
+          if (file.rawText && file.file) repoFileDoc = { path: file.file, text: file.rawText, parsed: file };
           const fileRange = rangeOf(file, req);
           sources.push({ source: "repository file", where: `${repoName} at ${at}`, status: statusOf(file, fileRange), result: `${describe(file, fileRange)}${caveat}` });
           if (file.found && (fileRange.coversRange || fileRange.sections.length > range.sections.length)) {
@@ -414,7 +421,8 @@ function prerelease(range: { sections: ChangelogSection[] }, starts: string[], r
 export interface RawDocument {
   source: "package archive" | "repository";
   path: string;
-  status: "could not be split by version";
+  /** Could not be split at all, or split with no entries read for the versions named (a heading-less mention, a section read as empty). */
+  status: "could not be split by version" | "split by version, no entries read for these versions";
   /** The top of the document and the lines around each mention of a range version. */
   text: string;
   versions_mentioned: string[];
@@ -430,7 +438,10 @@ const RAW_DOCS = 3;
  * the parser could not split out for this range, is returned raw (rawExcerpt) instead of being
  * summarised as "none". The place's status becomes "raw", and its sentence says so.
  */
-function withRawDocuments(r: ResolvedChangelog, archiveDocs: Array<{ path: string; text: string }>, repoFile: { path: string; text: string } | null, req: ChangelogRequest): ResolvedChangelog {
+function withRawDocuments(r: ResolvedChangelog, archiveDocs: Array<{ path: string; text: string }>, repoFile: { path: string; text: string } | null, req: ChangelogRequest, parses: Array<ChangelogResult | null>): ResolvedChangelog {
+  const same = (a: string, b: string) => a === b || a.endsWith(`/${b}`) || b.endsWith(`/${a}`);
+  // The parse of this document, when it was split into version sections (sentry-sdk's, ginkgo's CHANGELOG.md; H6).
+  const splitOf = (path: string) => parses.find((c) => c?.found && c.file && (c.sections?.length ?? 0) > 0 && same(c.file, path)) ?? null;
   const all = req.publishedInRange ?? req.rangeVersions ?? [];
   // The range versions the chosen notes do not deliver: no section, or a section the parser read as
   // empty (entries inside a code fence; H4). Only their text is returned raw.
@@ -443,10 +454,12 @@ function withRawDocuments(r: ResolvedChangelog, archiveDocs: Array<{ path: strin
     // The chosen notes' file: only the range versions it does not deliver. Any other document in hand
     // (jwx `Changes`, which the parser could not split while the releases covered most of the range;
     // H4): its text for the whole range, so it is never left as "none".
-    const want = isChosen(d.path) ? missing : all;
+    // A document that was split (not chosen) only for what the answer does not deliver either.
+    const split = splitOf(d.path);
+    const want = isChosen(d.path) || split ? missing : all;
     if (want.length === 0) return;
     const ex = rawExcerpt(d.text, want, RAW_PER_DOC);
-    if (ex) out.push({ source, path: d.path, status: "could not be split by version", ...ex });
+    if (ex) out.push({ source, path: d.path, status: split || isChosen(d.path) ? "split by version, no entries read for these versions" : "could not be split by version", ...ex });
   };
   for (const d of archiveDocs) add("package archive", d);
   if (repoFile) add("repository", repoFile);
@@ -456,7 +469,15 @@ function withRawDocuments(r: ResolvedChangelog, archiveDocs: Array<{ path: strin
     const repoName = repoFile?.path ?? null;
     const mine = out.filter((d) => (s.source === "archive" && d.source === "package archive") || (s.source === "repository file" && (d.source === "repository" || (repoName !== null && (d.path === repoName || repoName.endsWith(`/${d.path}`))))));
     if (mine.length === 0) return s;
-    return { ...s, status: "raw" as const, result: `${mine.map((d) => d.path).join(", ")}: could not be split by version; the text around ${mine.flatMap((d) => d.versions_mentioned).slice(0, 4).join(", ")} is returned raw in raw_documents (${s.result})` };
+    const named = [...new Set(mine.flatMap((d) => d.versions_mentioned))];
+    const list = `${named.slice(0, 4).join(", ")}${named.length > 4 ? ` and ${named.length - 4} more` : ""}`;
+    const whole = mine.filter((d) => d.status === "could not be split by version").map((d) => d.path);
+    const part = mine.filter((d) => d.status !== "could not be split by version").map((d) => d.path);
+    const said = [
+      whole.length > 0 ? `${whole.join(", ")}: could not be split by version` : null,
+      part.length > 0 ? `${part.join(", ")}: split by version, but no entries were read for some releases` : null,
+    ].filter(Boolean).join("; ");
+    return { ...s, status: "raw" as const, result: `${said}; the text around ${list} is returned raw in raw_documents (${s.result})` };
   });
   return { ...r, sources, rawDocuments: out };
 }

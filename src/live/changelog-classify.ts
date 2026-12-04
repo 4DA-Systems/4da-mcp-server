@@ -140,7 +140,19 @@ const REMOVED_EXPORT =
  */
 const NON_BREAKING_LABEL =
   /^\s*\*{0,2}(?:fixed|fix|fixes|added|add|feat|features?|docs?|perf|chore|internal|improved|tests?|ci|build|refactor|style)(?:\([^)]*\))?\*{0,2}:\*{0,2}\s/i;
+/** The words that put an entry up for "security"; whether it IS a security fix is SECURITY_FIX's call. */
 const SECURITY = /\bsecurity\b|\bCVE-\d{4}-\d+|\bGHSA-[\w-]+|\bRUSTSEC-\d{4}-\d+|vulnerab/i;
+/**
+ * A security fix, by its own words (fix round a1201, H6): it cites an advisory id, or says it fixes a
+ * vulnerability or a security issue. The bare word is not one: "Add GraphQL API support for security
+ * attributes", "docs: Create SECURITY.md", "Add project hook support for vulnerability events" are features.
+ */
+const ADVISORY_ID = /\bCVE-\d{4}-\d+|\bGHSA-[\w-]+|\bRUSTSEC-\d{4}-\d+|\bPYSEC-\d{4}-\d+|\bGO-\d{4}-\d{4,}/i;
+const VULN_FIX =
+  /\b(?:fix(?:es|ed|ing)?|patch(?:es|ed)?|address(?:es|ed)?|resolv(?:e|es|ed)|mitigat(?:e|es|ed)|prevent(?:s|ed)?|clos(?:e|es|ed))\b[^.]{0,80}?(?:\bvulnerab|\bsecurity (?:issue|flaw|bug|hole|problem|risk|vulnerab))|(?:\bvulnerab\w*|\bsecurity (?:issue|flaw|bug|hole|problem))\b[^.]{0,40}?\b(?:fixed|patched|addressed|resolved|mitigated|closed)\b|\bsecurity (?:fix(?:es)?|patch(?:es)?|release|advisor(?:y|ies)|update)\b|\b(?:an?|the|potential|possible|reported|known)\s+(?:[\w-]+\s+)?vulnerabilit/i;
+const isSecurityFix = (text: string): boolean => ADVISORY_ID.test(text) || (VULN_FIX.test(text) && !isPlainAddition(text));
+/** The kind of an entry the security words matched: security when it is a fix, else what it would have been. */
+const securityOr = (text: string, otherwise: EntryKind): EntryKind => (isSecurityFix(text) ? "security" : otherwise);
 /**
  * Wording that changes the API a caller compiles or runs against. Each pattern
  * is narrower than the keyword it replaced: bare "no longer" also matched
@@ -353,21 +365,22 @@ const LEADING_DEPRECATION = /^\W*(?:\*\*[^*]{1,40}\*\*:?\s*)?(?:deprecated?|depr
 /** Kind of a single changelog line by its own wording. */
 export function classifyText(raw: string): EntryKind {
   const text = classificationText(raw);
-  if (META_BREAKING.test(text)) return SECURITY.test(text) ? "security" : "change";
+  if (META_BREAKING.test(text)) return SECURITY.test(text) ? securityOr(text, "change") : "change";
   if (EXPLICIT_BREAKING_MARKER.test(text)) return "breaking";
   if (isGuidePointer(text)) return "change";
   if (STATED_COMPATIBLE.test(text) || STATED_UNCHANGED.test(text)) return DEPRECATION.test(text) ? "deprecation" : "change";
   if (NON_BREAKING_LABEL.test(text)) {
-    if (SECURITY.test(text)) return "security";
+    if (SECURITY.test(text)) return securityOr(text, DEPRECATION.test(text) ? "deprecation" : "change");
     return DEPRECATION.test(text) ? "deprecation" : "change";
   }
   if (YANK_NOTICE.test(text)) return "change";
-  if (REVERTED.test(text)) return SECURITY.test(text) ? "security" : DEPRECATION.test(text) ? "deprecation" : "change";
+  if (REVERTED.test(text)) return SECURITY.test(text) ? securityOr(text, DEPRECATION.test(text) ? "deprecation" : "change") : DEPRECATION.test(text) ? "deprecation" : "change";
   if (LEADING_DEPRECATION.test(text)) return "deprecation";
   // A rename that keeps the old name working ("Rename `x => y`, deprecating the old name").
   if (/\brenam/i.test(text) && DEPRECATION.test(text) && !/\bremov/i.test(text)) return "deprecation";
   if (EXPLICIT_BREAKING_PROSE.test(text) && !NEGATED_BREAKING.test(text)) return "breaking";
-  if (SECURITY.test(text)) return "security";
+  // The word alone was "security" until 6.7.0 and never breaking; it stays not breaking.
+  if (SECURITY.test(text)) return securityOr(text, DEPRECATION.test(text) ? "deprecation" : "change");
   if (FUTURE_INTENT.test(text)) return DEPRECATION.test(text) ? "deprecation" : "change";
   if (UNDO.test(text) || RELAXED_TO_WARNING.test(text)) return DEPRECATION.test(text) ? "deprecation" : "change";
   if (!SCOPED_NON_API.test(text)) {
@@ -423,7 +436,13 @@ export function classifyHeading(raw: string): EntryContext | null {
 
 /** Final kind: an explicit heading or bullet parent wins; removal and additive contexts refine the line's wording. */
 export function classifyEntry(raw: string, context: EntryContext | null): EntryKind {
-  if (context === "security" || context === "deprecation") return context;
+  if (context === "deprecation") return context;
+  // Under a security heading every entry is a security fix, except a plain addition that names no fix
+  // (elasticsearch files its Security API namespace's new parameters under "Security"; H6).
+  if (context === "security") {
+    const text = classificationText(raw);
+    return isPlainAddition(text) && !isSecurityFix(text) ? "change" : "security";
+  }
   if (context === "breaking") {
     // A security line under "Breaking" stays breaking: the heading is the author's own call. Two exceptions,
     // both the entry's own words: it says the API behaves as before, or it only points to a guide.
@@ -457,8 +476,19 @@ export function classifyEntry(raw: string, context: EntryContext | null): EntryK
       if (context === "additive" && MADE_PRIVATE.test(text) && !LEADING_FIX.test(text)) return "breaking";
       if (context === "additive" && API_CHANGE.test(text) && !isInternal(text) && !LEADING_FIX.test(text)) return "breaking";
     }
-    if (SECURITY.test(text)) return "security";
+    if (SECURITY.test(text)) return securityOr(text, DEPRECATION.test(text) ? "deprecation" : "change");
     return DEPRECATION.test(text) ? "deprecation" : "change";
   }
   return classifyText(text);
+}
+
+/**
+ * Whether an entry shown as "security" has the evidence the classifier requires: an advisory id, words
+ * that say it fixes a vulnerability, or a security heading over an entry that is not a plain addition.
+ * upgrade-impact-check.ts holds every answer to it (fix round a1201, H6).
+ */
+export function hasSecurityEvidence(text: string, under?: string | null): boolean {
+  const t = classificationText(text);
+  if (isSecurityFix(t)) return true;
+  return Boolean(under && classifyHeading(under) === "security" && !isPlainAddition(t));
 }

@@ -105,6 +105,47 @@ export function versionFromTag(tag: string, pkg: string, tagPrefix: string | nul
 /** Release-body lines that are bookkeeping, not changes. */
 const NOISE = /made their first contribution|^\W*full changelog\W|^\W*(?:new )?contributors?\W*$/i;
 
+/** The most of one release body kept raw on its section. */
+const RAW_SECTION_CHARS = 2000;
+
+/**
+ * Text cut to at most `max` characters at a line end (a space when one line is longer), with a last
+ * line that says it was cut: elasticsearch's and koanf's notes ended mid-word with no note (H6).
+ */
+export function cutAtLine(text: string, max: number): string {
+  if (text.length <= max) return text;
+  let end = text.lastIndexOf("\n", max);
+  if (end < max / 2) end = text.lastIndexOf(" ", max);
+  if (end <= 0) end = max;
+  const kept = text.slice(0, end).trimEnd();
+  return `${kept}\n${CUT_MARK} ${(text.length - kept.length).toLocaleString("en-US")} more characters are in the release notes]`;
+}
+
+/** How a cut raw text says so (upgrade-impact-check.ts looks for it). */
+export const CUT_MARK = "[cut here:";
+
+/** List items of a Markdown body outside code fences and HTML comments; labels ("* remove:") are not items. */
+function listItems(body: string): number {
+  let n = 0;
+  let fence = false;
+  let comment = false;
+  for (const line of body.replace(/\r\n?/g, "\n").split("\n")) {
+    if (/^\s*(```|~~~)/.test(line)) {
+      fence = !fence;
+      continue;
+    }
+    if (fence) continue;
+    if (comment) {
+      if (line.includes("-->")) comment = false;
+      continue;
+    }
+    if (/^\s*<!--/.test(line) && !line.includes("-->")) comment = true;
+    const m = /^\s*(?:[-*+•]|\d+[.)])\s+(\S.{0,200})/.exec(line);
+    if (m && !/^\W*[A-Za-z][\w -]{0,30}?\W*:\W*$/.test(m[1])) n++;
+  }
+  return n;
+}
+
 /** One section per release that names a version of this package, entries parsed from its notes. */
 export function releasesToSections(releases: GithubRelease[], pkg: string, tagPrefix: string | null): ChangelogSection[] {
   return releasesToSectionsWithin(releases, pkg, tagPrefix).sections;
@@ -127,10 +168,15 @@ export function releasesToSectionsWithin(releases: GithubRelease[], pkg: string,
     if (left <= 0) return { sections, complete: false };
     // A synthetic heading makes the body one release; a body that repeats its own
     // version heading opens the same version again, and those entries are kept too.
-    const parsed = parseChangelogWithin(`# ${version}\n\n${(r.body ?? "").slice(0, MAX_FILE_BYTES)}`, left);
+    // One release's notes: a heading in the body never ends the release (ajv 7.0.0, elasticsearch 8.0.0; H6).
+    const parsed = parseChangelogWithin(`# ${version}\n\n${(r.body ?? "").slice(0, MAX_FILE_BYTES)}`, left, Date.now, { oneRelease: true });
     if (!parsed.complete) return { sections, complete: false };
-    let entries = parsed.sections
-      .filter((s, i) => i === 0 || s.version.replace(/^v/, "") === version.replace(/^v/, ""))
+    const own = parsed.sections.filter((s, i) => i === 0 || s.version.replace(/^v/, "") === version.replace(/^v/, ""));
+    // Every list item of the body is an entry, a detail of one, a label, or bookkeeping; when fewer
+    // were read than the body has, the body is kept raw beside them, so a lost item is never silent.
+    const read = own.reduce((n, s) => n + s.entries.reduce((m, e) => m + 1 + (e.details?.length ?? 0), 0), 0);
+    const lost = listItems((r.body ?? "").slice(0, MAX_FILE_BYTES)) - read;
+    let entries = own
       .flatMap((s) => s.entries)
       .filter((e) => !NOISE.test(e.text) && !(e.under && /^\W*new contributors\W*$/i.test(e.under)));
     // A body the parser reads as empty is not an empty release (jwx writes its notes inside a code
@@ -141,7 +187,8 @@ export function releasesToSectionsWithin(releases: GithubRelease[], pkg: string,
       entries = unfenced.sections.flatMap((s) => s.entries).filter((e) => !NOISE.test(e.text));
     }
     // Still nothing split out: the notes are kept raw on the section (a prose-only release body), never dropped.
-    const raw = entries.length === 0 && body.replace(/```\w*/g, "").trim().length > 0 ? body.replace(/```\w*/g, "").trim().slice(0, 2000) : null;
+    // List items the parse did not read: the body is kept raw beside the entries. Cut only at a line end, saying so.
+    const raw = (entries.length === 0 || lost > 0) && body.replace(/```\w*/g, "").trim().length > 0 ? cutAtLine(body.replace(/```\w*/g, "").trim(), RAW_SECTION_CHARS) : null;
     sections.push({ version, date, entries, ...(raw ? { raw_text: raw } : {}) });
   }
   return { sections, complete: true };

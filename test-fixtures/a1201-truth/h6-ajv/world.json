@@ -1,0 +1,21 @@
+{
+  "id": "h6-ajv",
+  "ecosystem": "npm",
+  "package": "ajv",
+  "from": "6.12.6",
+  "to": "7.0.0",
+  "archive": {},
+  "repo": { "owner": "ajv-validator", "repo": "ajv", "files": {}, "releases": [
+    { "tag": "v7.0.0", "date": "2020-12-15", "body": "body-ajv-v7.0.0.md" },
+    { "tag": "v7.0.0-rc.0", "date": "2020-12-06", "body": "body-ajv-v7.0.0-rc.0.md" },
+    { "tag": "v7.0.0-beta.0", "date": "2020-09-23", "body": "body-ajv-v7.0.0-beta.0.md" }
+  ] },
+  "project": { "src/validate.js": "const Ajv = require('ajv');\nmodule.exports = new Ajv();\n" },
+  "expect": [
+    { "path": "changelog.sections[version=7.0.0].entries", "contains": "draft-04 is removed" },
+    { "path": "changelog.sections[version=7.0.0].entries.length", "atLeast": 20 },
+    { "path": "changelog_sources", "contains": "has sections for 1 of the 3 releases in the range" },
+    { "path": "changelog_sources", "contains": "notes for 2 other versions in the range" }
+  ],
+  "trimmed": []
+}

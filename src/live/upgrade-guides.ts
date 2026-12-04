@@ -21,7 +21,8 @@ import { isChangelogName } from "./changelog.js";
 // Which files are guides
 // ---------------------------------------------------------------------------------------------
 
-const DOC_EXT = /\.(?:md|mdx|markdown|rst|txt|adoc)$/i;
+// `.asciidoc` too: elasticsearch-py's guide is docs/guide/migration.asciidoc (H6).
+const DOC_EXT = /\.(?:md|mdx|markdown|rst|txt|adoc|asciidoc)$/i;
 // `whats_new.md` (fiber) as well as `whats-new.md`: the underscore form was never read (H3).
 // `API_CHANGES_V5.md` (echo; H5) as well.
 const GUIDE_WORD = /(?:migrat|upgrad|whats[-_]?new|what-s-new|breaking[-_ ]?changes?|api[-_ ]?changes)/i;
