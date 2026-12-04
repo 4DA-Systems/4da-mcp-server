@@ -180,6 +180,7 @@ type Parsed =
   | { kind: "refresh"; tool: string; pkg: string }
   | { kind: "goget"; mods: Array<{ module: string; version: string }> }
   | { kind: "tidy" }
+  | { kind: "vendor" }
   | { kind: "precise"; pkg: string; from: string; to: string }
   | { kind: "pre"; specs: string[] }
   | { kind: "compile"; head: string; upgrades: Array<{ pkg: string; version: string }> }
@@ -228,6 +229,7 @@ export function parseCommand(run: string): Parsed {
   const goget = /^go get (\S+@\S+(?: \S+@\S+)*)$/.exec(run);
   if (goget) return { kind: "goget", mods: goget[1].split(" ").map((a) => ({ module: a.slice(0, a.lastIndexOf("@")), version: a.slice(a.lastIndexOf("@") + 1) })) };
   if (run === "go mod tidy") return { kind: "tidy" };
+  if (run === "go mod vendor") return { kind: "vendor" };
   const compile = /^((?:uv pip compile \S+ -o \S+)|(?:pip-compile \S+ --output-file \S+))((?: --upgrade-package "[^"=<>]+(?:==|>=)[^"]+")+)$/.exec(run);
   if (compile) {
     // `"x>=v"`: a locked package the re-compile frees no lower than v, or a pin raised to v (compileRun).
@@ -246,7 +248,7 @@ const ECOSYSTEM_OF_TOOL: Record<string, string> = { npm: "npm", pnpm: "npm", yar
  * upgrade run after a refresh can (fastapi-frontend: @hey-api/openapi-ts 0.97.3 pins, through
  * @hey-api/json-schema-ref-parser 1.4.2, js-yaml 4.1.1, below the 4.3.2 `npm update js-yaml` had set).
  */
-const PHASE = { pre: 0, precise: 1, set: 2, compile: 2, uvlock: 2, goget: 2, other: 2, refresh: 3, tidy: 4, reinstall: 5 } as const;
+const PHASE = { pre: 0, precise: 1, set: 2, compile: 2, uvlock: 2, goget: 2, other: 2, refresh: 3, tidy: 4, vendor: 5, reinstall: 5 } as const;
 
 /** The npm-family tools whose steps are ordered by the lockfile they act on. */
 const JS_TOOLS = new Set(["npm", "pnpm", "yarn", "bun"]);
@@ -719,6 +721,9 @@ function buildGraph(rows: SequencedRow[], opts: RunOrderOptions, groups: string[
         if (goNodes.has(c.dir)) edge(`${c.dir}\0goget`, key);
         return node(key, c.dir, PHASE.tidy, "go mod tidy", () => "go mod tidy");
       }
+      case "vendor":
+        // Once per module directory, after every go get and go mod tidy there (edges below).
+        return node(`${c.dir}\0vendor`, c.dir, PHASE.vendor, "go mod vendor", () => "go mod vendor");
       case "precise": {
         const key = `${c.dir}\0precise\0${p.pkg}@${p.from}`;
         const held = precises.get(key);
@@ -782,6 +787,11 @@ function buildGraph(rows: SequencedRow[], opts: RunOrderOptions, groups: string[
     return below ? null : chosen.run;
   }
 
+  // A vendoring module's `go mod vendor` after every go get and go mod tidy of its directory (upgrade-planner-pygo.ts withGoVendorSteps).
+  for (const n of nodes.values()) {
+    if (!n.key.endsWith("\0vendor") || n.label !== "go mod vendor") continue;
+    for (const k of [`${n.dir}\0goget`, `${n.dir}\0tidy`]) if (nodes.has(k)) edge(k, n.key);
+  }
   // A pre-update before every --precise of its directory; a crate it no longer names moves by its own --precise first.
   for (const [dir] of pres) {
     for (const [key, p] of precises) {

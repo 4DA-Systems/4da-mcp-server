@@ -61,6 +61,7 @@ import { scanUnfinishedText, withinCallBudget } from "../call-budget.js";
 import { attachCommands, sequencePlan, type PlanCommand, type RunOrderStep } from "./upgrade-plan-sequence.js";
 import { AFTER_RUN, protocolOf } from "./upgrade-plan-protocol.js";
 import { addYankedToPlan, yankedInstalledBlock, type YankedBlock } from "./yanked-advice.js";
+import { withGoVendorSteps } from "./upgrade-planner-pygo.js";
 import { CargoMoveBook, cargoDependencyReader, cargoRunOrderSettler, hasCargoPrecondition, withCargoStepPreconditions, withYankedCargoChecks } from "./upgrade-planner-cargo-steps.js";
 import { explainCommandlessRows, NO_COMMAND_REASON_START } from "./upgrade-planner-commandless.js";
 import { rustVersionRunOrderNote, rustVersionSummary, withRustVersions, type RustVersionNeed } from "./upgrade-planner-rust-version.js";
@@ -1008,6 +1009,8 @@ async function executeStandalonePlanner(
   const releaseSources = liveIntel.isEnabled() ? liveIntel.getReleaseSources() : null;
   const npmReleases: ReleasesReader | null = releaseSources ? (ecosystem, name) => releaseSources[ecosystem].getReleases(name, []) : null;
   const ageTimes = await withReleaseAgeHolds(limited, root, npmReleases, Date.now() + withinCallBudget(RELEASE_AGE_BUDGET_MS, 500));
+  // A Go module that vendors its dependencies re-vendors after its go get steps (upgrade-planner-pygo.ts).
+  withGoVendorSteps(limited, root);
   // Every command a row names, as data, from the fields its words were built from (all passes done).
   attachCommands(limited, (r) => ({ root, installDirs: installDirsOf.get(r) }));
   // A direct upgrade with nothing to run says why, and the hand step that takes it.
