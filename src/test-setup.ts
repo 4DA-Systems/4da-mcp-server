@@ -18,6 +18,9 @@ import { join } from "node:path";
 const emptySettings = join(tmpdir(), "4da-test-empty-settings.json");
 writeFileSync(emptySettings, "{}");
 process.env.FOURDA_SETTINGS_PATH = emptySettings;
+// upgrade_impact's self-consistency check (tools/upgrade-impact-check.ts) is fatal under test: an
+// answer that contradicts its own data fails the test that produced it, instead of being repaired.
+process.env.FOURDA_STRICT_ANSWERS = "1";
 
 // Private-package rules (live/private-packages.ts) read the user's ~/.npmrc, the Go env file and
 // GOPRIVATE: a scope or module pattern on the operator's machine must not change what tests send.

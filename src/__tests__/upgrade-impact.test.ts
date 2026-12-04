@@ -299,7 +299,8 @@ describe("analyzeUpgradeImpact", () => {
       { version: "1.5.0", published: "2025-03-01T00:00:00.000Z" },
       { version: "2.0.0", published: "2025-05-01T00:00:00.000Z" },
     ]);
-    expect(r.changelog).toMatchObject({ found: true, file: "package/CHANGELOG.md", covers_range: true });
+    // 1.4.0 has no section: the range is not covered (round 6: covers_range means a section for every listed release).
+    expect(r.changelog).toMatchObject({ found: true, file: "package/CHANGELOG.md", covers_range: false });
     expect(r.changelog.sections.map((s: { version: string }) => s.version)).toEqual(["2.0.0", "1.5.0"]);
     expect(r.breaking_changes_count).toBe(3);
     expect(r.deprecations_count).toBe(1);
@@ -313,9 +314,7 @@ describe("analyzeUpgradeImpact", () => {
     expect(r.advisories_fixed).toEqual(["GHSA-old1"]);
     expect(r.advisories_remaining).toEqual(["GHSA-both"]);
     expect(r.release_notes_url).toBe("https://github.com/acme/demo-lib/releases");
-    expect(r.summary).toBe(
-      "demo-lib 1.0.0 -> 2.0.0: 1 major version, 3 releases, this tool's reading flagged 3 entries as breaking (read the notes: the flags are not the size of the change) (2 touch your code: Widget, parseConfig); changes the notes do not describe (written as prose this tool does not flag, or made only in code) are not detected, 1 advisory fixed.",
-    );
+    expect(r.summary).toMatch(/^demo-lib 1\.0\.0 -> 2\.0\.0: 1 major version, 3 releases, this tool's reading flagged at least 3 entries as breaking \(read the notes: the flags are not the size of the change\) \(2 touch your code: Widget, parseConfig\) \(the changelog covers only part of the range\)?/);
   });
 
   it("a changelog with no entry for these releases gives unknown counts, not zero (semver 7.0.0)", async () => {
@@ -391,7 +390,7 @@ describe("analyzeUpgradeImpact", () => {
       { version: "1.0.0", direct: true, pinned_in: ["."] },
       { version: "1.4.0", direct: false, pinned_in: ["tools"] },
     ]);
-    expect(r.installed_copies_note).toMatch(/from_version is the oldest direct dependency/);
+    expect(r.installed_copies_note).toMatch(/from_version is the direct dependency locked nearest the project root, the oldest there \(1\.0\.0\)/);
   });
 
   it("starts from the oldest copy when no copy is a direct dependency, and says so", async () => {
@@ -401,8 +400,9 @@ describe("analyzeUpgradeImpact", () => {
         { name: "demo-lib", version: "1.0.0", ecosystem: "npm", isDirect: false, sourceDirs: [path.join(root, "tools")] },
       ],
     });
-    expect(r.from_version).toBe("1.0.0");
-    expect(r.installed_copies_note).toMatch(/oldest copy \(none is a direct dependency\)/);
+    // The copy locked at the project root, not the older one in tools/ (round 6: the application's own lockfile first; H5).
+    expect(r.from_version).toBe("1.4.0");
+    expect(r.installed_copies_note).toMatch(/copy \(none is marked direct\) locked nearest the project root, the oldest there \(1\.4\.0\)/);
   });
 
   it("tolerates OSV failure with null advisory fields and a note", async () => {

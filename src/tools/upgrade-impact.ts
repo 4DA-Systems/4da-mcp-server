@@ -37,7 +37,7 @@ import type { LiveIntelligence } from "../live/index.js";
 import { LiveCache } from "../live/cache.js";
 import { createGithubSession, GITHUB_ALLOWANCE_MS } from "../live/github-client.js";
 import { parseSpan } from "../live/upgrade-guides.js";
-import { findLeftBehind, npmTargetFacts, type TargetFacts } from "../live/upgrade-related.js";
+import { findLeftBehind, npmTargetFacts, targetRequirements, type TargetFacts } from "../live/upgrade-related.js";
 import {
   createUpgradeNet,
   getOsvAdvisories,
@@ -61,7 +61,8 @@ import { parseGoMod } from "../live/lockfile-parsers-pygo.js";
 import { MAX_PAGES as RELEASE_PAGES } from "../live/github-releases.js";
 import { enrichGoVersions, goBasePath, goMajorPath, goPathMajor, goTagPrefix, goVersionMajor, type GoInfo } from "../live/upgrade-go.js";
 import { matchSymbols, scanCallSites, type CallSiteReport } from "./upgrade-impact-callsites.js";
-import { cargoImportNames, cargoRowsAsBuilt, earlierNameCandidates } from "./upgrade-impact-project.js";
+import { finishAnswer } from "./upgrade-impact-check.js";
+import { cargoImportNames, cargoRowsAsBuilt, declaredInManifests, earlierNameCandidates } from "./upgrade-impact-project.js";
 import { countMajorLines, crossedMajorStarts, resolveChangelog, type SourceRecord } from "./upgrade-impact-changelog.js";
 import { codeNames, memberShapedNames, projectNamesUsed, shapeGuides } from "./upgrade-impact-guides.js";
 import type { ChangelogSection } from "../live/changelog.js";
@@ -70,7 +71,7 @@ import { pythonImportNames, type PythonImportNames } from "./upgrade-impact-impo
 import { featuresMissing, projectCargoFeatures, targetCargoFeatures } from "./upgrade-impact-features.js";
 import { flagOldSyntax } from "./upgrade-impact-literals.js";
 import { countFixedAdvisories } from "./upgrade-impact-advisories.js";
-import { distinctiveName, majorsCrossed, semverish, shapeChangelog, summarize, upgradeType, type ReportSection, type ResponseFormat } from "./upgrade-impact-report.js";
+import { distinctiveName, majorsCrossed, relevantSymbols, semverish, shapeChangelog, summarize, upgradeType, type ReportSection, type ResponseFormat } from "./upgrade-impact-report.js";
 import { quoteThirdParty, thirdPartyUrl, UNTRUSTED_TEXT_FIELDS } from "../untrusted-text.js";
 import { githubMode, isOfflineMode, type GithubMode } from "../env-flags.js";
 import { recordedCallHosts, withinCallBudget } from "../call-budget.js";
@@ -247,13 +248,18 @@ const ECOSYSTEM_ALIASES: Record<string, UpgradeEcosystem> = {
   golang: "Go",
 };
 
-function installedVersion(installed: InstalledDep[], name: string, eco: UpgradeEcosystem): string | null {
+function installedVersion(installed: InstalledDep[], name: string, eco: UpgradeEcosystem, root: string | null = null): string | null {
   // A requirement's floor is not an installed version (lockedRows).
   const rows = lockedRows(installed).filter((d) => d.ecosystem === eco && d.version && sameUpgradeName(d.name, name, eco));
   // A direct dependency is the one an upgrade edits; among several (or none),
   // the oldest copy, whose upgrade crosses the most releases. Was "the first
   // row", which read zod 4.3.6 for one tree and could read 4.6.5 for another.
-  const pool = rows.some((d) => d.isDirect) ? rows.filter((d) => d.isDirect) : rows;
+  const direct = rows.some((d) => d.isDirect) ? rows.filter((d) => d.isDirect) : rows;
+  // The application's own manifest first: the copy locked at the shallowest directory (the project root's
+  // poetry.lock over docs/requirements.txt; python-gitlab, H5), then the oldest.
+  const depth = (d: InstalledDep) => Math.min(...(d.sourceDirs?.length ? d.sourceDirs : [""]).map((s) => (root && s ? path.relative(root, s).split(/[\\/]/).filter(Boolean).length : 0)));
+  const shallowest = Math.min(...direct.map(depth));
+  const pool = direct.filter((d) => depth(d) === shallowest);
   const order = versionOrder(eco);
   const oldest = pool.reduce<InstalledDep | null>(
     (min, d) => (min === null || (order(d.version!, min.version!) ?? 0) < 0 ? d : min),
@@ -262,7 +268,7 @@ function installedVersion(installed: InstalledDep[], name: string, eco: UpgradeE
   return oldest?.version ?? null;
 }
 
-function chooseEcosystem(params: UpgradeImpactParams, installed: InstalledDep[]): UpgradeEcosystem | { error: string } {
+function chooseEcosystem(params: UpgradeImpactParams, installed: InstalledDep[], root: string | null = null): UpgradeEcosystem | { error: string } {
   if (params.ecosystem) {
     const eco = ECOSYSTEM_ALIASES[String(params.ecosystem).trim().toLowerCase()];
     if (!eco) return { error: `Unsupported ecosystem "${params.ecosystem}". Use "npm", "crates.io", "PyPI" or "Go".` };
@@ -279,8 +285,10 @@ function chooseEcosystem(params: UpgradeImpactParams, installed: InstalledDep[])
     // A package the project depends on under an earlier name or module path (react-query for
     // @tanstack/react-query, go-redis/redis/v7 for redis/go-redis/v9; H4) is named, never assumed.
     const earlier = UPGRADE_ECOSYSTEMS.flatMap((e) => earlierNameCandidates(installed, params.package, e).map((d) => ({ ...d, e })));
+    // A manifest that declares it while no lockfile resolves it is said, as the no-lockfile refusal says it (click; H5).
+    const declaredBy = declaredInManifests(root, params.package);
     return {
-      error: `"${params.package}" is not among this project's resolved dependencies, so its registry cannot be inferred. Pass ecosystem: "npm", "crates.io", "PyPI" or "Go" (and from_version).${earlier.length > 0 ? ` The project depends on ${earlier.map((d) => `"${d.name}" ${d.version} (${d.e})`).join(", ")}, which shares a name with ${params.package} and may be its earlier name or module path: ask about ${earlier.length === 1 ? "it" : "them"} by name, or pass ecosystem and from_version to compare from ${earlier.length === 1 ? "its" : "a"} version.` : ""}`,
+      error: `"${params.package}" is not among this project's resolved dependencies, so its registry cannot be inferred. Pass ecosystem: "npm", "crates.io", "PyPI" or "Go" (and from_version).${declaredBy.length > 0 ? ` A manifest declares it (${declaredBy.map((d) => `${d.file}: ${d.line}`).join("; ")}), but no lockfile in the project resolves it, so there is no installed version to start from.` : ""}${earlier.length > 0 ? ` The project depends on ${earlier.map((d) => `"${d.name}" ${d.version} (${d.e})`).join(", ")}, which shares a name with ${params.package} and may be its earlier name or module path: ask about ${earlier.length === 1 ? "it" : "them"} by name, or pass ecosystem and from_version to compare from ${earlier.length === 1 ? "its" : "a"} version.` : ""}`,
       ...(earlier.length > 0 ? { similar_dependencies: earlier.map((d) => ({ name: d.name, version: d.version, ecosystem: d.e })) } : {}),
     } as { error: string };
   }
@@ -392,7 +400,7 @@ export async function analyzeUpgradeImpact(
   // The same reading of a name dependency_check uses (package-name.ts): `"lodash"` is lodash (r7).
   const pkg = typeof params.package === "string" ? unquotePackageName(params.package) : "";
   if (!pkg) return { error: "`package` is required." };
-  const eco = chooseEcosystem({ ...params, package: pkg }, ctx.installed);
+  const eco = chooseEcosystem({ ...params, package: pkg }, ctx.installed, ctx.projectRoot);
   // crates.io: a workspace member's own Cargo.lock is ignored by cargo when the workspace root locks
   // it (gstreamer 0.11.0 came from one; H4), and a dependency the manifests name (`workspace = true`,
   // `gst = { package = "gstreamer" }`) is direct whatever the lockfile rows say.
@@ -431,7 +439,7 @@ export async function analyzeUpgradeImpact(
   }
   const published = index.versions.map((v) => v.version);
 
-  let from = params.from_version ? normalizeVersion(params.from_version, eco) : installedVersion(installedRows, fromName, eco);
+  let from = params.from_version ? normalizeVersion(params.from_version, eco) : installedVersion(installedRows, fromName, eco, ctx.projectRoot);
   let fromChoice: string | null = null;
   if (!from) {
     // Only a manifest names it: that requirement is not an installed version, so it is not used as one.
@@ -568,7 +576,10 @@ export async function analyzeUpgradeImpact(
       : Promise.resolve(null),
   ]);
   // A same-repository package the project itself depends on that has no release on the target's line.
-  const leftBehind = span ? await findLeftBehind({ net: ctx.net, ecosystem: eco, pkg: index.name, repository, to, installed: lockedRows(installedRows) }).catch(() => []) : [];
+  const behindAll = span ? await findLeftBehind({ net: ctx.net, ecosystem: eco, pkg: index.name, repository, to, installed: lockedRows(installedRows) }).catch(() => []) : [];
+  // Not left behind when the target itself still requires it (tracing ^0.1 under tracing-subscriber 0.3; H5).
+  const targetReqs = behindAll.length > 0 ? await targetRequirements(ctx.net, eco, index.name, to, eco === "npm" ? await npmFacts().catch(() => null) : null).catch(() => null) : null;
+  const leftBehind = behindAll.filter((l) => targetReqs !== null && !targetReqs.some((r) => sameUpgradeName(r.name, l.name, eco)));
   // PyPI: when the import name was a guess (no virtualenv metadata), the archive's own top-level
   // names decide it (ruamel.yaml is imported as `ruamel`, python-telegram-bot as `telegram`; H4).
   let yourCode = firstScan;
@@ -611,11 +622,17 @@ export async function analyzeUpgradeImpact(
   const wantsNames = span !== null || removedAt.length > 0;
   const projectNames = wantsNames ? await projectNamesUsed(ctx.projectRoot, yourCode.files) : new Set<string>();
   const shaped = shapeChangelog(range.sections, symbolsAll, format, features, {
+    pkg: index.name,
     ...(span !== null ? { calledNames: projectNames } : {}),
     majorStart: (v) => starts.some((x) => order(v, x) === 0 || order(v.replace(/^(v?\d+(?:\.\d+)*).*$/, "$1"), x) === 0),
     prerelease: (v) => isPrerelease(v, eco),
     supplemented: new Set(resolved.supplemented),
   });
+  // A section's date is the registry's publish date for that version, or none: a heading's or a
+  // release's own date contradicted the registry (cheerio rc.3; H5).
+  const publishedOn = new Map<string, string>();
+  for (const v of [...(fromIndex?.versions ?? []), ...index.versions]) if (v.published) publishedOn.set(v.version.replace(/^v/, ""), v.published.slice(0, 10));
+  for (const s of shaped.sections) s.date = publishedOn.get(s.version.replace(/^v/, "")) ?? null;
   // Route and pattern syntax the upgrade retires, found in this project's string literals.
   const literal = await flagOldSyntax(shaped.sections, yourCode.files, ctx.projectRoot);
   // The project's own string literals (routes, paths, URLs) are not identifiers of this package: they
@@ -628,7 +645,7 @@ export async function analyzeUpgradeImpact(
   const advisoriesFixedCount = advisoriesFixed ? await countFixedAdvisories(ctx.net, eco, fromIndex?.name ?? index.name, from, advisoriesFixed) : null;
 
   const guides = span ? shapeGuides(resolved.guides, { span, symbols: symbolsAll, projectNames, format, pkg: index.name }) : [];
-  const earlier = removedAt.length > 0 && changelog.sections ? deprecationsBefore(changelog.sections, from, order, symbolsAll, projectNames, range.sections.flatMap((s) => s.entries.filter((e) => removesUnnamedDeprecations(e.text)).map((e) => ({ version: s.version, text: quoteThirdParty(e.text) || e.text }))).slice(0, 3)) : null;
+  const earlier = removedAt.length > 0 && changelog.sections ? deprecationsBefore(changelog.sections, from, order, symbolsAll, projectNames, range.sections.flatMap((s) => s.entries.filter((e) => removesUnnamedDeprecations(e.text)).map((e) => ({ version: s.version, text: quoteThirdParty(e.text) || e.text }))).slice(0, 3), index.name) : null;
   const related = relatedFound ? shapeRelated(relatedFound, symbolsAll, projectNames, { source: changelog.source, url: changelog.url, file: changelog.file, entryTexts: new Set(range.sections.flatMap((s) => s.entries.map((e) => e.text))) }) : null;
 
   const copies = params.from_version ? null : installedCopies(installedRows, fromName, eco, ctx.projectRoot);
@@ -642,7 +659,7 @@ export async function analyzeUpgradeImpact(
           ? `${changelog.file} in the repository`
           : null;
   const githubProblem = typeof resolved.github_fallback?.unavailable === "string" ? resolved.github_fallback.unavailable : null;
-  return {
+  return finishAnswer({
     package: index.name,
     ecosystem: eco,
     from_version: from,
@@ -662,7 +679,7 @@ export async function analyzeUpgradeImpact(
     ...(copies
       ? {
           installed_copies: copies,
-          installed_copies_note: `This project has ${copies.length} versions of ${index.name}; from_version is the ${copies.some((c) => c.direct) ? "oldest direct dependency" : "oldest copy (none is a direct dependency)"}. Pass from_version for another copy.`,
+          installed_copies_note: `This project has ${copies.length} versions of ${index.name}; from_version is the ${copies.some((c) => c.direct) ? "direct dependency" : "copy (none is marked direct)"} locked nearest the project root, the oldest there (${from}). Pass from_version for another copy.`,
         }
       : {}),
     ...(declared.length > 0
@@ -723,7 +740,8 @@ export async function analyzeUpgradeImpact(
     deprecations_count: counted ? shaped.deprecations : null,
     // Only entries that cite an advisory id: an entry classified "security" from its wording alone
     // counted documentation changes (MUI 4, fiber 6; fix round a1201, H3).
-    security_fixes_count: counted ? range.sections.reduce((n, s) => n + s.entries.filter((e) => e.kind === "security" && ADVISORY_ID.test(e.text)).length, 0) : null,
+    // The entries of that kind, all of them (pre-cap): a count other than the list's is a contradiction (echo 9 vs 18; H5).
+    security_fixes_count: counted ? shaped.security : null,
     ...(counted && !range.coversRange
       ? { counts_note: "The changelog does not cover every release in this range; the counts are lower bounds." }
       : {}),
@@ -763,6 +781,8 @@ export async function analyzeUpgradeImpact(
       majorLines: countMajorLines(publishedInRange.map((v) => v.version), semverish(from, eco)),
       rawDocuments: (resolved.rawDocuments ?? []).map((d) => `${d.path} (${d.source})`),
       breaking: shaped.breaking,
+      breakingShown: shaped.sections.reduce((n, s) => n + s.entries.filter((e) => e.kind === "breaking").length, 0),
+      introducedAdvisories: advFrom && advTo ? advTo.filter((id) => !advFrom.includes(id)) : [],
       touching: shaped.touching,
       touchingSymbols: shaped.touchingSymbols,
       changelog: !changelog.found ? "missing" : !counted ? "no_entries" : range.coversRange ? "complete" : "partial",
@@ -775,17 +795,14 @@ export async function analyzeUpgradeImpact(
         const touching = g.sections.filter((x) => x.touches_your_code).length;
         return `${g.path} (${g.source === "archive" ? "package archive" : "repository"}${g.kind === "general" ? ", general upgrade advice, not about these versions" : ""}${touching > 0 ? `, ${touching} section${touching === 1 ? "" : "s"} name${touching === 1 ? "s" : ""} what your code uses` : ""})`;
       }),
-      related: [...(fromChoice ? [`from_version ${from} is the oldest copy older than ${to} (another copy is already at or past it): see from_version_note`] : []), ...(go?.choiceNote ? [`the from-version is the copy the code imports (${fromName}); ${pkg} ${go.otherModules?.filter((o) => o.module === pkg).map((o) => `${o.version} is only ${o.requirement === "indirect" ? "an indirect requirement" : "a requirement"} of ${o.go_mod}`).join(", ")}: see module_path_change.which_module`] : []), ...(resolved.pointsElsewhere ? [resolved.pointsElsewhere] : []), ...(leftBehind.length > 0 ? [`${leftBehind.map((l) => l.name).join(", ")} (same repository, a direct dependency) ${leftBehind.length === 1 ? "has" : "have"} no version on the ${lineLabel(to)} line in the registry: see same_repository_left_behind`] : []), ...(earlier ? [`${earlier.entries.length} deprecation${earlier.entries.length === 1 ? "" : "s"} announced before ${from} name${earlier.entries.length === 1 ? "s" : ""} code your code imports from ${index.name}, and a later entry says deprecated code was removed: see deprecations_removed`] : []), ...(related?.clauses ?? [])],
+      related: [...(copies && copies.length > 1 && !fromChoice ? [`${copies.length} versions are installed; from_version ${from} is the copy locked nearest the project root (see installed_copies)`] : []), ...(fromChoice ? [`from_version ${from} is the oldest copy older than ${to} (another copy is already at or past it): see from_version_note`] : []), ...(go?.choiceNote ? [`the from-version is the copy the code imports (${fromName}); ${pkg} ${go.otherModules?.filter((o) => o.module === pkg).map((o) => `${o.version} is only ${o.requirement === "indirect" ? "an indirect requirement" : "a requirement"} of ${o.go_mod}`).join(", ")}: see module_path_change.which_module`] : []), ...(resolved.pointsElsewhere ? [resolved.pointsElsewhere] : []), ...(leftBehind.length > 0 ? [`${leftBehind.map((l) => l.name).join(", ")} (same repository, a direct dependency) ${leftBehind.length === 1 ? "has" : "have"} no version on the ${lineLabel(to)} line in the registry: see same_repository_left_behind`] : []), ...(earlier ? [`${earlier.entries.length} deprecation${earlier.entries.length === 1 ? "" : "s"} announced before ${from} name${earlier.entries.length === 1 ? "s" : ""} code your code imports from ${index.name}, and a later entry says deprecated code was removed: see deprecations_removed`] : []), ...(related?.clauses ?? [])],
       githubProblem,
       advisoriesFixed: advisoriesFixedCount,
       pathChange: pathChange ? { from: fromName, to: targetName, files: yourCode.total_files } : null,
       held: heldNote,
     })}${featureNote ? ` ${featureNote}` : ""}`,
-  };
+  });
 }
-
-/** An advisory id in an entry: the only basis for counting it as a security fix. */
-const ADVISORY_ID = /\b(?:GHSA(?:-[23456789cfghjmpqrvwx]{4}){3}|CVE-\d{4}-\d{4,}|RUSTSEC-\d{4}-\d{4}|PYSEC-\d{4}-\d+|GO-\d{4}-\d{4})\b/i;
 
 /** A version's release line as people write it: 8.2.1 -> "8.x", 0.7.6 -> "0.7.x". */
 function lineLabel(v: string): string {
@@ -828,6 +845,7 @@ function deprecationsBefore(
   symbols: string[],
   names: ReadonlySet<string>,
   removal: Array<{ version: string; text: string }>,
+  pkgName?: string,
 ): { note: string; entries: Array<{ version: string; text: string; under?: string; matched: string[] }> } | null {
   const fromMajor = Number(/^v?(\d+)/.exec(from)?.[1] ?? NaN);
   const out: Array<{ version: string; text: string; under?: string; matched: string[] }> = [];
@@ -840,7 +858,7 @@ function deprecationsBefore(
       const text = [e.text, ...(e.details ?? [])].join(" ");
       // The entry itself announces a deprecation (not a refactor that mentions one in passing, not an earlier removal).
       if (!/deprecat/i.test(e.text) || removesUnnamedDeprecations(e.text) || (/\bremov/i.test(e.text) && !/\b(?:will|to)\s+be\s+removed\b/i.test(e.text))) continue;
-      const matched = [...new Set([...matchSymbols(text, symbols), ...codeNames("", text).filter((n) => names.has(n) && distinctiveName(n)), ...memberShapedNames(text, new Set(symbols)).filter((n) => names.has(n))])];
+      const matched = [...new Set([...relevantSymbols(text, symbols, pkgName), ...codeNames("", text).filter((n) => names.has(n) && distinctiveName(n)), ...memberShapedNames(text, new Set(symbols)).filter((n) => names.has(n))])];
       if (matched.length === 0) continue;
       out.push({ version: s.version, text: e.text, ...(e.under ? { under: e.under } : {}), matched: matched.slice(0, 6) });
       if (out.length >= 12) break;
@@ -868,7 +886,7 @@ function compactSections(sections: ReportSection[], format: ResponseFormat): Rec
   const left = (s: ReportSection) => {
     const flagged = s.omitted_flagged ?? 0;
     const plain = s.omitted_changes ?? 0;
-    if (flagged + plain === 0) return `${s.version}: no entries`;
+    if (flagged + plain === 0) return s.same_entries_as?.length ? `${s.version}: same entries as ${s.same_entries_as.join(", ")} (shown there)` : s.raw_text ? `${s.version}: notes kept raw` : `${s.version}: no entries`;
     return `${s.version}: ${[flagged > 0 ? `${flagged} flagged` : null, plain > 0 ? `${plain} plain` : null].filter(Boolean).join(", ")} left out`;
   };
   return {

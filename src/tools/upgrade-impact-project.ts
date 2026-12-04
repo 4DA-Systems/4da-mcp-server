@@ -102,3 +102,41 @@ export function earlierNameCandidates(installed: InstalledDep[], asked: string, 
   }
   return [...out].map(([name, version]) => ({ name, version }));
 }
+
+const MANIFEST_FILES = /^(?:package\.json|pyproject\.toml|setup\.py|setup\.cfg|requirements[\w.-]*\.txt|Pipfile|Cargo\.toml|go\.mod)$/i;
+
+/**
+ * Manifest lines that declare `name` in the project root and its first-level folders, for a refusal
+ * that must say a manifest declares the package when no lockfile resolves it (click; H5). Lines are
+ * the project's own text, trimmed; at most 4.
+ */
+export function declaredInManifests(root: string | null, name: string): Array<{ file: string; line: string }> {
+  if (!root) return [];
+  const esc = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/[-_.]/g, "[-_.]");
+  const re = new RegExp(`(?:^|["'\\s,\\[(=])${esc}(?=\\s*(?:[<>=!~^;,"'\\]\\s]|$))`, "i");
+  const out: Array<{ file: string; line: string }> = [];
+  const dirs = [root];
+  try {
+    for (const d of fs.readdirSync(root, { withFileTypes: true })) if (d.isDirectory() && !d.name.startsWith(".") && d.name !== "node_modules") dirs.push(path.join(root, d.name));
+  } catch {
+    return [];
+  }
+  for (const dir of dirs.slice(0, 40)) {
+    let names: string[] = [];
+    try {
+      names = fs.readdirSync(dir).filter((f) => MANIFEST_FILES.test(f));
+    } catch {
+      continue;
+    }
+    for (const f of names) {
+      for (const l of read(path.join(dir, f)).split(/\r?\n/)) {
+        if (l.length < 300 && re.test(l)) {
+          out.push({ file: path.relative(root, path.join(dir, f)).replace(/\\/g, "/"), line: l.trim().slice(0, 120) });
+          break;
+        }
+      }
+      if (out.length >= 4) return out;
+    }
+  }
+  return out;
+}

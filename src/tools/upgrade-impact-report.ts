@@ -48,6 +48,8 @@ export interface ReportSection {
   entries: ReportEntry[];
   /** The release's notes as written, when they could not be split into entries. */
   raw_text?: string;
+  /** Every entry of this release repeats one of these releases' (the notes were folded as duplicates). */
+  same_entries_as?: string[];
   /** How many plain `change` entries of this release were left out (the concise per-release trim, and the answer's entry cap). */
   omitted_changes?: number;
   /** How many breaking, security or deprecation entries of this release the answer's entry cap left out. */
@@ -72,6 +74,24 @@ export interface ShapeOptions {
    * imported symbol does. Only code-formatted names count, so a prose word never matches.
    */
   calledNames?: ReadonlySet<string>;
+  /** The package, whose own name is never a match (relevantSymbols). */
+  pkg?: string;
+}
+
+/**
+ * The imported symbols an entry names as this package's API (round 6, the strict rule): matchSymbols'
+ * code-shaped matches, less (a) the package's own name or a segment of its import path (`@turf/turf`
+ * matched "turf"), and (b) a name that only occurs inside a longer token joined by `-` or `/`
+ * (`WebSocket` inside `Sec-WebSocket-Protocol`; H5).
+ */
+export function relevantSymbols(text: string, symbols: string[], pkg?: string): string[] {
+  const own = new Set((pkg ?? "").toLowerCase().replace(/^@/, "").split(/[/:.-]+/).filter(Boolean));
+  if (pkg) own.add(pkg.toLowerCase());
+  return matchSymbols(text, symbols).filter((s) => {
+    if (own.has(s.toLowerCase())) return false;
+    const e = s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(String.raw`(?<![\w$-])${e}(?![\w$-])`).test(text);
+  });
 }
 
 /** A member name specific enough to identify a call: it has an underscore or an inner capital, or is long. */
@@ -124,6 +144,8 @@ const CONCISE_ENTRY_CAP = 150;
 const CONCISE_TEXT_CAP = 7_000;
 const entryChars = (e: ReportEntry): number => e.text.length + (e.details ?? []).reduce((n, d) => n + d.length, 0);
 const KIND_ORDER: Record<EntryKind, number> = { breaking: 0, security: 1, deprecation: 2, change: 3 };
+/** Contributor thanks and first-contribution lines (H5: "Thanks to new contributor" was counted as a deprecation). */
+const THANKS = /^\W*(?:thanks?\b|thank you\b|new contributors?\b|.*\bmade their first contribution\b|kudos\b|shout-?out\b)/i;
 /**
  * What the entry cap keeps first: an entry that names something this project uses, then breaking,
  * security and deprecation entries, then plain changes. The cap used to fill release by release,
@@ -131,7 +153,10 @@ const KIND_ORDER: Record<EntryKind, number> = { breaking: 0, security: 1, deprec
  * the breaking list, that came back empty (pgx v4 -> v5.10.0: "28 entries flagged breaking
  * (2 touch your code)" in the summary, 2 of them and neither touching entry in the answer).
  */
-const capRank = (e: ReportEntry): number => (e.touches_your_code ? 0 : 1 + KIND_ORDER[e.kind]);
+// A line that points to a migration document is kept before plain entries (click, echo, python-gitlab
+// lost theirs to low-value entries; H5).
+const MIGRATION_POINTER = /\b(?:migration|upgrad(?:e|ing))\s+(?:guide|notes?|docs?|document)|\bsee\b.{0,60}\b(?:migrat|upgrad)/i;
+const capRank = (e: ReportEntry): number => (e.touches_your_code ? 0 : MIGRATION_POINTER.test(e.text) ? 1 : 2 + KIND_ORDER[e.kind]);
 
 /** Flag, order and trim changelog sections. Counts always cover every entry, trimmed or not. */
 export function shapeChangelog(
@@ -165,14 +190,25 @@ export function shapeChangelog(
       .replace(/[^a-z0-9]+/g, " ")
       .trim();
 
+  // Where each entry was first seen, so a release whose entries all repeat another's says so (nom 8.0.0
+  // was listed as "no entries" while shown elsewhere with 28; H5).
+  const firstIn = new Map<string, string>();
   for (const section of sections) {
+    const dupOf = new Set<string>();
     const unique = section.entries.filter((e) => {
+      // Thanks and new-contributor lines are not changes: dropped before any real entry, never counted (H5).
+      if (THANKS.test(e.text) || (e.under && THANKS.test(e.under))) return false;
       const k = key(e.text);
       if (!k || seen.has(k)) {
-        if (k) out.duplicates = (out.duplicates ?? 0) + 1;
+        if (k) {
+          out.duplicates = (out.duplicates ?? 0) + 1;
+          const other = firstIn.get(k);
+          if (other && other !== section.version) dupOf.add(other);
+        }
         return !k;
       }
       seen.add(k);
+      firstIn.set(k, section.version);
       return true;
     });
     const entries: ReportEntry[] = unique.map((e) => {
@@ -188,7 +224,7 @@ export function shapeChangelog(
         // Only a distinctive name: `is_ajax`, `getServerSideProps`, `ugettext_lazy`; a bare common word
         // (toml's `Spanned::start`, against a project calling some other `.start()`) says nothing.
         const called = opts.calledNames ? codeFormattedNames(text).filter((n) => opts.calledNames!.has(n) && distinctiveName(n)) : [];
-        const matched = [...new Set([...matchSymbols(text, symbols), ...called])];
+        const matched = [...new Set([...relevantSymbols(text, symbols, opts.pkg), ...called])];
         const matchedFeatures = matchFeatures(text, features);
         if (matched.length > 0) entry.matched_symbols = matched;
         if (matchedFeatures.length > 0) entry.matched_features = matchedFeatures;
@@ -218,6 +254,7 @@ export function shapeChangelog(
       version: section.version,
       date: section.date,
       entries: [],
+      ...(unique.length === 0 && dupOf.size > 0 ? { same_entries_as: [...dupOf].slice(0, 3) } : {}),
       ...(section.raw_text ? { raw_text: section.raw_text } : {}),
       ...(opts.prerelease?.(section.version) ? { prerelease: true as const } : {}),
       ...(opts.supplemented?.has(section.version) ? { from_source: "github-releases" as const } : {}),
@@ -260,7 +297,7 @@ export function shapeChangelog(
     let chars = 0;
     const isStart = (s: { shaped: ReportSection }) => Boolean(opts.majorStart?.(s.shaped.version));
     const capOrder = [...staged].sort((a, b) => Number(isStart(b)) - Number(isStart(a)));
-    for (let rank = 0; rank <= 1 + KIND_ORDER.change && chosen.size < cap && chars < textCap; rank++) {
+    for (let rank = 0; rank <= 2 + KIND_ORDER.change && chosen.size < cap && chars < textCap; rank++) {
       for (const s of capOrder) {
         for (const e of s.kept) {
           if (chosen.size >= cap || chars >= textCap) break;
@@ -379,6 +416,10 @@ export interface SummaryInput {
    * own version list. uuid 3.4.0 -> 8.3.2 crosses 2 (7 and 8: there is no 4, 5 or 6), not 5.
    */
   majorLines?: number;
+  /** Breaking entries shown after the caps (the count is of all of them). */
+  breakingShown?: number;
+  /** Advisories the target has that the installed version does not. */
+  introducedAdvisories?: string[];
   /** Documents returned raw because they could not be split by version ("Changes (package archive)"). */
   rawDocuments?: string[];
   from: string;
@@ -452,7 +493,7 @@ export function summarize(input: SummaryInput): string {
     const flagged =
       input.breaking === 0 && majors > 0
         ? `this tool's reading flagged no entry as breaking${atLeast ? " in the releases read" : ""}`
-        : `this tool's reading flagged ${atLeast}${input.breaking} entr${input.breaking === 1 ? "y" : "ies"} as breaking (read the notes: the flags are not the size of the change)`;
+        : `this tool's reading flagged ${atLeast}${input.breaking} entr${input.breaking === 1 ? "y" : "ies"} as breaking${input.breakingShown !== undefined && input.breakingShown < input.breaking ? `, ${input.breakingShown} shown` : ""} (read the notes: the flags are not the size of the change)`;
     if (input.touching > 0) {
       const names = input.touchingSymbols.slice(0, 5).join(", ");
       const verb = input.breaking === 1 ? "it touches" : `${input.touching} touch`;
@@ -473,5 +514,7 @@ export function summarize(input: SummaryInput): string {
     ? `, module path changes to ${input.pathChange.to} (${input.pathChange.files} ${input.pathChange.files === 1 ? "file imports" : "files import"} ${input.pathChange.from})`
     : "";
   const held = input.held ? (input.held.startsWith("NOT CHECKED") ? `; ${input.held}` : `; but ${input.held}`) : "";
-  return `${input.pkg} ${input.fromLabel ?? input.from} -> ${input.toLabel ?? input.to}: ${parts.join(", ")}${path}, ${breaking}, ${advisories}${held}${related}.`;
+  // A target that brings an advisory the installed version does not have is said here, not only in a list (ws, kin-openapi; H5).
+  const introduced = input.introducedAdvisories && input.introducedAdvisories.length > 0 ? `; the target has ${input.introducedAdvisories.length} ${input.introducedAdvisories.length === 1 ? "advisory" : "advisories"} the installed version does not (${input.introducedAdvisories.slice(0, 4).join(", ")}${input.introducedAdvisories.length > 4 ? ", ..." : ""})` : "";
+  return `${input.pkg} ${input.fromLabel ?? input.from} -> ${input.toLabel ?? input.to}: ${parts.join(", ")}${path}, ${breaking}, ${advisories}${introduced}${held}${related}.`;
 }

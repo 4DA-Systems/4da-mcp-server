@@ -52,8 +52,8 @@ describe("versions come from the registry's list", () => {
   it("uuid 3.4.0 -> 8.3.2 crosses 7 and 8 (no 4, 5 or 6 was published)", () => {
     expect(crossedMajorStarts(parseSpan("3.4.0", "8.3.2")!, "8.3.2", ["7.0.0-beta.0", "7.0.0", "7.0.3", "8.0.0", "8.3.2"])).toEqual(["7.0.0", "8.0.0"]);
   });
-  it("a line published only as pre-releases names its X.0.0 (their notes stand in for it), never a line with none", () => {
-    expect(crossedMajorStarts(parseSpan("7.3.11", "9.4.0")!, "9.4.0", ["9.0.0-alpha.1", "9.0.0-beta.0", "9.1.0", "9.4.0"])).toEqual(["9.0.0"]);
+  it("a line published only as pre-releases is named by its first pre-release, never by an unpublished X.0.0", () => {
+    expect(crossedMajorStarts(parseSpan("7.3.11", "9.4.0")!, "9.4.0", ["9.0.0-alpha.1", "9.0.0-beta.0", "9.1.0", "9.4.0"])).toEqual(["9.0.0-alpha.1"]);
   });
 });
 
@@ -68,7 +68,8 @@ describe("relevance needs code that is this package's", () => {
   it("prop and variable words do not count; a member or call written as code does", () => {
     expect(["props", "title", "content", "secondary", "start", "decode"].map(distinctiveName)).toEqual([false, false, false, false, false, false]);
     expect(["is_ajax", "getServerSideProps", "Connect"].map(distinctiveName)).toEqual([true, true, true]);
-    expect(memberShapedNames("drops `.errors`; use `jwt.decode()`; the `title` prop; `Spanned::start`", new Set())).toEqual(["errors", "decode"]);
+    // Round 6: a call or member read counts only when distinctive or called on a name imported from the package.
+    expect(memberShapedNames("drops `.errors`; use `jwt.decode()`; the `title` prop; `Spanned::start`; `db.session.commit()`", new Set(["jwt"]))).toEqual(["decode"]);
     expect(memberShapedNames("`Spanned::start`", new Set(["Spanned"]))).toEqual(["start"]);
   });
 

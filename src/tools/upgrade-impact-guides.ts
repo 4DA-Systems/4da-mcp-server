@@ -12,7 +12,7 @@ import { classifyEntry } from "../live/changelog-classify.js";
 import { guideOrder, guideRank, lineRelation, parseGuideSections, textRelation, versionLines, type DocSection, type UpgradeSpan } from "../live/upgrade-guides.js";
 import { sanitizeThirdParty } from "../untrusted-text.js";
 import { matchSymbols } from "./upgrade-impact-callsites.js";
-import { distinctiveName } from "./upgrade-impact-report.js";
+import { distinctiveName, relevantSymbols } from "./upgrade-impact-report.js";
 
 export interface GuideDoc {
   origin: "archive" | "repository";
@@ -59,6 +59,7 @@ export interface ShapedGuide {
   kind_note?: string;
   headings: string[];
   headings_total: number;
+  headings_note?: string;
   sections: GuideSectionOut[];
   sections_total: number;
   sections_left_out: number;
@@ -98,7 +99,12 @@ export function memberShapedNames(text: string, imported: ReadonlySet<string> = 
     const lead = /^\.([A-Za-z_]\w{2,40})$/.exec(span);
     // `Type.member` counts when the type is one the project imports from this package, or the member is distinctive.
     const qual = /^([A-Za-z_][\w]*)(?:\.|::)([A-Za-z_]\w{2,40})$/.exec(span);
-    const name = call?.[1] ?? lead?.[1] ?? (qual && (imported.has(qual[1]) || distinctiveName(qual[2])) ? qual[2] : undefined);
+    // A call or a member read counts when the name is distinctive or its qualifier is a type the project
+    // imports from this package: `db.session.commit()` is a generic method on another object (H5).
+    const callQual = /^(?:([A-Za-z_][\w]*)(?:\.|::))+[A-Za-z_]\w*\(\s*\)$/.exec(span)?.[1];
+    const callName = call?.[1] && (distinctiveName(call[1]) || (callQual !== undefined && imported.has(callQual))) ? call[1] : undefined;
+    const leadName = lead?.[1] && distinctiveName(lead[1]) ? lead[1] : undefined;
+    const name = callName ?? leadName ?? (qual && (imported.has(qual[1]) || distinctiveName(qual[2])) ? qual[2] : undefined);
     if (name && !COMMON_NAMES.has(name.toLowerCase())) out.add(name);
   }
   return [...out];
@@ -193,6 +199,10 @@ const UPGRADE_WORDS = /upgrad|what'?s[-_ ]?new|whatsnew|breaking[-_ ]?changes?|r
  * `ref/migration-operations.txt` are database migrations): null, never offered as an upgrade guide.
  */
 export function guideKind(path: string, sections: DocSection[], rank: 1 | 2 | 3, span: UpgradeSpan, pkg?: string): "versions" | "general" | null {
+  // A maintainers' checklist or release process is not a guide for users upgrading (rusqlite; H5).
+  if (/release[-_ ]?(?:checklist|process)|maintainer|contributing|developer[-_ ]guide/i.test(path) || /release (?:checklist|process)|for maintainers/i.test(sections.find((s) => s.heading)?.heading ?? "")) return null;
+  // A path naming only the installed major (`upgrading/v7.md`) is a guide here only when a heading names the major arrived at (click's 7.0 guide for 7 -> 8; H5).
+  if (rank === 2) return sections.some((s) => s.heading && textRelation(s.heading, span) === "crossed") ? "versions" : null;
   if (rank < 3) return "versions";
   // The package's own name and a major ("PyMongo 4 Migration Guide", `migrate-to-pymongo4.rst`).
   const word = (pkg ?? "").split("/").filter((s) => !/^v\d+$/.test(s)).pop()?.toLowerCase().replace(/[^a-z0-9]+/g, "[-_ ]?") ?? "";
@@ -206,7 +216,9 @@ export function guideKind(path: string, sections: DocSection[], rank: 1 | 2 | 3,
   const top = sections.reduce((n, s) => (s.heading && s.level < n ? s.level : n), 99);
   const title = sections.find((s) => s.heading && s.level === top)?.heading ?? "";
   // A title or any heading naming a crossed version ("Migrating to Vitest 4.0") makes it a guide to these versions.
-  if (sections.some((s) => s.heading && textRelation(s.heading, span) === "crossed") || textRelation(title, span) === "from") return "versions";
+  if (sections.some((s) => s.heading && textRelation(s.heading, span) === "crossed")) return "versions";
+  // A title naming only the installed major ("Upgrading to 7.0" on 7 -> 8) is not about the move made here.
+  if (textRelation(title, span) === "from" || textRelation(title, span) === "other") return null;
   const stem = (path.split("/").pop() ?? path).replace(/\.\w+$/, "");
   const dirs = path.split("/").slice(0, -1);
   // A root (or docs/) MIGRATION.md / UPGRADING.md is the project's upgrade notes; `topics/migrations.txt` is a feature.
@@ -222,7 +234,8 @@ export function shapeGuides(docs: GuideDoc[], ctx: GuideContext): ShapedGuide[] 
     .map((doc) => ({ doc, rank: guideRank(doc.path, ctx.span) }))
     .filter((d): d is { doc: GuideDoc; rank: 1 | 2 | 3 } => d.rank !== null)
     .map((d) => ({ ...d, key: guideOrder(d.doc.path, ctx.span) }))
-    .map((d) => ({ ...d, kind: guideKind(d.doc.path, parseGuideSections(d.doc.path, d.doc.text), d.rank, ctx.span, ctx.pkg) }))
+    // A section a release note points to (notes-pointer.ts) is the guide upstream named: it qualifies.
+    .map((d) => ({ ...d, kind: d.doc.pointed ? ("versions" as const) : guideKind(d.doc.path, parseGuideSections(d.doc.path, d.doc.text), d.rank, ctx.span, ctx.pkg) }))
     .filter((d) => d.kind !== null)
     // A guide to the crossed majors (its path names one, or its headings do: sentry's MIGRATION.md
     // "Upgrading from 7.x to 8.x") comes first; when there is one, guides about other moves and
@@ -266,7 +279,7 @@ function shapeOne(doc: GuideDoc, rank: 1 | 2 | 3, ctx: GuideContext, charBudget:
     if (scope !== "other") kept.push(s);
   }
   if (kept.length === 0) return null;
-  const kind = guideKind(doc.path, all, rank, ctx.span, ctx.pkg);
+  const kind = doc.pointed ? ("versions" as const) : guideKind(doc.path, all, rank, ctx.span, ctx.pkg);
   if (!kind) return null;
   const bodies = kept.filter((s) => s.prose.length > 0);
   // A document that covers several versions ("Migrating to Vitest 4.0", "Migrating to Vitest 3.0"):
@@ -277,7 +290,7 @@ function shapeOne(doc: GuideDoc, rank: 1 | 2 | 3, ctx: GuideContext, charBudget:
   const spread = new Map<string, number>();
   const matchedOf = bodies.map((s) => {
     const text = `${s.heading}\n${s.prose}`;
-    const symbols = matchSymbols(text, ctx.symbols);
+    const symbols = relevantSymbols(text, ctx.symbols, ctx.pkg);
     // A called member counts only when written as code and distinctive: MUI's guide matched `props`, `title`, `content` (H3).
     const names = [...new Set([...codeNames(s.heading, s.prose).filter((n) => ctx.projectNames.has(n) && distinctiveName(n)), ...memberShapedNames(`${s.heading}\n${s.prose}`, new Set(ctx.symbols)).filter((n) => ctx.projectNames.has(n))])];
     const m = [...new Set([...symbols, ...names])];
@@ -327,7 +340,10 @@ function shapeOne(doc: GuideDoc, rank: 1 | 2 | 3, ctx: GuideContext, charBudget:
     ...(s.touches ? { touches_your_code: true as const, matched: s.matched.slice(0, 8) } : {}),
   }));
   const headings = kept.filter((s) => s.heading).map((s) => sanitizeThirdParty(`${"#".repeat(Math.max(1, s.level))} ${s.heading}`, HEADING_MAX));
-  const left = bodies.length - chosen.length;
+  // The file's own counts, not the in-scope part's (click: "headings_total 1" for a file with more; H5).
+  const allBodies = all.filter((s) => s.prose.length > 0).length;
+  const allHeadings = all.filter((s) => s.heading).length;
+  const left = allBodies - chosen.length;
   const named = versionLines(doc.path).find((l) => lineRelation(l, ctx.span) !== "other");
   return {
     source: doc.origin,
@@ -339,9 +355,10 @@ function shapeOne(doc: GuideDoc, rank: 1 | 2 | 3, ctx: GuideContext, charBudget:
     kind,
     ...(kind === "general" ? { kind_note: "general upgrade advice from the project, not a guide to the versions this upgrade crosses" } : {}),
     headings: headings.slice(0, limit.headings),
-    headings_total: headings.length,
+    headings_total: allHeadings,
+    ...(headings.length < allHeadings ? { headings_note: `${headings.length} of the ${allHeadings} headings are about the versions this upgrade crosses; only those are listed` } : {}),
     sections,
-    sections_total: bodies.length,
+    sections_total: allBodies,
     sections_left_out: left,
     ...(left > 0
       ? {

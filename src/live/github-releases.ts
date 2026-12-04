@@ -388,10 +388,17 @@ export async function getGithubChangelog(s: GithubSession, input: GithubFallback
       for (const r of unmapped) {
         const t = releaseTime(r);
         if (!Number.isFinite(t)) continue;
+        // The line of the version(s) published within two days, read as that line's FIRST release (three.js
+        // r130 is 0.130.0, not its last patch; H5); two lines within the window is no match.
         const near = input.registryDates.filter(([, d]) => d && Math.abs(Date.parse(d) - t) <= 2 * 86_400_000);
-        if (near.length !== 1) continue;
-        mapped.push({ ...r, tag_name: near[0][0] });
-        byDate.push(`${r.tag_name} as ${near[0][0]}`);
+        const lineOf = (v: string) => /^v?(\d+)\.(\d+)/.exec(v)?.slice(1, 3).join(".") ?? v;
+        const lines = [...new Set(near.map(([v]) => (/^v?0\./.test(v) ? lineOf(v) : v.split(".")[0])))];
+        if (lines.length !== 1) continue;
+        const first = input.registryDates
+          .filter(([v]) => (/^v?0\./.test(v) ? lineOf(v) : v.split(".")[0]) === lines[0])
+          .sort((a, b) => input.order(a[0], b[0]) ?? 0)[0][0];
+        mapped.push({ ...r, tag_name: first });
+        byDate.push(`${r.tag_name} as ${first}`);
       }
       if (mapped.length > 0) {
         all = mapped;

@@ -23,7 +23,8 @@ import { isChangelogName } from "./changelog.js";
 
 const DOC_EXT = /\.(?:md|mdx|markdown|rst|txt|adoc)$/i;
 // `whats_new.md` (fiber) as well as `whats-new.md`: the underscore form was never read (H3).
-const GUIDE_WORD = /(?:migrat|upgrad|whats[-_]?new|what-s-new|breaking[-_ ]?changes?)/i;
+// `API_CHANGES_V5.md` (echo; H5) as well.
+const GUIDE_WORD = /(?:migrat|upgrad|whats[-_]?new|what-s-new|breaking[-_ ]?changes?|api[-_ ]?changes)/i;
 /** Directories whose files are not the project's own guide: tests, fixtures, vendored code, translations. */
 const SKIP_SEGMENT = /^(?:node_modules|tests?|__tests__|fixtures?|vendor|third[-_]party|\.github|benchmarks?|i18n|locales?|translations?|site-packages)$/i;
 const LOCALE = /^(?:zh|ja|ko|fr|de|es|pt|ru|it|tr|pl|uk|vi|id|cn|tw|zh-cn|zh-tw|zh-hans|zh-hant|pt-br|es-es|fr-fr|ja-jp|ko-kr|ru-ru|de-de)$/i;
@@ -162,6 +163,8 @@ export interface DocSection {
 }
 
 const FENCE = /^\s*(```|~~~)/;
+/** Prose length past which a section's code lines are no longer added. */
+const CODE_KEEP = 6000;
 const RST_ADORN = /^([=\-~^"'`#*+:._])\1{2,}\s*$/;
 
 /** Markdown/MDX inline markup to plain text: links to their text, tags and anchors dropped. */
@@ -212,7 +215,11 @@ export function parseMarkdownSections(text: string): DocSection[] {
       fence = fence === null ? f[1] : fence === f[1] ? null : fence;
       continue;
     }
-    if (fence) continue;
+    if (fence) {
+      // Code is kept, indented as code, so a guide's before/after lines reach the answer (H5).
+      if (line.trim() !== "" && current.prose.length < CODE_KEEP) current.prose += `    ${line.trim()}\n`;
+      continue;
+    }
     if (/^\s*(?:import|export)\s.+(?:from\s|=)/.test(line)) continue;
     const atx = /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(line.slice(0, 2000));
     const next = lines[i + 1];
@@ -246,7 +253,11 @@ export function parseRstSections(text: string): DocSection[] {
     const line = lines[i];
     const indent = line.length - line.trimStart().length;
     if (skipIndent !== null) {
-      if (line.trim() === "" || indent > skipIndent) continue;
+      // Code is kept (indented as code): prompt_toolkit's two forced lines were in a code block (H5).
+      if (line.trim() === "" || indent > skipIndent) {
+        if (line.trim() !== "" && current.prose.length < CODE_KEEP) current.prose += `    ${line.trim()}\n`;
+        continue;
+      }
       skipIndent = null;
     }
     const over = RST_ADORN.exec(line);

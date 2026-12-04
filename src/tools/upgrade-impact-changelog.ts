@@ -100,22 +100,30 @@ export interface ChangelogRequest {
   span: UpgradeSpan | null;
 }
 
-function rangeOf(result: ChangelogResult & { pagesCapped?: boolean }, req: ChangelogRequest) {
+type RangeView = { sections: ChangelogSection[]; coversRange: boolean; inRange?: number; of?: number };
+
+function rangeOf(result: ChangelogResult & { pagesCapped?: boolean }, req: ChangelogRequest): RangeView {
   if (!result.found || !result.sections) return { sections: [], coversRange: false };
   const r = selectRange(result.sections, req.from, req.to, req.firstInRange, req.order);
-  // Releases read by tag past the page cap are some of the range, never all of it (openai: 6 of 16).
-  return result.pagesCapped ? { ...r, coversRange: false } : r;
+  // Only the sections strictly inside (from, to] are the range's (nom said "covers the range (2 releases)" for 1; H5).
+  const inside = r.sections.filter((s) => (req.order(s.version, req.from) ?? 1) > 0 && (req.order(s.version, req.to) ?? 1) <= 0);
+  // "Covers the range" means a section for every release in versions_between, by the registry's list
+  // (http-proxy-middleware said it for 1 of 7; H5). Releases read by tag past the page cap never cover it.
+  const listed = req.rangeVersions ?? [];
+  const every = listed.length === 0 || listed.every((v) => inside.some((s) => req.order(s.version, v) === 0));
+  return { sections: r.sections, coversRange: r.coversRange && every && !result.pagesCapped, inRange: inside.length, of: listed.length };
 }
 
 function statusOf(result: ChangelogResult, range: { sections: ChangelogSection[]; coversRange: boolean }): SourceRecord["status"] {
   return !result.found ? (/not read past page/i.test(result.reason ?? "") ? "cut" : /could not be read|could not be reached|rate limit|ran out/i.test(result.reason ?? "") ? "unread" : "none") : range.coversRange ? "covers" : range.sections.length > 0 ? "part" : "none";
 }
 
-function describe(result: ChangelogResult, range: { sections: ChangelogSection[]; coversRange: boolean }): string {
+function describe(result: ChangelogResult, range: { sections: ChangelogSection[]; coversRange: boolean; inRange?: number; of?: number }): string {
   if (!result.found) return result.reason ?? "no changelog";
-  if (range.coversRange) return `${result.file ?? "changelog"}: covers the range (${range.sections.length} release${range.sections.length === 1 ? "" : "s"})`;
-  if (range.sections.length === 0) return `${result.file ?? "changelog"}: no section for these releases`;
-  return `${result.file ?? "changelog"}: covers ${range.sections.length} of the releases in the range, not all`;
+  const n = range.inRange ?? range.sections.length;
+  if (range.coversRange) return `${result.file ?? "changelog"}: covers the range (${n} release${n === 1 ? "" : "s"})`;
+  if (n === 0) return `${result.file ?? "changelog"}: no section for these releases`;
+  return `${result.file ?? "changelog"}: has sections for ${n}${range.of ? ` of the ${range.of}` : ""} releases in the range, not all`;
 }
 
 /** How many major lines (0.x: minor lines) other than `from`'s have a published version in the list: uncapped (three.js 0.128 -> 0.185 crosses 57). */
@@ -149,7 +157,9 @@ export function crossedMajorStarts(span: UpgradeSpan, to: string, published?: st
       // X.0.0 itself, or X.0.0 when only its pre-releases are published (their notes stand in for it),
       // else the line's first stable release, else its first release.
       const zeroPre = same.find((x) => /^v?(\d+)\.0\.0-/.test(x) && !line.startsWith("0."));
-      out.push(zero ?? (zeroPre ? zeroPre.replace(/-.*$/, "") : undefined) ?? same.find((x) => !/-/.test(x)) ?? same[0]);
+      // Never a version outside the list: X.0.0 unpublished in the range is not named (cheerio "1.0.0 has no
+      // release notes of its own" for a 1.0.0-rc.9 target; H5); its first pre-release stands for the line.
+      out.push(zero ?? zeroPre ?? same.find((x) => !/-/.test(x)) ?? same[0]);
     }
     return out.slice(0, 20);
   }
@@ -166,7 +176,8 @@ const baseOf = (version: string) => version.replace(/^(v?\d+(?:\.\d+)*).*$/, "$1
 
 /** A section belongs to X.0.0 when it is X.0.0 or one of its pre-releases. */
 function belongsTo(version: string, start: string, order: VersionOrder): boolean {
-  return order(version, start) === 0 || order(baseOf(version), start) === 0;
+  // A start that is itself a pre-release (the line's first published release) takes the others of its X.Y.Z.
+  return order(version, start) === 0 || order(baseOf(version), start) === 0 || baseOf(version).replace(/^v/, "") === baseOf(start).replace(/^v/, "");
 }
 
 function hasOwnNotes(sections: ChangelogSection[], start: string, order: VersionOrder): boolean {
@@ -322,7 +333,7 @@ export async function resolveChangelog(req: ChangelogRequest): Promise<ResolvedC
       }
     }
     const ghRange = rangeOf(gh, req);
-    sources.push({ source: "GitHub releases", where: gh.url ?? (repo ? `https://github.com/${repo.owner}/${repo.repo}/releases` : "GitHub"), status: statusOf(gh, ghRange), result: `${describe(gh, ghRange)}${gh.incomplete ? ` (${gh.incomplete})` : ""}${gh.found && gh.note ? `; ${gh.note}` : ""}` });
+    sources.push({ source: gh.source === "github-file" ? "repository file" : "GitHub releases", where: gh.url ?? (repo ? `https://github.com/${repo.owner}/${repo.repo}/releases` : "GitHub"), status: statusOf(gh, ghRange), result: `${describe(gh, ghRange)}${gh.incomplete ? ` (${gh.incomplete})` : ""}${gh.found && gh.note ? `; ${gh.note}` : ""}` });
     if (gh.found) {
       if (!range.coversRange && (ghRange.coversRange || ghRange.sections.length > range.sections.length)) {
         chosen = gh;

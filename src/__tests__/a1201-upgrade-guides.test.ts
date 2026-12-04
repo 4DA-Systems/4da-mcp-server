@@ -148,7 +148,7 @@ describe("guides in the repository", () => {
     "```",
   ].join("\n");
 
-  it("finds a changelog document in a directory that names the crossed major, and ranks first the section about what this project calls", async () => {
+  it("finds a changelog document in a directory that names the crossed major, and marks no section from a bare member read", async () => {
     const w = world();
     const sha = "b".repeat(40);
     npmPackage(w, "zqzod", {
@@ -170,8 +170,10 @@ describe("guides in the repository", () => {
     expect(w.raw().some((u) => u.includes("docs-v3"))).toBe(false);
     const guide = r.migration_guides[0];
     expect(guide).toMatchObject({ source: "repository", path: "packages/docs/content/v4/changelog.mdx", url: `https://github.com/zq/zqzod/blob/${sha}/packages/docs/content/v4/changelog.mdx`, sections_total: 16 });
-    const drops = guide.sections.find((s: { heading: string }) => s.heading === "drops `.errors`");
-    expect(drops).toMatchObject({ touches_your_code: true, text: "This API was an alias for `.issues` in v3 but has been removed. Use `.issues` instead." });
+    // Round 6: `.errors` is a member read on an object this tool cannot tie to the package, so no section is
+    // marked as touching the code; the section is listed among the headings, and nothing is marked.
+    expect(guide.headings.some((h: string) => h.includes("drops `.errors`"))).toBe(true);
+    expect(guide.sections.every((s: { touches_your_code?: boolean }) => !s.touches_your_code)).toBe(true);
     expect(guide.headings).not.toContain("## not a heading inside code");
     expect(guide.left_out_note).toMatch(/sections are left out: shown are those that name something this project imports or calls.*response_format "detailed"/);
   });
@@ -223,11 +225,11 @@ describe("reading a guide", () => {
     expect(UNTRUSTED_TEXT_FIELDS.upgrade_impact).toMatch(/migration_guides\[\] \(`headings`, `sections\[\]\.heading` and `text`\)/);
   });
 
-  it("parses Markdown and MDX without front matter, imports, anchors or code", () => {
+  it("parses Markdown and MDX without front matter, imports or anchors, and keeps code indented as code", () => {
     const s = parseMarkdownSections('---\nx: 1\n---\nimport A from "a";\n\n## Title {#anchor}\n\nText <Badge>new</Badge> [link](http://x).\n\n```\n# code\n```\n');
-    expect(s).toEqual([{ level: 2, heading: "Title", prose: "Text new link." }]);
+    expect(s).toEqual([{ level: 2, heading: "Title", prose: "Text new link.\n\n    # code" }]);
     const r = parseRstSections("Title\n=====\n\n.. code-block:: python\n\n    x = 1\n\nSee :class:`~a.B` and ``c``.\n");
-    expect(r).toEqual([{ level: 1, heading: "Title", prose: "See `B` and `c`." }]);
+    expect(r).toEqual([{ level: 1, heading: "Title", prose: "x = 1\nSee `B` and `c`." }]);
   });
 });
 

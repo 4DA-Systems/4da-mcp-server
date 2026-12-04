@@ -84,7 +84,7 @@ describe("release pages are read to a date bound that holds for interleaved rele
     const beta = r.changelog.sections.find((s: { version: string }) => s.version === "4.0.0-beta");
     expect(beta).toMatchObject({ prerelease: true });
     expect(beta.entries[0].text).toMatch(/drops `\.errors`/);
-    expect(r.changelog.prerelease_note).toMatch(/^4\.0\.0 has no release notes of its own; the notes of its pre-releases \(4\.0\.0-beta\) are shown, marked prerelease/);
+    expect(r.changelog.prerelease_note).toMatch(/^4\.0\.0-beta\.1 has no release notes of its own; the notes of its pre-releases \(4\.0\.0-beta\) are shown, marked prerelease/);
     expect(w.api().filter((u) => u.includes("/releases?")).length).toBe(2);
   });
 
