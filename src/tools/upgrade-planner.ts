@@ -49,7 +49,8 @@ import { unconfirmedTargetNote, withholdUnconfirmedTargets } from "./unconfirmed
 import { dedupeParentCommands } from "./upgrade-planner-dedupe.js";
 import { SHARED_COPY_REASON, withdrawUnrunMoves } from "./upgrade-planner-shared-copy.js";
 import { withIntroducedAdvisories, withIntroducedDependents } from "./upgrade-plan-introduced.js";
-import { oldLockfilesLead, withheldOnOldLockfiles } from "./upgrade-plan-old-lockfiles.js";
+import { aimAtNestedMemberLockfiles } from "./upgrade-plan-nested-lockfiles.js";
+import { judgeOldLockfiles, oldLockfilesLead, oldLockfilesOf, refusedWhy, withheldOnOldLockfiles } from "./upgrade-plan-old-lockfiles.js";
 import { HAND_EDIT_REASON, sayHandEdits } from "./upgrade-planner-hand-edits.js";
 import { isDevOnlyCopy, rankedSeverity } from "../live/severity-scope.js";
 import { discoveryNote, exclusionNotes, incompleteLockfiles, unreadableNotes } from "../project-tree.js";
@@ -309,6 +310,8 @@ const PYTHON_FLOOR_BUDGET_MS = 4_000;
 const NOT_A_FIX_BUDGET_MS = 4_000;
 /** Time the Cargo steps may spend reading what their targets require (upgrade-planner-cargo-steps.ts). */
 const CARGO_STEP_BUDGET_MS = 10_000;
+/** Reading the peers of every release a version 1 npm lockfile holds (upgrade-plan-old-lockfiles.ts); a later call finishes from the cache. */
+const OLD_LOCKFILE_PEERS_BUDGET_MS = 15_000;
 /** Time the Cargo rows may spend reading the rust-version of releases not already in the cache. */
 const RUST_VERSION_BUDGET_MS = 4_000;
 
@@ -1002,7 +1005,12 @@ async function executeStandalonePlanner(
   // command and no directory, only words (audit 2026-11-25 B-B1; shell-safe.ts isShellSafeDir).
   const unsafeDirs = withholdUnsafeDirs(limited, installDirsOf);
   // A version 1 npm lockfile, which npm 7 and later rewrite on their first command: nothing runs there (upgrade-plan-old-lockfiles.ts).
-  const oldLockfiles = withheldOnOldLockfiles(limited, root);
+  // Refused only where the first npm 7+ command adds a peer the lockfile never recorded, or that could not be read (fix round a1201, R3B).
+  const v1Files = oldLockfilesOf(limited, root);
+  const v1Sources = v1Files.length > 0 && liveIntel.isEnabled() ? liveIntel.getFixPathSources() : null;
+  const v1Verdicts = v1Files.length > 0 ? await judgeOldLockfiles(v1Files, v1Sources ? (n, v) => v1Sources.lockedReleasePeers(n, v) : null, Date.now() + withinCallBudget(OLD_LOCKFILE_PEERS_BUDGET_MS, 500)) : new Map();
+  const oldLockfiles = withheldOnOldLockfiles(limited, root, v1Verdicts);
+  const oldLockfilesWhy = refusedWhy([...v1Verdicts].find(([abs]) => oldLockfiles.includes(relativeDir(abs, root)))?.[1]);
   // A command whose release is younger than the project's own release-age gate: the command carries
   // `release_age` and the row says what it does until then (live/release-age.ts; fix round a1201, L1).
   // Publish times are read only for packages a gate applies to.
@@ -1011,6 +1019,8 @@ async function executeStandalonePlanner(
   const ageTimes = await withReleaseAgeHolds(limited, root, npmReleases, Date.now() + withinCallBudget(RELEASE_AGE_BUDGET_MS, 500));
   // A Go module that vendors its dependencies re-vendors after its go get steps (upgrade-planner-pygo.ts).
   withGoVendorSteps(limited, root);
+  // A lockfile inside a workspace member: npm acts on it only with --workspaces=false (upgrade-plan-nested-lockfiles.ts).
+  aimAtNestedMemberLockfiles(limited, root);
   // Every command a row names, as data, from the fields its words were built from (all passes done).
   attachCommands(limited, (r) => ({ root, installDirs: installDirsOf.get(r) }));
   // A direct upgrade with nothing to run says why, and the hand step that takes it.
@@ -1217,11 +1227,11 @@ async function executeStandalonePlanner(
     const said = parts.filter((p) => INCOMPLETE.test(p));
     const rest = parts.filter((p) => !INCOMPLETE.test(p));
     parts.length = 0;
-    if (said.length === 0) parts.push(notCheckedLead(lockfileReadAtStart, nothingReadable));
+    if (said.length === 0) parts.push(notCheckedLead(lockfileReadAtStart, nothingReadable, { osvMissing: vulnResult === null || coverage !== null, lockfilesNotRead, manifestsUnlocked }));
     pushAll(parts, said);
     pushAll(parts, rest);
   }
-  if (oldLockfiles.length > 0) parts.unshift(oldLockfilesLead(oldLockfiles));
+  if (oldLockfiles.length > 0) parts.unshift(oldLockfilesLead(oldLockfiles, oldLockfilesWhy));
   // A plan this call's time budget cut short says so before anything else, with the count and what to do (C5).
   if (decided.why) parts.unshift(incompleteLead(rowsNotChecked, limited.length, sequence.run_order.length, decided.why));
 
@@ -1284,12 +1294,22 @@ async function executeStandalonePlanner(
 const INCOMPLETE = /^(?:NOT CHECKED|STALE)\b/;
 
 /** The first sentence of a plan whose vulnerability data is not complete, when no other part already says why. */
-function notCheckedLead(lockfileRead: boolean, nothingReadable: boolean): string {
+function notCheckedLead(lockfileRead: boolean, nothingReadable: boolean, why: { osvMissing: boolean; lockfilesNotRead: number; manifestsUnlocked: number }): string {
   if (!lockfileRead) {
     return "NOT CHECKED: no lockfile was read, so no installed version is known and none was checked for advisories (a declared range is not an install); generate the lockfile, then plan again";
   }
   if (nothingReadable) return "NOT CHECKED: nothing found here could be read as a dependency this server checks (the notes below say why)";
-  return "NOT CHECKED: this plan's vulnerability data is not complete, so a missing row or a low risk is not a clean result";
+  // Say why, and whether calling again can change it (fix round a1201, R3B: lit's plan opened with the bare
+  // sentence over 30 test-fixture manifests without a lockfile, which no second call reads).
+  const causes: string[] = [];
+  const m = why.manifestsUnlocked;
+  if (m > 0) causes.push(`${m} manifest${m === 1 ? " has" : "s have"} no lockfile, so what ${m === 1 ? "it declares" : "they declare"} was never resolved to installed versions or checked`);
+  const l = why.lockfilesNotRead;
+  if (l > 0) causes.push(`${l} lockfile${l === 1 ? " was" : "s were"} not read in full`);
+  const fixed = causes.length > 0 ? `${causes.join(", and ")} (the notes below name them); calling upgrade_planner again will not change that` : "";
+  if (!why.osvMissing && fixed) return `NOT CHECKED: this plan's vulnerability data is not complete: ${fixed}. The rows and run_order cover the lockfiles that were read`;
+  const osv = "some OSV.dev answers are missing (calling upgrade_planner again can complete them)";
+  return fixed ? `NOT CHECKED: this plan's vulnerability data is not complete: ${osv}; and ${fixed}` : `NOT CHECKED: this plan's vulnerability data is not complete: ${osv}, so a missing row or a low risk is not a clean result`;
 }
 
 /** A Cargo `cfg(...)` whose string values are plain tokens: `cfg(target_os = "linux")`, `cfg(all(unix, target_arch = "x86_64"))`. */

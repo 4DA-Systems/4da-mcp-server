@@ -35,7 +35,8 @@ const formOf = (command: string) => command.replace(/lodash/g, "X");
 
 describe("a1201 p1 round 2: the measured command table", () => {
   it("covers every manager and tool version it names", () => {
-    expect(Object.keys(table.tools).sort()).toEqual(["berry3", "berry4", "npm", "pnpm8", "pnpm9", "yarn1"]);
+    // npm10 and npm11: the workspace rows of fix round a1201, lane R3B (a1201-r3b-workspaces.test.ts).
+    expect(Object.keys(table.tools).sort()).toEqual(["berry3", "berry4", "npm", "npm10", "npm11", "pnpm8", "pnpm9", "yarn1"]);
     for (const m of MANAGERS) expect(rows({ manager: m }).length).toBeGreaterThan(10);
   });
 

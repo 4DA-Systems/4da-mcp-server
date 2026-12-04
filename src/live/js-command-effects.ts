@@ -22,6 +22,15 @@
  *   Written at the lockfile's root: it moves every copy, except that npm refuses one for a package the
  *   root declares itself at another spec (EOVERRIDE), Yarn classic leaves the root's own declaration
  *   where it is, and npm leaves a workspace member's own exact declaration where it is.
+ * - npm workspaces (fix round a1201, lane R3B; npm 10.9.9 and 11.21.3, fixtures "wsm" and "lit", the latter
+ *   lit 3.0.0 itself): a copy a member declares, hoisted to the root lockfile or nested under the member,
+ *   moves by `npm update x` or `npm install x@v` in the member's directory, by `-w <member>` at the root,
+ *   or by `npm update x` at the root. A member that keeps its OWN package-lock.json: every plain form there
+ *   acts on the root lockfile and leaves the member's one as it was; with `--workspaces=false` (or
+ *   `--prefix .`) it acts on the member's own lockfile (upgrade-plan-nested-lockfiles.ts).
+ * - npm 10.9.9, not 11.21.3: once the root package.json has any `overrides` entry (written by `npm pkg
+ *   set`, installed or not), `npm update x` leaves a hoisted copy of x where it is; so on npm every
+ *   refresh and version-setting step runs before the plan's overrides on that lockfile (upgrade-plan-sequence.ts).
  */
 
 export type JsManager = "npm" | "pnpm" | "yarn-classic" | "yarn-berry";

@@ -128,6 +128,10 @@ export const DEFAULT_RATE_LIMITS = {
   // name, as `cargo update` and `cargo deny check` read every crate of a lockfile (fix round a1201,
   // N1). Its own bucket, so a large Cargo.lock never starves the fix paths.
   "yank-index": { maxPerMinute: 1200 },
+  // An npm lockfile of version 1 records no peer ranges: one manifest per locked release says whether npm 7
+  // and later add a missing peer (upgrade-plan-old-lockfiles.ts; fix round a1201, R3B). Its own bucket, so a
+  // 1,300-entry lockfile never starves the fix paths.
+  "lockfile-peers": { maxPerMinute: 3000 },
   hn: { maxPerMinute: 30 },
   npm: { maxPerMinute: 120 },
   crates: { maxPerMinute: 50 },

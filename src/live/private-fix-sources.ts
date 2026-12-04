@@ -68,6 +68,11 @@ export class PrivateAwareFixPathSources extends FixPathSources {
     return this.refused("npm", name) ? null : this.owner.runInContext(() => super.peerRanges(name, version));
   }
 
+  // A version 1 npm lockfile's every locked release (fix round a1201, R3B): a private one is never asked for, and counts as not read.
+  override async lockedReleasePeers(name: string, version: string): ReturnType<FixPathSources["lockedReleasePeers"]> {
+    return this.refused("npm", name) ? null : this.owner.runInContext(() => super.lockedReleasePeers(name, version));
+  }
+
   override async releaseDependencies(name: string, version: string): ReturnType<FixPathSources["releaseDependencies"]> {
     return this.refused("npm", name) ? null : this.owner.runInContext(() => super.releaseDependencies(name, version));
   }

@@ -487,6 +487,32 @@ export class FixPathSources {
   }
 
   /**
+   * npm: the peer ranges one locked release declares, from that release's own manifest
+   * (`registry.npmjs.org/<name>/<version>`, a few KB, not the package's whole document): read for
+   * every entry of an npm lockfile of version 1, which records no peers, to know whether npm 7 and
+   * later add a missing one on their first command (upgrade-plan-old-lockfiles.ts). Its own bucket,
+   * as npm itself reads every locked package. Null when it could not be read.
+   */
+  async lockedReleasePeers(name: string, version: string): Promise<{ peers: Record<string, string>; optional: string[] } | null> {
+    const key = `fixpath:v${CACHE_VERSION}:npm-locked-peers:${name}@${version}`;
+    const hit = this.cached<{ peers: Record<string, string>; optional: string[] }>(key);
+    if (hit) return hit;
+    if (!this.rateLimiter.consume("lockfile-peers")) return null;
+    try {
+      const res = await fetchWithTimeout(`https://registry.npmjs.org/${name.startsWith("@") ? `@${encodeURIComponent(name.slice(1))}` : encodeURIComponent(name)}/${encodeURIComponent(version)}`, { headers: { Accept: "application/json" } }, TIMEOUT_MS);
+      if (!res.ok) return null;
+      const release = (await res.json()) as { peerDependencies?: Record<string, unknown>; peerDependenciesMeta?: Record<string, { optional?: boolean } | undefined> };
+      const peers = Object.fromEntries(Object.entries(release.peerDependencies ?? {}).filter((e): e is [string, string] => typeof e[1] === "string"));
+      const optional = Object.entries(release.peerDependenciesMeta ?? {}).filter(([, m]) => m?.optional === true).map(([n]) => n);
+      const out = { peers, optional };
+      this.store(key, out, "npm", VERSION_DEPS_TTL);
+      return out;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
    * One npm abbreviated document per package, shared by the release facts and the requirement
    * history of a plan (a parent's document was downloaded twice: NodeGoat's mongodb, ~600
    * releases). Kept in memory for a short while, at most a few at a time; a failure is not kept.
