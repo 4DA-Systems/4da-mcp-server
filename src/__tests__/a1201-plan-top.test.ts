@@ -250,7 +250,8 @@ describe("C6: the plan as a document", () => {
       parentUpgrades: [{ parent: "vuepress", levers: [{ name: "vuepress", version: "1.8.2", to: "2.0.0", commands: [{ dir: ".", command: 'npm install "vuepress@^2.0.0"' }] }] }],
     };
     const out = buildRunOrder({ rows: [r], totalRows: 1, heldUnclean: () => false });
-    expect(out.run_order[0].crosses_major).toEqual([{ package: "vuepress", from: "1.8.2", to: "2.0.0" }]);
+    // And the row it serves, whose copy the step moves across a major too (fix round a1201, R3B: lit's npm update table moved ajv 7 -> 8 unmarked).
+    expect(out.run_order[0].crosses_major).toEqual([{ package: "vuepress", from: "1.8.2", to: "2.0.0" }, { package: "postcss", from: "7.0.35", to: "8.4.31" }]);
   });
 });
 
@@ -297,6 +298,6 @@ describe("C5: a plan this call's time cut short", () => {
     expect(result.partial).toBe(false);
     expect(result.rows_not_checked).toBe(0);
     expect(result.summary).not.toMatch(/INCOMPLETE/);
-    expect(result.run_order_note).toMatch(/^run_order is 1 step for 1 of the 1 row shown, in an order that is safe to run from the first step to the last/);
+    expect(result.run_order_note).toMatch(/^run_order is 1 step for 1 of the 1 row shown, to run from the first step to the last, each in the directory it names; the order is planned .* but this tool did not execute it/);
   });
 });

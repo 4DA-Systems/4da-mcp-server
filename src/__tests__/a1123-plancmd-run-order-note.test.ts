@@ -24,7 +24,7 @@ describe("run_order_note", () => {
   it("states the order claim as one about order, and that the run is followed by a scan", () => {
     const out = buildRunOrder({ rows: [row("a", "upgrade_direct", ["npm install a@1.0.1 --save-exact"], { upgradeCommands: [{ dir: ".", command: "npm install a@1.0.1 --save-exact" }] })], totalRows: 1, heldUnclean: () => false });
     expect(out.run_order_note).toMatch(
-      /^run_order is 1 step for 1 of the 1 row shown, in an order that is safe to run from the first step to the last \(no step lowers a version that is installed or that an earlier step sets\), each in the directory it names: /,
+      /^run_order is 1 step for 1 of the 1 row shown, to run from the first step to the last, each in the directory it names; the order is planned so that no step lowers a version that is installed or that an earlier step sets, but this tool did not execute it\. .*run vulnerability_scan again after the last step\. Order: /,
     );
     expect(out.run_order_note).toContain(
       ". An upgraded package's own dependencies are checked one level down, and on npm their exact pins two levels down; what an npm step to a new major version installs is read below that too (at most 80 releases); otherwise a range at that level, anything deeper and a copy bundled inside a package are not, so run vulnerability_scan again after running it.",

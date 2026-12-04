@@ -159,11 +159,15 @@ describe("mcp-servers: npm workspace members the lockfile does not match", () =>
 describe("etherpad: an npm lockfile of version 1", () => {
   it("says so first, counts no row fixed there and runs nothing there", async () => {
     h.ADVISORIES = { "ansi-regex": [adv("GHSA-93q8-gq69-wqmw", "ansi-regex", fixedIn("4.1.1"))] };
-    h.NPM = { "ansi-regex": { latest: "4.1.1", versions: { "4.1.0": {}, "4.1.1": {} } } };
-    h.write("package.json", JSON.stringify({ name: "x", version: "1.0.0", dependencies: { "ansi-regex": "^4.1.0" } }));
-    h.write("package-lock.json", JSON.stringify({ name: "x", version: "1.0.0", lockfileVersion: 1, requires: true, dependencies: { "ansi-regex": { version: "4.1.0", resolved: "https://registry.npmjs.org/ansi-regex/-/ansi-regex-4.1.0.tgz", integrity: "sha512-AAAA" } } }));
+    // etherpad's shape (fix round a1201, R3B): a locked client declares a peer on the application, which the v1 lockfile has no entry for.
+    h.NPM = {
+      "ansi-regex": { latest: "4.1.1", versions: { "4.1.0": {}, "4.1.1": {} } },
+      "etherpad-cli-client": { latest: "2.0.1", versions: { "2.0.1": { peerDependencies: { "ep_etherpad-lite": ">=1.8.6" } } } },
+    };
+    h.write("package.json", JSON.stringify({ name: "x", version: "1.0.0", dependencies: { "ansi-regex": "^4.1.0", "etherpad-cli-client": "^2.0.1" } }));
+    h.write("package-lock.json", JSON.stringify({ name: "x", version: "1.0.0", lockfileVersion: 1, requires: true, dependencies: { "ansi-regex": { version: "4.1.0", resolved: "https://registry.npmjs.org/ansi-regex/-/ansi-regex-4.1.0.tgz", integrity: "sha512-AAAA" }, "etherpad-cli-client": { version: "2.0.1", resolved: "https://registry.npmjs.org/etherpad-cli-client/-/etherpad-cli-client-2.0.1.tgz", integrity: "sha512-BBBB" } } }));
     const { result, step } = await h.plan();
-    expect(result.summary).toMatch(/^NOT RUN AS PLANNED: package-lock\.json is an npm lockfile of version 1/);
+    expect(result.summary).toMatch(/^NOT RUN AS PLANNED: package-lock\.json is an npm lockfile of version 1, which npm 7 and later rewrite on their first command, and it has no entry for a peer a locked release declares \(etherpad-cli-client@2\.0\.1 declares the peer ep_etherpad-lite ">=1\.8\.6"\)/);
     expect(result.run_order).toHaveLength(0);
     const row = step("ansi-regex");
     expect(reasonsOf(row)).toMatch(/is an npm lockfile of version 1.*not counted as fixed/);

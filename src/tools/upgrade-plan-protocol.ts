@@ -196,7 +196,7 @@ export function jsStepProtocol(root: string, dir: string, run: string): StepProt
 
   // An override or resolution chained to its install (Yarn classic resolutions; a pnpm override of
   // one copy): the manifest entries, then the lockfile of the tool that installs.
-  const chained = /^npm pkg set "[^"=]+=[^"]*"(?: && npm pkg set "[^"=]+=[^"]*")* && (npm|pnpm|yarn|bun) install$/.exec(run);
+  const chained = /^npm pkg set "[^"=]+=[^"]*"(?: && npm pkg set "[^"=]+=[^"]*")* && (npm|pnpm|yarn|bun) install(?: --workspaces=false)?$/.exec(run);
   if (chained) {
     const files = LOCKS[chained[1]];
     let chainLock = joinRel(dir, files[0]);
@@ -222,13 +222,14 @@ export function jsStepProtocol(root: string, dir: string, run: string): StepProt
       if_it_fails: `npm pkg set writes ${where} at once: if this step fails, or the install after it does, remove ${plainKey ? `the "${key}" entry` : "the entry this step added"} from ${where} again (it was not there when the plan was made)`,
     };
   }
-  if (/^(?:npm ci|npm install|pnpm install|yarn install|yarn|bun install)$/.test(run)) return { changes: [lock] };
-  if (/^npm update \S+$/.test(run) || /^yarn up -R \S+$/.test(run) || /^pnpm update (?:-r )?\S+ (?:--depth Infinity )?--no-save$/.test(run)) return { changes: [lock] };
+  // `--workspaces=false`: a lockfile inside a workspace member (upgrade-plan-nested-lockfiles.ts); lockOf names it.
+  if (/^(?:npm ci|npm install|pnpm install|yarn install|yarn|bun install)(?: --workspaces=false)?$/.test(run)) return { changes: [lock] };
+  if (/^npm update \S+(?: --workspaces=false)?$/.test(run) || /^yarn up -R \S+$/.test(run) || /^pnpm update (?:-r )?\S+ (?:--depth Infinity )?--no-save$/.test(run)) return { changes: [lock] };
   if (/^pnpm update (?:-r )?\S+ --depth Infinity$/.test(run) || /^yarn upgrade \S+$/.test(run)) return { changes: [manifest, lock] };
 
   // A version-setting command: the declaration of the package it names.
   const set =
-    /^(?:npm install|pnpm up|pnpm add(?: -D| -O)?|yarn upgrade|yarn up|yarn add|yarn workspace \S+ add) "?((?:@[A-Za-z0-9._-]+\/)?[A-Za-z0-9._-]+)@[^"\s]+"?(?: --save-exact| --dev| --optional)?$/.exec(run);
+    /^(?:npm install|pnpm up|pnpm add(?: -D| -O)?|yarn upgrade|yarn up|yarn add|yarn workspace \S+ add) "?((?:@[A-Za-z0-9._-]+\/)?[A-Za-z0-9._-]+)@[^"\s]+"?(?: --save-exact| --dev| --optional)?(?: --workspaces=false)?$/.exec(run);
   if (!set) return { changes: [manifest, lock] };
   const name = set[1];
   let was: { section: string; spec: string } | null = null;

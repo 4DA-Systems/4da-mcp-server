@@ -25,6 +25,7 @@ import { goJointTargets, type GoJoint } from "./upgrade-plan-go-joint.js";
 import { pythonRelocks, type PyJoint, type PyRelock } from "./upgrade-plan-py-joint.js";
 import { overrideCommandsOf } from "./upgrade-plan-overrides.js";
 import { peerConflictReader, type PeerContext } from "./upgrade-plan-peers.js";
+import { npmLockfileOf } from "./upgrade-planner-members.js";
 
 export interface PlanCommand {
   /** Project-relative directory the command runs in; "." for the root. */
@@ -189,13 +190,14 @@ type Parsed =
 
 const SPEC = String.raw`"?((?:@[^/\s"@]+\/)?[^@\s"]+)@[=^~]?([^"\s]+)"?`;
 const SET_FORMS: Array<[RegExp, string]> = [
-  [new RegExp(`^npm install ${SPEC}(?: --save-exact)?$`), "npm"],
+  // `--workspaces=false`: a lockfile inside a workspace member (upgrade-plan-nested-lockfiles.ts).
+  [new RegExp(`^npm install ${SPEC}(?: --save-exact)?(?: --workspaces=false)?$`), "npm"],
   [new RegExp(`^pnpm up ${SPEC}$`), "pnpm"],
   // `--dev`: a Berry root `yarn add` for a dev dependency the manifest also lists as a peer (fix-paths.ts berryAddFlag).
   [new RegExp(`^yarn (?:upgrade|up|add) ${SPEC}(?: --dev)?$`), "yarn"],
 ];
 const REFRESH_FORMS: Array<[RegExp, string]> = [
-  [/^npm update (\S+)$/, "npm"],
+  [/^npm update (\S+)(?: --workspaces=false)?$/, "npm"],
   // `--depth Infinity --no-save`: every edge of a copy pnpm keeps at a workspace root (upgrade-planner-shared-copy.ts).
   [/^pnpm update (?:-r )?(\S+) (?:--no-save|--depth Infinity(?: --no-save)?)$/, "pnpm"],
   [/^yarn (?:upgrade|up -R) (\S+)$/, "yarn"],
@@ -204,7 +206,7 @@ const REFRESH_FORMS: Array<[RegExp, string]> = [
 ];
 
 export function parseCommand(run: string): Parsed {
-  if (/^(?:npm ci|npm install|pnpm install|yarn install|yarn|bun install)$/.test(run)) return { kind: "reinstall" };
+  if (/^(?:npm ci|npm install|pnpm install|yarn install|yarn|bun install)$/.test(run) || /^npm (?:ci|install) --workspaces=false$/.test(run)) return { kind: "reinstall" };
   for (const [form, tool] of SET_FORMS) {
     const m = form.exec(run);
     if (m) return { kind: "set", tool, pkg: m[1], version: m[2], flags: "" };
@@ -445,6 +447,25 @@ const SPECS = /"?((?:@[^/\s"@]+\/)?[^@\s"-][^@\s"]*)@([=^~]?)v?([0-9][^"\s]*)"?/
  * the command names, or for a refresh to the target of the rows it serves.
  */
 export function stepCrossings(step: { dir: string; run: string; fixes: string[] }, rows: SequencedRow[]): MajorCrossing[] {
+  const out = namedCrossings(step, rows);
+  // Every other copy the plan knows this step moves: the rows it serves, whatever package each names (fix round
+  // a1201, R3B: lit's `npm update table` moved ajv 7.2.4 -> 8.20.0, and `npm update tachometer` jsonwebtoken 8 -> 9,
+  // with the step unmarked, since only the package the command names was compared).
+  for (const r of rowsServedBy(step, rows)) {
+    if (r.ecosystem !== "npm") continue;
+    if (!r.currentVersion || !r.targetVersion || out.some((c) => c.package === r.package && c.from === r.currentVersion)) continue;
+    if (computeSemverDistance(r.currentVersion, r.targetVersion)?.label === "major") out.push({ package: r.package, from: r.currentVersion, to: r.targetVersion });
+  }
+  return out;
+}
+
+/** The rows whose own commands include this very step. */
+function rowsServedBy(step: { dir: string; run: string; fixes: string[] }, rows: SequencedRow[]): SequencedRow[] {
+  return rows.filter((r) => step.fixes.includes(keyOf(r)) && r.commands.some((c) => c.dir === step.dir && c.run === step.run));
+}
+
+/** The packages the step's own command names, across a major. */
+function namedCrossings(step: { dir: string; run: string; fixes: string[] }, rows: SequencedRow[]): MajorCrossing[] {
   const out: MajorCrossing[] = [];
   const add = (pkg: string, from: string | null | undefined, to: string | null | undefined) => {
     if (!from || !to || out.some((c) => c.package === pkg && c.from === from)) return;
@@ -453,7 +474,7 @@ export function stepCrossings(step: { dir: string; run: string; fixes: string[] 
   // The copies this very step moves: rows whose own commands include it. `fixes` names packages, not copies, and
   // another copy of the package (prettier's minimatch 9.0.2, a parent upgrade with no command) is not moved by a
   // refresh of the 3.1.2 copy.
-  const served = rows.filter((r) => step.fixes.includes(keyOf(r)) && r.commands.some((c) => c.dir === step.dir && c.run === step.run));
+  const served = rowsServedBy(step, rows);
   // What is installed of `pkg`: the copies rows in this directory move, then any row's copy of it.
   const installedOf = (pkg: string, ecosystem: string): string[] => {
     const here = new Set<string>();
@@ -639,8 +660,19 @@ function buildGraph(rows: SequencedRow[], opts: RunOrderOptions, groups: string[
   const rowSets = (r: SequencedRow, lock: string) => setNodes.some((s) => s.row === r && s.lock === lock);
   // An override node one row places after its own version step (the same command text merges rows) never leads.
   const follows = new Set(overrideNodes.filter((o) => rowSets(o.row, o.lock)).map((o) => o.key));
+  // npm: an `overrides` entry in the root package.json, written or installed, stops npm 10 from moving a hoisted
+  // copy with `npm update` (measured, fix round a1201 R3B, fix/r3b/measure: npm 10.9.9 left semver 7.3.5 in a
+  // small workspace and @xmldom/xmldom 0.8.6 in lit after `npm pkg set "overrides.left-pad=1.3.0"`, with or
+  // without an install between; npm 11.21.3 moved both). lit's plan wrote its overrides at step 60 and its
+  // 42 later refreshes in member directories changed nothing. So on npm every refresh and every
+  // version-setting step of other rows on that lockfile runs before an npm override, not after it.
+  const npmOverride = (key: string) => /^npm pkg set "overrides[.[]/.test(nodes.get(key)?.render() ?? "");
+  for (const o of [...overrideNodes, ...scopedNodes]) {
+    if (!npmOverride(o.key)) continue;
+    for (const s of [...setNodes, ...npmRefreshNodes]) if (s.lock === o.lock && s.row !== o.row && s.key !== o.key) edge(s.key, o.key);
+  }
   for (const o of overrideNodes) {
-    if (follows.has(o.key)) continue;
+    if (follows.has(o.key) || npmOverride(o.key)) continue;
     for (const s of setNodes) if (s.lock === o.lock && s.key !== o.key) edge(o.key, s.key);
   }
   // An npm override scoped to a parent (`overrides.request.qs`) stops `npm update` from moving any
@@ -1097,7 +1129,10 @@ export async function sequencePlan(rows: SequencedRow[], ctx: SequenceContext): 
   const deadline = Date.now() + ctx.budgetMs;
   const [{ goRequires, goJoint }, py] = await Promise.all([goRequirements(rows, ctx.goSource, deadline), ctx.root ? pythonRelocks(relocksOf(rows), ctx.root, ctx.pypiSource, deadline) : undefined]);
   const peers = ctx.peers;
-  const jsLockfileOf = peers ? (dir: string) => peers.lockfileFor(path.resolve(peers.root, dir)) : undefined;
+  // A workspace member's directory holds no lockfile of its own: npm acts on the nearest one above it (lit's
+  // packages/benchmarks: its `npm update tachometer` changes the root package-lock.json), so its steps are ordered
+  // with that lockfile's (fix round a1201, R3B).
+  const jsLockfileOf = peers ? (dir: string) => peers.lockfileFor(path.resolve(peers.root, dir)) ?? npmLockfileOf(path.resolve(peers.root, dir), peers.root) : undefined;
   const result = buildRunOrder({ rows, totalRows: ctx.totalRows, heldUnclean: ctx.heldUnclean, goRequires, goJoint, ...(py ?? {}), peerConflict: peers ? peerConflictReader(peers) : undefined, declaredOperator: ctx.declaredOperator, withheldSteps: ctx.withheldSteps, cargoDependsOn: ctx.cargoDependsOn, jsLockfileOf, incomplete: ctx.incomplete });
   for (const [row, why] of result.peerBlocked) if (!row.reasons.includes(why)) row.reasons.push(why);
   return { run_order: result.run_order, run_order_note: result.run_order_note };
@@ -1134,7 +1169,9 @@ function runOrderNote(opts: RunOrderOptions, runnable: SequencedRow[], peerBlock
     parts.push(
       steps === 0
         ? `run_order is empty: none of the ${shown} row${shown === 1 ? "" : "s"} shown is fixed on this host by a command`
-        : `run_order is ${steps} step${steps === 1 ? "" : "s"} for ${ran.length} of the ${shown} row${shown === 1 ? "" : "s"} shown, in an order that is safe to run from the first step to the last (no step lowers a version that is installed or that an earlier step sets), each in the directory it names: ${order}`,
+        : // Not "safe to run" (fix round a1201, R3B): the order is planned, never executed by this tool, and a row is
+          // counted fixed only for a command form measured to move its copy (live/js-command-effects.ts).
+          `run_order is ${steps} step${steps === 1 ? "" : "s"} for ${ran.length} of the ${shown} row${shown === 1 ? "" : "s"} shown, to run from the first step to the last, each in the directory it names; the order is planned so that no step lowers a version that is installed or that an earlier step sets, but this tool did not execute it. A row is counted as fixed only where the step's command is expected to move that copy (for npm, pnpm and Yarn, by command forms measured on public fixtures); run vulnerability_scan again after the last step. Order: ${order}`,
     );
   }
   // The steps to review before running the script, said apart from the order, which stays (fix round a1201, C6).
