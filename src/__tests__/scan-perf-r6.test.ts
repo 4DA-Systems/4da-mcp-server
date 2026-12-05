@@ -16,7 +16,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as os from "node:os";
 import * as path from "node:path";
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 
 // Every read of a file is counted, so a test can hold the lockfile to one read.
 const reads = vi.hoisted(() => new Map<string, number>());

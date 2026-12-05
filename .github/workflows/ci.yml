@@ -21,8 +21,7 @@ concurrency:
 jobs:
   test:
     name: Test (${{ matrix.os }}, Node ${{ matrix.node }})
-    # better-sqlite3 is a native module with per-platform prebuilds, and the
-    # scanner shells out to cargo and reads OS-specific paths, so the suite
+    # The scanner shells out to cargo and reads OS-specific paths, so the suite
     # runs on every OS the server is installed on.
     strategy:
       fail-fast: false
@@ -35,13 +34,12 @@ jobs:
           - { os: ubuntu-latest, node: "26" }
           - { os: windows-latest, node: "22" }
           - { os: macos-latest, node: "22" }
-          # The last Node without node:sqlite: the server falls back to
-          # better-sqlite3 here (src/sqlite-driver.ts).
-          - { os: ubuntu-latest, node: "22.12" }
+          # The oldest Node.js the package supports (package.json engines): the
+          # first 22.x with node:sqlite unflagged, its one SQLite driver.
+          - { os: ubuntu-latest, node: "22.13" }
     runs-on: ${{ matrix.os }}
     # The suite takes about 10 minutes on Linux, 19 on Windows and more than 20 on
-    # macOS since the vendored review sets (15,700 tests), and the Node 24 leg
-    # runs it twice (both SQLite drivers).
+    # macOS since the vendored review sets (15,700 tests).
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
@@ -74,15 +72,6 @@ jobs:
       - name: The contract's test files record all the suite's SQL
         if: matrix.os == 'ubuntu-latest' && matrix.node == '22'
         run: node scripts/contract-selection.mjs check "$RUNNER_TEMP/sql-corpus"
-
-      # The run above uses node:sqlite where the runtime has it. Once more on
-      # better-sqlite3, forced, so both drivers pass the whole suite.
-      - name: Test on better-sqlite3
-        if: matrix.os == 'ubuntu-latest' && matrix.node == '24'
-        run: pnpm test
-        env:
-          FOURDA_SQLITE_DRIVER: better
-          FOURDA_REQUIRE_CARGO: "1"
 
   checks:
     name: Checks (gates, audit, package, contract)
@@ -189,9 +178,10 @@ jobs:
   # shims on Windows). The test legs run from source and never saw that
   # `4da-mcp-setup` did nothing through a symlink (audit 6.2.5 E-2, E-7).
   #
-  # Two npm majors per OS: npm 10 (what Node 22 bundles) runs install scripts,
-  # so better-sqlite3 builds; npm 12 does not, so the server must come up on
-  # node:sqlite alone. npm 12 needs Node >= 22.22.2; "22" resolves past it.
+  # Two npm majors per OS: npm 10 (what Node 22 bundles) and npm 12, which
+  # blocks install scripts. The package needs none: smoke-installed.mjs fails
+  # on any installed package with an install script or a native binary.
+  # npm 12 needs Node >= 22.22.2; "22" resolves past it.
   install-smoke:
     name: Install smoke (${{ matrix.os }}, npm ${{ matrix.npm }})
     strategy:
@@ -251,6 +241,21 @@ jobs:
           # The tree npm resolved for a user (no lockfile ships), for the record.
           npm ls --all --omit=dev || true
           node "$GITHUB_WORKSPACE/scripts/smoke-installed.mjs" .
+
+      # The route the README gives, `npx -y --prefer-offline <package>`, as a client's first start: an
+      # empty npm cache, a folder of its own. It must start, and npm must print no warning (until 6.7.0
+      # every first start printed "npm warn deprecated prebuild-install", and ran an install script).
+      - name: First npx start of the tarball, empty npm cache
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/npx-first"
+          cd "$RUNNER_TEMP/npx-first"
+          cp "$RUNNER_TEMP"/pack/*.tgz .
+          export npm_config_cache="$RUNNER_TEMP/npx-first-cache" npm_config_update_notifier=false
+          start=$(date +%s)
+          npx -y --prefer-offline ./*.tgz --version > npx.out 2> npx.err || { cat npx.out npx.err; echo "::error::npx could not start the tarball"; exit 1; }
+          echo "first npx start: $(( $(date +%s) - start )) s, $(cat npx.out)"
+          if grep -i '^npm warn' npx.err; then echo "::error::npm printed a warning on the first npx start"; exit 1; fi
 
   # The Claude Desktop bundle, built the way release.yml builds it: production
   # node_modules from pnpm-lock.yaml (the tested versions) and the mcpb CLI

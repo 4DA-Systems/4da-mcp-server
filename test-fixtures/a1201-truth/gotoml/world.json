@@ -1,0 +1,21 @@
+{
+  "id": "gotoml",
+  "ecosystem": "Go",
+  "package": "github.com/pelletier/go-toml/v2",
+  "from": "v1.9.5",
+  "to": "v2.4.3",
+  "oldModule": "github.com/pelletier/go-toml",
+  "archive": {
+    "README.md": "gotoml-README.md"
+  },
+  "repo": {
+    "owner": "pelletier",
+    "repo": "go-toml",
+    "files": {},
+    "releases": []
+  },
+  "project": {
+    "conf.go": "package conf\n\nimport \"github.com/pelletier/go-toml\"\n\nfunc Load(s string) { toml.Load(s) }\n"
+  },
+  "trimmed": []
+}

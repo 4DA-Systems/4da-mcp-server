@@ -15,6 +15,7 @@ import { TOOL_REGISTRY } from "../schema-registry.js";
 import { adv, createHarness, fixedIn, type Harness } from "./helpers/a1119-planner-harness.js";
 import { childCpu as childCpuFigures } from "./helpers/child-cpu.js";
 import { resultText, serverEntry, stdioSession } from "./helpers/stdio-session.js";
+import { expectUnderScaled } from "./helpers/machine-speed.js";
 
 // The child-CPU cases run through helpers/child-cpu.ts (its wall timeout, environment, exit and folder are said there).
 
@@ -141,13 +142,13 @@ describe("P4: CPU bounded on the reviewer's slow inputs and on every reader's tr
   const recipes = JSON.parse(readFileSync(path.join(__dirname, "fixtures", "a1134-confirm", "slow-recipes.json"), "utf8")) as Array<{ id: string; unit: string; head?: string; length: number }>;
   const grow = (unit: string, length: number, head = "") => `${head}${unit.repeat(Math.ceil(length / unit.length)).slice(0, length)}`;
   it.skipIf(!existsSync(dist))("the ninth check's slow recipes: each under 3 s of child CPU (task on stdin)", () => {
-    for (const r of recipes) expect(childCpu(grow(r.unit, r.length, r.head)), r.id).toBeLessThan(3000);
+    for (const r of recipes) expectUnderScaled(childCpu(grow(r.unit, r.length, r.head)), 3000, r.id);
   }, 600_000);
   const TRIGGERS = ["requirements.txt\n", "requirements.in %\n", "cat > requirements.txt <<EOF\n", "```\n", "~~~\n", "```txt\n", "[dependencies]\n", "[target.'cfg(x)'.dependencies]\n", "[project.optional-dependencies]\n", "dependencies = [\n", '"dependencies": {\n', "require (\n", "npm install ", "pip install ", "xargs npm ", "gem install ", "a == ", "a@", "a <2\n"];
   it.skipIf(!existsSync(dist))("each reader's trigger token repeated to 199 KB, alone and between one-character lines: under 3 s", () => {
     for (const t of TRIGGERS) {
-      expect(childCpu(grow(t, 199_000)), JSON.stringify(t)).toBeLessThan(3000);
-      expect(childCpu(grow(`${t}a\n`, 199_000)), `${JSON.stringify(t)} + a`).toBeLessThan(3000);
+      expectUnderScaled(childCpu(grow(t, 199_000)), 3000, JSON.stringify(t));
+      expectUnderScaled(childCpu(grow(`${t}a\n`, 199_000)), 3000, `${JSON.stringify(t)} + a`);
     }
   }, 900_000);
 });

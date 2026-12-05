@@ -1,0 +1,20 @@
+{
+  "id": "toml",
+  "ecosystem": "crates.io",
+  "package": "toml",
+  "from": "0.5.11",
+  "to": "0.7.6",
+  "repo": {
+    "owner": "toml-rs",
+    "repo": "toml",
+    "files": {
+      "crates/toml/CHANGELOG.md": "toml-CHANGELOG.md"
+    },
+    "releases": []
+  },
+  "project": {
+    "src/main.rs": "use toml::Value;\nfn main() { let v: Value = toml::from_str(\"a = 1\").unwrap(); let s = v.span().start; }\n"
+  },
+  "archive": {},
+  "trimmed": []
+}

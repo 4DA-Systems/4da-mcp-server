@@ -58,14 +58,16 @@ describe("a direct upgrade whose copy other packages also use on the old line", 
     expect(result.summary).not.toMatch(/\d+ upgradable directly/);
   });
 
-  it("Yarn 1: the other packages get the newest release their requirement admits", async () => {
+  // Measured again 2026-12-04 (a1201 p1 round 2, fixtures/a1201-js-command-effects.json): Yarn 1.22.22
+  // keeps the locked copy for the entry the upgrade does not key, as pnpm and Yarn Berry do.
+  it("Yarn 1: the other packages keep the copy their lockfile entry holds", async () => {
     h.write("package.json", JSON.stringify({ name: "x", version: "1.0.0", dependencies: { tar: "~6.1.11", cacache: "^15.3.0" } }));
     h.write(
       "yarn.lock",
       '# yarn lockfile v1\n\n\ncacache@^15.3.0:\n  version "15.3.0"\n  resolved "https://registry.yarnpkg.com/cacache/-/cacache-15.3.0.tgz"\n  integrity sha512-AAAA\n  dependencies:\n    tar "^6.0.2"\n\ntar@^6.0.2, tar@~6.1.11:\n  version "6.1.15"\n  resolved "https://registry.yarnpkg.com/tar/-/tar-6.1.15.tgz"\n  integrity sha512-AAAA\n',
     );
     const { step } = await h.plan();
-    expect(reasonsOf(step("tar"))).toContain("1 package requires tar outside 7.5.21: cacache 15.3.0 (\"^6.0.2\"); Yarn installs tar 6.2.1 for them (the newest release their requirement admits), and 1 advisory still affects it");
+    expect(reasonsOf(step("tar"))).toContain("1 package requires tar outside 7.5.21: cacache 15.3.0 (\"^6.0.2\"); they keep tar 6.1.15, the copy their lockfile entry holds, and 1 advisory still affects it");
   });
 
   it("pnpm: the other packages keep the copy their lockfile entry holds", async () => {

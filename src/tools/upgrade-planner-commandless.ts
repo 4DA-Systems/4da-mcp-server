@@ -9,6 +9,8 @@
  * that nothing runs before the edit. Rows with commands are left as they are.
  */
 
+import { CARGO_STEP_REASON_START } from "./upgrade-planner-cargo-steps.js";
+
 /** The row fields read and written here: a structural subset of upgrade_planner's row. */
 export interface CommandlessRow {
   package: string;
@@ -43,6 +45,8 @@ export function explainCommandlessRows<R extends CommandlessRow>(rows: R[], vuln
   for (const r of rows) {
     if (r.commands.length > 0) continue;
     if (r.reasons.some((x) => x.startsWith(NO_COMMAND_REASON_START))) continue;
+    // A Cargo step the plan's Cargo pass took off already says why no command is named (a1201: it does not resolve).
+    if (r.reasons.some((x) => x.startsWith(CARGO_STEP_REASON_START))) continue;
     if (HAND_FIRST_ACTIONS.has(r.action) && r.reasons.some((x) => x.includes("is NOT a clean fix"))) {
       // The release that would move the copy installs an affected dependency: there is no step to take yet.
       r.reasons.push(`${NO_COMMAND_REASON_START}: the release that would fix ${r.package} is NOT a clean fix (the reasons above say why), so no step is given and it is not in run_order.`);

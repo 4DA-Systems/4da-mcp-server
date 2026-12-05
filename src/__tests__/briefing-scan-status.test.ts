@@ -17,7 +17,7 @@
  * `scan_status`, and never answers "safe" without a ready scan.
  */
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
@@ -486,7 +486,7 @@ describe("LiveIntelligence.ensureVulnerabilities", () => {
 
 describe("server init makes no lookup", () => {
   const indexSource = readFileSync(
-    join(dirname(fileURLToPath(import.meta.url)), "..", "index.ts"),
+    join(dirname(fileURLToPath(import.meta.url)), "..", "main.ts"),
     "utf8",
   );
 

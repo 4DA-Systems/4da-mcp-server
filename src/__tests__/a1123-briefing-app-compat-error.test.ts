@@ -12,7 +12,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 
 import { FourDADatabase } from "../db.js";
 import { appCompatibilityError } from "../app-compat.js";

@@ -11,7 +11,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 import { noteCallHost, recordedCallHosts, runWithCallBudget } from "../call-budget.js";
 import { LiveIntelligence } from "../live/index.js";
 import { fetchLoopbackJson } from "../live/loopback-http.js";
@@ -181,6 +181,6 @@ describe("upgrade_impact _meta.sources and privacy", () => {
   it("outside a call the first hops stand, GitHub named when it was asked", () => {
     const meta = impactSources(new Set(["registry.npmjs.org", "api.osv.dev", "api.github.com"]));
     expect(meta.sources).toEqual(["api.github.com", "api.osv.dev", "registry.npmjs.org"]);
-    expect(meta.privacy).toMatch(/GitHub for release notes/);
+    expect(meta.privacy).toMatch(/GitHub \(api\.github\.com, raw\.githubusercontent\.com\) for the changelog, migration guides and release notes/);
   });
 });

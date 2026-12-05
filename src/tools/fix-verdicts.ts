@@ -11,7 +11,9 @@
  * replace, blocked upstream.
  */
 
+import { withinCallBudget } from "../call-budget.js";
 import { groupAdvisories } from "../live/advisory-groups.js";
+import { withReleaseAgeHolds } from "../live/release-age.js";
 import { computeSemverDistance } from "../live/semver-utils.js";
 import type { VulnerabilityEntry } from "../live/types.js";
 import { maxVersion } from "../live/version-compare.js";
@@ -79,5 +81,11 @@ export async function scanFixVerdicts(groups: Array<{ key: string; entries: Vuln
   await verifyFixPaths(inputs, intel, budgetMs);
   await reconcileDirectTargets(inputs.map((i) => i.step), inputs, intel);
   settleTransitiveBreaking(inputs.map((i) => i.step));
+  // A command whose release the project's own release-age gate holds back says so, as the plan's does (fix round a1201, L1).
+  const sources = intel.getFixPathSources() ? intel.getReleaseSources?.() : undefined;
+  await withReleaseAgeHolds(inputs.map((i) => i.step), intel.getProjectRoot(), sources ? (ecosystem, name) => sources[ecosystem].getReleases(name, []) : null, Date.now() + withinCallBudget(RELEASE_AGE_SCAN_BUDGET_MS, 500));
   return out;
 }
+
+/** Time the scan may spend reading publish times for the commands a release-age gate applies to. */
+const RELEASE_AGE_SCAN_BUDGET_MS = 2_000;

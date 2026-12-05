@@ -30,8 +30,9 @@ describe("an npm override scoped to a parent and the refreshes on its lockfile",
   it("the refreshes run before the scoped override (starship docs: npm update jsprim)", () => {
     const order = buildRunOrder({ rows: rows(), totalRows: 3, heldUnclean: () => false, jsLockfileOf: lock }).run_order.map((s) => s.run);
     expect(order.indexOf("npm update jsprim")).toBeLessThan(order.indexOf('npm pkg set "overrides.request.qs=6.16.1"'));
-    // The top-level override is not moved behind the refresh; the install stays last.
-    expect(order.indexOf('npm pkg set "overrides.form-data=2.5.6"')).toBeLessThan(order.indexOf("npm update jsprim"));
+    // A top-level override too (fix round a1201, R3B, measured: npm 10.9.9 left a hoisted copy after any root
+    // "overrides" entry was written, installed or not); the install stays last.
+    expect(order.indexOf("npm update jsprim")).toBeLessThan(order.indexOf('npm pkg set "overrides.form-data=2.5.6"'));
     expect(order[order.length - 1]).toBe("npm install");
   });
 

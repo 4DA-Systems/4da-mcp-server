@@ -11,7 +11,7 @@
  * verbatim unless a comment says the row was constructed.
  */
 import { describe, it, expect, afterEach } from "vitest";
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 import { FourDADatabase } from "../db.js";
 import { executeKnowledgeGaps, gradeGap, versionInAnyRange } from "../tools/knowledge-gaps.js";
 import { advisoryTier, parseAffectedRanges } from "../tools/knowledge-gap-ranges.js";
@@ -66,7 +66,7 @@ function createDb({ linker = true }: { linker?: boolean } = {}): FourDADatabase 
   raw.exec(CORE_SCHEMA);
   if (linker) raw.exec(LINKER_SCHEMA);
   const db = Object.create(FourDADatabase.prototype) as FourDADatabase;
-  (db as unknown as { db: Database.Database }).db = raw;
+  (db as unknown as { db: Database }).db = raw;
   opened.push(db);
   return db;
 }

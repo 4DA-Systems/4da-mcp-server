@@ -17,7 +17,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 import { LiveIntelligence } from "../live/index.js";
 import { cleanFixTarget, type FixPathSources, type PackageReleaseFacts } from "../live/fix-paths.js";
 import { advisoryAffects, advisoryRanges, collectAffectedSpans, smallestCleanVersion, type AdvisoryRanges } from "../live/osv-ranges.js";

@@ -14,20 +14,10 @@ import { describe, expect, it } from "vitest";
 
 import type { HeldDependency } from "../live/held-dependencies.js";
 import { heldText } from "../live/held-dependencies.js";
-import { NATIVE_BINDING_FIX, nativeBindingMessage } from "../native-bindings.js";
 import { serverUsage } from "../usage.js";
 
-/** An npx line that names this package with no version after it. */
-const UNPINNED = /npx\s+(?:-\S+\s+)*@4da\/mcp-server(?!@)/;
-
-describe("the better-sqlite3 remedy names the pinned server", () => {
-  it("no unpinned npx line, and the pinned one with --allow-scripts", () => {
-    expect(NATIVE_BINDING_FIX).not.toMatch(UNPINNED);
-    // No npx line at all since audit 2026-11-25 (H-5): the remedy names no command that runs a package.
-    expect(NATIVE_BINDING_FIX).not.toMatch(/\bnpx\s/);
-    expect(nativeBindingMessage(new Error("Could not locate the bindings file"))).not.toMatch(UNPINNED);
-  });
-});
+// The first item's remedy (native-bindings.ts) went with better-sqlite3 in 6.7.0: the server has no
+// native module to build, so there is nothing to reinstall.
 
 describe("--help's usage rows", () => {
   it("every description starts in one column with at least two spaces before it", () => {

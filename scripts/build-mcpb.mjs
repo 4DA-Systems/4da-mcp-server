@@ -2,9 +2,12 @@
 /**
  * Build a Claude Desktop extension (.mcpb) for @4da/mcp-server.
  *
- * The bundle is PLATFORM-SPECIFIC: better-sqlite3 ships a native prebuild for
- * the platform that ran the install, so each OS/arch needs its own .mcpb
- * (built on that OS in CI). The manifest declares the platform accordingly.
+ * Each OS builds its own .mcpb (release.yml's matrix) and its manifest declares
+ * that platform. Until 6.7.0 that was required: better-sqlite3 put a native
+ * prebuild for the building OS/arch in the bundle. Since 6.7.0 the server has
+ * no native module (node:sqlite only), so the files are the same on every
+ * platform; `smoke-installed.mjs --bundle` fails on an install script or a
+ * `.node` file.
  *
  * Usage:  node scripts/build-mcpb.mjs        (from the repo root, after `pnpm build`; needs pnpm and npm)
  * Output: dist-mcpb/4da-mcp-server-<version>-<platform>-<arch>.mcpb
@@ -39,9 +42,8 @@ cpSync(join(root, "dist"), join(server, "dist"), { recursive: true });
 //    real package.json, pnpm-lock.yaml and pnpm-workspace.yaml (its overrides
 //    and supply-chain policy are part of what the frozen lockfile must match),
 //    and pnpm installs with the hoisted linker: a flat, npm-style node_modules
-//    with no symlinks, which survives zip packing. better-sqlite3's install
-//    script (allowed in onlyBuiltDependencies) fetches this OS/arch's prebuild,
-//    which is what pins the bundle to the platform.
+//    with no symlinks, which survives zip packing. No production dependency
+//    has an install script.
 for (const f of ["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"]) cpSync(join(root, f), join(server, f));
 execSync("pnpm install --prod --frozen-lockfile --config.node-linker=hoisted", { cwd: server, stdio: "inherit" });
 rmSync(join(server, "pnpm-workspace.yaml"));
@@ -51,7 +53,7 @@ rmSync(join(server, "pnpm-workspace.yaml"));
   const lock = readFileSync(join(root, "pnpm-lock.yaml"), "utf8").replace(/\r\n/g, "\n");
   const importer = lock.slice(lock.indexOf("\nimporters:\n"), lock.indexOf("\npackages:\n"));
   const drift = [];
-  for (const name of Object.keys({ ...pkg.dependencies, ...pkg.optionalDependencies })) {
+  for (const name of Object.keys({ ...pkg.dependencies })) {
     const esc = name.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
     const m = importer.match(new RegExp(`\\n {6}'?${esc}'?:\\n {8}specifier: [^\\n]+\\n {8}version: ([^\\n(]+)`));
     const want = m?.[1].trim();
@@ -67,17 +69,12 @@ rmSync(join(server, "pnpm-workspace.yaml"));
 }
 // pnpm's own install state; nothing reads it at runtime.
 for (const f of [".modules.yaml", ".pnpm", ".pnpm-workspace-state-v1.json"]) rmSync(join(server, "node_modules", f), { recursive: true, force: true });
-// The runtime manifest. SERVER_VERSION reads its version. better-sqlite3 is
-// optional (node:sqlite comes first, src/sqlite-driver.ts); the bundle keeps
-// its prebuild for a host Node older than 22.13. pnpm-lock.yaml stays in the
-// bundle as the record of the tree it holds.
+// The runtime manifest. SERVER_VERSION reads its version; `engines` is the Node.js
+// floor the server's own gate enforces (src/node-gate.ts). pnpm-lock.yaml stays in
+// the bundle as the record of the tree it holds.
 writeFileSync(
   join(server, "package.json"),
-  JSON.stringify(
-    { name: pkg.name, version: pkg.version, type: "module", dependencies: pkg.dependencies, optionalDependencies: pkg.optionalDependencies },
-    null,
-    2,
-  ),
+  JSON.stringify({ name: pkg.name, version: pkg.version, type: "module", engines: pkg.engines, dependencies: pkg.dependencies }, null, 2),
 );
 
 // 3. Manifest — generated from package.json so versions can never drift.
@@ -132,7 +129,8 @@ const manifest = {
   },
   compatibility: {
     platforms: [platform],
-    runtimes: { node: ">=22.0.0" },
+    // package.json engines: the floor node-gate.ts enforces (22.13, node:sqlite).
+    runtimes: { node: pkg.engines.node },
   },
 };
 writeFileSync(join(stage, "manifest.json"), JSON.stringify(manifest, null, 2));

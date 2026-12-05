@@ -94,9 +94,11 @@ describe("upgrade_impact says when a changelog was not read to its end", () => {
     const result = await getChangelog(createUpgradeNet(cache, fetchFn), index, { version: "3.0.0", published: null, tarball: "https://registry.npmjs.org/zqpkg/-/zqpkg-3.0.0.tgz" });
     expect(result.found).toBe(true);
     expect(result.incomplete).toBeUndefined();
-    expect(sets).toHaveLength(1);
-    expect(sets[0].ttl).toBe(7 * 86_400);
-    expect(sets[0].key).toContain(`:p${CHANGELOG_PARSER_VERSION}:`);
+    // The parsed changelog is one row (the archive's guides and VCS facts are another, a1201).
+    const changelogRows = sets.filter((s) => s.key.includes(":changelog:"));
+    expect(changelogRows).toHaveLength(1);
+    expect(changelogRows[0].ttl).toBe(7 * 86_400);
+    expect(changelogRows[0].key).toContain(`:p${CHANGELOG_PARSER_VERSION}:`);
   });
 });
 
@@ -108,7 +110,7 @@ describe("the concise answer has an entry cap", () => {
     const shown = shaped.sections.reduce((n, s) => n + s.entries.length, 0);
     expect(shown).toBe(150);
     expect(shaped.breaking).toBe(5000);
-    expect(shaped.truncated).toBe('concise output is capped at 150 entries; 4850 breaking, security or deprecation entries were left out, from the oldest releases first (counts still include them; each release says how many under omitted_changes and omitted_flagged; ask for response_format "detailed" or a narrower version range to read them)');
+    expect(shaped.truncated).toBe('concise output is capped at 150 entries and 7,000 characters of entry text; 4850 breaking, security or deprecation entries were left out; the newest releases are kept first (counts still include them; each release says how many under omitted_changes and omitted_flagged, and these add up to the figures here; ask for response_format "detailed" or a narrower version range to read them)');
     expect(shaped.sections[0].omitted_flagged).toBe(4850);
   });
 
@@ -133,7 +135,7 @@ describe("the concise answer has an entry cap", () => {
     expect(shaped.sections.reduce((n, s) => n + s.entries.length, 0)).toBe(150);
     expect(shaped).toMatchObject({ breaking: 2, deprecations: 1, touching: 1 });
     // 241 plain changes in all, 147 shown beside the 3 flagged entries.
-    expect(shaped.truncated).toBe('concise output is capped at 150 entries; every breaking, security and deprecation entry is shown, and 94 plain changes were left out, from the oldest releases first (counts still include them; each release says how many under omitted_changes and omitted_flagged; ask for response_format "detailed" or a narrower version range to read them)');
+    expect(shaped.truncated).toBe('concise output is capped at 150 entries and 7,000 characters of entry text; every breaking, security and deprecation entry is shown, and 94 plain changes were left out; the newest releases are kept first (counts still include them; each release says how many under omitted_changes and omitted_flagged, and these add up to the figures here; ask for response_format "detailed" or a narrower version range to read them)');
     // Newest first among the plain changes: the newest releases are whole, the oldest carry the cut.
     expect(shaped.sections[0].entries).toHaveLength(20);
     expect(shaped.sections[0].omitted_changes).toBeUndefined();
@@ -145,7 +147,7 @@ describe("the concise answer has an entry cap", () => {
     const major = shaped.sections.find((s) => s.version === "2.0.0")!;
     expect(major.entries.filter((e) => e.kind !== "change")).toHaveLength(3);
     expect(shaped.sections.reduce((n, s) => n + s.entries.length, 0)).toBe(400);
-    expect(shaped.truncated).toMatch(/^detailed output is capped at 400 entries; every breaking, security and deprecation entry is shown, and 104 plain changes were left out, from the oldest releases first/);
+    expect(shaped.truncated).toMatch(/^detailed output is capped at 400 entries; every breaking, security and deprecation entry is shown, and 104 plain changes were left out; the newest releases are kept first/);
   });
 
   it("an entry that names what the project uses outranks other breaking entries when even those exceed the cap", () => {
@@ -157,7 +159,7 @@ describe("the concise answer has an entry cap", () => {
     expect(shaped.sections[1].entries[0].touches_your_code).toBe(true);
     expect(shaped.sections[0].entries).toHaveLength(149);
     expect(shaped.sections[0].omitted_flagged).toBe(51);
-    expect(shaped.truncated).toMatch(/; 51 breaking, security or deprecation entries were left out, from the oldest releases first/);
+    expect(shaped.truncated).toMatch(/; 51 breaking, security or deprecation entries were left out; the newest releases are kept first/);
   });
 
   it("an ordinary changelog is not truncated", () => {
@@ -170,7 +172,7 @@ describe("the concise answer has an entry cap", () => {
     const sections = parseChangelog(`## 2.0.0\n\n${Array.from({ length: 600 }, (_, i) => `- BREAKING: removed \`thing${i}()\``).join("\n")}\n`);
     const shaped = shapeChangelog(sections, [], "detailed");
     expect(shaped.sections.reduce((n, s) => n + s.entries.length, 0)).toBe(400);
-    expect(shaped.truncated).toMatch(/^detailed output is capped at 400 entries; 200 breaking, security or deprecation entries were left out, from the oldest releases first/);
+    expect(shaped.truncated).toMatch(/^detailed output is capped at 400 entries; 200 breaking, security or deprecation entries were left out; the newest releases are kept first/);
   });
 });
 

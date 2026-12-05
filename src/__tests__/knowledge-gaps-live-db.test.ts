@@ -14,7 +14,7 @@
  */
 import { describe, it, expect } from "vitest";
 import { writeFileSync } from "node:fs";
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 import { FourDADatabase } from "../db.js";
 import { executeKnowledgeGaps } from "../tools/knowledge-gaps.js";
 import { mapEcosystem } from "../live/version-resolver.js";
@@ -31,7 +31,7 @@ interface LockRow {
   ecosystem: string;
 }
 
-function lockfileStandIn(raw: Database.Database) {
+function lockfileStandIn(raw: Database) {
   let rows: LockRow[] = [];
   try {
     rows = raw
@@ -61,7 +61,7 @@ describe.skipIf(!dbPath)("knowledge_gaps on a real database (opt-in, read-only)"
     const raw = new Database(dbPath as string, { readonly: true, fileMustExist: true });
     try {
       const db = Object.create(FourDADatabase.prototype) as FourDADatabase;
-      (db as unknown as { db: Database.Database }).db = raw;
+      (db as unknown as { db: Database }).db = raw;
       const minSeverity = process.env.FOURDA_VERIFY_MIN_SEVERITY || "low";
       const result = executeKnowledgeGaps(db, { min_severity: minSeverity, limit: 50 }, lockfileStandIn(raw));
       const lines = (result.gaps ?? []).map((g) =>

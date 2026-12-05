@@ -27,13 +27,6 @@ updates:
       prefix: "chore"
       include: "scope"
     ignore:
-      # DEFERRED 2026-09-24 (4DA #446). better-sqlite3 13 ships no Windows
-      # prebuild for the Node 22 ABI, so `npm install` falls back to node-gyp
-      # and fails on any Windows machine without Visual Studio: every Windows
-      # user of `npx @4da/mcp-server` on Node 22. (Its engines floor, Node 22,
-      # already matches ours.) Lift this once a Node 22 win32 prebuild exists.
-      - dependency-name: "better-sqlite3"
-        versions: [">=13"]
       # DEFERRED 2026-11-25 (#51). pnpm-workspace.yaml caps vite below 8 with
       # an override (`vite: ">=7.3.5 <8"`), so a Dependabot major bump edits
       # package.json to "~8.x" while the lockfile, and every test, stay on
@@ -45,10 +38,11 @@ updates:
       - dependency-name: "vite"
         versions: [">=8"]
       # DEFERRED 2026-11-25 (#116). undici 8 needs Node 22.19 or later (its
-      # "engines"); this package supports Node 22.0.0 and later (package.json)
-      # and CI's oldest leg runs 22.12, where #116 failed with "Cannot read
-      # properties of undefined (reading 'bind')" while every other leg
-      # passed. undici is the server's HTTP client, pinned exactly. Lift this
+      # "engines"); this package supports Node 22.13.0 and later (package.json;
+      # 22.0.0 until 6.7.0) and CI's oldest leg runs 22.13. #116 failed on the
+      # then-oldest leg, 22.12, with "Cannot read properties of undefined
+      # (reading 'bind')" while every other leg passed. undici is the server's
+      # HTTP client, pinned exactly. Lift this
       # when this package's engines floor reaches 22.19. 7.x releases
       # (engines: Node 20.18.1 or later) still arrive: this entry covers 8 and
       # later only.

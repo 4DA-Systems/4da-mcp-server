@@ -1,0 +1,31 @@
+{
+  "id": "goredis",
+  "ecosystem": "Go",
+  "package": "github.com/redis/go-redis/v9",
+  "from": "v7.4.0",
+  "to": "v9.5.1",
+  "installed": [
+    {
+      "name": "github.com/go-redis/redis/v7",
+      "version": "v7.4.0",
+      "isDirect": true,
+      "dirs": [
+        "."
+      ]
+    }
+  ],
+  "expectError": "The project depends on \"github.com/go-redis/redis/v7\" v7.4.0, which shares a name with github.com/redis/go-redis/v9",
+  "archive": {
+    "CHANGELOG.md": "goredis-CHANGELOG.md"
+  },
+  "repo": {
+    "owner": "redis",
+    "repo": "go-redis",
+    "files": {},
+    "releases": []
+  },
+  "project": {
+    "cache.go": "package cache\n\nimport \"github.com/go-redis/redis/v7\"\n\nvar C = redis.NewClient(&redis.Options{})\n"
+  },
+  "trimmed": []
+}

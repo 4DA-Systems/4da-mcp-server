@@ -7,11 +7,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 import { parseRequirements, readRequirementsFile, resolvePython } from "../live/lockfile-parsers-pygo.js";
 import { resolveVersionSource } from "../live/lockfile-parsers.js";
 import { LiveIntelligence } from "../live/index.js";
 import { executeVulnerabilityScan } from "../tools/vulnerability-scan.js";
+import { expectUnderScaled } from "./helpers/machine-speed.js";
 
 let base: string;
 let proj: string;
@@ -73,7 +74,7 @@ describe("requirements parsing is linear on long lines (B-10)", () => {
     const long = `a${" ".repeat(65_536)}x\n` + "requests==2.0.0\n";
     const t0 = Date.now();
     const pins = parseRequirements(long);
-    expect(Date.now() - t0).toBeLessThan(200);
+    expectUnderScaled(Date.now() - t0, 200, "requirements-include:76");
     expect(pins).toContainEqual({ name: "requests", version: "2.0.0" });
   });
 });

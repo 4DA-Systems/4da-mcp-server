@@ -5,7 +5,7 @@
  */
 
 import { vi } from "vitest";
-import Database from "better-sqlite3";
+import Database from "./sqlite-database.js";
 import { FourDADatabase } from "../../db.js";
 import { LiveIntelligence } from "../../live/index.js";
 import type { OsvVulnerability, ResolvedDependency, VulnerabilityEntry, VulnerabilityScanResult } from "../../live/types.js";

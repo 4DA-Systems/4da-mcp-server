@@ -13,7 +13,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 import { FourDADatabase } from "../db.js";
 import { executeDecisionMemory } from "../tools/decision-memory.js";
 import { executeCheckDecisionAlignment } from "../tools/decision-enforcement.js";

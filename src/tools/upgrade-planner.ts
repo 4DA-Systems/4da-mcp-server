@@ -47,7 +47,11 @@ import { HELD_UNCLEAN_REASON } from "../live/fix-paths.js";
 import { MAX_REQUIRED_TARGETS, REQUIRES_AFFECTED_REASON, REQUIRES_CAP_REASON, REQUIRES_UNEXAMINED_REASON } from "../live/required-targets.js";
 import { unconfirmedTargetNote, withholdUnconfirmedTargets } from "./unconfirmed-targets.js";
 import { dedupeParentCommands } from "./upgrade-planner-dedupe.js";
-import { SHARED_COPY_REASON } from "./upgrade-planner-shared-copy.js";
+import { SHARED_COPY_REASON, withdrawUnrunMoves } from "./upgrade-planner-shared-copy.js";
+import { withIntroducedAdvisories, withIntroducedDependents } from "./upgrade-plan-introduced.js";
+import { aimAtNestedMemberLockfiles } from "./upgrade-plan-nested-lockfiles.js";
+import { judgeOldLockfiles, oldLockfilesLead, oldLockfilesOf, refusedWhy, withheldOnOldLockfiles } from "./upgrade-plan-old-lockfiles.js";
+import { HAND_EDIT_REASON, sayHandEdits } from "./upgrade-planner-hand-edits.js";
 import { isDevOnlyCopy, rankedSeverity } from "../live/severity-scope.js";
 import { discoveryNote, exclusionNotes, incompleteLockfiles, unreadableNotes } from "../project-tree.js";
 import { vulnerabilityCoverage } from "../live/scan-coverage.js";
@@ -57,12 +61,20 @@ import type { ResolvedDependency, VulnerabilityCoverage, VulnerabilityEntry, Vul
 import { scanUnfinishedText, withinCallBudget } from "../call-budget.js";
 import { attachCommands, sequencePlan, type PlanCommand, type RunOrderStep } from "./upgrade-plan-sequence.js";
 import { AFTER_RUN, protocolOf } from "./upgrade-plan-protocol.js";
-import { cargoDependencyReader, hasCargoPrecondition, withCargoStepPreconditions } from "./upgrade-planner-cargo-steps.js";
+import { addYankedToPlan, yankedInstalledBlock, type YankedBlock } from "./yanked-advice.js";
+import { withGoVendorSteps } from "./upgrade-planner-pygo.js";
+import { CargoMoveBook, cargoDependencyReader, cargoRunOrderSettler, hasCargoPrecondition, withCargoStepPreconditions, withYankedCargoChecks } from "./upgrade-planner-cargo-steps.js";
 import { explainCommandlessRows, NO_COMMAND_REASON_START } from "./upgrade-planner-commandless.js";
 import { rustVersionRunOrderNote, rustVersionSummary, withRustVersions, type RustVersionNeed } from "./upgrade-planner-rust-version.js";
 import { declaredNpmOperator, hasUnsafeDir, withheldStepsOf, staleLocksNote, uvWorkspaces, withholdUnsafeDirs, withoutOwnPackageUpgrades, hasSelfRequiringTarget, withoutSelfRequiringTargets, withPythonFloorHolds, withPythonSupport, withUvWorkspaceLocks, withYarnClassicResolutions, workspaceOwnNames } from "./upgrade-plan-runnable.js";
 import { escapeUnsafeDirs, isShellSafeCargoTarget, isShellSafeDir, liveUnsafeDirs } from "../live/shell-safe.js";
 import { walkNotReadNote } from "./what-should-i-know.js";
+import { BudgetWatch, decidePartial, incompleteLead, majorsSentence, partialWhyWords, releaseAgeSentence, runOrderReleaseAgeHolds, RELEASE_AGE_BUDGET_MS } from "./upgrade-plan-review.js";
+import { withReleaseAgeHolds, type ReleaseAgeHold, type ReleasesReader } from "../live/release-age.js";
+import { platformFilterReport, type PlatformFilterReport } from "../live/cargo-platform.js";
+
+/** The plan's `platform_filter` field, present when a Cargo.lock was read (a1201 L2). */
+const withPlatformFilter = (report: PlatformFilterReport | null) => (report ? { platform_filter: report } : {});
 import * as path from "node:path";
 
 export interface UpgradePlannerParams {
@@ -224,12 +236,31 @@ interface UpgradeRecommendation {
   commands: PlanCommand[];
 }
 
+/**
+ * The plan, in the order it is serialised: what to read first (summary, whether the plan is
+ * complete, the script and what it leaves out) before the rows, which can be hundreds of KB on a
+ * large project (excalidraw v0.14.2: 300,162 bytes, its summary at byte 266,083; fix round a1201, C6).
+ */
 export interface UpgradePlanResult {
+  summary: string;
+  /**
+   * True when time ran out before every row shown was checked (the call's budget, or a lookup inside
+   * it whose rows differ from the previous call's: upgrade-plan-review.ts decidePartial): rows of it
+   * have no step in run_order or name no target. Call upgrade_planner again; the lookups started fill
+   * the cache, so the next call checks more (fix round a1201, C5).
+   */
+  partial: boolean;
+  /** Rows shown whose check did not finish in this call (their reasons say what was not checked), whatever the cause. */
+  rows_not_checked: number;
+  /** The rows shown as one script (upgrade-plan-sequence.ts); called safe to run only when the plan is not partial. */
+  run_order: Array<RunOrderStep & { release_age?: ReleaseAgeHold }>;
+  /** What run_order covers (the rows shown) and what it leaves out, and why. */
+  run_order_note: string;
+  /** What to do when the steps have run, and what the plan cannot promise (upgrade-plan-protocol.ts). */
+  after_run: string;
   generatedAt: string;
   projectPath: string;
   totalDeps: number;
-  recommendations: UpgradeRecommendation[];
-  summary: string;
   quickWins: number;
   breakingChanges: number;
   waitingOnUpstream: number;
@@ -243,18 +274,18 @@ export interface UpgradePlanResult {
   vulnerabilityDataAvailable: boolean;
   /** Present when the vulnerability check is missing or incomplete: what was not checked and why. */
   vulnerabilityCoverage?: VulnerabilityCoverage;
-  /** The rows shown as one script, safe to run from the first step to the last (upgrade-plan-sequence.ts). */
-  run_order: RunOrderStep[];
-  /** What run_order covers (the rows shown) and what it leaves out, and why. */
-  run_order_note: string;
-  /** What to do when the steps have run, and what the plan cannot promise (upgrade-plan-protocol.ts). */
-  after_run: string;
   provenance: {
     mode: "lockfile_engine";
     note: string;
   };
+  /** Whether each Cargo.lock read was filtered to the crates this host builds, and why not where it was not (cargo-platform.ts). */
+  platform_filter?: PlatformFilterReport;
+  /** Last: every row shown, with its reasons and commands. */
+  recommendations: UpgradeRecommendation[];
   /** With the 4DA app's database attached: how the app's stored plan compares with this plan (app-plan-check.ts). */
   app_plan_check?: AppPlanCheck;
+  /** Installed versions the registry yanked, apart from the advisories, each with the release to move to (yanked-advice.ts, a1201 N1). */
+  yanked_installed?: YankedBlock;
   /** The project the plan covers, or null when it is not narrowed to one. */
   projectScope?: string | null;
   /**
@@ -279,6 +310,8 @@ const PYTHON_FLOOR_BUDGET_MS = 4_000;
 const NOT_A_FIX_BUDGET_MS = 4_000;
 /** Time the Cargo steps may spend reading what their targets require (upgrade-planner-cargo-steps.ts). */
 const CARGO_STEP_BUDGET_MS = 10_000;
+/** Reading the peers of every release a version 1 npm lockfile holds (upgrade-plan-old-lockfiles.ts); a later call finishes from the cache. */
+const OLD_LOCKFILE_PEERS_BUDGET_MS = 15_000;
 /** Time the Cargo rows may spend reading the rust-version of releases not already in the cache. */
 const RUST_VERSION_BUDGET_MS = 4_000;
 
@@ -304,7 +337,7 @@ const APP_ATTACHED_NOTE = "The 4DA app's stored plan is never used in its place;
 export const upgradePlannerTool = {
   name: "upgrade_planner",
   description:
-    "Ranked dependency upgrade plan for one project — call before upgrading, adding, or auditing any dependency to pick the safest order. `project_path` picks the project (default: the one the server was started in; \"*\" for every project). The plan is computed by this server from the project's lockfiles on disk, with or without the 4DA desktop app (provenance lockfile_engine). With the app's database attached, `app_plan_check` says how the app's stored plan compares (agrees; differs, with up to 10 `differences`; not_comparable when its plan format is one this server does not read, its advisory data is more than 24 hours old, or a lockfile changed after it was generated; no_plan); the app's plan never replaces this one. The exception is project_path \"*\" with the app attached: the answer is then the app's stored plan across every project it tracks (provenance app_plan, `app_plan_check.status` unverified, not checked against the lockfiles on disk); when \"*\" is asked and no app plan can be read (no app attached, none stored, a newer plan format), the answer covers only the server's own project, its summary starts with NOT CHECKED saying so and why, `allProjects` is { covered: false, reason } and vulnerabilityDataAvailable is false. The app's plan: per package the ecosystem, each installed version with its minimum clean target, upgrade type, the projects that hold it, the mechanism (manifest_bump, lockfile_refresh, parent_update, blocked_upstream, lockfile_or_parent_update, mixed, no_fix) and `next_step` in words, `stale` when past its expiry, when its advisory data is more than 24 hours old, or when a lockfile of a project it covers changed after it. The plan: the smallest version that fixes each vulnerability (direct and transitive), checked against every known advisory of the package, whether a lockfile refresh already reaches it (lockfile_refresh with the command) or a parent blocks it: upgrade_parent with `parentUpgrades` naming the smallest parent release whose requirement admits a clean version (through the direct dependency it arrives by), override_or_replace with the override syntax when no parent release will (deprecated, already latest, or none admits one), waiting_on_upstream only when the paths were read and a parent the project cannot move blocks them, not_determined when the fix path could not be read (registry or lockfile unread, lookups off, out of time: unknown, never waiting); direct steps carry `upgradeCommands` and are raised to the release that also clears the transitives they pin; a copy bundled inside its owner waits on the owner; a Cargo row whose release needs a newer Rust than the manifest's rust-version says so in `needsNewerRust` (the step stays: the build on the declared Rust is what fails); dev-only rows are included and labelled `isDev`, as in vulnerability_scan; deprecation and version distance; it runs the OSV scan itself when none has run. When OSV.dev could not answer for every dependency, `vulnerabilityDataAvailable` is false, `vulnerabilityCoverage` counts the unchecked ones and the summary starts with \"NOT CHECKED\", a row with no answer and nothing newer to move to is action not_checked (never counted as vulnerable or clean): the plan then misses whatever those dependencies carry. Each run_order step names the files it changes (`changes`, project-relative) and, where a failed command can leave one edited (`cargo add`, a JavaScript install that sets a version, `npm pkg set`), how to put exactly that back (`if_it_fails`); `after_run` says to call vulnerability_scan again when the steps have run, and what the plan cannot promise. A Cargo `--precise` step carries the pre-update its target needs (read from the crates.io index), Cargo moves run a crate before the crates that depend on it, every uv upgrade of one lockfile is one `uv lock`, and a step whose precondition cannot be established (a `cargo add` whose old and new lines would link one native library, a uv release that requires another version of the project itself) is words in upgradeInstructions, not a command. A directory walk that stopped before reading the whole project (its directory bound or time budget) makes the plan incomplete the same way. A step in a directory whose name is not a plain path (shell metacharacters, a leading \"-\", control or invisible characters) names no command and no directory: that step is withheld (its reasons name the directory escaped), the row's steps in other directories stay in run_order, and the row is not counted as fixed. `package` narrows the plan to one package. Privacy: the plan may query public registries and OSV with package names and versions; it never sends source code.",
+    "Ranked dependency upgrade plan for one project — call before upgrading, adding, or auditing any dependency to pick the safest order. `project_path` picks the project (default: the one the server was started in; \"*\" for every project). The plan is computed by this server from the project's lockfiles on disk, with or without the 4DA desktop app (provenance lockfile_engine). With the app's database attached, `app_plan_check` says how the app's stored plan compares (agrees; differs, with up to 10 `differences`; not_comparable when its plan format is one this server does not read, its advisory data is more than 24 hours old, or a lockfile changed after it was generated; no_plan); the app's plan never replaces this one. The exception is project_path \"*\" with the app attached: the answer is then the app's stored plan across every project it tracks (provenance app_plan, `app_plan_check.status` unverified, not checked against the lockfiles on disk); when \"*\" is asked and no app plan can be read (no app attached, none stored, a newer plan format), the answer covers only the server's own project, its summary starts with NOT CHECKED saying so and why, `allProjects` is { covered: false, reason } and vulnerabilityDataAvailable is false. The app's plan: per package the ecosystem, each installed version with its minimum clean target, upgrade type, the projects that hold it, the mechanism (manifest_bump, lockfile_refresh, parent_update, blocked_upstream, lockfile_or_parent_update, mixed, no_fix) and `next_step` in words, `stale` when past its expiry, when its advisory data is more than 24 hours old, or when a lockfile of a project it covers changed after it. The plan: the smallest version that fixes each vulnerability (direct and transitive), checked against every known advisory of the package, whether a lockfile refresh already reaches it (lockfile_refresh with the command) or a parent blocks it: upgrade_parent with `parentUpgrades` naming the smallest parent release whose requirement admits a clean version (through the direct dependency it arrives by), override_or_replace with the override syntax when no parent release will (deprecated, already latest, or none admits one), waiting_on_upstream only when the paths were read and a parent the project cannot move blocks them, not_determined when the fix path could not be read (registry or lockfile unread, lookups off, out of time: unknown, never waiting); direct steps carry `upgradeCommands` and are raised to the release that also clears the transitives they pin; a copy bundled inside its owner waits on the owner; a Cargo row whose release needs a newer Rust than the manifest's rust-version says so in `needsNewerRust` (the step stays: the build on the declared Rust is what fails); dev-only rows are included and labelled `isDev`, as in vulnerability_scan; deprecation and version distance; it runs the OSV scan itself when none has run. When OSV.dev could not answer for every dependency, `vulnerabilityDataAvailable` is false, `vulnerabilityCoverage` counts the unchecked ones and the summary starts with \"NOT CHECKED\", a row with no answer and nothing newer to move to is action not_checked (never counted as vulnerable or clean): the plan then misses whatever those dependencies carry. The answer leads with `summary`, `partial`, `rows_not_checked` and `run_order`; `recommendations` comes last. When time ran out before every row shown was checked (the call's budget, or a lookup inside it whose rows differ from the previous call's), `partial` is true, the summary starts with INCOMPLETE (how many rows, and to call again: the lookups started fill the cache, so the next call checks more; two calls that leave the same rows end it) and run_order is not called safe to run. A run_order step that moves a package across a major version (a 0.x minor counts) carries `crosses_major` and `review` (read upgrade_impact first), and the summary counts them; a step whose release is younger than the project's own release-age gate (pnpm `minimumReleaseAge` in pnpm-workspace.yaml) carries `release_age`: what the command does until the release clears the gate (a refresh exits 0 and changes nothing), when that is, and the exact `minimumReleaseAgeExclude` item that lets that one release through now. Each run_order step names the files it changes (`changes`, project-relative) and, where a failed command can leave one edited (`cargo add`, a JavaScript install that sets a version, `npm pkg set`), how to put exactly that back (`if_it_fails`; a Cargo `--precise` step's says a failure leaves the lockfile as it was); `after_run` says to call vulnerability_scan again when the steps have run, and what the plan cannot promise. A Cargo `--precise` step carries the pre-update its target needs (read from the crates.io index) and is a command only when its target resolves in the lockfile: every requirement it brings in can be met together with the locked crates outside what it moves, a pre-update reaches what it needs (`cargo update -p` where that reliably gets there, else a `--precise` pre-update of its own), and nothing is lowered (a parent moved by a refresh goes to the smallest fixing release that resolves; otherwise the words name what holds the crate); a Cargo.lock cargo does not use (no Cargo.toml beside it, or a workspace member's own) gets no command; Cargo moves run a crate before the crates that depend on it, every uv upgrade of one lockfile is one `uv lock`, and a step whose precondition cannot be established (a `cargo add` whose old and new lines would link one native library, a uv release that requires another version of the project itself) is words in upgradeInstructions, not a command. A directory walk that stopped before reading the whole project (its directory bound or time budget) makes the plan incomplete the same way. A step in a directory whose name is not a plain path (shell metacharacters, a leading \"-\", control or invisible characters) names no command and no directory: that step is withheld (its reasons name the directory escaped), the row's steps in other directories stay in run_order, and the row is not counted as fixed. `package` narrows the plan to one package. Privacy: the plan may query public registries and OSV with package names and versions; it never sends source code.",
   inputSchema: {
     type: "object" as const,
     properties: {
@@ -426,12 +459,18 @@ export async function executeUpgradePlanner(
     result.vulnerabilityDataAvailable = false;
     result.allProjects = { covered: false, reason: why };
   }
-  if (!app || !appPlan) return result;
-  return {
+  if (!app || !appPlan) return rowsLast(result);
+  return rowsLast({
     ...result,
     provenance: { mode: "lockfile_engine", note: `${PROVENANCE_NOTE} ${APP_ATTACHED_NOTE}` },
     app_plan_check: checkProjectPlan(app, appPlan, scopePath ?? plan.projectPath, serverPlanFacts(plan, scoped), params),
-  };
+  });
+}
+
+/** The same plan with `recommendations` serialised last, after every field added to it (C6). */
+function rowsLast(plan: UpgradePlanResult): UpgradePlanResult {
+  const { recommendations, ...rest } = plan;
+  return { ...rest, recommendations } as UpgradePlanResult;
 }
 
 async function executeStandalonePlanner(
@@ -442,13 +481,17 @@ async function executeStandalonePlanner(
   const refused = liveIntel?.getProjectRoot() ? systemDirectoryProblem(liveIntel.getProjectRoot()!) : null;
   if (!liveIntel || !liveIntel.isInitialized() || refused) {
     return {
-      generatedAt: new Date().toISOString(),
-      projectPath: liveIntel?.getProjectRoot() ?? process.cwd(),
-      totalDeps: 0,
-      recommendations: [],
       summary: refused
         ? `Nothing was planned. ${serverDirectoryRefusal(refused)}`
         : "No project detected. Run from a directory with package.json, Cargo.toml, pyproject.toml, or go.mod.",
+      partial: false,
+      rows_not_checked: 0,
+      run_order: [],
+      run_order_note: "run_order is empty: nothing was planned.",
+      after_run: AFTER_RUN,
+      generatedAt: new Date().toISOString(),
+      projectPath: liveIntel?.getProjectRoot() ?? process.cwd(),
+      totalDeps: 0,
       quickWins: 0,
       breakingChanges: 0,
       waitingOnUpstream: 0,
@@ -456,10 +499,8 @@ async function executeStandalonePlanner(
       lockfileRefreshes: 0,
       parentUpgradeSteps: 0,
       vulnerabilityDataAvailable: false,
-      run_order: [],
-      run_order_note: "run_order is empty: nothing was planned.",
-      after_run: AFTER_RUN,
       provenance: { mode: "lockfile_engine", note: PROVENANCE_NOTE },
+      recommendations: [],
     };
   }
 
@@ -486,6 +527,9 @@ async function executeStandalonePlanner(
   const discoveryAtStart = liveIntel.getDiscovery();
   const lockfileReadAtStart = liveIntel.wasLockfileRead();
   const auditAtStart = liveIntel.getAuditDeps();
+  // a1201 (N1): installed versions the registry yanked, planned apart from the advisories
+  // (yanked-advice.ts); read while the vulnerability data loads, from the same cached records.
+  const yankedPending = yankedInstalledBlock(liveIntel, root, { includeDev, ...(only ? { only: (name: string, ecosystem: string) => named(name, ecosystem) } : {}) }).catch(() => null);
 
   // Vulnerability data at the plan's scope, loaded here (bounded) when no scan
   // has run. Telling the agent to "run vulnerability_scan first" made the first
@@ -493,7 +537,9 @@ async function executeStandalonePlanner(
   // includes dev dependencies must not read a scan that left them out, so
   // ensureVulnerabilities rescans at the wider scope when needed.
   const scanWaitMs = withinCallBudget(PLANNER_SCAN_TIMEOUT_MS, PLAN_RESERVE_MS);
-  const vulnResult = (await liveIntel.ensureVulnerabilities(root, scanWaitMs, { includeDev })) ?? liveIntel.getVulnerabilities();
+  // Whether this call's time ran out on any stage below: then rows it could not check make the plan partial (C5).
+  const watch = new BudgetWatch();
+  const vulnResult = (await watch.stage(scanWaitMs, (ms) => liveIntel.ensureVulnerabilities(root, ms, { includeDev }))) ?? liveIntel.getVulnerabilities();
   // include_dev: false: the summary counts the vulnerable devDependencies it left out, when the
   // scan read them; otherwise how many it did not check (readiness review 2026-10-17, finding 10).
   const devScanned = devDirect.length > 0 && liveIntel.lastScanIncludesDev();
@@ -516,15 +562,10 @@ async function executeStandalonePlanner(
   // Every newer release a row offers is checked as dependency_check checks one (offered-release.ts):
   // crossenv 0.0.2-security was sent to 1.0.1, the malware itself (final release audit of 6.2.5).
   const offerSources = liveIntel.getFixPathSources();
-  const offers = await vetOfferedReleases(
-    offerSources,
-    registryData
-      .filter((d) => offeredUpgrade(d) !== null)
-      .map((d) => ({ key: `${d.ecosystem}\0${d.name}\0${d.currentVersion ?? "unknown"}`, ecosystem: d.ecosystem, name: d.name, installed: d.currentVersion, offered: offeredUpgrade(d)! })),
-    withinCallBudget(OFFER_CHECK_BUDGET_MS, PLAN_RESERVE_MS / 2),
-    undefined,
-    (d) => liveIntel.queryAdvisories(d),
-  );
+  const offeredReleases = registryData
+    .filter((d) => offeredUpgrade(d) !== null)
+    .map((d) => ({ key: `${d.ecosystem}\0${d.name}\0${d.currentVersion ?? "unknown"}`, ecosystem: d.ecosystem, name: d.name, installed: d.currentVersion, offered: offeredUpgrade(d)! }));
+  const offers = await watch.stage(withinCallBudget(OFFER_CHECK_BUDGET_MS, PLAN_RESERVE_MS / 2), (ms) => vetOfferedReleases(offerSources, offeredReleases, ms, undefined, (d) => liveIntel.queryAdvisories(d)));
   // Complete vulnerability data only: a partial scan (OSV.dev unreachable or
   // rate limited for some dependencies) ranks what it found and says the rest
   // is unchecked; it never claims the plan is CVE-aware (6.2.4 said
@@ -903,6 +944,13 @@ async function executeStandalonePlanner(
   dedupeParentCommands(limited);
   // A fix path through a private parent was never looked up: said first, never a proceed (upgrade-planner-private.ts).
   markPrivateParents(limited, (r) => fixPathInputs.get(r)?.sourceDirs ?? [], liveIntel);
+  // The targets' own advisories, asked now so the answer is in by the time markTargetsThatFixNothing
+  // needs it (below, after the Cargo and Python stages): asked last, with whatever budget was left,
+  // it was cut on 59 of starship's 140 rows on a cold first call (fix round a1201, C5). The same
+  // query later joins this one or reads its cached answer (osv-scanner.ts inFlight); nothing else changes.
+  const vulnsOfRow = (r: UpgradeRecommendation) => (vulnsByPackage.get(instanceKey(r.ecosystem, r.package, r.currentVersion)) ?? []).filter((v) => v.platformActive);
+  const targetDeps = targetsToConfirm(limited, vulnsOfRow);
+  if (targetDeps.length > 0) void liveIntel.queryAdvisories(targetDeps).catch(() => undefined);
   limited.sort(order);
   // Go module versions carry their `v` in every field, as currentVersion does (audit 7e).
   for (const r of limited) {
@@ -926,21 +974,53 @@ async function executeStandalonePlanner(
   // A uv target that requires the project itself at another version cannot lock (upgrade-plan-runnable.ts).
   await withoutSelfRequiringTargets(limited, root, liveIntel.getFixPathSources());
   // A uv pin whose requirement resolves, on the project's lowest Python, to an affected release is held (upgrade-plan-runnable.ts).
-  await withPythonFloorHolds(limited, root, liveIntel.getFixPathSources(), (deps) => liveIntel.queryAdvisories(deps), Date.now() + withinCallBudget(PYTHON_FLOOR_BUDGET_MS, 500), (name, version) =>
-    (vulnResult?.vulnerabilities ?? []).filter((v) => v.ecosystem === "PyPI" && v.package === name && v.currentVersion === version && !isMaintenanceNotice(v)),
-  );
+  const pyRows = limited.some((r) => r.ecosystem === "PyPI");
+  const cargoRows = limited.some((r) => r.ecosystem === "crates.io");
+  const floorHolds = (ms: number) =>
+    withPythonFloorHolds(limited, root, liveIntel.getFixPathSources(), (deps) => liveIntel.queryAdvisories(deps), Date.now() + ms, (name, version) =>
+      (vulnResult?.vulnerabilities ?? []).filter((v) => v.ecosystem === "PyPI" && v.package === name && v.currentVersion === version && !isMaintenanceNotice(v)),
+    );
+  // Each budgeted stage is watched only where it has rows to work on (a stage with nothing to do is never "cut").
+  if (pyRows) await watch.stage(withinCallBudget(PYTHON_FLOOR_BUDGET_MS, 500), floorHolds);
+  else await floorHolds(withinCallBudget(PYTHON_FLOOR_BUDGET_MS, 500));
   // A Cargo step that installs a release needing a newer Rust than the project's rust-version says so (upgrade-planner-rust-version.ts).
-  await withRustVersions(limited, root, liveIntel, withinCallBudget(RUST_VERSION_BUDGET_MS, 500));
+  const rustVersions = (ms: number) => withRustVersions(limited, root, liveIntel, ms);
   // A Cargo step's preconditions, read before it is named: the pre-update a `--precise` needs, and
   // a `cargo add` whose two lines would link one native library (upgrade-planner-cargo-steps.ts).
-  await withCargoStepPreconditions(limited, root, liveIntel.getFixPathSources(), Date.now() + withinCallBudget(CARGO_STEP_BUDGET_MS, 500));
+  // What each checked Cargo step moves, so run_order is written against the lock as the steps before leave it.
+  const cargoBook = new CargoMoveBook();
+  const cargoSteps = (ms: number) => withCargoStepPreconditions(limited, root, liveIntel.getFixPathSources(), Date.now() + ms, cargoBook);
+  if (cargoRows) {
+    await watch.stage(withinCallBudget(RUST_VERSION_BUDGET_MS, 500), rustVersions);
+    await watch.stage(withinCallBudget(CARGO_STEP_BUDGET_MS, 500), cargoSteps);
+  } else {
+    await rustVersions(withinCallBudget(RUST_VERSION_BUDGET_MS, 500));
+    await cargoSteps(withinCallBudget(CARGO_STEP_BUDGET_MS, 500));
+  }
   // A target that clears none of the row's advisories is not a fix: no step serves it and it is not
   // counted as fixed (gh cli v2.14.0: gorilla/websocket v1.4.2 -> v1.5.3 was listed under a go get's
   // `fixes`; GO-2026-6278 affects 1.5.3 again). Asked of OSV.dev for the target itself (cached).
-  await markTargetsThatFixNothing(limited, (r) => (vulnsByPackage.get(instanceKey(r.ecosystem, r.package, r.currentVersion)) ?? []).filter((v) => v.platformActive), (deps) => liveIntel.queryAdvisories(deps), withinCallBudget(NOT_A_FIX_BUDGET_MS, 500));
+  if (await markTargetsThatFixNothing(limited, vulnsOfRow, (deps) => liveIntel.queryAdvisories(deps), withinCallBudget(NOT_A_FIX_BUDGET_MS, 500))) watch.noteCut();
   // A directory name comes from the repository: a step in one that is not a plain path names no
   // command and no directory, only words (audit 2026-11-25 B-B1; shell-safe.ts isShellSafeDir).
   const unsafeDirs = withholdUnsafeDirs(limited, installDirsOf);
+  // A version 1 npm lockfile, which npm 7 and later rewrite on their first command: nothing runs there (upgrade-plan-old-lockfiles.ts).
+  // Refused only where the first npm 7+ command adds a peer the lockfile never recorded, or that could not be read (fix round a1201, R3B).
+  const v1Files = oldLockfilesOf(limited, root);
+  const v1Sources = v1Files.length > 0 && liveIntel.isEnabled() ? liveIntel.getFixPathSources() : null;
+  const v1Verdicts = v1Files.length > 0 ? await judgeOldLockfiles(v1Files, v1Sources ? (n, v) => v1Sources.lockedReleasePeers(n, v) : null, Date.now() + withinCallBudget(OLD_LOCKFILE_PEERS_BUDGET_MS, 500)) : new Map();
+  const oldLockfiles = withheldOnOldLockfiles(limited, root, v1Verdicts);
+  const oldLockfilesWhy = refusedWhy([...v1Verdicts].find(([abs]) => oldLockfiles.includes(relativeDir(abs, root)))?.[1]);
+  // A command whose release is younger than the project's own release-age gate: the command carries
+  // `release_age` and the row says what it does until then (live/release-age.ts; fix round a1201, L1).
+  // Publish times are read only for packages a gate applies to.
+  const releaseSources = liveIntel.isEnabled() ? liveIntel.getReleaseSources() : null;
+  const npmReleases: ReleasesReader | null = releaseSources ? (ecosystem, name) => releaseSources[ecosystem].getReleases(name, []) : null;
+  const ageTimes = await withReleaseAgeHolds(limited, root, npmReleases, Date.now() + withinCallBudget(RELEASE_AGE_BUDGET_MS, 500));
+  // A Go module that vendors its dependencies re-vendors after its go get steps (upgrade-planner-pygo.ts).
+  withGoVendorSteps(limited, root);
+  // A lockfile inside a workspace member: npm acts on it only with --workspaces=false (upgrade-plan-nested-lockfiles.ts).
+  aimAtNestedMemberLockfiles(limited, root);
   // Every command a row names, as data, from the fields its words were built from (all passes done).
   attachCommands(limited, (r) => ({ root, installDirs: installDirsOf.get(r) }));
   // A direct upgrade with nothing to run says why, and the hand step that takes it.
@@ -961,23 +1041,57 @@ async function executeStandalonePlanner(
       .filter((d) => d.isDirect && d.ecosystem === "npm")
       .map((d) => `${d.name}\0${d.version}`),
   );
-  const sequence = await sequencePlan(limited, {
-    totalRows: filtered.length,
-    heldUnclean: (r) => r.reasons.some((x) => HELD_UNCLEAN_REASON.test(x) || x.startsWith(NOT_A_FIX_START)),
-    goSource: liveIntel.getReleaseSources().Go,
-    peers: { root, lockfileFor: (dir) => liveIntel.lockfileFor(dir, "npm"), isDirect: (name, version) => declaredNpm.has(`${name}\0${version}`) },
-    declaredOperator: (dir, name) => declaredNpmOperator(root, dir, name),
-    withheldSteps: withheldStepsOf,
-    cargoDependsOn: cargoDependencyReader(root),
-    budgetMs: withinCallBudget(SEQUENCE_BUDGET_MS, 500),
-  });
+  // Rows whose check did not finish in this call; the plan is partial when time ran out on them (C5).
+  const decided = decidePartial(JSON.stringify([root, includeDev, only ?? null, threshold, maxRecs]), limited, watch);
+  const rowsNotChecked = decided.notChecked;
+  const partial = decided.why !== null;
+  const yanked = await yankedPending;
+  // A yanked crate's --precise goes through the same Cargo checks as the rows' (a1201 lane cargo), and its
+  // steps are sequenced with the rows' (a1201 lane r3a): appended after them, they named versions earlier
+  // steps had moved (helix, neovide).
+  await withYankedCargoChecks(yanked, root, liveIntel.getFixPathSources(), Date.now() + withinCallBudget(CARGO_STEP_BUDGET_MS, 500), cargoBook);
+  const yankedCargo = (yanked?.packages ?? []).filter((y) => y.ecosystem === "crates.io" && (y.commands?.length ?? 0) > 0 && y.commands!.every((c) => /^cargo update -p /.test(c.command)));
+  const sequenceOnce = () =>
+    sequencePlan(limited, {
+      totalRows: filtered.length,
+      heldUnclean: (r) => r.reasons.some((x) => HELD_UNCLEAN_REASON.test(x) || x.startsWith(NOT_A_FIX_START)),
+      goSource: liveIntel.getReleaseSources().Go,
+      pypiSource: liveIntel.getReleaseSources().PyPI,
+      root,
+      peers: { root, lockfileFor: (dir) => liveIntel.lockfileFor(dir, "npm"), isDirect: (name, version) => declaredNpm.has(`${name}\0${version}`) },
+      declaredOperator: (dir, name) => declaredNpmOperator(root, dir, name),
+      withheldSteps: withheldStepsOf,
+      cargoDependsOn: cargoDependencyReader(root),
+      extraSteps: yankedCargo.map((y) => ({ fix: `crates.io:${y.package}`, commands: y.commands!.map((c) => ({ dir: c.dir, run: c.command })) })),
+      settleCargo: cargoRunOrderSettler(root, cargoBook),
+      ...(decided.why ? { incomplete: { rows: rowsNotChecked, why: partialWhyWords(decided.why) } } : {}),
+      budgetMs: withinCallBudget(SEQUENCE_BUDGET_MS, 500),
+    });
+  let sequence = await sequenceOnce();
+  // A row cleared of other holders only because another row's step moves them counts on that step
+  // being in run_order; when it is not, the row is judged again and run_order built again (lane p1, C3).
+  // An unscoped resolution a major step of run_order in the same lockfile may meet (upgrade-plan-introduced.ts).
+  const withdrawn = await withdrawUnrunMoves(limited, liveIntel, sequence.run_order, Date.now() + withinCallBudget(SEQUENCE_BUDGET_MS, 2000));
+  const introduced = await withIntroducedDependents(limited, sequence.run_order, liveIntel, Date.now() + withinCallBudget(SEQUENCE_BUDGET_MS, 2000));
+  // A major step of run_order that brings in releases advisories affect is not a clean fix (upgrade-plan-introduced.ts).
+  const brings = await withIntroducedAdvisories(limited, sequence.run_order, liveIntel, Date.now() + withinCallBudget(SEQUENCE_BUDGET_MS, 2000));
+  if (withdrawn || introduced || brings) sequence = await sequenceOnce();
+  // A fix row partly by hand says so on the row, not only in run_order_note (upgrade-planner-hand-edits.ts).
+  sayHandEdits(limited);
   // A direct upgrade after which other packages keep an affected copy of the package fixes only the project's own (upgrade-planner-shared-copy.ts).
   // A uv refresh with no version pinned, run inside the one `uv lock` of its lockfile: the resolver decides (upgrade-plan-sequence.ts).
   unpinnedInMergedUvLock(limited, sequence.run_order);
+  // A step whose release is younger than the project's own release-age gate says so, with when it clears and the
+  // line that lets it through now (live/release-age.ts; fix round a1201, L1); the rows said it above.
+  const ageHolds = await runOrderReleaseAgeHolds(root, sequence.run_order, limited, ageTimes, npmReleases, withinCallBudget(RELEASE_AGE_BUDGET_MS / 2, 300));
   const sharedLeft = (r: (typeof limited)[number]) => r.reasons.some((x) => SHARED_COPY_REASON.test(x));
   const directRows = limited.filter((r) => r.scope === "direct" && r.action === "upgrade_direct" && !notCounted(r) && r.targetVersion !== null);
-  const upgrades = directRows.filter((r) => !sharedLeft(r));
-  const partlyDirect = directRows.length - upgrades.length;
+  // A direct row partly by hand (another lockfile's copy, a workspace member, a locked copy no command
+  // moves) is not "upgradable directly": it is counted apart, as it is in run_order_note (round 1 summary miscount).
+  const handLeft = (r: (typeof limited)[number]) => !sharedLeft(r) && r.reasons.some((x) => HAND_EDIT_REASON.test(x) || /not counted as fixed/.test(x));
+  const upgrades = directRows.filter((r) => !sharedLeft(r) && !handLeft(r));
+  const partlyDirect = directRows.filter(sharedLeft).length;
+  const partlyByHand = directRows.filter(handLeft).length;
   // Rows whose advisories OSV.dev did not answer for, or whose newer release was not confirmed (r7).
   const unknownRisk = limited.filter((r) => r.risk === "unknown").length;
   const unconfirmedNewer = limited.filter((r) => r.scope === "direct" && r.action === "upgrade_direct" && r.targetVersion === null && r.fixPathChecked === undefined && !heldUnclean(r)).length;
@@ -1009,12 +1123,18 @@ async function executeStandalonePlanner(
         `Showing ${limited.length} of ${filtered.length} recommendations (raise max_recommendations for the rest); the counts below are for the ${limited.length} shown`
       : `${limited.length} recommendation${limited.length !== 1 ? "s" : ""}`,
   );
+  // What a developer must know before running run_order, said before the counts (fix round a1201, L1 and C6).
+  const heldByAge = releaseAgeSentence(ageHolds);
+  if (heldByAge) parts.push(heldByAge);
+  const majors = majorsSentence(sequence.run_order);
+  if (majors) parts.push(majors);
   if (upgrades.length > 0) parts.push(`${upgrades.length} upgradable directly (${quickWins} non-breaking, ${breakingChanges} crossing a major version)`);
   if (partlyDirect > 0) {
     parts.push(
       `${partlyDirect} direct upgrade${partlyDirect !== 1 ? "s" : ""} that move${partlyDirect === 1 ? "s" : ""} only this project's own copy: other packages keep an affected copy on the old line, moved by hand (their reasons say which; not counted as fixed, not in run_order)`,
     );
   }
+  if (partlyByHand > 0) parts.push(`${partlyByHand} direct upgrade${partlyByHand !== 1 ? "s" : ""} partly by hand (${partlyByHand === 1 ? "its reasons say" : "their reasons say"} which step; not counted as fixed, not in run_order)`);
   if (reinstalls > 0) parts.push(`${reinstalls} need only a reinstall (node_modules behind the lockfile)`);
   if (lockfileRefreshes > 0) {
     parts.push(
@@ -1091,13 +1211,15 @@ async function executeStandalonePlanner(
   if (maintenanceNotices.size > 0) {
     parts.push(`${maintenanceNotices.size} unmaintained-package notice${maintenanceNotices.size !== 1 ? "s" : ""} not ranked (no fix exists; see vulnerability_scan maintenance_notices)`);
   }
-  const partial = discoveryNote(discoveryAtStart);
-  if (partial) parts.push(partial.replace(/[.]$/, ""));
+  const partialDiscovery = discoveryNote(discoveryAtStart);
+  if (partialDiscovery) parts.push(partialDiscovery.replace(/[.]$/, ""));
   // Ecosystems not read, test fixtures left out, lockfiles that could not be read: never silent.
   for (const note of [...exclusionNotes(discoveryAtStart), ...unreadableNotes(problemsAtStart)]) parts.push(note.replace(/[.]$/, ""));
   if (walkNote) parts.unshift(walkNote.replace(/[.]$/, ""));
   if (setMoved) parts.unshift("NOT CHECKED: the dependency set changed while this plan was computed (a lockfile or manifest changed), so its rows and its notes may describe different files; plan again");
-  const nothing = vulnerabilityDataAvailable ? "nothing to upgrade (no known vulnerability, deprecation, or newer release of a direct dependency)" : "no vulnerability data to plan from";
+  const nothing = (yanked?.packages.length ?? 0) > 0
+    ? `no known vulnerability to plan from${vulnerabilityDataAvailable ? "" : " (the vulnerability data is incomplete)"}, but the registry yanked it: see yanked_installed for the release to move to`
+    : vulnerabilityDataAvailable ? "nothing to upgrade (no known vulnerability, deprecation, or newer release of a direct dependency)" : "no vulnerability data to plan from";
   if (only && limited.length === 0) parts.push(emptyAnswerNote(only, liveIntel, includeDev, nothing));
   // An answer that starts with NOT CHECKED or STALE is incomplete (the server's instructions): a plan
   // whose vulnerability data is not complete says so first, never after its counts.
@@ -1105,17 +1227,41 @@ async function executeStandalonePlanner(
     const said = parts.filter((p) => INCOMPLETE.test(p));
     const rest = parts.filter((p) => !INCOMPLETE.test(p));
     parts.length = 0;
-    if (said.length === 0) parts.push(notCheckedLead(lockfileReadAtStart, nothingReadable));
+    if (said.length === 0) parts.push(notCheckedLead(lockfileReadAtStart, nothingReadable, { osvMissing: vulnResult === null || coverage !== null, lockfilesNotRead, manifestsUnlocked }));
     pushAll(parts, said);
     pushAll(parts, rest);
   }
+  if (oldLockfiles.length > 0) parts.unshift(oldLockfilesLead(oldLockfiles, oldLockfilesWhy));
+  // A plan this call's time budget cut short says so before anything else, with the count and what to do (C5).
+  if (decided.why) parts.unshift(incompleteLead(rowsNotChecked, limited.length, sequence.run_order.length, decided.why));
 
-  const answer: UpgradePlanResult = {
+  // What to read first comes first: the rows, which can be most of the bytes, come last (C6); yanked_installed
+  // (addYankedToPlan) is added after them and rowsLast moves the rows back to the end.
+  const answer: UpgradePlanResult = addYankedToPlan({
+    summary: parts.join(". ") + ".",
+    partial,
+    rows_not_checked: rowsNotChecked,
+    // Each step names the files it changes and, where a failure can leave one edited, how to put it back; a step
+    // crossing a major or held back by the project's release-age gate says so on the step.
+    run_order: sequence.run_order.map((s) => {
+      const hold = ageHolds.steps.get(s.n);
+      return {
+        n: s.n,
+        dir: s.dir,
+        run: s.run,
+        ...(s.crosses_major ? { crosses_major: s.crosses_major, review: s.review } : {}),
+        ...(hold ? { release_age: hold } : {}),
+        ...protocolOf(root, s.dir, s.run),
+        fixes: s.fixes,
+      };
+    }),
+    run_order_note: [sequence.run_order_note, staleUvLocks.length > 0 ? staleLocksNote(staleUvLocks) : null, rustVersionRunOrderNote(limited, sequence.run_order)]
+      .filter((s): s is string => Boolean(s))
+      .join(" "),
+    after_run: AFTER_RUN,
     generatedAt: new Date().toISOString(),
     projectPath: liveIntel.getProjectRoot() ?? vulnResult?.projectPath ?? process.cwd(),
     totalDeps: deps.length,
-    recommendations: limited,
-    summary: parts.join(". ") + ".",
     quickWins,
     breakingChanges,
     waitingOnUpstream,
@@ -1124,14 +1270,10 @@ async function executeStandalonePlanner(
     parentUpgradeSteps,
     vulnerabilityDataAvailable,
     ...(coverage ? { vulnerabilityCoverage: coverage } : {}),
-    // Each step names the files it changes and, where a failure can leave one edited, how to put it back.
-    run_order: sequence.run_order.map((s) => ({ n: s.n, dir: s.dir, run: s.run, ...protocolOf(root, s.dir, s.run), fixes: s.fixes })),
-    run_order_note: [sequence.run_order_note, staleUvLocks.length > 0 ? staleLocksNote(staleUvLocks) : null, rustVersionRunOrderNote(limited, sequence.run_order)]
-      .filter((s): s is string => Boolean(s))
-      .join(" "),
-    after_run: AFTER_RUN,
     provenance: { mode: "lockfile_engine", note: PROVENANCE_NOTE },
-  };
+    ...withPlatformFilter(platformFilterReport((liveIntel.getResolutionProvenance()?.sources ?? []).map((s) => s.path), (f) => relativeDir(f, root))),
+    recommendations: limited,
+  }, yanked, root, new Set(yankedCargo.map((y) => `crates.io:${y.package}`)));
   // Every unsafe directory the answer can name in prose (a reason, a note, a lockfile problem) is
   // named escaped; command fields are left alone (none is named in such a directory).
   const proseDirs = new Set(unsafeDirs);
@@ -1152,12 +1294,22 @@ async function executeStandalonePlanner(
 const INCOMPLETE = /^(?:NOT CHECKED|STALE)\b/;
 
 /** The first sentence of a plan whose vulnerability data is not complete, when no other part already says why. */
-function notCheckedLead(lockfileRead: boolean, nothingReadable: boolean): string {
+function notCheckedLead(lockfileRead: boolean, nothingReadable: boolean, why: { osvMissing: boolean; lockfilesNotRead: number; manifestsUnlocked: number }): string {
   if (!lockfileRead) {
     return "NOT CHECKED: no lockfile was read, so no installed version is known and none was checked for advisories (a declared range is not an install); generate the lockfile, then plan again";
   }
   if (nothingReadable) return "NOT CHECKED: nothing found here could be read as a dependency this server checks (the notes below say why)";
-  return "NOT CHECKED: this plan's vulnerability data is not complete, so a missing row or a low risk is not a clean result";
+  // Say why, and whether calling again can change it (fix round a1201, R3B: lit's plan opened with the bare
+  // sentence over 30 test-fixture manifests without a lockfile, which no second call reads).
+  const causes: string[] = [];
+  const m = why.manifestsUnlocked;
+  if (m > 0) causes.push(`${m} manifest${m === 1 ? " has" : "s have"} no lockfile, so what ${m === 1 ? "it declares" : "they declare"} was never resolved to installed versions or checked`);
+  const l = why.lockfilesNotRead;
+  if (l > 0) causes.push(`${l} lockfile${l === 1 ? " was" : "s were"} not read in full`);
+  const fixed = causes.length > 0 ? `${causes.join(", and ")} (the notes below name them); calling upgrade_planner again will not change that` : "";
+  if (!why.osvMissing && fixed) return `NOT CHECKED: this plan's vulnerability data is not complete: ${fixed}. The rows and run_order cover the lockfiles that were read`;
+  const osv = "some OSV.dev answers are missing (calling upgrade_planner again can complete them)";
+  return fixed ? `NOT CHECKED: this plan's vulnerability data is not complete: ${osv}; and ${fixed}` : `NOT CHECKED: this plan's vulnerability data is not complete: ${osv}, so a missing row or a low risk is not a clean result`;
 }
 
 /** A Cargo `cfg(...)` whose string values are plain tokens: `cfg(target_os = "linux")`, `cfg(all(unix, target_arch = "x86_64"))`. */
@@ -1281,20 +1433,35 @@ function noFixReason(n: number): string {
  * is given for them (their commands go) and the reason says why; a row whose target's advisories
  * could not be read keeps its step.
  */
+/** The rows markTargetsThatFixNothing asks about: a step that moves the copy to a target, on a copy with advisories. */
+function rowsToConfirm(rows: UpgradeRecommendation[], vulnsOf: (r: UpgradeRecommendation) => VulnerabilityEntry[]): UpgradeRecommendation[] {
+  const stepped = (r: UpgradeRecommendation) =>
+    Boolean(r.upgradeCommands?.length || r.refreshCommands?.length || r.parentUpgrades?.some((u) => u.refreshCommands?.length || u.levers.some((l) => l.commands?.length)));
+  return rows.filter((r) => r.targetVersion && r.targetVersion !== r.currentVersion && vulnsOf(r).length > 0 && stepped(r));
+}
+
+/** The targets of those rows, as the dependencies OSV.dev is asked about. */
+function targetsToConfirm(rows: UpgradeRecommendation[], vulnsOf: (r: UpgradeRecommendation) => VulnerabilityEntry[]): ResolvedDependency[] {
+  return rowsToConfirm(rows, vulnsOf).map((r) => ({ name: r.package, version: r.targetVersion, ecosystem: r.ecosystem as ResolvedDependency["ecosystem"], isDev: false, isDirect: false, devScopeKnown: true, target: null, platformActive: true, sourceDirs: [] }));
+}
+
+/** Returns true when OSV.dev's answer did not arrive within `budgetMs` (the rows asked then have no step). */
 export async function markTargetsThatFixNothing(
   rows: UpgradeRecommendation[],
   vulnsOf: (r: UpgradeRecommendation) => VulnerabilityEntry[],
   query: (deps: ResolvedDependency[]) => Promise<VulnerabilityScanResult>,
   budgetMs: number,
-): Promise<void> {
-  const stepped = (r: UpgradeRecommendation) =>
-    Boolean(r.upgradeCommands?.length || r.refreshCommands?.length || r.parentUpgrades?.some((u) => u.refreshCommands?.length || u.levers.some((l) => l.commands?.length)));
-  const asked = rows.filter((r) => r.targetVersion && r.targetVersion !== r.currentVersion && vulnsOf(r).length > 0 && stepped(r));
-  if (asked.length === 0) return;
-  const deps: ResolvedDependency[] = asked.map((r) => ({ name: r.package, version: r.targetVersion, ecosystem: r.ecosystem as ResolvedDependency["ecosystem"], isDev: false, isDirect: false, devScopeKnown: true, target: null, platformActive: true, sourceDirs: [] }));
+): Promise<boolean> {
+  const asked = rowsToConfirm(rows, vulnsOf);
+  if (asked.length === 0) return false;
+  const deps = targetsToConfirm(asked, vulnsOf);
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
   const late = new Promise<null>((resolve) => {
-    timer = setTimeout(() => resolve(null), Math.max(0, budgetMs));
+    timer = setTimeout(() => {
+      timedOut = true;
+      resolve(null);
+    }, Math.max(0, budgetMs));
     timer.unref?.();
   });
   const answer = await Promise.race([query(deps).catch(() => null), late]);
@@ -1325,6 +1492,7 @@ export async function markTargetsThatFixNothing(
     if (!r.reasons.includes(text)) r.reasons.push(text);
     dropSteps(r);
   }
+  return answer === null && timedOut;
 }
 
 /** Takes every command off a row (its words stay). */

@@ -1,0 +1,56 @@
+{
+  "id": "syn",
+  "ecosystem": "crates.io",
+  "package": "syn",
+  "from": null,
+  "to": "3.0.3",
+  "installed": [
+    {
+      "name": "syn",
+      "version": "1.0.109",
+      "isDirect": false,
+      "dirs": [
+        "doc-builder",
+        "model-builder"
+      ]
+    },
+    {
+      "name": "syn",
+      "version": "2.0.119",
+      "isDirect": false,
+      "dirs": [
+        "."
+      ]
+    },
+    {
+      "name": "syn",
+      "version": "3.0.3",
+      "isDirect": true,
+      "dirs": [
+        "config"
+      ]
+    }
+  ],
+  "repo": {
+    "owner": "dtolnay",
+    "repo": "syn",
+    "files": {},
+    "releases": [
+      {
+        "tag": "3.0.0",
+        "date": "2025-11-20",
+        "body": "syn-release-3.0.0.md"
+      },
+      {
+        "tag": "2.0.0",
+        "date": "2023-03-18",
+        "body": "syn-release-2.0.0.md"
+      }
+    ]
+  },
+  "project": {
+    "doc-builder/src/lib.rs": "use syn::{parse_macro_input, DeriveInput};\n"
+  },
+  "archive": {},
+  "trimmed": []
+}

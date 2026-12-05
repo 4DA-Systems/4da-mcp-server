@@ -25,7 +25,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 import { APP_WRITABLE_TABLES, FourDADatabase } from "../db.js";
 import { changedTables, snapshotDb, type DbSnapshot } from "./helpers/db-snapshot.js";
 import { LiveIntelligence } from "../live/index.js";
@@ -62,7 +62,7 @@ function seedValue(name: string, declared: string): unknown {
 }
 
 /** One row per table, so queries run past their "no rows" early returns. */
-function seedEveryTable(db: Database.Database, skip: Set<string>): void {
+function seedEveryTable(db: Database, skip: Set<string>): void {
   db.pragma("foreign_keys = OFF");
   const tables = db
     .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND sql NOT LIKE 'CREATE VIRTUAL%'")

@@ -15,6 +15,7 @@ import { executeWhatShouldIKnow } from "../tools/what-should-i-know.js";
 import { nameForms } from "../live/private-guard.js";
 import { normalizeVersionSyntax } from "../tools/briefing-names.js";
 import { createHarness, type Harness } from "./helpers/a1119-planner-harness.js";
+import { expectUnderScaled } from "./helpers/machine-speed.js";
 
 let h: Harness;
 beforeEach(() => {
@@ -48,7 +49,7 @@ describe("a task token of unbounded length", () => {
   ])("%s answers within 2 s of CPU", async (_label, task) => {
     const live = await h.live();
     const cpu = await cpuOf(() => executeWhatShouldIKnow(null, { packages: [], task, project_path: h.dir }, live));
-    expect(cpu).toBeLessThan(LIMIT_CPU_MS);
+    expectUnderScaled(cpu, LIMIT_CPU_MS, "a1125-brief-task-bounds:51");
   });
 
   it("nameForms and normalizeVersionSyntax are linear on a long word", async () => {
@@ -58,7 +59,7 @@ describe("a task token of unbounded length", () => {
       normalizeVersionSyntax(`x = {${" ".repeat(100_000)}`);
       normalizeVersionSyntax(`${"a={".repeat(30_000)}`);
     });
-    expect(cpu).toBeLessThan(LIMIT_CPU_MS);
+    expectUnderScaled(cpu, LIMIT_CPU_MS, "a1125-brief-task-bounds:61");
   });
 
   it("a long word sends nothing", async () => {

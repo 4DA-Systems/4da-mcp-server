@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { sandbox, type Sandbox } from "./helpers/a1123-hookfix-run.js";
 import { answerDenial } from "./helpers/a1125-hook-run.js";
+import { expectUnderScaled } from "./helpers/machine-speed.js";
 // The hook's PATH lookups see a stub for each manager and runner word, whatever the machine (Windows).
 import "./helpers/a1125-manager-stubs.js";
 
@@ -50,7 +51,7 @@ describe("1: a failure or the budget spent holds by tool, not by words; pipes co
     const payload = JSON.stringify({ session_id: "s", cwd: s.project, hook_event_name: "PreToolUse", tool_name: tool, tool_input: { command: pipes(head, unit, kb) } });
     const r = raw(payload);
     expect(r.out).toContain('"deny"');
-    expect(r.ms).toBeLessThan(9000);
+    expectUnderScaled(r.ms, 9000, "a1125-w2-hook-round13:53");
   });
 
   it.each(["\\u006epm i lodash@4.17.20", "n\\u0070m i lodash@4.17.20"])("JSON-escaped %s under a fault: held", (cmd) => {

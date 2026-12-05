@@ -23,6 +23,7 @@ import { collapseAliases } from "./vulnerability-scan-format.js";
 import { compareVersions } from "../live/version-compare.js";
 import { quoteThirdParty } from "../untrusted-text.js";
 import { forbiddenKey } from "./briefing-confirm.js";
+import { FUNCTION_WORDS } from "./briefing-names.js";
 
 /** A dependency the task names, with every installed copy. */
 export interface TaskPackage {
@@ -73,6 +74,14 @@ function clauseBreaks(text: string): boolean[] {
   });
 }
 
+/** Nouns that, right after a word, say it names a package: "the from package", "the `not` dependency". */
+const PACKAGE_NOUNS = /^(?:package|packages|pkg|crate|crates|library|lib|module|dependency|dependencies|dep|deps)$/;
+/** A package manager and the subcommand whose operand comes next: "npm install from", "pnpm add -D not". */
+const MANAGERS = /^(?:npm|pnpm|yarn|bun|npx|cargo|pip|pip3|uv|poetry|pdm|go)$/;
+const MANAGER_SUBCOMMANDS = /^(?:install|i|add|remove|rm|uninstall|un|update|up|upgrade|get)$/;
+/** Option words a command may put before its operand (tokenize drops the dashes: `-D` is `d`). */
+const OPTION_TOKENS = /^(?:d|e|g|s|o|p|w|dev|save|save-dev|save-exact|save-optional|exact|global|optional|production|prod|workspace|filter|upgrade|u)$/;
+
 /** Words that start another clause or action: the versions after one belong to it, not to the package before. */
 const CLAUSE_WORDS = /^(?:and|then|also|plus|but|while|after|before|or|&|add|adding|install|installing|upgrade|upgrading|bump|bumping|update|updating|remove|removing|uninstall|drop|pin|pinning|downgrade|downgrading|replace|replacing|migrate|migrating|swap|set|use|require)$/;
 
@@ -104,7 +113,22 @@ export function detectTaskPackages(
   limit = 5,
 ): TaskPackage[] {
   const quoted = new Set((task.match(/`([^`]+)`/g) ?? []).map((q) => q.slice(1, -1).toLowerCase()));
+  // A single word in quotes names itself: 'from', "to".
+  for (const m of task.matchAll(/(["'])([@\w./-]+)\1/g)) quoted.add(m[2].toLowerCase());
   const tokens = tokenize(`${task} ${files.join(" ")}`);
+  /**
+   * A function word (briefing-names.ts FUNCTION_WORDS) is a package only where the task says so: quoted, followed
+   * by a package noun, or the operand of a package manager command. Its place in a sentence is not enough
+   * (Track E, 2026-12-01: "upgrade react-router-dom from 6 to 7" briefed an upgrade of the npm package `from`).
+   */
+  const namedHere = (token: string, i: number): boolean => {
+    if (!FUNCTION_WORDS.has(token)) return true;
+    if (quoted.has(token)) return true;
+    if (PACKAGE_NOUNS.test(tokens[i + 1] ?? "")) return true;
+    let k = i - 1;
+    while (k >= 0 && i - k <= 4 && OPTION_TOKENS.test(tokens[k]) && !MANAGER_SUBCOMMANDS.test(tokens[k])) k--;
+    return k >= 1 && MANAGER_SUBCOMMANDS.test(tokens[k]) && MANAGERS.test(tokens[k - 1]);
+  };
   const byKey = new Map<string, ResolvedDependency[]>();
   for (const dep of deps) {
     if (!dep.name) continue;
@@ -127,6 +151,7 @@ export function detectTaskPackages(
   tokens.forEach((token, i) => {
     const matches = lookup(token);
     if (!matches) return;
+    if (!namedHere(token, i)) return;
     if (COMMON_WORDS.has(token) && !quoted.has(token)) {
       const window = [...tokens.slice(Math.max(0, i - 2), i), ...tokens.slice(i + 1, i + 3)];
       if (!window.some((w) => QUALIFIERS.test(w))) return;
@@ -150,7 +175,8 @@ export function detectTaskPackages(
     if (breaks[at]) return out;
     for (let j = at + 1; j < Math.min(tokens.length, at + 8); j++) {
       const t = tokens[j];
-      if (CLAUSE_WORDS.test(t) || byKey.has(t)) break;
+      // Another dependency's name ends the clause; a function word that is only English does not ("from 6 to 7").
+      if (CLAUSE_WORDS.test(t) || (byKey.has(t) && namedHere(t, j))) break;
       if (VERSION_TOKEN.test(t)) out.push(t);
       if (breaks[j]) break;
     }

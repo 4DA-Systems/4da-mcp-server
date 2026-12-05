@@ -14,6 +14,7 @@ import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { pypiDirectInstruction } from "../live/fix-paths.js";
 import { withCargoFeatures } from "../tools/upgrade-planner-cargo-features.js";
+import { expectUnderScaled } from "./helpers/machine-speed.js";
 
 describe("pypiDirectInstruction quotes the requirement, never its comment", () => {
   it("a plain pin keeps the exact wording", () => {
@@ -60,7 +61,7 @@ describe("pypiDirectInstruction quotes the requirement, never its comment", () =
     const body = `requests==2.25.0 ; ${'python_version == "3" and '.repeat(2000)}x\n`;
     const start = process.hrtime.bigint();
     pypiDirectInstruction(body, "requirements.txt", "requests", "2.25.0", "2.25.1");
-    expect(Number(process.hrtime.bigint() - start) / 1e6).toBeLessThan(500);
+    expectUnderScaled(Number(process.hrtime.bigint() - start) / 1e6, 500, "a1125-plan-repo-text:63");
   });
 });
 

@@ -15,7 +15,7 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 import { FourDADatabase } from "../db.js";
 import { executeUpgradePlanner, type UpgradePlanResult } from "../tools/upgrade-planner.js";
 import { readAppPlan, scopeAppPlanSteps, APP_PLAN_SCHEMA_VERSIONS, type AppPlanResult } from "../tools/app-plan.js";

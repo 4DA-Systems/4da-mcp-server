@@ -9,6 +9,7 @@
  * although poetry.lock records `certifi = ">=2017.4.17"` under requests and PyPI says the same.
  */
 
+import * as fs from "node:fs";
 import * as path from "node:path";
 import type { LiveIntelligence } from "../live/index.js";
 import type { FixPathSources } from "../live/fix-paths.js";
@@ -249,6 +250,53 @@ async function goRaise(step: PyGoStep, dirs: string[], root: string, installed: 
     `Transitive dependency: Go selects the highest version any module requires and no requirement sets an upper bound, so raising it in go.mod reaches ${target} with no parent moving: ${[...new Set(commands.map((c) => c.dir))].map((d) => `${commands.filter((c) => c.dir === d).map((c) => `\`${c.command}\``).join(", then ")} in ${d}`).join("; ")} (go get also raises what that release itself requires)${newerGo}`,
   );
   return true;
+}
+
+/** How the reason a vendoring module's row carries starts. */
+export const GO_VENDOR_START = "Go: this module vendors its dependencies";
+
+/** Whether the Go module at `dir` (project-relative) keeps a vendor directory: vendor/modules.txt beside its go.mod. */
+export function goModuleVendors(root: string, dir: string): boolean {
+  const at = path.resolve(root, dir);
+  return fs.existsSync(path.join(at, "go.mod")) && fs.existsSync(path.join(at, "vendor", "modules.txt"));
+}
+
+/**
+ * A Go module that vendors its dependencies builds from vendor/ (Go 1.14 and later default to
+ * -mod=vendor when vendor/modules.txt is there): after `go get` (and `go mod tidy`) change go.mod, a
+ * build stops with "inconsistent vendoring" until `go mod vendor` runs. cloudflared 2023.5.0 (a1201
+ * blind set): the plan's `go get` cleared 95 of 104 rows and `go list -deps ./...` then failed. Each
+ * row's Go commands in such a directory end with `go mod vendor` there, and the row says what it costs:
+ * the vendor tree is rewritten to match go.mod.
+ */
+export function withGoVendorSteps(rows: Array<{ ecosystem: string; reasons: string[]; upgradeCommands?: Array<{ dir: string; command: string }>; refreshCommands?: Array<{ dir: string; command: string }> }>, root: string): void {
+  const vendors = new Map<string, boolean>();
+  const vendorsAt = (dir: string) => {
+    if (!vendors.has(dir)) vendors.set(dir, goModuleVendors(root, dir));
+    return vendors.get(dir)!;
+  };
+  for (const r of rows) {
+    if (r.ecosystem !== "Go") continue;
+    const added = new Set<string>();
+    for (const list of [r.upgradeCommands, r.refreshCommands]) {
+      if (!list) continue;
+      for (const dir of new Set(list.filter((c) => /^go (?:get |mod tidy$)/.test(c.command)).map((c) => c.dir))) {
+        if (!vendorsAt(dir) || list.some((c) => c.dir === dir && c.command === "go mod vendor")) continue;
+        let last = -1;
+        list.forEach((c, i) => {
+          if (c.dir === dir && /^go (?:get |mod tidy$)/.test(c.command)) last = i;
+        });
+        list.splice(last + 1, 0, { dir, command: "go mod vendor" });
+        added.add(dir);
+      }
+    }
+    if (added.size === 0) continue;
+    const where = [...added].map((d) => (d === "." ? "the project root" : d)).join(", ");
+    r.reasons.push(
+      `${GO_VENDOR_START} (vendor/modules.txt in ${where}), and a build reads vendor/, not the module cache: after go get changes go.mod, \`go mod vendor\` runs there so the build sees the new versions. ` +
+        `It rewrites the whole vendor/ tree (every vendored module's files and vendor/modules.txt) to match go.mod: review that diff with the rest, it is larger than the go.mod change`,
+    );
+  }
 }
 
 /** The `go` directive of a go.mod on disk, or null. */
