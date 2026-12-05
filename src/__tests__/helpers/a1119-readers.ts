@@ -9,7 +9,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import Database from "better-sqlite3";
+import Database from "./sqlite-database.js";
 import { vi } from "vitest";
 import { LiveIntelligence } from "../../live/index.js";
 import { advisoryAffects, advisoryRanges } from "../../live/osv-ranges.js";

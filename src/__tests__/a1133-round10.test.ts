@@ -13,6 +13,7 @@ import { manifestPairs, pep508, unreadCommandLines } from "../tools/briefing-com
 import { callBudgetMs, runWithCallBudget, WORD_SCAN_CAP } from "../call-budget.js";
 import { adv, createHarness, fixedIn, type Harness } from "./helpers/a1119-planner-harness.js";
 import { childCpu } from "./helpers/child-cpu.js";
+import { expectUnderScaled } from "./helpers/machine-speed.js";
 
 // The child-CPU cases run through helpers/child-cpu.ts (its wall timeout, environment, exit and folder are said there).
 
@@ -126,7 +127,7 @@ describe("G4: CPU is bounded", () => {
     for (const c of cases) {
       // The task goes in on stdin: a 199 KB environment value is over Linux's limit for one string (E2BIG).
       const [ms] = childCpu({ input: c.task, calls: "(task) => [{ task }]" });
-      expect(ms, c.id).toBeLessThan(3000);
+      expectUnderScaled(ms, 3000, c.id);
     }
   }, 300_000);
 });

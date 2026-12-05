@@ -13,6 +13,7 @@ import { parseChangelog } from "../live/changelog.js";
 import { readYarnLock } from "../live/js-lockfile-readers.js";
 import { yarnParents } from "../live/lockfile-parents.js";
 import { versionFromTag } from "../live/github-releases.js";
+import { expectUnderScaled } from "./helpers/machine-speed.js";
 
 function timed(fn: () => void): number {
   const t = performance.now();
@@ -25,7 +26,7 @@ const BUDGET_MS = 250;
 describe("ReDoS: pathological input stays linear", () => {
   it("an ATX heading with thousands of interior spaces", () => {
     const text = `## 1.0.0\n\n# a${" ".repeat(20_000)}\u0000x\n- fixed a bug\n`;
-    expect(timed(() => parseChangelog(text))).toBeLessThan(BUDGET_MS);
+    expectUnderScaled(timed(() => parseChangelog(text)), BUDGET_MS, "redos:28");
   });
 
   it("a 64 KB yarn.lock version line and dependency line", () => {
@@ -33,13 +34,13 @@ describe("ReDoS: pathological input stays linear", () => {
     const depLine = `"b@^1.0.0":\n  version "1.0.0"\n  dependencies:\n    a: b${" ".repeat(64_000)}"x\n`;
     const blank = `"c@^1.0.0":\n${" \n".repeat(32_000)}x\n`;
     for (const content of [longVersion, depLine, blank]) {
-      expect(timed(() => readYarnLock(content, new Map()))).toBeLessThan(BUDGET_MS);
-      expect(timed(() => yarnParents(content, "a", "1.0.0"))).toBeLessThan(BUDGET_MS);
+      expectUnderScaled(timed(() => readYarnLock(content, new Map())), BUDGET_MS, "redos:36");
+      expectUnderScaled(timed(() => yarnParents(content, "a", "1.0.0")), BUDGET_MS, "redos:37");
     }
   });
 
   it("a long release tag", () => {
-    expect(timed(() => versionFromTag("1.1".repeat(20_000) + "!", "pkg", null))).toBeLessThan(BUDGET_MS);
+    expectUnderScaled(timed(() => versionFromTag("1.1".repeat(20_000) + "!", "pkg", null)), BUDGET_MS, "redos:42");
   });
 });
 

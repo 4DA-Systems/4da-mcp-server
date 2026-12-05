@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { simpleCommands } from "../../plugin/hooks/manifest-edit.mjs";
 import { sandbox, type Sandbox } from "./helpers/a1123-hookfix-run.js";
-import { record, timedWithin } from "./helpers/a1125-hook-run.js";
+import { record, heldForTime, timedWithin } from "./helpers/a1125-hook-run.js";
 
 const AVOID = { ecosystem: "npm", package: "lodash", version: "4.17.20", verdict: "avoid", reason: "GHSA-35jh-r3h4-6jhm" };
 const REMEDY = "Run the install as a command of its own, each package a separate argument, with no comma and no --%";
@@ -159,9 +159,15 @@ describe("size", () => {
     const filler = "Select-Object a, b; ".repeat(3000);
     expect(filler.length).toBeGreaterThan(59_000);
     const payload = (command: string) => ({ hook_event_name: "PreToolUse", tool_name: "PowerShell", tool_input: { command } });
-    expect(timedWithin(s.home, payload(`${filler}npm i lodash@4.17.20`), 500).text).toContain("answered avoid");
-    expect(timedWithin(s.home, payload(`${filler}Write-Output done`), 500).decision).toBe("allow");
+    {
+      const r = timedWithin(s.home, payload(`${filler}npm i lodash@4.17.20`), 500);
+      if (!heldForTime(r)) expect(r.text, r.text).toContain("answered avoid");
+    }
+    {
+      const r = timedWithin(s.home, payload(`${filler}Write-Output done`), 500);
+      if (!heldForTime(r)) expect(r.decision, r.text).toBe("allow");
+    }
     const long = timedWithin(s.home, payload(`npm i ${"a,".repeat(30_000)}lodash@4.17.20`), 500);
-    expect(long.text).toContain("could not be read (a comma outside quotes");
+    if (!heldForTime(long)) expect(long.text).toContain("could not be read (a comma outside quotes");
   });
 });

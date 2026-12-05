@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { expectUnderScaled } from "./helpers/machine-speed.js";
 // The hook's PATH lookups see a stub for each manager and runner word, whatever the machine (Windows).
 import "./helpers/a1125-manager-stubs.js";
 
@@ -194,7 +195,7 @@ describe("manifest-edit hook: only dependency sections declare dependencies (pre
     const after = deps.replace('"pkg-0": "1.0.0"', '"pkg-0": "2.0.0"');
     const started = Date.now();
     const out = run({ tool_name: "Edit", tool_input: { file_path: "package.json", old_string: `"dependencies": {\n${deps}\n}`, new_string: `"dependencies": {\n${after}\n}` } });
-    expect(Date.now() - started).toBeLessThan(8_000);
+    expectUnderScaled(Date.now() - started, 8_000, "manifest-edit-hook:197");
     expect(context(out.stdout)).toContain("\"pkg-0\": \"1.0.0\" -> \"2.0.0\"");
   });
 });

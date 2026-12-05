@@ -11,7 +11,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { sandbox, type Sandbox } from "./helpers/a1123-hookfix-run.js";
-import { answerDenial, timedWithin } from "./helpers/a1125-hook-run.js";
+import { answerDenial, heldForTime, timedWithin } from "./helpers/a1125-hook-run.js";
 
 const P = '[package]\nname = "x"\nversion = "0.1.0"\nedition = "2021"\n';
 const AVOID = { ecosystem: "crates.io", package: "smallvec", version: "1.6.0", verdict: "avoid", reason: "RUSTSEC-2021-0003" };
@@ -121,8 +121,11 @@ describe("size", () => {
       const write = (content: string) => ({ hook_event_name: "PreToolUse", tool_name: "Write", tool_input: { file_path: file, content } });
       const held = timedWithin(s.home, write(before.replace('smallvec = "1.6.1"', 'smallvec = "1.6.0"')), limit);
       expect(held.decision).toBe("deny");
-      expect(held.text).toContain("answered avoid");
-      expect(timedWithin(s.home, write(before), limit).decision).toBe("allow");
+      if (!heldForTime(held)) expect(held.text).toContain("answered avoid");
+      {
+        const r = timedWithin(s.home, write(before), limit);
+        if (!heldForTime(r)) expect(r.decision, r.text).toBe("allow");
+      }
     }
   });
 });

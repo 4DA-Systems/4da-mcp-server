@@ -1,6 +1,6 @@
 # @4da/mcp-server — instructions for coding agents
 
-Local stdio MCP server (TypeScript, Node >= 22) giving coding agents upgrade intelligence:
+Local stdio MCP server (TypeScript, Node >= 22.13) giving coding agents upgrade intelligence:
 `upgrade_impact`, `dependency_check`, `vulnerability_scan`, `dependency_health`,
 `upgrade_planner` and more. It works standalone and also reads the 4DA desktop app's
 database (`4da.db`) when the app is installed. The app is a separate repository:
@@ -23,11 +23,12 @@ pnpm run inspect                 # MCP Inspector
   `contract/app-schema.sql`. Users run the app and this server at independent versions, so
   guard newer columns with `db.hasColumn()`. `pnpm run contract` must pass; CI also checks
   against the app's current `main`, and the app's merge queue checks this repo's `main`.
-- **Open databases through `src/sqlite-driver.ts`, never `better-sqlite3` directly.** Server code
-  runs on Node's built-in `node:sqlite` (Node 22.13+, no install script, so npm 12's blocked
-  scripts do not matter); better-sqlite3 is an optional fallback for older Node. Type
-  connections as `SqliteDatabase`. `FOURDA_SQLITE_DRIVER=better pnpm test` runs the suite on
-  the fallback (CI does too).
+- **Open databases through `src/sqlite-driver.ts`.** The one driver is Node's built-in
+  `node:sqlite` (Node 22.13+, the `engines` floor; `src/node-gate.ts` stops an older Node with
+  one line before anything else loads). Type connections as `SqliteDatabase`; tests build
+  fixtures with `src/__tests__/helpers/sqlite-database.ts`. No dependency may need an install
+  script or ship a native binary (better-sqlite3 was removed in 6.7.0 for that):
+  `scripts/smoke-installed.mjs` fails CI's install smoke and bundle jobs on one.
 - **pnpm settings live in pnpm-workspace.yaml** (overrides, onlyBuiltDependencies), never in a
   `pnpm` field of package.json: pnpm 11 ignores that field and dropped every security override
   (issue #9). `pnpm run check` enforces it. Install with the pinned pnpm 10 (`packageManager`);

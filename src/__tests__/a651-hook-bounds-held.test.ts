@@ -20,6 +20,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { respond } from "../../plugin/hooks/manifest-edit.mjs";
 import { LEDGER_FILE } from "../check-ledger.js";
+import { expectUnderScaled } from "./helpers/machine-speed.js";
 // The hook's PATH lookups see a stub for each manager and runner word, whatever the machine (Windows).
 import "./helpers/a1125-manager-stubs.js";
 
@@ -103,7 +104,7 @@ describe("held: each case round 2 let through (the checker's a5-bounds)", () => 
     const edits = Array.from({ length: 8000 }, (_, i) => ({ old_string: `pkg${i}==1.0.${i}\n`, new_string: `pkg${i}==1.0.${i}\n` }));
     const t0 = performance.now();
     const r = decide({ tool_name: "MultiEdit", tool_input: { file_path: path, edits } });
-    expect(performance.now() - t0).toBeLessThan(1000);
+    expectUnderScaled(performance.now() - t0, 1000, "a651-hook-bounds-held:106");
     expect(r.text).toMatch(/could not be read \(8000 edits to a file of \d+ KB, more work than the hook takes on\)/);
   });
 });

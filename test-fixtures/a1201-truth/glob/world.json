@@ -1,0 +1,20 @@
+{
+  "id": "glob",
+  "ecosystem": "npm",
+  "package": "glob",
+  "from": "8.1.0",
+  "to": "13.0.6",
+  "archive": {},
+  "repo": {
+    "owner": "isaacs",
+    "repo": "node-glob",
+    "files": {
+      "changelog.md": "glob-changelog.md"
+    },
+    "releases": []
+  },
+  "project": {
+    "src/find.js": "const glob = require('glob');\nmodule.exports = (p) => glob.sync(p);\n"
+  },
+  "trimmed": []
+}

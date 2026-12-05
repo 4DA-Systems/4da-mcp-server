@@ -11,6 +11,7 @@ import { join } from "node:path";
 
 import { sandbox, type Sandbox } from "./helpers/a1123-hookfix-run.js";
 import { timed } from "./helpers/a1125-hook-run.js";
+import { expectUnderScaled } from "./helpers/machine-speed.js";
 
 let s: Sandbox;
 beforeEach(() => {
@@ -213,6 +214,6 @@ describe("J9: after an install command that ran, one line of advice (never a den
     // Best of three: one run under a loaded suite measured 108 ms; alone it is well under.
     const runs = [0, 1, 2].map(() => timed(s.home, { session_id: "s", cwd: s.project, hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "ls -la" }, tool_response: {} }));
     expect(runs[0].decision).not.toBe("deny");
-    expect(runs.reduce((m, r) => Math.min(m, r.cpu), Number.POSITIVE_INFINITY)).toBeLessThan(100);
+    expectUnderScaled(runs.reduce((m, r) => Math.min(m, r.cpu), Number.POSITIVE_INFINITY), 100, "a1125-w2-hook-round16:216");
   });
 });

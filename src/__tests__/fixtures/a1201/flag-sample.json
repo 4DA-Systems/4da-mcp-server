@@ -1,0 +1,638 @@
+[
+ {
+  "case": "axum",
+  "version": "0.8.5",
+  "text": "**changed:** If the location given to one of `Redirect`s constructors is not a valid header value, instead of panicking on construction, the `IntoResponse` impl now returns an HTTP 500, just like `Json` does when serialization fails ([#3377])",
+  "gold": "breaking",
+  "why": "**changed:** an observable change (panic becomes an HTTP 500), filed as a change; Track E counted all 10 axum entries breaking"
+ },
+ {
+  "case": "axum",
+  "version": "0.8.0",
+  "heading": "since rc.1",
+  "text": "**breaking:** Remove `OptionalFromRequestParts` impl for `Query` ([#3088])",
+  "gold": "breaking",
+  "why": "**breaking:** remove an impl"
+ },
+ {
+  "case": "axum",
+  "version": "0.8.0",
+  "heading": "full changelog",
+  "text": "**breaking:** Move `Host` extractor to `axum-extra` ([#2956])",
+  "gold": "breaking",
+  "why": "**breaking:** move an extractor"
+ },
+ {
+  "case": "axum",
+  "version": "0.8.0",
+  "heading": "full changelog",
+  "text": "**breaking:** Remove `Serve::tcp_nodelay` and `WithGracefulShutdown::tcp_nodelay`. See `serve::ListenerExt` for an API that let you set arbitrary TCP stream properties. ([#2941])",
+  "gold": "breaking",
+  "why": "**breaking:** remove methods"
+ },
+ {
+  "case": "axum",
+  "version": "0.7.0",
+  "text": "**breaking:** The following types/traits are no longer generic over the request body (i.e. the `B` type param has been removed) ([#1751] and [#1789]):",
+  "details": [
+   "`FromRequestParts`",
+   "`FromRequest`",
+   "`HandlerService`",
+   "`HandlerWithoutStateExt`",
+   "`Handler`",
+   "`LayeredFuture`",
+   "`Layered`",
+   "`MethodRouter`",
+   "`Next`",
+   "`RequestExt`",
+   "`RouteFuture`",
+   "`Route`"
+  ],
+  "gold": "breaking",
+  "why": "**breaking:** types no longer generic"
+ },
+ {
+  "case": "axum",
+  "version": "0.7.0",
+  "text": "**breaking:** The response returned by `IntoResponse::into_response` must use `axum::body::Body` as the body type. `axum::response::Response` does this ([#1789])",
+  "gold": "breaking",
+  "why": "**breaking:** body type required"
+ },
+ {
+  "case": "axum",
+  "version": "0.7.0",
+  "text": "**breaking:** The following types from `http-body` no longer implement `IntoResponse`:",
+  "details": [
+   "`Full`, use `Body::from` instead",
+   "`Empty`, use `Body::empty` instead",
+   "`BoxBody`, use `Body::new` instead",
+   "`UnsyncBoxBody`, use `Body::new` instead",
+   "`MapData`, use `Body::new` instead",
+   "`MapErr`, use `Body::new` instead"
+  ],
+  "gold": "breaking",
+  "why": "**breaking:** types no longer implement IntoResponse"
+ },
+ {
+  "case": "axum",
+  "version": "0.7.0",
+  "text": "**breaking:** `impl<T> IntoResponse(Parts) for Extension<T>` now requires `T: Clone`, as that is required by the http crate ([#1882])",
+  "gold": "breaking",
+  "why": "**breaking:** new trait bound"
+ },
+ {
+  "case": "axum",
+  "version": "0.7.0",
+  "text": "**breaking:** Remove deprecated `WebSocketUpgrade::max_send_queue`",
+  "gold": "breaking",
+  "why": "**breaking:** remove a method"
+ },
+ {
+  "case": "axum",
+  "version": "0.7.0",
+  "text": "**breaking:** Rename `OnFailedUpdgrade` to `OnFailedUpgrade` ([#1664])",
+  "gold": "breaking",
+  "why": "**breaking:** rename a type"
+ },
+ {
+  "case": "rand",
+  "version": "0.9.0",
+  "heading": "API changes: rand_core traits",
+  "text": "Add fn `RngCore::read_adapter` implementing `std::io::Read` (#1267)",
+  "gold": "not_breaking",
+  "why": "\"Add fn `RngCore::read_adapter`\": an addition"
+ },
+ {
+  "case": "rand",
+  "version": "0.9.0",
+  "heading": "Dependencies",
+  "text": "Bump the MSRV to 1.63.0 (#1207, #1246, #1269, #1341, #1416, #1536); note that 1.60.0 may work for dependents when using `--ignore-rust-version`",
+  "gold": "breaking",
+  "why": "\"Bump the MSRV to 1.63.0\": a raised minimum Rust version"
+ },
+ {
+  "case": "rand",
+  "version": "0.9.0",
+  "heading": "API changes: rand_core traits",
+  "text": "Add traits `TryRngCore`, `TryCryptoRng` (#1424, #1499)",
+  "gold": "not_breaking",
+  "why": "\"Add traits `TryRngCore`, `TryCryptoRng`\": an addition"
+ },
+ {
+  "case": "rand",
+  "version": "0.9.0",
+  "heading": "API changes: Rng trait and top-level fns",
+  "text": "Remove fn `rand::random()` from the prelude (#1506)",
+  "gold": "breaking",
+  "why": "\"Remove fn `rand::random()` from the prelude\""
+ },
+ {
+  "case": "rand",
+  "version": "0.9.0",
+  "heading": "API changes: Rng trait and top-level fns",
+  "text": "Rename fns `Rng::gen_range` to `random_range`, `gen_bool` to `random_bool`, `gen_ratio` to `random_ratio` (#1505)",
+  "gold": "breaking",
+  "why": "\"Rename fns `Rng::gen_range` to `random_range`\""
+ },
+ {
+  "case": "rand",
+  "version": "0.9.0",
+  "heading": "API changes: Sequences",
+  "text": "Split trait `SliceRandom` into `IndexedRandom`, `IndexedMutRandom`, `SliceRandom` (#1382)",
+  "gold": "breaking",
+  "why": "\"Split trait `SliceRandom`\": the trait's methods move"
+ },
+ {
+  "case": "rand",
+  "version": "0.9.0",
+  "heading": "API changes: Distributions: renames",
+  "text": "Move `distr::Slice` -> `distr::slice::Choose`, `distr::EmptySlice` -> `distr::slice::Empty` (#1548)",
+  "gold": "breaking",
+  "why": "\"Move `distr::Slice` -> `distr::slice::Choose`\""
+ },
+ {
+  "case": "rand",
+  "version": "0.9.0",
+  "heading": "API changes: Distributions",
+  "text": "Remove impl of `Distribution<Option<T>>` for `StandardUniform` (#1526)",
+  "gold": "breaking",
+  "why": "\"Remove impl of `Distribution<Option<T>>`\""
+ },
+ {
+  "case": "rand",
+  "version": "0.9.0",
+  "heading": "API changes: Distributions",
+  "text": "Add `UniformUsize` (#1487)",
+  "gold": "not_breaking",
+  "why": "\"Add `UniformUsize`\": an addition"
+ },
+ {
+  "case": "rand",
+  "version": "0.9.0",
+  "heading": "API changes: Weighted distributions",
+  "text": "Add `pub` module `rand::distr::weighted`, moving `WeightedIndex` there (#1548)",
+  "gold": "breaking",
+  "why": "\"Add `pub` module `rand::distr::weighted`, moving `WeightedIndex` there\": `WeightedIndex` changes path. Track E counted 6 of 10 rand entries breaking, so its rater most likely labelled this one (or the MSRV bump) not breaking: u2 disagrees"
+ },
+ {
+  "case": "pgx",
+  "version": "5.9.0",
+  "text": "Default empty user to current OS user matching libpq behavior (ShivangSrivastava)",
+  "gold": "breaking",
+  "why": "\"Default empty user to current OS user\": a changed default"
+ },
+ {
+  "case": "pgx",
+  "version": "5.4.0",
+  "text": "Optimization: The default type registrations are now shared among all connections. This saves about 100KB of memory per connection. `pgtype.Type` and `pgtype.Codec` values are now required to be immutable after registration. This was already necessary in most cases but wasn't documented until now. (Lev Zakharov)",
+  "gold": "breaking",
+  "why": "\"`pgtype.Type` and `pgtype.Codec` values are now required to be immutable\""
+ },
+ {
+  "case": "pgx",
+  "version": "5.0.2",
+  "text": "Allow scanning NULL even if PG and Go types are incompatible",
+  "gold": "not_breaking",
+  "why": "\"Allow scanning NULL even if PG and Go types are incompatible\": a relaxation; \"incompatible\" describes the types"
+ },
+ {
+  "case": "pgx",
+  "version": "5.0.0",
+  "heading": "pgconn",
+  "text": "`CommandTag` is now an opaque type instead of directly exposing an underlying `[]byte`.",
+  "gold": "breaking",
+  "why": "\"`CommandTag` is now an opaque type\""
+ },
+ {
+  "case": "pgx",
+  "version": "5.0.0",
+  "heading": "pgconn",
+  "text": "`Timeout()` no longer considers `context.Canceled` as a timeout error. `context.DeadlineExceeded` still is considered a timeout error.",
+  "gold": "breaking",
+  "why": "\"`Timeout()` no longer considers `context.Canceled`\""
+ },
+ {
+  "case": "pgx",
+  "version": "5.0.0",
+  "heading": "Number Type Fields Include Bit size",
+  "text": "`Int2`, `Int4`, `Int8`, `Float4`, `Float8`, and `Uint32` fields now include bit size. e.g. `Int` is renamed to `Int64`. This matches the convention set by `database/sql`. In addition, for comparable types like `pgtype.Int8` and `sql.NullInt64` the structures are identical. This means they can be directly converted one to another.",
+  "gold": "breaking",
+  "why": "\"`Int` is renamed to `Int64`\""
+ },
+ {
+  "case": "pgx",
+  "version": "5.0.0",
+  "heading": "Other Changes",
+  "text": "`CID`, `OID`, `OIDValue`, and `XID` are replaced by the `Uint32` type.",
+  "gold": "breaking",
+  "why": "\"`CID`, `OID` ... are replaced by the `Uint32` type\""
+ },
+ {
+  "case": "pgx",
+  "version": "5.0.0",
+  "heading": "Other Changes",
+  "text": "`Inet` and `Cidr` types removed. Use `netip.Addr` and `netip.Prefix` directly. These types are more memory efficient than the previous `net.IPNet`.",
+  "gold": "breaking",
+  "why": "\"`Inet` and `Cidr` types removed\""
+ },
+ {
+  "case": "pgx",
+  "version": "5.0.0",
+  "heading": "Other Changes",
+  "text": "Renamed `pgtype.DataType` to `pgtype.Type`.",
+  "gold": "breaking",
+  "why": "\"Renamed `pgtype.DataType` to `pgtype.Type`\""
+ },
+ {
+  "case": "pgx",
+  "version": "5.0.0",
+  "heading": "Other Changes",
+  "text": "Assorted array helper methods and types made private.",
+  "gold": "breaking",
+  "why": "\"Assorted array helper methods and types made private\""
+ },
+ {
+  "case": "pydantic",
+  "version": "2.14.0",
+  "heading": "What's Changed",
+  "text": "This release drops support for Python 3.9 and adds support for Python 3.15.",
+  "gold": "breaking",
+  "why": "\"drops support for Python 3.9\""
+ },
+ {
+  "case": "pydantic",
+  "version": "2.14.0",
+  "heading": "Changes",
+  "text": "Drop support for Python 3.9 by @Viicos in [#13070](https://github.com/pydantic/pydantic/pull/13070)",
+  "gold": "breaking",
+  "why": "\"Drop support for Python 3.9\""
+ },
+ {
+  "case": "pydantic",
+  "version": "2.14.0",
+  "heading": "Changes",
+  "text": "Remove support for `eval_type_backport()` by @Viicos in [#13133](https://github.com/pydantic/pydantic/pull/13133)",
+  "gold": "breaking",
+  "why": "\"Remove support for `eval_type_backport()`\""
+ },
+ {
+  "case": "pydantic",
+  "version": "2.12.3",
+  "heading": "What's Changed",
+  "text": "This is the third 2.12 patch release, fixing issues related to the `FieldInfo` class, and reverting a change to the supported [*after* model validator](https://pydantic.dev/docs/validation/latest/concepts/validators/#model-validators) function signatures.",
+  "gold": "not_breaking",
+  "why": "\"reverting a change to the supported after model validator function signatures\": a revert note in a patch release"
+ },
+ {
+  "case": "pydantic",
+  "version": "2.12.3",
+  "heading": "What's Changed",
+  "text": "Raise a warning when an invalid after model validator function signature is raised by @Viicos in [#12414](https://github.com/pydantic/pydantic/pull/12414). Starting in 2.12.0, using class methods for *after* model validators raised an error, but the error wasn't raised concistently. We decided to emit a deprecation warning instead.",
+  "gold": "not_breaking",
+  "why": "\"We decided to emit a deprecation warning instead\": an error relaxed to a warning"
+ },
+ {
+  "case": "pydantic",
+  "version": "2.12.0",
+  "heading": "Changes",
+  "text": "Raise error if an incompatible `pydantic-core` version is installed by @Viicos in [#12196](https://github.com/pydantic/pydantic/pull/12196)",
+  "gold": "not_breaking",
+  "why": "\"Raise error if an incompatible `pydantic-core` version is installed\": a guard against an install pydantic already pins against"
+ },
+ {
+  "case": "express-gh",
+  "version": "5.2.1",
+  "heading": "What's Changed",
+  "text": "> [!IMPORTANT] > The prior release (5.2.0) included an erroneous breaking change related to the extended query parser. There is no actual security vulnerability associated with this behavior (CVE-2024-51999 has been rejected). The change has been fully reverted in this release.",
+  "gold": "not_breaking",
+  "why": "\"The change has been fully reverted in this release\": a revert note"
+ },
+ {
+  "case": "express-gh",
+  "version": "5.0.0",
+  "heading": "Migration",
+  "text": "Be sure to check out our [migration guide](https://expressjs.com/en/guide/migrating-5.html) for instructions on how to update your applications from Express v4 to v5.",
+  "gold": "not_breaking",
+  "why": "\"Be sure to check out our migration guide\": a pointer to the guide, no change of its own"
+ },
+ {
+  "case": "express-gh",
+  "version": "5.0.0",
+  "heading": "Major Changes in v5",
+  "text": "**`body-parser` changes**: Several improvements including the ability to customize `urlencoded` body depth and defaulting `extended` to `false`.",
+  "gold": "breaking",
+  "why": "\"defaulting `extended` to `false`\": a changed default"
+ },
+ {
+  "case": "express-gh",
+  "version": "5.0.0-beta.1",
+  "text": "deps: body-parser@2.0.0-beta.1",
+  "details": [
+   "`req.body` is no longer always initialized to `{}`",
+   "`urlencoded` parser now defaults `extended` to `false`",
+   "Use `on-finished` to determine when body read"
+  ],
+  "gold": "breaking",
+  "why": "details: \"`req.body` is no longer always initialized to `{}`\""
+ },
+ {
+  "case": "express-gh",
+  "version": "5.0.0-beta.1",
+  "text": "deps: serve-static@2.0.0-beta.1",
+  "details": [
+   "Change `dotfiles` option default to `'ignore'`",
+   "Remove `hidden` option; use `dotfiles` option instead",
+   "Use `mime-types` for file to content type mapping",
+   "deps: send@1.0.0-beta.1"
+  ],
+  "gold": "breaking",
+  "why": "details: \"Change `dotfiles` option default\", \"Remove `hidden` option\""
+ },
+ {
+  "case": "express-gh",
+  "version": "5.0.0-alpha.4",
+  "label": "remove",
+  "text": "Remove Express 3.x middleware error stubs",
+  "gold": "breaking",
+  "why": "\"Remove Express 3.x middleware error stubs\""
+ },
+ {
+  "case": "express-gh",
+  "version": "5.0.0-alpha.2",
+  "label": "remove",
+  "text": "`app.param(fn)`",
+  "gold": "breaking",
+  "why": "under remove: \"`app.param(fn)`\""
+ },
+ {
+  "case": "express-gh",
+  "version": "5.0.0-alpha.1",
+  "label": "remove",
+  "text": "`app.del` - use `app.delete`",
+  "gold": "breaking",
+  "why": "under remove: \"`app.del`\""
+ },
+ {
+  "case": "express-gh",
+  "version": "5.0.0-alpha.1",
+  "label": "remove",
+  "text": "`res.json(obj, status)` signature - use `res.json(status, obj)`",
+  "gold": "breaking",
+  "why": "under remove: \"`res.json(obj, status)` signature\""
+ },
+ {
+  "case": "express-gh",
+  "version": "5.0.0-alpha.1",
+  "label": "remove",
+  "text": "`res.sendfile` - use `res.sendFile` instead",
+  "gold": "breaking",
+  "why": "under remove: \"`res.sendfile`\""
+ },
+ {
+  "case": "zod-gh",
+  "version": "4.6.6",
+  "text": "> Six malicious commits pushed to `main` on September 21 with a compromised git credential were reverted the same day in #6620 and have since been removed from the history of `main`. None were ever published to npm. The npm provenance for 4.6.6 names 284243fb, the pre-rewrite copy of 9c219833 with identical contents.",
+  "gold": "not_breaking",
+  "why": "\"Six malicious commits ... were reverted the same day ... None were ever published to npm\": a notice about the repository, not a change to the package"
+ },
+ {
+  "case": "zod-gh",
+  "version": "4.6.0",
+  "heading": "⚠ Error maps run on the first read of error",
+  "text": "An error map with a side effect never runs if nothing reads the error. Throwing parses are unaffected — `.parse()` builds and throws its error immediately, never takes the lazy path, and its stack still points at your call site.",
+  "gold": "breaking",
+  "why": "under \"⚠ Error maps run on the first read of error\": a behaviour change the author marks"
+ },
+ {
+  "case": "zod-gh",
+  "version": "4.6.0",
+  "heading": "⚠ Numeric enum options no longer include the reverse mappings",
+  "text": "A numeric TypeScript enum also carries its reverse mapping (`0` to `\"UK\"`) at runtime. The parser already ignored those keys, but `.options` was read straight off the enum object, so a three-member enum listed six values and three of them failed to parse. ([#6542](https://github.com/colinhacks/zod/pull/6542))",
+  "gold": "breaking",
+  "why": "under \"⚠ Numeric enum options no longer include the reverse mappings\""
+ },
+ {
+  "case": "zod-gh",
+  "version": "4.6.0",
+  "heading": "⚠ The email pattern dropped its lookaheads",
+  "text": "`z.email()` opened with two lookaheads, and the second scanned the whole string before the match began. Both are gone, and the rule they enforced — no empty segment in the local part — is expressed structurally instead, so `z.email()` accepts and rejects exactly what it did before. Valid addresses validate roughly twice as fast. ([#6573](https://github.com/colinhacks/zod/pull/6573))",
+  "gold": "not_breaking",
+  "why": "under \"⚠ The email pattern dropped its lookaheads\": \"`z.email()` accepts and rejects exactly what it did before\""
+ },
+ {
+  "case": "zod-gh",
+  "version": "4.6.0",
+  "heading": "⚠ Chained checks no longer overwrite each other in JSON Schema",
+  "text": "Each check used to write its own bounds into the schema as it attached, in chain order, so a format check applied after `.min()` and `.max()` replaced the tighter values with its own range. The converter folds the checks as a conjunction now. The order they are chained in no longer changes the output. ([#6554](https://github.com/colinhacks/zod/pull/6554), [#6553](https://github.com/colinhacks/zod…",
+  "gold": "breaking",
+  "why": "under \"⚠ Chained checks no longer overwrite each other in JSON Schema\""
+ },
+ {
+  "case": "zod-gh",
+  "version": "4.6.0",
+  "heading": "⚠ Metadata members materialize on first read",
+  "text": "A key is absent until something reads it, and `Object.assign({}, schema)` copies only the members that have been read. Deleting one restores the getter, and the next read recomputes it.",
+  "gold": "breaking",
+  "why": "under \"⚠ Metadata members materialize on first read\""
+ },
+ {
+  "case": "zod-gh",
+  "version": "4.5.0",
+  "heading": "z.deepPartial()",
+  "text": "Back in functional form after being removed as a method in Zod 4. ([#5928](https://github.com/colinhacks/zod/pull/5928))",
+  "gold": "not_breaking",
+  "why": "\"Back in functional form after being removed as a method in Zod 4\": a restoration"
+ },
+ {
+  "case": "zod-gh",
+  "version": "4.5.0",
+  "heading": "⚠ String length counts code points",
+  "text": "Closes [#3355](https://github.com/colinhacks/zod/issues/3355).",
+  "gold": "breaking",
+  "why": "under \"⚠ String length counts code points\""
+ },
+ {
+  "case": "zod-gh",
+  "version": "4.5.0",
+  "heading": "⚠ proto is always stripped",
+  "text": "Object and record parsers now drop a `__proto__` key whether it comes from the input, is declared by the schema, or is produced by a record key transform. A key that a record's key schema *normalizes* to `__proto__` is dropped too. `.strict()` reports an own `__proto__` input key as `unrecognized_keys` instead of silently swallowing it. Error formatters and both JSON Schema converters use own-pro…",
+  "gold": "breaking",
+  "why": "under \"⚠ proto is always stripped\""
+ },
+ {
+  "case": "zod-gh",
+  "version": "4.5.0",
+  "heading": "⚠ Stricter string formats",
+  "text": "`z.httpUrl()` enforces the RFC 1035 length limits on the host, matching `z.hostname()` ([#6035](https://github.com/colinhacks/zod/pull/6035)).",
+  "gold": "breaking",
+  "why": "under \"⚠ Stricter string formats\""
+ },
+ {
+  "case": "clap-gh",
+  "version": "4.5.15",
+  "heading": "Compatiblity",
+  "text": "*(unstable-ext)* `Arg::remove` changed return types",
+  "gold": "breaking",
+  "why": "\"`Arg::remove` changed return types\""
+ },
+ {
+  "case": "clap-gh",
+  "version": "4.0.0-rc.3",
+  "heading": "Breaking Changes",
+  "text": "`ArgAction::Set`, `ArgAction::SetTrue`, and `Arg::Action::SetFalse` now conflict by default to be like `ArgAction::StoreValue` and `ArgAction::IncOccurrences`, requiring `cmd.args_override_self(true)` to override instead (#4261)",
+  "gold": "breaking",
+  "why": "Breaking Changes"
+ },
+ {
+  "case": "clap-gh",
+  "version": "4.0.0-rc.1",
+  "heading": "Breaking Changes",
+  "text": "Removed lifetimes from `Command`, `Arg`, `ArgGroup`, and `PossibleValue`, assuming `'static`. `string` feature flag will enable support for `String`s (#1041, #2150, #4223)",
+  "gold": "breaking",
+  "why": "Breaking Changes"
+ },
+ {
+  "case": "clap-gh",
+  "version": "4.0.0-rc.1",
+  "heading": "Breaking Changes",
+  "text": "*(help)* Subcommand display order respects `Command::next_display_order` instead of `DeriveDisplayOrder` and using its own initial display order value (#2808)",
+  "gold": "breaking",
+  "why": "Breaking Changes"
+ },
+ {
+  "case": "clap-gh",
+  "version": "4.0.0-rc.1",
+  "heading": "Breaking Changes",
+  "text": "*(help)* name/version/author are removed by default from help output. To get the old behavior, see `Command::help_template`. (#4132, #4160)",
+  "gold": "breaking",
+  "why": "Breaking Changes"
+ },
+ {
+  "case": "clap-gh",
+  "version": "4.0.0-rc.1",
+  "heading": "Easier to catch changes",
+  "text": "Removed `PartialEq` and `Eq` from `Command` so we could change external subcommands to use a `ValueParser` (#3990)",
+  "gold": "breaking",
+  "why": "Easier to catch changes: \"Removed `PartialEq` and `Eq` from `Command`\""
+ },
+ {
+  "case": "clap-gh",
+  "version": "4.0.0-rc.1",
+  "heading": "Breaking Changes",
+  "text": "`arg!` now sets one of (#3795):",
+  "details": [
+   "`ArgAction::SetTrue`, requiring `ArgMatches::get_flag` instead of `ArgMatches::is_present`",
+   "`ArgAction::Count`, requiring `ArgMatches::get_count` instead of `ArgMatches::occurrences_of`",
+   "`ArgAction::Set`, requiring `ArgMatches::get_one` instead of `ArgMatches::value_of`",
+   "`ArgAction::Append`, requiring `ArgMatches::get_many` instead of `ArgMatches::values_of`"
+  ],
+  "gold": "breaking",
+  "why": "Breaking Changes"
+ },
+ {
+  "case": "clap-gh",
+  "version": "4.0.0-rc.1",
+  "heading": "Breaking Changes",
+  "text": "*(help)* Make `DeriveDisplayOrder` the default and removed the setting. To sort help, set `next_display_order(None)` (#2808)",
+  "gold": "breaking",
+  "why": "Breaking Changes"
+ },
+ {
+  "case": "clap-gh",
+  "version": "4.0.0-rc.1",
+  "heading": "Breaking Changes",
+  "text": "*(derive)* Doc comments for `ValueEnum` variants will now show up in `--help` (#3312)",
+  "gold": "breaking",
+  "why": "Breaking Changes"
+ },
+ {
+  "case": "clap-gh",
+  "version": "4.0.0-rc.1",
+  "heading": "Easier to catch changes",
+  "text": "Looking up a group in `ArgMatches` now returns the arg `Id`s, rather than the values to reduce overhead and offer more flexibility. (#4072)",
+  "gold": "breaking",
+  "why": "Easier to catch changes: a changed return value"
+ },
+ {
+  "case": "vitest-gh",
+  "version": "4.1.8",
+  "heading": "&nbsp;&nbsp;&nbsp;🐞 Bug Fixes",
+  "label": "browser",
+  "text": "Remove orphaned Playwright route when same module is mocked via multiple ids [backport to v4] &nbsp;-&nbsp; by @toxik and @Zelys-DFKH in https://github.com/vitest-dev/vitest/issues/10474 [<samp>(675b4)</samp>](https://github.com/vitest-dev/vitest/commit/675b4343f)",
+  "gold": "not_breaking",
+  "why": "under Bug Fixes / browser: \"Remove orphaned Playwright route when same module is mocked\": a bug fix"
+ },
+ {
+  "case": "vitest-gh",
+  "version": "4.1.3",
+  "heading": "&nbsp;&nbsp;&nbsp;🐞 Bug Fixes",
+  "label": "expect",
+  "text": "Remove `JestExtendError.context` from verbose error reporting &nbsp;-&nbsp; by @hi-ogawa in https://github.com/vitest-dev/vitest/issues/9983 [<samp>(66751)</samp>](https://github.com/vitest-dev/vitest/commit/66751c9e8)",
+  "gold": "not_breaking",
+  "why": "under Bug Fixes / expect: \"Remove `JestExtendError.context` from verbose error reporting\": report output"
+ },
+ {
+  "case": "vitest-gh",
+  "version": "4.1.1",
+  "heading": "&nbsp;&nbsp;&nbsp;🐞 Bug Fixes",
+  "text": "Drop vite 8.beta support &nbsp;-&nbsp; by @AriPerkkio in https://github.com/vitest-dev/vitest/issues/9862 [<samp>(b78f5)</samp>](https://github.com/vitest-dev/vitest/commit/b78f5389d)",
+  "gold": "not_breaking",
+  "why": "under Bug Fixes: \"Drop vite 8.beta support\": a prerelease of a peer, filed as a fix"
+ },
+ {
+  "case": "vitest-gh",
+  "version": "4.0.14",
+  "heading": "&nbsp;&nbsp;&nbsp;🐞 Bug Fixes",
+  "text": "Rename `collect` to `import`, remove `prepare` &nbsp;-&nbsp; by @sheremet-va in https://github.com/vitest-dev/vitest/issues/9091 [<samp>(1256b)</samp>](https://github.com/vitest-dev/vitest/commit/1256b5ca3)",
+  "gold": "breaking",
+  "why": "under Bug Fixes: \"Rename `collect` to `import`, remove `prepare`\": a rename and a removal of named APIs, though filed as a fix"
+ },
+ {
+  "case": "vitest-gh",
+  "version": "4.0.5",
+  "heading": "&nbsp;&nbsp;&nbsp;🐞 Bug Fixes",
+  "text": "**pool**: Rename `groupId` to `groupOrder` in error message &nbsp;-&nbsp; by @Yohannfra in https://github.com/vitest-dev/vitest/issues/8856 [<samp>(b9aab)</samp>](https://github.com/vitest-dev/vitest/commit/b9aabf4e6)",
+  "gold": "not_breaking",
+  "why": "under Bug Fixes: \"Rename `groupId` to `groupOrder` in error message\": message text"
+ },
+ {
+  "case": "vitest-gh",
+  "version": "4.0.0",
+  "heading": "&nbsp;&nbsp;&nbsp;🚨 Breaking Changes",
+  "text": "Remove `'basic'` reporter &nbsp;-&nbsp; by @AriPerkkio in https://github.com/vitest-dev/vitest/issues/7884 [<samp>(82fcf)</samp>](https://github.com/vitest-dev/vitest/commit/82fcf5d53)",
+  "gold": "breaking",
+  "why": "Breaking Changes"
+ },
+ {
+  "case": "vitest-gh",
+  "version": "4.0.0",
+  "heading": "&nbsp;&nbsp;&nbsp;🚨 Breaking Changes",
+  "text": "Remove deprecated getSourceMap &nbsp;-&nbsp; by @sheremet-va in https://github.com/vitest-dev/vitest/issues/8194 [<samp>(ff934)</samp>](https://github.com/vitest-dev/vitest/commit/ff93444f8)",
+  "gold": "breaking",
+  "why": "Breaking Changes"
+ },
+ {
+  "case": "vitest-gh",
+  "version": "4.0.0",
+  "heading": "&nbsp;&nbsp;&nbsp;🚨 Breaking Changes",
+  "text": "Remove UserConfig type in favor of ViteUserConfig &nbsp;-&nbsp; by @sheremet-va in https://github.com/vitest-dev/vitest/issues/8196 [<samp>(22f7f)</samp>](https://github.com/vitest-dev/vitest/commit/22f7f2db5)",
+  "gold": "breaking",
+  "why": "Breaking Changes"
+ },
+ {
+  "case": "vitest-gh",
+  "version": "4.0.0",
+  "heading": "&nbsp;&nbsp;&nbsp;🚨 Breaking Changes",
+  "text": "Remove deprecated internal helpers and environment exports &nbsp;-&nbsp; by @sheremet-va in https://github.com/vitest-dev/vitest/issues/8198 [<samp>(4703c)</samp>](https://github.com/vitest-dev/vitest/commit/4703cf850)",
+  "gold": "breaking",
+  "why": "Breaking Changes"
+ },
+ {
+  "case": "vitest-gh",
+  "version": "4.0.0",
+  "heading": "&nbsp;&nbsp;&nbsp;🚨 Breaking Changes",
+  "text": "Remove Node types from the main entry point, use `vitest/node` instead &nbsp;-&nbsp; by @sheremet-va in https://github.com/vitest-dev/vitest/issues/8200 [<samp>(1e60c)</samp>](https://github.com/vitest-dev/vitest/commit/1e60c4f44)",
+  "gold": "breaking",
+  "why": "Breaking Changes"
+ }
+]

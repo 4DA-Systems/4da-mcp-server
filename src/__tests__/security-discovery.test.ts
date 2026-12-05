@@ -176,7 +176,7 @@ describe("database discovery", () => {
 
 describe("the server applies the FOURDA_DB_PATH rules", () => {
   // index.ts cannot be imported (it starts the server); its wiring is pinned on the source.
-  const indexSource = fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "..", "index.ts"), "utf8");
+  const indexSource = fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "..", "main.ts"), "utf8");
 
   it("opens the database without passing FOURDA_DB_PATH as an explicit path (that bypassed the rules)", () => {
     // The init opens it in a step of its own (openInit, pre-publish round 10, W9): still with no argument.

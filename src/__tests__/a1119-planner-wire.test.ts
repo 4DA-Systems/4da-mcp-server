@@ -19,7 +19,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 import { LiveIntelligence } from "../live/index.js";
 import { restampDepContext } from "../live/osv-scanner.js";
 import type { ResolvedDependency, VulnerabilityEntry, VulnerabilityScanResult } from "../live/types.js";
@@ -62,7 +62,7 @@ describe("npm: parent requirements come from the whole-package document", () => 
     pnpmProject();
     const { step } = await h.plan();
     // Read, not inferred: chokidar "~3.0.2" and micromatch "^3.0.2" both admit 3.0.3.
-    expect(step("braces")).toMatchObject({ action: "lockfile_refresh", targetVersion: "3.0.3", refreshCommands: [{ command: "pnpm update braces --depth Infinity" }] });
+    expect(step("braces")).toMatchObject({ action: "lockfile_refresh", targetVersion: "3.0.3", refreshCommands: [{ command: "pnpm update braces --depth Infinity --no-save" }] });
     expect(step("braces").refreshInferred).toBeUndefined();
     const urls = npmRequests();
     expect(urls).toContain("https://registry.npmjs.org/chokidar");

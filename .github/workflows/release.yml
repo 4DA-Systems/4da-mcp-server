@@ -188,7 +188,8 @@ jobs:
 
   # The tarball as a user installs it, before anyone can approve its publish:
   # each OS, npm 10 (Node 22's own) and npm 12 (no install scripts), in a
-  # scratch project with a scratch HOME (scripts/smoke-installed.mjs).
+  # scratch project with a scratch HOME (scripts/smoke-installed.mjs, which also
+  # fails on any installed package with an install script or a native binary).
   install-smoke:
     name: Install smoke (${{ matrix.os }}, npm ${{ matrix.npm }})
     needs: verify
@@ -248,8 +249,9 @@ jobs:
   bundles:
     name: Bundle (${{ matrix.label }})
     needs: verify
-    # Claude Desktop runs on macOS and Windows; better-sqlite3 ships
-    # per-platform prebuilds, so each OS/arch gets its own bundle, built there.
+    # Claude Desktop runs on macOS and Windows; each OS/arch gets its own bundle,
+    # built and smoked there (its manifest names that platform). Since 6.7.0 the
+    # bundle holds no native module, so its files no longer differ by platform.
     strategy:
       matrix:
         include:

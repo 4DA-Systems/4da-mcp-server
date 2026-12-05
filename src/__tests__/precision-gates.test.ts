@@ -10,7 +10,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 import { FourDADatabase } from "../db.js";
 import { executeGetActionableSignals } from "../tools/get-actionable-signals.js";
 import { executeGetRelevantContent } from "../tools/get-relevant-content.js";

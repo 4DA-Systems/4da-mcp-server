@@ -1,0 +1,17 @@
+{
+  "id": "h6-debouncer",
+  "ecosystem": "crates.io",
+  "package": "notify-debouncer-mini",
+  "from": "0.3.0",
+  "to": "0.4.1",
+  "archive": {},
+  "repo": { "owner": "notify-rs", "repo": "notify", "files": { "CHANGELOG.md": "notify-CHANGELOG.md" }, "releases": [] },
+  "project": { "src/main.rs": "use notify_debouncer_mini::new_debouncer;\nfn main() { let _ = new_debouncer; }\n" },
+  "expect": [
+    { "path": "changelog.sections.length", "equals": 2 },
+    { "path": "changelog.sections[version=0.3.1]", "absent": true },
+    { "path": "changelog_sources", "contains": "covers the range (2 releases)" },
+    { "path": "changelog", "notContains": "same entries as" }
+  ],
+  "trimmed": []
+}

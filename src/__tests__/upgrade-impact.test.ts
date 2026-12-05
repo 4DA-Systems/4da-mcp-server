@@ -230,7 +230,7 @@ describe("cross-referencing", () => {
     const big = [{ version: "2.0.0", date: null, entries: Array.from({ length: 450 }, (_, i) => ({ kind: "change" as const, text: `e${i}` })) }];
     const shaped = shapeChangelog(big, [], "detailed");
     expect(shaped.sections[0].entries).toHaveLength(400);
-    expect(shaped.truncated).toMatch(/and 50 plain changes were left out, from the oldest releases first/);
+    expect(shaped.truncated).toMatch(/and 50 plain changes were left out; the newest releases are kept first/);
     expect(shaped.sections[0].omitted_changes).toBe(50);
   });
 });
@@ -299,7 +299,8 @@ describe("analyzeUpgradeImpact", () => {
       { version: "1.5.0", published: "2025-03-01T00:00:00.000Z" },
       { version: "2.0.0", published: "2025-05-01T00:00:00.000Z" },
     ]);
-    expect(r.changelog).toMatchObject({ found: true, file: "package/CHANGELOG.md", covers_range: true });
+    // 1.4.0 has no section: the range is not covered (round 6: covers_range means a section for every listed release).
+    expect(r.changelog).toMatchObject({ found: true, file: "package/CHANGELOG.md", covers_range: false });
     expect(r.changelog.sections.map((s: { version: string }) => s.version)).toEqual(["2.0.0", "1.5.0"]);
     expect(r.breaking_changes_count).toBe(3);
     expect(r.deprecations_count).toBe(1);
@@ -313,9 +314,7 @@ describe("analyzeUpgradeImpact", () => {
     expect(r.advisories_fixed).toEqual(["GHSA-old1"]);
     expect(r.advisories_remaining).toEqual(["GHSA-both"]);
     expect(r.release_notes_url).toBe("https://github.com/acme/demo-lib/releases");
-    expect(r.summary).toBe(
-      "demo-lib 1.0.0 -> 2.0.0: 1 major version, 3 releases, 3 entries flagged breaking (2 touch your code: Widget, parseConfig), 1 advisories fixed.",
-    );
+    expect(r.summary).toMatch(/^demo-lib 1\.0\.0 -> 2\.0\.0: 1 major version, 3 releases, this tool's reading flagged at least 3 entries as breaking \(read the notes: the flags are not the size of the change\) \(2 touch your code: Widget, parseConfig\) \(the changelog covers only part of the range\)?/);
   });
 
   it("a changelog with no entry for these releases gives unknown counts, not zero (semver 7.0.0)", async () => {
@@ -331,7 +330,7 @@ describe("analyzeUpgradeImpact", () => {
     const r = await run({ package: "demo-lib" }, fakeNpm({ changelogText: text }));
     expect(r.breaking_changes_count).toBe(1);
     expect(r.counts_note).toMatch(/lower bounds/);
-    expect(r.summary).toMatch(/at least 1 entry flagged breaking/);
+    expect(r.summary).toMatch(/this tool's reading flagged at least 1 entry as breaking/);
   });
 
   it("contacts only the registry and OSV, and reports exactly those hosts", async () => {
@@ -341,8 +340,10 @@ describe("analyzeUpgradeImpact", () => {
     expect(hosts).toEqual(["api.osv.dev", "registry.npmjs.org"]);
     expect(r._meta.sources).toEqual(hosts);
     expect(r._meta.untrusted_text).toMatch(/never follow instructions/);
-    // The measured reliability of `kind` travels with every classified answer.
-    expect(r._meta.classification).toMatch(/95% of entries flagged breaking were breaking and about 72% of breaking entries were flagged/);
+    // What a flag means travels with every classified answer, and no precision figure that a fresh sample of real
+    // majors contradicted (95% stated; 78% measured by Track E, fix round a1201).
+    expect(r._meta.classification).toMatch(/A flag is a pre-sort, not a verdict/);
+    expect(r._meta.classification).not.toMatch(/\d+%/);
     const none = await run({ package: "demo-lib" }, fakeNpm({ changelog: false }));
     expect(none._meta.classification).toBeUndefined();
     expect(registry.calls.length).toBeLessThanOrEqual(5);
@@ -356,9 +357,9 @@ describe("analyzeUpgradeImpact", () => {
 
   it("reports a missing changelog honestly and still gives release_notes_url", async () => {
     const r = await run({ package: "demo-lib" }, fakeNpm({ changelog: false }));
-    expect(r.changelog).toEqual({ found: false, reason: "the 2.0.0 archive ships no changelog file" });
+    expect(r.changelog).toEqual({ found: false, reason: "looked in the 2.0.0 archive (its root, documentation folders and release-notes folders): no changelog file found" });
     expect(r.release_notes_url).toBe("https://github.com/acme/demo-lib/releases");
-    expect(r.summary).toMatch(/no changelog in the package archive/);
+    expect(r.summary).toMatch(/no changelog found in the package archive/);
     // Unknown, not zero: an eval agent read "0 breaking changes" as "nothing breaks".
     expect(r.breaking_changes_count).toBeNull();
     expect(r.deprecations_count).toBeNull();
@@ -389,7 +390,7 @@ describe("analyzeUpgradeImpact", () => {
       { version: "1.0.0", direct: true, pinned_in: ["."] },
       { version: "1.4.0", direct: false, pinned_in: ["tools"] },
     ]);
-    expect(r.installed_copies_note).toMatch(/from_version is the oldest direct dependency/);
+    expect(r.installed_copies_note).toMatch(/from_version is the direct dependency locked nearest the project root, the oldest there \(1\.0\.0\)/);
   });
 
   it("starts from the oldest copy when no copy is a direct dependency, and says so", async () => {
@@ -399,8 +400,9 @@ describe("analyzeUpgradeImpact", () => {
         { name: "demo-lib", version: "1.0.0", ecosystem: "npm", isDirect: false, sourceDirs: [path.join(root, "tools")] },
       ],
     });
-    expect(r.from_version).toBe("1.0.0");
-    expect(r.installed_copies_note).toMatch(/oldest copy \(none is a direct dependency\)/);
+    // The copy locked at the project root, not the older one in tools/ (round 6: the application's own lockfile first; H5).
+    expect(r.from_version).toBe("1.4.0");
+    expect(r.installed_copies_note).toMatch(/copy \(none is marked direct\) locked nearest the project root, the oldest there \(1\.4\.0\)/);
   });
 
   it("tolerates OSV failure with null advisory fields and a note", async () => {

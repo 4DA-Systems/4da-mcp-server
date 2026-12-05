@@ -8,8 +8,11 @@
  * empty, in any case and with surrounding spaces ignored.
  *
  * Any other value is a typo whose intent cannot be known, so it is read as the SAFE side of that
- * flag (offline: no lookups; auth: required; GitHub release notes: not read), and the server says
- * so once on stderr.
+ * flag (offline: no lookups; auth: required; GitHub: never contacted), and the server says so once
+ * on stderr.
+ *
+ * FOURDA_GITHUB_CHANGELOG has a third state (Decision 34 item 4, 2026-12-04): unset, or set to an
+ * empty value, is the default, in which upgrade_impact reads GitHub anonymously (githubMode).
  */
 
 const TRUE_WORDS = new Set(["1", "true", "yes", "on"]);
@@ -21,8 +24,8 @@ export const BOOLEAN_ENV_FLAGS = {
   FOURDA_OFFLINE: { unrecognised: true, meaning: "offline: no lookups are made" },
   /** Authentication on a loopback --http bind (always on for any other bind). */
   MCP_AUTH_REQUIRED: { unrecognised: true, meaning: "authentication is required" },
-  /** upgrade_impact may read GitHub release notes (opt-in). */
-  FOURDA_GITHUB_CHANGELOG: { unrecognised: false, meaning: "GitHub is not asked for release notes" },
+  /** upgrade_impact and GitHub: on sends GITHUB_TOKEN, off never contacts GitHub; unset reads it anonymously (githubMode). */
+  FOURDA_GITHUB_CHANGELOG: { unrecognised: false, meaning: "GitHub is never contacted" },
 } as const;
 
 export type BooleanEnvFlag = keyof typeof BOOLEAN_ENV_FLAGS;
@@ -61,6 +64,22 @@ export function envFlag(name: BooleanEnvFlag, env: NodeJS.ProcessEnv = process.e
 /** FOURDA_OFFLINE: no network lookups. */
 export function isOfflineMode(env: NodeJS.ProcessEnv = process.env): boolean {
   return envFlag("FOURDA_OFFLINE", env);
+}
+
+/**
+ * How upgrade_impact may use GitHub (FOURDA_GITHUB_CHANGELOG):
+ * - "anonymous" (unset or empty, the default): api.github.com and raw.githubusercontent.com are
+ *   read without credentials; GITHUB_TOKEN is NOT sent even when it is set.
+ * - "token" (1/true/yes/on): the same reads, and GITHUB_TOKEN, when set, is sent to api.github.com only.
+ * - "off" (0/false/no/off, or any value that is neither): GitHub is never contacted.
+ * FOURDA_OFFLINE, checked by the caller, wins over all three.
+ */
+export type GithubMode = "anonymous" | "token" | "off";
+
+export function githubMode(env: NodeJS.ProcessEnv = process.env): GithubMode {
+  const raw = env.FOURDA_GITHUB_CHANGELOG;
+  if (raw === undefined || raw.trim() === "") return "anonymous";
+  return envFlag("FOURDA_GITHUB_CHANGELOG", env) ? "token" : "off";
 }
 
 /** Says, at startup, which boolean variables hold a value that is not read as written. */

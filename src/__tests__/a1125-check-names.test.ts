@@ -8,11 +8,12 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 import { LiveIntelligence } from "../live/index.js";
 import { checkGoModulePath, goModulePathGrammarProblem } from "../live/go-path.js";
 import { executeDependencyCheck } from "../tools/dependency-check.js";
 import { FourDADatabase } from "../db.js";
+import { expectUnderScaled } from "./helpers/machine-speed.js";
 
 const noDb = null as unknown as FourDADatabase;
 let sent: string[];
@@ -151,6 +152,6 @@ describe("E3: go-path.ts refuses a path that is no module path before it reads t
   it("bounded: a long hostile path is answered at once", () => {
     const t = Date.now();
     expect(goModulePathGrammarProblem(`${"a.".repeat(50_000)}/${"-".repeat(50_000)}:`)).not.toBeNull();
-    expect(Date.now() - t).toBeLessThan(200);
+    expectUnderScaled(Date.now() - t, 200, "a1125-check-names:154");
   });
 });

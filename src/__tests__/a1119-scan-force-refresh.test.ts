@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 import { LiveCache } from "../live/cache.js";
 import { LiveIntelligence } from "../live/index.js";
 import { OsvHttpSource, OsvScanner } from "../live/osv-scanner.js";

@@ -29,7 +29,7 @@ import { classifyEntry, classifyHeading, sanitizeEntry, type EntryContext, type 
  * for a week unless this changes: bump it with every change to parseChangelog
  * or changelog-classify.ts that can alter a section or an entry's kind.
  */
-export const CHANGELOG_PARSER_VERSION = 5;
+export const CHANGELOG_PARSER_VERSION = 10;
 
 export interface ChangelogEntry {
   kind: EntryKind;
@@ -54,6 +54,13 @@ export interface ChangelogSection {
   version: string;
   date: string | null;
   entries: ChangelogEntry[];
+  /** Release notes the parser could not split into entries (prose, a code fence), kept raw and bounded (retriever first). */
+  raw_text?: string;
+  /**
+   * The package the heading names, when it names one ("## debouncer-full 0.3.1" in notify's shared
+   * CHANGELOG.md): ownSections keeps only the package's own. Internal to parsing; never shown.
+   */
+  name?: string;
 }
 
 const NAME_STEMS = ["changelog", "changes", "history", "releases", "release-notes", "release_notes", "releasenotes", "news"];
@@ -83,7 +90,8 @@ export function findChangelogFile(paths: Iterable<string>): string | null {
   return best?.path ?? null;
 }
 
-const VERSION = String.raw`\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?`;
+// A PEP 440 pre-release written on the number ("20.0a0", "4.0rc1"; python-telegram-bot, H4) is part of the version.
+const VERSION = String.raw`\d+\.\d+(?:\.\d+)?(?:(?:a|b|rc)\d+|-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?`;
 const ISO_DATE = /\b(\d{4})[-/.](\d{2})[-/.](\d{2})\b/;
 const MONTH_DATE =
   /\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.? \d{1,2}(?:st|nd|rd|th)?,? \d{4}\b|\b\d{1,2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*,? \d{4}\b/i;
@@ -116,15 +124,24 @@ function extractDate(text: string): string | null {
  * Version and date from a heading's text, or null when it is not a release
  * heading. Exported for tests.
  */
-export function parseVersionHeading(raw: string): { version: string; date: string | null } | null {
+export function parseVersionHeading(raw: string): { version: string; date: string | null; name?: string } | null {
   // Inline HTML is markup, not heading text: stripe writes
   // `## <a id="23-0-0"></a>23.0.0 - 2026-09-30`, and until 6.0.2 no stripe
   // release was found (changelog.found: false, 2026-10-07).
   const text = raw
+    // A reStructuredText link as the title (PyJWT: `` `v2.4.0 <https://github.com/.../compare/2.3.0...2.4.0>`__ ``):
+    // its text is the heading; the whole CHANGELOG.rst read as having no versions until this (H3).
+    .replace(/`([^`<]+?)\s*<[^<>`]*>`_{1,2}/g, "$1")
+    // "[0.18.0, 2023-10-23]" (ruamel.yaml CHANGES) and "[2.0.0 Rc0]" (diesel): a bracketed version with a date or a spaced pre-release (H4).
+    .replace(/^\[\s*(v?\d+\.\d+(?:\.\d+)?)\s*,\s*([^\]]*)\]/, "$1 ($2)")
+    .replace(/^\[?\s*(v?\d+\.\d+(?:\.\d+)?)\s+(rc|beta|alpha|pre)\.?\s*(\d+)\s*\]?/i, (_m, v: string, tag: string, n: string) => `${v}-${tag.toLowerCase()}.${n}`)
     .replace(/<\/?[A-Za-z][^<>]*>/g, " ")
     .trim()
     .replace(/^\*\*|\*\*$/g, "")
-    .trim();
+    .trim()
+    // "Changes in Version 4.7.2 (2024/05/07)" (pymongo), "Release notes for 2.1.0": the words before
+    // the version keyword introduce it, as "Version 4.7.2" alone does.
+    .replace(/^(?:changes|changelog|what'?s\s+new|release\s+notes?|news)\s+(?:in|for|of)\s+(?=(?:version|release)\s)/i, "");
   const m = HEADING.exec(text);
   if (!m) return null;
   const [, keyword, namePrefix, version, rest] = m;
@@ -139,7 +156,7 @@ export function parseVersionHeading(raw: string): { version: string; date: strin
     .replace(/[-–—/:,.*_#()[\]<>|]/g, " ")
     .trim();
   if (trailer.split(/\s+/).filter(Boolean).length > 2) return null;
-  return { version, date: extractDate(rest) };
+  return { version, date: extractDate(rest), ...(namePrefix ? { name: namePrefix } : {}) };
 }
 
 /**
@@ -215,6 +232,8 @@ interface ParseState {
   } | null;
   /** The outermost-level bullet entry nested bullets currently belong to. */
   parentEntry: ChangelogEntry | null;
+  /** The text is one release's notes: a heading that is not a release never ends it. */
+  oneRelease?: boolean;
 }
 
 const KIND_SEVERITY: Record<EntryKind, number> = { breaking: 3, security: 2, deprecation: 1, change: 0 };
@@ -257,10 +276,10 @@ function isCategoryHeading(raw: string): boolean {
   return CATEGORY_HEADING.test(raw.trim());
 }
 
-function openSection(state: ParseState, heading: { version: string; date: string | null }, level: number): void {
+function openSection(state: ParseState, heading: { version: string; date: string | null; name?: string }, level: number): void {
   flush(state);
   state.sectionLevel = level;
-  state.current = { version: heading.version, date: heading.date, entries: [] };
+  state.current = { version: heading.version, date: heading.date, entries: [], ...(heading.name ? { name: heading.name } : {}) };
   state.sections.push(state.current);
   state.headingKind = null;
   state.parentKind = null;
@@ -350,7 +369,9 @@ function subHeading(state: ParseState, raw: string, level: number, setext = fals
   // A change-category heading ("## Changed", "## Breaking Changes") at the
   // release's own level is still inside it: date-fns 3.0.0 writes
   // "## v3.0.0" then "## Changed", and its ten BREAKING entries were dropped.
-  if (state.current && level <= state.sectionLevel && !isCategoryHeading(raw)) state.current = null;
+  // One release's notes (a GitHub release body) have no "after the last release": every heading in them is
+  // inside it (ajv 7.0.0 opens "# The main changes" under the synthetic "# 7.0.0", and its 45 bullets were lost; H6).
+  if (state.current && level <= state.sectionLevel && !isCategoryHeading(raw) && !state.oneRelease) state.current = null;
   state.headingKind = classifyHeading(raw);
   state.headingText = contextText(raw);
   state.parentKind = null;
@@ -396,7 +417,7 @@ export function parseChangelog(text: string): ChangelogSection[] {
  * without the one being read (it may be cut mid-list), and `complete` is false. `now` is the
  * clock, injectable so the cut-off can be tested without waiting.
  */
-export function parseChangelogWithin(text: string, budgetMs: number = PARSE_BUDGET_MS, now: () => number = Date.now): ParsedChangelog {
+export function parseChangelogWithin(text: string, budgetMs: number = PARSE_BUDGET_MS, now: () => number = Date.now, opts: { oneRelease?: boolean } = {}): ParsedChangelog {
   const deadline = now() + budgetMs;
   const lines = text
     .replace(/\r\n?/g, "\n")
@@ -413,6 +434,7 @@ export function parseChangelogWithin(text: string, budgetMs: number = PARSE_BUDG
     parentText: null,
     pending: null,
     parentEntry: null,
+    ...(opts.oneRelease ? { oneRelease: true } : {}),
   };
   let inFence = false;
   let inComment = false;
@@ -442,10 +464,23 @@ export function parseChangelogWithin(text: string, budgetMs: number = PARSE_BUDG
     }
     if (LINK_DEF.test(line)) continue;
 
+    // A version alone on its line, in brackets, as a heading (ruamel.yaml CHANGES: "[0.18.6, 2024-02-07]:"; H4).
+    const plain = /^\[\s*v?\d+\.\d+[^\]\n]{0,40}\]:?\s*$/.exec(line);
+    if (plain) {
+      const heading = parseVersionHeading(line.replace(/:\s*$/, "").trim());
+      if (heading) {
+        openSection(state, heading, 2);
+        continue;
+      }
+    }
     const atx = parseAtx(line);
     if (atx) {
       const [level, text] = atx;
-      const heading = parseVersionHeading(text);
+      // A bare major as a release heading (glob's changelog: "## 13", "## 12", then "## 11.1"): read as
+      // the line's first minor, X.0, as glob writes "## 11.0" (fix round a1201, H3). Level 2 and deeper only.
+      // "## v9 2023-01-30" (go-redis) as well: a bare major with a date after it.
+      const bare = level >= 2 ? /^v?(\d{1,4})(?:\s+\(?\d{4}-\d{2}-\d{2}\)?)?$/.exec(text.trim()) : null;
+      const heading = bare ? { version: `${bare[1]}.0`, date: null } : parseVersionHeading(text);
       if (heading) openSection(state, heading, level);
       else subHeading(state, text, level);
       continue;
@@ -517,6 +552,32 @@ export function parseChangelogWithin(text: string, budgetMs: number = PARSE_BUDG
   }
   flush(state);
   return { sections: state.sections, complete: true };
+}
+
+/** A package name as headings write it: no scope or host, no Go major suffix, lower case, `_ . space` as `-`. */
+function nameKey(name: string): string {
+  const parts = name.toLowerCase().split("/").filter((p) => p && !/^vd+$/.test(p));
+  return (parts.pop() ?? "").replace(/^@/, "").replace(/[_.s]+/g, "-");
+}
+
+/** True when a heading's package name names `pkg` ("debouncer-mini" for notify-debouncer-mini, "Flask" for flask). */
+export function namesPackage(name: string, pkg: string): boolean {
+  const n = nameKey(name);
+  const p = nameKey(pkg);
+  return n === p || p.endsWith(`-${n}`) || n.endsWith(`-${p}`);
+}
+
+/**
+ * The sections that belong to `pkg`. A shared changelog whose headings name two or more packages
+ * ("## debouncer-full 0.3.1", "## debouncer-mini 0.4.1", "## notify 6.1.1"; H6) holds every package of
+ * the repository: a heading naming another one is not this package's release, and is dropped when
+ * some heading names this one. Headings that name no package, and a file whose headings name only
+ * one (a display name such as "Django 4.0"), are kept.
+ */
+export function ownSections(sections: ChangelogSection[], pkg: string): ChangelogSection[] {
+  const names = new Set(sections.filter((s) => s.name).map((s) => nameKey(s.name!)));
+  if (names.size < 2 || !sections.some((s) => s.name && namesPackage(s.name, pkg))) return sections;
+  return sections.filter((s) => !s.name || namesPackage(s.name, pkg));
 }
 
 /** Version order: 1, -1, 0, or null when either side is unreadable. Semver precedence by default. */

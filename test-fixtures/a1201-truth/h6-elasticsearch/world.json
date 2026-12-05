@@ -1,0 +1,20 @@
+{
+  "id": "h6-elasticsearch",
+  "ecosystem": "PyPI",
+  "package": "elasticsearch",
+  "from": "7.17.9",
+  "to": "8.3.2",
+  "archive": {},
+  "repo": { "owner": "elastic", "repo": "elasticsearch-py", "files": {}, "releases": [
+    { "tag": "v8.3.2", "date": "2022-08-01", "body": "body-elasticsearch-py-v8.3.2.md" },
+    { "tag": "v8.3.1", "date": "2022-06-30", "body": "body-elasticsearch-py-v8.3.1.md" },
+    { "tag": "v8.0.0", "date": "2022-02-10", "body": "body-elasticsearch-py-v8.0.0.md" }
+  ] },
+  "project": { "app.py": "from elasticsearch import Elasticsearch\nes = Elasticsearch()\n" },
+  "expect": [
+    { "path": "security_fixes_count", "equals": 0 },
+    { "path": "changelog.sections[version=8.0.0].entries.length", "atLeast": 15 },
+    { "path": "changelog.sections[version=8.0.0].entries", "contains": "Removed support for Python 2.7" }
+  ],
+  "trimmed": []
+}

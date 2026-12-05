@@ -10,7 +10,7 @@
  * an entry from a private source is private: none of them is sent.
  */
 
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LiveIntelligence } from "../live/index.js";
 import { resolveVersionSource } from "../live/lockfile-parsers.js";

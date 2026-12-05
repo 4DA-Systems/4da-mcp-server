@@ -47,10 +47,13 @@ describe("Cargo", () => {
     expect(p.if_it_fails).toMatch(/put back the git2 entry as it was before this step/);
   });
 
-  it("cargo update in a workspace member changes the workspace's lockfile only, and has no if_it_fails", () => {
+  it("cargo update in a workspace member changes the workspace's lockfile only; a --precise one says a failure leaves it as it was (a1201)", () => {
     write("Cargo.lock", "version = 3\n");
     write("crates/a/Cargo.toml", "[package]\nname = \"a\"\n");
-    expect(stepProtocol(root, "crates/a", "cargo update -p chrono@0.4.19 --precise 0.4.30")).toEqual({ changes: ["Cargo.lock"] });
+    const precise = stepProtocol(root, "crates/a", "cargo update -p chrono@0.4.19 --precise 0.4.30")!;
+    expect(precise.changes).toEqual(["Cargo.lock"]);
+    expect(precise.if_it_fails).toMatch(/^cargo update writes Cargo\.lock only when the whole resolution succeeds, so a failure leaves nothing to put back: Cargo\.lock is as it was before this step\./);
+    expect(precise.if_it_fails).not.toMatch(/git checkout/);
     expect(stepProtocol(root, ".", "cargo update -p core-foundation-sys")).toEqual({ changes: ["Cargo.lock"] });
   });
 });

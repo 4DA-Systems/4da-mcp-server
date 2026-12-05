@@ -11,7 +11,9 @@
  *   to put back exactly what the step changed, from the requirement the plan read. Never a blanket
  *   `git checkout`, which would also throw away the steps before it and the developer's own edits.
  *   A step whose command writes nothing when it fails (`cargo update`, `go get`, `uv lock`,
- *   `poetry update`, `uv pip compile`, `pip-compile`) has none.
+ *   `poetry update`, `uv pip compile`, `pip-compile`) has none, except `cargo update --precise`,
+ *   which says that a failure leaves the lockfile as it was and what to do next (a1201 C1: one
+ *   failed on starship with no word on the step).
  * - `after_run` (the plan's): what to do when the steps have run, and what the plan cannot promise.
  *
  * JavaScript steps (npm, pnpm, Yarn, Bun) are filled by `jsStepProtocol`: their `changes` (the manifest and the
@@ -132,6 +134,13 @@ export function stepProtocol(root: string, dir: string, run: string): StepProtoc
   const tool = run.split(" ")[0];
   if (tool === "cargo") {
     const lock = nearest(root, dir, "Cargo.lock");
+    // A `--precise` step can still fail on what the plan could not read (a1201 C1: every one says what a failure leaves).
+    if (/^cargo update -p \S+ --precise \S+$/.test(run)) {
+      return {
+        changes: [lock],
+        if_it_fails: `cargo update writes ${lock} only when the whole resolution succeeds, so a failure leaves nothing to put back: ${lock} is as it was before this step. Cargo's message names the crate it could not settle ("failed to select a version for ..."); the steps after this one were planned on the lockfile as it is now, and after the run call vulnerability_scan and upgrade_planner again: this row's advisory stays listed until a step clears it`,
+      };
+    }
     if (!run.startsWith("cargo add ")) return { changes: [lock] };
     const add = cargoAddTarget(run);
     const manifest = joinRel(dir, "Cargo.toml");
@@ -142,6 +151,15 @@ export function stepProtocol(root: string, dir: string, run: string): StepProtoc
       if_it_fails: restore
         ? `cargo add writes ${where} before it resolves, so a failure leaves the new requirement there: ${restore} of ${where}; ${lock} is not written when it fails`
         : `cargo add writes ${where} before it resolves, so a failure leaves the new requirement there: put back the ${add?.key ?? "dependency"} entry as it was before this step (this plan could not quote it exactly); ${lock} is not written when it fails`,
+    };
+  }
+  if (run === "go mod vendor") {
+    // The vendor tree is rewritten; `changes` names its index file (a path, never a directory, so a
+    // tool that saves the listed files before a step can read each one), and the words name the tree.
+    const tree = joinRel(dir, "vendor/");
+    return {
+      changes: [joinRel(dir, "vendor/modules.txt")],
+      if_it_fails: `This step rewrites the whole ${tree} tree (every vendored module's files and vendor/modules.txt), not only the file listed in changes. If it fails (most often a module it cannot download), put ${tree} back as it was before this step, for example from version control for that directory alone: no earlier step of this plan writes it. go.mod and go.sum are as the go get steps left them; the build reads ${tree} until it matches them`,
     };
   }
   if (tool === "go") return { changes: [joinRel(dir, "go.mod"), joinRel(dir, "go.sum")] };
@@ -185,8 +203,26 @@ export function jsStepProtocol(root: string, dir: string, run: string): StepProt
   const lock = lockOf();
   const where = isShellSafeDir(manifest) ? manifest : "the package.json of this step's directory";
 
+  // An override or resolution chained to its install (Yarn classic resolutions; a pnpm override of
+  // one copy): the manifest entries, then the lockfile of the tool that installs.
+  const chained = /^npm pkg set "[^"=]+=[^"]*"(?: && npm pkg set "[^"=]+=[^"]*")* && (npm|pnpm|yarn|bun) install(?: --workspaces=false)?$/.exec(run);
+  if (chained) {
+    const files = LOCKS[chained[1]];
+    let chainLock = joinRel(dir, files[0]);
+    for (const d of upTo(root, path.resolve(root, dir))) {
+      const f = files.find((x) => fs.existsSync(path.join(d, x)));
+      if (f) {
+        chainLock = rel(root, path.join(d, f));
+        break;
+      }
+    }
+    return {
+      changes: [manifest, chainLock],
+      if_it_fails: `npm pkg set writes ${where} at once: if this step fails, remove the entries it added from ${where} again (they were not there when the plan was made), and put ${chainLock} back as it was`,
+    };
+  }
   // An override or resolution: the plan writes one only where the key is absent.
-  const pkgSet = /^npm pkg set "([^"=]+)=[^"]*"$/.exec(run);
+  const pkgSet =/^npm pkg set "([^"=]+)=[^"]*"$/.exec(run);
   if (pkgSet) {
     const key = pkgSet[1];
     const plainKey = /^[A-Za-z0-9@/._>*-]{1,256}$/.test(key);
@@ -195,13 +231,14 @@ export function jsStepProtocol(root: string, dir: string, run: string): StepProt
       if_it_fails: `npm pkg set writes ${where} at once: if this step fails, or the install after it does, remove ${plainKey ? `the "${key}" entry` : "the entry this step added"} from ${where} again (it was not there when the plan was made)`,
     };
   }
-  if (/^(?:npm ci|npm install|pnpm install|yarn install|yarn|bun install)$/.test(run)) return { changes: [lock] };
-  if (/^npm update \S+$/.test(run) || /^yarn up -R \S+$/.test(run) || /^pnpm update (?:-r )?\S+ (?:--depth Infinity )?--no-save$/.test(run)) return { changes: [lock] };
+  // `--workspaces=false`: a lockfile inside a workspace member (upgrade-plan-nested-lockfiles.ts); lockOf names it.
+  if (/^(?:npm ci|npm install|pnpm install|yarn install|yarn|bun install)(?: --workspaces=false)?$/.test(run)) return { changes: [lock] };
+  if (/^npm update \S+(?: --workspaces=false)?$/.test(run) || /^yarn up -R \S+$/.test(run) || /^pnpm update (?:-r )?\S+ (?:--depth Infinity )?--no-save$/.test(run)) return { changes: [lock] };
   if (/^pnpm update (?:-r )?\S+ --depth Infinity$/.test(run) || /^yarn upgrade \S+$/.test(run)) return { changes: [manifest, lock] };
 
   // A version-setting command: the declaration of the package it names.
   const set =
-    /^(?:npm install|pnpm up|pnpm add(?: -D| -O)?|yarn upgrade|yarn up|yarn add|yarn workspace \S+ add) "?((?:@[A-Za-z0-9._-]+\/)?[A-Za-z0-9._-]+)@[^"\s]+"?(?: --save-exact| --dev| --optional)?$/.exec(run);
+    /^(?:npm install|pnpm up|pnpm add(?: -D| -O)?|yarn upgrade|yarn up|yarn add|yarn workspace \S+ add) "?((?:@[A-Za-z0-9._-]+\/)?[A-Za-z0-9._-]+)@[^"\s]+"?(?: --save-exact| --dev| --optional)?(?: --workspaces=false)?$/.exec(run);
   if (!set) return { changes: [manifest, lock] };
   const name = set[1];
   let was: { section: string; spec: string } | null = null;

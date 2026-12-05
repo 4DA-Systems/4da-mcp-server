@@ -25,6 +25,7 @@
  */
 
 import { NotFoundMemory } from "./npm-packument.js";
+import { refreshForm } from "./js-command-effects.js";
 import { withinCallBudget } from "../call-budget.js";
 import { isShellSafeCargoTarget, isShellSafeDir, isShellSafeName, isShellSafeVersion, unsafeDirLabel } from "./shell-safe.js";
 import type { LiveCache } from "./cache.js";
@@ -37,8 +38,8 @@ import { computeSemverDistance } from "./semver-utils.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { yieldIfDue } from "./yield-point.js";
-import { lockfileFormatOf, prepareLockfileParents, type LockfileFormat, type ParentEdge } from "./lockfile-parents.js";
-import { parseCargoLockPackages } from "./lockfile-parsers.js";
+import { lockfileFormatOf, lockfileParentIndex, prepareLockfileParents, type LockfileFormat, type ParentEdge } from "./lockfile-parents.js";
+import { cargoHoldWords, cargoPreciseCheck, cargoSmallestResolving, cargoStepCommand, weakDefaultDependencies } from "./cargo-precise.js";
 import { compiledRequirements, confinedInclude, parseGoMod, requirementOptions } from "./lockfile-parsers-pygo.js";
 import { requirementFiles } from "./lockfile-parsers-pygo.js";
 import { pyprojectDirectFix } from "./pypi-direct.js";
@@ -75,6 +76,9 @@ const MAX_OSV_PAGES = 10;
  * 17: `heldSpecs` carry wide ranges and npm aliases too, so a v16 entry would read mocha 10.6.0 as holding nothing: round 10, W13).
  */
 const CACHE_VERSION = 17;
+/** How long a crate's yanked releases are kept for the scan's yank check (a1201, N1). */
+const YANKS_TTL = 6 * 3600;
+const crateYanksKey = (name: string) => `fixpath:v${CACHE_VERSION}:crate-yanks:${name}`;
 /** How long "the registry does not serve this version" is believed: it may be published later. */
 const ABSENT_TTL = 3600;
 
@@ -149,13 +153,31 @@ export interface CratesSparse {
    * their requirements too (chrono 0.4.30's iana-time-zone). Absent on a record cached before it was read.
    */
   defaultDeps?: Record<string, string[]>;
+  /**
+   * version -> crate -> the name the release uses for it, where it renames one (`serde = { package =
+   * "serde_core" }` in time 0.3.47): a feature named after the old crate turns on the renamed one.
+   * Absent on a record cached before it was read (cargo-precise.ts reads such a record again).
+   */
+  renames?: Record<string, Record<string, string>>;
+  /**
+   * version -> the optional dependencies its default features name only weakly (`serde_core?/alloc`).
+   * A build leaves them off, but Cargo's lockfile resolution brings them in (time 0.3.47's serde_core):
+   * cargo-precise.ts counts them. Absent on a record cached before it was read.
+   */
+  weakDeps?: Record<string, string[]>;
 }
 
 /** npm's abbreviated document: per version, the fields fix paths read. */
 interface NpmAbbreviatedDoc {
   versions?: Record<
     string,
-    { deprecated?: unknown; dependencies?: Record<string, string>; optionalDependencies?: Record<string, string>; peerDependencies?: Record<string, string> }
+    {
+      deprecated?: unknown;
+      dependencies?: Record<string, string>;
+      optionalDependencies?: Record<string, string>;
+      peerDependencies?: Record<string, string>;
+      peerDependenciesMeta?: Record<string, { optional?: boolean } | undefined>;
+    }
   >;
   "dist-tags"?: { latest?: string };
 }
@@ -224,6 +246,54 @@ export class FixPathSources {
     this.memo.set(key, { at: Date.now(), value: FREEZE_MEMO ? deepFreeze(value) : value });
     while (this.memo.size > MEMO_KEPT) this.memo.delete(this.memo.keys().next().value!);
   }
+
+  /**
+   * A package's withdrawn releases from the cache alone, no request (fix round a1201, N1: the scan's
+   * yank check reads every installed crate and PyPI project, so it reads the cache first and asks the
+   * registry for a bounded few). crates.io: the sparse index's yanked releases; PyPI: the releases
+   * whose every file is yanked, with the yank reason quoted. Undefined when nothing is cached.
+   */
+  readonly cachedWithdrawals = (ecosystem: OsvEcosystem, name: string): { withdrawn: string[]; withdrawnQuote: Record<string, string> } | undefined => {
+    if (ecosystem === "crates.io") {
+      const sparse = this.cached<CratesSparse>(`fixpath:v${CACHE_VERSION}:crates-sparse:${name}`);
+      const yanks = sparse ? (sparse.yanked ?? []) : this.cached<string[]>(crateYanksKey(name));
+      return yanks ? { withdrawn: yanks, withdrawnQuote: {} } : undefined;
+    }
+    if (ecosystem === "PyPI") {
+      const facts = this.cached<{ withdrawn: string[]; withdrawnQuote: Record<string, string> }>(`fixpath:v${CACHE_VERSION}:pypi-facts:${name}`);
+      return facts ? { withdrawn: facts.withdrawn, withdrawnQuote: facts.withdrawnQuote ?? {} } : undefined;
+    }
+    return undefined;
+  };
+
+  /**
+   * A crate's yanked releases, from its sparse-index entry, keeping only that list (the scan's yank
+   * check reads every installed crate; the whole record is kept for the fix paths' own reads only).
+   * Null when the index could not be read or the request limit was reached.
+   */
+  readonly crateYanks = async (name: string): Promise<string[] | null> => {
+    const cached = this.cachedWithdrawals("crates.io", name);
+    if (cached) return cached.withdrawn;
+    if (!this.rateLimiter.consume("yank-index")) return null;
+    try {
+      const res = await fetchWithTimeout(sparseIndexUrl(name), { headers: { "User-Agent": CRATES_USER_AGENT } }, TIMEOUT_MS);
+      if (!res.ok) return null;
+      const yanked: string[] = [];
+      for (const line of (await res.text()).split(/\r?\n/)) {
+        if (!line.trim()) continue;
+        try {
+          const entry = JSON.parse(line) as { vers?: unknown; yanked?: unknown };
+          if (entry.yanked === true && typeof entry.vers === "string") yanked.push(entry.vers);
+        } catch {
+          // a malformed line
+        }
+      }
+      this.store(crateYanksKey(name), yanked, "crates", YANKS_TTL);
+      return yanked;
+    } catch {
+      return null;
+    }
+  };
 
   /** Advisory lists to ask OSV.dev for again at their next read (a forced refresh). */
   private refreshDue = new Set<string>();
@@ -382,6 +452,67 @@ export class FixPathSources {
   }
 
   /**
+   * npm: every dependency release `name@version` declares (dependencies and optionalDependencies,
+   * name -> range), from the same cached document and record as parentRequirements; null when unread.
+   */
+  async releaseDependencies(name: string, version: string): Promise<Record<string, string> | null> {
+    const key = `fixpath:v${CACHE_VERSION}:npm-version-deps:${name}@${version}`;
+    const hit = this.cached<Record<string, string>>(key);
+    if (hit) return hit;
+    const release = (await this.npmDocument(name))?.versions?.[version];
+    if (!release) return null;
+    const deps = { ...release.optionalDependencies, ...release.dependencies };
+    this.store(key, deps, "npm", VERSION_DEPS_TTL);
+    return deps;
+  }
+
+  /**
+   * npm: the peer ranges release `name@version` declares itself (name -> range), and which of them
+   * it marks optional. A target whose own peer range excludes what the project installs does not
+   * install beside it: terser-webpack-plugin 5.3.17 declares webpack "^5.1.0", and `npm install` in
+   * axios v1.4.0, which declares webpack 4, ended in ERESOLVE (Track C, 2026-12-01, finding C4).
+   * Read from the package's whole document, as every other release fact; null when unread.
+   */
+  async peerRanges(name: string, version: string): Promise<{ peers: Record<string, string>; optional: string[] } | null> {
+    const key = `fixpath:v${CACHE_VERSION}:npm-version-peers:${name}@${version}`;
+    const hit = this.cached<{ peers: Record<string, string>; optional: string[] }>(key);
+    if (hit) return hit;
+    const release = (await this.npmDocument(name))?.versions?.[version];
+    if (!release) return null;
+    const peers = Object.fromEntries(Object.entries(release.peerDependencies ?? {}).filter(([, r]) => typeof r === "string"));
+    const optional = Object.entries(release.peerDependenciesMeta ?? {}).filter(([, m]) => m?.optional === true).map(([n]) => n);
+    const out = { peers, optional };
+    this.store(key, out, "npm", VERSION_DEPS_TTL);
+    return out;
+  }
+
+  /**
+   * npm: the peer ranges one locked release declares, from that release's own manifest
+   * (`registry.npmjs.org/<name>/<version>`, a few KB, not the package's whole document): read for
+   * every entry of an npm lockfile of version 1, which records no peers, to know whether npm 7 and
+   * later add a missing one on their first command (upgrade-plan-old-lockfiles.ts). Its own bucket,
+   * as npm itself reads every locked package. Null when it could not be read.
+   */
+  async lockedReleasePeers(name: string, version: string): Promise<{ peers: Record<string, string>; optional: string[] } | null> {
+    const key = `fixpath:v${CACHE_VERSION}:npm-locked-peers:${name}@${version}`;
+    const hit = this.cached<{ peers: Record<string, string>; optional: string[] }>(key);
+    if (hit) return hit;
+    if (!this.rateLimiter.consume("lockfile-peers")) return null;
+    try {
+      const res = await fetchWithTimeout(`https://registry.npmjs.org/${name.startsWith("@") ? `@${encodeURIComponent(name.slice(1))}` : encodeURIComponent(name)}/${encodeURIComponent(version)}`, { headers: { Accept: "application/json" } }, TIMEOUT_MS);
+      if (!res.ok) return null;
+      const release = (await res.json()) as { peerDependencies?: Record<string, unknown>; peerDependenciesMeta?: Record<string, { optional?: boolean } | undefined> };
+      const peers = Object.fromEntries(Object.entries(release.peerDependencies ?? {}).filter((e): e is [string, string] => typeof e[1] === "string"));
+      const optional = Object.entries(release.peerDependenciesMeta ?? {}).filter(([, m]) => m?.optional === true).map(([n]) => n);
+      const out = { peers, optional };
+      this.store(key, out, "npm", VERSION_DEPS_TTL);
+      return out;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
    * One npm abbreviated document per package, shared by the release facts and the requirement
    * history of a plan (a parent's document was downloaded twice: NodeGoat's mongodb, ~600
    * releases). Kept in memory for a short while, at most a few at a time; a failure is not kept.
@@ -501,7 +632,7 @@ export class FixPathSources {
     try {
       const res = await fetchWithTimeout(sparseIndexUrl(name), { headers: { "User-Agent": CRATES_USER_AGENT } }, TIMEOUT_MS);
       if (!res.ok) return null;
-      const out: CratesSparse = { versions: [], yanked: [], reqs: {}, rustVersions: {}, links: {}, defaultDeps: {} };
+      const out: CratesSparse = { versions: [], yanked: [], reqs: {}, rustVersions: {}, links: {}, defaultDeps: {}, renames: {}, weakDeps: {} };
       for (const line of (await res.text()).split("\n")) {
         if (!line.trim()) continue;
         try {
@@ -525,11 +656,14 @@ export class FixPathSources {
           const optional = new Map((entry.deps ?? []).filter((d) => d.optional === true).map((d) => [d.name, d.package ?? d.name] as const));
           const byDefault = [...defaultEnabledDependencies(entry as Parameters<typeof defaultEnabledDependencies>[0])].filter((d) => optional.has(d)).map((d) => optional.get(d)!);
           if (byDefault.length > 0) out.defaultDeps![entry.vers] = byDefault;
+          const weak = [...weakDefaultDependencies(entry)].filter((d) => optional.has(d)).map((d) => optional.get(d)!);
+          if (weak.length > 0) out.weakDeps![entry.vers] = weak;
           const reqs: Record<string, CrateDepReq[]> = {};
           for (const d of entry.deps ?? []) {
             if (d.kind === "dev") continue;
             const crate = d.package ?? d.name;
             (reqs[crate] ??= []).push({ req: d.req, optional: d.optional === true });
+            if (d.package && d.package !== d.name) (out.renames![entry.vers] ??= {})[crate] = d.name;
           }
           out.reqs[entry.vers] = reqs;
         } catch {
@@ -1376,6 +1510,19 @@ export interface RefreshVerdict {
    * for it, and the step is to change the override.
    */
   override?: { spec: string; where: string; admits: boolean; reaches: boolean };
+  /**
+   * Cargo: the `--precise` this verdict names cannot resolve in the lockfile, and why (cargo-precise.ts).
+   * The command is kept so the caller can say what it would have been; nothing offers it as runnable.
+   */
+  cargoHeld?: string;
+  /** Cargo: whether that `--precise` resolves could not be worked out, and why; nothing offers it as runnable either. */
+  cargoUnchecked?: string;
+  /**
+   * npm family, when some parent blocks: the other parents, whose requirement admits the target, with
+   * the release a refresh resolves each to (null when none it admits was found or the list was not
+   * read) and whether an advisory affects it. Moving the blocking parent leaves their copy where it is.
+   */
+  admitting?: Array<{ parent: string; parentVersion: string | null; requirement: string; newest: string | null; clean: boolean }>;
 }
 
 /**
@@ -1390,16 +1537,29 @@ export interface RefreshVerdict {
  * Infinity` is the form the fix-path oracle applied (2026-10-10, U04/U10);
  * pnpm 8.15 to 10.34 also moved a root project's transitive copy without it.
  */
+/**
+ * The refresh upgrade_planner runs: refreshCommand, with pnpm's --no-save. Without it `-r` rewrote every
+ * member manifest that declares the package (vue-router v4.2.4, blind set 2026-12-03:
+ * packages/router/package.json, a file the step did not list); the lockfile moves the same with it
+ * (js-command-effects.ts refreshForm, measured on pnpm 8.15.9 and 9.15.9).
+ */
+export function plannedRefreshCommand(format: LockfileFormat, name: string, installed: string, target: string, workspaceRoot = false): string | null {
+  const command = refreshCommand(format, name, installed, target, workspaceRoot);
+  return command !== null && format === "pnpm" ? refreshForm("pnpm", name, workspaceRoot) : command;
+}
+
 export function refreshCommand(format: LockfileFormat, name: string, installed: string, target: string, workspaceRoot = false): string | null {
   const ecosystem = format === "cargo" ? "crates.io" : "npm";
   if (!isShellSafeName(name, ecosystem) || !isShellSafeVersion(installed) || !isShellSafeVersion(target)) return null;
   switch (format) {
     case "package-lock":
-      return `npm update ${name}`;
+      return refreshForm("npm", name, false);
     case "pnpm":
+      // The shared rule vectors' form (4DA AD-055 paragraph 4, fc-005..fc-008); upgrade_planner runs it
+      // with --no-save (plannedRefreshCommand).
       return `pnpm update ${workspaceRoot ? "-r " : ""}${name} --depth Infinity`;
     case "yarn-berry":
-      return `yarn up -R ${name}`;
+      return refreshForm("yarn-berry", name, false);
     case "yarn":
     case "bun":
       return null;
@@ -1956,7 +2116,104 @@ function isPnpmWorkspaceRoot(lockfile: string): boolean {
 /** The refresh command for the project whose lockfile is `lockfile`; null when no command is named for it. */
 export function refreshCommandFor(lockfile: string, name: string, installed: string, target: string): string | null {
   const format = lockfileFormatOf(lockfile);
-  return format ? refreshCommand(format, name, installed, target, format === "pnpm" && isPnpmWorkspaceRoot(lockfile)) : null;
+  if (!format) return null;
+  const root = format === "pnpm" && isPnpmWorkspaceRoot(lockfile);
+  if (root && pnpmKeptBy(lockfile, name, installed).length > 0) return pnpmCopyOverride(lockfile, name, installed, target);
+  return refreshCommand(format, name, installed, target, root);
+}
+
+/** refreshCommandFor as upgrade_planner runs it (plannedRefreshCommand: pnpm's --no-save). */
+export function plannedRefreshCommandFor(lockfile: string, name: string, installed: string, target: string): string | null {
+  const command = refreshCommandFor(lockfile, name, installed, target);
+  const format = lockfileFormatOf(lockfile);
+  return command !== null && format === "pnpm" && command.startsWith("pnpm update ") ? plannedRefreshCommand(format, name, installed, target, isPnpmWorkspaceRoot(lockfile)) : command;
+}
+
+/**
+ * pnpm at a workspace root: the installed packages that a workspace member other than the root
+ * declares itself and that hold `name@installed`, when an importer (the root or a member) also
+ * declares `name`: `pnpm update -r <name> --depth Infinity` leaves their edge on the installed copy.
+ * Measured with pnpm 8.15.9 on pinia 2.1.4's lockfile (2026-12-04, scripts off): rollup and semver,
+ * which the root declares, kept 3.22.0 / 3.20.2 / 7.5.1 under vite 4.3.8 (declared by
+ * packages/playground), tsup 6.7.0 (packages/testing), vue-tsc 1.6.5 and @nuxt/kit 3.5.0
+ * (packages/nuxt), also with `--depth=Infinity`, run twice, or run in each member, while every other
+ * edge moved; postcss and defu, which no importer declares, moved under those same packages. Naming
+ * those packages in the refresh moved the copies but refreshed them (nuxt to 3.21.11, vite to 4.5.14)
+ * and brought in releases no step checked (25 more advisory rows on pinia, this lane's gate), so the
+ * copy is replaced by an override of exactly that version instead (pnpmCopyOverride). Sorted; empty
+ * when the refresh moves every edge.
+ */
+export function pnpmKeptBy(lockfile: string, name: string, installed: string): string[] {
+  if (!isPnpmWorkspaceRoot(lockfile)) return [];
+  // Only the lockfile pnpm 8 writes (v6): pnpm 7.33.7 and 10.34.6 moved such an edge with the
+  // recursive refresh (vue core's json5 -> minimist, upgrade-planner-shared-copy.ts keepsLocked).
+  let head = "";
+  try {
+    head = fs.readFileSync(lockfile, "utf-8").slice(0, 200);
+  } catch {
+    return [];
+  }
+  if (/^lockfileVersion: ['"]?(\d+)/m.exec(head)?.[1] !== "6") return [];
+  const index = lockfileParentIndex(lockfile);
+  if (!index || index.format !== "pnpm" || !pnpmImporterDeclares(lockfile, name)) return [];
+  const owners = new Set<string>();
+  for (const e of index.parents(name, installed)) {
+    if (e.local || e.parentVersion === null || e.parent === name) continue;
+    if (index.parents(e.parent, e.parentVersion).some((x) => x.local && x.dir !== undefined && x.dir !== ".")) owners.add(e.parent);
+  }
+  return [...owners].sort();
+}
+
+/** Whether an importer of a pnpm lockfile (the root or a workspace member) declares `name`, at any version. */
+function pnpmImporterDeclares(lockfile: string, name: string): boolean {
+  let content: string;
+  try {
+    content = fs.readFileSync(lockfile, "utf-8");
+  } catch {
+    return false;
+  }
+  let inImporters = false;
+  for (const line of content.split(/\r?\n/)) {
+    if (/^\S/.test(line)) {
+      inImporters = line.trimEnd() === "importers:";
+      continue;
+    }
+    if (!inImporters) continue;
+    const dep = /^ {6}('[^']+'|"[^"]+"|[^\s:]+):/.exec(line);
+    if (dep && dep[1].replace(/^['"]|['"]$/g, "") === name) return true;
+  }
+  return false;
+}
+
+/**
+ * The override that replaces exactly `name@installed` with `target` at a pnpm workspace root, then
+ * the install: `npm pkg set "pnpm.overrides[<name>@<installed>]=<target>" && pnpm install` (npm
+ * 10.9.2 writes the bracketed key whole). Measured on pinia 2.1.4 with pnpm 8.15.9: overrides of
+ * exactly rollup 3.22.0, 3.20.2 and semver 7.5.1 moved every copy of them, left semver 7.3.8 (which
+ * "~7.3.0" holds) alone, and the lockfile then installed with --frozen-lockfile. Every holder's
+ * requirement admits `target` (the refresh verdict the caller made). Null when it cannot be written
+ * as a command: a name or version unsafe in one, a key already in package.json, or overrides kept in
+ * pnpm-workspace.yaml (pnpm 10 reads them there first): then no command is named.
+ */
+export function pnpmCopyOverride(lockfile: string, name: string, installed: string, target: string): string | null {
+  if (!isShellSafeName(name, "npm") || !isShellSafeVersion(installed) || !isShellSafeVersion(target)) return null;
+  const dir = path.dirname(lockfile);
+  try {
+    if (/^overrides:/m.test(fs.readFileSync(path.join(dir, "pnpm-workspace.yaml"), "utf-8"))) return null;
+    const pkg = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf-8")) as { pnpm?: { overrides?: Record<string, unknown> } };
+    if (pkg.pnpm !== undefined && (typeof pkg.pnpm !== "object" || pkg.pnpm === null)) return null;
+    if (pkg.pnpm?.overrides !== undefined && (typeof pkg.pnpm.overrides !== "object" || pkg.pnpm.overrides === null || `${name}@${installed}` in pkg.pnpm.overrides)) return null;
+  } catch {
+    return null;
+  }
+  return `npm pkg set "pnpm.overrides[${name}@${installed}]=${target}" && pnpm install`;
+}
+
+/** For a command pnpmCopyOverride wrote: what it does and why; "" for any other command. */
+export function pnpmOverrideNote(command: string, name: string, installed: string, owners: string[]): string {
+  if (!command.startsWith(`npm pkg set "pnpm.overrides[${name}@${installed}]=`)) return "";
+  const one = owners.length === 1;
+  return ` (an override of exactly ${name} ${installed}: ${owners.join(", ")}, which a workspace member declares ${one ? "itself, holds" : "themselves, hold"} it, and \`pnpm update -r ${name}\` leaves such an edge where it is; the override stays in package.json, so remove it once ${one ? "that package holds" : "those packages hold"} the fix by ${one ? "its" : "their"} own requirement)`;
 }
 
 /**
@@ -2038,9 +2295,26 @@ export async function refreshVerdict(
       }
     }
   }
-  const refreshFixes = rule.verdict === "refresh" && blocking.length === 0 && !overrideBlocks;
-  const named = refreshCommand(parents.format, name, installed, target, parents.format === "pnpm" && isPnpmWorkspaceRoot(lockfile));
+  // The parents that admit the target beside the ones that block: what a refresh gives each of them.
+  const admitting: NonNullable<RefreshVerdict["admitting"]> = [];
+  if (!isCargo && blocking.length > 0) {
+    const named = new Set(blocking.map((b) => `${b.parent}@${b.parentVersion}`));
+    for (const r of reqs) {
+      if (r.edge.bundled || r.text === null || overridden(r) || named.has(`${r.edge.parent}@${r.edge.parentVersion}`) || requirementAdmits(r, target) !== true) continue;
+      const newest = releases.filter((v) => requirementAdmits(r, v) === true).sort((a, b) => compareVersions(b, a, ecosystem))[0] ?? null;
+      admitting.push({ parent: r.edge.parent, parentVersion: r.edge.parentVersion, requirement: r.text, newest, clean: newest !== null && compareVersions(newest, target, ecosystem) >= 0 && clean(newest) && advisories !== null });
+    }
+  }
+  const wsRoot = parents.format === "pnpm" && isPnpmWorkspaceRoot(lockfile);
+  // pnpm leaves the edge of a workspace member's own dependency on the installed copy: an override of
+  // exactly that copy moves it (pnpmKeptBy); where none can be written as a command, no refresh is named.
+  const kept = wsRoot ? pnpmKeptBy(lockfile, name, installed) : [];
+  const override = kept.length > 0 ? pnpmCopyOverride(lockfile, name, installed, target) : null;
+  const refreshFixes = rule.verdict === "refresh" && blocking.length === 0 && !overrideBlocks && (kept.length === 0 || override !== null);
+  const named = kept.length > 0 ? override : plannedRefreshCommand(parents.format, name, installed, target, wsRoot);
   let command = named ?? manualRefreshSteps(parents.format === "bun" ? "bun" : "yarn", name);
+  let cargoHeld: string | undefined;
+  let cargoUnchecked: string | undefined;
   if (isCargo && refreshFixes) {
     let content: string;
     try {
@@ -2048,10 +2322,27 @@ export async function refreshVerdict(
     } catch {
       return null;
     }
-    const prereqs = await cargoPrecisePrerequisites(sources, content, name, installed, target);
-    if (prereqs === null) return null;
-    if (prereqs.some((p) => !/^[A-Za-z0-9_-]+(?:@[0-9A-Za-z.+_-]+)?$/.test(p))) return null;
-    if (prereqs.length > 0) command = `cargo update ${prereqs.map((p) => `-p ${p}`).join(" ")} && ${command}`;
+    // The smallest release that resolves in this lock (cargo-precise.ts, audit a1201 C1): the target,
+    // else, when its advisories were read, the next clean release every parent admits.
+    const later = advisories === null ? [] : releases.filter((v) => compareVersions(v, target, ecosystem) > 0 && clean(v) && reqs.every((r) => requirementAdmits(r, v) === true));
+    const candidates = [target, ...later.sort((a, b) => compareVersions(a, b, ecosystem))].slice(0, CARGO_REFRESH_CANDIDATES);
+    const pick = await cargoSmallestResolving(sources, lockfile, content, name, installed, candidates);
+    // Undecided: for a row's own refresh the conservative label stays (null); for a parent's release
+    // (advisories null: parentRefresh) the reason goes back with it, so the next release can be tried.
+    if (pick.kind === "unknown" && advisories !== null) return null;
+    if (pick.kind === "unknown") cargoUnchecked = `${name} ${pick.version} could not be checked against this Cargo.lock: ${pick.why}`;
+    else if (pick.kind === "ok") {
+      const at = pick.version === target ? command : (refreshCommand("cargo", name, installed, pick.version) ?? command);
+      const chained = cargoStepCommand(pick.verdict, at);
+      if (chained === null) return null;
+      command = chained;
+      if (!rule.inferred) resolvesTo = pick.version;
+    } else {
+      // None resolves here: the target's own command stays for the caller, with why; the plan's Cargo
+      // pass names no command for it (upgrade-planner-cargo-steps.ts).
+      const first = pick.passed[0];
+      cargoHeld = `${name} ${first.version} cannot resolve in this Cargo.lock: ${cargoHoldWords(first.hold)}`;
+    }
   }
   return {
     refreshFixes,
@@ -2061,8 +2352,14 @@ export async function refreshVerdict(
     blocking,
     resolvesTo: refreshFixes ? resolvesTo : null,
     ...(forced ? { override: { spec: forced.spec, where: forced.where, admits: overrideAdmits, reaches: !overrideBlocks } } : {}),
+    ...(cargoHeld ? { cargoHeld } : {}),
+    ...(cargoUnchecked ? { cargoUnchecked } : {}),
+    ...(admitting.length > 0 ? { admitting } : {}),
   };
 }
+
+/** How many Cargo releases a refresh tries, smallest first, for one that resolves in the lock. */
+const CARGO_REFRESH_CANDIDATES = 6;
 
 async function requirementsOf(sources: FixPathSources, ecosystem: OsvEcosystem, edge: ParentEdge, name: string): Promise<string[] | null> {
   if (edge.range !== null) return [edge.range];
@@ -2074,31 +2371,15 @@ async function requirementsOf(sources: FixPathSources, ecosystem: OsvEcosystem, 
 // Cargo: what `--precise` needs moved first
 // ---------------------------------------------------------------------------
 
-/** Cargo's compatibility line: one copy per line per lockfile ("1", "0.10", "0.0.3"). */
-function cargoLine(version: string): string {
-  const [major, minor, patch] = version.split(/[.+-]/);
-  return major !== "0" ? major : minor !== "0" ? `0.${minor}` : `0.0.${patch}`;
-}
-
-const MAX_CLOSURE_CRATES = 60;
-
 /**
- * The locked crates `cargo update -p name@installed --precise target` cannot
- * move by itself, as `crate@lockedVersion` specs to update first; null when it
- * cannot be worked out (a registry read failed, or the walk is too large).
+ * The locked crates `cargo update -p name@installed --precise target` cannot move by itself, as
+ * `crate@lockedVersion` specs to update first; null when the step cannot resolve in this lock or it
+ * cannot be worked out (cargo-precise.ts, which says which and why).
  *
- * Measured on nushell (2026-10-10): `cargo update -p openssl@0.10.38
- * --precise 0.10.80` fails. 0.10.80 needs openssl-macros 0.1.1 -> syn 2 ->
- * quote ^1.0.25, and quote 1.0.15 is locked by rstest, outside openssl's own
- * dependency tree, so cargo keeps it and reports a conflict. `cargo update -p
- * quote` first, then the precise update, works. Crates in the installed
- * version's own tree may move with it (openssl-sys did) and are not listed.
- *
- * The walk follows the target's normal and build dependencies (optional ones
- * only when the crate is already in the lockfile): a requirement a locked copy
- * satisfies is reused; one whose compatibility line holds a locked copy that
- * does not satisfy it names that copy; anything else is a new crate, walked
- * at its newest matching version.
+ * Measured on nushell (2026-10-10): `cargo update -p openssl@0.10.38 --precise 0.10.80` fails.
+ * 0.10.80 needs openssl-macros 0.1.1 -> syn 2 -> quote ^1.0.25, and quote 1.0.15 is locked by
+ * rstest, outside openssl's own dependency tree, so cargo keeps it and reports a conflict. `cargo
+ * update -p quote` first, then the precise update, works.
  */
 export async function cargoPrecisePrerequisites(
   sources: FixPathSources,
@@ -2106,61 +2387,8 @@ export async function cargoPrecisePrerequisites(
   name: string,
   installed: string,
   target: string,
+  lockfile: string | null = null,
 ): Promise<string[] | null> {
-  const packages = parseCargoLockPackages(lockContent);
-  const locked = new Map<string, string[]>();
-  for (const p of packages) locked.set(p.name, [...(locked.get(p.name) ?? []), p.version]);
-
-  // The installed version's own dependency tree, which cargo may move with it.
-  const byKey = new Map(packages.map((p) => [`${p.name}@${p.version}`, p]));
-  const own = new Set<string>();
-  const stack = [`${name}@${installed}`];
-  while (stack.length > 0) {
-    const key = stack.pop()!;
-    if (own.has(key)) continue;
-    own.add(key);
-    for (const dep of byKey.get(key)?.dependencies ?? []) {
-      const [depName, depVersion] = dep.split(" ");
-      const version = depVersion ?? (locked.get(depName)?.length === 1 ? locked.get(depName)![0] : null);
-      if (version) stack.push(`${depName}@${version}`);
-    }
-  }
-
-  const prereqs = new Set<string>();
-  const visited = new Set<string>();
-  const queue: Array<[string, string]> = [[name, target]];
-  while (queue.length > 0) {
-    const [crate, version] = queue.shift()!;
-    if (visited.has(`${crate}@${version}`)) continue;
-    visited.add(`${crate}@${version}`);
-    if (visited.size > MAX_CLOSURE_CRATES) return null;
-    let record = await sources.cratesSparse(crate);
-    // A record cached before the default features were read is read again (chrono 0.4.30 needs iana-time-zone by default).
-    // An unanswered re-read is unknown, never the old record's guess (an unfinished check never reads as a pass).
-    if (record && record.defaultDeps === undefined) record = await sources.cratesSparse(crate, true);
-    const deps = record?.reqs[version];
-    if (!deps) return null;
-    const byDefault = new Set(record?.defaultDeps?.[version] ?? []);
-    for (const [dep, entries] of Object.entries(deps)) {
-      const lockedVersions = locked.get(dep) ?? [];
-      for (const { req, optional } of entries) {
-        // An optional dependency no locked copy and no default feature brings in: a feature this build does not enable.
-        if (optional && lockedVersions.length === 0 && !byDefault.has(dep)) continue;
-        if (lockedVersions.some((v) => cargoReqAdmits(req, v) === true)) continue;
-        const available = (await sources.cratesSparse(dep))?.versions;
-        if (!available) return null;
-        const best = available
-          .filter((v) => !isPrereleaseVersion(v, "crates.io") && cargoReqAdmits(req, v) === true)
-          .sort((a, b) => compareVersions(b, a, "crates.io"))[0];
-        if (!best) return null;
-        const sameLine = lockedVersions.find((v) => cargoLine(v) === cargoLine(best));
-        if (sameLine) {
-          if (!own.has(`${dep}@${sameLine}`)) prereqs.add(`${dep}@${sameLine}`);
-        } else if (!visited.has(`${dep}@${best}`)) {
-          queue.push([dep, best]);
-        }
-      }
-    }
-  }
-  return [...prereqs].sort();
+  const verdict = await cargoPreciseCheck(sources, lockfile, lockContent, name, installed, target);
+  return verdict.kind === "ok" && verdict.precise.length === 0 ? verdict.prereqs : null;
 }

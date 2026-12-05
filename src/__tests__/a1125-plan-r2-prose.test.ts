@@ -10,7 +10,7 @@
  * harness's stubbed fetch (nothing leaves the process; a dead proxy would route around the stub).
  */
 
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { LiveIntelligence } from "../live/index.js";
 import { isShellSafeDir } from "../live/shell-safe.js";

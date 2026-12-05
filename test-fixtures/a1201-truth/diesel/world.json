@@ -1,0 +1,20 @@
+{
+  "id": "diesel",
+  "ecosystem": "crates.io",
+  "package": "diesel",
+  "from": "1.4.8",
+  "to": "2.0.0-rc.0",
+  "repo": {
+    "owner": "diesel-rs",
+    "repo": "diesel",
+    "files": {
+      "CHANGELOG.md": "diesel-CHANGELOG.md"
+    },
+    "releases": []
+  },
+  "project": {
+    "src/db.rs": "use diesel::prelude::*;\nfn c(u: &str) { let _ = diesel::PgConnection::establish(u); }\n"
+  },
+  "archive": {},
+  "trimmed": []
+}

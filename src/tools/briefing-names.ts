@@ -121,6 +121,22 @@ export const ENGLISH_TASK_WORDS: ReadonlySet<string> = new Set([
   "graceful", "structured", "proper", "consistent", "reliable", "robust", "clean", "clear", "simple", "fast", "slow", "time", "approval", "review", "feedback",
 ]);
 
+/**
+ * English function words: prepositions, conjunctions, articles, pronouns and auxiliaries. Several are also
+ * published package names (npm has `from`, `to`, `is`, `with`, `not`), so a project can have one installed
+ * deep in its tree. In a sentence they are English: "upgrade react-router-dom from 6 to 7" was briefed as
+ * an upgrade of `from` (Track E, 2026-12-01). One is a package only where the task says so: quoted, "the
+ * from package", `from@0.1.7`, a package manager command, a manifest entry. briefing-new-packages.ts's
+ * NOT_A_NAME and briefing-task-scope.ts's dependency reader both read this list.
+ */
+export const FUNCTION_WORDS: ReadonlySet<string> = new Set([
+  "from", "to", "in", "on", "of", "with", "into", "onto", "as", "at", "by", "for", "via", "per", "than", "over", "under", "about", "after", "before",
+  "between", "through", "without", "within", "upon", "off", "out", "up", "down", "and", "or", "but", "nor", "so", "yet", "if", "then", "while", "when",
+  "because", "that", "which", "the", "a", "an", "this", "these", "those", "it", "its", "them", "they", "their", "we", "our", "you", "your", "i", "my",
+  "is", "are", "was", "were", "be", "been", "am", "do", "does", "did", "has", "have", "had", "can", "will", "would", "should", "could", "may", "might",
+  "must", "shall", "not", "no",
+]);
+
 /** Python standard-library modules "import X" names in a task: not a package anyone installs. */
 export const PYTHON_STDLIB: ReadonlySet<string> = new Set([
   "abc", "argparse", "array", "ast", "asyncio", "base64", "bisect", "calendar", "collections", "concurrent", "contextlib", "copy", "csv", "ctypes", "dataclasses",

@@ -10,12 +10,13 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { gzipSync } from "node:zlib";
 
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 import { Agent, EnvHttpProxyAgent } from "undici";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { LiveCache } from "../live/cache.js";
 import { isChangelogName } from "../live/changelog.js";
+import { createGithubSession } from "../live/github-client.js";
 import { getGithubChangelog, releasesToSectionsWithin } from "../live/github-releases.js";
 import { responseCap } from "../live/http-utils.js";
 import { MAX_LOCKFILE_LINE } from "../live/js-lockfile-readers.js";
@@ -58,8 +59,10 @@ describe("the GitHub changelog path is under the parse time allowance", () => {
   it("a linked changelog file read past the allowance carries the incomplete note", async () => {
     const fetchFn: FetchFn = async () => new Response(changelog, { status: 200 });
     const net = createUpgradeNet(null, fetchFn);
+    // GitHub is read through one session per call (a1201); its allowance is set before the clock races.
+    const session = createGithubSession(net, "anonymous", 1e12);
     racingClock();
-    const result = await getGithubChangelog(net, {
+    const result = await getGithubChangelog(session, {
       pkg: "zqpkg", ecosystem: "PyPI", repository: null, from: "1.0.0", to: "1.300.0", order,
       changelogLinks: ["https://github.com/zq/zqpkg/blob/main/CHANGELOG.md"],
     });

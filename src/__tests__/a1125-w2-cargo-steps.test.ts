@@ -37,6 +37,9 @@ function lock(pkgs: Pkg[]) {
     ].join("\n"))
     .join("\n");
   fs.writeFileSync(path.join(root, "Cargo.lock"), `version = 3\n\n${body}`);
+  // The manifest beside it: a Cargo.lock with none is one cargo never reads (a1201 C9), and gets no command.
+  const own = pkgs.find((p) => p.local);
+  fs.writeFileSync(path.join(root, "Cargo.toml"), `[package]\nname = "${own?.name ?? "app"}"\nversion = "${own?.version ?? "0.1.0"}"\n`);
 }
 
 type Sparse = Record<string, { versions: string[]; reqs: Record<string, Record<string, Array<{ req: string; optional: boolean }>>>; links?: Record<string, string>; defaultDeps?: Record<string, string[]> }>;
@@ -56,6 +59,8 @@ describe("every --precise gets the pre-update its target needs", () => {
     const index: Sparse = {
       tempfile: { versions: ["3.2.0", "3.4.0"], reqs: { "3.4.0": { fastrand: [{ req: "^1.6.0", optional: false }] } } },
       fastrand: { versions: ["1.5.0", "1.6.0", "1.9.0"], reqs: { "1.9.0": {} } },
+      // The crate that keeps fastrand 1.5.0 (a1201: how far `cargo update -p fastrand` reaches is read from what its holders require).
+      other: { versions: ["1.0.0"], reqs: { "1.0.0": { fastrand: [{ req: "^1.4", optional: false }] } } },
     };
     const r = row({
       package: "remove_dir_all",
@@ -78,7 +83,8 @@ describe("every --precise gets the pre-update its target needs", () => {
       // As the index has it: optional, and turned on by chrono's default `clock` feature.
       chrono: { versions: ["0.4.19", "0.4.30"], reqs: { "0.4.30": { "iana-time-zone": [{ req: "^0.1.45", optional: true }] } }, defaultDeps: { "0.4.30": ["iana-time-zone"] } },
       "iana-time-zone": { versions: ["0.1.45", "0.1.60"], reqs: { "0.1.60": { "core-foundation-sys": [{ req: "^0.8.3", optional: false }] } } },
-      "core-foundation-sys": { versions: ["0.8.2", "0.8.7"], reqs: {} },
+      "core-foundation-sys": { versions: ["0.8.2", "0.8.7"], reqs: { "0.8.7": {} } },
+      sysinfo: { versions: ["0.20.0"], reqs: { "0.20.0": { "core-foundation-sys": [{ req: "^0.8.2", optional: false }] } } },
     };
     const r = row({ package: "chrono", currentVersion: "0.4.19", upgradeCommands: [{ dir: ".", command: "cargo update -p chrono@0.4.19 --precise 0.4.30", refresh: true }] });
     await withCargoStepPreconditions([r], root, sources(index), soon());

@@ -18,6 +18,9 @@ import { join } from "node:path";
 const emptySettings = join(tmpdir(), "4da-test-empty-settings.json");
 writeFileSync(emptySettings, "{}");
 process.env.FOURDA_SETTINGS_PATH = emptySettings;
+// upgrade_impact's self-consistency check (tools/upgrade-impact-check.ts) is fatal under test: an
+// answer that contradicts its own data fails the test that produced it, instead of being repaired.
+process.env.FOURDA_STRICT_ANSWERS = "1";
 
 // Private-package rules (live/private-packages.ts) read the user's ~/.npmrc, the Go env file and
 // GOPRIVATE: a scope or module pattern on the operator's machine must not change what tests send.
@@ -136,11 +139,10 @@ if (process.env.FOURDA_SQL_CORPUS) {
 
   if (!g.__fourdaCorpusPatched) {
     g.__fourdaCorpusPatched = true;
-    // Both drivers (sqlite-driver.ts): better-sqlite3's Database, and the
-    // node:sqlite adapter the server uses when the runtime has node:sqlite.
-    const BetterSqlite3 = (await import("better-sqlite3")).default;
+    // The node:sqlite adapter (sqlite-driver.ts), the server's one driver. The tests' fixture class
+    // (helpers/sqlite-database.ts) extends it; its calls carry no server frame, so they are not recorded.
     const { NodeSqliteDatabase } = await import("./sqlite-driver.js");
-    for (const Ctor of [BetterSqlite3, NodeSqliteDatabase]) {
+    for (const Ctor of [NodeSqliteDatabase]) {
       const proto = Ctor.prototype as unknown as {
         prepare: (sql: string) => unknown;
         exec: (sql: string) => unknown;

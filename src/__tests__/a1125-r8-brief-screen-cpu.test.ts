@@ -5,8 +5,9 @@
  * `npm install --a=b,c,d,e:f` repeated, 2.3 s on `a{i}_secret: v`). Judged on process CPU time.
  */
 
-import { describe, expect, it } from "vitest";
+import { describe, it } from "vitest";
 import { screenTask } from "../tools/briefing-task-screen.js";
+import { expectUnderScaled } from "./helpers/machine-speed.js";
 
 const N = 199_000;
 const fill = (u: string) => u.repeat(Math.floor(N / u.length));
@@ -26,6 +27,6 @@ describe("the screen is linear in a long line of key: value pairs", () => {
     screenTask(task);
     const used = process.cpuUsage(t0);
     // About 0.5 s alone, more beside the rest of the suite; the quadratic one took 5 s.
-    expect((used.user + used.system) / 1000).toBeLessThan(2000);
+    expectUnderScaled((used.user + used.system) / 1000, 2000, "a1125-r8-brief-screen-cpu:29");
   });
 });

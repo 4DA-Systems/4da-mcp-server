@@ -13,6 +13,7 @@ import { RAW_SOURCE, STAYS_REVIEW } from "../tools/briefing-command-check.js";
 import { canonicalCommands } from "../tools/briefing-canonical.js";
 import { adv, createHarness, fixedIn, type Harness } from "./helpers/a1119-planner-harness.js";
 import { childCpu } from "./helpers/child-cpu.js";
+import { expectUnderScaled } from "./helpers/machine-speed.js";
 
 // The child-CPU cases run through helpers/child-cpu.ts (its wall timeout, environment, exit and folder are said there).
 
@@ -158,7 +159,7 @@ describe("E4: minors", () => {
   // Child CPU time on the built server (skipped where the suite runs unbuilt, as the MCP stdio tests are).
   it.skipIf(!existsSync(path.resolve(__dirname, "../../dist/tools/what-should-i-know.js")))("time: 45,000 lines of 'npm' with 100 dismissed words stays under 1.5 s of CPU (child process)", () => {
     const [ms] = childCpu({ input: "", calls: `() => [{ task: Array(45000).fill("npm").join("\\n").slice(0, 199000), packages: [], not_packages: Array.from({ length: 100 }, (_, i) => "w" + i) }]` });
-    expect(ms).toBeLessThan(1500);
+    expectUnderScaled(ms, 1500, "a1132-round9:161");
   }, 120_000);
   it.each(["npm it zqxok", "npm install-test zqxok"])("npm's %s is an install verb", (task) => {
     expect(canonicalCommands(task)[0]!.operands.map((o) => o.name)).toEqual(["zqxok"]);

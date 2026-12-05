@@ -3,3 +3,4 @@
 
 export const VERSION_FILES: string[];
 export function bumpVersionFiles(files: Record<string, string>, current: string, next: string): Record<string, string>;
+export const releaseTag: (version: string) => string;

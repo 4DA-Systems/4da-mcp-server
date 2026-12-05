@@ -23,7 +23,8 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { pushAll } from "../array-utils.js";
-import { cargoPrecisePrerequisites, type FixPathSources } from "../live/fix-paths.js";
+import { cargoHoldWords, cargoPreciseCheck, cargoPreciseKept, cargoStepCommand, type CargoHold, type CargoMove, type CargoPreciseVerdict } from "../live/cargo-precise.js";
+import type { FixPathSources } from "../live/fix-paths.js";
 import { parseCargoLockPackages } from "../live/lockfile-parsers.js";
 import { cargoReqAdmits } from "../live/range-satisfies.js";
 import { isShellSafeName, isShellSafeVersion } from "../live/shell-safe.js";
@@ -267,31 +268,316 @@ function linksWords(crate: string, installed: string, target: string, c: LinksCo
   );
 }
 
-function preciseWords(name: string, installed: string, target: string): string {
+function preciseWords(name: string, installed: string, target: string, why: string | null = null): string {
+  // The check's own reason when it gave one (a1201: "the index did not answer" was said for every kind of unknown).
+  const reason = why === null ? "the crates.io index did not answer for every crate it needs in time" : why.replace(/[^\x20-\x7e]/g, "?").slice(0, 300);
   return (
-    `\`cargo update -p ${name}@${installed} --precise ${target}\`: what ${name} ${target} requires could not be compared with the locked versions in this call (the crates.io index did not answer for every crate it needs in time, or the walk is too large), so whether other locked crates must move first is not known. ` +
+    `\`cargo update -p ${name}@${installed} --precise ${target}\`: what ${name} ${target} requires could not be compared with the locked versions in this call (${reason}), so whether it resolves here, and what must move first, is not known. ` +
     `Run it, and if cargo reports that it failed to select a version for a crate, run \`cargo update -p <that crate>\` first and then run it again`
+  );
+}
+
+/** A `--precise` that cannot resolve in this lockfile (cargo-precise.ts): what holds it, and what moves it. */
+function heldWords(name: string, installed: string, target: string, hold: CargoHold, holders: string[]): string {
+  const parents = holders.length > 0 ? `${holders.slice(0, 3).join(", ")}${holders.length > 3 ? ` (and ${holders.length - 3} more)` : ""}` : null;
+  return (
+    `\`cargo update -p ${name}@${installed} --precise ${target}\`: it cannot resolve in this Cargo.lock: ${cargoHoldWords(hold)} (cargo would stop with "failed to select a version for ${isShellSafeName(hold.crate, "crates.io") ? hold.crate : "a crate"}"). ` +
+    (parents
+      ? `What requires ${name} ${installed} (${parents}) has to move to a release that takes a ${name} which resolves here, or the crate that holds ${isShellSafeName(hold.crate, "crates.io") ? hold.crate : "it"} has to move first`
+      : `The crate that holds ${isShellSafeName(hold.crate, "crates.io") ? hold.crate : "it"} has to move first`)
+  );
+}
+
+const WORKSPACE_TABLE = /^\s*\[workspace\]\s*(?:#.*)?$/m;
+
+/** A `[workspace]` table's `members` or `exclude` patterns, as written. */
+function workspaceList(manifest: string, key: "members" | "exclude"): string[] {
+  const at = manifest.search(WORKSPACE_TABLE);
+  if (at < 0) return [];
+  const body = manifest.slice(at).split(/\n\s*\[(?!\s*")/)[0] ?? "";
+  const list = new RegExp(`(?:^|\\n)\\s*${key}\\s*=\\s*\\[([\\s\\S]*?)\\]`).exec(body);
+  return list ? [...list[1].matchAll(/["']([^"']+)["']/g)].map((m) => m[1].replace(/\\/g, "/").replace(/\/+$/, "")).slice(0, 300) : [];
+}
+
+/** Whether a workspace pattern (`crates/*`, `linux/uhid-sys`) names the relative directory `rel`. */
+function patternNames(pattern: string, rel: string): boolean {
+  const p = pattern.replace(/^\.\//, "").split("/");
+  const r = rel.split("/");
+  if (p.length !== r.length) return false;
+  return p.every((seg, i) => new RegExp(`^${seg.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]")}$`).test(r[i]));
+}
+
+/**
+ * Why the Cargo.lock nearest a step's directory is not the one cargo uses there, or null when it is
+ * (a1201 C9). cargo works on the nearest Cargo.toml at or above the directory and locks the whole
+ * workspace in its root's Cargo.lock: rust-u2f's `linux/Cargo.lock` has no manifest beside it, and
+ * `u2f-core/Cargo.lock` belongs to a workspace member, so neither is read by a build, and a command
+ * run there acts on the root's lockfile, where the versions differ.
+ */
+export function unusedLockWords(root: string, dir: string): string | null {
+  const lock = cargoLockFor(root, dir);
+  if (!lock) return null;
+  const top = path.resolve(root);
+  const lockDir = path.dirname(lock);
+  const rel = (p: string) => path.relative(top, p).replace(/\\/g, "/") || ".";
+  const relLock = rel(lock);
+  const safe = (s: string) => (/^[A-Za-z0-9_./-]{1,200}$/.test(s) ? s : "this folder");
+  // The package cargo works on: the nearest Cargo.toml at or above the step's directory.
+  let pkgDir: string | null = null;
+  for (let at = path.resolve(top, dir), i = 0; i < 32; i++) {
+    if (fs.existsSync(path.join(at, "Cargo.toml"))) {
+      pkgDir = at;
+      break;
+    }
+    const r = path.relative(top, at);
+    if (r === "" || r.startsWith("..") || path.isAbsolute(r)) break;
+    at = path.dirname(at);
+  }
+  if (!pkgDir) return `${safe(relLock)} has no Cargo.toml beside it or above it in this project, so cargo never reads it and a build does not install what it lists; no command is named for it (remove it if it is left over)`;
+  // Its workspace root: itself when it declares [workspace], else the nearest one above that lists it as a member.
+  let wsRoot = pkgDir;
+  const own = readText(path.join(pkgDir, "Cargo.toml")) ?? "";
+  if (!WORKSPACE_TABLE.test(own)) {
+    for (let at = path.dirname(pkgDir), i = 0; i < 32; i++) {
+      const r = path.relative(top, at);
+      if (r.startsWith("..") || path.isAbsolute(r)) break;
+      const text = readText(path.join(at, "Cargo.toml"));
+      if (text !== null && WORKSPACE_TABLE.test(text)) {
+        const member = path.relative(at, pkgDir).replace(/\\/g, "/");
+        if (workspaceList(text, "members").some((m) => patternNames(m, member)) && !workspaceList(text, "exclude").some((m) => patternNames(m, member))) wsRoot = at;
+        break;
+      }
+      if (r === "") break;
+      at = path.dirname(at);
+    }
+  }
+  if (path.resolve(wsRoot) === path.resolve(lockDir)) return null;
+  const used = path.join(wsRoot, "Cargo.lock");
+  if (pkgDir !== lockDir) {
+    return `${safe(relLock)} has no Cargo.toml beside it: cargo run in ${safe(rel(path.resolve(top, dir)))} works on ${safe(rel(path.join(pkgDir, "Cargo.toml")))} and its workspace's ${safe(rel(used))}, so ${safe(relLock)} is not what a build installs and no command is named for it (remove it if it is left over)`;
+  }
+  return `${safe(rel(pkgDir))} is a member of the workspace at ${safe(rel(wsRoot))}, which locks it in ${safe(rel(used))}: cargo does not read ${safe(relLock)}, so it is not what a build installs and no command is named for it (the workspace's own rows cover what is installed)`;
+}
+
+/**
+ * The yanked crates' `cargo update -p … --precise …` steps (yanked_installed, yanked-advice.ts) put through the
+ * same checks as the rows' (it resolves in this lock, the lockfile is the one cargo uses): a step that does not
+ * resolve is no command and its note says why; one that needs pre-updates gets them, one command each, in order.
+ */
+export async function withYankedCargoChecks(
+  block: { packages: Array<{ ecosystem: string; package: string; current_version: string; move_to_note: string; commands?: Array<{ dir: string; command: string }> }> } | null,
+  root: string,
+  sources: FixPathSources | null,
+  deadline: number,
+  book?: CargoMoveBook,
+): Promise<void> {
+  for (const y of block?.packages ?? []) {
+    if (y.ecosystem !== "crates.io" || !y.commands?.length) continue;
+    const row: CargoStepRow = { package: y.package, ecosystem: "crates.io", currentVersion: y.current_version, reasons: [], upgradeCommands: y.commands.map((c) => ({ ...c })) };
+    await withCargoStepPreconditions([row], root, sources, deadline, book);
+    const kept = (row.upgradeCommands ?? []).flatMap((c) => c.command.split(" && ").map((command) => ({ dir: c.dir, command })));
+    if (kept.length > 0) y.commands = kept;
+    else delete y.commands;
+    const words = row.reasons.filter((r) => r.startsWith(CARGO_STEP_REASON_START) || r.startsWith(CARGO_ASSUMED_START));
+    if (words.length > 0) y.move_to_note = `${y.move_to_note} ${words.join(" ")}`;
+  }
+}
+
+/**
+ * What each checked Cargo command moves in its lockfile, as cargo-precise.ts modeled it on the
+ * ORIGINAL lock: a `--precise` step's crate and the copies its move takes along, and where each
+ * plain pre-update was checked to land. run_order reads it to know the lock as it will be when each
+ * step runs (cargoRunOrderSettler).
+ */
+export class CargoMoveBook {
+  private readonly precise = new Map<string, CargoMove[]>();
+  private readonly plain = new Map<string, string>();
+
+  record(lockfile: string, verdict: Extract<CargoPreciseVerdict, { kind: "ok" }>, crate: string, from: string, to: string): void {
+    this.precise.set(`${lockfile}\0${crate}@${from}>${to}`, verdict.moves ?? [{ crate, from, to }]);
+    for (const p of verdict.precise) if (p.moves) this.precise.set(`${lockfile}\0${p.crate}@${p.from}>${p.to}`, p.moves);
+    for (const [spec, landing] of Object.entries(verdict.prereqTo ?? {})) this.plain.set(`${lockfile}\0${spec}`, landing);
+  }
+
+  movesOf(lockfile: string, crate: string, from: string, to: string): CargoMove[] | undefined {
+    return this.precise.get(`${lockfile}\0${crate}@${from}>${to}`);
+  }
+
+  plainTo(lockfile: string, spec: string): string | undefined {
+    return this.plain.get(`${lockfile}\0${spec}`);
+  }
+}
+
+/** A run_order step as the sequencer holds it before numbering. */
+export interface SettleStep {
+  dir: string;
+  run: string;
+  fixes: Set<string>;
+}
+
+const PLAIN_UPDATE = /^cargo update((?: -p \S+)+)$/;
+
+/**
+ * run_order's Cargo steps against the lock as it will be when each runs (fix round a1201, lane r3a).
+ * Each step was checked, and its pre-updates computed, on the ORIGINAL Cargo.lock; run in sequence, an
+ * earlier step can already have moved a crate a later one names (helix 23.05: `cargo update -p
+ * syn@2.0.15 --precise 2.0.119` three times, the second and third failing with "did not match any
+ * packages"; `-p proc-macro2@1.0.56` after a quote move had taken it to 1.0.107). Walking the steps in
+ * order, applying what each moves (CargoMoveBook; a step the book does not hold moves its own crate):
+ * a `-p name@version` that will no longer exist is re-pointed at the version that will be there, or
+ * the step is left out when its target is already reached (its rows then count on the step that
+ * moves it); a plain pre-update of a copy already moved, or already named, is left out. After a step
+ * whose effect is not modeled (`cargo add`), later steps on that lock are kept as planned.
+ */
+export function cargoRunOrderSettler(root: string, book: CargoMoveBook | null): (steps: SettleStep[]) => { steps: SettleStep[]; notes: string[] } {
+  return (steps) => {
+    const states = new Map<string, { locked: Map<string, string[]>; mover: Map<string, SettleStep>; named: Set<string>; unmodeled: boolean } | null>();
+    const out: SettleStep[] = [];
+    const left: string[] = [];
+    const repointed: string[] = [];
+    for (const s of steps) {
+      const file = s.run.startsWith("cargo ") ? cargoLockFor(root, s.dir) : null;
+      if (file && !states.has(file)) {
+        const text = readText(file);
+        const locked = new Map<string, string[]>();
+        if (text !== null) for (const p of parseCargoLockPackages(text)) locked.set(p.name, [...(locked.get(p.name) ?? []), p.version]);
+        states.set(file, text === null ? null : { locked, mover: new Map(), named: new Set(), unmodeled: false });
+      }
+      const st = file ? states.get(file) : null;
+      if (!file || !st || st.unmodeled) {
+        out.push(s);
+        continue;
+      }
+      const has = (n: string, v: string) => (st.locked.get(n) ?? []).includes(v);
+      const onLine = (n: string, v: string) => (st.locked.get(n) ?? []).find((x) => cargoLine(x) === cargoLine(v));
+      const apply = (m: CargoMove, by: SettleStep) => {
+        if (!has(m.crate, m.from) || m.from === m.to) return;
+        st.locked.set(m.crate, [...(st.locked.get(m.crate) ?? []).filter((x) => x !== m.from && x !== m.to), m.to]);
+        st.mover.set(`${m.crate}@${m.to}`, by);
+      };
+      /** The rows of a step left out count on the step that moves the copy it named. */
+      const handOver = (from: SettleStep, n: string, now: string | undefined) => {
+        const to = now ? st.mover.get(`${n}@${now}`) : undefined;
+        if (to) for (const f of from.fixes) to.fixes.add(f);
+      };
+      const precise = PRECISE.exec(s.run);
+      const plain = precise ? null : PLAIN_UPDATE.exec(s.run);
+      if (!precise && !plain) {
+        // `cargo add` and the like: what they move is not modeled here, so later steps stay as planned.
+        st.unmodeled = true;
+        out.push(s);
+        continue;
+      }
+      if (precise) {
+        const [, n, from, to] = precise;
+        if (has(n, from)) {
+          out.push(s);
+          for (const m of book?.movesOf(file, n, from, to) ?? [{ crate: n, from, to }]) apply(m, s);
+          continue;
+        }
+        const now = onLine(n, from);
+        if (now && compareVersions(now, to, "crates.io") >= 0) {
+          handOver(s, n, now);
+          left.push(`\`${s.run}\` (an earlier step takes ${n} ${from} to ${now})`);
+          continue;
+        }
+        if (now && isShellSafeVersion(now)) {
+          const moved: SettleStep = { ...s, run: `cargo update -p ${n}@${now} --precise ${to}` };
+          out.push(moved);
+          apply({ crate: n, from: now, to }, moved);
+          for (const m of book?.movesOf(file, n, from, to) ?? []) if (m.crate !== n) apply(m, moved);
+          repointed.push(`\`${s.run}\` names ${n} ${now} (an earlier step takes ${n} ${from} there)`);
+          continue;
+        }
+        // No copy on that line is left: nothing remains for the step to move.
+        left.push(`\`${s.run}\` (an earlier step removes ${n} ${from})`);
+        continue;
+      }
+      const specs = plain![1].trim().split(/\s+/).filter((x) => x !== "-p");
+      const keep: string[] = [];
+      for (const spec of specs) {
+        const at = spec.lastIndexOf("@");
+        if (at <= 0) {
+          keep.push(spec);
+          continue;
+        }
+        const [n, v] = [spec.slice(0, at), spec.slice(at + 1)];
+        // Named by an earlier pre-update already, or moved by an earlier step (to the newest release the
+        // crates keeping it admit, as the check found): a second update of it adds nothing.
+        if (st.named.has(spec)) continue;
+        if (!has(n, v)) {
+          handOver(s, n, onLine(n, v));
+          continue;
+        }
+        keep.push(spec);
+        st.named.add(spec);
+      }
+      if (keep.length === 0) {
+        left.push(`\`${s.run}\` (an earlier step already moves what it names)`);
+        continue;
+      }
+      const kept: SettleStep = keep.length === specs.length ? s : { ...s, run: `cargo update ${keep.map((p) => `-p ${p}`).join(" ")}` };
+      if (kept !== s) repointed.push(`\`${s.run}\` keeps only ${keep.join(", ")} (an earlier step moves the rest)`);
+      out.push(kept);
+      for (const spec of keep) {
+        const at = spec.lastIndexOf("@");
+        const landing = at > 0 ? book?.plainTo(file, spec) : undefined;
+        if (landing) apply({ crate: spec.slice(0, at), from: spec.slice(at + 1), to: landing }, kept);
+      }
+    }
+    const notes: string[] = [];
+    const list = (xs: string[]) => `${xs.slice(0, 4).join("; ")}${xs.length > 4 ? `; and ${xs.length - 4} more` : ""}`;
+    if (left.length > 0) notes.push(`${left.length} Cargo step${left.length === 1 ? " is" : "s are"} left out because an earlier step of this script already moves the crate ${left.length === 1 ? "it names" : "they name"} at least as far (the earlier step serves ${left.length === 1 ? "its rows" : "their rows"}): ${list(left)}`);
+    if (repointed.length > 0) notes.push(`${repointed.length} Cargo step${repointed.length === 1 ? " is" : "s are"} written against the lock as the earlier steps leave it: ${list(repointed)}`);
+    return { steps: out, notes };
+  };
+}
+
+/** One command's judgement: kept (maybe with pre-updates, maybe with a note for the row), words, or untouched (null). */
+type Judged = { command: string; note?: string } | { words: string } | null;
+
+/** The start of the row reason that names what a Cargo check took as given. */
+export const CARGO_ASSUMED_START = "Cargo: the check of ";
+
+/** The holders whose requirement a check took as `^locked` (cargo-precise.ts), said on the row. */
+function assumedWords(command: string, assumed: string[]): string {
+  const names = assumed.filter((a) => /^[A-Za-z0-9_.+ -]{1,100}$/.test(a));
+  const list = names.length > 0 ? `${names.slice(0, 4).join(", ")}${names.length > 4 ? ` and ${names.length - 4} more` : ""}` : "some locked crates";
+  return (
+    `${CARGO_ASSUMED_START}\`${command}\` took ${list} to accept any release compatible with the copy each has locked: ${names.length === 1 ? "it comes" : "they come"} from git or a path, and the crates.io index does not hold ${names.length === 1 ? "its" : "their"} requirements. ` +
+    `If cargo stops with "failed to select a version", one of them pins that crate: cargo writes nothing then, and this row stays listed`
   );
 }
 
 /**
  * Rewrites the rows' Cargo commands (see the module comment). `deadline` bounds the index reads.
  */
-export async function withCargoStepPreconditions(rows: CargoStepRow[], root: string, sources: FixPathSources | null, deadline: number): Promise<void> {
-  const graphs = new Map<string, { content: string; graph: CargoGraph } | null>();
+export async function withCargoStepPreconditions(rows: CargoStepRow[], root: string, sources: FixPathSources | null, deadline: number, book?: CargoMoveBook): Promise<void> {
+  const graphs = new Map<string, { file: string; content: string; graph: CargoGraph } | null>();
   const lockOf = (dir: string) => {
     const file = cargoLockFor(root, dir);
     if (!file) return null;
     if (!graphs.has(file)) {
       const content = readText(file);
-      graphs.set(file, content === null ? null : { content, graph: graphOf(content) });
+      graphs.set(file, content === null ? null : { file, content, graph: graphOf(content) });
     }
     return graphs.get(file) ?? null;
   };
-  const prereqsCache = new Map<string, Promise<string[] | null>>();
+  const prereqsCache = new Map<string, Promise<CargoPreciseVerdict | null>>();
   /** The fix of one command: kept (maybe with a pre-update), or taken off as words. */
-  const judge = async (c: Field): Promise<{ command: string } | { words: string } | null> => {
-    if (c.command.includes("&&")) return null;
+  const judge = async (c: Field): Promise<Judged> => {
+    // A lockfile cargo does not use here: what it lists is not what a build installs (a1201 C9).
+    const unused = unusedLockWords(root, c.dir);
+    if (unused) return { words: `\`${c.command}\`: ${unused}` };
+    if (c.command.includes("&&")) {
+      // Already carries its pre-updates (the refresh that named it checked it): only what that check
+      // assumed is said, from the check it kept.
+      const last = PRECISE.exec(c.command.slice(c.command.lastIndexOf(" && ") + 4));
+      const lock = lockOf(c.dir);
+      const kept = last && lock && sources ? await (cargoPreciseKept(sources, lock.file, lock.content, last[1], last[2], last[3]) ?? null) : null;
+      if (kept?.kind === "ok" && last && lock) book?.record(lock.file, kept, last[1], last[2], last[3]);
+      return kept?.kind === "ok" && kept.assumed ? { command: c.command, note: assumedWords(c.command, kept.assumed) } : null;
+    }
     const precise = PRECISE.exec(c.command);
     if (precise) {
       const [, name, installed, target] = precise;
@@ -303,16 +589,28 @@ export async function withCargoStepPreconditions(rows: CargoStepRow[], root: str
         prereqsCache.set(
           key,
           left <= 0
-            ? Promise.resolve(null)
+            ? // Past the deadline only a check already made (by the refresh that named this step) is used.
+              (cargoPreciseKept(sources, lock.file, lock.content, name, installed, target) ?? Promise.resolve(null))
             : Promise.race([
-                cargoPrecisePrerequisites(sources, lock.content, name, installed, target).catch(() => null),
+                cargoPreciseCheck(sources, lock.file, lock.content, name, installed, target).catch(() => null),
                 new Promise<null>((resolve) => setTimeout(() => resolve(null), left).unref?.()),
               ]),
         );
       }
-      const prereqs = await prereqsCache.get(key)!;
-      if (prereqs === null || prereqs.some((p) => !/^[A-Za-z0-9_-]+(?:@[0-9A-Za-z.+_-]+)?$/.test(p))) return { words: preciseWords(name, installed, target) };
-      return prereqs.length > 0 ? { command: `cargo update ${prereqs.map((p) => `-p ${p}`).join(" ")} && ${c.command}` } : null;
+      const verdict = await prereqsCache.get(key)!;
+      if (verdict?.kind === "held") {
+        const holders = lock.graph.packages
+          .filter((p) => (lock.graph.deps.get(`${p.name}@${p.version}`) ?? []).includes(`${name}@${installed}`))
+          .map((p) => (p.source === null ? `this project's ${p.name}` : `${p.name} ${p.version}`))
+          .filter((t) => /^[A-Za-z0-9_.' +-]{1,100}$/.test(t));
+        return { words: heldWords(name, installed, target, verdict.hold, holders) };
+      }
+      if (verdict?.kind !== "ok") return { words: preciseWords(name, installed, target, verdict?.kind === "unknown" ? verdict.why : null) };
+      book?.record(lock.file, verdict, name, installed, target);
+      const chained = cargoStepCommand(verdict, c.command);
+      if (chained === null) return { words: preciseWords(name, installed, target, "a crate it needs moved first has a name or version that is not safe in a command") };
+      const note = verdict.assumed ? assumedWords(chained, verdict.assumed) : undefined;
+      return chained === c.command && !note ? null : { command: chained, ...(note ? { note } : {}) };
     }
     const add = ADD.exec(c.command);
     if (add) {
@@ -331,7 +629,7 @@ export async function withCargoStepPreconditions(rows: CargoStepRow[], root: str
   };
   // Every command's checks start at once and share the deadline: one after another, the last ones
   // of a large project ran out of time under a slow index and were left as words.
-  const judged = new Map<string, Promise<{ command: string } | { words: string } | null>>();
+  const judged = new Map<string, Promise<Judged>>();
   const judgeOnce = (c: Field) => {
     const key = `${c.dir}\0${c.command}`;
     if (!judged.has(key)) judged.set(key, judge(c));
@@ -357,8 +655,10 @@ export async function withCargoStepPreconditions(rows: CargoStepRow[], root: str
       for (const c of list) {
         const j = await judgeOnce(c);
         if (j === null) kept.push(c);
-        else if ("command" in j) kept.push({ ...c, command: j.command });
-        else {
+        else if ("command" in j) {
+          kept.push({ ...c, command: j.command });
+          if (j.note) say(j.note);
+        } else {
           instructions.push({ dir: c.dir, instruction: `no command: ${j.words}` });
           say(`${CARGO_STEP_REASON_START}${j.words}`);
         }

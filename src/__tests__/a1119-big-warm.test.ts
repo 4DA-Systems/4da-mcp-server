@@ -10,7 +10,7 @@
  */
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 import { LiveCache } from "../live/cache.js";
 import { batchSize, OsvHttpSource, OsvScanner } from "../live/osv-scanner.js";
 import { DEFAULT_RATE_LIMITS, RateLimiter } from "../live/rate-limiter.js";
