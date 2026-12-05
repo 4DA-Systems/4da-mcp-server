@@ -8,7 +8,7 @@
  *   tools answer that nothing was checked; the line now says what the tools do.
  */
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -19,7 +19,9 @@ const entry = path.join(root, "dist", "index.js");
 
 let dir: string;
 beforeAll(() => {
-  dir = mkdtempSync(path.join(tmpdir(), "4da-a1201-install-"));
+  // The real path: on macOS the temp folder sits behind a link (/var -> /private/var), and a process started
+  // there reports the folder it really runs in.
+  dir = realpathSync(mkdtempSync(path.join(tmpdir(), "4da-a1201-install-")));
 });
 afterAll(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
 

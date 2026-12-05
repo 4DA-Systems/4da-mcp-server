@@ -21,7 +21,9 @@ import { incompleteInstallLine, installRoot } from "../install-check.js";
 const root = path.resolve(".");
 const dist = path.join(root, "dist", "index.js");
 
-const scratch = mkdtempSync(path.join(tmpdir(), "4da-a1201-install-"));
+// The real path: on macOS the temp folder sits behind a link (/var -> /private/var), and the server names the
+// folder it really runs from.
+const scratch = realpathSync(mkdtempSync(path.join(tmpdir(), "4da-a1201-install-")));
 afterAll(() => rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }), 120_000);
 
 const err = (code: string, message: string, extra: Record<string, unknown> = {}) => Object.assign(new Error(message), { code, ...extra });
