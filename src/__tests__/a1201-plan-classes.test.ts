@@ -202,6 +202,24 @@ describe("cinny-desktop: a major step that brings in affected releases below it"
     h.npmProject({ gh: "5.1.1" }, {}, { gh: { version: "5.1.1", dependencies: { hc: "^2.0.1" } }, hc: { version: "2.0.1" } });
     const { result, step } = await h.plan();
     expect(reasonsOf(step("gh"))).toMatch(/NOT CHECKED: what `npm install gh@6\.0\.0 --save-exact` brings in below gh 6\.0\.0 was not read in full/);
+    expect(reasonsOf(step("gh"))).toMatch(/a release could not be read\), so .* \(call upgrade_planner again: the lookups made so far are kept\)/);
+    expect(stepsFixing(result, "npm:gh")).toHaveLength(0);
+  });
+  it("says that calling again does not help when the step brings in more releases than the check reads", async () => {
+    // Blind set I3 (node-redis: release-it 17.0.0; mermaid: langium-cli 4.2.1): the note said "call upgrade_planner
+    // again" for a tree over the size limit, and three calls in a row gave the same answer.
+    h.ADVISORIES = { gh: [adv("GHSA-0000-ghgh-0000", "gh", fixedIn("6.0.0"))] };
+    const many = Array.from({ length: 90 }, (_, i) => `wide${i}`);
+    h.NPM = {
+      gh: { latest: "6.0.0", versions: { "5.1.1": {}, "6.0.0": { dependencies: Object.fromEntries(many.map((n) => [n, "^1.0.0"])) } } },
+      ...Object.fromEntries(many.map((n) => [n, { latest: "1.0.0", versions: { "1.0.0": {} } }])),
+    };
+    h.npmProject({ gh: "5.1.1" }, {}, { gh: { version: "5.1.1" } });
+    const { result, step } = await h.plan();
+    const reasons = reasonsOf(step("gh"));
+    expect(reasons).toMatch(/NOT CHECKED: what `npm install gh@6\.0\.0 --save-exact` brings in below gh 6\.0\.0 was not read in full: it brings in more than 80 releases/);
+    expect(reasons).toMatch(/calling upgrade_planner again does not change that/);
+    expect(reasons).not.toMatch(/call upgrade_planner again: the lookups/);
     expect(stepsFixing(result, "npm:gh")).toHaveLength(0);
   });
 });

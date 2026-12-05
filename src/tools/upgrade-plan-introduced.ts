@@ -138,12 +138,14 @@ interface Introduced {
  * that satisfies it) and not read further; any other resolves to the newest release it admits. "unknown"
  * when not read in full (more than MAX_NODES releases, a release or its advisories could not be read).
  */
-async function introducedAdvisories(sources: FixPathSources, held: Map<string, Set<string>>, pkg: string, version: string, deadline: number): Promise<Introduced[] | "unknown"> {
+async function introducedAdvisories(sources: FixPathSources, held: Map<string, Set<string>>, pkg: string, version: string, deadline: number): Promise<Introduced[] | "unknown" | "too_large"> {
   const found: Introduced[] = [];
   const seen = new Set<string>();
   const queue: Array<[string, string]> = [[pkg, version]];
   while (queue.length > 0) {
-    if (seen.size >= MAX_NODES || Date.now() >= deadline) return "unknown";
+    // The size limit is not the clock: a later call reads the same releases and stops at the same place.
+    if (seen.size >= MAX_NODES) return "too_large";
+    if (Date.now() >= deadline) return "unknown";
     const [n, v] = queue.shift()!;
     const key = `${n}@${v}`;
     if (seen.has(key)) continue;
@@ -194,11 +196,16 @@ export async function withIntroducedAdvisories(rows: Row[], runOrder: Array<{ di
     const served = rows.filter((r) => r.ecosystem === "npm" && (r as Row & { commands?: Array<{ dir: string; run: string }> }).commands?.some((c) => c.dir === s.dir && c.run === s.run));
     if (served.length === 0) continue;
     const at = s.dir === "." ? "" : ` in ${s.dir}`;
-    if (found === "unknown") {
+    if (found === "unknown" || found === "too_large") {
       // Not read is never clean: the step is held, and the next call (its lookups cached) reads further.
+      // Both wordings keep "holds are affected was NOT CHECKED (": HELD_UNCLEAN_REASON reads it to hold the step.
       // cinny-desktop under load (2026-12-04 re-run): the walk ran out of time, the step stayed, and the
       // 18 advisory rows it brings in came in.
-      const text = `NOT CHECKED: what \`${s.run}\`${at} brings in below ${s.pkg} ${s.version} was not read in full (more than ${MAX_NODES} releases, or the call's time ran out), so whether the releases it holds are affected was NOT CHECKED (call upgrade_planner again: the lookups made so far are kept)`;
+      const head = `NOT CHECKED: what \`${s.run}\`${at} brings in below ${s.pkg} ${s.version} was not read in full`;
+      const text =
+        found === "too_large"
+          ? `${head}: it brings in more than ${MAX_NODES} releases, which is more than this check reads, so whether the releases it holds are affected was NOT CHECKED (calling upgrade_planner again does not change that: the limit is the size of what the step brings in, not the call's time). The step is left out of run_order; to take it, run it yourself and then run vulnerability_scan`
+          : `${head} (the call's time ran out, or a release could not be read), so whether the releases it holds are affected was NOT CHECKED (call upgrade_planner again: the lookups made so far are kept)`;
       for (const r of served) {
         if (r.reasons.includes(text)) continue;
         r.reasons.push(text);
