@@ -29,6 +29,9 @@
  * checked against, and a file that cannot be parsed is never written.
  */
 
+// First, before any other module runs: below Node.js 22.13 the `4da-mcp-setup` bin stops here with
+// one line, as the server does (node-gate.ts); it would write a config for a server that cannot start.
+import "./node-gate.js";
 import {
   accessSync,
   chmodSync,

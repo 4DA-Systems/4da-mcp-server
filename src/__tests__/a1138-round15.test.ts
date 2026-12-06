@@ -18,6 +18,7 @@ import { mayScanWord, runWithCallBudget, WORD_SCAN_CAP } from "../call-budget.js
 import { createHarness, type Harness } from "./helpers/a1119-planner-harness.js";
 import { serverEntry } from "./helpers/stdio-session.js";
 import { SHAPES } from "./helpers/credential-samples.js";
+import { expectUnderScaled } from "./helpers/machine-speed.js";
 
 describe("A1: the call's never-send set at the request choke point", () => {
   const veto = (forbidden: string[]) => {
@@ -82,7 +83,7 @@ describe("A2: every JSON-RPC response is screened, whole tokens", () => {
     const t0 = Date.now();
     screenText("eyJ".repeat(70_000));
     screenText(`ghp_${"a".repeat(200_000)}`);
-    expect(Date.now() - t0).toBeLessThan(3000);
+    expectUnderScaled(Date.now() - t0, 3000, "a1138-round15:85");
   });
   it.skipIf(!fs.existsSync(serverEntry))("over stdio: resources/read with a token URI and prompts/get with a token name echo nothing of it", async () => {
     const tok = SHAPES[0];

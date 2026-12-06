@@ -12,7 +12,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 import { LiveIntelligence } from "../live/index.js";
 import { heldSpecsOf } from "../live/held-dependencies.js";
 import { clearNpmDownloadsMemo } from "../live/npm-downloads.js";

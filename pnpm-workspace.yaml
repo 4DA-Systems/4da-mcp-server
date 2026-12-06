@@ -13,8 +13,9 @@ trustPolicyExclude: []
 strictDepBuilds: true
 
 # Install scripts run only for these (strictDepBuilds fails on any other).
+# esbuild is a dev dependency (vite, vitest). The published package installs no
+# package with an install script (scripts/smoke-installed.mjs checks it).
 onlyBuiltDependencies:
-  - better-sqlite3
   - esbuild
 
 # Security overrides. Each pins a transitive dependency past an advisory;

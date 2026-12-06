@@ -9,6 +9,7 @@
 import { describe, expect, it } from "vitest";
 import { scanCommands, unreadCommand } from "../tools/briefing-command-check.js";
 import type { CheckEcosystem } from "../live/release-metadata.js";
+import { expectUnderScaled } from "./helpers/machine-speed.js";
 
 /** mulberry32: a small seeded generator, so a failure replays. */
 function rng(seed: number) {
@@ -111,6 +112,6 @@ describe("C3: a command with unknown options and operands is never read whole un
     const t0 = process.cpuUsage();
     unreadCommand(`npm install x${".".repeat(150_000)}:1 ${"y ".repeat(50_000)}`, () => false);
     const used = process.cpuUsage(t0);
-    expect((used.user + used.system) / 1000).toBeLessThan(500);
+    expectUnderScaled((used.user + used.system) / 1000, 500, "a1128-confirm-c3-property:114");
   });
 });

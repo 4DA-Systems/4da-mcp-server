@@ -1,0 +1,21 @@
+{
+  "id": "cron",
+  "ecosystem": "Go",
+  "package": "github.com/robfig/cron/v3",
+  "from": "v1.2.0",
+  "to": "v3.0.1",
+  "oldModule": "github.com/robfig/cron",
+  "archive": {
+    "README.md": "cron-README.md"
+  },
+  "repo": {
+    "owner": "robfig",
+    "repo": "cron",
+    "files": {},
+    "releases": []
+  },
+  "project": {
+    "sched.go": "package sched\n\nimport \"github.com/robfig/cron\"\n\nfunc Run() { c := cron.New(); c.Start() }\n"
+  },
+  "trimmed": []
+}

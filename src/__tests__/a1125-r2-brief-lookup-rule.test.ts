@@ -17,6 +17,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { executeWhatShouldIKnow } from "../tools/what-should-i-know.js";
 import { adv, createHarness, fixedIn, type Harness } from "./helpers/a1119-planner-harness.js";
 import { waitingWords, notReadWords } from "./helpers/a1127-task-packages.js";
+import { expectUnderScaled } from "./helpers/machine-speed.js";
 
 let h: Harness;
 let bodies: string[];
@@ -174,7 +175,7 @@ describe("3. every reviewer shape of 199,000 characters answers within 2 s of CP
       // The answer holds the task itself; past it, it stays small (it was 0.66 MB).
       size = JSON.stringify(r).length - task.length;
     }
-    expect(best).toBeLessThan(2_000);
+    expectUnderScaled(best, 2_000, "a1125-r2-brief-lookup-rule:177");
     expect(size).toBeLessThan(60_000);
   });
 });

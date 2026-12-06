@@ -1,0 +1,317 @@
+{
+  "id": "three",
+  "ecosystem": "npm",
+  "package": "three",
+  "from": "0.128.0",
+  "to": "0.185.1",
+  "archive": {
+    "package/README.md": "three-README.md"
+  },
+  "repo": {
+    "owner": "mrdoob",
+    "repo": "three.js",
+    "files": {},
+    "releases": [
+      {
+        "tag": "r187",
+        "date": "2026-10-30",
+        "bodyText": "Release notes for r187 (three.js 0.187.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r186",
+        "date": "2026-09-08",
+        "bodyText": "Release notes for r186 (three.js 0.186.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r185",
+        "date": "2026-06-25",
+        "bodyText": "Release notes for r185 (three.js 0.185.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r184",
+        "date": "2026-04-16",
+        "bodyText": "Release notes for r184 (three.js 0.184.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r183",
+        "date": "2026-02-18",
+        "bodyText": "Release notes for r183 (three.js 0.183.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r182",
+        "date": "2025-12-10",
+        "bodyText": "Release notes for r182 (three.js 0.182.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r181",
+        "date": "2025-10-31",
+        "bodyText": "Release notes for r181 (three.js 0.181.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r180",
+        "date": "2025-09-03",
+        "bodyText": "Release notes for r180 (three.js 0.180.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r179",
+        "date": "2025-08-01",
+        "bodyText": "Release notes for r179 (three.js 0.179.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r178",
+        "date": "2025-06-30",
+        "bodyText": "Release notes for r178 (three.js 0.178.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r177",
+        "date": "2025-05-30",
+        "bodyText": "Release notes for r177 (three.js 0.177.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r176",
+        "date": "2025-04-23",
+        "bodyText": "Release notes for r176 (three.js 0.176.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r175",
+        "date": "2025-03-28",
+        "bodyText": "Release notes for r175 (three.js 0.175.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r174",
+        "date": "2025-02-27",
+        "bodyText": "Release notes for r174 (three.js 0.174.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r173",
+        "date": "2025-01-31",
+        "bodyText": "Release notes for r173 (three.js 0.173.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r172",
+        "date": "2024-12-31",
+        "bodyText": "Release notes for r172 (three.js 0.172.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r171",
+        "date": "2024-11-29",
+        "bodyText": "Release notes for r171 (three.js 0.171.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r170",
+        "date": "2024-10-31",
+        "bodyText": "Release notes for r170 (three.js 0.170.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r169",
+        "date": "2024-09-26",
+        "bodyText": "Release notes for r169 (three.js 0.169.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r168",
+        "date": "2024-08-30",
+        "bodyText": "Release notes for r168 (three.js 0.168.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r167",
+        "date": "2024-07-25",
+        "bodyText": "Release notes for r167 (three.js 0.167.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r166",
+        "date": "2024-06-28",
+        "bodyText": "Release notes for r166 (three.js 0.166.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r165",
+        "date": "2024-05-31",
+        "bodyText": "Release notes for r165 (three.js 0.165.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r164",
+        "date": "2024-04-25",
+        "bodyText": "Release notes for r164 (three.js 0.164.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r163",
+        "date": "2024-03-29",
+        "bodyText": "Release notes for r163 (three.js 0.163.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r162",
+        "date": "2024-02-29",
+        "bodyText": "Release notes for r162 (three.js 0.162.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r161",
+        "date": "2024-01-31",
+        "bodyText": "Release notes for r161 (three.js 0.161.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r160",
+        "date": "2023-12-22",
+        "bodyText": "Release notes for r160 (three.js 0.160.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r159",
+        "date": "2023-11-30",
+        "bodyText": "Release notes for r159 (three.js 0.159.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r158",
+        "date": "2023-10-27",
+        "bodyText": "Release notes for r158 (three.js 0.158.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r157",
+        "date": "2023-09-28",
+        "bodyText": "Release notes for r157 (three.js 0.157.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r156",
+        "date": "2023-08-31",
+        "bodyText": "Release notes for r156 (three.js 0.156.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r155",
+        "date": "2023-07-27",
+        "bodyText": "Release notes for r155 (three.js 0.155.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r154",
+        "date": "2023-06-29",
+        "bodyText": "Release notes for r154 (three.js 0.154.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r153",
+        "date": "2023-05-31",
+        "bodyText": "Release notes for r153 (three.js 0.153.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r152",
+        "date": "2023-04-27",
+        "bodyText": "Release notes for r152 (three.js 0.152.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r151",
+        "date": "2023-03-30",
+        "bodyText": "Release notes for r151 (three.js 0.151.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r150",
+        "date": "2023-02-23",
+        "bodyText": "Release notes for r150 (three.js 0.150.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r149",
+        "date": "2023-01-26",
+        "bodyText": "Release notes for r149 (three.js 0.149.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r148",
+        "date": "2022-12-22",
+        "bodyText": "Release notes for r148 (three.js 0.148.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r147",
+        "date": "2022-11-30",
+        "bodyText": "Release notes for r147 (three.js 0.147.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r146",
+        "date": "2022-10-27",
+        "bodyText": "Release notes for r146 (three.js 0.146.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r145",
+        "date": "2022-09-29",
+        "bodyText": "Release notes for r145 (three.js 0.145.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r144",
+        "date": "2022-08-31",
+        "bodyText": "Release notes for r144 (three.js 0.144.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r143",
+        "date": "2022-07-28",
+        "bodyText": "Release notes for r143 (three.js 0.143.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r142",
+        "date": "2022-06-29",
+        "bodyText": "Release notes for r142 (three.js 0.142.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r141",
+        "date": "2022-05-26",
+        "bodyText": "Release notes for r141 (three.js 0.141.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r140",
+        "date": "2022-04-30",
+        "bodyText": "Release notes for r140 (three.js 0.140.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r139",
+        "date": "2022-03-24",
+        "bodyText": "Release notes for r139 (three.js 0.139.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r138",
+        "date": "2022-02-23",
+        "bodyText": "Release notes for r138 (three.js 0.138.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r137",
+        "date": "2022-01-26",
+        "bodyText": "Release notes for r137 (three.js 0.137.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r136",
+        "date": "2021-12-24",
+        "bodyText": "Release notes for r136 (three.js 0.136.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r135",
+        "date": "2021-11-26",
+        "bodyText": "Release notes for r135 (three.js 0.135.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r134",
+        "date": "2021-10-28",
+        "bodyText": "Release notes for r134 (three.js 0.134.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r133",
+        "date": "2021-09-30",
+        "bodyText": "Release notes for r133 (three.js 0.133.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r132",
+        "date": "2021-08-26",
+        "bodyText": "Release notes for r132 (three.js 0.132.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r131",
+        "date": "2021-07-29",
+        "bodyText": "Release notes for r131 (three.js 0.131.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r130",
+        "date": "2021-06-30",
+        "bodyText": "Release notes for r130 (three.js 0.130.0). See the migration guide on the wiki."
+      },
+      {
+        "tag": "r129",
+        "date": "2021-05-27",
+        "bodyText": "Release notes for r129 (three.js 0.129.0). See the migration guide on the wiki."
+      }
+    ]
+  },
+  "releasesFromRegistry": "release tags and dates from the registry list; bodies are placeholders",
+  "project": {
+    "src/scene.js": "import * as THREE from 'three';\nexport const s = new THREE.Scene();\n"
+  },
+  "trimmed": []
+}

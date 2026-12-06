@@ -1,0 +1,16 @@
+{
+  "id": "numpy",
+  "ecosystem": "PyPI",
+  "package": "numpy",
+  "from": "1.26.4",
+  "to": "2.0.0",
+  "archive": {
+    "doc/changelog/2.0.0-changelog.rst": "numpy-2.0.0-changelog.rst",
+    "doc/source/numpy_2_0_migration_guide.rst": "numpy-migration-guide.rst"
+  },
+  "project": {
+    "lib/calc.py": "import numpy as np\n\ndef f(a):\n    return np.asarray(a).itemset(0, 1)\n"
+  },
+  "repo": null,
+  "trimmed": []
+}

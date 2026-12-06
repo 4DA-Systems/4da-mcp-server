@@ -75,7 +75,23 @@ export function hostTriple(): string | null {
  * lockfile added would read as not-built-on-host, hiding its advisories under
  * platform_inactive.
  */
-const cache = new Map<string, { signature: string; crates: Set<string> | null }>();
+const cache = new Map<string, { signature: string; crates: Set<string> | null; failedAt?: number; why: string | null }>();
+
+/**
+ * How long a failed `cargo tree` stands as the answer for a lockfile before cargo is asked again.
+ * A failure is not the lockfile's answer (audit 2026-12-01, L2): `--offline` fails while the crates
+ * of a freshly pulled Cargo.lock are not downloaded yet, and once `cargo fetch` or a build has
+ * fetched them the same files answer. Remembering the failure for the files' whole life kept a
+ * long-lived session "not platform-filtered" (10 vulnerable packages where a fresh session read 7
+ * and 6 platform-inactive). Short enough that the next call after a fetch asks again.
+ */
+const FAILURE_RETRY_MS = 20_000;
+let failureRetryMs = FAILURE_RETRY_MS;
+
+/** Tests only: how long a failed answer stands; null restores the default. */
+export function _setCargoFailureRetryForTests(ms: number | null): void {
+  failureRetryMs = ms ?? FAILURE_RETRY_MS;
+}
 
 /** The `cargo tree` runs not yet answered, per directory, with the file state each was asked about. */
 const inFlight = new Map<string, { signature: string; done: Promise<void> }>();
@@ -147,13 +163,87 @@ export function activeCratesForHost(dir: string): Set<string> | null {
   const key = path.resolve(dir);
   const signature = signatureOf(key);
   const memo = cache.get(key);
-  if (memo !== undefined && memo.signature === signature) return memo.crates;
-  if (!hostTriple() || !fs.existsSync(path.join(key, "Cargo.toml"))) {
-    cache.set(key, { signature, crates: null });
+  if (memo !== undefined && memo.signature === signature && !retryDue(memo)) return memo.crates;
+  if (!hostTriple()) {
+    cache.set(key, { signature, crates: null, why: `this host's Rust target is not one this server maps (${process.platform}/${process.arch})` });
+    return null;
+  }
+  if (!fs.existsSync(path.join(key, "Cargo.toml"))) {
+    cache.set(key, { signature, crates: null, why: "there is no Cargo.toml beside this Cargo.lock, so cargo cannot resolve it" });
     return null;
   }
   ask(key, signature);
   return null;
+}
+
+/** Whether a failed answer has stood long enough to ask cargo again. */
+function retryDue(memo: { failedAt?: number }): boolean {
+  return memo.failedAt !== undefined && Date.now() - memo.failedAt >= failureRetryMs;
+}
+
+/**
+ * Whether the host-platform filter ran for the workspace at `dir` as its files are now, and if not,
+ * why (said in the scan's and the plan's `platform_filter`), and when cargo will be asked again.
+ */
+export function cargoPlatformStatus(dir: string): { filtered: true } | { filtered: false; why: string; retryAt?: number } {
+  const key = path.resolve(dir);
+  const signature = signatureOf(key);
+  const memo = cache.get(key);
+  if (memo?.signature === signature && memo.crates) return { filtered: true };
+  // Asked (again) and not answered yet: said as that, not as the failure it replaces.
+  if (inFlight.get(key)?.signature === signature) return { filtered: false, why: "`cargo tree` had not answered yet when the dependencies were read; its answer is used on the next call", retryAt: Date.now() };
+  if (memo !== undefined && memo.signature === signature) {
+    return { filtered: false, why: memo.why ?? "cargo did not answer", ...(memo.failedAt !== undefined ? { retryAt: memo.failedAt + failureRetryMs } : {}) };
+  }
+  if (Date.now() - gaveUpAt < GIVE_UP_PAUSE_MS) {
+    return { filtered: false, why: "`cargo tree` was not run: an earlier run was stopped at its time limit (another cargo most likely holds the package cache lock); it is asked again on a later call", retryAt: gaveUpAt + GIVE_UP_PAUSE_MS };
+  }
+  return { filtered: false, why: "`cargo tree` was not run for these files yet; it is asked again on the next call", retryAt: Date.now() };
+}
+
+/**
+ * Whether a resolution made without the platform filter for `dir` would now learn something by
+ * being made again: cargo has answered since, or a failure has stood its while and cargo can be
+ * asked again. Not while a run is in flight, during the pause after a run was stopped at its time
+ * limit, or when the reason does not pass (no Cargo.toml, a host this server does not map).
+ */
+export function cargoPlatformRecheckDue(dir: string): boolean {
+  const key = path.resolve(dir);
+  const signature = signatureOf(key);
+  const memo = cache.get(key);
+  if (inFlight.get(key)?.signature === signature) return false;
+  if (memo !== undefined && memo.signature === signature) return memo.crates !== null || retryDue(memo);
+  return Date.now() - gaveUpAt >= GIVE_UP_PAUSE_MS;
+}
+
+/** What the scan and the plan say about the platform filter, for the Cargo.lock files they read; null when none. */
+export interface PlatformFilterReport {
+  host: string | null;
+  /** "all": every Cargo.lock read was filtered to this host; "partly" / "none": the ones in `not_filtered` were not. */
+  applied: "all" | "partly" | "none";
+  not_filtered?: Array<{ lockfile: string; why: string }>;
+  note: string;
+}
+
+export function platformFilterReport(lockfiles: string[], relative: (file: string) => string): PlatformFilterReport | null {
+  const cargo = [...new Set(lockfiles.filter((f) => path.basename(f) === "Cargo.lock").map((f) => path.resolve(f)))];
+  if (cargo.length === 0) return null;
+  const missed = cargo.flatMap((file) => {
+    const status = cargoPlatformStatus(path.dirname(file));
+    return status.filtered ? [] : [{ lockfile: relative(file), why: status.why }];
+  });
+  const host = hostTriple();
+  if (missed.length === 0) {
+    return { host, applied: "all", note: `Crates in ${cargo.length === 1 ? "the Cargo.lock" : `all ${cargo.length} Cargo.lock files`} read were filtered to what cargo builds for ${host ?? "this host"} (\`cargo tree\`): a crate it does not build is listed apart, never counted.` };
+  }
+  return {
+    host,
+    applied: missed.length === cargo.length ? "none" : "partly",
+    not_filtered: missed,
+    note:
+      `NOT platform-filtered for ${missed.length} of ${cargo.length} Cargo.lock file${cargo.length === 1 ? "" : "s"}: every crate in ${missed.length === 1 ? "it" : "them"} counts as built on ${host ?? "this host"}, so advisories on crates this host never builds are counted with the rest, and a later call that can run \`cargo tree\` may list fewer. ` +
+      "Each entry says why; once cargo can resolve the lockfile offline (`cargo fetch` downloads its crates), call again.",
+  };
 }
 
 /**
@@ -174,7 +264,7 @@ export async function resolveActiveCratesForHost(dir: string, timeoutMs = 30_000
   const key = path.resolve(dir);
   const signature = signatureOf(key);
   const memo = cache.get(key);
-  if (memo !== undefined && memo.signature === signature) return memo.crates;
+  if (memo !== undefined && memo.signature === signature && !retryDue(memo)) return memo.crates;
   if (!hostTriple() || !fs.existsSync(path.join(key, "Cargo.toml"))) return activeCratesForHost(key);
   ask(key, signature, timeoutMs);
   await activeCratesInFlight(key);
@@ -197,7 +287,7 @@ function ask(key: string, signature: string, boundMs?: number): void {
   if (boundMs === undefined && Date.now() - gaveUpAt < GIVE_UP_PAUSE_MS) return;
   const waitMs = boundMs ?? withinCallBudget(cargoTreeWaitMs(), CALL_RESERVE_MS);
   if (waitMs <= 0) return;
-  const done: Promise<void> = runCargoTree(key, waitMs).then(({ out: raw, timedOut }) => {
+  const done: Promise<void> = runCargoTree(key, waitMs).then(({ out: raw, timedOut, why }) => {
     if (timedOut) gaveUpAt = Date.now();
     // A run for files that have changed since (a newer run started) leaves the memo to that one.
     if (inFlight.get(key)?.done !== done) return;
@@ -205,7 +295,9 @@ function ask(key: string, signature: string, boundMs?: number): void {
     const names = raw === null ? null : parseTreeNames(raw);
     // An empty result is not a credible answer for a real workspace; treat it
     // as unknown so nothing gets marked inactive on a parse quirk.
-    cache.set(key, { signature, crates: names && names.size > 0 ? names : null });
+    if (names && names.size > 0) cache.set(key, { signature, crates: names, why: null });
+    // A failure is said, and stands only until cargo is asked again (failureRetryMs).
+    else cache.set(key, { signature, crates: null, failedAt: Date.now(), why: names ? "`cargo tree` answered with no crates" : why });
   });
   inFlight.set(key, { signature, done });
 }
@@ -223,7 +315,7 @@ const MAX_TREE_OUTPUT = 64 * 1024 * 1024;
  * rustup proxy ends the toolchain's cargo with it (measured 2026-11-27), and libuv's job object
  * ends both when the server exits.
  */
-function runCargoTree(dir: string, waitMs: number): Promise<{ out: string | null; timedOut: boolean }> {
+function runCargoTree(dir: string, waitMs: number): Promise<{ out: string | null; timedOut: boolean; why: string }> {
   return new Promise((resolve) => {
     let child: ChildProcess;
     try {
@@ -237,39 +329,45 @@ function runCargoTree(dir: string, waitMs: number): Promise<{ out: string | null
       });
       lastCargoChild = child;
     } catch {
-      resolve({ out: null, timedOut: false });
+      resolve({ out: null, timedOut: false, why: "cargo could not be started (is it installed and on PATH?)" });
       return;
     }
     let settled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const chunks: Buffer[] = [];
     let size = 0;
-    const onShutdown = () => stop(false);
-    const finish = (out: string | null, timedOut = false) => {
+    const onShutdown = () => stop(false, "the server was shutting down");
+    const finish = (out: string | null, timedOut = false, why = "") => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       shutdownSignal.removeEventListener("abort", onShutdown);
-      resolve({ out, timedOut });
+      resolve({ out, timedOut, why });
     };
-    function stop(timedOut: boolean): void {
+    function stop(timedOut: boolean, why: string): void {
       try {
         child.kill();
       } catch {
         // Already gone.
       }
-      finish(null, timedOut);
+      finish(null, timedOut, why);
     }
     // cargo absent, not a workspace, offline resolution impossible, a stale
     // lockfile: an error or a non-zero exit. A held package-cache lock: the bound.
-    child.on("error", () => finish(null));
+    child.on("error", () => finish(null, false, "cargo could not be started (is it installed and on PATH?)"));
     child.stdout?.on("data", (chunk: Buffer) => {
       size += chunk.length;
-      if (size > MAX_TREE_OUTPUT) stop(false);
+      if (size > MAX_TREE_OUTPUT) stop(false, "`cargo tree` wrote more output than this server reads");
       else chunks.push(chunk);
     });
-    child.on("close", (code) => finish(code === 0 ? Buffer.concat(chunks).toString("utf8") : null));
-    timer = setTimeout(() => stop(true), waitMs);
+    child.on("close", (code) =>
+      finish(
+        code === 0 ? Buffer.concat(chunks).toString("utf8") : null,
+        false,
+        `\`cargo tree --offline --locked\` failed (exit ${code ?? "by signal"}): the crates in Cargo.lock may not be downloaded yet (\`cargo fetch\` downloads them), or Cargo.lock is out of step with Cargo.toml`,
+      ),
+    );
+    timer = setTimeout(() => stop(true, `\`cargo tree\` did not answer within ${Math.round(waitMs / 100) / 10} s (another cargo most likely holds the package cache lock)`), waitMs);
     timer.unref?.();
     shutdownSignal.addEventListener("abort", onShutdown, { once: true });
   });

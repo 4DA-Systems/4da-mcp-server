@@ -9,7 +9,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import Database from "better-sqlite3";
+import Database from "./sqlite-database.js";
 import { serverEntry } from "./stdio-session.js";
 // @ts-expect-error -- plain ESM helper shared with scripts/app-schema-contract.mjs
 import { loadAppSchema } from "../../../scripts/app-schema-loader.mjs";
@@ -23,7 +23,7 @@ export { serverEntry };
 export function buildAppDb(
   file: string,
   schemaFile: string,
-  seed?: (raw: Database.Database, loaded: { vecTables: string[]; schemaVersion: number | null }) => void,
+  seed?: (raw: Database, loaded: { vecTables: string[]; schemaVersion: number | null }) => void,
 ): { vecTables: string[]; schemaVersion: number | null } {
   const raw = new Database(file);
   raw.pragma("synchronous = OFF");
@@ -49,7 +49,7 @@ function seedValue(name: string, declared: string): unknown {
 }
 
 /** One row in every ordinary table except `skip`, so queries run past their "no rows" early returns. */
-export function seedEveryTable(db: Database.Database, skip: Set<string>): void {
+export function seedEveryTable(db: Database, skip: Set<string>): void {
   db.pragma("foreign_keys = OFF");
   const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND sql NOT LIKE 'CREATE VIRTUAL%'").all() as { name: string }[];
   for (const { name } of tables) {
@@ -70,7 +70,7 @@ export function seedEveryTable(db: Database.Database, skip: Set<string>): void {
 }
 
 /** One `project_dependencies` row as the app writes it. */
-export function appDependency(raw: Database.Database, projectPath: string, name: string, version: string, opts: { dev?: boolean; language?: string; manifest?: string } = {}): void {
+export function appDependency(raw: Database, projectPath: string, name: string, version: string, opts: { dev?: boolean; language?: string; manifest?: string } = {}): void {
   raw
     .prepare("INSERT INTO project_dependencies (project_path, manifest_type, package_name, version, is_dev, language, is_direct) VALUES (?, ?, ?, ?, ?, ?, 1)")
     .run(projectPath, opts.manifest ?? "package.json", name, version, opts.dev ? 1 : 0, opts.language ?? "javascript");

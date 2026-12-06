@@ -77,8 +77,7 @@ describe("Yarn classic: a declared package locked under several entries at the s
     expect(row.reasons.join(" ")).toMatch(/yarn\.lock holds @babel\/core 7\.19\.6 under 2 entries \("@babel\/core@\^7\.11\.6, @babel\/core@\^7\.12\.3"; "@babel\/core@\^7\.19\.6"\)/);
     // Every copy is on one line at or below the target: the exact resolution runs instead (upgrade-plan-runnable.ts).
     expect(row.commands).toEqual([
-      { dir: ".", run: 'npm pkg set "resolutions.@babel/core=7.20.0"' },
-      { dir: ".", run: "yarn install" },
+      { dir: ".", run: 'npm pkg set "resolutions.@babel/core=7.20.0" && yarn install' },
     ]);
     expect(result.run_order.map((s: { run: string }) => s.run)).not.toContain("yarn upgrade @babel/core");
   });

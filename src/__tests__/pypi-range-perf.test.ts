@@ -16,6 +16,7 @@ import { checkRange } from "../tools/dependency-check-versions.js";
 import { advisoryRanges, type AdvisoryRanges } from "../live/osv-ranges.js";
 import type { PackageReleaseIndex, ReleaseRecord } from "../live/release-metadata.js";
 import type { OsvVulnerability } from "../live/types.js";
+import { expectUnderScaled } from "./helpers/machine-speed.js";
 
 function djangoShape(): { index: PackageReleaseIndex; advisories: AdvisoryRanges[]; versions: string[] } {
   const versions: string[] = [];
@@ -49,7 +50,7 @@ describe("a PyPI range check of Django's size stays within a CPU budget (S1)", (
     const rc = checkRange({ ecosystem: "PyPI", index, range: ">=4.2,<4.3", basis: "same_line", advisories });
     const ms = performance.now() - started;
     expect(rc.releases_in_range).toBeGreaterThan(20);
-    expect(ms).toBeLessThan(1500);
+    expectUnderScaled(ms, 1500, "pypi-range-perf:52");
   });
 
   it("every release of the package (the newest-safe-outside search): within the same budget", () => {
@@ -59,6 +60,6 @@ describe("a PyPI range check of Django's size stays within a CPU budget (S1)", (
     const rc = checkRange({ ecosystem: "PyPI", index, range: ">=1.0,<5.0", basis: "requested", advisories });
     const ms = performance.now() - started;
     expect(rc.smallest_safe_in_range).toBeNull();
-    expect(ms).toBeLessThan(1500);
+    expectUnderScaled(ms, 1500, "pypi-range-perf:62");
   });
 });

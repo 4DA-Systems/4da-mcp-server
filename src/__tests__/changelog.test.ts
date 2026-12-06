@@ -50,7 +50,13 @@ describe("parseVersionHeading", () => {
     ["0.4", "0.4", null],
     ["[0.8.2] - 2025-01-01 [YANKED]", "0.8.2", "2025-01-01"],
   ])("reads %s", (heading, version, date) => {
-    expect(parseVersionHeading(heading)).toEqual({ version, date });
+    const { name: _name, ...rest } = parseVersionHeading(heading) ?? {};
+    expect(rest).toEqual({ version, date });
+  });
+
+  it("names the package a prefixed heading names (a shared changelog's headings; H6)", () => {
+    expect(parseVersionHeading("debouncer-full 0.3.1 (2023-08-21)")).toEqual({ version: "0.3.1", date: "2023-08-21", name: "debouncer-full" });
+    expect(parseVersionHeading("1.2.3")?.name).toBeUndefined();
   });
 
   it.each(["Bug Fixes", "Upgrading from 1.x to 2.0 is easy with these steps", "Rust 1.70 support", "Unreleased"])(

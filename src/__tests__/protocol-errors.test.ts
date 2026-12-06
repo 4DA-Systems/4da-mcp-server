@@ -116,7 +116,7 @@ describe("wire codes", () => {
 });
 
 describe("index.ts uses these handlers", () => {
-  const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "index.ts"), "utf8");
+  const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "main.ts"), "utf8");
   it("wires the protocol errors and the shared resource reader", () => {
     expect(src).toMatch(/unknownToolError\(/);
     expect(src).toMatch(/unknownPromptError\(/);

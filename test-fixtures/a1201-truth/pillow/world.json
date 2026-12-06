@@ -1,0 +1,25 @@
+{
+  "id": "pillow",
+  "ecosystem": "PyPI",
+  "package": "pillow",
+  "from": "9.5.0",
+  "to": "10.1.0",
+  "archiveTooLarge": true,
+  "repo": {
+    "owner": "python-pillow",
+    "repo": "Pillow",
+    "files": {
+      "CHANGES.rst": "pillow-CHANGES.rst",
+      "docs/releasenotes/10.0.0.rst": "pillow-10.0.0.rst",
+      "docs/releasenotes/10.1.0.rst": "pillow-10.1.0.rst"
+    },
+    "releases": []
+  },
+  "project": {
+    "gen.py": "from PIL import ImageDraw, ImageFont\n\ndef size(draw, text, font):\n    return draw.textsize(text, font=font)\n"
+  },
+  "archive": {},
+  "trimmed": [
+    "pillow-CHANGES.rst: first 30000 bytes of the upstream file"
+  ]
+}

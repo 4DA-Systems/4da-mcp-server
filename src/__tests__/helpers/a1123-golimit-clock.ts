@@ -4,7 +4,7 @@
  * advances it, so a test that waits for the Go limiter's tokens never waits in real time.
  */
 
-import Database from "better-sqlite3";
+import Database from "./sqlite-database.js";
 import { LiveIntelligence } from "../../live/index.js";
 import type { LiveCache } from "../../live/cache.js";
 import { GoReleasesReader } from "../../live/go-releases.js";
@@ -28,7 +28,7 @@ export class ManualClock implements LimiterClock {
 }
 
 /** A live layer over `db` whose Go proxy reader uses `limiter` (the live layer's own cache kept). */
-export function liveWithGoLimiter(db: Database.Database, limiter: RateLimiter): LiveIntelligence {
+export function liveWithGoLimiter(db: Database, limiter: RateLimiter): LiveIntelligence {
   const live = new LiveIntelligence(db);
   const inner = live as unknown as { cache: LiveCache; goReleases: GoReleasesReader };
   inner.goReleases = new GoReleasesReader(inner.cache, limiter);
@@ -36,10 +36,10 @@ export function liveWithGoLimiter(db: Database.Database, limiter: RateLimiter): 
 }
 
 /** The Go proxy cache keys `db` holds now, by prefix. */
-export function goCacheKeys(db: Database.Database, prefix: string): string[] {
+export function goCacheKeys(db: Database, prefix: string): string[] {
   return (db.prepare("SELECT cache_key FROM live_cache WHERE cache_key LIKE ? ORDER BY cache_key").all(`${prefix}%`) as Array<{ cache_key: string }>).map((r) => r.cache_key);
 }
 
-export function newDb(): Database.Database {
+export function newDb(): Database {
   return new Database(":memory:");
 }

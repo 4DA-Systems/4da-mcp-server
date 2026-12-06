@@ -49,8 +49,7 @@ describe("Yarn classic exact resolution", () => {
     const row = step("json5");
     expect(row.reasons.join(" | ")).toContain("(a refresh resolves it to 2.2.3)");
     expect(row.commands).toEqual([
-      { dir: ".", run: 'npm pkg set "resolutions.json5=2.2.3"' },
-      { dir: ".", run: "yarn install" },
+      { dir: ".", run: 'npm pkg set "resolutions.json5=2.2.3" && yarn install' },
     ]);
     expect(row.reasons.join(" | ")).toContain("at or below 2.2.3 (the release a refresh resolves it to; 2.2.2 is the smallest fix), so an exact resolution moves them all there");
   });

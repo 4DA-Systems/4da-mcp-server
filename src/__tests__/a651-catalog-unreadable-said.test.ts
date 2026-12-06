@@ -12,7 +12,7 @@
 
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 import { LiveIntelligence } from "../live/index.js";
 import { npmCatalogsFor } from "../live/npm-catalog.js";
 import { scanProjectTree, treeResolutionGroups } from "../project-tree.js";

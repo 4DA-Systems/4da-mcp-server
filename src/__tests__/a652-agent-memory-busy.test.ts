@@ -10,7 +10,7 @@
  * store a row twice. A database that is still busy on the second try answers as before.
  */
 
-import Database from "better-sqlite3";
+import Database from "./helpers/sqlite-database.js";
 import { describe, expect, it } from "vitest";
 
 import { FourDADatabase } from "../db.js";

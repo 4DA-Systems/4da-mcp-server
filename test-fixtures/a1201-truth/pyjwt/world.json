@@ -1,0 +1,26 @@
+{
+  "id": "pyjwt",
+  "ecosystem": "PyPI",
+  "package": "PyJWT",
+  "from": "1.7.1",
+  "to": "2.4.0",
+  "archive": {
+    "CHANGELOG.rst": "pyjwt-CHANGELOG.rst"
+  },
+  "repo": {
+    "owner": "jpadilla",
+    "repo": "pyjwt",
+    "files": {},
+    "releases": [
+      {
+        "tag": "2.0.0",
+        "date": "2020-12-22",
+        "body": "pyjwt-release-2.0.0.md"
+      }
+    ]
+  },
+  "project": {
+    "app/auth.py": "import jwt\n\ndef read(token, key):\n    return jwt.decode(token, key, verify=True)\n"
+  },
+  "trimmed": []
+}

@@ -13,6 +13,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { escapeUnsafeDirs, isShellSafeDir, unsafeDirLabel } from "../live/shell-safe.js";
 import { adv, createHarness, fixedIn, type Harness } from "./helpers/a1119-planner-harness.js";
+import { expectUnderScaled } from "./helpers/machine-speed.js";
 
 let h: Harness;
 // Every request goes to the harness's stubbed global fetch, which answers in-process: no socket is
@@ -135,7 +136,7 @@ describe("isShellSafeDir: a plain path on bash, cmd and PowerShell", () => {
     const reasons = Array.from({ length: 2000 }, (_, i) => `run \`npm ci\` in packages/d${i % 400}$(x); ${"plain words ".repeat(15)}`);
     const start = process.hrtime.bigint();
     const out = escapeUnsafeDirs({ reasons }, dirs) as { reasons: string[] };
-    expect(Number(process.hrtime.bigint() - start) / 1e6).toBeLessThan(2000);
+    expectUnderScaled(Number(process.hrtime.bigint() - start) / 1e6, 2000, "a1125-plan-unsafe-dirs:138");
     expect(out.reasons.some((r) => r.includes("$(x)"))).toBe(false);
     expect(escapeUnsafeDirs({ projectPath: "C:/w/d1$(x)" }, ["d1$(x)"])).toEqual({ projectPath: "C:/w/d1$(x)" });
   });

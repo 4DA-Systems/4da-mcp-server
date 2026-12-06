@@ -6,7 +6,7 @@
  * app-owned tables its tools are designed to write.
  */
 import { createHash } from "node:crypto";
-import Database from "better-sqlite3";
+import Database from "./sqlite-database.js";
 
 export interface DbSnapshot {
   schema: string[];
@@ -23,7 +23,8 @@ export function snapshotDb(file: string): DbSnapshot {
     for (const t of master) {
       if (t.type !== "table" || t.name.startsWith("sqlite_")) continue;
       try {
-        const rows = db.prepare(`SELECT * FROM "${t.name}"`).raw().all();
+        // Each row as its values in column order (one table: no two columns share a name).
+        const rows = (db.prepare(`SELECT * FROM "${t.name}"`).all() as Record<string, unknown>[]).map((row) => Object.values(row));
         const hash = createHash("sha256")
           .update(JSON.stringify(rows, (_k, v) => (Buffer.isBuffer(v) ? v.toString("base64") : typeof v === "bigint" ? String(v) : v)))
           .digest("hex");
