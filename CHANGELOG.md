@@ -1,5 +1,11 @@
 # Changelog
 
+## 6.7.1 — unreleased
+
+### Fixed
+
+- The plugin's and the Gemini extension's descriptions said "GitHub only if you opt in to release notes". That was true up to 6.6.0 and wrong in 6.7.0, where `upgrade_impact` reads the public GitHub repository a package's registry names by default, without credentials. They now say so, and name the switch that turns it off (`FOURDA_GITHUB_CHANGELOG=false`). The README, the 6.7.0 changelog and the server's own instructions already said it; the npm package of 6.7.0 does not hold either description. A test holds both descriptions to the server's default.
+
 ## 6.7.0 — 2026-12-05
 
 ### Behaviour changes to know before upgrading
