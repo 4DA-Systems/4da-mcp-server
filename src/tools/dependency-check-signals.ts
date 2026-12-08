@@ -102,15 +102,20 @@ export type CreatedAtFact =
   | { status: "unreachable"; detail: string };
 
 /**
- * Verdict precedence, strongest first. `wait` stops an install and `review` does not, so a release
- * inside the age hold answers wait even when another signal asks for review (the review findings are
- * listed beside the wait in the reason); 6.5.1 answered review, which the guard hook lets through.
- * Otherwise the order is avoid > review > unknown > wait: a concrete review finding still wins over a
- * missing source, and a failed lookup still outranks the age hold (a1119).
+ * Verdict precedence, strongest first: avoid > unknown > wait > review > proceed. The guard hook
+ * holds avoid, unknown and wait and lets review and proceed through, so a verdict that stops an
+ * install is never answered as one that does not:
+ * - a failed lookup (unknown) outranks the age hold: an unchecked young release must not read
+ *   "apply it in three days" (a1119);
+ * - the age hold (wait) outranks review: 6.5.1 answered review, which the hook lets through;
+ * - a failed lookup outranks review. Up to 6.7.0 "a concrete review finding wins over a missing
+ *   source": with OSV.dev unreachable, a release with high advisories and a major jump answered
+ *   review for the jump, and the hook let it through (audit 2026-12-08, finding 4).
+ * Only a concrete avoid finding outranks a failed lookup. The wait and review findings below the
+ * verdict are listed in the reason beside it. One list, so no order in it is dead (the weekly
+ * mutation check's D02 mutated an order no input could reach, issue #140).
  */
-const PRECEDENCE: Verdict[] = ["avoid", "review", "unknown", "wait", "proceed"];
-/** With a wait among the signals: the verdicts that stop an install first (unknown still above wait). */
-const PRECEDENCE_WITH_WAIT: Verdict[] = ["avoid", "unknown", "wait", "review", "proceed"];
+export const PRECEDENCE: readonly Verdict[] = ["avoid", "unknown", "wait", "review", "proceed"];
 
 export const WAIT_DAYS = 3;
 export const NEW_DEP_MIN_AGE_DAYS = 30;
@@ -758,7 +763,7 @@ function proceedReason(signals: Signal[], ecosystem?: CheckEcosystem): string {
 
 /** The item verdict and its one-line reason, from the strongest signal effect. */
 export function decide(signals: Signal[], ecosystem?: CheckEcosystem): { verdict: Verdict; reason: string } {
-  for (const verdict of signals.some((s) => s.effect === "wait") ? PRECEDENCE_WITH_WAIT : PRECEDENCE) {
+  for (const verdict of PRECEDENCE) {
     const hits = signals.filter((s) => s.effect === verdict);
     if (hits.length === 0) continue;
     if (verdict === "proceed") {
@@ -767,10 +772,14 @@ export function decide(signals: Signal[], ecosystem?: CheckEcosystem): { verdict
     }
     // A stronger verdict must not hide what could not be checked: crossenv `latest` (the malware
     // 1.0.1) read `review` for "major" alone while its advisory lookup had failed (audit 6.2.5 D-10).
+    // Since 6.7.1 only avoid is stronger than a failed lookup.
     const unchecked = verdict === "unknown" ? [] : signals.filter((s) => s.effect === "unknown");
     // Every avoid and review finding is in the reason (README): time 0.3.8 read only "yanked" while
-    // RUSTSEC-2026-0009 (a review) affected it too (blind audit 2026-11-14).
-    const findings = verdict === "avoid" || verdict === "wait" ? [...hits, ...signals.filter((s) => s.effect === "review")] : hits;
+    // RUSTSEC-2026-0009 (a review) affected it too (blind audit 2026-11-14). An unknown lists the
+    // age hold and the review findings it outranks the same way.
+    const review = signals.filter((s) => s.effect === "review");
+    const findings =
+      verdict === "unknown" ? [...hits, ...signals.filter((s) => s.effect === "wait"), ...review] : verdict === "avoid" || verdict === "wait" ? [...hits, ...review] : hits;
     const reason = findings.map((s) => `${s.id}: ${s.evidence}`).join(" | ");
     return {
       verdict,

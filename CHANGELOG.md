@@ -2,9 +2,18 @@
 
 ## 6.7.1 — unreleased
 
+The fixes below come from the 2026-12-08 adversarial audit of the published 6.7.0. Each one has a test that fails on 6.7.0.
+
+### Behaviour changes to know before upgrading
+
+- **`dependency_check`: a failed lookup is never answered `review`.** The order is now `avoid > unknown > wait > review > proceed`, in one list. Up to 6.7.0 "a concrete review finding wins over a missing source": with OSV.dev unreachable, a release that answers `avoid` when it can be read (react-router-dom 7.1.0, Django 5.0, express 4.17.1) answered `review`, because another signal asked for review (a major jump, a Python requirement, a downgrade). The guard hook lets `review` through and holds `unknown`, so an OSV.dev outage turned a held install into one that went ahead. Such an item now answers `unknown`, with the review findings listed in its reason beside what was not checked. The same order holds where two releases are judged for one answer (a range npm and Yarn resolve differently, a bare Cargo version). Only a concrete `avoid` finding still outranks a failed lookup. `_meta.verdict_rule` says the new order.
+- **`dependency_check`: the summary leads `NOT CHECKED` whenever OSV.dev's advisory answer is missing for an item,** not only when every item is `unknown`. A batch with one item `avoid` on its own evidence read "2 checked: 1 avoid, 1 unknown" and led with nothing. When only OSV.dev failed, the lead no longer says the registries could not be read.
+- **`what_should_i_know`: a package declared at `"latest"` whose newest release is inside the 3-day hold is `review_needed`.** 6.7.0 answered `safe_to_delegate` while `dependency_check` on the same input answered `wait`, and while the same release declared by its number answered `review_needed`. Packages that publish daily (@aws-sdk/client-s3, wrangler, boto3) were always in that state. The reason names the settled release to write instead, which the `new_packages` entry already carried.
+
 ### Fixed
 
 - The plugin's and the Gemini extension's descriptions said "GitHub only if you opt in to release notes". That was true up to 6.6.0 and wrong in 6.7.0, where `upgrade_impact` reads the public GitHub repository a package's registry names by default, without credentials. They now say so, and name the switch that turns it off (`FOURDA_GITHUB_CHANGELOG=false`). The README, the 6.7.0 changelog and the server's own instructions already said it; the npm package of 6.7.0 does not hold either description. A test holds both descriptions to the server's default.
+- The weekly mutation check's surviving mutant (issue #140) mutated an order no input could reach: since 6.6.0 the list it changed was never used when a `wait` was among the signals. The verdict order is one list now, the mutant changes it, and two more mutants hold the two fixes above.
 
 ## 6.7.0 — 2026-12-05
 

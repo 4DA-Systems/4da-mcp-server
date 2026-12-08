@@ -101,8 +101,9 @@ const PRIVACY_NOTE =
   "A private package name (see the README, Privacy) was sent nowhere.";
 
 const VERDICT_RULE =
-  "avoid > review > unknown > wait > proceed, except that a release inside the age hold (wait) is never answered review: wait stops an install and review does not, so with a wait the order is avoid > unknown > wait > review, and the review findings are listed beside the wait. " +
-  "unknown = a registry or OSV.dev lookup failed (never read as proceed); a concrete avoid/review finding still wins over a missing source.";
+  "avoid > unknown > wait > review > proceed. avoid, unknown and wait stop an install and review does not, so a verdict that stops one is never answered review: " +
+  "a release inside the age hold answers wait, and a release with a failed lookup answers unknown, even when another signal asks for review; those findings are listed beside it. " +
+  "unknown = a registry or OSV.dev lookup failed (never read as proceed or review); only a concrete avoid finding wins over a missing source.";
 
 export const dependencyCheckTool = {
   name: "dependency_check",
@@ -736,8 +737,22 @@ function refusedText(results: ItemResult[]): string {
 function noneCheckedText(results: ItemResult[], summary: string, offline: boolean): string {
   if (results.length === 0 || summary.startsWith("NOT CHECKED") || !results.every((r) => r.verdict === "unknown")) return "";
   const n = results.length;
-  const why = !offline ? "each reason says why" : isOfflineMode() ? "live lookups are disabled (FOURDA_OFFLINE)" : "OSV.dev and the registries could not be read; each reason says what failed";
+  // `offline` is OSV.dev's answer only: the registries may have answered (audit 2026-12-08, 35: with only OSV.dev refused this said they could not be read).
+  const why = !offline ? "each reason says why" : isOfflineMode() ? "live lookups are disabled (FOURDA_OFFLINE)" : "OSV.dev could not be read; each reason says what failed";
   return `NOT CHECKED: ${n === 1 ? "the item could not be checked" : `none of the ${n} items could be checked`} (${why}). Nothing here is a clean result. `;
+}
+
+/**
+ * The summary's opening when the advisory answer is missing for some of the items, or "" (all of
+ * them unknown is noneCheckedText's lead). The server's instructions say an answer with OSV.dev
+ * answers missing starts NOT CHECKED; a mixed batch read "5 checked: 1 avoid, 2 unknown, 2 proceed"
+ * and led with nothing (audit 2026-12-08, finding 4).
+ */
+function advisoriesMissingText(results: ItemResult[]): string {
+  const k = results.filter((r) => (r.signals ?? []).some((s) => (s.id === "advisories" || s.id === "module_path_case") && s.effect === "unknown")).length;
+  if (k === 0) return "";
+  const n = results.length;
+  return `NOT CHECKED: the advisory answer of OSV.dev is missing for ${k} of ${n} item${n === 1 ? "" : "s"} (each reason says why): ${k === 1 ? "its advisories were not checked, so it is" : "their advisories were not checked, so none of them is"} a clean result. Call dependency_check again for ${k === 1 ? "it" : "them"}. `;
 }
 
 /** `_meta.offline_note`: what `offline: true` means in this answer. */
@@ -762,7 +777,7 @@ function finish(checkedAt: string, results: ItemResult[], meta: { offline: boole
     : summaryLine(looked, parts));
   return {
     checked_at: checkedAt,
-    summary: noneCheckedText(results, summary, meta.offline) + summary + advisoryAgeText(results),
+    summary: (noneCheckedText(results, summary, meta.offline) || advisoriesMissingText(looked)) + summary + advisoryAgeText(results),
     results,
     _meta: {
       ...checkSources(results),
