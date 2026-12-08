@@ -33,7 +33,8 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { pushAll } from "../array-utils.js";
 import { isOfflineMode } from "../env-flags.js";
 import { shutdownSignal } from "../shutdown.js";
-import { LOOKUPS_DISABLED } from "./scan-coverage.js";
+import { LOOKUPS_DISABLED, WITHHELD_REQUEST } from "./scan-coverage.js";
+import { PrivateRequestRefused } from "./private-guard.js";
 import { readRecords } from "./record-reader.js";
 import { RecordQueue } from "./record-queue.js";
 
@@ -203,6 +204,8 @@ const BATCH_RETRY_DELAY_MS = 1_000;
 /** Why one querybatch request failed, in words a reader can act on. */
 function describeFailure(error: unknown): string {
   if (error instanceof OsvHttpError) return `OSV.dev returned HTTP ${error.status}`;
+  // The request guard withheld the request: not an outage, and the words must not say one (audit 2026-12-08, finding 3).
+  if (error instanceof PrivateRequestRefused) return `${WITHHELD_REQUEST} (${error.message.slice(0, 300)})`;
   const name = (error as { name?: string } | null)?.name;
   if (name === "TimeoutError" || name === "AbortError") return `OSV.dev did not answer within ${OSV_TIMEOUT_MS / 1000} s on either of 2 attempts`;
   const message = error instanceof Error ? error.message : String(error);
@@ -449,6 +452,8 @@ export class OsvHttpSource implements AdvisorySource {
         return data.results;
       } catch (error) {
         lastError = error;
+        // A withheld request is refused again the same way: no second attempt.
+        if (error instanceof PrivateRequestRefused) break;
       }
     }
     throw lastError ?? new Error("OSV.dev querybatch failed");
