@@ -444,9 +444,20 @@ export function berryHoldsOnlyLocalEntries(content: string): boolean {
   let entries = 0;
   let soft = 0;
   let inEntry = false;
+  let inDependencies = false;
   for (const line of lines) {
     if (line.trim() === "" || line.startsWith("#")) continue;
+    const indent = line.length - line.trimStart().length;
+    if (inEntry && indent === 2) inDependencies = /^ {2}dependencies:\s*$/.test(line);
+    else if (inEntry && inDependencies && indent > 2) {
+      // An entry that declares a dependency from anywhere but the project itself has that dependency's
+      // entry missing: the file was cut off (Yarn writes `@scope/x@workspace:` keys before registry ones).
+      const value = line.slice(line.indexOf(":") + 1).trim().replace(/^["']|["']$/g, "");
+      if (!/^(workspace|link|portal):/.test(value)) return false;
+      continue;
+    }
     if (!/^\s/.test(line)) {
+      inDependencies = false;
       // A top-level key: `__metadata:` or one entry (`"name@workspace:path":`, several descriptors joined by ", ").
       if (!/:\s*$/.test(line)) return false;
       inEntry = !/^__metadata:\s*$/.test(line);

@@ -36,6 +36,10 @@ describe("berryHoldsOnlyLocalEntries", () => {
   it("an entry cut off before its linkType", () => expect(berryHoldsOnlyLocalEntries([...HEAD, ...MEMBERS.flatMap(workspace), '"ws-f@workspace:packages/f":', "  version: 0.0.0-use.local"].join("\n"))).toBe(false));
   it("no entry at all", () => expect(berryHoldsOnlyLocalEntries(HEAD.join("\n"))).toBe(false));
   it("a Yarn 1 lockfile", () => expect(berryHoldsOnlyLocalEntries(["# yarn lockfile v1", "", "ms@^2.1.3:", '  version "2.1.3"', ""].join("\n"))).toBe(false));
+  const declaring = (dep: string) => [...HEAD, '"app@workspace:.":', "  version: 0.0.0-use.local", '  resolution: "app@workspace:."', "  dependencies:", `    ${dep}`, "  languageName: unknown", "  linkType: soft", ""].join("\n");
+  it("a workspace that declares a registry dependency whose entry is missing (cut off)", () => expect(berryHoldsOnlyLocalEntries(declaring('lodash: "npm:^4.17.21"'))).toBe(false));
+  it("a workspace that declares a bare range whose entry is missing", () => expect(berryHoldsOnlyLocalEntries(declaring("lodash: ^4.17.21"))).toBe(false));
+  it("a workspace that depends only on another workspace", () => expect(berryHoldsOnlyLocalEntries(declaring('"@acme/ws-a": "workspace:*"'))).toBe(true));
   it("a line that is no key and not indented", () => expect(berryHoldsOnlyLocalEntries([...HEAD, ...workspace("a"), "garbage here"].join("\n"))).toBe(false));
 });
 

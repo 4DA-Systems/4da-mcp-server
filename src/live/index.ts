@@ -717,12 +717,14 @@ export class LiveIntelligence {
     // minimist private too, the scan's own filter did not see it, and the guard refused the whole
     // OSV.dev batch (audit 2026-12-08, finding 3). A name a private registry serves stays withheld
     // under every ecosystem: there the name itself is the secret.
-    const publicHere = forms.some((form) => this.installsPublicly(ecosystem, form));
-    const notThisPackage = (eco: string, why: string) => publicHere && eco !== ecosystem && why.includes(NOT_REGISTRY_MARK);
+    // Judged for the one form whose reason matched, never for the name as a whole: `minimist zqgitsecret`
+    // is several forms, and the public one must not lift the withholding of the other.
+    const notThisPackage = (eco: string, form: string, why: string) =>
+      eco !== ecosystem && why.includes(NOT_REGISTRY_MARK) && this.installsPublicly(ecosystem, form);
     for (const eco of [ecosystem, ...ALL_PRIVATE_ECOSYSTEMS.filter((e) => e !== ecosystem)]) {
       for (const form of forms) {
         const why = this.privateReasonExact(eco, form) ?? this.privateSetReason(eco, form);
-        if (why && !notThisPackage(eco, why)) return { ecosystem: eco, why };
+        if (why && !notThisPackage(eco, form, why)) return { ecosystem: eco, why };
       }
     }
     const scope = this.privateScopeFragment(forms);
@@ -732,7 +734,7 @@ export class LiveIntelligence {
     // Found private by any scan in this process, for any project (blind audit round 5, 4).
     const remembered = rememberedPrivate(name, (eco, n) => this.installsPublicly(eco, n));
     if (remembered) return remembered;
-    return nonRegistryElsewhere(name, this.projectRoot, (eco, n, why) => this.declaresFromRegistry(eco, n) || notThisPackage(eco, why));
+    return nonRegistryElsewhere(name, this.projectRoot, (eco, n, why) => this.declaresFromRegistry(eco, n) || notThisPackage(eco, n, why));
   }
 
   /**

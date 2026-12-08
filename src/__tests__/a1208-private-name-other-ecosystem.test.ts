@@ -19,7 +19,7 @@ import * as path from "node:path";
 import Database from "./helpers/sqlite-database.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LiveIntelligence } from "../live/index.js";
-import { resetPrivateGuard } from "../live/private-guard.js";
+import { guardRefusalReason, resetPrivateGuard } from "../live/private-guard.js";
 import { notCheckedLine } from "../live/scan-coverage.js";
 import { scanProjectTree, treeResolutionGroups } from "../project-tree.js";
 import { executeDependencyCheck } from "../tools/dependency-check.js";
@@ -154,6 +154,21 @@ describe("the name stays withheld wherever the project does not install it from 
     const r = (await executeDependencyCheck(null, { items: [{ ecosystem: "npm", package: "zq-inhouse-kit", to: "1.0.1" }] }, live)) as { results: Array<{ not_checked?: string }> };
     expect(r.results[0].not_checked).toBe("private");
     expect(h.requests.filter((u) => /zq-inhouse-kit/i.test(u))).toEqual([]);
+  });
+
+  // Review of this change: the exception was judged for the name as a whole, so a public form in the same
+  // string lifted the withholding of the git name beside it.
+  it("a public name in the same string does not lift it: every form is judged on its own", async () => {
+    npmProject("a", { minimist: "1.2.5" });
+    pyProject("a/py", "zq-inhouse-kit");
+    const live = liveIn("a");
+    await scan(live, "a");
+    expect(live.privateMatch("npm", "zq-inhouse-kit")).not.toBeNull();
+    expect(live.privateMatch("npm", "minimist")).toBeNull();
+    for (const joined of ["minimist zq-inhouse-kit", "minimist,zq-inhouse-kit", "minimist (zq-inhouse-kit)", "zq-inhouse-kit minimist"]) {
+      expect(live.privateMatch("npm", joined), joined).not.toBeNull();
+      expect(guardRefusalReason("npm", joined), joined).not.toBeNull();
+    }
   });
 
   it("in a second project that does not install it: the name another project takes from git is withheld there", async () => {
