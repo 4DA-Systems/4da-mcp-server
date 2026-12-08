@@ -147,6 +147,6 @@ describe("end to end: OSV.dev refused while the registries answer", () => {
     );
     expect(out.results.map((r) => r.verdict)).toEqual(["avoid", "unknown"]);
     expect(out.results[0].reason).toContain("NOT CHECKED: advisories: OSV.dev could not be reached");
-    expect(out.summary).toMatch(/^NOT CHECKED: the advisory answer of OSV\.dev is missing for 2 of 2 items \(each reason says why\): their advisories were not checked, so none of them is a clean result\. Call dependency_check again for them\. 2 checked: 1 avoid, 1 unknown\./);
+    expect(out.summary).toMatch(/^NOT CHECKED: the advisory check is incomplete for 2 of 2 items \(each reason says why\): their advisories were not checked, so none of them is a clean result\. Call dependency_check again for them\. 2 checked: 1 avoid, 1 unknown\./);
   });
 });

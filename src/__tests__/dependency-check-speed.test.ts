@@ -28,6 +28,7 @@ const fixtureDir = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "de
 const fixture = (file: string) => JSON.parse(readFileSync(join(fixtureDir, file), "utf8"));
 const noDb = null as unknown as FourDADatabase;
 const NOW = new Date("2026-04-10T00:00:00Z");
+const REQUIRED: Record<string, string> = { "form-data": "4.0.5", "proxy-from-env": "2.1.0", "follow-redirects": "1.15.11", "plain-crypto-js": "4.2.1" };
 
 /** Every request's start and end, in the order they happened. */
 let events: string[];
@@ -59,7 +60,11 @@ beforeEach(() => {
         // A registry read is slow (a large packument); an OSV list is quick.
         if (u.hostname === "registry.npmjs.org") {
           await delay(150);
-          return decodeURIComponent(u.pathname.slice(1)) === "axios" ? json(axios) : json({ error: "Not found" }, 404);
+          const name = decodeURIComponent(u.pathname.slice(1));
+          if (name === "axios") return json(axios);
+          // What axios requires by range: unreadable, the check is incomplete and the verdict unknown (6.7.1).
+          const v = REQUIRED[name];
+          return v ? json({ name, "dist-tags": { latest: v }, time: { created: "2024-01-01T00:00:00.000Z", [v]: "2025-06-01T00:00:00.000Z" }, versions: { [v]: {} } }) : json({ error: "Not found" }, 404);
         }
         await delay(10);
         if (u.hostname === "api.osv.dev" && u.pathname === "/v1/query") return json({ vulns: [] });

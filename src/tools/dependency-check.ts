@@ -752,7 +752,7 @@ function advisoriesMissingText(results: ItemResult[]): string {
   const k = results.filter((r) => (r.signals ?? []).some((s) => (s.id === "advisories" || s.id === "module_path_case") && s.effect === "unknown")).length;
   if (k === 0) return "";
   const n = results.length;
-  return `NOT CHECKED: the advisory answer of OSV.dev is missing for ${k} of ${n} item${n === 1 ? "" : "s"} (each reason says why): ${k === 1 ? "its advisories were not checked, so it is" : "their advisories were not checked, so none of them is"} a clean result. Call dependency_check again for ${k === 1 ? "it" : "them"}. `;
+  return `NOT CHECKED: the advisory check is incomplete for ${k} of ${n} item${n === 1 ? "" : "s"} (each reason says why): ${k === 1 ? "its advisories were not checked, so it is not" : "their advisories were not checked, so none of them is"} a clean result. Call dependency_check again for ${k === 1 ? "it" : "them"}. `;
 }
 
 /** `_meta.offline_note`: what `offline: true` means in this answer. */
