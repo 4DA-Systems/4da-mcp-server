@@ -1958,6 +1958,10 @@ function assessDelegation(input: {
   // the newest release, a name the registry does not have, or a check that could not run.
   // A wait that also has a review finding is not cleared either (the level is what it was when that answered review).
   const unclear = input.newPackages.filter((p) => p.verdict !== "proceed" && (p.verdict !== "wait" || WAIT_WITH_REVIEW.has(p)));
+  // A plain wait is not cleared either (audit 2026-12-08, finding 1): the release the task installs is inside the
+  // release-age hold, dependency_check on the same input answers wait, and the same release declared by its number
+  // already answered review_needed (requested_versions). Up to 6.7.0 this one spelling came back safe_to_delegate.
+  const held = input.newPackages.filter((p) => p.verdict === "wait" && !WAIT_WITH_REVIEW.has(p));
   const privateReasons = (input.privateTask ?? []).map((p) =>
     p.unreadable_file
       ? `${p.package} was not checked: ${p.unreadable_file} could not be read, so where it is installed from is not known (${p.why})`
@@ -1979,6 +1983,9 @@ function assessDelegation(input: {
   const nameReasons = [...privateReasons, ...versionReasons, ...cappedReasons, ...withheldReasons, ...unclear.map(
     (p) =>
       `the task adds ${sayNewPackage(p)}, which dependency_check does not clear (${p.verdict === "unknown" ? "it could not be checked or is not on the public registry" : "see new_packages"}): confirm the name and the version before it is written`,
+  ), ...held.map(
+    (p) =>
+      `the task adds ${sayNewPackage(p)}: the release it installs is inside the release-age hold, so do not install it as the task writes it; write the settled release its new_packages entry names, where it names one, or wait until the hold ends`,
   )];
   // No fix at all: neither a confirmed fixed_version nor an advisory fix still NOT CHECKED (fixed_version_note).
   if (confirmed.some((v) => severe(v.severity) && !v.fixed_version && !(v as { fixed_version_note?: string }).fixed_version_note && !/^MAL-/i.test(String(v.id)))) {

@@ -262,6 +262,7 @@ export const SENTENCES: ReadonlyArray<readonly [string, SentenceRule]> = [
   ["${}: call dependency_check on each before adding it", "not-safe"],
   ["${} word${} in the task ${} not looked up (${}; see task_packages.not_read): ${} where a package stands; if one is a package after all, call dependency_check on it", "not-safe"],
   ["the task adds ${}, which dependency_check does not clear (${}): confirm the name and the version before it is written", "not-safe"],
+  ["the task adds ${}: the release it installs is inside the release-age hold, so do not install it as the task writes it; write the settled release its new_packages entry names, where it names one, or wait until the hold ends", "not-safe"],
   ["it could not be checked or is not on the public registry", "any"],
   ["A dependency this task touches has a high or critical vulnerability with no fixed release: replacing it or accepting the risk is a human call.", "human-real-vuln"],
   ["A high-urgency decision window relevant to this task is open.", "human"],
