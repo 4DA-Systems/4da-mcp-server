@@ -40,6 +40,11 @@ interface ClassifiedSignal {
   triggers: string[];
   confidence: number;
   discovered_ago: string;
+  /**
+   * Set on a live row vulnerability_scan lists apart and counts in no total: a maintenance notice, or an
+   * advisory on a package this host does not build. Such a row is in no `summary` count either.
+   */
+  listed_apart?: "maintenance_notice" | "not_built_here";
 }
 
 // ============================================================================
@@ -58,7 +63,10 @@ signal type, relevance score, and tech stack match.
 This project's own vulnerabilities come from its vulnerability scan, which
 the call starts and waits for when none has run in this session; \`scan\`
 says whether it completed, and when it did not, \`note\` starts NOT CHECKED
-(an empty list is then not a clean result).
+(an empty list is then not a clean result). A maintenance notice, and an
+advisory on a package this host does not build, is listed at low with
+\`listed_apart\` and is in no \`summary\` count, as vulnerability_scan counts
+them in no total; the \`listed_apart\` block of the answer counts them.
 
 since_hours, when you pass it, is never widened: \`note\` says when nothing in
 the feed matched in that window. The default 48 hours is widened to 168 and
@@ -476,7 +484,13 @@ export async function executeGetActionableSignals(
           // The title must agree with the priority: "MEDIUM: ... (glib@0.18.5)" at
           // priority low read as a medium issue on a Windows host that never builds glib.
           if (!maintenance) label = `NOT BUILT HERE (${presented})`;
+        } else if (!maintenance && presented !== "critical" && presented !== "high" && presented !== "medium" && presented !== "low") {
+          // An advisory with no grade is listed at medium (above): the title says so, as it does for the rows above.
+          label = "NOT GRADED (listed at medium)";
         }
+        // What the scan lists apart and counts nowhere is counted nowhere here (audit 2026-12-08, finding 9:
+        // summary.security_alert said 33 where the scan counted 23; the other 10 were 6 not built here and 4 notices).
+        const apart: ClassifiedSignal["listed_apart"] = vuln.platformActive === false ? "not_built_here" : maintenance ? "maintenance_notice" : undefined;
 
         if (params.priority_filter && priority !== params.priority_filter) continue;
 
@@ -493,6 +507,7 @@ export async function executeGetActionableSignals(
           triggers: ids,
           confidence: 1.0,
           discovered_ago: vuln.published ? `published ${vuln.published}` : "recently",
+          ...(apart ? { listed_apart: apart } : {}),
         });
       }
     }
@@ -508,9 +523,12 @@ export async function executeGetActionableSignals(
 
   // Summary counts by type
   const summary: Record<string, number> = {};
+  const apartCounts = { maintenance_notice: 0, not_built_here: 0 };
   for (const s of signals) {
-    summary[s.signal_type] = (summary[s.signal_type] || 0) + 1;
+    if (s.listed_apart) apartCounts[s.listed_apart]++;
+    else summary[s.signal_type] = (summary[s.signal_type] || 0) + 1;
   }
+  const apartTotal = apartCounts.maintenance_notice + apartCounts.not_built_here;
 
   // The scan's state first: a missing or partial scan is said before anything else.
   const window: FeedWindow = { requested_hours: requestedHours, used_hours: usedHours, widened: usedHours > sinceHours };
@@ -524,6 +542,15 @@ export async function executeGetActionableSignals(
     signals: signals.slice(0, limit),
     total: signals.length,
     summary,
+    // Rows in `signals` that are in no `summary` count, as vulnerability_scan counts them in no total.
+    ...(apartTotal > 0
+      ? {
+          listed_apart: {
+            ...apartCounts,
+            note: `${apartTotal} of the signals ${apartTotal === 1 ? "is" : "are"} listed apart and counted in no summary total, as vulnerability_scan lists them apart: ${apartCounts.not_built_here} on a package this host does not build, ${apartCounts.maintenance_notice} maintenance notice${apartCounts.maintenance_notice === 1 ? "" : "s"} (not a vulnerability).`,
+          },
+        }
+      : {}),
     scan: scanBlock,
     ...(windowNote ? { window } : {}),
     ...(notes.length > 0 ? { note: notes.join(" ") } : {}),
