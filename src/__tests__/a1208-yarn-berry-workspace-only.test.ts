@@ -47,7 +47,7 @@ describe("a Yarn Berry lockfile that holds only the project's own workspaces", (
     expect(r.summary ?? "").not.toMatch(/NOT CHECKED/);
     expect(r.total_vulnerable_packages).toBe(0);
     expect(r.coverage.unreadable_lockfiles).toBeUndefined();
-    expect(r.note).toBe("The lockfile was read and holds no dependency from a registry (a project with no dependencies, or only its own workspace packages), so there was nothing to check.");
+    expect(r.note).toBe("The lockfile holds no dependency from a registry (a project with no dependencies, or only its own workspace packages), so there was nothing to check; lockfiles_read counts the lockfiles that gave a dependency.");
   });
 
   it("with a registry package in it, that package is scanned as before", async () => {
