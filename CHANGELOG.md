@@ -21,6 +21,7 @@ The fixes below come from the 2026-12-08 adversarial audit of the published 6.7.
 
 - The plugin's and the Gemini extension's descriptions said "GitHub only if you opt in to release notes". That was true up to 6.6.0 and wrong in 6.7.0, where `upgrade_impact` reads the public GitHub repository a package's registry names by default, without credentials. They now say so, and name the switch that turns it off (`FOURDA_GITHUB_CHANGELOG=false`). The README, the 6.7.0 changelog and the server's own instructions already said it; the npm package of 6.7.0 does not hold either description. A test holds both descriptions to the server's default.
 - The weekly mutation check's surviving mutant (issue #140) mutated an order no input could reach: since 6.6.0 the list it changed was never used when a `wait` was among the signals. The verdict order is one list now, the mutant changes it, and two more mutants hold the two fixes above.
+- The weekly plan-execution and environment workflow opens or updates an issue when a scheduled run fails, as the nightly and the mutation check do. Its runs of 2026-11-30 and 2026-12-07 failed the plan-execution gate and no issue was opened: the workflow had no job that opens one.
 
 ## 6.7.0 — 2026-12-05
 
