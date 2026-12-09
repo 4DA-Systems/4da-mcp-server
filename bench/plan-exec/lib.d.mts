@@ -38,7 +38,7 @@ export function copyKey(ecosystem: string, name: string, version: string): strin
 export function fixKey(ecosystem: string, name: string): string;
 export function planJson(answer: unknown): Record<string, unknown>;
 export function overrideInstruction(row: { reasons?: string[] }): { snippet: string; file: string; then: string | null } | null;
-export function extractSteps(plan: unknown): { source: "run_order" | "row_commands" | "legacy_rows"; note: string | null; steps: Step[]; rows: PlanRow[] };
+export function extractSteps(plan: unknown): { source: "run_order" | "row_commands" | "legacy_rows"; attribution?: "in_run_order" | "package_name"; note: string | null; steps: Step[]; rows: PlanRow[] };
 export function mergeOverride(pkg: Record<string, unknown>, snippet: string): Record<string, unknown>;
 export function findLockfiles(root: string): string[];
 export function yarnFlavorOf(lockText: string): "classic" | "berry";
@@ -78,9 +78,11 @@ export interface ProjectResult {
   /** Dependencies the scans never looked up because a lockfile takes them from a private index. */
   private_dependencies?: number;
   order_source?: string;
+  /** How a step's rows were found: the plan's own in_run_order marks, or every row of a package it names. */
+  attribution?: string;
   counts: Record<"steps" | "steps_run" | "steps_failed" | "steps_refused" | "steps_without_effect" | "steps_lowering" | "steps_lowering_earlier", number>;
   advisories: { before: number; after: number };
   prediction: Record<"vulnerable_copies_before" | "predicted_remaining" | "remaining" | "vulnerable_copies_after", number> & { planned_but_remained?: string[]; new_vulnerable_copies?: number };
 }
-export function totals(projects: ProjectResult[]): Record<string, unknown> & { net_cleared_ratio: number | null; order_sources: Record<string, number> };
+export function totals(projects: ProjectResult[]): Record<string, unknown> & { net_cleared_ratio: number | null; order_sources: Record<string, number>; attributions: Record<string, number> };
 export function gateFindings(t: ReturnType<typeof totals>, thresholds: Record<string, unknown>, projects?: ProjectResult[]): string[];

@@ -94,6 +94,23 @@ raises the go directive has the go command download that toolchain), uv, and the
 The gate requires `run_order` (`require_order_source`), so a plan without one fails it whatever
 else it scores; baseline mode exists so the same harness measures 6.4.0.
 
+## Which copies a step is held to (`attribution`)
+
+A `run_order` step's `fixes` names packages, not copies, and a project can hold two copies of one
+package with different fates (http-server: lodash 4.17.21, which `npm update lodash` moves, beside
+lodash 4.17.19 bundled inside tap, which the plan says waits on tap).
+
+| `attribution` | When | A step is held to |
+|---|---|---|
+| `in_run_order` | the rows say `in_run_order` (6.7.1) | the rows of its packages the plan itself counts as fixed (`in_run_order: true`); of those, a row with `bundledCopies` says a copy of that version stays, so that version is predicted to remain |
+| `package_name` | older plans | every row of its packages, whatever the row says |
+
+Under `package_name` a copy the plan left out in so many words is counted as a promise broken:
+on the 2026-12-07 run of 6.7.0, 55 of the 103 "planned but remained" copies sat on rows with no
+command of their own. The two counts are not comparable, and the thresholds are measured with
+`in_run_order`; `require_attribution` fails a run whose plans do not say (a published version
+older than 6.7.1 run for comparison fails on that line, by design).
+
 ## The gate (`thresholds.json`)
 
 A scan whose only gap is private dependencies counts as complete (`scanComplete` in `lib.mjs`):

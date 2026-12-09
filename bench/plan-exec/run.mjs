@@ -284,6 +284,7 @@ async function runProject(entry) {
     save("plan", plan);
     const extracted = extractSteps(plan);
     result.order_source = extracted.source;
+    if (extracted.attribution) result.attribution = extracted.attribution;
     result.order_note = extracted.note;
     result.plan_rows = extracted.rows.length;
     const initialCopies = copyInventory(copy);
@@ -353,7 +354,7 @@ const reason = (out) => {
 function summaryMarkdown(results, t, findings, thresholds) {
   const lines = [];
   lines.push(`# Plan execution: ${path.basename(server)} (${results.find((r) => r.server_version)?.server_version ?? "version unknown"})`, "");
-  lines.push(`Server: \`${server}\``, `Order source(s): ${Object.entries(t.order_sources).map(([s, n]) => `${s} ${n}`).join(", ") || "none"}`, "");
+  lines.push(`Server: \`${server}\``, `Order source(s): ${Object.entries(t.order_sources).map(([s, n]) => `${s} ${n}`).join(", ") || "none"}`, `Copies counted as planned by: ${Object.entries(t.attributions ?? {}).map(([s, n]) => `${s} ${n}`).join(", ") || "none"} (in_run_order: the rows the plan itself counts as fixed; package_name: every row of a package a step names, for a plan that does not say)`, "");
   lines.push("| project | pm | order | steps | run | failed | refused | no effect | lowered | advisories before -> after | copies predicted left / left / new |", "|---|---|---|---|---|---|---|---|---|---|---|");
   for (const r of results) {
     if (r.error) {

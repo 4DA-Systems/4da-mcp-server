@@ -195,6 +195,14 @@ const asAction = (c) => {
  *   vulnerable rows only, in row order. A baseline mode: its order is the rows' order, which
  *   is what an agent following 6.4.0 row by row would run.
  * Every step carries `fixes` (`ecosystem:package` keys) and the rows it serves.
+ *
+ * Which rows a run_order step serves (`attribution`): a step's `fixes` names packages, not copies.
+ * - `in_run_order`: the plan says on each row whether its script counts it as fixed (6.7.1 on), and
+ *   a step serves the rows of its packages that say so. A copy the plan said would stay (bundled
+ *   inside another package, held, a hand edit) is then predicted to remain, as the plan predicted.
+ * - `package_name`: an older plan does not say, so a step serves every row of its packages. That
+ *   counts a copy the plan left out as one it promised (http-server: lodash 4.17.19 inside tap,
+ *   beside the 4.17.21 that `npm update lodash` moves), so the two counts are not comparable.
  */
 export function extractSteps(plan) {
   const rows = Array.isArray(plan?.recommendations) ? plan.recommendations : [];
@@ -205,14 +213,16 @@ export function extractSteps(plan) {
     rowsByFix.get(k).push(r);
   }
   if (Array.isArray(plan?.run_order)) {
+    const says = rows.some((r) => typeof r.in_run_order === "boolean");
+    const served = (f) => (rowsByFix.get(f) ?? []).filter((r) => !says || r.in_run_order === true);
     const steps = plan.run_order.map((s, i) => {
       const fixes = (Array.isArray(s.fixes) ? s.fixes : []).map((f) => {
         const at = String(f).indexOf(":");
         return at > 0 ? fixKey(f.slice(0, at), f.slice(at + 1)) : String(f);
       });
-      return { n: s.n ?? i + 1, fixes, rows: fixes.flatMap((f) => rowsByFix.get(f) ?? []), actions: [asAction(s)] };
+      return { n: s.n ?? i + 1, fixes, rows: fixes.flatMap(served), actions: [asAction(s)] };
     });
-    return { source: "run_order", note: plan.run_order_note ?? null, steps, rows };
+    return { source: "run_order", attribution: says ? "in_run_order" : "package_name", note: plan.run_order_note ?? null, steps, rows };
   }
   if (rows.some((r) => Array.isArray(r.commands))) {
     const steps = rows
@@ -637,8 +647,11 @@ export function advisoryDelta(beforeRows, afterRows) {
  * other vulnerable copy is predicted to remain.
  */
 export function predictionCheck({ beforeRows, afterRows, steps }) {
+  // A row with bundledCopies is a refresh of the copies installed on their own, and says a copy of that very
+  // version stays inside the package that bundles it: the version is predicted to remain.
+  const staysBundled = (r) => Array.isArray(r.bundledCopies) && r.bundledCopies.length > 0;
   const planned = new Set();
-  for (const s of steps) if (s.actions.length > 0) for (const r of s.rows) planned.add(copyKey(r.ecosystem, r.package, r.currentVersion));
+  for (const s of steps) if (s.actions.length > 0) for (const r of s.rows) if (!staysBundled(r)) planned.add(copyKey(r.ecosystem, r.package, r.currentVersion));
   const before = vulnerableCopies(beforeRows);
   const after = vulnerableCopies(afterRows);
   const predictedRemaining = [...before].filter((k) => !planned.has(k));
@@ -663,7 +676,7 @@ export function predictionCheck({ beforeRows, afterRows, steps }) {
   // The target each planned copy's row named: only a copy that landed BELOW it fell short (a copy
   // that reached the target and still carries an advisory no release fixes did what was planned).
   const targets = new Map();
-  for (const s of steps) if (s.actions.length > 0) for (const r of s.rows) if (r.targetVersion) targets.set(copyKey(r.ecosystem, r.package, r.currentVersion), r.targetVersion);
+  for (const s of steps) if (s.actions.length > 0) for (const r of s.rows) if (r.targetVersion && !staysBundled(r)) targets.set(copyKey(r.ecosystem, r.package, r.currentVersion), r.targetVersion);
   const shortOf = new Set();
   const fellShort = [];
   for (const k of before) {
@@ -714,13 +727,14 @@ export function scanComplete(scan) {
 
 /** Totals over per-project results (run.mjs writes one per project). */
 export function totals(projects) {
-  const t = { projects: projects.length, errored: 0, steps: 0, steps_run: 0, steps_failed: 0, steps_refused: 0, steps_without_effect: 0, steps_lowering: 0, steps_lowering_earlier: 0, advisories_before: 0, advisories_after: 0, vulnerable_copies_before: 0, predicted_remaining: 0, remaining: 0, vulnerable_copies_after: 0, planned_but_remained: 0, new_vulnerable_copies: 0, order_sources: {} };
+  const t = { projects: projects.length, errored: 0, steps: 0, steps_run: 0, steps_failed: 0, steps_refused: 0, steps_without_effect: 0, steps_lowering: 0, steps_lowering_earlier: 0, advisories_before: 0, advisories_after: 0, vulnerable_copies_before: 0, predicted_remaining: 0, remaining: 0, vulnerable_copies_after: 0, planned_but_remained: 0, new_vulnerable_copies: 0, order_sources: {}, attributions: {} };
   for (const p of projects) {
     if (p.error) {
       t.errored++;
       continue;
     }
     t.order_sources[p.order_source] = (t.order_sources[p.order_source] ?? 0) + 1;
+    if (p.attribution) t.attributions[p.attribution] = (t.attributions[p.attribution] ?? 0) + 1;
     for (const k of ["steps", "steps_run", "steps_failed", "steps_refused", "steps_without_effect", "steps_lowering", "steps_lowering_earlier"]) t[k] += p.counts[k];
     t.advisories_before += p.advisories.before;
     t.advisories_after += p.advisories.after;
@@ -752,6 +766,12 @@ export function gateFindings(t, thresholds, projects = []) {
   if (thresholds.require_order_source) {
     const other = Object.entries(t.order_sources).filter(([s]) => s !== thresholds.require_order_source);
     if (other.length > 0) f.push(`plans without ${thresholds.require_order_source}: ${other.map(([s, n]) => `${n} from ${s}`).join(", ")}`);
+  }
+  // The copy counts are held against what the plan itself counts as fixed; a plan that does not say is
+  // counted by package name, which the thresholds were not measured with (extractSteps).
+  if (thresholds.require_attribution) {
+    const other = projects.filter((p) => !p.error && p.attribution !== thresholds.require_attribution);
+    if (other.length > 0) f.push(`plans that do not say which rows run_order counts as fixed (${thresholds.require_attribution}): ${other.map((p) => p.id).join(", ")}`);
   }
   // Groups (`groups.<name>`: `ids` and the corpus-wide keys): a set of projects held to numbers of its
   // own, so the projects an earlier release was gated on keep that gate when the corpus grows.

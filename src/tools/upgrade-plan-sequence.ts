@@ -158,6 +158,8 @@ export interface SequencedRow extends CommandRow {
     refreshCommands?: CommandField[];
   }>;
   commands: PlanCommand[];
+  /** Whether run_order counts this row as fixed by its steps (sequencePlan writes it on every row). */
+  in_run_order?: boolean;
 }
 
 /**
@@ -350,6 +352,12 @@ export interface RunOrder {
   run_order_note: string;
   /** Rows left out because a command of theirs breaks a peer range, with why (the planner says it on the row). */
   peerBlocked: Map<SequencedRow, string>;
+  /**
+   * The rows the script counts as fixed: a fix this host runs by command, not left out for a peer range or a
+   * re-lock, no step of it withheld, and a step of the script names its package. `fixes` on a step names
+   * packages, so two copies of one package (one refreshed, one bundled and waiting) are told apart only here.
+   */
+  counted: SequencedRow[];
 }
 
 /** The actions whose commands are the whole fix on this host (the ones the summary counts as fixed). */
@@ -436,7 +444,9 @@ export function buildRunOrder(opts: RunOrderOptions): RunOrder {
       return { n: i + 1, dir: n.dir, run: n.run, ...(crossings.length > 0 ? { crosses_major: crossings, review: majorReview(crossings) } : {}), fixes };
     });
   const note = runOrderNote(opts, runnable, peerBlocked, steps, graph.notes, relockHeld);
-  return { run_order: steps, run_order_note: note, peerBlocked };
+  const stepped = new Set(steps.flatMap((s) => s.fixes));
+  const counted = runnable.filter((r) => !peerBlocked.has(r) && (opts.withheldSteps?.(r) ?? 0) === 0 && stepped.has(keyOf(r)));
+  return { run_order: steps, run_order_note: note, peerBlocked, counted };
 }
 
 /** One package a step moves across a major version. */
@@ -1175,6 +1185,10 @@ export async function sequencePlan(rows: SequencedRow[], ctx: SequenceContext): 
   const jsLockfileOf = peers ? (dir: string) => peers.lockfileFor(path.resolve(peers.root, dir)) ?? npmLockfileOf(path.resolve(peers.root, dir), peers.root) : undefined;
   const result = buildRunOrder({ rows, totalRows: ctx.totalRows, heldUnclean: ctx.heldUnclean, goRequires, goJoint, ...(py ?? {}), peerConflict: peers ? peerConflictReader(peers) : undefined, declaredOperator: ctx.declaredOperator, withheldSteps: ctx.withheldSteps, cargoDependsOn: ctx.cargoDependsOn, extraSteps: ctx.extraSteps, settleCargo: ctx.settleCargo, jsLockfileOf, incomplete: ctx.incomplete });
   for (const [row, why] of result.peerBlocked) if (!row.reasons.includes(why)) row.reasons.push(why);
+  // Said on every row, so a pass that no longer counts a row takes the mark back (the planner sequences twice
+  // when a row is judged again).
+  const counted = new Set(result.counted);
+  for (const row of rows) row.in_run_order = counted.has(row);
   return { run_order: result.run_order, run_order_note: result.run_order_note };
 }
 
