@@ -39,17 +39,17 @@ describe("the gate on contradicted claims", () => {
     expect(totals([old])).toMatchObject({ planned_but_remained: 0, new_vulnerable_copies: 0 });
   });
 
-  it("thresholds.json holds both limits, at what the 6.5.0 code measured over the 15 projects", () => {
+  it("thresholds.json holds both limits for the 15 original projects, counted by in_run_order", () => {
     const thresholds = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "..", "bench", "plan-exec", "thresholds.json"), "utf8"));
-    // Since the corpus grew to 23 (2026-11-26) the 15 are held as a group, at the same numbers: 0.77,
-    // one lowering, 0 failed, and 24 + 26 = 50 copies, recounted as 28 / 22 (a copy that lands below
-    // its row's target is planned but remained, not new), with the sum held at 50 on its own.
+    // Re-based on 2026-12-09 (runs 48215012045, 48215017144, 48217454385). Until then the group was held at
+    // 0.77 and 28 / 22 copies (50 together), counted by package name. Counted by the rows the plan itself
+    // marks in_run_order, the measured 4 / 7 are held at 5 / 9, with the sum held at 13 on its own. The
+    // ratio floor went down with the advisory data: published 6.6.0 measured 0.725 on the group that day.
     const original = thresholds.groups.original;
     expect(original.ids).toHaveLength(15);
-    expect(original).toMatchObject({ min_net_cleared_ratio: 0.77, max_planned_but_remained: 28, max_new_vulnerable_copies: 22, max_planned_and_new_copies: 50, max_lowering_steps: 1, max_failed_steps: 0 });
-    expect(original.recount).toMatch(/is a recount, not a loosening/);
-    expect(original.recount).toMatch(/http-server @babel\/traverse .*uptime-kuma minimatch .*h3 minimatch/);
-    expect(thresholds).toMatchObject({ max_failed_steps: 0 });
+    expect(original).toMatchObject({ min_net_cleared_ratio: 0.68, max_planned_but_remained: 5, max_new_vulnerable_copies: 9, max_planned_and_new_copies: 13, max_lowering_steps: 1, max_failed_steps: 0 });
+    expect(original.recount).toMatch(/48217454385.*counted by in_run_order/);
+    expect(thresholds).toMatchObject({ max_failed_steps: 0, require_attribution: "in_run_order", max_planned_but_remained: 13, max_new_vulnerable_copies: 22 });
     expect(thresholds.about).toMatch(/never raise them to pass/);
   });
 });
