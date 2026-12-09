@@ -12,8 +12,11 @@
  * open-webui 0.5.0 the same command kept h11 0.14.0 and stopped httpcore at 1.0.8, the newest
  * release that still accepts it, and the h11 row was counted as fixed. Which of the two uv settles
  * first is its resolver's business, so where the release the refresh is meant to reach requires
- * something the lock holds lower, the command names that release: `uv lock --upgrade-package
- * httpcore==1.0.9` moved both on open-webui.
+ * something the lock holds lower, the command names the copy's own fixed release, and uv moves the
+ * parent to admit it: on crewAI 0.86.0 `uv lock --upgrade-package h11==0.16.0` moved httpcore
+ * 1.0.6 to 1.0.9, and `starlette==1.3.1` moved fastapi (uv 0.6.8, 2026-12-09). Naming the
+ * parent's release instead (`fastapi==0.162.5`) made uv split that lock into two resolutions and
+ * keep old vulnerable copies in one (plan-exec run 48227603429).
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -58,10 +61,10 @@ describe("a blocking parent the project does not declare (uv.lock)", () => {
     const { result, step } = await h.plan();
     const row = step("h11");
     expect(row).toMatchObject({ scope: "transitive", action: "lockfile_refresh", targetVersion: "0.16.0" });
-    expect(row.refreshCommands).toEqual([{ dir: ".", command: "uv lock --upgrade-package httpcore==1.0.9" }]);
+    expect(row.refreshCommands).toEqual([{ dir: ".", command: "uv lock --upgrade-package h11==0.16.0" }]);
     const why = reasonsOf(row);
-    expect(why).toContain('httpcore 1.0.9 requires h11 ">=0.16", which excludes the locked h11 0.14.0, and uv keeps a locked version, so the refresh names httpcore 1.0.9 itself');
-    expect(why).toContain("`uv lock --upgrade-package httpcore==1.0.9` in .");
+    expect(why).toContain('httpcore 1.0.9 requires h11 ">=0.16", which excludes the locked h11 0.14.0, and uv keeps a locked version, so the command names h11 0.16.0 itself and uv moves httpcore to admit it');
+    expect(why).toContain("`uv lock --upgrade-package h11==0.16.0` in .");
     expect(why).toMatch(/httpcore 1\.0\.5 requires h11 "<0\.15,>=0\.13", which excludes h11 0\.16\.0/);
     expect(why).toMatch(/httpx 0\.27\.2 requires httpcore "==1\.\*"/);
     expect(why).toMatch(/httpcore 1\.0\.9/);

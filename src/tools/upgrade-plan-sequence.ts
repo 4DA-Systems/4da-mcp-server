@@ -532,7 +532,8 @@ function namedCrossings(step: { dir: string; run: string; fixes: string[] }, row
     return out;
   }
   if (tool === "uv") {
-    for (const m of step.run.matchAll(/--upgrade-package ([A-Za-z0-9._-]+)==(\S+)/g)) for (const from of installedOf(m[1], "PyPI")) add(m[1], from, m[2]);
+    // `name==v`, or `"name>=v"` for a pin another moved release requires higher (it lands on v or later).
+    for (const m of step.run.matchAll(/--upgrade-package "?([A-Za-z0-9._-]+)(?:==|>=)([^\s"]+)"?/g)) for (const from of installedOf(m[1], "PyPI")) add(m[1], from, m[2]);
     return out;
   }
   const override = /^npm pkg set "(?:overrides|resolutions|pnpm\.overrides)\.(?:[^"=]+\.)?((?:@[^/".=]+\/)?[^".=]+)=([^"]+)"$/.exec(step.run);
@@ -810,7 +811,17 @@ function buildGraph(rows: SequencedRow[], opts: RunOrderOptions, groups: string[
         return node(key, c.dir, PHASE.uvlock, "uv lock", () => {
           const joint = opts.pyJoint?.(c.dir, "uv lock");
           if (joint?.incomplete) notes.push(`what the pins of ${dirWords(c.dir)}'s uv lock require of each other and of the locked packages was not read in full (${joint.unread.join("; ")}): if uv reports no solution, the package it names holds a pin`);
-          return `uv lock ${[...ups].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([pkg, v]) => `--upgrade-package ${v === null || joint?.raised.has(normalizePythonName(pkg)) ? pkg : `${pkg}==${v}`}`).join(" ")}`;
+          // A pin a moved release requires higher is named with the version it must at least reach: named bare, uv
+          // keeps it inside its locked parent's range (crewAI 0.86.0: starlette went to 0.41.3 for a 1.3.1 pin).
+          const arg = (pkg: string, v: string | null) => {
+            const up = v === null ? undefined : joint?.raised.get(normalizePythonName(pkg));
+            if (v === null) return pkg;
+            if (!up) return `${pkg}==${v}`;
+            const to = compareVersions(up.to, v, "PyPI") > 0 ? up.to : v;
+            notes.push(`${pkg} is named at ${to} or later in ${dirWords(c.dir)}'s uv lock, above its target ${v}: ${up.why}`);
+            return `"${pkg}>=${to}"`;
+          };
+          return `uv lock ${[...ups].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([pkg, v]) => `--upgrade-package ${arg(pkg, v)}`).join(" ")}`;
         });
       }
       case "reinstall":

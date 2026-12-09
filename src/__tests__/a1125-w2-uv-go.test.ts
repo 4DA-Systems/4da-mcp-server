@@ -34,6 +34,25 @@ const uvRow = (pkg: string, run: string): SequencedRow => ({
   commands: [{ dir: ".", run }],
 });
 
+describe("a uv pin another moved release requires higher", () => {
+  // crewAI 0.86.0, 2026-12-09: the step named `--upgrade-package starlette` for the starlette 1.3.1 pin, because
+  // a release the joint check moves requires starlette higher. Nothing in the command told uv so: starlette went
+  // to 0.41.3, inside its locked parent's range. `"starlette>=1.3.1"` moved it, and fastapi with it (uv 0.6.8).
+  it("is named with the version it must at least reach, never bare", () => {
+    const rows = [uvRow("starlette", "uv lock --upgrade-package starlette==1.3.1"), uvRow("certifi", "uv lock --upgrade-package certifi")];
+    const joint = { free: new Map(), held: new Map(), raised: new Map([["starlette", { to: "1.6.0", why: "fastapi 0.170.0 (its newest release) requires starlette>=1.6.0" }]]), incomplete: false, unread: [] };
+    const order = buildRunOrder({ rows, totalRows: rows.length, heldUnclean: () => false, pyJoint: () => joint });
+    expect(order.run_order[0].run).toBe('uv lock --upgrade-package certifi --upgrade-package "starlette>=1.6.0"');
+    expect(order.run_order_note).toContain("starlette is named at 1.6.0 or later in the project root's uv lock, above its target 1.3.1: fastapi 0.170.0 (its newest release) requires starlette>=1.6.0");
+  });
+
+  it("control: with nothing raised the pin is exact", () => {
+    const rows = [uvRow("starlette", "uv lock --upgrade-package starlette==1.3.1"), uvRow("certifi", "uv lock --upgrade-package certifi")];
+    const order = buildRunOrder({ rows, totalRows: rows.length, heldUnclean: () => false, pyJoint: () => ({ free: new Map(), held: new Map(), raised: new Map(), incomplete: false, unread: [] }) });
+    expect(order.run_order[0].run).toBe("uv lock --upgrade-package certifi --upgrade-package starlette==1.3.1");
+  });
+});
+
 describe("every uv upgrade of one lockfile runs as one uv lock", () => {
   it("pins and plain upgrades merge, sorted; of two pins the higher stays; the note says what to do when it fails", () => {
     const rows = [
