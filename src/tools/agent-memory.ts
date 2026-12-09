@@ -193,6 +193,29 @@ function parseStringList(json: string | null): string[] {
 // Execute
 // ============================================================================
 
+const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?)?(Z|[+-]\d{2}:?\d{2})?$/;
+
+/**
+ * An `expires_at` as the recall filter compares it: SQLite's own text form in UTC ("YYYY-MM-DD HH:MM:SS"),
+ * or null when the value is no ISO 8601 date. The filter is a text comparison with `datetime('now')`: a value
+ * stored as given that is no date sorts after every date (returned forever), and an ISO value with a `T` sorts
+ * after the same day's SQLite time (returned until the date changes). A time with no zone is read as UTC.
+ */
+export function sqliteExpiry(value: string): string | null {
+  const m = ISO_DATE.exec(value.trim());
+  if (!m) return null;
+  const [, y, mo, d, h = "00", mi = "00", sec = "00", zone] = m;
+  // A zone needs a time: "2031-01-31Z" is no date this reads.
+  if (zone && m[4] === undefined) return null;
+  const offset = !zone || zone === "Z" ? "Z" : zone.includes(":") ? zone : `${zone.slice(0, 3)}:${zone.slice(3)}`;
+  const ms = Date.parse(`${y}-${mo}-${d}T${h}:${mi}:${sec}${offset}`);
+  if (Number.isNaN(ms)) return null;
+  // A day the month does not have (02-31) is no date, whatever the engine makes of it.
+  const local = new Date(Date.UTC(Number(y), Number(mo) - 1, Number(d)));
+  if (local.getUTCMonth() !== Number(mo) - 1 || local.getUTCDate() !== Number(d)) return null;
+  return new Date(ms).toISOString().slice(0, 19).replace("T", " ");
+}
+
 export function executeAgentMemory(
   db: FourDADatabase,
   params: AgentMemoryParams,
@@ -214,6 +237,12 @@ export function executeAgentMemory(
         return {
           error: `Content too large: ${contentBytes} bytes exceeds ${MAX_CONTENT_BYTES} byte limit (10KB)`,
         };
+      }
+
+      // --- Expiry: a date the recall filter can compare, or nothing is stored (audit 2026-12-08, finding 27) ---
+      const expiresAt = params.expires_at ? sqliteExpiry(params.expires_at) : null;
+      if (params.expires_at && expiresAt === null) {
+        return { error: 'expires_at is not a date this tool reads: give an ISO 8601 date or datetime, such as "2027-01-31" or "2027-01-31T12:00:00Z". Nothing was stored.' };
       }
 
       // --- Storage quota: max 1000 entries per agent ---
@@ -261,7 +290,7 @@ export function executeAgentMemory(
             params.subject,
             params.content,
             JSON.stringify(params.context_tags || []),
-            params.expires_at || null,
+            expiresAt,
           ),
         );
 
