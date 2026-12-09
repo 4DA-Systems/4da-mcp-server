@@ -6,7 +6,14 @@
  * full-stack-fastapi-template's backend (uv): httpcore 1.0.5 requires h11 "<0.15,>=0.13", so no
  * refresh of h11 reaches 0.16.0 (CVE-2025-43859, critical). httpcore 1.0.9 requires h11 ">=0.16",
  * and httpx 0.27.2, which brings httpcore in, requires "httpcore==1.*", which admits 1.0.9:
- * `uv lock --upgrade-package httpcore` moves both (uv printed "Updated h11 v0.14.0 -> v0.16.0").
+ * `uv lock --upgrade-package httpcore` moved both there (uv printed "Updated h11 v0.14.0 -> v0.16.0").
+ *
+ * It does not always (audit 2026-12-08, finding 6): uv keeps every locked version it can. On
+ * open-webui 0.5.0 the same command kept h11 0.14.0 and stopped httpcore at 1.0.8, the newest
+ * release that still accepts it, and the h11 row was counted as fixed. Which of the two uv settles
+ * first is its resolver's business, so where the release the refresh is meant to reach requires
+ * something the lock holds lower, the command names that release: `uv lock --upgrade-package
+ * httpcore==1.0.9` moved both on open-webui.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -51,13 +58,25 @@ describe("a blocking parent the project does not declare (uv.lock)", () => {
     const { result, step } = await h.plan();
     const row = step("h11");
     expect(row).toMatchObject({ scope: "transitive", action: "lockfile_refresh", targetVersion: "0.16.0" });
-    expect(row.refreshCommands).toEqual([{ dir: ".", command: "uv lock --upgrade-package httpcore" }]);
+    expect(row.refreshCommands).toEqual([{ dir: ".", command: "uv lock --upgrade-package httpcore==1.0.9" }]);
     const why = reasonsOf(row);
+    expect(why).toContain('httpcore 1.0.9 requires h11 ">=0.16", which excludes the locked h11 0.14.0, and uv keeps a locked version, so the refresh names httpcore 1.0.9 itself');
+    expect(why).toContain("`uv lock --upgrade-package httpcore==1.0.9` in .");
     expect(why).toMatch(/httpcore 1\.0\.5 requires h11 "<0\.15,>=0\.13", which excludes h11 0\.16\.0/);
     expect(why).toMatch(/httpx 0\.27\.2 requires httpcore "==1\.\*"/);
     expect(why).toMatch(/httpcore 1\.0\.9/);
     expect(why).not.toMatch(/waiting on upstream|blocked upstream|has to move first/i);
     expect(result.waitingOnUpstream).toBe(0);
+  });
+
+  it("names no version where the lock holds nothing the parent's release requires lower", async () => {
+    fastapiBackend();
+    // httpcore 1.0.9 accepts the locked h11 too: nothing the lock holds is below what it requires.
+    h.PYPI.httpcore["1.0.9"].requiresDist = ["certifi", "h11>=0.13"];
+    const { step } = await h.plan();
+    const commands = [...(step("h11").refreshCommands ?? []), ...(step("h11").parentUpgrades ?? []).flatMap((u: { refreshCommands?: unknown[] }) => u.refreshCommands ?? [])].map((c: { command: string }) => c.command);
+    expect(commands).toContain("uv lock --upgrade-package httpcore");
+    expect(commands.join(" ")).not.toContain("httpcore==");
   });
 
   it("is not waiting on upstream when a parent release admits the fix but what requires the parent holds it back", async () => {
