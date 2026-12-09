@@ -20,7 +20,7 @@ beforeEach(() => {
 });
 afterEach(() => h.dispose());
 
-const health = async () => (await executeDependencyHealth(null, { project_path: h.dir }, await h.live())) as unknown as Record<string, any>;
+const health = async () => (await executeDependencyHealth(null, {}, await h.live())) as unknown as Record<string, any>;
 
 describe("dependency_health beside a manifest with no lockfile", () => {
   it("leads NOT CHECKED with the scan's sentence, and scores the checked part only", async () => {
