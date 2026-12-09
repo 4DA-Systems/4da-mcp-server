@@ -184,3 +184,37 @@ jobs:
           name: app-mode-results
           path: ${{ runner.temp }}/app-mode
           if-no-files-found: warn
+
+  # A scheduled failure opens or updates an issue, as the nightly and the weekly mutation check do.
+  # Without it the runs of 2026-11-30 and 2026-12-07 failed the plan-execution gate and nobody was
+  # told (audit 2026-12-08, finding 2).
+  report:
+    name: Report a weekly harness failure
+    needs: [plan-exec, env, app-mode]
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          PLAN_EXEC: ${{ needs.plan-exec.result }}
+          ENV_HARNESS: ${{ needs.env.result }}
+          APP_MODE: ${{ needs.app-mode.result }}
+        run: |
+          title="Weekly plan execution and environment harnesses failed"
+          existing=$(gh issue list -R "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number --jq '.[0].number')
+          body="The weekly run of the plan-execution and environment harnesses failed: $RUN_URL
+
+          plan-exec: $PLAN_EXEC
+          env: $ENV_HARNESS
+          app-mode: $APP_MODE
+
+          The run's summary and its artifacts (plan-exec-results, env-results, app-mode-results) say which gate or violation it was. A plan-exec gate below its floor is either a regression to fix or a threshold to re-baseline on purpose (bench/plan-exec/README.md); it is never left red."
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" -R "$GITHUB_REPOSITORY" --body "$body"
+          else
+            gh issue create -R "$GITHUB_REPOSITORY" --title "$title" --body "$body"
+          fi

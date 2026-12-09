@@ -190,6 +190,13 @@ interface UpgradeRecommendation {
   /** lockfile_refresh of the copies installed on their own: the copies other packages bundle, which wait on their owner (upgrade-planner-fixpaths.ts). */
   bundledCopies?: Array<{ owner: string; ownerVersion: string | null; action: "waiting_on_upstream" }>;
   /**
+   * Whether run_order counts this row as fixed: true when its steps, once run, are expected to move this
+   * installed copy to a release clear of the row's advisories (a copy named in bundledCopies stays). False for
+   * a row with nothing to run, a hand edit, a held step, or a command that is not the whole fix. A step's
+   * `fixes` names packages; this field says which copy of a package the step is for.
+   */
+  in_run_order?: boolean;
+  /**
    * upgrade_direct: the command that moves the declared dependency to
    * targetVersion where it is declared, per lockfile directory (npm install,
    * pnpm up, yarn upgrade / yarn up, cargo add with --dev for a

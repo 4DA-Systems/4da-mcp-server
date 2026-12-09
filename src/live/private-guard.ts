@@ -158,13 +158,13 @@ export function setNonRegistryNames(root: string, entries: Array<{ ecosystem: st
 
 /**
  * Why `name` is withheld because another scanned project (not `ownRoot`) takes it from a
- * non-registry source, or null. `declaresFromRegistry(eco, n)` exempts a name the project being asked
- * about declares as a registry dependency, with or without a lockfile.
+ * non-registry source, or null. `declaresFromRegistry(eco, n, why)` exempts a name the project being asked
+ * about declares as a registry dependency, with or without a lockfile (`why` is the other project's reason).
  */
 export function nonRegistryElsewhere(
   name: string,
   ownRoot: string | null,
-  declaresFromRegistry?: (ecosystem: string, name: string) => boolean,
+  declaresFromRegistry?: (ecosystem: string, name: string, why: string) => boolean,
 ): { ecosystem: string; why: string } | null {
   if (nonRegistryByProject.size === 0) return null;
   const forms = nameForms(name);
@@ -174,7 +174,7 @@ export function nonRegistryElsewhere(
       for (const form of forms) {
         const n = normName(eco, form);
         const hit = map.get(`${eco}\0${n}`);
-        if (hit && !declaresFromRegistry?.(eco, n)) return { ecosystem: eco, why: hit.why };
+        if (hit && !declaresFromRegistry?.(eco, n, hit.why)) return { ecosystem: eco, why: hit.why };
       }
     }
   }
@@ -531,6 +531,21 @@ function privateWhy(ecosystem: string | null, name: string): string | null {
   }
   // Found private anywhere in this process (a source may be gone, or not read the memory itself).
   return rememberedPrivate(name, own?.installsPublicly?.bind(own))?.why ?? null;
+}
+
+/**
+ * Why the request guard would refuse a request that names `name` in `ecosystem`, made now (for the
+ * project of the running request), or null. A scan asks this of every dependency before it builds a
+ * batch, so the filter and the guard cannot disagree: one refused name failed the whole batch.
+ */
+export function guardRefusalReason(ecosystem: string, name: string): string | null {
+  if (sources.size === 0 && byKey.size === 0 && remembered.size === 0 && !context.getStore()) return null;
+  return privateWhy(ecosystem, name);
+}
+
+/** How many projects have a list of non-registry names. */
+export function nonRegistryProjectCount(): number {
+  return nonRegistryByProject.size;
 }
 
 /** What can be a package name in free text: a scoped npm name, a module or repository path, a scope or plain name of three characters or more. */

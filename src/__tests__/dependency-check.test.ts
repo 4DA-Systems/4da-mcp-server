@@ -120,6 +120,14 @@ beforeEach(() => {
       // steady-lib requires tiny-dep "^2.0.0": a wide range is judged by the release it resolves to,
       // so the registry has to serve it (pre-publish round 10, W13).
       "tiny-dep": { name: "tiny-dep", "dist-tags": { latest: "2.1.0" }, time: { created: "2025-01-01T00:00:00.000Z", "2.1.0": "2025-06-01T00:00:00.000Z" }, versions: { "2.1.0": {} } },
+      // axios requires these by range; with one of them unreadable the check is incomplete and the verdict is
+      // unknown, never review (audit 2026-12-08, finding 4), so the registry serves all three.
+      ...Object.fromEntries(
+        ([["form-data", "4.0.5"], ["proxy-from-env", "2.1.0"], ["follow-redirects", "1.15.11"]] as const).map(([name, v]) => [
+          name,
+          { name, "dist-tags": { latest: v }, time: { created: "2024-01-01T00:00:00.000Z", [v]: "2025-06-01T00:00:00.000Z" }, versions: { [v]: {} } },
+        ]),
+      ),
     },
     cratesVersions: { "fixture-crate": fixture("crates-fixture-crate-versions.json") },
     sparse: {
@@ -247,6 +255,27 @@ describe("dependency_check verdicts (fixtures)", () => {
     const out = await check([{ ecosystem: "npm", package: "no-such-pkg-xyz", to: "1.0.0" }]);
     expect(out.results[0].verdict).toBe("unknown");
     expect(out.results[0].reason).toMatch(/hallucinated/);
+  });
+
+  it("a dependency range the registry cannot answer makes the same check unknown, not review (audit 2026-12-08, finding 4)", async () => {
+    delete router.npm["form-data"];
+    const out = await check([{ ecosystem: "npm", package: "axios", from: "1.14.0", to: "1.14.1" }]);
+    const r = out.results[0];
+    expect(r.verdict).toBe("unknown");
+    expect(signal(r, "advisories")!.effect).toBe("unknown");
+    // The review findings are still told.
+    expect(r.reason).toContain("publish_trust");
+    expect(r.reason).toContain("plain-crypto-js");
+  });
+
+  it("one incomplete item beside a clean one: the summary leads with NOT CHECKED for that one item", async () => {
+    delete router.npm["form-data"];
+    const out = await check([
+      { ecosystem: "npm", package: "axios", from: "1.14.0", to: "1.14.1" },
+      { ecosystem: "npm", package: "tiny-dep", to: "2.1.0" },
+    ]);
+    expect(out.results.map((r: { verdict: string }) => r.verdict)).toEqual(["unknown", "proceed"]);
+    expect(out.summary).toMatch(/^NOT CHECKED: the advisory check is incomplete for 1 of 2 items \(each reason says why\): its advisories were not checked, so it is not a clean result\. Call dependency_check again for it\. /);
   });
 
   it("a new dependency is compared against the previous release on its line", async () => {
@@ -437,14 +466,16 @@ describe("a breaking version range is review, not proceed", () => {
 // Audit 6.2.5 D-10: crossenv `latest` (the malware 1.0.1) read `review` with "major" as the only
 // reason while its advisory lookup had failed; the stronger verdict hid what was not checked.
 describe("decide: a stronger verdict never hides an unchecked signal", () => {
-  it("review for a major move still says the advisories were not checked", async () => {
+  it("a major move with a failed advisory lookup is unknown, and still names the major move", async () => {
     const { decide } = await import("../tools/dependency-check-signals.js");
     const out = decide([
       { id: "major", effect: "review", evidence: "crosses a major (0.0.2 -> 1.0.1)" },
       { id: "advisories", effect: "unknown", evidence: "lookup failed or was rate limited" },
     ] as never);
-    expect(out.verdict).toBe("review");
-    expect(out.reason).toMatch(/NOT CHECKED: advisories: lookup failed/);
+    // Since 6.7.1 the failed lookup is the verdict itself (audit 2026-12-08, finding 4); the major move stays in the reason.
+    expect(out.verdict).toBe("unknown");
+    expect(out.reason).toMatch(/advisories: lookup failed/);
+    expect(out.reason).toMatch(/crosses a major/);
   });
 });
 

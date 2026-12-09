@@ -583,6 +583,52 @@ describe("get_actionable_signals — one signal per vulnerability", () => {
     expect(row!.title.startsWith("NOT BUILT HERE (critical):")).toBe(true);
   });
 
+  // Audit 2026-12-08, finding 9: the answer counted 33 security_alert signals where the scan counted 23
+  // advisories; the other 10 were rows the scan lists apart (6 not built on the host, 4 maintenance notices).
+  it("counts what the scan counts: rows the scan lists apart are marked and are in no summary total", async () => {
+    const live = {
+      getVulnerabilities: () => scanOf([
+        entry({ package: "jsonwebtoken", vulnId: "GHSA-counted-1", aliases: [], severity: "high" }),
+        entry({ package: "nix", vulnId: "GHSA-inactive", aliases: [], severity: "critical", platformActive: false, target: "cfg(unix)", fixedVersion: "0.30.0" }),
+        entry({ package: "glib", vulnId: "GHSA-inactive-2", aliases: [], severity: "medium", platformActive: false, target: "cfg(unix)", fixedVersion: "0.20.0" }),
+        entry({ package: "paste", vulnId: "RUSTSEC-2024-0436", aliases: [], severity: "unknown", summary: "paste - no longer maintained", fixedVersion: null }),
+      ]),
+    };
+    const out = await executeGetActionableSignals(db, { limit: 50 }, live);
+    const liveRows = out.signals.filter((s) => s.source_type === "osv_live");
+    expect(liveRows).toHaveLength(4);
+    expect(out.summary).toEqual({ security_alert: 1 });
+    expect(liveRows.map((s) => [s.title.match(/\(([^()@]+)@/)![1], s.listed_apart ?? null]).sort()).toEqual([
+      ["glib", "not_built_here"],
+      ["jsonwebtoken", null],
+      ["nix", "not_built_here"],
+      ["paste", "maintenance_notice"],
+    ]);
+    expect((out as { listed_apart?: unknown }).listed_apart).toEqual({
+      maintenance_notice: 1,
+      not_built_here: 2,
+      note: "3 of the signals are listed apart and counted in no summary total, as vulnerability_scan lists them apart: 2 on a package this host does not build, 1 maintenance notice (not a vulnerability).",
+    });
+    // Every row is still listed.
+    expect(out.total).toBe(4);
+  });
+
+  it("with nothing listed apart the answer has no listed_apart block, and the count is the rows", async () => {
+    const live = { getVulnerabilities: () => scanOf([ghsa, entry({ package: "other", vulnId: "GHSA-counted-2", aliases: [] })]) };
+    const out = await executeGetActionableSignals(db, { limit: 50 }, live);
+    expect(out.summary).toEqual({ security_alert: 2 });
+    expect("listed_apart" in out).toBe(false);
+    expect(out.signals.every((s) => !("listed_apart" in s))).toBe(true);
+  });
+
+  it("an advisory with no grade is listed at medium and its title says so", async () => {
+    const live = { getVulnerabilities: () => scanOf([entry({ package: "nograde", vulnId: "GHSA-nograde", aliases: [], severity: "unknown", summary: "something is wrong" })]) };
+    const { signals } = await executeGetActionableSignals(db, { limit: 50 }, live);
+    const row = signals.find((s) => s.source_type === "osv_live")!;
+    expect(row.signal_priority).toBe("medium");
+    expect(row.title.startsWith("NOT GRADED (listed at medium): ")).toBe(true);
+  });
+
   it("maintenance notices drop to low with no fix to apply", async () => {
     const live = {
       getVulnerabilities: () => scanOf([

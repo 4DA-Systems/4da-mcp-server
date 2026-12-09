@@ -53,7 +53,7 @@ import {
 } from "./private-packages.js";
 import { declaredMirror } from "./private-configs.js";
 import { PrivateAwareFixPathSources } from "./private-fix-sources.js";
-import { nameForms, NOT_REGISTRY_MARK, nonRegistryElsewhere, privateShortIndex, unreadFileElsewhere, registerPrivateNames, rememberedPrivate, rememberedPrivateCount, rememberPrivateName, setNonRegistryNames, shortKey, unregisterPrivateNames, withPrivateContext } from "./private-guard.js";
+import { guardRefusalReason, nameForms, NOT_REGISTRY_MARK, nonRegistryElsewhere, nonRegistryProjectCount, privateShortIndex, unreadFileElsewhere, registerPrivateNames, rememberedPrivate, rememberedPrivateCount, rememberPrivateName, setNonRegistryNames, shortKey, unregisterPrivateNames, withPrivateContext } from "./private-guard.js";
 import type {
   InstallDriftRecord,
   ResolutionProvenance,
@@ -574,12 +574,25 @@ export class LiveIntelligence {
    * dependency came back NOT CHECKED and the summary said "OSV.dev unreachable" (blind audit round 5, 2).
    */
   private takeOutRefused(): void {
-    if (this.privateRules.empty && this.privateDeps.length === 0 && rememberedPrivateCount() === 0) return;
+    // Nothing anywhere can make a name private: no rule, no private or non-registry entry in this
+    // project's files (a git dependency set aside as not checkable is one, and is in no privateDeps:
+    // audit 2026-12-08, finding 3), nothing remembered, nothing another project takes from elsewhere.
+    if (
+      this.privateRules.empty &&
+      this.privateDeps.length === 0 &&
+      rememberedPrivateCount() === 0 &&
+      nonRegistryProjectCount() === 0 &&
+      this.wideNames.size === 0 &&
+      this.groupResults.every((r) => this.lockPrivateOf(r).length === 0)
+    ) {
+      return;
+    }
     const refused = new Map<string, string>();
     const key = (d: { ecosystem: string; name: string }) => `${d.ecosystem}\0${d.name}`;
     for (const d of this.auditDeps) {
       if (refused.has(key(d))) continue;
-      const why = this.privateReason(d.ecosystem, d.name);
+      // This layer's own reading, then the guard's (the very question it asks of the request), so the two cannot disagree.
+      const why = this.privateReason(d.ecosystem, d.name) ?? guardRefusalReason(d.ecosystem, d.name);
       if (why) refused.set(key(d), why);
     }
     if (refused.size === 0) return;
@@ -698,10 +711,20 @@ export class LiveIntelligence {
     // `{npm, omega-internal-risk}` (private on PyPI) and `{PyPI, acme-crypto-core}` (a private
     // crate) reached OSV.dev and the registries (blind audit round 3, should-fix 2).
     const forms = nameForms(name);
+    // One exception: a name this project takes from git, a path or a URL in ONE ecosystem is not that
+    // ecosystem's registry package, and says nothing about the package of the same name this project
+    // installs from the public registry of ANOTHER ecosystem. A git "minimist" in uv.lock made npm's
+    // minimist private too, the scan's own filter did not see it, and the guard refused the whole
+    // OSV.dev batch (audit 2026-12-08, finding 3). A name a private registry serves stays withheld
+    // under every ecosystem: there the name itself is the secret.
+    // Judged for the one form whose reason matched, never for the name as a whole: `minimist zqgitsecret`
+    // is several forms, and the public one must not lift the withholding of the other.
+    const notThisPackage = (eco: string, form: string, why: string) =>
+      eco !== ecosystem && why.includes(NOT_REGISTRY_MARK) && this.installsPublicly(ecosystem, form);
     for (const eco of [ecosystem, ...ALL_PRIVATE_ECOSYSTEMS.filter((e) => e !== ecosystem)]) {
       for (const form of forms) {
         const why = this.privateReasonExact(eco, form) ?? this.privateSetReason(eco, form);
-        if (why) return { ecosystem: eco, why };
+        if (why && !notThisPackage(eco, form, why)) return { ecosystem: eco, why };
       }
     }
     const scope = this.privateScopeFragment(forms);
@@ -711,7 +734,7 @@ export class LiveIntelligence {
     // Found private by any scan in this process, for any project (blind audit round 5, 4).
     const remembered = rememberedPrivate(name, (eco, n) => this.installsPublicly(eco, n));
     if (remembered) return remembered;
-    return nonRegistryElsewhere(name, this.projectRoot, (eco, n) => this.declaresFromRegistry(eco, n));
+    return nonRegistryElsewhere(name, this.projectRoot, (eco, n, why) => this.declaresFromRegistry(eco, n) || notThisPackage(eco, n, why));
   }
 
   /**

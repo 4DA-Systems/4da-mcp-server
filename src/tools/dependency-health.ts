@@ -14,6 +14,7 @@ import { groupAdvisories } from "../live/advisory-groups.js";
 import { isActionableVulnerability } from "../live/maintenance.js";
 import { driftFor } from "./install-drift-notes.js";
 import { discoveryFor, discoveryNote, exclusionNotes, lockfileProblemNotes, splitLockfileProblems, workspaceNote } from "../project-tree.js";
+import { unlockedManifestsLine } from "./vulnerability-scan-format.js";
 import { vulnerabilityCoverage } from "../live/scan-coverage.js";
 import { walkNotReadNote } from "./what-should-i-know.js";
 import { escapeUnsafeDirs, liveUnsafeDirs } from "../live/shell-safe.js";
@@ -315,7 +316,11 @@ async function dependencyHealthAnswer(
   // A lockfile that was read whole but could not be compared with its manifest is a note beside
   // the score, never a reason to call the score partial (the scan and the planner treat it so too).
   const uncrossedNotes = lockfileProblemNotes(uncrossed);
-  const partialNotes = [...(walkNote ? [walkNote] : []), ...lockfileProblemNotes(refused), ...registryNote];
+  // A manifest below the root with no lockfile, beside lockfiles that were read: what it declares was never
+  // resolved or checked, so the score is of the checked part and the summary leads with the sentence
+  // vulnerability_scan leads with (audit 2026-12-08, finding 13). With no lockfile at all, noLockfile says it.
+  const unlocked = noLockfile === null ? unlockedManifestsLine(liveIntel.getDiscovery()) : null;
+  const partialNotes = [...(walkNote ? [walkNote] : []), ...lockfileProblemNotes(refused), ...registryNote, ...(unlocked ? [unlocked] : [])];
   const scorePartial = !withheld && partialNotes.length > 0;
   // One population for every count: the stored scan can be vulnerability_scan's,
   // which includes direct devDependencies by default, while the registry rows
@@ -482,7 +487,7 @@ async function dependencyHealthAnswer(
   const partial = discoveryNote(liveIntel.getDiscovery());
   if (partial) parts.push(partial.replace(/[.]$/, ""));
   // Ecosystems not read, test fixtures left out, lockfiles that could not be read: never silent.
-  for (const note of [...exclusionNotes(liveIntel.getDiscovery()), ...partialNotes.filter((n) => n !== walkNote), ...uncrossedNotes]) parts.push(note.replace(/[.]$/, ""));
+  for (const note of [...exclusionNotes(liveIntel.getDiscovery()), ...partialNotes.filter((n) => n !== walkNote && (withheld || n !== unlocked)), ...uncrossedNotes]) parts.push(note.replace(/[.]$/, ""));
 
   return {
     scannedAt: new Date().toISOString(),
@@ -527,7 +532,7 @@ async function dependencyHealthAnswer(
     ...(vulnSummary ? { vulnerabilitySummaryBasis: "each advisory's own severity, before the transitive and dev-only discount vulnerability_scan's by_severity applies" } : {}),
     summary: `${walkNote ? `${walkNote} ` : ""}${withheld
       ? `${[noLockfile, coverage?.note, readGap, partialGap].filter(Boolean).join(" ")} Health score withheld until every dependency is checked. ${capitalise(parts.join("; "))}.`
-      : `Health: ${healthScore}/100${scorePartial ? " over the checked part only (see scoreCoverage)" : ""} (100 minus ${vulnPenalty} for vulnerabilities, ${outdatedPenalty} for outdated, ${deprecatedPenalty} for deprecated; see healthScoreBasis). ${capitalise(parts.join("; "))}.`}${startedIn ? ` ${startedIn}` : ""}`,
+      : `${unlocked ? `${unlocked} ` : ""}Health: ${healthScore}/100${scorePartial ? " over the checked part only (see scoreCoverage)" : ""} (100 minus ${vulnPenalty} for vulnerabilities, ${outdatedPenalty} for outdated, ${deprecatedPenalty} for deprecated; see healthScoreBasis). ${capitalise(parts.join("; "))}.`}${startedIn ? ` ${startedIn}` : ""}`,
     scanDurationMs: Date.now() - start,
     cached: false,
   };

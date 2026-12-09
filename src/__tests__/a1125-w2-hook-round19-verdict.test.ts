@@ -3,8 +3,8 @@
  * Round 19 (N5, the seventeenth check's S1): a release inside the age hold answers wait even when
  * another signal asks for review (wait stops an install, review does not), and the review finding
  * is listed beside the wait. The other orders stay: a failed lookup outranks the age hold (a1119),
- * a concrete review finding outranks a failed lookup, avoid outranks everything, and a waived hold
- * (Decision 12) is no wait.
+ * avoid outranks everything, and a waived hold (Decision 12) is no wait. Changed in 6.7.1 (audit
+ * 2026-12-08, finding 4): a failed lookup now outranks a review finding too.
  */
 
 import { describe, expect, it } from "vitest";
@@ -26,7 +26,8 @@ describe("N5: wait above review", () => {
   it("the other orders are kept", () => {
     expect(decide([AGE, PY, sig("advisories", "avoid", "GHSA-x high")]).verdict).toBe("avoid");
     expect(decide([AGE, sig("advisories", "unknown", "OSV.dev could not be reached")]).verdict).toBe("unknown");
-    expect(decide([PY, sig("advisories", "unknown", "OSV.dev could not be reached")]).verdict).toBe("review");
+    // Since 6.7.1 a failed lookup outranks a review finding (audit 2026-12-08, finding 4; it was review).
+    expect(decide([PY, sig("advisories", "unknown", "OSV.dev could not be reached")]).verdict).toBe("unknown");
     // Decision 12: a waived hold is no wait (release_age proceeds, hold_waived), so the review stands.
     expect(decide([sig("release_age", "proceed", "held release, hold waived: no settled safe release (hold_waived)"), PY]).verdict).toBe("review");
   });
@@ -34,7 +35,7 @@ describe("N5: wait above review", () => {
     expect(worseVerdict("wait", "review")).toBe("wait");
     expect(worseVerdict("review", "wait")).toBe("wait");
     expect(worseVerdict("wait", "unknown")).toBe("unknown");
-    expect(worseVerdict("review", "unknown")).toBe("review");
+    expect(worseVerdict("review", "unknown")).toBe("unknown");
     expect(worseVerdict("avoid", "wait")).toBe("avoid");
   });
 });

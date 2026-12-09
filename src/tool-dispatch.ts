@@ -38,6 +38,7 @@ import {
   executeUpgradeImpact,
 } from "./tools/index.js";
 
+import { WRITES_CARGO_COMMANDS, withPortableCargoSpecs } from "./cargo-pkgid.js";
 import { getLiveIntelligence } from "./live-singleton.js";
 import { noteFinishedCall, withUpdateNotice } from "./update-notice.js";
 
@@ -208,7 +209,9 @@ export async function dispatchTool(
   // hides these in standalone mode, but a host can call one by name) used to
   // answer `[]`, which reads as "nothing relevant" rather than "no app".
   const desktopOnly = db !== null && db.isStandalone && Object.hasOwn(TOOL_REGISTRY, name) && TOOL_REGISTRY[name].standalone === false;
-  const annotated = withFreshness ? attachFreshness(db!, result) : desktopOnly ? attachDesktopAppNote(name, result) : result;
+  // A versioned crate in a `cargo update` command is written as every cargo reads it (cargo-pkgid.ts).
+  const worded = WRITES_CARGO_COMMANDS.has(name) ? withPortableCargoSpecs(result) : result;
+  const annotated = withFreshness ? attachFreshness(db!, worded) : desktopOnly ? attachDesktopAppNote(name, worded) : worded;
   // Every tool that returns third-party text says which fields hold it (`_meta.untrusted_text`),
   // here when the tool does not say it itself.
   // An attached app outside the supported range is said on every answer that reads its data (app-compat.ts).

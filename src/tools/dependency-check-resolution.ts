@@ -21,18 +21,16 @@
 import type { PackageReleaseIndex } from "../live/release-metadata.js";
 import { pushAll } from "../array-utils.js";
 import type { DetailedItem } from "./dependency-check-concise.js";
-import type { Signal, Verdict } from "./dependency-check-signals.js";
+import { PRECEDENCE, type Signal, type Verdict } from "./dependency-check-signals.js";
 import { compareIn, rangeAdmits } from "./dependency-check-versions.js";
 
-const ORDER: readonly Verdict[] = ["avoid", "review", "unknown", "wait", "proceed"];
-
 /**
- * The worse of two verdicts: avoid > review > unknown > wait > proceed, except that wait is worse
- * than review (wait stops an install, review does not), as decide orders them.
+ * The worse of two verdicts, as decide orders them: avoid > unknown > wait > review > proceed. A
+ * release that could not be checked is never covered by the other one's review (6.7.0 answered
+ * review, which the guard hook lets through; audit 2026-12-08, finding 4).
  */
 export function worseVerdict(a: Verdict, b: Verdict): Verdict {
-  if ((a === "wait" && b === "review") || (a === "review" && b === "wait")) return "wait";
-  return ORDER.indexOf(a) <= ORDER.indexOf(b) ? a : b;
+  return PRECEDENCE.indexOf(a) <= PRECEDENCE.indexOf(b) ? a : b;
 }
 
 /**

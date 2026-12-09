@@ -425,9 +425,48 @@ function describeParseError(file: string, error: unknown): string | null {
   // A YAML lockfile (pnpm-lock.yaml) whose flow sequence or mapping is never closed stops mid-value:
   // read as empty, it hid beside a package-lock.json that was read (review 2026-11-24).
   if (/\.ya?ml$/i.test(file) && unclosedFlow(content)) return "it is truncated or damaged: a [ or { is not closed";
+  // A Yarn Berry lockfile that holds only the project's own workspaces has nothing from a registry in it:
+  // a monorepo whose members declare no dependency (it read UNREADABLE, which voided the scan's totals:
+  // audit 2026-12-08, finding 11).
+  if (path.basename(file) === "yarn.lock" && berryHoldsOnlyLocalEntries(content)) return null;
   // A text lockfile of some size that gave no package at all is damaged or in a format this reader does not know.
   const lines = content.split(/\r?\n/).filter((l) => l.trim() !== "").length;
   return lines > 20 ? "no package versions could be read from it (unsupported format or damaged)" : null;
+}
+
+/**
+ * Whether a Yarn Berry lockfile (`__metadata:`) has at least one entry and every entry is one Yarn
+ * links in place (`linkType: soft`: a workspace, `link:` or `portal:`), so no registry package is in it.
+ */
+export function berryHoldsOnlyLocalEntries(content: string): boolean {
+  const lines = content.split(/\r?\n/);
+  if (!lines.some((l) => /^__metadata:\s*$/.test(l))) return false;
+  let entries = 0;
+  let soft = 0;
+  let inEntry = false;
+  let inDependencies = false;
+  for (const line of lines) {
+    if (line.trim() === "" || line.startsWith("#")) continue;
+    const indent = line.length - line.trimStart().length;
+    if (inEntry && indent === 2) inDependencies = /^ {2}dependencies:\s*$/.test(line);
+    else if (inEntry && inDependencies && indent > 2) {
+      // An entry that declares a dependency from anywhere but the project itself has that dependency's
+      // entry missing: the file was cut off (Yarn writes `@scope/x@workspace:` keys before registry ones).
+      const value = line.slice(line.indexOf(":") + 1).trim().replace(/^["']|["']$/g, "");
+      if (!/^(workspace|link|portal):/.test(value)) return false;
+      continue;
+    }
+    if (!/^\s/.test(line)) {
+      inDependencies = false;
+      // A top-level key: `__metadata:` or one entry (`"name@workspace:path":`, several descriptors joined by ", ").
+      if (!/:\s*$/.test(line)) return false;
+      inEntry = !/^__metadata:\s*$/.test(line);
+      if (inEntry) entries++;
+    } else if (inEntry && /^\s+linkType:\s*soft\s*$/.test(line)) {
+      soft++;
+    }
+  }
+  return entries > 0 && soft === entries;
 }
 
 /** Instances for a manifest-only read: one per name, scope unknown. */

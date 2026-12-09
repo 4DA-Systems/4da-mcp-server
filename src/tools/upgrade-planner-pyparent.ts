@@ -28,9 +28,10 @@ import type { FixPathSources } from "../live/fix-paths.js";
 import { listConfirmed } from "../live/batch-confirm.js";
 import { normalizePythonName } from "../live/lockfile-parsers-pygo.js";
 import { advisoryAffects, cleanReleases, isPrereleaseVersion, type AdvisoryRanges } from "../live/osv-ranges.js";
-import { compiledParents, lowestPython, pythonLockParents, pythonRefreshCommand, pythonSpecAdmits, requirementsOnGated } from "../live/pygo-parents.js";
+import { compiledParents, lockHoldsBack, lowestPython, pythonLockParents, pythonRefreshCommand, pythonSpecAdmits, requirementsOnGated } from "../live/pygo-parents.js";
 import { pypiCompileCommand } from "../live/pypi-advice.js";
 import { computeSemverDistance } from "../live/semver-utils.js";
+import { isShellSafeName, isShellSafeVersion } from "../live/shell-safe.js";
 import { compareVersions } from "../live/version-compare.js";
 import type { ParentLever, ParentUpgrade } from "./upgrade-planner-fixpaths.js";
 import type { PyBlocked, PyEdge } from "./upgrade-planner-pygo.js";
@@ -66,6 +67,8 @@ interface ParentRoute {
   one: boolean;
   /** When it cannot move by a refresh: why. */
   held?: string;
+  /** Why a uv refresh names the parent's release itself (the lock holds something that release requires lower). */
+  pinned?: string;
 }
 
 interface Picked {
@@ -177,7 +180,7 @@ export async function pythonParentMove(args: {
         const commands = [...route.refresh, ...refreshes.filter((r) => !route.refresh!.some((x) => x.dir === r.dir && x.command === r.command))];
         upgrades.push({ parent: b.parent, from, to: picked.version, breaking, requirement, resolvesTo, levers: [], refreshCommands: commands, refreshOnly: true });
         texts.push(
-          `${label(b, pkg)}, which excludes ${pkg} ${target}; ${b.parent} is not declared by this project, and ${route.holders}, which ${route.one ? "admits" : "all admit"} ${b.parent} ${picked.version}, the newest ${b.parent} release ${route.one ? "it admits" : "they admit"} (clear of ${b.parent}'s own advisories), ${admits}: a lockfile refresh of ${b.parent} moves it there, and nothing this project declares has to be upgraded (${route.refresh.map((c) => `\`${c.command}\` in ${c.dir}`).join("; ")})`,
+          `${label(b, pkg)}, which excludes ${pkg} ${target}; ${b.parent} is not declared by this project, and ${route.holders}, which ${route.one ? "admits" : "all admit"} ${b.parent} ${picked.version}, the newest ${b.parent} release ${route.one ? "it admits" : "they admit"} (clear of ${b.parent}'s own advisories), ${admits}: a lockfile refresh of ${b.parent} moves it there, and nothing this project declares has to be upgraded${route.pinned ? ` (${route.pinned})` : ""} (${route.refresh.map((c) => `\`${c.command}\` in ${c.dir}`).join("; ")})`,
         );
       } else {
         upgrades.push({ parent: b.parent, from, to: picked.version, breaking, requirement, resolvesTo, levers: [], leverUnknown: route.held ?? route.holders });
@@ -290,12 +293,25 @@ async function transitiveParentRoute(
     if (on.specs.length === 0 || edgeAdmits(on, target)) {
       const root = intel.getProjectRoot() ?? process.cwd();
       const refresh: Array<{ dir: string; command: string }> = [];
+      // uv keeps every other locked version it can: where the release the refresh is meant to reach requires
+      // something the lock holds lower (the package this row is about, as a rule), a bare refresh can stop the
+      // parent below it and leave the copy (open-webui 0.5.0: httpcore went to 1.0.8, h11 stayed at 0.14.0; audit
+      // 2026-12-08, finding 6). The command then names the copy's own fixed release, and uv moves the parent to
+      // admit it. Naming the parent's release instead made uv split crewAI 0.86.0's lock into two resolutions
+      // (fastapi==0.162.5: crewai-tools 0.17.0 and 0.76.0, 36 more packages, old vulnerable copies kept in one;
+      // plan-exec run 48227603429), where starlette==1.3.1 moved fastapi with no split (uv 0.6.8).
+      const uvDist = found.read.some((r) => r.parents.format === "uv") && isShellSafeVersion(resolves) ? (dist ?? (await sources.pypiRequiresDist(parent, resolves).catch(() => null))) : null;
+      const heldBack: string[] = [];
       for (const { dir, parents } of found.read) {
         const command = parents.format === "compiled" ? pypiCompileCommand(dir, parent, from, resolves) : pythonRefreshCommand(parents.format, parent);
         if (!command) return `no command is named for ${parent} in ${relativeDir(dir, root)}`;
-        refresh.push({ dir: relativeDir(dir, root), command });
+        const held = parents.format === "uv" && uvDist ? lockHoldsBack(parents.file, `${parent} ${resolves}`, uvDist) : null;
+        const own = held && isShellSafeName(pkg, "PyPI") && isShellSafeVersion(target) ? `uv lock --upgrade-package ${pkg}==${target}` : null;
+        if (held && own && !heldBack.includes(held)) heldBack.push(held);
+        refresh.push({ dir: relativeDir(dir, root), command: own ?? command });
       }
-      return { picked: { version: resolves, specs: on.specs, gated: on.gated, smallest: false, needsPython: null }, route: { refresh, holders: holdersText, one: holders.length === 1 } };
+      const pinned = heldBack.length > 0 ? `${heldBack.join("; ")}, and uv keeps a locked version, so the command names ${pkg} ${target} itself and uv moves ${parent} to admit it` : undefined;
+      return { picked: { version: resolves, specs: on.specs, gated: on.gated, smallest: false, needsPython: null }, route: { refresh, holders: holdersText, one: holders.length === 1, ...(pinned ? { pinned } : {}) } };
     }
   }
   const excluding = holders.filter((h) => !edgeAdmits(h, smallest.version));

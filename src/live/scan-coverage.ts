@@ -175,9 +175,16 @@ function build(total: number, unchecked: number, reason: string): VulnerabilityC
   };
 }
 
+/** How a reason starts when the request guard withheld the request (osv-scanner.ts describeFailure). */
+export const WITHHELD_REQUEST = "nothing was sent to OSV.dev";
+
 /** The first line an incomplete answer leads with. */
 export function notCheckedLine(reason: string, unchecked: number, total: number): string {
   const n = (x: number) => x.toLocaleString("en-US");
   const scope = total > 0 ? `${n(unchecked)} of ${n(total)} dependencies have no vulnerability answer` : "no dependency has a vulnerability answer";
-  return `NOT CHECKED: ${reason} — ${scope}. Their absence from the findings means nothing: this is not a clean result. Call again once OSV.dev answers (force_refresh), or check them another way.`;
+  // Nothing was sent because the request named a private package: OSV.dev is not down, and a second call is refused as the first was.
+  const next = reason.startsWith(WITHHELD_REQUEST)
+    ? "OSV.dev was not asked and calling again will not change it: check them another way, and report this (the scan should have set that one package aside and checked the rest)."
+    : "Call again once OSV.dev answers (force_refresh), or check them another way.";
+  return `NOT CHECKED: ${reason} — ${scope}. Their absence from the findings means nothing: this is not a clean result. ${next}`;
 }

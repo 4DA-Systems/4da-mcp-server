@@ -220,6 +220,17 @@ export function specFloor(spec: string): string | null {
   return floor;
 }
 
+/**
+ * The newest release that is not withdrawn: a final one, or, for a package that publishes only
+ * pre-releases (every opentelemetry-semantic-conventions release is a beta), the newest of those,
+ * which is what pip and uv install for it. Null with no release left.
+ */
+export function newestRelease(releases: ReadonlyArray<{ version: string; withdrawn: unknown }>): string | null {
+  const live = releases.filter((x) => x.withdrawn === null).map((x) => x.version);
+  const finals = live.filter((v) => !isPrereleaseVersion(v, "PyPI"));
+  return (finals.length > 0 ? finals : live).sort((a, b) => compareVersions(b, a, "PyPI"))[0] ?? null;
+}
+
 /** One re-lock the plan runs: the directory, its command head, and the pins every row there names. */
 export interface PyRelock {
   dir: string;
@@ -259,8 +270,7 @@ export async function pythonRelocks(relocks: PyRelock[], root: string, source: S
         newest: (n) => timed(async () => {
           const r = await source.getReleases(n, []);
           if (r.status !== "ok") return null;
-          const finals = Object.values(r.data.releases).filter((x) => x.withdrawn === null && !isPrereleaseVersion(x.version, "PyPI")).map((x) => x.version);
-          return finals.sort((a, b) => compareVersions(b, a, "PyPI"))[0] ?? null;
+          return newestRelease(Object.values(r.data.releases));
         }),
       }
     : null;

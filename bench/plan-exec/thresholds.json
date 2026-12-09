@@ -3,11 +3,12 @@
   "max_failed_steps": 0,
   "max_lowering_steps": 1,
   "max_refused_steps": 0,
-  "max_planned_but_remained": 93,
-  "max_new_vulnerable_copies": 34,
-  "min_net_cleared_ratio": 0.7,
+  "max_planned_but_remained": 13,
+  "max_new_vulnerable_copies": 22,
+  "min_net_cleared_ratio": 0.6,
   "require_order_source": "run_order",
-  "corpus_note": "Corpus-wide over all 23 projects. min_net_cleared_ratio is 0.70 because the corpus grew from 15 to 23 projects: the eight added on 2026-11-26 measure 0.662 where published 6.5.1 measures 0.670 on them (hand edits and copies waiting on upstream), while the original 15 are still gated at 0.77 as a group (groups.original). Of the original group's advisories left, 8 more than 6.5.0 left are fastapi-backend's, the deliberate Python-floor hold (a uv pin that would install an affected release on the project's lowest supported Python is held as words). max_planned_but_remained 93 and max_new_vulnerable_copies 34 are the measured 89 and 32 plus about 5% (2026-11-26: branch fix/a1125-w2-plan-js at bc740de, starship, crewAI, formik and zustand re-measured at 7a23134). A planned copy that lands below its row's target and still carries one of its advisories counts as planned but remained, not as a new copy (7a23134).",
+  "require_attribution": "in_run_order",
+  "corpus_note": "Re-based on 2026-12-09 from three runs of the same day over all 23 projects. Published 6.6.0 (run 48215012045): 723 steps, 1 failed, 4,034 -> 1,243 advisories (0.6918). Branch fix/a1208 (run 48215017144): 668 steps, 0 failed, 4,034 -> 1,563 (0.6125). Branch fix/a1208-gate at 3f2f589 (run 48217454385): 670 steps, 0 failed, 4,034 -> 1,568 (0.6113), 11 copies a step was counted for that stayed, 20 new vulnerable copies. Two things moved the cleared ratio, and neither is hidden by this floor. (1) Drift: the advisory data grew (3,758 advisories before the run on 2026-12-01, 4,034 on 2026-12-09), and published 6.6.0, which measured 0.729 on 2026-12-01, measures 0.6918 today and fails the old 0.70 floor itself. (2) Caution: since 6.7.0 the plan withholds commands it cannot stand behind, which 6.6.0 gave and which ran without a failed step on this corpus; that is 0.08 of the ratio, nearly all of it formik and crewAI (see their entries) with ni and reselect (a vitest target that is not a clean fix). min_net_cleared_ratio 0.60 sits one point under the measured 0.6113; the two fix-branch runs differ by 5 advisories in 4,034. max_planned_but_remained 13 and max_new_vulnerable_copies 22 are the measured 11 and 20 plus two. The old 93 and 34 were counted by package name: a step was held to every copy of the packages it names, whether or not the plan counted that copy as fixed. Since 6.7.1 each row says so itself (in_run_order) and require_attribution makes the harness use it; by that count the plan predicted 481 vulnerable copies left and the rescan found 446. A plan that does not state in_run_order fails the gate. Compare a ratio, never a count. Run 48233952735 (570be27, 2026-12-09) passed this gate: 669 steps, 0 failed, 4,034 -> 1,561 (0.613), 11 counted copies that stayed, 20 new vulnerable copies.",
   "groups": {
     "original": {
       "ids": [
@@ -30,12 +31,12 @@
       "max_failed_steps": 0,
       "max_lowering_steps": 1,
       "max_refused_steps": 0,
-      "max_planned_but_remained": 28,
-      "max_new_vulnerable_copies": 22,
-      "min_net_cleared_ratio": 0.77,
-      "max_planned_and_new_copies": 50,
-      "why": "the 15 projects 6.5.0 and 6.5.1 were gated on, at exactly their numbers; the one lowering allowed is uptime-kuma's (cypress 15 pins cli-table3 0.6.1 where 0.6.3 was installed)",
-      "recount": "28 / 22 (was 24 / 26) is a recount, not a loosening: since 7a23134 a planned copy that lands below its row's target while still carrying one of its advisories is counted as planned but remained instead of as a new copy. On the 2026-11-26 run that moved four copies: http-server @babel/traverse 7.10.5 -> 7.16.3 and 7.15.4 -> 7.16.3 (inside tap 15), uptime-kuma minimatch 9.0.3 -> 9.0.9, h3 minimatch 9.0.4 -> 9.0.9 (23 / 23 under the old count, 27 / 20 under the new). The sum is capped at the old 24 + 26 = 50 (max_planned_and_new_copies), so the two cannot both drift up."
+      "max_planned_but_remained": 5,
+      "max_new_vulnerable_copies": 9,
+      "min_net_cleared_ratio": 0.68,
+      "max_planned_and_new_copies": 13,
+      "why": "the 15 projects 6.5.0 and 6.5.1 were gated on; the one lowering allowed is uptime-kuma's (cypress 15 pins cli-table3 0.6.1 where 0.6.3 was installed)",
+      "recount": "2026-12-09, run 48217454385: 1,695 -> 526 (0.6896), 4 copies a step was counted for stayed (zustand 1, mcp-python-sdk 3), 7 new vulnerable copies (uptime-kuma 3, h3 2, eslint-config 1, reselect 1). Published 6.6.0 measured 1,695 -> 466 (0.725) the same day against its old floor of 0.77: the group drifted with the advisory data, and the rest of the difference is the vitest hold on ni and reselect. The old 28 / 22 / 50 were counted by package name; these are counted by in_run_order."
     }
   },
   "projects": {
@@ -46,21 +47,21 @@
       "max_lowering_steps": 0
     },
     "monokle": {
-      "min_net_cleared_ratio": 0.76,
+      "min_net_cleared_ratio": 0.71,
       "max_failed_steps": 0,
-      "why": "6.5.1 measured 444 -> 98 (0.7792) twice; bc740de the same",
+      "why": "6.5.1 measured 444 -> 98 (0.7792) twice; bc740de the same; 2026-12-09: 475 -> 131 (0.7242) on runs 48215017144 and 48217454385, published 6.6.0 475 -> 122 (0.7431) the same day",
       "max_lowering_steps": 0
     },
     "formik": {
-      "min_net_cleared_ratio": 0.61,
+      "min_net_cleared_ratio": 0.27,
       "max_failed_steps": 0,
-      "why": "6.5.1 measured 401 -> 150 (0.6259, its three yarn workspace steps refused by the old harness); bc740de 401 -> 149 (0.6284), every step run",
+      "why": "BELOW 6.6.0 BY DESIGN, AND OPEN: 2026-12-09, published 6.6.0 measured 431 -> 175 (0.5939), 81 steps, 0 failed; runs 48215017144 and 48217454385 measure 431 -> 307 (0.2877), 39 steps, 0 failed. 6.7.0 does not write a Yarn classic resolution in a directory where the same plan also runs a major upgrade whose dependencies it could not read in full (next-mdx-remote 4 in website: more than 80 releases), because the resolution would be forced on what that upgrade brings in; those rows are hand edits. On this project the 6.6.0 resolutions ran clean. Raise this floor in the change that lets the plan establish what the upgrade requires. The plan differs by one step between runs (`yarn upgrade \"postcss-preset-env@^7.0.0\"` is in some plans and not others): 431 -> 307 (0.2877) on runs 48217454385 and 48233952735, 431 -> 311 (0.2784) on run 48227603429, so the floor is 0.27.",
       "max_lowering_steps": 0
     },
     "vue-core": {
-      "min_net_cleared_ratio": 0.75,
+      "min_net_cleared_ratio": 0.7,
       "max_failed_steps": 0,
-      "why": "6.5.1 measured 177 -> 41 (0.7683), minimist 1.2.5 left on json5's edge; bc740de 177 -> 40 (0.774), minimist cleared",
+      "why": "6.5.1 measured 177 -> 41 (0.7683), minimist 1.2.5 left on json5's edge; bc740de 177 -> 40 (0.774), minimist cleared; 2026-12-09: 188 -> 54 (0.7128) on run 48217454385",
       "max_lowering_steps": 0
     },
     "redux-toolkit": {
@@ -76,9 +77,9 @@
       "max_lowering_steps": 0
     },
     "crewai": {
-      "min_net_cleared_ratio": 0.69,
+      "min_net_cleared_ratio": 0.38,
       "max_failed_steps": 0,
-      "why": "BELOW 6.5.1 BY DESIGN: 6.5.1 measured 372 -> 93 (0.75) with 1 failed step and 1 lowering; lane plan-rs holds as words a uv pin that installs an affected release on the project's lowest supported Python, and bc740de measures 372 -> 110 (0.7043), 0 failed, 0 lowered",
+      "why": "BELOW 6.6.0 BY DESIGN: 2026-12-09, published 6.6.0 measured 399 -> 137 (0.6566); runs 48215017144 and 48217454385 measure 399 -> 243 (0.391), 0 failed, 0 lowered. 6.7.0 leaves four pins out of the one `uv lock` (litellm, mem0ai, langchain-community, opentelemetry-api) because another locked package excludes the target (embedchain requires mem0ai<0.2.0). uv does find a solution for them, by moving the direct dependency crewai-tools 0.17.0 -> 0.76.0 and dropping 40 packages (1,527 changed lines of uv.lock for the mem0ai pin alone, reproduced locally with uv 0.6.8): a result the row's command does not announce, so it stays the reader's decision. Earlier: 6.5.1 measured 372 -> 93 (0.75) with 1 failed step and 1 lowering.",
       "max_lowering_steps": 0
     },
     "gh-cli": {

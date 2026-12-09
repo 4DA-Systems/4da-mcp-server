@@ -38,4 +38,17 @@ describe("release harnesses", () => {
     expect(harnessWorkflowFindings(noJob)).toEqual([expect.stringMatching(/no `app-mode` job/)]);
     expect(harnessWorkflowFindings(workflow.replace(/^ {2}workflow_dispatch:/m, "  workflow_call:"))).toEqual([expect.stringMatching(/no workflow_dispatch/)]);
   });
+
+  // Audit 2026-12-08, finding 2: the weekly runs of 2026-11-30 and 2026-12-07 failed the plan-execution
+  // gate and no issue was opened, because the workflow had no job that opens one.
+  it("a scheduled failure of any harness job opens or updates an issue", () => {
+    const report = workflow.slice(workflow.search(/^ {2}report:$/m));
+    expect(report).toMatch(/needs: \[plan-exec, env, app-mode\]/);
+    expect(report).toMatch(/if: failure\(\) && github\.event_name == 'schedule'/);
+    expect(report).toMatch(/permissions:\s+issues: write/);
+    expect(report).toMatch(/gh issue comment "\$existing"/);
+    expect(report).toMatch(/gh issue create -R "\$GITHUB_REPOSITORY" --title "\$title"/);
+    // Nothing else in the workflow may write: the job-level permission is the only one above contents: read.
+    expect(workflow.match(/^\s+\w+: write$/gm)).toEqual(["      issues: write"]);
+  });
 });
