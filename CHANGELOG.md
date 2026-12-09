@@ -1,5 +1,11 @@
 # Changelog
 
+## 6.7.2 — unreleased
+
+### Descriptions, tests and gates
+
+- A Release run whose only failures are jobs that never got a runner is now run again by `rerun-unstarted.yml`, as CI runs already were: at most twice, and only when every job that did not succeed was cancelled with no runner and no step. The publish job still waits for a person to approve the `release` environment. On 2026-12-10 the 6.7.1 tag's macOS install smokes went unacquired in two attempts, and a person had to run them again each time.
+
 ## 6.7.1 — 2026-12-09
 
 The fixes below come from the 2026-12-08 adversarial audit of the published 6.7.0. Each one has a test that fails on 6.7.0.
