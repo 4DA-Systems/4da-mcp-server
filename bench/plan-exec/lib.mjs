@@ -721,8 +721,13 @@ export function scanComplete(scan) {
   const said = `${summary}\n${coverage.note ?? ""}`;
   // The same holds for a file the server cannot read at all (a binary bun.lockb in a docs folder):
   // it is named on every attempt, and the counts are evidence for what was read.
-  const byRule = (coverage.private_dependencies ?? 0) > 0 || (coverage.unreadable_lockfiles ?? []).length > 0;
-  return byRule && (coverage.lockfiles_not_scanned ?? 0) === 0 && !/\bSTALE\b/.test(said) && !/NOT CHECKED(?! \(private\)|: UNREADABLE| \(unreadable lockfile\))/.test(said);
+  // And for a manifest below the root with no lockfile, which the scan leads with since 6.7.1: it is
+  // named before the run and after it, and the counts are evidence for the lockfiles that were read.
+  const byRule =
+    (coverage.private_dependencies ?? 0) > 0 || (coverage.unreadable_lockfiles ?? []).length > 0 || (coverage.manifests_without_lockfile_count ?? 0) > 0;
+  const unlocked = (coverage.manifests_without_lockfile_count ?? 0) > 0 ? "|: [0-9][0-9,]* manifests? below the root ha(?:s|ve) no lockfile" : "";
+  const otherGap = new RegExp(`NOT CHECKED(?! \\(private\\)|: UNREADABLE| \\(unreadable lockfile\\)${unlocked})`);
+  return byRule && (coverage.lockfiles_not_scanned ?? 0) === 0 && !/\bSTALE\b/.test(said) && !otherGap.test(said);
 }
 
 /** Totals over per-project results (run.mjs writes one per project). */
