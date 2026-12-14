@@ -50,6 +50,7 @@ import { dedupeParentCommands } from "./upgrade-planner-dedupe.js";
 import { SHARED_COPY_REASON, withdrawUnrunMoves } from "./upgrade-planner-shared-copy.js";
 import { withIntroducedAdvisories, withIntroducedDependents } from "./upgrade-plan-introduced.js";
 import { aimAtNestedMemberLockfiles } from "./upgrade-plan-nested-lockfiles.js";
+import { hasOldYarn, oldYarnLead, unknownYarnNote, withheldOnOldYarn } from "./upgrade-plan-yarn-version.js";
 import { judgeOldLockfiles, oldLockfilesLead, oldLockfilesOf, refusedWhy, withheldOnOldLockfiles } from "./upgrade-plan-old-lockfiles.js";
 import { HAND_EDIT_REASON, sayHandEdits } from "./upgrade-planner-hand-edits.js";
 import { isDevOnlyCopy, rankedSeverity } from "../live/severity-scope.js";
@@ -1032,6 +1033,8 @@ async function executeStandalonePlanner(
   const v1Verdicts = v1Files.length > 0 ? await judgeOldLockfiles(v1Files, v1Sources ? (n, v) => v1Sources.lockedReleasePeers(n, v) : null, Date.now() + withinCallBudget(OLD_LOCKFILE_PEERS_BUDGET_MS, 500)) : new Map();
   const oldLockfiles = withheldOnOldLockfiles(limited, root, v1Verdicts);
   const oldLockfilesWhy = refusedWhy([...v1Verdicts].find(([abs]) => oldLockfiles.includes(relativeDir(abs, root)))?.[1]);
+  // A Yarn older than 3.0.0 has no `yarn up -R`: the command is withheld where the project says which Yarn it runs (upgrade-plan-yarn-version.ts).
+  const oldYarn = withheldOnOldYarn(limited, root);
   // A command whose release is younger than the project's own release-age gate: the command carries
   // `release_age` and the row says what it does until then (live/release-age.ts; fix round a1201, L1).
   // Publish times are read only for packages a gate applies to.
@@ -1053,7 +1056,7 @@ async function executeStandalonePlanner(
   const notAFix = (r: (typeof limited)[number]) => r.reasons.some((x) => x.startsWith(NOT_A_FIX_START) || x.startsWith(NOT_ESTABLISHED_START));
   const heldRows = limited.filter(heldUnclean);
   // Not counted as fixed: a target that is not a clean fix, or a step in a directory whose name is not safe in a command.
-  const notCounted = (r: (typeof limited)[number]) => heldUnclean(r) || notAFix(r) || hasUnsafeDir(r) || hasCargoPrecondition(r) || hasCargoKeptParent(r) || hasSelfRequiringTarget(r) || staysListedAfterRun(r);
+  const notCounted = (r: (typeof limited)[number]) => heldUnclean(r) || notAFix(r) || hasUnsafeDir(r) || hasCargoPrecondition(r) || hasCargoKeptParent(r) || hasSelfRequiringTarget(r) || staysListedAfterRun(r) || hasOldYarn(r);
   const unsafeRows = limited.filter(hasUnsafeDir);
   const withheldTotal = unsafeRows.reduce((n, r) => n + withheldStepsOf(r), 0);
   // The rows shown as one script safe to run top to bottom (upgrade-plan-sequence.ts).
@@ -1268,6 +1271,8 @@ async function executeStandalonePlanner(
     pushAll(parts, rest);
   }
   if (oldLockfiles.length > 0) parts.unshift(oldLockfilesLead(oldLockfiles, oldLockfilesWhy));
+  const oldYarnSays = oldYarnLead(oldYarn);
+  if (oldYarnSays) parts.unshift(oldYarnSays);
   // A plan this call's time budget cut short says so before anything else, with the count and what to do (C5).
   if (decided.why) parts.unshift(incompleteLead(rowsNotChecked, limited.length, sequence.run_order.length, decided.why));
 
@@ -1291,7 +1296,7 @@ async function executeStandalonePlanner(
         fixes: s.fixes,
       };
     }),
-    run_order_note: [sequence.run_order_note, staleUvLocks.length > 0 ? staleLocksNote(staleUvLocks) : null, rustVersionRunOrderNote(limited, sequence.run_order), toolchainPinNote(sequence.run_order, root)]
+    run_order_note: [sequence.run_order_note, staleUvLocks.length > 0 ? staleLocksNote(staleUvLocks) : null, rustVersionRunOrderNote(limited, sequence.run_order), toolchainPinNote(sequence.run_order, root), unknownYarnNote(sequence.run_order, root)]
       .filter((s): s is string => Boolean(s))
       .join(" "),
     after_run: AFTER_RUN,
