@@ -25,7 +25,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { PrivatePackageRules } from "../live/private-packages.js";
 import { newDependenciesSignal } from "../tools/dependency-check-signals.js";
-import { LEDGER_SERVER_VERSION, compareVersions, ledgerEntries } from "../check-ledger.js";
+import { LEDGER_SERVER_VERSION, VERDICT_RULES_VERSION, compareVersions, ledgerEntries } from "../check-ledger.js";
 import * as hook from "../../plugin/hooks/manifest-edit.mjs";
 import { sandbox, type Sandbox } from "./helpers/a1123-hookfix-run.js";
 // The hook's PATH lookups see a stub for each manager and runner word, whatever the machine (Windows).
@@ -149,30 +149,32 @@ describe("V2: an Edit is read from the file at the path as Claude Code opens it"
 describe("V3: a releasing answer counts only from a server at least MIN_VERDICT_SERVER", () => {
   const P = { ecosystem: "npm", package: "vite", version: "8.4.0", verdict: "review" };
   it("the constant, and what this server writes", () => {
-    expect(hook.MIN_VERDICT_SERVER).toBe("6.6.0");
+    // 6.7.2: before it an item with an unverified remainder could answer review, which the hook lets through.
+    expect(hook.MIN_VERDICT_SERVER).toBe("6.7.2");
+    expect(VERDICT_RULES_VERSION).toBe(hook.MIN_VERDICT_SERVER);
     expect(compareVersions(LEDGER_SERVER_VERSION, hook.MIN_VERDICT_SERVER)).toBeGreaterThanOrEqual(0);
     const [line] = ledgerEntries([{ ecosystem: "npm", package: "vite", to: "8.4.0", verdict: "proceed" }]);
     expect(line.sv).toBe(LEDGER_SERVER_VERSION);
   });
-  it.each([[{}], [{ sv: "6.5.1" }], [{ sv: "6.5.99" }], [{ sv: "x" }], [{ sv: 7 }]])("a review line with %j is no verdict, and the denial says so once", (extra) => {
+  it.each([[{}], [{ sv: "6.5.1" }], [{ sv: "6.5.99" }], [{ sv: "6.6.0" }], [{ sv: "6.7.0" }], [{ sv: "6.7.1" }], [{ sv: "6.7.1+build.1" }], [{ sv: "x" }], [{ sv: 7 }]])("a review line with %j is no verdict, and the denial says so once", (extra) => {
     lines([{ ...P, ...extra }]);
     const r = run("npm i vite@8.4.0");
     expect(r.decision).toBe("deny");
     expect(r.text.match(/The 4da server that recorded/g)).toHaveLength(1);
     expect(r.text).toContain("and check again");
   });
-  it.each(["6.6.0", "6.10.0", "7.0.0", "6.6.0-rc.1"])("sv %s counts (compared numerically)", (sv) => {
+  it.each(["6.7.2", "6.7.2-rc.1", "6.7.3", "6.10.0", "7.0.0"])("sv %s counts (compared numerically)", (sv) => {
     lines([{ ...P, sv }]);
     expect(run("npm i vite@8.4.0").decision).toBe("allow");
   });
   it("an avoid or wait counts from any line; a private record from an old server applies nowhere", () => {
     lines([{ ...P, verdict: "wait", reason: "too new" }]);
     expect(run("npm i vite@8.4.0").text).toContain("answered wait");
-    lines([{ ...P, sv: "6.6.0" }, { ...P, verdict: "avoid", reason: "old avoid", t: at(0.5) }]);
+    lines([{ ...P, sv: "6.7.2" }, { ...P, verdict: "avoid", reason: "old avoid", t: at(0.5) }]);
     expect(run("npm i vite@8.4.0").text).toContain("answered avoid");
     lines([{ ecosystem: "npm", package: "@acme/x", version: "latest", verdict: "unknown", not_checked: "private", private_rule: "listed" }]);
     expect(run("npm i @acme/x@1.0.0").decision).toBe("deny");
-    lines([{ ecosystem: "npm", package: "@acme/x", version: "latest", verdict: "unknown", not_checked: "private", private_rule: "listed", sv: "6.6.0" }]);
+    lines([{ ecosystem: "npm", package: "@acme/x", version: "latest", verdict: "unknown", not_checked: "private", private_rule: "listed", sv: "6.7.2" }]);
     expect(run("npm i @acme/x@1.0.0").decision).toBe("allow");
   });
 });
@@ -260,7 +262,7 @@ describe("W2: a rule in the user's own config file is environment, even with the
 });
 
 describe("W3: a named rule releases only a command of a manager that reads its configuration", () => {
-  const named = (config_of: string) => ({ ecosystem: "npm", package: "@seamco/utils", version: "latest", verdict: "unknown", not_checked: "private", private_rule: "named", config_dir: s.project, config_of, sv: "6.6.0" });
+  const named = (config_of: string) => ({ ecosystem: "npm", package: "@seamco/utils", version: "latest", verdict: "unknown", not_checked: "private", private_rule: "named", config_dir: s.project, config_of, sv: "6.7.2" });
   beforeEach(() => s.file("package.json", '{"name":"r"}'));
   it.each([
     ["bun", "bun add @seamco/utils@9.9.9", "allow"],

@@ -915,7 +915,7 @@
  * (namesDataSegment) is the ledger guard's. Cost: a data folder whose base name is an ordinary word
  * (for example "master") holds a command naming that word on its own (`git checkout master`); the
  * denial says that the data folder's name is what matched. A server version written as a
- * pre-release of MIN_VERDICT_SERVER (6.6.0-rc.1) meets it: release candidates carry the release's rules.
+ * pre-release of MIN_VERDICT_SERVER (6.7.2-rc.1) meets it: release candidates carry the release's rules.
  *
  * A command goes ahead when no line of it holds a package manager's word (npm, pnpm, Yarn, Bun,
  * pip or `python -m pip` with any module spelling after it, uv, Poetry, Cargo, Go) followed later on
@@ -10446,8 +10446,10 @@ function ledgerSnapshot(dir) {
  * Round 23 (V3): the first server version whose verdict rules this hook relies on. A proceed or
  * review answer, and a private record, count only from a ledger line whose `sv` is at least this
  * (compared numerically); an avoid or wait counts from any line (stricter is always safe).
+ * It is 6.7.2 (6.6.0 until then): before 6.7.2 an item with an unverified remainder could answer
+ * review, which this hook lets through; from 6.7.2 such an item answers unknown.
  */
-const MIN_VERDICT_SERVER = "6.6.0";
+const MIN_VERDICT_SERVER = "6.7.2";
 /** V3: the server version the plugin beside this hook pins (.claude-plugin/plugin.json), or null. */
 const PINNED_SERVER = (() => {
   try {
@@ -10460,7 +10462,7 @@ const PINNED_SERVER = (() => {
 })();
 /** Numeric comparison of dotted versions; null when `v` is not one. */
 function versionAtLeast(v, floor) {
-  // Round 25 (W5 g): a pre-release and build metadata (`6.6.0+build.1`) are ignored when comparing.
+  // Round 25 (W5 g): a pre-release and build metadata (`6.7.2+build.1`) are ignored when comparing.
   if (typeof v !== "string" || !/^\d+(?:\.\d+){0,3}(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(v)) return null;
   const a = v.split(/[-+]/)[0].split(".").map(Number);
   const b = floor.split(".").map(Number);
