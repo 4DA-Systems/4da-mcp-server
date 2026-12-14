@@ -18,9 +18,37 @@
  * cache that follows RFC 9111 forwards the origin's `Date` and adds `Age` (proxy.golang.org: a
  * `Date` 74 minutes old with `Age: 4422`); others stamp `Date` at delivery and send `Age` as well
  * (registry.npmjs.org, index.crates.io; all three read on 2026-12-14). So each response bounds
- * the host's offset from both sides, and the host is called ahead only when every recent reading
- * puts it ahead even at `Date + Age`, behind only when every one puts it behind even at `Date`:
- * one stale `Date` from a cache that sends no `Age` cannot make a correct clock look wrong.
+ * the host's offset from both sides.
+ *
+ * The two sides are not equally firm. A `Date` is never later than the moment the answer was
+ * sent, so "host minus `Date`" is at most how far the host is ahead, whatever a cache did: the
+ * smallest of those over the recent readings is a firm upper bound, and one fresh answer puts it
+ * near the truth. "Host minus (`Date + Age`)" is at least how far the host is ahead only for a
+ * cache that counts `Age` honestly; the largest of those is the best lower bound.
+ *
+ * Ahead: the upper bound is over the tolerance (every recent `Date` is that far behind the host),
+ * and so is the best lower bound, capped at the upper one. Until the review of 2026-12-15 (R5) it
+ * was the smallest lower bound instead, so one answer with a large `Age` (a cached PyPI or Go
+ * proxy answer hours or days old, or any header a cache got wrong) hid a host clock 10 days ahead
+ * for as long as it stayed among the last readings: the miss that lets a release inside the hold
+ * answer proceed. Capping `Age` was not the fix: an honest `Age` of days exists, and beside it a
+ * capped one calls a right clock wrong.
+ *
+ * What that costs: a right clock is called ahead when every one of the last readings carries a
+ * `Date` more than the tolerance old and at least one of them has no `Age` to account for it (or
+ * understates it). Before, every one of them had to lack it. With only such readings the two
+ * cases cannot be told apart from the headers (a cache replaying an old `Date` with no `Age`
+ * reads exactly as a host that far ahead; review R4), and the wrong call there is the safe one:
+ * an age that is not judged answers unknown, never proceed. One fresh answer among the last
+ * readings ends it, as before.
+ *
+ * Behind: only when every recent reading puts the host behind even at `Date`. A missed "behind"
+ * makes releases look younger, which holds them; it cannot clear one.
+ *
+ * `Date` is read as RFC 9110 writes it, in UTC (`readHttpDate`): the fixed form every server
+ * sends, and the old asctime form, which carries no zone and is UTC by definition. `Date.parse`
+ * read that one as this host's local time, a clock "wrong" by the host's UTC offset (R6). Anything
+ * else (the two-digit-year RFC 850 form, an ISO string, a number) is no reading.
  *
  * A reading stands for as long as the host's clock has not been set since: the wall clock and the
  * monotonic clock have moved together (after a correction, or a suspend the monotonic clock does
@@ -50,11 +78,33 @@ interface Reading {
 
 const readings: Reading[] = [];
 
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const DAY_NAME = "(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)";
+/** IMF-fixdate: "Sun, 06 Nov 1994 08:49:37 GMT". */
+const IMF_FIXDATE = new RegExp(`^${DAY_NAME}, (\\d{2}) (${MONTHS.join("|")}) (\\d{4}) (\\d{2}):(\\d{2}):(\\d{2}) GMT$`);
+/** asctime: "Sun Nov  6 08:49:37 1994" (no zone: UTC). */
+const ASCTIME = new RegExp(`^${DAY_NAME} (${MONTHS.join("|")}) ( \\d|\\d{2}) (\\d{2}):(\\d{2}):(\\d{2}) (\\d{4})$`);
+
+/** An HTTP `Date` as epoch milliseconds, read in UTC; null for anything that is not one of the two forms above or names no real moment. */
+export function readHttpDate(value: string | null | undefined): number | null {
+  const text = (value ?? "").trim();
+  const imf = IMF_FIXDATE.exec(text);
+  const asc = imf ? null : ASCTIME.exec(text);
+  const parts = imf ? [imf[3], imf[2], imf[1], imf[4], imf[5], imf[6]] : asc ? [asc[6], asc[1], asc[2], asc[3], asc[4], asc[5]] : null;
+  if (!parts) return null;
+  const [year, month, day, hour, minute, second] = [Number(parts[0]), MONTHS.indexOf(parts[1]), Number(parts[2]), Number(parts[3]), Number(parts[4]), Number(parts[5])];
+  // A leap second (":60") is the second after it; a day the month does not have is no date.
+  if (hour > 23 || minute > 59 || second > 60) return null;
+  const at = Date.UTC(year, month, day, hour, minute, second);
+  const back = new Date(at - (second === 60 ? 1000 : 0));
+  return back.getUTCFullYear() === year && back.getUTCMonth() === month && back.getUTCDate() === day ? at : null;
+}
+
 /** Keep what one response says of the time (no-op for other hosts and for an answer without a readable `Date`). */
 export function noteServerClock(host: string, headers: { get(name: string): string | null } | null | undefined, wall = Date.now(), mono = performance.now()): void {
   if (!CLOCK_HOSTS.has(host) || typeof headers?.get !== "function") return;
-  const date = Date.parse(headers.get("date") ?? "");
-  if (!Number.isFinite(date)) return;
+  const date = readHttpDate(headers.get("date"));
+  if (date === null) return;
   const age = /^\d{1,9}$/.exec((headers.get("age") ?? "").trim());
   readings.push({ low: wall - (date + (age ? Number(age[0]) * 1000 : 0)), high: wall - date, wall, mono, host });
   if (readings.length > KEPT) readings.shift();
@@ -74,7 +124,9 @@ export function hostClockSkew(wall = Date.now(), mono = performance.now()): Host
   const valid = readings.filter((r) => Math.abs(wall - r.wall - (mono - r.mono)) <= STEP_MS);
   if (valid.length === 0) return null;
   const host = valid[valid.length - 1].host;
-  const ahead = valid.reduce((least, r) => Math.min(least, r.low), Number.POSITIVE_INFINITY);
+  // At most this far ahead (firm), and at least this far by the reading that bounds it best.
+  const atMost = valid.reduce((least, r) => Math.min(least, r.high), Number.POSITIVE_INFINITY);
+  const ahead = Math.min(atMost, valid.reduce((most, r) => Math.max(most, r.low), Number.NEGATIVE_INFINITY));
   if (ahead > CLOCK_TOLERANCE_MS) return { direction: "ahead", ms: ahead, host };
   const behind = valid.reduce((least, r) => Math.min(least, -r.high), Number.POSITIVE_INFINITY);
   if (behind > CLOCK_TOLERANCE_MS) return { direction: "behind", ms: behind, host };
