@@ -92,9 +92,9 @@ describe("npm: the release offered outside a range whose every release holds an 
     const rc = r.range_check!;
     expect(rc.smallest_safe_in_range).toBeNull();
     expect(rc.newest_safe_outside_range ?? null).toBeNull();
-    expect(rc.outside_age_unread.version).toBe("16.2.0");
+    expect(rc.outside_age_unread!.version).toBe("16.2.0");
     expect(rc.host_clock).toBe("ahead");
-    expect(rc.outside_age_unread.note).toMatch(
+    expect(rc.outside_age_unread!.note).toMatch(
       /^16\.2\.0, a release outside it that fixture-framework's own advisories leave clear, is not offered as the alternative: this host's clock \(\S+\) is about 10 days ahead of the time the registries' own answers carried \(their Date header; registry\.npmjs\.org last\), so its age was not judged \(neither the 3-day release hold nor how far back it is\)\. Set the host's clock and ask again$/,
     );
     expect(r.reason).toContain("16.2.0, a release outside it that fixture-framework's own advisories leave clear, is not offered as the alternative: this host's clock (");
@@ -117,7 +117,7 @@ describe("npm: the release offered outside a range whose every release holds an 
     const { r } = await check(ASK, now);
     const rc = r.range_check!;
     expect(rc.newest_safe_outside_range ?? null).toBeNull();
-    expect(rc.outside_age_unread.version).toBe("16.1.0");
+    expect(rc.outside_age_unread!.version).toBe("16.1.0");
     expect(rc.host_clock).toBe("behind");
     expect(r.reason).toContain("16.1.0, a release outside it that fixture-framework's own advisories leave clear, is not offered as the alternative: this host's clock (");
     expect(r.reason).toContain("is about 400 days behind the time the registries' own answers carried");
@@ -172,7 +172,7 @@ describe("npm: the 18-month bar is an age too", () => {
     buildtool(now, -800);
     registriesSay(0);
     const { r } = await check(ask, now);
-    expect(r.range_check!.held_advice.not_offered).toMatchObject({ version: "23.0.0", reason: `published ${at(-800, now).slice(0, 10)}, more than 18 months ago` });
+    expect(r.range_check!.held_advice!.not_offered).toMatchObject({ version: "23.0.0", reason: `published ${at(-800, now).slice(0, 10)}, more than 18 months ago` });
     expect(r.range_check!.newest_safe_outside_range ?? null).toBeNull();
     expect(r.range_check!.outside_age_unread).toBeUndefined();
   });
@@ -186,7 +186,7 @@ describe("npm: the 18-month bar is an age too", () => {
     expect(JSON.stringify(r)).not.toContain("more than 18 months ago");
     expect(rc.held_advice?.not_offered).toBeUndefined();
     expect(rc.newest_safe_outside_range ?? null).toBeNull();
-    expect(rc.outside_age_unread.version).toBe("23.0.0");
+    expect(rc.outside_age_unread!.version).toBe("23.0.0");
     expect(rc.host_clock).toBe("ahead");
     expect(r.reason).toContain("23.0.0, a release outside it that fixture-buildtool's own advisories leave clear, is not offered as the alternative: this host's clock (");
     expect(r.reason).toContain("is about 700 days ahead of the time the registries' own answers carried");
@@ -235,7 +235,7 @@ describe("crates.io: the release named outside a constraint whose every release 
     const rc = r.range_check!;
     expect(rc.smallest_safe_in_range).toBeNull();
     expect(rc.newest_safe_outside_range ?? null).toBeNull();
-    expect(rc.outside_age_unread.version).toBe("2.5.0");
+    expect(rc.outside_age_unread!.version).toBe("2.5.0");
     expect(r.reason).not.toContain("Newest safe release outside it");
     expect(r.reason).toContain("2.5.0, a release outside it that fixture-weburl's own advisories leave clear, is not offered as the alternative: this host's clock (");
     expect(r.reason).toContain("index.crates.io last");

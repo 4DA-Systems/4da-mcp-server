@@ -69,7 +69,7 @@ export function supersedeRings(rawDb: RawDb): SupersedeRing[] {
     if (id !== null && at.has(id)) {
       const ring = path.slice(at.get(id)!);
       if (ring.every((member) => next.get(member)!.status !== "active")) {
-        const from = ring.indexOf(Math.min(...ring));
+        const from = ring.indexOf(ring.reduce((least, member) => (member < least ? member : least), ring[0]));
         const ids = [...ring.slice(from), ...ring.slice(0, from)];
         rings.push({ decision_ids: ids, note: ringNote(ids) });
       }
