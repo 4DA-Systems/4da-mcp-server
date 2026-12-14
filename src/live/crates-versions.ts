@@ -25,6 +25,7 @@
 import type { LiveCache } from "./cache.js";
 import type { RateLimiter } from "./rate-limiter.js";
 import { fetchWithTimeout } from "./http-utils.js";
+import { ANOTHER_PACKAGE, namesAnotherPackage } from "./document-name.js";
 import { compareVersionPrecedence, parseSemverPrecedence } from "./semver-precedence.js";
 import { cargoReqAdmits } from "./range-satisfies.js";
 import { sanitizeThirdParty, UNREADABLE_NAME } from "../untrusted-text.js";
@@ -45,6 +46,8 @@ const VERSIONS_TTL = 3600;
 const CREATED_TTL = 30 * 86_400; // a crate's creation date never changes
 
 interface CratesVersion {
+  /** The crate the version belongs to, as crates.io writes it on every version object. */
+  crate?: unknown;
   num: string;
   created_at?: string;
   yanked?: boolean;
@@ -194,6 +197,14 @@ class HttpStatusError extends Error {
   }
 }
 
+/** A crates.io answer that names another crate than the one asked for: no answer about it (document-name.ts). */
+class AnotherCrate extends Error {
+  constructor() {
+    super(ANOTHER_PACKAGE);
+  }
+}
+const ANOTHER_CRATE: Extract<RegistryLookup<never>, { status: "unreachable" }> = { status: "unreachable", detail: `crates.io ${ANOTHER_PACKAGE}` };
+
 /** A crates.io read this server's own request limit held back: never sent, never crates.io's answer (C-4). */
 class OwnLimitReached extends Error {
   constructor(readonly retryAfterSeconds: number) {
@@ -204,6 +215,7 @@ class OwnLimitReached extends Error {
 /** A failed crates.io API read as a lookup: this server's own limit named as such (pre-publish audit 2026-11-25, C-4). */
 function unreachable(err: unknown, prefix = "crates.io: "): Extract<RegistryLookup<never>, { status: "unreachable" }> {
   if (err instanceof OwnLimitReached) return { status: "unreachable", detail: err.message, ownLimit: { registry: "crates.io", retryAfterSeconds: err.retryAfterSeconds } };
+  if (err instanceof AnotherCrate) return prefix === "" ? { status: "unreachable", detail: ANOTHER_PACKAGE } : ANOTHER_CRATE;
   return { status: "unreachable", detail: `${prefix}${errorText(err)}` };
 }
 
@@ -237,6 +249,7 @@ export class CratesVersionsReader implements ReleaseMetadataSource {
     // (5 pages) and a 25-item check 16 s of crates.io alone (audit 2026-11-11 W1 M2-5).
     if (wanted.length === 0) {
       const whole = await this.wholeList(name);
+      if (whole === "another") return ANOTHER_CRATE;
       if (whole) {
         for (const v of whole.versions) releases[v.num] = toRecord(v);
         canonical = whole.name;
@@ -250,7 +263,10 @@ export class CratesVersionsReader implements ReleaseMetadataSource {
           `${CRATES_API}/${encodeURIComponent(name)}/versions${query}`,
         );
         pages++;
-        for (const v of page.versions ?? []) releases[v.num] = toRecord(v);
+        for (const v of page.versions ?? []) {
+          if (namesAnotherPackage("crates.io", name, v.crate)) throw new AnotherCrate();
+          releases[v.num] = toRecord(v);
+        }
         query = page.meta?.next_page ?? null;
         if (query && pagesSatisfy(Object.keys(releases), wanted)) break;
       }
@@ -300,9 +316,10 @@ export class CratesVersionsReader implements ReleaseMetadataSource {
     const cached = this.cache.get<{ createdAt: string | null }>(key);
     if (cached) return { status: "ok", data: cached.createdAt };
     try {
-      const body = await this.apiGet<{ crate?: { created_at?: string } }>(
+      const body = await this.apiGet<{ crate?: { name?: unknown; created_at?: string } }>(
         `${CRATES_API}/${encodeURIComponent(name)}`,
       );
+      if (namesAnotherPackage("crates.io", name, body.crate?.name)) throw new AnotherCrate();
       const createdAt = body.crate?.created_at ?? null;
       this.cache.set(key, { createdAt }, "crates", CREATED_TTL);
       return { status: "ok", data: createdAt };
@@ -330,14 +347,15 @@ export class CratesVersionsReader implements ReleaseMetadataSource {
   /**
    * Every version of a crate from `/crates/<name>`, or null when that read fails or the list it
    * returns is shorter than the crate's version count (the caller then pages). Its creation date
-   * is kept for getCreatedAt.
+   * is kept for getCreatedAt. "another": the answer names another crate, so nothing of it is read.
    */
-  private async wholeList(name: string): Promise<{ versions: CratesVersion[]; name: string | null } | null> {
+  private async wholeList(name: string): Promise<{ versions: CratesVersion[]; name: string | null } | "another" | null> {
     try {
       const body = await this.apiGet<{ crate?: { name?: string; created_at?: string; num_versions?: number; versions?: unknown[] }; versions?: CratesVersion[] }>(
         `${CRATES_API}/${encodeURIComponent(name)}`,
       );
       const versions = body.versions ?? [];
+      if (namesAnotherPackage("crates.io", name, body.crate?.name) || versions.some((v) => namesAnotherPackage("crates.io", name, v?.crate))) return "another";
       const expected = body.crate?.num_versions ?? body.crate?.versions?.length ?? null;
       if (versions.length === 0 || expected === null || versions.length < expected) return null;
       if (body.crate?.created_at) this.cache.set(`crates-created:${name}`, { createdAt: body.crate.created_at }, "crates", CREATED_TTL);
@@ -354,6 +372,7 @@ export class CratesVersionsReader implements ReleaseMetadataSource {
       // An answer that names no crate renames nothing: the dependency lists stay unread, which the
       // new-dependency signal reports as unknown, never as none.
       const published = body.crate?.name;
+      if (namesAnotherPackage("crates.io", name, published)) throw new AnotherCrate();
       return { status: "ok", data: isCrateName(published) ? published : name };
     } catch (err) {
       return unreachable(err, "");
@@ -400,10 +419,13 @@ export class CratesVersionsReader implements ReleaseMetadataSource {
       const deps: Record<string, string[]> = {};
       const reqs: Record<string, ReleaseRequirements> = {};
       let published: string | null = null;
+      let another = false;
       for (const line of (await response.text()).split("\n")) {
         if (!line.trim()) continue;
         try {
           const entry = JSON.parse(line) as SparseLine;
+          // A line of another crate: this is not the file asked for, so none of it is read.
+          if (namesAnotherPackage("crates.io", name, entry.name)) another = true;
           if (published === null && isCrateName(entry.name)) published = entry.name;
           // A dependency name is a registry identifier only in crates.io's shape; anything else is
           // the placeholder, which names no crate (it still counts as a dependency).
@@ -416,6 +438,7 @@ export class CratesVersionsReader implements ReleaseMetadataSource {
           // skip a malformed line
         }
       }
+      if (another) return null;
       const out: SparseRead = { deps, name: published, reqs };
       this.cache.set(key, out, "crates", VERSIONS_TTL);
       return out;
@@ -461,13 +484,16 @@ export function pagesSatisfy(seen: string[], wanted: string[]): boolean {
   });
 }
 
-/** The features `version` offers, from a crate's sparse-index text; null when that release or its features are not in it. */
-export function releaseFeaturesIn(indexText: string, version: string): string[] | null {
+/**
+ * The features `version` offers, from a crate's sparse-index text; null when that release or its
+ * features are not in it, or when the line is another crate's than `crate` (document-name.ts).
+ */
+export function releaseFeaturesIn(indexText: string, version: string, crate?: string): string[] | null {
   for (const line of indexText.split("\n")) {
     if (!line.includes(`"${version}"`)) continue;
     try {
       const entry = JSON.parse(line) as SparseLine;
-      if (entry.vers === version) return releaseFeatureNames(entry);
+      if (entry.vers === version) return crate !== undefined && namesAnotherPackage("crates.io", crate, entry.name) ? null : releaseFeatureNames(entry);
     } catch {
       // a malformed line
     }

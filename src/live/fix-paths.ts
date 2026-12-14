@@ -31,6 +31,8 @@ import { isShellSafeCargoTarget, isShellSafeDir, isShellSafeName, isShellSafeVer
 import type { LiveCache } from "./cache.js";
 import type { RateLimiter } from "./rate-limiter.js";
 import { fetchWithTimeout } from "./http-utils.js";
+import { namesAnotherPackage } from "./document-name.js";
+import { goModOfAnotherModule } from "./go-releases.js";
 import { escapeModulePath } from "./go-registry.js";
 import { goBasePath, goPathMajor, goVersionMajor } from "./upgrade-go.js";
 import { advisoryRanges, advisoryAffects, cleanReleases, installableFix, isGoPseudoVersion, isListedVersion, remainsText, isPrereleaseVersion, smallestCleanVersion, type AdvisoryRanges, type CleanTarget } from "./osv-ranges.js";
@@ -282,7 +284,9 @@ export class FixPathSources {
       for (const line of (await res.text()).split(/\r?\n/)) {
         if (!line.trim()) continue;
         try {
-          const entry = JSON.parse(line) as { vers?: unknown; yanked?: unknown };
+          const entry = JSON.parse(line) as { name?: unknown; vers?: unknown; yanked?: unknown };
+          // Another crate's index file says nothing of this crate's yanks (document-name.ts).
+          if (namesAnotherPackage("crates.io", name, entry.name)) return null;
           if (entry.yanked === true && typeof entry.vers === "string") yanked.push(entry.vers);
         } catch {
           // a malformed line
@@ -501,7 +505,8 @@ export class FixPathSources {
     try {
       const res = await fetchWithTimeout(`https://registry.npmjs.org/${name.startsWith("@") ? `@${encodeURIComponent(name.slice(1))}` : encodeURIComponent(name)}/${encodeURIComponent(version)}`, { headers: { Accept: "application/json" } }, TIMEOUT_MS);
       if (!res.ok) return null;
-      const release = (await res.json()) as { peerDependencies?: Record<string, unknown>; peerDependenciesMeta?: Record<string, { optional?: boolean } | undefined> };
+      const release = (await res.json()) as { name?: unknown; peerDependencies?: Record<string, unknown>; peerDependenciesMeta?: Record<string, { optional?: boolean } | undefined> };
+      if (namesAnotherPackage("npm", name, release?.name)) return null;
       const peers = Object.fromEntries(Object.entries(release.peerDependencies ?? {}).filter((e): e is [string, string] => typeof e[1] === "string"));
       const optional = Object.entries(release.peerDependenciesMeta ?? {}).filter(([, m]) => m?.optional === true).map(([n]) => n);
       const out = { peers, optional };
@@ -534,7 +539,9 @@ export class FixPathSources {
         );
         if (res.status === 404) this.npmAbsent.add(name);
         if (!res.ok) return null;
-        return (await res.json()) as NpmAbbreviatedDoc;
+        const document = (await res.json()) as NpmAbbreviatedDoc;
+        // Another package's document is no answer about this one: unread, as any failed read (document-name.ts).
+        return namesAnotherPackage("npm", name, (document as { name?: unknown } | null)?.name) ? null : document;
       } catch {
         return null;
       }
@@ -637,6 +644,7 @@ export class FixPathSources {
         if (!line.trim()) continue;
         try {
           const entry = JSON.parse(line) as {
+            name?: unknown;
             vers: string;
             yanked?: boolean;
             deps?: Array<{ name: string; req: string; kind?: string | null; package?: string; optional?: boolean }>;
@@ -645,6 +653,8 @@ export class FixPathSources {
             rust_version?: unknown;
             links?: unknown;
           };
+          // Another crate's index file: unread, and never kept (document-name.ts).
+          if (namesAnotherPackage("crates.io", name, entry.name)) return null;
           if (!entry.yanked) out.versions.push(entry.vers);
           else out.yanked!.push(entry.vers);
           const offered = releaseFeatureNames(entry);
@@ -691,7 +701,8 @@ export class FixPathSources {
     try {
       const res = await fetchWithTimeout(`https://pypi.org/pypi/${encodeURIComponent(name)}/json`, {}, TIMEOUT_MS);
       if (!res.ok) return null;
-      const doc = (await res.json()) as { releases?: Record<string, Array<{ yanked?: boolean; yanked_reason?: string | null; requires_python?: string | null }>> };
+      const doc = (await res.json()) as { info?: { name?: unknown }; releases?: Record<string, Array<{ yanked?: boolean; yanked_reason?: string | null; requires_python?: string | null }>> };
+      if (namesAnotherPackage("PyPI", name, doc?.info?.name)) return null;
       const out = { versions: [] as string[], withdrawn: [] as string[], withdrawnWhy: {} as Record<string, string>, withdrawnQuote: {} as Record<string, string>, requiresPython: {} as Record<string, string> };
       for (const [version, files] of Object.entries(doc.releases ?? {})) {
         if (!Array.isArray(files) || files.length === 0) continue;
@@ -727,7 +738,8 @@ export class FixPathSources {
     try {
       const res = await fetchWithTimeout(`https://pypi.org/pypi/${encodeURIComponent(name)}/${encodeURIComponent(version)}/json`, {}, TIMEOUT_MS);
       if (!res.ok) return null;
-      const doc = (await res.json()) as { info?: { requires_dist?: unknown } };
+      const doc = (await res.json()) as { info?: { name?: unknown; requires_dist?: unknown } };
+      if (namesAnotherPackage("PyPI", name, doc?.info?.name)) return null;
       const list = Array.isArray(doc.info?.requires_dist) ? (doc.info!.requires_dist as unknown[]).filter((r): r is string => typeof r === "string") : [];
       this.store(key, list, "pypi", VERSION_DEPS_TTL);
       return list;
@@ -773,7 +785,12 @@ export class FixPathSources {
     try {
       const res = await fetchWithTimeout(url, { headers: { Accept: "application/json" } }, TIMEOUT_MS);
       // 404 (and the Go proxy's 410 Gone) is the answer "no such version"; anything else is no answer.
-      const exists = res.ok ? true : res.status === 404 || res.status === 410 ? false : null;
+      let exists = res.ok ? true : res.status === 404 || res.status === 410 ? false : null;
+      // Nor is a document for another package (document-name.ts; the Go proxy's `.info` names no module).
+      if (exists && ecosystem !== "Go") {
+        const doc = (await res.json().catch(() => null)) as { name?: unknown; info?: { name?: unknown } } | null;
+        if (namesAnotherPackage(ecosystem, name, ecosystem === "npm" ? doc?.name : doc?.info?.name)) exists = null;
+      }
       if (exists !== null) this.store(key, { exists }, ecosystem === "npm" ? "npm" : ecosystem === "PyPI" ? "pypi" : "go", exists ? VERSION_DEPS_TTL : ABSENT_TTL);
       return exists;
     } catch {
@@ -797,7 +814,9 @@ export class FixPathSources {
     try {
       const res = await fetchWithTimeout(`https://proxy.golang.org/${escapeModulePath(module)}/@v/${escapeModulePath(v)}.mod`, {}, TIMEOUT_MS);
       if (!res.ok) return null;
-      const go = /^go\s+(\d+\.\d+(?:\.\d+)?)\s*$/m.exec(await res.text())?.[1] ?? null;
+      const goMod = await res.text();
+      if (goModOfAnotherModule(module, goMod)) return null;
+      const go = /^go\s+(\d+\.\d+(?:\.\d+)?)\s*$/m.exec(goMod)?.[1] ?? null;
       this.store(key, { go }, "go", VERSION_DEPS_TTL);
       return go ?? "";
     } catch {

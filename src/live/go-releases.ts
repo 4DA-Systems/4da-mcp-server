@@ -29,6 +29,7 @@ import { sanitizeThirdParty } from "../untrusted-text.js";
 import type { LiveCache } from "./cache.js";
 import type { RateLimiter } from "./rate-limiter.js";
 import { fetchWithTimeout } from "./http-utils.js";
+import { namesAnotherPackage } from "./document-name.js";
 import { compareVersions } from "./version-compare.js";
 import { escapeGoPath } from "./upgrade-go.js";
 import type { PackageReleaseIndex, RegistryLookup, ReleaseMetadataSource, ReleaseRecord, ReleaseRequirement, ReleaseRequirements } from "./release-metadata.js";
@@ -122,6 +123,45 @@ export function parseModuleDeprecation(goMod: string): string | null {
 /** A module path as go.mod writes one: path elements of letters, digits and `. _ ~ -`, the first with a dot (a host). */
 const GO_MODULE_PATH = /^[A-Za-z0-9][A-Za-z0-9._~-]*\.[A-Za-z0-9._~-]+(?:\/[A-Za-z0-9._~-]+)*$/;
 const GO_MODULE_PATH_MAX = 255;
+
+/**
+ * The module path a go.mod declares (`module example.com/x`, quoted, or in a one-line block), or
+ * null when it has no `module` directive or its path does not read as a module path. Read to tell a
+ * go.mod the proxy served for another module from the one asked for (goModOfAnotherModule).
+ */
+export function goModModulePath(goMod: string): string | null {
+  const lines = goModLines(goMod);
+  for (let i = 0; i < lines.length; i++) {
+    const m = /^\s*module(?=[\s("`])\s*(.*)$/.exec(lines[i]);
+    if (!m) continue;
+    let rest = m[1].split("//")[0].trim();
+    if (rest.startsWith("(")) {
+      rest = rest.slice(1).trim();
+      // A block: the path is on the first line inside it that is not a comment.
+      for (let j = i + 1; rest === "" && j < lines.length && !/^\s*\)/.test(lines[j]); j++) rest = lines[j].split("//")[0].trim();
+      rest = rest.replace(/\)\s*$/, "").trim();
+    }
+    const path = rest.replace(/^"(.*)"$/, "$1").replace(/^`(.*)`$/, "$1");
+    return path.length <= GO_MODULE_PATH_MAX && GO_MODULE_PATH.test(path) ? path : null;
+  }
+  return null;
+}
+
+/**
+ * The other module `goMod`, served by the proxy for `module`, belongs to: its `module` directive,
+ * when that reads as a module path and is not this one; else null. Letter case is not a difference
+ * (document-name.ts: the proxy serves `github.com/Sirupsen/logrus` releases whose go.mod says
+ * `github.com/sirupsen/logrus`, a spelling go-path.ts judges), and a go.mod whose directive cannot
+ * be read is not compared. The go command refuses such a release ("module declares its path as"),
+ * and its go.mod says nothing of this module's retractions or requirements.
+ */
+export function goModOfAnotherModule(module: string, goMod: string): string | null {
+  const declared = goModModulePath(goMod);
+  return namesAnotherPackage("Go", module, declared) ? declared : null;
+}
+
+/** How a go.mod served for another module is said (`other` is a module path: goModModulePath). */
+const anotherModule = (other: string) => `Go module proxy answered with the go.mod of another module (${other.slice(0, 80)})`;
 
 /**
  * The `require` lines of a go.mod, single and in blocks: each module at the minimum version the
@@ -270,7 +310,11 @@ export class GoReleasesReader implements ReleaseMetadataSource {
       const res = await this.get(`${GO_PROXY}/${escapeGoPath(module)}/@v/${escapeGoPath(v)}.mod`, undefined, "fixpath-registry");
       if (res.status === 404 || res.status === 410) return { status: "not_found", detail: `the Go proxy has no go.mod for ${v}` };
       if (!res.ok) return { status: "unreachable", detail: `Go module proxy answered HTTP ${res.status}` };
-      const data = parseGoRequires(await res.text());
+      const goMod = await res.text();
+      // Another module's go.mod says nothing about what this release requires: never kept.
+      const other = goModOfAnotherModule(module, goMod);
+      if (other) return { status: "unreachable", detail: anotherModule(other) };
+      const data = parseGoRequires(goMod);
       this.cache.set(key, data, "go", INFO_TTL);
       return { status: "ok", data };
     } catch (err) {
@@ -336,6 +380,9 @@ export class GoReleasesReader implements ReleaseMetadataSource {
         const res = await this.get(`${base}/@v/${escapeGoPath(newest)}.mod`, credit);
         if (!res.ok) return { status: "unreachable", detail: `Go module proxy answered HTTP ${res.status} for ${where}`, withdrawalsUnread: where };
         const goMod = await res.text();
+        // Another module's go.mod lists another module's retractions: this module's were not read.
+        const other = goModOfAnotherModule(module, goMod);
+        if (other) return { status: "unreachable", detail: anotherModule(other), withdrawalsUnread: where };
         retractions = parseRetractions(goMod);
         // The module's deprecation lives in the same file (the go command reads it from there too).
         deprecated = parseModuleDeprecation(goMod);

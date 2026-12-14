@@ -86,8 +86,15 @@ describe("upgrade_impact's registry index", () => {
     return createUpgradeNet(cache, fetchFn);
   };
 
-  it("keeps the name that was asked for when the registry names another package", async () => {
-    const index = await getRegistryIndex(netWith({ name: "lodash.clonedeep", versions: { "1.0.0": {}, "2.0.0": {} }, time: { "1.0.0": "2020-01-01T00:00:00.000Z", "2.0.0": `2021-01-01 ${"z".repeat(900)}` } }), "npm", "zqa1119-flipname");
+  // Audit 2026-12-14 (O1): the versions of a document that names another package were read as the
+  // asked package's own, under the asked name. The document is no answer about it: the read fails.
+  it("a document that names another package is not read as the package that was asked for", async () => {
+    const doc = { name: "lodash.clonedeep", versions: { "1.0.0": {}, "2.0.0": {} }, time: { "1.0.0": "2020-01-01T00:00:00.000Z", "2.0.0": `2021-01-01 ${"z".repeat(900)}` } };
+    await expect(getRegistryIndex(netWith(doc), "npm", "zqa1119-flipname")).rejects.toThrow("npm registry answered with a document for another package");
+  });
+
+  it("a publish time that is not a date is dropped, the version kept", async () => {
+    const index = await getRegistryIndex(netWith({ name: "zqa1119-flipname", versions: { "1.0.0": {}, "2.0.0": {} }, time: { "1.0.0": "2020-01-01T00:00:00.000Z", "2.0.0": `2021-01-01 ${"z".repeat(900)}` } }), "npm", "zqa1119-flipname");
     expect(index?.name).toBe("zqa1119-flipname");
     expect(index?.versions).toEqual([
       { version: "1.0.0", published: "2020-01-01T00:00:00.000Z" },

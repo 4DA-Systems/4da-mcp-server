@@ -12,6 +12,7 @@ import type { LiveCache } from "./cache.js";
 import { quoteThirdParty, sanitizeThirdParty } from "../untrusted-text.js";
 import type { RateLimiter } from "./rate-limiter.js";
 import { fetchJson, fetchWithTimeout } from "./http-utils.js";
+import { ANOTHER_PACKAGE, namesAnotherPackage } from "./document-name.js";
 import type { RegistryPackageInfo, SemverDistance } from "./types.js";
 import { computeSemverDistance, maxStableSemver } from "./semver-utils.js";
 
@@ -22,6 +23,8 @@ const NPM_CACHE_TTL = 86_400; // 24 hours
 const DOWNLOADS_BATCH_SIZE = 128;
 
 interface NpmAbbreviatedMeta {
+  /** The package the document is for. */
+  name?: unknown;
   "dist-tags": Record<string, string>;
   modified?: string;
   versions: Record<string, { deprecated?: string }>;
@@ -63,6 +66,8 @@ export class NpmRegistry {
             { headers: { Accept: "application/vnd.npm.install-v1+json" } },
             NPM_TIMEOUT_MS,
           );
+          // Another package's document says nothing of this one's releases (document-name.ts): a failed read.
+          if (namesAnotherPackage("npm", name, meta?.name)) throw new Error(`npm registry ${ANOTHER_PACKAGE}`);
           facts = packageFacts(meta);
           this.cache.set(cacheKey, facts, "npm", NPM_CACHE_TTL);
         } catch (err) {
@@ -113,8 +118,8 @@ export class NpmRegistry {
         this.rateLimiter.consume("npm");
         const response = await fetchWithTimeout(`${NPM_DOWNLOADS_URL}/${name}`, {}, NPM_TIMEOUT_MS);
         if (!response.ok) continue;
-        const data = (await response.json()) as { downloads?: number };
-        if (typeof data.downloads === "number") result.set(name, data.downloads);
+        const data = (await response.json()) as { downloads?: number; package?: unknown };
+        if (typeof data.downloads === "number" && !namesAnotherPackage("npm", name, data.package)) result.set(name, data.downloads);
       } catch {
         // Skip this package's downloads — best-effort signal.
       }

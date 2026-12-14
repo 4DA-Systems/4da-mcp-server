@@ -18,6 +18,8 @@ import { pushAll } from "../array-utils.js";
 import { parsePep440 } from "./version-compare.js";
 import { parseGithubRepo } from "./github-releases.js";
 import { escapeGoPath, goBasePath } from "./upgrade-go.js";
+import { ANOTHER_PACKAGE, namesAnotherPackage } from "./document-name.js";
+import { goModOfAnotherModule } from "./go-releases.js";
 import { CRATES_USER_AGENT, getRegistryIndex, isPrerelease, isValidPackageName, sameUpgradeName, versionOrder, type RegistryIndex, type UpgradeEcosystem, type UpgradeNet } from "./upgrade-sources.js";
 import { normalizePypiName } from "./upgrade-pypi.js";
 
@@ -70,7 +72,9 @@ export async function npmTargetFacts(net: UpgradeNet, name: string, version: str
   return cachedFacts(net, `upgrade-impact:npm-version:v1:${name}:${version}`, async () => {
     const res = await net.fetch(`https://registry.npmjs.org/${name.replaceAll("/", "%2F")}/${encodeURIComponent(version)}`, { headers: { Accept: "application/json" } }, FACTS_TIMEOUT_MS);
     if (!res.ok) return null;
-    const doc = (await res.json()) as { gitHead?: unknown; repository?: unknown; dependencies?: Record<string, unknown> };
+    const doc = (await res.json()) as { name?: unknown; gitHead?: unknown; repository?: unknown; dependencies?: Record<string, unknown> };
+    // Another package's version document says nothing of this release (document-name.ts): a failed read, not remembered.
+    if (namesAnotherPackage("npm", name, doc?.name)) throw new Error(`npm registry ${ANOTHER_PACKAGE}`);
     const repo = doc.repository && typeof doc.repository === "object" ? (doc.repository as { directory?: unknown }) : null;
     const deps = Object.entries(doc.dependencies ?? {})
       .filter(([n, s]) => typeof s === "string" && isValidPackageName(n, "npm"))
@@ -97,6 +101,7 @@ async function goRequirements(net: UpgradeNet, module: string, version: string):
     const res = await net.fetch(`https://proxy.golang.org/${escapeGoPath(module)}/@v/${escapeGoPath(version)}.mod`, {}, FACTS_TIMEOUT_MS);
     if (!res.ok) return null;
     const text = (await res.text()).slice(0, 256 * 1024);
+    if (goModOfAnotherModule(module, text)) throw new Error("Go module proxy answered with the go.mod of another module");
     const out: Requirement[] = [];
     const block = /^require\s*\(([\s\S]*?)^\)/gm;
     const lines: string[] = [];
@@ -115,7 +120,8 @@ async function pypiRequirements(net: UpgradeNet, name: string, version: string):
   return cachedFacts(net, `upgrade-impact:pypi-requires:v1:${normalizePypiName(name)}:${version}`, async () => {
     const res = await net.fetch(`https://pypi.org/pypi/${encodeURIComponent(normalizePypiName(name))}/${encodeURIComponent(version)}/json`, { headers: { Accept: "application/json" } }, FACTS_TIMEOUT_MS);
     if (!res.ok) return null;
-    const doc = (await res.json()) as { info?: { requires_dist?: unknown } };
+    const doc = (await res.json()) as { info?: { name?: unknown; requires_dist?: unknown } };
+    if (namesAnotherPackage("PyPI", name, doc?.info?.name)) throw new Error(`PyPI ${ANOTHER_PACKAGE}`);
     const list = Array.isArray(doc.info?.requires_dist) ? (doc.info!.requires_dist as unknown[]) : [];
     return list
       .filter((r): r is string => typeof r === "string" && !r.includes(";"))

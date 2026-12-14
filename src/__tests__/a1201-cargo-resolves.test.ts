@@ -256,9 +256,10 @@ const NIX_ADVISORY: OsvVulnerability = {
   affected: [{ package: { name: "nix", ecosystem: "crates.io" }, ranges: [{ type: "SEMVER", events: [{ introduced: "0.16.0" }, { fixed: "0.20.2" }, { introduced: "0.21.0" }, { fixed: "0.21.2" }, { introduced: "0.22.0" }, { fixed: "0.22.2" }] }] }],
 } as OsvVulnerability;
 
-function sparseLines(versions: Record<string, Record<string, string>>): string {
+/** A crate's sparse-index file: every line carries the crate's own name (a line that names another crate is not read: live/document-name.ts). */
+function sparseLines(crate: string, versions: Record<string, Record<string, string>>): string {
   return Object.entries(versions)
-    .map(([vers, deps]) => JSON.stringify({ name: "x", vers, yanked: false, features: {}, deps: Object.entries(deps).map(([name, req]) => ({ name, req: req.replace(/^\?/, ""), kind: "normal", optional: req.startsWith("?") })) }))
+    .map(([vers, deps]) => JSON.stringify({ name: crate, vers, yanked: false, features: {}, deps: Object.entries(deps).map(([name, req]) => ({ name, req: req.replace(/^\?/, ""), kind: "normal", optional: req.startsWith("?") })) }))
     .join("\n");
 }
 const indexPath = (name: string) => (name.length <= 2 ? `${name.length}/${name}` : name.length === 3 ? `3/${name[0]}/${name}` : `${name.slice(0, 2)}/${name.slice(2, 4)}/${name}`);
@@ -296,7 +297,7 @@ function stubNetwork(): void {
       return json({ results: queries.map((q) => ({ vulns: q.package.name === "nix" && affects(q.version) ? [{ id: NIX_ADVISORY.id, modified: "2026-01-01T00:00:00Z" }] : [] })) });
     }
     if (url.startsWith("https://api.osv.dev/v1/vulns/")) return url.endsWith(NIX_ADVISORY.id) ? json(NIX_ADVISORY) : new Response("", { status: 404 });
-    for (const name of Object.keys(STARSHIP_INDEX)) if (url === `https://index.crates.io/${indexPath(name)}`) return new Response(sparseLines(STARSHIP_INDEX[name]), { status: 200 });
+    for (const name of Object.keys(STARSHIP_INDEX)) if (url === `https://index.crates.io/${indexPath(name)}`) return new Response(sparseLines(name, STARSHIP_INDEX[name]), { status: 200 });
     return new Response("", { status: 404 });
   });
 }

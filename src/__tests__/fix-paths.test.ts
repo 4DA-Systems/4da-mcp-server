@@ -363,8 +363,9 @@ function entriesFor(vulns: OsvVulnerability[], name: string, eco: "npm" | "crate
     .map((v) => entry({ package: name, ecosystem: eco, currentVersion: installed, vulnId: v.id, fixedVersion: extractFixedVersion(v.affected, name, eco, installed), sourceDirs: [dir] }));
 }
 
-const sparse = (versions: string[], reqs: Record<string, Record<string, string>> = {}) =>
-  versions.map((vers) => JSON.stringify({ name: "x", vers, yanked: false, deps: Object.entries(reqs[vers] ?? {}).map(([name, req]) => ({ name, req, kind: "normal" })) })).join("\n");
+/** A crate's sparse-index file: every line carries the crate's own name, as crates.io writes it (a line that names another crate is not read: live/document-name.ts). */
+const sparse = (crate: string, versions: string[], reqs: Record<string, Record<string, string>> = {}) =>
+  versions.map((vers) => JSON.stringify({ name: crate, vers, yanked: false, deps: Object.entries(reqs[vers] ?? {}).map(([name, req]) => ({ name, req, kind: "normal" })) })).join("\n");
 
 /** `parentManifests`: per "name/version", the dependencies that release has in the package's npm document, or null for an unreachable registry (503). */
 function stubNetwork(parentManifests: Record<string, Record<string, string> | null> = {}): string[] {
@@ -373,10 +374,10 @@ function stubNetwork(parentManifests: Record<string, Record<string, string> | nu
   const npmVersions: Record<string, string[]> = { minimist: MINIMIST_VERSIONS, braces: BRACES_VERSIONS };
   const npmDeps: Record<string, Record<string, string> | null> = { "chokidar/3.5.3": { braces: "~3.0.2" }, "micromatch/4.0.5": { braces: "^3.0.2" }, ...parentManifests };
   const crates: Record<string, string> = {
-    "op/en/openssl": sparse(OPENSSL_VERSIONS),
-    "3/m/mio": sparse(MIO_VERSIONS),
-    "to/ki/tokio": sparse(["1.17.0"], { "1.17.0": { mio: "^0.8.0" } }),
-    "na/ti/native-tls": sparse(["0.2.8"], { "0.2.8": { openssl: "^0.10.29" } }),
+    "op/en/openssl": sparse("openssl", OPENSSL_VERSIONS),
+    "3/m/mio": sparse("mio", MIO_VERSIONS),
+    "to/ki/tokio": sparse("tokio", ["1.17.0"], { "1.17.0": { mio: "^0.8.0" } }),
+    "na/ti/native-tls": sparse("native-tls", ["0.2.8"], { "0.2.8": { openssl: "^0.10.29" } }),
   };
   vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
     const url = String(input);
