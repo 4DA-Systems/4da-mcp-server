@@ -4,10 +4,10 @@
  *
  * Each signal states a fact with its evidence and the verdict that fact
  * implies on its own (`effect`). The item verdict is the strongest effect by
- * a fixed precedence. `unknown` sits above `wait`/`proceed` and below
- * `review`/`avoid`: a concrete negative finding stays actionable even when
- * another source was unreachable, but a missing source never lets the
- * verdict fall through to `proceed`.
+ * a fixed precedence (PRECEDENCE). `unknown` sits below `avoid` only: a
+ * concrete avoid finding stands even when another source was unreachable,
+ * and a missing source never lets the verdict fall through to `wait`,
+ * `review` or `proceed`. A review finding beside it is named in the reason.
  *
  * No sentence here quotes third-party free text (audit 2026-11-11, M3: an npm deprecation message
  * came back whole inside `reason`, forged separator and all). A registry's own words travel in the
@@ -203,7 +203,10 @@ export function introducedDependencies(to: ReleaseRecord, base: ReleaseRecord | 
  * The advisories signal, with what `to` holds (npm, audit 6.2.5 D-4): a dependency it exact-pins
  * or narrowly ranges that an advisory affects is installed with it, so it counts as one of `to`'s
  * own, graded the same way (critical/high: avoid, else review). A held check that could not run
- * never lets the signal say proceed.
+ * never lets the signal say proceed, or review: only an avoid finding on `to` itself stands over
+ * it. Up to 6.7.1 a low or medium advisory on `to` kept the signal at review, the item answered
+ * review, and the guard hook let it through with what it holds never checked (audit 2026-12-14,
+ * M1: express 4.17.1 with the npm registry failing). The advisories found stay in the evidence.
  */
 export function advisoriesSignal(item: CheckItem, facts: AdvisoryFacts, held?: HeldCheck): Signal {
   const own = ownAdvisoriesSignal(item, facts);
@@ -223,7 +226,7 @@ export function advisoriesSignal(item: CheckItem, facts: AdvisoryFacts, held?: H
     return {
       ...own,
       value: withValue(required ? { requirements_unchecked: held.reason } : { held_dependencies_unchecked: held.reason }),
-      effect: own.effect === "avoid" || own.effect === "review" ? own.effect : "unknown",
+      effect: own.effect === "avoid" ? "avoid" : "unknown",
       evidence: `${own.evidence} ${note}`,
     };
   }
@@ -253,6 +256,17 @@ export function advisoriesSignal(item: CheckItem, facts: AdvisoryFacts, held?: H
         ? `${own.evidence.replace(`No known vulnerability affects ${item.to}.`, `No advisory of ${item.package} itself affects ${item.to}, but ${heldNote}`)}`
         : `${own.evidence} ${heldNote}`,
   };
+}
+
+/**
+ * Whether a signal is a finding against `to` whatever the verdict turns out to be: an avoid or
+ * review effect, or an advisories signal that names advisories affecting `to` while the rest of
+ * its check could not run (its effect is then unknown). Such a finding is said first in the reason
+ * of an item that answers unknown, and the releases to write instead are named as they are for it.
+ */
+export function isFindingAgainst(s: Signal): boolean {
+  if (s.effect === "avoid" || s.effect === "review") return true;
+  return s.id === "advisories" && s.effect === "unknown" && ((s.value as { affecting_to?: string[] } | null)?.affecting_to?.length ?? 0) > 0;
 }
 
 /** What an examined, clean requirement list adds to the advisories sentence. */

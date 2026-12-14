@@ -7,8 +7,9 @@
  * call past its budget, and the dispatcher's answer (late-answer.ts) is built from the request
  * alone. Each concrete negative fact is now kept for the call as soon as it is read
  * (call-budget.ts noteCallFinding): a release the registry withdrew, a malicious-package record
- * or another advisory that affects it. A late answer carries the worst one as the item's verdict,
- * never `unknown` over an avoid already known, and never a proceed.
+ * or another advisory that affects it. A late answer says them first. An avoid among them is the
+ * item's verdict (never `unknown` over an avoid already known); a review-level one alone leaves it
+ * `unknown`, because the rest of the check did not run (late-answer.ts findingVerdict). Never a proceed.
  */
 
 import { callFindingKey, noteCallFinding } from "../call-budget.js";

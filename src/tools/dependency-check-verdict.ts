@@ -19,6 +19,7 @@ import {
   decide,
   installScriptSignal,
   introducedDependencies,
+  isFindingAgainst,
   newDependenciesSignal,
   publishTrustSignal,
   releaseAgeSignal,
@@ -105,15 +106,21 @@ function withProjectReleaseAge(result: ItemResult, p: Plan, a: AnswerInputs): It
   return gate ? { ...result, reason: `${result.reason} | project_release_age: ${gate.text}`, ...{ project_release_age: gate } } : result;
 }
 
-/** No release metadata, or no single version: only the advisory lookup and the name check can still speak. */
+/**
+ * No release metadata, or no single version: only the advisory lookup and the name check can still
+ * speak, and the release itself was not judged. Only an avoid finding is worth more than "unknown"
+ * here: a review-level one (a low or medium advisory, a near-miss name) is said first in the reason
+ * and the verdict stays unknown, because review is a verdict the guard hook lets through, and
+ * nothing about the release was verified. Up to 6.7.1 such a finding was the verdict (audit
+ * 2026-12-14, M1: express 4.17.1 with the npm registry failing, and express 4.17.99, which was
+ * never published, answered review).
+ */
 function blockedResult(p: Plan & { blocked: string }, { extra, bad, nameCheck }: PlanFacts, a: AnswerInputs): ItemResult {
   const { heldAt } = a.ctx;
   const { indexes, advisoryLists } = a.lookups;
   const { advisoriesFor } = a;
   // A near-miss name that is not established is a finding whatever else could not be read.
   const nameFinding = nameCheck && (nameCheck.effect === "avoid" || nameCheck.effect === "review") ? nameCheck : null;
-  // No release metadata: only the advisory lookup can still speak, and
-  // only a negative finding is worth more than "unknown".
   if (bad) {
     const sig = maliciousSignal(p.item, bad, null);
     return { ...head(p.item), verdict: "avoid" as const, reason: `${sig.id}: ${sig.evidence}`, signals: [sig], ...extra };
@@ -138,28 +145,28 @@ function blockedResult(p: Plan & { blocked: string }, { extra, bad, nameCheck }:
       : p.item.batchUnread
         ? ` | ${batchUnreadText(p.item.package, p.item.batchUnread)}`
         : "";
+    // No release matches, so none was judged: a name finding of avoid stands, a review-level one is said first.
+    const verdict: Verdict = nameFinding?.effect === "avoid" ? "avoid" : "unknown";
     return {
       ...head(p.item),
-      verdict: nameFinding ? (nameFinding.effect as Verdict) : ("unknown" as const),
+      verdict,
       reason: `${nameFinding ? `name_check: ${nameFinding.evidence} | ` : ""}${p.blocked}${outside}${unnamed}`,
       signals: nameCheck ? [nameCheck] : [],
       ...extra,
     };
   }
   const advisories = advisoriesSignal(p.item, advisoriesFor(p.item), heldAt(p.item));
-  const found = [advisories, ...(nameFinding ? [nameFinding] : [])].filter((s) => s.effect === "avoid" || s.effect === "review");
+  // What the lookups that did answer found against `to`: said first, whatever the verdict.
+  const found = [advisories, ...(nameFinding ? [nameFinding] : [])].filter(isFindingAgainst);
   const negative = found.length > 0;
+  const verdict: Verdict = found.some((s) => s.effect === "avoid") ? "avoid" : "unknown";
   return {
     ...head(p.item),
-    verdict: found.some((s) => s.effect === "avoid") ? "avoid" : negative ? "review" : "unknown",
-    reason: withAlternatives(
-      negative ? `${found.map((s) => `${s.id}: ${s.evidence}`).join(" | ")} | ${p.blocked}` : p.blocked,
-      p.item,
-      found.some((s) => s.effect === "avoid") ? "avoid" : negative ? "review" : "unknown",
-    ),
+    verdict,
+    reason: withAlternatives(negative ? `${found.map((s) => `${s.id}: ${s.evidence}`).join(" | ")} | ${p.blocked}` : p.blocked, p.item, verdict, negative),
     signals: [advisories, ...(nameCheck ? [nameCheck] : [])],
-    // Only an unknown is worth asking again for: a negative finding already stands.
-    ...(p.retryAfterSeconds && !negative ? { retry_after_seconds: p.retryAfterSeconds } : {}),
+    // An unknown is worth asking again for, with or without a review-level finding beside it; an avoid already stands.
+    ...(p.retryAfterSeconds && verdict === "unknown" ? { retry_after_seconds: p.retryAfterSeconds } : {}),
     ...extra,
     ...noticesOf(advisories),
   };
@@ -193,18 +200,21 @@ function judgedResult(p: Plan, { extra, bad, nameCheck }: PlanFacts, a: AnswerIn
     upgradeTypeSignal(item, releasesBack(item, index!)),
   ];
   const decided = decide(signals, item.ecosystem);
+  // An unknown whose advisories signal still names advisories on `to` (what it holds or requires was
+  // not checked): the alternatives are worded as for a finding against `to`.
+  const against = decided.verdict === "unknown" && isFindingAgainst(advisories);
   // a1201 (B4): the line of a young `to` is the settled release to write instead of waiting, so it
   // is part of a `wait` answer only (a hold waived or a security fix answers proceed without it).
   if (item.holdLine && item.rangeCheck) {
     const { rangeCheck: line, holdLine: _held, ...asBefore } = item;
-    const reason = withAlternatives(decided.reason, asBefore, decided.verdict);
+    const reason = withAlternatives(decided.reason, asBefore, decided.verdict, against);
     // An incomplete advisory list names no release (withAlternatives said why).
     if (decided.verdict !== "wait" || item.listGap || item.batchUnread) return { ...head(item), verdict: decided.verdict, reason, signals, ...noticesOf(advisories) };
     // With no settled release to write instead, the line names nothing to write: it is left out.
     const settled = settledRelease(item, line);
     return { ...head(item), verdict: decided.verdict, reason: `${reason} | ${holdLineText(item, line)}`, signals, ...(settled ? { range_check: line } : {}), ...noticesOf(advisories) };
   }
-  return { ...head(item), verdict: decided.verdict, reason: withAlternatives(decided.reason, item, decided.verdict), signals, ...extra, ...noticesOf(advisories) };
+  return { ...head(item), verdict: decided.verdict, reason: withAlternatives(decided.reason, item, decided.verdict, against), signals, ...extra, ...noticesOf(advisories) };
 }
 
 /** The unmaintained-package notices an advisories signal carries, as the answer's field. */

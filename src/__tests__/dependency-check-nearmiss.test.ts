@@ -159,9 +159,11 @@ describe("a new dependency whose name is a near-miss of a popular package", () =
     for (const r of results) expect(r.reason).toContain("Did you mean express?");
   });
 
-  it("a version the registry does not list is still a finding about the name, not just unknown", async () => {
+  it("a version the registry does not list: unknown, and the finding about the name is still said first", async () => {
+    // It answered review up to 6.7.1, a verdict the guard hook lets through, for a release that does not exist (audit 2026-12-14, M1).
     const [r] = (await check([add("expres", "9.9.9")])).results;
-    expect(r.verdict).toBe("review");
+    expect(r.verdict).toBe("unknown");
+    expect(r.reason).toMatch(/^name_check: /);
     expect(r.reason).toContain("Did you mean express?");
     expect(r.reason).toContain("expres@9.9.9 is not a published version on npm");
   });

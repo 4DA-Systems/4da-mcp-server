@@ -14,9 +14,12 @@ import type { ListGap, Resolved } from "./dependency-check-items.js";
  * decides how an incomplete advisory list is worded: under a proceed or wait the version checked
  * WAS confirmed, so the reason says what was confirmed and never "NOT CHECKED" (pre-publish audit
  * 2026-11-14: a proceed reason read "NOT CHECKED: OSV.dev's advisory list ... left out ...").
+ * `against`: a finding against `to` is in the reason although the verdict is unknown (the rest of
+ * the check could not run): the releases to write instead are worded as they are under a review,
+ * never as "OSV.dev lists no advisory against" a release whose advisories the reason names.
  */
-export function withAlternatives(reason: string, item: Resolved, verdict: Verdict): string {
-  const unsafe = verdict === "avoid" || verdict === "review";
+export function withAlternatives(reason: string, item: Resolved, verdict: Verdict, against = false): string {
+  const unsafe = verdict === "avoid" || verdict === "review" || against;
   const confirmed = verdict === "proceed" || verdict === "wait";
   if (item.listGap) return `${reason} | ${confirmed ? listGapConfirmedText(item, item.listGap) : listGapText(item.package, item.listGap)}`;
   if (item.batchUnread) return `${reason} | ${confirmed ? batchUnreadConfirmedText(item.package) : batchUnreadText(item.package, item.batchUnread)}`;

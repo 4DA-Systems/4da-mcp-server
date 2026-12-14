@@ -61,7 +61,7 @@ import { callFinding, callFindingKey, recordedCallHosts, secondsText, settleWith
 import { recordVerdicts } from "../check-ledger.js";
 import { isOfflineMode } from "../env-flags.js";
 import { advisoryAgeText, stampAdvisoryAges } from "./dependency-check-age.js";
-import { findingReason } from "../late-answer.js";
+import { findingReason, findingVerdict } from "../late-answer.js";
 import { unquotePackageName } from "./package-name.js";
 import type { Verdict } from "./dependency-check-signals.js";
 import { parseTarget, rangeAdmits } from "./dependency-check-versions.js";
@@ -102,8 +102,9 @@ const PRIVACY_NOTE =
 
 const VERDICT_RULE =
   "avoid > unknown > wait > review > proceed. avoid, unknown and wait stop an install and review does not, so a verdict that stops one is never answered review: " +
-  "a release inside the age hold answers wait, and a release with a failed lookup answers unknown, even when another signal asks for review; those findings are listed beside it. " +
-  "unknown = a registry or OSV.dev lookup failed (never read as proceed or review); only a concrete avoid finding wins over a missing source.";
+  "a release inside the age hold answers wait, and an item with anything left unverified answers unknown, even when another signal asks for review; those findings are listed beside it. " +
+  "unknown = part of the check could not be made: a registry or OSV.dev lookup failed, the version or the package is not on the public registry, or the call's time ran out " +
+  "(never read as proceed or review); only a concrete avoid finding wins over it, and a review-level finding already read (a low or medium advisory, a near-miss name) is named first in the reason.";
 
 export const dependencyCheckTool = {
   name: "dependency_check",
@@ -125,7 +126,7 @@ export const dependencyCheckTool = {
     "- upgrade_type: major (0.x minor counts) -> review: call upgrade_impact for what it breaks.",
     "- module_path_case (Go): a path with upper-case letters (`github.com/Sirupsen/logrus`) whose release has no advisory, while the same module under its lower-case path has some for it (OSV.dev matches the exact path) -> review, naming them.",
     "",
-    "`unknown` = a lookup failed or the package is not on the public registry (private, misspelled or hallucinated name); never a silent proceed. An item whose OSV.dev answer came from the local cache (kept up to 60 minutes) carries `advisory_data_age_minutes`, and `_meta.osv_cached` is then true. An item with `retry_after_seconds` was held back by this server's own request limit (the registry is not at fault): ask again for it after that many seconds. An item refused as written (`not_checked: \"input\"`, its reason says why) is answered in its place and the others are checked.",
+    "`unknown` = a lookup failed, or the version or the package is not on the public registry (private, misspelled or hallucinated name); never a silent proceed, and never review: a low or medium advisory or a near-miss name found beside it is named first in the reason. An item whose OSV.dev answer came from the local cache (kept up to 60 minutes) carries `advisory_data_age_minutes`, and `_meta.osv_cached` is then true. An item with `retry_after_seconds` was held back by this server's own request limit (the registry is not at fault): ask again for it after that many seconds. An item refused as written (`not_checked: \"input\"`, its reason says why) is answered in its place and the others are checked.",
     "",
     "Privacy: registries get the package name only (Go: also the judged versions' .info and .mod, as `go get` does; PyPI: also the judged release's own metadata document when it is not the latest release, never the installed version), and the names of the packages a judged release requires; OSV.dev gets names and versions, as vulnerability_scan does. A private package (a scope your .npmrc maps to a private registry, GOPRIVATE, a private Cargo or PyPI index in the lockfile, FOURDA_PRIVATE_PACKAGES) is never looked up: `unknown` with `not_checked: \"private\"`. FOURDA_OFFLINE=true disables lookups (every item unknown).",
   ].join("\n"),
@@ -251,11 +252,15 @@ async function checkWithinBudget(db: FourDADatabase | null, params: DependencyCh
   });
 }
 
-/** An item still running when the budget ran out: a finding already in hand stands (r7), else unknown. */
+/**
+ * An item still running when the budget ran out: an avoid finding already in hand stands (r7); a
+ * review-level one is said first and the verdict is unknown (late-answer.ts findingVerdict), as it
+ * is with no finding at all.
+ */
 function timeBudgetResult(r: Requested, budgetMs: number): ItemResult {
   const found = callFinding(callFindingKey(r.ecosystem, r.package, r.raw));
   if (found) {
-    return { ...head(provisional(r)), verdict: found.verdict, reason: findingReason(found, secondsText(budgetMs)), signals: [], not_checked: "time_budget" };
+    return { ...head(provisional(r)), verdict: findingVerdict(found), reason: findingReason(found, secondsText(budgetMs)), signals: [], not_checked: "time_budget" };
   }
   return {
     ...head(provisional(r)),
