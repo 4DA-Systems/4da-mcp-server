@@ -87,11 +87,14 @@ interface PlanFacts {
 /** Each item's answer: its verdict, the reason, and the signals behind it. */
 export function itemResults(plans: Plan[], a: AnswerInputs): ItemResult[] {
   const { malicious, nameChecks } = a.findings;
+  // Read as the answers are written, when every answer of this call has been received: a near-miss
+  // name's age is not judged from a clock the registries' answers say is off (dependency-check-nearmiss.ts).
+  const nameClock = hostClockSkew();
   return plans.map((p) => {
     // A young `to`'s line (holdLine) is shown by judgedResult, under a wait only.
     const extra = p.item.rangeCheck && !p.item.holdLine ? { range_check: p.item.rangeCheck } : {};
     const bad = malicious.get(p.item);
-    const nameCheck = nameChecks.get(p.item);
+    const nameCheck = nameChecks.get(p.item)?.(nameClock);
     if (p.blocked) return blockedResult(p, { extra, bad, nameCheck }, a);
     return withProjectReleaseAge(judgedResult(p, { extra, bad, nameCheck }, a), p, a);
   });

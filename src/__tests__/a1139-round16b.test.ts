@@ -31,7 +31,17 @@ function ordinaryTexts(): string[] {
   // Which word it meets depends on how many words the source holds, so one added word elsewhere in
   // src/ turned this test red on Linux ("glpat-withuvworkspacelocks", 2026-12-01).
   const shapeStarts = new Set(ALTS.map((a) => /^(?:\\b)?([A-Za-z]{2,})/.exec(a)?.[1].toLowerCase()).filter((s): s is string => Boolean(s)));
-  for (const f of walk(path.join(__dirname, ".."))) if (f.endsWith(".ts")) for (const m of fs.readFileSync(f, "utf8").toLowerCase().matchAll(/[a-z]{2,}/g)) if (!shapeStarts.has(m[0])) words.add(m[0]);
+  // Nor is a run of 32 letters or more an ordinary word (three in src/ on 2026-12-15, each filler in
+  // another test: the alphabet twice over, and 133 x's): on its own it is the body of a shape, so
+  // after "_" and any word that ends as a shape begins ("weighs", "pnpm", a generated "feghu") it IS
+  // that shape. Which word it meets depends on the word count again: "feghu_xxxx..." turned this
+  // test red when one test file was added. The shapes two lower-case words can spell across "_" all
+  // need a body that long (gh*_ 36, npm_ 36, hf_ 34, shp*_ 32); across "-" the first word has to be
+  // `sk` or end in `glpat`, the starts left out above. So no pairing is left to luck, on any file order.
+  const FILLER_LETTERS = 32;
+  for (const f of walk(path.join(__dirname, ".."))) {
+    if (f.endsWith(".ts")) for (const m of fs.readFileSync(f, "utf8").toLowerCase().matchAll(/[a-z]{2,}/g)) if (!shapeStarts.has(m[0]) && m[0].length < FILLER_LETTERS) words.add(m[0]);
+  }
   const C = "bcdfghjklmnprstvwxyz";
   const V = "aeiou";
   let seed = 7;

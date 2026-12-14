@@ -26,6 +26,11 @@
  * - nothing (an `info` line) when it is established: `preact` is one edit from `react` and is
  *   its own package.
  *
+ * The age is this host's clock against the registry's date. When the registries' own answers say
+ * that clock is off (live/host-clock.ts) no age is stated or judged: the name is neither
+ * established nor brand new by it, so it is `review` (or `avoid` for install-time scripts), and
+ * the evidence gives the date and says which way the clock is off.
+ *
  * Measured the same day over 2,301 typo-shaped names of 70 popular unscoped packages (the first 70
  * of five characters or more on the bundled list; one character dropped, doubled or swapped with
  * its neighbour, or a `s` / `js` / `-js` suffix): 184 have a download record; 178 have under
@@ -37,6 +42,7 @@
  * PyPI's rule, from its own bundled list, is dependency-check-nearmiss-pypi.ts.
  */
 
+import { clockSkewWords, type HostClockSkew } from "../live/host-clock.js";
 import type { WeeklyDownloads } from "../live/npm-downloads.js";
 import { POPULAR_NPM } from "../live/popular-npm.js";
 import { closestPopularNpm, editDistance } from "./dependency-check-malicious.js";
@@ -91,12 +97,22 @@ export function nameCheckSignal(input: {
   /** Install-time scripts of the release being judged; null when unknown. */
   installScripts: string[] | null;
   now: Date;
+  /**
+   * What the registries' own answers say of this host's clock, when it is off (live/host-clock.ts).
+   * An age is `now` minus the registry's date, so none is then stated or judged: the name is not
+   * called established, or brand new, on the strength of it (audit 2026-12-14, m3: on a host 400
+   * days behind, a name first published 420 days ago was "avoid ... it is 20 days old").
+   */
+  clock?: HostClockSkew | null;
 }): Signal {
   const { nearMiss, downloads } = input;
   const pkg = input.package;
   const weekly = downloads.status === "ok" ? downloads.downloads : downloads.status === "no_data" ? 0 : null;
   const popular = input.popularDownloads?.status === "ok" ? input.popularDownloads.downloads : null;
-  const sinceCreated = input.createdAt && Number.isFinite(Date.parse(input.createdAt)) ? Math.floor((input.now.getTime() - Date.parse(input.createdAt)) / DAY_MS) : null;
+  const hasDate = Boolean(input.createdAt) && Number.isFinite(Date.parse(input.createdAt!));
+  // The clock reading that withholds this name's age: there is a date to count from, and the clock is known to be off.
+  const doubted = hasDate && input.clock ? input.clock : null;
+  const sinceCreated = hasDate && !doubted ? Math.floor((input.now.getTime() - Date.parse(input.createdAt!)) / DAY_MS) : null;
   // A first publish dated after this host's "now" is no negative age (audit 2026-12-14, m3: "-396 days
   // old" on a host whose clock is behind): the package counts as new, and the sentence gives the date.
   const afterNow = sinceCreated !== null && sinceCreated < 0;
@@ -124,6 +140,9 @@ export function nameCheckSignal(input: {
   const young = ageDays !== null && ageDays < YOUNG_PACKAGE_DAYS;
   const dated = `its first publish is dated ${input.createdAt}, after this host's clock (the clock is behind, or the date is wrong)`;
   if (young) weak.push(afterNow ? dated : `it was first published ${ageDays} day${ageDays === 1 ? "" : "s"} ago`);
+  // An age that was not judged establishes nothing: the name may be days old.
+  if (doubted) weak.push(`its first publish is dated ${input.createdAt}, and its age was not judged: ${clockSkewWords(doubted, input.now.toISOString())}`);
+  const askAgain = doubted ? " Set the host's clock and ask again." : "";
 
   const value = {
     near_miss_of: nearMiss.of,
@@ -134,6 +153,7 @@ export function nameCheckSignal(input: {
     first_published: input.createdAt,
     age_days: afterNow ? null : ageDays,
     install_scripts: scripts,
+    ...(doubted ? { host_clock: doubted.direction } : {}),
   };
   const close = `${pkg} is ${CLOSENESS[nearMiss.closeness]} ${nearMiss.of}, one of the most-used npm packages`;
   if (weak.length === 0) {
@@ -154,13 +174,13 @@ export function nameCheckSignal(input: {
       id: "name_check",
       value,
       effect: "avoid",
-      evidence: `${shape} A near-miss name that nobody installs, where ${strong.join(" and ")}, is how a typo-squat looks before it is taken down. Do not install it. Did you mean ${nearMiss.of}?`,
+      evidence: `${shape} A near-miss name that nobody installs, where ${strong.join(" and ")}, is how a typo-squat looks before it is taken down. Do not install it. Did you mean ${nearMiss.of}?${askAgain}`,
     };
   }
   return {
     id: "name_check",
     value,
     effect: "review",
-    evidence: `${shape} A misspelled name is how a typo-squat gets installed. Did you mean ${nearMiss.of}? Write ${pkg} only if the user confirms it is the package they want.`,
+    evidence: `${shape} A misspelled name is how a typo-squat gets installed. Did you mean ${nearMiss.of}? Write ${pkg} only if the user confirms it is the package they want.${askAgain}`,
   };
 }
