@@ -72,6 +72,7 @@ export function conciseItem(item: DetailedItem): Record<string, unknown> {
         newest: rc.newest_safe_in_range,
         ...(rc.smallest_safe_upgrade !== undefined ? { smallest_upgrade: rc.smallest_safe_upgrade } : {}),
         ...(rc.newest_safe_outside_range ? { newest_outside_range: rc.newest_safe_outside_range } : {}),
+        ...(rc.outside_age_unread ? { outside_age_unread: rc.outside_age_unread.version } : {}),
         ...(rc.too_new?.length ? { too_new: rc.too_new } : {}),
         ...(rc.age_unread?.length ? { age_unread: rc.age_unread } : {}),
         // Go: a named pick whose own go.mod requires an affected minimum is never named without that said.

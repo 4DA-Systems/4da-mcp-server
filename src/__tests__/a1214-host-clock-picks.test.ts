@@ -155,7 +155,8 @@ describe("a constraint answer on a host whose clock the registries' answers say 
     expect(right.range_check!.age_unread).toBeUndefined();
   });
 
-  it("no safe release in the range: the release named outside it carries the same note (it was named bare)", async () => {
+  // Review 2026-12-15: named with a note was still an alternative offered on an unjudged age. It is withheld now, and said.
+  it("no safe release in the range: the release outside it is not offered, and the reason says the clock (it was named bare, then named with a note)", async () => {
     const hostNow = new Date();
     lines(hostNow, (net) => {
       net.npm[PKG] = npmDoc(PKG, { "2.0.0": { at: at(-200, hostNow) }, "3.0.0": { at: at(-100, hostNow) } });
@@ -163,9 +164,10 @@ describe("a constraint answer on a host whose clock the registries' answers say 
     });
     registriesSay(-10);
     const { r } = await check([{ ecosystem: "npm", package: PKG, to: "3.x" }], hostNow);
-    expect(r.range_check).toMatchObject({ smallest_safe_in_range: null, newest_safe_outside_range: "2.0.0", age_unread: ["2.0.0"], host_clock: "ahead" });
-    expect(r.reason).toContain("Newest safe release outside it: 2.0.0 (this host's clock (");
-    expect(r.reason).toContain("so whether 2.0.0 is inside the 3-day release hold was not checked (a release that looks past the hold on this clock may still be inside it): set the host's clock and ask again before writing it).");
+    expect(r.range_check).toMatchObject({ smallest_safe_in_range: null, newest_safe_outside_range: null, outside_age_unread: { version: "2.0.0" }, host_clock: "ahead" });
+    expect(r.reason).not.toContain("Newest safe release outside it");
+    expect(r.reason).toContain("2.0.0, a release outside it that fixture-lines's own advisories leave clear, is not offered as the alternative: this host's clock (");
+    expect(r.reason).toContain("so its age was not judged (neither the 3-day release hold nor how far back it is). Set the host's clock and ask again.");
   });
 
   it("an exact version an advisory affects: the safe releases on its line are said the same way", async () => {

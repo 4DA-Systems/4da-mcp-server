@@ -227,6 +227,13 @@ export interface RangeCheck {
   affecting_all_total?: number;
   /** When nothing in range is safe: the newest release of the package that is, outside the range. */
   newest_safe_outside_range?: string | null;
+  /**
+   * A release outside the range, clear of the package's own advisories, that was NOT offered as the
+   * alternative because its age could not be judged on this host's clock (the clock is known to be
+   * off, or the release is dated after it): no alternative is offered on an unjudged age (review
+   * 2026-12-15). `note` says why and what to do.
+   */
+  outside_age_unread?: { version: string; note: string };
   /** When `from` is given: the smallest safe release above it (the minimal fixing upgrade). */
   smallest_safe_upgrade?: string | null;
   /**

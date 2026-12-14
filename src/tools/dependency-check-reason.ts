@@ -57,7 +57,7 @@ export function withAlternatives(reason: string, item: Resolved, verdict: Verdic
       const heldToo = h > 0 ? `; ${h} more require a dependency whose newest admitted release (or exact pin) has a known advisory` : "";
       // Outside the range too, nothing was found that is clear and supports it (not "is affected":
       // a release whose requirements were not judged is not counted clear).
-      const none = rc.newest_safe_outside_range ? "" : ` No release of ${item.package} outside it was found both clear of known advisories and supporting that Python.`;
+      const none = rc.newest_safe_outside_range || rc.outside_age_unread ? "" : ` No release of ${item.package} outside it was found both clear of known advisories and supporting that Python.`;
       // Nothing there is affected: the Python is the only reason, and no advisory is implied.
       if (rc.vulnerable_in_range === 0) {
         return `${reason} | No release ${where} supports the Python this project declares (${rc.python_note}).${withheld}${outside}${none}`;
@@ -103,11 +103,15 @@ function clockUnread(rc: RangeCheck, version: string): boolean {
   return rc.host_clock !== undefined && (rc.age_unread ?? []).includes(version);
 }
 
-/** " Newest safe release outside it: 2.4.1." and, when its age was not judged on this host's clock, why. */
+/**
+ * " Newest safe release outside it: 2.4.1." A release outside it whose age was not judged on this
+ * host's clock is never that one: the sentence that says it was not offered, and why, stands in its
+ * place or after it (`outside_age_unread`).
+ */
 export function outsideRangeText(rc: RangeCheck): string {
   const outside = rc.newest_safe_outside_range;
-  if (!outside) return "";
-  return ` Newest safe release outside it: ${outside}${clockUnread(rc, outside) ? ` (${rc.too_new_note})` : ""}.`;
+  const withheld = rc.outside_age_unread ? ` ${rc.outside_age_unread.note}.` : "";
+  return `${outside ? ` Newest safe release outside it: ${outside}.` : ""}${withheld}`;
 }
 
 /**

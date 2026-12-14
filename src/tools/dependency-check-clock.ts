@@ -20,6 +20,11 @@
  * A release whose age is not judged is passed over where a settled one can take its place
  * (dependency-check-versions.ts applyHold), is never called young, and when it is named or was
  * passed over it is listed in `age_unread` with the reason in `too_new_note`.
+ *
+ * The alternative outside the range is held to more than a pick in it (review 2026-12-15): it is
+ * offered in place of what was asked for, on two readings of its age (past the hold, and not too
+ * far back: dependency-check-held.ts), so one whose age is not judged is not offered at all.
+ * `outside_age_unread` names it and says why (withholdOutside).
  */
 
 import { CLOCK_TOLERANCE_MS, clockSkewWords, clockSpanWords, hostClockSkew, type HostClockSkew } from "../live/host-clock.js";
@@ -60,6 +65,27 @@ export function pickAges(index: PackageReleaseIndex, now: Date, clock: HostClock
   return { young, unread };
 }
 
+/**
+ * A release outside the range whose age is not judged is not the alternative: it is taken out of
+ * `newest_safe_outside_range` when it stands there, and `outside_age_unread` says which release
+ * it was, why its age was not judged and what to do. The first one noted is kept (the newest).
+ */
+export function withholdOutside(rc: RangeCheck, index: PackageReleaseIndex, version: string, now: Date, clock: HostClockSkew | null = hostClockSkew()): void {
+  if (rc.newest_safe_outside_range === version) rc.newest_safe_outside_range = null;
+  if (rc.outside_age_unread) return;
+  const t = datedAt(index, version) ?? now.getTime();
+  const why = clock
+    ? clockSkewWords(clock, now.toISOString())
+    : `it is dated ${index.releases[version]?.publishedAt}, about ${clockSpanWords(t - now.getTime())} after this host's clock (${now.toISOString()}): the host clock is behind by at least that, or the registry's date is wrong`;
+  rc.outside_age_unread = {
+    version,
+    note:
+      `${version}, a release outside it that ${index.name}'s own advisories leave clear, is not offered as the alternative: ${why}, ` +
+      `so its age was not judged (neither the ${HOLD_DAYS}-day release hold nor how far back it is). Set the host's clock and ask again`,
+  };
+  rc.host_clock ??= clock ? clock.direction : "behind";
+}
+
 const list = (vs: string[]) => (vs.length <= 1 ? vs.join("") : `${vs.slice(0, -1).join(", ")} and ${vs[vs.length - 1]}`);
 
 /**
@@ -71,6 +97,9 @@ const list = (vs: string[]) => (vs.length <= 1 ? vs.join("") : `${vs.slice(0, -1
 export function noteUnreadAges(rc: RangeCheck, index: PackageReleaseIndex, now: Date, clock: HostClockSkew | null = hostClockSkew()): void {
   const { unread } = pickAges(index, now, clock);
   const sorted = (vs: string[]) => [...new Set(vs)].sort((a, b) => compareIn(index.ecosystem, a, b));
+  // The alternative outside the range is not offered on an unjudged age, whichever stage named it.
+  const outside = rc.newest_safe_outside_range;
+  if (outside && unread(outside)) withholdOutside(rc, index, outside, now, clock);
   const picks = namedPicks(rc).filter(unread);
   if (clock) {
     const flagged = sorted([...picks, ...(rc.too_new ?? [])]);
