@@ -153,8 +153,8 @@ import {
 import { liveIntelFor, resolveProjectScope } from "./project-scope.js";
 import { majorsCrossed, majorsCrossedLoose } from "./upgrade-impact-report.js";
 import type { ResolvedDependency } from "../live/types.js";
-import { exclusionNotes, isLockfileName, lockfileProblemNotes, splitLockfileProblems, type TreeDiscovery } from "../project-tree.js";
-import { walkBudgetNote } from "../walk-budget.js";
+import { exclusionNotes, isLockfileName, lockfileProblemNotes, splitLockfileProblems } from "../project-tree.js";
+import { uncheckedClauses, uncheckedDependenciesLine, uncheckedSourcesOf, walkNotReadNote } from "./coverage-gap-lead.js";
 import { escapeUnsafeDirs, liveUnsafeDirs, type UnsafeDirSources } from "../live/shell-safe.js";
 import * as path from "node:path";
 import { storedAdvisoriesFor, type StoredAdvisory } from "./briefing-stored-advisories.js";
@@ -1236,10 +1236,21 @@ async function executeBriefing(
   // Round 20: lockfiles only; folders that could not be listed are counted apart (folders_not_listed).
   const lockfilesNotScanned = notScanned.ignored + notScanned.depth + notScanned.projectLimit + notScanned.outside;
   const notRead = lockfilesNotRead(liveIntel);
+  // Dependencies the project itself declares or installs that the scan never checked, beside files it
+  // did read: a requirement with no pinned version, a git or URL install, a manifest with no lockfile
+  // (audit 2026-12-14, M4: "Task touches thrift. Delegation: safe_to_delegate." for `thrift>=0.8.0`,
+  // which has no installed version and was never sent to OSV). Ecosystems not read and lockfiles past
+  // the walk's bounds are worded above. With no lockfile read at all, that answer stands (unknown).
+  const ownRoot = liveIntel?.getProjectRoot?.() ?? null;
+  const showOwn = (file: string) => (ownRoot ? path.relative(ownRoot, file).replace(/\\/g, "/") || path.basename(file) : file);
+  const ownSources = (liveIntel as { wasLockfileRead?: () => boolean } | null)?.wasLockfileRead?.() === true ? uncheckedSourcesOf(liveIntel as Parameters<typeof uncheckedSourcesOf>[0]) : {};
+  const ownUnchecked = uncheckedClauses(ownSources, showOwn, { notCovered: false, outOfBounds: false });
+  const ownUncheckedLine = uncheckedDependenciesLine(ownSources, showOwn, { notCovered: false, outOfBounds: false });
 
   const finalize = (relevantWisdom: WisdomEntry[], wisdomMode: WisdomRecallMode, wisdomNote?: string): WhatShouldIKnowResult => {
     const assessed = assessDelegation({
       notCovered,
+      ownUnchecked,
       lockfilesNotScanned: notScanned,
       scanStatus,
       advisories,
@@ -1405,7 +1416,7 @@ async function executeBriefing(
       ...(lockfilesNotScanned > 0 ? { lockfiles_not_scanned: lockfilesNotScanned } : {}),
       ...(notScanned.unreadable > 0 ? { folders_not_listed: notScanned.unreadable } : {}),
       ...((scan?.privateExcluded?.count ?? 0) > 0 ? { private_installed: scan!.privateExcluded!.count } : {}),
-      summary: `${notRead.notes.length > 0 ? `${notRead.notes.join(" ")} ` : ""}${waiting.length > 0 ? `${confirmationSummary(waiting.length)} ` : ""}${taskWithheld.length > 0 ? `${withheldWordsText(taskWithheld)} ` : ""}${uncheckedPackages.length > 0 ? `${notCheckedPackages(uncheckedPackages)}. ` : ""}${privateTask.length > 0 ? `${privateAdvisoryText(privateTask)}. ` : ""}${summarize(taskDependencies, advisories, decisionConflicts, relevantWisdom, scanStatus, delegation.level, notCovered, newPackages, requestedVersions, notRead.walkCut)}${db ? "" : ` ${STORED_DATA_ABSENT_NOTE}`}`,
+      summary: `${notRead.notes.length > 0 ? `${notRead.notes.join(" ")} ` : ""}${ownUncheckedLine ? `${ownUncheckedLine} ` : ""}${waiting.length > 0 ? `${confirmationSummary(waiting.length)} ` : ""}${taskWithheld.length > 0 ? `${withheldWordsText(taskWithheld)} ` : ""}${uncheckedPackages.length > 0 ? `${notCheckedPackages(uncheckedPackages)}. ` : ""}${privateTask.length > 0 ? `${privateAdvisoryText(privateTask)}. ` : ""}${summarize(taskDependencies, advisories, decisionConflicts, relevantWisdom, scanStatus, delegation.level, notCovered, newPackages, requestedVersions, notRead.walkCut)}${db ? "" : ` ${STORED_DATA_ABSENT_NOTE}`}`,
       wisdom_recall_mode: wisdomMode,
       ...(wisdomNote ? { wisdom_recall_note: wisdomNote } : {}),
       ...(db ? {} : { stored_data_note: STORED_DATA_ABSENT_NOTE }),
@@ -1730,7 +1741,10 @@ function taskPackagesSection(input: {
   for (const r of input.requestedVersions) add({ name: r.name, ecosystem: r.ecosystem, version: r.to, verdict: r.verdict, basis: basis(r.ecosystem, r.name, r.to) });
   for (const n of input.newPackages) add({ name: n.name, ecosystem: n.ecosystem, version: n.version ?? n.latest ?? "latest", verdict: n.verdict, basis: basis(n.ecosystem, n.name, n.version) });
   for (const d of input.taskDependencies) {
-    add({ name: d.package, ecosystem: d.ecosystem, version: d.installed.join("/") || "declared range", verdict: d.vulnerabilities.length > 0 ? `${d.vulnerabilities.length} confirmed vulnerabilit${d.vulnerabilities.length === 1 ? "y" : "ies"}` : "no confirmed vulnerability", basis: "project dependency" });
+    // A dependency with no installed version (a declared range, a requirement with no pin) was sent to OSV under no
+    // version: its row says so, never "no confirmed vulnerability" (audit 2026-12-14, M4).
+    const verdict = d.vulnerabilities.length > 0 ? `${d.vulnerabilities.length} confirmed vulnerabilit${d.vulnerabilities.length === 1 ? "y" : "ies"}` : d.installed.length === 0 ? NO_INSTALLED_VERSION : "no confirmed vulnerability";
+    add({ name: d.package, ecosystem: d.ecosystem, version: d.installed.join("/") || "declared range", verdict, basis: "project dependency" });
   }
   const privateRows: PrivateIndex[] = [...input.declaredPrivate];
   for (const p of input.privateTask) {
@@ -1759,6 +1773,9 @@ function taskPackagesSection(input: {
   };
 }
 
+/** task_packages.checked: the verdict of a project dependency no installed version is known for. */
+const NO_INSTALLED_VERSION = "not checked: no installed version is known";
+
 /** The words withheld from the task, as the summary says them: what each is shown as and why, nothing sent. */
 function withheldWordsText(words: TaskWordWithheld[]): string {
   return `NOT CHECKED: ${words.length} word${words.length === 1 ? "" : "s"} in the task ${words.length === 1 ? "was" : "were"} not looked up (${words.map((w) => `${w.shown}: ${w.reason}`).join("; ")}): nothing about ${words.length === 1 ? "it" : "them"} was sent.`;
@@ -1784,18 +1801,8 @@ function sayNewPackage(p: NewPackageFinding): string {
  * requirements include refused. Each with the note every tool words it in (lockfileProblemNotes),
  * paths relative to the project.
  */
-/**
- * The sentence for a directory walk that stopped before it reached every directory (its directory
- * bound, or its time budget: walk-budget.ts), or null when it read the whole tree. Starts NOT
- * CHECKED: a dependency in the part never reached was checked nowhere (audit 2026-11-25 F-B1: the
- * briefing said safe_to_delegate for one, the planner vulnerabilityDataAvailable: true).
- * upgrade_planner and dependency_health lead with it too.
- */
-export function walkNotReadNote(discovery: Pick<TreeDiscovery, "walkTruncated" | "walkStopped"> | null | undefined): string | null {
-  if (!discovery?.walkTruncated) return null;
-  const why = discovery.walkStopped === "time_budget" ? walkBudgetNote() : "the directory walk stopped at its directory bound, so the directories it had not reached were not read and their lockfiles were not counted";
-  return `NOT CHECKED: ${why}. A dependency in that part was checked nowhere, so this is not a complete result: pass project_path for the part of the project you need${discovery.walkStopped === "time_budget" ? " (or raise FOURDA_WALK_BUDGET_MS on a slow disk)" : ""}.`;
-}
+/** The sentence for a directory walk that stopped early: coverage-gap-lead.ts, where vulnerability_scan reads it too. */
+export { walkNotReadNote };
 
 /**
  * Round 19, Q2: the lockfiles the walk found and the scan did not read, by reason, from the walk's own counts (every one,
@@ -1894,6 +1901,8 @@ function withReadGaps(verdict: { level: DelegationLevel; reason: string }, notes
 
 function assessDelegation(input: {
   notCovered: string[];
+  /** What the project itself declares or installs that the scan never checked, one clause per kind (coverage-gap-lead.ts). */
+  ownUnchecked?: string[];
   /** Round 19, Q2: lockfiles found and not read, by reason (NOT_SCANNED_LOCKFILES, SCAN_INCOMPLETE). */
   lockfilesNotScanned?: NotScanned;
   scanStatus: ScanStatus;
@@ -2006,6 +2015,10 @@ function assessDelegation(input: {
   const reasons: string[] = [...nameReasons];
   if (input.notCovered.length > 0) {
     reasons.push("the project has manifests of ecosystems this server does not read, so a dependency the task names there was not checked at all");
+  }
+  // A ready scan that left a dependency of the project unchecked clears no task on its own word (audit 2026-12-14, M4).
+  if ((input.ownUnchecked ?? []).length > 0) {
+    reasons.push(`the scan of this project left dependencies of its own not checked (${input.ownUnchecked!.join("; ")}), so it does not clear a task that touches one of them`);
   }
   if (confirmed.length > 0) reasons.push(`${confirmed.length} confirmed vulnerabilit${confirmed.length !== 1 ? "ies" : "y"} in the packages this task touches`);
   const crossing = taskDependencies.filter((d) => (d.majors_crossed ?? 0) > 0);

@@ -14,7 +14,8 @@ import { groupAdvisories } from "../live/advisory-groups.js";
 import { isActionableVulnerability } from "../live/maintenance.js";
 import { driftFor } from "./install-drift-notes.js";
 import { discoveryFor, discoveryNote, exclusionNotes, lockfileProblemNotes, splitLockfileProblems, workspaceNote } from "../project-tree.js";
-import { unlockedManifestsLine } from "./vulnerability-scan-format.js";
+import { relativeDir, unlockedManifestsLine } from "./vulnerability-scan-format.js";
+import { uncheckedDependenciesLine, uncheckedSourcesOf } from "./coverage-gap-lead.js";
 import { vulnerabilityCoverage } from "../live/scan-coverage.js";
 import { walkNotReadNote } from "./what-should-i-know.js";
 import { escapeUnsafeDirs, liveUnsafeDirs } from "../live/shell-safe.js";
@@ -51,7 +52,8 @@ export const dependencyHealthTool = {
   description:
     "Assess health of project dependencies — version freshness, deprecation status, known CVEs. Auto-detects stack from lock files. Covers npm, Rust, Python, and Go. For npm, `installedVersion` appears beside `currentVersion` when node_modules holds a different version than the lockfile. " +
     "Two populations: `totalDeps`, `outdatedCount` and `deprecatedCount` are over the DIRECT dependencies (registry rows; devDependencies only with include_dev); `vulnerableCount` is distinct vulnerable packages in the full installed tree of `treeDeps` (the same set as vulnerability_scan), `vulnerableDirectCount` the direct ones among them, so it can exceed `totalDeps`. `healthScoreBasis` gives the penalties behind `healthScore`. " +
-    "When the CVE check is missing or incomplete (OSV.dev unreachable, timed out, rate limited, or FOURDA_OFFLINE), the summary starts with \"NOT CHECKED: ...\", `vulnerabilityCoverage` says how many dependencies were not checked, and `healthScore` and `vulnerableCount` are null: that is not a healthy result. So are they when a lockfile could not be read or was read only in part (older than its manifest, truncated, entries skipped): `withheldReason` says which.",
+    "When the CVE check is missing or incomplete (OSV.dev unreachable, timed out, rate limited, or FOURDA_OFFLINE), the summary starts with \"NOT CHECKED: ...\", `vulnerabilityCoverage` says how many dependencies were not checked, and `healthScore` and `vulnerableCount` are null: that is not a healthy result. So are they when a lockfile could not be read or was read only in part (older than its manifest, truncated, entries skipped): `withheldReason` says which. " +
+    "When the project declares or installs a dependency that was not checked beside the ones that were (a requirement with no pinned version, a git or URL dependency, a manifest with no lockfile, an ecosystem or format this server does not read, a lockfile past a bound of the directory walk), the summary also starts with \"NOT CHECKED: ...\" naming it, and the score is of the checked part only (`scoreCoverage.complete: false`): never report it as the project's health.",
   inputSchema: {
     type: "object" as const,
     properties: {
@@ -320,7 +322,13 @@ async function dependencyHealthAnswer(
   // resolved or checked, so the score is of the checked part and the summary leads with the sentence
   // vulnerability_scan leads with (audit 2026-12-08, finding 13). With no lockfile at all, noLockfile says it.
   const unlocked = noLockfile === null ? unlockedManifestsLine(liveIntel.getDiscovery()) : null;
-  const partialNotes = [...(walkNote ? [walkNote] : []), ...lockfileProblemNotes(refused), ...registryNote, ...(unlocked ? [unlocked] : [])];
+  // A dependency the project itself declares or installs that no check reached, beside files that
+  // were read (a requirement with no pinned version, a git or URL install, a manifest with no
+  // lockfile, an ecosystem this server does not read, a lockfile past a bound of the walk): the
+  // answer opened "Health: 100/100 ... all healthy" (audit 2026-12-14, M4). The score is of the
+  // checked part and the summary leads with the sentence vulnerability_scan leads with.
+  const unchecked = noLockfile === null ? uncheckedDependenciesLine(uncheckedSourcesOf(liveIntel), (file) => relativeDir(file, root)) : null;
+  const partialNotes = [...(walkNote ? [walkNote] : []), ...lockfileProblemNotes(refused), ...registryNote, ...(unlocked ? [unlocked] : []), ...(unchecked ? [unchecked] : [])];
   const scorePartial = !withheld && partialNotes.length > 0;
   // One population for every count: the stored scan can be vulnerability_scan's,
   // which includes direct devDependencies by default, while the registry rows
@@ -487,7 +495,7 @@ async function dependencyHealthAnswer(
   const partial = discoveryNote(liveIntel.getDiscovery());
   if (partial) parts.push(partial.replace(/[.]$/, ""));
   // Ecosystems not read, test fixtures left out, lockfiles that could not be read: never silent.
-  for (const note of [...exclusionNotes(liveIntel.getDiscovery()), ...partialNotes.filter((n) => n !== walkNote && (withheld || n !== unlocked)), ...uncrossedNotes]) parts.push(note.replace(/[.]$/, ""));
+  for (const note of [...exclusionNotes(liveIntel.getDiscovery()), ...partialNotes.filter((n) => n !== walkNote && (withheld || (n !== unlocked && n !== unchecked))), ...uncrossedNotes]) parts.push(note.replace(/[.]$/, ""));
 
   return {
     scannedAt: new Date().toISOString(),
@@ -532,7 +540,7 @@ async function dependencyHealthAnswer(
     ...(vulnSummary ? { vulnerabilitySummaryBasis: "each advisory's own severity, before the transitive and dev-only discount vulnerability_scan's by_severity applies" } : {}),
     summary: `${walkNote ? `${walkNote} ` : ""}${withheld
       ? `${[noLockfile, coverage?.note, readGap, partialGap].filter(Boolean).join(" ")} Health score withheld until every dependency is checked. ${capitalise(parts.join("; "))}.`
-      : `${unlocked ? `${unlocked} ` : ""}Health: ${healthScore}/100${scorePartial ? " over the checked part only (see scoreCoverage)" : ""} (100 minus ${vulnPenalty} for vulnerabilities, ${outdatedPenalty} for outdated, ${deprecatedPenalty} for deprecated; see healthScoreBasis). ${capitalise(parts.join("; "))}.`}${startedIn ? ` ${startedIn}` : ""}`,
+      : `${unlocked ? `${unlocked} ` : ""}${unchecked ? `${unchecked} ` : ""}Health: ${healthScore}/100${scorePartial ? " over the checked part only (see scoreCoverage)" : ""} (100 minus ${vulnPenalty} for vulnerabilities, ${outdatedPenalty} for outdated, ${deprecatedPenalty} for deprecated; see healthScoreBasis). ${capitalise(parts.join("; "))}.`}${startedIn ? ` ${startedIn}` : ""}`,
     scanDurationMs: Date.now() - start,
     cached: false,
   };
