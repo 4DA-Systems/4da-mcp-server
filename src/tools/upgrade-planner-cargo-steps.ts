@@ -288,6 +288,101 @@ function heldWords(name: string, installed: string, target: string, hold: CargoH
   );
 }
 
+/** How the reason starts on a transitive row whose parent upgrade leaves the old parent copy locked. */
+export const CARGO_KEPT_PARENT_START = "Cargo: the old copy stays: ";
+
+/** Whether withCargoKeptCopies found a parent upgrade of the row that leaves the old parent copy: not counted as fixed. */
+export function hasCargoKeptParent(row: { reasons: string[] }): boolean {
+  return row.reasons.some((r) => r.startsWith(CARGO_KEPT_PARENT_START));
+}
+
+/** Holders named per row; the rest are counted. */
+const MAX_KEPT_NAMED = 4;
+
+/**
+ * A `cargo add crate@target` across a compatibility line changes the project's own requirement and
+ * nothing else: every other locked crate that requires `crate` on the old line keeps its locked
+ * copy, so the lockfile holds both lines afterwards. vaultwarden 1.25.0 (audit 2026-12-11, C5):
+ * `cargo add diesel@2.3.10` exited 0 and diesel 1.4.8 stayed for migrations_internals 1.4.1; cookie
+ * 0.16.0 stayed for rocket_http and cookie_store, idna 0.2.3 for cookie_store, publicsuffix and
+ * trust-dns-proto, ring 0.16.20 likewise, while each row was counted as fixed.
+ *
+ * Read from Cargo.lock alone (its edges name the copy each crate uses). A registry or git crate
+ * that depends on the old copy cannot be reached only through that copy (the lockfile's graph of
+ * such crates has no cycles), so it stays when only the project's requirement moves, and its locked
+ * copy with it. The row then says which crates keep the copy and is a hand edit, as an npm row whose
+ * copy other packages keep is (upgrade-planner-shared-copy.ts): the command stays on the row, out of
+ * run_order. A parent upgrade whose `cargo add` leaves the old parent copy locked leaves the row's
+ * own copy under it too. Whether another step of the plan moves those crates is not modeled.
+ */
+export function withCargoKeptCopies(rows: CargoStepRow[], root: string, applies: (row: CargoStepRow) => boolean = () => true): void {
+  const graphs = new Map<string, CargoGraph | null>();
+  const graphAt = (dir: string) => {
+    const file = cargoLockFor(root, dir);
+    if (!file) return null;
+    if (!graphs.has(file)) {
+      const text = readText(file);
+      graphs.set(file, text === null ? null : graphOf(text));
+    }
+    return graphs.get(file) ?? null;
+  };
+  /** The locked crates, other than the project's own, that require `crate@installed`. */
+  const holdersOf = (dir: string, crate: string, installed: string): string[] => {
+    const graph = graphAt(dir);
+    if (!graph) return [];
+    const from = `${crate}@${installed}`;
+    return graph.packages
+      .filter((p) => p.source !== null && (graph.deps.get(`${p.name}@${p.version}`) ?? []).includes(from))
+      .map((p) => `${p.name} ${p.version}`)
+      .filter((t) => /^[A-Za-z0-9_.+ -]{1,100}$/.test(t));
+  };
+  const namedList = (holders: string[]) => `${holders.slice(0, MAX_KEPT_NAMED).join(", ")}${holders.length > MAX_KEPT_NAMED ? ` and ${holders.length - MAX_KEPT_NAMED} more` : ""}`;
+  for (const row of rows) {
+    if (row.ecosystem !== "crates.io" || !applies(row)) continue;
+    const say = (text: string) => {
+      if (!row.reasons.includes(text)) row.reasons.push(text);
+    };
+    const instruct = (dir: string, instruction: string) => {
+      row.upgradeInstructions = [...(row.upgradeInstructions ?? []).filter((i) => !(i.dir === dir && i.instruction === instruction)), { dir, instruction }];
+    };
+    for (const c of row.upgradeCommands ?? []) {
+      const add = ADD.exec(c.command);
+      const installed = row.currentVersion;
+      if (!add || add[1] !== row.package || !installed || cargoLine(installed) === cargoLine(add[2])) continue;
+      const holders = holdersOf(c.dir, add[1], installed);
+      if (holders.length === 0) continue;
+      const [crate, target] = [add[1], add[2]];
+      const one = holders.length === 1;
+      say(
+        `Other packages that use this copy of ${crate} keep one on its old line after this upgrade: ${namedList(holders)} ${one ? "requires" : "require"} ${crate} ${installed} in Cargo.lock, and \`cargo add\` changes only this project's own requirement, ` +
+          `so Cargo keeps ${crate} ${installed} for ${one ? "it" : "them"} beside the new copy (one copy per compatibility line: ${cargoLine(installed)} and ${cargoLine(target)}). ` +
+          `Upgrading ${crate} moves only this project's own copy: ${crate} ${installed} stays in Cargo.lock until ${one ? "that crate moves" : "those crates move"} to a release that requires ${crate} ${cargoLine(target)} (or no ${crate}); whether another step of this plan moves ${one ? "it" : "them"} was not worked out. ` +
+          `So this row is not counted as fixed and is a hand edit, not in run_order`,
+      );
+      instruct(c.dir, `after upgrading ${crate}, ${crate} ${installed} remains in Cargo.lock for ${namedList(holders)}: upgrade ${one ? "that crate" : "those crates"} to a release that requires ${crate} ${cargoLine(target)} (or remove ${one ? "it" : "them"}), then run vulnerability_scan`);
+    }
+    for (const u of row.parentUpgrades ?? []) {
+      for (const lever of u.levers) {
+        for (const c of lever.commands ?? []) {
+          const add = ADD.exec(c.command);
+          if (!add || add[1] !== lever.name || cargoLine(lever.version) === cargoLine(add[2])) continue;
+          const holders = holdersOf(c.dir, lever.name, lever.version);
+          if (holders.length === 0) continue;
+          const one = holders.length === 1;
+          const copy = `${row.package}${row.currentVersion ? ` ${row.currentVersion}` : ""}`;
+          say(
+            `${CARGO_KEPT_PARENT_START}the upgrade of ${lever.name} changes only this project's own requirement, and ${namedList(holders)} ${one ? "requires" : "require"} ${lever.name} ${lever.version} in Cargo.lock, ` +
+              `so Cargo keeps ${lever.name} ${lever.version} beside the new copy, and with it the ${copy} it brings in. ` +
+              `${copy} stays in Cargo.lock until ${one ? "that crate moves" : "those crates move"} to a release that requires ${lever.name} ${cargoLine(add[2])} (or no ${lever.name}); whether another step of this plan moves ${one ? "it" : "them"} was not worked out. ` +
+              `So this row is not counted as fixed and is a hand edit, not in run_order`,
+          );
+          instruct(c.dir, `after upgrading ${lever.name}, ${lever.name} ${lever.version} remains in Cargo.lock for ${namedList(holders)}, and ${copy} under it: upgrade ${one ? "that crate" : "those crates"} to a release that requires ${lever.name} ${cargoLine(add[2])} (or remove ${one ? "it" : "them"}), then run vulnerability_scan`);
+        }
+      }
+    }
+  }
+}
+
 const WORKSPACE_TABLE = /^\s*\[workspace\]\s*(?:#.*)?$/m;
 
 /** A `[workspace]` table's `members` or `exclude` patterns, as written. */

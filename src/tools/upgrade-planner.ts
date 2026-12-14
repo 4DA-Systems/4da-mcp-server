@@ -63,7 +63,7 @@ import { attachCommands, sequencePlan, type PlanCommand, type RunOrderStep } fro
 import { AFTER_RUN, protocolOf } from "./upgrade-plan-protocol.js";
 import { addYankedToPlan, yankedInstalledBlock, type YankedBlock } from "./yanked-advice.js";
 import { withGoVendorSteps } from "./upgrade-planner-pygo.js";
-import { CargoMoveBook, cargoDependencyReader, cargoRunOrderSettler, hasCargoPrecondition, withCargoStepPreconditions, withYankedCargoChecks } from "./upgrade-planner-cargo-steps.js";
+import { CargoMoveBook, cargoDependencyReader, cargoRunOrderSettler, hasCargoKeptParent, hasCargoPrecondition, withCargoKeptCopies, withCargoStepPreconditions, withYankedCargoChecks } from "./upgrade-planner-cargo-steps.js";
 import { explainCommandlessRows, NO_COMMAND_REASON_START } from "./upgrade-planner-commandless.js";
 import { rustVersionRunOrderNote, rustVersionSummary, withRustVersions, type RustVersionNeed } from "./upgrade-planner-rust-version.js";
 import { declaredNpmOperator, hasUnsafeDir, withheldStepsOf, staleLocksNote, uvWorkspaces, withholdUnsafeDirs, withoutOwnPackageUpgrades, hasSelfRequiringTarget, withoutSelfRequiringTargets, withPythonFloorHolds, withPythonSupport, withUvWorkspaceLocks, withYarnClassicResolutions, workspaceOwnNames } from "./upgrade-plan-runnable.js";
@@ -1009,6 +1009,8 @@ async function executeStandalonePlanner(
     await rustVersions(withinCallBudget(RUST_VERSION_BUDGET_MS, 500));
     await cargoSteps(withinCallBudget(CARGO_STEP_BUDGET_MS, 500));
   }
+  // A `cargo add` across a line while another locked crate keeps the old copy fixes only the project's own (upgrade-planner-cargo-steps.ts).
+  withCargoKeptCopies(limited, root, (r) => fixPathInputs.has(r as UpgradeRecommendation));
   // A target that clears none of the row's advisories is not a fix: no step serves it and it is not
   // counted as fixed (gh cli v2.14.0: gorilla/websocket v1.4.2 -> v1.5.3 was listed under a go get's
   // `fixes`; GO-2026-6278 affects 1.5.3 again). Asked of OSV.dev for the target itself (cached).
@@ -1044,7 +1046,7 @@ async function executeStandalonePlanner(
   const notAFix = (r: (typeof limited)[number]) => r.reasons.some((x) => x.startsWith(NOT_A_FIX_START) || x.startsWith(NOT_ESTABLISHED_START));
   const heldRows = limited.filter(heldUnclean);
   // Not counted as fixed: a target that is not a clean fix, or a step in a directory whose name is not safe in a command.
-  const notCounted = (r: (typeof limited)[number]) => heldUnclean(r) || notAFix(r) || hasUnsafeDir(r) || hasCargoPrecondition(r) || hasSelfRequiringTarget(r);
+  const notCounted = (r: (typeof limited)[number]) => heldUnclean(r) || notAFix(r) || hasUnsafeDir(r) || hasCargoPrecondition(r) || hasCargoKeptParent(r) || hasSelfRequiringTarget(r);
   const unsafeRows = limited.filter(hasUnsafeDir);
   const withheldTotal = unsafeRows.reduce((n, r) => n + withheldStepsOf(r), 0);
   // The rows shown as one script safe to run top to bottom (upgrade-plan-sequence.ts).
@@ -1154,6 +1156,12 @@ async function executeStandalonePlanner(
     );
   }
   if (parentUpgradeSteps > 0) parts.push(`${parentUpgradeSteps} transitive, fixed by upgrading the parent that pins it (parentUpgrades names the release)`);
+  const keptParents = limited.filter((r) => r.action === "upgrade_parent" && hasCargoKeptParent(r)).length;
+  if (keptParents > 0) {
+    parts.push(
+      `${keptParents} transitive whose parent upgrade leaves the old parent copy in Cargo.lock: other crates still require it, so the copy under it stays (${keptParents === 1 ? "its reasons say" : "their reasons say"} which; not counted as fixed, not in run_order)`,
+    );
+  }
   if (unverifiedParents > 0) {
     parts.push(
       `${unverifiedParents} transitive, a parent release that admits a clean version exists but no release of the declared dependency that brings it in was verified (parentUpgrades says what to check; not counted as fixed)`,
