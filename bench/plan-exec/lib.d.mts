@@ -71,10 +71,18 @@ export function predictionCheck(input: { beforeRows: ScanRow[]; afterRows: ScanR
   not_planned_but_cleared: string[];
 };
 export function scanComplete(scan: unknown): boolean;
+/** What a scan left out, from the fields of its coverage block: `advisory` fails the gate, `coverage` is reported. */
+export function scanGaps(scan: unknown): { advisory: Record<string, number>; coverage: Record<string, number> };
+export function scanIncompleteWhy(scan: unknown): string | null;
+export function coverageGapsText(coverage: Record<string, number> | undefined): string;
 export interface ProjectResult {
   id: string;
   error?: string;
+  /** The advisory answers of a scan stayed incomplete: the gate fails. */
   scan_incomplete?: boolean;
+  scan_incomplete_why?: string;
+  /** What the scans never read or sent, before the run and after it: reported, never gated. */
+  coverage_gaps?: { before: Record<string, number>; after: Record<string, number> };
   /** Dependencies the scans never looked up because a lockfile takes them from a private index. */
   private_dependencies?: number;
   order_source?: string;

@@ -5,7 +5,7 @@ project of a pinned public corpus, the harness:
 
 1. clones it at its tag (the commit is checked against `corpus.json`);
 2. asks the server for a detailed `vulnerability_scan` and the whole plan
-   (`upgrade_planner`, `max_recommendations: 1000`), retried while lookups are NOT CHECKED;
+   (`upgrade_planner`, `max_recommendations: 1000`), retried while advisory answers are missing;
 3. runs the plan's steps top to bottom in a copy, with package-manager scripts disabled;
 4. rescans the copy from a fresh server process.
 
@@ -113,12 +113,33 @@ older than 6.7.1 run for comparison fails on that line, by design).
 
 ## The gate (`thresholds.json`)
 
-A scan whose only gap is private dependencies counts as complete (`scanComplete` in `lib.mjs`):
-the server never looks up a dependency a lockfile takes from a private index, on any attempt, so
-there is nothing a retry could add. The corpus has one such project (an example lockfile of
-mcp-python-sdk names an internal index for three packages); the summary names it and the number.
+An incomplete scan (`coverage.complete: false`, a summary that starts NOT CHECKED) is one of two
+things, and the gate reads them apart (`scanComplete` and `scanGaps` in `lib.mjs`):
 
-Fails when a project cannot be run or a scan stays NOT CHECKED, when any step fails, lowers a
+- **The advisory answers are incomplete**: OSV.dev gave no answer for some dependencies, answered
+  some only from an expired cached answer, or the record of a matched advisory was not read
+  (`coverage.unchecked_dependencies`, `stale_dependencies`, `details_unchecked`). The counts are
+  not evidence, the scan is asked again up to six times, and a scan that stays so fails the gate.
+- **A part of the project was never read or sent**: a manifest with no lockfile, a dependency
+  installed from git or a URL, a requirement with no pinned version, a file of an ecosystem the
+  server does not read, a private dependency, a lockfile it could not read. No retry adds
+  anything, the scan names it before the run and after it, and the counts are evidence for the
+  part that was read. It does not fail the gate: each project's result carries it
+  (`coverage_gaps`, before and after) and the summary lists it per project.
+
+Since 6.7.2 the scan says which it is in a field, `coverage.osv_answers_complete`, and that is what
+the gate reads; the words of the summary are not matched. A directory walk that stopped early
+(`coverage.walk_truncated`) still fails, because the two scans may not have reached the same
+files, and so does a NOT CHECKED lead that no field of `coverage` accounts for. For a server
+without the field (6.7.1 and older, run for comparison) the earlier reading by the summary's words
+applies: private dependencies, an unreadable lockfile and a manifest below the root with no
+lockfile count as complete, any other NOT CHECKED lead does not. The corpus has projects of the
+second kind: mcp-python-sdk (an example lockfile names an internal index for three packages),
+h3 (a binary `docs/bun.lockb`), and formik and uptime-kuma, which failed the gate on run
+2026-12-14 with all 670 steps working and every lookup answered, when 6.7.2 began to lead with
+dependencies it had only named under `coverage` before.
+
+Fails when a project cannot be run or a scan's advisory answers stay incomplete (NOT CHECKED or STALE), when any step fails, lowers a
 version, or is refused, when the plan has no `run_order`, or when the corpus's net share of
 advisories cleared, `(before - after) / before`, is below `min_net_cleared_ratio` (0.75: just under what the
 6.5.0 candidate measured, 0.7595; raise it to what a release measures, in the change that records that
