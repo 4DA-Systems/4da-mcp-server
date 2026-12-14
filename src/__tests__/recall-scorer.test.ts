@@ -53,17 +53,19 @@ describe("createRelevanceScorer", () => {
     expect(matchesRecallQuery("redis cache", "auth")).toBe(false);
   });
 
-  it("drops stop words and sub-3-char tokens from the query", () => {
-    // 'that' is a stop word; 'js' is < 3 chars. Only 'postgres' (and its alias)
-    // should survive as a real term.
+  it("drops stop words from the query, and keeps a sub-3-char token out of the substring terms", () => {
+    // 'that' is a stop word; 'js' is < 3 chars: no term to find inside other words. Since the audit of
+    // 2026-12-14 (M3) it is a name, matched as a word of its own (a1214-decision-short-names.test.ts).
     const terms = recallTerms("that js postgres");
     expect(terms).not.toContain("that");
     expect(terms).not.toContain("js");
     expect(terms).toContain("postgres");
     expect(terms).toContain("postgresql"); // alias expansion
 
-    // A query of only noise tokens matches nothing.
+    // A stop word and a short name match no text that does not name it: never the "js" inside "json".
     const score = createRelevanceScorer("that js");
     expect(score("anything at all")).toBe(0);
+    expect(score("the json config of that parser")).toBe(0);
+    expect(score("the JS bundle")).toBeGreaterThan(0);
   });
 });

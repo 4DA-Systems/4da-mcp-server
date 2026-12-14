@@ -15,7 +15,8 @@
  */
 
 import type { FourDADatabase } from "../db.js";
-import { matchesRecallQuery } from "./recall.js";
+import { matchesRecallQuery, termAliases } from "./recall.js";
+import { taskNamesTechnology, taskText } from "./technology-names.js";
 import { getEmbeddingConfig } from "../embeddings.js";
 import {
   rankDecisionsLexical,
@@ -91,14 +92,14 @@ interface AlignmentResult {
 export const checkDecisionAlignmentTool = {
   name: "check_decision_alignment",
   description:
-    "Check if a technology or pattern aligns with the developer's active decisions. Call BEFORE suggesting major tech changes. Returns alignment status, relevant decisions, and any conflicts.",
+    "Check if a technology or pattern aligns with the developer's active decisions. Call BEFORE suggesting major tech changes. Returns alignment status, relevant decisions, and any conflicts. Pass the name itself (\"Go\", \"pg\", \"Kubernetes\"): a name of one or two characters is matched as a whole word, and common spellings reach the same decision (golang and Go; pg, postgres and PostgreSQL; k8s and Kubernetes; js and JavaScript). Inside a longer text, a word that is also English or a single letter (go, C, R) is read as a technology only where the text uses it as one (\"rewrite the service in Go\", not \"go ahead\"): best effort, so ask for the name when it matters. Matching is by words, not meaning: read each conflict's reason before acting on it.",
   inputSchema: {
     type: "object" as const,
     properties: {
       technology: {
         type: "string",
         description:
-          "Technology name to check (e.g., 'postgresql', 'redis', 'graphql')",
+          "Technology name to check (e.g., 'postgresql', 'redis', 'Go')",
       },
       pattern: {
         type: "string",
@@ -147,24 +148,64 @@ function classifyRelationship(
   row: DecisionRow,
   tech: string,
 ): "aligned" | "conflict" | "related" {
-  const techLower = tech.toLowerCase();
-
+  // As written, not in lower case: in a sentence the capital is what tells the language from the
+  // verb ("rewrite the service in Go"); the matcher folds case itself (audit 2026-12-14, M3).
   // If the technology appears in rejected alternatives, it's a conflict
-  const isRejected = parseAlts(row).some((alt) => matchesRecallQuery(alt, techLower));
+  const isRejected = parseAlts(row).some((alt) => matchesRecallQuery(alt, tech));
   if (isRejected) {
     return "conflict";
   }
 
   // If the technology matches the decision subject, it's aligned
   if (
-    matchesRecallQuery(row.subject, techLower) ||
-    matchesRecallQuery(row.decision, techLower)
+    matchesRecallQuery(row.subject, tech) ||
+    matchesRecallQuery(row.decision, tech)
   ) {
     return "aligned";
   }
 
   // Otherwise it's tangentially related
   return "related";
+}
+
+/** The sentence a conflict gives for one rejected alternative of a decision. */
+function rejectedReason(rejected: string, row: DecisionRow): string {
+  return `'${rejected}' was rejected in favor of '${row.decision}' (rationale: ${row.rationale || "none"})`;
+}
+
+/**
+ * The rejected alternatives of active decisions that a task's prose names: "Rewrite the billing
+ * service in Go" beside a decision that rejected Go, "Port the dashboard to Vue 3 and deploy on AWS
+ * Lambda" beside two (audit 2026-12-14, M3: what_should_i_know asked the decisions about package
+ * names only, so both tasks answered decision_conflicts: [] and, on a ready scan, safe_to_delegate).
+ *
+ * Read on this machine from the text (taskNamesTechnology), never ranked by an embedding. Best
+ * effort, and it leans to silence: an alternative of more than three words is a sentence, not a
+ * name, and "go ahead", "plan C" and "express the config" name nothing. `dismissed` says which
+ * names the caller ruled out (not_packages).
+ */
+export function taskNamedAlternatives(
+  db: FourDADatabase,
+  task: string,
+  dismissed: (name: string) => boolean = () => false,
+): Array<{ technology: string; decision_id: number; reason: string }> {
+  let rows: DecisionRow[];
+  try {
+    rows = loadActiveDecisions(db.getRawDb());
+  } catch {
+    // No decisions table: nothing to conflict with.
+    return [];
+  }
+  const text = taskText(task);
+  const out: Array<{ technology: string; decision_id: number; reason: string }> = [];
+  for (const row of rows) {
+    for (const alt of parseAlts(row)) {
+      if (typeof alt !== "string" || dismissed(alt) || !taskNamesTechnology(text, alt, termAliases)) continue;
+      if (out.some((c) => c.decision_id === row.id && c.technology.toLowerCase() === alt.toLowerCase())) continue;
+      out.push({ technology: alt, decision_id: row.id, reason: rejectedReason(alt, row) });
+    }
+  }
+  return out;
 }
 
 /** Build a human-readable recommendation string. */
@@ -228,17 +269,16 @@ function assembleAlignment(
       conflicts.push({
         decision_id: row.id,
         subject: row.subject,
-        reason: `'${rejectedAlt || technology}' was rejected in favor of '${row.decision}' (rationale: ${row.rationale || "none"})`,
+        reason: rejectedReason(rejectedAlt || technology, row),
       });
     }
   }
 
   // Pattern rejected-alternative check (if a pattern was supplied separately).
   if (pattern) {
-    const patternLower = pattern.toLowerCase();
     for (const row of rows) {
       const patternRejected = parseAlts(row).some((alt) =>
-        matchesRecallQuery(alt, patternLower),
+        matchesRecallQuery(alt, pattern),
       );
       if (patternRejected && !conflicts.some((c) => c.decision_id === row.id)) {
         conflicts.push({
@@ -324,17 +364,25 @@ export function executeCheckDecisionAlignment(
   const query = [params.technology, params.pattern].filter(Boolean).join(" ");
   // lexicalOnly: what_should_i_know's decision-conflict check, which sends no task text for embedding (C1).
   const config = options.lexicalOnly ? null : getEmbeddingConfig();
+  // With a pattern, each part is ranked by itself as well: joined, a name of one or two letters is
+  // one word of a longer text, read as a name only where that text says so ("the worker go" names none).
+  const alone = params.pattern ? [params.technology, params.pattern].flatMap((part) => rankDecisionsLexical(candidates, part, 50)) : [];
+  const withParts = (rows: DecisionRow[]): DecisionRow[] => {
+    const seen = new Set(rows.map((row) => row.id));
+    const more = alone.filter((row) => !seen.has(row.id) && seen.add(row.id));
+    return more.length > 0 ? [...rows, ...more] : rows;
+  };
 
   // No provider -> synchronous lexical retrieval (classic behaviour).
   if (!config) {
-    const rows = rankDecisionsLexical(candidates, query, 50);
+    const rows = withParts(rankDecisionsLexical(candidates, query, 50));
     return assembleAlignment(params, rows, new Map(), "ranked_lexical");
   }
 
   // Provider configured -> hybrid retrieval (returns a Promise; dispatch awaits).
   return hybridDecisionRecall(db, query, candidates, 50, config).then(
     ({ ranked, semanticById, recall_mode, semantic_note }) => ({
-      ...assembleAlignment(params, ranked, semanticById, recall_mode),
+      ...assembleAlignment(params, withParts(ranked), semanticById, recall_mode),
       ...(semantic_note ? { semantic_note } : {}),
     }),
   );

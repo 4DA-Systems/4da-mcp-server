@@ -18,7 +18,7 @@
  * 5. That `task` field is the briefing's reading copy of the caller's task, not the caller's text; where it differs from the caller's task in more than blanks (`BLANKS`) the answer carries `TASK_FOLDED`, and what the reading drops or folds is best effort, described in the NOTES. [tests: a1141-round18 (generated), a1140-round17 (generated), a1136-round13]
  * 6. A declared item's check ledger line is the line dependency_check writes for the same item: its engine and `recordVerdicts` for a looked-up item, `checkAndRecord` for one the project's configuration makes private. [tests: a1136-round13]
  * 7. The briefing also checks versions it happens to read in the task, for example on a command's operand, in a snippet or beside a name; that reading is best effort, and a version written in a spelling it does not read is not checked. [tests: a1134-round11, a1135-round12]
- * 8. The level is raised, for example, by a finding on a checked package, a version-confirmed vulnerability of a package the task touches (one the call declares, public or private, one the briefing read in the task, or an installed dependency `detectTaskPackages` finds named in the task by `forbiddenKey`'s fold or, for Go, by a package path under the module; the installed copy of a declared package counts even where the declared version is its fix, review_needed with that said), installed malware (`INSTALLED_MALWARE`) or an installed npm security placeholder (`INSTALLED_PLACEHOLDER`, found by the scan's own detector) in the lockfiles the scan reads, each human_only whatever the task, a decision conflict (`decisionConflictsFor`, over the declared names, the names the briefing read in the task and the installed ones it touches), a name waiting in to_confirm, something the briefing noticed it could not read, or a lockfile the scan found and did not read for a bound or a link (`SCAN_INCOMPLETE`); the drift check also reads copies on disk, best effort (direct npm dependencies of a folder that holds a lockfile and its own node_modules, as the NOTES list), and where it sees malware or a placeholder there the answer is human_only too, and where it sees a vulnerable copy the level is raised; it does not promise to see every copy on disk; another version-confirmed finding of the project is listed in `advisories` with scope "project" and leaves the level as it is, and a safe reason then says so (`PROJECT_FINDINGS_LISTED`), how many lockfiles the scan found and did not read (`NOT_SCANNED_LOCKFILES`), and how many installed dependencies are private by the project's configuration (`PRIVATE_INSTALLED`). [tests: a1142-round19 (generated), a1141-round18 (generated), a1140-round17 (generated), a1139-round16, a1139-round16b, a1139-confirm-review14, a1135-confirm-review10, a1137-confirm-review12]
+ * 8. The level is raised, for example, by a finding on a checked package, a version-confirmed vulnerability of a package the task touches (one the call declares, public or private, one the briefing read in the task, or an installed dependency `detectTaskPackages` finds named in the task by `forbiddenKey`'s fold or, for Go, by a package path under the module; the installed copy of a declared package counts even where the declared version is its fix, review_needed with that said), installed malware (`INSTALLED_MALWARE`) or an installed npm security placeholder (`INSTALLED_PLACEHOLDER`, found by the scan's own detector) in the lockfiles the scan reads, each human_only whatever the task, a decision conflict (`decisionConflictsFor`, over the declared names, the names the briefing read in the task and the installed ones it touches, and, best effort, the rejected alternatives of recorded decisions that the task's prose names, `taskNamedAlternatives`), a name waiting in to_confirm, something the briefing noticed it could not read, or a lockfile the scan found and did not read for a bound or a link (`SCAN_INCOMPLETE`); the drift check also reads copies on disk, best effort (direct npm dependencies of a folder that holds a lockfile and its own node_modules, as the NOTES list), and where it sees malware or a placeholder there the answer is human_only too, and where it sees a vulnerable copy the level is raised; it does not promise to see every copy on disk; another version-confirmed finding of the project is listed in `advisories` with scope "project" and leaves the level as it is, and a safe reason then says so (`PROJECT_FINDINGS_LISTED`), how many lockfiles the scan found and did not read (`NOT_SCANNED_LOCKFILES`), and how many installed dependencies are private by the project's configuration (`PRIVATE_INSTALLED`). [tests: a1142-round19 (generated), a1141-round18 (generated), a1140-round17 (generated), a1139-round16, a1139-round16b, a1139-confirm-review14, a1135-confirm-review10, a1137-confirm-review12, a1214-decision-short-names]
  * 9. When the briefing notices it cannot read a command or a snippet whole, for example a quote problem, a source option, or a line over `MAX_READ_LINE` characters, it says so with `unreadableReason` and the answer is not safe_to_delegate. [tests: a1137-confirm-review12 (generated)]
  * 10. When the briefing notices a command of a manager it does not read, for example gem, brew or composer at a command position with its own verb, it says so, its words are not offered or looked up, and the answer is not safe_to_delegate; it does not promise to notice each such command. [tests: a1138-round15, a1137-round14]
  * 11. With a package-source spelling of `SOURCE_SPELLINGS` in the task, the names the task adds are not looked up (`SOURCE_HELD`); the answer is held from safe_to_delegate when that held a name, and a task that holds such a spelling but no name to hold can be safe. [tests: a1137-confirm-review12 (generated), a1127-confirm-promises]
@@ -137,7 +137,7 @@ import { adviceFor, NO_SCAN_ADVICE, scanAdvice } from "./scan-advice.js";
 import { getLiveIntelligence } from "../live-singleton.js";
 import { createRelevanceScorer } from "./recall.js";
 import { getEmbeddingConfig } from "../embeddings.js";
-import { executeCheckDecisionAlignment } from "./decision-enforcement.js";
+import { executeCheckDecisionAlignment, taskNamedAlternatives } from "./decision-enforcement.js";
 import {
   advisoriesFor,
   caretLine,
@@ -1220,7 +1220,7 @@ async function executeBriefing(
     ...waiting.map((w) => w.word),
     ...packages.map((p) => p.name),
   ].filter((n) => !notPackageKeys.has(forbiddenKey(n)));
-  const decisionConflicts = db ? await decisionConflictsFor(db, decisionNames) : [];
+  const decisionConflicts = db ? await decisionConflictsFor(db, decisionNames, task, (name) => notPackageKeys.has(forbiddenKey(name))) : [];
 
   // ── 4. Judge-accepted reading about the task's packages ───────────────
   const relatedReading = db ? judgedReadingFor(db, packages) : [];
@@ -1667,8 +1667,11 @@ function projectAdvisories(scan: VulnerabilityScanResult, touched: Touched): Adv
  * (executeCheckDecisionAlignment, lexical: nothing is sent for embedding), over three sets: the names the call
  * declared, the names the briefing read in the task (looked up, versions it read, names waiting in to_confirm) and the
  * installed dependencies the task touches. A name the caller dismissed (not_packages) is not asked.
+ *
+ * Audit 2026-12-14, M3: and, with `task`, the rejected alternatives of those decisions that the task's prose names
+ * (`taskNamedAlternatives`): "Rewrite the billing service in Go" names no package, so nothing above asked about Go.
  */
-export async function decisionConflictsFor(db: FourDADatabase, names: string[]) {
+export async function decisionConflictsFor(db: FourDADatabase, names: string[], task?: string, dismissed?: (name: string) => boolean) {
   const out: Array<{ technology: string; decision_id: number; reason: string }> = [];
   const seen = new Set<string>();
   for (const name of names) {
@@ -1681,6 +1684,11 @@ export async function decisionConflictsFor(db: FourDADatabase, names: string[]) 
       for (const c of result.conflicts) out.push({ technology: name, decision_id: c.decision_id, reason: c.reason });
     } catch {
       // No decisions table: nothing to conflict with.
+    }
+  }
+  if (task) {
+    for (const named of taskNamedAlternatives(db, task, dismissed)) {
+      if (!out.some((c) => c.decision_id === named.decision_id && c.technology.toLowerCase() === named.technology.toLowerCase())) out.push(named);
     }
   }
   return out;
