@@ -14,7 +14,6 @@ import { supersedeRings } from "./decision-rings.js";
 import {
   ALTERNATIVE_MAX,
   DECISION_TEXT_MAX,
-  LIMIT_MAX,
   NOT_CHANGED,
   NOT_STORED,
   RowCuts,
@@ -86,7 +85,7 @@ interface DecisionRow {
 export const decisionMemoryTool = {
   name: "decision_memory",
   description:
-    "Manage developer decisions. Actions: record (create new decision), list (query decisions), check_alignment (check if tech/pattern conflicts with decisions), update (modify a decision), supersede (replace old decision with new one). Limits, each refused with nothing stored: confidence is a number from 0 to 1; a subject up to 300 characters, a decision and a rationale up to 4,000 each, up to 30 rejected alternatives (300 characters each) and 30 tags (100 each); list returns at most 100 decisions a call and says when there are more. A decision cannot supersede itself, nor one that already replaces it: to go back to an old decision, update it to active first.",
+    "Manage developer decisions. Actions: record (create new decision), list (query decisions), check_alignment (check if tech/pattern conflicts with decisions), update (modify a decision), supersede (replace old decision with new one). Limits, each refused with nothing stored: confidence is a number from 0 to 1; a subject up to 300 characters, a decision and a rationale up to 4,000 each, up to 30 rejected alternatives (300 characters each) and 30 tags (100 each); list returns 20 decisions unless limit asks for more, and says when there are more. A decision cannot supersede itself, nor one that already replaces it: to go back to an old decision, update it to active first.",
   inputSchema: {
     type: "object" as const,
     properties: {
@@ -144,7 +143,7 @@ export const decisionMemoryTool = {
       },
       limit: {
         type: "number",
-        description: "Max results, 1-100, default 20 (for list)",
+        description: "Max results (for list)",
       },
       technology: {
         type: "string",
@@ -210,11 +209,8 @@ function parseDecisionRow(row: DecisionRow) {
 const LIST_DEFAULT = 20;
 
 /** What `list` says when more decisions match than it returned. */
-function listCutNote(shown: number, total: number, limit: number): string {
-  const head = `Showing the ${shown} most recently updated of ${total.toLocaleString("en-US")} decisions.`;
-  return limit < LIMIT_MAX
-    ? `${head} Pass a limit up to ${LIMIT_MAX}, or filter_type or filter_status, to see the others.`
-    : `${head} One call returns at most ${LIMIT_MAX}: narrow the list with filter_type or filter_status to see the others.`;
+function listCutNote(shown: number, total: number): string {
+  return `Showing the ${shown} most recently updated of ${total.toLocaleString("en-US")} decisions. Pass a larger limit, or filter_type or filter_status, to see the others.`;
 }
 
 /** The ids reached from `from` by following `superseded_by`, `from` first (a ring already stored ends the walk). */
@@ -291,11 +287,11 @@ export function executeDecisionMemory(
     }
 
     case "list": {
-      // A whole number from 1 to 100: -1 listed everything, and 1.5 answered SQLite's "datatype mismatch".
-      // 0 is the default and more than 100 is 100, said in the note (R7).
+      // A whole number: -1 listed everything, and 1.5 answered SQLite's "datatype mismatch".
+      // 0 is the default, and any other is the number of rows asked for: no cap, since there is no paging.
       const read = readLimit(params.limit, LIST_DEFAULT);
       if (read.error !== undefined) return { error: read.error };
-      const { limit, capNote } = read;
+      const { limit } = read;
 
       let where = ` FROM developer_decisions WHERE 1=1`;
       const sqlParams: (string | number)[] = [];
@@ -327,11 +323,7 @@ export function executeDecisionMemory(
         decisions: rows.map(parseDecisionRow),
         count: rows.length,
         ...(rings.length > 0 ? { supersede_rings: rings } : {}),
-        ...(total > rows.length
-          ? { total, note: [capNote, listCutNote(rows.length, total, limit)].filter(Boolean).join(" ") }
-          : capNote
-            ? { note: `${capNote} Every decision that matches is in this answer.` }
-            : {}),
+        ...(total > rows.length ? { total, note: listCutNote(rows.length, total) } : {}),
       };
     }
 

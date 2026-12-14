@@ -189,14 +189,14 @@ describe("decision_memory sizes: what is stored has a limit, and the refusal rep
   });
 });
 
-describe("decision_memory list: a limit from 1 to 100, and it says when it does not show everything", () => {
-  // Review 2026-12-15, R7: 0, 101 and 100,000 were refused here too; 6.7.1 served them, and they are served again
-  // (0 as the default, more than 100 as 100: a1214-memory-limit-clamp.test.ts).
+describe("decision_memory list: a limit is a whole number, and it says when it does not show everything", () => {
+  // 0, 101 and 100,000 were refused here too, then read as 100; 6.7.1 served them, and they are served again as
+  // asked (0 as the default, any other whole number with no cap: a1214-memory-limit-clamp.test.ts).
   it.each([-1, 1.5, "5"])("limit %s is refused (-1 listed everything; 1.5 answered \"datatype mismatch\")", async (limit) => {
     await record("queue", "Use NATS");
     const r = await dm({ action: "list", limit });
     expect(r.decisions).toBeUndefined();
-    expect(r.error).toBe(`"limit" must be a whole number, 0 or more; got ${typeof limit === "number" ? limit : "a string"}. Leave it out, or pass 0, for the default (20); one call returns at most 100. Nothing was read.`);
+    expect(r.error).toBe(`"limit" must be a whole number, 0 or more; got ${typeof limit === "number" ? limit : "a string"}. Leave it out, or pass 0, for the default (20). Nothing was read.`);
   });
 
   it("the published schema refuses a limit that is no number before the tool runs", () => {
@@ -209,22 +209,27 @@ describe("decision_memory list: a limit from 1 to 100, and it says when it does 
     const byDefault = await dm({ action: "list" });
     expect(byDefault.count).toBe(20);
     expect(byDefault.total).toBe(25);
-    expect(byDefault.note).toBe("Showing the 20 most recently updated of 25 decisions. Pass a limit up to 100, or filter_type or filter_status, to see the others.");
+    expect(byDefault.note).toBe("Showing the 20 most recently updated of 25 decisions. Pass a larger limit, or filter_type or filter_status, to see the others.");
     const all = await dm({ action: "list", limit: 100 });
     expect(Object.keys(all)).toEqual(["_meta", "decisions", "count"]);
     expect(all.count).toBe(25);
     expect((await dm({ action: "list", limit: 1 })).count).toBe(1);
   });
 
-  it("more than 100: the note says that one call returns no more, and what narrows the list", async () => {
+  it("more decisions than the limit: the note says how many match, and that a larger limit or a filter shows the others", async () => {
     const insert = db.getRawDb().prepare("INSERT INTO developer_decisions (decision_type, subject, decision, alternatives_rejected, context_tags, confidence, status) VALUES ('tech_choice', ?, 'd', '[]', '[]', 0.8, ?)");
     for (let i = 0; i < 120; i++) insert.run(`s${i}`, i < 110 ? "active" : "superseded");
     const r = await dm({ action: "list", limit: 100 });
     expect(r.count).toBe(100);
-    expect(r.note).toBe("Showing the 100 most recently updated of 120 decisions. One call returns at most 100: narrow the list with filter_type or filter_status to see the others.");
+    expect(r.total).toBe(120);
+    expect(r.note).toBe("Showing the 100 most recently updated of 120 decisions. Pass a larger limit, or filter_type or filter_status, to see the others.");
     const narrowed = await dm({ action: "list", limit: 100, filter_status: "superseded" });
     expect(narrowed.count).toBe(10);
     expect(narrowed.note).toBeUndefined();
+    // And the note is true: the larger limit shows all 120.
+    const all = await dm({ action: "list", limit: 120 });
+    expect(all.count).toBe(120);
+    expect(all.note).toBeUndefined();
   });
 
   it("a row stored before the limits is returned cut at them, and says which fields (one 100 KB decision made the list 200 KB)", async () => {
@@ -278,7 +283,7 @@ describe("agent_memory: every stored field and every limit is bounded", () => {
 
   it.each([-1, 1.5])("recall, recall_by_tags and get_recent refuse limit %s", async (limit) => {
     await am({ action: "store", subject: "deploy note", content: "use the blue pipeline", context_tags: ["deploy"] });
-    const said = (fallback: number) => `"limit" must be a whole number, 0 or more; got ${limit}. Leave it out, or pass 0, for the default (${fallback}); one call returns at most 100. Nothing was read.`;
+    const said = (fallback: number) => `"limit" must be a whole number, 0 or more; got ${limit}. Leave it out, or pass 0, for the default (${fallback}). Nothing was read.`;
     for (const [params, fallback] of [
       [{ action: "recall", query: "deploy", limit }, 20],
       [{ action: "recall_by_tags", tags: ["deploy"], limit }, 20],
@@ -310,15 +315,17 @@ describe("agent_memory: every stored field and every limit is bounded", () => {
     const r = await am({ action: "get_recent", since: "2000-01-01" });
     expect(r.count).toBe(50);
     expect(r.total).toBe(60);
-    expect(r.note).toBe("Showing the 50 newest of 60 memories since 2000-01-01. Pass a limit up to 100 to see more of them.");
+    expect(r.note).toBe("Showing the 50 newest of 60 memories since 2000-01-01. Pass a larger limit, or filter_agent, to see the others.");
     const all = await am({ action: "get_recent", since: "2000-01-01", limit: 100 });
     expect(all.count).toBe(60);
     expect(all.total).toBeUndefined();
     expect(all.note).toBeUndefined();
     for (let i = 0; i < 50; i++) insert.run(`later note ${i}`);
     expect((await am({ action: "get_recent", since: "2000-01-01", limit: 100 })).note).toBe(
-      "Showing the 100 newest of 110 memories since 2000-01-01: one call returns at most 100, newest first. The older ones are found with recall or recall_by_tags.",
+      "Showing the 100 newest of 110 memories since 2000-01-01. Pass a larger limit, or filter_agent, to see the others.",
     );
+    // And the note is true: the larger limit shows all 110.
+    expect((await am({ action: "get_recent", since: "2000-01-01", limit: 110 })).count).toBe(110);
   });
 
   it("get_recent refuses a `since` that is longer than any datetime, and repeats nothing of it", async () => {

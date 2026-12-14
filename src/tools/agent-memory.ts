@@ -9,7 +9,7 @@
 import type { FourDADatabase } from "../db.js";
 import { writeMeta, writerOf } from "../memory-store.js";
 import { rankRowsByRecall, type RecallField } from "./recall.js";
-import { CONTENT_MAX, IDENTIFIER_MAX, LIMIT_MAX, NOT_READ, NOT_STORED, RowCuts, SUBJECT_MAX, TAG_MAX, firstProblem, listProblem, readLimit, textProblem } from "./memory-input-bounds.js";
+import { CONTENT_MAX, IDENTIFIER_MAX, NOT_READ, NOT_STORED, RowCuts, SUBJECT_MAX, TAG_MAX, firstProblem, listProblem, readLimit, textProblem } from "./memory-input-bounds.js";
 import {
   getEmbeddingConfig,
   semanticScores,
@@ -60,7 +60,7 @@ interface AgentMemoryRow {
 export const agentMemoryTool = {
   name: "agent_memory",
   description:
-    "Cross-agent persistent memory. Actions: store (save a memory), recall (search by subject), recall_by_tags (search by tags), get_recent (memories since timestamp). What one agent learns, all agents can access. Limits, each refused with nothing stored or read: content up to 10 KB, a subject up to 300 characters, up to 30 tags of 100 characters each, session_id and agent_type up to 200 characters; a limit is a whole number from 1 to 100, and get_recent says when there are more memories than it returned.",
+    "Cross-agent persistent memory. Actions: store (save a memory), recall (search by subject), recall_by_tags (search by tags), get_recent (memories since timestamp). What one agent learns, all agents can access. Limits, each refused with nothing stored or read: content up to 10 KB, a subject up to 300 characters, up to 30 tags of 100 characters each, session_id and agent_type up to 200 characters; a limit is a whole number, and get_recent says when there are more memories than it returned.",
   inputSchema: {
     type: "object" as const,
     properties: {
@@ -110,7 +110,7 @@ export const agentMemoryTool = {
       },
       limit: {
         type: "number",
-        description: "Max results, 1-100 (default 20; get_recent 50)",
+        description: "Max results (default 20; get_recent 50)",
       },
       tags: {
         type: "array",
@@ -190,22 +190,8 @@ const RECENT_DEFAULT = 50;
 const SINCE_MAX = 64;
 
 /** What `get_recent` says when more memories were stored since `since` than it returned (it returns the newest). */
-function recentCutNote(shown: number, total: number, limit: number, since: string): string {
-  const head = `Showing the ${shown} newest of ${total.toLocaleString("en-US")} memories since ${since}`;
-  return limit < LIMIT_MAX
-    ? `${head}. Pass a limit up to ${LIMIT_MAX} to see more of them.`
-    : `${head}: one call returns at most ${LIMIT_MAX}, newest first. The older ones are found with recall or recall_by_tags.`;
-}
-
-/**
- * A ranked recall whose `limit` was over the most one call returns: the answer says the limit used,
- * and how to reach memories it did not return.
- */
-function withCapNote<T extends object>(result: T, capNote: string | undefined, limit: number): T | (T & { note: string }) {
-  if (!capNote) return result;
-  const shown = (result as { count?: number }).count ?? 0;
-  const rest = shown < limit ? "Every memory that matches is in this answer." : `These are the ${limit} best matches: a narrower query, filter_agent or more specific tags reaches the others.`;
-  return { ...result, note: `${capNote} ${rest}` };
+function recentCutNote(shown: number, total: number, since: string): string {
+  return `Showing the ${shown} newest of ${total.toLocaleString("en-US")} memories since ${since}. Pass a larger limit, or filter_agent, to see the others.`;
 }
 
 function parseStringList(json: string | null): string[] {
@@ -354,7 +340,7 @@ export function executeAgentMemory(
       }
       const read = readLimit(params.limit, RECALL_DEFAULT);
       if (read.error !== undefined) return { error: read.error };
-      const { limit, capNote } = read;
+      const { limit } = read;
 
       try {
         let sql = `SELECT id, session_id, agent_type, memory_type, subject, content,
@@ -378,11 +364,11 @@ export function executeAgentMemory(
         // synchronous, so callers without a provider behave exactly as before.
         const embedConfig = getEmbeddingConfig();
         if (embedConfig) {
-          return enhanceRecallWithSemantics(db, params.query, rows, limit, embedConfig).then((result) => withCapNote(result, capNote, limit));
+          return enhanceRecallWithSemantics(db, params.query, rows, limit, embedConfig);
         }
 
         const ranked = rankRowsByRecall(rows, params.query, MEMORY_RECALL_FIELDS, limit);
-        return withCapNote(lexicalRecallResult(ranked, rows.length), capNote, limit);
+        return lexicalRecallResult(ranked, rows.length);
       } catch (error) {
         return {
           memories: [],
@@ -403,7 +389,7 @@ export function executeAgentMemory(
       const read = readLimit(params.limit, RECALL_DEFAULT);
       const refused = firstProblem(listProblem("tags", params.tags, TAG_MAX, NOT_READ), read.error ?? null);
       if (refused || read.error !== undefined) return { error: refused };
-      const { limit, capNote } = read;
+      const { limit } = read;
 
       try {
         // Prefilter to entries whose tags literally contain ANY requested tag...
@@ -436,7 +422,7 @@ export function executeAgentMemory(
           limit,
         );
 
-        return withCapNote({
+        return {
           _meta: { untrusted_text: STORED_TEXT_UNTRUSTED },
           memories: ranked.map((item) => ({
             ...parseMemoryRow(item.row),
@@ -446,7 +432,7 @@ export function executeAgentMemory(
           count: ranked.length,
           candidate_count: rows.length,
           recall_mode: "ranked_lexical",
-        }, capNote, limit);
+        };
       } catch (error) {
         return {
           memories: [],
@@ -460,11 +446,11 @@ export function executeAgentMemory(
     // GET RECENT
     // ========================================================================
     case "get_recent": {
-      // A whole number from 1 to 100: -1 returned every memory since `since`.
+      // A whole number, 0 for the default: -1 returned every memory since `since`. No cap: there is no paging.
       const read = readLimit(params.limit, RECENT_DEFAULT);
       const badLimit = firstProblem(read.error ?? null, textProblem("since", params.since, SINCE_MAX, NOT_READ));
       if (badLimit || read.error !== undefined) return { error: badLimit };
-      const { limit, capNote } = read;
+      const { limit } = read;
       const since =
         params.since ||
         new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
@@ -492,11 +478,7 @@ export function executeAgentMemory(
           memories: rows.map(parseMemoryRow),
           count: rows.length,
           since,
-          ...(total > rows.length
-            ? { total, note: [capNote, recentCutNote(rows.length, total, limit, since)].filter(Boolean).join(" ") }
-            : capNote
-              ? { note: `${capNote} Every memory stored since then is in this answer.` }
-              : {}),
+          ...(total > rows.length ? { total, note: recentCutNote(rows.length, total, since) } : {}),
         };
       } catch (error) {
         return {

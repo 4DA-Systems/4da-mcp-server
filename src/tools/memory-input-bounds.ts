@@ -7,9 +7,10 @@
  * `limit: 1.5` answered SQLite's "datatype mismatch", and 5,000 tags reached SQLite as one
  * expression ("Expression tree is too large"). Only agent_memory's content was bounded (10 KB).
  *
- * Every input that is stored, or that sizes a query or an answer, has a limit here. A value over
+ * Every input that is stored, or that sizes a query, has a limit here. A value over
  * it is refused with the field, its size and the limit, the answer says that nothing was stored
- * (or changed, or read), and nothing of the value is repeated. A row written before the limits
+ * (or changed, or read), and nothing of the value is repeated. The number of rows a call returns
+ * is the caller's `limit` and has no cap (readLimit). A row written before the limits
  * (or by another writer of the table: the 4DA app has its own) is returned cut at the same limits,
  * with the fields that were cut named beside it (`cut_fields`).
  *
@@ -33,9 +34,6 @@ export const TAG_MAX = 100;
 export const IDENTIFIER_MAX = 200;
 /** A memory's content cut on the way out (the store refuses more than 10 KB, which is never more characters than this). */
 export const CONTENT_MAX = 10 * 1024;
-/** Rows one call returns. */
-export const LIMIT_MAX = 100;
-
 export const NOT_STORED = "Nothing was stored.";
 export const NOT_CHANGED = "Nothing was changed.";
 export const NOT_READ = "Nothing was read.";
@@ -74,22 +72,23 @@ export function confidenceProblem(name: string, value: unknown, outcome: string)
 }
 
 /** A `limit` as a call uses it. */
-export type LimitRead = { limit: number; capNote?: string; error?: undefined } | { error: string };
+export type LimitRead = { limit: number; error?: undefined } | { error: string };
 
 /**
- * The rows one call returns, from its `limit`. Left out or 0 is the caller's default, and a whole
- * number over LIMIT_MAX is LIMIT_MAX with `capNote` saying so: 6.7.1 served 0, 101 and 1000, and a
- * caller that passes one of them wants a list, not an error (review 2026-12-15, R7: the first
- * version of these bounds refused all three). What no reading can serve is still refused: a
+ * The rows one call returns, from its `limit`. Left out or 0 is the caller's default, and any
+ * other whole number is honoured as asked, as 6.7.1 did. There is no paging, so a cap on the
+ * number of rows made every row past it unreachable: the first versions of these bounds refused a
+ * limit over 100, then read it as 100, and 11,160 of 11,260 decisions could no longer be listed
+ * (bench/env/concurrency.mjs, 2026-12-14). What an answer weighs is bounded per row instead
+ * (RowCuts). A number too large for SQLite to read as an integer asks for all of them, and is
+ * passed as the largest whole number it reads. What no reading can serve is still refused: a
  * negative number listed everything, a fraction answered SQLite's "datatype mismatch", and
  * anything that is no number.
  */
 export function readLimit(value: unknown, fallback: number): LimitRead {
   if (value === undefined || value === null || value === 0) return { limit: fallback };
-  if (typeof value === "number" && Number.isInteger(value) && value >= 1) {
-    return value <= LIMIT_MAX ? { limit: value } : { limit: LIMIT_MAX, capNote: `limit ${value} is more than one call returns, so the limit used is ${LIMIT_MAX}.` };
-  }
-  return { error: `"limit" must be a whole number, 0 or more; got ${got(value)}. Leave it out, or pass 0, for the default (${fallback}); one call returns at most ${LIMIT_MAX}. ${NOT_READ}` };
+  if (typeof value === "number" && Number.isInteger(value) && value >= 1) return { limit: Math.min(value, Number.MAX_SAFE_INTEGER) };
+  return { error: `"limit" must be a whole number, 0 or more; got ${got(value)}. Leave it out, or pass 0, for the default (${fallback}). ${NOT_READ}` };
 }
 
 /** The first problem among several checks, or null. */
