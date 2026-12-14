@@ -164,7 +164,8 @@ describe("what_should_i_know: a task is not cleared on a scan that left a depend
     expect(row.verdict).toBe("not checked: no installed version is known");
   });
 
-  it.each(SHAPES.filter((s) => !/does not read/.test(s.name)))("$name: never safe_to_delegate, whatever the task names", async ({ make }) => {
+  // Review 2026-12-15, R3: every shape, the ecosystem this server does not read included (the briefing worded that one itself, as NOT COVERED).
+  it.each(SHAPES)("$name: never safe_to_delegate, whatever the task names", async ({ make }) => {
     make();
     const r = await briefing("Rename the config loader function and update its callers");
     expect(r.delegation_assessment.level).toBe("review_needed");
@@ -188,10 +189,12 @@ describe("controls: no NOT CHECKED lead where no dependency is known to have gon
     expect(r.summary).not.toMatch(/NOT CHECKED/);
   });
 
+  // Review 2026-12-15, R3: this answered coverage.complete: false under no lead in any tool. The note stays; the flag
+  // now agrees with the four answers (a1214-coverage-flag-agrees.test.ts).
   it("a requirements file that pins only what it lists stays a coverage note (a pip freeze reads the same)", async () => {
     h.write("requirements.txt", "six==1.17.0\n");
     const scan = await h.scan();
-    expect(scan.coverage.complete).toBe(false);
+    expect(scan.coverage.complete).toBe(true);
     expect(scan.coverage.note).toMatch(/pins only the packages listed/);
     expect(scan.summary ?? "").not.toMatch(/NOT CHECKED/);
     expect((await health()).summary).toMatch(/^Health: /);

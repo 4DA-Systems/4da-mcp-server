@@ -248,6 +248,7 @@ export const SENTENCES: ReadonlyArray<readonly [string, SentenceRule]> = [
   ["NOT CHECKED: ${} word${} in the task ${} not looked up (${}): nothing about ${} was sent.", "withheld-said"],
   ["not checked: no installed version is known", "any"],
   ["the scan of this project left dependencies of its own not checked (${}), so it does not clear a task that touches one of them", "not-safe"],
+  ["${} manifest${} below the root ${} no lockfile (${}${})", "not-safe"],
   ["${}${}, so ${} dependencies were not checked.", "any"],
   ["NOT CHECKED: whether the directory walk read the whole project is not known, so this is not a complete result.", "any"],
   ["${} This briefing cannot clear the task while that is unchecked: fix what is named, then ask again.", "not-safe"],

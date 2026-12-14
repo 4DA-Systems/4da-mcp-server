@@ -130,7 +130,7 @@ import { presentedSeverity } from "../live/severity-scope.js";
 import { compareVersions, inEcosystemForm, maxVersion } from "../live/version-compare.js";
 import { uncheckedOfferNote, vetOfferedReleases } from "../live/offered-release.js";
 import { rowFix, targetCheckedAll } from "../live/fix-paths.js";
-import { fixTargetKey } from "./vulnerability-scan-format.js";
+import { fixTargetKey, unlockedManifestsLine } from "./vulnerability-scan-format.js";
 import { unconfirmedTargetNote } from "./unconfirmed-targets.js";
 import { installDriftAdvisories } from "./install-drift-notes.js";
 import { adviceFor, NO_SCAN_ADVICE, scanAdvice } from "./scan-advice.js";
@@ -1240,12 +1240,30 @@ async function executeBriefing(
   // did read: a requirement with no pinned version, a git or URL install, a manifest with no lockfile
   // (audit 2026-12-14, M4: "Task touches thrift. Delegation: safe_to_delegate." for `thrift>=0.8.0`,
   // which has no installed version and was never sent to OSV). Ecosystems not read and lockfiles past
-  // the walk's bounds are worded above. With no lockfile read at all, that answer stands (unknown).
+  // the walk's bounds have reasons of their own in the assessment. With no lockfile read at all, that answer stands (unknown).
   const ownRoot = liveIntel?.getProjectRoot?.() ?? null;
   const showOwn = (file: string) => (ownRoot ? path.relative(ownRoot, file).replace(/\\/g, "/") || path.basename(file) : file);
-  const ownSources = (liveIntel as { wasLockfileRead?: () => boolean } | null)?.wasLockfileRead?.() === true ? uncheckedSourcesOf(liveIntel as Parameters<typeof uncheckedSourcesOf>[0]) : {};
+  const lockfileRead = (liveIntel as { wasLockfileRead?: () => boolean } | null)?.wasLockfileRead?.() === true;
+  const ownSources = lockfileRead ? uncheckedSourcesOf(liveIntel as Parameters<typeof uncheckedSourcesOf>[0]) : {};
   const ownUnchecked = uncheckedClauses(ownSources, showOwn, { notCovered: false, outOfBounds: false });
-  const ownUncheckedLine = uncheckedDependenciesLine(ownSources, showOwn, { notCovered: false, outOfBounds: false });
+  // A manifest below the root with no lockfile, beside lockfiles that were read: the sentence the other three tools
+  // lead with (review 2026-12-15, R3: the briefing said nothing of it and could answer safe_to_delegate over it).
+  const discoveryRead = (() => {
+    try {
+      return liveIntel?.getDiscovery?.() ?? null;
+    } catch {
+      return null;
+    }
+  })();
+  const unlockedLine = lockfileRead ? unlockedManifestsLine(discoveryRead) : null;
+  if (unlockedLine) {
+    const n = discoveryRead?.unlockedManifestsCount ?? 0;
+    ownUnchecked.push(`${n.toLocaleString("en-US")} manifest${n === 1 ? "" : "s"} below the root ${n === 1 ? "has" : "have"} no lockfile (${(discoveryRead?.unlockedManifests ?? []).slice(0, 3).map((m) => m.path).join(", ")}${n > 3 ? ", ..." : ""})`);
+  }
+  // The summary leads with the sentences vulnerability_scan, dependency_health and upgrade_planner lead with, every
+  // kind included: an ecosystem or format this server does not read was worded apart here, as NOT COVERED (R3).
+  const uncheckedLine = uncheckedDependenciesLine(lockfileRead ? ownSources : { discovery: discoveryRead }, showOwn);
+  const ownUncheckedLine = [unlockedLine, uncheckedLine].filter((line): line is string => Boolean(line)).join(" ") || null;
 
   const finalize = (relevantWisdom: WisdomEntry[], wisdomMode: WisdomRecallMode, wisdomNote?: string): WhatShouldIKnowResult => {
     const assessed = assessDelegation({
@@ -1416,7 +1434,7 @@ async function executeBriefing(
       ...(lockfilesNotScanned > 0 ? { lockfiles_not_scanned: lockfilesNotScanned } : {}),
       ...(notScanned.unreadable > 0 ? { folders_not_listed: notScanned.unreadable } : {}),
       ...((scan?.privateExcluded?.count ?? 0) > 0 ? { private_installed: scan!.privateExcluded!.count } : {}),
-      summary: `${notRead.notes.length > 0 ? `${notRead.notes.join(" ")} ` : ""}${ownUncheckedLine ? `${ownUncheckedLine} ` : ""}${waiting.length > 0 ? `${confirmationSummary(waiting.length)} ` : ""}${taskWithheld.length > 0 ? `${withheldWordsText(taskWithheld)} ` : ""}${uncheckedPackages.length > 0 ? `${notCheckedPackages(uncheckedPackages)}. ` : ""}${privateTask.length > 0 ? `${privateAdvisoryText(privateTask)}. ` : ""}${summarize(taskDependencies, advisories, decisionConflicts, relevantWisdom, scanStatus, delegation.level, notCovered, newPackages, requestedVersions, notRead.walkCut)}${db ? "" : ` ${STORED_DATA_ABSENT_NOTE}`}`,
+      summary: `${notRead.notes.length > 0 ? `${notRead.notes.join(" ")} ` : ""}${ownUncheckedLine ? `${ownUncheckedLine} ` : ""}${waiting.length > 0 ? `${confirmationSummary(waiting.length)} ` : ""}${taskWithheld.length > 0 ? `${withheldWordsText(taskWithheld)} ` : ""}${uncheckedPackages.length > 0 ? `${notCheckedPackages(uncheckedPackages)}. ` : ""}${privateTask.length > 0 ? `${privateAdvisoryText(privateTask)}. ` : ""}${summarize(taskDependencies, advisories, decisionConflicts, relevantWisdom, scanStatus, delegation.level, newPackages, requestedVersions, notRead.walkCut)}${db ? "" : ` ${STORED_DATA_ABSENT_NOTE}`}`,
       wisdom_recall_mode: wisdomMode,
       ...(wisdomNote ? { wisdom_recall_note: wisdomNote } : {}),
       ...(db ? {} : { stored_data_note: STORED_DATA_ABSENT_NOTE }),
@@ -2054,14 +2072,12 @@ function summarize(
   wisdom: WisdomEntry[],
   scanStatus: ScanStatus,
   level: DelegationLevel,
-  notCovered: string[] = [],
   newPackages: NewPackageFinding[] = [],
   requested: RequestedVersionFinding[] = [],
   /** The walk stopped before it read the whole project: "named in the task" is only about the part read. */
   walkCut = false,
 ): string {
   const parts: string[] = [];
-  for (const note of notCovered) parts.push(note.replace(/[.]$/, ""));
   // Every checked item says its worst verdict (r8: "add chalk to 5.6.1" said "Task adds chalk (proceed)"
   // while the 5.6.1 it writes was avoid, and "npm i debug@4.4.2" named nothing at all).
   // One name in two ecosystems is one row, its worst answer: never a "proceed" for the name beside an
