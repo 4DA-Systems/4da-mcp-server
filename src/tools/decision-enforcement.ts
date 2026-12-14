@@ -15,6 +15,7 @@
  */
 
 import type { FourDADatabase } from "../db.js";
+import { rejectsAsked } from "./decision-name-match.js";
 import { matchesRecallQuery, termAliases } from "./recall.js";
 import { taskNamesTechnology, taskText } from "./technology-names.js";
 import { getEmbeddingConfig } from "../embeddings.js";
@@ -157,7 +158,7 @@ function classifyRelationship(
   // As written, not in lower case: in a sentence the capital is what tells the language from the
   // verb ("rewrite the service in Go"); the matcher folds case itself (audit 2026-12-14, M3).
   // If the technology appears in rejected alternatives, it's a conflict
-  const isRejected = parseAlts(row).some((alt) => matchesRecallQuery(alt, tech));
+  const isRejected = parseAlts(row).some((alt) => rejectsAsked(alt, tech));
   if (isRejected) {
     return "conflict";
   }
@@ -294,7 +295,7 @@ function assembleAlignment(
     });
 
     if (relationship === "conflict") {
-      const rejectedAlt = parseAlts(row).find((alt) => matchesRecallQuery(alt, technology));
+      const rejectedAlt = parseAlts(row).find((alt) => rejectsAsked(alt, technology));
       conflicts.push({
         decision_id: row.id,
         subject: shown.subject,
@@ -306,9 +307,7 @@ function assembleAlignment(
   // Pattern rejected-alternative check (if a pattern was supplied separately).
   if (pattern) {
     for (const row of rows) {
-      const patternRejected = parseAlts(row).some((alt) =>
-        matchesRecallQuery(alt, pattern),
-      );
+      const patternRejected = parseAlts(row).some((alt) => rejectsAsked(alt, pattern));
       if (patternRejected && !conflicts.some((c) => c.decision_id === row.id)) {
         const shown = shownDecision(row);
         conflicts.push({

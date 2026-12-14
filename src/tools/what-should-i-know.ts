@@ -1706,7 +1706,8 @@ export async function decisionConflictsFor(db: FourDADatabase, names: string[], 
   }
   if (task) {
     for (const named of taskNamedAlternatives(db, task, dismissed)) {
-      if (!out.some((c) => c.decision_id === named.decision_id && c.technology.toLowerCase() === named.technology.toLowerCase())) out.push(named);
+      // One decision is said once for one rejected alternative, whichever of the two readings found it (R10).
+      if (!out.some((c) => c.decision_id === named.decision_id && (c.technology.toLowerCase() === named.technology.toLowerCase() || c.reason === named.reason))) out.push(named);
     }
   }
   return out;

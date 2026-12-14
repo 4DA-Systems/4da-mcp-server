@@ -53,6 +53,11 @@ const ENGLISH_NAMES = new Set(
   ).split(" "),
 );
 
+/** Whether a folded token is one of those names. */
+export function isEnglishName(token: string): boolean {
+  return ENGLISH_NAMES.has(token);
+}
+
 const escapeRe = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /** Not glued to a word, a path, a scope or another name on its left ("Objective-C", "src/go", "R&D"). */
 const LEFT = "(?<![\\w+#.\\-/&@$\\\\])";
@@ -80,6 +85,35 @@ function titleCased(text: string): boolean {
   const words = text.match(/[A-Za-z][A-Za-z'-]*/g) ?? [];
   if (words.length < 3) return false;
   return words.filter((word) => /^[A-Z]/.test(word)).length / words.length > 0.6;
+}
+
+/** After a name and a hyphen, these still speak of the name itself: "a React-based app", "Kubernetes-native". */
+const NAME_SUFFIXES = "based|native|powered|driven|style|like|compatible|specific|only|first|flavou?red";
+const aloneTests = new Map<string, RegExp>();
+
+/**
+ * Whether a text holds the folded name `form` ("dart", "react", "node") as a word of its own, not
+ * as a part of another name: "dart-sass", "react-router", "node-fetch", "@types/node" and
+ * "System.Net" name a package or a namespace, not Dart, React, Node or .NET (review 2026-12-15,
+ * R10: "Add dart-sass to the build" conflicted with a decision that rejected Dart). "Vue.js",
+ * "React Native", "Go/Rust" and "a React-based app" still hold the name.
+ */
+export function standsAlone(text: string, form: string): boolean {
+  if (!text || !form) return false;
+  let test = aloneTests.get(form);
+  if (!test) {
+    test = new RegExp(`(?<![\\w+#-]|\\w\\.|@[\\w.-]{0,80}/)${escapeRe(form)}(?![\\w+#]|-(?!(?:${NAME_SUFFIXES})\\b)\\w)`, "i");
+    aloneTests.set(form, test);
+  }
+  return test.test(text);
+}
+
+/**
+ * A name a decision wrote with a leading dot (".NET"), in a text: with its dot, or spelt "dotnet" /
+ * "dot net". The bare word is another word ("the net effect", Go's net package).
+ */
+export function dotNameIn(text: string, token: string): boolean {
+  return new RegExp(`(?<![\\w.])\\.${escapeRe(token)}(?![\\w+#])|\\bdot[\\s-]?${escapeRe(token)}\\b`, "i").test(text);
 }
 
 const proseTests = new Map<string, RegExp[]>();
@@ -110,6 +144,10 @@ export function namesInProse(text: string, name: string): boolean {
       // After a verb of porting, with no other lone capital letter between them ("migrate from B to C" is no language).
       new RegExp(`\\b(?:${PORTING})\\b(?:(?!\\b[A-Z]\\b)[^.;!?\\n]){0,80}?\\b(?:to|into|in)\\s+${anyCase}${RIGHT}${single ? "" : CLAUSE_END}`),
     ];
+    // With its capital, before a suffix that still speaks of it: "a React-based dashboard", "Go-only".
+    if (!single) tests.push(new RegExp(`${LEFT}${withCapital}-(?:${NAME_SUFFIXES})\\b`));
+    // "Go is what we should use": the sentence's subject, before a verb no imperative "go" takes ("Go ahead", "Go to the settings" name nothing).
+    if (name === "go") tests.push(/(?:^|[.!?;:]\s+|\n\s*)Go\s+(?:is|isn't|was|wasn't|has|would|should|could|might|may|can|cannot|can't|offers|gives|fits|suits|seems|looks|compiles|handles|makes|does|doesn't)\b/);
     // "Use R for the statistics": a letter after "use", where the clause ends or goes on like one about a tool.
     if (single) tests.push(new RegExp(`\\b(?:[Uu]se[sd]?|[Aa]dopt)\\s+${withCapital}${RIGHT}${CLAUSE_END}`));
     proseTests.set(name, tests);
@@ -190,10 +228,13 @@ export function taskNamesTechnology(task: TaskText, written: string, aliasesOf: 
   }
   const token = tokens[0];
   if (!/[a-z]/.test(token)) return false;
+  if (name.startsWith(".")) return dotNameIn(task.text, token);
   // Nothing in the spelling sets it apart from a word ("Go", "Express", "make"): AWS, SQLite, DB2 and C++ are no words.
   const plainWord = /^[A-Z]?[a-z]+$/.test(name);
   for (const form of new Set([token, ...aliasesOf(token)])) {
     if (!task.words.has(form)) continue;
+    // Only as a part of another name ("dart-sass", "@types/node"): not this one.
+    if (form.length >= 3 && !standsAlone(task.text, form)) continue;
     if (!isAmbiguousShort(form) && !(form === token && plainWord && ENGLISH_NAMES.has(form))) return true;
     let named = task.prose.get(form);
     if (named === undefined) {
