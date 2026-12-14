@@ -68,7 +68,7 @@ import { addYankedToPlan, yankedInstalledBlock, type YankedBlock } from "./yanke
 import { withGoVendorSteps } from "./upgrade-planner-pygo.js";
 import { CargoMoveBook, cargoDependencyReader, cargoRunOrderSettler, hasCargoKeptParent, hasCargoPrecondition, withCargoKeptCopies, withCargoStepPreconditions, withYankedCargoChecks } from "./upgrade-planner-cargo-steps.js";
 import { explainCommandlessRows, NO_COMMAND_REASON_START } from "./upgrade-planner-commandless.js";
-import { rustVersionRunOrderNote, rustVersionSummary, withRustVersions, type RustVersionNeed } from "./upgrade-planner-rust-version.js";
+import { rustVersionRunOrderNote, rustVersionSummary, toolchainPinNote, withRustVersions, type RustVersionNeed } from "./upgrade-planner-rust-version.js";
 import { declaredNpmOperator, hasUnsafeDir, withheldStepsOf, staleLocksNote, uvWorkspaces, withholdUnsafeDirs, withoutOwnPackageUpgrades, hasSelfRequiringTarget, withoutSelfRequiringTargets, withPythonFloorHolds, withPythonSupport, withUvWorkspaceLocks, withYarnClassicResolutions, workspaceOwnNames } from "./upgrade-plan-runnable.js";
 import { escapeUnsafeDirs, isShellSafeCargoTarget, isShellSafeDir, liveUnsafeDirs } from "../live/shell-safe.js";
 import { uncheckedDependenciesLine, uncheckedSourcesOf, walkNotReadNote } from "./coverage-gap-lead.js";
@@ -1291,7 +1291,7 @@ async function executeStandalonePlanner(
         fixes: s.fixes,
       };
     }),
-    run_order_note: [sequence.run_order_note, staleUvLocks.length > 0 ? staleLocksNote(staleUvLocks) : null, rustVersionRunOrderNote(limited, sequence.run_order)]
+    run_order_note: [sequence.run_order_note, staleUvLocks.length > 0 ? staleLocksNote(staleUvLocks) : null, rustVersionRunOrderNote(limited, sequence.run_order), toolchainPinNote(sequence.run_order, root)]
       .filter((s): s is string => Boolean(s))
       .join(" "),
     after_run: AFTER_RUN,

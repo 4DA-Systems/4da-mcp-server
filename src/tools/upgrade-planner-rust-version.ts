@@ -171,6 +171,35 @@ export function declaredRustVersion(dir: string): { version: string; manifest: s
   return null;
 }
 
+/** The files rustup reads for a directory's toolchain, in its order of precedence. */
+const TOOLCHAIN_FILES = ["rust-toolchain", "rust-toolchain.toml"];
+
+/**
+ * The Rust release the nearest `rust-toolchain` / `rust-toolchain.toml` at or above `dir` (inside
+ * `root`) pins, with the file relative to `root`; null when there is none, or when its channel is
+ * not a release (`stable`, `beta`, a dated nightly), which this pass cannot compare. The legacy file
+ * holds the channel alone or the TOML form; both are read.
+ */
+export function pinnedToolchain(dir: string, root: string): { version: string; file: string } | null {
+  const top = path.resolve(root);
+  let at = path.resolve(dir);
+  for (let i = 0; i < 32; i++) {
+    for (const name of TOOLCHAIN_FILES) {
+      const text = readManifest(path.join(at, name));
+      if (text === null) continue;
+      const lines = text.split(/\r?\n/).map((l) => l.replace(/^﻿/, "").trim());
+      const toml = lines.some((l) => /^\[toolchain\]/.test(l));
+      const channel = toml ? (lines.map((l) => /^channel\s*=\s*["']([^"']*)["']/.exec(l)?.[1]).find((c) => c !== undefined) ?? "") : (lines.find((l) => l !== "" && !l.startsWith("#")) ?? "");
+      // rustup stops at the first file it finds, whatever it holds.
+      return RUST_VERSION.test(channel.trim()) ? { version: channel.trim(), file: path.relative(top, path.join(at, name)).replace(/\\/g, "/") } : null;
+    }
+    const rel = path.relative(top, at);
+    if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) return null;
+    at = path.dirname(at);
+  }
+  return null;
+}
+
 /** The releases a row installs, each with the directories its commands run in. */
 function installsOf(row: RustVersionRow, root: string, intel: Intel): Array<{ crate: string; version: string; dirs: string[] }> {
   const out = new Map<string, { crate: string; version: string; dirs: Set<string> }>();
@@ -233,6 +262,11 @@ export async function withRustVersions(rows: RustVersionRow[], root: string, int
     if (!declaredAt.has(dir)) declaredAt.set(dir, declaredRustVersion(path.resolve(root, dir)));
     return declaredAt.get(dir)!;
   };
+  const pinnedAt = new Map<string, ReturnType<typeof pinnedToolchain>>();
+  const pinned = (dir: string) => {
+    if (!pinnedAt.has(dir)) pinnedAt.set(dir, pinnedToolchain(path.resolve(root, dir), root));
+    return pinnedAt.get(dir)!;
+  };
   const records = new Map<string, Promise<Record<string, string> | null>>();
   const rustVersionsOf = (crate: string) => {
     if (!records.has(crate)) {
@@ -258,8 +292,29 @@ export async function withRustVersions(rows: RustVersionRow[], root: string, int
     };
     for (const { crate, version, dirs } of installsOf(row, root, intel)) {
       const decl = dirs.map((d) => ({ dir: d, at: declared(d) })).filter((x) => x.at !== null);
-      if (decl.length === 0) continue;
+      // The toolchain a rust-toolchain file pins, once per file (audit 2026-12-11, C1: linkerd2-proxy pins 1.56.0 and declares no rust-version).
+      const pins = [...new Map(dirs.map((d) => pinned(d)).filter((p) => p !== null).map((p) => [p!.file, p!])).values()];
+      if (decl.length === 0 && pins.length === 0) continue;
       const rv = await rustVersionsOf(crate);
+      for (const pin of pins) {
+        if (rv === null) {
+          say(`${RUST_VERSION_REASON}whether ${crate} ${version} builds with Rust ${pin.version} (pinned in ${pin.file}) was not checked: the crates.io index could not be read in this call, so check its rust-version before running this step`);
+          continue;
+        }
+        const needs = rv[version];
+        if (!needs) {
+          say(`${RUST_VERSION_REASON}${crate} ${version} declares no rust-version on crates.io, so whether it builds with Rust ${pin.version} (pinned in ${pin.file}) is not known`);
+          continue;
+        }
+        if (rustNewer(needs, pin.version) !== true) continue;
+        const list = (row.needsNewerRust ??= []);
+        if (!list.some((n) => n.crate === crate && n.version === version && n.manifest === pin.file)) list.push({ crate, version, needs, declared: pin.version, manifest: pin.file });
+        say(
+          `${RUST_VERSION_REASON}${crate} ${version} needs Rust ${needs} (its rust-version on crates.io), and ${pin.file} pins Rust ${pin.version}: after this step the project no longer builds with the toolchain it pins. ` +
+            `\`cargo update --precise\` and \`cargo add\` with a version install it anyway where that toolchain's cargo can resolve it, and the build then fails on Rust ${pin.version}. ` +
+            `Raise the pinned toolchain to ${needs} or later before this step, or leave the step out`,
+        );
+      }
       for (const { at } of decl) {
         const manifest = relativeDir(path.dirname(at!.manifest), root) === "." ? "Cargo.toml" : `${relativeDir(path.dirname(at!.manifest), root)}/Cargo.toml`;
         if (rv === null) {
@@ -281,10 +336,33 @@ export async function withRustVersions(rows: RustVersionRow[], root: string, int
   }
 }
 
+/** Whether a row's need comes from a rust-toolchain file (its `manifest` names the file, not a Cargo.toml). */
+const byToolchain = (r: RustVersionRow) => (r.needsNewerRust ?? []).some((n) => !n.manifest.endsWith("Cargo.toml"));
+
+/**
+ * run_order_note's sentence for the Cargo steps that run under a pinned toolchain, or null: what
+ * was compared with it, and what was not. linkerd2-proxy's steps 1 to 8 ran on its pinned 1.56.0 and
+ * the build then stopped on proc-macro2 1.0.107, a crate no step named.
+ */
+export function toolchainPinNote(runOrder: Array<{ dir: string; run: string }>, root: string): string | null {
+  const pins = new Map<string, string>();
+  for (const s of runOrder) {
+    if (!/^cargo /.test(s.run)) continue;
+    const pin = pinnedToolchain(path.resolve(root, s.dir), root);
+    if (pin) pins.set(pin.file, pin.version);
+  }
+  if (pins.size === 0) return null;
+  const said = [...pins].slice(0, 4).map(([file, version]) => `${file} pins Rust ${version}`);
+  return `${said.join(", ")}${pins.size > 4 ? ` (and ${pins.size - 4} more such files)` : ""}: only the release each Cargo step names was compared with it, by the rust-version it declares on crates.io; the other crates a step moves with that release were not compared, and whether that toolchain's cargo can resolve them was not checked, so build with the pinned toolchain after each step.`;
+}
+
 /** The summary's sentence for the rows `withRustVersions` flagged, or null. */
 export function rustVersionSummary(rows: RustVersionRow[]): string | null {
   const n = rows.filter((r) => (r.needsNewerRust?.length ?? 0) > 0).length;
   if (n === 0) return null;
+  if (rows.some(byToolchain)) {
+    return `${n} row${n === 1 ? " plans" : "s plan"} a crate release that needs a newer Rust than the project declares or pins (needsNewerRust names the crate, the Rust it needs and the file: a Cargo.toml's rust-version, or a rust-toolchain file): after ${n === 1 ? "it" : "them"} the project no longer builds with that Rust, so raise it first or leave ${n === 1 ? "it" : "them"} out`;
+  }
   return `${n} row${n === 1 ? " plans" : "s plan"} a crate release that needs a newer Rust than the project's rust-version (needsNewerRust names the crate, the Rust it needs and the manifest): after ${n === 1 ? "it" : "them"} the project no longer builds with the Rust it declares, so raise rust-version first or leave ${n === 1 ? "it" : "them"} out`;
 }
 
@@ -294,5 +372,8 @@ export function rustVersionRunOrderNote(rows: RustVersionRow[], runOrder: Array<
   if (flagged.size === 0) return null;
   const steps = runOrder.filter((s) => s.fixes.some((f) => flagged.has(f))).map((s) => s.n);
   if (steps.length === 0) return null;
+  if (rows.some(byToolchain)) {
+    return `Step${steps.length === 1 ? "" : "s"} ${steps.join(", ")} install${steps.length === 1 ? "s" : ""} a crate release that needs a newer Rust than the project declares or pins (needsNewerRust on the row): the project no longer builds with that Rust after ${steps.length === 1 ? "it" : "them"}.`;
+  }
   return `Step${steps.length === 1 ? "" : "s"} ${steps.join(", ")} install${steps.length === 1 ? "s" : ""} a crate release that needs a newer Rust than its rust-version declares (needsNewerRust on the row): the project no longer builds with its declared Rust after ${steps.length === 1 ? "it" : "them"}.`;
 }
