@@ -274,11 +274,12 @@ describe("what makes a near-miss name established, and what makes it avoid", () 
     expect(nameCheck(r)!.value).toMatchObject({ install_scripts: ["postinstall"] });
   });
 
-  it("avoid needs a count that was read: install scripts with the lookup down is review", async () => {
+  // Review 2026-12-15, R2: this said review, which a caller may write; with the count read and low the same name is avoid.
+  it("avoid needs a count that was read: install scripts with the lookup down is unknown, never review", async () => {
     old("expresz", "2019-01-01T00:00:00.000Z", "1.0.0", { postinstall: "node setup.js" });
     DOWNLOADS_DOWN = true;
     const [r] = (await check([add("expresz")])).results;
-    expect(r.verdict).toBe("review");
+    expect(r.verdict).toBe("unknown");
   });
 });
 

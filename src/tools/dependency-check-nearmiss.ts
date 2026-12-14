@@ -23,6 +23,11 @@
  * - `avoid` when the evidence is strong: not established by a count that WAS read, and either
  *   first published under 30 days ago or running install-time scripts, which is how a squat runs
  *   its payload.
+ * - `unknown` when it is that new, or runs install-time scripts, and the count that would say
+ *   whether anyone installs it could not be read: with a low count the answer is `avoid`, so the
+ *   failed lookup leaves the name unverified. It never lowers the answer to `review`, which a
+ *   caller may write (review 2026-12-15, R2: api.npmjs.org answering 500 or 429 turned a 5-day-old
+ *   near-miss with a postinstall script from avoid into review).
  * - nothing (an `info` line) when it is established: `preact` is one edit from `react` and is
  *   its own package.
  *
@@ -123,7 +128,10 @@ export function nameCheckSignal(input: {
   // Why the name is not established, each a fact that was read (or a lookup that failed).
   const weak: string[] = [];
   let countRead = false;
+  // The count, or the popular package's count it is measured against, was not read: whether the name is established is open.
+  let countUnread = false;
   if (weekly === null) {
+    countUnread = true;
     weak.push(`its weekly downloads could not be read (${downloads.status === "unreachable" ? downloads.detail : "no answer"}), so nothing shows that anyone installs it`);
   } else if (downloads.status === "no_data") {
     countRead = true;
@@ -135,6 +143,7 @@ export function nameCheckSignal(input: {
     countRead = true;
     weak.push(`it has ${n(weekly)} downloads a week, under one thousandth of ${nearMiss.of}'s ${n(popular)}: the level mistaken installs alone reach`);
   } else if (weekly < ESTABLISHED_WEEKLY_DOWNLOADS && popular === null) {
+    countUnread = true;
     weak.push(`it has ${n(weekly)} downloads a week and ${nearMiss.of}'s own count could not be read to compare`);
   }
   const young = ageDays !== null && ageDays < YOUNG_PACKAGE_DAYS;
@@ -175,6 +184,18 @@ export function nameCheckSignal(input: {
       value,
       effect: "avoid",
       evidence: `${shape} A near-miss name that nobody installs, where ${strong.join(" and ")}, is how a typo-squat looks before it is taken down. Do not install it. Did you mean ${nearMiss.of}?${askAgain}`,
+    };
+  }
+  // The same evidence with the count unread: a low count would make it `avoid`, so it is not cleared for review.
+  const open: string[] = [];
+  if (countUnread && ageDays !== null && ageDays < NEW_PACKAGE_DAYS) open.push(afterNow ? "it is new by its publish date" : `it is ${ageDays} day${ageDays === 1 ? "" : "s"} old`);
+  if (countUnread && scripts.length > 0) open.push(`it runs install-time scripts (${scripts.join(", ")})`);
+  if (open.length > 0) {
+    return {
+      id: "name_check",
+      value,
+      effect: "unknown",
+      evidence: `${shape} NOT CHECKED: whether anyone installs ${pkg} was not verified, and ${open.join(" and ")}. With a low download count that is how a typo-squat looks before it is taken down, so the failed lookup does not clear it: do not install it on this answer. Ask again when the download counts can be read. Did you mean ${nearMiss.of}?${askAgain}`,
     };
   }
   return {
