@@ -12,7 +12,12 @@
  * (or changed, or read), and nothing of the value is repeated. A row written before the limits
  * (or by another writer of the table: the 4DA app has its own) is returned cut at the same limits,
  * with the fields that were cut named beside it (`cut_fields`).
+ *
+ * A limit in characters counts Unicode code points (tool-args.ts characterCount), in the check, in
+ * the count an answer states and in a cut: review 2026-12-15, R12.
  */
+
+import { characterCount, longerThan } from "../tool-args.js";
 
 /** A subject line (a decision's, a memory's). */
 export const SUBJECT_MAX = 300;
@@ -41,8 +46,8 @@ const count = (n: number) => n.toLocaleString("en-US");
 export function textProblem(name: string, value: unknown, max: number, outcome: string): string | null {
   if (value === undefined || value === null) return null;
   if (typeof value !== "string") return `"${name}" must be a string. ${outcome}`;
-  if (value.length <= max) return null;
-  return `"${name}" is ${count(value.length)} characters long; the limit is ${count(max)}. ${outcome}`;
+  if (!longerThan(value, max)) return null;
+  return `"${name}" is ${count(characterCount(value))} characters long; the limit is ${count(max)}. ${outcome}`;
 }
 
 /** Why the list `name` is refused (no list, too many entries, an entry that is no text or longer than `maxChars`); null when it fits or was not given. */
@@ -53,7 +58,7 @@ export function listProblem(name: string, value: unknown, maxChars: number, outc
   for (let i = 0; i < value.length; i++) {
     const entry: unknown = value[i];
     if (typeof entry !== "string") return `Every "${name}" entry must be a string; entry ${i} is not. ${outcome}`;
-    if (entry.length > maxChars) return `"${name}" entry ${i} is ${count(entry.length)} characters long; the limit is ${count(maxChars)}. ${outcome}`;
+    if (longerThan(entry, maxChars)) return `"${name}" entry ${i} is ${count(characterCount(entry))} characters long; the limit is ${count(maxChars)}. ${outcome}`;
   }
   return null;
 }
@@ -98,8 +103,8 @@ export class RowCuts {
 
   /** A stored text, cut at `max` characters when it is longer (anything else is returned as it is). */
   text<T>(name: string, value: T, max: number): T | string {
-    if (typeof value !== "string" || value.length <= max) return value;
-    this.fields.push(`${name}: ${count(value.length)} characters stored, the first ${count(max)} shown`);
+    if (typeof value !== "string" || !longerThan(value, max)) return value;
+    this.fields.push(`${name}: ${count(characterCount(value))} characters stored, the first ${count(max)} shown`);
     return cutAt(value, max);
   }
 
@@ -107,12 +112,12 @@ export class RowCuts {
   list<T>(name: string, value: T, maxChars: number): T | string[] {
     if (!Array.isArray(value)) return value;
     const kept = value.length > LIST_ENTRIES_MAX ? value.slice(0, LIST_ENTRIES_MAX) : value;
-    const long = kept.filter((entry): entry is string => typeof entry === "string" && entry.length > maxChars);
+    const long = kept.filter((entry): entry is string => typeof entry === "string" && longerThan(entry, maxChars));
     if (kept === value && long.length === 0) return value;
     if (kept !== value) this.fields.push(`${name}: ${count(value.length)} entries stored, the first ${LIST_ENTRIES_MAX} shown`);
-    if (long.length === 1) this.fields.push(`${name}: an entry of ${count(long[0].length)} characters, the first ${count(maxChars)} shown`);
+    if (long.length === 1) this.fields.push(`${name}: an entry of ${count(characterCount(long[0]))} characters, the first ${count(maxChars)} shown`);
     if (long.length > 1) this.fields.push(`${name}: ${long.length} entries longer than ${count(maxChars)} characters, the first ${count(maxChars)} of each shown`);
-    return kept.map((entry: unknown) => (typeof entry === "string" && entry.length > maxChars ? cutAt(entry, maxChars) : entry)) as string[];
+    return kept.map((entry: unknown) => (typeof entry === "string" && longerThan(entry, maxChars) ? cutAt(entry, maxChars) : entry)) as string[];
   }
 
   /** `row` with `cut_fields` beside it when anything was cut. */
@@ -121,9 +126,13 @@ export class RowCuts {
   }
 }
 
-/** The first `max` characters (never half of a surrogate pair), marked as cut. */
+/** The first `max` characters (code points: never half of a surrogate pair), marked as cut. */
 function cutAt(text: string, max: number): string {
-  const last = text.charCodeAt(max - 1);
-  const end = last >= 0xd800 && last <= 0xdbff ? max - 1 : max;
+  let end = 0;
+  for (let shown = 0; shown < max && end < text.length; shown++) {
+    const unit = text.charCodeAt(end);
+    const next = text.charCodeAt(end + 1);
+    end += unit >= 0xd800 && unit <= 0xdbff && next >= 0xdc00 && next <= 0xdfff ? 2 : 1;
+  }
   return `${text.slice(0, end)} [cut]`;
 }

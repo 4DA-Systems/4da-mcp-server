@@ -5,6 +5,7 @@
  * verdict, reason and the signals behind them.
  */
 
+import { answeredAboutAnother } from "../live/document-name.js";
 import type { AdvisoryRanges } from "../live/osv-ranges.js";
 import type { CheckEcosystem, PackageReleaseIndex, RegistryLookup } from "../live/release-metadata.js";
 import { andList } from "../live/held-dependencies.js";
@@ -320,6 +321,10 @@ function unreachableText(item: Resolved, lookup: Extract<RegistryLookup<PackageR
   if (limit) {
     const unread = item.ecosystem === "Go" ? `${item.package}'s version list, retractions and release dates were` : `${item.package}'s release data was`;
     return `NOT CHECKED: this server's own request limit for ${limit.registry} was reached, so ${unread} not read and nothing about ${item.to} was verified (${limit.registry} was not asked and is not at fault).${retry}`;
+  }
+  // The registry was reached and answered about another package: said as that, never as "could not be reached" (R11).
+  if (answeredAboutAnother(lookup.detail)) {
+    return `NOT CHECKED: the registry was reached, but its answer was not about ${item.package} (${quoteThirdParty(lookup.detail, 160)}), so nothing about ${item.to} was verified; this is not a clean result. If a mirror or proxy stands between this server and the registry, look at what it serves for this name.`;
   }
   return `Registry could not be reached (${quoteThirdParty(lookup.detail, 160)}); nothing about ${item.to} was verified.`;
 }

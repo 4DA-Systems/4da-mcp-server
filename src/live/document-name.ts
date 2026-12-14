@@ -57,3 +57,13 @@ export function namesAnotherPackage(registry: NamedRegistry, asked: string, name
 
 /** How a read that was answered with another package's document is said, after the registry's name. */
 export const ANOTHER_PACKAGE = "answered with a document for another package";
+
+/**
+ * Whether the detail of a failed read says the registry did answer, with another package's
+ * document, go.mod or download count. Such a registry was reached: an answer that calls it
+ * unreachable sends the reader to their network, when the thing to look at is what a mirror or
+ * proxy serves for the name (review 2026-12-15, R11).
+ */
+export function answeredAboutAnother(detail: string): boolean {
+  return /answered with (?:a document for another package|the go\.mod of another module|the downloads of another package)/.test(detail);
+}
