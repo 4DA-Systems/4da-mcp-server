@@ -11,12 +11,15 @@
  */
 
 import type { FourDADatabase } from "../db.js";
+import { CONTENT_MAX, DECISION_TEXT_MAX, IDENTIFIER_MAX, RowCuts, SUBJECT_MAX } from "./memory-input-bounds.js";
 import { rankRowsByRecall, type RankedRecall, type RecallField } from "./recall.js";
 
 export interface WisdomEntry {
   type: string;
   subject: string;
   detail: string;
+  /** The fields of the stored row that are longer than this server's limits and were cut here. */
+  cut_fields?: string[];
 }
 
 export type WisdomRecallMode = "hybrid" | "ranked_lexical";
@@ -91,25 +94,33 @@ function loadWisdomMemories(rawDb: ReturnType<FourDADatabase["getRawDb"]>): Wisd
   }
 }
 
-/** Map a ranked decision/memory row to the public WisdomEntry shape. */
+/**
+ * Map a ranked decision/memory row to the public WisdomEntry shape. A stored text longer than the
+ * limits decision_memory and agent_memory store under is cut at them, as `list` and `recall` cut
+ * it (review 2026-12-15, R8: a 100 KB decision written by an older version was repeated whole).
+ */
 function toWisdomEntry(item: {
   type: "decision" | "memory";
   row: WisdomDecisionRow | WisdomMemoryRow;
 }): WisdomEntry {
   if (item.type === "decision") {
     const row = item.row as WisdomDecisionRow;
-    return {
+    const cuts = new RowCuts();
+    const decision = cuts.text("decision", row.decision, DECISION_TEXT_MAX);
+    const rationale = cuts.text("rationale", row.rationale, DECISION_TEXT_MAX);
+    return cuts.mark({
       type: "decision",
-      subject: row.subject,
-      detail: row.rationale ? `${row.decision} Rationale: ${row.rationale}` : row.decision,
-    };
+      subject: cuts.text("subject", row.subject, SUBJECT_MAX),
+      detail: rationale ? `${decision} Rationale: ${rationale}` : decision,
+    });
   }
   const row = item.row as WisdomMemoryRow;
-  return {
-    type: `memory:${row.memory_type}`,
-    subject: row.subject,
-    detail: row.content,
-  };
+  const cuts = new RowCuts();
+  return cuts.mark({
+    type: `memory:${cuts.text("memory_type", row.memory_type, IDENTIFIER_MAX)}`,
+    subject: cuts.text("subject", row.subject, SUBJECT_MAX),
+    detail: cuts.text("content", row.content, CONTENT_MAX),
+  });
 }
 
 /**

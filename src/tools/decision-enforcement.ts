@@ -24,6 +24,7 @@ import {
   POSSIBLE_CONFLICT_THRESHOLD,
 } from "./decision-recall.js";
 import { maxOf } from "../array-utils.js";
+import { ALTERNATIVE_MAX, DECISION_TEXT_MAX, LIST_ENTRIES_MAX, RowCuts, SUBJECT_MAX } from "./memory-input-bounds.js";
 
 // ============================================================================
 // Types
@@ -56,6 +57,8 @@ interface RelevantDecision {
   rationale: string | null;
   confidence: number;
   relationship: "aligned" | "conflict" | "related";
+  /** The fields of the stored row that are longer than this server's limits and were cut here. */
+  cut_fields?: string[];
 }
 
 interface DecisionConflict {
@@ -168,9 +171,30 @@ function classifyRelationship(
   return "related";
 }
 
+/**
+ * The texts of a stored decision as an answer repeats them: cut at the limits decision_memory
+ * stores under, with the cut fields named. A row written by 6.7.1 or by the 4DA app can be any
+ * size, and only `list` cut it: a check that matched one row with a 100 KB decision answered
+ * 932,668 B, and the briefing repeated the row in two places (review 2026-12-15, R8). The row is
+ * matched whole; only what is returned is cut.
+ */
+function shownDecision(row: DecisionRow): { subject: string; decision: string; rationale: string | null; cut_fields: string[] } {
+  const cuts = new RowCuts();
+  return {
+    subject: cuts.text("subject", row.subject, SUBJECT_MAX),
+    decision: cuts.text("decision", row.decision, DECISION_TEXT_MAX),
+    rationale: cuts.text("rationale", row.rationale, DECISION_TEXT_MAX),
+    cut_fields: cuts.fields,
+  };
+}
+
+/** One rejected alternative as an answer repeats it. */
+const shownAlternative = (alt: string): string => new RowCuts().text("alternative", alt, ALTERNATIVE_MAX);
+
 /** The sentence a conflict gives for one rejected alternative of a decision. */
 function rejectedReason(rejected: string, row: DecisionRow): string {
-  return `'${rejected}' was rejected in favor of '${row.decision}' (rationale: ${row.rationale || "none"})`;
+  const shown = shownDecision(row);
+  return `'${shownAlternative(rejected)}' was rejected in favor of '${shown.decision}' (rationale: ${shown.rationale || "none"})`;
 }
 
 /**
@@ -255,20 +279,22 @@ function assembleAlignment(
   for (const row of rows) {
     const relationship = classifyRelationship(row, technology);
 
+    const shown = shownDecision(row);
     relevantDecisions.push({
       id: row.id,
-      subject: row.subject,
-      decision: row.decision,
-      rationale: row.rationale,
+      subject: shown.subject,
+      decision: shown.decision,
+      rationale: shown.rationale,
       confidence: row.confidence,
       relationship,
+      ...(shown.cut_fields.length > 0 ? { cut_fields: shown.cut_fields } : {}),
     });
 
     if (relationship === "conflict") {
       const rejectedAlt = parseAlts(row).find((alt) => matchesRecallQuery(alt, technology));
       conflicts.push({
         decision_id: row.id,
-        subject: row.subject,
+        subject: shown.subject,
         reason: rejectedReason(rejectedAlt || technology, row),
       });
     }
@@ -281,10 +307,11 @@ function assembleAlignment(
         matchesRecallQuery(alt, pattern),
       );
       if (patternRejected && !conflicts.some((c) => c.decision_id === row.id)) {
+        const shown = shownDecision(row);
         conflicts.push({
           decision_id: row.id,
-          subject: row.subject,
-          reason: `Pattern '${pattern}' was rejected in favor of '${row.decision}' (rationale: ${row.rationale || "none"})`,
+          subject: shown.subject,
+          reason: `Pattern '${pattern}' was rejected in favor of '${shown.decision}' (rationale: ${shown.rationale || "none"})`,
         });
         const existing = relevantDecisions.find((d) => d.id === row.id);
         if (existing && existing.relationship !== "conflict") {
@@ -303,11 +330,12 @@ function assembleAlignment(
     const alts = parseAlts(row);
     if (alts.length === 0) continue;
     if (conflicts.some((c) => c.decision_id === row.id)) continue;
+    const named = alts.slice(0, LIST_ENTRIES_MAX).map((alt) => shownAlternative(String(alt)));
     possibleConflicts.push({
       decision_id: row.id,
-      subject: row.subject,
+      subject: shownDecision(row).subject,
       similarity: Math.round(sim * 1000) / 1000,
-      reason: `'${technology}' is semantically close (${Math.round(sim * 100)}%) to a decision that rejected: ${alts.join(", ")}. Review before proceeding.`,
+      reason: `'${technology}' is semantically close (${Math.round(sim * 100)}%) to a decision that rejected: ${named.join(", ")}${alts.length > named.length ? `, and ${alts.length - named.length} more` : ""}. Review before proceeding.`,
     });
   }
 
