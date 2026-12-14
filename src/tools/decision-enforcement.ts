@@ -24,6 +24,7 @@ import {
   POSSIBLE_CONFLICT_THRESHOLD,
 } from "./decision-recall.js";
 import { maxOf } from "../array-utils.js";
+import { supersedeRings, type SupersedeRing } from "./decision-rings.js";
 import { ALTERNATIVE_MAX, DECISION_TEXT_MAX, LIST_ENTRIES_MAX, RowCuts, SUBJECT_MAX } from "./memory-input-bounds.js";
 
 // ============================================================================
@@ -86,6 +87,8 @@ interface AlignmentResult {
   recall_mode: "hybrid" | "ranked_lexical";
   /** Said when text that names a private package was kept from the embedding provider. */
   semantic_note?: string;
+  /** Decisions that mention the technology and supersede each other, so that none of them is in force. */
+  not_in_force?: SupersedeRing[];
 }
 
 // ============================================================================
@@ -361,6 +364,53 @@ function assembleAlignment(
   };
 }
 
+/**
+ * The rings of decisions superseding each other (decision-rings.ts) in which a decision mentions
+ * the technology, or rejected the pattern. Their decisions are not active, so the check above never
+ * read them: without this it answers "No existing decisions found" for a technology two recorded
+ * decisions are about (review 2026-12-15, R9).
+ */
+function ringsMentioning(rawDb: ReturnType<FourDADatabase["getRawDb"]>, params: CheckDecisionAlignmentParams): SupersedeRing[] {
+  const rings = supersedeRings(rawDb);
+  if (rings.length === 0) return [];
+  const read = rawDb.prepare(
+    `SELECT id, decision_type, subject, decision, rationale, alternatives_rejected, context_tags, confidence,
+            status, superseded_by, created_at, updated_at
+     FROM developer_decisions WHERE id = ?`,
+  );
+  const mentions = (id: number): boolean => {
+    const row = read.get(id) as DecisionRow | undefined;
+    if (!row) return false;
+    const alts = parseAlts(row).filter((alt): alt is string => typeof alt === "string");
+    return (
+      alts.some((alt) => matchesRecallQuery(alt, params.technology) || (params.pattern ? matchesRecallQuery(alt, params.pattern) : false)) ||
+      matchesRecallQuery(row.subject, params.technology) ||
+      matchesRecallQuery(row.decision, params.technology)
+    );
+  };
+  return rings.filter((ring) => ring.decision_ids.slice(0, 50).some(mentions));
+}
+
+/** The answer, with what it must say when decisions about the technology are in a ring. */
+function withRings(result: AlignmentResult, rawDb: ReturnType<FourDADatabase["getRawDb"]>, params: CheckDecisionAlignmentParams): AlignmentResult {
+  let rings: SupersedeRing[];
+  try {
+    rings = ringsMentioning(rawDb, params);
+  } catch {
+    return result;
+  }
+  if (rings.length === 0) return result;
+  const notes = rings.map((ring) => ring.note).join(" ");
+  const found = result.conflicts.length > 0 || result.possible_conflicts.length > 0 || result.relevant_decisions.length > 0;
+  return {
+    ...result,
+    not_in_force: rings,
+    recommendation: found
+      ? `${result.recommendation} NOT IN FORCE: a recorded decision that mentions '${params.technology}' is not counted above. ${notes}`
+      : `NOT IN FORCE: no active decision mentions '${params.technology}', but a recorded decision that is not in force does, so this check cannot say whether it was decided against. ${notes} Then check again.`,
+  };
+}
+
 // ============================================================================
 // Execute
 // ============================================================================
@@ -404,13 +454,13 @@ export function executeCheckDecisionAlignment(
   // No provider -> synchronous lexical retrieval (classic behaviour).
   if (!config) {
     const rows = withParts(rankDecisionsLexical(candidates, query, 50));
-    return assembleAlignment(params, rows, new Map(), "ranked_lexical");
+    return withRings(assembleAlignment(params, rows, new Map(), "ranked_lexical"), rawDb, params);
   }
 
   // Provider configured -> hybrid retrieval (returns a Promise; dispatch awaits).
   return hybridDecisionRecall(db, query, candidates, 50, config).then(
     ({ ranked, semanticById, recall_mode, semantic_note }) => ({
-      ...assembleAlignment(params, withParts(ranked), semanticById, recall_mode),
+      ...withRings(assembleAlignment(params, withParts(ranked), semanticById, recall_mode), rawDb, params),
       ...(semantic_note ? { semantic_note } : {}),
     }),
   );

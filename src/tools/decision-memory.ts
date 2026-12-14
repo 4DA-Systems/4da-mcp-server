@@ -10,6 +10,7 @@ import type { FourDADatabase } from "../db.js";
 import { writeMeta, writerOf } from "../memory-store.js";
 import { STORED_TEXT_UNTRUSTED } from "./agent-memory.js";
 import { executeCheckDecisionAlignment } from "./decision-enforcement.js";
+import { supersedeRings } from "./decision-rings.js";
 import {
   ALTERNATIVE_MAX,
   DECISION_TEXT_MAX,
@@ -318,10 +319,14 @@ export function executeDecisionMemory(
       // A list that stops at its limit says so: 20 rows of 90 read as "these are the decisions".
       const total = rows.length < limit ? rows.length : (rawDb.prepare(`SELECT COUNT(*) AS n${where}`).get(...sqlParams) as { n: number }).n;
 
+      // A ring stored by an older version: none of its decisions is in force, and the list says so (R9).
+      const rings = supersedeRings(rawDb);
+
       return {
         _meta: { untrusted_text: STORED_TEXT_UNTRUSTED },
         decisions: rows.map(parseDecisionRow),
         count: rows.length,
+        ...(rings.length > 0 ? { supersede_rings: rings } : {}),
         ...(total > rows.length
           ? { total, note: [capNote, listCutNote(rows.length, total, limit)].filter(Boolean).join(" ") }
           : capNote
