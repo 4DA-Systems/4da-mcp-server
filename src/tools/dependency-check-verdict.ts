@@ -10,6 +10,7 @@ import type { CheckEcosystem, PackageReleaseIndex, RegistryLookup } from "../liv
 import { andList } from "../live/held-dependencies.js";
 import { goPathMajor, goVersionMajor } from "../live/upgrade-go.js";
 import { projectReleaseAgeHold } from "../live/release-age.js";
+import { hostClockSkew } from "../live/host-clock.js";
 import { quoteThirdParty } from "../untrusted-text.js";
 import { closestPopularPypi } from "./briefing-names.js";
 import { closestPopularNpm, maliciousSignal, type MaliciousName } from "./dependency-check-malicious.js";
@@ -191,7 +192,7 @@ function judgedResult(p: Plan, { extra, bad, nameCheck }: PlanFacts, a: AnswerIn
     advisories,
     ...(nameCheck ? [nameCheck] : []),
     ...[a.findings.caseVariants.get(item)].filter((s): s is Signal => s !== undefined),
-    releaseAgeSignal(item, to, advisories, now, holdWaivers.get(item)),
+    releaseAgeSignal(item, to, advisories, now, holdWaivers.get(item), hostClockSkew()),
     publishTrustSignal(item, to, trustBaseline(index!, item)),
     installScriptSignal(item, to, item.from ? index!.releases[item.from] ?? null : null),
     newDependenciesSignal(item, to, base, p.introduced, createdForItem),

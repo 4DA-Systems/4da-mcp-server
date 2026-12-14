@@ -41,12 +41,16 @@ export function pypiNameCheckSignal(input: { package: string; nearMiss: { of: st
   const pkg = input.package;
   const releases = Object.keys(index.releases).length;
   const at = index.createdAt && Number.isFinite(Date.parse(index.createdAt)) ? index.createdAt : null;
-  const ageDays = at ? Math.floor((input.now.getTime() - Date.parse(at)) / DAY_MS) : null;
+  const sinceCreated = at ? Math.floor((input.now.getTime() - Date.parse(at)) / DAY_MS) : null;
+  // A first publish dated after this host's "now" is no negative age (audit 2026-12-14, m3): the
+  // project counts as new, and the sentence says where the date stands against the clock.
+  const afterNow = sinceCreated !== null && sinceCreated < 0;
+  const ageDays = afterNow ? 0 : sinceCreated;
   const value = {
     near_miss_of: nearMiss.of,
     closeness: nearMiss.closeness,
     first_published: at,
-    age_days: ageDays,
+    age_days: afterNow ? null : ageDays,
     releases,
     weekly_downloads: null,
     downloads_lookup: "not_applicable",
@@ -59,7 +63,7 @@ export function pypiNameCheckSignal(input: { package: string; nearMiss: { of: st
       id: "name_check",
       value,
       effect: "avoid",
-      evidence: `${shape} A near-miss name ${ageDays} day${ageDays === 1 ? "" : "s"} old, that nobody can have come to rely on yet, is how a typo-squat looks before it is taken down. Do not install it. Did you mean ${nearMiss.of}?`,
+      evidence: `${shape} A near-miss name ${afterNow ? "first published after this host's clock reads now (the clock is behind, or the date is wrong)" : `${ageDays} day${ageDays === 1 ? "" : "s"} old`}, that nobody can have come to rely on yet, is how a typo-squat looks before it is taken down. Do not install it. Did you mean ${nearMiss.of}?`,
     };
   }
   return { id: "name_check", value, effect: "review", evidence: `${shape} A misspelled name is how a typo-squat gets installed. Did you mean ${nearMiss.of}? Write ${pkg} only if the user confirms it is the package they want.` };

@@ -20,6 +20,7 @@ import { compareIn, isPrereleaseIn, versionParts } from "./dependency-check-vers
 import { deprecationAvoids } from "../live/withdrawn-releases.js";
 import { andList, clearsText, heldSeverity, heldText, type HeldCheck, type HeldDependency } from "../live/held-dependencies.js";
 import { quoteThirdParty } from "../untrusted-text.js";
+import { CLOCK_TOLERANCE_MS, clockSpanWords, type HostClockSkew } from "../live/host-clock.js";
 
 export type Verdict = "proceed" | "wait" | "review" | "avoid" | "unknown";
 export type SignalEffect = Verdict | "info";
@@ -460,12 +461,45 @@ export interface HoldWaiver {
   olderVulnerable: number;
 }
 
-export function releaseAgeSignal(item: CheckItem, to: ReleaseRecord, advisories: Signal, now: Date, waiver?: HoldWaiver): Signal {
+/**
+ * A release's age is this host's "now" minus the registry's publish time, so it is only as right as
+ * the host's clock. On a host 400 days behind, releases were "published -396.3 days ago" and held;
+ * on one 10 days ahead, releases 0.6 days old were "published 10.6 days ago" and answered proceed
+ * (audit 2026-12-14, m3). When the clock is known to be wrong the age is not judged and never
+ * printed: the signal is unknown and says which way the clock is off and by about how much. Known
+ * two ways: the publish time itself is later than "now" (beyond CLOCK_TOLERANCE_MS; under it the
+ * age is 0), or `clock`, what the registries' own answers of this process say (live/host-clock.ts).
+ * It comes before the security-fix and waiver exceptions: their sentences state the age too.
+ */
+export function releaseAgeSignal(item: CheckItem, to: ReleaseRecord, advisories: Signal, now: Date, waiver?: HoldWaiver, clock?: HostClockSkew | null): Signal {
   // A publish time that is not a date is no publish time (and is never printed).
   if (!to.publishedAt || !Number.isFinite(Date.parse(to.publishedAt))) {
     return { id: "release_age", value: null, evidence: `The registry gives no publish time for ${item.to}.`, effect: "unknown" };
   }
-  const days = (now.getTime() - Date.parse(to.publishedAt)) / DAY_MS;
+  const afterNow = Date.parse(to.publishedAt) - now.getTime();
+  if (afterNow > CLOCK_TOLERANCE_MS) {
+    return {
+      id: "release_age",
+      value: { published_at: to.publishedAt, host_clock: "behind", host_clock_off_by_days: Math.round((afterNow / DAY_MS) * 10) / 10 },
+      effect: "unknown",
+      evidence:
+        `The registry gives ${item.to}'s publish time as ${to.publishedAt}, about ${clockSpanWords(afterNow)} after this host's clock (${now.toISOString()}): ` +
+        `the host clock is behind the registry's by at least that (or the registry's date is wrong), so the age of ${item.to} cannot be judged ` +
+        `and nothing shows it is past the ${WAIT_DAYS}-day hold. Set the host's clock and ask again.`,
+    };
+  }
+  if (clock) {
+    return {
+      id: "release_age",
+      value: { published_at: to.publishedAt, host_clock: clock.direction, host_clock_off_by_days: Math.round((clock.ms / DAY_MS) * 10) / 10 },
+      effect: "unknown",
+      evidence:
+        `This host's clock (${now.toISOString()}) is about ${clockSpanWords(clock.ms)} ${clock.direction === "ahead" ? "ahead of" : "behind"} the time the registries' own answers carried ` +
+        `(their Date header; ${clock.host} last), so the age of ${item.to} (published ${to.publishedAt}) cannot be judged here` +
+        `${clock.direction === "ahead" ? `: a release that looks past the ${WAIT_DAYS}-day hold on this clock may still be inside it` : ""}. Set the host's clock and ask again.`,
+    };
+  }
+  const days = Math.max(0, now.getTime() - Date.parse(to.publishedAt)) / DAY_MS;
   const value = { days: Math.round(days * 10) / 10, published_at: to.publishedAt };
   const ageText = `${item.to} was published ${value.days} day${value.days === 1 ? "" : "s"} ago (${to.publishedAt})`;
   if (days >= WAIT_DAYS) {

@@ -96,7 +96,11 @@ export function nameCheckSignal(input: {
   const pkg = input.package;
   const weekly = downloads.status === "ok" ? downloads.downloads : downloads.status === "no_data" ? 0 : null;
   const popular = input.popularDownloads?.status === "ok" ? input.popularDownloads.downloads : null;
-  const ageDays = input.createdAt && Number.isFinite(Date.parse(input.createdAt)) ? Math.floor((input.now.getTime() - Date.parse(input.createdAt)) / DAY_MS) : null;
+  const sinceCreated = input.createdAt && Number.isFinite(Date.parse(input.createdAt)) ? Math.floor((input.now.getTime() - Date.parse(input.createdAt)) / DAY_MS) : null;
+  // A first publish dated after this host's "now" is no negative age (audit 2026-12-14, m3: "-396 days
+  // old" on a host whose clock is behind): the package counts as new, and the sentence gives the date.
+  const afterNow = sinceCreated !== null && sinceCreated < 0;
+  const ageDays = afterNow ? 0 : sinceCreated;
   const scripts = input.installScripts ?? [];
   const n = (x: number) => x.toLocaleString("en-US");
 
@@ -118,7 +122,8 @@ export function nameCheckSignal(input: {
     weak.push(`it has ${n(weekly)} downloads a week and ${nearMiss.of}'s own count could not be read to compare`);
   }
   const young = ageDays !== null && ageDays < YOUNG_PACKAGE_DAYS;
-  if (young) weak.push(`it was first published ${ageDays} day${ageDays === 1 ? "" : "s"} ago`);
+  const dated = `its first publish is dated ${input.createdAt}, after this host's clock (the clock is behind, or the date is wrong)`;
+  if (young) weak.push(afterNow ? dated : `it was first published ${ageDays} day${ageDays === 1 ? "" : "s"} ago`);
 
   const value = {
     near_miss_of: nearMiss.of,
@@ -127,7 +132,7 @@ export function nameCheckSignal(input: {
     downloads_lookup: downloads.status,
     popular_weekly_downloads: popular,
     first_published: input.createdAt,
-    age_days: ageDays,
+    age_days: afterNow ? null : ageDays,
     install_scripts: scripts,
   };
   const close = `${pkg} is ${CLOSENESS[nearMiss.closeness]} ${nearMiss.of}, one of the most-used npm packages`;
@@ -141,7 +146,7 @@ export function nameCheckSignal(input: {
   }
   // Strong: a count that was read says nobody installs it, and it is brand new or runs code at install.
   const strong: string[] = [];
-  if (countRead && ageDays !== null && ageDays < NEW_PACKAGE_DAYS) strong.push(`it is ${ageDays} day${ageDays === 1 ? "" : "s"} old`);
+  if (countRead && ageDays !== null && ageDays < NEW_PACKAGE_DAYS) strong.push(afterNow ? "it is new by its publish date" : `it is ${ageDays} day${ageDays === 1 ? "" : "s"} old`);
   if (countRead && scripts.length > 0) strong.push(`it runs install-time scripts (${scripts.join(", ")})`);
   const shape = `${close}, and ${weak.join("; ")}.`;
   if (strong.length > 0) {
