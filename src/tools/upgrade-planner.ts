@@ -59,7 +59,10 @@ import { uncheckedOfferNote, vetOfferedReleases } from "../live/offered-release.
 import { registryQuote } from "../untrusted-text.js";
 import type { ResolvedDependency, VulnerabilityCoverage, VulnerabilityEntry, VulnerabilityScanResult } from "../live/types.js";
 import { scanUnfinishedText, withinCallBudget } from "../call-budget.js";
-import { attachCommands, sequencePlan, type PlanCommand, type RunOrderStep } from "./upgrade-plan-sequence.js";
+import { attachCommands, sequencePlan, STAYS_LISTED_START, type PlanCommand, type RunOrderStep } from "./upgrade-plan-sequence.js";
+
+/** A row whose step runs while an advisory with no published fix still affects its target (sequencePlan writes the reason). */
+const staysListedAfterRun = (r: { reasons: string[] }) => r.reasons.some((x) => x.startsWith(STAYS_LISTED_START));
 import { AFTER_RUN, protocolOf } from "./upgrade-plan-protocol.js";
 import { addYankedToPlan, yankedInstalledBlock, type YankedBlock } from "./yanked-advice.js";
 import { withGoVendorSteps } from "./upgrade-planner-pygo.js";
@@ -192,10 +195,14 @@ interface UpgradeRecommendation {
   /**
    * Whether run_order counts this row as fixed: true when its steps, once run, are expected to move this
    * installed copy to a release clear of the row's advisories (a copy named in bundledCopies stays). False for
-   * a row with nothing to run, a hand edit, a held step, or a command that is not the whole fix. A step's
-   * `fixes` names packages; this field says which copy of a package the step is for.
+   * a row with nothing to run, a hand edit, a held step, a command that is not the whole fix, or a step whose
+   * target an advisory with no published fix still affects (remainsAffectedBy: the step is in run_order, and a
+   * scan after it still lists the copy). A step's `fixes` names packages; this field says which copy of a
+   * package the step is for.
    */
   in_run_order?: boolean;
+  /** The advisories that still affect targetVersion and every newer release: no release fixes them, so the copy stays listed after its step. */
+  remainsAffectedBy?: string[];
   /**
    * upgrade_direct: the command that moves the declared dependency to
    * targetVersion where it is declared, per lockfile directory (npm install,
@@ -1046,7 +1053,7 @@ async function executeStandalonePlanner(
   const notAFix = (r: (typeof limited)[number]) => r.reasons.some((x) => x.startsWith(NOT_A_FIX_START) || x.startsWith(NOT_ESTABLISHED_START));
   const heldRows = limited.filter(heldUnclean);
   // Not counted as fixed: a target that is not a clean fix, or a step in a directory whose name is not safe in a command.
-  const notCounted = (r: (typeof limited)[number]) => heldUnclean(r) || notAFix(r) || hasUnsafeDir(r) || hasCargoPrecondition(r) || hasCargoKeptParent(r) || hasSelfRequiringTarget(r);
+  const notCounted = (r: (typeof limited)[number]) => heldUnclean(r) || notAFix(r) || hasUnsafeDir(r) || hasCargoPrecondition(r) || hasCargoKeptParent(r) || hasSelfRequiringTarget(r) || staysListedAfterRun(r);
   const unsafeRows = limited.filter(hasUnsafeDir);
   const withheldTotal = unsafeRows.reduce((n, r) => n + withheldStepsOf(r), 0);
   // The rows shown as one script safe to run top to bottom (upgrade-plan-sequence.ts).
@@ -1160,6 +1167,13 @@ async function executeStandalonePlanner(
   if (keptParents > 0) {
     parts.push(
       `${keptParents} transitive whose parent upgrade leaves the old parent copy in Cargo.lock: other crates still require it, so the copy under it stays (${keptParents === 1 ? "its reasons say" : "their reasons say"} which; not counted as fixed, not in run_order)`,
+    );
+  }
+  // A step that runs and leaves the copy listed: counted apart from every "fixed" count (audit 2026-12-11, C3).
+  const stillListed = limited.filter(staysListedAfterRun).length;
+  if (stillListed > 0) {
+    parts.push(
+      `${stillListed} row${stillListed === 1 ? "" : "s"} a step of run_order moves stay${stillListed === 1 ? "s" : ""} listed after the run: ${stillListed === 1 ? "its target is" : "their targets are"} still affected by an advisory no release fixes (remainsAffectedBy; not counted as fixed)`,
     );
   }
   if (unverifiedParents > 0) {

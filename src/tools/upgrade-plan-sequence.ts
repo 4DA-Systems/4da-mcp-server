@@ -160,7 +160,15 @@ export interface SequencedRow extends CommandRow {
   commands: PlanCommand[];
   /** Whether run_order counts this row as fixed by its steps (sequencePlan writes it on every row). */
   in_run_order?: boolean;
+  /** The advisories no release fixes that still affect the row's target: its step runs, and the row is not counted as fixed. */
+  remainsAffectedBy?: string[];
 }
+
+/** Whether the row's target is still affected by an advisory no release fixes: a scan after its step still lists the copy. */
+const staysListed = (r: SequencedRow) => (r.remainsAffectedBy?.length ?? 0) > 0;
+
+/** How the reason starts on a row whose step runs and does not clear every advisory. */
+export const STAYS_LISTED_START = "The step for this row is in run_order because it clears the advisories a release fixes; it does not clear ";
 
 /**
  * Whether the row's commands are its whole fix: no part of it is a hand edit (a yarn.lock or
@@ -354,10 +362,13 @@ export interface RunOrder {
   peerBlocked: Map<SequencedRow, string>;
   /**
    * The rows the script counts as fixed: a fix this host runs by command, not left out for a peer range or a
-   * re-lock, no step of it withheld, and a step of the script names its package. `fixes` on a step names
+   * re-lock, no step of it withheld, a step of the script names its package, and no advisory without a fix
+   * still affects its target. `fixes` on a step names
    * packages, so two copies of one package (one refreshed, one bundled and waiting) are told apart only here.
    */
   counted: SequencedRow[];
+  /** The rows a step of the script moves to a target an advisory with no published fix still affects: not counted. */
+  stillListed: SequencedRow[];
 }
 
 /** The actions whose commands are the whole fix on this host (the ones the summary counts as fixed). */
@@ -445,8 +456,10 @@ export function buildRunOrder(opts: RunOrderOptions): RunOrder {
     });
   const note = runOrderNote(opts, runnable, peerBlocked, steps, graph.notes, relockHeld);
   const stepped = new Set(steps.flatMap((s) => s.fixes));
-  const counted = runnable.filter((r) => !peerBlocked.has(r) && (opts.withheldSteps?.(r) ?? 0) === 0 && stepped.has(keyOf(r)));
-  return { run_order: steps, run_order_note: note, peerBlocked, counted };
+  const moved = runnable.filter((r) => !peerBlocked.has(r) && (opts.withheldSteps?.(r) ?? 0) === 0 && stepped.has(keyOf(r)));
+  // A target an advisory with no fix still affects: the step stays (it clears the others), the row is not counted (audit 2026-12-11, C3).
+  const counted = moved.filter((r) => !staysListed(r));
+  return { run_order: steps, run_order_note: note, peerBlocked, counted, stillListed: moved.filter(staysListed) };
 }
 
 /** One package a step moves across a major version. */
@@ -1200,6 +1213,16 @@ export async function sequencePlan(rows: SequencedRow[], ctx: SequenceContext): 
   // when a row is judged again).
   const counted = new Set(result.counted);
   for (const row of rows) row.in_run_order = counted.has(row);
+  // The step runs and the copy stays listed: said on the row, which is where in_run_order is read.
+  const listed = new Set(result.stillListed);
+  for (const row of rows) {
+    row.reasons = row.reasons.filter((x) => !x.startsWith(STAYS_LISTED_START));
+    if (!listed.has(row)) continue;
+    const ids = row.remainsAffectedBy ?? [];
+    row.reasons.push(
+      `${STAYS_LISTED_START}${ids.join(", ")}, so a scan after the run still lists ${row.package}${row.targetVersion ? `, at ${row.targetVersion}` : ""}: the row is not counted as fixed (in_run_order is false) and nothing published clears ${ids.length === 1 ? "that advisory" : "those advisories"}`,
+    );
+  }
   return { run_order: result.run_order, run_order_note: result.run_order_note };
 }
 
@@ -1253,6 +1276,11 @@ function runOrderNote(opts: RunOrderOptions, runnable: SequencedRow[], peerBlock
   if (opts.totalRows > shown) parts.push(`it covers only the rows shown, not the other ${opts.totalRows - shown} (raise max_recommendations for them)`);
   const forced = ran.filter((r) => overrideCommandsOf(r).length > 0);
   if (forced.length > 0) parts.push(`${forced.length} of them force a version with an override or resolution written by \`npm pkg set\` (${named(forced)}): it applies to every copy its key names, so re-scan after running`);
+  const lingering = ran.filter((r) => staysListed(r) && stepList.some((s) => s.fixes.includes(keyOf(r))));
+  if (lingering.length > 0) {
+    const one = lingering.length === 1;
+    parts.push(`${lingering.length} row${one ? "" : "s"} these steps move ${one ? "is" : "are"} not counted as fixed, because ${one ? "its target is" : "their targets are"} still affected by an advisory no release fixes (${named(lingering)}; remainsAffectedBy on the row): the step clears the other advisories and the copy stays listed`);
+  }
   const inScript = new Set(runnable);
   const withheld = (r: SequencedRow) => opts.withheldSteps?.(r) ?? 0;
   // Steps that would run in a directory whose name is not safe in a command are withheld; the
