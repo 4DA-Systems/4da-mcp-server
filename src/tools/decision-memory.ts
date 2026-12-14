@@ -10,6 +10,21 @@ import type { FourDADatabase } from "../db.js";
 import { writeMeta, writerOf } from "../memory-store.js";
 import { STORED_TEXT_UNTRUSTED } from "./agent-memory.js";
 import { executeCheckDecisionAlignment } from "./decision-enforcement.js";
+import {
+  ALTERNATIVE_MAX,
+  DECISION_TEXT_MAX,
+  LIMIT_MAX,
+  NOT_CHANGED,
+  NOT_STORED,
+  RowCuts,
+  SUBJECT_MAX,
+  TAG_MAX,
+  confidenceProblem,
+  firstProblem,
+  limitProblem,
+  listProblem,
+  textProblem,
+} from "./memory-input-bounds.js";
 
 // ============================================================================
 // Types
@@ -70,7 +85,7 @@ interface DecisionRow {
 export const decisionMemoryTool = {
   name: "decision_memory",
   description:
-    "Manage developer decisions. Actions: record (create new decision), list (query decisions), check_alignment (check if tech/pattern conflicts with decisions), update (modify a decision), supersede (replace old decision with new one).",
+    "Manage developer decisions. Actions: record (create new decision), list (query decisions), check_alignment (check if tech/pattern conflicts with decisions), update (modify a decision), supersede (replace old decision with new one). Limits, each refused with nothing stored: confidence is a number from 0 to 1; a subject up to 300 characters, a decision and a rationale up to 4,000 each, up to 30 rejected alternatives (300 characters each) and 30 tags (100 each); list returns at most 100 decisions a call and says when there are more. A decision cannot supersede itself, nor one that already replaces it: to go back to an old decision, update it to active first.",
   inputSchema: {
     type: "object" as const,
     properties: {
@@ -92,8 +107,7 @@ export const decisionMemoryTool = {
       },
       subject: {
         type: "string",
-        description:
-          "Subject of the decision (for record, check_alignment)",
+        description: "Subject of the decision (for record)",
       },
       decision: {
         type: "string",
@@ -129,7 +143,7 @@ export const decisionMemoryTool = {
       },
       limit: {
         type: "number",
-        description: "Max results to return (for list)",
+        description: "Max results, 1-100, default 20 (for list)",
       },
       technology: {
         type: "string",
@@ -158,7 +172,7 @@ export const decisionMemoryTool = {
       },
       new_confidence: {
         type: "number",
-        description: "Updated confidence (for update)",
+        description: "Updated confidence 0-1 (for update)",
       },
       old_id: {
         type: "number",
@@ -178,15 +192,46 @@ export const decisionMemoryTool = {
 // Helpers
 // ============================================================================
 
+/** A stored decision as `list` returns it: a field longer than this tool's limits is cut there and named in `cut_fields`. */
 function parseDecisionRow(row: DecisionRow) {
-  return {
+  const cuts = new RowCuts();
+  return cuts.mark({
     ...row,
-    alternatives_rejected: JSON.parse(
-      row.alternatives_rejected || "[]"
-    ) as string[],
-    context_tags: JSON.parse(row.context_tags || "[]") as string[],
-  };
+    subject: cuts.text("subject", row.subject, SUBJECT_MAX),
+    decision: cuts.text("decision", row.decision, DECISION_TEXT_MAX),
+    rationale: cuts.text("rationale", row.rationale, DECISION_TEXT_MAX),
+    alternatives_rejected: cuts.list("alternatives_rejected", JSON.parse(row.alternatives_rejected || "[]") as string[], ALTERNATIVE_MAX),
+    context_tags: cuts.list("context_tags", JSON.parse(row.context_tags || "[]") as string[], TAG_MAX),
+  });
 }
+
+/** Decisions `list` returns when no limit is given. */
+const LIST_DEFAULT = 20;
+
+/** What `list` says when more decisions match than it returned. */
+function listCutNote(shown: number, total: number, limit: number): string {
+  const head = `Showing the ${shown} most recently updated of ${total.toLocaleString("en-US")} decisions.`;
+  return limit < LIMIT_MAX
+    ? `${head} Pass a limit up to ${LIMIT_MAX}, or filter_type or filter_status, to see the others.`
+    : `${head} One call returns at most ${LIMIT_MAX}: narrow the list with filter_type or filter_status to see the others.`;
+}
+
+/** The ids reached from `from` by following `superseded_by`, `from` first (a ring already stored ends the walk). */
+function replacementChain(raw: ReturnType<FourDADatabase["getRawDb"]>, from: number): number[] {
+  const next = raw.prepare(`SELECT superseded_by FROM developer_decisions WHERE id = ?`);
+  const chain = [from];
+  let at = from;
+  while (chain.length <= 1000) {
+    const to = (next.get(at) as { superseded_by: number | null } | undefined)?.superseded_by;
+    if (typeof to !== "number" || chain.includes(to)) break;
+    chain.push(to);
+    at = to;
+  }
+  return chain;
+}
+
+/** A stored status as a note says it: one this tool writes, never whatever text the column holds. */
+const cleanStatus = (status: string) => (status === "superseded" || status === "reconsidering" ? status : "not one this tool writes");
 
 // ============================================================================
 // Execute
@@ -205,6 +250,16 @@ export function executeDecisionMemory(
           error: "subject and decision are required for record action",
         };
       }
+      // Audit 2026-12-14: confidence 7 and a 100 KB decision were stored. Refused before anything is written.
+      const refused = firstProblem(
+        textProblem("subject", params.subject, SUBJECT_MAX, NOT_STORED),
+        textProblem("decision", params.decision, DECISION_TEXT_MAX, NOT_STORED),
+        textProblem("rationale", params.rationale, DECISION_TEXT_MAX, NOT_STORED),
+        listProblem("alternatives_rejected", params.alternatives_rejected, ALTERNATIVE_MAX, NOT_STORED),
+        listProblem("context_tags", params.context_tags, TAG_MAX, NOT_STORED),
+        confidenceProblem("confidence", params.confidence, NOT_STORED),
+      );
+      if (refused) return { error: refused };
 
       // The app's own developer_decisions table (separate write connection), or
       // the server's store when the app's schema cannot hold the row.
@@ -235,32 +290,38 @@ export function executeDecisionMemory(
     }
 
     case "list": {
-      let sql = `SELECT id, decision_type, subject, decision, rationale,
-                        alternatives_rejected, context_tags, confidence,
-                        status, superseded_by, created_at, updated_at
-                 FROM developer_decisions WHERE 1=1`;
+      // A whole number from 1 to 100: -1 listed everything, and 1.5 answered SQLite's "datatype mismatch".
+      const badLimit = limitProblem(params.limit, LIST_DEFAULT);
+      if (badLimit) return { error: badLimit };
+      const limit = params.limit ?? LIST_DEFAULT;
+
+      let where = ` FROM developer_decisions WHERE 1=1`;
       const sqlParams: (string | number)[] = [];
 
       if (params.filter_type) {
-        sql += ` AND decision_type = ?`;
+        where += ` AND decision_type = ?`;
         sqlParams.push(params.filter_type);
       }
       if (params.filter_status) {
-        sql += ` AND status = ?`;
+        where += ` AND status = ?`;
         sqlParams.push(params.filter_status);
       }
 
-      sql += ` ORDER BY updated_at DESC LIMIT ?`;
-      sqlParams.push(params.limit || 20);
-
       const rows = rawDb
-        .prepare(sql)
-        .all(...sqlParams) as DecisionRow[];
+        .prepare(
+          `SELECT id, decision_type, subject, decision, rationale,
+                  alternatives_rejected, context_tags, confidence,
+                  status, superseded_by, created_at, updated_at${where} ORDER BY updated_at DESC LIMIT ?`
+        )
+        .all(...sqlParams, limit) as DecisionRow[];
+      // A list that stops at its limit says so: 20 rows of 90 read as "these are the decisions".
+      const total = rows.length < limit ? rows.length : (rawDb.prepare(`SELECT COUNT(*) AS n${where}`).get(...sqlParams) as { n: number }).n;
 
       return {
         _meta: { untrusted_text: STORED_TEXT_UNTRUSTED },
         decisions: rows.map(parseDecisionRow),
         count: rows.length,
+        ...(total > rows.length ? { total, note: listCutNote(rows.length, total, limit) } : {}),
       };
     }
 
@@ -282,6 +343,12 @@ export function executeDecisionMemory(
       if (!params.id) {
         return { error: "id is required for update action" };
       }
+      const refused = firstProblem(
+        textProblem("new_decision", params.new_decision, DECISION_TEXT_MAX, NOT_CHANGED),
+        textProblem("new_rationale", params.new_rationale, DECISION_TEXT_MAX, NOT_CHANGED),
+        confidenceProblem("new_confidence", params.new_confidence, NOT_CHANGED),
+      );
+      if (refused) return { error: refused };
 
       const sets: string[] = [];
       const values: (string | number)[] = [];
@@ -297,8 +364,11 @@ export function executeDecisionMemory(
       if (params.new_status) {
         sets.push("status = ?");
         values.push(params.new_status);
+        // A decision in force again is no longer replaced by another: it stayed "active, superseded
+        // by 2", and superseding 2 by it then left the two pointing at each other.
+        if (params.new_status === "active") sets.push("superseded_by = NULL");
       }
-      if (params.new_confidence !== undefined) {
+      if (params.new_confidence !== undefined && params.new_confidence !== null) {
         sets.push("confidence = ?");
         values.push(params.new_confidence);
       }
@@ -332,13 +402,33 @@ export function executeDecisionMemory(
           error: "old_id and new_id are required for supersede action",
         };
       }
+      const oldId = params.old_id;
+      const newId = params.new_id;
+      // Audit 2026-12-14: "Decision 4 superseded by 4" was accepted, and so were two decisions
+      // superseding each other: both ended inactive, and a later check found no decision at all.
+      if (oldId === newId) {
+        return {
+          error: `A decision cannot supersede itself: old_id and new_id are both ${oldId}. ${NOT_CHANGED} To retire decision ${oldId} with no replacement, use action "update" with new_status "superseded"; to replace it, record the new decision and pass its id as new_id.`,
+        };
+      }
 
       const exists = (id: number) =>
         rawDb.prepare(`SELECT 1 FROM developer_decisions WHERE id = ?`).get(id) !== undefined;
-      const missing = [params.old_id, params.new_id].filter((id) => !exists(id));
+      const missing = [oldId, newId].filter((id) => !exists(id));
       if (missing.length > 0) {
         return { error: `No decision with id ${missing.join(" or ")}. Use action "list" to find ids.` };
       }
+      const chain = replacementChain(rawDb, newId);
+      const at = chain.indexOf(oldId);
+      if (at > 0) {
+        const between = chain.slice(1, at);
+        return {
+          error:
+            `Decision ${newId} is itself superseded by decision ${oldId}${between.length > 0 ? ` (through ${between.join(", ")})` : ""}, so superseding ${oldId} by ${newId} would leave each replaced by the other and none of them in force. ${NOT_CHANGED} ` +
+            `To go back to decision ${newId}, set it active first (action "update", id ${newId}, new_status "active"), then supersede ${oldId} by it.`,
+        };
+      }
+      const replacement = rawDb.prepare(`SELECT status FROM developer_decisions WHERE id = ?`).get(newId) as { status: string } | undefined;
 
       writerOf(db, "developer_decisions", ["id", "status", "superseded_by", "updated_at"]).raw
         .prepare(
@@ -348,11 +438,14 @@ export function executeDecisionMemory(
                updated_at = datetime('now')
            WHERE id = ?`
         )
-        .run(params.new_id, params.old_id);
+        .run(newId, oldId);
 
       return {
         success: true,
-        message: `Decision ${params.old_id} superseded by ${params.new_id}`,
+        message: `Decision ${oldId} superseded by ${newId}`,
+        ...(replacement && replacement.status !== "active"
+          ? { note: `Decision ${newId} is not active (its status is ${cleanStatus(replacement.status)}), so no active decision replaces ${oldId}.` }
+          : {}),
       };
     }
 
