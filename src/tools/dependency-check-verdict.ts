@@ -38,7 +38,7 @@ import { compareIn, isPrereleaseIn, type RangeCheck } from "./dependency-check-v
 import { head, lookupKey, type ItemResult, type Resolved } from "./dependency-check-items.js";
 import { mapLimit, REGISTRY_CONCURRENCY, type Lookups, type PassContext } from "./dependency-check-lookups.js";
 import type { Findings } from "./dependency-check-findings.js";
-import { batchUnreadText, holdLineText, listGapText, settledRelease, withAlternatives } from "./dependency-check-reason.js";
+import { batchUnreadText, holdLineText, listGapText, outsideRangeText, settledRelease, withAlternatives } from "./dependency-check-reason.js";
 
 /** First-publish lookups for newly introduced dependencies, per call (each is a registry read). */
 const MAX_NEW_DEP_LOOKUPS = 40;
@@ -140,7 +140,7 @@ function blockedResult(p: Plan & { blocked: string }, { extra, bad, nameCheck }:
     };
   }
   if (p.item.unresolved) {
-    const outside = p.item.rangeCheck?.newest_safe_outside_range ? ` Newest safe release outside it: ${p.item.rangeCheck.newest_safe_outside_range}.` : "";
+    const outside = p.item.rangeCheck ? outsideRangeText(p.item.rangeCheck) : "";
     const unnamed = p.item.listGap
       ? ` | ${listGapText(p.item.package, p.item.listGap)}`
       : p.item.batchUnread
@@ -188,14 +188,16 @@ function judgedResult(p: Plan, { extra, bad, nameCheck }: PlanFacts, a: AnswerIn
     const fact = created.get(`${item.ecosystem}\0${name}`);
     if (fact) createdForItem.set(name, fact);
   }
+  // What the registries' answers of this call say of this host's clock: no age is judged from one that is off.
+  const clock = hostClockSkew();
   const signals: Signal[] = [
     advisories,
     ...(nameCheck ? [nameCheck] : []),
     ...[a.findings.caseVariants.get(item)].filter((s): s is Signal => s !== undefined),
-    releaseAgeSignal(item, to, advisories, now, holdWaivers.get(item), hostClockSkew()),
+    releaseAgeSignal(item, to, advisories, now, holdWaivers.get(item), clock),
     publishTrustSignal(item, to, trustBaseline(index!, item)),
     installScriptSignal(item, to, item.from ? index!.releases[item.from] ?? null : null),
-    newDependenciesSignal(item, to, base, p.introduced, createdForItem),
+    newDependenciesSignal(item, to, base, p.introduced, createdForItem, now, clock),
     withdrawnSignal(item, to, index!),
     ...[pythonSupportSignal(item, to, pythons.of(item), pythons.unreadOf(item))].filter((s): s is Signal => s !== null),
     upgradeTypeSignal(item, releasesBack(item, index!)),

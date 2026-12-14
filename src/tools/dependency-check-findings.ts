@@ -17,7 +17,7 @@ import { pypiNameCheckSignal, pypiNearMissOf } from "./dependency-check-nearmiss
 import { normalizePypiName } from "./briefing-names.js";
 import { lookupKey, type Resolved } from "./dependency-check-items.js";
 import type { AdvisoryListReader, Lookups, PassContext } from "./dependency-check-lookups.js";
-import { isYoung } from "./dependency-check-resolve.js";
+import { pickAges } from "./dependency-check-clock.js";
 import { hasRealAdvisory } from "./dependency-check-batch.js";
 import { findCaseVariants } from "./dependency-check-gocase.js";
 
@@ -79,7 +79,7 @@ async function findHoldWaivers(
     const lookup = indexes.get(lookupKey(i));
     if (i.unresolved || lookup?.status !== "ok") return false;
     const facts = advisoriesFor(i);
-    return facts.available && !hasRealAdvisory(facts) && isYoung(lookup.data.releases[i.to]?.publishedAt, now);
+    return facts.available && !hasRealAdvisory(facts) && pickAges(lookup.data, now).young(i.to);
   });
   if (held.length === 0) return out;
   const missing = held.filter((i) => !advisoryLists.has(lookupKey(i)));
@@ -103,7 +103,10 @@ async function findHoldWaivers(
         }
       }
     }
-    if (!rc.safe_versions.every((v) => isYoung(index.releases[v]?.publishedAt, now))) continue;
+    // No waiver from an age that is not judged: a safe release dated after this host's clock is not
+    // known to be inside the hold, and an older one so dated is not known to be past it.
+    const ages = pickAges(index, now);
+    if (!rc.safe_versions.every(ages.young)) continue;
     const safe = new Set(rc.safe_versions);
     const older = Object.values(index.releases).filter(
       (r) =>
@@ -111,7 +114,8 @@ async function findHoldWaivers(
         !safe.has(r.version) &&
         !isPrereleaseIn(item.ecosystem, r.version) &&
         rangeAdmits(item.ecosystem, line, r.version) === true &&
-        !isYoung(r.publishedAt, now),
+        !ages.young(r.version) &&
+        !ages.unread(r.version),
     );
     if (older.length > 0) out.set(item, { line, olderVulnerable: older.length });
   }

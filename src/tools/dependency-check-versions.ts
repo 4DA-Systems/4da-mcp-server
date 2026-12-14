@@ -236,10 +236,14 @@ export interface RangeCheck {
   too_new?: string[];
   too_new_note?: string;
   /**
-   * Go: named releases whose publish date the proxy did not give in this call, so whether they are
-   * inside the release-age hold was not checked (dependency-check-godates.ts); `too_new_note` says so.
+   * Releases whose age was not judged, so whether they are inside the release-age hold was not
+   * checked; `too_new_note` says why. Go: named releases whose publish date the proxy did not give
+   * in this call (dependency-check-godates.ts). Any registry: releases named, or passed over, while
+   * this host's clock is known to be off or the release is dated after it (dependency-check-clock.ts).
    */
   age_unread?: string[];
+  /** Set when `age_unread` is about this host's clock: which way it is off. */
+  host_clock?: "ahead" | "behind";
   /**
    * Releases in range that no advisory affects but the registry withdrew (yanked; npm
    * deprecated with a later clean release on its line), below the smallest safe pick (all of
@@ -397,8 +401,11 @@ export function ownSafeInRange(input: { ecosystem: CheckEcosystem; index: Packag
  * it is inside the hold (dependency_check waives the hold only when every older release on its
  * line has a known advisory).
  */
-function applyHold(out: RangeCheck, safe: string[], young: (v: string) => boolean, ecosystem: CheckEcosystem, from?: string): void {
-  const settled = safe.filter((v) => !young(v));
+function applyHold(out: RangeCheck, safe: string[], young: (v: string) => boolean, ecosystem: CheckEcosystem, from?: string, unread?: (v: string) => boolean): void {
+  // A release whose age is not judged (a doubted host clock: dependency-check-clock.ts) is passed
+  // over like a young one where a settled release can take its place, but it is never called young:
+  // it is listed in `age_unread` by noteUnreadAges, not in `too_new`.
+  const settled = safe.filter((v) => !young(v) && !unread?.(v));
   const named = new Set<string>();
   const pickOf = (inSettled: string | null | undefined, inSafe: string | null | undefined) => {
     const pick = inSettled ?? inSafe ?? null;
@@ -451,6 +458,11 @@ export function checkRange(input: {
    */
   young?: (version: string) => boolean;
   /**
+   * True for a release whose age is not judged (dependency-check-clock.ts pickAges): not young, and
+   * not named as a pick while a settled release can be.
+   */
+  ageUnread?: (version: string) => boolean;
+  /**
    * PyPI (dependency-check-python.ts): a release that does not support every Python the project
    * declares is no safe pick, in range or outside it; `python_note` says which were left out.
    */
@@ -502,7 +514,7 @@ export function checkRange(input: {
       .sort((a, b) => compareIn(ecosystem, a, b));
     // The newest settled one, as for the picks in range (applyHold); a young one only when none is settled.
     const hold = holdOf();
-    out.newest_safe_outside_range = (hold ? [...outside].reverse().find((v) => !hold(v)) : undefined) ?? outside[outside.length - 1] ?? null;
+    out.newest_safe_outside_range = (hold ? [...outside].reverse().find((v) => !hold(v) && !input.ageUnread?.(v)) : undefined) ?? outside[outside.length - 1] ?? null;
   }
   if (input.from) {
     out.smallest_safe_upgrade = safe.find((v) => compareIn(ecosystem, v, input.from!) > 0) ?? null;
@@ -523,7 +535,7 @@ export function checkRange(input: {
     out.python_note = input.python!.note(pythonLeft);
   }
   const hold = holdOf();
-  if (hold) applyHold(out, safe, hold, ecosystem, input.from);
+  if (hold) applyHold(out, safe, hold, ecosystem, input.from, input.ageUnread);
   // The withdrawn releases that would otherwise have been the smallest safe pick (FX-H5).
   const pick = input.from ? out.smallest_safe_upgrade : out.smallest_safe_in_range;
   const withheld = [...excluded.keys()]

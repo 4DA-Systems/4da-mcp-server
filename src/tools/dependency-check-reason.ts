@@ -32,14 +32,14 @@ export function withAlternatives(reason: string, item: Resolved, verdict: Verdic
     if (rc.releases_in_range === 0 && rc.prereleases_not_offered) {
       // Only prereleases there, and none was asked for: none is named as the safe release.
       const n = rc.prereleases_not_offered;
-      const outsideIt = rc.newest_safe_outside_range ? ` Newest safe release outside it: ${rc.newest_safe_outside_range}.` : "";
+      const outsideIt = outsideRangeText(rc);
       return `${reason} | No stable release ${where}: the ${n} release${n === 1 ? "" : "s"} there ${n === 1 ? "is a prerelease" : "are prereleases"}, and a prerelease is never offered as the safe release unless you ask for one.${outsideIt}`;
     }
     const ids = rc.affecting_all ?? [];
     // The count comes from the uncapped total: `affecting_all` names at most 10.
     const total = Math.max(rc.affecting_all_total ?? ids.length, ids.length);
     const all = ids.length ? `: ${ids.slice(0, 3).join(", ")}${total > 3 ? ` and ${total - 3} more` : ""} ${total === 1 ? "affects" : "affect"} every one` : "";
-    const outside = rc.newest_safe_outside_range ? ` Newest safe release outside it: ${rc.newest_safe_outside_range}.` : "";
+    const outside = outsideRangeText(rc);
     const withheld = rc.withheld_note ? ` ${rc.withheld_note}.${quoted}` : "";
     // OSV.dev's own answer for `to` lists no advisory, but the published ranges of these advisories
     // read (fail-closed) as covering every release: apache-airflow ">=1.10" said proceed 3.4.0 and
@@ -91,10 +91,23 @@ export function withAlternatives(reason: string, item: Resolved, verdict: Verdic
   if (rc.basis === "same_line" && !unsafe) return reason;
   // Round 8 (B2): the verdict is on what the constraint installs; a safe release in it is written as an exact pin.
   const pin = item.from ? (rc.smallest_safe_upgrade ?? null) : rc.newest_safe_in_range;
-  const pinIt = item.resolvesRange && verdict !== "proceed" && pin && pin !== item.to
+  // A release whose age was not judged on this host's clock is not the one to pin: the note beside it says to ask again first.
+  const pinIt = item.resolvesRange && verdict !== "proceed" && pin && pin !== item.to && !clockUnread(rc, pin)
     ? ` Pin exactly ${pin}; the range as written resolves to ${item.to} (${verdict}).`
     : "";
   return `${reason} | ${safe}${pinIt}`;
+}
+
+/** A release whose age was not judged because of this host's clock (dependency-check-clock.ts). */
+function clockUnread(rc: RangeCheck, version: string): boolean {
+  return rc.host_clock !== undefined && (rc.age_unread ?? []).includes(version);
+}
+
+/** " Newest safe release outside it: 2.4.1." and, when its age was not judged on this host's clock, why. */
+export function outsideRangeText(rc: RangeCheck): string {
+  const outside = rc.newest_safe_outside_range;
+  if (!outside) return "";
+  return ` Newest safe release outside it: ${outside}${clockUnread(rc, outside) ? ` (${rc.too_new_note})` : ""}.`;
 }
 
 /**
@@ -114,6 +127,10 @@ export function holdLineText(item: Resolved, rc: RangeCheck): string {
   const above = item.from ? ` above ${item.from}` : "";
   if (settled !== null) {
     return `Settled release to write instead: ${settled}, the newest ${where} past the 3-day hold with no known advisory (safe.newest), or wait until ${item.to} clears the hold.`;
+  }
+  // The newest safe release there is one whose age was not judged: "none is past the hold" was not shown.
+  if (rc.newest_safe_in_range !== null && clockUnread(rc, rc.newest_safe_in_range)) {
+    return `No release ${where}${above} with no known advisory is known to be past the 3-day hold (${rc.too_new_note}), so none is named to write instead: wait until ${item.to} clears the hold.`;
   }
   return `No release ${where}${above} is past the 3-day hold with no known advisory, so none is named to write instead: wait until ${item.to} clears the hold.`;
 }

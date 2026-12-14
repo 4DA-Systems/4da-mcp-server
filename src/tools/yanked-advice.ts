@@ -43,6 +43,8 @@ export interface YankedRow {
   move_to_note: string;
   /** Set when `move_to` is inside the 3-day release hold: when it clears it. */
   hold_clears_at?: string;
+  /** Set when whether `move_to` is inside the hold was not checked (this host's clock is doubted); `move_to_note` says why, and no command is named. */
+  age_not_checked?: true;
   /** The command that moves the lockfile to `move_to`, per directory (crates.io, once it is past the hold). */
   commands?: Array<{ dir: string; command: string }>;
   is_direct: boolean | null;
@@ -82,7 +84,7 @@ async function adviseYanked(scanner: LiveIntelligence, root: string, yanked: Yan
   const first = items.length > 0 ? await askDependencyCheck(scanner, items) : null;
   const targets = advised.map((y, i) => {
     const line = first?.results[2 * i];
-    const rc = line?.range_check as { smallest_safe_upgrade?: string | null; too_new?: string[]; newest_safe_outside_range?: string | null; range?: string } | undefined;
+    const rc = line?.range_check as AdvisedRange | undefined;
     const exact = first?.results[2 * i + 1];
     const quote = exact?.signals.find((s) => s.id === "yanked_or_deprecated")?.quoted_from_registry ?? y.quote ?? undefined;
     return { y, rc, line, quote };
@@ -100,10 +102,13 @@ async function adviseYanked(scanner: LiveIntelligence, root: string, yanked: Yan
   return rows;
 }
 
+/** The fields of dependency_check's range check this advice reads. */
+type AdvisedRange = { smallest_safe_upgrade?: string | null; too_new?: string[]; age_unread?: string[]; too_new_note?: string; newest_safe_outside_range?: string | null; range?: string };
+
 function rowOf(
   y: YankedCopy,
   root: string,
-  rc: { smallest_safe_upgrade?: string | null; newest_safe_outside_range?: string | null; range?: string } | undefined,
+  rc: AdvisedRange | undefined,
   lineReason: string | null,
   quote: string | undefined,
   held: boolean,
@@ -138,6 +143,16 @@ function rowOf(
       move_to: target,
       move_to_note: `${why}. It was published under 3 days ago, inside the release hold, and no settled release can take its place${when}: dependency_check on it says wait until then. Move to it then, or now knowingly if the yank blocks your build.`,
       ...(clears ? { hold_clears_at: clears } : {}),
+    };
+  }
+  // Its age was not judged (its publish date was not read, or this host's clock is doubted:
+  // dependency-check-clock.ts): named, with no command and no "write it", until that is checked.
+  if ((rc.age_unread ?? []).includes(target)) {
+    return {
+      ...base,
+      move_to: target,
+      move_to_note: `${why}. Whether it is inside the 3-day release hold was NOT CHECKED${rc.too_new_note ? ` (${rc.too_new_note})` : ""}, so no command is named for it: check ${target} with dependency_check before moving to it.`,
+      age_not_checked: true,
     };
   }
   const commands = y.ecosystem === "crates.io" ? dirs.filter(isShellSafeDir).map((dir) => ({ dir, command: `cargo update -p ${y.name}@${y.version} --precise ${target}` })) : [];
@@ -200,12 +215,14 @@ export function addYankedToPlan<P extends { summary: string; run_order: Array<{ 
   if (n === 0) return { ...plan, yanked_installed: block };
   const held = block.packages.filter((r) => r.hold_clears_at).length;
   const none = block.packages.filter((r) => r.move_to === null).length;
+  const unaged = block.packages.filter((r) => r.age_not_checked).length;
   const named = block.packages.slice(0, 3).map((r) => `${r.package}@${r.current_version}${r.move_to ? ` -> ${r.move_to}` : ""}`).join(", ");
   const summary = `${n} installed version${n === 1 ? " is" : "s are"} yanked by the registry (${named}${n > 3 ? ", ..." : ""}): not advisories, planned apart in yanked_installed`;
   const why = [
     inOrder > 0 ? `${inOrder} yanked crate${inOrder === 1 ? " moves" : "s move"} by steps ordered with the rows' (their fixes name ${inOrder === 1 ? "it" : "them"}) to the release yanked_installed names` : null,
     added > 0 ? `the last ${added} step${added === 1 ? " moves a yanked crate" : "s move yanked crates"} to the release yanked_installed names` : null,
     held > 0 ? `${held} yanked version${held === 1 ? "'s" : "s'"} release to move to ${held === 1 ? "is" : "are"} inside the 3-day hold, so ${held === 1 ? "it has" : "they have"} no step until ${held === 1 ? "it clears it" : "they clear it"} (hold_clears_at)` : null,
+    unaged > 0 ? `whether ${unaged} yanked version${unaged === 1 ? "'s" : "s'"} release to move to is inside the 3-day hold was NOT CHECKED (move_to_note says why), so ${unaged === 1 ? "it has" : "they have"} no step` : null,
     none > 0 ? `${none} yanked version${none === 1 ? " has" : "s have"} no release to move to named (move_to_note says why)` : null,
   ].filter(Boolean);
   return {

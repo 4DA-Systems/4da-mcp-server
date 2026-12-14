@@ -89,6 +89,11 @@ export function clockSpanWords(ms: number): string {
   return `${hours} hour${hours === 1 ? "" : "s"}`;
 }
 
+/** "this host's clock (2026-12-24T00:00:00.000Z) is about 10 days ahead of the time the registries' own answers carried (their Date header; api.osv.dev last)": a skew, as a clause of an answer. `now` is the host's time as the answer writes it. */
+export function clockSkewWords(clock: HostClockSkew, now: string): string {
+  return `this host's clock (${now}) is about ${clockSpanWords(clock.ms)} ${clock.direction === "ahead" ? "ahead of" : "behind"} the time the registries' own answers carried (their Date header; ${clock.host} last)`;
+}
+
 /** Forget every reading (tests). */
 export function clearHostClock(): void {
   readings.length = 0;

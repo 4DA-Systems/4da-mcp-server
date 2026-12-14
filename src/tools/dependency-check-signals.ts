@@ -20,7 +20,7 @@ import { compareIn, isPrereleaseIn, versionParts } from "./dependency-check-vers
 import { deprecationAvoids } from "../live/withdrawn-releases.js";
 import { andList, clearsText, heldSeverity, heldText, type HeldCheck, type HeldDependency } from "../live/held-dependencies.js";
 import { quoteThirdParty } from "../untrusted-text.js";
-import { CLOCK_TOLERANCE_MS, clockSpanWords, type HostClockSkew } from "../live/host-clock.js";
+import { CLOCK_TOLERANCE_MS, clockSkewWords, clockSpanWords, type HostClockSkew } from "../live/host-clock.js";
 
 export type Verdict = "proceed" | "wait" | "review" | "avoid" | "unknown";
 export type SignalEffect = Verdict | "info";
@@ -607,12 +607,22 @@ const NO_INSTALL_SCRIPTS: Record<Exclude<CheckEcosystem, "npm">, string> = {
   Go: "not applicable: Go runs no package code when a module is downloaded.",
 };
 
+/**
+ * A new dependency's age is counted back from `to`'s own publish time: two registry times, no host
+ * clock. A dependency first published AFTER `to` was printed as a negative age ("first published
+ * -12.3 days before 2.0.0"; previous round's report, 2026-12-14): now its date is said, it counts as
+ * new, and no age is given. When `to` has no publish time the age is counted back from the host's
+ * `now`, and then a clock known to be off (`clock`, live/host-clock.ts) judges none: the row says so
+ * and the signal is unknown.
+ */
 export function newDependenciesSignal(
   item: CheckItem,
   to: ReleaseRecord,
   base: ReturnType<typeof selectBaseline>,
   introduced: string[] | null,
   created: Map<string, CreatedAtFact>,
+  now: Date = new Date(),
+  clock: HostClockSkew | null = null,
 ): Signal {
   if (item.ecosystem === "PyPI" || item.ecosystem === "Go") {
     return {
@@ -631,20 +641,35 @@ export function newDependenciesSignal(
   if (introduced.length === 0) {
     return { id: "new_dependencies", value: [], evidence: `No runtime dependency added since ${base.record.version}.`, effect: "proceed" };
   }
-  const ref = to.publishedAt ? Date.parse(to.publishedAt) : Date.now();
-  const rows = introduced.map((name) => {
+  const toAt = to.publishedAt ? Date.parse(to.publishedAt) : Number.NaN;
+  const dated = Number.isFinite(toAt);
+  const ref = dated ? toAt : now.getTime();
+  type Row = { name: string; first_published: string | null; age_days: number | null; note?: string; status?: string; newer_than?: "release" | "host_clock" };
+  const rows = introduced.map((name): Row => {
     const fact = created.get(name);
     if (!fact) return { name, first_published: null, age_days: null, note: "not checked (per-call lookup cap)" };
     if (fact.status !== "ok") return { name, first_published: null, age_days: null, note: fact.detail || "publish date unknown", status: fact.status };
     // Round 23 (V4): no publish date (or one that does not parse) is said so, never printed as undefined or NaN.
-    const raw = fact.createdAt ? Math.round(((ref - Date.parse(fact.createdAt)) / DAY_MS) * 10) / 10 : null;
-    const age = raw !== null && Number.isFinite(raw) ? raw : null;
-    return age === null ? { name, first_published: null, age_days: null, note: "publish date unknown" } : { name, first_published: fact.createdAt, age_days: age };
+    const at = fact.createdAt ? Date.parse(fact.createdAt) : Number.NaN;
+    if (!fact.createdAt || !Number.isFinite(at)) return { name, first_published: null, age_days: null, note: "publish date unknown" };
+    if (dated) {
+      // First published after the release that depends on it: a name that was free when the release
+      // was cut and has been registered since. New, and said by its date, never as a negative age.
+      if (at > ref) return { name, first_published: fact.createdAt, age_days: null, newer_than: "release", note: `first published ${fact.createdAt}, after ${to.version} was published (${to.publishedAt})` };
+      return { name, first_published: fact.createdAt, age_days: Math.round(((ref - at) / DAY_MS) * 10) / 10 };
+    }
+    // `to` has no publish time: the age is counted back from this host's clock, when that can be trusted.
+    if (clock) return { name, first_published: fact.createdAt, age_days: null, note: `first published ${fact.createdAt}; its age was not judged: ${clockSkewWords(clock, now.toISOString())}` };
+    if (at - ref > CLOCK_TOLERANCE_MS) {
+      return { name, first_published: fact.createdAt, age_days: null, newer_than: "host_clock", note: `first published ${fact.createdAt}, after this host's clock (${now.toISOString()}): the clock is behind, or the date is wrong` };
+    }
+    return { name, first_published: fact.createdAt, age_days: Math.round((Math.max(0, ref - at) / DAY_MS) * 10) / 10 };
   });
-  const young = rows.filter((r) => r.age_days !== null && r.age_days < NEW_DEP_MIN_AGE_DAYS);
-  const missing = rows.filter((r) => "status" in r && r.status === "not_found");
-  const gaps = rows.filter((r) => r.age_days === null && !("status" in r && r.status === "not_found"));
-  const list = rows.map((r) => (r.age_days !== null ? `${r.name} (first published ${r.age_days} days before ${to.version})` : `${r.name} (${r.note})`)).join(", ");
+  const young = rows.filter((r) => r.newer_than !== undefined || (r.age_days !== null && r.age_days < NEW_DEP_MIN_AGE_DAYS));
+  const missing = rows.filter((r) => r.status === "not_found");
+  const gaps = rows.filter((r) => r.age_days === null && r.newer_than === undefined && r.status !== "not_found");
+  const aged = (r: Row) => `first published ${r.age_days} days ${dated ? `before ${to.version}` : "ago"}`;
+  const list = rows.map((r) => `${r.name} (${r.age_days !== null ? aged(r) : r.note})`).join(", ");
   if (young.length > 0 || missing.length > 0) {
     return {
       id: "new_dependencies",
