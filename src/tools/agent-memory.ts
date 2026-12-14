@@ -9,7 +9,7 @@
 import type { FourDADatabase } from "../db.js";
 import { writeMeta, writerOf } from "../memory-store.js";
 import { rankRowsByRecall, type RecallField } from "./recall.js";
-import { CONTENT_MAX, IDENTIFIER_MAX, LIMIT_MAX, NOT_READ, NOT_STORED, RowCuts, SUBJECT_MAX, TAG_MAX, firstProblem, limitProblem, listProblem, textProblem } from "./memory-input-bounds.js";
+import { CONTENT_MAX, IDENTIFIER_MAX, LIMIT_MAX, NOT_READ, NOT_STORED, RowCuts, SUBJECT_MAX, TAG_MAX, firstProblem, listProblem, readLimit, textProblem } from "./memory-input-bounds.js";
 import {
   getEmbeddingConfig,
   semanticScores,
@@ -197,6 +197,17 @@ function recentCutNote(shown: number, total: number, limit: number, since: strin
     : `${head}: one call returns at most ${LIMIT_MAX}, newest first. The older ones are found with recall or recall_by_tags.`;
 }
 
+/**
+ * A ranked recall whose `limit` was over the most one call returns: the answer says the limit used,
+ * and how to reach memories it did not return.
+ */
+function withCapNote<T extends object>(result: T, capNote: string | undefined, limit: number): T | (T & { note: string }) {
+  if (!capNote) return result;
+  const shown = (result as { count?: number }).count ?? 0;
+  const rest = shown < limit ? "Every memory that matches is in this answer." : `These are the ${limit} best matches: a narrower query, filter_agent or more specific tags reaches the others.`;
+  return { ...result, note: `${capNote} ${rest}` };
+}
+
 function parseStringList(json: string | null): string[] {
   try {
     const parsed = JSON.parse(json || "[]");
@@ -341,8 +352,9 @@ export function executeAgentMemory(
       if (!params.query) {
         return { error: "query is required for recall action" };
       }
-      const badLimit = limitProblem(params.limit, RECALL_DEFAULT);
-      if (badLimit) return { error: badLimit };
+      const read = readLimit(params.limit, RECALL_DEFAULT);
+      if (read.error !== undefined) return { error: read.error };
+      const { limit, capNote } = read;
 
       try {
         let sql = `SELECT id, session_id, agent_type, memory_type, subject, content,
@@ -360,18 +372,17 @@ export function executeAgentMemory(
         sqlParams.push(MAX_ENTRIES_PER_AGENT);
 
         const rows = rawDb.prepare(sql).all(...sqlParams) as AgentMemoryRow[];
-        const limit = params.limit ?? RECALL_DEFAULT;
 
         // Optional semantic recall — only when an embedding provider is configured.
         // Returns a Promise (dispatch awaits uniformly); every other path stays
         // synchronous, so callers without a provider behave exactly as before.
         const embedConfig = getEmbeddingConfig();
         if (embedConfig) {
-          return enhanceRecallWithSemantics(db, params.query, rows, limit, embedConfig);
+          return enhanceRecallWithSemantics(db, params.query, rows, limit, embedConfig).then((result) => withCapNote(result, capNote, limit));
         }
 
         const ranked = rankRowsByRecall(rows, params.query, MEMORY_RECALL_FIELDS, limit);
-        return lexicalRecallResult(ranked, rows.length);
+        return withCapNote(lexicalRecallResult(ranked, rows.length), capNote, limit);
       } catch (error) {
         return {
           memories: [],
@@ -389,8 +400,10 @@ export function executeAgentMemory(
         return { error: "tags array is required for recall_by_tags action" };
       }
       // Each tag is one condition of the query: 5,000 of them answered SQLite's "Expression tree is too large".
-      const refused = firstProblem(listProblem("tags", params.tags, TAG_MAX, NOT_READ), limitProblem(params.limit, RECALL_DEFAULT));
-      if (refused) return { error: refused };
+      const read = readLimit(params.limit, RECALL_DEFAULT);
+      const refused = firstProblem(listProblem("tags", params.tags, TAG_MAX, NOT_READ), read.error ?? null);
+      if (refused || read.error !== undefined) return { error: refused };
+      const { limit, capNote } = read;
 
       try {
         // Prefilter to entries whose tags literally contain ANY requested tag...
@@ -420,10 +433,10 @@ export function executeAgentMemory(
             { name: "subject", weight: 2, value: (row) => row.subject },
             { name: "content", weight: 1, value: (row) => row.content },
           ],
-          params.limit ?? RECALL_DEFAULT,
+          limit,
         );
 
-        return {
+        return withCapNote({
           _meta: { untrusted_text: STORED_TEXT_UNTRUSTED },
           memories: ranked.map((item) => ({
             ...parseMemoryRow(item.row),
@@ -433,7 +446,7 @@ export function executeAgentMemory(
           count: ranked.length,
           candidate_count: rows.length,
           recall_mode: "ranked_lexical",
-        };
+        }, capNote, limit);
       } catch (error) {
         return {
           memories: [],
@@ -448,9 +461,10 @@ export function executeAgentMemory(
     // ========================================================================
     case "get_recent": {
       // A whole number from 1 to 100: -1 returned every memory since `since`.
-      const badLimit = firstProblem(limitProblem(params.limit, RECENT_DEFAULT), textProblem("since", params.since, SINCE_MAX, NOT_READ));
-      if (badLimit) return { error: badLimit };
-      const limit = params.limit ?? RECENT_DEFAULT;
+      const read = readLimit(params.limit, RECENT_DEFAULT);
+      const badLimit = firstProblem(read.error ?? null, textProblem("since", params.since, SINCE_MAX, NOT_READ));
+      if (badLimit || read.error !== undefined) return { error: badLimit };
+      const { limit, capNote } = read;
       const since =
         params.since ||
         new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
@@ -478,7 +492,11 @@ export function executeAgentMemory(
           memories: rows.map(parseMemoryRow),
           count: rows.length,
           since,
-          ...(total > rows.length ? { total, note: recentCutNote(rows.length, total, limit, since) } : {}),
+          ...(total > rows.length
+            ? { total, note: [capNote, recentCutNote(rows.length, total, limit, since)].filter(Boolean).join(" ") }
+            : capNote
+              ? { note: `${capNote} Every memory stored since then is in this answer.` }
+              : {}),
         };
       } catch (error) {
         return {

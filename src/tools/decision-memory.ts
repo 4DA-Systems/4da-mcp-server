@@ -21,7 +21,7 @@ import {
   TAG_MAX,
   confidenceProblem,
   firstProblem,
-  limitProblem,
+  readLimit,
   listProblem,
   textProblem,
 } from "./memory-input-bounds.js";
@@ -291,9 +291,10 @@ export function executeDecisionMemory(
 
     case "list": {
       // A whole number from 1 to 100: -1 listed everything, and 1.5 answered SQLite's "datatype mismatch".
-      const badLimit = limitProblem(params.limit, LIST_DEFAULT);
-      if (badLimit) return { error: badLimit };
-      const limit = params.limit ?? LIST_DEFAULT;
+      // 0 is the default and more than 100 is 100, said in the note (R7).
+      const read = readLimit(params.limit, LIST_DEFAULT);
+      if (read.error !== undefined) return { error: read.error };
+      const { limit, capNote } = read;
 
       let where = ` FROM developer_decisions WHERE 1=1`;
       const sqlParams: (string | number)[] = [];
@@ -321,7 +322,11 @@ export function executeDecisionMemory(
         _meta: { untrusted_text: STORED_TEXT_UNTRUSTED },
         decisions: rows.map(parseDecisionRow),
         count: rows.length,
-        ...(total > rows.length ? { total, note: listCutNote(rows.length, total, limit) } : {}),
+        ...(total > rows.length
+          ? { total, note: [capNote, listCutNote(rows.length, total, limit)].filter(Boolean).join(" ") }
+          : capNote
+            ? { note: `${capNote} Every decision that matches is in this answer.` }
+            : {}),
       };
     }
 

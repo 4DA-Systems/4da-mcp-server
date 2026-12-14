@@ -190,11 +190,13 @@ describe("decision_memory sizes: what is stored has a limit, and the refusal rep
 });
 
 describe("decision_memory list: a limit from 1 to 100, and it says when it does not show everything", () => {
-  it.each([100_000, 101, 0, -1, 1.5, "5"])("limit %s is refused (-1 listed everything; 1.5 answered \"datatype mismatch\")", async (limit) => {
+  // Review 2026-12-15, R7: 0, 101 and 100,000 were refused here too; 6.7.1 served them, and they are served again
+  // (0 as the default, more than 100 as 100: a1214-memory-limit-clamp.test.ts).
+  it.each([-1, 1.5, "5"])("limit %s is refused (-1 listed everything; 1.5 answered \"datatype mismatch\")", async (limit) => {
     await record("queue", "Use NATS");
     const r = await dm({ action: "list", limit });
     expect(r.decisions).toBeUndefined();
-    expect(r.error).toBe(`"limit" must be a whole number from 1 to 100; got ${typeof limit === "number" ? limit : "a string"}. Leave it out for the default (20). Nothing was read.`);
+    expect(r.error).toBe(`"limit" must be a whole number, 0 or more; got ${typeof limit === "number" ? limit : "a string"}. Leave it out, or pass 0, for the default (20); one call returns at most 100. Nothing was read.`);
   });
 
   it("the published schema refuses a limit that is no number before the tool runs", () => {
@@ -274,9 +276,9 @@ describe("agent_memory: every stored field and every limit is bounded", () => {
     expect(memories()).toHaveLength(1);
   });
 
-  it.each([100_000, 101, 0, -1, 1.5])("recall, recall_by_tags and get_recent refuse limit %s", async (limit) => {
+  it.each([-1, 1.5])("recall, recall_by_tags and get_recent refuse limit %s", async (limit) => {
     await am({ action: "store", subject: "deploy note", content: "use the blue pipeline", context_tags: ["deploy"] });
-    const said = (fallback: number) => `"limit" must be a whole number from 1 to 100; got ${limit}. Leave it out for the default (${fallback}). Nothing was read.`;
+    const said = (fallback: number) => `"limit" must be a whole number, 0 or more; got ${limit}. Leave it out, or pass 0, for the default (${fallback}); one call returns at most 100. Nothing was read.`;
     for (const [params, fallback] of [
       [{ action: "recall", query: "deploy", limit }, 20],
       [{ action: "recall_by_tags", tags: ["deploy"], limit }, 20],

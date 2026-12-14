@@ -68,11 +68,23 @@ export function confidenceProblem(name: string, value: unknown, outcome: string)
   return `"${name}" must be a number from 0 to 1; got ${got(value)}. ${outcome}`;
 }
 
-/** Why a `limit` is refused: a whole number from 1 to LIMIT_MAX. Left out, the caller's default applies. */
-export function limitProblem(value: unknown, fallback: number): string | null {
-  if (value === undefined || value === null) return null;
-  if (typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= LIMIT_MAX) return null;
-  return `"limit" must be a whole number from 1 to ${LIMIT_MAX}; got ${got(value)}. Leave it out for the default (${fallback}). ${NOT_READ}`;
+/** A `limit` as a call uses it. */
+export type LimitRead = { limit: number; capNote?: string; error?: undefined } | { error: string };
+
+/**
+ * The rows one call returns, from its `limit`. Left out or 0 is the caller's default, and a whole
+ * number over LIMIT_MAX is LIMIT_MAX with `capNote` saying so: 6.7.1 served 0, 101 and 1000, and a
+ * caller that passes one of them wants a list, not an error (review 2026-12-15, R7: the first
+ * version of these bounds refused all three). What no reading can serve is still refused: a
+ * negative number listed everything, a fraction answered SQLite's "datatype mismatch", and
+ * anything that is no number.
+ */
+export function readLimit(value: unknown, fallback: number): LimitRead {
+  if (value === undefined || value === null || value === 0) return { limit: fallback };
+  if (typeof value === "number" && Number.isInteger(value) && value >= 1) {
+    return value <= LIMIT_MAX ? { limit: value } : { limit: LIMIT_MAX, capNote: `limit ${value} is more than one call returns, so the limit used is ${LIMIT_MAX}.` };
+  }
+  return { error: `"limit" must be a whole number, 0 or more; got ${got(value)}. Leave it out, or pass 0, for the default (${fallback}); one call returns at most ${LIMIT_MAX}. ${NOT_READ}` };
 }
 
 /** The first problem among several checks, or null. */
