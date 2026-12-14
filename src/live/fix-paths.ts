@@ -41,7 +41,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { yieldIfDue } from "./yield-point.js";
 import { lockfileFormatOf, lockfileParentIndex, prepareLockfileParents, type LockfileFormat, type ParentEdge } from "./lockfile-parents.js";
-import { cargoHoldWords, cargoPreciseCheck, cargoSmallestResolving, cargoStepCommand, weakDefaultDependencies } from "./cargo-precise.js";
+import { cargoHoldWords, cargoPreciseCheck, cargoSmallestResolving, cargoStepCommand, weakDefaultDependencies, workspaceDependencyReq } from "./cargo-precise.js";
+import { cargoWorkspaceManifests } from "./private-configs.js";
 import { compiledRequirements, confinedInclude, parseGoMod, requirementOptions } from "./lockfile-parsers-pygo.js";
 import { requirementFiles } from "./lockfile-parsers-pygo.js";
 import { pyprojectDirectFix } from "./pypi-direct.js";
@@ -1852,6 +1853,64 @@ function cargoDirect(decl: CargoDecl, crate: string, target: string): DirectFix 
   return { command: cmd };
 }
 
+/** Members named in a workspace instruction; the rest are counted. */
+const MAX_MEMBERS_NAMED = 4;
+
+/**
+ * The fix for a crate that the workspace root's manifest does not declare and its members do. The
+ * lockfile is the workspace's, so one `cargo update -p name@installed --precise target` there moves
+ * the copy for every member, and it is named only when every member requirement that admits the
+ * installed copy was read and admits the target too (the requirements of the other locked crates are
+ * compared by cargo-precise.ts, as for every `--precise`). A member whose requirement excludes the
+ * target is named in words: its Cargo.toml is edited first. Null (no command, no words) when the
+ * manifest is not a workspace root, no member declares this copy, or a requirement could not be read.
+ */
+function cargoWorkspaceFix(rootDir: string, rootManifest: string, crate: string, installed: string, target: string): DirectFix | null {
+  if (!/^\s*\[workspace\]\s*(?:#.*)?$/m.test(rootManifest)) return null;
+  const holding: Array<{ dir: string; req: string; admitsTarget: boolean }> = [];
+  for (const file of cargoWorkspaceManifests(rootDir, rootManifest)) {
+    let text: string;
+    try {
+      text = fs.readFileSync(file, "utf-8");
+    } catch {
+      return null;
+    }
+    for (const decl of cargoDeclarations(text, crate)) {
+      // A git, path or alternate-registry entry is another package than the crates.io copy.
+      if (decl.otherSource) continue;
+      const reqs = decl.workspace ? workspaceDependencyReq(rootManifest, crate) : decl.req !== null ? [decl.req] : null;
+      if (reqs === null) return null;
+      for (const req of reqs) {
+        const holds = cargoReqAdmits(req, installed);
+        const admitsTarget = cargoReqAdmits(req, target);
+        if (holds === null || admitsTarget === null) return null;
+        // A requirement that excludes the installed copy is met by another locked copy, which this step does not move.
+        if (holds) holding.push({ dir: path.relative(rootDir, path.dirname(file)).replace(/\\/g, "/"), req, admitsTarget });
+      }
+    }
+  }
+  if (holding.length === 0) return null;
+  const command = refreshCommand("cargo", crate, installed, target);
+  if (command === null) return null;
+  const excluding = holding.filter((h) => !h.admitsTarget);
+  if (excluding.length === 0) return { command, refresh: true };
+  const dirs = [...new Set(excluding.map((h) => h.dir))];
+  const safe = dirs.every((d) => isShellSafeDir(d)) && excluding.every((h) => /^[\w.,<>=~^* -]{1,64}$/.test(h.req));
+  const shown = dirs.slice(0, MAX_MEMBERS_NAMED);
+  const where = safe
+    ? `${shown.map((d) => `${d}/Cargo.toml (it requires "${excluding.find((h) => h.dir === d)!.req}")`).join(", ")}${dirs.length > shown.length ? ` and ${dirs.length - shown.length} more` : ""}`
+    : `the Cargo.toml of ${dirs.length} workspace member${dirs.length === 1 ? "" : "s"}`;
+  // Across a compatibility line no `--precise` follows the edit: Cargo locks a copy on the new line for the members edited.
+  if (cargoReqAdmits(`^${installed}`, target) !== true) {
+    return {
+      instruction: `raise the ${crate} requirement so it admits ${target} in ${where} (no command is named for the edit: \`cargo add\` in a member rewrites only that member's requirement); Cargo then locks ${crate} on the new line for those members, and a locked crate that still requires the line of ${installed} keeps that copy`,
+    };
+  }
+  return {
+    instruction: `raise the ${crate} requirement so it admits ${target} in ${where}; then \`${command}\` in the workspace root moves the one locked copy every member shares (no command is named for the edit: \`cargo add\` in a member rewrites only that member's requirement)`,
+  };
+}
+
 /** `go get <module>@v<target>` when go.mod requires the module directly at `installed` and no `replace` points it elsewhere. */
 export function goDirectCommand(goMod: string, module: string, installed: string, target: string): string | null {
   if (!isShellSafeName(module, "Go") || !isShellSafeVersion(installed) || !isShellSafeVersion(target)) return null;
@@ -2008,6 +2067,8 @@ export function directFix(projectDir: string, ecosystem: string, name: string, i
       const manifest = read("Cargo.toml");
       if (manifest === null) return null;
       const decls = cargoDeclarations(manifest, name);
+      // A workspace root that does not declare the crate itself: its members do (linkerd2-proxy; audit 2026-12-11, C6).
+      if (decls.length === 0) return cargoWorkspaceFix(projectDir, manifest, name, installed, target);
       if (decls.length !== 1) return null;
       const [only] = decls;
       const admits = only.req !== null ? cargoReqAdmits(only.req, installed) === true : only.workspace;

@@ -304,7 +304,7 @@ function memberDirs(root: string, patterns: string[]): string[] {
 }
 
 /** The `[workspace.dependencies]` requirement of `dep` in the root manifest, or null. */
-function workspaceDependencyReq(root: string, dep: string): string[] | null {
+export function workspaceDependencyReq(root: string, dep: string): string[] | null {
   // Read as a `[dependencies]` table: every other table is renamed away.
   const asDeps = root
     .split("\n")
