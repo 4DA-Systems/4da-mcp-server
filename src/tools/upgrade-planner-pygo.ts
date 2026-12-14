@@ -31,6 +31,7 @@ import {
 import { isShellSafeVersion } from "../live/shell-safe.js";
 import { readTextFile } from "../live/text-file.js";
 import { compareVersions } from "../live/version-compare.js";
+import { poetryRefreshMoves } from "./upgrade-planner-poetry-moves.js";
 import { relativeDir } from "./vulnerability-scan-format.js";
 
 /** The planner fields this module reads and rewrites (a subset of FixPathStep). */
@@ -125,30 +126,40 @@ export async function pygoRefreshOrUpstream(
   const edgeAdmits = (e: (typeof edges)[number], v: string) => (e.gated ? admits(e.specs, v).every((ok) => ok === true) : admits(e.specs, v).some((ok) => ok === true));
   const label = (e: (typeof edges)[number]) => `${e.parentVersion === null ? "the project" : `${e.parent} ${e.parentVersion}`} requires ${step.package} "${e.specs.join('" or "') || "any version"}"`;
 
+  // The project's own Python support: a fix that drops the lowest Python it supports is not reached.
+  const projectPython = read.map((r) => r.parents.projectPython).find((p) => p !== null) ?? null;
+  const lowest = lowestPython(projectPython);
+  const needs = (v: string) => facts?.requiresPython?.[v] ?? null;
+  const supports = (v: string) => {
+    const req = needs(v);
+    return !req || !lowest || pythonSpecAdmits(req, lowest) !== false;
+  };
+  const clean = (v: string) => !advisories || !advisories.some((a) => !a.maintenance && advisoryAffects(a, v, "PyPI"));
+
   // A parent whose every requirement excludes the fix: blocked upstream, named.
   const blocking = edges.filter((e) => admits(e.specs, target).every((ok) => ok === false));
   if (blocking.length > 0) {
     if (blocked && (await blocked({ read, edges, blocking }))) return true;
     const newer = await Promise.all(blocking.map((b) => newestAdmits(sources, b.parent, b.parentVersion, step.package, target)));
     const moves = blocking.map((b, i) => newer[i]).filter((t): t is string => t !== null);
+    const parents = [...new Set(blocking.map((b) => b.parent))];
+    // A parent release that admits the fix does not make the fix installable: the project's lowest Python decides too
+    // (jrnl, Python 3.10: virtualenv's newest release admits filelock 4.3.0, which needs Python 3.11; audit 2026-12-11, C4).
+    let floor = "";
+    if (facts && lowest && !supports(target)) {
+      const onFloor = facts.versions.filter((v) => !isPrereleaseVersion(v, "PyPI") && supports(v)).sort((a, b) => compareVersions(b, a, "PyPI"))[0] ?? null;
+      floor = `. ${step.package} ${target} also requires Python "${needs(target)}" while this project supports Python "${projectPython}", so no resolver installs it for Python ${lowest} whichever ${parents.join(", ")} is taken: until the project's lowest supported Python is raised, the newest ${step.package} it can get is ${onFloor ? `${onFloor}${clean(onFloor) ? "" : ", which advisories still affect"}` : "not known"}`;
+    }
     step.action = "waiting_on_upstream";
     replaceReason(
       step,
-      `Transitive dependency, blocked upstream: ${blocking.slice(0, 3).map(label).join(", ")}${blocking.length > 3 ? ` and ${blocking.length - 3} more` : ""}, which excludes ${step.package} ${target}, so a lockfile refresh cannot reach it: ${[...new Set(blocking.map((b) => b.parent))].join(", ")} has to move first${moves.length > 0 ? ` (${moves.join("; ")})` : ""}`,
+      `Transitive dependency, blocked upstream: ${blocking.slice(0, 3).map(label).join(", ")}${blocking.length > 3 ? ` and ${blocking.length - 3} more` : ""}, which excludes ${step.package} ${target}, so a lockfile refresh cannot reach it: ${parents.join(", ")} has to move first${moves.length > 0 ? ` (${moves.join("; ")})` : ""}${floor}`,
     );
     return true;
   }
 
   // Without the package's release list nothing below can be checked: the conservative label stays.
   if (!facts) return false;
-  // The project's own Python support: a fix that drops the lowest Python it supports is not reached.
-  const projectPython = read.map((r) => r.parents.projectPython).find((p) => p !== null) ?? null;
-  const lowest = lowestPython(projectPython);
-  const needs = (v: string) => facts.requiresPython?.[v] ?? null;
-  const supports = (v: string) => {
-    const req = needs(v);
-    return !req || !lowest || pythonSpecAdmits(req, lowest) !== false;
-  };
   if (!supports(target)) {
     step.action = "waiting_on_upstream";
     replaceReason(
@@ -160,7 +171,6 @@ export async function pygoRefreshOrUpstream(
 
   // What a refresh resolves to: the newest stable release every parent admits (on the project's
   // lowest Python), which must be the fix or above it, and clean.
-  const clean = (v: string) => !advisories || !advisories.some((a) => !a.maintenance && advisoryAffects(a, v, "PyPI"));
   const candidates = facts.versions
     .filter((v) => !isPrereleaseVersion(v, "PyPI") && edges.every((e) => edgeAdmits(e, v)) && supports(v))
     .sort((a, b) => compareVersions(b, a, "PyPI"));
@@ -186,12 +196,18 @@ export async function pygoRefreshOrUpstream(
   };
   const commands: Array<{ dir: string; command: string }> = [];
   const heldBack: string[] = [];
+  const moves: string[] = [];
   for (const { dir, parents } of read) {
     const held = parents.format === "uv" && isShellSafeVersion(target) ? await needsPin(parents.file) : null;
     if (held && !heldBack.includes(held)) heldBack.push(held);
     const command = parents.format === "compiled" ? pypiCompileCommand(dir, step.package, installed, target) : pythonRefreshCommand(parents.format, step.package);
     if (!command) return false;
     commands.push({ dir: relativeDir(dir, root), command: held ? `${command}==${target}` : command });
+    // Poetry moves a locked dependency the refreshed release no longer admits: where it lands is judged.
+    if (parents.format === "poetry" && resolvesTo) {
+      const moved = await poetryRefreshMoves(sources, parents.file, command, step.package, resolvesTo, { spec: projectPython, lowest });
+      if (moved && !moves.includes(moved.text)) moves.push(moved.text);
+    }
   }
   step.action = "lockfile_refresh";
   step.refreshCommands = commands;
@@ -204,6 +220,7 @@ export async function pygoRefreshOrUpstream(
     step,
     `Transitive dependency: every parent's declared requirement already admits ${target} (${edges.slice(0, 3).map(label).join(", ")}${edges.length > 3 ? ` and ${edges.length - 3} more` : ""})${to}, so a lockfile refresh is enough, no parent upgrade: ${commands.map((c) => `\`${c.command}\` in ${c.dir}`).join("; ")}`,
   );
+  for (const text of moves) if (!step.reasons.includes(text)) step.reasons.push(text);
   return true;
 }
 
