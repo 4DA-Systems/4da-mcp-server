@@ -22,7 +22,11 @@ import { brokenTextRules } from "./helpers/a1137-text-rules.js";
 const ALTS = topAlternatives(CREDENTIAL_SHAPES.source.replace(/^\(\?:/, "").replace(/\)$/, ""));
 const lengthen = (s: string) => (s.startsWith("eyJ") ? s : `${s}Q9wE7rT5yU3iO1pAz8xC6vB4nM2`);
 
-/** Ordinary text: the bundled popular npm and PyPI names, the bench world's names, and 50,000 words joined in pairs. */
+/**
+ * Ordinary text: the bundled popular npm and PyPI names, the bench world's names, and 50,000 words joined in pairs.
+ * Not every word of src/ is among them: a shape's own literal start and a run of 32 letters or more are left out
+ * (why is said at each, below), so the test that reads this says so in its title.
+ */
 function ordinaryTexts(): string[] {
   const words = new Set<string>();
   const walk = (d: string): string[] => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.name === "fixtures" ? [] : e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]));
@@ -65,7 +69,7 @@ describe("1: the boundary is a property of each shape", () => {
     for (const b of BOUNDARY_SHAPES) expect(ALTS).toContain(`\\b${b}`);
     expect(ALTS.filter((a) => a.startsWith("\\b")).length).toBe(BOUNDARY_SHAPES.length);
   });
-  it("no shape matches an ordinary name or word pair (generated: 1,822 npm, the PyPI list, the bench world, 150,000 pairs)", () => {
+  it("no shape matches a bundled name, or a pair of words of which none is a shape's literal start or a run of 32 letters or more (1,822 npm, the PyPI list, the bench world, 150,000 pairs)", () => {
     const texts = ordinaryTexts();
     expect(texts.length).toBeGreaterThan(150_000);
     const hits = ALTS.map((a) => [a, texts.filter((t) => new RegExp(a).test(t)).slice(0, 3)] as const).filter(([, h]) => h.length > 0);
