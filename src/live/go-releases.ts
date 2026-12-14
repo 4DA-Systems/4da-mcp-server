@@ -213,6 +213,10 @@ interface CachedList {
   deprecatedIn?: string | null;
   /** Set on a row that says its retractions were not read: such a row is never an answer. */
   retractionsNote?: string | null;
+  /** The module path the newest listed version's go.mod declares, when it is not this one (a renamed module). */
+  renamedTo?: string | null;
+  /** The listed version whose go.mod that was. */
+  renamedIn?: string | null;
 }
 
 /** How this server's own request limit is named in an answer. */
@@ -264,7 +268,7 @@ export class GoReleasesReader implements ReleaseMetadataSource {
     try {
       const list = await this.list(module, credit);
       if (list.status !== "ok") return list;
-      const { versions, retractions, deprecated, deprecatedIn } = list.data;
+      const { versions, retractions, deprecated, deprecatedIn, renamedTo, renamedIn } = list.data;
       const releases: Record<string, ReleaseRecord> = {};
       for (const version of versions) releases[version] = record(version, null, retractions);
 
@@ -279,7 +283,17 @@ export class GoReleasesReader implements ReleaseMetadataSource {
         const time = info.Time ?? pseudoVersionTime(version);
         releases[version] = { ...(releases[version] ?? record(version, null, retractions)), publishedAt: time ?? null };
       }
-      return { status: "ok", data: { ecosystem: "Go", name: module, createdAt: null, releases, ...(deprecated ? { moduleDeprecated: { message: deprecated, in: deprecatedIn ?? null } } : {}) } };
+      return {
+        status: "ok",
+        data: {
+          ecosystem: "Go",
+          name: module,
+          createdAt: null,
+          releases,
+          ...(deprecated ? { moduleDeprecated: { message: deprecated, in: deprecatedIn ?? null } } : {}),
+          ...(renamedTo && renamedIn ? { moduleRenamed: { to: renamedTo, in: renamedIn } } : {}),
+        },
+      };
     } finally {
       this.rateLimiter.refund("go", credit.left);
     }
@@ -373,6 +387,7 @@ export class GoReleasesReader implements ReleaseMetadataSource {
     // Retractions live in the newest version's go.mod.
     let retractions: Retraction[] = [];
     let deprecated: string | null = null;
+    let renamedTo: string | null = null;
     const newest = versions.reduce<string | null>((max, v) => (max === null || compareVersions(v, max, "Go") > 0 ? v : max), null);
     if (newest) {
       const where = `the go.mod of ${newest}`;
@@ -380,20 +395,28 @@ export class GoReleasesReader implements ReleaseMetadataSource {
         const res = await this.get(`${base}/@v/${escapeGoPath(newest)}.mod`, credit);
         if (!res.ok) return { status: "unreachable", detail: `Go module proxy answered HTTP ${res.status} for ${where}`, withdrawalsUnread: where };
         const goMod = await res.text();
-        // Another module's go.mod lists another module's retractions: this module's were not read.
-        const other = goModOfAnotherModule(module, goMod);
-        if (other) return { status: "unreachable", detail: anotherModule(other), withdrawalsUnread: where };
+        // A go.mod that declares another path is how a renamed module looks from its old path: the
+        // repository's later tags are still listed here, and their go.mod names the new path
+        // (github.com/imdario/mergo's v1.0.2 says dario.cat/mergo). The go command reads the
+        // retract and Deprecated lines of this file whatever path it declares (`go list -m
+        // -retracted` at the old path loads it with no path check) and refuses only the versions
+        // whose own go.mod names the other path. So the older versions are judged as before, with
+        // the retractions this file lists, and the rename is passed on (fix round a1214b, R1: the
+        // name check answered every version of a renamed module as unread).
+        renamedTo = goModOfAnotherModule(module, goMod);
         retractions = parseRetractions(goMod);
         // The module's deprecation lives in the same file (the go command reads it from there too).
         deprecated = parseModuleDeprecation(goMod);
-        // The same file is what the newest release requires (getRequirements).
-        this.cache.set(requiresKey(module, newest), parseGoRequires(goMod), "go", INFO_TTL);
+        // The same file is what the newest release requires (getRequirements): kept only when it is
+        // this module's, so a read of the renamed version's own requirements still meets the name check.
+        if (!renamedTo) this.cache.set(requiresKey(module, newest), parseGoRequires(goMod), "go", INFO_TTL);
       } catch (err) {
         return { ...failure(err, where), withdrawalsUnread: where };
       }
     }
-    const data: CachedList = { versions, retractions, deprecated, deprecatedIn: deprecated ? newest : null };
-    this.cache.set(listKey(module), data, "go", LIST_TTL);
+    const data: CachedList = { versions, retractions, deprecated, deprecatedIn: deprecated ? newest : null, renamedTo, renamedIn: renamedTo ? newest : null };
+    // A list read through a go.mod that declares another path is answered, never kept: the next call reads it again.
+    if (!renamedTo) this.cache.set(listKey(module), data, "go", LIST_TTL);
     return { status: "ok", data };
   }
 

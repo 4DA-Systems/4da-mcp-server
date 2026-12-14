@@ -277,31 +277,37 @@ describe("crates.io: an answer for another crate is a failed read", () => {
   });
 });
 
-describe("Go: a go.mod of another module is a failed read", () => {
+describe("Go: a release whose own go.mod is another module's is a failed read", () => {
   const released = (path: string, declared = path) => ({ info: { "v1.1.0": daysAgo(500), "v1.2.0": daysAgo(400) }, mods: { "*": `module ${declared}\n\ngo 1.21\n` } });
   const reader = () => new GoReleasesReader(cache(), limiter());
 
-  it("the release is unknown and NOT CHECKED: its retractions were not read", async () => {
+  it("the release is unknown and NOT CHECKED: its go.mod is another module's", async () => {
     net.go["example.com/fixture/wanted"] = released("example.com/fixture/wanted", "example.com/fixture/other");
     // An exact version is stopped earlier, by the module path check (it reads that release's go.mod);
     // `latest` and a constraint reach the release reader, which is what read another module's go.mod as this one's.
+    // Review 2026-12-15, R1: the read itself is no longer failed (that is how a renamed module looks, and its older
+    // versions are judged: a1214-go-renamed-module.test.ts); the version whose own go.mod it is stays refused.
     const out = await check([{ ecosystem: "Go", package: "example.com/fixture/wanted", to: "latest" }]);
     const [r] = out.results;
     expect(r.verdict).toBe("unknown");
-    expect(r.reason).toMatch(/^NOT CHECKED: example\.com\/fixture\/wanted's retractions were not read/);
+    expect(r.reason).toMatch(/^NOT CHECKED: Go module proxy answered with the go\.mod of another module \(example\.com\/fixture\/other\) for example\.com\/fixture\/wanted@v1\.2\.0/);
+    expect(r.reason).toContain("nothing about it was verified");
     expect(r.reason).toContain("the go.mod of another module (example.com/fixture/other)");
     expect(r.reason).not.toMatch(NOT_PUBLISHED);
     expect(out.summary).toMatch(/^NOT CHECKED/);
   });
 
-  it("the reader: the release index and a release's requirements are unreachable, and neither is kept", async () => {
+  it("the reader: the index says whose go.mod the newest version's is, a release's requirements are unreachable, and neither is kept", async () => {
     net.go["example.com/fixture/wanted"] = released("example.com/fixture/wanted", "example.com/fixture/other");
     const r = reader();
     const index = await r.getReleases("example.com/fixture/wanted", ["v1.2.0"]);
-    expect(index).toMatchObject({ status: "unreachable", detail: "Go module proxy answered with the go.mod of another module (example.com/fixture/other)", withdrawalsUnread: "the go.mod of v1.2.0" });
+    expect(index).toMatchObject({ status: "ok", data: { moduleRenamed: { to: "example.com/fixture/other", in: "v1.2.0" } } });
+    expect(await r.getRequirements("example.com/fixture/wanted", "v1.2.0")).toEqual({ status: "unreachable", detail: "Go module proxy answered with the go.mod of another module (example.com/fixture/other)" });
     expect(await r.getRequirements("example.com/fixture/wanted", "v1.1.0")).toEqual({ status: "unreachable", detail: "Go module proxy answered with the go.mod of another module (example.com/fixture/other)" });
     net.go["example.com/fixture/wanted"] = released("example.com/fixture/wanted");
-    expect((await r.getReleases("example.com/fixture/wanted", ["v1.2.0"])).status).toBe("ok");
+    const again = await r.getReleases("example.com/fixture/wanted", ["v1.2.0"]);
+    expect(again.status).toBe("ok");
+    expect(again.status === "ok" && again.data.moduleRenamed).toBe(undefined);
     expect((await r.getRequirements("example.com/fixture/wanted", "v1.1.0")).status).toBe("ok");
   });
 

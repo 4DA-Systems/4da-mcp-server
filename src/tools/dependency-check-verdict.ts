@@ -286,6 +286,19 @@ function planItem(item: Resolved, lookup: RegistryLookup<PackageReleaseIndex>) {
   if (!to) {
     return { item, blocked: `${item.package}@${item.to} is not a published version on ${item.ecosystem}.${goMajorHint(item)}`, index, introduced: null };
   }
+  // Go: the version whose own go.mod declares another module path (go-releases.ts moduleRenamed).
+  // The go command refuses it at this path, and what the document says is about the other module.
+  const renamed = item.ecosystem === "Go" ? index.moduleRenamed : undefined;
+  if (renamed && renamed.in === item.to) {
+    return {
+      item,
+      blocked:
+        `NOT CHECKED: Go module proxy answered with the go.mod of another module (${quoteThirdParty(renamed.to, 80)}) for ${item.package}@${item.to}, so the go command refuses this version at this path ` +
+        `("module declares its path as") and nothing about it was verified; this is not a clean result. The module was renamed: check ${quoteThirdParty(renamed.to, 80)} instead, or an earlier version of ${item.package} whose go.mod still declares this path.`,
+      index,
+      introduced: null,
+    };
+  }
   return { item, blocked: null, index, introduced: introducedDependencies(to, selectBaseline(index, item).record) };
 }
 

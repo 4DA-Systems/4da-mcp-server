@@ -74,6 +74,12 @@ export interface PackageReleaseIndex {
    * path, not one. `message` is third-party text, sanitised; quoted wherever it is shown.
    */
   moduleDeprecated?: { message: string; in: string | null };
+  /**
+   * Go: the module was renamed. The go.mod of its newest listed version (`in`) declares another
+   * module path (`to`, a module path: go-releases.ts goModModulePath). The versions whose own go.mod
+   * still declares this path install as before; `in` itself does not (the go command refuses it).
+   */
+  moduleRenamed?: { to: string; in: string };
 }
 
 /** A read this server did not make because its own request limit for that registry was reached (rate-limiter.ts). */
