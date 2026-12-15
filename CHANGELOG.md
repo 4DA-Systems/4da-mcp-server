@@ -1,6 +1,6 @@
 # Changelog
 
-## 6.7.2 — unreleased
+## 6.7.2 — 2026-12-15
 
 The fixes below come from the 2026-12-14 adversarial audit of the published 6.7.1, from an independent review of those fixes (2026-12-15), and from the executed-plan findings of the 2026-12-11 audit. Each fix has tests that fail on the code before it.
 
