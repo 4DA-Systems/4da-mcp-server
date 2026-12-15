@@ -242,3 +242,66 @@ describe("crates.io: the release named outside a constraint whose every release 
     expect(r.reason).toContain(NOT_JUDGED);
   });
 });
+
+describe("Go: the release named outside a major line whose every release is affected", () => {
+  // No later stage looks at a Go answer's alternative (npm has the held-dependency search, crates.io
+  // and PyPI the requirement search), so the last check of the range check's picks is the only one.
+  const MOD = "example.com/fixture/linemod";
+  function modules(now: Date): void {
+    const net: Net = emptyNet();
+    net.go[MOD] = { info: { "v0.9.0": at(-300, now), "v1.0.0": at(-200, now), "v1.1.0": at(-100, now) }, mods: { "*": `module ${MOD}\n\ngo 1.21\n` } };
+    net.osv.push(advisory("GO-2026-9401", "Go", MOD, null, { introduced: "1.0.0", severity: "HIGH" }));
+    stubNet(net);
+  }
+  const ask = { ecosystem: "Go", package: MOD, to: "v1" };
+
+  it("a right clock: it is named, as before", async () => {
+    const now = new Date();
+    modules(now);
+    registriesSay(0, "proxy.golang.org");
+    const { r } = await check(ask, now);
+    expect(r.range_check).toMatchObject({ smallest_safe_in_range: null, newest_safe_outside_range: "v0.9.0" });
+    expect(r.range_check!.outside_age_unread).toBeUndefined();
+    expect(r.reason).toContain("Newest safe release outside it: v0.9.0.");
+  });
+
+  it("10 days ahead: it is not named, and outside_age_unread says which release and why", async () => {
+    const now = new Date();
+    modules(now);
+    registriesSay(-10, "proxy.golang.org");
+    const { r } = await check(ask, now);
+    const rc = r.range_check!;
+    expect(rc.smallest_safe_in_range).toBeNull();
+    expect(rc.newest_safe_outside_range ?? null).toBeNull();
+    expect(rc.outside_age_unread!.version).toBe("v0.9.0");
+    expect(rc.outside_age_unread!.note).toContain("is not offered as the alternative: this host's clock (");
+    expect(rc.host_clock).toBe("ahead");
+    expect(r.reason).not.toContain("Newest safe release outside it");
+  });
+});
+
+describe("npm: the only release the range check can name outside the range is dated after the host's clock", () => {
+  // 2.0.0 pins a dependency, so the range check does not call it safe until that is judged, and
+  // names 2.1.0 (dated after the clock) as the only one it knows. The held-dependency search
+  // withholds 2.1.0 and must then look again: it judges 2.0.0 and offers it.
+  it("it is withheld, and the settled release that had to be judged first is offered", async () => {
+    const now = new Date("2026-12-14T00:00:00Z");
+    const net: Net = emptyNet();
+    net.npm["fixture-lines"] = npmDoc("fixture-lines", {
+      "2.0.0": { at: at(-200, now), dependencies: { "fixture-dep": "1.0.0" } },
+      "2.1.0": { at: at(396.3, now) },
+      "3.0.0": { at: at(-100, now) },
+    });
+    net.npm["fixture-dep"] = npmDoc("fixture-dep", { "1.0.0": { at: at(-900, now) } });
+    net.osv.push(advisory("GHSA-high-0000-0932", "npm", "fixture-lines", null, { introduced: "3.0.0", severity: "HIGH" }));
+    stubNet(net);
+    const { r } = await check({ ecosystem: "npm", package: "fixture-lines", to: "3.x" }, now);
+    const rc = r.range_check!;
+    expect(rc.smallest_safe_in_range).toBeNull();
+    expect(rc.newest_safe_outside_range).toBe("2.0.0");
+    expect(rc.outside_age_unread!.version).toBe("2.1.0");
+    expect(rc.host_clock).toBe("behind");
+    expect(r.reason).toContain("Newest safe release outside it: 2.0.0.");
+    expect(r.reason).toContain("2.1.0, a release outside it that fixture-lines's own advisories leave clear, is not offered as the alternative: it is dated ");
+  });
+});

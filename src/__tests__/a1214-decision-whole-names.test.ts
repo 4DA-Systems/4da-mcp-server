@@ -198,6 +198,10 @@ describe("the rules themselves", () => {
     expect(rejectsAsked("Kubernetes", "kube")).toBe(true);
     expect(rejectsAsked("microservices", "a microservices split of the monolith")).toBe(true);
     expect(rejectsAsked("React", "react-router and plain React")).toBe(true);
+    // The name is only a part of another name here, but another word of the text still reaches the
+    // decision as it did before the rule ("sql" inside "PostgreSQL"): the match is kept.
+    expect(rejectsAsked("PostgreSQL", "postgresql-client with plain sql")).toBe(true);
+    expect(rejectsAsked("PostgreSQL", "postgresql-client")).toBe(false);
     expect(rejectsAsked("React", "react-router")).toBe(false);
     expect(rejectsAsked("React", "tailwind")).toBe(false);
   });

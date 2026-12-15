@@ -140,6 +140,10 @@ describe("R12: a limit in characters counts characters", () => {
     expect(characterCount("\ud83d")).toBe(1);
     expect(characterCount("\ude00\ud83d")).toBe(2);
     expect(characterCount(`${EMOJI}\ud83d`)).toBe(2);
+    // Two lone high surrogates are two characters: only a high one followed by a low one is a pair.
+    expect(characterCount("\ud83d\ud83d")).toBe(2);
+    expect(characterCount("\ud83d\ud83dab")).toBe(4);
+    expect(characterCount("\ud83d\ud83d")).toBe([..."\ud83d\ud83d"].length);
     expect(longerThan(EMOJI.repeat(4000), 4000)).toBe(false);
     expect(longerThan(EMOJI.repeat(4001), 4000)).toBe(true);
     expect(longerThan("z".repeat(4001), 4000)).toBe(true);

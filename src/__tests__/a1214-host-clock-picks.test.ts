@@ -248,6 +248,27 @@ describe("a constraint answer when a release is dated after the host's clock (no
     expect(r.range_check).toMatchObject({ smallest_safe_in_range: null, newest_safe_outside_range: "2.0.0" });
     expect(r.reason).toContain("Newest safe release outside it: 2.0.0.");
     expect(JSON.stringify(out)).not.toMatch(NEGATIVE_AGE);
+    // The range check itself passes over 2.1.0. Were it to name 2.1.0, a later stage would withhold
+    // it and find 2.0.0 again, and the answer would tell the reader to set a clock that is not the
+    // reason for anything in it: only this field and sentence show the difference.
+    expect(r.range_check!.outside_age_unread).toBeUndefined();
+    expect(r.reason).not.toContain("is not offered as the alternative");
+  });
+
+  // crates.io names no release outside the range until what it requires has been judged, so the pick
+  // is made by the search for a judged one: it passes over the release dated after the clock too.
+  it("crates.io, no safe release in the range: the settled release outside it is named, with nothing said of the one dated after the clock", async () => {
+    const line = (vers: string) => ({ name: "fixture-linecrate", vers, deps: [], cksum: "0", features: {}, yanked: false });
+    const versions: Array<[string, number]> = [["2.0.0", -200], ["2.1.0", 396.3], ["3.0.0", -100]];
+    const net: Net = emptyNet();
+    net.crates["fixture-linecrate"] = { versions: versions.map(([num, days]) => ({ num, created_at: at(days) })).reverse(), sparse: versions.map(([vers]) => line(vers)) };
+    net.osv.push(advisory("RUSTSEC-2026-9433", "crates.io", "fixture-linecrate", null, { introduced: "3.0.0", severity: "HIGH" }));
+    stubNet(net);
+    const { out, r } = await check([{ ecosystem: "crates.io", package: "fixture-linecrate", to: "^3.0" }], NOW);
+    expect(r.range_check).toMatchObject({ smallest_safe_in_range: null, newest_safe_outside_range: "2.0.0" });
+    expect(r.range_check!.outside_age_unread).toBeUndefined();
+    expect(r.reason).toContain("Newest safe release outside it: 2.0.0.");
+    expect(JSON.stringify(out)).not.toMatch(NEGATIVE_AGE);
   });
 
   it("a release dated within the hour of the clock is young, as before (clocks are never exactly equal)", async () => {
