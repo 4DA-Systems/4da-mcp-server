@@ -22,7 +22,9 @@
  * killed: the limit follows the suite as it grows.
  *
  * Writes results.jsonl, summary.md and survivors.txt to --out (default: a folder under the OS
- * temp directory). Exit 0 when every mutant was killed or is listed `equivalent`; 1 when one
+ * temp directory). results.jsonl and survivors.txt grow as each mutant is judged, so a run that is
+ * stopped (the workflow's time limit) still names the mutants it found alive; summary.md is
+ * written last, and its absence says the run did not finish. Exit 0 when every mutant was killed or is listed `equivalent`; 1 when one
  * survived or did not compile; 2 when the list or the baseline is broken; 3 when a file could
  * not be restored.
  *
@@ -115,7 +117,11 @@ if (dirty.tail.trim()) fail(`files the mutants change have uncommitted edits; co
 const out = opts.out ?? join(tmpdir(), `4da-mutation-${Date.now()}`);
 mkdirSync(out, { recursive: true });
 const resultsFile = join(out, "results.jsonl");
+const survivorsFile = join(out, "survivors.txt");
+const survivorLine = (r) => `${r.id} ${r.file}:${r.line} ${r.verdict}: ${r.intent}\n`;
 writeFileSync(resultsFile, "");
+rmSync(survivorsFile, { force: true });
+rmSync(join(out, "summary.md"), { force: true });
 const head = sh("git rev-parse HEAD").tail.trim();
 console.log(`mutation: ${selected.length} of ${mutations.length} mutants at ${head}; results in ${out}`);
 
@@ -176,11 +182,14 @@ selected.forEach((m, index) => {
   }
   results.push(rec);
   appendFileSync(resultsFile, `${JSON.stringify(rec)}\n`);
+  if (rec.verdict === "SURVIVED" || rec.verdict === "INVALID") appendFileSync(survivorsFile, survivorLine(rec));
   console.log(`[${index + 1}/${selected.length}] ${m.id} ${m.file}:${loc.line} ${rec.verdict} ${rec.detail}`);
 });
 
 const rebuilt = sh("pnpm run build", { timeout: opts.stageTimeoutMs });
 const bad = results.filter((r) => r.verdict === "SURVIVED" || r.verdict === "INVALID");
+// Killed, but not by the tests the mutant names: it ran the whole suite to find that out.
+const slow = results.filter((r) => r.verdict === "KILLED" && r.stages?.some((s) => s.name === "full" && !s.passed));
 const count = (v) => results.filter((r) => r.verdict === v).length;
 const esc = (s) => String(s).replaceAll("|", "\\|");
 const summary = [
@@ -189,13 +198,14 @@ const summary = [
   `${results.length} mutants: ${count("KILLED")} killed, ${count("SURVIVED")} survived, ${count("EQUIVALENT")} equivalent, ${count("INVALID")} invalid. Baseline: ${baseline.report?.passed} of ${baseline.report?.total} tests.`,
   "",
   ...(bad.length ? ["### Not killed", "", ...bad.map((r) => `- **${r.id}** \`${r.file}:${r.line}\` ${r.verdict}: ${r.intent}`), ""] : []),
+  ...(slow.length ? ["### Killed only by the whole suite", "", "Each of these ran every test to be killed. Add the test file named in its row to the mutant's `tests`.", "", ...slow.map((r) => `- **${r.id}** \`${r.file}:${r.line}\` ${r.detail}`), ""] : []),
   "| id | file:line | verdict | detail |",
   "|---|---|---|---|",
   ...results.map((r) => `| ${r.id} | ${r.file}:${r.line} | ${r.verdict} | ${esc(r.detail).slice(0, 220)} |`),
   "",
 ].join("\n");
 writeFileSync(join(out, "summary.md"), summary);
-writeFileSync(join(out, "survivors.txt"), bad.map((r) => `${r.id} ${r.file}:${r.line} ${r.verdict}: ${r.intent}`).join("\n") + (bad.length ? "\n" : ""));
+writeFileSync(survivorsFile, bad.map(survivorLine).join(""));
 console.log(`\n${summary}`);
 if (rebuilt.status !== 0) fail("dist/ could not be rebuilt from pristine source after the run", 3);
 if (bad.length) {

@@ -93,4 +93,11 @@ describe("the mutant list", () => {
     }
     expect(mutations.filter((m) => m.equivalent).map((m) => m.id).sort()).toEqual(["L09", "X04"]);
   });
+
+  // A mutant with no `tests` goes straight to the whole suite, about 17 minutes on the runner each
+  // time. Eight had none, and with the two equivalents they took the weekly run to its 3-hour limit
+  // (2026-12-07 and 2026-12-15: cancelled with nothing reported).
+  it("names the tests that kill each mutant, so only an equivalent one runs the whole suite", () => {
+    expect(mutations.filter((m) => !m.equivalent && !m.tests?.length).map((m) => m.id)).toEqual([]);
+  });
 });

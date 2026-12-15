@@ -4,7 +4,9 @@ name: Mutation check
 # scripts/mutation/mutations.mjs is applied in turn and the tests run against it
 # (scripts/mutation/README.md). A mutant that survives, outside the list's
 # `equivalent` entries, fails the run; a scheduled failure opens or updates an
-# issue, as the nightly does. Weekly: the full list takes about an hour.
+# issue, as the nightly does. Weekly: the full list takes about an hour and a
+# half. A mutant its own `tests` do not kill runs the whole suite (about 17
+# minutes), so every mutant names its tests (scripts/mutation/README.md).
 on:
   schedule:
     - cron: "41 5 * * 1"
@@ -78,10 +80,23 @@ jobs:
         id: publish
         if: always()
         run: |
-          [ -f "$RUNNER_TEMP/mutation/summary.md" ] && cat "$RUNNER_TEMP/mutation/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          # summary.md is written last: without it the run stopped early (the time
+          # limit, a broken baseline), and survivors.txt holds what it had found.
+          stopped=""
+          if [ -f "$RUNNER_TEMP/mutation/summary.md" ]; then
+            cat "$RUNNER_TEMP/mutation/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          else
+            judged=$(grep -c . "$RUNNER_TEMP/mutation/results.jsonl" 2>/dev/null || true)
+            stopped="(the run stopped before every mutant was judged: ${judged:-0} judged, see the log; not killed among those:)"
+          fi
+          list=$(cat "$RUNNER_TEMP/mutation/survivors.txt" 2>/dev/null || echo "(none listed)")
+          if [ -n "$stopped" ]; then
+            list="$stopped"$'\n'"$list"
+            printf '## Mutation check: not finished\n\n%s\n' "$list" >> "$GITHUB_STEP_SUMMARY"
+          fi
           {
             echo "survivors<<SURVIVORS_EOF"
-            cat "$RUNNER_TEMP/mutation/survivors.txt" 2>/dev/null || echo "(no survivor list: the run stopped before judging the mutants; see the log)"
+            echo "$list"
             echo "SURVIVORS_EOF"
           } >> "$GITHUB_OUTPUT"
 
