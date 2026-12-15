@@ -47,7 +47,7 @@ export const TEXT_RULES: readonly TextRule[] = [
     holds: (r) => level(r) === "safe_to_delegate" && (r?.advisories ?? []).some((a: Answer) => a.scope === "project" && a.version_confirmed === true),
     when: "safe_to_delegate, with a version-confirmed project-wide row in advisories",
   },
-  { constant: "NO_DECISION_CONFLICT", found: (r) => reason(r).includes(NO_DECISION_CONFLICT), holds: (r) => Array.isArray(r?.decision_conflicts) && r.decision_conflicts.length === 0, when: "only when decisionConflictsFor found none over the declared, read and installed names (decision_conflicts empty)" },
+  { constant: "NO_DECISION_CONFLICT", found: (r) => reason(r).includes(NO_DECISION_CONFLICT), holds: (r) => Array.isArray(r?.decision_conflicts) && r.decision_conflicts.length === 0, when: "only when decisionConflictsFor found none over the declared, read and installed names and the rejected alternatives the task's prose names (decision_conflicts empty)" },
   { constant: "SOURCE_HELD", found: (r) => JSON.stringify(r?.task_packages?.not_read ?? []).includes(SOURCE_HELD), holds: (r) => level(r) !== "safe_to_delegate", when: "a name was held (not looked up): any level but safe_to_delegate" },
   { constant: "unreadableReason", found: (r) => /this briefing could not read whole|This task holds a line longer|This task holds a command this briefing does not read/.test(reason(r)), holds: (r) => level(r) !== "safe_to_delegate", when: "any level but safe_to_delegate" },
   { constant: "split the task (call-budget cut texts)", found: (r) => /split the task and ask for each part/.test(reason(r)), holds: (r) => level(r) !== "safe_to_delegate", when: "any level but safe_to_delegate" },

@@ -416,7 +416,7 @@ export async function withoutSelfRequiringTargets(rows: RunnableRow[], projectRo
  * Whether a PEP 508 marker holds on Python `python`: only `python_version` / `python_full_version`
  * comparisons joined by `and` / `or` are read; anything else is null (not known).
  */
-function pythonMarkerHolds(marker: string, python: string): boolean | null {
+export function pythonMarkerHolds(marker: string, python: string): boolean | null {
   const text = marker.trim();
   if (text === "") return true;
   const ors = text.split(/\s+or\s+/);

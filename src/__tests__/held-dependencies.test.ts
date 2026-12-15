@@ -387,7 +387,9 @@ describe("r7 blocker: a held check that could not run never widens the safe set"
     ADVISORIES.express.push(adv("GHSA-test-only-0420", "express", "4.21.0", "MODERATE"));
     try {
       const r = (await check([{ ecosystem: "npm", package: "express", to: "4.20.0" }])).results[0];
-      expect(["review", "avoid"]).toContain(r.verdict);
+      // A medium advisory on `to` with what it holds not checked: unknown, never review (audit 2026-12-14, M1).
+      expect(r.verdict).toBe("unknown");
+      expect(r.reason).toMatch(/^advisories: 4\.20\.0 is affected by GHSA-test-only-0420 \(medium\)/);
       expect(r.range_check?.smallest_safe_in_range ?? null).toBeNull();
       expect(r.reason).not.toMatch(/Safe on 4\.20\.0's line/);
     } finally {

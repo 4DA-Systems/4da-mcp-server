@@ -9,6 +9,7 @@
 import type { FourDADatabase } from "../db.js";
 import { writeMeta, writerOf } from "../memory-store.js";
 import { rankRowsByRecall, type RecallField } from "./recall.js";
+import { CONTENT_MAX, IDENTIFIER_MAX, NOT_READ, NOT_STORED, RowCuts, SUBJECT_MAX, TAG_MAX, firstProblem, listProblem, readLimit, textProblem } from "./memory-input-bounds.js";
 import {
   getEmbeddingConfig,
   semanticScores,
@@ -59,7 +60,7 @@ interface AgentMemoryRow {
 export const agentMemoryTool = {
   name: "agent_memory",
   description:
-    "Cross-agent persistent memory. Actions: store (save a memory), recall (search by subject), recall_by_tags (search by tags), get_recent (memories since timestamp). What one agent learns, all agents can access.",
+    "Cross-agent persistent memory. Actions: store (save a memory), recall (search by subject), recall_by_tags (search by tags), get_recent (memories since timestamp). What one agent learns, all agents can access. Limits, each refused with nothing stored or read: content up to 10 KB, a subject up to 300 characters, up to 30 tags of 100 characters each, session_id and agent_type up to 200 characters; a limit is a whole number, and get_recent says when there are more memories than it returned.",
   inputSchema: {
     type: "object" as const,
     properties: {
@@ -97,7 +98,7 @@ export const agentMemoryTool = {
       },
       expires_at: {
         type: "string",
-        description: "ISO datetime when this memory expires (for store, optional)",
+        description: "ISO datetime when this memory expires (for store)",
       },
       query: {
         type: "string",
@@ -109,7 +110,7 @@ export const agentMemoryTool = {
       },
       limit: {
         type: "number",
-        description: "Max results to return (default 20)",
+        description: "Max results (default 20; get_recent 50)",
       },
       tags: {
         type: "array",
@@ -165,19 +166,32 @@ export function memoryEmbedText(row: { subject: string; content: string }): stri
 // Helpers
 // ============================================================================
 
+/** A stored memory as every action returns it: a field longer than this tool's limits is cut there and named in `cut_fields`. */
 function parseMemoryRow(row: AgentMemoryRow) {
-  return {
+  const cuts = new RowCuts();
+  return cuts.mark({
     id: row.id,
-    session_id: row.session_id,
-    agent_type: row.agent_type,
-    memory_type: row.memory_type,
-    subject: row.subject,
-    content: row.content,
-    context_tags: parseStringList(row.context_tags),
+    session_id: cuts.text("session_id", row.session_id, IDENTIFIER_MAX),
+    agent_type: cuts.text("agent_type", row.agent_type, IDENTIFIER_MAX),
+    memory_type: cuts.text("memory_type", row.memory_type, IDENTIFIER_MAX),
+    subject: cuts.text("subject", row.subject, SUBJECT_MAX),
+    content: cuts.text("content", row.content, CONTENT_MAX),
+    context_tags: cuts.list("context_tags", parseStringList(row.context_tags), TAG_MAX),
     created_at: row.created_at,
     expires_at: row.expires_at,
     promoted_to_decision_id: row.promoted_to_decision_id,
-  };
+  });
+}
+
+/** Memories `recall` and `recall_by_tags` return when no limit is given, and `get_recent`. */
+const RECALL_DEFAULT = 20;
+const RECENT_DEFAULT = 50;
+/** A `since` is a datetime; the answer repeats it. */
+const SINCE_MAX = 64;
+
+/** What `get_recent` says when more memories were stored since `since` than it returned (it returns the newest). */
+function recentCutNote(shown: number, total: number, since: string): string {
+  return `Showing the ${shown} newest of ${total.toLocaleString("en-US")} memories since ${since}. Pass a larger limit, or filter_agent, to see the others.`;
 }
 
 function parseStringList(json: string | null): string[] {
@@ -230,6 +244,16 @@ export function executeAgentMemory(
       if (!params.subject || !params.content) {
         return { error: "subject and content are required for store action" };
       }
+      // Audit 2026-12-14: only the content had a limit. A 5,000-character subject, 5,000 tags and a
+      // 50,000-character agent_type were stored, and get_recent returned 401 KB for six memories.
+      const refused = firstProblem(
+        textProblem("subject", params.subject, SUBJECT_MAX, NOT_STORED),
+        listProblem("context_tags", params.context_tags, TAG_MAX, NOT_STORED),
+        textProblem("session_id", params.session_id, IDENTIFIER_MAX, NOT_STORED),
+        textProblem("agent_type", params.agent_type, IDENTIFIER_MAX, NOT_STORED),
+        textProblem("memory_type", params.memory_type, IDENTIFIER_MAX, NOT_STORED),
+      );
+      if (refused) return { error: refused };
 
       // --- Size limit: max 10KB per entry ---
       const contentBytes = new TextEncoder().encode(params.content).length;
@@ -314,6 +338,9 @@ export function executeAgentMemory(
       if (!params.query) {
         return { error: "query is required for recall action" };
       }
+      const read = readLimit(params.limit, RECALL_DEFAULT);
+      if (read.error !== undefined) return { error: read.error };
+      const { limit } = read;
 
       try {
         let sql = `SELECT id, session_id, agent_type, memory_type, subject, content,
@@ -331,7 +358,6 @@ export function executeAgentMemory(
         sqlParams.push(MAX_ENTRIES_PER_AGENT);
 
         const rows = rawDb.prepare(sql).all(...sqlParams) as AgentMemoryRow[];
-        const limit = params.limit || 20;
 
         // Optional semantic recall — only when an embedding provider is configured.
         // Returns a Promise (dispatch awaits uniformly); every other path stays
@@ -359,6 +385,11 @@ export function executeAgentMemory(
       if (!params.tags || params.tags.length === 0) {
         return { error: "tags array is required for recall_by_tags action" };
       }
+      // Each tag is one condition of the query: 5,000 of them answered SQLite's "Expression tree is too large".
+      const read = readLimit(params.limit, RECALL_DEFAULT);
+      const refused = firstProblem(listProblem("tags", params.tags, TAG_MAX, NOT_READ), read.error ?? null);
+      if (refused || read.error !== undefined) return { error: refused };
+      const { limit } = read;
 
       try {
         // Prefilter to entries whose tags literally contain ANY requested tag...
@@ -388,7 +419,7 @@ export function executeAgentMemory(
             { name: "subject", weight: 2, value: (row) => row.subject },
             { name: "content", weight: 1, value: (row) => row.content },
           ],
-          params.limit || 20,
+          limit,
         );
 
         return {
@@ -415,32 +446,39 @@ export function executeAgentMemory(
     // GET RECENT
     // ========================================================================
     case "get_recent": {
+      // A whole number, 0 for the default: -1 returned every memory since `since`. No cap: there is no paging.
+      const read = readLimit(params.limit, RECENT_DEFAULT);
+      const badLimit = firstProblem(read.error ?? null, textProblem("since", params.since, SINCE_MAX, NOT_READ));
+      if (badLimit || read.error !== undefined) return { error: badLimit };
+      const { limit } = read;
       const since =
         params.since ||
         new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
 
       try {
-        let sql = `SELECT id, session_id, agent_type, memory_type, subject, content,
-                          context_tags, created_at, expires_at, promoted_to_decision_id
-                   FROM agent_memory
-                   WHERE created_at > ?`;
+        let where = ` FROM agent_memory WHERE created_at > ?`;
         const sqlParams: (string | number)[] = [since];
 
         if (params.filter_agent) {
-          sql += ` AND agent_type = ?`;
+          where += ` AND agent_type = ?`;
           sqlParams.push(params.filter_agent);
         }
 
-        sql += ` ORDER BY created_at DESC LIMIT ?`;
-        sqlParams.push(params.limit || 50);
-
-        const rows = rawDb.prepare(sql).all(...sqlParams) as AgentMemoryRow[];
+        const rows = rawDb
+          .prepare(
+            `SELECT id, session_id, agent_type, memory_type, subject, content,
+                    context_tags, created_at, expires_at, promoted_to_decision_id${where} ORDER BY created_at DESC LIMIT ?`,
+          )
+          .all(...sqlParams, limit) as AgentMemoryRow[];
+        // A list that stops at its limit says so, and how many it left out.
+        const total = rows.length < limit ? rows.length : (rawDb.prepare(`SELECT COUNT(*) AS n${where}`).get(...sqlParams) as { n: number }).n;
 
         return {
           _meta: { untrusted_text: STORED_TEXT_UNTRUSTED },
           memories: rows.map(parseMemoryRow),
           count: rows.length,
           since,
+          ...(total > rows.length ? { total, note: recentCutNote(rows.length, total, since) } : {}),
         };
       } catch (error) {
         return {

@@ -13,7 +13,7 @@ import { adviseNoSafeRelease, judgedRangeCandidates as rangeCandidates, minimums
 import { lacksProjectPython, pythonRangeFilter } from "./dependency-check-python.js";
 import { installedNotJudged, lookupKey, yieldToEventLoop, type Resolved } from "./dependency-check-items.js";
 import type { Lookups, PassContext } from "./dependency-check-lookups.js";
-import { isYoung } from "./dependency-check-resolve.js";
+import { pickAges } from "./dependency-check-clock.js";
 import { hasRealAdvisory } from "./dependency-check-batch.js";
 
 /** The exact targets that get the safe releases on their own line, with the advisory lists that takes. */
@@ -32,7 +32,8 @@ export async function findAffectedExact(ctx: PassContext, lookups: Lookups, item
   // rule). `holdLine` marks it, so the line is shown only when the verdict is that wait.
   const heldForAge = (i: Resolved) => {
     const lookup = indexes.get(lookupKey(i));
-    return lookup?.status === "ok" && advisoriesFor(i).available && !hasRealAdvisory(advisoriesFor(i)) && isYoung(lookup.data.releases[i.to]?.publishedAt, ctx.now);
+    // Young by a clock nothing doubts: with the clock doubted, `to` answers unknown, not wait (releaseAgeSignal).
+    return lookup?.status === "ok" && advisoriesFor(i).available && !hasRealAdvisory(advisoriesFor(i)) && pickAges(lookup.data, ctx.now).young(i.to);
   };
   const affectedExact = items.filter((i) => {
     if (i.unresolved || i.rangeCheck) return false;
@@ -60,25 +61,30 @@ export async function checkSameLines(ctx: PassContext, lookups: Lookups, affecte
   await judgeAll(
     lines
       .filter((l) => judgeOf(l.item.ecosystem) !== null)
-      .map((l) => ({
-        ecosystem: l.item.ecosystem,
-        pkg: l.item.package,
-        versions: rangeCandidates(
-          l.item.ecosystem,
-          ownSafeInRange({ ecosystem: l.item.ecosystem, index: l.index, range: l.line, advisories: l.advisories, allowPrerelease: isPrereleaseIn(l.item.ecosystem, l.item.to) }).filter(supportsPython(l.item, l.index)),
-          (v) => !l.item.from || compareIn(l.item.ecosystem, v, l.item.from) > 0,
-          installedNotJudged(l.item),
-          (v) => !isYoung(l.index.releases[v]?.publishedAt, now),
-        ),
-      })),
+      .map((l) => {
+        const ages = pickAges(l.index, now);
+        return {
+          ecosystem: l.item.ecosystem,
+          pkg: l.item.package,
+          versions: rangeCandidates(
+            l.item.ecosystem,
+            ownSafeInRange({ ecosystem: l.item.ecosystem, index: l.index, range: l.line, advisories: l.advisories, allowPrerelease: isPrereleaseIn(l.item.ecosystem, l.item.to) }).filter(supportsPython(l.item, l.index)),
+            (v) => !l.item.from || compareIn(l.item.ecosystem, v, l.item.from) > 0,
+            installedNotJudged(l.item),
+            (v) => !ages.young(v) && !ages.unread(v),
+          ),
+        };
+      }),
   );
   for (const { item, index, advisories, line } of lines) {
     await yieldToEventLoop();
     const filter = judgeOf(item.ecosystem)?.rangeFilter(item.package) ?? undefined;
     const python = pythonRangeFilter(pythons.of(item), item.ecosystem, index);
     // The safe releases on the line of a stable `to` are stable ones; of a prerelease `to`, prereleases too.
-    const check = () =>
-      checkRange({
+    const check = () => {
+      // Read at each check: Go dates arrive between them (dateGoPicks).
+      const ages = pickAges(index, now);
+      return checkRange({
         ecosystem: item.ecosystem,
         index,
         range: line,
@@ -88,8 +94,10 @@ export async function checkSameLines(ctx: PassContext, lookups: Lookups, affecte
         allowPrerelease: isPrereleaseIn(item.ecosystem, item.to),
         ...(filter ? { held: filter } : {}),
         ...(python ? { python } : {}),
-        young: (v) => isYoung(index.releases[v]?.publishedAt, now),
+        young: ages.young,
+        ageUnread: ages.unread,
       });
+    };
     if (item.ecosystem !== "Go") {
       item.rangeCheck = check();
       continue;

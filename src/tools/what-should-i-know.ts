@@ -18,7 +18,7 @@
  * 5. That `task` field is the briefing's reading copy of the caller's task, not the caller's text; where it differs from the caller's task in more than blanks (`BLANKS`) the answer carries `TASK_FOLDED`, and what the reading drops or folds is best effort, described in the NOTES. [tests: a1141-round18 (generated), a1140-round17 (generated), a1136-round13]
  * 6. A declared item's check ledger line is the line dependency_check writes for the same item: its engine and `recordVerdicts` for a looked-up item, `checkAndRecord` for one the project's configuration makes private. [tests: a1136-round13]
  * 7. The briefing also checks versions it happens to read in the task, for example on a command's operand, in a snippet or beside a name; that reading is best effort, and a version written in a spelling it does not read is not checked. [tests: a1134-round11, a1135-round12]
- * 8. The level is raised, for example, by a finding on a checked package, a version-confirmed vulnerability of a package the task touches (one the call declares, public or private, one the briefing read in the task, or an installed dependency `detectTaskPackages` finds named in the task by `forbiddenKey`'s fold or, for Go, by a package path under the module; the installed copy of a declared package counts even where the declared version is its fix, review_needed with that said), installed malware (`INSTALLED_MALWARE`) or an installed npm security placeholder (`INSTALLED_PLACEHOLDER`, found by the scan's own detector) in the lockfiles the scan reads, each human_only whatever the task, a decision conflict (`decisionConflictsFor`, over the declared names, the names the briefing read in the task and the installed ones it touches), a name waiting in to_confirm, something the briefing noticed it could not read, or a lockfile the scan found and did not read for a bound or a link (`SCAN_INCOMPLETE`); the drift check also reads copies on disk, best effort (direct npm dependencies of a folder that holds a lockfile and its own node_modules, as the NOTES list), and where it sees malware or a placeholder there the answer is human_only too, and where it sees a vulnerable copy the level is raised; it does not promise to see every copy on disk; another version-confirmed finding of the project is listed in `advisories` with scope "project" and leaves the level as it is, and a safe reason then says so (`PROJECT_FINDINGS_LISTED`), how many lockfiles the scan found and did not read (`NOT_SCANNED_LOCKFILES`), and how many installed dependencies are private by the project's configuration (`PRIVATE_INSTALLED`). [tests: a1142-round19 (generated), a1141-round18 (generated), a1140-round17 (generated), a1139-round16, a1139-round16b, a1139-confirm-review14, a1135-confirm-review10, a1137-confirm-review12]
+ * 8. The level is raised, for example, by a finding on a checked package, a version-confirmed vulnerability of a package the task touches (one the call declares, public or private, one the briefing read in the task, or an installed dependency `detectTaskPackages` finds named in the task by `forbiddenKey`'s fold or, for Go, by a package path under the module; the installed copy of a declared package counts even where the declared version is its fix, review_needed with that said), installed malware (`INSTALLED_MALWARE`) or an installed npm security placeholder (`INSTALLED_PLACEHOLDER`, found by the scan's own detector) in the lockfiles the scan reads, each human_only whatever the task, a decision conflict (`decisionConflictsFor`, over the declared names, the names the briefing read in the task and the installed ones it touches, and, best effort, the rejected alternatives of recorded decisions that the task's prose names, `taskNamedAlternatives`), a name waiting in to_confirm, something the briefing noticed it could not read, or a lockfile the scan found and did not read for a bound or a link (`SCAN_INCOMPLETE`); the drift check also reads copies on disk, best effort (direct npm dependencies of a folder that holds a lockfile and its own node_modules, as the NOTES list), and where it sees malware or a placeholder there the answer is human_only too, and where it sees a vulnerable copy the level is raised; it does not promise to see every copy on disk; another version-confirmed finding of the project is listed in `advisories` with scope "project" and leaves the level as it is, and a safe reason then says so (`PROJECT_FINDINGS_LISTED`), how many lockfiles the scan found and did not read (`NOT_SCANNED_LOCKFILES`), and how many installed dependencies are private by the project's configuration (`PRIVATE_INSTALLED`). [tests: a1142-round19 (generated), a1141-round18 (generated), a1140-round17 (generated), a1139-round16, a1139-round16b, a1139-confirm-review14, a1135-confirm-review10, a1137-confirm-review12, a1214-decision-short-names]
  * 9. When the briefing notices it cannot read a command or a snippet whole, for example a quote problem, a source option, or a line over `MAX_READ_LINE` characters, it says so with `unreadableReason` and the answer is not safe_to_delegate. [tests: a1137-confirm-review12 (generated)]
  * 10. When the briefing notices a command of a manager it does not read, for example gem, brew or composer at a command position with its own verb, it says so, its words are not offered or looked up, and the answer is not safe_to_delegate; it does not promise to notice each such command. [tests: a1138-round15, a1137-round14]
  * 11. With a package-source spelling of `SOURCE_SPELLINGS` in the task, the names the task adds are not looked up (`SOURCE_HELD`); the answer is held from safe_to_delegate when that held a name, and a task that holds such a spelling but no name to hold can be safe. [tests: a1137-confirm-review12 (generated), a1127-confirm-promises]
@@ -130,14 +130,14 @@ import { presentedSeverity } from "../live/severity-scope.js";
 import { compareVersions, inEcosystemForm, maxVersion } from "../live/version-compare.js";
 import { uncheckedOfferNote, vetOfferedReleases } from "../live/offered-release.js";
 import { rowFix, targetCheckedAll } from "../live/fix-paths.js";
-import { fixTargetKey } from "./vulnerability-scan-format.js";
+import { fixTargetKey, unlockedManifestsLine } from "./vulnerability-scan-format.js";
 import { unconfirmedTargetNote } from "./unconfirmed-targets.js";
 import { installDriftAdvisories } from "./install-drift-notes.js";
 import { adviceFor, NO_SCAN_ADVICE, scanAdvice } from "./scan-advice.js";
 import { getLiveIntelligence } from "../live-singleton.js";
 import { createRelevanceScorer } from "./recall.js";
 import { getEmbeddingConfig } from "../embeddings.js";
-import { executeCheckDecisionAlignment } from "./decision-enforcement.js";
+import { executeCheckDecisionAlignment, taskNamedAlternatives } from "./decision-enforcement.js";
 import {
   advisoriesFor,
   caretLine,
@@ -153,8 +153,8 @@ import {
 import { liveIntelFor, resolveProjectScope } from "./project-scope.js";
 import { majorsCrossed, majorsCrossedLoose } from "./upgrade-impact-report.js";
 import type { ResolvedDependency } from "../live/types.js";
-import { exclusionNotes, isLockfileName, lockfileProblemNotes, splitLockfileProblems, type TreeDiscovery } from "../project-tree.js";
-import { walkBudgetNote } from "../walk-budget.js";
+import { exclusionNotes, isLockfileName, lockfileProblemNotes, splitLockfileProblems } from "../project-tree.js";
+import { uncheckedClauses, uncheckedDependenciesLine, uncheckedSourcesOf, walkNotReadNote } from "./coverage-gap-lead.js";
 import { escapeUnsafeDirs, liveUnsafeDirs, type UnsafeDirSources } from "../live/shell-safe.js";
 import * as path from "node:path";
 import { storedAdvisoriesFor, type StoredAdvisory } from "./briefing-stored-advisories.js";
@@ -1220,7 +1220,7 @@ async function executeBriefing(
     ...waiting.map((w) => w.word),
     ...packages.map((p) => p.name),
   ].filter((n) => !notPackageKeys.has(forbiddenKey(n)));
-  const decisionConflicts = db ? await decisionConflictsFor(db, decisionNames) : [];
+  const decisionConflicts = db ? await decisionConflictsFor(db, decisionNames, task, (name) => notPackageKeys.has(forbiddenKey(name))) : [];
 
   // ── 4. Judge-accepted reading about the task's packages ───────────────
   const relatedReading = db ? judgedReadingFor(db, packages) : [];
@@ -1236,10 +1236,39 @@ async function executeBriefing(
   // Round 20: lockfiles only; folders that could not be listed are counted apart (folders_not_listed).
   const lockfilesNotScanned = notScanned.ignored + notScanned.depth + notScanned.projectLimit + notScanned.outside;
   const notRead = lockfilesNotRead(liveIntel);
+  // Dependencies the project itself declares or installs that the scan never checked, beside files it
+  // did read: a requirement with no pinned version, a git or URL install, a manifest with no lockfile
+  // (audit 2026-12-14, M4: "Task touches thrift. Delegation: safe_to_delegate." for `thrift>=0.8.0`,
+  // which has no installed version and was never sent to OSV). Ecosystems not read and lockfiles past
+  // the walk's bounds have reasons of their own in the assessment. With no lockfile read at all, that answer stands (unknown).
+  const ownRoot = liveIntel?.getProjectRoot?.() ?? null;
+  const showOwn = (file: string) => (ownRoot ? path.relative(ownRoot, file).replace(/\\/g, "/") || path.basename(file) : file);
+  const lockfileRead = (liveIntel as { wasLockfileRead?: () => boolean } | null)?.wasLockfileRead?.() === true;
+  const ownSources = lockfileRead ? uncheckedSourcesOf(liveIntel as Parameters<typeof uncheckedSourcesOf>[0]) : {};
+  const ownUnchecked = uncheckedClauses(ownSources, showOwn, { notCovered: false, outOfBounds: false });
+  // A manifest below the root with no lockfile, beside lockfiles that were read: the sentence the other three tools
+  // lead with (review 2026-12-15, R3: the briefing said nothing of it and could answer safe_to_delegate over it).
+  const discoveryRead = (() => {
+    try {
+      return liveIntel?.getDiscovery?.() ?? null;
+    } catch {
+      return null;
+    }
+  })();
+  const unlockedLine = lockfileRead ? unlockedManifestsLine(discoveryRead) : null;
+  if (unlockedLine) {
+    const n = discoveryRead?.unlockedManifestsCount ?? 0;
+    ownUnchecked.push(`${n.toLocaleString("en-US")} manifest${n === 1 ? "" : "s"} below the root ${n === 1 ? "has" : "have"} no lockfile (${(discoveryRead?.unlockedManifests ?? []).slice(0, 3).map((m) => m.path).join(", ")}${n > 3 ? ", ..." : ""})`);
+  }
+  // The summary leads with the sentences vulnerability_scan, dependency_health and upgrade_planner lead with, every
+  // kind included: an ecosystem or format this server does not read was worded apart here, as NOT COVERED (R3).
+  const uncheckedLine = uncheckedDependenciesLine(lockfileRead ? ownSources : { discovery: discoveryRead }, showOwn);
+  const ownUncheckedLine = [unlockedLine, uncheckedLine].filter((line): line is string => Boolean(line)).join(" ") || null;
 
   const finalize = (relevantWisdom: WisdomEntry[], wisdomMode: WisdomRecallMode, wisdomNote?: string): WhatShouldIKnowResult => {
     const assessed = assessDelegation({
       notCovered,
+      ownUnchecked,
       lockfilesNotScanned: notScanned,
       scanStatus,
       advisories,
@@ -1405,7 +1434,7 @@ async function executeBriefing(
       ...(lockfilesNotScanned > 0 ? { lockfiles_not_scanned: lockfilesNotScanned } : {}),
       ...(notScanned.unreadable > 0 ? { folders_not_listed: notScanned.unreadable } : {}),
       ...((scan?.privateExcluded?.count ?? 0) > 0 ? { private_installed: scan!.privateExcluded!.count } : {}),
-      summary: `${notRead.notes.length > 0 ? `${notRead.notes.join(" ")} ` : ""}${waiting.length > 0 ? `${confirmationSummary(waiting.length)} ` : ""}${taskWithheld.length > 0 ? `${withheldWordsText(taskWithheld)} ` : ""}${uncheckedPackages.length > 0 ? `${notCheckedPackages(uncheckedPackages)}. ` : ""}${privateTask.length > 0 ? `${privateAdvisoryText(privateTask)}. ` : ""}${summarize(taskDependencies, advisories, decisionConflicts, relevantWisdom, scanStatus, delegation.level, notCovered, newPackages, requestedVersions, notRead.walkCut)}${db ? "" : ` ${STORED_DATA_ABSENT_NOTE}`}`,
+      summary: `${notRead.notes.length > 0 ? `${notRead.notes.join(" ")} ` : ""}${ownUncheckedLine ? `${ownUncheckedLine} ` : ""}${waiting.length > 0 ? `${confirmationSummary(waiting.length)} ` : ""}${taskWithheld.length > 0 ? `${withheldWordsText(taskWithheld)} ` : ""}${uncheckedPackages.length > 0 ? `${notCheckedPackages(uncheckedPackages)}. ` : ""}${privateTask.length > 0 ? `${privateAdvisoryText(privateTask)}. ` : ""}${summarize(taskDependencies, advisories, decisionConflicts, relevantWisdom, scanStatus, delegation.level, newPackages, requestedVersions, notRead.walkCut)}${db ? "" : ` ${STORED_DATA_ABSENT_NOTE}`}`,
       wisdom_recall_mode: wisdomMode,
       ...(wisdomNote ? { wisdom_recall_note: wisdomNote } : {}),
       ...(db ? {} : { stored_data_note: STORED_DATA_ABSENT_NOTE }),
@@ -1656,8 +1685,11 @@ function projectAdvisories(scan: VulnerabilityScanResult, touched: Touched): Adv
  * (executeCheckDecisionAlignment, lexical: nothing is sent for embedding), over three sets: the names the call
  * declared, the names the briefing read in the task (looked up, versions it read, names waiting in to_confirm) and the
  * installed dependencies the task touches. A name the caller dismissed (not_packages) is not asked.
+ *
+ * Audit 2026-12-14, M3: and, with `task`, the rejected alternatives of those decisions that the task's prose names
+ * (`taskNamedAlternatives`): "Rewrite the billing service in Go" names no package, so nothing above asked about Go.
  */
-export async function decisionConflictsFor(db: FourDADatabase, names: string[]) {
+export async function decisionConflictsFor(db: FourDADatabase, names: string[], task?: string, dismissed?: (name: string) => boolean) {
   const out: Array<{ technology: string; decision_id: number; reason: string }> = [];
   const seen = new Set<string>();
   for (const name of names) {
@@ -1670,6 +1702,12 @@ export async function decisionConflictsFor(db: FourDADatabase, names: string[]) 
       for (const c of result.conflicts) out.push({ technology: name, decision_id: c.decision_id, reason: c.reason });
     } catch {
       // No decisions table: nothing to conflict with.
+    }
+  }
+  if (task) {
+    for (const named of taskNamedAlternatives(db, task, dismissed)) {
+      // One decision is said once for one rejected alternative, whichever of the two readings found it (R10).
+      if (!out.some((c) => c.decision_id === named.decision_id && (c.technology.toLowerCase() === named.technology.toLowerCase() || c.reason === named.reason))) out.push(named);
     }
   }
   return out;
@@ -1730,7 +1768,10 @@ function taskPackagesSection(input: {
   for (const r of input.requestedVersions) add({ name: r.name, ecosystem: r.ecosystem, version: r.to, verdict: r.verdict, basis: basis(r.ecosystem, r.name, r.to) });
   for (const n of input.newPackages) add({ name: n.name, ecosystem: n.ecosystem, version: n.version ?? n.latest ?? "latest", verdict: n.verdict, basis: basis(n.ecosystem, n.name, n.version) });
   for (const d of input.taskDependencies) {
-    add({ name: d.package, ecosystem: d.ecosystem, version: d.installed.join("/") || "declared range", verdict: d.vulnerabilities.length > 0 ? `${d.vulnerabilities.length} confirmed vulnerabilit${d.vulnerabilities.length === 1 ? "y" : "ies"}` : "no confirmed vulnerability", basis: "project dependency" });
+    // A dependency with no installed version (a declared range, a requirement with no pin) was sent to OSV under no
+    // version: its row says so, never "no confirmed vulnerability" (audit 2026-12-14, M4).
+    const verdict = d.vulnerabilities.length > 0 ? `${d.vulnerabilities.length} confirmed vulnerabilit${d.vulnerabilities.length === 1 ? "y" : "ies"}` : d.installed.length === 0 ? NO_INSTALLED_VERSION : "no confirmed vulnerability";
+    add({ name: d.package, ecosystem: d.ecosystem, version: d.installed.join("/") || "declared range", verdict, basis: "project dependency" });
   }
   const privateRows: PrivateIndex[] = [...input.declaredPrivate];
   for (const p of input.privateTask) {
@@ -1759,6 +1800,9 @@ function taskPackagesSection(input: {
   };
 }
 
+/** task_packages.checked: the verdict of a project dependency no installed version is known for. */
+const NO_INSTALLED_VERSION = "not checked: no installed version is known";
+
 /** The words withheld from the task, as the summary says them: what each is shown as and why, nothing sent. */
 function withheldWordsText(words: TaskWordWithheld[]): string {
   return `NOT CHECKED: ${words.length} word${words.length === 1 ? "" : "s"} in the task ${words.length === 1 ? "was" : "were"} not looked up (${words.map((w) => `${w.shown}: ${w.reason}`).join("; ")}): nothing about ${words.length === 1 ? "it" : "them"} was sent.`;
@@ -1784,18 +1828,8 @@ function sayNewPackage(p: NewPackageFinding): string {
  * requirements include refused. Each with the note every tool words it in (lockfileProblemNotes),
  * paths relative to the project.
  */
-/**
- * The sentence for a directory walk that stopped before it reached every directory (its directory
- * bound, or its time budget: walk-budget.ts), or null when it read the whole tree. Starts NOT
- * CHECKED: a dependency in the part never reached was checked nowhere (audit 2026-11-25 F-B1: the
- * briefing said safe_to_delegate for one, the planner vulnerabilityDataAvailable: true).
- * upgrade_planner and dependency_health lead with it too.
- */
-export function walkNotReadNote(discovery: Pick<TreeDiscovery, "walkTruncated" | "walkStopped"> | null | undefined): string | null {
-  if (!discovery?.walkTruncated) return null;
-  const why = discovery.walkStopped === "time_budget" ? walkBudgetNote() : "the directory walk stopped at its directory bound, so the directories it had not reached were not read and their lockfiles were not counted";
-  return `NOT CHECKED: ${why}. A dependency in that part was checked nowhere, so this is not a complete result: pass project_path for the part of the project you need${discovery.walkStopped === "time_budget" ? " (or raise FOURDA_WALK_BUDGET_MS on a slow disk)" : ""}.`;
-}
+/** The sentence for a directory walk that stopped early: coverage-gap-lead.ts, where vulnerability_scan reads it too. */
+export { walkNotReadNote };
 
 /**
  * Round 19, Q2: the lockfiles the walk found and the scan did not read, by reason, from the walk's own counts (every one,
@@ -1894,6 +1928,8 @@ function withReadGaps(verdict: { level: DelegationLevel; reason: string }, notes
 
 function assessDelegation(input: {
   notCovered: string[];
+  /** What the project itself declares or installs that the scan never checked, one clause per kind (coverage-gap-lead.ts). */
+  ownUnchecked?: string[];
   /** Round 19, Q2: lockfiles found and not read, by reason (NOT_SCANNED_LOCKFILES, SCAN_INCOMPLETE). */
   lockfilesNotScanned?: NotScanned;
   scanStatus: ScanStatus;
@@ -2007,6 +2043,10 @@ function assessDelegation(input: {
   if (input.notCovered.length > 0) {
     reasons.push("the project has manifests of ecosystems this server does not read, so a dependency the task names there was not checked at all");
   }
+  // A ready scan that left a dependency of the project unchecked clears no task on its own word (audit 2026-12-14, M4).
+  if ((input.ownUnchecked ?? []).length > 0) {
+    reasons.push(`the scan of this project left dependencies of its own not checked (${input.ownUnchecked!.join("; ")}), so it does not clear a task that touches one of them`);
+  }
   if (confirmed.length > 0) reasons.push(`${confirmed.length} confirmed vulnerabilit${confirmed.length !== 1 ? "ies" : "y"} in the packages this task touches`);
   const crossing = taskDependencies.filter((d) => (d.majors_crossed ?? 0) > 0);
   if (crossing.length > 0) reasons.push(`the upgrade crosses ${crossing.map((d) => `${d.majors_crossed} major version${d.majors_crossed !== 1 ? "s" : ""} of ${labelOf(d, taskDependencies)}`).join(", ")} (check upgrade_impact for breaking changes)`);
@@ -2033,14 +2073,12 @@ function summarize(
   wisdom: WisdomEntry[],
   scanStatus: ScanStatus,
   level: DelegationLevel,
-  notCovered: string[] = [],
   newPackages: NewPackageFinding[] = [],
   requested: RequestedVersionFinding[] = [],
   /** The walk stopped before it read the whole project: "named in the task" is only about the part read. */
   walkCut = false,
 ): string {
   const parts: string[] = [];
-  for (const note of notCovered) parts.push(note.replace(/[.]$/, ""));
   // Every checked item says its worst verdict (r8: "add chalk to 5.6.1" said "Task adds chalk (proceed)"
   // while the 5.6.1 it writes was avoid, and "npm i debug@4.4.2" named nothing at all).
   // One name in two ecosystems is one row, its worst answer: never a "proceed" for the name beside an

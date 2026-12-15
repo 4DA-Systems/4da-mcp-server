@@ -11,6 +11,7 @@
 import type { LiveCache } from "./cache.js";
 import type { RateLimiter } from "./rate-limiter.js";
 import { fetchWithTimeout } from "./http-utils.js";
+import { ANOTHER_PACKAGE, namesAnotherPackage } from "./document-name.js";
 import type { RegistryPackageInfo, SemverDistance } from "./types.js";
 import { computeSemverDistance, maxStableSemver } from "./semver-utils.js";
 
@@ -69,6 +70,8 @@ export class CratesRegistry {
       if (entries.length === 0) {
         throw new Error(`No versions found for crate: ${name}`);
       }
+      // Another crate's index file says nothing of this crate's versions (document-name.ts): a failed read.
+      if (entries.some((e) => namesAnotherPackage("crates.io", name, e.name))) throw new Error(`crates.io ${ANOTHER_PACKAGE}`);
 
       // Latest = last entry overall (may be yanked or prerelease)
       const latestEntry = entries[entries.length - 1];

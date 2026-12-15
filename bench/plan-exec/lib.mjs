@@ -703,9 +703,113 @@ export function predictionCheck({ beforeRows, afterRows, steps }) {
 // Totals and the gate.
 // ============================================================================
 
+const positive = (v) => (typeof v === "number" && v > 0 ? v : 0);
+const entries = (v) => (Array.isArray(v) ? v.length : 0);
+
+/**
+ * What a scan left out, read from the fields of its `coverage` block and never from its words,
+ * in the two kinds an incomplete scan has:
+ *
+ * - `advisory`: OSV.dev's answers are missing, expired or not read to the end (dependencies with
+ *   no answer, dependencies answered only from an expired cached answer, matched advisories whose
+ *   record was not read). The counts are not evidence, and calling again can change them.
+ * - `coverage`: a part of the project the server never read or never sent (a manifest with no
+ *   lockfile, a dependency installed from git or a URL, a requirement with no pinned version, a
+ *   file of an ecosystem with no reader, a private dependency, a lockfile it could not read or
+ *   left out). It is named on every attempt, before the run and after it, and the counts are
+ *   evidence for the part that was read.
+ *
+ * Each is `{ field: count }`, empty when there is none.
+ */
+export function scanGaps(scan) {
+  const c = scan?.coverage ?? {};
+  const advisory = {};
+  const coverage = {};
+  const put = (into, key, n) => {
+    if (n > 0) into[key] = n;
+  };
+  put(advisory, "unchecked_dependencies", positive(c.unchecked_dependencies));
+  put(advisory, "stale_dependencies", positive(c.stale_dependencies));
+  put(advisory, "details_unchecked", positive(c.details_unchecked));
+  put(coverage, "private_dependencies", positive(c.private_dependencies));
+  put(coverage, "manifests_without_lockfile", positive(c.manifests_without_lockfile_count) || entries(c.manifests_without_lockfile));
+  put(coverage, "unresolved_manifests", entries(c.unresolved_manifests));
+  put(coverage, "unpinned_requirements", Array.isArray(c.unpinned_requirements) ? c.unpinned_requirements.reduce((n, u) => n + positive(u?.count), 0) : 0);
+  put(coverage, "not_checkable", positive(c.not_checkable_count) || entries(c.not_checkable));
+  put(coverage, "not_covered", positive(c.not_covered_count) || entries(c.not_covered));
+  put(coverage, "unreadable_lockfiles", entries(c.unreadable_lockfiles));
+  put(coverage, "partial_lockfiles", entries(c.partial_lockfiles));
+  put(coverage, "refused_includes", entries(c.refused_includes));
+  put(coverage, "conflicting_lockfiles", entries(c.conflicting_lockfiles));
+  put(coverage, "lockfiles_not_scanned", positive(c.lockfiles_not_scanned));
+  put(coverage, "walk_truncated", c.walk_truncated === true ? 1 : 0);
+  return { advisory, coverage };
+}
+
 /**
  * Whether a scan's advisory counts are evidence: every dependency the server may look up was
  * looked up, from data that is not stale.
+ *
+ * Since 6.7.2 the scan says which kind of gap it has (`coverage.osv_answers_complete`), and that
+ * field decides. Until then every leading NOT CHECKED was read as "the advisory answers are
+ * incomplete" unless its words matched a list of known coverage gaps, and each new lead failed
+ * the gate with every lookup answered: private dependencies (2026-11-23), an unreadable lockfile,
+ * a manifest with no lockfile (2026-12-09), then a git dependency and an unpinned requirement
+ * (uptime-kuma and formik, 2026-12-14). A coverage gap does not fail the gate: scanGaps reports it.
+ *
+ * Still incomplete under the field: a count in `coverage` that contradicts it, a directory walk
+ * that stopped early (what it reached can differ between the scan before the run and the one
+ * after), and a lead of NOT CHECKED or STALE that no field of `coverage` accounts for.
+ *
+ * A server that does not send the field (6.7.1 and older, run for comparison) is read as before.
+ */
+export function scanComplete(scan) {
+  const coverage = scan?.coverage ?? {};
+  if (typeof coverage.osv_answers_complete !== "boolean") return scanCompleteByWords(scan);
+  const gaps = scanGaps(scan);
+  if (!coverage.osv_answers_complete || Object.keys(gaps.advisory).length > 0) return false;
+  if (gaps.coverage.walk_truncated) return false;
+  const leads = /^\s*(NOT CHECKED|STALE)/.test(String(scan?.summary ?? ""));
+  return !leads || Object.keys(gaps.coverage).length > 0;
+}
+
+/** Why scanComplete says no for `scan`, for the gate's line; null when it says yes. */
+export function scanIncompleteWhy(scan) {
+  if (scanComplete(scan)) return null;
+  const gaps = scanGaps(scan);
+  const parts = Object.entries(gaps.advisory).map(([k, n]) => `${k} ${n}`);
+  if (gaps.coverage.walk_truncated) parts.push("walk_truncated");
+  if (parts.length > 0) return parts.join(", ");
+  const said = scan?.coverage?.osv_answers_complete;
+  if (said === false) return "osv_answers_complete: false";
+  return said === true ? "a NOT CHECKED or STALE lead that no coverage field accounts for" : "by the words of its summary: this server sends no osv_answers_complete";
+}
+
+const GAP_WORDS = {
+  private_dependencies: ["private dependency never sent", "private dependencies never sent"],
+  manifests_without_lockfile: ["manifest below the root with no lockfile", "manifests below the root with no lockfile"],
+  unresolved_manifests: ["manifest with no lockfile (declared ranges or pins only)", "manifests with no lockfile (declared ranges or pins only)"],
+  unpinned_requirements: ["requirement with no pinned version", "requirements with no pinned version"],
+  not_checkable: ["dependency installed from git, a URL or a local archive", "dependencies installed from git, a URL or a local archive"],
+  not_covered: ["manifest or lockfile of an ecosystem the server does not read", "manifests or lockfiles of ecosystems the server does not read"],
+  unreadable_lockfiles: ["lockfile that could not be read", "lockfiles that could not be read"],
+  partial_lockfiles: ["lockfile read in part", "lockfiles read in part"],
+  refused_includes: ["requirements include not read", "requirements includes not read"],
+  conflicting_lockfiles: ["lockfile in conflict with the one read", "lockfiles in conflict with the one read"],
+  lockfiles_not_scanned: ["lockfile found and not scanned", "lockfiles found and not scanned"],
+  walk_truncated: ["directory walk that stopped early", "directory walks that stopped early"],
+};
+
+/** `scanGaps(scan).coverage` in words: "3 manifests below the root with no lockfile, 1 dependency installed from git, ...". */
+export function coverageGapsText(coverage) {
+  return Object.entries(coverage ?? {})
+    .map(([k, n]) => `${n.toLocaleString("en-US")} ${(GAP_WORDS[k] ?? [k, k])[n === 1 ? 0 : 1]}`)
+    .join(", ");
+}
+
+/**
+ * scanComplete for an answer without `coverage.osv_answers_complete` (6.7.1 and older), by the
+ * words of its summary and note.
  *
  * A dependency a lockfile takes from a private index is never looked up, on any attempt and by
  * any release, so a scan whose only gap is those ("NOT CHECKED (private)") is as complete as it
@@ -713,7 +817,7 @@ export function predictionCheck({ beforeRows, afterRows, steps }) {
  * mcp-python-sdk names an internal index for three packages, and the first run on GitHub failed
  * the gate on it with every step working.
  */
-export function scanComplete(scan) {
+function scanCompleteByWords(scan) {
   const coverage = scan?.coverage ?? {};
   const summary = String(scan?.summary ?? "");
   if ((coverage.unchecked_dependencies ?? 0) > 0) return false;
@@ -759,7 +863,8 @@ export function gateFindings(t, thresholds, projects = []) {
     if (typeof thresholds[key] === "number" && value > thresholds[key]) f.push(`${value} ${what} (allowed: ${thresholds[key]})`);
   };
   if (t.errored > 0) f.push(`${t.errored} project(s) could not be run: ${projects.filter((p) => p.error).map((p) => `${p.id} (${p.error})`).join("; ")}`);
-  for (const p of projects) if (p.scan_incomplete) f.push(`${p.id}: a scan stayed NOT CHECKED, so its advisory counts are not evidence`);
+  // Only an incomplete advisory read fails here. What a scan never read or sent (p.coverage_gaps) is reported, not gated.
+  for (const p of projects) if (p.scan_incomplete) f.push(`${p.id}: a scan stayed NOT CHECKED${p.scan_incomplete_why ? ` (${p.scan_incomplete_why})` : ""}, so its advisory counts are not evidence`);
   max("max_failed_steps", t.steps_failed, "step(s) failed");
   max("max_lowering_steps", t.steps_lowering, "step(s) lowered a version that was installed or that an earlier step set");
   max("max_refused_steps", t.steps_refused, "step(s) named a command this harness does not run");

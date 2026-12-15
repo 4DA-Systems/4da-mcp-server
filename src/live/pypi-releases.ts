@@ -31,6 +31,7 @@ import { sanitizeThirdParty } from "../untrusted-text.js";
 import type { LiveCache } from "./cache.js";
 import type { RateLimiter } from "./rate-limiter.js";
 import { fetchWithTimeout } from "./http-utils.js";
+import { ANOTHER_PACKAGE, namesAnotherPackage } from "./document-name.js";
 import { parsePep440 } from "./version-compare.js";
 import { normalizePypiName, PYPI_NAME } from "./upgrade-pypi.js";
 import type { PackageReleaseIndex, RegistryLookup, ReleaseMetadataSource, ReleaseRecord, ReleaseRequirement, ReleaseRequirements } from "./release-metadata.js";
@@ -68,7 +69,7 @@ export function releaseRequiresPython(files: PyPIFile[]): ReleasePythonFacts {
 
 interface PyPIProject {
   /** `version` and `requires_dist` are those of the project's latest release. */
-  info?: { name?: string; version?: unknown; requires_dist?: unknown };
+  info?: { name?: unknown; version?: unknown; requires_dist?: unknown };
   releases?: Record<string, PyPIFile[] | null>;
 }
 
@@ -146,7 +147,7 @@ export function projectPypiProject(name: string, doc: PyPIProject): PackageRelea
       ...releaseRequiresPython(files),
     };
   }
-  return { ecosystem: "PyPI", name: doc.info?.name ?? name, createdAt, releases };
+  return { ecosystem: "PyPI", name: typeof doc.info?.name === "string" ? doc.info.name : name, createdAt, releases };
 }
 
 export class PypiReleasesReader implements ReleaseMetadataSource {
@@ -190,6 +191,8 @@ export class PypiReleasesReader implements ReleaseMetadataSource {
     if (!doc.releases || typeof doc.releases !== "object") {
       return { status: "unreachable", detail: `PyPI returned no release list for ${name}` };
     }
+    // Another project's document says nothing about this one (document-name.ts): never kept.
+    if (namesAnotherPackage("PyPI", name, doc.info?.name)) return { status: "unreachable", detail: `PyPI ${ANOTHER_PACKAGE}` };
     const index = projectPypiProject(name, doc);
     this.cache.set(key, index, "pypi", TTL_SECONDS);
     // The project document carries its latest release's `requires_dist`: kept, so judging that
@@ -229,6 +232,7 @@ export class PypiReleasesReader implements ReleaseMetadataSource {
       return { status: "unreachable", detail: `PyPI: unreadable release document (${errorText(err)})` };
     }
     if (!doc.info || typeof doc.info !== "object") return { status: "unreachable", detail: "PyPI returned no metadata for this release" };
+    if (namesAnotherPackage("PyPI", name, doc.info.name)) return { status: "unreachable", detail: `PyPI ${ANOTHER_PACKAGE}` };
     const data = parseRequiresDist(doc.info.requires_dist);
     this.cache.set(key, data, "pypi", REQUIREMENTS_TTL);
     return { status: "ok", data };

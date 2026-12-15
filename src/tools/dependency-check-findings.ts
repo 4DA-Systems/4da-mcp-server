@@ -5,6 +5,7 @@
  * name that is malware itself, and a new dependency one slip from a popular package.
  */
 
+import type { HostClockSkew } from "../live/host-clock.js";
 import { npmWeeklyDownloads } from "../live/npm-downloads.js";
 import type { AdvisoryRanges } from "../live/osv-ranges.js";
 import type { CheckEcosystem, PackageReleaseIndex, RegistryLookup, ReleaseMetadataSource } from "../live/release-metadata.js";
@@ -17,7 +18,7 @@ import { pypiNameCheckSignal, pypiNearMissOf } from "./dependency-check-nearmiss
 import { normalizePypiName } from "./briefing-names.js";
 import { lookupKey, type Resolved } from "./dependency-check-items.js";
 import type { AdvisoryListReader, Lookups, PassContext } from "./dependency-check-lookups.js";
-import { isYoung } from "./dependency-check-resolve.js";
+import { pickAges } from "./dependency-check-clock.js";
 import { hasRealAdvisory } from "./dependency-check-batch.js";
 import { findCaseVariants } from "./dependency-check-gocase.js";
 
@@ -27,8 +28,12 @@ export interface Findings {
   holdWaivers: Map<Resolved, HoldWaiver>;
   /** Names that are malware themselves. */
   malicious: Map<Resolved, MaliciousName>;
-  /** New npm and PyPI dependencies one slip from a popular package. */
-  nameChecks: Map<Resolved, Signal>;
+  /**
+   * New npm and PyPI dependencies one slip from a popular package: each one's signal, given what
+   * the registries' answers say of this host's clock when the answer is written (null: nothing
+   * against it). With the clock known to be off, the name's age is not judged.
+   */
+  nameChecks: Map<Resolved, (clock: HostClockSkew | null) => Signal>;
   /** Go paths with upper-case letters answered clean, whose lower-case path has advisories (dependency-check-gocase.ts, C-5). */
   caseVariants: Map<Resolved, Signal>;
 }
@@ -79,7 +84,7 @@ async function findHoldWaivers(
     const lookup = indexes.get(lookupKey(i));
     if (i.unresolved || lookup?.status !== "ok") return false;
     const facts = advisoriesFor(i);
-    return facts.available && !hasRealAdvisory(facts) && isYoung(lookup.data.releases[i.to]?.publishedAt, now);
+    return facts.available && !hasRealAdvisory(facts) && pickAges(lookup.data, now).young(i.to);
   });
   if (held.length === 0) return out;
   const missing = held.filter((i) => !advisoryLists.has(lookupKey(i)));
@@ -103,7 +108,10 @@ async function findHoldWaivers(
         }
       }
     }
-    if (!rc.safe_versions.every((v) => isYoung(index.releases[v]?.publishedAt, now))) continue;
+    // No waiver from an age that is not judged: a safe release dated after this host's clock is not
+    // known to be inside the hold, and an older one so dated is not known to be past it.
+    const ages = pickAges(index, now);
+    if (!rc.safe_versions.every(ages.young)) continue;
     const safe = new Set(rc.safe_versions);
     const older = Object.values(index.releases).filter(
       (r) =>
@@ -111,7 +119,8 @@ async function findHoldWaivers(
         !safe.has(r.version) &&
         !isPrereleaseIn(item.ecosystem, r.version) &&
         rangeAdmits(item.ecosystem, line, r.version) === true &&
-        !isYoung(r.publishedAt, now),
+        !ages.young(r.version) &&
+        !ages.unread(r.version),
     );
     if (older.length > 0) out.set(item, { line, olderVulnerable: older.length });
   }
@@ -170,14 +179,15 @@ async function findNearMisses(
   malicious: Map<Resolved, MaliciousName>,
   now: Date,
   installed: (ecosystem: CheckEcosystem, name: string) => boolean,
-): Promise<Map<Resolved, Signal>> {
-  const out = new Map<Resolved, Signal>();
+): Promise<Map<Resolved, (clock: HostClockSkew | null) => Signal>> {
+  const out = new Map<Resolved, (clock: HostClockSkew | null) => Signal>();
   // PyPI: judged from the project document already read; no request.
   for (const item of items) {
     const lookup = indexes.get(lookupKey(item));
     if (item.ecosystem !== "PyPI" || installed("PyPI", item.package) || lookup?.status !== "ok" || malicious.has(item)) continue;
     const nearMiss = pypiNearMissOf(item.package);
-    if (nearMiss) out.set(item, pypiNameCheckSignal({ package: item.package, nearMiss, index: lookup.data, now }));
+    const index = lookup.data;
+    if (nearMiss) out.set(item, (clock) => pypiNameCheckSignal({ package: item.package, nearMiss, index, now, clock }));
   }
   const near = items.flatMap((item) => {
     const lookup = indexes.get(lookupKey(item));
@@ -190,8 +200,7 @@ async function findNearMisses(
   const names = near.flatMap((n) => [n.item.package, n.nearMiss.of]);
   const downloads = await npmWeeklyDownloads(names).catch((error) => new Map(names.map((name) => [name, failed(error)])));
   for (const { item, index, nearMiss } of near) {
-    out.set(
-      item,
+    out.set(item, (clock) =>
       nameCheckSignal({
         package: item.package,
         nearMiss,
@@ -200,6 +209,7 @@ async function findNearMisses(
         createdAt: index.createdAt,
         installScripts: index.releases[item.to]?.installScripts ?? null,
         now,
+        clock,
       }),
     );
   }

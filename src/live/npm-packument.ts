@@ -24,6 +24,7 @@ import type {
   TrustLevel,
 } from "./release-metadata.js";
 import { readableNpmName, sanitizeThirdParty } from "../untrusted-text.js";
+import { ANOTHER_PACKAGE, namesAnotherPackage } from "./document-name.js";
 
 const NPM_REGISTRY_URL = "https://registry.npmjs.org";
 // Full packuments can be large; 8 s (the abbreviated reader's budget) is not enough.
@@ -52,6 +53,8 @@ interface NpmVersionDoc {
 }
 
 export interface NpmPackument {
+  /** The package the document is for. */
+  name?: unknown;
   versions?: Record<string, NpmVersionDoc>;
   time?: Record<string, unknown>;
   "dist-tags"?: { latest?: string };
@@ -141,6 +144,11 @@ export class NpmPackumentReader implements ReleaseMetadataSource {
     } catch (err) {
       return { status: "unreachable", detail: `npm registry: unreadable packument (${errorText(err)})` };
     }
+    // The answer must be this package's packument: one that names another package, or that is no
+    // packument at all (`{}`: no name, versions or times), says nothing about `name`, and read as
+    // an empty release list it made every published version "not a published version" (document-name.ts).
+    if (!isPackument(doc)) return { status: "unreachable", detail: "npm registry answered with a document that is not a package's" };
+    if (namesAnotherPackage("npm", name, doc.name)) return { status: "unreachable", detail: `npm registry ${ANOTHER_PACKAGE}` };
     const index = projectPackument(name, doc);
     this.cache.set(
       key,
@@ -155,6 +163,13 @@ export class NpmPackumentReader implements ReleaseMetadataSource {
     const lookup = await this.getReleases(name);
     return lookup.status === "ok" ? { status: "ok", data: lookup.data.createdAt } : lookup;
   }
+}
+
+/** A JSON answer that can be a packument: an object that carries a name, a version list or publish times. */
+function isPackument(doc: unknown): doc is NpmPackument {
+  if (doc === null || typeof doc !== "object" || Array.isArray(doc)) return false;
+  const d = doc as NpmPackument;
+  return d.name !== undefined || d.versions !== undefined || d.time !== undefined;
 }
 
 /** Keep only what dependency_check reads. Exported for tests. */

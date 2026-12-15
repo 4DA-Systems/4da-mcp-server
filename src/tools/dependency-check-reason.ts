@@ -14,9 +14,12 @@ import type { ListGap, Resolved } from "./dependency-check-items.js";
  * decides how an incomplete advisory list is worded: under a proceed or wait the version checked
  * WAS confirmed, so the reason says what was confirmed and never "NOT CHECKED" (pre-publish audit
  * 2026-11-14: a proceed reason read "NOT CHECKED: OSV.dev's advisory list ... left out ...").
+ * `against`: a finding against `to` is in the reason although the verdict is unknown (the rest of
+ * the check could not run): the releases to write instead are worded as they are under a review,
+ * never as "OSV.dev lists no advisory against" a release whose advisories the reason names.
  */
-export function withAlternatives(reason: string, item: Resolved, verdict: Verdict): string {
-  const unsafe = verdict === "avoid" || verdict === "review";
+export function withAlternatives(reason: string, item: Resolved, verdict: Verdict, against = false): string {
+  const unsafe = verdict === "avoid" || verdict === "review" || against;
   const confirmed = verdict === "proceed" || verdict === "wait";
   if (item.listGap) return `${reason} | ${confirmed ? listGapConfirmedText(item, item.listGap) : listGapText(item.package, item.listGap)}`;
   if (item.batchUnread) return `${reason} | ${confirmed ? batchUnreadConfirmedText(item.package) : batchUnreadText(item.package, item.batchUnread)}`;
@@ -29,14 +32,14 @@ export function withAlternatives(reason: string, item: Resolved, verdict: Verdic
     if (rc.releases_in_range === 0 && rc.prereleases_not_offered) {
       // Only prereleases there, and none was asked for: none is named as the safe release.
       const n = rc.prereleases_not_offered;
-      const outsideIt = rc.newest_safe_outside_range ? ` Newest safe release outside it: ${rc.newest_safe_outside_range}.` : "";
+      const outsideIt = outsideRangeText(rc);
       return `${reason} | No stable release ${where}: the ${n} release${n === 1 ? "" : "s"} there ${n === 1 ? "is a prerelease" : "are prereleases"}, and a prerelease is never offered as the safe release unless you ask for one.${outsideIt}`;
     }
     const ids = rc.affecting_all ?? [];
     // The count comes from the uncapped total: `affecting_all` names at most 10.
     const total = Math.max(rc.affecting_all_total ?? ids.length, ids.length);
     const all = ids.length ? `: ${ids.slice(0, 3).join(", ")}${total > 3 ? ` and ${total - 3} more` : ""} ${total === 1 ? "affects" : "affect"} every one` : "";
-    const outside = rc.newest_safe_outside_range ? ` Newest safe release outside it: ${rc.newest_safe_outside_range}.` : "";
+    const outside = outsideRangeText(rc);
     const withheld = rc.withheld_note ? ` ${rc.withheld_note}.${quoted}` : "";
     // OSV.dev's own answer for `to` lists no advisory, but the published ranges of these advisories
     // read (fail-closed) as covering every release: apache-airflow ">=1.10" said proceed 3.4.0 and
@@ -54,7 +57,7 @@ export function withAlternatives(reason: string, item: Resolved, verdict: Verdic
       const heldToo = h > 0 ? `; ${h} more require a dependency whose newest admitted release (or exact pin) has a known advisory` : "";
       // Outside the range too, nothing was found that is clear and supports it (not "is affected":
       // a release whose requirements were not judged is not counted clear).
-      const none = rc.newest_safe_outside_range ? "" : ` No release of ${item.package} outside it was found both clear of known advisories and supporting that Python.`;
+      const none = rc.newest_safe_outside_range || rc.outside_age_unread ? "" : ` No release of ${item.package} outside it was found both clear of known advisories and supporting that Python.`;
       // Nothing there is affected: the Python is the only reason, and no advisory is implied.
       if (rc.vulnerable_in_range === 0) {
         return `${reason} | No release ${where} supports the Python this project declares (${rc.python_note}).${withheld}${outside}${none}`;
@@ -88,10 +91,27 @@ export function withAlternatives(reason: string, item: Resolved, verdict: Verdic
   if (rc.basis === "same_line" && !unsafe) return reason;
   // Round 8 (B2): the verdict is on what the constraint installs; a safe release in it is written as an exact pin.
   const pin = item.from ? (rc.smallest_safe_upgrade ?? null) : rc.newest_safe_in_range;
-  const pinIt = item.resolvesRange && verdict !== "proceed" && pin && pin !== item.to
+  // A release whose age was not judged on this host's clock is not the one to pin: the note beside it says to ask again first.
+  const pinIt = item.resolvesRange && verdict !== "proceed" && pin && pin !== item.to && !clockUnread(rc, pin)
     ? ` Pin exactly ${pin}; the range as written resolves to ${item.to} (${verdict}).`
     : "";
   return `${reason} | ${safe}${pinIt}`;
+}
+
+/** A release whose age was not judged because of this host's clock (dependency-check-clock.ts). */
+function clockUnread(rc: RangeCheck, version: string): boolean {
+  return rc.host_clock !== undefined && (rc.age_unread ?? []).includes(version);
+}
+
+/**
+ * " Newest safe release outside it: 2.4.1." A release outside it whose age was not judged on this
+ * host's clock is never that one: the sentence that says it was not offered, and why, stands in its
+ * place or after it (`outside_age_unread`).
+ */
+export function outsideRangeText(rc: RangeCheck): string {
+  const outside = rc.newest_safe_outside_range;
+  const withheld = rc.outside_age_unread ? ` ${rc.outside_age_unread.note}.` : "";
+  return `${outside ? ` Newest safe release outside it: ${outside}.` : ""}${withheld}`;
 }
 
 /**
@@ -111,6 +131,10 @@ export function holdLineText(item: Resolved, rc: RangeCheck): string {
   const above = item.from ? ` above ${item.from}` : "";
   if (settled !== null) {
     return `Settled release to write instead: ${settled}, the newest ${where} past the 3-day hold with no known advisory (safe.newest), or wait until ${item.to} clears the hold.`;
+  }
+  // The newest safe release there is one whose age was not judged: "none is past the hold" was not shown.
+  if (rc.newest_safe_in_range !== null && clockUnread(rc, rc.newest_safe_in_range)) {
+    return `No release ${where}${above} with no known advisory is known to be past the 3-day hold (${rc.too_new_note}), so none is named to write instead: wait until ${item.to} clears the hold.`;
   }
   return `No release ${where}${above} is past the 3-day hold with no known advisory, so none is named to write instead: wait until ${item.to} clears the hold.`;
 }

@@ -3,6 +3,7 @@
 import { EnvHttpProxyAgent, fetch as undiciFetch } from "undici";
 
 import { noteCallHost } from "../call-budget.js";
+import { noteServerClock } from "./host-clock.js";
 import { refusePrivateRequest } from "./private-guard.js";
 import { shutdownSignal } from "../shutdown.js";
 
@@ -220,6 +221,8 @@ export async function fetchWithTimeout(
       shutdownSignal.removeEventListener("abort", stop);
     }, timeoutMs);
     timeout.unref?.();
+    // The time the server sent this answer, against this host's clock (host-clock.ts): no request of its own.
+    noteServerClock(new URL(current).host, response.headers);
     return capResponseBody(response, responseCap(current), new URL(current).host);
   } catch (error) {
     clearTimeout(timeout);

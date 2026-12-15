@@ -262,7 +262,7 @@ describe("F3 c and the contract", () => {
 describe("F4: a ledger line dated in the future makes the name's verdict unknown", () => {
   const at = (ms: number) => new Date(Date.now() - ms).toISOString();
   const H = 3_600_000;
-  const put = (lines: Array<Record<string, string>>) => writeFileSync(join(s.home, "check-ledger.jsonl"), lines.map((l) => JSON.stringify({ sv: "6.6.0", ecosystem: "npm", package: "lodash", version: "4.17.20", ...l })).join("\n") + "\n");
+  const put = (lines: Array<Record<string, string>>) => writeFileSync(join(s.home, "check-ledger.jsonl"), lines.map((l) => JSON.stringify({ sv: "6.7.2", ecosystem: "npm", package: "lodash", version: "4.17.20", ...l })).join("\n") + "\n");
   it.each([
     ["an avoid two hours ahead, then an older proceed (the reviewer's case)", [{ t: at(-2 * H), verdict: "avoid" }, { t: at(H), verdict: "proceed" }]],
     ["an avoid ten minutes ahead, then a proceed now", [{ t: at(-10 * 60_000), verdict: "avoid" }, { t: at(0), verdict: "proceed" }]],

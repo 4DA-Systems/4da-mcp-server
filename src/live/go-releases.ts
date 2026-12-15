@@ -29,6 +29,7 @@ import { sanitizeThirdParty } from "../untrusted-text.js";
 import type { LiveCache } from "./cache.js";
 import type { RateLimiter } from "./rate-limiter.js";
 import { fetchWithTimeout } from "./http-utils.js";
+import { namesAnotherPackage } from "./document-name.js";
 import { compareVersions } from "./version-compare.js";
 import { escapeGoPath } from "./upgrade-go.js";
 import type { PackageReleaseIndex, RegistryLookup, ReleaseMetadataSource, ReleaseRecord, ReleaseRequirement, ReleaseRequirements } from "./release-metadata.js";
@@ -124,6 +125,45 @@ const GO_MODULE_PATH = /^[A-Za-z0-9][A-Za-z0-9._~-]*\.[A-Za-z0-9._~-]+(?:\/[A-Za
 const GO_MODULE_PATH_MAX = 255;
 
 /**
+ * The module path a go.mod declares (`module example.com/x`, quoted, or in a one-line block), or
+ * null when it has no `module` directive or its path does not read as a module path. Read to tell a
+ * go.mod the proxy served for another module from the one asked for (goModOfAnotherModule).
+ */
+export function goModModulePath(goMod: string): string | null {
+  const lines = goModLines(goMod);
+  for (let i = 0; i < lines.length; i++) {
+    const m = /^\s*module(?=[\s("`])\s*(.*)$/.exec(lines[i]);
+    if (!m) continue;
+    let rest = m[1].split("//")[0].trim();
+    if (rest.startsWith("(")) {
+      rest = rest.slice(1).trim();
+      // A block: the path is on the first line inside it that is not a comment.
+      for (let j = i + 1; rest === "" && j < lines.length && !/^\s*\)/.test(lines[j]); j++) rest = lines[j].split("//")[0].trim();
+      rest = rest.replace(/\)\s*$/, "").trim();
+    }
+    const path = rest.replace(/^"(.*)"$/, "$1").replace(/^`(.*)`$/, "$1");
+    return path.length <= GO_MODULE_PATH_MAX && GO_MODULE_PATH.test(path) ? path : null;
+  }
+  return null;
+}
+
+/**
+ * The other module `goMod`, served by the proxy for `module`, belongs to: its `module` directive,
+ * when that reads as a module path and is not this one; else null. Letter case is not a difference
+ * (document-name.ts: the proxy serves `github.com/Sirupsen/logrus` releases whose go.mod says
+ * `github.com/sirupsen/logrus`, a spelling go-path.ts judges), and a go.mod whose directive cannot
+ * be read is not compared. The go command refuses such a release ("module declares its path as"),
+ * and its go.mod says nothing of this module's retractions or requirements.
+ */
+export function goModOfAnotherModule(module: string, goMod: string): string | null {
+  const declared = goModModulePath(goMod);
+  return namesAnotherPackage("Go", module, declared) ? declared : null;
+}
+
+/** How a go.mod served for another module is said (`other` is a module path: goModModulePath). */
+const anotherModule = (other: string) => `Go module proxy answered with the go.mod of another module (${other.slice(0, 80)})`;
+
+/**
  * The `require` lines of a go.mod, single and in blocks: each module at the minimum version the
  * release needs (minimal version selection gives a project that takes the release at least these).
  * `replace` and `exclude` are left out: the go command applies them from the main module only. A
@@ -173,6 +213,10 @@ interface CachedList {
   deprecatedIn?: string | null;
   /** Set on a row that says its retractions were not read: such a row is never an answer. */
   retractionsNote?: string | null;
+  /** The module path the newest listed version's go.mod declares, when it is not this one (a renamed module). */
+  renamedTo?: string | null;
+  /** The listed version whose go.mod that was. */
+  renamedIn?: string | null;
 }
 
 /** How this server's own request limit is named in an answer. */
@@ -224,7 +268,7 @@ export class GoReleasesReader implements ReleaseMetadataSource {
     try {
       const list = await this.list(module, credit);
       if (list.status !== "ok") return list;
-      const { versions, retractions, deprecated, deprecatedIn } = list.data;
+      const { versions, retractions, deprecated, deprecatedIn, renamedTo, renamedIn } = list.data;
       const releases: Record<string, ReleaseRecord> = {};
       for (const version of versions) releases[version] = record(version, null, retractions);
 
@@ -239,7 +283,17 @@ export class GoReleasesReader implements ReleaseMetadataSource {
         const time = info.Time ?? pseudoVersionTime(version);
         releases[version] = { ...(releases[version] ?? record(version, null, retractions)), publishedAt: time ?? null };
       }
-      return { status: "ok", data: { ecosystem: "Go", name: module, createdAt: null, releases, ...(deprecated ? { moduleDeprecated: { message: deprecated, in: deprecatedIn ?? null } } : {}) } };
+      return {
+        status: "ok",
+        data: {
+          ecosystem: "Go",
+          name: module,
+          createdAt: null,
+          releases,
+          ...(deprecated ? { moduleDeprecated: { message: deprecated, in: deprecatedIn ?? null } } : {}),
+          ...(renamedTo && renamedIn ? { moduleRenamed: { to: renamedTo, in: renamedIn } } : {}),
+        },
+      };
     } finally {
       this.rateLimiter.refund("go", credit.left);
     }
@@ -270,7 +324,11 @@ export class GoReleasesReader implements ReleaseMetadataSource {
       const res = await this.get(`${GO_PROXY}/${escapeGoPath(module)}/@v/${escapeGoPath(v)}.mod`, undefined, "fixpath-registry");
       if (res.status === 404 || res.status === 410) return { status: "not_found", detail: `the Go proxy has no go.mod for ${v}` };
       if (!res.ok) return { status: "unreachable", detail: `Go module proxy answered HTTP ${res.status}` };
-      const data = parseGoRequires(await res.text());
+      const goMod = await res.text();
+      // Another module's go.mod says nothing about what this release requires: never kept.
+      const other = goModOfAnotherModule(module, goMod);
+      if (other) return { status: "unreachable", detail: anotherModule(other) };
+      const data = parseGoRequires(goMod);
       this.cache.set(key, data, "go", INFO_TTL);
       return { status: "ok", data };
     } catch (err) {
@@ -329,6 +387,7 @@ export class GoReleasesReader implements ReleaseMetadataSource {
     // Retractions live in the newest version's go.mod.
     let retractions: Retraction[] = [];
     let deprecated: string | null = null;
+    let renamedTo: string | null = null;
     const newest = versions.reduce<string | null>((max, v) => (max === null || compareVersions(v, max, "Go") > 0 ? v : max), null);
     if (newest) {
       const where = `the go.mod of ${newest}`;
@@ -336,17 +395,28 @@ export class GoReleasesReader implements ReleaseMetadataSource {
         const res = await this.get(`${base}/@v/${escapeGoPath(newest)}.mod`, credit);
         if (!res.ok) return { status: "unreachable", detail: `Go module proxy answered HTTP ${res.status} for ${where}`, withdrawalsUnread: where };
         const goMod = await res.text();
+        // A go.mod that declares another path is how a renamed module looks from its old path: the
+        // repository's later tags are still listed here, and their go.mod names the new path
+        // (github.com/imdario/mergo's v1.0.2 says dario.cat/mergo). The go command reads the
+        // retract and Deprecated lines of this file whatever path it declares (`go list -m
+        // -retracted` at the old path loads it with no path check) and refuses only the versions
+        // whose own go.mod names the other path. So the older versions are judged as before, with
+        // the retractions this file lists, and the rename is passed on (fix round a1214b, R1: the
+        // name check answered every version of a renamed module as unread).
+        renamedTo = goModOfAnotherModule(module, goMod);
         retractions = parseRetractions(goMod);
         // The module's deprecation lives in the same file (the go command reads it from there too).
         deprecated = parseModuleDeprecation(goMod);
-        // The same file is what the newest release requires (getRequirements).
-        this.cache.set(requiresKey(module, newest), parseGoRequires(goMod), "go", INFO_TTL);
+        // The same file is what the newest release requires (getRequirements): kept only when it is
+        // this module's, so a read of the renamed version's own requirements still meets the name check.
+        if (!renamedTo) this.cache.set(requiresKey(module, newest), parseGoRequires(goMod), "go", INFO_TTL);
       } catch (err) {
         return { ...failure(err, where), withdrawalsUnread: where };
       }
     }
-    const data: CachedList = { versions, retractions, deprecated, deprecatedIn: deprecated ? newest : null };
-    this.cache.set(listKey(module), data, "go", LIST_TTL);
+    const data: CachedList = { versions, retractions, deprecated, deprecatedIn: deprecated ? newest : null, renamedTo, renamedIn: renamedTo ? newest : null };
+    // A list read through a go.mod that declares another path is answered, never kept: the next call reads it again.
+    if (!renamedTo) this.cache.set(listKey(module), data, "go", LIST_TTL);
     return { status: "ok", data };
   }
 

@@ -30,6 +30,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { CLOCK_TOLERANCE_MS, clockSkewWords, clockSpanWords, hostClockSkew, type HostClockSkew } from "./host-clock.js";
 import { nameMatchesAny, pnpmYamlList } from "./js-manifests.js";
 import { compareVersions } from "./version-compare.js";
 import { isPreRelease } from "./semver-utils.js";
@@ -71,6 +72,14 @@ export interface ReleaseAgeHold {
   exception: string;
   /** All of the above as one sentence. */
   text: string;
+  /**
+   * Set when `held` is null because of this host's clock, not an unread publish time: the
+   * registries' own answers say the clock is off (host-clock.ts), or a release that serves the
+   * command is dated after it. A rolling gate is an age, and no age is judged from such a clock.
+   */
+  host_clock?: "ahead" | "behind";
+  /** By at least this many days (one decimal). */
+  host_clock_off_by_days?: number;
 }
 
 /** A release a command is meant to install, with the copy it moves from when it is a refresh. */
@@ -455,8 +464,15 @@ function doesWords(spec: GateSpec, form: Form, wanted: Wanted, top: string | und
  * one, or for a range or refresh any later stable one on its line) is younger than the gate. Null
  * when it is not held, or when the release is already excepted. With `times` undefined (not read)
  * the hold is NOT CHECKED (`held: null`).
+ *
+ * A rolling gate (a minimum age) is judged against `now`, the host's clock. When that clock is
+ * known to be off (`clock`: what the registries' answers say, host-clock.ts) or a release that
+ * serves the command is dated after it, the hold is NOT CHECKED as well, with `host_clock` set:
+ * on a host 10 days ahead a release 0.6 days old read as past a 3-day gate and nothing was said,
+ * and on one behind, a release a year old was "held until" a time long past. An absolute cutoff
+ * compares two dates and reads no clock: it is judged as before.
  */
-export function releaseAgeHold(gate: ReleaseAgeGate, wanted: Wanted, form: Form, times: ReleaseTimes | undefined, now: number): ReleaseAgeHold | null {
+export function releaseAgeHold(gate: ReleaseAgeGate, wanted: Wanted, form: Form, times: ReleaseTimes | undefined, now: number, clock: HostClockSkew | null = null): ReleaseAgeHold | null {
   const spec = GATE_SPECS[gate.tool];
   if (spec.excluded(gate.excludes, wanted.name, wanted.version)) return null;
   const where = `${gate.setting} in ${gate.file}`;
@@ -474,6 +490,34 @@ export function releaseAgeHold(gate: ReleaseAgeGate, wanted: Wanted, form: Form,
   const versions = Object.keys(times);
   const eco = spec.ecosystem;
   const serving = wanted.exact ? [wanted.version] : versions.filter((v) => sameLine(v, wanted.version) && compareVersions(v, wanted.version, eco) >= 0 && (isPreRelease(wanted.version) || !isPreRelease(v)));
+  if (gate.minutes !== null && serving.length > 0) {
+    // The serving release dated furthest after this host's clock, when one is (beyond the tolerance).
+    const ahead = serving.map((v) => ({ v, t: released(times, v) })).filter((x): x is { v: string; t: number } => x.t !== null && x.t - now > CLOCK_TOLERANCE_MS).sort((a, b) => b.t - a.t)[0];
+    if (clock || ahead) {
+      const nowWords = utcWords(new Date(now).toISOString());
+      const dated = ahead ?? { v: wanted.version, t: own };
+      const why = clock
+        ? `but ${clockSkewWords(clock, nowWords)}`
+        : `about ${clockSpanWords(dated.t - now)} after this host's clock (${nowWords}), so the host clock is behind by at least that, or the registry's date is wrong`;
+      const what = form === "write" ? `an install of it fails` : form === "refresh" ? `the command leaves ${wanted.name} where it was` : `the command is refused`;
+      const text =
+        `${sets}, and ${wanted.name} ${dated.v} was published ${utcWords(new Date(dated.t).toISOString())}, ${why}: whether ${wanted.name} ${wanted.version} is younger than the gate is NOT CHECKED ` +
+        `(${gate.tool} reads this host's clock too, and what it does under a wrong clock was not measured). Set the host's clock and ask again; if ${what} meanwhile, the gate held it back, and to take it now, ${exception}.`;
+      const offBy = clock ? clock.ms : dated.t - now;
+      return {
+        held: null,
+        package: wanted.name,
+        version: wanted.version,
+        published_at: new Date(own).toISOString(),
+        clears_at: null,
+        gate: where,
+        exception,
+        text,
+        host_clock: clock ? clock.direction : "behind",
+        host_clock_off_by_days: Math.round((offBy / 86_400_000) * 10) / 10,
+      };
+    }
+  }
   let first = Number.POSITIVE_INFINITY;
   for (const v of serving) {
     const t = released(times, v);
@@ -511,6 +555,8 @@ export function commandHold(
   targetsOf: (name: string) => RefreshTarget[],
   timesOf: (name: string) => ReleaseTimes | undefined,
   now: number,
+  /** What the registries' answers say of this host's clock, read after the publish times were (host-clock.ts). */
+  clock: HostClockSkew | null = hostClockSkew(),
 ): ReleaseAgeHold | null {
   const installs = commandInstalls(run, targetsOf);
   if (!installs) return null;
@@ -518,7 +564,7 @@ export function commandHold(
   if (!gate) return null;
   let unknown: ReleaseAgeHold | null = null;
   for (const r of installs.releases) {
-    const hold = releaseAgeHold(gate, r, installs.form, timesOf(r.name), now);
+    const hold = releaseAgeHold(gate, r, installs.form, timesOf(r.name), now, clock);
     if (hold?.held) return hold;
     unknown ??= hold;
   }
@@ -623,6 +669,7 @@ export function projectReleaseAgeHold(
   version: string,
   releases: Record<string, { publishedAt: string | null }>,
   now: number,
+  clock: HostClockSkew | null = hostClockSkew(),
 ): ReleaseAgeHold | null {
   if (!root || (ecosystem !== "npm" && ecosystem !== "PyPI")) return null;
   const times: ReleaseTimes = Object.fromEntries(Object.entries(releases).map(([v, r]) => [v, r.publishedAt]));
@@ -630,7 +677,7 @@ export function projectReleaseAgeHold(
     if (GATE_SPECS[tool].ecosystem !== ecosystem) continue;
     const gate = readReleaseAgeGate(root, ".", tool);
     if (!gate) continue;
-    const hold = releaseAgeHold(gate, { name, version, exact: true, from: null }, "write", times, now);
+    const hold = releaseAgeHold(gate, { name, version, exact: true, from: null }, "write", times, now, clock);
     if (hold) return hold;
   }
   return null;

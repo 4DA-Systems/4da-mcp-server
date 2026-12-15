@@ -17,6 +17,7 @@
 
 import { quoteThirdParty, thirdPartyUrl } from "../untrusted-text.js";
 import { parsePep440 } from "./version-compare.js";
+import { ANOTHER_PACKAGE, namesAnotherPackage } from "./document-name.js";
 import type { PublishedVersion, RegistryIndex, UpgradeNet } from "./upgrade-sources.js";
 
 const PYPI_TIMEOUT_MS = 30_000;
@@ -88,6 +89,8 @@ export async function loadPypiIndex(net: UpgradeNet, name: string): Promise<Regi
   if (!res.ok) throw new Error(`PyPI HTTP ${res.status} for ${name}`);
   const doc = (await res.json()) as PyPIProject;
   if (!doc.releases || typeof doc.releases !== "object") throw new Error(`PyPI returned no release list for ${name}`);
+  // Another project's document is no release list of this one (document-name.ts): a failed read, never kept.
+  if (namesAnotherPackage("PyPI", name, doc.info?.name)) throw new Error(`PyPI ${ANOTHER_PACKAGE} (asked for ${name})`);
   const versions: PublishedVersion[] = [];
   for (const [version, files] of Object.entries(doc.releases)) {
     if (!parsePep440(version)) continue;

@@ -30,7 +30,7 @@ export function runSweep(cases) {
   const project = mkdtempSync(join(tmpdir(), "r39-sweep-proj-"));
   try {
     const t = new Date(Date.now() - 60_000).toISOString();
-    writeFileSync(join(home, "check-ledger.jsonl"), SWEEP_LEDGER.map((e) => JSON.stringify({ sv: "6.6.0", t, ...e })).join("\n") + "\n");
+    writeFileSync(join(home, "check-ledger.jsonl"), SWEEP_LEDGER.map((e) => JSON.stringify({ sv: "6.7.2", t, ...e })).join("\n") + "\n");
     const counts = { denied: 0, inert: 0, limit: 0, faults: 0 };
     const faults = [];
     const byRecord = {};

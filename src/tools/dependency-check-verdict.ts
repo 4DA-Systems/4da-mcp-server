@@ -5,11 +5,13 @@
  * verdict, reason and the signals behind them.
  */
 
+import { answeredAboutAnother } from "../live/document-name.js";
 import type { AdvisoryRanges } from "../live/osv-ranges.js";
 import type { CheckEcosystem, PackageReleaseIndex, RegistryLookup } from "../live/release-metadata.js";
 import { andList } from "../live/held-dependencies.js";
 import { goPathMajor, goVersionMajor } from "../live/upgrade-go.js";
 import { projectReleaseAgeHold } from "../live/release-age.js";
+import { hostClockSkew } from "../live/host-clock.js";
 import { quoteThirdParty } from "../untrusted-text.js";
 import { closestPopularPypi } from "./briefing-names.js";
 import { closestPopularNpm, maliciousSignal, type MaliciousName } from "./dependency-check-malicious.js";
@@ -19,6 +21,7 @@ import {
   decide,
   installScriptSignal,
   introducedDependencies,
+  isFindingAgainst,
   newDependenciesSignal,
   publishTrustSignal,
   releaseAgeSignal,
@@ -36,7 +39,7 @@ import { compareIn, isPrereleaseIn, type RangeCheck } from "./dependency-check-v
 import { head, lookupKey, type ItemResult, type Resolved } from "./dependency-check-items.js";
 import { mapLimit, REGISTRY_CONCURRENCY, type Lookups, type PassContext } from "./dependency-check-lookups.js";
 import type { Findings } from "./dependency-check-findings.js";
-import { batchUnreadText, holdLineText, listGapText, settledRelease, withAlternatives } from "./dependency-check-reason.js";
+import { batchUnreadText, holdLineText, listGapText, outsideRangeText, settledRelease, withAlternatives } from "./dependency-check-reason.js";
 
 /** First-publish lookups for newly introduced dependencies, per call (each is a registry read). */
 const MAX_NEW_DEP_LOOKUPS = 40;
@@ -85,11 +88,14 @@ interface PlanFacts {
 /** Each item's answer: its verdict, the reason, and the signals behind it. */
 export function itemResults(plans: Plan[], a: AnswerInputs): ItemResult[] {
   const { malicious, nameChecks } = a.findings;
+  // Read as the answers are written, when every answer of this call has been received: a near-miss
+  // name's age is not judged from a clock the registries' answers say is off (dependency-check-nearmiss.ts).
+  const nameClock = hostClockSkew();
   return plans.map((p) => {
     // A young `to`'s line (holdLine) is shown by judgedResult, under a wait only.
     const extra = p.item.rangeCheck && !p.item.holdLine ? { range_check: p.item.rangeCheck } : {};
     const bad = malicious.get(p.item);
-    const nameCheck = nameChecks.get(p.item);
+    const nameCheck = nameChecks.get(p.item)?.(nameClock);
     if (p.blocked) return blockedResult(p, { extra, bad, nameCheck }, a);
     return withProjectReleaseAge(judgedResult(p, { extra, bad, nameCheck }, a), p, a);
   });
@@ -105,15 +111,21 @@ function withProjectReleaseAge(result: ItemResult, p: Plan, a: AnswerInputs): It
   return gate ? { ...result, reason: `${result.reason} | project_release_age: ${gate.text}`, ...{ project_release_age: gate } } : result;
 }
 
-/** No release metadata, or no single version: only the advisory lookup and the name check can still speak. */
+/**
+ * No release metadata, or no single version: only the advisory lookup and the name check can still
+ * speak, and the release itself was not judged. Only an avoid finding is worth more than "unknown"
+ * here: a review-level one (a low or medium advisory, a near-miss name) is said first in the reason
+ * and the verdict stays unknown, because review is a verdict the guard hook lets through, and
+ * nothing about the release was verified. Up to 6.7.1 such a finding was the verdict (audit
+ * 2026-12-14, M1: express 4.17.1 with the npm registry failing, and express 4.17.99, which was
+ * never published, answered review).
+ */
 function blockedResult(p: Plan & { blocked: string }, { extra, bad, nameCheck }: PlanFacts, a: AnswerInputs): ItemResult {
   const { heldAt } = a.ctx;
   const { indexes, advisoryLists } = a.lookups;
   const { advisoriesFor } = a;
   // A near-miss name that is not established is a finding whatever else could not be read.
   const nameFinding = nameCheck && (nameCheck.effect === "avoid" || nameCheck.effect === "review") ? nameCheck : null;
-  // No release metadata: only the advisory lookup can still speak, and
-  // only a negative finding is worth more than "unknown".
   if (bad) {
     const sig = maliciousSignal(p.item, bad, null);
     return { ...head(p.item), verdict: "avoid" as const, reason: `${sig.id}: ${sig.evidence}`, signals: [sig], ...extra };
@@ -132,34 +144,34 @@ function blockedResult(p: Plan & { blocked: string }, { extra, bad, nameCheck }:
     };
   }
   if (p.item.unresolved) {
-    const outside = p.item.rangeCheck?.newest_safe_outside_range ? ` Newest safe release outside it: ${p.item.rangeCheck.newest_safe_outside_range}.` : "";
+    const outside = p.item.rangeCheck ? outsideRangeText(p.item.rangeCheck) : "";
     const unnamed = p.item.listGap
       ? ` | ${listGapText(p.item.package, p.item.listGap)}`
       : p.item.batchUnread
         ? ` | ${batchUnreadText(p.item.package, p.item.batchUnread)}`
         : "";
+    // No release matches, so none was judged: a name finding of avoid stands, a review-level one is said first.
+    const verdict: Verdict = nameFinding?.effect === "avoid" ? "avoid" : "unknown";
     return {
       ...head(p.item),
-      verdict: nameFinding ? (nameFinding.effect as Verdict) : ("unknown" as const),
+      verdict,
       reason: `${nameFinding ? `name_check: ${nameFinding.evidence} | ` : ""}${p.blocked}${outside}${unnamed}`,
       signals: nameCheck ? [nameCheck] : [],
       ...extra,
     };
   }
   const advisories = advisoriesSignal(p.item, advisoriesFor(p.item), heldAt(p.item));
-  const found = [advisories, ...(nameFinding ? [nameFinding] : [])].filter((s) => s.effect === "avoid" || s.effect === "review");
+  // What the lookups that did answer found against `to`: said first, whatever the verdict.
+  const found = [advisories, ...(nameFinding ? [nameFinding] : [])].filter(isFindingAgainst);
   const negative = found.length > 0;
+  const verdict: Verdict = found.some((s) => s.effect === "avoid") ? "avoid" : "unknown";
   return {
     ...head(p.item),
-    verdict: found.some((s) => s.effect === "avoid") ? "avoid" : negative ? "review" : "unknown",
-    reason: withAlternatives(
-      negative ? `${found.map((s) => `${s.id}: ${s.evidence}`).join(" | ")} | ${p.blocked}` : p.blocked,
-      p.item,
-      found.some((s) => s.effect === "avoid") ? "avoid" : negative ? "review" : "unknown",
-    ),
+    verdict,
+    reason: withAlternatives(negative ? `${found.map((s) => `${s.id}: ${s.evidence}`).join(" | ")} | ${p.blocked}` : p.blocked, p.item, verdict, negative),
     signals: [advisories, ...(nameCheck ? [nameCheck] : [])],
-    // Only an unknown is worth asking again for: a negative finding already stands.
-    ...(p.retryAfterSeconds && !negative ? { retry_after_seconds: p.retryAfterSeconds } : {}),
+    // An unknown is worth asking again for, with or without a review-level finding beside it; an avoid already stands.
+    ...(p.retryAfterSeconds && verdict === "unknown" ? { retry_after_seconds: p.retryAfterSeconds } : {}),
     ...extra,
     ...noticesOf(advisories),
   };
@@ -180,31 +192,36 @@ function judgedResult(p: Plan, { extra, bad, nameCheck }: PlanFacts, a: AnswerIn
     const fact = created.get(`${item.ecosystem}\0${name}`);
     if (fact) createdForItem.set(name, fact);
   }
+  // What the registries' answers of this call say of this host's clock: no age is judged from one that is off.
+  const clock = hostClockSkew();
   const signals: Signal[] = [
     advisories,
     ...(nameCheck ? [nameCheck] : []),
     ...[a.findings.caseVariants.get(item)].filter((s): s is Signal => s !== undefined),
-    releaseAgeSignal(item, to, advisories, now, holdWaivers.get(item)),
+    releaseAgeSignal(item, to, advisories, now, holdWaivers.get(item), clock),
     publishTrustSignal(item, to, trustBaseline(index!, item)),
     installScriptSignal(item, to, item.from ? index!.releases[item.from] ?? null : null),
-    newDependenciesSignal(item, to, base, p.introduced, createdForItem),
+    newDependenciesSignal(item, to, base, p.introduced, createdForItem, now, clock),
     withdrawnSignal(item, to, index!),
     ...[pythonSupportSignal(item, to, pythons.of(item), pythons.unreadOf(item))].filter((s): s is Signal => s !== null),
     upgradeTypeSignal(item, releasesBack(item, index!)),
   ];
   const decided = decide(signals, item.ecosystem);
+  // An unknown whose advisories signal still names advisories on `to` (what it holds or requires was
+  // not checked): the alternatives are worded as for a finding against `to`.
+  const against = decided.verdict === "unknown" && isFindingAgainst(advisories);
   // a1201 (B4): the line of a young `to` is the settled release to write instead of waiting, so it
   // is part of a `wait` answer only (a hold waived or a security fix answers proceed without it).
   if (item.holdLine && item.rangeCheck) {
     const { rangeCheck: line, holdLine: _held, ...asBefore } = item;
-    const reason = withAlternatives(decided.reason, asBefore, decided.verdict);
+    const reason = withAlternatives(decided.reason, asBefore, decided.verdict, against);
     // An incomplete advisory list names no release (withAlternatives said why).
     if (decided.verdict !== "wait" || item.listGap || item.batchUnread) return { ...head(item), verdict: decided.verdict, reason, signals, ...noticesOf(advisories) };
     // With no settled release to write instead, the line names nothing to write: it is left out.
     const settled = settledRelease(item, line);
     return { ...head(item), verdict: decided.verdict, reason: `${reason} | ${holdLineText(item, line)}`, signals, ...(settled ? { range_check: line } : {}), ...noticesOf(advisories) };
   }
-  return { ...head(item), verdict: decided.verdict, reason: withAlternatives(decided.reason, item, decided.verdict), signals, ...extra, ...noticesOf(advisories) };
+  return { ...head(item), verdict: decided.verdict, reason: withAlternatives(decided.reason, item, decided.verdict, against), signals, ...extra, ...noticesOf(advisories) };
 }
 
 /** The unmaintained-package notices an advisories signal carries, as the answer's field. */
@@ -270,6 +287,19 @@ function planItem(item: Resolved, lookup: RegistryLookup<PackageReleaseIndex>) {
   if (!to) {
     return { item, blocked: `${item.package}@${item.to} is not a published version on ${item.ecosystem}.${goMajorHint(item)}`, index, introduced: null };
   }
+  // Go: the version whose own go.mod declares another module path (go-releases.ts moduleRenamed).
+  // The go command refuses it at this path, and what the document says is about the other module.
+  const renamed = item.ecosystem === "Go" ? index.moduleRenamed : undefined;
+  if (renamed && renamed.in === item.to) {
+    return {
+      item,
+      blocked:
+        `NOT CHECKED: Go module proxy answered with the go.mod of another module (${quoteThirdParty(renamed.to, 80)}) for ${item.package}@${item.to}, so the go command refuses this version at this path ` +
+        `("module declares its path as") and nothing about it was verified; this is not a clean result. The module was renamed: check ${quoteThirdParty(renamed.to, 80)} instead, or an earlier version of ${item.package} whose go.mod still declares this path.`,
+      index,
+      introduced: null,
+    };
+  }
   return { item, blocked: null, index, introduced: introducedDependencies(to, selectBaseline(index, item).record) };
 }
 
@@ -291,6 +321,10 @@ function unreachableText(item: Resolved, lookup: Extract<RegistryLookup<PackageR
   if (limit) {
     const unread = item.ecosystem === "Go" ? `${item.package}'s version list, retractions and release dates were` : `${item.package}'s release data was`;
     return `NOT CHECKED: this server's own request limit for ${limit.registry} was reached, so ${unread} not read and nothing about ${item.to} was verified (${limit.registry} was not asked and is not at fault).${retry}`;
+  }
+  // The registry was reached and answered about another package: said as that, never as "could not be reached" (R11).
+  if (answeredAboutAnother(lookup.detail)) {
+    return `NOT CHECKED: the registry was reached, but its answer was not about ${item.package} (${quoteThirdParty(lookup.detail, 160)}), so nothing about ${item.to} was verified; this is not a clean result. If a mirror or proxy stands between this server and the registry, look at what it serves for this name.`;
   }
   return `Registry could not be reached (${quoteThirdParty(lookup.detail, 160)}); nothing about ${item.to} was verified.`;
 }

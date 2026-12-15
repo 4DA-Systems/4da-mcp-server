@@ -33,7 +33,7 @@ beforeAll(() => {
     { ecosystem: "PyPI", package: "idna", version: "2.5", verdict: "avoid", reason: "test avoid" },
     { ecosystem: "PyPI", package: "six", version: "1.16.0", verdict: "proceed" },
   ];
-  writeFileSync(join(home, "check-ledger.jsonl"), lines.map((l) => JSON.stringify({ t, sv: "6.6.0", ...l })).join("\n") + "\n");
+  writeFileSync(join(home, "check-ledger.jsonl"), lines.map((l) => JSON.stringify({ t, sv: "6.7.2", ...l })).join("\n") + "\n");
 });
 afterAll(() => {
   rmSync(home, { recursive: true, force: true });

@@ -7,6 +7,8 @@
  * embeddings get their own schema and vec index.
  */
 
+import { foldText, isAmbiguousShort, namesInProse, shortNameIn, shortWordsOf } from "./technology-names.js";
+
 export interface RecallField<T> {
   name: string;
   weight: number;
@@ -42,42 +44,88 @@ const TERM_ALIASES: Record<string, string[]> = {
   authentication: ["auth"],
   authorization: ["auth", "authz"],
   authz: ["authorization"],
-  js: ["javascript"],
-  javascript: ["js"],
-  postgres: ["postgresql"],
-  postgresql: ["postgres"],
-  py: ["python"],
-  python: ["py"],
-  sqlite: ["sqlite3"],
-  sqlite3: ["sqlite"],
-  ts: ["typescript"],
-  typescript: ["ts"],
 };
 
-export function normalizeRecallText(input: unknown): string {
-  if (input === null || input === undefined) return "";
-  const text = Array.isArray(input) ? input.join(" ") : String(input);
-  return text
-    .toLowerCase()
-    .replace(/[^a-z0-9+#]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
+/**
+ * The spellings of one technology, each an alias of the others (audit 2026-12-14, M3: "golang" and
+ * "k8s" reached no decision about Go or Kubernetes, and the js, ts and py entries were dead, since a
+ * token under three characters was dropped before its alias was looked up).
+ */
+const NAME_GROUPS: string[][] = [
+  ["go", "golang"],
+  ["postgres", "postgresql", "pg"],
+  ["kubernetes", "k8s"],
+  ["javascript", "js"],
+  ["typescript", "ts"],
+  ["python", "py"],
+  ["sqlite", "sqlite3"],
+  ["node", "nodejs"],
+  ["c#", "csharp"],
+  ["c++", "cpp"],
+  ["f#", "fsharp"],
+  ["d", "dlang"],
+  ["r", "rlang"],
+  ["mongodb", "mongo"],
+  ["vue", "vuejs"],
+  ["react", "reactjs"],
+  ["next", "nextjs"],
+];
+for (const group of NAME_GROUPS) {
+  for (const name of group) TERM_ALIASES[name] = group.filter((other) => other !== name);
 }
 
-export function recallTerms(query: string): string[] {
-  const terms = new Set<string>();
-  const normalized = normalizeRecallText(query);
+/** The other spellings of a folded token ("golang" for "go"); none for a token that has no alias. */
+export function termAliases(token: string): string[] {
+  // An own property only: "constructor" or "__proto__" in a task read Object.prototype members (round 7, C8).
+  return Object.hasOwn(TERM_ALIASES, token) ? TERM_ALIASES[token] : [];
+}
 
-  for (const token of normalized.split(" ")) {
-    if (token.length < 3 || STOP_WORDS.has(token)) continue;
-    terms.add(token);
-    // An own property only: "constructor" or "__proto__" in a task read Object.prototype members (round 7, C8).
-    for (const alias of Object.hasOwn(TERM_ALIASES, token) ? TERM_ALIASES[token] : []) {
-      terms.add(alias);
+export function normalizeRecallText(input: unknown): string {
+  return foldText(input);
+}
+
+interface QueryTerms {
+  /** Tokens of three characters or more and their aliases: found as a whole word of a text, or inside one. */
+  long: string[];
+  /** Names of one or two characters ("go", "c", "qt", "js"): found only where a text names them (shortNameIn). */
+  short: string[];
+}
+
+/**
+ * The terms a query is matched by. A token of one or two characters was dropped: it is now a name
+ * when it is the whole query ("Go", "R", "Qt"), and inside a longer query when the query uses it as
+ * one: a word or letter ("go", "c") where the prose says so (namesInProse: "rewrite the service in
+ * Go", never "go ahead"), any other ("qt", "pg") where it stands as a word of its own, so the "ts"
+ * of "index.ts" and the "js" of "Node.js" are no names.
+ */
+function queryTerms(query: string): QueryTerms {
+  const long = new Set<string>();
+  const short = new Set<string>();
+  const add = (term: string) => (term.length < 3 ? short : long).add(term);
+  const tokens = [...new Set(normalizeRecallText(query).split(" "))];
+  const text = String(query ?? "");
+  let words: Set<string> | null = null;
+
+  for (const token of tokens) {
+    if (token.length >= 3) {
+      if (STOP_WORDS.has(token)) continue;
+    } else {
+      if (!/[a-z]/.test(token)) continue;
+      if (tokens.length > 1) {
+        words ??= shortWordsOf(text);
+        if (!words.has(token) || (isAmbiguousShort(token) && !namesInProse(text, token))) continue;
+      }
     }
+    add(token);
+    for (const alias of termAliases(token)) add(alias);
   }
 
-  return [...terms];
+  return { long: [...long], short: [...short] };
+}
+
+/** The terms of three characters or more a query is matched by, with their aliases. */
+export function recallTerms(query: string): string[] {
+  return queryTerms(query).long;
 }
 
 export function matchesRecallQuery(text: unknown, query: string): boolean {
@@ -133,10 +181,10 @@ function safeValue<T>(field: RecallField<T>, row: T): unknown {
 export function createRelevanceScorer(query: string): (text: unknown) => number {
   const phrase = normalizeRecallText(query);
   const hasPhrase = phrase.length >= 3;
-  const terms = recallTerms(query);
+  const { long: terms, short: names } = queryTerms(query);
 
   return (text: unknown): number => {
-    if (!hasPhrase && terms.length === 0) return 0;
+    if (!hasPhrase && terms.length === 0 && names.length === 0) return 0;
 
     const haystack = normalizeRecallText(text);
     if (!haystack) return 0;
@@ -152,6 +200,16 @@ export function createRelevanceScorer(query: string): (text: unknown) => number 
         score += 2;
       } else if (haystack.includes(term)) {
         score += 1;
+      }
+    }
+
+    // A short name scores as a whole word does, and only where the text names it: "go" is in no
+    // part of "Google" or "category", and "Go back to monthly releases" names no language.
+    if (names.length > 0) {
+      const original = Array.isArray(text) ? text.join("\n") : String(text);
+      const words = shortWordsOf(original);
+      for (const name of names) {
+        if (shortNameIn(original, name, words)) score += 2;
       }
     }
 

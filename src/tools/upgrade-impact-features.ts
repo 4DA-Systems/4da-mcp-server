@@ -202,7 +202,7 @@ export async function targetCargoFeatures(net: UpgradeNet, crate: string, versio
   try {
     const res = await net.fetch(sparseIndexUrl(crate), { headers: { "User-Agent": CRATES_USER_AGENT } }, FEATURES_TIMEOUT_MS);
     if (!res.ok) return null;
-    const offered = releaseFeaturesIn(await res.text(), version);
+    const offered = releaseFeaturesIn(await res.text(), version, crate);
     if (offered) net.cache?.set(key, { offered }, "crates", TARGET_FEATURES_TTL);
     return offered;
   } catch {

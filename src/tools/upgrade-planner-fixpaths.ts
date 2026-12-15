@@ -207,6 +207,8 @@ export interface FixPathStep {
    * packages ship bundled, which the refresh does not move, each waiting on its owner's release.
    */
   bundledCopies?: Array<{ owner: string; ownerVersion: string | null; action: "waiting_on_upstream" }>;
+  /** The advisories that still affect targetVersion and every newer release (no release fixes them): the copy stays listed after the step. */
+  remainsAffectedBy?: string[];
   /** upgrade_direct: the command that moves the declared dependency to targetVersion, per declaring project directory (`installs`: ParentLever.commands). */
   upgradeCommands?: Array<{ dir: string; command: string; refresh?: true; installs?: string }>;
   /** upgrade_direct: a manifest edit where no single verified command makes it. */
@@ -552,6 +554,8 @@ async function verifyOne(input: FixPathInput, sources: FixPathSources, liveIntel
     return "verified";
   }
   if (clean.stillAffectedBy.length > 0) {
+    // The row is not counted as fixed by the step that moves it there (upgrade-plan-sequence.ts).
+    step.remainsAffectedBy = [...clean.stillAffectedBy];
     step.reasons.push(
       `${clean.target} ${remainsText(clean.stillAffectedBy)}; ${clean.stillAffectedBy.join(", ")} also affect${clean.stillAffectedBy.length === 1 ? "s" : ""} ${clean.target} and every newer release: no published version fixes ${clean.stillAffectedBy.length === 1 ? "it" : "them"}`,
     );

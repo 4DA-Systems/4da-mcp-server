@@ -22,7 +22,11 @@ import { brokenTextRules } from "./helpers/a1137-text-rules.js";
 const ALTS = topAlternatives(CREDENTIAL_SHAPES.source.replace(/^\(\?:/, "").replace(/\)$/, ""));
 const lengthen = (s: string) => (s.startsWith("eyJ") ? s : `${s}Q9wE7rT5yU3iO1pAz8xC6vB4nM2`);
 
-/** Ordinary text: the bundled popular npm and PyPI names, the bench world's names, and 50,000 words joined in pairs. */
+/**
+ * Ordinary text: the bundled popular npm and PyPI names, the bench world's names, and 50,000 words joined in pairs.
+ * Not every word of src/ is among them: a shape's own literal start and a run of 32 letters or more are left out
+ * (why is said at each, below), so the test that reads this says so in its title.
+ */
 function ordinaryTexts(): string[] {
   const words = new Set<string>();
   const walk = (d: string): string[] => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.name === "fixtures" ? [] : e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]));
@@ -31,7 +35,17 @@ function ordinaryTexts(): string[] {
   // Which word it meets depends on how many words the source holds, so one added word elsewhere in
   // src/ turned this test red on Linux ("glpat-withuvworkspacelocks", 2026-12-01).
   const shapeStarts = new Set(ALTS.map((a) => /^(?:\\b)?([A-Za-z]{2,})/.exec(a)?.[1].toLowerCase()).filter((s): s is string => Boolean(s)));
-  for (const f of walk(path.join(__dirname, ".."))) if (f.endsWith(".ts")) for (const m of fs.readFileSync(f, "utf8").toLowerCase().matchAll(/[a-z]{2,}/g)) if (!shapeStarts.has(m[0])) words.add(m[0]);
+  // Nor is a run of 32 letters or more an ordinary word (three in src/ on 2026-12-15, each filler in
+  // another test: the alphabet twice over, and 133 x's): on its own it is the body of a shape, so
+  // after "_" and any word that ends as a shape begins ("weighs", "pnpm", a generated "feghu") it IS
+  // that shape. Which word it meets depends on the word count again: "feghu_xxxx..." turned this
+  // test red when one test file was added. The shapes two lower-case words can spell across "_" all
+  // need a body that long (gh*_ 36, npm_ 36, hf_ 34, shp*_ 32); across "-" the first word has to be
+  // `sk` or end in `glpat`, the starts left out above. So no pairing is left to luck, on any file order.
+  const FILLER_LETTERS = 32;
+  for (const f of walk(path.join(__dirname, ".."))) {
+    if (f.endsWith(".ts")) for (const m of fs.readFileSync(f, "utf8").toLowerCase().matchAll(/[a-z]{2,}/g)) if (!shapeStarts.has(m[0]) && m[0].length < FILLER_LETTERS) words.add(m[0]);
+  }
   const C = "bcdfghjklmnprstvwxyz";
   const V = "aeiou";
   let seed = 7;
@@ -55,7 +69,7 @@ describe("1: the boundary is a property of each shape", () => {
     for (const b of BOUNDARY_SHAPES) expect(ALTS).toContain(`\\b${b}`);
     expect(ALTS.filter((a) => a.startsWith("\\b")).length).toBe(BOUNDARY_SHAPES.length);
   });
-  it("no shape matches an ordinary name or word pair (generated: 1,822 npm, the PyPI list, the bench world, 150,000 pairs)", () => {
+  it("no shape matches a bundled name, or a pair of words of which none is a shape's literal start or a run of 32 letters or more (1,822 npm, the PyPI list, the bench world, 150,000 pairs)", () => {
     const texts = ordinaryTexts();
     expect(texts.length).toBeGreaterThan(150_000);
     const hits = ALTS.map((a) => [a, texts.filter((t) => new RegExp(a).test(t)).slice(0, 3)] as const).filter(([, h]) => h.length > 0);

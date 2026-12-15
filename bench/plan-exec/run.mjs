@@ -41,6 +41,9 @@ import {
   predictionCheck,
   prepareCommand,
   scanComplete,
+  scanGaps,
+  scanIncompleteWhy,
+  coverageGapsText,
   shellLine,
   stepOutcome,
   versionsOf,
@@ -176,7 +179,7 @@ function disarm(root) {
   return removed;
 }
 
-/** A detailed scan, every page, retried while some lookups are NOT CHECKED. */
+/** A detailed scan, every page, retried while its advisory answers are incomplete (a coverage gap is the same on every attempt). */
 async function fullScan(session, project) {
   let last = null;
   for (let attempt = 1; attempt <= 6; attempt++) {
@@ -317,7 +320,12 @@ async function runProject(entry) {
       await s2.close();
     }
     save("after.scan", afterScan.json);
+    // Two different things (lib.mjs scanGaps): advisory answers that stayed incomplete fail the gate;
+    // what the scans never read or sent is reported, and the counts are evidence for the rest.
     result.scan_incomplete = !before.complete || !afterScan.complete;
+    const why = [["before", before.json], ["after", afterScan.json]].map(([when, json]) => [when, scanIncompleteWhy(json)]).filter(([, w]) => w);
+    if (why.length) result.scan_incomplete_why = why.map(([when, w]) => `${when} the run: ${w}`).join("; ");
+    result.coverage_gaps = { before: scanGaps(before.json).coverage, after: scanGaps(afterScan.json).coverage };
     // Never looked up, by rule: a lockfile takes them from a private index. Said in the summary.
     result.private_dependencies = Math.max(before.json.coverage?.private_dependencies ?? 0, afterScan.json.coverage?.private_dependencies ?? 0);
     const delta = advisoryDelta(before.rows, afterScan.rows);
@@ -369,6 +377,15 @@ function summaryMarkdown(results, t, findings, thresholds) {
   if (withPrivate.length) {
     lines.push(`Not looked up, by the server's privacy rule (a lockfile takes them from a private index): ${withPrivate.map((r) => `${r.id} ${r.private_dependencies}`).join(", ")}. The counts above are for every other dependency.`, "");
   }
+  const withGaps = results.filter((r) => !r.error && r.coverage_gaps && Object.keys(r.coverage_gaps.before).length + Object.keys(r.coverage_gaps.after).length > 0);
+  if (withGaps.length) {
+    lines.push("## Not read or not sent by the scans (reported, not gated)", "", "The advisory counts above are evidence for the part of each project that was read. What follows was named by the scan before the run and by the one after it; OSV.dev answered for everything that was sent unless the gate below says otherwise.", "");
+    for (const r of withGaps) {
+      const [b, a] = [coverageGapsText(r.coverage_gaps.before), coverageGapsText(r.coverage_gaps.after)];
+      lines.push(`- ${r.id}: ${b === a ? b : `before the run: ${b || "nothing"}; after it: ${a || "nothing"}`}`);
+    }
+    lines.push("");
+  }
   const bad = results.flatMap((r) => (r.steps ?? []).filter((s) => s.outcome !== "worked" && s.outcome !== "nothing_to_run" || s.lowered.length > 0).map((s) => ({ id: r.id, s })));
   if (bad.length) {
     lines.push("## Steps that did not simply work", "");
@@ -390,6 +407,9 @@ for (const entry of projects) {
   const r = await runProject(entry);
   results.push(r);
   console.log(r.error ? `  ERROR ${r.error}` : `  ${r.order_source}: ${r.counts.steps} steps, ${r.counts.steps_failed} failed, ${r.counts.steps_refused} refused, ${r.counts.steps_without_effect} without effect, ${r.counts.steps_lowering} lowering; advisories ${r.advisories.before} -> ${r.advisories.after}`);
+  if (!r.error && r.scan_incomplete) console.log(`  ADVISORY ANSWERS INCOMPLETE: ${r.scan_incomplete_why ?? "see the raw scans"}`);
+  const notRead = r.error ? "" : coverageGapsText(r.coverage_gaps?.after);
+  if (notRead) console.log(`  not read or not sent (reported, not gated): ${notRead}`);
 }
 const t = totals(results);
 const thresholds = JSON.parse(fs.readFileSync(thresholdsPath, "utf8"));

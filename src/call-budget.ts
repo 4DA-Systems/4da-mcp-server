@@ -59,7 +59,8 @@ interface Budget {
 /**
  * A finding a call already holds about one item before it finishes: the registry unpublished or
  * yanked the release, an advisory record (malware or not) affects it. When the call's budget ends
- * first, the answer keeps it (late-answer.ts, dependency_check's per-item time-budget result):
+ * first, the answer keeps it (late-answer.ts, dependency_check's per-item time-budget result): an
+ * avoid is the item's verdict, and a review-level finding is said first under an unknown:
  * chalk 5.6.1 came back `unknown` though npm's "unpublished" and OSV.dev's MAL- record were both
  * read, because one hanging /v1/vulns request held the call past its budget (r7).
  */

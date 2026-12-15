@@ -69,12 +69,37 @@ const STRING_LIMITS: Record<string, number> = {
   project_path: MAX_PATH_ARG_LENGTH,
 };
 
+/**
+ * The characters of a text as a reader counts them: Unicode code points, so an emoji or a rare CJK
+ * character is one, not the two UTF-16 units `length` counts. Every limit said in "characters" is
+ * counted with this (review 2026-12-15, R12: 3,000 emoji were refused as "6,000 characters long"
+ * under a limit of 4,000).
+ */
+export function characterCount(text: string): number {
+  let n = text.length;
+  for (let i = 0; i < text.length - 1; i++) {
+    const unit = text.charCodeAt(i);
+    if (unit < 0xd800 || unit > 0xdbff) continue;
+    const next = text.charCodeAt(i + 1);
+    if (next >= 0xdc00 && next <= 0xdfff) {
+      n--;
+      i++;
+    }
+  }
+  return n;
+}
+
+/** Whether a text is longer than `max` characters (characterCount), without counting a text that plainly is not. */
+export function longerThan(text: string, max: number): boolean {
+  return text.length > max && (text.length > 2 * max || characterCount(text) > max);
+}
+
 /** The message for a string argument over its limit, or null. `where` names it ("dependency_check: items[0].to"). */
 export function lengthProblem(where: string, name: string, value: string): string | null {
   const max = (Object.hasOwn(STRING_LIMITS, name) ? STRING_LIMITS[name] : undefined) ?? MAX_TEXT_ARG_LENGTH;
-  if (value.length <= max) return null;
+  if (!longerThan(value, max)) return null;
   // Nothing of the value is repeated (round 7, C9b: the first 40 characters of an over-long task were a token).
-  return `${where} is ${value.length.toLocaleString("en-US")} characters long; the limit is ${max.toLocaleString("en-US")}. Nothing of it was read or sent; shorten it and call again.`;
+  return `${where} is ${characterCount(value).toLocaleString("en-US")} characters long; the limit is ${max.toLocaleString("en-US")}. Nothing of it was read or sent; shorten it and call again.`;
 }
 
 /**

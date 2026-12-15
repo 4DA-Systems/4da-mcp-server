@@ -15,6 +15,7 @@
  */
 
 import { fetchWithTimeout } from "./http-utils.js";
+import { namesAnotherPackage } from "./document-name.js";
 
 export type WeeklyDownloads =
   | { status: "ok"; downloads: number }
@@ -43,8 +44,12 @@ function failure(error: unknown): WeeklyDownloads {
   return { status: "unreachable", detail: `api.npmjs.org: ${/abort/i.test(text) ? "timed out" : text.slice(0, 80)}` };
 }
 
-function count(body: unknown): WeeklyDownloads {
-  const n = (body as { downloads?: unknown } | null)?.downloads;
+function count(name: string, body: unknown): WeeklyDownloads {
+  const answer = body as { downloads?: unknown; package?: unknown } | null;
+  // The count of another package is no count of this one (document-name.ts): an established
+  // package's downloads would make a name one edit away from it look established too.
+  if (namesAnotherPackage("npm", name, answer?.package)) return { status: "unreachable", detail: "api.npmjs.org answered with the downloads of another package" };
+  const n = answer?.downloads;
   return typeof n === "number" && Number.isFinite(n) && n >= 0 ? { status: "ok", downloads: n } : { status: "unreachable", detail: "api.npmjs.org gave no download count" };
 }
 
@@ -55,7 +60,7 @@ async function one(name: string): Promise<WeeklyDownloads> {
     const response = await fetchWithTimeout(`${NPM_DOWNLOADS_URL}/${path}`, { headers: { Accept: "application/json" } }, TIMEOUT_MS);
     if (response.status === 404) return { status: "no_data" };
     if (!response.ok) return { status: "unreachable", detail: `api.npmjs.org answered HTTP ${response.status}` };
-    return count(await response.json());
+    return count(name, await response.json());
   } catch (error) {
     return failure(error);
   }
@@ -73,7 +78,7 @@ async function bulk(names: string[]): Promise<Map<string, WeeklyDownloads>> {
     const body = (await response.json()) as Record<string, unknown> | null;
     if (!body || typeof body !== "object") return all({ status: "unreachable", detail: "api.npmjs.org gave no download count" });
     // The bulk form answers one entry per name, null for a name it has no record of.
-    for (const n of names) out.set(n, !Object.hasOwn(body, n) ? { status: "unreachable", detail: "api.npmjs.org left the name out of its answer" } : body[n] === null ? { status: "no_data" } : count(body[n]));
+    for (const n of names) out.set(n, !Object.hasOwn(body, n) ? { status: "unreachable", detail: "api.npmjs.org left the name out of its answer" } : body[n] === null ? { status: "no_data" } : count(n, body[n]));
     return out;
   } catch (error) {
     return all(failure(error));

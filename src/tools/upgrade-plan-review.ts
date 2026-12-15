@@ -185,7 +185,9 @@ export async function runOrderReleaseAgeHolds<R extends ReviewRow>(
 /** The summary sentence for the steps a release-age gate holds back (or whose hold was not checked). */
 export function releaseAgeSentence(holds: PlanHolds): string | null {
   const held = [...holds.steps].filter(([, h]) => h.held === true);
-  const unknown = [...holds.steps].filter(([, h]) => h.held === null);
+  const unknown = [...holds.steps].filter(([, h]) => h.held === null && !h.host_clock);
+  // Not checked because of this host's clock (live/release-age.ts): never worded as an unread publish time.
+  const clock = [...holds.steps].filter(([, h]) => h.held === null && h.host_clock);
   const parts: string[] = [];
   if (held.length > 0) {
     const one = held.length === 1;
@@ -198,6 +200,14 @@ export function releaseAgeSentence(holds: PlanHolds): string | null {
   if (unknown.length > 0) {
     const one = unknown.length === 1;
     parts.push(`${unknown.length} run_order step${one ? "" : "s"} (${andList(unknown.map(([n]) => String(n)))}) run${one ? "s" : ""} under this project's release-age gate and when ${one ? "its" : "their"} release was published could not be read: whether the gate holds ${one ? "it" : "them"} back is NOT CHECKED (release_age on the step)`);
+  }
+  if (clock.length > 0) {
+    const one = clock.length === 1;
+    const ways = [...new Set(clock.map(([, h]) => h.host_clock))];
+    const off = ways.length === 1 ? `${ways[0] === "ahead" ? "ahead of" : "behind"} the registries'` : "off against the registries'";
+    parts.push(
+      `${clock.length} run_order step${one ? "" : "s"} (${andList(clock.map(([n]) => String(n)))}) run${one ? "s" : ""} under this project's release-age gate, and this host's clock is ${off} (release_age on the step says by how much and how it is known), so no release's age was judged: whether the gate holds ${one ? "it" : "them"} back is NOT CHECKED. Set the host's clock and call again`,
+    );
   }
   return parts.length > 0 ? parts.join(". ") : null;
 }

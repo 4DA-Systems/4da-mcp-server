@@ -10,7 +10,7 @@ import type { AdvisoryRanges } from "../live/osv-ranges.js";
 import type { CheckEcosystem, PackageReleaseIndex, RegistryLookup } from "../live/release-metadata.js";
 import type { ProjectPython } from "../live/project-python.js";
 import { noteRegistryFacts } from "./dependency-check-facts.js";
-import { WAIT_DAYS } from "./dependency-check-signals.js";
+import { pickAges } from "./dependency-check-clock.js";
 import { checkRange, compareIn, isPrereleaseIn, ownSafeInRange, rangeAdmits, rangeNamesPrerelease } from "./dependency-check-versions.js";
 import { judgedRangeCandidates as rangeCandidates, type HeldRangeFilter } from "./dependency-check-held.js";
 import { pythonRangeFilter } from "./dependency-check-python.js";
@@ -19,7 +19,6 @@ import { installedNotJudged, lookupKey, provisional, yieldToEventLoop, type Requ
 import { fetchIndexes, type Lookups, type PassContext } from "./dependency-check-lookups.js";
 import { dateGoPicks, noteUndatedPicks } from "./dependency-check-godates.js";
 
-const DAY_MS = 86_400_000;
 /** Releases below a named safe pick judged per round, and the rounds a call spends on them. */
 const GAP_BATCH = 10;
 const GAP_ROUNDS = 3;
@@ -104,7 +103,8 @@ export async function judgeReleaseContents(ctx: PassContext, lookups: Lookups, i
   /** A release past the release-age hold (the newest pick is the newest of these: applyHold). */
   const settledIn = (item: Resolved) => {
     const lookup = indexes.get(lookupKey(item));
-    return (v: string) => lookup?.status === "ok" && !isYoung(lookup.data.releases[v]?.publishedAt, now);
+    const ages = lookup?.status === "ok" ? pickAges(lookup.data, now) : null;
+    return (v: string) => ages !== null && !ages.young(v) && !ages.unread(v);
   };
   const resolveFiltered = () =>
     items.map((item, i) => {
@@ -209,6 +209,7 @@ export function resolveTarget(
     return { ...base, ...highest(newestOf(r.ecosystem, admitted)!), requested: r.raw };
   }
   const python = pythonRangeFilter(projectPython, r.ecosystem, index);
+  const ages = pickAges(index, now);
   const rangeCheck = checkRange({
     ecosystem: r.ecosystem,
     index,
@@ -219,8 +220,10 @@ export function resolveTarget(
     allowPrerelease,
     ...(held ? { held } : {}),
     ...(python ? { python } : {}),
-    // The picks it names obey the release-age hold, as `to` alone would (blind audit round 4).
-    young: (v) => isYoung(index.releases[v]?.publishedAt, now),
+    // The picks it names obey the release-age hold, as `to` alone would (blind audit round 4), and
+    // one whose age cannot be judged on this host's clock is not judged, as `to` alone would not be.
+    young: ages.young,
+    ageUnread: ages.unread,
   });
   if (onlyPrereleases) return { ...base, requested: r.raw, rangeCheck, unresolved: noStable() };
   // Pre-publish round 8 (B2): the verdict is about the release the package manager installs for
@@ -256,8 +259,4 @@ function newestOf(ecosystem: CheckEcosystem, versions: string[]): string | null 
   const stable = versions.filter((v) => !isPrereleaseIn(ecosystem, v));
   const pool = stable.length > 0 ? stable : versions;
   return pool.reduce<string | null>((max, v) => (max === null || compareIn(ecosystem, v, max) > 0 ? v : max), null);
-}
-
-export function isYoung(at: string | null | undefined, now: Date): boolean {
-  return Boolean(at) && (now.getTime() - Date.parse(at!)) / DAY_MS < WAIT_DAYS;
 }

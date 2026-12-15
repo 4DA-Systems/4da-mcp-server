@@ -23,6 +23,8 @@ import type { CheckEcosystem, PackageReleaseIndex } from "../live/release-metada
 import { compareVersions } from "../live/version-compare.js";
 import { remainingCallBudgetMs } from "../call-budget.js";
 import { unofferedReleases } from "../live/withdrawn-releases.js";
+import { hostClockSkew } from "../live/host-clock.js";
+import { pickAges, withholdOutside, type PickAges } from "./dependency-check-clock.js";
 import { isPrereleaseIn, rangeAdmits, versionParts, type HeldAdvice, type RangeCheck } from "./dependency-check-versions.js";
 
 /** Outside a tool call (no call budget): time a check may spend judging held dependencies, in all. */
@@ -359,6 +361,12 @@ const DAY_MS = 86_400_000;
  * - when no clean release outside the range was known only because none had been judged (every
  *   release holds something), the newest settled releases the package's own advisories leave
  *   clean are judged, and the first that holds nothing affected is offered.
+ *
+ * Review 2026-12-15: the 18-month bar and the 3-day "settled" filter are ages, and they were read
+ * off this host's clock whatever the registries' answers said of it. A release whose age is not
+ * judged (dependency-check-clock.ts: the clock is known to be off, or the release is dated after
+ * it) is now never the alternative: it is withheld, `outside_age_unread` says so, and neither bar
+ * is applied to it.
  */
 export async function adviseNoSafeRelease(input: {
   judge: HeldJudge;
@@ -379,9 +387,15 @@ export async function adviseNoSafeRelease(input: {
   // "None known" may only mean none was judged: judge the newest ones before saying there is none.
   // So may a far-back one: newer releases that hold a wide range are judged now, not assumed clean,
   // so the release-free-of-specs found first can be years old (pre-publish round 10, W13).
-  const known = rc.newest_safe_outside_range;
+  const clock = hostClockSkew();
+  const ages = pickAges(input.index, input.now, clock);
+  let known = rc.newest_safe_outside_range;
+  if (known && ages.unread(known)) {
+    withholdOutside(rc, input.index, known, input.now, clock);
+    known = null;
+  }
   const farBack = known ? tooFarBack(input.to, known, published(known), input.now) !== null : false;
-  if ((!known || farBack) && input.advisories) await offerJudgedOutside(input, published);
+  if ((!known || farBack) && input.advisories) await offerJudgedOutside(input, published, "npm", ages);
   const outside = rc.newest_safe_outside_range ?? null;
   const why = outside ? tooFarBack(input.to, outside, published(outside), input.now) : null;
   const notOffered = outside && why ? { version: outside, published: published(outside), reason: why } : undefined;
@@ -408,6 +422,7 @@ export async function adviseNoSafeRelease(input: {
       (v) =>
         !excluded.has(v) &&
         !isPrereleaseIn("npm", v) &&
+        !ages.unread(v) &&
         compareVersions(v, notOffered.version, "npm") > 0 &&
         rangeAdmits("npm", rc.range, v) !== true &&
         advisoriesAffecting(input.advisories!, v, "npm").length === 0,
@@ -454,7 +469,8 @@ async function offerJudgedOutside(
     installed?: string | null;
   },
   published: (v: string) => string | null,
-  ecosystem: CheckEcosystem = "npm",
+  ecosystem: CheckEcosystem,
+  ages: PickAges,
 ): Promise<void> {
   const { rc, judge, pkg } = input;
   const excluded = unofferedReleases(input.index);
@@ -462,7 +478,7 @@ async function offerJudgedOutside(
     const at = published(v);
     return !at || (input.now.getTime() - Date.parse(at)) / DAY_MS >= SETTLED_DAYS;
   };
-  const candidates = Object.values(input.index.releases)
+  const eligible = Object.values(input.index.releases)
     .map((r) => r.version)
     .filter(
       (v) =>
@@ -470,21 +486,27 @@ async function offerJudgedOutside(
         v !== input.installed &&
         !isPrereleaseIn(ecosystem, v) &&
         rangeAdmits(ecosystem, rc.range, v) !== true &&
-        settled(v) &&
+        // An age this host's clock cannot judge is neither settled nor young: kept apart, below.
+        (ages.unread(v) || settled(v)) &&
         (input.supported?.(v) ?? true) &&
         advisoriesAffecting(input.advisories!, v, ecosystem).length === 0,
     )
-    .sort((a, b) => compareVersions(b, a, ecosystem))
-    .slice(0, OUTSIDE_JUDGED);
-  if (candidates.length === 0) return;
-  await judge.judge([{ pkg, versions: candidates }]);
+    .sort((a, b) => compareVersions(b, a, ecosystem));
+  const candidates = eligible.filter((v) => !ages.unread(v)).slice(0, OUTSIDE_JUDGED);
+  if (candidates.length > 0) await judge.judge([{ pkg, versions: candidates }]);
   const judgedClean = (v: string) => {
     const check = judge.at(pkg, v);
     return check?.status === "checked" && check.affected.length === 0;
   };
   // npm: never one that is too far back to be an alternative (the same bar as a release that needed no judging).
   const clean = candidates.find((v) => judgedClean(v) && (ecosystem !== "npm" || tooFarBack(input.to, v, published(v), input.now) === null));
-  if (clean) rc.newest_safe_outside_range = clean;
+  if (clean) {
+    rc.newest_safe_outside_range = clean;
+    return;
+  }
+  // None was found, and the newest that could have been one was not judged for its age: said, never offered.
+  const unjudged = eligible.find((v) => ages.unread(v));
+  if (unjudged) withholdOutside(rc, input.index, unjudged, input.now);
 }
 
 /**
@@ -506,10 +528,16 @@ export async function offerRequirementCleanOutside(input: {
   installed?: string | null;
 }): Promise<void> {
   const { rc } = input;
-  if (rc.smallest_safe_in_range !== null || rc.newest_safe_outside_range || !input.advisories) return;
+  if (rc.smallest_safe_in_range !== null) return;
+  // One named on an age this host's clock cannot judge is not the alternative: another is looked for.
+  const clock = hostClockSkew();
+  const ages = pickAges(input.index, input.now, clock);
+  const known = rc.newest_safe_outside_range;
+  if (known && ages.unread(known)) withholdOutside(rc, input.index, known, input.now, clock);
+  if (rc.newest_safe_outside_range || !input.advisories) return;
   // Nothing in range was judged safe only because it could not be checked: no alternative is looked for (r7).
   if (rc.held_not_checked && (rc.affecting_all_total ?? 0) === 0) return;
-  await offerJudgedOutside(input, (v) => input.index.releases[v]?.publishedAt ?? null, input.ecosystem);
+  await offerJudgedOutside(input, (v) => input.index.releases[v]?.publishedAt ?? null, input.ecosystem, ages);
 }
 
 /** A held check whose affected dependencies carry only low or moderate advisories. */

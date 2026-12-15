@@ -28,6 +28,7 @@ import { ArchiveError, defaultFetch, displayArchivePath, fetchArchiveBytes, gunz
 import { isGuidePath, upgradeSectionsOf } from "./upgrade-guides.js";
 import { isChangelogByContent } from "./raw-retrieval.js";
 import { registryEchoedName, registryVersionText } from "./registry-fields.js";
+import { ANOTHER_PACKAGE, namesAnotherPackage } from "./document-name.js";
 import { CHANGELOG_INCOMPLETE_NOTE, CHANGELOG_PARSER_VERSION, findChangelogFile, isChangelogName, parseChangelogWithin, type ChangelogSection, type VersionOrder } from "./changelog.js";
 import { compareVersions, isComparable } from "./version-compare.js";
 import { isPrereleaseVersion } from "./osv-ranges.js";
@@ -199,6 +200,8 @@ async function loadNpmIndex(net: UpgradeNet, name: string): Promise<RegistryInde
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`npm registry HTTP ${res.status} for ${name}`);
   const doc = (await res.json()) as NpmPackument;
+  // Another package's document is no version list of this one (document-name.ts): a failed read, never kept.
+  if (namesAnotherPackage("npm", name, doc?.name)) throw new Error(`npm registry ${ANOTHER_PACKAGE} (asked for ${name})`);
   const versions = Object.entries(doc.versions ?? {}).map(([version, meta]) => {
     const entry: PublishedVersion = { version, published: doc.time?.[version] ?? null };
     if (typeof meta.deprecated === "string" && meta.deprecated) entry.deprecated = quoteThirdParty(meta.deprecated) || "deprecated";
@@ -224,6 +227,7 @@ async function loadCratesIndex(net: UpgradeNet, name: string): Promise<RegistryI
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`crates.io HTTP ${res.status} for ${name}`);
   const doc = (await res.json()) as CratesCrateResponse;
+  if (namesAnotherPackage("crates.io", name, doc?.crate?.name)) throw new Error(`crates.io ${ANOTHER_PACKAGE} (asked for ${name})`);
   const versions = (doc.versions ?? [])
     .filter((v): v is { num: string; created_at?: string; yanked?: boolean } => typeof v.num === "string")
     .map((v) => {

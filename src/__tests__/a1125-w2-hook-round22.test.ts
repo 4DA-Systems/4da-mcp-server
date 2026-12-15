@@ -30,7 +30,7 @@ afterEach(() => s.dispose());
 const run = (command: string, cwd = s.project, tool = "Bash") => s.run({ session_id: "s", cwd, hook_event_name: "PreToolUse", tool_name: tool, tool_input: { command } });
 const at = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
 function lines(entries: Array<Record<string, string>>): void {
-  writeFileSync(join(s.home, "check-ledger.jsonl"), entries.map((e) => JSON.stringify({ sv: "6.6.0", t: at(1), ...e })).join("\n") + "\n");
+  writeFileSync(join(s.home, "check-ledger.jsonl"), entries.map((e) => JSON.stringify({ sv: "6.7.2", t: at(1), ...e })).join("\n") + "\n");
 }
 const PRIV = (eco: string, pkg: string, extra: Record<string, string>) => ({ ecosystem: eco, package: pkg, version: "latest", verdict: "unknown", reason: "NOT CHECKED (private)", not_checked: "private", ...extra });
 

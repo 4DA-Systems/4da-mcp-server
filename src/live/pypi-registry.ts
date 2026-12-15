@@ -12,6 +12,7 @@ import { quoteThirdParty, sanitizeThirdParty } from "../untrusted-text.js";
 import type { LiveCache } from "./cache.js";
 import type { RateLimiter } from "./rate-limiter.js";
 import { fetchJson } from "./http-utils.js";
+import { ANOTHER_PACKAGE, namesAnotherPackage } from "./document-name.js";
 import { computeSemverDistance } from "./semver-utils.js";
 import { maxVersion, parsePep440 } from "./version-compare.js";
 import type { RegistryPackageInfo } from "./types.js";
@@ -73,6 +74,8 @@ export class PyPIRegistry {
         {},
         PYPI_TIMEOUT_MS,
       );
+      // Another project's document says nothing of this one's releases (document-name.ts): a failed read.
+      if (namesAnotherPackage("PyPI", name, data?.info?.name)) throw new Error(`PyPI ${ANOTHER_PACKAGE}`);
 
       const latestVersion = data.info.version ?? null;
 
