@@ -53,6 +53,17 @@
  * A reading stands for as long as the host's clock has not been set since: the wall clock and the
  * monotonic clock have moved together (after a correction, or a suspend the monotonic clock does
  * not count, the old readings are dropped and the next answers are read afresh).
+ *
+ * What a clock that is off still lets an answer say (2026-12-17). With the host's clock off, no
+ * age can be measured, and up to 6.7.2 none was judged: every dated release answered unknown, a
+ * release published years ago included, and on a VM or WSL2 clock that fell hours behind after
+ * sleep every install was held until the clock was set. The firm side of a reading proves more
+ * than that the clock is off: the host is at most "host minus `Date`" ahead, so the host's time
+ * minus that is a moment that has certainly passed (`registriesNowAtLeast`), and a release whose
+ * age counted from that moment is past the hold is past it whichever clock is right
+ * (`provablyPastHold`). One `Date` alone is not taken for this: a server whose own clock runs
+ * ahead would prove an age that is not there. Two different hosts must agree within the tolerance
+ * at the firm end, and the less favourable of the two is used.
  */
 
 import { performance } from "node:perf_hooks";
@@ -119,9 +130,14 @@ export interface HostClockSkew {
   host: string;
 }
 
+/** The readings taken since the host's clock was last set. */
+function validReadings(wall: number, mono: number): Reading[] {
+  return readings.filter((r) => Math.abs(wall - r.wall - (mono - r.mono)) <= STEP_MS);
+}
+
 /** How far this host's clock is from the registries', when their recent answers agree that it is more than the tolerance; else null. */
 export function hostClockSkew(wall = Date.now(), mono = performance.now()): HostClockSkew | null {
-  const valid = readings.filter((r) => Math.abs(wall - r.wall - (mono - r.mono)) <= STEP_MS);
+  const valid = validReadings(wall, mono);
   if (valid.length === 0) return null;
   const host = valid[valid.length - 1].host;
   // At most this far ahead (firm), and at least this far by the reading that bounds it best.
@@ -131,6 +147,33 @@ export function hostClockSkew(wall = Date.now(), mono = performance.now()): Host
   const behind = valid.reduce((least, r) => Math.min(least, -r.high), Number.POSITIVE_INFINITY);
   if (behind > CLOCK_TOLERANCE_MS) return { direction: "behind", ms: behind, host };
   return null;
+}
+
+/**
+ * The latest moment the registries' own answers prove has already passed when this host's clock
+ * reads `hostNow` (epoch ms), or null when they prove none.
+ *
+ * Each host's firmest recent reading is its smallest "host minus `Date`": the host is at most that
+ * far ahead (negative: at least that far behind). The two hosts with the smallest must be within
+ * the tolerance of each other, and the larger of the two is the one used, so the moment is the
+ * earlier of the two they prove. With one host, or two that disagree, nothing is proven.
+ */
+export function registriesNowAtLeast(hostNow: number, wall = Date.now(), mono = performance.now()): number | null {
+  const firmest = new Map<string, number>();
+  for (const r of validReadings(wall, mono)) firmest.set(r.host, Math.min(firmest.get(r.host) ?? Number.POSITIVE_INFINITY, r.high));
+  const [least, next] = [...firmest.values()].sort((a, b) => a - b);
+  if (next === undefined || next - least > CLOCK_TOLERANCE_MS) return null;
+  return hostNow - next;
+}
+
+/**
+ * Whether a release published at `publishedAt` (epoch ms) is past a hold of `holdDays` whichever
+ * clock is right: its age counted from `registriesNow` (registriesNowAtLeast) is the hold and the
+ * clock tolerance or more. The tolerance is the margin for what a reading cannot show: a registry
+ * clock a little ahead, and the minute the host's clock may move between a reading and its use.
+ */
+export function provablyPastHold(publishedAt: number, registriesNow: number | null, holdDays: number): boolean {
+  return registriesNow !== null && registriesNow - publishedAt >= holdDays * 86_400_000 + CLOCK_TOLERANCE_MS;
 }
 
 /** "396.3 days", "1 day", "2.5 hours": how far off a clock is, as an answer says it. */

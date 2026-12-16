@@ -11,7 +11,7 @@ import type { CheckEcosystem, PackageReleaseIndex, RegistryLookup } from "../liv
 import { andList } from "../live/held-dependencies.js";
 import { goPathMajor, goVersionMajor } from "../live/upgrade-go.js";
 import { projectReleaseAgeHold } from "../live/release-age.js";
-import { hostClockSkew } from "../live/host-clock.js";
+import { hostClockSkew, registriesNowAtLeast } from "../live/host-clock.js";
 import { quoteThirdParty } from "../untrusted-text.js";
 import { closestPopularPypi } from "./briefing-names.js";
 import { closestPopularNpm, maliciousSignal, type MaliciousName } from "./dependency-check-malicious.js";
@@ -194,11 +194,13 @@ function judgedResult(p: Plan, { extra, bad, nameCheck }: PlanFacts, a: AnswerIn
   }
   // What the registries' answers of this call say of this host's clock: no age is judged from one that is off.
   const clock = hostClockSkew();
+  // And the latest moment two of them prove has passed: a release past the hold counted from it is past it on either clock.
+  const registriesNow = registriesNowAtLeast(now.getTime());
   const signals: Signal[] = [
     advisories,
     ...(nameCheck ? [nameCheck] : []),
     ...[a.findings.caseVariants.get(item)].filter((s): s is Signal => s !== undefined),
-    releaseAgeSignal(item, to, advisories, now, holdWaivers.get(item), clock),
+    releaseAgeSignal(item, to, advisories, now, holdWaivers.get(item), clock, registriesNow),
     publishTrustSignal(item, to, trustBaseline(index!, item)),
     installScriptSignal(item, to, item.from ? index!.releases[item.from] ?? null : null),
     newDependenciesSignal(item, to, base, p.introduced, createdForItem, now, clock),
