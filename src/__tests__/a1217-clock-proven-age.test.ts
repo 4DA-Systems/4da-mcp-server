@@ -124,6 +124,15 @@ describe("the latest moment the registries' own answers prove has passed (regist
     expect(registriesNowAtLeast(W - 10 * DAY + 30_000, W - 10 * DAY + 30_000, 31_000)).toBeNull();
   });
 
+  it("the two hosts must be among the last 8 answers read: after 8 answers of one host the other's is gone, and nothing is proven (a known limit)", () => {
+    note("api.osv.dev", W - 10 * DAY);
+    for (let i = 0; i < 7; i++) note("registry.npmjs.org", W - 10 * DAY);
+    expect(registriesNowAtLeast(W, W, 1000)).toBe(W - 10 * DAY);
+    note("registry.npmjs.org", W - 10 * DAY);
+    expect(hostClockSkew(W, 1000)).toMatchObject({ direction: "ahead", host: "registry.npmjs.org" });
+    expect(registriesNowAtLeast(W, W, 1000)).toBeNull();
+  });
+
   it("an answer's Age is not counted: only its Date is firm, so a cached answer makes the time earlier or proves nothing", () => {
     // A cache that forwards the origin's Date with Age (proxy.golang.org): 20 minutes old.
     noteServerClock("proxy.golang.org", new Headers({ date: new Date(W - 10 * DAY - 20 * MIN).toUTCString(), age: "1200" }), W, 1000);
@@ -466,5 +475,32 @@ describe("dependency_check on a host whose clock two registries' answers say is 
     expect(r.verdict).toBe("proceed");
     expect(age.value).toMatchObject({ days_at_least: 390, host_clock: "ahead", host_clock_off_by_days: 10 });
     expect(r.reason).toContain("at least 390 days, past the 3-day hold whichever clock is right.");
+  });
+
+  it("a known limit: a call that ends with 8 answers of one host proves nothing, so a release 400 days old that adds 10 new dependencies is unknown, as 6.7.2", async () => {
+    const hostNow = new Date();
+    const iso = (days: number) => new Date(hostNow.getTime() - days * DAY).toISOString();
+    const added = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`fixture-added-${i}`, "^1.0.0"]));
+    const net: Net = emptyNet();
+    net.npm[PKG] = npmDoc(PKG, { "3.0.0": { at: iso(900) }, "3.1.0": { at: iso(400), dependencies: added } });
+    for (const name of Object.keys(added)) net.npm[name] = npmDoc(name, { "1.0.0": { at: iso(800) } });
+    stubNet(net);
+    const routed = globalThis.fetch;
+    const hosts: string[] = [];
+    vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
+      const answer = await routed(input, init);
+      const headers = new Headers(answer.headers);
+      headers.set("date", new Date(Date.now() - 10 * DAY).toUTCString());
+      hosts.push(new URL(String(input)).host);
+      return new Response(answer.body, { status: answer.status, headers });
+    });
+    const { r, age } = await check(hostNow);
+    // Both hosts answered in this call; the first-publish dates of the new dependencies were read last, all from the registry.
+    expect(new Set(hosts)).toEqual(new Set(["api.osv.dev", "registry.npmjs.org"]));
+    expect(new Set(hosts.slice(-8))).toEqual(new Set(["registry.npmjs.org"]));
+    expect(r.verdict).toBe("unknown");
+    expect(age.effect).toBe("unknown");
+    expect(age.evidence).toMatch(NOT_JUDGED);
+    expect(age.value).toMatchObject({ host_clock: "ahead", host_clock_off_by_days: 10 });
   });
 });
