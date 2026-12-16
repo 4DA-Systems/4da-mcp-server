@@ -124,6 +124,18 @@ describe("npm: the release outside a range whose every release holds an affected
     expect(r.reason).toContain("is about 5 hours behind the time the registries' own answers carried");
     expect(r.reason).toContain(NOT_JUDGED);
   });
+
+  it("5 hours behind: the only release outside the range is 2.9 days old by this clock and past the hold by the registries' time: withheld, and said", async () => {
+    const now = new Date();
+    framework(now, { "16.0.0": -2.9 });
+    registriesSay(5 / 24);
+    const { r } = await check(ASK, now);
+    expect(r.range_check!.newest_safe_outside_range ?? null).toBeNull();
+    expect(r.range_check!.outside_age_unread!.version).toBe("16.0.0");
+    expect(r.range_check!.host_clock).toBe("behind");
+    expect(r.reason).toContain("16.0.0, a release outside it that fixture-framework's own advisories leave clear, is not offered as the alternative: this host's clock (");
+    expect(r.reason).toContain(NOT_JUDGED);
+  });
 });
 
 describe("npm: the 18-month bar, two hosts agreeing the clock is 700 days ahead", () => {

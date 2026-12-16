@@ -223,6 +223,25 @@ describe("PyPI: the newest release proven past the hold is examined, so it can b
     expect(rc.age_unread).toEqual(["1.44.14", "1.44.15", "1.44.16"]);
     expect(r.reason).toContain("Pin exactly 1.44.13; the range as written resolves to 1.44.16 (unknown).");
   });
+
+  it("an exact version an advisory affects: the newest safe release on its line is the newest one proven past the hold (it was 1.44.15, 1 day old)", async () => {
+    const hostNow = new Date();
+    const net: Net = emptyNet();
+    // 1.44.0 to 1.44.12 one a day, 1.44.12 4.5 days old by the registries' time; the three after it are inside the hold by that time.
+    const hostAge = (i: number) => (i <= 12 ? 26 - i + 0.5 : { 13: 12.9, 14: 12, 15: 11, 16: 10.5 }[i]!);
+    net.pypi.bigpy = {
+      releases: Object.fromEntries(VERSIONS.map((v, i) => [v, [{ upload_time_iso_8601: at(-hostAge(i), hostNow) }]])),
+      requires: Object.fromEntries(VERSIONS.map((v) => [v, []])),
+    };
+    net.osv = [advisory("PYSEC-2026-9102", "PyPI", "bigpy", null, { introduced: "1.44.16", severity: "HIGH" })];
+    stubNet(net);
+    registriesSay(-10 * DAY, ["pypi.org", "api.osv.dev"]);
+    const { r } = await check({ ecosystem: "PyPI", package: "bigpy", from: "1.44.0", to: "1.44.16" }, hostNow);
+    expect(r.verdict).toBe("avoid");
+    const rc = r.range_check!;
+    expect(rc).toMatchObject({ basis: "same_line", smallest_safe_upgrade: "1.44.1", newest_safe_in_range: "1.44.12", host_clock: "ahead" });
+    expect(rc.age_unread).toEqual(["1.44.13", "1.44.14", "1.44.15"]);
+  });
 });
 
 describe("vulnerability_scan: the release a yanked copy should move to, on a host two registries' answers say is 10 days ahead", () => {

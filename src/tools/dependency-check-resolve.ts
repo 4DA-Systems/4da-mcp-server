@@ -222,9 +222,10 @@ export function resolveTarget(
     ...(python ? { python } : {}),
     // The picks it names obey the release-age hold, as `to` alone would (blind audit round 4), and
     // one whose age cannot be judged on this host's clock is not judged, as `to` alone would not be.
+    // A pick in the range may be one the registries' own time proves past the hold (holdUnread); the
+    // release outside the range may not (ageUnread).
     young: ages.young,
     ageUnread: ages.unread,
-    // A pick in the range may be one the registries' own time proves past the hold; the release outside it may not.
     holdUnread: ages.holdUnread,
   });
   if (onlyPrereleases) return { ...base, requested: r.raw, rangeCheck, unresolved: noStable() };
