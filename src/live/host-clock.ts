@@ -63,7 +63,10 @@
  * age counted from that moment is past the hold is past it whichever clock is right
  * (`provablyPastHold`). One `Date` alone is not taken for this: a server whose own clock runs
  * ahead would prove an age that is not there. Two different hosts must agree within the tolerance
- * at the firm end, and the less favourable of the two is used.
+ * at the firm end, and the less favourable of the two is used. Each host's firmest reading is kept
+ * for this beside the last 8 of any host: a call ends with many answers of one host (a package's
+ * advisory records from OSV.dev, the first-publish dates of new dependencies from the registry),
+ * and with only the last 8 the other host's answer was gone when the call's answers were written.
  */
 
 import { performance } from "node:perf_hooks";
@@ -88,6 +91,13 @@ interface Reading {
 }
 
 const readings: Reading[] = [];
+/**
+ * Each host's firmest reading (its smallest "host minus `Date`") since the host's clock was last set,
+ * kept beside the last KEPT of any host. A call that ends with many answers of one host (the
+ * advisory records of a package, the first-publish dates of new dependencies) has only that host
+ * among the last KEPT, and the time two hosts prove (registriesNowAtLeast) needs the other's too.
+ */
+const firmestOf = new Map<string, Reading>();
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const DAY_NAME = "(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)";
@@ -118,6 +128,10 @@ export function noteServerClock(host: string, headers: { get(name: string): stri
   if (date === null) return;
   const age = /^\d{1,9}$/.exec((headers.get("age") ?? "").trim());
   readings.push({ low: wall - (date + (age ? Number(age[0]) * 1000 : 0)), high: wall - date, wall, mono, host });
+  const reading = readings[readings.length - 1];
+  const kept = firmestOf.get(host);
+  // Replaced by a firmer one, and by any one once the clock was set since it was taken.
+  if (!kept || reading.high < kept.high || Math.abs(wall - kept.wall - (mono - kept.mono)) > STEP_MS) firmestOf.set(host, reading);
   if (readings.length > KEPT) readings.shift();
 }
 
@@ -160,7 +174,8 @@ export function hostClockSkew(wall = Date.now(), mono = performance.now()): Host
  */
 export function registriesNowAtLeast(hostNow: number, wall = Date.now(), mono = performance.now()): number | null {
   const firmest = new Map<string, number>();
-  for (const r of validReadings(wall, mono)) firmest.set(r.host, Math.min(firmest.get(r.host) ?? Number.POSITIVE_INFINITY, r.high));
+  const stillValid = [...firmestOf.values()].filter((r) => Math.abs(wall - r.wall - (mono - r.mono)) <= STEP_MS);
+  for (const r of [...validReadings(wall, mono), ...stillValid]) firmest.set(r.host, Math.min(firmest.get(r.host) ?? Number.POSITIVE_INFINITY, r.high));
   const [least, next] = [...firmest.values()].sort((a, b) => a - b);
   if (next === undefined || next - least > CLOCK_TOLERANCE_MS) return null;
   return hostNow - next;
@@ -192,4 +207,5 @@ export function clockSkewWords(clock: HostClockSkew, now: string): string {
 /** Forget every reading (tests). */
 export function clearHostClock(): void {
   readings.length = 0;
+  firmestOf.clear();
 }

@@ -124,12 +124,36 @@ describe("the latest moment the registries' own answers prove has passed (regist
     expect(registriesNowAtLeast(W - 10 * DAY + 30_000, W - 10 * DAY + 30_000, 31_000)).toBeNull();
   });
 
-  it("the two hosts must be among the last 8 answers read: after 8 answers of one host the other's is gone, and nothing is proven (a known limit)", () => {
+  it("each host's firmest answer is kept beside the last 8 of any host: after 20 answers of one host the other's still stands (it was gone after 8, and nothing was proven)", () => {
+    note("api.osv.dev", W - 10 * DAY - 5 * MIN);
     note("api.osv.dev", W - 10 * DAY);
-    for (let i = 0; i < 7; i++) note("registry.npmjs.org", W - 10 * DAY);
-    expect(registriesNowAtLeast(W, W, 1000)).toBe(W - 10 * DAY);
-    note("registry.npmjs.org", W - 10 * DAY);
-    expect(hostClockSkew(W, 1000)).toMatchObject({ direction: "ahead", host: "registry.npmjs.org" });
+    note("api.osv.dev", W - 10 * DAY - 9 * MIN);
+    for (let i = 0; i < 20; i++) note("registry.npmjs.org", W - 10 * DAY - 2 * MIN);
+    // What the clock is called is read from the last 8 alone, as before.
+    expect(hostClockSkew(W, 1000)).toEqual({ direction: "ahead", ms: 10 * DAY + 2 * MIN, host: "registry.npmjs.org" });
+    expect(registriesNowAtLeast(W, W, 1000)).toBe(W - 10 * DAY - 2 * MIN);
+  });
+
+  it("a kept answer is dropped once the host's clock has been set, and the next answer of that host takes its place", () => {
+    // 5 hours behind: every answer is dated 5 hours after the host's clock.
+    note("api.osv.dev", W + 5 * HOUR);
+    for (let i = 0; i < 9; i++) note("registry.npmjs.org", W + 5 * HOUR);
+    expect(registriesNowAtLeast(W, W, 1000)).toBe(W + 5 * HOUR);
+    // The clock was put right, 5 hours on, half a minute of running time later: what was read under the wrong one proves nothing.
+    const set = W + 5 * HOUR + 30_000;
+    expect(registriesNowAtLeast(set, set, 31_000)).toBeNull();
+    // One answer of OSV.dev, then nine of the registry: OSV.dev's is no longer among the last 8, and is the one kept for it.
+    noteServerClock("api.osv.dev", new Headers({ date: new Date(set - 4 * MIN).toUTCString() }), set, 31_000);
+    for (let i = 0; i < 9; i++) noteServerClock("registry.npmjs.org", new Headers({ date: new Date(set).toUTCString() }), set, 31_000);
+    expect(hostClockSkew(set, 31_000)).toBeNull();
+    expect(registriesNowAtLeast(set, set, 31_000)).toBe(set - 4 * MIN);
+  });
+
+  it("a stray Date that was kept goes on proving nothing: the two firmest hosts must agree", () => {
+    note("api.osv.dev", W + 2 * DAY);
+    for (let i = 0; i < 9; i++) note("registry.npmjs.org", W - 10 * DAY);
+    note("pypi.org", W - 10 * DAY);
+    note("api.osv.dev", W - 10 * DAY);
     expect(registriesNowAtLeast(W, W, 1000)).toBeNull();
   });
 
@@ -477,12 +501,12 @@ describe("dependency_check on a host whose clock two registries' answers say is 
     expect(r.reason).toContain("at least 390 days, past the 3-day hold whichever clock is right.");
   });
 
-  it("a known limit: a call that ends with 8 answers of one host proves nothing, so a release 400 days old that adds 10 new dependencies is unknown, as 6.7.2", async () => {
+  it("a call that ends with 8 answers of one host: a release 400 days old that adds 10 new dependencies is proceed (it was unknown: the other host's answer was no longer among the last 8)", async () => {
     const hostNow = new Date();
     const iso = (days: number) => new Date(hostNow.getTime() - days * DAY).toISOString();
     const added = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`fixture-added-${i}`, "^1.0.0"]));
     const net: Net = emptyNet();
-    net.npm[PKG] = npmDoc(PKG, { "3.0.0": { at: iso(900) }, "3.1.0": { at: iso(400), dependencies: added } });
+    net.npm[PKG] = npmDoc(PKG, { "3.0.0": { at: iso(900) }, "3.1.0": { at: iso(400.05), dependencies: added } });
     for (const name of Object.keys(added)) net.npm[name] = npmDoc(name, { "1.0.0": { at: iso(800) } });
     stubNet(net);
     const routed = globalThis.fetch;
@@ -498,9 +522,7 @@ describe("dependency_check on a host whose clock two registries' answers say is 
     // Both hosts answered in this call; the first-publish dates of the new dependencies were read last, all from the registry.
     expect(new Set(hosts)).toEqual(new Set(["api.osv.dev", "registry.npmjs.org"]));
     expect(new Set(hosts.slice(-8))).toEqual(new Set(["registry.npmjs.org"]));
-    expect(r.verdict).toBe("unknown");
-    expect(age.effect).toBe("unknown");
-    expect(age.evidence).toMatch(NOT_JUDGED);
-    expect(age.value).toMatchObject({ host_clock: "ahead", host_clock_off_by_days: 10 });
+    expect(r.verdict).toBe("proceed");
+    expect(age.value).toMatchObject({ days_at_least: 390, host_clock: "ahead", host_clock_off_by_days: 10 });
   });
 });
