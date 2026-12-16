@@ -195,7 +195,12 @@ function judgedResult(p: Plan, { extra, bad, nameCheck }: PlanFacts, a: AnswerIn
   // What the registries' answers of this call say of this host's clock: no age is judged from one that is off.
   const clock = hostClockSkew();
   // And the latest moment two of them prove has passed: a release past the hold counted from it is past it on either clock.
-  const registriesNow = registriesNowAtLeast(now.getTime());
+  // Not beside a near-miss name whose own age that clock withheld (name_check `host_clock`): that check answers
+  // review on an age it did not judge, where a right clock may answer avoid, and what kept the item unknown was
+  // the release's age not being judged either. Past the 3-day hold says nothing of the name's 30 days, so there
+  // the release's age is not judged from the registries' time, and the item answers as it did.
+  const nameAgeWithheld = (nameCheck?.value as { host_clock?: unknown } | null | undefined)?.host_clock !== undefined;
+  const registriesNow = nameAgeWithheld ? null : registriesNowAtLeast(now.getTime());
   const signals: Signal[] = [
     advisories,
     ...(nameCheck ? [nameCheck] : []),
