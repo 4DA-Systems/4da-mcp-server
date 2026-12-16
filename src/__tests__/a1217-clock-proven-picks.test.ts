@@ -244,6 +244,26 @@ describe("PyPI: the newest release proven past the hold is examined, so it can b
   });
 });
 
+describe("Go: a version query on a host two hosts' answers say is 10 days ahead", () => {
+  // The Go proxy's version list has no dates: each release a range check names is dated from its
+  // own .info, and the check is made again (dependency-check-godates.ts).
+  const MOD = "example.com/fixture/linemod";
+
+  it("the newest pick is the newest release proven past the hold, and the one that is not is listed (it named v1.2.0, 0.6 days old)", async () => {
+    const hostNow = new Date();
+    const net: Net = emptyNet();
+    net.go[MOD] = { info: { "v1.0.0": at(-400, hostNow), "v1.1.0": at(-200, hostNow), "v1.2.0": at(-10.6, hostNow) }, mods: { "*": `module ${MOD}\n\ngo 1.21\n` } };
+    stubNet(net);
+    registriesSay(-10 * DAY, ["proxy.golang.org", "api.osv.dev"]);
+    const { r } = await check({ ecosystem: "Go", package: MOD, to: "v1" }, hostNow);
+    const rc = r.range_check!;
+    expect(rc).toMatchObject({ smallest_safe_in_range: "v1.0.0", newest_safe_in_range: "v1.1.0", age_unread: ["v1.2.0"], host_clock: "ahead" });
+    expect(rc.too_new).toBeUndefined();
+    expect(r.verdict).toBe("unknown");
+    expect(r.reason).toContain("Pin exactly v1.1.0; the range as written resolves to v1.2.0 (unknown).");
+  });
+});
+
 describe("vulnerability_scan: the release a yanked copy should move to, on a host two registries' answers say is 10 days ahead", () => {
   const CRATE = "pinlite";
   const daysAgo = (n: number) => new Date(Date.now() - n * DAY).toISOString();
