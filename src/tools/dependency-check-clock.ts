@@ -25,9 +25,17 @@
  * offered in place of what was asked for, on two readings of its age (past the hold, and not too
  * far back: dependency-check-held.ts), so one whose age is not judged is not offered at all.
  * `outside_age_unread` names it and says why (withholdOutside).
+ *
+ * 2026-12-17: with the clock known to be off, an age that is not judged can still be known to be
+ * past the hold: the registries' own answers prove a moment that has passed, and a release whose
+ * age counted from it is the hold plus the clock tolerance or more is past the hold whichever clock
+ * is right (live/host-clock.ts registriesNowAtLeast, provablyPastHold; the exact check then says
+ * proceed). Such a release is settled for the hold, so a pick in the range can be made among them
+ * as on a right clock; `holdUnread` is what the picks read. The alternative outside the range still
+ * reads `unread`: a lower bound on an age says nothing of how far back it is.
  */
 
-import { CLOCK_TOLERANCE_MS, clockSkewWords, clockSpanWords, hostClockSkew, type HostClockSkew } from "../live/host-clock.js";
+import { CLOCK_TOLERANCE_MS, clockSkewWords, clockSpanWords, hostClockSkew, provablyPastHold, registriesNowAtLeast, type HostClockSkew } from "../live/host-clock.js";
 import type { PackageReleaseIndex, RegistryLookup } from "../live/release-metadata.js";
 import { namedPicks } from "./dependency-check-godates.js";
 import { lookupKey, type Resolved } from "./dependency-check-items.js";
@@ -43,6 +51,11 @@ export interface PickAges {
   young: (version: string) => boolean;
   /** Dated, but its age is not judged: the host's clock is known to be off, or the release is dated after it. */
   unread: (version: string) => boolean;
+  /**
+   * Its age is not judged (`unread`) and nothing shows it past the hold either: with the clock known
+   * to be off, the registries' own time does not prove it. What the hold on a pick in a range reads.
+   */
+  holdUnread: (version: string) => boolean;
 }
 
 /** The publish time of a release (epoch ms), or null when the registry gave none that is a date. */
@@ -52,8 +65,16 @@ function datedAt(index: PackageReleaseIndex, version: string): number | null {
   return Number.isFinite(t) ? t : null;
 }
 
-/** The hold's reading of `index`'s releases at `now`; `clock` is what the registries' answers say of this host's clock. */
-export function pickAges(index: PackageReleaseIndex, now: Date, clock: HostClockSkew | null = hostClockSkew()): PickAges {
+/**
+ * The hold's reading of `index`'s releases at `now`; `clock` is what the registries' answers say of
+ * this host's clock, and `registriesNow` the latest moment two of them prove has passed.
+ */
+export function pickAges(
+  index: PackageReleaseIndex,
+  now: Date,
+  clock: HostClockSkew | null = hostClockSkew(),
+  registriesNow: number | null = registriesNowAtLeast(now.getTime()),
+): PickAges {
   const unread = (version: string) => {
     const t = datedAt(index, version);
     return t !== null && (clock !== null || t - now.getTime() > CLOCK_TOLERANCE_MS);
@@ -62,7 +83,12 @@ export function pickAges(index: PackageReleaseIndex, now: Date, clock: HostClock
     const t = datedAt(index, version);
     return t !== null && !unread(version) && (now.getTime() - t) / DAY_MS < HOLD_DAYS;
   };
-  return { young, unread };
+  const holdUnread = (version: string) => {
+    const t = datedAt(index, version);
+    // Past the hold whichever clock is right: said only under a clock known to be off, as the exact check says it (releaseAgeSignal).
+    return t !== null && unread(version) && !(clock !== null && provablyPastHold(t, registriesNow, HOLD_DAYS));
+  };
+  return { young, unread, holdUnread };
 }
 
 /**
@@ -93,25 +119,41 @@ const list = (vs: string[]) => (vs.length <= 1 ? vs.join("") : `${vs.slice(0, -1
  * are listed in `age_unread`, with those passed over for that reason, and `too_new_note` says why
  * and what to do. With the clock known to be off, a release an earlier stage of the same call still
  * called young (the readings came later) is not left called so.
+ *
+ * A pick the registries' own time proves past the hold is settled and is not listed. Where one is
+ * named, the newest safe releases not proven past it (passed over for it) are listed, as those
+ * dated after the clock are, and the note says which picks are past the hold on either clock.
  */
-export function noteUnreadAges(rc: RangeCheck, index: PackageReleaseIndex, now: Date, clock: HostClockSkew | null = hostClockSkew()): void {
-  const { unread } = pickAges(index, now, clock);
+export function noteUnreadAges(
+  rc: RangeCheck,
+  index: PackageReleaseIndex,
+  now: Date,
+  clock: HostClockSkew | null = hostClockSkew(),
+  registriesNow: number | null = registriesNowAtLeast(now.getTime()),
+): void {
+  const { unread, holdUnread } = pickAges(index, now, clock, registriesNow);
   const sorted = (vs: string[]) => [...new Set(vs)].sort((a, b) => compareIn(index.ecosystem, a, b));
   // The alternative outside the range is not offered on an unjudged age, whichever stage named it.
   const outside = rc.newest_safe_outside_range;
   if (outside && unread(outside)) withholdOutside(rc, index, outside, now, clock);
-  const picks = namedPicks(rc).filter(unread);
+  const picks = namedPicks(rc).filter(holdUnread);
   if (clock) {
-    const flagged = sorted([...picks, ...(rc.too_new ?? [])]);
+    const proven = sorted(namedPicks(rc).filter((v) => unread(v) && !holdUnread(v)));
+    const passedOver = proven.length > 0 ? rc.safe_versions.filter(holdUnread) : [];
+    const flagged = sorted([...picks, ...passedOver, ...(rc.too_new ?? [])]);
     if (flagged.length === 0) return;
     const all = sorted([...(rc.age_unread ?? []), ...flagged]);
     const one = all.length === 1;
     delete rc.too_new;
     rc.age_unread = all;
     rc.host_clock = clock.direction;
+    const settled = proven.filter((v) => !all.includes(v));
     rc.too_new_note =
       `${clockSkewWords(clock, now.toISOString())}, so whether ${list(all)} ${one ? "is" : "are"} inside the ${HOLD_DAYS}-day release hold was not checked` +
-      `${clock.direction === "ahead" ? " (a release that looks past the hold on this clock may still be inside it)" : ""}: set the host's clock and ask again before writing ${one ? "it" : "any of them"}`;
+      `${clock.direction === "ahead" ? " (a release that looks past the hold on this clock may still be inside it)" : ""}: set the host's clock and ask again before writing ${one ? "it" : "any of them"}` +
+      (settled.length > 0
+        ? `; ${list(settled)} ${settled.length === 1 ? "is" : "are"} past the hold whichever clock is right (${settled.length === 1 ? "its" : "their"} age was counted from the time the registries' answers carried)`
+        : "");
     return;
   }
   // Dated after this host's clock, and named or among the newest safe releases passed over for it.
@@ -131,8 +173,9 @@ export function noteUnreadAges(rc: RangeCheck, index: PackageReleaseIndex, now: 
 /** Every range check of a pass, before the answers are built (dependency-check.ts checkPass). */
 export function noteUnreadPickAges(items: Resolved[], indexes: Map<string, RegistryLookup<PackageReleaseIndex>>, now: Date): void {
   const clock = hostClockSkew();
+  const registriesNow = registriesNowAtLeast(now.getTime());
   for (const item of items) {
     const lookup = indexes.get(lookupKey(item));
-    if (item.rangeCheck && lookup?.status === "ok") noteUnreadAges(item.rangeCheck, lookup.data, now, clock);
+    if (item.rangeCheck && lookup?.status === "ok") noteUnreadAges(item.rangeCheck, lookup.data, now, clock, registriesNow);
   }
 }

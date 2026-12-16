@@ -411,7 +411,8 @@ export function ownSafeInRange(input: { ecosystem: CheckEcosystem; index: Packag
 function applyHold(out: RangeCheck, safe: string[], young: (v: string) => boolean, ecosystem: CheckEcosystem, from?: string, unread?: (v: string) => boolean): void {
   // A release whose age is not judged (a doubted host clock: dependency-check-clock.ts) is passed
   // over like a young one where a settled release can take its place, but it is never called young:
-  // it is listed in `age_unread` by noteUnreadAges, not in `too_new`.
+  // it is listed in `age_unread` by noteUnreadAges, not in `too_new`. One the registries' own time
+  // proves past the hold is settled (`unread` is pickAges holdUnread here).
   const settled = safe.filter((v) => !young(v) && !unread?.(v));
   const named = new Set<string>();
   const pickOf = (inSettled: string | null | undefined, inSafe: string | null | undefined) => {
@@ -469,6 +470,13 @@ export function checkRange(input: {
    * not named as a pick while a settled release can be.
    */
   ageUnread?: (version: string) => boolean;
+  /**
+   * True for a release whose age is not judged and that nothing shows past the hold either
+   * (pickAges holdUnread): what the picks in range read in place of `ageUnread`, so that one the
+   * registries' own time proves past the hold can be a pick. The release outside the range reads
+   * `ageUnread` (the 18-month bar is an age no lower bound settles).
+   */
+  holdUnread?: (version: string) => boolean;
   /**
    * PyPI (dependency-check-python.ts): a release that does not support every Python the project
    * declares is no safe pick, in range or outside it; `python_note` says which were left out.
@@ -542,7 +550,7 @@ export function checkRange(input: {
     out.python_note = input.python!.note(pythonLeft);
   }
   const hold = holdOf();
-  if (hold) applyHold(out, safe, hold, ecosystem, input.from, input.ageUnread);
+  if (hold) applyHold(out, safe, hold, ecosystem, input.from, input.holdUnread ?? input.ageUnread);
   // The withdrawn releases that would otherwise have been the smallest safe pick (FX-H5).
   const pick = input.from ? out.smallest_safe_upgrade : out.smallest_safe_in_range;
   const withheld = [...excluded.keys()]

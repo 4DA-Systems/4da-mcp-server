@@ -104,7 +104,7 @@ export async function judgeReleaseContents(ctx: PassContext, lookups: Lookups, i
   const settledIn = (item: Resolved) => {
     const lookup = indexes.get(lookupKey(item));
     const ages = lookup?.status === "ok" ? pickAges(lookup.data, now) : null;
-    return (v: string) => ages !== null && !ages.young(v) && !ages.unread(v);
+    return (v: string) => ages !== null && !ages.young(v) && !ages.holdUnread(v);
   };
   const resolveFiltered = () =>
     items.map((item, i) => {
@@ -224,6 +224,8 @@ export function resolveTarget(
     // one whose age cannot be judged on this host's clock is not judged, as `to` alone would not be.
     young: ages.young,
     ageUnread: ages.unread,
+    // A pick in the range may be one the registries' own time proves past the hold; the release outside it may not.
+    holdUnread: ages.holdUnread,
   });
   if (onlyPrereleases) return { ...base, requested: r.raw, rangeCheck, unresolved: noStable() };
   // Pre-publish round 8 (B2): the verdict is about the release the package manager installs for
