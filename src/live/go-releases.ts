@@ -9,6 +9,17 @@
  *   this is read for the versions being judged only (cached; a published
  *   version never changes). A pseudo-version (`v0.0.0-20240102150405-abcdef123456`)
  *   is not in the list; its `.info` both confirms it exists and dates it.
+ * - When a tagged version became available. The `Time` of `.info` is the time of the commit the
+ *   tag names, which its author writes: a tag cut today on a commit of last month is "a month
+ *   old" by it, and a commit can be dated at will. Up to 6.7.2 that was the release's publish
+ *   time, so the 3-day hold did not apply to such a release at all. Of 122 versions of 16
+ *   well-known modules read on 2026-12-19, 29 became available more than 3 days after their
+ *   commit time (github.com/stretchr/testify v1.12.0: 67.7 days; golang.org/x/sys v0.47.0: 7.8).
+ *   The proxy says when it first stored a version: the `Last-Modified` of its `.mod` (and `.zip`),
+ *   which equalled index.golang.org's first-seen time for every version compared and was never
+ *   earlier than the commit time in the 122. A tagged version's publish time is the later of the
+ *   two (storedAt); the commit time is kept beside it (`committedAt`) and said. A pseudo-version
+ *   keeps its commit time: it names a commit, and the proxy stores it when first asked.
  * - The latest version's `go.mod`: its `retract` directives withdraw versions
  *   (`go get` skips them), reported like a yank.
  * - An untagged module: `@latest` gives its newest pseudo-version.
@@ -28,6 +39,7 @@ import { withinCallBudget } from "../call-budget.js";
 import { sanitizeThirdParty } from "../untrusted-text.js";
 import type { LiveCache } from "./cache.js";
 import type { RateLimiter } from "./rate-limiter.js";
+import { readHttpDate } from "./host-clock.js";
 import { fetchWithTimeout } from "./http-utils.js";
 import { namesAnotherPackage } from "./document-name.js";
 import { compareVersions } from "./version-compare.js";
@@ -275,13 +287,19 @@ export class GoReleasesReader implements ReleaseMetadataSource {
       const reads = await Promise.all(want.map(async (version) => ({ version, read: await this.info(module, version, credit) })));
       const failed = reads.find((r) => "failed" in r.read);
       if (failed && "failed" in failed.read) return failed.read.failed;
+      // When the proxy first stored each tagged version read (the head of this file): its publish time when later than its commit.
+      const tagged = reads.filter(({ version, read }) => "info" in read && (!read.info.Version || read.info.Version === version) && read.info.Time && pseudoVersionTime(version) === null).map((r) => r.version);
+      const storedOf = new Map(await Promise.all(tagged.map(async (version) => [version, await this.storedAt(module, version)] as const)));
       for (const { version, read } of reads) {
         if (!("info" in read)) continue;
         const { info } = read;
         // The proxy answers `v20.10.0` with the `v20.10.0+incompatible` release: file it under its own name.
         if (info.Version && info.Version !== version) continue;
         const time = info.Time ?? pseudoVersionTime(version);
-        releases[version] = { ...(releases[version] ?? record(version, null, retractions)), publishedAt: time ?? null };
+        const stored = storedOf.get(version) ?? null;
+        const later = time && stored && Date.parse(stored) > Date.parse(time);
+        const { committedAt: _before, ...known } = releases[version] ?? record(version, null, retractions);
+        releases[version] = { ...known, publishedAt: later ? stored : (time ?? null), ...(later ? { committedAt: time } : {}) };
       }
       return {
         status: "ok",
@@ -324,6 +342,7 @@ export class GoReleasesReader implements ReleaseMetadataSource {
       const res = await this.get(`${GO_PROXY}/${escapeGoPath(module)}/@v/${escapeGoPath(v)}.mod`, undefined, "fixpath-registry");
       if (res.status === 404 || res.status === 410) return { status: "not_found", detail: `the Go proxy has no go.mod for ${v}` };
       if (!res.ok) return { status: "unreachable", detail: `Go module proxy answered HTTP ${res.status}` };
+      this.noteStored(module, v, res);
       const goMod = await res.text();
       // Another module's go.mod says nothing about what this release requires: never kept.
       const other = goModOfAnotherModule(module, goMod);
@@ -394,6 +413,7 @@ export class GoReleasesReader implements ReleaseMetadataSource {
       try {
         const res = await this.get(`${base}/@v/${escapeGoPath(newest)}.mod`, credit);
         if (!res.ok) return { status: "unreachable", detail: `Go module proxy answered HTTP ${res.status} for ${where}`, withdrawalsUnread: where };
+        this.noteStored(module, newest, res);
         const goMod = await res.text();
         // A go.mod that declares another path is how a renamed module looks from its old path: the
         // repository's later tags are still listed here, and their go.mod names the new path
@@ -447,10 +467,40 @@ export class GoReleasesReader implements ReleaseMetadataSource {
    * line for this server's own request limit (queueDeadline). Refused with OwnLimitReached when no
    * token would come in time: the request is then never sent.
    */
-  private async get(url: string, credit?: Credit, bucket: "go" | "fixpath-registry" = "go"): Promise<Response> {
+  private async get(url: string, credit?: Credit, bucket: "go" | "fixpath-registry" = "go", method?: "HEAD"): Promise<Response> {
     if (credit && credit.left > 0) credit.left--;
     else if (!(await this.rateLimiter.acquire(bucket, this.queueDeadline()))) throw new OwnLimitReached(this.rateLimiter.retryAfterSeconds(bucket));
-    return fetchWithTimeout(url, {}, TIMEOUT_MS);
+    return fetchWithTimeout(url, method ? { method } : {}, TIMEOUT_MS);
+  }
+
+  /** Keep when the proxy stored `version`: the `Last-Modified` of an answer for its go.mod. One that carries none is asked again within the hour. */
+  private noteStored(module: string, version: string, res: Response): void {
+    const at = typeof res.headers?.get === "function" ? readHttpDate(res.headers.get("last-modified")) : null;
+    this.cache.set(storedKey(module, version), { storedAt: at === null ? null : new Date(at).toISOString() }, "go", at === null ? LIST_TTL : INFO_TTL);
+  }
+
+  /**
+   * When the proxy first stored tagged `version` (ISO), or null when it did not say or could not be
+   * asked: the commit time then stands, as before. The go.mod read that says it is the one
+   * getRequirements makes, so a release that is judged costs no request more; where that go.mod
+   * was read by a server that kept no `Last-Modified`, its headers alone are asked for.
+   */
+  private async storedAt(module: string, version: string): Promise<string | null> {
+    const key = storedKey(module, version);
+    const hit = this.cache.get<{ storedAt: string | null }>(key);
+    if (hit) return hit.storedAt;
+    if (this.cache.get(requiresKey(module, version))) {
+      try {
+        const res = await this.get(`${GO_PROXY}/${escapeGoPath(module)}/@v/${escapeGoPath(version)}.mod`, undefined, "fixpath-registry", "HEAD");
+        void res.body?.cancel().catch(() => undefined);
+        if (res.ok) this.noteStored(module, version, res);
+      } catch {
+        // Not read: the commit time stands.
+      }
+    } else {
+      await this.getRequirements(module, version);
+    }
+    return this.cache.get<{ storedAt: string | null }>(key)?.storedAt ?? null;
   }
 }
 
@@ -462,6 +512,7 @@ interface Credit {
 const listKey = (module: string) => `go-releases:${module}`;
 const infoKey = (module: string, version: string) => `go-info:${module}@${version}`;
 const requiresKey = (module: string, version: string) => `go-mod-requires:v1:${module}@${version}`;
+const storedKey = (module: string, version: string) => `go-mod-stored:v1:${module}@${version}`;
 
 /** A failed proxy read as a lookup: this server's own limit named as such, anything else as the proxy's failure. */
 function failure(err: unknown, what?: string): Unreachable {

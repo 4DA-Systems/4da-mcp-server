@@ -533,8 +533,10 @@ export function releaseAgeSignal(item: CheckItem, to: ReleaseRecord, advisories:
     };
   }
   const days = Math.max(0, now.getTime() - Date.parse(to.publishedAt)) / DAY_MS;
-  const value = { days: Math.round(days * 10) / 10, published_at: to.publishedAt };
-  const ageText = `${item.to} was published ${value.days} day${value.days === 1 ? "" : "s"} ago (${to.publishedAt})`;
+  // Go: a version the proxy first stored after its commit time is dated from when it was stored, and both are said (go-releases.ts).
+  const value = { days: Math.round(days * 10) / 10, published_at: to.publishedAt, ...(to.committedAt ? { committed_at: to.committedAt } : {}) };
+  const when = to.committedAt ? `${to.publishedAt}, when the Go proxy first stored it; its commit is dated ${to.committedAt}` : to.publishedAt;
+  const ageText = `${item.to} was published ${value.days} day${value.days === 1 ? "" : "s"} ago (${when})`;
   if (days >= WAIT_DAYS) {
     return { id: "release_age", value, evidence: `${ageText}.`, effect: "proceed" };
   }
