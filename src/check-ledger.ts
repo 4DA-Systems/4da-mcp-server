@@ -48,7 +48,7 @@ const MAX_FIELD = 300;
  * published number in package.json, so the line says at least VERDICT_RULES_VERSION, the release
  * this code is (release.mjs bumps package.json past it from then on).
  */
-export const VERDICT_RULES_VERSION = "6.7.2";
+export const VERDICT_RULES_VERSION = "6.7.3";
 const PACKAGE_VERSION: string = (() => {
   try {
     const here = path.dirname(fileURLToPath(import.meta.url));
