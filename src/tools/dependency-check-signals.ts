@@ -20,7 +20,7 @@ import { compareIn, isPrereleaseIn, versionParts } from "./dependency-check-vers
 import { deprecationAvoids } from "../live/withdrawn-releases.js";
 import { andList, clearsText, heldSeverity, heldText, type HeldCheck, type HeldDependency } from "../live/held-dependencies.js";
 import { quoteThirdParty } from "../untrusted-text.js";
-import { CLOCK_TOLERANCE_MS, clockSkewWords, clockSpanWords, provablyPastHold, type HostClockSkew } from "../live/host-clock.js";
+import { CLOCK_TOLERANCE_MS, clockOffByDays, clockRemedyWords, clockSkewWords, clockSpanWords, provablyPastHold, type HostClockSkew } from "../live/host-clock.js";
 
 export type Verdict = "proceed" | "wait" | "review" | "avoid" | "unknown";
 export type SignalEffect = Verdict | "info";
@@ -490,7 +490,7 @@ export function releaseAgeSignal(item: CheckItem, to: ReleaseRecord, advisories:
     const skew = clockSkewWords(clock, now.toISOString());
     return {
       id: "release_age",
-      value: { days_at_least: atLeast, published_at: to.publishedAt, host_clock: clock.direction, host_clock_off_by_days: Math.round((clock.ms / DAY_MS) * 10) / 10 },
+      value: { days_at_least: atLeast, published_at: to.publishedAt, host_clock: clock.direction, ...clockOffByDays(clock) },
       effect: "proceed",
       evidence:
         `${skew[0].toUpperCase()}${skew.slice(1)}, so the age of ${item.to} (published ${to.publishedAt}) was counted from that time instead: ` +
@@ -507,6 +507,18 @@ export function releaseAgeSignal(item: CheckItem, to: ReleaseRecord, advisories:
         `The registry gives ${item.to}'s publish time as ${to.publishedAt}, about ${clockSpanWords(afterNow)} after this host's clock (${now.toISOString()}): ` +
         `the host clock is behind the registry's by at least that (or the registry's date is wrong), so the age of ${item.to} cannot be judged ` +
         `and nothing shows it is past the ${WAIT_DAYS}-day hold. Set the host's clock and ask again.`,
+    };
+  }
+  if (clock?.direction === "unverified") {
+    // No answer of the registries is held to check the clock against, and none came when asked
+    // (live/clock-check.ts): the age is not judged from it, as under a clock known to be off.
+    const words = clockSkewWords(clock, now.toISOString());
+    return {
+      id: "release_age",
+      value: { published_at: to.publishedAt, host_clock: clock.direction },
+      effect: "unknown",
+      evidence:
+        `${words[0].toUpperCase()}${words.slice(1)}, so the age of ${item.to} (published ${to.publishedAt}) was not judged: on a clock that is ahead, a release that looks past the ${WAIT_DAYS}-day hold may still be inside it. ${clockRemedyWords(clock)}.`,
     };
   }
   if (clock) {

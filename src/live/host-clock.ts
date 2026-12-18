@@ -67,6 +67,16 @@
  * for this beside the last 8 of any host: a call ends with many answers of one host (a package's
  * advisory records from OSV.dev, the first-publish dates of new dependencies from the registry),
  * and with only the last 8 the other host's answer was gone when the call's answers were written.
+ *
+ * No reading at all (2026-12-19). "No reading says the clock is off" is not "the clock is right":
+ * a server process that answers wholly from the local cache has made no request, so it holds no
+ * reading, and up to 6.7.2 it then judged every age from the host's clock. On a host 10 days ahead
+ * the first process answered unknown for releases 1 to 2 days old, and a second process started a
+ * moment later on the same cache answered proceed for the same releases ("published 11 days ago"),
+ * which the guard hook then let install. The server now asks for the time when it holds no reading
+ * (live/clock-check.ts: one request with no package name to a registry of the call and to OSV.dev),
+ * and when none of them answers, the clock is `unverified`: a state of its own here, judged as a
+ * clock that is off is (no age from it, nothing proven), and said as what it is.
  */
 
 import { performance } from "node:perf_hooks";
@@ -98,6 +108,14 @@ const readings: Reading[] = [];
  * among the last KEPT, and the time two hosts prove (registriesNowAtLeast) needs the other's too.
  */
 const firmestOf = new Map<string, Reading>();
+/**
+ * Set when the registries were asked for the time and none answered (live/clock-check.ts), with the
+ * hosts asked; forgotten at the next reading. While it stands and no reading does, the clock is
+ * `unverified` (hostClockSkew).
+ */
+let unverified: { hosts: string[] } | null = null;
+/** "a", "a and b", "a, b and c". */
+const hostList = (hosts: string[]) => (hosts.length <= 1 ? hosts.join("") : `${hosts.slice(0, -1).join(", ")} and ${hosts[hosts.length - 1]}`);
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const DAY_NAME = "(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)";
@@ -128,6 +146,7 @@ export function noteServerClock(host: string, headers: { get(name: string): stri
   if (date === null) return;
   const age = /^\d{1,9}$/.exec((headers.get("age") ?? "").trim());
   readings.push({ low: wall - (date + (age ? Number(age[0]) * 1000 : 0)), high: wall - date, wall, mono, host });
+  unverified = null;
   const reading = readings[readings.length - 1];
   const kept = firmestOf.get(host);
   // Replaced by a firmer one, and by any one once the clock was set since it was taken.
@@ -136,13 +155,20 @@ export function noteServerClock(host: string, headers: { get(name: string): stri
 }
 
 export interface HostClockSkew {
-  /** The host's clock against the registries'. */
-  direction: "ahead" | "behind";
-  /** By at least this much. */
+  /**
+   * The host's clock against the registries'. `unverified`: no answer of theirs is held to check it
+   * against, and none came when they were asked (noteClockUnverified): no age is judged from such a
+   * clock either.
+   */
+  direction: "ahead" | "behind" | "unverified";
+  /** By at least this much (0 when unverified: nothing was measured). */
   ms: number;
-  /** The host whose answer was read last. */
+  /** The host whose answer was read last; when unverified, the hosts that were asked. */
   host: string;
 }
+
+/** What an answer's `host_clock` field carries (HostClockSkew.direction). */
+export type HostClockState = HostClockSkew["direction"];
 
 /** The readings taken since the host's clock was last set. */
 function validReadings(wall: number, mono: number): Reading[] {
@@ -152,7 +178,8 @@ function validReadings(wall: number, mono: number): Reading[] {
 /** How far this host's clock is from the registries', when their recent answers agree that it is more than the tolerance; else null. */
 export function hostClockSkew(wall = Date.now(), mono = performance.now()): HostClockSkew | null {
   const valid = validReadings(wall, mono);
-  if (valid.length === 0) return null;
+  // No reading: nothing is said of the clock, unless the registries were asked for the time and none answered.
+  if (valid.length === 0) return unverified ? { direction: "unverified", ms: 0, host: hostList(unverified.hosts) } : null;
   const host = valid[valid.length - 1].host;
   // At most this far ahead (firm), and at least this far by the reading that bounds it best.
   const atMost = valid.reduce((least, r) => Math.min(least, r.high), Number.POSITIVE_INFINITY);
@@ -161,6 +188,25 @@ export function hostClockSkew(wall = Date.now(), mono = performance.now()): Host
   const behind = valid.reduce((least, r) => Math.min(least, -r.high), Number.POSITIVE_INFINITY);
   if (behind > CLOCK_TOLERANCE_MS) return { direction: "behind", ms: behind, host };
   return null;
+}
+
+/** The hosts whose answers are held as readings taken since the host's clock was last set. */
+export function clockReadingHosts(wall = Date.now(), mono = performance.now()): Set<string> {
+  return new Set(validReadings(wall, mono).map((r) => r.host));
+}
+
+/** Whether `host`'s `Date` is listened to (CLOCK_HOSTS). */
+export function isClockHost(host: string): boolean {
+  return CLOCK_HOSTS.has(host);
+}
+
+/**
+ * The registries were asked for the time and none of `hosts` answered (live/clock-check.ts). Kept
+ * only while no reading is held: with one, the clock is what the reading says.
+ */
+export function noteClockUnverified(hosts: string[], wall = Date.now(), mono = performance.now()): void {
+  // Calls of one answer run side by side and each asks its own registry: every host that was asked is named.
+  if (validReadings(wall, mono).length === 0) unverified = { hosts: [...new Set([...(unverified?.hosts ?? []), ...hosts])] };
 }
 
 /**
@@ -201,11 +247,30 @@ export function clockSpanWords(ms: number): string {
 
 /** "this host's clock (2026-12-24T00:00:00.000Z) is about 10 days ahead of the time the registries' own answers carried (their Date header; api.osv.dev last)": a skew, as a clause of an answer. `now` is the host's time as the answer writes it. */
 export function clockSkewWords(clock: HostClockSkew, now: string): string {
+  if (clock.direction === "unverified") {
+    return `this host's clock (${now}) could not be checked against the registries' time: this server holds no answer of theirs to read it from (what it used came from its local cache), and ${clock.host} did not answer when asked for it`;
+  }
   return `this host's clock (${now}) is about ${clockSpanWords(clock.ms)} ${clock.direction === "ahead" ? "ahead of" : "behind"} the time the registries' own answers carried (their Date header; ${clock.host} last)`;
+}
+
+/** "Set the host's clock and ask again", or for a clock that could not be checked, "Ask again when the registries can be reached": what to do about `clock`, as an answer says it. */
+export function clockRemedyWords(clock: HostClockSkew | null | undefined): string {
+  return clock?.direction === "unverified" ? "Ask again when the registries can be reached" : "Set the host's clock and ask again";
+}
+
+/** The same, inside a sentence. */
+export function clockRemedyClause(clock: HostClockSkew | null | undefined): string {
+  return clock?.direction === "unverified" ? "ask again when the registries can be reached" : "set the host's clock and ask again";
+}
+
+/** `host_clock_off_by_days` for `clock`: how far off, in days to one decimal; absent for a clock that could not be checked (nothing was measured). */
+export function clockOffByDays(clock: HostClockSkew): { host_clock_off_by_days?: number } {
+  return clock.direction === "unverified" ? {} : { host_clock_off_by_days: Math.round((clock.ms / 86_400_000) * 10) / 10 };
 }
 
 /** Forget every reading (tests). */
 export function clearHostClock(): void {
   readings.length = 0;
   firmestOf.clear();
+  unverified = null;
 }

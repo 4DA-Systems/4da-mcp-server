@@ -21,7 +21,7 @@
  * clock is off (live/host-clock.ts), no age is stated or judged, and the answer is `review`.
  */
 
-import { clockSkewWords, type HostClockSkew } from "../live/host-clock.js";
+import { clockRemedyWords, clockSkewWords, type HostClockSkew } from "../live/host-clock.js";
 import type { PackageReleaseIndex } from "../live/release-metadata.js";
 import { closestPopularPypi, normalizePypiName } from "./briefing-names.js";
 import { editDistance } from "./dependency-check-malicious.js";
@@ -81,7 +81,7 @@ export function pypiNameCheckSignal(input: {
     };
   }
   // Whether it is under 30 days old was not judged, so it is not called brand new: said, with what to do.
-  const unjudged = doubted ? ` Its age was not judged: ${clockSkewWords(doubted, input.now.toISOString())}. Set the host's clock and ask again.` : "";
+  const unjudged = doubted ? ` Its age was not judged: ${clockSkewWords(doubted, input.now.toISOString())}. ${clockRemedyWords(doubted)}.` : "";
   return {
     id: "name_check",
     value,

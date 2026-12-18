@@ -55,6 +55,7 @@ import { runDoctor } from "./doctor.js";
 import { exclusionNotes, scanProjectTree, treeResolutionGroups, type TreeDiscovery } from "./project-tree.js";
 import { LiveIntelligence } from "./live/index.js";
 import { setLiveIntelligence } from "./live-singleton.js";
+import { enableRegistryClockCheck } from "./live/clock-check.js";
 import { SERVER_INSTRUCTIONS } from "./server-instructions.js";
 import { validateToolArgs } from "./tool-args.js";
 
@@ -579,6 +580,10 @@ async function main() {
     process.exit(2);
   }
   const command = parsed.command;
+
+  // A server that holds no reading of the registries' time asks for one before it judges a release's age
+  // (live/clock-check.ts). Turned on here, for the server: a caller that builds the live layer itself is left as it was.
+  enableRegistryClockCheck();
 
   // Say it before anything else: a stale dist answers with code the repo has
   // already replaced (the 2026-08-30 server was two days behind its src and

@@ -30,7 +30,8 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { CLOCK_TOLERANCE_MS, clockSkewWords, clockSpanWords, hostClockSkew, type HostClockSkew } from "./host-clock.js";
+import { ensureRegistryClock } from "./clock-check.js";
+import { CLOCK_TOLERANCE_MS, clockOffByDays, clockRemedyWords, clockSkewWords, clockSpanWords, hostClockSkew, type HostClockSkew } from "./host-clock.js";
 import { nameMatchesAny, pnpmYamlList } from "./js-manifests.js";
 import { compareVersions } from "./version-compare.js";
 import { isPreRelease } from "./semver-utils.js";
@@ -77,7 +78,7 @@ export interface ReleaseAgeHold {
    * registries' own answers say the clock is off (host-clock.ts), or a release that serves the
    * command is dated after it. A rolling gate is an age, and no age is judged from such a clock.
    */
-  host_clock?: "ahead" | "behind";
+  host_clock?: "ahead" | "behind" | "unverified";
   /** By at least this many days (one decimal). */
   host_clock_off_by_days?: number;
 }
@@ -502,7 +503,7 @@ export function releaseAgeHold(gate: ReleaseAgeGate, wanted: Wanted, form: Form,
       const what = form === "write" ? `an install of it fails` : form === "refresh" ? `the command leaves ${wanted.name} where it was` : `the command is refused`;
       const text =
         `${sets}, and ${wanted.name} ${dated.v} was published ${utcWords(new Date(dated.t).toISOString())}, ${why}: whether ${wanted.name} ${wanted.version} is younger than the gate is NOT CHECKED ` +
-        `(${gate.tool} reads this host's clock too, and what it does under a wrong clock was not measured). Set the host's clock and ask again; if ${what} meanwhile, the gate held it back, and to take it now, ${exception}.`;
+        `(${gate.tool} reads this host's clock too, and what it does under a wrong clock was not measured). ${clockRemedyWords(clock)}; if ${what} meanwhile, the gate held it back, and to take it now, ${exception}.`;
       const offBy = clock ? clock.ms : dated.t - now;
       return {
         held: null,
@@ -514,7 +515,7 @@ export function releaseAgeHold(gate: ReleaseAgeGate, wanted: Wanted, form: Form,
         exception,
         text,
         host_clock: clock ? clock.direction : "behind",
-        host_clock_off_by_days: Math.round((offBy / 86_400_000) * 10) / 10,
+        ...(clock ? clockOffByDays(clock) : { host_clock_off_by_days: Math.round((offBy / 86_400_000) * 10) / 10 }),
       };
     }
   }
@@ -631,6 +632,9 @@ export async function withReleaseAgeHolds(steps: HoldStep[], root: string | null
   for (const s of steps) for (const p of packagesToTime(root, stepCommands(s).flatMap((c) => parts(c.command).map((run) => ({ dir: c.dir, run }))), ownTargets(s))) wanted.set(`${p.ecosystem}\0${p.name}`, p);
   if (wanted.size === 0) return () => undefined;
   const times = read ? await readReleaseTimes([...wanted.values()], read, deadline) : new Map<string, ReleaseTimes>();
+  // The gates are judged against this host's clock: a server that holds no reading of the registries'
+  // time (every publish time came from its cache) asks for one first (clock-check.ts).
+  if (read) await ensureRegistryClock([...wanted.values()].map((p) => p.ecosystem), deadline - Date.now());
   const timesOf: TimesOf = (ecosystem, name) => times.get(`${ecosystem}\0${name}`);
   for (const s of steps) {
     for (const c of stepCommands(s)) {

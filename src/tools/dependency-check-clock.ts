@@ -35,7 +35,7 @@
  * reads `unread`: a lower bound on an age says nothing of how far back it is.
  */
 
-import { CLOCK_TOLERANCE_MS, clockSkewWords, clockSpanWords, hostClockSkew, provablyPastHold, registriesNowAtLeast, type HostClockSkew } from "../live/host-clock.js";
+import { CLOCK_TOLERANCE_MS, clockRemedyClause, clockRemedyWords, clockSkewWords, clockSpanWords, hostClockSkew, provablyPastHold, registriesNowAtLeast, type HostClockSkew } from "../live/host-clock.js";
 import type { PackageReleaseIndex, RegistryLookup } from "../live/release-metadata.js";
 import { namedPicks } from "./dependency-check-godates.js";
 import { lookupKey, type Resolved } from "./dependency-check-items.js";
@@ -107,7 +107,7 @@ export function withholdOutside(rc: RangeCheck, index: PackageReleaseIndex, vers
     version,
     note:
       `${version}, a release outside it that ${index.name}'s own advisories leave clear, is not offered as the alternative: ${why}, ` +
-      `so its age was not judged (neither the ${HOLD_DAYS}-day release hold nor how far back it is). Set the host's clock and ask again`,
+      `so its age was not judged (neither the ${HOLD_DAYS}-day release hold nor how far back it is). ${clockRemedyWords(clock)}`,
   };
   rc.host_clock ??= clock ? clock.direction : "behind";
 }
@@ -150,7 +150,7 @@ export function noteUnreadAges(
     const settled = proven.filter((v) => !all.includes(v));
     rc.too_new_note =
       `${clockSkewWords(clock, now.toISOString())}, so whether ${list(all)} ${one ? "is" : "are"} inside the ${HOLD_DAYS}-day release hold was not checked` +
-      `${clock.direction === "ahead" ? " (a release that looks past the hold on this clock may still be inside it)" : ""}: set the host's clock and ask again before writing ${one ? "it" : "any of them"}` +
+      `${clock.direction === "behind" ? "" : " (a release that looks past the hold on this clock may still be inside it)"}: ${clockRemedyClause(clock)} before writing ${one ? "it" : "any of them"}` +
       (settled.length > 0
         ? `; ${list(settled)} ${settled.length === 1 ? "is" : "are"} past the hold whichever clock is right (${settled.length === 1 ? "its" : "their"} age was counted from the time the registries' answers carried)`
         : "");

@@ -204,9 +204,13 @@ export function releaseAgeSentence(holds: PlanHolds): string | null {
   if (clock.length > 0) {
     const one = clock.length === 1;
     const ways = [...new Set(clock.map(([, h]) => h.host_clock))];
+    // A clock no registry answer could check (live/clock-check.ts) is said as that, never as a clock that is off.
+    const unverified = ways.length === 1 && ways[0] === "unverified";
     const off = ways.length === 1 ? `${ways[0] === "ahead" ? "ahead of" : "behind"} the registries'` : "off against the registries'";
     parts.push(
-      `${clock.length} run_order step${one ? "" : "s"} (${andList(clock.map(([n]) => String(n)))}) run${one ? "s" : ""} under this project's release-age gate, and this host's clock is ${off} (release_age on the step says by how much and how it is known), so no release's age was judged: whether the gate holds ${one ? "it" : "them"} back is NOT CHECKED. Set the host's clock and call again`,
+      unverified
+        ? `${clock.length} run_order step${one ? "" : "s"} (${andList(clock.map(([n]) => String(n)))}) run${one ? "s" : ""} under this project's release-age gate, and this host's clock could not be checked against the registries' time (release_age on the step says why), so no release's age was judged: whether the gate holds ${one ? "it" : "them"} back is NOT CHECKED. Call again when the registries can be reached`
+        : `${clock.length} run_order step${one ? "" : "s"} (${andList(clock.map(([n]) => String(n)))}) run${one ? "s" : ""} under this project's release-age gate, and this host's clock is ${off} (release_age on the step says by how much and how it is known), so no release's age was judged: whether the gate holds ${one ? "it" : "them"} back is NOT CHECKED. Set the host's clock and call again`,
     );
   }
   return parts.length > 0 ? parts.join(". ") : null;

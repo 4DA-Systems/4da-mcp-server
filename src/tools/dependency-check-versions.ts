@@ -250,7 +250,7 @@ export interface RangeCheck {
    */
   age_unread?: string[];
   /** Set when `age_unread` is about this host's clock: which way it is off. */
-  host_clock?: "ahead" | "behind";
+  host_clock?: "ahead" | "behind" | "unverified";
   /**
    * Releases in range that no advisory affects but the registry withdrew (yanked; npm
    * deprecated with a later clean release on its line), below the smallest safe pick (all of
