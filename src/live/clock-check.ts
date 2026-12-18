@@ -23,9 +23,10 @@
  * Also asked: when the clock reads off and only one host's answer is held, the second host, since
  * the time two hosts prove (registriesNowAtLeast) is what still lets a release years old answer.
  *
- * What it costs: two requests in the life of a process that starts on a warm cache, and again
- * after the host's clock is set or the machine wakes (the old readings are dropped then). A
- * process whose lookups went to the network has its readings from them and asks nothing.
+ * What it costs: two requests when a call is answered from the cache and the last answer read is
+ * more than a quarter of an hour old (a reading stands that long: host-clock.ts READING_STANDS_MS),
+ * or the host's clock was set or the machine woke since (the old readings are dropped then). A
+ * call whose lookups went to the network has its readings from them and asks nothing.
  *
  * It is the server that turns this on (main.ts). A caller that builds the live layer itself (the
  * test suite, with registry stand-ins that carry no `Date`) is left as it was: no reading, no claim.
@@ -35,7 +36,7 @@ import { performance } from "node:perf_hooks";
 
 import { isOfflineMode } from "../env-flags.js";
 import { CRATES_USER_AGENT } from "./crates-versions.js";
-import { clockReadingHosts, hostClockSkew, noteClockUnverified } from "./host-clock.js";
+import { clockReadingHosts, clockReadingSources, clockSourceOf, hostClockSkew, noteClockUnverified } from "./host-clock.js";
 import { fetchWithTimeout } from "./http-utils.js";
 
 /** The registry host whose time is asked for, by ecosystem. */
@@ -119,10 +120,11 @@ function ask(host: string, timeoutMs: number, mono: number): Promise<void> {
  */
 export async function ensureRegistryClock(ecosystems: Iterable<string>, budgetMs: number = CLOCK_CHECK_TIMEOUT_MS, mono: number = performance.now()): Promise<void> {
   if (!enabled || isOfflineMode()) return;
-  const held = clockReadingHosts();
-  // One reading that finds the clock right is enough; a clock that reads off needs two hosts to prove any time.
+  // The sources of the time held: two names of one operator are one (host-clock.ts clockSourceOf).
+  const held = clockReadingSources();
+  // One reading that finds the clock right is enough; a clock that reads off needs two sources to prove any time.
   if (held.size >= 2 || (held.size === 1 && hostClockSkew() === null)) return;
-  const wanted = [...new Set([...[...ecosystems].map((e) => REGISTRY_HOST[e]).filter((h): h is string => h !== undefined), OSV_HOST])].filter((h) => !held.has(h));
+  const wanted = [...new Set([...[...ecosystems].map((e) => REGISTRY_HOST[e]).filter((h): h is string => h !== undefined), OSV_HOST])].filter((h) => !held.has(clockSourceOf(h)));
   // The registries of the call first, OSV.dev always among them.
   const hosts = [...wanted.filter((h) => h !== OSV_HOST).slice(0, MAX_HOSTS - 1), ...(wanted.includes(OSV_HOST) ? [OSV_HOST] : [])];
   const timeoutMs = Math.max(250, Math.min(CLOCK_CHECK_TIMEOUT_MS, Number.isFinite(budgetMs) ? budgetMs : CLOCK_CHECK_TIMEOUT_MS));

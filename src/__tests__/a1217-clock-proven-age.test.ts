@@ -208,7 +208,7 @@ describe("release_age, the signal: a release the registries' own time proves pas
     expect(s.effect).toBe("proceed");
     expect(s.evidence).toBe(
       `This host's clock (2026-12-17T00:00:00.000Z) is about 10 days ahead of the time the registries' own answers carried (their Date header; api.osv.dev last), ` +
-        `so the age of 3.1.0 (published ${at(-400.05)}) was counted from that time instead: at least 390 days, past the 3-day hold whichever clock is right.`,
+        `so the age of 3.1.0 (published ${at(-400.05)}) was counted from the time two of their answers prove has passed instead: at least 390 days, past the 3-day hold whichever clock is right.`,
     );
     // The lower bound, the clock, and no age counted from the host's clock.
     expect(s.value).toEqual({ days_at_least: 390, published_at: at(-400.05), host_clock: "ahead", host_clock_off_by_days: 10 });
@@ -219,7 +219,7 @@ describe("release_age, the signal: a release the registries' own time proves pas
     expect(s.effect).toBe("proceed");
     expect(s.evidence).toBe(
       `This host's clock (2026-12-17T00:00:00.000Z) is about 5 hours behind the time the registries' own answers carried (their Date header; registry.npmjs.org last), ` +
-        `so the age of 3.1.0 (published ${at(-400)}) was counted from that time instead: at least 400.2 days, past the 3-day hold whichever clock is right.`,
+        `so the age of 3.1.0 (published ${at(-400)}) was counted from the time two of their answers prove has passed instead: at least 400.2 days, past the 3-day hold whichever clock is right.`,
     );
     expect(s.value).toEqual({ days_at_least: 400.2, published_at: at(-400), host_clock: "behind", host_clock_off_by_days: 0.2 });
   });
@@ -281,7 +281,7 @@ describe("release_age, the signal: a release the registries' own time proves pas
     expect(old.effect).toBe("proceed");
     expect(old.evidence).toBe(
       `This host's clock (2026-12-17T00:00:00.000Z) is about 30 days behind the time the registries' own answers carried (their Date header; api.osv.dev last), ` +
-        `so the age of 3.1.0 (published ${at(19.95)}) was counted from that time instead: at least 10 days, past the 3-day hold whichever clock is right.`,
+        `so the age of 3.1.0 (published ${at(19.95)}) was counted from the time two of their answers prove has passed instead: at least 10 days, past the 3-day hold whichever clock is right.`,
     );
     expect(old.value).toEqual({ days_at_least: 10, published_at: at(19.95), host_clock: "behind", host_clock_off_by_days: 30 });
     const young = releaseAgeSignal(item, release(at(29)), noAdvisories, NOW, undefined, BEHIND_30, registriesNow);
@@ -331,7 +331,7 @@ describe("dependency_check on a host whose clock two registries' answers say is 
     expect(age.effect).toBe("proceed");
     expect(age.value).toEqual({ days_at_least: 400.2, published_at: new Date(hostNow.getTime() - 400 * DAY).toISOString(), host_clock: "behind", host_clock_off_by_days: 0.2 });
     expect(age.evidence).toMatch(
-      /^This host's clock \(\S+\) is about 5 hours behind the time the registries' own answers carried \(their Date header; api\.osv\.dev last\), so the age of 3\.1\.0 \(published \S+\) was counted from that time instead: at least 400\.2 days, past the 3-day hold whichever clock is right\.$/,
+      /^This host's clock \(\S+\) is about 5 hours behind the time the registries' own answers carried \(their Date header; api\.osv\.dev last\), so the age of 3\.1\.0 \(published \S+\) was counted from the time two of their answers prove has passed instead: at least 400\.2 days, past the 3-day hold whichever clock is right\.$/,
     );
     expect(r.reason).toBe(`No advisory, age, trust, script or new-dependency concern found. | release_age: ${age.evidence}`);
     // No age counted from the host's clock is anywhere in the answer.
@@ -362,7 +362,7 @@ describe("dependency_check on a host whose clock two registries' answers say is 
     expect(r.verdict).toBe("proceed");
     expect(age.value).toMatchObject({ days_at_least: 390, host_clock: "ahead", host_clock_off_by_days: 10 });
     expect(age.evidence).toContain("is about 10 days ahead of the time the registries' own answers carried");
-    expect(age.evidence).toContain("was counted from that time instead: at least 390 days, past the 3-day hold whichever clock is right.");
+    expect(age.evidence).toContain("was counted from the time two of their answers prove has passed instead: at least 390 days, past the 3-day hold whichever clock is right.");
     expect(r.reason).toContain("release_age: This host's clock (");
     expect(JSON.stringify(out)).not.toMatch(/days ago|"days":/);
   });

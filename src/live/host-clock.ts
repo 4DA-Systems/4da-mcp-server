@@ -77,6 +77,22 @@
  * (live/clock-check.ts: one request with no package name to a registry of the call and to OSV.dev),
  * and when none of them answers, the clock is `unverified`: a state of its own here, judged as a
  * clock that is off is (no age from it, nothing proven), and said as what it is.
+ *
+ * What a reading stands for (independent review, 2026-12-19). Three things let the proven moment
+ * run ahead of the true time, each with a release inside the hold answering proceed:
+ * - The host's clock set back while a call ran. The moment was "the call's `now` minus the offset",
+ *   with `now` read before the step and the offset after it: 10 days late for a 10-day step. It is
+ *   counted from the earlier of that `now` and the clock as it reads when asked
+ *   (registriesNowAtLeast), and dependency_check runs a pass again when the clock was set under
+ *   it (clockSetSince).
+ * - A reading kept without end. A clock set is seen as the wall and monotonic clocks moving apart,
+ *   and on Linux a correction that is slewed (chrony, after its first updates) moves both together:
+ *   a reading taken 5 hours behind still stood 36 hours later, with the host slewed to 2 hours
+ *   behind, and the moment was 3 hours late. Two hosts' stray `Date`s hours apart combined the same
+ *   way. A reading now stands for READING_STANDS_MS and no longer; with none left, the time is
+ *   asked for again (clock-check.ts).
+ * - Two names of one operator read as two clocks: crates.io and index.crates.io answer every crates
+ *   check, registry.npmjs.org and api.npmjs.org many npm ones. They count as one (clockSourceOf).
  */
 
 import { performance } from "node:perf_hooks";
@@ -89,6 +105,33 @@ const CLOCK_HOSTS = new Set(["registry.npmjs.org", "api.npmjs.org", "pypi.org", 
 const KEPT = 8;
 /** The wall and monotonic clocks may drift apart this much between a reading and its use; more is a clock that was set. */
 const STEP_MS = 60_000;
+/**
+ * A reading stands this long by the monotonic clock. A clock that is set shows as the two clocks
+ * moving apart (STEP_MS); one that is slewed does not where the monotonic clock is slewed with it
+ * (Linux), so a reading is not believed for longer than a slew can move the clock by much: at
+ * chrony's fastest (1 second in 12) a quarter of an hour is 75 seconds.
+ */
+export const READING_STANDS_MS = 15 * 60_000;
+/**
+ * Host names one operator answers from share a clock, and count as one source of the time: two of
+ * them agreeing proves no more than one. (proxy.golang.org and api.osv.dev are two services.)
+ */
+const SAME_SOURCE: Readonly<Record<string, string>> = { "api.npmjs.org": "registry.npmjs.org", "index.crates.io": "crates.io" };
+
+/** The source of the time `host` stands for: itself, or the first name of its operator. */
+export function clockSourceOf(host: string): string {
+  return SAME_SOURCE[host] ?? host;
+}
+
+/** Whether a reading taken at (`wall`, `mono`) still stands at (`nowWall`, `nowMono`): the clock was not set since, and it is not too old. */
+function stands(r: { wall: number; mono: number }, nowWall: number, nowMono: number): boolean {
+  return Math.abs(nowWall - r.wall - (nowMono - r.mono)) <= STEP_MS && nowMono - r.mono <= READING_STANDS_MS;
+}
+
+/** Whether the host's clock was set since it read `wall` while the monotonic clock read `mono` (a pass judged across such a step counted its ages from a time that is no longer the host's). */
+export function clockSetSince(wall: number, mono: number, nowWall = Date.now(), nowMono = performance.now()): boolean {
+  return Math.abs(nowWall - wall - (nowMono - mono)) > STEP_MS;
+}
 
 interface Reading {
   /** Host minus server, at least (the server's time taken as `Date + Age`). */
@@ -149,8 +192,8 @@ export function noteServerClock(host: string, headers: { get(name: string): stri
   unverified = null;
   const reading = readings[readings.length - 1];
   const kept = firmestOf.get(host);
-  // Replaced by a firmer one, and by any one once the clock was set since it was taken.
-  if (!kept || reading.high < kept.high || Math.abs(wall - kept.wall - (mono - kept.mono)) > STEP_MS) firmestOf.set(host, reading);
+  // Replaced by a firmer one, and by any one once the kept one no longer stands (the clock was set since, or it is too old).
+  if (!kept || reading.high < kept.high || !stands(kept, wall, mono)) firmestOf.set(host, reading);
   if (readings.length > KEPT) readings.shift();
 }
 
@@ -170,9 +213,9 @@ export interface HostClockSkew {
 /** What an answer's `host_clock` field carries (HostClockSkew.direction). */
 export type HostClockState = HostClockSkew["direction"];
 
-/** The readings taken since the host's clock was last set. */
+/** The readings that stand: taken since the host's clock was last set, and within READING_STANDS_MS. */
 function validReadings(wall: number, mono: number): Reading[] {
-  return readings.filter((r) => Math.abs(wall - r.wall - (mono - r.mono)) <= STEP_MS);
+  return readings.filter((r) => stands(r, wall, mono));
 }
 
 /** How far this host's clock is from the registries', when their recent answers agree that it is more than the tolerance; else null. */
@@ -190,9 +233,14 @@ export function hostClockSkew(wall = Date.now(), mono = performance.now()): Host
   return null;
 }
 
-/** The hosts whose answers are held as readings taken since the host's clock was last set. */
+/** The hosts whose answers are held as readings that stand. */
 export function clockReadingHosts(wall = Date.now(), mono = performance.now()): Set<string> {
   return new Set(validReadings(wall, mono).map((r) => r.host));
+}
+
+/** The sources of the time those hosts stand for (clockSourceOf): two of them are what prove a time. */
+export function clockReadingSources(wall = Date.now(), mono = performance.now()): Set<string> {
+  return new Set(validReadings(wall, mono).map((r) => clockSourceOf(r.host)));
 }
 
 /** Whether `host`'s `Date` is listened to (CLOCK_HOSTS). */
@@ -213,18 +261,26 @@ export function noteClockUnverified(hosts: string[], wall = Date.now(), mono = p
  * The latest moment the registries' own answers prove has already passed when this host's clock
  * reads `hostNow` (epoch ms), or null when they prove none.
  *
- * Each host's firmest recent reading is its smallest "host minus `Date`": the host is at most that
- * far ahead (negative: at least that far behind). The two hosts with the smallest must be within
- * the tolerance of each other, and the larger of the two is the one used, so the moment is the
- * earlier of the two they prove. With one host, or two that disagree, nothing is proven.
+ * Each source's firmest standing reading is its smallest "host minus `Date`": the host is at most
+ * that far ahead (negative: at least that far behind). The two sources with the smallest must be
+ * within the tolerance of each other, and the larger of the two is the one used, so the moment is
+ * the earlier of the two they prove. With one source (clockSourceOf: two names of one operator are
+ * one), or two that disagree, nothing is proven.
+ *
+ * The offset is the clock's as it reads now (`wall`), so it is taken off the earlier of `hostNow`
+ * and `wall`: a `hostNow` read before the clock was set back is a time this clock never showed, and
+ * taken off that, the moment lay in the future by the size of the step.
  */
 export function registriesNowAtLeast(hostNow: number, wall = Date.now(), mono = performance.now()): number | null {
   const firmest = new Map<string, number>();
-  const stillValid = [...firmestOf.values()].filter((r) => Math.abs(wall - r.wall - (mono - r.mono)) <= STEP_MS);
-  for (const r of [...validReadings(wall, mono), ...stillValid]) firmest.set(r.host, Math.min(firmest.get(r.host) ?? Number.POSITIVE_INFINITY, r.high));
+  const stillValid = [...firmestOf.values()].filter((r) => stands(r, wall, mono));
+  for (const r of [...validReadings(wall, mono), ...stillValid]) {
+    const source = clockSourceOf(r.host);
+    firmest.set(source, Math.min(firmest.get(source) ?? Number.POSITIVE_INFINITY, r.high));
+  }
   const [least, next] = [...firmest.values()].sort((a, b) => a - b);
   if (next === undefined || next - least > CLOCK_TOLERANCE_MS) return null;
-  return hostNow - next;
+  return Math.min(hostNow, wall) - next;
 }
 
 /**

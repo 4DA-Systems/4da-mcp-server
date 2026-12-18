@@ -52,7 +52,10 @@
 import { CREDENTIAL_REFUSAL } from "../argument-screen.js";
 import { hasCredentialShape } from "../output-screen.js";
 import type { FourDADatabase } from "../db.js";
+import { performance } from "node:perf_hooks";
+
 import { CLOCK_CHECK_TIMEOUT_MS, ensureRegistryClock } from "../live/clock-check.js";
+import { clockSetSince } from "../live/host-clock.js";
 import { goModuleContaining } from "../live/go-path.js";
 import type { LiveIntelligence } from "../live/index.js";
 import type { CheckEcosystem } from "../live/release-metadata.js";
@@ -119,7 +122,7 @@ export const dependencyCheckTool = {
     "  Go: the modules `to`'s own go.mod requires are minimums your project gets for the ones its build uses (where your go.mod already selects a newer version, that one is judged). One with a known advisory makes `to` review (`required_minimums_affected`: each module, the version, the advisory count and the release that clears them): after upgrading, run go mod tidy and raise each one your go.mod lists. A safe release named for a constraint carries the same caveat. A requirement list that cannot be read makes `to` unknown.",
     "  A package name that is malware itself (npm took it down and holds it with a `0.0.N-security` placeholder, or a malicious-package record covers every release) -> avoid, with `malicious_package` and the popular package it likely imitates. When no release in range is safe only because of an advisory on a held dependency, `range_check.held_advice` names it and the override that clears it (the verdict is review for a low or moderate one, avoid for high or critical); a release more than one major or about 18 months older is not offered instead.",
     "  An advisory is passed over as an unmaintained-package notice only when its record declares that class (RustSec `informational`) and carries no grade, exploit category or fixed release; one that merely says \"unmaintained\" counts.",
-    "- name_check (npm, a dependency this project's lockfiles do not hold, `from` or not): a name one or two edits from a popular package (`expres`, `reactt`) -> review with \"did you mean\", unless its weekly downloads and age show it is established; avoid when it is also brand new or runs install scripts. Downloads that cannot be read never count as established.",
+    "- name_check (npm, a dependency this project's lockfiles do not hold, `from` or not): a name one or two edits from a popular package (`expres`, `reactt`) -> review with \"did you mean\", unless its weekly downloads and age show it is established; avoid when it is also brand new or runs install scripts. Downloads that cannot be read never count as established. Under a name finding no release of that name is named to write (no `safe`).",
     "  PyPI, the same (names compared as PyPI compares them, against the 2,000 most-downloaded projects; `numpi`): PyPI publishes no download counts, so no near-miss is taken as established (its first publish and release count are stated); avoid when it is under 30 days old with at most 3 releases.",
     "  The name's age is read off this host's clock too: with that clock known to be off (release_age), no age is stated or judged (`host_clock` in the signal), so the name is neither established nor brand new by it: review, or avoid for install scripts. Set the host's clock and ask again.",
     "- release_age: under 3 days -> wait, unless `to` fixes an advisory affecting `from`, or every release on its line past the hold has an advisory and no safe one is past it (then proceed; tell the user its age). A wait on an exact version or `latest` names the newest release on its line that is past the hold with no known advisory (`safe.newest`, the rule a constraint's picks follow), or says there is none. The age is this host's clock against the registry's publish time: a publish time over an hour after that clock, or a clock over an hour off the registries' answers (Date header; asked for when none is held), -> unknown, saying which way and by how much, no age; a clock none of them could check (`host_clock` \"unverified\") -> unknown too, ask again when they answer; but a release 3 days 1 hour old by the time two hosts' Dates agree on is then past the hold on either clock -> proceed, \"at least N days\". A constraint's picks follow the same rule: one not judged is passed over for a settled one if there is one, never called young, and listed in `safe.age_unread` with the reason (`range_check.host_clock`); set the clock and ask again first. `project_release_age` for a minimum-age gate is then NOT CHECKED (`held: null`, `host_clock`).",
@@ -428,6 +431,21 @@ interface Pass {
  * (-findings.ts); build each item's answer (-verdict.ts).
  */
 async function checkPass(all: Requested[], liveIntel: LiveIntelligence | null, opts: { now?: Date }): Promise<Pass> {
+  // A pass reads the host's clock once, at its start, and judges every age against that. When the
+  // clock is set while it runs (a time sync, a VM that woke), that `now` is a time the clock no
+  // longer shows: with a clock 10 days ahead put right mid-pass, nothing called the clock off and a
+  // release 1 day old was "published 11 days ago" (review 2026-12-19). Such a pass is run again, on
+  // the clock as it now is; its lookups are in the cache. Three times at most: a clock still being
+  // set after that answers from the last pass.
+  for (let attempt = 1; ; attempt++) {
+    const wall = Date.now();
+    const mono = performance.now();
+    const pass = await checkPassOnce(all, liveIntel, opts);
+    if (attempt >= 3 || !clockSetSince(wall, mono)) return pass;
+  }
+}
+
+async function checkPassOnce(all: Requested[], liveIntel: LiveIntelligence | null, opts: { now?: Date }): Promise<Pass> {
   const now = opts.now ?? new Date();
   const checkedAt = now.toISOString();
   const screened = await screenItems(all, liveIntel);

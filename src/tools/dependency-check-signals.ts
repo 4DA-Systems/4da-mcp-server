@@ -493,7 +493,7 @@ export function releaseAgeSignal(item: CheckItem, to: ReleaseRecord, advisories:
       value: { days_at_least: atLeast, published_at: to.publishedAt, host_clock: clock.direction, ...clockOffByDays(clock) },
       effect: "proceed",
       evidence:
-        `${skew[0].toUpperCase()}${skew.slice(1)}, so the age of ${item.to} (published ${to.publishedAt}) was counted from that time instead: ` +
+        `${skew[0].toUpperCase()}${skew.slice(1)}, so the age of ${item.to} (published ${to.publishedAt}) was counted from the time two of their answers prove has passed instead: ` +
         `at least ${atLeast} days, past the ${WAIT_DAYS}-day hold whichever clock is right.`,
     };
   }
