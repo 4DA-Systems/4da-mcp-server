@@ -217,18 +217,20 @@ function judgedResult(p: Plan, { extra, bad, nameCheck }: PlanFacts, a: AnswerIn
   // An unknown whose advisories signal still names advisories on `to` (what it holds or requires was
   // not checked): the alternatives are worded as for a finding against `to`.
   const against = decided.verdict === "unknown" && isFindingAgainst(advisories);
+  // A finding against the name itself (a near-miss of a popular package): no release of it is named to write instead.
+  const nameFinding = nameCheck?.effect === "review" || nameCheck?.effect === "avoid";
   // a1201 (B4): the line of a young `to` is the settled release to write instead of waiting, so it
   // is part of a `wait` answer only (a hold waived or a security fix answers proceed without it).
   if (item.holdLine && item.rangeCheck) {
     const { rangeCheck: line, holdLine: _held, ...asBefore } = item;
-    const reason = withAlternatives(decided.reason, asBefore, decided.verdict, against);
+    const reason = withAlternatives(decided.reason, asBefore, decided.verdict, against, nameFinding);
     // An incomplete advisory list names no release (withAlternatives said why).
     if (decided.verdict !== "wait" || item.listGap || item.batchUnread) return { ...head(item), verdict: decided.verdict, reason, signals, ...noticesOf(advisories) };
     // With no settled release to write instead, the line names nothing to write: it is left out.
     const settled = settledRelease(item, line);
     return { ...head(item), verdict: decided.verdict, reason: `${reason} | ${holdLineText(item, line)}`, signals, ...(settled ? { range_check: line } : {}), ...noticesOf(advisories) };
   }
-  return { ...head(item), verdict: decided.verdict, reason: withAlternatives(decided.reason, item, decided.verdict, against), signals, ...extra, ...noticesOf(advisories) };
+  return { ...head(item), verdict: decided.verdict, reason: withAlternatives(decided.reason, item, decided.verdict, against, nameFinding), signals, ...extra, ...noticesOf(advisories) };
 }
 
 /** The unmaintained-package notices an advisories signal carries, as the answer's field. */
