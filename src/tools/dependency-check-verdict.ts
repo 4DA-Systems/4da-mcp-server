@@ -39,7 +39,7 @@ import { compareIn, isPrereleaseIn, type RangeCheck } from "./dependency-check-v
 import { head, lookupKey, type ItemResult, type Resolved } from "./dependency-check-items.js";
 import { mapLimit, REGISTRY_CONCURRENCY, type Lookups, type PassContext } from "./dependency-check-lookups.js";
 import type { Findings } from "./dependency-check-findings.js";
-import { batchUnreadText, holdLineText, listGapText, outsideRangeText, settledRelease, withAlternatives } from "./dependency-check-reason.js";
+import { NAME_FINDING_NAMES_NONE, batchUnreadText, holdLineText, listGapText, outsideRangeText, settledRelease, withAlternatives } from "./dependency-check-reason.js";
 
 /** First-publish lookups for newly introduced dependencies, per call (each is a registry read). */
 const MAX_NEW_DEP_LOOKUPS = 40;
@@ -226,6 +226,9 @@ function judgedResult(p: Plan, { extra, bad, nameCheck }: PlanFacts, a: AnswerIn
     const reason = withAlternatives(decided.reason, asBefore, decided.verdict, against, nameFinding);
     // An incomplete advisory list names no release (withAlternatives said why).
     if (decided.verdict !== "wait" || item.listGap || item.batchUnread) return { ...head(item), verdict: decided.verdict, reason, signals, ...noticesOf(advisories) };
+    // A finding against the name beside the wait: the settled release on its line is a release of that
+    // name too, so none is named (dependency-check-reason.ts NAME_FINDING_NAMES_NONE).
+    if (nameFinding) return { ...head(item), verdict: decided.verdict, reason: `${reason} | ${NAME_FINDING_NAMES_NONE}`, signals, ...noticesOf(advisories) };
     // With no settled release to write instead, the line names nothing to write: it is left out.
     const settled = settledRelease(item, line);
     return { ...head(item), verdict: decided.verdict, reason: `${reason} | ${holdLineText(item, line)}`, signals, ...(settled ? { range_check: line } : {}), ...noticesOf(advisories) };

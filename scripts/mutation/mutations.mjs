@@ -1655,4 +1655,9 @@ export const mutations = [
     replace: "{ storedAt: null }, \"go\", at === null ? LIST_TTL : INFO_TTL);",
     intent: "the stored time read from the proxy is thrown away",
     tests: ["src/__tests__/a1219-go-stored-time.test.ts"] },
+  { id: "NF04", area: "name-finding", file: "src/tools/dependency-check-verdict.ts",
+    find: "    if (nameFinding) return { ...head(item), verdict: decided.verdict, reason: `${reason} | ${NAME_FINDING_NAMES_NONE}`, signals, ...noticesOf(advisories) };\n",
+    replace: "",
+    intent: "an exact version of a near-miss name that is under 3 days old answers wait and names a settled release of that name to write instead (\"Settled release to write instead: 1.0.0\")",
+    tests: ["src/__tests__/a1219-name-finding-names-no-release.test.ts"] },
 ];

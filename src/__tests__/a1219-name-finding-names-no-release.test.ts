@@ -107,6 +107,25 @@ describe("a near-miss name asked with a range: no release of it is named to writ
     expect(conciseItem(r as never)).not.toHaveProperty("safe");
   });
 
+  it("an exact version of such a name that is under 3 days old: wait, and no settled release of the name is named to write instead (it was)", async () => {
+    const hostNow = new Date();
+    registry("expres", hostNow, 12);
+    const answer = await check([{ ecosystem: "npm", package: "expres", to: "1.0.1" }], hostNow);
+    const r = answer.results[0];
+    expect(r.verdict).toBe("wait");
+    expect(r.signals.find((s) => s.id === "name_check")?.effect).toBe("review");
+    expect(r.reason).toContain("Did you mean express?");
+    expect(r.reason).not.toMatch(/Settled release to write instead|safe\.newest/);
+    expect(r.reason.endsWith(` | ${NAME_FINDING_NAMES_NONE}`)).toBe(true);
+    expect(r).not.toHaveProperty("range_check");
+    expect(conciseItem(r as never)).not.toHaveProperty("safe");
+    // A plain name keeps its settled release.
+    registry("fixture-plainname", hostNow, 12);
+    const plain = (await check([{ ecosystem: "npm", package: "fixture-plainname", to: "1.0.1" }], hostNow)).results[0];
+    expect(plain.verdict).toBe("wait");
+    expect(plain.reason).toContain("Settled release to write instead: 1.0.0");
+  });
+
   it("an exact version of such a name: unchanged (there was no release named beside it)", async () => {
     const hostNow = new Date();
     registry("expres", hostNow, 12);
