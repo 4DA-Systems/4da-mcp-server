@@ -158,7 +158,7 @@ describe("F11, F12: config files", () => {
 
 describe("F13: a ledger line that parses but is no verdict object", () => {
   it.each(['["npm","lodash"]', '{"verdict":"proceed"}', "42", "null"])("%s after a proceed makes it unknown", (line) => {
-    writeFileSync(join(s.home, "check-ledger.jsonl"), `${JSON.stringify({ t: new Date(Date.now() - 60_000).toISOString(), sv: "6.7.2", ecosystem: "npm", package: "ms", version: "2.1.3", verdict: "proceed" })}\n${line}\n`);
+    writeFileSync(join(s.home, "check-ledger.jsonl"), `${JSON.stringify({ t: new Date(Date.now() - 60_000).toISOString(), sv: "6.7.3", ecosystem: "npm", package: "ms", version: "2.1.3", verdict: "proceed" })}\n${line}\n`);
     expect(bash("npm i ms@2.1.3").decision).toBe("deny");
   });
 });

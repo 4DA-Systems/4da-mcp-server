@@ -20,7 +20,7 @@ import { compareIn, isPrereleaseIn, versionParts } from "./dependency-check-vers
 import { deprecationAvoids } from "../live/withdrawn-releases.js";
 import { andList, clearsText, heldSeverity, heldText, type HeldCheck, type HeldDependency } from "../live/held-dependencies.js";
 import { quoteThirdParty } from "../untrusted-text.js";
-import { CLOCK_TOLERANCE_MS, clockSkewWords, clockSpanWords, type HostClockSkew } from "../live/host-clock.js";
+import { CLOCK_TOLERANCE_MS, clockOffByDays, clockRemedyWords, clockSkewWords, clockSpanWords, provablyPastHold, type HostClockSkew } from "../live/host-clock.js";
 
 export type Verdict = "proceed" | "wait" | "review" | "avoid" | "unknown";
 export type SignalEffect = Verdict | "info";
@@ -470,11 +470,32 @@ export interface HoldWaiver {
  * two ways: the publish time itself is later than "now" (beyond CLOCK_TOLERANCE_MS; under it the
  * age is 0), or `clock`, what the registries' own answers of this process say (live/host-clock.ts).
  * It comes before the security-fix and waiver exceptions: their sentences state the age too.
+ *
+ * 2026-12-17: unknown for every dated release held every install on a host whose clock is off, a
+ * release published years ago included. One thing is certain on either clock: a release whose age,
+ * counted from `registriesNow` (the latest moment two registries' own answers prove has passed:
+ * live/host-clock.ts registriesNowAtLeast), is the hold plus the clock tolerance or more is past the
+ * hold. With the clock known to be off, such a release answers as one past the hold does on a
+ * right clock, its age said as "at least" and never counted from the host's clock, and the clock
+ * said. Every other release under such a clock is unknown, as before.
  */
-export function releaseAgeSignal(item: CheckItem, to: ReleaseRecord, advisories: Signal, now: Date, waiver?: HoldWaiver, clock?: HostClockSkew | null): Signal {
+export function releaseAgeSignal(item: CheckItem, to: ReleaseRecord, advisories: Signal, now: Date, waiver?: HoldWaiver, clock?: HostClockSkew | null, registriesNow?: number | null): Signal {
   // A publish time that is not a date is no publish time (and is never printed).
   if (!to.publishedAt || !Number.isFinite(Date.parse(to.publishedAt))) {
     return { id: "release_age", value: null, evidence: `The registry gives no publish time for ${item.to}.`, effect: "unknown" };
+  }
+  if (clock && provablyPastHold(Date.parse(to.publishedAt), registriesNow ?? null, WAIT_DAYS)) {
+    // Rounded down: "at least" stays true.
+    const atLeast = Math.floor((((registriesNow as number) - Date.parse(to.publishedAt)) / DAY_MS) * 10) / 10;
+    const skew = clockSkewWords(clock, now.toISOString());
+    return {
+      id: "release_age",
+      value: { days_at_least: atLeast, published_at: to.publishedAt, host_clock: clock.direction, ...clockOffByDays(clock) },
+      effect: "proceed",
+      evidence:
+        `${skew[0].toUpperCase()}${skew.slice(1)}, so the age of ${item.to} (published ${to.publishedAt}) was counted from the time two of their answers prove has passed instead: ` +
+        `at least ${atLeast} days, past the ${WAIT_DAYS}-day hold whichever clock is right.`,
+    };
   }
   const afterNow = Date.parse(to.publishedAt) - now.getTime();
   if (afterNow > CLOCK_TOLERANCE_MS) {
@@ -486,6 +507,18 @@ export function releaseAgeSignal(item: CheckItem, to: ReleaseRecord, advisories:
         `The registry gives ${item.to}'s publish time as ${to.publishedAt}, about ${clockSpanWords(afterNow)} after this host's clock (${now.toISOString()}): ` +
         `the host clock is behind the registry's by at least that (or the registry's date is wrong), so the age of ${item.to} cannot be judged ` +
         `and nothing shows it is past the ${WAIT_DAYS}-day hold. Set the host's clock and ask again.`,
+    };
+  }
+  if (clock?.direction === "unverified") {
+    // No answer of the registries is held to check the clock against, and none came when asked
+    // (live/clock-check.ts): the age is not judged from it, as under a clock known to be off.
+    const words = clockSkewWords(clock, now.toISOString());
+    return {
+      id: "release_age",
+      value: { published_at: to.publishedAt, host_clock: clock.direction },
+      effect: "unknown",
+      evidence:
+        `${words[0].toUpperCase()}${words.slice(1)}, so the age of ${item.to} (published ${to.publishedAt}) was not judged: on a clock that is ahead, a release that looks past the ${WAIT_DAYS}-day hold may still be inside it. ${clockRemedyWords(clock)}.`,
     };
   }
   if (clock) {
@@ -500,8 +533,10 @@ export function releaseAgeSignal(item: CheckItem, to: ReleaseRecord, advisories:
     };
   }
   const days = Math.max(0, now.getTime() - Date.parse(to.publishedAt)) / DAY_MS;
-  const value = { days: Math.round(days * 10) / 10, published_at: to.publishedAt };
-  const ageText = `${item.to} was published ${value.days} day${value.days === 1 ? "" : "s"} ago (${to.publishedAt})`;
+  // Go: a version the proxy first stored after its commit time is dated from when it was stored, and both are said (go-releases.ts).
+  const value = { days: Math.round(days * 10) / 10, published_at: to.publishedAt, ...(to.committedAt ? { committed_at: to.committedAt } : {}) };
+  const when = to.committedAt ? `${to.publishedAt}, when the Go proxy first stored it; its commit is dated ${to.committedAt}` : to.publishedAt;
+  const ageText = `${item.to} was published ${value.days} day${value.days === 1 ? "" : "s"} ago (${when})`;
   if (days >= WAIT_DAYS) {
     return { id: "release_age", value, evidence: `${ageText}.`, effect: "proceed" };
   }
@@ -852,7 +887,10 @@ export function decide(signals: Signal[], ecosystem?: CheckEcosystem): { verdict
     if (hits.length === 0) continue;
     if (verdict === "proceed") {
       const fixes = signals.find((s) => s.id === "release_age" && /security fix/.test(s.evidence));
-      return { verdict, reason: fixes ? fixes.evidence : proceedReason(signals, ecosystem) };
+      const reason = fixes ? fixes.evidence : proceedReason(signals, ecosystem);
+      // A proceed on a host whose clock is off says so: the age was counted from the registries' time (releaseAgeSignal).
+      const proven = signals.find((s) => s.id === "release_age" && (s.value as { days_at_least?: number } | null)?.days_at_least !== undefined);
+      return { verdict, reason: proven ? `${reason} | release_age: ${proven.evidence}` : reason };
     }
     // A stronger verdict must not hide what could not be checked: crossenv `latest` (the malware
     // 1.0.1) read `review` for "major" alone while its advisory lookup had failed (audit 6.2.5 D-10).

@@ -17,14 +17,21 @@ import type { ListGap, Resolved } from "./dependency-check-items.js";
  * `against`: a finding against `to` is in the reason although the verdict is unknown (the rest of
  * the check could not run): the releases to write instead are worded as they are under a review,
  * never as "OSV.dev lists no advisory against" a release whose advisories the reason names.
+ * `nameFinding`: the finding is against the package's NAME (a near-miss of a popular package). No
+ * release of it is the one to write instead: `{npm, expres, "0.x"}` answered review, "Did you mean
+ * express? Write expres only if the user confirms", and then "Safe in 0.x: smallest 0.0.1, newest
+ * 0.0.5" (and under a range that resolved elsewhere, "Pin exactly ..."), under a summary that says to
+ * write a safe version the item names (audit 2026-12-19). A release of a misspelled name that has
+ * no advisory is still the misspelled name: none is named, and the reason says so.
  */
-export function withAlternatives(reason: string, item: Resolved, verdict: Verdict, against = false): string {
+export function withAlternatives(reason: string, item: Resolved, verdict: Verdict, against = false, nameFinding = false): string {
   const unsafe = verdict === "avoid" || verdict === "review" || against;
   const confirmed = verdict === "proceed" || verdict === "wait";
   if (item.listGap) return `${reason} | ${confirmed ? listGapConfirmedText(item, item.listGap) : listGapText(item.package, item.listGap)}`;
   if (item.batchUnread) return `${reason} | ${confirmed ? batchUnreadConfirmedText(item.package) : batchUnreadText(item.package, item.batchUnread)}`;
   const rc = item.rangeCheck;
   if (!rc) return reason;
+  if (nameFinding) return `${reason} | ${NAME_FINDING_NAMES_NONE}`;
   const where = rc.basis === "requested" ? `in ${rc.range}` : `on ${item.to}'s line (${rc.range})`;
   // The registry's own words about a withheld release are data in their own field, never here.
   const quoted = rc.quoted_from_registry ? " The registry's message is in range_check.quoted_from_registry." : "";
@@ -97,6 +104,14 @@ export function withAlternatives(reason: string, item: Resolved, verdict: Verdic
     : "";
   return `${reason} | ${safe}${pinIt}`;
 }
+
+/** Whether an answer's finding is against the package's name (name_check review or avoid): no release of it is named to write. */
+export function isNameFinding(signals: ReadonlyArray<{ id: string; effect: string }> | undefined): boolean {
+  return (signals ?? []).some((s) => s.id === "name_check" && (s.effect === "review" || s.effect === "avoid"));
+}
+
+/** What stands in place of the safe releases when the finding is against the name (withAlternatives). */
+export const NAME_FINDING_NAMES_NONE = "No release is named to write instead: the finding is the name, and a release of it with no advisory is still that name.";
 
 /** A release whose age was not judged because of this host's clock (dependency-check-clock.ts). */
 function clockUnread(rc: RangeCheck, version: string): boolean {

@@ -38,6 +38,15 @@
  *      (`\u0000`). A write that interpreted escapes put three NUL bytes in a template literal
  *      of `src/live/held-dependencies.ts` (6.5.1 candidate): the string was the same, but git
  *      and grep treat such a file as binary, so its diffs stop being reviewable.
+ *   9. Dependencies are exact versions. What `npm install @4da/mcp-server` puts on a user's machine
+ *      is resolved on that machine, from the ranges in package.json and in each dependency's own
+ *      package.json, at install time. With caret ranges, a fresh install on 2026-12-19 took
+ *      @modelcontextprotocol/server 2.6.0, core 2.6.0 and node 2.1.3, each 1.1 days old: releases
+ *      this server's own dependency_check answers `wait` for, and that no run of the suite had
+ *      seen (the lockfile held 2.5.0 and 2.1.2). Every production dependency is written as the
+ *      exact version the lockfile resolves, and every package of the production tree is listed,
+ *      the ones other dependencies bring included, so npm has no range left to resolve: the
+ *      install smoke (scripts/smoke-installed.mjs) fails when the installed tree is anything else.
  *
  * Exit 1 on any finding.
  */
@@ -135,6 +144,15 @@ if (pkg.pnpm !== undefined) {
   findings.push(
     'package.json: a "pnpm" field. pnpm 11 ignores it (dropping overrides and the build allowlist); put those settings in pnpm-workspace.yaml.',
   );
+}
+// 9. Dependencies are exact versions --------------------------------------------
+for (const [name, spec] of Object.entries(pkg.dependencies ?? {})) {
+  if (typeof spec !== "string" || !/^\d+\.\d+\.\d+$/.test(spec)) {
+    findings.push(`package.json: dependency ${name} is "${spec}", not an exact version. A range is resolved on the user's machine at install time, to a release the suite never ran against; write the version the lockfile resolves.`);
+  }
+}
+for (const field of ["optionalDependencies", "peerDependencies", "bundledDependencies", "bundleDependencies"]) {
+  if (pkg[field] !== undefined) findings.push(`package.json: a "${field}" field. The install smoke holds the installed tree to "dependencies"; a package installed any other way is not held to a version.`);
 }
 const workspace = readFileSync(join(root, "pnpm-workspace.yaml"), "utf8");
 if (!/^overrides:[ \t]*\r?\n[ \t]+\S/m.test(workspace)) {

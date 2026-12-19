@@ -30,6 +30,11 @@ export interface ReleaseRecord {
   version: string;
   /** ISO publish time, or null when the registry does not say. */
   publishedAt: string | null;
+  /**
+   * Go: the version's commit time, set when the proxy first stored the version later than that
+   * (`publishedAt` is then the time it was stored: go-releases.ts). Absent elsewhere.
+   */
+  committedAt?: string;
   trust: TrustLevel;
   /** Human label for the trust evidence, e.g. "trusted publisher (github)". */
   trustEvidence: string;

@@ -58,7 +58,9 @@ export async function dateGoPicks<T extends { rangeCheck?: RangeCheck }>(
     for (const v of undated) {
       const at = read.data.releases[v]?.publishedAt;
       if (at && index.releases[v]) {
-        index.releases[v] = { ...index.releases[v], publishedAt: at };
+        // The commit time rides with a date that is the proxy's stored time (go-releases.ts).
+        const committedAt = read.data.releases[v]?.committedAt;
+        index.releases[v] = { ...index.releases[v], publishedAt: at, ...(committedAt ? { committedAt } : {}) };
         dated++;
       }
     }
