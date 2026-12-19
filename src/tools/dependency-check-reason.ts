@@ -105,6 +105,11 @@ export function withAlternatives(reason: string, item: Resolved, verdict: Verdic
   return `${reason} | ${safe}${pinIt}`;
 }
 
+/** Whether an answer's finding is against the package's name (name_check review or avoid): no release of it is named to write. */
+export function isNameFinding(signals: ReadonlyArray<{ id: string; effect: string }> | undefined): boolean {
+  return (signals ?? []).some((s) => s.id === "name_check" && (s.effect === "review" || s.effect === "avoid"));
+}
+
 /** What stands in place of the safe releases when the finding is against the name (withAlternatives). */
 export const NAME_FINDING_NAMES_NONE = "No release is named to write instead: the finding is the name, and a release of it with no advisory is still that name.";
 

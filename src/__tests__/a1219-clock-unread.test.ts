@@ -45,7 +45,7 @@ import { executeDependencyCheck } from "../tools/dependency-check.js";
 import { nameCheckSignal } from "../tools/dependency-check-nearmiss.js";
 import { pypiNameCheckSignal } from "../tools/dependency-check-nearmiss-pypi.js";
 import { releaseAgeSignal, type Signal } from "../tools/dependency-check-signals.js";
-import { releaseAgeSentence } from "../tools/upgrade-plan-review.js";
+import { releaseAgeSentence, runOrderReleaseAgeHolds } from "../tools/upgrade-plan-review.js";
 import type { FourDADatabase } from "../db.js";
 import { emptyNet, npmDoc, onlineForTests, stubNet, type Net } from "./helpers/a1119-check-net.js";
 
@@ -150,7 +150,10 @@ describe("a clock no registry answer could check is a state of its own (host-clo
     noteClockUnverified(["registry.npmjs.org", "api.osv.dev"], W, 1000);
     noteClockUnverified(["pypi.org", "api.osv.dev"], W, 1000);
     noteClockUnverified(["proxy.golang.org", "api.osv.dev"], W, 1000);
-    expect(hostClockSkew(W, 1000)!.host).toBe("registry.npmjs.org, api.osv.dev, pypi.org and proxy.golang.org");
+    expect(hostClockSkew(W, 1000)!.host).toBe("registry.npmjs.org, pypi.org, proxy.golang.org and api.osv.dev");
+    // A host asked more than a minute before is not named with the ones asked now.
+    noteClockUnverified(["crates.io", "api.osv.dev"], W + 61_000, 1000 + 61_000);
+    expect(hostClockSkew(W + 61_000, 1000 + 61_000)!.host).toBe("crates.io and api.osv.dev");
     clearHostClock();
     noteClockUnverified(["api.osv.dev"], W, 1000);
     expect(hostClockSkew(W, 1000)!.host).toBe("api.osv.dev");
@@ -589,6 +592,27 @@ describe("what else reads an age off the host's clock says a clock that was not 
       expect(releaseAgeSentence({ steps: new Map([[1, unverified.upgradeCommands![0].release_age!]]) })).toBe(
         "1 run_order step (1) runs under this project's release-age gate, and this host's clock could not be checked against the registries' time (release_age on the step says why), so no release's age was judged: whether the gate holds it back is NOT CHECKED. Call again when the registries can be reached",
       );
+    });
+
+    it("the plan's run_order: a gate that applies only to a merged step is judged after the time was asked for too", async () => {
+      const read = async () => ({ status: "ok", data: { releases: { "7.0.6": { publishedAt: "2024-11-18T13:59:52.000Z" }, "7.1.2": { publishedAt: new Date(Date.now() - 10.6 * DAY).toISOString() } } } });
+      const rows = [{ ecosystem: "npm", package: "cross-spawn", currentVersion: "7.0.6", targetVersion: "7.1.2" }];
+      const runOrder = [{ n: 1, dir: ".", run: RUN, fixes: ["npm:cross-spawn"] }];
+      const net = emptyNet();
+      stubNetWithTime(net, () => Date.now() - 10 * DAY);
+      enableRegistryClockCheck();
+      // No publish time is known from the rows: this step alone reads it, and its gate.
+      const holds = await (runOrderReleaseAgeHolds as (...args: unknown[]) => Promise<{ steps: Map<number, ReleaseAgeHold> }>)(dir, runOrder, rows, () => undefined, read, 3_000);
+      expect([...net.requests].sort()).toEqual(["HEAD https://api.osv.dev/", "HEAD https://registry.npmjs.org/-/ping"]);
+      expect(holds.steps.get(1)).toMatchObject({ held: null, host_clock: "ahead", host_clock_off_by_days: 10 });
+      // Without a gate in the project nothing is asked.
+      clearHostClock();
+      resetRegistryClockCheck();
+      net.requests.length = 0;
+      fs.rmSync(path.join(dir, "pnpm-workspace.yaml"));
+      const none = await (runOrderReleaseAgeHolds as (...args: unknown[]) => Promise<{ steps: Map<number, ReleaseAgeHold> }>)(dir, runOrder, rows, () => undefined, read, 3_000);
+      expect(none.steps.size).toBe(0);
+      expect(net.requests).toEqual([]);
     });
 
     it("a project with no gate: nothing is read, and nothing is asked", async () => {

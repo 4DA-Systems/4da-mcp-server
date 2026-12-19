@@ -77,6 +77,9 @@ describe("a near-miss name asked with a range: no release of it is named to writ
     expect(r.reason).not.toMatch(/Safe in|Pin exactly|smallest 1\.0\.0|newest 1\.0\.[01]/);
     // The range check stays in the detailed answer, as data.
     expect(r.range_check).toMatchObject({ range: "1.x" });
+    // And the summary does not send the agent to it: "write a safe version the item names" is said of no such item.
+    expect(answer.summary).not.toMatch(/write a safe version the item names/);
+    expect(answer.summary).toContain("no other item names a safe version to write instead");
     const concise = shapeDependencyCheck(answer as never, "concise") as unknown as { results: Array<Record<string, unknown>> };
     expect(concise.results[0]).not.toHaveProperty("safe");
     expect(concise.results[0].reason).toBe(r.reason);

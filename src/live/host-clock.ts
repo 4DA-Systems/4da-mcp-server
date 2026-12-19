@@ -156,7 +156,9 @@ const firmestOf = new Map<string, Reading>();
  * hosts asked; forgotten at the next reading. While it stands and no reading does, the clock is
  * `unverified` (hostClockSkew).
  */
-let unverified: { hosts: string[] } | null = null;
+let unverified: { hosts: Array<{ host: string; mono: number }> } | null = null;
+/** A host asked longer ago than this is not named with the ones asked now (the items of one call ask within seconds of each other). */
+const UNVERIFIED_NAMED_MS = 60_000;
 /** "a", "a and b", "a, b and c". */
 const hostList = (hosts: string[]) => (hosts.length <= 1 ? hosts.join("") : `${hosts.slice(0, -1).join(", ")} and ${hosts[hosts.length - 1]}`);
 
@@ -222,7 +224,7 @@ function validReadings(wall: number, mono: number): Reading[] {
 export function hostClockSkew(wall = Date.now(), mono = performance.now()): HostClockSkew | null {
   const valid = validReadings(wall, mono);
   // No reading: nothing is said of the clock, unless the registries were asked for the time and none answered.
-  if (valid.length === 0) return unverified ? { direction: "unverified", ms: 0, host: hostList(unverified.hosts) } : null;
+  if (valid.length === 0) return unverified ? { direction: "unverified", ms: 0, host: hostList(unverified.hosts.map((h) => h.host)) } : null;
   const host = valid[valid.length - 1].host;
   // At most this far ahead (firm), and at least this far by the reading that bounds it best.
   const atMost = valid.reduce((least, r) => Math.min(least, r.high), Number.POSITIVE_INFINITY);
@@ -253,8 +255,10 @@ export function isClockHost(host: string): boolean {
  * only while no reading is held: with one, the clock is what the reading says.
  */
 export function noteClockUnverified(hosts: string[], wall = Date.now(), mono = performance.now()): void {
-  // Calls of one answer run side by side and each asks its own registry: every host that was asked is named.
-  if (validReadings(wall, mono).length === 0) unverified = { hosts: [...new Set([...(unverified?.hosts ?? []), ...hosts])] };
+  if (validReadings(wall, mono).length > 0) return;
+  // Calls of one answer run side by side and each asks its own registry: every host asked lately is named, once.
+  const lately = (unverified?.hosts ?? []).filter((h) => mono - h.mono <= UNVERIFIED_NAMED_MS && !hosts.includes(h.host));
+  unverified = { hosts: [...lately, ...hosts.map((host) => ({ host, mono }))] };
 }
 
 /**

@@ -284,12 +284,17 @@ export class GoReleasesReader implements ReleaseMetadataSource {
       const releases: Record<string, ReleaseRecord> = {};
       for (const version of versions) releases[version] = record(version, null, retractions);
 
-      const reads = await Promise.all(want.map(async (version) => ({ version, read: await this.info(module, version, credit) })));
+      // Each tagged version's .info, and beside it when the proxy first stored it (the head of this
+      // file): asked together, so dating a release takes one round trip as before.
+      const reads = await Promise.all(
+        want.map(async (version) => {
+          const [read, stored] = await Promise.all([this.info(module, version, credit), pseudoVersionTime(version) === null ? this.storedAt(module, version) : null]);
+          return { version, read, stored };
+        }),
+      );
       const failed = reads.find((r) => "failed" in r.read);
       if (failed && "failed" in failed.read) return failed.read.failed;
-      // When the proxy first stored each tagged version read (the head of this file): its publish time when later than its commit.
-      const tagged = reads.filter(({ version, read }) => "info" in read && (!read.info.Version || read.info.Version === version) && read.info.Time && pseudoVersionTime(version) === null).map((r) => r.version);
-      const storedOf = new Map(await Promise.all(tagged.map(async (version) => [version, await this.storedAt(module, version)] as const)));
+      const storedOf = new Map(reads.filter(({ read }) => "info" in read && read.info.Time).map((r) => [r.version, r.stored] as const));
       for (const { version, read } of reads) {
         if (!("info" in read)) continue;
         const { info } = read;

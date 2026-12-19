@@ -74,6 +74,7 @@ import { UNTRUSTED_TEXT_FIELDS, quoteThirdParty } from "../untrusted-text.js";
 import { shapeDependencyCheck, type DependencyCheckFormat } from "./dependency-check-concise.js";
 import { cargoBareVersion, cargoPartialBare, mergeCargoBare, mergeCargoPartial, mergeNpmPicks, type NpmWhy } from "./dependency-check-resolution.js";
 import { ECOSYSTEMS, head, provisional, type ItemResult, type Requested } from "./dependency-check-items.js";
+import { isNameFinding } from "./dependency-check-reason.js";
 import { unreadFileKind } from "../live/private-packages.js";
 import { offlineResults, screenItems, versionLooksSecret } from "./dependency-check-screen.js";
 import { itemResults, nameCrateSpellings, readFirstPublished } from "./dependency-check-verdict.js";
@@ -679,7 +680,8 @@ function summaryLine(results: ItemResult[], parts: string[]): string {
   const privateCount = results.filter((r) => r.not_checked === "private").length;
   const checked = results.length - privateCount;
   // An item that names no safe release (OSV.dev not answering, say) is never told to write one (blind audit round 5).
-  const names = results.some((r) => r.verdict !== "proceed" && r.range_check && (r.range_check.smallest_safe_in_range || r.range_check.newest_safe_outside_range));
+  // Nor is an item whose finding is its name: the releases its range check lists are releases of that name (dependency-check-reason.ts).
+  const names = results.some((r) => r.verdict !== "proceed" && r.range_check && (r.range_check.smallest_safe_in_range || r.range_check.newest_safe_outside_range) && !isNameFinding(r.signals));
   const advice = names
     ? 'Write only "proceed" versions; for the rest write a safe version the item names ("safe"; "range_check" in the detailed form) or report the evidence. An item without "safe" names none.'
     : results.every((r) => r.verdict === "proceed")

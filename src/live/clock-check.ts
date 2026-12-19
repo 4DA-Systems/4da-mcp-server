@@ -66,6 +66,8 @@ const USER_AGENT = CRATES_USER_AGENT;
 export const CLOCK_CHECK_TIMEOUT_MS = 4_000;
 /** A host that did not answer is not asked again for this long. */
 const RETRY_AFTER_MS = 30_000;
+/** A reading must stand this much longer to count as held: longer than a call runs. */
+const READING_MARGIN_MS = 30_000;
 /** At most this many hosts are asked in one go. */
 const MAX_HOSTS = 3;
 
@@ -100,7 +102,10 @@ function ask(host: string, timeoutMs: number, mono: number): Promise<void> {
       void response.body?.cancel().catch(() => undefined);
       failedAt.delete(host);
     } catch {
-      failedAt.set(host, mono);
+      // Remembered only when the host had its whole wait: a request cut short by a call that was
+      // nearly out of time says nothing of the host, and remembering it left the clock unverified
+      // for every call of the next 30 seconds (independent review, 2026-12-19).
+      if (timeoutMs >= CLOCK_CHECK_TIMEOUT_MS) failedAt.set(host, mono);
     } finally {
       inFlight.delete(host);
     }
@@ -121,7 +126,9 @@ function ask(host: string, timeoutMs: number, mono: number): Promise<void> {
 export async function ensureRegistryClock(ecosystems: Iterable<string>, budgetMs: number = CLOCK_CHECK_TIMEOUT_MS, mono: number = performance.now()): Promise<void> {
   if (!enabled || isOfflineMode()) return;
   // The sources of the time held: two names of one operator are one (host-clock.ts clockSourceOf).
-  const held = clockReadingSources();
+  // Held for the pass that follows, not only now: a reading about to run out (READING_STANDS_MS) is
+  // gone by the time the verdict reads the clock, and the age was then judged from the host's.
+  const held = clockReadingSources(Date.now() + READING_MARGIN_MS, performance.now() + READING_MARGIN_MS);
   // One reading that finds the clock right is enough; a clock that reads off needs two sources to prove any time.
   if (held.size >= 2 || (held.size === 1 && hostClockSkew() === null)) return;
   const wanted = [...new Set([...[...ecosystems].map((e) => REGISTRY_HOST[e]).filter((h): h is string => h !== undefined), OSV_HOST])].filter((h) => !held.has(clockSourceOf(h)));

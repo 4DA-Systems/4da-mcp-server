@@ -23,6 +23,7 @@
  */
 
 import { callBudgetMs, remainingCallBudgetMs, secondsText } from "../call-budget.js";
+import { ensureRegistryClock } from "../live/clock-check.js";
 import { commandHold, gateEcosystemOf, packagesToTime, readReleaseTimes, type RefreshTarget, type ReleaseAgeHold, type ReleasesReader, type ReleaseTimes, type TimesOf } from "../live/release-age.js";
 import type { PlanCommand, RunOrderStep } from "./upgrade-plan-sequence.js";
 
@@ -170,8 +171,13 @@ export async function runOrderReleaseAgeHolds<R extends ReviewRow>(
   const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
   const targetsAmong = (served: R[]) => (name: string): RefreshTarget[] =>
     served.filter((r) => same(r.package, name) && r.currentVersion && r.targetVersion).map((r) => ({ from: r.currentVersion!, to: r.targetVersion! }));
-  const wanted = packagesToTime(root, runOrder.map((s) => ({ dir: s.dir, run: s.run })), targetsAmong(gated)).filter((p) => !known(p.ecosystem, p.name));
+  // The packages a gate applies to (a gate is set where their command runs), and of them those whose publish times the rows did not read.
+  const timed = packagesToTime(root, runOrder.map((s) => ({ dir: s.dir, run: s.run })), targetsAmong(gated));
+  const wanted = timed.filter((p) => !known(p.ecosystem, p.name));
   const more: Map<string, ReleaseTimes> = read && wanted.length > 0 ? await readReleaseTimes(wanted, read, Date.now() + budgetMs) : new Map();
+  // A gate is judged against this host's clock. The rows' holds asked for the registries' time when no
+  // reading stood (withReleaseAgeHolds); a gate that applies only to a merged step is judged here alone.
+  if (read && timed.length > 0) await ensureRegistryClock(timed.map((p) => p.ecosystem), budgetMs);
   for (const s of runOrder) {
     const eco = gateEcosystemOf(s.run);
     if (!eco) continue;
