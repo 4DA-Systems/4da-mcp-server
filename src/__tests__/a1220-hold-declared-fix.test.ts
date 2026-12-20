@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
- * The release-age hold lets a young release through only on a fix or a bound an advisory's record
- * DECLARES (osv-ranges.ts advisoryDeclaresClear), never because the young release is merely outside
- * what a record lists.
+ * The release-age hold counts a settled release worse than a young one only by an advisory whose
+ * record DECLARES the young one clear (osv-ranges.ts recordDeclaresClear: the young release lies in a
+ * gap the record opens with a `fixed` event), never because the young release is merely outside what
+ * a record lists; and it lets a young release through only when a record names exactly it as the
+ * fixed release (v3, dependency-check-hold.ts L1).
  *
  * An advisory with no fix on record (a span closed by `last_affected`, or a record that only
  * enumerates its affected versions) covers no release published after it was written, so every new
@@ -20,7 +22,7 @@ import Database from "./helpers/sqlite-database.js";
 import { LiveIntelligence } from "../live/index.js";
 import { executeDependencyCheck } from "../tools/dependency-check.js";
 import { holdFactsOf } from "../tools/dependency-check-versions.js";
-import { advisoryDeclaresClear, advisoryRanges } from "../live/osv-ranges.js";
+import { advisoryRanges, recordDeclaresClear } from "../live/osv-ranges.js";
 import type { OsvVulnerability } from "../live/types.js";
 import type { PackageReleaseIndex } from "../live/release-metadata.js";
 import type { FourDADatabase } from "../db.js";
@@ -62,7 +64,7 @@ function history(): void {
   net.npm.fixpkg = npmDoc("fixpkg", { "1.0.0": { at: daysAgo(400) }, "1.0.1": { at: daysAgo(300) }, "1.0.2": { at: daysAgo(200) }, "1.0.3": { at: daysAgo(100) }, "1.0.4": { at: daysAgo(0.5) } });
 }
 
-const UNFIXED = "names no fixed release at or below 1.0.4, so 1.0.4 is only outside the releases it lists, which is not a fix anyone declared";
+const UNFIXED = "whose record does not declare 1.0.4 clear (1.0.4 is only outside the releases it lists, which is not a fix anyone declared)";
 const LET_THROUGH = ["proceed", "review"];
 
 describe.each([
@@ -81,11 +83,11 @@ describe.each([
     expect(ageOf(r).effect, ageOf(r).evidence).toBe("wait");
     expect(r.verdict).toBe("wait");
     expect(ageOf(r).value.hold_waived).toBeUndefined();
-    expect(ageOf(r).evidence).toContain(`4 other releases of fixpkg may be past the hold with no advisory or affected dependency that 1.0.4 is known to be free of, and that was not settled (an advisory that affects 4 of them ${UNFIXED.replace("for them", "for them")}), so the hold stands.`);
+    expect(ageOf(r).evidence).toContain(`4 other releases of fixpkg on its line (1.x) or below it that are past the hold are not shown worse than 1.0.4, and none can be named in its place (an advisory affects 4 of them ${UNFIXED}), so the hold stands.`);
     expect(r.reason).not.toContain("Settled release to write instead");
     expect(r.reason).not.toContain("so it can be written instead");
     expect(r.reason).not.toContain("Pin exactly");
-    if (to === "1.0.4" || to === "latest") expect(r.reason).toContain("so none is named to write instead");
+    if (to === "1.0.4" || to === "latest") expect(r.reason).toContain("None of the releases that hold 1.0.4 back can be named to write instead (release_age says why)");
   });
 
   it.each(["1.0.4", "latest", "1.x"])("H2/H4, `from` 1.0.3, asked as %s: wait, not let through as a security fix, and the hold says why", async (to) => {
@@ -103,7 +105,7 @@ describe.each([
   });
 });
 
-describe("H3, H5: a fix the record names lets the young release through, as before", () => {
+describe("H3, H5: the fix the record names lets the young release through, as before", () => {
   it("H3: `fixed 1.0.4`: let through with no `from` (no settled safe release) and from 1.0.3 (a security fix)", async () => {
     history();
     net.osv = [advisory("GHSA-fixd-0000-0003", "npm", "fixpkg", "1.0.4", { severity: "HIGH" })];
@@ -111,11 +113,11 @@ describe("H3, H5: a fix the record names lets the young release through, as befo
     const fresh = await check({ ecosystem: "npm", package: "fixpkg", to: "1.0.4" });
     expect(ageOf(fresh)).toMatchObject({ effect: "proceed", value: { hold_waived: "no_settled_safe_release" } });
     expect(ageOf(fresh).evidence).toContain(
-      "every other release on its line (1.x) or below it that is past the hold (4 of them) has an advisory whose record clears 1.0.4 (a fixed release at or below it) or an affected dependency that 1.0.4 does not hold",
+      "but the record of GHSA-fixd-0000-0003 names it as a fixed release, and every other release on its line (1.x) or below it that is past the hold (4 of them) is affected by an advisory of fixpkg whose record declares 1.0.4 clear (1.0.4 lies past a fixed release it names)",
     );
     const upgrade = await check({ ecosystem: "npm", package: "fixpkg", from: "1.0.3", to: "1.0.4" });
     expect(ageOf(upgrade).effect).toBe("proceed");
-    expect(ageOf(upgrade).evidence).toContain("but it fixes GHSA-fixd-0000-0003 affecting 1.0.3, and every other release");
+    expect(ageOf(upgrade).evidence).toContain("but the record of GHSA-fixd-0000-0003 names it as the fixed release for 1.0.3, and every other release");
     expect(ageOf(upgrade).evidence).toContain("a security fix is not held back.");
   });
 
@@ -155,7 +157,7 @@ describe("H6: one advisory the record declares fixed, another with no fix: the d
     const from = await check({ ecosystem: "npm", package: "fixpkg", from: "1.0.3", to: "1.0.4" });
     expect(ageOf(from).effect).toBe("proceed");
     // Only the declared fix is called one; the other is said for what it is.
-    expect(ageOf(from).evidence).toContain("but it fixes GHSA-fixd-0000-0006 affecting 1.0.3, and");
+    expect(ageOf(from).evidence).toContain("but the record of GHSA-fixd-0000-0006 names it as the fixed release for 1.0.3, and");
     expect(ageOf(from).evidence).not.toContain("GHSA-unfx-0000-0006");
   });
 });
@@ -202,8 +204,8 @@ describe("H8: the young release is below where the advisory opens: nothing is de
       expect((ageOf(r).value as { hold_waived?: string }).hold_waived, to).toBeUndefined();
     }
     const r = await check({ ecosystem: "npm", package: "fixpkg", to: "1.0.5" });
-    expect(ageOf(r).evidence).toContain("2 other releases of fixpkg may be past the hold");
-    expect(ageOf(r).evidence).toContain("an advisory that affects 2 of them names no fixed release at or below 1.0.5, so 1.0.5 is only outside the releases it lists, which is not a fix anyone declared");
+    expect(ageOf(r).evidence).toContain("2 other releases of fixpkg on its line (1.x) or below it that are past the hold are not shown worse than 1.0.5");
+    expect(ageOf(r).evidence).toContain("an advisory affects 2 of them whose record does not declare 1.0.5 clear (1.0.5 is only outside the releases it lists, which is not a fix anyone declared)");
   });
 
   it("the same with a fix on record ABOVE the young release: still nothing declared of it, and the words stay true", async () => {
@@ -239,51 +241,58 @@ describe("H8: the young release is below where the advisory opens: nothing is de
     expect(of("1.2.0")).toMatchObject({ worse: "unknown", worseUnknown: { range: false, unfixed: true, holdings: false } });
     // 1.0.0: affected by an advisory with no fix on record, which 1.0.5 is only outside of.
     expect(of("1.0.0")).toMatchObject({ worse: "unknown", worseUnknown: { range: false, unfixed: true, holdings: false } });
-    // From 1.0.0, the advisory affecting it names no fix 1.0.5 is at or above: no declared fix.
-    expect(facts.declaredFixes).toEqual([]);
+    // From 1.0.0, no record names 1.0.5 as its fix: no named fix (L1).
+    expect(facts.namedFix).toEqual([]);
     const fixed = advisoryRanges(npmRecord("GHSA-fixd-0000-0008", [[{ introduced: "0" }, { fixed: "1.0.5" }]]), "fixpkg", "npm")!;
-    expect(holdFactsOf({ ecosystem: "npm", index, advisories: [fixed], judged: "1.0.5", from: "1.0.0", young: (v) => v === "1.0.5" })!.declaredFixes).toEqual(["GHSA-fixd-0000-0008"]);
+    expect(holdFactsOf({ ecosystem: "npm", index, advisories: [fixed], judged: "1.0.5", from: "1.0.0", young: (v) => v === "1.0.5" })!.namedFix).toEqual(["GHSA-fixd-0000-0008"]);
   });
 });
 
-describe("advisoryDeclaresClear: what a record declares of the target, for a release it affects", () => {
+describe("recordDeclaresClear: the target lies in a gap the record opens with a `fixed` event", () => {
   const ranges = (osv: OsvVulnerability) => advisoryRanges(osv, "fixpkg", "npm")!;
-  const span = (events: Array<Record<string, string>>) => ranges(npmRecord("GHSA-decl", [events]));
-  const declares = (a: ReturnType<typeof ranges>, affected: string, target: string) => advisoryDeclaresClear(a, affected, target, "npm");
+  const span = (...events: Array<Array<Record<string, string>>>) => ranges(npmRecord("GHSA-decl", events));
+  const declares = (a: ReturnType<typeof ranges>, target: string) => recordDeclaresClear(a, target, "npm");
 
   it.each([
-    ["fixed at the target", span([{ introduced: "0" }, { fixed: "1.0.4" }]), "1.0.2", "1.0.4", true],
-    ["fixed below the target", span([{ introduced: "0" }, { fixed: "1.0.3" }]), "1.0.2", "1.0.4", true],
-    ["fixed above the target (the target is still affected; not asked in practice)", span([{ introduced: "0" }, { fixed: "1.0.6" }]), "1.0.2", "1.0.4", false],
-    ["last_affected below the target", span([{ introduced: "0" }, { last_affected: "1.0.3" }]), "1.0.2", "1.0.4", false],
-    ["an open span, the target above it", span([{ introduced: "1.0.0" }]), "1.0.2", "1.0.4", false],
-    ["an open span, the target below where it opens", span([{ introduced: "1.0.0" }]), "1.0.2", "0.9.0", false],
-    ["a span with a fix, the target below where it opens", span([{ introduced: "1.0.0" }, { fixed: "1.0.3" }]), "1.0.2", "0.9.0", false],
-    ["a span opening at the target", span([{ introduced: "1.0.4" }, { last_affected: "1.0.9" }]), "1.0.6", "1.0.4", false],
-    ["a bound nobody can read", span([{ introduced: "0" }, { last_affected: "unknown-NA" }]), "1.0.2", "1.0.4", false],
-    ["a fix with no introduced (presumed)", span([{ fixed: "1.0.3" }]), "1.0.2", "1.0.4", false],
-  ] as const)("%s", (_name, a, affected, target, want) => {
-    expect(declares(a, affected, target)).toBe(want);
+    ["fixed at the target", span([{ introduced: "0" }, { fixed: "1.0.4" }]), "1.0.4", true],
+    ["fixed below the target", span([{ introduced: "0" }, { fixed: "1.0.3" }]), "1.0.4", true],
+    ["fixed above the target (the target is still affected)", span([{ introduced: "0" }, { fixed: "1.0.6" }]), "1.0.4", false],
+    ["last_affected below the target", span([{ introduced: "0" }, { last_affected: "1.0.3" }]), "1.0.4", false],
+    ["an open span, the target above it (affected)", span([{ introduced: "1.0.0" }]), "1.0.4", false],
+    ["an open span, the target below where it opens", span([{ introduced: "1.0.0" }]), "0.9.0", false],
+    ["a span with a fix, the target below where it opens", span([{ introduced: "1.0.0" }, { fixed: "1.0.3" }]), "0.9.0", false],
+    ["a span opening at the target (affected)", span([{ introduced: "1.0.4" }, { last_affected: "1.0.9" }]), "1.0.4", false],
+    ["a bound nobody can read", span([{ introduced: "0" }, { last_affected: "unknown-NA" }]), "1.0.4", false],
+    ["a fix with no introduced (presumed)", span([{ fixed: "1.0.3" }]), "1.0.4", false],
+    // Review 6, W1: tokio RUSTSEC-2025-0023's shape, one introduced/fixed pair per long-term line.
+    ["several pairs: the target is the first pair's fix", span([{ introduced: "0.2.5" }, { fixed: "1.38.2" }, { introduced: "1.39.0" }, { fixed: "1.42.1" }]), "1.38.2", true],
+    ["several pairs: in the gap after the second", span([{ introduced: "0.2.5" }, { fixed: "1.38.2" }, { introduced: "1.39.0" }, { fixed: "1.42.1" }]), "1.42.5", true],
+    ["several pairs: inside the second (affected)", span([{ introduced: "0.2.5" }, { fixed: "1.38.2" }, { introduced: "1.39.0" }, { fixed: "1.42.1" }]), "1.40.0", false],
+    ["a gap after a fix, then a range closed by last_affected below the target", span([{ introduced: "0" }, { fixed: "1.0.3" }], [{ introduced: "1.0.5" }, { last_affected: "1.0.6" }]), "1.0.9", false],
+    ["a range closed by last_affected, then a later fixed pair the target is past", span([{ introduced: "0" }, { last_affected: "1.5.0" }], [{ introduced: "2.0.0" }, { fixed: "2.1.1" }]), "2.1.1", true],
+    ["overlapping: last_affected reaching past the fix", span([{ introduced: "0" }, { last_affected: "1.5.0" }], [{ introduced: "1.0.0" }, { fixed: "1.2.0" }]), "2.0.0", false],
+    ["overlapping: the fix reaching past last_affected", span([{ introduced: "0" }, { fixed: "1.0.0" }], [{ introduced: "0.5.0" }, { last_affected: "0.8.0" }]), "2.0.0", true],
+  ] as const)("%s", (_name, a, target, want) => {
+    expect(declares(a, target)).toBe(want);
   });
 
-  it("an enumerated list only, and a GIT range only: nothing declared", () => {
-    expect(declares(ranges(npmRecord("GHSA-list", [], ["1.0.0", "1.0.1", "1.0.2", "1.0.3"])), "1.0.2", "1.0.4")).toBe(false);
+  it("an enumerated list only, a GIT range only, and a listed release between the fix and the target: nothing declared", () => {
+    expect(declares(ranges(npmRecord("GHSA-list", [], ["1.0.0", "1.0.1", "1.0.2", "1.0.3"])), "1.0.4")).toBe(false);
     const git = {
       id: "GHSA-git",
       aliases: [],
       summary: "git only",
       affected: [{ package: { name: "fixpkg", ecosystem: "npm" }, ranges: [{ type: "GIT", repo: "https://example.com/r", events: [{ introduced: "0" }, { fixed: "abc123" }] }], versions: ["1.0.2"] }],
     } as unknown as OsvVulnerability;
-    expect(declares(ranges(git), "1.0.2", "1.0.4")).toBe(false);
+    expect(declares(ranges(git), "1.0.4")).toBe(false);
+    // A range fixed at 1.0.3, and 1.0.3.x... listed above it: the nearest end below the target is a listed release.
+    expect(declares(ranges(npmRecord("GHSA-mix", [[{ introduced: "0" }, { fixed: "1.0.2" }]], ["1.0.3"])), "1.0.4")).toBe(false);
+    expect(declares(ranges(npmRecord("GHSA-mix", [[{ introduced: "0" }, { fixed: "1.0.2" }]], ["1.0.1"])), "1.0.4")).toBe(true);
   });
 
-  it("two spans: the span that holds the affected release decides", () => {
+  it("a property of the record and the target alone: the release compared with plays no part", () => {
     const two = ranges(npmRecord("GHSA-two", [[{ introduced: "1.0.0" }, { fixed: "1.0.3" }], [{ introduced: "2.0.0" }, { last_affected: "2.0.5" }]]));
-    expect(declares(two, "1.0.1", "1.5.0")).toBe(true);
-    expect(declares(two, "2.0.2", "2.1.0")).toBe(false);
-    // Below where the second span opens: nothing is declared of 1.5.0 for a release in that span.
-    expect(declares(two, "2.0.2", "1.5.0")).toBe(false);
-    // A release the record does not hold at all declares nothing.
-    expect(declares(two, "1.5.0", "2.1.0")).toBe(false);
+    expect(declares(two, "1.5.0")).toBe(true);
+    expect(declares(two, "2.1.0")).toBe(false);
   });
 });

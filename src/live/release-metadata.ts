@@ -28,8 +28,16 @@ export type TrustLevel = 0 | 1 | 2;
 
 export interface ReleaseRecord {
   version: string;
-  /** ISO publish time, or null when the registry does not say. */
+  /** ISO publish time, or null when the registry does not say. PyPI: the release's first file. */
   publishedAt: string | null;
+  /**
+   * PyPI: the upload time of the release's newest file, when it is later than its first
+   * (`publishedAt`). A publish token can add a file (a wheel for a platform or Python the release
+   * did not have, which pip prefers over the sdist) to a release published long ago, and that file
+   * is installed like a new release: the release-age hold dates the release by it (heldSince;
+   * review 6, R6-5). Absent elsewhere, and when every file was uploaded at once.
+   */
+  newestFileAt?: string;
   /**
    * Go: the version's commit time, set when the proxy first stored the version later than that
    * (`publishedAt` is then the time it was stored: go-releases.ts), and when the read that says
@@ -87,6 +95,26 @@ export interface PackageReleaseIndex {
    * still declares this path install as before; `in` itself does not (the go command refuses it).
    */
   moduleRenamed?: { to: string; in: string };
+  /**
+   * crates.io: the release list was read in part (paging stopped once the versions asked about were
+   * seen), so it is not every published release. The release-age hold's ruling is not shown on it
+   * (dependency-check-hold.ts L2; review 6, R6-3): a settled release below the pages read can take a
+   * young release's place. Absent when the list is whole.
+   */
+  partial?: true;
+}
+
+/**
+ * When a release last changed, for the release-age hold: its publish time, or (PyPI) its newest
+ * file's upload time when that is later (ReleaseRecord.newestFileAt). Null when neither is given.
+ */
+export function heldSince(release: Pick<ReleaseRecord, "publishedAt" | "newestFileAt"> | undefined): string | null {
+  if (!release) return null;
+  const first = release.publishedAt;
+  const newest = release.newestFileAt;
+  if (!newest || !Number.isFinite(Date.parse(newest))) return first;
+  if (!first || !Number.isFinite(Date.parse(first))) return first;
+  return Date.parse(newest) > Date.parse(first) ? newest : first;
 }
 
 /** A read this server did not make because its own request limit for that registry was reached (rate-limiter.ts). */

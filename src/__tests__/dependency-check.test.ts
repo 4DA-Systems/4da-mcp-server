@@ -196,13 +196,18 @@ describe("dependency_check verdicts (fixtures)", () => {
     expect(out.results[0].reason).toContain("release_age");
   });
 
-  it("(d) a 1-day-old release that fixes an advisory affecting `from` (the record names it the fix) -> proceed, with the security reason", async () => {
+  it("(d) a 1-day-old release the record names as the fix of `from`, beside a settled clean release that was withdrawn -> wait (v3)", async () => {
+    // Up to v3 this answered proceed, "a security fix is not held back". 1.0.3, past the hold and clear of the
+    // advisory, is deprecated ("Critical bug in 1.0.3, use 1.0.1"): a withdrawn release is withdrawn by whoever
+    // holds the publish token, so it stays in the hold's pool and holds 1.0.2 back (review 6, R6-6); it is
+    // never named. The let-through itself is in a1220-hold-v3.test.ts and a1220-security-fix-settled.test.ts.
     router.osv["steady-lib@1.0.1"] = [{ id: "GHSA-fix0-0001-aaaa", severity: "HIGH", summary: "Prototype pollution", fixed: "1.0.2" }];
     const out = await check([{ ecosystem: "npm", package: "steady-lib", from: "1.0.1", to: "1.0.2" }]);
     const r = out.results[0];
-    expect(r.verdict).toBe("proceed");
-    expect(r.reason).toContain("GHSA-fix0-0001-aaaa");
-    expect(r.reason).toMatch(/security fix/);
+    expect(r.verdict).toBe("wait");
+    expect(r.reason).toContain("names it as the fixed release for 1.0.1, but another release of steady-lib");
+    expect(r.reason).toContain("it was withdrawn (deprecated, yanked, unpublished or retracted), which whoever publishes 1.0.2 can do");
+    expect(r.reason).not.toMatch(/security fix is not held back/);
     expect(signal(r, "advisories")!.value).toMatchObject({ affecting_to: [], fixed_by_this_change: ["GHSA-fix0-0001-aaaa"] });
   });
 

@@ -47,10 +47,32 @@ export async function findAffectedExact(ctx: PassContext, lookups: Lookups, item
   return affectedExact;
 }
 
+/**
+ * crates.io: an exact `to` is read from the pages that hold its version (crates-versions.ts stops
+ * paging there), so the release list is not every published release. Inside the hold the ruling
+ * reads every one (dependency-check-hold.ts L2), so the whole list is read for it, and the answer is
+ * the one a constraint over the same release gets, whatever another item of the call or an earlier
+ * call read (review 6, R6-3: "=1.0.150" was let through where "1" waited). A list still read in part
+ * (more pages than the reader reads) leaves the ruling not shown.
+ */
+async function readWholeListsForYoung(ctx: PassContext, lookups: Lookups, items: Resolved[]): Promise<void> {
+  const wanted = new Map<string, Resolved>();
+  for (const item of items) {
+    const lookup = lookups.indexes.get(lookupKey(item));
+    if (item.ecosystem !== "crates.io" || lookup?.status !== "ok" || lookup.data.partial !== true) continue;
+    if (pickAges(lookup.data, ctx.now).young(item.to)) wanted.set(lookupKey(item), item);
+  }
+  for (const [key, item] of wanted) {
+    const whole = await ctx.sources["crates.io"].getReleases(item.package, []);
+    if (whole.status === "ok" && whole.data.releases[item.to]) lookups.indexes.set(key, whole);
+  }
+}
+
 /** The range check over each affected exact target's own line, what its candidates bring with them judged first. */
 export async function checkSameLines(ctx: PassContext, lookups: Lookups, affectedExact: Resolved[], batchRead: (item: CheckItem) => boolean): Promise<void> {
   const { now, pythons, supportsPython, judgeOf, judgeAll } = ctx;
   const { indexes, advisoryLists } = lookups;
+  await readWholeListsForYoung(ctx, lookups, affectedExact);
   const lines = affectedExact.flatMap((item) => {
     if (!batchRead(item)) return [];
     const lookup = indexes.get(lookupKey(item))!;

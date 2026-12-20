@@ -36,7 +36,7 @@
  */
 
 import { CLOCK_TOLERANCE_MS, clockRemedyClause, clockRemedyWords, clockSkewWords, clockSpanWords, hostClockSkew, provablyPastHold, registriesNowAtLeast, type HostClockSkew } from "../live/host-clock.js";
-import type { PackageReleaseIndex, RegistryLookup } from "../live/release-metadata.js";
+import { heldSince, type PackageReleaseIndex, type RegistryLookup } from "../live/release-metadata.js";
 import { namedPicks, undatedWords } from "./dependency-check-godates.js";
 import { lookupKey, type Resolved } from "./dependency-check-items.js";
 import { compareIn, noteYoungOutside, type RangeCheck } from "./dependency-check-versions.js";
@@ -58,9 +58,12 @@ export interface PickAges {
   holdUnread: (version: string) => boolean;
 }
 
-/** The publish time of a release (epoch ms), or null when the registry gave none that is a date. */
+/**
+ * The time the hold dates a release by (epoch ms): its publish time, or (PyPI) its newest file's
+ * when later (release-metadata.ts heldSince); null when the registry gave none that is a date.
+ */
 function datedAt(index: PackageReleaseIndex, version: string): number | null {
-  const at = index.releases[version]?.publishedAt;
+  const at = heldSince(index.releases[version]);
   const t = at ? Date.parse(at) : Number.NaN;
   return Number.isFinite(t) ? t : null;
 }
@@ -102,7 +105,7 @@ export function withholdOutside(rc: RangeCheck, index: PackageReleaseIndex, vers
   const t = datedAt(index, version) ?? now.getTime();
   const why = clock
     ? clockSkewWords(clock, now.toISOString())
-    : `it is dated ${index.releases[version]?.publishedAt}, about ${clockSpanWords(t - now.getTime())} after this host's clock (${now.toISOString()}): the host clock is behind by at least that, or the registry's date is wrong`;
+    : `it is dated ${heldSince(index.releases[version])}, about ${clockSpanWords(t - now.getTime())} after this host's clock (${now.toISOString()}): the host clock is behind by at least that, or the registry's date is wrong`;
   rc.outside_age_unread = {
     version,
     note:
@@ -133,7 +136,7 @@ export function noteUnreadAges(
 ): void {
   const { young, unread, holdUnread } = pickAges(index, now, clock, registriesNow);
   // A young release named outside the range is said to be inside the hold, as a young pick in it is (and under a doubted clock, folded into age_unread below).
-  noteYoungOutside(rc, young, index.ecosystem);
+  noteYoungOutside(rc, young, index.ecosystem, index);
   const sorted = (vs: string[]) => [...new Set(vs)].sort((a, b) => compareIn(index.ecosystem, a, b));
   // The alternative outside the range is not offered on an unjudged age, whichever stage named it.
   const outside = rc.newest_safe_outside_range;
@@ -169,7 +172,7 @@ export function noteUnreadAges(
   const latest = flagged.reduce((a, b) => ((datedAt(index, b) ?? 0) > (datedAt(index, a) ?? 0) ? b : a));
   const one = flagged.length === 1;
   const words =
-    `${list(flagged)} ${one ? "is" : "are"} dated after this host's clock (${now.toISOString()}; ${latest} is dated ${index.releases[latest].publishedAt}, about ${clockSpanWords((datedAt(index, latest) ?? 0) - now.getTime())} after it): ` +
+    `${list(flagged)} ${one ? "is" : "are"} dated after this host's clock (${now.toISOString()}; ${latest} is dated ${heldSince(index.releases[latest])}, about ${clockSpanWords((datedAt(index, latest) ?? 0) - now.getTime())} after it): ` +
     `the host clock is behind by at least that, or the registry's date is wrong, so whether ${one ? "it is" : "they are"} inside the ${HOLD_DAYS}-day release hold was not checked: ` +
     `set the host's clock and ask again before writing ${one ? "it" : "any of them"}`;
   rc.age_unread = sorted([...(rc.age_unread ?? []), ...flagged]);

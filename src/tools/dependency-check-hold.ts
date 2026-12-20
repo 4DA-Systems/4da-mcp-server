@@ -3,42 +3,43 @@
  * dependency_check, the one way through the release-age hold: a pure ruling on plain data
  * (dependency-check-signals.ts releaseAgeSignal turns it into the signal).
  *
- * A release under 3 days old is held so a compromised publish can be caught and pulled first. Up to
- * the 6.7.3 candidate two separate exceptions let one through: with `from`, a security fix no
- * release past the hold carried; with no `from`, a "waiver" when every older release on `to`'s line
- * had an advisory. Two independent reviews in a row found the young release let through while a
- * release past the hold could take its place: a settled release was judged on its own (absolutely)
- * rather than against `to` (one carrying exactly `to`'s low advisory, or the same affected pin, did
- * not count), prereleases never stood in, the waiver read `to`'s line alone, and a constraint's
- * range changed the answer for the release it resolved to (review 4, 2026-12-20). One rule now
- * decides both, and nothing in it reads the range asked for.
+ * A release under 3 days old is held so a compromised publish (a stolen publish token) can be caught
+ * and pulled first. Whoever holds the token chooses version numbers, dist-tags and what a new release
+ * depends on, and can deprecate, yank, retract or delete releases and (PyPI) add files to an old one.
+ * They do not control the advisory database, the publish times of releases that stay, or (npm,
+ * crates.io, Go) the content of an existing version. Seven review rounds each found a let-through
+ * resting on something the token holder controls: what a release holds (review 6, R6-1), which
+ * releases are withdrawn (R6-6), any release at or above a record's fix (R6-2), a release list read in
+ * part (R6-3). The let-through now rests on the advisory database and on settled publish times alone.
  *
- * Asked only where the judged release T has a publish time, the clock checks passed, and T is
- * inside the hold. T waits unless the ruling says let it through.
+ * Asked only where the judged release T has a publish time, the clock checks passed, and T is inside
+ * the hold. T waits unless ALL of L1 to L4 hold; then, and only then, it is let through.
  *
- * 1. The pool (built by dependency-check-versions.ts holdFactsOf): installable releases other than
- *    T, prereleases only if T is one, one that does not support the project's Python only if T does
- *    not either, and with `from` none below it (`from` itself is in it).
- * 2. T's line (lineOf) is established when an installable release on it other than T (any position
- *    relative to `from`; a prerelease only if T is one) is settled.
- * 3. The neighbourhood: the pool's releases on T's line, or below T on any line, or anywhere when
- *    the line is not established.
- * 4. Settled: yes (a publish date read, past the hold, its age judged), no (inside the hold), or
- *    unknown (no date read, as on Go; or an age the clock helpers do not judge).
- * 5. Worse than T, on what is known: an advisory that affects R and whose record DECLARES T clear of
- *    it (a fixed release at or below T) says worse; one that affects R while T is only outside what
- *    its record lists (no fix at or below T on record: `last_affected`, a list of affected versions,
- *    or a range that opens above T) says unknown, as does one whose range cannot decide R; one T is not shown
- *    clear of says nothing. What it holds or requires (where a judge reads it): not examined says unknown; an
- *    affected dependency T does not hold says worse (T not examined: unknown). Worse if any says
- *    worse, else unknown if any says unknown, else no.
- * 6. The ruling, in this order: (a) the advisory list is incomplete, or the facts were not built:
- *    wait, not shown. (b) A stand-in (settled yes, worse no) in the neighbourhood: wait, naming one.
- *    (c) One that may be a stand-in (settled yes or unknown, worse no or unknown): wait, not shown,
- *    saying how many and why. (d) With `from`, T above it and fixing an advisory that affects it:
- *    let through (a security fix is not held back). With no `from`, at least one settled release in
- *    the neighbourhood (each then worse): let through (no settled safe release). (e) Otherwise wait.
- *    "Fixes" counts only an advisory affecting `from` whose record declares T clear of it.
+ * L1. T is the named fix. An advisory record of the package has a readable range whose `fixed`
+ *     event EQUALS T (not "at or above": a release above the named fix is never one), and no other
+ *     published release equals T in the ecosystem's order (a twin: PyPI 1.0.4 beside 1.0.4.0, or
+ *     build metadata). With `from`: T is above `from`, and `from` lies in the range that `fixed`
+ *     closes. A PyPI release whose first file is past the hold and that gained a file inside it is no
+ *     new release, and never let through.
+ * L2. The facts are whole: the advisory list is complete, and the release list is every published
+ *     release (crates.io read in part is not). Not whole: wait, not shown.
+ * L3. Nothing settled can take its place, withdrawn releases counted. The pool (built by
+ *     dependency-check-versions.ts holdFactsOf): every published release other than T, withdrawn
+ *     ones included, a prerelease only if T is one, one the project's Python cannot install only if
+ *     T cannot either, and with `from` none below it. The neighbourhood: on T's line, or below T on
+ *     any line, or the whole pool when T's line has no other settled release. Each neighbour that is
+ *     settled, or whose age is unknown, must be WORSE: known affected by an advisory of the package
+ *     whose record declares T clear (osv-ranges.ts recordDeclaresClear). What a release holds or
+ *     requires never makes it worse. A neighbour that is not worse holds T back; it is named (the
+ *     stand-in) only when it is settled, not withdrawn, has nothing unknown and is within the
+ *     alternative's distance limits (holdRulingOf), and otherwise the reason is said.
+ * L4. With no `from`, at least one settled neighbour exists (each then worse by L3).
+ *
+ * The ruling, in this order: (a) not whole: wait, not shown. (b) A neighbour that can be named:
+ * wait, naming it. (c) One that holds T back and cannot be named: wait, saying how many and why.
+ * (d) L1 fails: wait. (e) With `from`: let through (a security fix is not held back); with no `from`,
+ * a settled neighbour: let through (no settled safe release). (f) Otherwise wait. The range asked
+ * plays no part.
  */
 
 export type Tri = "yes" | "no" | "unknown";
@@ -52,22 +53,30 @@ export interface HoldRelease {
   onLine: boolean;
   /** Below T in the ecosystem's order. */
   belowT: boolean;
+  /** Past the hold (yes), inside it (no), or of an age not known (unknown). */
   settled: Tri;
   /** With `settled` unknown: no publish date was read, or its age was not judged on this host's clock. */
   settledUnknown?: "no_date" | "age_unread";
+  /** Worse than T: known affected by an advisory of the package whose record declares T clear (L3). */
   worse: Tri;
   /**
-   * With `worse` unknown: an advisory's range cannot decide it; an advisory affects it and names no
-   * fix or bound that declares T clear (`unfixed`: T is only outside the releases it lists); or what it
-   * (or T) holds or requires was not examined.
+   * With `worse` unknown: an advisory's range cannot decide it (`range`); an advisory affects it whose
+   * record does not declare T clear (`unfixed`: T is only outside what the record holds); what it (or
+   * T) holds or requires was not examined (`holdings`); it holds an affected dependency T does not
+   * (`holdsMore`: the publisher chooses what T holds, so that never makes it worse).
    */
-  worseUnknown?: { range?: boolean; unfixed?: boolean; holdings?: boolean };
+  worseUnknown?: { range?: boolean; unfixed?: boolean; holdings?: boolean; holdsMore?: boolean };
   /**
-   * For the words only: an advisory is known to affect it that T is not shown clear of (the range
-   * cannot decide T). The ruling counts it no worse; the answer never names it as the release to
-   * write instead, since a check of it alone may refuse it.
+   * An advisory is known to affect it that T is not shown clear of (the range cannot decide T): it
+   * holds T back, and is not named (a check of it alone may refuse it).
    */
   knownAffected?: boolean;
+  /** Withdrawn: deprecated (npm), yanked (crates.io, PyPI), unpublished (npm) or retracted (Go). In the pool; never named. */
+  withdrawn?: boolean;
+  /** Its first publish time, for the distance limit (holdRulingOf). */
+  publishedAt?: string | null;
+  /** Too far back to be named in T's place (the alternative's distance limits; set by holdRulingOf). */
+  farBack?: boolean;
 }
 
 export interface HoldInput {
@@ -80,31 +89,60 @@ export interface HoldInput {
   from: boolean;
   /** T is above `from`. */
   aboveFrom: boolean;
-  /** T fixes an advisory affecting `from`, as its record declares (a fixed release at or below T). */
-  fixes: boolean;
-  /** For the words only: the ids of the advisories affecting `from` whose record declares T clear of them. */
-  declaredFixes?: readonly string[];
+  /** L1: the advisories (ids) with a readable range whose `fixed` event equals T (with `from`: a range holding `from`). */
+  namedFix: readonly string[];
+  /** L1: another published release equal to T in the ecosystem's order. */
+  twin?: string | null;
+  /** L1: PyPI, T's first file is past the hold and a file was added to it inside the hold. */
+  fileAdded?: boolean;
   /** The package's advisory list is incomplete (Resolved.listGap / batchUnread). */
   listIncomplete: boolean;
   /** The facts about the other releases were built for T. */
   factsBuilt: boolean;
+  /** The release list the facts were built from is not every published release. */
+  releasesPartial?: boolean;
   /** The release the range check already names as its settled pick (dependency-check-reason.ts settledRelease). */
   preferred?: string | null;
+  /** For the words: the young release below T that a record names as fixed (with `from`, fixing it). */
+  namedFixBelow?: { version: string; publishedAt: string | null } | null;
+  /** For the words, with `from`: per advisory id and alias whose readable ranges hold `from`, their `fixed` events. */
+  fixedForFrom?: Readonly<Record<string, readonly string[]>>;
 }
+
+/** Why T is or is not the named fix (L1), for the words of every ruling. */
+export type FixStanding = "named" | "file_added" | "twin" | "not_upgrade" | "not_named";
 
 interface Words {
   /** T's line, and whether it is established (for the words). */
   line: string | null;
   established: boolean;
-  /** The advisories affecting `from` whose record declares T clear of them (absent: every one the signal counts as fixed). */
-  declaredFixes?: readonly string[];
+  /** L1, and the advisories whose record names T as fixed. */
+  fix: FixStanding;
+  namedFix: readonly string[];
+  twin: string | null;
+  namedFixBelow: { version: string; publishedAt: string | null } | null;
+  fixedForFrom: Readonly<Record<string, readonly string[]>>;
 }
 
 export type HoldRuling = Words &
   (
-    | { ruling: "wait"; ground: "not_shown"; why: "list_incomplete" | "not_compared" }
+    | { ruling: "wait"; ground: "not_shown"; why: "list_incomplete" | "not_compared" | "releases_partial" }
     | { ruling: "wait"; ground: "stand_in"; standIn: HoldRelease; preferred: boolean }
-    | { ruling: "wait"; ground: "maybe"; count: number; noDate: number; ageUnread: number; range: number; unfixed: number; holdings: number }
+    | {
+        ruling: "wait";
+        ground: "maybe";
+        /** The releases that hold T back and are not named; each counted once here, and once per reason below. */
+        count: number;
+        noDate: number;
+        ageUnread: number;
+        range: number;
+        unfixed: number;
+        holdings: number;
+        holdsMore: number;
+        knownAffected: number;
+        withdrawn: number;
+        farBack: number;
+      }
     | { ruling: "let_through"; ground: "security_fix"; settled: number }
     | { ruling: "let_through"; ground: "no_settled_safe_release"; settled: number }
     | { ruling: "wait"; ground: "plain" }
@@ -117,40 +155,92 @@ export function standInPlace(s: HoldRelease, to: string, line: string | null): s
   return s.belowT ? `on another line${own}, below ${to}` : `on another line${own}`;
 }
 
+/** L1, read in order: a file added to an old release, a twin, an upgrade, then a record's `fixed` event equal to T. */
+function fixStanding(input: HoldInput): FixStanding {
+  if (input.fileAdded === true) return "file_added";
+  if (input.twin) return "twin";
+  if (input.from && !input.aboveFrom) return "not_upgrade";
+  return input.namedFix.length > 0 ? "named" : "not_named";
+}
+
+/** A neighbour that holds T back and can be named in its place: settled, not worse, nothing unknown, not withdrawn, not too far back. */
+export function nameable(r: HoldRelease): boolean {
+  return r.settled === "yes" && r.worse === "no" && r.knownAffected !== true && r.withdrawn !== true && r.farBack !== true;
+}
+
 /** The ruling on a judged release inside the hold (the head of this file). */
 export function holdRuling(input: HoldInput): HoldRuling {
-  const words: Words = { line: input.line ?? null, established: input.lineEstablished, ...(input.declaredFixes ? { declaredFixes: input.declaredFixes } : {}) };
+  const words: Words = {
+    line: input.line ?? null,
+    established: input.lineEstablished,
+    fix: fixStanding(input),
+    namedFix: input.namedFix,
+    twin: input.twin ?? null,
+    namedFixBelow: input.namedFixBelow ?? null,
+    fixedForFrom: input.fixedForFrom ?? {},
+  };
+  // L2.
   if (input.listIncomplete) return { ...words, ruling: "wait", ground: "not_shown", why: "list_incomplete" };
   if (!input.factsBuilt) return { ...words, ruling: "wait", ground: "not_shown", why: "not_compared" };
+  if (input.releasesPartial === true) return { ...words, ruling: "wait", ground: "not_shown", why: "releases_partial" };
+  // L3: every settled neighbour, and every one of an unknown age, must be worse.
   const near = input.releases.filter((r) => r.onLine || r.belowT || !input.lineEstablished);
-  const standIns = near.filter((r) => r.settled === "yes" && r.worse === "no");
+  const holding = near.filter((r) => r.settled !== "no" && r.worse !== "yes");
+  const standIns = holding.filter(nameable);
   if (standIns.length > 0) {
     const newest = (rs: HoldRelease[]) => (rs.length > 0 ? rs[rs.length - 1] : undefined);
     const preferred = input.preferred ? standIns.find((r) => r.version === input.preferred) : undefined;
     const standIn = preferred ?? newest(standIns.filter((r) => r.onLine)) ?? newest(standIns.filter((r) => r.belowT)) ?? newest(standIns)!;
     return { ...words, ruling: "wait", ground: "stand_in", standIn, preferred: preferred !== undefined };
   }
-  const maybe = near.filter((r) => r.settled !== "no" && r.worse !== "yes");
-  if (maybe.length > 0) {
-    const count = (p: (r: HoldRelease) => boolean) => maybe.filter(p).length;
+  if (holding.length > 0) {
+    const count = (p: (r: HoldRelease) => boolean) => holding.filter(p).length;
     return {
       ...words,
       ruling: "wait",
       ground: "maybe",
-      count: maybe.length,
+      count: holding.length,
       noDate: count((r) => r.settled === "unknown" && r.settledUnknown === "no_date"),
       ageUnread: count((r) => r.settled === "unknown" && r.settledUnknown !== "no_date"),
       range: count((r) => r.worse === "unknown" && r.worseUnknown?.range === true),
       unfixed: count((r) => r.worse === "unknown" && r.worseUnknown?.unfixed === true),
       holdings: count((r) => r.worse === "unknown" && r.worseUnknown?.holdings === true),
+      holdsMore: count((r) => r.worse === "unknown" && r.worseUnknown?.holdsMore === true),
+      knownAffected: count((r) => r.knownAffected === true),
+      withdrawn: count((r) => r.withdrawn === true),
+      farBack: count((r) => r.farBack === true),
     };
   }
-  // Every release in the neighbourhood is inside the hold or worse than T.
+  // L1.
+  if (words.fix !== "named") return { ...words, ruling: "wait", ground: "plain" };
+  // L4. Every neighbour is inside the hold or worse than T.
   const settled = near.filter((r) => r.settled === "yes").length;
-  if (input.from) {
-    if (input.aboveFrom && input.fixes) return { ...words, ruling: "let_through", ground: "security_fix", settled };
-  } else if (settled > 0) {
-    return { ...words, ruling: "let_through", ground: "no_settled_safe_release", settled };
-  }
+  if (input.from) return { ...words, ruling: "let_through", ground: "security_fix", settled };
+  if (settled > 0) return { ...words, ruling: "let_through", ground: "no_settled_safe_release", settled };
   return { ...words, ruling: "wait", ground: "plain" };
+}
+
+/**
+ * Why the releases that hold T back are not named (the "maybe" ground), with how many each: one
+ * release may have several reasons, and each it has is counted.
+ */
+export function heldBackReasons(ruling: Extract<HoldRuling, { ground: "maybe" }>, to: string): string {
+  const one = ruling.count === 1;
+  /** "it", or "2 of them"; with a verb agreeing: `is`/`are`, `was`/`were`, `holds or requires`/`hold or require`. */
+  const n = (k: number) => (one ? "it" : `${k} of them`);
+  const verb = (k: number, singular: string, plural: string) => `${n(k)} ${one || k === 1 ? singular : plural}`;
+  const parts = [
+    ruling.withdrawn > 0 ? `${verb(ruling.withdrawn, "was", "were")} withdrawn (deprecated, yanked, unpublished or retracted), which whoever publishes ${to} can do` : null,
+    ruling.farBack > 0 ? `${verb(ruling.farBack, "is", "are")} more than a major below ${to} or more than 18 months old, too far back to name` : null,
+    ruling.noDate > 0 ? `no publish date was read for ${n(ruling.noDate)}` : null,
+    ruling.ageUnread > 0 ? `the age of ${n(ruling.ageUnread)} was not judged on this host's clock` : null,
+    ruling.range > 0 ? `an advisory's range cannot decide ${n(ruling.range)}` : null,
+    ruling.knownAffected > 0 ? `an advisory affects ${n(ruling.knownAffected)} whose range cannot decide ${to}` : null,
+    ruling.unfixed > 0 ? `an advisory affects ${n(ruling.unfixed)} whose record does not declare ${to} clear (${to} is only outside the releases it lists, which is not a fix anyone declared)` : null,
+    ruling.holdsMore > 0
+      ? `${verb(ruling.holdsMore, "holds or requires", "hold or require")} an affected dependency that ${to} does not, and what ${to} holds is its publisher's choice, so that makes ${ruling.holdsMore === 1 || one ? "it" : "them"} no worse`
+      : null,
+    ruling.holdings > 0 ? `what ${verb(ruling.holdings, "holds or requires", "hold or require")} (or what ${to} does) was not examined` : null,
+  ].filter((p): p is string => p !== null);
+  return parts.join("; ");
 }

@@ -201,7 +201,7 @@ function judgedResult(p: Plan, { extra, bad, nameCheck }: PlanFacts, a: AnswerIn
   const nameAgeWithheld = (nameCheck?.value as { host_clock?: unknown } | null | undefined)?.host_clock !== undefined;
   const registriesNow = nameAgeWithheld ? null : registriesNowAtLeast(now.getTime());
   // The release-age hold's one ruling (dependency-check-hold.ts), read by the signal when `to` is inside the hold.
-  const ruling = holdRulingOf(item, (advisories.value as { fixed_by_this_change?: string[] } | null)?.fixed_by_this_change ?? []);
+  const ruling = holdRulingOf(item, now);
   const signals: Signal[] = [
     advisories,
     ...(nameCheck ? [nameCheck] : []),
@@ -231,9 +231,11 @@ function judgedResult(p: Plan, { extra, bad, nameCheck }: PlanFacts, a: AnswerIn
     // A finding against the name beside the wait: the settled release on its line is a release of that
     // name too, so none is named (dependency-check-reason.ts NAME_FINDING_NAMES_NONE).
     if (nameFinding) return { ...head(item), verdict: decided.verdict, reason: `${reason} | ${NAME_FINDING_NAMES_NONE}`, signals, ...noticesOf(advisories) };
-    // With no settled release to write instead, the line names nothing to write: it is left out.
+    // The line is shown only when the hold's ruling names its settled pick as the release to write
+    // instead (`safe.newest`): one it does not name (too far back, withdrawn, not shown) is no answer.
     const settled = settledRelease(item, line);
-    return { ...head(item), verdict: decided.verdict, reason: `${reason} | ${holdLineText(item, line, ruling)}`, signals, ...(settled ? { range_check: line } : {}), ...noticesOf(advisories) };
+    const named = settled !== null && ruling.ground === "stand_in" && ruling.standIn.version === settled;
+    return { ...head(item), verdict: decided.verdict, reason: `${reason} | ${holdLineText(item, line, ruling)}`, signals, ...(named ? { range_check: line } : {}), ...noticesOf(advisories) };
   }
   const reason = withAlternatives(decided.reason, item, decided.verdict, against, nameFinding);
   return { ...head(item), verdict: decided.verdict, reason: `${reason}${keepsInstalledText(item, advisories, decided.verdict)}`, signals, ...extra, ...noticesOf(advisories) };

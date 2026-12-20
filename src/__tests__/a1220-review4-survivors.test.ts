@@ -56,11 +56,13 @@ const check = async (item: Record<string, unknown>, now = NOW) =>
 const ageOf = (r: Result) => (r.signals as Array<{ id: string; effect: string; evidence: string }>).find((s) => s.id === "release_age")!;
 
 describe("MV04: the two newest releases below `to` on another line are examined", () => {
-  it("both hold an affected dependency `to` does not: the young security fix is let through, not held for the second", async () => {
+  it("both hold an affected dependency `to` does not: both are examined, and said so", async () => {
     const net: Net = emptyNet();
     // 1.0.0 affected by A (fixed in 1.0.5); 2.0.0 is half a day old. 1.0.5 and 1.0.6, past the hold, are clear
-    // of A but each exact-pins `heldep` 1.0.0, which a high advisory affects; 2.0.0 holds nothing. Only
-    // examined, each is worse than 2.0.0; one left unexamined may stand in, and holds it.
+    // of A but each exact-pins `heldep` 1.0.0, which a high advisory affects; 2.0.0 holds nothing. Up to v3,
+    // each examined was worse than 2.0.0 and the young release was let through. Under v3 what a release
+    // holds never makes it worse (review 6, R6-1), and 2.0.0 is no fix the record names: it waits. Both
+    // are examined: each is said to hold more than 2.0.0, none "not examined".
     net.npm.fixpkg = npmDoc("fixpkg", {
       "1.0.0": { at: daysAgo(400) },
       "1.0.5": { at: daysAgo(200), dependencies: { heldep: "1.0.0" } },
@@ -72,8 +74,9 @@ describe("MV04: the two newest releases below `to` on another line are examined"
     stubNet(net);
     for (const v of ["1.0.5", "1.0.6"]) expect((await check({ ecosystem: "npm", package: "fixpkg", from: "1.0.0", to: v })).verdict).toBe("avoid");
     const r = await check({ ecosystem: "npm", package: "fixpkg", from: "1.0.0", to: "2.0.0" });
-    expect(ageOf(r).effect, ageOf(r).evidence).toBe("proceed");
-    expect(ageOf(r).evidence).toContain("a security fix is not held back");
+    expect(ageOf(r).effect, ageOf(r).evidence).toBe("wait");
+    expect(ageOf(r).evidence).toContain("(2 of them hold or require an affected dependency that 2.0.0 does not");
+    expect(ageOf(r).evidence).not.toContain("was not examined");
   });
 });
 

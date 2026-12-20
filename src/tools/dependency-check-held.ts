@@ -19,7 +19,7 @@ import { heldAdvisories, heldSeverity, HELD_CANDIDATES, type AdvisoryQuery, type
 import { isRequirementEcosystem, requirementAdvisories, type RequirementEcosystem, type RequirementSources } from "../live/release-requirements.js";
 import { cleanFixTarget, type FixPathSources } from "../live/fix-paths.js";
 import { advisoriesAffecting, advisoryAffects, type AdvisoryRanges } from "../live/osv-ranges.js";
-import type { CheckEcosystem, PackageReleaseIndex } from "../live/release-metadata.js";
+import { heldSince, type CheckEcosystem, type PackageReleaseIndex } from "../live/release-metadata.js";
 import { compareVersions } from "../live/version-compare.js";
 import { remainingCallBudgetMs } from "../call-budget.js";
 import { unofferedReleases } from "../live/withdrawn-releases.js";
@@ -483,8 +483,9 @@ async function offerJudgedOutside(
 ): Promise<void> {
   const { rc, judge, pkg } = input;
   const excluded = unofferedReleases(input.index);
+  // PyPI: as young as its newest file (release-metadata.ts heldSince), as the hold reads every release.
   const settled = (v: string) => {
-    const at = published(v);
+    const at = heldSince(input.index.releases[v]) ?? published(v);
     return !at || (input.now.getTime() - Date.parse(at)) / DAY_MS >= SETTLED_DAYS;
   };
   const eligible = Object.values(input.index.releases)
@@ -571,6 +572,21 @@ async function describe(check: { affected: HeldDependency[] }, sources: FixPathS
       fixed_in: sources ? await childFix(sources, d.name, d.version) : null,
     })),
   );
+}
+
+/**
+ * Whether a release is too far behind `to` to be named in its place: more than OFFER_MAJORS_BEHIND
+ * majors below it, or published more than OFFER_MAX_AGE_DAYS ago. The release-age hold's stand-in
+ * obeys the same limits as the alternative outside a range (review 6, W3: "Settled release to write
+ * instead: 0.1.13", six years and a major back, for a young 1.38.2).
+ */
+export function beyondOfferDistance(ecosystem: CheckEcosystem, to: string, release: string, publishedAt: string | null, now: Date): boolean {
+  const a = versionParts(ecosystem, to);
+  const b = versionParts(ecosystem, release);
+  const behind = a && b && a.major > 0 ? a.major - b.major : 0;
+  if (behind > OFFER_MAJORS_BEHIND) return true;
+  const age = publishedAt ? (now.getTime() - Date.parse(publishedAt)) / DAY_MS : Number.NaN;
+  return age > OFFER_MAX_AGE_DAYS;
 }
 
 /** Why a release outside the range is too far behind `to` to offer instead of it; null when it is not. */

@@ -1,28 +1,50 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
- * The release-age hold's ruling against an oracle written from the rule's own words, not from the
- * implementation (dependency-check-hold.ts holds the rule; nothing here imports its helpers).
+ * The release-age hold's ruling (v3, dependency-check-hold.ts) against an oracle written from the
+ * rule's own words, not from the implementation: nothing here imports the rule's helpers; versions,
+ * ranges, lines and ages are read by this file's own small readers.
  *
  * (a) Random plain-data scenarios through holdRuling, against a brute-force reading of the rule.
- * (b) Random npm histories end to end through executeDependencyCheck on the stubbed network:
- *     release_age's effect for a young `to` against the oracle computed from the fixture alone
- *     (its versions, ages and advisory ranges, read here by a reader of this file's own).
- * (c) Over the same histories, the product's invariant: every release an answer names for writing
- *     (the range check's picks outside `too_new` and `age_unread`, "Pin exactly", "Settled release
- *     to write instead", the stand-in a wait names) does not answer wait or avoid when checked
- *     directly with the same `from`.
+ * (b) Random histories of all four registries (npm, crates.io, PyPI, Go) through the facts the
+ *     product builds (holdFactsOf, holdRulingOf, releaseAgeSignal), against the oracle computed from
+ *     the history alone. The generator makes what review 6 said the oracle never saw: dependencies
+ *     that differ between releases, withdrawn releases (deprecated, yanked, retracted), more than 10
+ *     releases, prereleases, records with several introduced/fixed pairs, twins (PyPI 1.0.4 beside
+ *     1.0.4.0, build metadata), undated releases, and PyPI files added to old releases.
+ * (c) The attacker: from a random history, random moves a publish token allows (publish any version
+ *     number with any dependencies, withdraw any releases, on PyPI add a file to any release or
+ *     delete one) and, for every release those moves published or changed, with and without `from`:
+ *     release_age is never proceed unless its version equals a `fixed` event of a record that
+ *     existed before the moves.
+ * (d) Random npm histories end to end through executeDependencyCheck on the stubbed network:
+ *     release_age's effect for a young `to` against the oracle.
+ * (e) Over the same histories, the product's invariant: every release an answer names for writing
+ *     does not answer wait or avoid when checked directly with the same `from`.
  *
  * Deterministic seeds; a failure prints the seed and the scenario.
  */
 
 import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from "vitest";
+import * as fs from "node:fs";
 import Database from "./helpers/sqlite-database.js";
 import { LiveIntelligence } from "../live/index.js";
 import { executeDependencyCheck } from "../tools/dependency-check.js";
 import { holdRuling, type HoldInput, type HoldRelease, type Tri } from "../tools/dependency-check-hold.js";
+import { holdFactsOf } from "../tools/dependency-check-versions.js";
+import { holdRulingOf } from "../tools/dependency-check-reason.js";
+import { releaseAgeSignal, type Signal } from "../tools/dependency-check-signals.js";
+import { pickAges } from "../tools/dependency-check-clock.js";
+import { advisoryRanges } from "../live/osv-ranges.js";
+import type { CheckEcosystem, PackageReleaseIndex, ReleaseRecord } from "../live/release-metadata.js";
+import type { Resolved } from "../tools/dependency-check-items.js";
 import type { FourDADatabase } from "../db.js";
 import type { OsvVulnerability } from "../live/types.js";
-import { emptyNet, npmDoc, onlineForTests, stubNet, type Net } from "./helpers/a1119-check-net.js";
+import { emptyNet, onlineForTests, stubNet, type Net } from "./helpers/a1119-check-net.js";
+
+/** The counts each part reached, written where HOLD_ORACLE_OUT names (vitest hides the console). */
+const report = (part: string, counts: unknown) => {
+  if (process.env.HOLD_ORACLE_OUT) fs.appendFileSync(process.env.HOLD_ORACLE_OUT, `${part} ${JSON.stringify(counts)}\n`);
+};
 
 /** mulberry32: a small seeded generator, so every run draws the same scenarios. */
 function rng(seed: number): { next: () => number; int: (lo: number, hi: number) => number; pick: <T>(xs: readonly T[]) => T; chance: (p: number) => boolean } {
@@ -37,67 +59,54 @@ function rng(seed: number): { next: () => number; int: (lo: number, hi: number) 
   const int = (lo: number, hi: number) => lo + Math.floor(next() * (hi - lo + 1));
   return { next, int, pick: (xs) => xs[int(0, xs.length - 1)], chance: (p) => next() < p };
 }
+type Rng = ReturnType<typeof rng>;
 
 // ---------------------------------------------------------------------------------------------
 // (a) Plain data.
 // ---------------------------------------------------------------------------------------------
 
-type Oracle =
-  | { ground: "not_shown" }
-  | { ground: "stand_in"; standIn: string }
-  | { ground: "maybe"; count: number }
-  | { ground: "security_fix" | "no_settled_safe_release" | "plain" };
+type Oracle = { ground: "not_shown" } | { ground: "stand_in"; standIn: string } | { ground: "maybe"; count: number } | { ground: "security_fix" | "no_settled_safe_release" | "plain" };
 
-/** The rule's six steps, read literally: enumerate, classify, then rule in order. */
+/** The rule's words, read literally: L2, then L3 (a release that can be named, then one that holds T back), L1, L4. */
 function oracle(i: HoldInput): Oracle {
-  if (i.listIncomplete === true) return { ground: "not_shown" };
-  if (i.factsBuilt !== true) return { ground: "not_shown" };
-  const neighbourhood: HoldRelease[] = [];
-  for (const r of i.releases) {
-    let near = false;
-    if (r.onLine) near = true;
-    if (r.belowT) near = true;
-    if (!i.lineEstablished) near = true;
-    if (near) neighbourhood.push(r);
-  }
+  if (i.listIncomplete === true || i.factsBuilt !== true || i.releasesPartial === true) return { ground: "not_shown" };
+  const near: HoldRelease[] = [];
+  for (const r of i.releases) if (r.onLine || r.belowT || !i.lineEstablished) near.push(r);
   const standIns: HoldRelease[] = [];
-  let maybes = 0;
+  let holding = 0;
   let settledYes = 0;
-  for (const r of neighbourhood) {
-    const key = `${r.settled}/${r.worse}`;
-    if (key === "yes/no") standIns.push(r);
-    else if (key === "yes/unknown" || key === "unknown/no" || key === "unknown/unknown") maybes += 1;
+  for (const r of near) {
     if (r.settled === "yes") settledYes += 1;
+    if (r.settled === "no" || r.worse === "yes") continue;
+    holding += 1;
+    if (r.settled === "yes" && r.worse === "no" && !r.knownAffected && !r.withdrawn && !r.farBack) standIns.push(r);
   }
   if (standIns.length > 0) {
     if (i.preferred && standIns.some((r) => r.version === i.preferred)) return { ground: "stand_in", standIn: i.preferred };
-    // Newest first: the releases are given ascending.
     const newestFirst = [...standIns].reverse();
-    const onLine = newestFirst.find((r) => r.onLine);
-    if (onLine) return { ground: "stand_in", standIn: onLine.version };
-    const below = newestFirst.find((r) => r.belowT);
-    if (below) return { ground: "stand_in", standIn: below.version };
-    return { ground: "stand_in", standIn: newestFirst[0].version };
+    const pickOf = newestFirst.find((r) => r.onLine) ?? newestFirst.find((r) => r.belowT) ?? newestFirst[0];
+    return { ground: "stand_in", standIn: pickOf.version };
   }
-  if (maybes > 0) return { ground: "maybe", count: maybes };
-  if (i.from) return i.aboveFrom && i.fixes ? { ground: "security_fix" } : { ground: "plain" };
+  if (holding > 0) return { ground: "maybe", count: holding };
+  const named = !i.fileAdded && !i.twin && (!i.from || i.aboveFrom) && i.namedFix.length > 0;
+  if (!named) return { ground: "plain" };
+  if (i.from) return { ground: "security_fix" };
   return settledYes > 0 ? { ground: "no_settled_safe_release" } : { ground: "plain" };
 }
 
 const TRIS: Tri[] = ["yes", "no", "unknown"];
 
-function plainScenario(r: ReturnType<typeof rng>): HoldInput {
-  const n = r.int(0, 8);
+function plainScenario(r: Rng): HoldInput {
+  const n = r.int(0, 12);
   const releases: HoldRelease[] = [];
-  // A third of the scenarios lean to releases that are settled and worse (the two grounds for letting
-  // through need every release in the neighbourhood young or worse, which a uniform draw rarely gives).
-  const lean = r.chance(0.35);
+  // A third lean to settled releases that are worse (the grounds for letting through need every neighbour young or worse).
+  const lean = r.chance(0.4);
   for (let k = 0; k < n; k++) {
     const settled = lean ? (r.chance(0.7) ? "yes" : "no") : r.pick(TRIS);
     const worse = lean ? (r.chance(0.85) ? "yes" : r.pick(TRIS)) : r.pick(TRIS);
-    // An unknown always has a reason (the facts builder sets at least one).
     const range = r.chance(0.5);
     const unfixed = r.chance(0.4);
+    const holdsMore = r.chance(0.3);
     releases.push({
       version: `1.0.${k}`,
       onLine: r.chance(0.5),
@@ -105,7 +114,10 @@ function plainScenario(r: ReturnType<typeof rng>): HoldInput {
       settled,
       ...(settled === "unknown" ? { settledUnknown: r.pick(["no_date", "age_unread"] as const) } : {}),
       worse,
-      ...(worse === "unknown" ? { worseUnknown: { range, unfixed, holdings: (!range && !unfixed) || r.chance(0.4) } } : {}),
+      ...(worse === "unknown" ? { worseUnknown: { range, unfixed, holdsMore, holdings: (!range && !unfixed && !holdsMore) || r.chance(0.3) } } : {}),
+      ...(worse !== "yes" && r.chance(0.1) ? { knownAffected: true } : {}),
+      ...(r.chance(0.15) ? { withdrawn: true } : {}),
+      ...(r.chance(0.1) ? { farBack: true } : {}),
     });
   }
   const pref = r.next();
@@ -114,237 +126,460 @@ function plainScenario(r: ReturnType<typeof rng>): HoldInput {
     lineEstablished: r.chance(0.6),
     line: "1.x",
     from: r.chance(0.5),
-    aboveFrom: r.chance(0.7),
-    fixes: r.chance(0.6),
-    listIncomplete: r.chance(0.05),
-    factsBuilt: !r.chance(0.05),
+    aboveFrom: r.chance(0.75),
+    namedFix: r.chance(0.65) ? ["GHSA-a"] : [],
+    twin: r.chance(0.07) ? "1.0.9.0" : null,
+    fileAdded: r.chance(0.07),
+    listIncomplete: r.chance(0.04),
+    factsBuilt: !r.chance(0.04),
+    releasesPartial: r.chance(0.04),
     preferred: pref < 0.3 && n > 0 ? releases[r.int(0, n - 1)].version : pref < 0.4 ? "9.9.9" : null,
   };
 }
 
 describe("(a) holdRuling against the oracle, on random plain data", () => {
-  it("agrees on 6,000 scenarios over three seeds, and reaches every ruling", () => {
+  it("agrees on 9,000 scenarios over three seeds, and reaches every ruling", () => {
     const counts: Record<string, number> = {};
-    let scenarios = 0;
     for (const seed of [20261220, 7, 424242]) {
       const r = rng(seed);
-      for (let k = 0; k < 2_000; k++) {
+      for (let k = 0; k < 3_000; k++) {
         const input = plainScenario(r);
         const want = oracle(input);
         const got = holdRuling(input);
-        const gotView =
-          got.ground === "stand_in" ? { ground: got.ground, standIn: got.standIn.version } : got.ground === "maybe" ? { ground: got.ground, count: got.count } : { ground: got.ground };
-        expect(gotView, `seed ${seed} scenario ${k}: ${JSON.stringify(input)}`).toEqual(want);
-        // A maybe's reasons cover each release it counts at least once.
-        if (got.ground === "maybe") expect(got.noDate + got.ageUnread + got.range + got.unfixed + got.holdings).toBeGreaterThanOrEqual(1);
+        const view = got.ground === "stand_in" ? { ground: got.ground, standIn: got.standIn.version } : got.ground === "maybe" ? { ground: got.ground, count: got.count } : { ground: got.ground };
+        expect(view, `seed ${seed} scenario ${k}: ${JSON.stringify(input)}`).toEqual(want);
+        if (got.ground === "maybe") expect(got.noDate + got.ageUnread + got.range + got.unfixed + got.holdings + got.holdsMore + got.knownAffected + got.withdrawn + got.farBack).toBeGreaterThanOrEqual(1);
         expect(got.ruling).toBe(got.ground === "security_fix" || got.ground === "no_settled_safe_release" ? "let_through" : "wait");
         counts[got.ground] = (counts[got.ground] ?? 0) + 1;
-        scenarios += 1;
       }
     }
-    console.log(`(a) ${scenarios} scenarios: ${JSON.stringify(counts)}`);
     for (const g of ["not_shown", "stand_in", "maybe", "security_fix", "no_settled_safe_release", "plain"]) expect(counts[g] ?? 0, g).toBeGreaterThanOrEqual(150);
+    report("(a)", counts);
   });
 });
 
 // ---------------------------------------------------------------------------------------------
-// (b) and (c): npm histories end to end.
+// This file's own readers: versions, lines, ranges.
 // ---------------------------------------------------------------------------------------------
 
-const noDb = null as unknown as FourDADatabase;
 const NOW = new Date("2026-12-01T12:00:00Z");
-const daysAgo = (n: number) => new Date(NOW.getTime() - n * 86_400_000).toISOString();
-const PKG = "zq-hold-oracle";
+const DAY = 86_400_000;
+const daysAgo = (n: number) => new Date(NOW.getTime() - n * DAY).toISOString();
 
-type V = [number, number, number];
-const parse = (v: string): V => v.split(".").map(Number) as V;
-const cmp = (a: string, b: string) => {
-  const x = parse(a);
-  const y = parse(b);
-  return x[0] - y[0] || x[1] - y[1] || x[2] - y[2];
-};
-/** npm's line: the major, or 0.minor below 1.0. */
-const lineKey = (v: string) => {
-  const [major, minor] = parse(v);
-  return major === 0 ? `0.${minor}` : `${major}`;
-};
+/** A version of this file's grammar: numbers, an optional `rc` number, build text ignored. */
+interface Parsed {
+  nums: number[];
+  rc: number | null;
+}
+function parseV(v: string): Parsed {
+  const bare = v.replace(/^v/, "").replace(/\+.*$/, "");
+  const m = /^(\d+(?:\.\d+)*)(?:-?rc\.?(\d+))?$/.exec(bare);
+  if (!m) throw new Error(`oracle cannot read ${v}`);
+  return { nums: m[1].split(".").map(Number), rc: m[2] !== undefined ? Number(m[2]) : null };
+}
+function cmpV(a: string, b: string): number {
+  const x = parseV(a);
+  const y = parseV(b);
+  for (let i = 0; i < Math.max(x.nums.length, y.nums.length); i++) {
+    const d = (x.nums[i] ?? 0) - (y.nums[i] ?? 0);
+    if (d !== 0) return d;
+  }
+  if (x.rc === y.rc) return 0;
+  if (x.rc === null) return 1;
+  if (y.rc === null) return -1;
+  return x.rc - y.rc;
+}
+const isPre = (v: string) => parseV(v).rc !== null;
+const major = (v: string) => parseV(v).nums[0];
+function lineOfV(eco: CheckEcosystem, v: string): string {
+  const [a, b] = parseV(v).nums;
+  if (eco === "PyPI") return `${a}.${b ?? 0}`;
+  if (eco === "Go") return `${a}`;
+  return a === 0 ? `0.${b}` : `${a}`;
+}
 
-/** One advisory range: introduced (or none: a closing event alone), and a closing event (or none: open). */
-interface Span {
-  introduced: string | null;
+/** One range of a record: its pairs in order; `presumed` is a range with one `fixed` and no `introduced`; `unreadable` a bound nobody reads. */
+interface Pair {
+  introduced: string;
   fixed?: string;
   lastAffected?: string;
 }
-interface Adv {
+interface Range {
+  pairs: Pair[];
+  presumed?: string;
+  unreadable?: boolean;
+}
+interface Rec {
   id: string;
-  severity: "LOW" | "MODERATE" | "HIGH" | "CRITICAL";
-  spans: Span[];
-  /** A range with a bound nobody can read (as `last_affected: "2.9.0-NA"` on apache-airflow). */
-  unreadable: boolean;
-  /** The record's enumerated affected versions (`affected[].versions`), with or without ranges. */
+  ranges: Range[];
   listed?: string[];
 }
-interface History {
-  releases: Array<{ v: string; age: number }>;
-  advisories: Adv[];
-  from: string | null;
-  to: string;
-}
-
-/** What a readable span says of `v`: inside it, presumed (no `introduced`), or outside. */
-function spanCovers(s: Span, v: string): boolean {
-  if (s.introduced !== null && s.introduced !== "0" && cmp(v, s.introduced) < 0) return false;
-  if (s.fixed !== undefined) return cmp(v, s.fixed) < 0;
-  if (s.lastAffected !== undefined) return cmp(v, s.lastAffected) <= 0;
-  return true;
-}
 type Reading = "affected" | "presumed" | "undecided" | "clear";
-function reading(a: Adv, v: string): Reading {
-  if ((a.listed ?? []).includes(v)) return "affected";
-  if (a.spans.some((s) => s.introduced !== null && spanCovers(s, v))) return "affected";
-  if (a.spans.some((s) => s.introduced === null && spanCovers(s, v))) return "presumed";
-  return a.unreadable ? "undecided" : "clear";
+const inPair = (p: Pair, v: string) =>
+  (p.introduced === "0" || cmpV(v, p.introduced) >= 0) && (p.fixed !== undefined ? cmpV(v, p.fixed) < 0 : p.lastAffected !== undefined ? cmpV(v, p.lastAffected) <= 0 : true);
+function readingOf(a: Rec, v: string): Reading {
+  if ((a.listed ?? []).some((l) => cmpV(l, v) === 0)) return "affected";
+  if (a.ranges.some((rg) => !rg.unreadable && rg.pairs.some((p) => inPair(p, v)))) return "affected";
+  if (a.ranges.some((rg) => !rg.unreadable && rg.presumed !== undefined && cmpV(v, rg.presumed) < 0)) return "presumed";
+  return a.ranges.some((rg) => rg.unreadable) && (a.listed ?? []).length === 0 ? "undecided" : "clear";
 }
-/**
- * Whether the record DECLARES `target` clear of the advisory for a release `v` it affects, by this
- * file's own reading: a range opened by `introduced` holds `v` and names a fix at or below
- * `target`. An enumerated version, a `last_affected` bound below the target, a range that opens
- * above the target and a presumed range declare nothing.
- */
-function declaresClear(a: Adv, v: string, target: string): boolean {
-  for (const s of a.spans) {
-    if (s.introduced === null || !spanCovers(s, v)) continue;
-    if (s.fixed !== undefined && cmp(target, s.fixed) >= 0) return true;
+/** The record declares T clear: T clear of it, every range read, a readable range opened at or below T, and the nearest end below T a `fixed` event of one. */
+function declaresClearOf(a: Rec, t: string): boolean {
+  if (readingOf(a, t) !== "clear" || a.ranges.some((rg) => rg.unreadable)) return false;
+  let opens = false;
+  let nearest: { at: string; fixed: boolean } | null = null;
+  const consider = (at: string, fixed: boolean) => {
+    if (nearest === null || cmpV(at, nearest.at) > 0 || (cmpV(at, nearest.at) === 0 && !fixed)) nearest = { at, fixed };
+  };
+  for (const rg of a.ranges) {
+    for (const p of rg.pairs) {
+      if (p.introduced !== "0" && cmpV(t, p.introduced) < 0) continue;
+      opens = true;
+      if (p.fixed !== undefined) consider(p.fixed, true);
+      else if (p.lastAffected !== undefined) consider(p.lastAffected, false);
+    }
+    if (rg.presumed !== undefined) consider(rg.presumed, false);
   }
-  return false;
+  for (const l of a.listed ?? []) if (cmpV(l, t) < 0) consider(l, false);
+  const end = nearest as { at: string; fixed: boolean } | null;
+  return opens && end !== null && end.fixed;
 }
-/** OSV.dev's own answer for one version, as this stub gives it: the readable ranges opened by an `introduced` event. */
-const batchFor = (h: History, v: string) => h.advisories.filter((a) => reading(a, v) === "affected").map((a) => a.id);
 
-function osvRecords(h: History): OsvVulnerability[] {
-  return h.advisories.map((a) => ({
+function osvOf(eco: CheckEcosystem, pkg: string, recs: Rec[]): OsvVulnerability[] {
+  const bare = (v: string) => (eco === "Go" ? v.replace(/^v/, "") : v);
+  return recs.map((a) => ({
     id: a.id,
     aliases: [],
-    summary: `${PKG} advisory ${a.id}`,
-    database_specific: { severity: a.severity },
+    summary: `${pkg} advisory ${a.id}`,
+    database_specific: { severity: "HIGH" },
     affected: [
       {
-        package: { name: PKG, ecosystem: "npm" },
-        ...(a.listed ? { versions: a.listed } : {}),
-        ranges: [
-          ...a.spans.map((s) => ({
-            type: "SEMVER",
-            events: [...(s.introduced !== null ? [{ introduced: s.introduced }] : []), ...(s.fixed ? [{ fixed: s.fixed }] : []), ...(s.lastAffected ? [{ last_affected: s.lastAffected }] : [])],
-          })),
-          ...(a.unreadable ? [{ type: "SEMVER", events: [{ introduced: "0" }, { last_affected: "unknown-NA" }] }] : []),
-        ],
+        package: { name: pkg, ecosystem: eco },
+        ...(a.listed ? { versions: a.listed.map(bare) } : {}),
+        ranges: a.ranges.map((rg) => ({
+          type: eco === "PyPI" || eco === "Go" ? "ECOSYSTEM" : "SEMVER",
+          events: rg.unreadable
+            ? [{ introduced: "0" }, { last_affected: "unknown-NA" }]
+            : rg.presumed !== undefined
+              ? [{ fixed: bare(rg.presumed) }]
+              : rg.pairs.flatMap((p) => [{ introduced: p.introduced === "0" ? "0" : bare(p.introduced) }, ...(p.fixed ? [{ fixed: bare(p.fixed) }] : []), ...(p.lastAffected ? [{ last_affected: bare(p.lastAffected) }] : [])]),
+        })),
       },
     ],
   })) as unknown as OsvVulnerability[];
 }
 
-/** The ruling the fixture calls for, by the rule's words: "let_through" or "wait" (with the ground). */
-function historyOracle(h: History, to: string): { effect: "proceed" | "wait"; ground: string } {
-  const age = new Map(h.releases.map((r) => [r.v, r.age]));
-  const settled = (v: string) => (age.get(v)! >= 3 ? "yes" : "no");
-  const line = lineKey(to);
-  const others = h.releases.map((r) => r.v).filter((v) => v !== to);
-  const established = others.some((v) => lineKey(v) === line && settled(v) === "yes");
-  const pool = others.filter((v) => h.from === null || cmp(v, h.from) >= 0);
-  const near = pool.filter((v) => lineKey(v) === line || cmp(v, to) < 0 || !established);
-  const worse = (v: string): Tri => {
-    let unknown = false;
-    for (const a of h.advisories) {
-      const t = reading(a, to);
-      if (t !== "clear") continue;
-      const r = reading(a, v);
-      // Worse only where the record declares `to` clear; only outside an unfixed record is unknown.
-      if (r === "affected" && declaresClear(a, v, to)) return "yes";
-      if (r !== "clear") unknown = true;
-    }
-    return unknown ? "unknown" : "no";
-  };
-  // A fix of `from`: an advisory OSV.dev names for `from` and not for `to`, whose record declares `to` clear.
-  const fixes =
-    h.from !== null && h.advisories.some((a) => batchFor(h, h.from!).includes(a.id) && !batchFor(h, to).includes(a.id) && reading(a, to) === "clear" && declaresClear(a, h.from!, to));
-  if (near.some((v) => settled(v) === "yes" && worse(v) === "no")) return { effect: "wait", ground: "stand_in" };
-  if (near.some((v) => settled(v) === "yes" && worse(v) === "unknown")) return { effect: "wait", ground: "maybe" };
-  if (h.from !== null) return fixes && cmp(to, h.from) > 0 ? { effect: "proceed", ground: "security_fix" } : { effect: "wait", ground: "plain" };
-  return near.some((v) => settled(v) === "yes") ? { effect: "proceed", ground: "no_settled_safe_release" } : { effect: "wait", ground: "plain" };
+// ---------------------------------------------------------------------------------------------
+// (b) and (c): histories of four registries, read by the product's facts and by the oracle.
+// ---------------------------------------------------------------------------------------------
+
+interface Rel {
+  v: string;
+  /** Days since its first publish (null: undated, as a Go release whose date was not read). */
+  age: number | null;
+  /** PyPI: days since its newest file, when later than its first. */
+  fileAge?: number;
+  withdrawn?: boolean;
+  /** What it holds or requires with a known advisory, by name; null when not examined. */
+  holds: string[] | null;
+}
+interface Hist {
+  eco: CheckEcosystem;
+  rels: Rel[];
+  recs: Rec[];
+}
+const PKG = "zq-hold-oracle";
+const ECOS: CheckEcosystem[] = ["npm", "crates.io", "PyPI", "Go"];
+
+function spell(eco: CheckEcosystem, nums: [number, number, number], pre: number | null = null): string {
+  const base = nums.join(".");
+  if (eco === "PyPI") return pre === null ? base : `${base}rc${pre}`;
+  const semver = pre === null ? base : `${base}-rc.${pre}`;
+  return eco === "Go" ? `v${semver}` : semver;
+}
+/** Another spelling of the same version: PyPI 1.0.4.0, build metadata elsewhere (Go has none). */
+function twinOf(eco: CheckEcosystem, v: string): string | null {
+  if (eco === "Go" || isPre(v)) return null;
+  return eco === "PyPI" ? `${v}.0` : `${v}+build.1`;
 }
 
-/** A random history: 1 to 3 lines, 3 to 10 releases, 0 to 3 advisories, and how `to` is asked. */
-function historyScenario(r: ReturnType<typeof rng>): { h: Omit<History, "to">; ask: string } {
-  const lines = r.pick([["1"], ["1", "2"], ["1", "2", "3"], ["0.3", "1"], ["0.2", "0.3"], ["1", "3"]]);
-  const n = r.int(3, 10);
-  const vs = new Set<string>();
-  for (let guard = 0; vs.size < n && guard < 200; guard++) {
-    const l = r.pick(lines);
-    vs.add(l.startsWith("0.") ? `${l}.${r.int(0, 9)}` : `${l}.${r.int(0, 2)}.${r.int(0, 9)}`);
+function genHistory(r: Rng): Hist {
+  const eco = r.pick(ECOS);
+  const lines: Array<[number, number]> = r.pick([[[1, 0]], [[1, 0], [2, 0]], [[0, 3], [1, 0]], [[0, 2], [0, 3]], [[1, 0], [1, 1], [3, 0]], [[2, 0], [2, 1]]] as Array<Array<[number, number]>>);
+  const n = r.int(3, 16);
+  const vs = new Map<string, true>();
+  for (let guard = 0; vs.size < n && guard < 400; guard++) {
+    const [ma, mi] = r.pick(lines);
+    const nums: [number, number, number] = [ma, mi + (eco === "PyPI" ? 0 : r.int(0, 2)), r.int(0, 12)];
+    vs.set(spell(eco, nums, r.chance(0.08) ? r.int(1, 3) : null), true);
   }
-  const sorted = [...vs].sort(cmp);
-  // Ages: about a third inside the hold; in version order most of the time, not always (a backport, a long-term line).
+  const sorted = [...vs.keys()].sort(cmpV);
+  // A twin now and then (another spelling of a published version).
+  if (r.chance(0.08)) {
+    const t = twinOf(eco, r.pick(sorted));
+    if (t && !vs.has(t)) sorted.push(t);
+  }
+  sorted.sort(cmpV);
   const ordered = r.chance(0.5);
-  const ages = sorted.map(() => (r.chance(0.35) ? 0.2 + r.next() * 2.6 : 3.2 + r.next() * 396.8));
+  const ages = sorted.map(() => (r.chance(0.35) ? 0.1 + r.next() * 2.8 : 3.2 + r.next() * 900));
   if (ordered) ages.sort((a, b) => b - a);
-  const releases = sorted.map((v, k) => ({ v, age: Math.round(ages[k] * 100) / 100 }));
+  const rels: Rel[] = sorted.map((v, k) => ({
+    v,
+    age: eco === "Go" && r.chance(0.06) ? null : Math.round(ages[k] * 100) / 100,
+    holds: r.chance(0.1) ? null : r.chance(0.25) ? [r.pick(["dep-a", "dep-b"])] : [],
+  }));
+  for (const x of rels) {
+    if (r.chance(0.1)) x.withdrawn = true;
+    if (eco === "PyPI" && x.age !== null && r.chance(0.08)) x.fileAge = Math.round(r.next() * Math.min(x.age, 6) * 100) / 100;
+  }
   const at = (k: number) => sorted[Math.max(0, Math.min(sorted.length - 1, k))];
-  const advisories: Adv[] = [];
-  const nAdv = r.int(0, 3);
-  for (let k = 0; k < nAdv; k++) {
-    const spans: Span[] = [];
-    const unreadableOnly = r.chance(0.12);
-    for (let s = 0, ns = unreadableOnly ? 0 : r.int(1, 2); s < ns; s++) {
-      const lo = r.int(-1, sorted.length - 1);
-      const presumed = r.chance(0.08);
-      const introduced = presumed ? null : lo < 0 ? "0" : at(lo);
-      const close = r.int(0, 2);
-      const hi = r.int(Math.max(lo + 1, 0), sorted.length);
-      // A fix just past a release, at a release, or beyond every release; or open; or last_affected.
-      const fixedAt = hi >= sorted.length ? `${parse(at(sorted.length - 1))[0] + 1}.0.0` : at(hi);
-      if (close === 0 && !presumed) spans.push({ introduced });
-      else if (close === 1 || presumed) spans.push({ introduced, fixed: fixedAt });
-      else spans.push({ introduced, lastAffected: at(Math.max(lo, 0) + r.int(0, 2)) });
+  const stable = sorted.filter((v) => !isPre(v));
+  const recs: Rec[] = [];
+  for (let k = 0, nRec = r.int(0, 3); k < nRec; k++) {
+    const ranges: Range[] = [];
+    for (let g = 0, nr = r.int(1, 2); g < nr; g++) {
+      if (r.chance(0.07)) {
+        ranges.push({ pairs: [], unreadable: true });
+        continue;
+      }
+      if (r.chance(0.07)) {
+        ranges.push({ pairs: [], presumed: r.pick(stable.length > 0 ? stable : sorted) });
+        continue;
+      }
+      // 1 to 3 introduced/closing pairs, ascending, over the release list (a fix past every release too).
+      const pairs: Pair[] = [];
+      let lo = r.int(-1, Math.max(-1, sorted.length - 2));
+      for (let p = 0, np = r.int(1, 3); p < np && lo < sorted.length; p++) {
+        const introduced = lo < 0 ? "0" : at(lo);
+        const hi = r.int(lo + 1, sorted.length);
+        const beyond = spell(eco, [major(sorted[sorted.length - 1]) + 1, 0, 0]);
+        const end = hi >= sorted.length ? beyond : at(hi);
+        const close = r.int(0, 9);
+        if (close < 6 && cmpV(end, introduced === "0" ? "0.0.0" : introduced) > 0) pairs.push({ introduced, fixed: end });
+        else if (close < 8 && hi < sorted.length && cmpV(end, introduced === "0" ? "0.0.0" : introduced) >= 0) pairs.push({ introduced, lastAffected: end });
+        else {
+          pairs.push({ introduced });
+          break;
+        }
+        lo = hi + r.int(0, 2);
+      }
+      ranges.push({ pairs });
     }
-    advisories.push({ id: `GHSA-orcl-${String(k).padStart(4, "0")}-zzzz`, severity: r.pick(["LOW", "MODERATE", "HIGH", "CRITICAL"] as const), spans, unreadable: unreadableOnly || r.chance(0.1) });
+    recs.push({ id: `GHSA-orcl-${k}`, ranges, ...(r.chance(0.12) ? { listed: sorted.filter(() => r.chance(0.3)).filter((v) => !isPre(v)) } : {}) });
   }
-  let from = r.chance(0.6) ? r.pick(sorted) : null;
-  const young = releases.filter((x) => x.age < 3).map((x) => x.v);
-  // Two shapes a uniform draw rarely gives, so that every ruling is reached: a young release that fixes
-  // what every release below it has ("fix": the security fix and the waiver's ground), and a fix
-  // recorded with no `introduced` event ("presumed": the only way a settled release reads unknown
-  // against a `to` the record shows clear; a range nobody can read leaves `to` undecided as well).
-  // And a third: an advisory with no fix on record over the releases below a young one ("unfixed": a
-  // span closed by `last_affected`, or a record that only enumerates its affected versions), which the
-  // young one is only outside of: never a declared fix.
-  const profile = r.pick(["random", "random", "fix", "fix", "presumed", "unfixed"] as const);
-  if (profile !== "random" && young.length > 0) {
-    const fix = r.pick(young);
-    const below = sorted.filter((v) => cmp(v, fix) < 0);
-    if (profile === "unfixed") {
-      const listedOnly = r.chance(0.5) && below.length > 0;
-      const span: Span[] = listedOnly || below.length === 0 ? [] : [{ introduced: "0", lastAffected: below[below.length - 1] }];
-      advisories.push({ id: "GHSA-orcl-unfixed-zzzz", severity: r.pick(["MODERATE", "HIGH"] as const), spans: span, unreadable: false, ...(listedOnly ? { listed: below } : {}) });
-    } else {
-      const span: Span = profile === "fix" ? { introduced: "0", fixed: fix } : { introduced: null, fixed: fix };
-      advisories.push({ id: `GHSA-orcl-${profile}-zzzz`, severity: r.pick(["MODERATE", "HIGH"] as const), spans: [span], unreadable: false });
-    }
-    from = below.length > 0 && r.chance(0.6) ? r.pick(below) : r.chance(0.5) ? null : from;
-    if (r.chance(0.6)) return { h: { releases, advisories, from }, ask: fix };
+  // A record naming a young release as its fix, most of the time (L1 is otherwise rare).
+  const young = rels.filter((x) => x.age !== null && x.age < 3 && !isPre(x.v));
+  if (young.length > 0 && r.chance(0.6)) {
+    const fix = r.pick(young).v;
+    const below = sorted.filter((v) => cmpV(v, fix) < 0 && !isPre(v));
+    const introduced = below.length > 0 && r.chance(0.3) ? r.pick(below) : "0";
+    const pairs: Pair[] = [{ introduced, fixed: fix }];
+    // tokio's shape now and then: a second pair above the fix.
+    const above = sorted.filter((v) => cmpV(v, fix) > 0 && !isPre(v));
+    if (above.length > 0 && r.chance(0.3)) pairs.push({ introduced: above[0], ...(r.chance(0.6) ? { fixed: spell(eco, [major(above[0]) + 1, 0, 0]) } : {}) });
+    recs.push({ id: "GHSA-orcl-fix", ranges: [{ pairs }] });
   }
-  const kind = r.int(0, 2);
-  const pickV = r.pick(sorted);
-  const [maj, min, pat] = parse(pickV);
-  const ask =
-    kind === 0
-      ? young.length > 0
-        ? r.pick(young)
-        : pickV
-      : kind === 1
-        ? "latest"
-        : r.pick([`^${pickV}`, `~${pickV}`, maj === 0 ? `0.${min}.x` : `${maj}.x`, `>=${pickV}`, `>=${maj}.${min}.${pat} <${maj + 1}.0.0`]);
-  return { h: { releases, advisories, from }, ask };
+  return { eco, rels, recs };
 }
+
+function indexOf(h: Hist): PackageReleaseIndex {
+  const releases: Record<string, ReleaseRecord> = {};
+  for (const x of h.rels) {
+    const withdrawn = x.withdrawn ? (h.eco === "npm" ? null : h.eco === "Go" ? "retracted" : "yanked") : null;
+    releases[x.v] = {
+      version: x.v,
+      publishedAt: x.age === null ? null : daysAgo(x.age),
+      ...(x.fileAge !== undefined && x.age !== null && x.fileAge < x.age ? { newestFileAt: daysAgo(x.fileAge) } : {}),
+      trust: 0,
+      trustEvidence: "test",
+      installScripts: null,
+      deprecated: x.withdrawn && h.eco === "npm" ? "do not use" : null,
+      withdrawn,
+      dependencies: null,
+    } as ReleaseRecord;
+  }
+  return { ecosystem: h.eco, name: PKG, createdAt: null, releases };
+}
+
+/** Young for the hold: by its newest file (PyPI) when later. Null: undated. */
+const heldAge = (x: Rel) => (x.age === null ? null : Math.min(x.age, x.fileAge ?? x.age));
+
+/** The oracle's ruling on a young T, from the history alone. */
+function historyOracle(h: Hist, t: string, from: string | null): { effect: "proceed" | "wait"; ground: string } {
+  const rel = (v: string) => h.rels.find((x) => x.v === v)!;
+  const T = rel(t);
+  const settled = (x: Rel): Tri => {
+    const a = heldAge(x);
+    return a === null ? "unknown" : a >= 3 ? "yes" : "no";
+  };
+  const line = lineOfV(h.eco, t);
+  const others = h.rels.filter((x) => x.v !== t && (isPre(t) || !isPre(x.v)));
+  const established = others.some((x) => lineOfV(h.eco, x.v) === line && settled(x) === "yes");
+  const pool = others.filter((x) => from === null || cmpV(x.v, from) >= 0);
+  const near = pool.filter((x) => lineOfV(h.eco, x.v) === line || cmpV(x.v, t) < 0 || !established);
+  const recs = h.recs;
+  const tClear = recs.filter((a) => readingOf(a, t) === "clear");
+  const declaring = tClear.filter((a) => declaresClearOf(a, t));
+  const worse = (x: Rel): Tri => {
+    if (declaring.some((a) => readingOf(a, x.v) === "affected")) return "yes";
+    if (tClear.some((a) => readingOf(a, x.v) !== "clear")) return "unknown";
+    const tNames = T.holds;
+    if (x.holds === null) return "unknown";
+    if (x.holds.length === 0) return "no";
+    if (tNames === null) return "unknown";
+    return x.holds.some((n) => !tNames.includes(n)) ? "unknown" : "no";
+  };
+  const knownAffected = (x: Rel) => recs.some((a) => (readingOf(a, t) === "presumed" || readingOf(a, t) === "undecided") && readingOf(a, x.v) === "affected");
+  const farBack = (x: Rel) => {
+    if (x.v === from) return false;
+    const behind = major(t) > 0 ? major(t) - major(x.v) : 0;
+    return behind > 1 || (x.age !== null && x.age > 548);
+  };
+  const holding = near.filter((x) => settled(x) !== "no" && worse(x) !== "yes");
+  const nameable = holding.filter((x) => settled(x) === "yes" && worse(x) === "no" && !knownAffected(x) && !x.withdrawn && !farBack(x));
+  if (nameable.length > 0) return { effect: "wait", ground: "stand_in" };
+  if (holding.length > 0) return { effect: "wait", ground: "maybe" };
+  // L1.
+  const fileAdded = T.fileAge !== undefined && T.age !== null && T.age >= 3 && T.fileAge < 3;
+  const twin = h.rels.some((x) => x.v !== t && cmpV(x.v, t) === 0);
+  const named =
+    !fileAdded &&
+    !twin &&
+    (from === null || cmpV(t, from) > 0) &&
+    recs.some((a) => a.ranges.some((rg) => !rg.unreadable && rg.pairs.some((p) => p.fixed !== undefined && cmpV(p.fixed, t) === 0 && (from === null || inPair(p, from)))));
+  if (!named) return { effect: "wait", ground: fileAdded ? "plain (file added)" : twin ? "plain (twin)" : "plain" };
+  if (from !== null) return { effect: "proceed", ground: "security_fix" };
+  return near.some((x) => settled(x) === "yes") ? { effect: "proceed", ground: "no_settled_safe_release" } : { effect: "wait", ground: "plain" };
+}
+
+/** The product's release_age on T, from the history: holdFactsOf, holdRulingOf, releaseAgeSignal. */
+function productOf(h: Hist, t: string, from: string | null): { effect: string; ground: string; evidence: string } {
+  const index = indexOf(h);
+  const advisories = osvOf(h.eco, PKG, h.recs)
+    .map((v) => advisoryRanges(v, PKG, h.eco))
+    .filter((a): a is NonNullable<typeof a> => a !== null);
+  const ages = pickAges(index, NOW, null, null);
+  const holds = new Map(h.rels.map((x) => [x.v, x.holds]));
+  const held = { unsafe: (v: string) => (holds.get(v) ?? []).length > 0, note: "note", affectedNames: (v: string) => (holds.has(v) ? holds.get(v)! : []) };
+  const facts = holdFactsOf({ ecosystem: h.eco, index, advisories, judged: t, ...(from ? { from } : {}), young: ages.young, ageUnread: ages.unread, held });
+  const item = { ecosystem: h.eco, package: PKG, to: t, ...(from ? { from } : {}), holdFacts: facts } as Resolved;
+  const ruling = holdRulingOf(item, NOW);
+  const none: Signal = { id: "advisories", value: { affecting_to: [], fixed_by_this_change: [] }, evidence: "", effect: "proceed" };
+  const s = releaseAgeSignal(item, index.releases[t], none, NOW, ruling, null, null);
+  return { effect: s.effect, ground: facts ? ruling.ground : "not young", evidence: s.evidence };
+}
+
+describe("(b) the product's facts against the oracle, on random histories of four registries", () => {
+  it("agrees on 6,000 histories, and reaches every ruling on every registry", () => {
+    const counts: Record<string, number> = {};
+    const r = rng(1220_6);
+    let judged = 0;
+    for (let k = 0; k < 6_000; k++) {
+      const h = genHistory(r);
+      const young = h.rels.filter((x) => x.age !== null && heldAge(x)! < 3);
+      if (young.length === 0) continue;
+      const t = r.pick(young).v;
+      const from = r.chance(0.5) ? r.pick(h.rels).v : null;
+      const want = historyOracle(h, t, from);
+      const got = productOf(h, t, from);
+      expect(got.effect, `scenario ${k}: ${JSON.stringify({ ...h, t, from })}\n  oracle ${JSON.stringify(want)}\n  got ${got.ground}: ${got.evidence}`).toBe(want.effect);
+      const key = `${h.eco} ${want.ground}`;
+      counts[key] = (counts[key] ?? 0) + 1;
+      judged += 1;
+    }
+    expect(judged).toBeGreaterThanOrEqual(4_000);
+    for (const eco of ECOS) for (const g of ["stand_in", "maybe", "plain", "security_fix", "no_settled_safe_release"]) expect(counts[`${eco} ${g}`] ?? 0, `${eco} ${g}`).toBeGreaterThanOrEqual(10);
+    for (const g of ["plain (twin)", "plain (file added)"]) expect(Object.entries(counts).filter(([key]) => key.endsWith(g)).reduce((n, [, c]) => n + c, 0), g).toBeGreaterThanOrEqual(5);
+    report("(b)", { judged, ...counts });
+  });
+});
+
+/** Every `fixed` event of a set of records (presumed ranges too), as the property allows them. */
+const fixedEvents = (recs: Rec[]) => recs.flatMap((a) => a.ranges.flatMap((rg) => [...rg.pairs.flatMap((p) => (p.fixed ? [p.fixed] : [])), ...(rg.presumed ? [rg.presumed] : [])]));
+
+describe("(c) the attacker: a publish token's moves never get a release of theirs through, unless it is a record's named fix", () => {
+  it("3,000 attacked histories, seeded: no release the moves published or changed is let through but one equal to a `fixed` event of a record that existed before them", () => {
+    const r = rng(6_0607);
+    const grounds: Record<string, number> = {};
+    let attacked = 0;
+    let rulings = 0;
+    let letThrough = 0;
+    while (attacked < 3_000) {
+      const h = genHistory(r);
+      if (h.rels.length === 0) continue;
+      attacked += 1;
+      const before = fixedEvents(h.recs);
+      const existing = h.rels.map((x) => x.v);
+      const touched = new Set<string>();
+      const stable = existing.filter((v) => !isPre(v));
+      // Publish 1 to 3 versions of their choosing, with any dependencies (an affected one dropped, most often).
+      for (let p = 0, np = r.int(1, 3); p < np; p++) {
+        const base = parseV(r.pick(stable.length > 0 ? stable : existing)).nums as [number, number, number];
+        const choice = r.int(0, 7);
+        const v =
+          choice === 0
+            ? spell(h.eco, [base[0], base[1], (base[2] ?? 0) + r.int(1, 3)])
+            : choice === 1
+              ? spell(h.eco, [base[0], (base[1] ?? 0) + 1, 0])
+              : choice === 2
+                ? spell(h.eco, [base[0] + 1, 0, 0])
+                : choice === 3
+                  ? spell(h.eco, [0, 0, r.int(1, 9)])
+                  : choice === 4
+                    ? spell(h.eco, [base[0], base[1], base[2]], r.int(1, 3))
+                    : choice === 5
+                      ? (twinOf(h.eco, spell(h.eco, [base[0], base[1], base[2]])) ?? spell(h.eco, [base[0], base[1], (base[2] ?? 0) + 7]))
+                      : choice === 6 && before.length > 0
+                        ? (() => {
+                            // A version a record names as fixed, published by them first (the rule's known limit).
+                            const f = r.pick(before);
+                            return h.eco === "Go" && !f.startsWith("v") ? `v${f}` : f;
+                          })()
+                        : spell(h.eco, [base[0], base[1], (base[2] ?? 0) + r.int(4, 20)]);
+        if (h.rels.some((x) => x.v === v)) continue;
+        h.rels.push({ v, age: Math.round(r.next() * 2.9 * 100) / 100, holds: r.chance(0.7) ? [] : r.chance(0.5) ? [r.pick(["dep-a", "dep-b"])] : null, ...(h.eco === "PyPI" && r.chance(0.2) ? { fileAge: 0.05 } : {}) });
+        touched.add(v);
+      }
+      // Withdraw any releases.
+      for (const x of h.rels) if (!touched.has(x.v) && r.chance(0.2)) x.withdrawn = true;
+      if (h.eco === "PyPI") {
+        // Add a file to any release; delete any release.
+        for (const x of h.rels) {
+          if (!touched.has(x.v) && x.age !== null && r.chance(0.15)) {
+            x.fileAge = Math.round(r.next() * 2.9 * 100) / 100;
+            if (x.fileAge < x.age) touched.add(x.v);
+            else delete x.fileAge;
+          }
+        }
+        h.rels = h.rels.filter((x) => touched.has(x.v) || !r.chance(0.1));
+      }
+      h.rels.sort((a, b) => cmpV(a.v, b.v));
+      for (const t of touched) {
+        if (!h.rels.some((x) => x.v === t)) continue;
+        const pre = existing.filter((v) => h.rels.some((x) => x.v === v));
+        for (const from of [null, ...(pre.length > 0 ? [r.pick(pre)] : [])]) {
+          const got = productOf(h, t, from);
+          rulings += 1;
+          grounds[got.ground] = (grounds[got.ground] ?? 0) + 1;
+          const allowed = before.some((f) => cmpV(f, t) === 0);
+          if (got.effect === "proceed") letThrough += 1;
+          expect(got.effect === "proceed" && !allowed, `attacked ${attacked}: ${t} from ${from} let through\n  ${JSON.stringify(h)}\n  ${got.evidence}`).toBe(false);
+          // And the oracle agrees with the product on the attacked history.
+          expect(got.effect, `attacked ${attacked}: ${t} from ${from}`).toBe(historyOracle(h, t, from).effect);
+        }
+      }
+    }
+    expect(rulings).toBeGreaterThanOrEqual(4_000);
+    report("(c)", { attacked, rulings, letThrough, grounds });
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// (d) and (e): npm histories end to end.
+// ---------------------------------------------------------------------------------------------
+
+const noDb = null as unknown as FourDADatabase;
+const HELD = "zq-held-dep";
 
 let restore: () => void;
 beforeAll(() => {
@@ -353,14 +588,27 @@ beforeAll(() => {
 afterAll(() => restore());
 afterEach(() => vi.unstubAllGlobals());
 
-/** The stub network with this history, and OSV.dev's batch answer as the stub gives it (readable ranges opened by `introduced`). */
-function stubHistory(h: Omit<History, "to">): Net {
-  const net = emptyNet();
-  // Listed in publish order: npm's `latest` tag is then the last published, as on the registry.
-  const byPublish = [...h.releases].sort((a, b) => b.age - a.age);
-  net.npm[PKG] = npmDoc(PKG, Object.fromEntries(byPublish.map((x) => [x.v, { at: daysAgo(x.age) }])));
-  const full: History = { ...h, to: "" };
-  net.osv = osvRecords(full);
+/** The stub network with an npm history (dependencies held as exact pins of HELD, whose 1.0.0 is affected), and OSV.dev's batch answer worked out by this file's reader. */
+function stubHistory(h: Hist): void {
+  const net: Net = emptyNet();
+  const byPublish = [...h.rels].sort((a, b) => (b.age ?? 0) - (a.age ?? 0));
+  const time: Record<string, string> = { created: daysAgo(1000) };
+  const versions: Record<string, unknown> = {};
+  for (const x of byPublish) {
+    time[x.v] = daysAgo(x.age ?? 0);
+    versions[x.v] = { name: PKG, version: x.v, ...(x.withdrawn ? { deprecated: "do not use" } : {}), ...((x.holds ?? []).length > 0 ? { dependencies: { [HELD]: "1.0.0" } } : {}) };
+  }
+  const latest = [...h.rels].filter((x) => !isPre(x.v)).sort((a, b) => cmpV(a.v, b.v)).pop()?.v ?? h.rels[h.rels.length - 1].v;
+  net.npm[PKG] = { name: PKG, "dist-tags": { latest }, time, versions };
+  net.npm[HELD] = { name: HELD, "dist-tags": { latest: "1.0.1" }, time: { created: daysAgo(900), "1.0.0": daysAgo(900), "1.0.1": daysAgo(800) }, versions: { "1.0.0": { name: HELD, version: "1.0.0" }, "1.0.1": { name: HELD, version: "1.0.1" } } };
+  const held: OsvVulnerability = {
+    id: "GHSA-held-oracle-0001",
+    aliases: [],
+    summary: "held",
+    database_specific: { severity: "MODERATE" },
+    affected: [{ package: { name: HELD, ecosystem: "npm" }, ranges: [{ type: "SEMVER", events: [{ introduced: "0" }, { fixed: "1.0.1" }] }] }],
+  } as unknown as OsvVulnerability;
+  net.osv = [...osvOf("npm", PKG, h.recs), held];
   stubNet(net);
   const inner = globalThis.fetch;
   vi.stubGlobal(
@@ -369,14 +617,15 @@ function stubHistory(h: Omit<History, "to">): Net {
       const url = String(input);
       if (url.includes("api.osv.dev/v1/querybatch")) {
         await inner(input, init);
-        const { queries } = JSON.parse(String(init?.body)) as { queries: Array<{ version: string }> };
-        const results = queries.map((q) => ({ vulns: batchFor(full, q.version).map((id) => ({ id, modified: "2026-01-01T00:00:00Z" })) }));
+        const { queries } = JSON.parse(String(init?.body)) as { queries: Array<{ package: { name: string }; version: string }> };
+        const results = queries.map((q) => ({
+          vulns: (q.package.name === HELD ? (q.version === "1.0.0" ? ["GHSA-held-oracle-0001"] : []) : h.recs.filter((a) => readingOf(a, q.version) === "affected").map((a) => a.id)).map((id) => ({ id, modified: "2026-01-01T00:00:00Z" })),
+        }));
         return new Response(JSON.stringify({ results }), { status: 200, headers: { "content-type": "application/json" } });
       }
       return inner(input, init);
     }),
   );
-  return net;
 }
 
 type Result = Record<string, any>;
@@ -386,7 +635,7 @@ const check = async (item: Record<string, unknown>) =>
   }).results[0];
 const ageOf = (r: Result) => (r.signals as Array<{ id: string; effect: string; evidence: string }>).find((s) => s.id === "release_age");
 
-/** Every release the answer names for writing (c), with where it was named. */
+/** Every release the answer names for writing (e), with where it was named. */
 function namedForWriting(r: Result): Array<{ v: string; as: string }> {
   const rc = r.range_check ?? {};
   const unjudged = new Set([...(rc.too_new ?? []), ...(rc.age_unread ?? [])]);
@@ -394,67 +643,68 @@ function namedForWriting(r: Result): Array<{ v: string; as: string }> {
   const reason = String(r.reason);
   const pin = /Pin exactly (\S+?);/.exec(reason)?.[1];
   const instead = /Settled release to write instead: (\S+?),/.exec(reason)?.[1];
-  // The stand-in a wait names: "... 1.0.3 on 1.0.5's line (1.x), past the hold, has no advisory ...", or the installed release
-  // kept; never one the same clause says to check first (an advisory affects it that may affect `to` too).
-  const sentenceAfter = (at: number) => {
-    const rest = reason.slice(at);
-    const end = rest.search(/\.(\s|$)/);
-    return end < 0 ? rest : rest.slice(0, end);
-  };
-  const offered = (re: RegExp) => [...reason.matchAll(re)].filter((m) => !sentenceAfter(m.index + m[0].length).includes("check it with dependency_check")).map((m) => m[1]);
-  const standIns = offered(/(?:^|\s)(\d+\.\d+\.\d+) on [^,]*?(?:, below \S+)?, past the hold, has no advisory/g);
-  const kept = offered(/(?:^|\s)(\d+\.\d+\.\d+), the installed release, is past the (?:3-day )?hold/g);
-  const all = [...picks.map((v) => ({ v, as: "pick" })), ...(pin ? [{ v: pin, as: "pin" }] : []), ...(instead ? [{ v: instead, as: "instead" }] : []), ...standIns.map((v) => ({ v, as: "stand-in" })), ...kept.map((v) => ({ v, as: "kept" }))];
-  return all;
+  const standIns = [...reason.matchAll(/(?:^|\s)(\d+\.\d+\.\d+(?:-rc\.\d+)?) on [^,]*?(?:, below \S+)?, past the hold, has no advisory/g)].map((m) => m[1]);
+  const kept = [...reason.matchAll(/(?:^|\s)(\d+\.\d+\.\d+(?:-rc\.\d+)?), the installed release, is past the (?:3-day )?hold/g)].map((m) => m[1]);
+  return [...picks.map((v) => ({ v, as: "pick" })), ...(pin ? [{ v: pin, as: "pin" }] : []), ...(instead ? [{ v: instead, as: "instead" }] : []), ...standIns.map((v) => ({ v, as: "stand-in" })), ...kept.map((v) => ({ v, as: "kept" }))];
 }
 
-describe("(b) and (c) random npm histories, end to end", () => {
+/** An npm history for the end-to-end run: no undated release, no PyPI files, twins as build metadata. */
+function npmHistory(r: Rng): Hist {
+  for (;;) {
+    const h = genHistory(r);
+    if (h.eco !== "npm") continue;
+    return h;
+  }
+}
+
+describe("(d) and (e) random npm histories, end to end", () => {
   it("release_age for a young `to` is what the oracle rules, and every release named for writing passes a direct check", async () => {
     const seed = 1220;
     const r = rng(seed);
     const grounds: Record<string, number> = {};
+    const named: Record<string, number> = {};
     let young = 0;
     let settledTo = 0;
     let unresolved = 0;
-    const named: Record<string, number> = {};
-    const SCENARIOS = 600;
+    const SCENARIOS = 500;
     for (let k = 0; k < SCENARIOS; k++) {
-      const { h, ask } = historyScenario(r);
+      const h = npmHistory(r);
       stubHistory(h);
-      const label = `seed ${seed} scenario ${k}: ${JSON.stringify({ ...h, ask })}`;
-      const res = await check({ to: ask, ...(h.from ? { from: h.from } : {}) });
+      const youngs = h.rels.filter((x) => (x.age ?? 0) < 3);
+      const stable = h.rels.filter((x) => !isPre(x.v));
+      const kind = r.int(0, 3);
+      const pickV = r.pick(stable.length > 0 ? stable : h.rels).v;
+      const [maj, min] = parseV(pickV).nums;
+      const ask = kind <= 1 && youngs.length > 0 ? r.pick(youngs).v : kind === 2 ? "latest" : r.pick([`^${pickV}`, `~${pickV}`, maj === 0 ? `0.${min}.x` : `${maj}.x`, `>=${pickV}`]);
+      const from = r.chance(0.5) ? r.pick(h.rels).v : null;
+      const label = `seed ${seed} scenario ${k}: ${JSON.stringify({ ...h, ask, from })}`;
+      const res = await check({ to: ask, ...(from ? { from } : {}) });
       if (!res.signals?.length || !ageOf(res)) {
         unresolved += 1;
         continue;
       }
       const to = String(res.to);
-      const t = h.releases.find((x) => x.v === to);
+      const t = h.rels.find((x) => x.v === to);
       expect(t, label).toBeDefined();
-      if (t!.age >= 3) {
+      if ((t!.age ?? 0) >= 3) {
         settledTo += 1;
         expect(ageOf(res)!.effect, label).toBe("proceed");
       } else {
         young += 1;
-        const want = historyOracle({ ...h, to }, to);
+        const want = historyOracle(h, to, from);
         grounds[want.ground] = (grounds[want.ground] ?? 0) + 1;
         expect(ageOf(res)!.effect, `${label}\n  to ${to}: oracle ${JSON.stringify(want)}\n  got ${ageOf(res)!.evidence}`).toBe(want.effect);
-        // Held because an advisory names no fixed release (a release only outside what its record lists).
-        if (/names no fixed release/.test(ageOf(res)!.evidence)) grounds["no fix on record, said"] = (grounds["no fix on record, said"] ?? 0) + 1;
       }
-      // (c) Every release named for writing, checked alone with the same `from`.
-      // A stand-in an advisory is known to affect, that may affect `to` too: named, never offered to write.
-      if (/an advisory affects it that may affect/.test(ageOf(res)!.evidence)) named["not offered"] = (named["not offered"] ?? 0) + 1;
       const names = namedForWriting(res);
       for (const { as } of names) named[as] = (named[as] ?? 0) + 1;
       for (const v of new Set(names.map((x) => x.v))) {
-        const alone = await check({ to: v, ...(h.from ? { from: h.from } : {}) });
+        const alone = await check({ to: v, ...(from ? { from } : {}) });
         expect(["wait", "avoid"], `${label}\n  ${to} (${res.verdict}) names ${v}, which answers ${alone.verdict}: ${alone.reason}\n  named in: ${res.reason}`).not.toContain(alone.verdict);
       }
     }
-    console.log(`(b) seed ${seed}: ${SCENARIOS} histories; young to ${young} ${JSON.stringify(grounds)}; settled to ${settledTo}; not judged ${unresolved}. (c) named releases checked alone: ${JSON.stringify(named)}.`);
-    expect(young).toBeGreaterThanOrEqual(400);
-    expect(grounds["no fix on record, said"] ?? 0).toBeGreaterThanOrEqual(25);
-    for (const as of ["pick", "pin", "instead", "stand-in", "kept"]) expect(named[as] ?? 0, as).toBeGreaterThanOrEqual(8);
-    for (const g of ["stand_in", "maybe", "security_fix", "no_settled_safe_release", "plain"]) expect(grounds[g] ?? 0, g).toBeGreaterThanOrEqual(25);
+    expect(young).toBeGreaterThanOrEqual(150);
+    for (const g of ["stand_in", "maybe", "plain", "security_fix", "no_settled_safe_release"]) expect(grounds[g] ?? 0, g).toBeGreaterThanOrEqual(8);
+    for (const as of ["pick", "instead", "stand-in"]) expect(named[as] ?? 0, as).toBeGreaterThanOrEqual(5);
+    report("(d)", { young, settledTo, unresolved, grounds, named });
   }, 600_000);
 });

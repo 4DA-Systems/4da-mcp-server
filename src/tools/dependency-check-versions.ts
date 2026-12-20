@@ -27,10 +27,10 @@
  */
 
 import { cargoReqAdmits, npmRangeAdmits } from "../live/range-satisfies.js";
-import { advisoriesAffecting, advisoryDeclaresClear, advisoryReading, isPrereleaseVersion, oneIdPerAdvisory, type AdvisoryRanges } from "../live/osv-ranges.js";
+import { advisoriesAffecting, advisoryReading, isPrereleaseVersion, oneIdPerAdvisory, rangeHolds, rangesFixedAt, readableRanges, readableRangesHolding, recordDeclaresClear, type AdvisoryRanges, type AffectedSpan } from "../live/osv-ranges.js";
 import { comparePep440, compareVersions, parsePep440 } from "../live/version-compare.js";
 import { parseSemverPrecedence } from "../live/semver-precedence.js";
-import type { CheckEcosystem, PackageReleaseIndex } from "../live/release-metadata.js";
+import { heldSince, type CheckEcosystem, type PackageReleaseIndex } from "../live/release-metadata.js";
 import { GO_VERSION, goVersion } from "../live/go-releases.js";
 import { unofferedReleases, withdrawalText, withheldNote } from "../live/withdrawn-releases.js";
 import { quoteThirdParty } from "../untrusted-text.js";
@@ -413,7 +413,7 @@ export function ownSafeInRange(input: { ecosystem: CheckEcosystem; index: Packag
  * does not. "(dependency_check says wait for it)" was said of a long-term line's young fix that the
  * direct check, with the same `from`, lets through (review 4, 2026-12-20, F5). It says to check it.
  */
-function applyHold(out: RangeCheck, safe: string[], young: (v: string) => boolean, ecosystem: CheckEcosystem, from?: string, unread?: (v: string) => boolean, fromAffected = false): void {
+function applyHold(out: RangeCheck, safe: string[], young: (v: string) => boolean, ecosystem: CheckEcosystem, from?: string, unread?: (v: string) => boolean, fromAffected = false, index?: PackageReleaseIndex): void {
   // A release whose age is not judged (a doubted host clock: dependency-check-clock.ts) is passed
   // over like a young one where a settled release can take its place, but it is never called young:
   // it is listed in `age_unread` by noteUnreadAges, not in `too_new`. One the registries' own time
@@ -441,12 +441,12 @@ function applyHold(out: RangeCheck, safe: string[], young: (v: string) => boolea
   const checkFirst = (n: number) => `check ${n === 1 ? "it" : "each"} with dependency_check before writing ${n === 1 ? "it" : "them"}`;
   const parts: string[] = [];
   if (passed.length > 0) {
-    parts.push(`${list(passed)} ${passed.length === 1 ? "is" : "are"} safe but published under ${HOLD_DAYS} days ago, inside the release hold, so not named: ${checkFirst(passed.length)}`);
+    parts.push(`${list(passed)} ${passed.length === 1 ? "is" : "are"} safe but ${youngWords(index, passed)}, inside the release hold, so not named: ${checkFirst(passed.length)}`);
   }
   const kept = [...named].sort((a, b) => compareIn(ecosystem, a, b));
   if (kept.length > 0) {
     parts.push(
-      `${list(kept)} ${kept.length === 1 ? "is" : "are"} named because no settled safe release can take ${kept.length === 1 ? "its" : "their"} place, but ${kept.length === 1 ? "was" : "were"} published under ${HOLD_DAYS} days ago, inside the release hold: ${checkFirst(kept.length)}`,
+      `${list(kept)} ${kept.length === 1 ? "is" : "are"} named because no settled safe release can take ${kept.length === 1 ? "its" : "their"} place, but ${kept.length === 1 ? "was" : "were"} ${youngWords(index, kept)}, inside the release hold: ${checkFirst(kept.length)}`,
     );
   }
   out.too_new_note = parts.join("; ");
@@ -460,11 +460,11 @@ function applyHold(out: RangeCheck, safe: string[], young: (v: string) => boolea
  * a1220-hold-rule-oracle.test.ts, 2026-12-20). It is listed in `too_new` and the note says so, as
  * for a young pick in the range that no settled release can replace. Run once every pick is final.
  */
-export function noteYoungOutside(rc: RangeCheck, young: (version: string) => boolean, ecosystem: CheckEcosystem): void {
+export function noteYoungOutside(rc: RangeCheck, young: (version: string) => boolean, ecosystem: CheckEcosystem, index?: PackageReleaseIndex): void {
   const outside = rc.newest_safe_outside_range;
   if (!outside || !young(outside) || (rc.too_new ?? []).includes(outside)) return;
   rc.too_new = [...(rc.too_new ?? []), outside].sort((a, b) => compareIn(ecosystem, a, b));
-  const words = `${outside}, the newest safe release outside it, was published under ${HOLD_DAYS} days ago, inside the release hold, and no settled one outside it can take its place: check it with dependency_check before writing it`;
+  const words = `${outside}, the newest safe release outside it, was ${youngWords(index, [outside])}, inside the release hold, and no settled one outside it can take its place: check it with dependency_check before writing it`;
   rc.too_new_note = rc.too_new_note ? `${rc.too_new_note}; ${words}` : words;
 }
 
@@ -472,25 +472,54 @@ export function noteYoungOutside(rc: RangeCheck, young: (version: string) => boo
 const HOLD_DAYS = 3;
 
 /**
+ * How releases inside the hold came to be there, in words: "published under 3 days ago", or, where
+ * one is a PyPI release given a new file later than its first (release-metadata.ts heldSince: the
+ * hold dates it by that file), "published, or given a new file, under 3 days ago".
+ */
+function youngWords(index: PackageReleaseIndex | undefined, versions: readonly string[]): string {
+  const added = index !== undefined && versions.some((v) => index.releases[v]?.newestFileAt !== undefined);
+  return added ? `published, or given a new file, under ${HOLD_DAYS} days ago` : `published under ${HOLD_DAYS} days ago`;
+}
+
+/**
  * What the release-age hold's ruling is decided on (dependency-check-hold.ts holdRuling), for a
- * judged release inside the hold: its line, whether that line is established, and the releases of
- * the rule's neighbourhood, each read for whether it is settled and whether it is worse than the
- * judged release. Built from the whole release list beside the range check, never in it
- * (`range_check` is part of the answer, and these are not for writing). The range asked for plays
- * no part: `^1.0.5`, `~1.0.5` and a bare crates.io `1.0.5` waited where `1.0.5` was let through,
- * "on a line that new", because the range stood in for `to`'s line (review 4, F4).
+ * judged release inside the hold: whether an advisory record names it as the fixed release (L1),
+ * whether the release list is whole (L2), and its line, whether that line is established, and the
+ * releases of the rule's neighbourhood, each read for whether it is settled and whether it is worse
+ * than the judged release (L3, L4). Built from the whole release list beside the range check, never
+ * in it (`range_check` is part of the answer, and these are not for writing). The range asked for
+ * plays no part: `^1.0.5`, `~1.0.5` and a bare crates.io `1.0.5` waited where `1.0.5` was let
+ * through, "on a line that new", because the range stood in for `to`'s line (review 4, F4).
  */
 export interface HoldFacts {
   /** The release the facts are about. */
   judged: string;
   /** Its line (lineOf). */
   line: string | null;
-  /** An installable release on that line other than the judged one is settled. */
+  /** A published release on that line other than the judged one (a withdrawn one too) is settled. */
   lineEstablished: boolean;
   /** The neighbourhood, ascending: the pool's releases on the line, below the judged one, or anywhere when the line is not established. */
   releases: HoldRelease[];
-  /** With `from`: the advisories affecting it that the judged release is declared clear of, by id and alias (declaredFixesOf). */
-  declaredFixes: string[];
+  /**
+   * L1: the advisories (by id) with a readable range closed by a `fixed` event equal to the judged
+   * release; with `from`, a range that holds `from` (osv-ranges.ts rangesFixedAt).
+   */
+  namedFix: string[];
+  /** L1: another published release equal to the judged one in the ecosystem's order (PyPI 1.0.4 and 1.0.4.0; build metadata). */
+  twin: string | null;
+  /** The judged release's first publish time, and (PyPI) its newest file's when later: holdRulingOf reads whether a file was added to an old release. */
+  judgedPublishedAt: string | null;
+  judgedNewestFileAt: string | null;
+  /** L2: the release list the facts were built from is not every published release (crates.io read in part). */
+  releasesPartial: boolean;
+  /**
+   * For the words: the newest release below the judged one that a record names as fixed (with
+   * `from`, in a range that holds `from`, above it), published and not withdrawn, while it is
+   * inside the hold itself: the release to check and write instead of a later one.
+   */
+  namedFixBelow: { version: string; publishedAt: string | null } | null;
+  /** For the words, with `from`: per advisory id and alias whose readable ranges hold `from`, the `fixed` events of those ranges. */
+  fixedForFrom: Record<string, string[]>;
 }
 
 /** What the hold's facts are built from: a range check's input without the range. */
@@ -564,7 +593,7 @@ export function checkRange(input: RangeInput): RangeCheck {
   return checkRangeFacts(input).rangeCheck;
 }
 
-/** The rule's pool and neighbourhood around a judged release (dependency-check-hold.ts, steps 1 to 4). */
+/** The rule's pool and neighbourhood around a judged release (dependency-check-hold.ts, L3). */
 interface HoldShape {
   line: string | null;
   established: boolean;
@@ -573,15 +602,28 @@ interface HoldShape {
   onLine: (version: string) => boolean;
   below: (version: string) => boolean;
   settled: (version: string) => { settled: Tri; why?: "no_date" | "age_unread" };
+  /** Withdrawn by the registry or its publisher (deprecated, yanked, unpublished, retracted): in the pool, never named. */
+  withdrawn: (version: string) => boolean;
+}
+
+/**
+ * Withdrawn by the registry or by whoever holds the package's publish token: npm deprecated or
+ * unpublished, crates.io and PyPI yanked, Go retracted. The same token that publishes a young
+ * release withdraws the settled ones that would stand in for it (review 6, R6-6), so a withdrawn
+ * release stays in the hold's pool; it is never the release named to write.
+ */
+function isWithdrawn(index: PackageReleaseIndex, version: string): boolean {
+  const r = index.releases[version];
+  return r !== undefined && (r.withdrawn !== null || r.deprecated !== null);
 }
 
 function holdShape(input: HoldFactsInput): HoldShape {
   const { ecosystem, index, judged } = input;
   const line = lineOf(ecosystem, judged);
   const prerelease = isPrereleaseIn(ecosystem, judged);
-  const withdrawn = unofferedReleases(index);
   const settled = (v: string): { settled: Tri; why?: "no_date" | "age_unread" } => {
-    const at = index.releases[v]?.publishedAt;
+    // PyPI: as young as its newest file (release-metadata.ts heldSince), as the hold reads every release.
+    const at = heldSince(index.releases[v]);
     if (!at || !Number.isFinite(Date.parse(at))) return { settled: "unknown", why: "no_date" };
     if (input.ageUnread?.(v)) return { settled: "unknown", why: "age_unread" };
     return { settled: input.young(v) ? "no" : "yes" };
@@ -589,8 +631,9 @@ function holdShape(input: HoldFactsInput): HoldShape {
   // On a line when its own line is that line: a line read as a range admits no prerelease on npm (`2.x` and 2.0.0-rc.1).
   const onLine = (v: string) => line !== null && lineOf(ecosystem, v) === line;
   const below = (v: string) => compareIn(ecosystem, v, judged) < 0;
-  // Installable, not the judged release, and a prerelease only when it is one (review 4, F2: a beta never had a stand-in).
-  const others = Object.keys(index.releases).filter((v) => v !== judged && !withdrawn.has(v) && (prerelease || !isPrereleaseIn(ecosystem, v)));
+  // Every published release but the judged one, withdrawn ones included (review 6, R6-6), and a
+  // prerelease only when it is one (review 4, F2: a beta never had a stand-in).
+  const others = Object.keys(index.releases).filter((v) => v !== judged && (prerelease || !isPrereleaseIn(ecosystem, v)));
   // Established by any settled release on the line, wherever it sits against `from`.
   const established = others.some((v) => onLine(v) && settled(v).settled === "yes");
   // One the project's Python cannot install stands in only for a judged release that it cannot install either.
@@ -599,7 +642,7 @@ function holdShape(input: HoldFactsInput): HoldShape {
     .filter((v) => (input.from === undefined || compareIn(ecosystem, v, input.from) >= 0) && (judgedUnsupported || input.python?.unsupported(v) !== true))
     .filter((v) => onLine(v) || below(v) || !established)
     .sort((a, b) => compareIn(ecosystem, a, b));
-  return { line, established, near, onLine, below, settled };
+  return { line, established, near, onLine, below, settled, withdrawn: (v) => isWithdrawn(index, v) };
 }
 
 /** What a release holds or requires with a known advisory, by name; null when it (or, for npm, what it holds) was not examined. */
@@ -619,34 +662,49 @@ const UNNAMED = "\u0000";
  * each judging round, and on an oversized package (3,192 releases, 150 advisories of 11 spans) one
  * build read the advisories 300 to 400 ms.
  */
-const ADVISORY_READS = new WeakMap<readonly AdvisoryRanges[], Map<string, Map<string, AdvisoryRead>>>();
+const ADVISORY_READS = new WeakMap<readonly AdvisoryRanges[], Map<string, { declaring: AdvisoryRanges[]; reads: Map<string, AdvisoryRead> }>>();
 
 /** What the advisories say of one release against the judged one: worse, and why not known when unknown. */
 interface AdvisoryRead {
   worse: Tri;
   /** An advisory's range cannot decide the release (presumed, undecided). */
   range: boolean;
-  /** An advisory affects the release and the judged release is only outside what its record lists: no fix or bound declares it clear. */
+  /** An advisory known to affect the release does not declare the judged release clear (osv-ranges.ts recordDeclaresClear). */
   unfixed: boolean;
   knownAffected: boolean;
 }
 
-/** Whether a release is worse than the judged one, by its advisories and by what it holds or requires (dependency-check-hold.ts, step 5). */
-function worseReader(input: HoldFactsInput): { byAdvisory: (v: string) => Tri; advisoryRead: (v: string) => AdvisoryRead; byHoldings: (v: string) => Tri; knownAffected: (v: string) => boolean } {
+/**
+ * Whether a release is worse than the judged one (dependency-check-hold.ts, L3). Worse only by an
+ * advisory of the package itself: known to affect it (its record's readable ranges or enumerated
+ * versions hold it) by a record that declares the judged release clear (osv-ranges.ts
+ * recordDeclaresClear). What a release holds or requires never makes it worse: the publisher chooses
+ * the judged release's dependencies, so dropping the affected dependency every settled release holds
+ * is what a stolen publish token does (review 6, R6-1). One that holds an affected dependency the
+ * judged release does not hold, or whose holdings (or the judged release's) were not examined, is
+ * unknown: it holds the judged release back and is not named to write.
+ */
+function worseReader(input: HoldFactsInput): { byAdvisory: (v: string) => Tri; advisoryRead: (v: string) => AdvisoryRead; byHoldings: (v: string) => "no" | "unexamined" | "more" } {
   const { ecosystem, judged, held } = input;
+  let byJudged = ADVISORY_READS.get(input.advisories);
+  if (!byJudged) ADVISORY_READS.set(input.advisories, (byJudged = new Map()));
+  const key = `${ecosystem}\0${judged}`;
+  let memo = byJudged.get(key);
+  if (!memo) {
+    // Read once per record and judged release, never per release compared.
+    const real = input.advisories.filter((a) => !a.maintenance);
+    memo = { declaring: real.filter((a) => recordDeclaresClear(a, judged, ecosystem)), reads: new Map() };
+    byJudged.set(key, memo);
+  }
+  const { declaring, reads } = memo;
   // Only an advisory the judged release is shown clear of can make another worse: one it is not shown
-  // clear of, it has too, or the two cannot be told apart. Read once, not per release.
+  // clear of, it has too, or the two cannot be told apart.
   const readings = input.advisories.filter((a) => !a.maintenance).map((a) => ({ a, judged: advisoryReading(a, judged, ecosystem) }));
   const clearOfJudged = readings.filter((r) => r.judged === "clear").map((r) => r.a);
   // Those whose range cannot decide the judged release: they say nothing of another, but one known to affect it is said.
   const undecidedForJudged = readings.filter((r) => r.judged === "presumed" || r.judged === "undecided").map((r) => r.a);
-  let byJudged = ADVISORY_READS.get(input.advisories);
-  if (!byJudged) ADVISORY_READS.set(input.advisories, (byJudged = new Map()));
-  const key = `${ecosystem}\0${judged}`;
-  let seen = byJudged.get(key);
-  if (!seen) byJudged.set(key, (seen = new Map()));
   const read = (v: string): AdvisoryRead => {
-    const hit = seen.get(v);
+    const hit = reads.get(v);
     if (hit) return hit;
     let worse: Tri = "no";
     let range = false;
@@ -658,34 +716,30 @@ function worseReader(input: HoldFactsInput): { byAdvisory: (v: string) => Tri; a
         range = true;
         continue;
       }
-      // Worse only on what the record declares of the judged release: a fixed release at or below it.
-      // Outside a record with no such fix on it (`last_affected`, a list of affected versions, a range
-      // that opens above the judged release) is where a release the record never knew falls: no fix
-      // anyone declared.
-      if (advisoryDeclaresClear(a, v, judged, ecosystem)) {
+      if (declaring.includes(a)) {
         worse = "yes";
         break;
       }
+      // The judged release is only outside what the record holds: no fix anyone declared.
       unfixed = true;
     }
     if (worse !== "yes" && (range || unfixed)) worse = "unknown";
     const out = { worse, range, unfixed, knownAffected: undecidedForJudged.some((a) => advisoryReading(a, v, ecosystem) === "affected") };
-    seen.set(v, out);
+    reads.set(v, out);
     return out;
   };
-  const knownAffected = (v: string) => read(v).knownAffected;
   const byAdvisory = (v: string): Tri => read(v).worse;
   const judgedNames = held ? affectedNamesOf(held, judged) : null;
-  const byHoldings = (v: string): Tri => {
+  const byHoldings = (v: string): "no" | "unexamined" | "more" => {
     if (!held) return "no";
     const names = affectedNamesOf(held, v);
-    if (names === null) return "unknown";
+    if (names === null) return "unexamined";
     if (names.length === 0) return "no";
-    if (judgedNames === null) return "unknown";
-    if (names.includes(UNNAMED) || judgedNames.includes(UNNAMED)) return judgedNames.length === 0 ? "yes" : "unknown";
-    return names.some((n) => !judgedNames.includes(n)) ? "yes" : "no";
+    if (judgedNames === null) return "unexamined";
+    if (names.includes(UNNAMED) || judgedNames.includes(UNNAMED)) return judgedNames.length === 0 ? "more" : "unexamined";
+    return names.some((n) => !judgedNames.includes(n)) ? "more" : "no";
   };
-  return { byAdvisory, advisoryRead: read, byHoldings, knownAffected };
+  return { byAdvisory, advisoryRead: read, byHoldings };
 }
 
 /**
@@ -695,15 +749,15 @@ function worseReader(input: HoldFactsInput): { byAdvisory: (v: string) => Tri; a
  */
 export function holdFactsOf(input: HoldFactsInput): HoldFacts | null {
   if (!input.young(input.judged)) return null;
-  const { ecosystem } = input;
+  const { ecosystem, index, judged, from } = input;
   const shape = holdShape(input);
-  const { advisoryRead, byHoldings, knownAffected } = worseReader(input);
+  const { advisoryRead, byHoldings } = worseReader(input);
   const releases = shape.near.map((v): HoldRelease => {
     const s = shape.settled(v);
     const read = advisoryRead(v);
-    const advisory = read.worse;
-    const holdings = advisory === "yes" ? "no" : byHoldings(v);
-    const worse: Tri = advisory === "yes" || holdings === "yes" ? "yes" : advisory === "unknown" || holdings === "unknown" ? "unknown" : "no";
+    // What it holds is read only where no advisory makes it worse, and never makes it worse itself.
+    const holdings = read.worse === "yes" ? "no" : byHoldings(v);
+    const worse: Tri = read.worse === "yes" ? "yes" : read.worse === "unknown" || holdings !== "no" ? "unknown" : "no";
     return {
       version: v,
       line: lineOf(ecosystem, v),
@@ -712,26 +766,67 @@ export function holdFactsOf(input: HoldFactsInput): HoldFacts | null {
       settled: s.settled,
       ...(s.why ? { settledUnknown: s.why } : {}),
       worse,
-      ...(worse === "unknown" ? { worseUnknown: { range: read.range, unfixed: read.unfixed, holdings: holdings === "unknown" } } : {}),
-      ...(worse !== "yes" && knownAffected(v) ? { knownAffected: true } : {}),
+      ...(worse === "unknown" ? { worseUnknown: { range: read.range, unfixed: read.unfixed, holdings: holdings === "unexamined", holdsMore: holdings === "more" } } : {}),
+      ...(worse !== "yes" && read.knownAffected ? { knownAffected: true } : {}),
+      ...(shape.withdrawn(v) ? { withdrawn: true } : {}),
+      publishedAt: index.releases[v]?.publishedAt ?? null,
     };
   });
-  return { judged: input.judged, line: shape.line, lineEstablished: shape.established, releases, declaredFixes: declaredFixesOf(input) };
+  const record = index.releases[judged];
+  return {
+    judged,
+    line: shape.line,
+    lineEstablished: shape.established,
+    releases,
+    ...namedFixFacts(input),
+    twin: Object.keys(index.releases).find((v) => v !== judged && compareIn(ecosystem, v, judged) === 0) ?? null,
+    judgedPublishedAt: record?.publishedAt ?? null,
+    judgedNewestFileAt: record?.newestFileAt ?? null,
+    releasesPartial: index.partial === true,
+    fixedForFrom: from === undefined ? {} : fixedForFromOf(input.advisories, from, ecosystem, index),
+  };
 }
 
 /**
- * The advisories affecting `from` that the judged release is DECLARED clear of (osv-ranges.ts
- * advisoryDeclaresClear), by id and alias: the security fix the hold lets through. The advisories
- * signal's `fixed_by_this_change` also counts one the judged release is only outside of (an
- * advisory with no fix on record covers no release published after it): that one is no fix anyone
- * declared, and does not let a young release through.
+ * L1's facts (dependency-check-hold.ts): the advisories with a readable range closed by a `fixed`
+ * event equal to the judged release (with `from`, a range that holds `from`, the judged release above
+ * it), and, for the words, the newest release below it that a record names as fixed so while it is
+ * inside the hold itself.
  */
-function declaredFixesOf(input: HoldFactsInput): string[] {
-  const { ecosystem, judged, from } = input;
-  if (from === undefined) return [];
-  return input.advisories
-    .filter((a) => !a.maintenance && advisoryReading(a, from, ecosystem) === "affected" && advisoryReading(a, judged, ecosystem) === "clear" && advisoryDeclaresClear(a, from, judged, ecosystem))
-    .flatMap((a) => [a.id, ...(a.aliases ?? [])]);
+function namedFixFacts(input: HoldFactsInput): Pick<HoldFacts, "namedFix" | "namedFixBelow"> {
+  const { ecosystem, index, judged, from } = input;
+  const real = input.advisories.filter((a) => !a.maintenance);
+  const holdsFrom = (s: AffectedSpan) => from === undefined || rangeHolds(s, from, ecosystem);
+  const above = from === undefined || compareIn(ecosystem, judged, from) > 0;
+  const namedFix = above ? real.filter((a) => rangesFixedAt(a, judged, ecosystem).some(holdsFrom)).map((a) => a.id) : [];
+  // The young named fix below it: published, not withdrawn, inside the hold (with `from`, above it).
+  // Young releases first: few, and cheap to find, where every compare against the fixes costs.
+  const youngBelow = Object.keys(index.releases).filter((v) => v !== judged && input.young(v) && !isWithdrawn(index, v) && compareIn(ecosystem, v, judged) < 0);
+  const fixes = youngBelow.length === 0 ? [] : real.flatMap((a) => readableRanges(a, ecosystem).filter(holdsFrom).flatMap((s) => (s.fixed !== null ? [s.fixed] : [])));
+  const below = youngBelow
+    .filter((v) => (from === undefined || compareIn(ecosystem, v, from) > 0) && fixes.some((f) => compareIn(ecosystem, f, v) === 0))
+    .sort((a, b) => compareIn(ecosystem, a, b));
+  const newest = below[below.length - 1];
+  return { namedFix, namedFixBelow: newest ? { version: newest, publishedAt: index.releases[newest]?.publishedAt ?? null } : null };
+}
+
+/**
+ * With `from`: per advisory id and alias whose readable ranges hold `from`, the `fixed` events of
+ * those ranges, ascending, each as the registry spells the release when it is published (Go: OSV
+ * writes `1.0.4`, the proxy `v1.0.4`).
+ */
+function fixedForFromOf(advisories: readonly AdvisoryRanges[], from: string, ecosystem: CheckEcosystem, index: PackageReleaseIndex): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  const keys = Object.keys(index.releases);
+  const spelled = (f: string) => (index.releases[f] ? f : (keys.find((k) => compareIn(ecosystem, k, f) === 0) ?? f));
+  for (const a of advisories) {
+    if (a.maintenance) continue;
+    const spans = readableRangesHolding(a, from, ecosystem);
+    if (spans.length === 0) continue;
+    const fixed = [...new Set(spans.flatMap((s) => (s.fixed !== null ? [spelled(s.fixed)] : [])))].sort((x, y) => compareIn(ecosystem, x, y));
+    for (const id of [a.id, ...(a.aliases ?? [])]) out[id] = fixed;
+  }
+  return out;
 }
 
 /** Per group (the judged release's line, below it on other lines, elsewhere), the releases that may stand in examined first (PyPI: a request each). */
@@ -740,16 +835,17 @@ const STAND_INS_EXAMINED = 2;
 /**
  * The releases that may stand in for a judged release inside the hold, for the caller to have
  * examined (what they hold or require) before the facts are built: in the neighbourhood, not inside
- * the hold, and no advisory known to affect them that the judged release is clear of. The newest few
- * on its line, below it on other lines, and elsewhere (when its line is not established). A release
- * that is not examined stays unknown, and holds the judged release: that is the intent. `installed`
- * (PyPI: the `from` version, never named to the registry) is never among them.
+ * the hold, not withdrawn (one never named), and no advisory known to affect them that the judged
+ * release is declared clear of. The newest few on its line, below it on other lines, and elsewhere
+ * (when its line is not established). What a release holds decides only whether it is named: one
+ * that is not examined holds the judged release back as one that is does. `installed` (PyPI: the
+ * `from` version, never named to the registry) is never among them.
  */
 export function standInCandidates(input: HoldFactsInput, installed?: string | null): string[] {
   if (!input.young(input.judged)) return [];
   const shape = holdShape(input);
   const { byAdvisory } = worseReader({ ...input, held: undefined });
-  const may = shape.near.filter((v) => v !== installed && shape.settled(v).settled !== "no" && byAdvisory(v) !== "yes");
+  const may = shape.near.filter((v) => v !== installed && !shape.withdrawn(v) && shape.settled(v).settled !== "no" && byAdvisory(v) !== "yes");
   const newest = (vs: string[]) => vs.slice(-STAND_INS_EXAMINED).reverse();
   const elsewhere = (v: string) => !shape.onLine(v) && !shape.below(v);
   return [...new Set([...newest(may.filter((v) => shape.onLine(v))), ...newest(may.filter((v) => !shape.onLine(v) && shape.below(v))), ...newest(may.filter(elsewhere))])];
@@ -760,7 +856,7 @@ export function standInCandidates(input: HoldFactsInput, installed?: string | nu
  * an undated release is never settled). The ones that may stand in, and the newest few on the judged
  * release's line and below it: one of those found past the hold establishes the line and is what the
  * ruling with no `from` stands on (review 4, F6: a settled release on another line was never dated,
- * so it was never found).
+ * so it was never found). An undated release that is not worse holds the judged release back.
  */
 export function holdDatesWanted(input: HoldFactsInput): string[] {
   if (!input.young(input.judged)) return [];
@@ -769,7 +865,6 @@ export function holdDatesWanted(input: HoldFactsInput): string[] {
   const newest = (vs: string[]) => vs.filter(undated).slice(-STAND_INS_EXAMINED).reverse();
   return [...new Set([...standInCandidates(input).filter(undated), ...newest(shape.near.filter(shape.onLine)), ...newest(shape.near.filter(shape.below))])];
 }
-
 
 /** The range check, and the release-age hold's facts about the judged release (null without it, or when it is not inside the hold). */
 export function checkRangeFacts(input: RangeInput): { rangeCheck: RangeCheck; holdFacts: HoldFacts | null } {
@@ -842,7 +937,7 @@ export function checkRangeFacts(input: RangeInput): { rangeCheck: RangeCheck; ho
     out.python_excluded = pythonLeft.length;
     out.python_note = input.python!.note(pythonLeft);
   }
-  if (hold) applyHold(out, safe, hold, ecosystem, input.from, input.holdUnread ?? input.ageUnread, input.from !== undefined && affecting(input.from).length > 0);
+  if (hold) applyHold(out, safe, hold, ecosystem, input.from, input.holdUnread ?? input.ageUnread, input.from !== undefined && affecting(input.from).length > 0, index);
   // The release-age hold's facts, for a judged release inside the hold only, and never from the range.
   const holdFacts =
     hold && input.judged !== undefined

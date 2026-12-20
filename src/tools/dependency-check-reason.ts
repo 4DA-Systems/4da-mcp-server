@@ -8,6 +8,7 @@ import { andList } from "../live/held-dependencies.js";
 import type { Verdict } from "./dependency-check-signals.js";
 import { compareIn, type RangeCheck } from "./dependency-check-versions.js";
 import { holdRuling, standInPlace, type HoldRuling } from "./dependency-check-hold.js";
+import { beyondOfferDistance } from "./dependency-check-held.js";
 import type { ListGap, Resolved } from "./dependency-check-items.js";
 
 /**
@@ -132,7 +133,8 @@ export function outsideRangeText(rc: RangeCheck): string {
   const outside = rc.newest_safe_outside_range;
   const withheld = rc.outside_age_unread ? ` ${rc.outside_age_unread.note}.` : "";
   // A young one (no settled one outside the range: dependency-check-versions.ts noteYoungOutside) is said to be inside the hold.
-  const young = outside && (rc.too_new ?? []).includes(outside) ? " (published under 3 days ago, inside the release hold: check it with dependency_check before writing it)" : "";
+  // Inside the hold: published, or (PyPI) given a new file, under 3 days ago; `too_new_note` says which.
+  const young = outside && (rc.too_new ?? []).includes(outside) ? " (inside the 3-day release hold: check it with dependency_check before writing it)" : "";
   return `${outside ? ` Newest safe release outside it: ${outside}${young}.` : ""}${withheld}`;
 }
 
@@ -158,31 +160,42 @@ export function settledRelease(item: Resolved, rc: RangeCheck): string | null {
 
 /**
  * The release-age hold's ruling on `to` (dependency-check-hold.ts holdRuling), from the facts the
- * range check found beside its picks (Resolved.holdFacts) and what the advisories signal says `to`
- * fixes (`fixed_by_this_change`). Facts built for another release, or not built at all, are not
- * shown: the hold stands.
+ * range check found beside its picks (Resolved.holdFacts). Facts built for another release, or not
+ * built at all, are not shown: the hold stands.
  *
- * A fix lets a young release through only where the advisory's record declares it (HoldFacts
- * declaredFixes): `fixed_by_this_change` also counts an advisory with no fix on record that `to` is
- * only outside of, as every release published after the record is.
+ * What only `now` decides is read here: a neighbour too far back to be named in `to`'s place (the
+ * alternative's distance limits, dependency-check-held.ts beyondOfferDistance; the installed release
+ * is never too far back to keep), and a PyPI `to` whose first file is past the hold while a file was
+ * added to it inside the hold (no new release: never the named fix).
  */
-export function holdRulingOf(item: Resolved, fixedByThisChange: readonly string[]): HoldRuling {
+export function holdRulingOf(item: Resolved, now: Date): HoldRuling {
   const facts = item.holdFacts;
   const rc = item.rangeCheck;
-  const declared = fixedByThisChange.filter((id) => facts?.declaredFixes.includes(id) === true);
+  const built = Boolean(facts) && facts!.judged === item.to;
+  const firstAt = facts?.judgedPublishedAt ? Date.parse(facts.judgedPublishedAt) : Number.NaN;
+  const fileAdded = built && facts!.judgedNewestFileAt !== null && Number.isFinite(firstAt) && now.getTime() - firstAt >= HOLD_DAYS * DAY_MS;
   return holdRuling({
-    releases: facts?.releases ?? [],
+    releases: (facts?.releases ?? []).map((r) =>
+      r.version !== item.from && beyondOfferDistance(item.ecosystem, item.to, r.version, r.publishedAt ?? null, now) ? { ...r, farBack: true } : r,
+    ),
     lineEstablished: facts?.lineEstablished ?? false,
     line: facts?.line ?? null,
     from: Boolean(item.from),
     aboveFrom: Boolean(item.from) && compareIn(item.ecosystem, item.to, item.from!) > 0,
-    fixes: declared.length > 0,
-    declaredFixes: declared,
+    namedFix: built ? facts!.namedFix : [],
+    twin: built ? facts!.twin : null,
+    fileAdded,
     listIncomplete: Boolean(item.listGap || item.batchUnread),
-    factsBuilt: Boolean(facts) && facts!.judged === item.to,
+    factsBuilt: built,
+    releasesPartial: built && facts!.releasesPartial,
     preferred: rc ? settledRelease(item, rc) : null,
+    namedFixBelow: built ? facts!.namedFixBelow : null,
+    fixedForFrom: built ? facts!.fixedForFrom : {},
   });
 }
+
+const HOLD_DAYS = 3;
+const DAY_MS = 86_400_000;
 
 /**
  * A `wait` on an exact version or `latest`: the settled release to write instead, or why none is
@@ -195,18 +208,22 @@ export function holdLineText(item: Resolved, rc: RangeCheck, ruling?: HoldRuling
   const where = `on ${item.to}'s line (${rc.range})`;
   const settled = settledRelease(item, rc);
   const above = item.from ? ` above ${item.from}` : "";
-  if (settled !== null) {
-    return `Settled release to write instead: ${settled}, the newest ${where} past the 3-day hold with no known advisory (safe.newest), or wait until ${item.to} clears the hold.`;
-  }
+  // Named only where the hold's ruling names it (dependency-check-hold.ts: settled, not withdrawn,
+  // nothing unknown, within the alternative's distance limits): the range check's own settled pick
+  // when it is that release (review 6, W3: a release six years and a major back was named).
   if (ruling?.ground === "stand_in") {
     const s = ruling.standIn;
     const noWorse = `past the 3-day hold with no advisory or affected dependency that ${item.to} is known to be free of`;
-    // An advisory affects it that may affect `to` too: it holds `to` back, and is not offered to write (a check of it alone may refuse it).
-    if (s.knownAffected) {
-      return `${s.version}, ${s.version === item.from ? "the installed release" : standInPlace(s, item.to, ruling.line)}, is ${noWorse}, but an advisory affects it that may affect ${item.to} too, so it is not named to write instead: check it with dependency_check, or wait until ${item.to} clears the hold.`;
+    if (s.version === settled) {
+      return `Settled release to write instead: ${settled}, the newest ${where} past the 3-day hold with no known advisory (safe.newest), or wait until ${item.to} clears the hold.`;
     }
     if (s.version === item.from) return `${s.version}, the installed release, is ${noWorse}: keep it, or wait until ${item.to} clears the hold.`;
     return `Settled release to write instead: ${s.version}, ${standInPlace(s, item.to, ruling.line)}, ${noWorse}, or wait until ${item.to} clears the hold.`;
+  }
+  // Some hold `to` back and none can be named (release_age says which and why), or nothing was shown.
+  if (ruling?.ground === "maybe") return `None of the releases that hold ${item.to} back can be named to write instead (release_age says why): wait until ${item.to} clears the hold.`;
+  if (ruling?.ground === "not_shown" || settled !== null) {
+    return `None is named to write instead of ${item.to}: whether a release past the 3-day hold can take its place was not shown. Wait until ${item.to} clears the hold.`;
   }
   // The newest safe release there is one whose age was not judged: "none is past the hold" was not shown.
   if (rc.newest_safe_in_range !== null && clockUnread(rc, rc.newest_safe_in_range)) {

@@ -90,7 +90,7 @@ describe("npm: a young release on a newer line, a settled fix on `from`'s line",
     expect(r.range_check.too_new_note).not.toContain("dependency_check says wait");
     const [alone] = (await check([{ ecosystem: "npm", package: "fixpkg", from: "1.0.0", to: "2.0.1" }])).results;
     expect(ageOf(alone).effect).toBe("wait");
-    expect(ageOf(alone).evidence).toContain("but 1.0.5 on another line (1.x), below 2.0.1, past the hold");
+    expect(ageOf(alone).evidence).toContain("1.0.5 on another line (1.x), below 2.0.1, past the hold");
   });
 });
 

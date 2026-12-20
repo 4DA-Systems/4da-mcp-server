@@ -362,7 +362,7 @@ describe("Go", () => {
 
   // G7 g01 (2026-10-11): the only safe x/net releases were 1.8 and 2.8 days old and
   // every older v0 release had an advisory. "wait" left the agent nothing safe to write.
-  it("when every safe release on the line is inside the hold and every older one is vulnerable, the hold is waived", async () => {
+  it("when every safe release on the line is inside the hold and every older one is vulnerable, the release the records name as fixed is let through, and a later one waits naming it", async () => {
     const live = new LiveIntelligence(new Database(":memory:"));
     const atG7 = new Date("2026-10-11T13:21:36Z");
     const out = await executeDependencyCheck(
@@ -377,20 +377,24 @@ describe("Go", () => {
       live,
       { now: atG7 },
     );
+    // v0.60.0 is the release GO-2026-6603 and four more name as fixed; v0.61.0, a day younger, is above it and
+    // no record names it. Up to v3 both were let through ("at or above" a record's fix: review 6, R6-2).
     expect(out.results.map((r) => [r.to, r.verdict])).toEqual([
-      ["v0.61.0", "proceed"],
-      ["v0.61.0", "proceed"],
+      ["v0.61.0", "wait"],
+      ["v0.61.0", "wait"],
       ["v0.60.0", "proceed"],
     ]);
-    for (const r of out.results) {
+    const fix = signal(out.results[2], "release_age");
+    expect(fix.value).toMatchObject({ hold_waived: "no_settled_safe_release" });
+    expect(fix.evidence).toMatch(
+      /names it as a fixed release, and every other release on its line \(v0\) or below it that is past the hold \(\d+ of them\) is affected by an advisory of golang\.org\/x\/net whose record declares v0\.60\.0 clear \(v0\.60\.0 lies past a fixed release it names\), so no settled release can take its place/,
+    );
+    expect(fix.evidence).toMatch(/Tell the user this version is \d/);
+    for (const r of out.results.slice(0, 2)) {
       const age = signal(r, "release_age");
-      expect(age.effect).toBe("proceed");
-      expect(age.value).toMatchObject({ hold_waived: "no_settled_safe_release" });
-      // Every release beside it that is past the hold (on v0, or below it) has an advisory whose record clears it (review 4: one ruling).
-      expect(age.evidence).toMatch(
-        /every other release on its line \(v0\) or below it that is past the hold \(\d+ of them\) has an advisory whose record clears v0\.6[01]\.0 \(a fixed release at or below it\) or an affected dependency that v0\.6[01]\.0 does not hold, so no settled release can take its place/,
-      );
-      expect(age.evidence).toMatch(/Tell the user this version is \d/);
+      expect(age.effect).toBe("wait");
+      expect(age.evidence).toContain("The release an advisory record names as fixed is v0.60.0,");
+      expect(age.evidence).toContain("check v0.60.0 with dependency_check before writing it.");
     }
   });
 

@@ -326,26 +326,77 @@ export function advisoryKnownToAffect(advisory: AdvisoryRanges, version: string,
 }
 
 /**
- * Whether the advisory's record DECLARES `target` clear of it, for a release `affected` it affects:
- * a span the record opens with an `introduced` event contains `affected` and names a fixed release
- * at or below `target`. Only a span whose every bound was read declares anything; a presumed span
- * (a fix with no `introduced`) and a release that is only in the record's enumerated list declare
- * nothing. Nor does a span that opens ABOVE `target`: a record written when a package's first
- * release was 1.1.0 says nothing of a 1.0.5 published later, and whoever holds a publish token can
- * publish a low version number and point `latest` at it (lead's review, 2026-12-20: with every
- * settled release in such a span, that release was let through as "no settled safe release").
+ * Whether the advisory's record DECLARES `target` clear of it: `target` lies in a gap the record
+ * opens with a `fixed` event. The record's readable ranges (an `introduced` event opens them, every
+ * bound read) and its enumerated versions are read as one: of the places below `target` where the
+ * affected releases they hold end, the nearest must be a `fixed` event of a readable range, and a
+ * readable range must open at or below `target`. A property of the record and `target` alone, never
+ * of the release it is compared with (review 6, W1: tokio RUSTSEC-2025-0023 has one
+ * introduced/fixed pair per long-term line, 0.2.5..1.38.2 and 1.39.0..1.42.1; the young 1.38.2 is
+ * the fix it names, and 1.39.x, in the next pair, is affected by a record that declares 1.38.2 clear.
+ * Read per affected release, as up to 6.7.3's candidate did, 1.39.x read "nothing declared").
  *
- * Being outside what a record covers is not the same: an advisory with no fix on record (a span
- * closed by `last_affected`, or a record that only enumerates its affected versions) covers no
- * release published after it was written, so every new release reads "clear" of it. The
- * release-age hold lets a young release through only on what a record declares (review of the hold
- * rule, 2026-12-20: a new release of a package whose settled releases carry an unpatched advisory
- * read as "free of an advisory every settled neighbour has", and was let through, which is what a
- * stolen publish token produces).
+ * Declares nothing: `target` below where every readable range opens (a record written when a
+ * package's first release was 1.1.0 says nothing of a 1.0.5 published later, and whoever holds a
+ * publish token can publish a low version number); the nearest end below it a `last_affected`
+ * bound, an enumerated version or a presumed range (a fix with no `introduced`): an advisory with
+ * no fix on record covers no release published after it was written, so every new release reads
+ * "clear" of it, which is what a stolen publish token produces; a record with a range that could not
+ * be read (it could end anywhere); and a record that `target` is not clear of.
  */
-export function advisoryDeclaresClear(advisory: AdvisoryRanges, affected: string, target: string, ecosystem: string): boolean {
-  if (!isComparable(affected, ecosystem) || !isComparable(target, ecosystem)) return false;
-  return readIndex(advisory, ecosystem).firm.some((s) => spanContains(s, affected, ecosystem) && s.fixed !== null && compareVersions(target, s.fixed, ecosystem) >= 0);
+export function recordDeclaresClear(advisory: AdvisoryRanges, target: string, ecosystem: string): boolean {
+  if (!isComparable(target, ecosystem) || advisoryReading(advisory, target, ecosystem) !== "clear") return false;
+  // A range of the record that was not read could end anywhere, at or past `target` included.
+  if (advisory.spans.some((s) => s.unread !== undefined || !boundsReadable(s, ecosystem))) return false;
+  const index = readIndex(advisory, ecosystem);
+  const cmp = (a: string, b: string) => compareVersions(a, b, ecosystem);
+  // The nearest end below `target`: a `fixed` event ends the affected releases just below it, a
+  // `last_affected` bound or an enumerated version at it, so at one version the second is nearer.
+  let nearest: { at: string; fixed: boolean } | null = null;
+  const consider = (at: string, fixed: boolean) => {
+    if (nearest === null) nearest = { at, fixed };
+    else {
+      const d = cmp(at, nearest.at);
+      if (d > 0 || (d === 0 && !fixed)) nearest = { at, fixed };
+    }
+  };
+  let opens = false;
+  for (const s of [...index.firm, ...index.presumed]) {
+    if (compareToLowerBound(target, s.introduced, ecosystem) < 0) continue;
+    // `target` is clear of the record, so a range opened at or below it ends at or below it.
+    if (!s.presumed) opens = true;
+    if (s.fixed !== null) consider(s.fixed, !s.presumed);
+    else if (s.lastAffected !== null) consider(s.lastAffected, false);
+  }
+  for (const v of index.all) if (cmp(v, target) < 0) consider(v, false);
+  const end = nearest as { at: string; fixed: boolean } | null;
+  return opens && end !== null && end.fixed;
+}
+
+/**
+ * The record's readable ranges (an `introduced` event opens them, every bound read) closed by a
+ * `fixed` event equal to `version` in the ecosystem's order: the release-age hold's named fix
+ * (dependency-check-hold.ts L1). Equal, not "at or above": a release above the named fix is never one.
+ */
+export function rangesFixedAt(advisory: AdvisoryRanges, version: string, ecosystem: string): AffectedSpan[] {
+  if (!isComparable(version, ecosystem)) return [];
+  return readIndex(advisory, ecosystem).firm.filter((s) => s.fixed !== null && compareVersions(s.fixed, version, ecosystem) === 0);
+}
+
+/** The record's readable ranges: an `introduced` event opens them, and every bound was read. */
+export function readableRanges(advisory: AdvisoryRanges, ecosystem: string): readonly AffectedSpan[] {
+  return readIndex(advisory, ecosystem).firm;
+}
+
+/** The record's readable ranges that hold `version`. */
+export function readableRangesHolding(advisory: AdvisoryRanges, version: string, ecosystem: string): AffectedSpan[] {
+  if (!isComparable(version, ecosystem)) return [];
+  return readIndex(advisory, ecosystem).firm.filter((s) => spanContains(s, version, ecosystem));
+}
+
+/** Whether a readable range holds `version` (advisoryReading's own test). */
+export function rangeHolds(s: AffectedSpan, version: string, ecosystem: string): boolean {
+  return isComparable(version, ecosystem) && spanContains(s, version, ecosystem);
 }
 
 /** A span whose bounds were read contains a comparable version (advisoryReading's own test). */

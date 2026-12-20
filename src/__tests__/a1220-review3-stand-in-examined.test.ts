@@ -52,10 +52,14 @@ describe("npm: the only settled release above `from` holds an affected dependenc
     expect(r.verdict).toBe("avoid");
   });
 
-  it("so 1.0.1 does not stand in for 2.0.0: the young fix is not held for it", async () => {
+  it("so 1.0.1 is never named in place of 2.0.0; and under v3 it holds 2.0.0 back", async () => {
     const [r] = (await check([{ ecosystem: "npm", package: "fixpkg", from: "1.0.0", to: "2.0.0" }])).results;
     // Before the fix: wait, "and so does 1.0.1, which is past the hold and clear of fixpkg's own advisories".
     expect(ageOf(r).evidence).not.toContain("and so does 1.0.1");
-    expect(ageOf(r).effect).toBe("proceed");
+    expect(ageOf(r).evidence).not.toContain("1.0.1 on");
+    // Up to v3, proceed: 1.0.1 counted worse for what it holds. What a release holds is its publisher's
+    // choice, so that makes it no worse (review 6, R6-1), and 2.0.0 is no fix the record names (1.0.1 is).
+    expect(ageOf(r).effect).toBe("wait");
+    expect(ageOf(r).evidence).toContain("it holds or requires an affected dependency that 2.0.0 does not");
   });
 });

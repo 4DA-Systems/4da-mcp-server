@@ -4,8 +4,12 @@
  * (`GET pypi.org/pypi/<name>/json`): every release with its upload time and
  * whether it is yanked.
  *
- * - A release's publish time is its EARLIEST file upload (later wheels for
- *   new platforms do not make it newer).
+ * - A release's publish time is its EARLIEST file upload; the upload time of
+ *   its NEWEST file is kept beside it when later (`newestFileAt`). A publish
+ *   token can add a file to a release published long ago, pip prefers a new
+ *   wheel over the sdist, and the release-age hold dates the release by it
+ *   (review 6, R6-5: 232 of 2,467 releases of 18 popular packages gained a
+ *   file more than 3 days after their first; markupsafe 1.1.1 706 days after).
  * - A release is yanked when every one of its files is (PEP 592); pip then
  *   skips it unless pinned with `==`.
  * - A release with no files cannot be installed and is left out.
@@ -132,12 +136,14 @@ export function projectPypiProject(name: string, doc: PyPIProject): PackageRelea
     if (files.length === 0 || !parsePep440(version)) continue;
     const times = files.map((f) => f.upload_time_iso_8601).filter((t): t is string => typeof t === "string").sort();
     const publishedAt = times[0] ?? null;
+    const newest = times[times.length - 1];
     if (publishedAt && (!createdAt || publishedAt < createdAt)) createdAt = publishedAt;
     const yanked = files.every((f) => f.yanked === true);
     const reason = yanked ? files.find((f) => f.yanked_reason)?.yanked_reason ?? null : null;
     releases[version] = {
       version,
       publishedAt,
+      ...(newest && publishedAt && newest > publishedAt ? { newestFileAt: newest } : {}),
       trust: 0,
       trustEvidence: PYPI_NOT_APPLICABLE,
       installScripts: null,
@@ -159,8 +165,8 @@ export class PypiReleasesReader implements ReleaseMetadataSource {
 
   async getReleases(name: string): Promise<RegistryLookup<PackageReleaseIndex>> {
     const normalized = normalizePypiName(name);
-    // v2: each release carries its Python requirement; an index cached without it is not read.
-    const key = `pypi-releases:v2:${normalized}`;
+    // v2: each release carries its Python requirement; v3: its newest file's upload time. An index cached without them is not read.
+    const key = `pypi-releases:v3:${normalized}`;
     const hit = this.cache.get<PackageReleaseIndex>(key);
     if (hit) return { status: "ok", data: hit };
     // V5: a not-found answer is cached like any other, for a short time (npm-packument.ts NOT_FOUND_TTL_SECONDS).

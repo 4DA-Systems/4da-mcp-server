@@ -159,7 +159,7 @@ function rowOf(
     return {
       ...base,
       move_to: target,
-      move_to_note: `${why}. It was published under 3 days ago, inside the release hold, and no settled release can take its place${when}: dependency_check on it says wait until then. Move to it then, or now knowingly if the yank blocks your build.`,
+      move_to_note: `${why}. It was published (or, on PyPI, given a new file) under 3 days ago, inside the release hold, and no settled release can take its place${when}: dependency_check on it says wait until then. Move to it then, or now knowingly if the yank blocks your build.`,
       ...(clears ? { hold_clears_at: clears } : {}),
     };
   }
@@ -168,7 +168,7 @@ function rowOf(
     return {
       ...base,
       move_to: target,
-      move_to_note: `${why}. It was published under 3 days ago, inside the release hold, and whether dependency_check holds it back was NOT CHECKED in this call, so no command is named for it: check ${target} with dependency_check ({from: "${y.version}"}) before moving to it.`,
+      move_to_note: `${why}. It was published (or, on PyPI, given a new file) under 3 days ago, inside the release hold, and whether dependency_check holds it back was NOT CHECKED in this call, so no command is named for it: check ${target} with dependency_check ({from: "${y.version}"}) before moving to it.`,
       age_not_checked: true,
     };
   }

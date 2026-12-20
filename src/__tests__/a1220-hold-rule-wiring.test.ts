@@ -38,7 +38,10 @@ const ageOf = (r: Result) => (r.signals as Array<{ id: string; effect: string; e
 describe("the releases that may stand in are examined however `to` is asked", () => {
   beforeEach(() => {
     // 1.0.0 affected (fixed in 1.0.5). 1.0.5 and 1.0.6, past the hold, each exact-pin `heldep` 1.0.0 (high);
-    // 2.0.0 is half a day old and holds nothing. Examined, both are worse than 2.0.0: the fix goes through.
+    // 2.0.0 is half a day old and holds nothing. Examined, they hold an affected dependency 2.0.0 does not:
+    // under v3 that never makes them worse (review 6, R6-1), so they hold 2.0.0 back and are not named, for
+    // that reason (unexamined, the reason would be "was not examined"). 2.0.0 is no named fix either (the
+    // record names 1.0.5). Up to v3 this was proceed, "examined, worse, and the young fix is let through".
     net.npm.fixpkg = npmDoc("fixpkg", {
       "1.0.0": { at: daysAgo(400) },
       "1.0.5": { at: daysAgo(200), dependencies: { heldep: "1.0.0" } },
@@ -50,11 +53,11 @@ describe("the releases that may stand in are examined however `to` is asked", ()
     stubNet(net);
   });
 
-  it.each(["2.0.0", "latest", "2.x", "^2.0.0", ">=1.0.0"])("asked as %s: examined, worse, and the young fix is let through", async (to) => {
+  it.each(["2.0.0", "latest", "2.x", "^2.0.0", ">=1.0.0"])("asked as %s: examined, they hold 2.0.0 back for what they hold, and are not named", async (to) => {
     const r = await check({ ecosystem: "npm", package: "fixpkg", from: "1.0.0", to });
     expect(r.to).toBe("2.0.0");
-    expect(ageOf(r).effect, ageOf(r).evidence).toBe("proceed");
-    expect(ageOf(r).evidence).toContain("every other release of fixpkg, from 1.0.0 up, that is past the hold (3 of them) has an advisory whose record clears 2.0.0 (a fixed release at or below it) or an affected dependency that 2.0.0 does not hold");
+    expect(ageOf(r).effect, ageOf(r).evidence).toBe("wait");
+    expect(ageOf(r).evidence).toContain("2 other releases of fixpkg that are past the hold are not shown worse than 2.0.0, and none can be named in its place (2 of them hold or require an affected dependency that 2.0.0 does not");
   });
 });
 
@@ -93,7 +96,8 @@ describe("Go: a release on another line below `to` is dated before the ruling, f
     stubNet(net);
     const r = await check({ ecosystem: "Go", package: "example.com/fixmod", from: "v0.9.0", to });
     expect(r).toMatchObject({ to: "v1.0.1", verdict: "wait" });
-    expect(ageOf(r).evidence).toContain("but v0.9.5 on another line (v0), below v1.0.1, past the hold, has no advisory or affected dependency that v1.0.1 is known to be free of");
+    // v1.0.1 is the fix GO-2026-0102 names, but not for v0.9.0 (GO-2026-0101 names v0.9.1): no named fix with this `from`.
+    expect(ageOf(r).evidence).toContain("v0.9.5 on another line (v0), below v1.0.1, past the hold, has no advisory or affected dependency that v1.0.1 is known to be free of, so it can be written instead.");
     expect(net.requests.some((q) => q.endsWith("/@v/v0.9.5.info"))).toBe(true);
   });
 });
@@ -108,7 +112,7 @@ describe("a young release named as the alternative outside a range", () => {
     expect(r.verdict).toBe("avoid");
     expect(r.range_check).toMatchObject({ newest_safe_outside_range: "2.0.0", too_new: ["2.0.0"] });
     expect(r.range_check.too_new_note).toContain("2.0.0, the newest safe release outside it, was published under 3 days ago, inside the release hold, and no settled one outside it can take its place: check it with dependency_check before writing it");
-    expect(r.reason).toContain("Newest safe release outside it: 2.0.0 (published under 3 days ago, inside the release hold: check it with dependency_check before writing it).");
+    expect(r.reason).toContain("Newest safe release outside it: 2.0.0 (inside the 3-day release hold: check it with dependency_check before writing it).");
   });
 
   it("a settled one is named as before, with nothing said of its age", async () => {
