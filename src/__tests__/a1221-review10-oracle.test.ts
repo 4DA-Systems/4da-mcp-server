@@ -550,7 +550,8 @@ function historyOracle(h: Hist, t: string, from: string | null): { effect: "proc
   };
   const line = lineOfV(h.eco, t);
   const unsupportedT = h.python && supports(T) !== "yes";
-  const unreadPython = (x: Rel) => h.python && !unsupportedT && supports(x) === "unread";
+  // Review 12, R12-2: never named, whatever T supports.
+  const unreadPython = (x: Rel) => h.python && supports(x) === "unread";
   const others = h.rels.filter((x) => x.v !== t && (isPre(t) || !isPre(x.v)));
   // Established by a release on the line past the hold (one given a file inside it is not).
   const established = others.some((x) => lineOfV(h.eco, x.v) === line && settled(x) === "yes");

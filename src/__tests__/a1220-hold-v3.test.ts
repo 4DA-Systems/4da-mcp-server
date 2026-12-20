@@ -220,7 +220,9 @@ describe("L1: a PyPI file added to an old release", () => {
       const age = ageOf(r);
       expect(age.effect, String(from)).toBe("wait");
       expect(r.verdict).toBe("wait");
-      expect(age.evidence).toContain(`1.0.1 was published 300 days ago (${daysAgo(300)}), and a file was added to it 0.5 days ago (${daysAgo(0.5)}): a file added to a release is installed like a new release`);
+      // Review 12, R12-1: it is the fix a record names, and the words say so before the file (up to v3.2 they did not).
+      const names = from ? "names it as the fixed release for 1.0.0" : "names it as a fixed release";
+      expect(age.evidence).toContain(`1.0.1 was published 300 days ago (${daysAgo(300)}), and a file was added to it 0.5 days ago (${daysAgo(0.5)}). The record of PYSEC-2026-9303 ${names}, but a file added to a release is installed like a new release`);
       expect(age.value).toMatchObject({ days: 300, published_at: daysAgo(300), newest_file_at: daysAgo(0.5), newest_file_days: 0.5 });
     }
   });

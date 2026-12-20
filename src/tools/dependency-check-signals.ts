@@ -480,6 +480,10 @@ export function releaseAgeSignal(item: CheckItem, to: ReleaseRecord, advisories:
         effect: "unknown",
       };
     }
+    // PyPI: a file whose upload time does not read leaves the release undated (pypi-releases.ts; review 12, R12-3).
+    if (to.fileTimeUnread) {
+      return { id: "release_age", value: null, evidence: `The upload time PyPI gives for one of the files of ${item.to} does not read, so when that file was added is not known and the age of ${item.to} was not judged.`, effect: "unknown" };
+    }
     return { id: "release_age", value: null, evidence: `The registry gives no publish time for ${item.to}.`, effect: "unknown" };
   }
   // PyPI: a file added to the release later is installed like a new release, so the hold reads the
@@ -595,14 +599,17 @@ function heldSignal(item: CheckItem, value: { days: number; published_at: string
   const file = value as { published_at: string; newest_file_at?: string };
   const lateBy = file.newest_file_at ? Math.round((Date.parse(file.newest_file_at) - Date.parse(file.published_at)) / 60_000) : null;
   const addedNote = fileAdded && lateBy !== null && !ageText.includes("a file was added") ? `, and a file was added to it ${lateBy} minutes after its first (${file.newest_file_at})` : "";
-  const plain = fileAdded
-    ? `${ageText}${addedNote}: a file added to a release is installed like a new release, so it is held until that file is ${WAIT_DAYS} days old, and never let through as a fix.`
-    : `${ageText}; releases younger than ${WAIT_DAYS} days are held so a compromised publish can be caught and pulled first.`;
   // L1: a record names `to` as the fixed release (dependency-check-hold.ts). Only such a release is called a fix here.
   const named = ruling.fix === "named" && ruling.namedFix.length > 0;
   const records = `the record of ${idList(ruling.namedFix)}`;
   const namesIt = item.from ? `${records} names it as the fixed release for ${item.from}` : `${records} names it as a fixed release`;
   const cap = (text: string) => `${text[0].toUpperCase()}${text.slice(1)}`;
+  // A release given a file that a record names as the fix says so, as the PyPI wait does, then why it is held (review 12, R12-1).
+  const plain = fileAdded
+    ? ruling.namedFix.length > 0
+      ? `${ageText}${addedNote}. ${cap(namesIt)}, but a file added to a release is installed like a new release, so it is held until that file is ${WAIT_DAYS} days old, and never let through as a fix.`
+      : `${ageText}${addedNote}: a file added to a release is installed like a new release, so it is held until that file is ${WAIT_DAYS} days old, and never let through as a fix.`
+    : `${ageText}; releases younger than ${WAIT_DAYS} days are held so a compromised publish can be caught and pulled first.`;
   const lead = `${ageText}, under the ${hold}, and ${namesIt}, but`;
   const noWorse = `no advisory or affected dependency that ${item.to} is known to be free of`;
   const notFix = notFixNote(item, ruling, counted, now);

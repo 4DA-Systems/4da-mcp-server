@@ -41,6 +41,12 @@ export interface ReleaseRecord {
    */
   newestFileAt?: string;
   /**
+   * PyPI: the upload time of one of the release's files does not read, so the release is not dated
+   * (`publishedAt` null; pypi-releases.ts, review 10, R10M39): that file could have been added today.
+   * The answer says so (review 12, R12-3). Absent elsewhere.
+   */
+  fileTimeUnread?: true;
+  /**
    * Go: the version's commit time, set when the proxy first stored the version later than that
    * (`publishedAt` is then the time it was stored: go-releases.ts), and when the read that says
    * when it was stored failed (`publishedAt` is then null: the commit time is no publish time).

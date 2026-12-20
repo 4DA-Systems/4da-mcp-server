@@ -170,6 +170,7 @@ export function projectPypiProject(name: string, doc: PyPIProject): PackageRelea
       version,
       publishedAt,
       ...(added ? { newestFileAt: newest } : {}),
+      ...(undated ? { fileTimeUnread: true as const } : {}),
       trust: 0,
       trustEvidence: PYPI_NOT_APPLICABLE,
       installScripts: null,
@@ -192,8 +193,9 @@ export class PypiReleasesReader implements ReleaseMetadataSource {
   async getReleases(name: string): Promise<RegistryLookup<PackageReleaseIndex>> {
     const normalized = normalizePypiName(name);
     // v2: each release carries its Python requirement; v3: its newest file's upload time; v4: a file added
-    // more than 10 minutes after the first, and any file's Python requirement. An index cached without them is not read.
-    const key = `pypi-releases:v4:${normalized}`;
+    // more than 10 minutes after the first, and any file's Python requirement; v5: a file whose upload time does
+    // not read leaves its release undated, and says so. An index cached without them is not read.
+    const key = `pypi-releases:v5:${normalized}`;
     const hit = this.cache.get<PackageReleaseIndex>(key);
     if (hit) return { status: "ok", data: hit };
     // V5: a not-found answer is cached like any other, for a short time (npm-packument.ts NOT_FOUND_TTL_SECONDS).

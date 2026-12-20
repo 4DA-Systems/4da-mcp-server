@@ -669,10 +669,11 @@ function holdShape(input: HoldFactsInput): HoldShape {
   // Established by any settled release on the line, wherever it sits against `from`.
   const established = others.some((v) => onLine(v) && settled(v).settled === "yes");
   // One the project's Python cannot install stands in only for a judged release that it cannot install
-  // either. One whose Python requirement does not read stays in the pool, never named (review 10, R10-3:
-  // pip installs it, and whether it fits the project's Python is not known).
+  // either. One whose Python requirement does not read stays in the pool and is never named, whatever
+  // `to` supports (review 10, R10-3: pip installs it, and whether it fits the project's Python is not
+  // known; review 12, R12-2: it was named when `to` itself did not support the project's Python).
   const judgedUnsupported = input.python?.unsupported(judged) === true;
-  const pythonUnread = (v: string) => !judgedUnsupported && input.python?.unread?.(v) === true;
+  const pythonUnread = (v: string) => input.python?.unread?.(v) === true;
   const leftOutForPython = (v: string) => !judgedUnsupported && input.python?.unsupported(v) === true && !pythonUnread(v);
   const inScope = (v: string) => (input.from === undefined || compareIn(ecosystem, v, input.from) >= 0) && (onLine(v) || below(v) || !established);
   const near = others.filter((v) => inScope(v) && !leftOutForPython(v)).sort((a, b) => compareIn(ecosystem, a, b));
@@ -871,7 +872,10 @@ function issueDates(advisories: readonly AdvisoryRanges[]): Map<AdvisoryRanges, 
     return r;
   };
   const names = (a: AdvisoryRanges) => [a.id, ...(a.aliases ?? [])];
-  for (const a of advisories) {
+  // A maintenance notice (RustSec "unmaintained") names no fix and dates nothing: it is left out of every
+  // issue, so an old notice sharing an alias never makes a fresh fix read as stale (review 12, R12-4).
+  const dating = advisories.filter((a) => !a.maintenance);
+  for (const a of dating) {
     for (const n of names(a)) if (!parent.has(n)) parent.set(n, n);
     const [head, ...rest] = names(a);
     for (const n of rest) {
@@ -881,14 +885,14 @@ function issueDates(advisories: readonly AdvisoryRanges[]): Map<AdvisoryRanges, 
     }
   }
   const earliest = new Map<string, { at: number; first: string }>();
-  for (const a of advisories) {
+  for (const a of dating) {
     const at = a.published ? Date.parse(a.published) : Number.NaN;
     if (!Number.isFinite(at)) continue;
     const r = root(a.id);
     const was = earliest.get(r);
     if (!was || at < was.at) earliest.set(r, { at, first: a.id });
   }
-  const out = new Map(advisories.map((a) => [a, earliest.get(root(a.id)) ?? null] as const));
+  const out = new Map(advisories.map((a) => [a, a.maintenance ? null : (earliest.get(root(a.id)) ?? null)] as const));
   ISSUE_DATES.set(advisories, out);
   return out;
 }
