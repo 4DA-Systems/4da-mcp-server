@@ -130,6 +130,26 @@ describe("F1: a settled release that carries the same fix and nothing `to` does 
     expect(ageOf(r).effect, ageOf(r).evidence).toBe("wait");
     expect(LET_THROUGH).not.toContain(r.verdict);
   });
+
+  it("PyPI: the named fix, beside a settled release no worse that needs the same newer Python, is held for it", async () => {
+    // 1.0.6, half a day old, is the release PYSEC-2026-7002 names as fixed for 1.0.0; 1.0.7, past the hold and
+    // clear of it, needs Python 3.10 as 1.0.6 does, which the project (>=3.9) does not give either of them:
+    // a release the project's Python cannot install stands in for one it cannot install either (v3, L3).
+    net.pypi.fixpy = {
+      releases: {
+        "1.0.0": [{ upload_time_iso_8601: daysAgo(400), requires_python: ">=3.7" }],
+        "1.0.7": [{ upload_time_iso_8601: daysAgo(100), requires_python: ">=3.10" }],
+        "1.0.6": [{ upload_time_iso_8601: daysAgo(0.5), requires_python: ">=3.10" }],
+      },
+      requires: { "1.0.0": [], "1.0.6": [], "1.0.7": [] },
+    };
+    net.osv = [advisory("PYSEC-2026-7002", "PyPI", "fixpy", "1.0.6", { severity: "CRITICAL" })];
+    stubNet(net);
+    const live = liveFor({ "pyproject.toml": '[project]\nname = "app"\nrequires-python = ">=3.9"\n' });
+    const r = await check({ ecosystem: "PyPI", package: "fixpy", from: "1.0.0", to: "1.0.6" }, live);
+    expect(ageOf(r).effect, ageOf(r).evidence).toBe("wait");
+    expect(ageOf(r).evidence).toContain("1.0.7 on 1.0.6's line (==1.0.*), past the hold");
+  });
 });
 
 describe("F2: a prerelease `to` and a settled prerelease of the same series that carries the fix", () => {

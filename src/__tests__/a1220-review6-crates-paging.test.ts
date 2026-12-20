@@ -13,7 +13,8 @@
  * whole list) waits on that stand-in. The rule says the range asked plays no part, and the pool is
  * every installable release.
  *
- * Correct behaviour asserted: `=1.0.150` answers as `1` does (wait, naming 0.4.0).
+ * Correct behaviour asserted: `=1.0.150` answers as `1` does (wait). Under v3, 0.4.0, 900 days old, holds
+ * 1.0.150 back and is too far back to be named (the alternative's distance limits).
  */
 
 import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from "vitest";
@@ -67,7 +68,7 @@ function install() {
 }
 
 describe("R6-3 crates.io: an exact `to` is ruled on the pages read, a constraint on the whole list", () => {
-  it("`1` (whole list) waits on 0.4.0, a settled clean release below the young fix", async () => {
+  it("`1` (whole list) waits on 0.4.0, a settled clean release below the young fix (too far back to be named)", async () => {
     install();
     const r = await check({ ecosystem: "crates.io", package: "bigcrate", to: "1" });
     expect(r.to).toBe("1.0.150");
