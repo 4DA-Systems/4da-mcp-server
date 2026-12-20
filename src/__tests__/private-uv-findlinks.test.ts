@@ -191,7 +191,9 @@ describe("W12: uv find-links and no-index keep every PyPI name of the project pr
       expect(leaks(/zqx/i)).toEqual([]);
       for (const [tool, answer] of Object.entries(answers)) {
         expect(answer, tool).toMatch(/NOT CHECKED \(private\)|not_checked\\":\\"private/);
-        if (!layout.hostless) expect(answer, tool).toMatch(/FOURDA_PUBLIC_MIRRORS/);
+        // The remedy follows the reason in every tool's own words too: no host, no mirror to declare.
+        if (layout.hostless) expect(answer, tool).not.toMatch(/FOURDA_PUBLIC_MIRRORS/);
+        else expect(answer, tool).toMatch(/FOURDA_PUBLIC_MIRRORS/);
       }
     });
   }

@@ -12,7 +12,7 @@ import type { CheckEcosystem } from "../live/release-metadata.js";
 import { PYPI_NAME } from "../live/upgrade-pypi.js";
 import { credentialShape } from "./briefing-task-screen.js";
 import { isNpmPackageName, quoteThirdParty } from "../untrusted-text.js";
-import { AMBIGUOUS_SPEC_MARK, NOT_REGISTRY_MARK, UNREAD_CATALOG_MARK, unreadFileKind } from "../live/private-packages.js";
+import { AMBIGUOUS_SPEC_MARK, NOT_REGISTRY_MARK, UNREAD_CATALOG_MARK, unreadFileKind, PUBLIC_MIRRORS_HINT } from "../live/private-packages.js";
 import { cachedAdvisoryNotes } from "./dependency-check-offline.js";
 import { head, provisional, type ItemResult, type Requested } from "./dependency-check-items.js";
 
@@ -270,10 +270,17 @@ function privateResult(r: Requested, why: string, unreadFile: string | null, kin
   // is no private package: the answer says what was not checked, and how to have it checked.
   if (kind?.rule === "registry-wide") {
     const where = kind.host ? `this project's default registry is ${kind.host}, which 4DA does not know as public (${why})` : `this project installs from a registry 4DA does not know as public (${why})`;
+    // The remedy follows the reason (private-packages.ts settingHint; review 9, F6): declaring a mirror is advised
+    // only where the reason itself says the setting may name one. A location with no host (a find-links folder, uv
+    // no-index) has none to declare, and a setting with its own remedy (a virtual environment beside the project)
+    // is corrected in the file the reason names.
+    const remedy = why.includes(PUBLIC_MIRRORS_HINT)
+      ? "if that registry proxies the public one, add its host to FOURDA_PUBLIC_MIRRORS and the package is checked like any other"
+      : "correct or remove the setting the reason names, then call dependency_check again";
     return {
       ...head(provisional(r)),
       verdict: "unknown",
-      reason: `NOT CHECKED (private): not checked: ${where}, so nothing about ${r.package} was sent to OSV.dev or a public registry, and nothing about ${provisional(r).to} is known. This is not a clean result: if that registry proxies the public one, add its host to FOURDA_PUBLIC_MIRRORS and the package is checked like any other; if ${r.package} is your organisation's own package, list it in FOURDA_PRIVATE_PACKAGES.`,
+      reason: `NOT CHECKED (private): not checked: ${where}, so nothing about ${r.package} was sent to OSV.dev or a public registry, and nothing about ${provisional(r).to} is known. This is not a clean result: ${remedy}; if ${r.package} is your organisation's own package, list it in FOURDA_PRIVATE_PACKAGES.`,
       signals: [],
       not_checked: "private",
     };
