@@ -157,6 +157,26 @@ describe("P (PyPI): a release inside the hold is never let through", () => {
     );
   });
 
+  it("a neighbour young by its first file too, given a later file, holds nothing back: the named fix's own ground, not 'given a file inside the hold'", async () => {
+    // 0.9.5 (clean: below where the record opens) was first uploaded 2 days ago and given a file 1 day ago:
+    // inside the hold either way, so it neither holds 1.0.4 back nor is of an age not known (C reads only a
+    // release whose first file is past the hold).
+    net.pypi["zq-v32py"] = {
+      releases: {
+        "1.0.0": [{ upload_time_iso_8601: daysAgo(300) }],
+        "0.9.5": [{ upload_time_iso_8601: daysAgo(2) }, { upload_time_iso_8601: daysAgo(1) }],
+        "1.0.4": [{ upload_time_iso_8601: daysAgo(0.5) }],
+      },
+      requires: { "1.0.0": [], "0.9.5": [], "1.0.4": [] },
+    };
+    net.osv = [advisory("PYSEC-2026-9914", "PyPI", "zq-v32py", "1.0.4", { severity: "HIGH", introduced: "1.0.0", published: daysAgo(0.6) })];
+    stubNet(net);
+    const age = ageOf(await check({ ecosystem: "PyPI", package: "zq-v32py", to: "1.0.4" }));
+    expect(age.effect).toBe("wait");
+    expect(age.evidence).toContain(PYPI_NEVER);
+    expect(age.evidence).not.toContain("given a file inside the hold");
+  });
+
   it("a settled release that can take its place is still named (the stand-in naming stays)", async () => {
     install("PyPI", [advisory("PYSEC-2026-9911", "PyPI", "zq-v32py", "1.0.4", { severity: "HIGH", introduced: "1.0.2", published: daysAgo(0.6) })]);
     const r = await check({ ecosystem: "PyPI", package: "zq-v32py", to: "1.0.4" });
