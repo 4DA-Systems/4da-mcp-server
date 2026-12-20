@@ -582,6 +582,41 @@ export function privateShortIndex(
   return out;
 }
 
+/** The key live-singleton.ts registers the server's own live layer under: the project the server was started for. */
+export const SERVER_SOURCE_KEY = "server";
+
+/**
+ * Why the project the server was started for withholds `name`, asked for a request made for ANOTHER project (`own`),
+ * or null. That project's name-level reading (a scope it maps to a private registry, a name its lockfile installs from
+ * a private host, every name while it could not be read) applies to every request of the process, except for a name
+ * the asking project itself installs from the public registry. Never its registry-wide reading (ecosystemPrivate):
+ * another project's default registry is its own business. Review 11: with the server's project FAILED, or holding a
+ * member's private scope, what_should_i_know with project_path to a sub-project sent the name (F1, F2). Only the
+ * server's layer, never every source: scoped layers are held weakly, and one broken project_path must not change
+ * later calls.
+ */
+function serverWhy(own: PrivateNameSource, ecosystem: string | null, names: readonly string[]): string | null {
+  // For the server's own requests this asks it again, and it has just answered null in privateWhy's loop.
+  const server = byKey.get(SERVER_SOURCE_KEY)?.source;
+  if (!server) return null;
+  for (const n of names) {
+    // The asking project's own public package: in the ecosystem the request names, or (none named: free text, a
+    // search term) in any.
+    if (ecosystem ? own.installsPublicly?.(ecosystem, n) : ALL_ECOSYSTEMS.some((eco) => own.installsPublicly?.(eco, n))) continue;
+    for (const eco of ecosystem ? [ecosystem] : ALL_ECOSYSTEMS) {
+      const why = server.privateReason(eco, n);
+      if (why) return serverWords(server, why);
+    }
+  }
+  return null;
+}
+
+/** A reason of the server's project, given for a request made for another project: it says whose it is. */
+function serverWords(server: PrivateNameSource, why: string): string {
+  const root = server.getProjectRoot?.() ?? null;
+  return `the project this server was started for${root ? ` (${root})` : ""} withholds it: ${why}`;
+}
+
 /** Why `name` (in `ecosystem`, or any ecosystem when null) is private, or null: the request's project, else any. */
 function privateWhy(ecosystem: string | null, name: string): string | null {
   // Sources read every form of the name themselves (LiveIntelligence.privateReason, nameForms).
@@ -603,6 +638,9 @@ function privateWhy(ecosystem: string | null, name: string): string | null {
       if (why) return why;
     }
   }
+  // Made for another project: the server's own project's reading too (serverWhy).
+  const server = own ? serverWhy(own, ecosystem, names) : null;
+  if (server) return server;
   // Found private anywhere in this process (a source may be gone, or not read the memory itself).
   return rememberedPrivate(name, own?.installsPublicly?.bind(own))?.why ?? null;
 }
@@ -663,6 +701,9 @@ function privateAnywhereWhy(name: string): string | null {
       if (why) return why;
     }
   }
+  // Made for another project: the server's own project's reading too, in every ecosystem (serverWhy).
+  const server = own ? serverWhy(own, null, [name]) : null;
+  if (server) return server;
   return rememberedPrivate(name, own?.installsPublicly?.bind(own))?.why ?? null;
 }
 
