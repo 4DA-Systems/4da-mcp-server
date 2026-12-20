@@ -54,7 +54,7 @@ import {
 } from "./private-packages.js";
 import { declaredMirror } from "./private-configs.js";
 import { PrivateAwareFixPathSources } from "./private-fix-sources.js";
-import { guardRefusalReason, nameForms, NOT_REGISTRY_MARK, nonRegistryElsewhere, nonRegistryProjectCount, privateShortIndex, unreadFileElsewhere, registerPrivateNames, rememberedPrivate, rememberedPrivateCount, rememberPrivateName, setNonRegistryNames, shortKey, unregisterPrivateNames, withPrivateContext } from "./private-guard.js";
+import { guardRefusalReason, nameForms, NOT_REGISTRY_MARK, nonRegistryElsewhere, nonRegistryProjectCount, privateShortIndex, unreadFileElsewhere, registerPrivateNames, rememberedPrivate, rememberedPrivateCount, rememberPrivateName, setNonRegistryNames, shortKey, unregisterPrivateNames, withPrivateContext, guardEpoch } from "./private-guard.js";
 import type {
   InstallDriftRecord,
   ResolutionProvenance,
@@ -82,6 +82,8 @@ export type {
 const WARMUP_RETRY_MS = 60_000;
 /** Every ecosystem a private rule can name: privateReason judges a name under all of them. */
 const ALL_PRIVATE_ECOSYSTEMS = ["npm", "crates.io", "PyPI", "Go", "RubyGems", "Packagist"];
+/** How many of privateMatch's answers are kept for one state (keptMatches): past it they are made afresh each time. */
+const MATCHES_KEPT = 250_000;
 
 /**
  * How long a finished scan may stand in for a new one. The server lives as
@@ -719,6 +721,57 @@ export class LiveIntelligence {
    * reported a PyPI-private name as `npm`: blind audit round 5, 5).
    */
   privateMatch(ecosystem: string, name: string): { ecosystem: string; why: string } | null {
+    const kept = this.keptMatches();
+    const key = `${ecosystem}\0${name}`;
+    const hit = kept.get(key);
+    if (hit !== undefined) return hit;
+    const match = this.privateMatchNow(ecosystem, name);
+    if (kept.size < MATCHES_KEPT && name.length <= 512) kept.set(key, match);
+    return match;
+  }
+
+  /**
+   * privateMatch's answers for the state they were made in. A scan asks about every dependency on
+   * every call, twice (its own reading, then the guard's, which asks this layer again), and each
+   * answer reads every form of the name under every ecosystem: with any private rule at all,
+   * 30,000 dependencies cost 0.6 s a call, where the call took 20 ms before (measured on Linux
+   * under `pnpm run`, 2026-12-21: pnpm gives every script its own `@jsr` scope registry, so every
+   * server it starts has a rule). The answers are dropped whenever anything they were read from is
+   * replaced or grows: the rules, the dependency set, the resolution, the names withheld
+   * registry-wide, and (guardEpoch) every name remembered private or taken from a non-registry
+   * source by any project in this process. A name is never called public on an answer made before
+   * such a change.
+   */
+  private keptMatches(): Map<string, { ecosystem: string; why: string } | null> {
+    // The resolution by its generation and the time it was built, not by the array that holds it:
+    // refreshIfLockfilesChanged maps that array afresh at the top of every call, changed or not.
+    const state: unknown[] = [
+      this.privateRules,
+      this.generation,
+      this.resolvedAt,
+      this.initialized,
+      this.projectRoot,
+      this.auditDeps,
+      this.resolvedDeps,
+      this.privateAudit,
+      this.privateDeps,
+      this.wideNames,
+      this.wideNames.size,
+      this.unreadReasons,
+      this.unreadReasons.size,
+      this.indexNotReadReasons,
+      this.indexNotReadReasons.size,
+      guardEpoch(),
+    ];
+    const held = this.matchesKept;
+    if (held && held.state.length === state.length && held.state.every((v, i) => v === state[i])) return held.matches;
+    this.matchesKept = { state, matches: new Map() };
+    return this.matchesKept.matches;
+  }
+
+  private matchesKept: { state: unknown[]; matches: Map<string, { ecosystem: string; why: string } | null> } | null = null;
+
+  private privateMatchNow(ecosystem: string, name: string): { ecosystem: string; why: string } | null {
     // Any form of the name a registry could read as it (`npm:x`, `x@1.0.0`, `x[extra]`, a URL...),
     // under any ecosystem: the name is the secret, whichever registry it would be sent to.
     // `{npm, omega-internal-risk}` (private on PyPI) and `{PyPI, acme-crypto-core}` (a private

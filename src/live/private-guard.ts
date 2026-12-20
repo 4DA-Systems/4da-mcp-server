@@ -63,19 +63,37 @@ const byKey = new Map<string, { source: PrivateNameSource; root: string | null }
 const context = new AsyncLocalStorage<PrivateNameSource>();
 
 /**
+ * Counts every change to what this module holds for the whole process (the registered sources, the
+ * names remembered private, each project's non-registry names). A source that keeps its own answers
+ * for a name (LiveIntelligence.privateMatch) drops them when this moves: an answer kept past such a
+ * change could call a name public that has just been found private.
+ */
+let epoch = 0;
+export function guardEpoch(): number {
+  return epoch;
+}
+
+/**
  * Register a source: strongly under `key` (it replaces that key's previous source; `root`, when
  * given, is a directory whose disappearance drops the entry), else weakly.
  */
 export function registerPrivateNames(source: PrivateNameSource, key?: string, root?: string): void {
+  // Counted only when it changes what is registered: a live layer registers itself again on every call.
   if (key === undefined) {
+    for (const ref of sources) if (ref.deref() === source) return;
     sources.add(new WeakRef(source));
+    epoch++;
     return;
   }
+  const had = byKey.get(key);
+  if (had && had.source === source && had.root === (root ?? null)) return;
   byKey.set(key, { source, root: root ?? null });
+  epoch++;
 }
 
 /** Forget a source everywhere it is registered (a disposed live layer). */
 export function unregisterPrivateNames(source: PrivateNameSource): void {
+  epoch++;
   for (const [key, entry] of byKey) if (entry.source === source) byKey.delete(key);
   for (const ref of sources) if (ref.deref() === source) sources.delete(ref);
 }
@@ -114,8 +132,12 @@ const rememberedScopes = new Map<string, string>();
 /** Remember that `name` is private (in `ecosystem`), and why, for the rest of the process. */
 export function rememberPrivateName(ecosystem: string, name: string, why: string): void {
   const key = `${ecosystem}\0${normName(ecosystem, foldName(name))}`;
-  if (!remembered.has(key)) remembered.set(key, why);
+  if (!remembered.has(key)) {
+    remembered.set(key, why);
+    epoch++;
+  }
   const scope = /^@([^/]+)\//.exec(foldName(name).trim());
+  if (scope && !rememberedScopes.has(scope[1].toLowerCase())) epoch++;
   if (scope && !rememberedScopes.has(scope[1].toLowerCase())) rememberedScopes.set(scope[1].toLowerCase(), `@${scope[1].toLowerCase()}/* holds a private package (${why})`);
 }
 
@@ -152,8 +174,12 @@ export function setNonRegistryNames(root: string, entries: Array<{ ecosystem: st
     const key = `${e.ecosystem}\0${normName(e.ecosystem, foldName(e.name))}`;
     if (!map.has(key)) map.set(key, { ecosystem: e.ecosystem, why: e.why });
   }
+  // Counted only when the project's list changed: it is set again, unchanged, each time the project is resolved.
+  const had = nonRegistryByProject.get(root);
+  const same = (had?.size ?? 0) === map.size && [...map].every(([k, v]) => had?.get(k)?.ecosystem === v.ecosystem && had?.get(k)?.why === v.why);
   if (map.size === 0) nonRegistryByProject.delete(root);
   else nonRegistryByProject.set(root, map);
+  if (!same) epoch++;
 }
 
 /**
@@ -225,6 +251,8 @@ export function rememberedPrivate(
 
 /** Forget every source and every remembered name (the test suite, between tests). */
 export function resetPrivateGuard(): void {
+  epoch++;
+  NAME_FORMS.clear();
   byKey.clear();
   sources.clear();
   remembered.clear();
@@ -237,6 +265,7 @@ function* liveSources(): Generator<PrivateNameSource> {
   for (const [key, entry] of byKey) {
     if (rootGone(entry.source, entry.root)) {
       byKey.delete(key);
+      epoch++;
       continue;
     }
     yield entry.source;
@@ -244,7 +273,10 @@ function* liveSources(): Generator<PrivateNameSource> {
   for (const ref of sources) {
     const source = ref.deref();
     if (source && !rootGone(source, null)) yield source;
-    else sources.delete(ref);
+    else {
+      sources.delete(ref);
+      epoch++;
+    }
   }
 }
 
@@ -388,7 +420,29 @@ function withoutSpecifier(name: string): string {
  * (`github.com:443/acme/x`). Each reached the registries and OSV.dev while the briefing refused it.
  * A plain name has no other forms, so this costs a public lookup nothing.
  */
+/**
+ * The forms of a name, kept: the function is pure, and a scan asks it of every dependency on every
+ * call (30,000 names took 0.6 s a call once any private rule existed, which a server started by
+ * `pnpm run` always has: pnpm's own `@jsr` registry; 2026-12-21). Bounded: past NAME_FORMS_KEPT names
+ * the kept ones are dropped, and a name longer than NAME_FORMS_LONGEST is never kept. The array is
+ * frozen, since every caller shares it.
+ */
+const NAME_FORMS = new Map<string, string[]>();
+const NAME_FORMS_KEPT = 100_000;
+const NAME_FORMS_LONGEST = 512;
+
 export function nameForms(name: string): string[] {
+  const kept = NAME_FORMS.get(name);
+  if (kept) return kept;
+  const forms = Object.freeze(computeNameForms(name)) as string[];
+  if (name.length <= NAME_FORMS_LONGEST) {
+    if (NAME_FORMS.size >= NAME_FORMS_KEPT) NAME_FORMS.clear();
+    NAME_FORMS.set(name, forms);
+  }
+  return forms;
+}
+
+function computeNameForms(name: string): string[] {
   const out = new Set<string>();
   const add = (s: string) => {
     const t = s.trim();
