@@ -4041,4 +4041,15 @@ export const mutations = [
     replace: "    const remedy = why.length === 0\n",
     intent: "dependency_check never says how to have a registry that only mirrors the public one checked",
     tests: ["src/__tests__/a1220-requirements-include-unread.test.ts"] },
+  // 2026-12-21: the fix-path reader's tables keyed by a package name read own keys only (review 9, the class of F1).
+  { id: "RN01", area: "review9-fixpath-names", file: "src/live/fix-paths.ts",
+    find: "  return table && Object.hasOwn(table, key) ? table[key] : undefined;",
+    replace: "  return table ? table[key] : undefined;",
+    intent: "a dependency named `constructor` or `toString` reads as Object.prototype's member: a function where a requirement was expected, and a throw for every release that does not require it",
+    tests: ["src/__tests__/a1221-review9-fixpath-names.test.ts"] },
+  { id: "RN02", area: "review9-fixpath-names", file: "src/live/fix-paths.ts",
+    find: "          const reqs: Record<string, CrateDepReq[]> = Object.create(null) as Record<string, CrateDepReq[]>;",
+    replace: "          const reqs: Record<string, CrateDepReq[]> = {};",
+    intent: "a crate release that requires a crate named `constructor` is dropped from the crate's requirement table as a malformed index line",
+    tests: ["src/__tests__/a1221-review9-fixpath-names.test.ts"] },
 ];
