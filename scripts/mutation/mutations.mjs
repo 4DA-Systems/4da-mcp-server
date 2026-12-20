@@ -3129,4 +3129,9 @@ export const mutations = [
     replace: "Object.keys(index.releases).filter((v) => v !== judged && !isWithdrawn(index, v) && compareIn(ecosystem, v, judged) < 0);",
     intent: "a settled named fix below the young release is said to be inside the hold, to check",
     tests: ["src/__tests__/a1220-security-fix-settled.test.ts"] },
+  { id: "FT01", area: "pypi-newest-file", file: "src/tools/dependency-check-signals.ts",
+    find: "  const fileText = fileAt && round(fileDays) !== round(days) ? `, and a file was added",
+    replace: "  const fileText = fileAt ? `, and a file was added",
+    intent: "every PyPI release is said to have had a file added to it, at the age it was published",
+    tests: ["src/__tests__/a1220-hold-v3.test.ts"] },
 ];

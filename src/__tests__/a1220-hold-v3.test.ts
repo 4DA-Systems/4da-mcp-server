@@ -211,6 +211,37 @@ describe("L1: a PyPI file added to an old release", () => {
     }
   });
 
+  it("files uploaded moments apart, as nearly every release's are: the words name one age, and the hold clears by the later file", async () => {
+    const first = daysAgo(1.5);
+    const wheel = new Date(Date.parse(first) + 40_000).toISOString();
+    net.pypi.fixpy = {
+      releases: { "1.0.0": [{ upload_time_iso_8601: daysAgo(400) }], "1.0.1": [{ upload_time_iso_8601: first }, { upload_time_iso_8601: wheel }] },
+      requires: { "1.0.0": [], "1.0.1": [] },
+    };
+    net.osv = [];
+    stubNet(net);
+    const age = ageOf(await check({ ecosystem: "PyPI", package: "fixpy", to: "1.0.1" }));
+    expect(age.effect).toBe("wait");
+    expect(age.evidence).toContain(`1.0.1 was published 1.5 days ago (${first}); releases younger than 3 days are held`);
+    expect(age.evidence).not.toContain("a file was added to it");
+    // The times are both in the value, and the hold clears three days after the later one.
+    expect(age.value).toMatchObject({ days: 1.5, published_at: first, newest_file_at: wheel, newest_file_days: 1.5, hold_clears_at: new Date(Date.parse(wheel) + 3 * 86_400_000).toISOString() });
+  });
+
+  it("a file added hours later, inside the hold with the release: both ages are said", async () => {
+    const first = daysAgo(2.5);
+    const later = daysAgo(0.4);
+    net.pypi.fixpy = {
+      releases: { "1.0.0": [{ upload_time_iso_8601: daysAgo(400) }], "1.0.1": [{ upload_time_iso_8601: first }, { upload_time_iso_8601: later }] },
+      requires: { "1.0.0": [], "1.0.1": [] },
+    };
+    net.osv = [];
+    stubNet(net);
+    const age = ageOf(await check({ ecosystem: "PyPI", package: "fixpy", to: "1.0.1" }));
+    expect(age.effect).toBe("wait");
+    expect(age.evidence).toContain(`1.0.1 was published 2.5 days ago (${first}), and a file was added to it 0.4 days ago (${later})`);
+  });
+
   it("a release given a file inside the hold is passed over as a pick and never named as a stand-in, and the note says why", async () => {
     net.pypi.fixpy = {
       releases: {

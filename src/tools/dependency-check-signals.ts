@@ -550,7 +550,11 @@ export function releaseAgeSignal(item: CheckItem, to: ReleaseRecord, advisories:
   };
   const when = to.committedAt ? `${to.publishedAt}, when the Go proxy first stored it; its commit is dated ${to.committedAt}` : to.publishedAt;
   const dayWords = (d: number) => `${d} day${d === 1 ? "" : "s"}`;
-  const fileText = fileAt ? `, and a file was added to it ${dayWords(round(fileDays))} ago (${fileAt})` : "";
+  // Said only where the two ages read differently. Nearly every PyPI release has files uploaded seconds or
+  // minutes apart (an sdist, then its wheels), and "published 1.5 days ago, and a file was added to it 1.5
+  // days ago" says nothing (seen for litellm, uv and boto3 on the real registry, 2026-12-21). The two times
+  // are in the value either way, and the hold clears by the later one.
+  const fileText = fileAt && round(fileDays) !== round(days) ? `, and a file was added to it ${dayWords(round(fileDays))} ago (${fileAt})` : "";
   const ageText = `${item.to} was published ${dayWords(value.days)} ago (${when})${fileText}`;
   if (fileDays >= WAIT_DAYS) {
     return { id: "release_age", value, evidence: `${ageText}.`, effect: "proceed" };
