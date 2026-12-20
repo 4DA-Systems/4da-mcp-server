@@ -4030,4 +4030,15 @@ export const mutations = [
     replace: "  if (!db?.isStandalone || !walkedTree || walkedTree === storedTree) return;",
     intent: "a server started in a directory that is not scanned (no entries) reads the stack of a scan that does not exist, and the call fails",
     tests: ["src/__tests__/a1119-rfix-net-home-server.test.ts"] },
+  // 2026-12-21: dependency_check's remedy for a withheld name follows the reason's own hint (review 9, F6).
+  { id: "RW03", area: "review9-remedy", file: "src/tools/dependency-check-screen.ts",
+    find: "    const remedy = why.includes(PUBLIC_MIRRORS_HINT)\n",
+    replace: "    const remedy = why.length > 0\n",
+    intent: "dependency_check advises declaring a mirror for a location that has no host (a find-links folder, uv no-index)",
+    tests: ["src/__tests__/private-uv-findlinks.test.ts"] },
+  { id: "RW04", area: "review9-remedy", file: "src/tools/dependency-check-screen.ts",
+    find: "    const remedy = why.includes(PUBLIC_MIRRORS_HINT)\n",
+    replace: "    const remedy = why.length === 0\n",
+    intent: "dependency_check never says how to have a registry that only mirrors the public one checked",
+    tests: ["src/__tests__/a1220-requirements-include-unread.test.ts"] },
 ];
