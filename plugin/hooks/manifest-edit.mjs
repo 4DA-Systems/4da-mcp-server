@@ -10453,9 +10453,10 @@ function ledgerSnapshot(dir) {
  * clock against; for a Go release dated by its commit time, which its author writes (two real
  * releases answered proceed 1.9 days after they appeared); for any young release that fixes an
  * advisory affecting `from`, also when a release past the hold carries the same fix (webpack 5.0.0
- * to 5.114.1, 1.6 days old); and, with no `from`, for a young release whose own line had only
- * affected releases past the hold while a clean settled one stood on a line below it. From 6.7.3
- * one rule decides the hold, and none does.
+ * to 5.114.1, 1.6 days old); with no `from`, for a young release whose own line had only affected
+ * releases past the hold while a clean settled one stood on a line below it; and for any new
+ * release of a package whose settled releases carry an advisory with no fix on record, which read
+ * as a fix for not being listed. From 6.7.3 one rule decides the hold, and none does.
  */
 const MIN_VERDICT_SERVER = "6.7.3";
 /** V3: the server version the plugin beside this hook pins (.claude-plugin/plugin.json), or null. */
