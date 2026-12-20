@@ -465,6 +465,21 @@ describe("rule 2: a private rule, once read, is kept while the file it came from
     expect(live.getRegistryNotice()).not.toMatch(HELD);
   });
 
+  it("the root away with a Cargo source replacement and no Rust project: the ledger's rule and the guard still name the private registry", async () => {
+    write(project, { ".cargo/config.toml": '[source.crates-io]\nreplace-with = "corp"\n\n[source.corp]\nregistry = "sparse+https://cargo.zqcorp.dev/index/"\n' });
+    const live = server14(false);
+    expect(live.privateRegistryRuleCovers("crates.io", "serde")).toBe(true);
+    fs.renameSync(project, `${project}-away`);
+    try {
+      await call(live);
+      // No crates.io group: only the rules can answer (registryConfigured), here the held ones.
+      expect(live.privateRegistryRuleCovers("crates.io", "serde")).toBe(true);
+      expect(guardRefusalReason("crates.io", "serde")).toMatch(HELD);
+    } finally {
+      fs.renameSync(`${project}-away`, project);
+    }
+  });
+
   it("a scope rule a member mapped, and a member with no default registry: the ledger's rule for the scope is kept while the member is away", async () => {
     write(project, {
       "package.json": JSON.stringify({ name: "proj", version: "1.0.0", private: true, workspaces: ["packages/*"], dependencies: { ms: "2.1.3" } }),
