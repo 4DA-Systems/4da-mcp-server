@@ -126,7 +126,11 @@ describe("review 8, B7: each reader that throws leaves its ecosystems private, n
           continue;
         }
         expect(why, eco).toContain("this project's registry configuration could not be read");
-        expect(why).toContain(layout.where(ctx));
+        // The file named is the one the reader was on when it stopped. For pip's configuration that is the first
+        // file pip reads: the site-wide one on Linux and macOS (/etc/pip.conf, /Library/Application Support/pip/pip.conf),
+        // the layout's own on Windows.
+        if (key === "pipConfig" && process.platform !== "win32") expect(why).toMatch(/could not be read: \S*pip\.(?:conf|ini), its reader stopped/);
+        else expect(why).toContain(layout.where(ctx));
         expect(why).toContain("RangeError");
         expect(why).not.toContain(MESSAGE);
         // Project-wide: also for a folder that is no project folder, and for the environment's own reading.

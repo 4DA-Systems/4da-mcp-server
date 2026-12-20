@@ -131,10 +131,14 @@ describe("HOME and USERPROFILE both, wherever a home is read (B6: Yarn, pnpm and
 describe("npm's global and builtin configuration (B3, B4)", () => {
   it("npm_config_globalconfig naming pnpm's rc: npm's own global npmrc is still read (an additional file, never the only one)", () => {
     const l = layout({});
-    const appdata = l.env.APPDATA as string;
-    fs.mkdirSync(path.join(appdata, "npm", "etc"), { recursive: true });
-    fs.writeFileSync(path.join(appdata, "npm", "etc", "npmrc"), `registry=${PRIVATE}\n`);
-    expect(wide("npm", { ...l, env: { ...l.env, npm_config_globalconfig: path.join(l.home, ".config", "pnpm", "rc") } })).toContain(path.join(appdata, "npm", "etc", "npmrc"));
+    // npm's own global npmrc: %APPDATA%\npm\etc\npmrc on Windows; elsewhere <prefix>/etc/npmrc, the prefix
+    // given here by PREFIX (node's own prefix is outside the scratch folder).
+    const prefix = process.platform === "win32" ? path.join(l.env.APPDATA as string, "npm") : path.join(l.home, "npm-prefix");
+    const own = path.join(prefix, "etc", "npmrc");
+    fs.mkdirSync(path.dirname(own), { recursive: true });
+    fs.writeFileSync(own, `registry=${PRIVATE}\n`);
+    const env = { ...l.env, ...(process.platform === "win32" ? {} : { PREFIX: prefix }), npm_config_globalconfig: path.join(l.home, ".config", "pnpm", "rc") };
+    expect(wide("npm", { ...l, env })).toContain(own);
   });
   it("with npm_config_globalconfig set, npm's default global prefixes are still read (a node with no builtin npmrc to name them)", () => {
     const base = path.join(scratch, `bare-node${n++}`);

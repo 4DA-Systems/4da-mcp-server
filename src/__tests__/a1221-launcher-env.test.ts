@@ -156,7 +156,14 @@ describe("review 8, S6: every common launcher's environment", () => {
     });
     it(`${launcher}: a private registry in npm's own global npmrc makes npm private, whatever the launcher exported as npm_config_globalconfig`, () => {
       const { dir, env, at } = setup(fixture);
-      write(at("<appdata>/npm/etc/npmrc"), "registry=https://npm.zqcorp.dev/\n");
+      // npm's own global npmrc is <prefix>/etc/npmrc. On Windows the prefix is %APPDATA%\npm; elsewhere it is
+      // node's own, outside any scratch folder, unless PREFIX names one (npm takes PREFIX as it is). The Windows
+      // path alone was written here, and every Linux and macOS leg of CI read nothing (2026-12-21).
+      if (process.platform === "win32") write(at("<appdata>/npm/etc/npmrc"), "registry=https://npm.zqcorp.dev/\n");
+      else {
+        env.PREFIX = at("<home>/npm-prefix");
+        write(at("<home>/npm-prefix/etc/npmrc"), "registry=https://npm.zqcorp.dev/\n");
+      }
       expect(new PrivatePackageRules([dir], env).ecosystemWide("npm", dir, false)).toMatch(/npm\.zqcorp\.dev/);
     });
     it(`${launcher}: a private index in the user's pip.ini makes PyPI private`, () => {

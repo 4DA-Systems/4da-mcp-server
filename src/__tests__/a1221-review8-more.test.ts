@@ -57,10 +57,14 @@ describe("review 8: a server started by `pnpm run` (pnpm 10.34.6 exports its OWN
     const home = path.join(base, "home");
     const appdata = path.join(home, "AppData", "Roaming");
     fs.mkdirSync(dir, { recursive: true });
-    fs.mkdirSync(path.join(appdata, "npm", "etc"), { recursive: true });
+    // npm's own global npmrc: %APPDATA%\npm\etc\npmrc on Windows; elsewhere <prefix>/etc/npmrc, the prefix
+    // given here by PREFIX (node's own prefix is outside the scratch folder).
+    const prefix = process.platform === "win32" ? path.join(appdata, "npm") : path.join(home, "npm-prefix");
+    fs.mkdirSync(path.join(prefix, "etc"), { recursive: true });
     fs.mkdirSync(path.join(home, ".config", "pnpm"), { recursive: true });
-    fs.writeFileSync(path.join(appdata, "npm", "etc", "npmrc"), "registry=https://npm.zqcorp.dev/\n");
+    fs.writeFileSync(path.join(prefix, "etc", "npmrc"), "registry=https://npm.zqcorp.dev/\n");
     const env = {
+      ...(process.platform === "win32" ? {} : { PREFIX: prefix }),
       HOME: home,
       USERPROFILE: home,
       APPDATA: appdata,
