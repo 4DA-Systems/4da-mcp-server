@@ -70,7 +70,7 @@ import { resolveRelated, shapeRelated } from "./upgrade-impact-related.js";
 import { pythonImportNames, type PythonImportNames } from "./upgrade-impact-imports.js";
 import { featuresMissing, projectCargoFeatures, targetCargoFeatures } from "./upgrade-impact-features.js";
 import { flagOldSyntax } from "./upgrade-impact-literals.js";
-import { countFixedAdvisories } from "./upgrade-impact-advisories.js";
+import { countFixedAdvisories, countRemainingAdvisories } from "./upgrade-impact-advisories.js";
 import { distinctiveName, majorsCrossed, relevantSymbols, semverish, shapeChangelog, summarize, upgradeType, type ReportSection, type ResponseFormat } from "./upgrade-impact-report.js";
 import { quoteThirdParty, thirdPartyUrl, UNTRUSTED_TEXT_FIELDS } from "../untrusted-text.js";
 import { githubMode, isOfflineMode, type GithubMode } from "../env-flags.js";
@@ -650,6 +650,8 @@ export async function analyzeUpgradeImpact(
   const advisoriesFixed = advFrom && advTo ? advFrom.filter((id) => !advTo.includes(id)) : null;
   // One vulnerability listed under a GO- and a GHSA- id is one advisory fixed (upgrade-impact-advisories.ts).
   const advisoriesFixedCount = advisoriesFixed ? await countFixedAdvisories(ctx.net, eco, fromIndex?.name ?? index.name, from, advisoriesFixed) : null;
+  // Those the target keeps, counted alike, for the summary's sentence (F-UI-2).
+  const advisoriesRemainingCount = advTo && advTo.length > 0 ? await countRemainingAdvisories(ctx.net, eco, index.name, to, advTo) : 0;
 
   const guides = span ? shapeGuides(resolved.guides, { span, symbols: symbolsAll, projectNames, format, pkg: index.name }) : [];
   const earlier = removedAt.length > 0 && changelog.sections ? deprecationsBefore(changelog.sections, from, order, symbolsAll, projectNames, range.sections.flatMap((s) => s.entries.filter((e) => removesUnnamedDeprecations(e.text)).map((e) => ({ version: s.version, text: quoteThirdParty(e.text) || e.text }))).slice(0, 3), index.name) : null;
@@ -805,6 +807,7 @@ export async function analyzeUpgradeImpact(
       related: [...(copies && copies.length > 1 && !fromChoice ? [`${copies.length} versions are installed; from_version ${from} is the copy locked nearest the project root (see installed_copies)`] : []), ...(fromChoice ? [`from_version ${from} is the oldest copy older than ${to} (another copy is already at or past it): see from_version_note`] : []), ...(go?.choiceNote ? [`the from-version is the copy the code imports (${fromName}); ${pkg} ${go.otherModules?.filter((o) => o.module === pkg).map((o) => `${o.version} is only ${o.requirement === "indirect" ? "an indirect requirement" : "a requirement"} of ${o.go_mod}`).join(", ")}: see module_path_change.which_module`] : []), ...(resolved.pointsElsewhere ? [resolved.pointsElsewhere] : []), ...(leftBehind.length > 0 ? [`${leftBehind.map((l) => l.name).join(", ")} (same repository, a direct dependency) ${leftBehind.length === 1 ? "has" : "have"} no version on the ${lineLabel(to)} line in the registry: see same_repository_left_behind`] : []), ...(earlier ? [`${earlier.entries.length} deprecation${earlier.entries.length === 1 ? "" : "s"} announced before ${from} name${earlier.entries.length === 1 ? "s" : ""} code your code imports from ${index.name}, and a later entry says deprecated code was removed: see deprecations_removed`] : []), ...(related?.clauses ?? [])],
       githubProblem,
       advisoriesFixed: advisoriesFixedCount,
+      advisoriesRemaining: advisoriesRemainingCount,
       pathChange: pathChange ? { from: fromName, to: targetName, files: yourCode.total_files } : null,
       held: heldNote,
     })}${featureNote ? ` ${featureNote}` : ""}`,
