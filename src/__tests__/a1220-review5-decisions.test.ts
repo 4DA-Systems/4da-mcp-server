@@ -206,6 +206,22 @@ describe("the second alternative of a decision outside the ranked window (the re
   });
 });
 
+describe("a short pattern beside a technology still reaches the decisions that use it (mutant D37)", () => {
+  it("a decision that USES Go, asked as the pattern beside an unrelated technology: it is listed as related", async () => {
+    // The mutant ranked the technology alone and the two joined, never the pattern alone: joined, a name of
+    // two letters is one word of a longer text and names nothing. Its old test used a decision that REJECTS
+    // Go, which the scan of every rejected alternative finds whatever the ranking (5c3bb32), so the mutant
+    // had been alive since then (the full mutation run of 2026-12-20 named it).
+    // No word of the technology asked is in the decision: only the pattern can reach it.
+    const id = insert("Queue language", "Use Go for queue consumers", JSON.stringify([]));
+    const r = await align("caching layer", "go");
+    expect(r.conflicts).toEqual([]);
+    expect(r.relevant_decisions.map((d: any) => d.id)).toContain(id);
+    // Asked by itself, the same decision is found too: the pattern is read as the name it is.
+    expect((await align("go")).relevant_decisions.map((d: any) => d.id)).toContain(id);
+  });
+});
+
 describe("what_should_i_know: bounded conflicts, a note, and each technology named once", () => {
   let h: Harness;
   beforeEach(() => {

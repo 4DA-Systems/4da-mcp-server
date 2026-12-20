@@ -68,7 +68,7 @@ import {
   findLinksLabel,
   goProxyPrivate,
   isPublicFindLinks,
-  npmEnvConfig,
+  npmEnvConfig, npmExportedScope,
   npmGlobalConfigFiles,
   npmPathSetting,
   pipEnvIndexes,
@@ -1691,7 +1691,8 @@ export class PrivatePackageRules {
       const m = /^(npm_config_|pnpm_config_|yarn_|bun_config_)(.+)$/i.exec(key);
       if (!m) continue;
       const setting = m[2].toLowerCase().replace(/__/g, ".").replace(/(?!^)_/g, "-");
-      const precise = /^npm_config_$/i.test(m[1]) ? setting === "registry" || /^@[^:]+:registry$/.test(m[2].toLowerCase()) : /^yarn_$/i.test(m[1]) ? setting === "registry" || setting === "npm-registry-server" : /^bun_config_$/i.test(m[1]) && setting === "registry";
+      // An exported scope registry (`npm_config__jsr_registry`) is read as a scope's by npmEnvConfig, never as the default.
+      const precise = /^npm_config_$/i.test(m[1]) ? setting === "registry" || /^@[^:]+:registry$/.test(m[2].toLowerCase()) || npmExportedScope(m[2]) !== null : /^yarn_$/i.test(m[1]) ? setting === "registry" || setting === "npm-registry-server" : /^bun_config_$/i.test(m[1]) && setting === "registry";
       const value = tracked[key];
       if (precise || !registryLikeKey(setting) || value === undefined || !value.trim()) continue;
       noteNet([{ setting: key, values: [value.trim()], readers: NPMRC_READERS }], key, null, "environment");

@@ -174,11 +174,41 @@ export function npmEnvConfig(env: NodeJS.ProcessEnv): {
       if (m && !scopeRegistryPublic(value, NPMRC_READERS, env)) {
         for (const scope of new Set([m[1], m[1].replace(/_/g, "-")])) scopes.push({ scope, from: key });
       }
+      // What npm and pnpm hand to every script they run (lifecycle-scripts' and pnpm's own export of
+      // their settings): each character of a key that is no letter or digit written `_`, so
+      // `@jsr:registry` arrives as `npm_config__jsr_registry`. pnpm 10 has that setting by default
+      // (JSR's npm registry), so every server started through `pnpm dlx`, `pnpm exec` or a package
+      // script carries it. It is a SCOPE's registry, never the default one: the first version of the
+      // net read it as the default and every npm package of every project was NOT CHECKED (1,452
+      // tests failed under `pnpm test`, 2026-12-21). The scope's own `-`, `.` and `_` all arrive as `_`.
+      const exported = npmExportedScope(name);
+      if (exported && !scopeRegistryPublic(value, NPMRC_READERS, env)) {
+        for (const scope of exported) scopes.push({ scope, from: key });
+      }
     }
   }
   // npm takes PREFIX as it is (@npmcli/config loadGlobalPrefix): no variable, no `~`.
   if (!prefix && env.PREFIX?.trim()) prefix = env.PREFIX.trim();
   return { userconfig, globalconfig, prefix, registry, scopes, unreadPaths };
+}
+
+/**
+ * The scopes a variable name that npm or pnpm EXPORTED for a scope's registry can stand for, or null
+ * for any other name: `_jsr_registry` (after `npm_config_`) is `@jsr`; `_my_org_registry` is
+ * `@my_org`, `@my-org` or `@my.org`, since each of those characters is exported as `_`. Past four
+ * such characters only the three uniform spellings are named.
+ */
+export function npmExportedScope(name: string): string[] | null {
+  const m = /^_([a-z0-9](?:[a-z0-9_]*[a-z0-9])?)_registry$/.exec(name.toLowerCase());
+  if (!m) return null;
+  const parts = m[1].split("_");
+  if (parts.some((part) => part === "")) return [`@${m[1]}`];
+  if (parts.length === 1) return [`@${parts[0]}`];
+  const seps = ["_", "-", "."];
+  if (parts.length > 5) return seps.map((sep) => `@${parts.join(sep)}`);
+  let spellings = [parts[0]];
+  for (const part of parts.slice(1)) spellings = spellings.flatMap((head) => seps.map((sep) => `${head}${sep}${part}`));
+  return spellings.map((scope) => `@${scope}`);
 }
 
 /**
