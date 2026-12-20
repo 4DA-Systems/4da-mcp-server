@@ -63,8 +63,10 @@ export interface VersionSource {
   /**
    * PyPI: requirements files whose `--index-url`, extra index or find-links location is not public,
    * with the option: pip may fetch any name of that install from it (pre-publish round 10, W4).
+   * `indexUnknown`: set instead when an include of the file was not read, so the index is not known
+   * (the whole reason; `setting` is then the include).
    */
-  registryWide?: Array<{ file: string; registry: string; setting: string }>;
+  registryWide?: Array<{ file: string; registry: string; setting: string; indexUnknown?: string }>;
   /**
    * PyPI: every file read records the index each package came from (uv.lock, poetry.lock,
    * Pipfile.lock), so the configured indexes need not be judged for them. Not set when a pdm.lock

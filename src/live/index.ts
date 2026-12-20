@@ -642,7 +642,7 @@ export class LiveIntelligence {
     // GOPROXY, a Cargo source replacement (PrivatePackageRules.ecosystemWide), a requirements option,
     // a lockfile that installs everything from one private host (groupRegistryReason).
     const wide = mapEcosystem(r.group.language) === ecosystem ? (this.groupWide.get(r) ?? null) : null;
-    if (fromLock?.wide) return { why: requirementsWideReason(fromLock.file, fromLock.wide, fromLock.registry), kind: "registry" };
+    if (fromLock?.wide) return { why: requirementsWideReason(fromLock.file, fromLock.wide, fromLock.registry, fromLock.indexUnknown), kind: "registry" };
     if (fromLock) return { why: lockEntryReason(fromLock), kind: wide && !fromLock.local ? "registry" : "name" };
     if (wide) {
       const unread = this.groupUnread.get(r);
@@ -666,7 +666,7 @@ export class LiveIntelligence {
     if (config) return { why: config };
     const mirrors = this.privateRules.publicMirrors;
     const option = (r.registryWide ?? []).find((w) => !declaredMirror(w.registry.replace(/^[a-z]+\+/i, ""), mirrors));
-    if (option) return { why: requirementsWideReason(option.file, option.setting, option.registry) };
+    if (option) return { why: requirementsWideReason(option.file, option.setting, option.registry, option.indexUnknown) };
     // A manifest that could not be read matters when no lockfile records where each package comes from.
     const unreadManifest = r.source?.kind === "lockfile" ? [] : (this.manifestPrivate.get(r) ?? []).filter((p) => p.unread !== undefined);
     // A go.work that could not be read: which modules the workspace builds is not known.
@@ -939,7 +939,7 @@ export class LiveIntelligence {
     for (const r of this.groupResults) {
       if (mapEcosystem(r.group.language) !== ecosystem) continue;
       const hit = this.lockPrivateIndex(r, ecosystem).get(n)?.[0];
-      if (hit) return hit.wide ? requirementsWideReason(hit.file, hit.wide, hit.registry) : lockEntryReason(hit);
+      if (hit) return hit.wide ? requirementsWideReason(hit.file, hit.wide, hit.registry, hit.indexUnknown) : lockEntryReason(hit);
     }
     return null;
   }

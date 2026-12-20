@@ -173,6 +173,12 @@ export interface PrivateIndexEntry {
    */
   wide?: string;
   /**
+   * Set with `wide` when the index the requirements file installs from is not known because an
+   * include of it was not read for its options (`wide` is then that include): the whole reason, as
+   * requirementsWideReason gives it.
+   */
+  indexUnknown?: string;
+  /**
    * Set on an entry that stands for a whole file (`file`) that is there and could not be read, with
    * why: the entry names no package (`name` is empty). What the folder installs from is then not
    * known, so every name of the group is private (lockfileRegistryWide), never only the names a
@@ -2383,9 +2389,13 @@ export function lockEntryReason(entry: PrivateIndexEntry): string {
   return registry ? `${base}; ${PUBLIC_MIRRORS_HINT}` : base;
 }
 
-/** The reason for a requirements file's `--index-url`, extra index or find-links location that is not public. */
-export function requirementsWideReason(file: string, setting: string, registry: string): string {
-  return `${file} sets ${setting} ${registry}: pip may install any package of it from there, not pypi.org; ${PUBLIC_MIRRORS_HINT}`;
+/**
+ * The reason for a requirements file's `--index-url`, extra index or find-links location that is not
+ * public; or, given `indexUnknown`, for one whose index is not known because an include of it was not
+ * read (that reason is whole: no mirror can be declared for an index nobody read).
+ */
+export function requirementsWideReason(file: string, setting: string, registry: string, indexUnknown?: string): string {
+  return indexUnknown ?? `${file} sets ${setting} ${registry}: pip may install any package of it from there, not pypi.org; ${PUBLIC_MIRRORS_HINT}`;
 }
 
 /**

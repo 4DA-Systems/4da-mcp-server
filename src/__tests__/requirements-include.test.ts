@@ -115,7 +115,11 @@ describe("a refused include is named in the coverage, never silent (M4)", () => 
     });
     try {
       const result = (await executeVulnerabilityScan(null, { project_path: proj }, new LiveIntelligence(new Database(":memory:")))) as Record<string, any>;
-      expect(result.total_dependencies_scanned).toBe(1);
+      // Since 2026-12-20 an include that was not read leaves the file's index unknown (pip applies an
+      // index option of an included file to the whole install), so requests is withheld, not sent:
+      // a1220-requirements-include-unread.test.ts.
+      expect(result.total_dependencies_scanned).toBe(0);
+      expect(result.coverage.private_dependency_list).toEqual([expect.objectContaining({ name: "requests", why: expect.stringMatching(/includes `-r \.\.\/outside\.txt`, which was not read/) })]);
       expect(result.coverage?.complete).toBe(false);
       expect(result.coverage.note).toMatch(/outside\.txt/);
       expect(result.coverage.note).toMatch(/outside the project/);

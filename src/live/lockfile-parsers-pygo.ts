@@ -303,6 +303,17 @@ export function resolvePython(cwd: string): VersionSource {
       for (const { name, version } of pins) privateIndex.push({ name, version, registry: sourceLabel(privateSource), file, wide: setting });
       registryWide.push({ file, registry: sourceLabel(privateSource), setting });
     }
+    // An include whose options were not read (outside the project, a URL, a variable not set here,
+    // missing): the index it may set is not known, so the file installs from a source that is not
+    // known to be public, the same kind of reason (audit 2026-12-20: `-r ../base.txt` holding a
+    // private `--index-url` sent every pin to OSV.dev and pypi.org). Recorded after an index read in
+    // full, whose reason comes first; it stands alone when that one is a declared public mirror.
+    if (options.unread.length > 0) {
+      const indexUnknown = indexUnknownReason(file, options.unread);
+      const setting = options.unread[0].include;
+      for (const { name, version } of pins) privateIndex.push({ name, version, registry: INDEX_NOT_KNOWN, file, wide: setting, indexUnknown });
+      registryWide.push({ file, registry: INDEX_NOT_KNOWN, setting, indexUnknown });
+    }
     for (const index of options.extra) if (!isPublicPypiIndex(index)) extraIndexes.push({ file, index: sourceLabel(index) });
   }
   // A pin is dev-only when every file that pins it is installed for development only
@@ -786,7 +797,10 @@ function uvLockTables(content: string): { tables: Set<string>; dangling: string[
  * an absolute path, or a UNC path (on Windows, opening `\\host\share\x.txt`
  * makes an SMB connection that sends the user's NTLM hash) used to be read,
  * and every `NAME==VALUE` line in it went to OSV.dev and back to the agent.
- * Such an include is skipped; absolute and UNC ones before any fs call.
+ * Such an include is skipped before any fs call (an absolute path inside the
+ * project is read like a relative one: confinedInclude). So is a URL include
+ * (pip fetches it; this server never does) and one whose `${NAME}` is not
+ * set here (requirementIncludes).
  * Skipped is not silent: each one goes to `problems` (audit M4), which the
  * scan reports as a file whose pins were not checked. So does a file that
  * cannot be read, the file itself or one it includes with `-r` (`includedBy`
@@ -834,16 +848,21 @@ export function readRequirementsFile(
     });
   }
   const constraints = new Map<string, string>();
-  for (const { option, target } of requirementOptions(content)) {
+  for (const include of requirementIncludes(content)) {
+    const { option, target, written } = include;
+    if (include.remote || include.unset.length > 0) {
+      problems.push(notReadInclude(file, include));
+      continue;
+    }
     const included = confinedInclude(dir, target, root);
     if (included === null) {
-      problems.push(refusedInclude(file, option, target));
+      problems.push(refusedInclude(file, option, target, written));
       continue;
     }
     if (option === "r") {
       // Recorded for a file read before, too: who includes a file decides what its pins are for.
       extras?.includes?.push({ from: path.resolve(file), to: path.resolve(included) });
-      pushAll(out, readRequirementsFile(included, visited, root, problems, extras, `\`-r ${target.slice(0, 200)}\` in ${path.basename(file)}`) ?? []);
+      pushAll(out, readRequirementsFile(included, visited, root, problems, extras, `\`-r ${written.slice(0, 200)}\` in ${path.basename(file)}`) ?? []);
     } else for (const pin of parseRequirements(safeRead(included))) constraints.set(pin.name, pin.version);
   }
   if (constraints.size > 0) {
@@ -863,24 +882,62 @@ export function readRequirementsFile(
  * A refused include as a coverage problem. `file` is the include as it
  * resolves (an absolute, drive-letter or UNC target as written: it is never
  * resolved or touched), so the note names the file whose pins went unchecked.
+ * `written` is the target as the file writes it (`${NAME}` not expanded).
  */
-function refusedInclude(from: string, option: "r" | "c", target: string): LockfileProblem {
+function refusedInclude(from: string, option: "r" | "c", target: string, written: string = target): LockfileProblem {
   const absolute = /^[\\/]/.test(target) || /^[A-Za-z]:/.test(target) || path.isAbsolute(target);
   return {
     file: absolute ? target : path.resolve(path.dirname(from), target),
     refused: true,
-    error: `\`-${option} ${target}\` in ${path.basename(from)} points outside the project directory, and includes outside it are never read, so the ${option === "r" ? "pins" : "constraints"} in it were not checked`,
+    error: `\`-${option} ${written.slice(0, 200)}\` in ${path.basename(from)} points outside the project directory, and includes outside it are never read, so the ${option === "r" ? "pins" : "constraints"} in it were not checked`,
   };
 }
 
 /**
- * The include's absolute path when `target` is a relative path that stays
- * inside `root` (also after resolving symlinks, when it exists); otherwise
- * null. Absolute, drive-letter and UNC targets are refused before any
- * filesystem call.
+ * An include this server does not read, as a coverage problem: a URL (pip fetches it; this server
+ * never does), or a path naming a variable that is not set here (pip would read another file, or
+ * none). Until 2026-12-20 a URL include was dropped with no word at all.
+ */
+function notReadInclude(from: string, include: RequirementInclude): LockfileProblem {
+  const shown = includeShown(include);
+  return {
+    file: include.remote ? shown : path.resolve(path.dirname(from), include.written),
+    refused: true,
+    error: `\`-${include.option} ${shown}\` in ${path.basename(from)} ${includeNotReadWhy(include)}, so the ${include.option === "r" ? "pins" : "constraints"} in it were not checked`,
+  };
+}
+
+/**
+ * Why an include is not read when it is a URL or names a variable not set here, completing "<the
+ * include> ...". A URL first: it is never fetched, whatever a variable in it would expand to.
+ */
+function includeNotReadWhy(include: RequirementInclude): string {
+  if (include.remote) return "is a URL, and this server never fetches a requirements file";
+  return `names ${include.unset.join(" and ")}, which ${include.unset.length === 1 ? "is" : "are"} not set in the environment this server was started in`;
+}
+
+/**
+ * An include's target as it may be shown: as written, a URL without its credentials, query or
+ * fragment (as sourceLabel shows one; one written with a variable in it keeps the variable's name).
+ */
+function includeShown(include: RequirementInclude): string {
+  if (!include.remote) return include.written.slice(0, 200);
+  const shown = include.written.includes("${") ? include.written.replace(/^([a-z][a-z+]*:\/\/)[^/]*@/i, "$1").replace(/[?#].*$/, "") : sourceLabel(include.written);
+  return shown.slice(0, 200);
+}
+
+/**
+ * The include's absolute path when `target` stays inside `root` (also after resolving symlinks,
+ * when it exists); otherwise null. A relative target is taken from `dir`, the including file's
+ * folder, as pip takes it; an absolute one (what a `${NAME}` often expands to) is read only inside
+ * `root`, checked on the path alone before any filesystem call. A UNC or device path (on Windows,
+ * opening `\\host\share\x.txt` makes an SMB connection that sends the user's NTLM hash), a
+ * drive-relative one (`C:x.txt`, taken from a working directory this server does not choose) and
+ * one this platform does not read as absolute are refused before any filesystem call.
  */
 export function confinedInclude(dir: string, target: string, root: string): string | null {
-  if (/^[\\/]/.test(target) || /^[A-Za-z]:/.test(target) || path.isAbsolute(target)) return null;
+  if (/^[\\/]{2}/.test(target) || /^[A-Za-z]:(?![\\/])/.test(target)) return null;
+  if ((/^[\\/]/.test(target) || /^[A-Za-z]:/.test(target)) && !path.isAbsolute(target)) return null;
   const within = (base: string, p: string) => {
     const rel = path.relative(base, p);
     return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
@@ -968,7 +1025,7 @@ export function indexOptions(content: string): IndexOptions {
       settings.push({ option: `--${option}`, value: option === "find-links" ? findLinksLabel(value) : value });
     }
   }
-  return { index, extra, settings };
+  return { index, extra, settings, unread: [] };
 }
 
 /**
@@ -979,49 +1036,159 @@ export interface IndexOptions {
   index: string | null;
   extra: string[];
   settings: Array<{ option: string; value: string }>;
+  /**
+   * Includes whose options were not read: an index one of them sets is not known, and pip applies
+   * it to the whole install, so no name of that install is known to come from pypi.org.
+   */
+  unread: UnreadInclude[];
+}
+
+/** An include of a requirements file whose options were not read (IndexOptions.unread). */
+export interface UnreadInclude {
+  /** Absolute path of the file that names it. */
+  from: string;
+  /** The include as it may be shown (`-r ../base.txt`). */
+  include: string;
+  /** Why it was not read, completing "it ...". */
+  why: string;
+  /** What to do so that it is read, the clause that ends the reason. */
+  remedy: string;
 }
 
 /** At most this many files deep a requirements file's includes are followed for its index options. */
 const MAX_INCLUDE_DEPTH = 16;
 
 /**
- * The index options of a requirements file and of every file it includes, `-r` and `-c`, nested,
- * each relative to the file that names it and confined to `root` as the pins are (a loop or a
- * depth past MAX_INCLUDE_DEPTH stops there). pip applies an option from any of them to the whole
- * install. The last `--index-url` read is pip's, but a non-public one anywhere is what matters.
+ * The index options of a requirements file and of every file it includes, `-r` and `-c` (pip reads
+ * options from a constraints file too: req_file.py hands every option line to the finder), nested,
+ * each relative to the file that names it and confined to `root` as the pins are (a loop stops
+ * there). pip applies an option from any of them to the whole install. The last `--index-url` read
+ * is pip's, but a non-public one anywhere is what matters.
+ *
+ * An include that was not read (outside the project, a URL, a `${NAME}` not set here, missing or
+ * unreadable, past MAX_INCLUDE_DEPTH) is in `unread`: what it sets is not known. Until 2026-12-20
+ * such an include was skipped silently, and a private `--index-url` in `-r ../base.txt` sent every
+ * pin of the file to OSV.dev and pypi.org.
  */
 export function requirementIndexOptions(file: string, root: string, visited: Set<string> = new Set(), depth = 0): IndexOptions {
   const key = path.resolve(file).toLowerCase();
-  if (visited.has(key) || depth > MAX_INCLUDE_DEPTH) return { index: null, extra: [], settings: [] };
+  if (visited.has(key)) return { index: null, extra: [], settings: [], unread: [] };
   visited.add(key);
-  const content = safeRead(file);
+  return includedIndexOptions(file, safeRead(file), root, visited, depth);
+}
+
+function includedIndexOptions(file: string, content: string, root: string, visited: Set<string>, depth: number): IndexOptions {
   const own = indexOptions(content);
   let index = own.index;
   const extra = [...own.extra];
   const settings = [...own.settings];
-  for (const { target } of requirementOptions(content)) {
-    const included = confinedInclude(path.dirname(file), target, root);
-    if (included === null) continue;
-    const nested = requirementIndexOptions(included, root, visited, depth + 1);
+  const unread: UnreadInclude[] = [];
+  for (const include of requirementIncludes(content)) {
+    const notRead = (why: string, remedy: string) => unread.push({ from: path.resolve(file), include: `-${include.option} ${includeShown(include)}`, why, remedy });
+    if (include.remote || include.unset.length > 0) {
+      notRead(includeNotReadWhy(include), include.remote ? "save that file in the project directory and include it by its path" : `start this server with ${include.unset.join(" and ")} set as ${include.unset.length === 1 ? "it is" : "they are"} where pip runs`);
+      continue;
+    }
+    const included = confinedInclude(path.dirname(file), include.target, root);
+    if (included === null) {
+      // `root` is the folder of the requirements file's own project (resolvePython's cwd), also when
+      // the server was started above it: starting the server elsewhere does not have the file read.
+      notRead(`points outside the project directory (${path.resolve(root)}), and includes outside it are never read`, `move that file into the project directory, or write what it sets in ${path.basename(file)} itself in place of that line`);
+      continue;
+    }
+    const key = path.resolve(included).toLowerCase();
+    if (visited.has(key)) continue;
+    if (depth + 1 > MAX_INCLUDE_DEPTH) {
+      notRead(`is more than ${MAX_INCLUDE_DEPTH} includes deep`, "include it from a file nearer the top");
+      continue;
+    }
+    let text: string;
+    try {
+      text = readTextFile(included);
+    } catch (error) {
+      const absent = (error as NodeJS.ErrnoException | null)?.code === "ENOENT";
+      notRead(absent ? "was not found" : unreadableReason(error), absent ? "restore the file, or remove the line" : "make the file readable");
+      continue;
+    }
+    visited.add(key);
+    const nested = includedIndexOptions(included, text, root, visited, depth + 1);
     // A replacing index that is not public wins over a public one, wherever it is.
     if (nested.index && (!index || isPublicPypiIndex(index))) index = nested.index;
     pushAll(extra, nested.extra);
     pushAll(settings, nested.settings);
+    pushAll(unread, nested.unread);
   }
-  return { index, extra, settings };
+  return { index, extra, settings, unread };
 }
 
-/** `-r file` / `--requirement=file` / `-c file` / `--constraint file` (and `-rfile`, `--requir`...): local paths only. */
-export function requirementOptions(content: string): Array<{ option: "r" | "c"; target: string }> {
-  const out: Array<{ option: "r" | "c"; target: string }> = [];
+/**
+ * The reason a requirements file's names are private when an include of it was not read for its
+ * options (IndexOptions.unread): the file, the include (and the file naming it, when that is another
+ * one), why it was not read, and what to do so that it is read.
+ */
+function indexUnknownReason(file: string, unread: readonly UnreadInclude[]): string {
+  const first = unread[0];
+  const where = first.from.toLowerCase() === path.resolve(file).toLowerCase() ? "" : ` (in ${path.relative(path.dirname(file), first.from).replace(/\\/g, "/")})`;
+  const more = unread.length > 1 ? `; ${unread.length - 1} more include${unread.length === 2 ? " was" : "s were"} not read either` : "";
+  return `${file} includes \`${first.include}\`${where}, which was not read: it ${first.why}${more}. pip applies the index options of every file it includes to the whole install, so the index ${path.basename(file)} installs from is not known: ${first.remedy}`;
+}
+
+/** The registry a requirements file whose include was not read installs from (PrivateIndexEntry.registry): no host, never a declared mirror. */
+const INDEX_NOT_KNOWN = "an index that was not read";
+
+/** pip's `${NAME}` in a requirements file: upper-case letters, digits and `_` only (pip's ENV_VAR_RE). */
+const PIP_VARIABLE = /\$\{([A-Z0-9_]+)\}/g;
+
+/**
+ * A requirements value as pip reads it: each `${NAME}` whose variable is set and not empty is
+ * replaced by its value, and any other is left as written (pip's req_file.expand_env_variables,
+ * run on every line before its options are parsed; `$NAME` and `%NAME%` are never expanded).
+ * `unset` names the variables left as written.
+ */
+export function expandPipVariables(text: string, env: NodeJS.ProcessEnv = process.env): { value: string; unset: string[] } {
+  const unset: string[] = [];
+  const value = text.replace(PIP_VARIABLE, (whole: string, name: string) => {
+    const set = env[name];
+    if (set) return set;
+    if (!unset.includes(name)) unset.push(name);
+    return whole;
+  });
+  return { value, unset };
+}
+
+/** One `-r` / `-c` include of a requirements file (requirementIncludes). */
+export interface RequirementInclude {
+  option: "r" | "c";
+  /** The target as pip reads it here: every `${NAME}` set in this environment expanded. */
+  target: string;
+  /** The target as the file writes it. */
+  written: string;
+  /** Variables it names that are not set here (or are empty): pip leaves them as written. */
+  unset: string[];
+  /** A URL (after expansion): pip fetches it, this server never does. */
+  remote: boolean;
+}
+
+/**
+ * Every `-r file` / `--requirement=file` / `-c file` / `--constraint file` (and `-rfile`,
+ * `--requir`...), URLs included, each with pip's variable expansion from `env` (expandPipVariables).
+ */
+export function requirementIncludes(content: string, env: NodeJS.ProcessEnv = process.env): RequirementInclude[] {
+  const out: RequirementInclude[] = [];
   for (const raw of requirementLines(content)) {
     if (!/^\s*-/.test(raw)) continue;
     for (const { option, value } of pipLineOptions(raw)) {
-      if (!value || (option !== "requirement" && option !== "constraint") || /^[a-z][a-z+]*:\/\//i.test(value)) continue;
-      out.push({ option: option === "requirement" ? "r" : "c", target: value });
+      if (!value || (option !== "requirement" && option !== "constraint")) continue;
+      const { value: target, unset } = expandPipVariables(value, env);
+      out.push({ option: option === "requirement" ? "r" : "c", target, written: value, unset, remote: /^[a-z][a-z+]*:\/\//i.test(target) });
     }
   }
   return out;
+}
+
+/** The includes that name a local path (requirementIncludes without URLs): `target` with every `${NAME}` set here expanded. */
+export function requirementOptions(content: string, env: NodeJS.ProcessEnv = process.env): RequirementInclude[] {
+  return requirementIncludes(content, env).filter((include) => !include.remote);
 }
 
 /**
