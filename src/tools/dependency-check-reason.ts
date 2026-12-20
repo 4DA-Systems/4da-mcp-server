@@ -194,7 +194,9 @@ export function holdRulingOf(item: Resolved, now: Date): HoldRuling {
     aboveFrom: Boolean(item.from) && compareIn(item.ecosystem, item.to, item.from!) > 0,
     namedFix: built ? facts!.namedFix : [],
     namedStale: built ? facts!.namedStale : [],
-    leftOut: built ? facts!.leftOut : { python: 0, prerelease: 0 },
+    leftOut: built ? facts!.leftOut : { prerelease: 0 },
+    // P: on PyPI an upload token can add a file to any release, so nothing inside the hold is let through (review 10, R10-1).
+    filesAddable: item.ecosystem === "PyPI",
     twin: built ? facts!.twin : null,
     fileAdded,
     listIncomplete: Boolean(item.listGap || item.batchUnread),

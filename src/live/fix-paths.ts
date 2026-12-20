@@ -88,6 +88,13 @@ function own<T>(table: Record<string, T> | null | undefined, key: string): T | u
  * 17: `heldSpecs` carry wide ranges and npm aliases too, so a v16 entry would read mocha 10.6.0 as holding nothing: round 10, W13).
  */
 const CACHE_VERSION = 17;
+
+/**
+ * A package's advisory list in the cache, named in one place for every reader (review 10, R10M38: the
+ * fetch-time reader kept its own copy of the key). `-2`: a list cached without each record's
+ * `published` (before hold v3.1) would name no fix at all, so it is not read.
+ */
+const advisoryListKey = (ecosystem: string, name: string): string => `fixpath:v${CACHE_VERSION}-2:osv-package:${ecosystem}:${name}`;
 /** How long a crate's yanked releases are kept for the scan's yank check (a1201, N1). */
 const YANKS_TTL = 6 * 3600;
 const crateYanksKey = (name: string) => `fixpath:v${CACHE_VERSION}:crate-yanks:${name}`;
@@ -316,7 +323,7 @@ export class FixPathSources {
 
   /** Local state only, no lookup: the list is asked for again by the next `packageAdvisories` for it. */
   readonly refreshAdvisoriesOnNextRead = (ecosystem: OsvEcosystem, name: string): void => {
-    this.refreshDue.add(`fixpath:v${CACHE_VERSION}-2:osv-package:${ecosystem}:${name}`);
+    this.refreshDue.add(advisoryListKey(ecosystem, name));
   };
 
   /**
@@ -326,14 +333,14 @@ export class FixPathSources {
    * An arrow member, as every lookup here is (the private-guard test holds prototype lookups).
    */
   readonly advisoryFetchedAt = (releases: ReadonlyArray<{ ecosystem: OsvEcosystem; name: string; version: string }>): Array<{ answer: string | null; list: string | null }> => {
-    const listKey = (r: { ecosystem: OsvEcosystem; name: string }) => `fixpath:v${CACHE_VERSION}-2:osv-package:${r.ecosystem}:${r.name}`;
+    const listKey = (r: { ecosystem: OsvEcosystem; name: string }) => advisoryListKey(r.ecosystem, r.name);
     const rows = this.cache.getStaleMany<unknown>([...new Set(releases.flatMap((r) => [osvCacheKey(r), listKey(r)]))]);
     return releases.map((r) => ({ answer: rows.get(osvCacheKey(r))?.fetchedAt ?? null, list: rows.get(listKey(r))?.fetchedAt ?? null }));
   };
 
   /** Every non-withdrawn OSV advisory for a package, as ranges; null when OSV could not be read. */
   async packageAdvisories(ecosystem: OsvEcosystem, name: string): Promise<AdvisoryRanges[] | null> {
-    const key = `fixpath:v${CACHE_VERSION}-2:osv-package:${ecosystem}:${name}`;
+    const key = advisoryListKey(ecosystem, name);
     const due = this.refreshDue.delete(key);
     const hit = this.cached<AdvisoryRanges[]>(key);
     if (hit && !due) return hit;

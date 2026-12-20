@@ -61,6 +61,9 @@ function live(python: string | null = null): LiveIntelligence {
 const check = async (item: Record<string, unknown>, python: string | null = null, format: "detailed" | "concise" = "detailed") =>
   ((await executeDependencyCheck(noDb, { items: [item], response_format: format } as never, live(python), { now: NOW })) as unknown as { results: Result[] }).results[0];
 const ageOf = (r: Result) => (r.signals as Array<{ id: string; effect: string; evidence: string; value: Record<string, unknown> }>).find((s) => s.id === "release_age")!;
+/** What a let-through of the rule answers: PyPI lets nothing inside the hold through (hold v3.2, review 10, R10-1). */
+const LET = (eco: string) => (eco === "PyPI" ? "wait" : "proceed");
+const PYPI_NEVER = "but on PyPI no release inside the hold is let through, not even a fix";
 
 type Eco = "npm" | "crates.io" | "PyPI" | "Go";
 const CASES: Array<{ eco: Eco; pkg: string; id: string; v: (s: string) => string; pin: (s: string) => string }> = [
@@ -106,14 +109,20 @@ const FIX_HISTORY: Array<[string, number]> = [
 describe.each(CASES)("A on $eco: a record names the fix only if it was published at most 7 days before the fix was", ({ eco, pkg, id, v, pin }) => {
   const both = async (to: string) => [await check({ ecosystem: eco, package: pkg, to: pin(to) }), await check({ ecosystem: eco, package: pkg, from: v("1.0.3"), to: pin(to) })];
 
-  it("published 6.9 days before 1.0.4's upload: let through, with `from` and without", async () => {
+  it("published 6.9 days before 1.0.4's upload: let through, with `from` and without (PyPI: named, and waits)", async () => {
     install(eco, FIX_HISTORY, "1.0.4", daysAgo(0.9 + 6.9));
-    for (const r of await both("1.0.4")) expect(ageOf(r).effect, ageOf(r).evidence).toBe("proceed");
+    for (const r of await both("1.0.4")) {
+      expect(ageOf(r).effect, ageOf(r).evidence).toBe(LET(eco));
+      if (eco === "PyPI") expect(ageOf(r).evidence).toContain(PYPI_NEVER);
+    }
   });
 
-  it("published after the fix (as most records are): let through", async () => {
+  it("published after the fix (as most records are): let through (PyPI: named, and waits)", async () => {
     install(eco, FIX_HISTORY, "1.0.4", daysAgo(0.1));
-    for (const r of await both("1.0.4")) expect(ageOf(r).effect, ageOf(r).evidence).toBe("proceed");
+    for (const r of await both("1.0.4")) {
+      expect(ageOf(r).effect, ageOf(r).evidence).toBe(LET(eco));
+      if (eco === "PyPI") expect(ageOf(r).evidence).toContain(PYPI_NEVER);
+    }
   });
 
   it("published 7.1 days before it: waits, and the why-note says the record is older than the release by that much", async () => {
@@ -133,7 +142,7 @@ describe.each(CASES)("A on $eco: a record names the fix only if it was published
     install(eco, FIX_HISTORY, "1.0.4", undefined);
     for (const r of await both("1.0.4")) {
       expect(ageOf(r).effect, ageOf(r).evidence).toBe("wait");
-      expect(ageOf(r).evidence).toContain(`The record of ${id} names ${v("1.0.4")} as fixed, but it gives no publish date`);
+      expect(ageOf(r).evidence).toContain(`The record of ${id} names ${v("1.0.4")} as fixed, but no record of its issue gives a publish date`);
     }
     install(eco, FIX_HISTORY, "1.0.4", "not a date");
     expect(ageOf(await check({ ecosystem: eco, package: pkg, to: pin("1.0.4") })).effect).toBe("wait");
@@ -165,7 +174,7 @@ describe("A: one fresh record among stale ones is enough; the stale ones are sai
     const age = ageOf(await check({ ecosystem: "npm", package: "fixpkg", to: "1.0.4" }));
     expect(age.effect).toBe("wait");
     expect(age.evidence.match(/names 1\.0\.4 as fixed, but it was published/g)?.length, age.evidence).toBe(3);
-    expect(age.evidence).toContain("1 more records name it so and are older than 1.0.4 by more than 7 days.");
+    expect(age.evidence).toContain("1 more record names it so and is older than 1.0.4 by more than 7 days.");
   });
 });
 
@@ -205,13 +214,15 @@ describe("B (PyPI): a release given a file more than 10 minutes after its first 
     }
   });
 
-  it("a wheel 9 minutes after the sdist (uploaded together): the named fix, let through, and the release is not said to be given a file", async () => {
+  it("a wheel 9 minutes after the sdist (uploaded together): the named fix, not said to be given a file (and, PyPI, never let through)", async () => {
     installPy(history(9), [REC()]);
     const age = ageOf(await check({ ecosystem: "PyPI", package: "fixpy", to: "1.0.4" }));
-    expect(age.effect, age.evidence).toBe("proceed");
+    // Up to v3.1: proceed. Review 10, R10-1: PyPI lets nothing inside the hold through.
+    expect(age.effect, age.evidence).toBe("wait");
     expect(age.value.newest_file_at).toBeUndefined();
     expect(age.evidence).not.toContain("a file was added");
-    expect(age.evidence).toContain("Tell the user this version is 1 day old.");
+    expect(age.evidence).toContain("The record of PYSEC-2026-9721 names it as a fixed release");
+    expect(age.evidence).toContain(PYPI_NEVER);
   });
 
   it("a file 2 days after the first, its first file 4 days old: still the hold's, by that file", async () => {
@@ -247,10 +258,12 @@ describe("C (PyPI): a settled release given a file inside the hold still holds T
     expect(age.evidence).toContain("but 0.9.0 on another line (==0.9.*), below 1.0.4, past the hold, has no advisory");
   });
 
-  it("L4: with no `from`, an affected release given a file inside the hold is not the settled release the let-through needs", async () => {
-    // Control: 1.0.0 settled and affected beside the young fix: let through.
+  it("an affected release given a file inside the hold holds the named fix back for that file, and is never the settled release beside it", async () => {
+    // Control: 1.0.0 settled and affected beside the young fix: the named fix (up to v3.1 let through; PyPI never now).
     installPy({ "1.0.0": [{ at: daysAgo(300) }], "1.0.4": [{ at: daysAgo(0.5) }] }, [REC()]);
-    expect(ageOf(await check({ ecosystem: "PyPI", package: "fixpy", to: "1.0.4" })).effect).toBe("proceed");
+    const control = ageOf(await check({ ecosystem: "PyPI", package: "fixpy", to: "1.0.4" }));
+    expect(control.effect).toBe("wait");
+    expect(control.evidence).toContain(PYPI_NEVER);
     installPy({ "1.0.0": [{ at: daysAgo(300) }, { at: daysAgo(0.3) }], "1.0.4": [{ at: daysAgo(0.5) }] }, [REC()]);
     const age = ageOf(await check({ ecosystem: "PyPI", package: "fixpy", to: "1.0.4" }));
     expect(age.effect, age.evidence).toBe("wait");
@@ -288,11 +301,13 @@ describe("D (PyPI): a release supports the project's Python if any of its files 
     expect(age.evidence).toContain("0.9.0");
   });
 
-  it("0.9.0's only files require >=3.99 and do not read: left out, 1.0.4 is let through, and the sentence counts it out", async () => {
+  it("0.9.0's files require >=3.99 or do not read: left out (it is not named), and 1.0.4, the named fix, waits", async () => {
     installPy(files([{ py: "garbage@@" }], ">=3.99"), [REC()]);
     const age = ageOf(await check({ ecosystem: "PyPI", package: "fixpy", to: "1.0.4" }, ">=3.9"));
-    expect(age.effect, age.evidence).toBe("proceed");
-    expect(age.evidence).toContain("not counting 1 that declares no support for the project's Python");
+    // Up to v3.1: proceed, "not counting 1 that declares no support for the project's Python" (review 10, R10-1).
+    expect(age.effect, age.evidence).toBe("wait");
+    expect(age.evidence).toContain(PYPI_NEVER);
+    expect(age.evidence).not.toContain("0.9.0");
   });
 
   it("a yanked file counts for nothing beside files that are not (pip skips it): 0.9.0's only live file requires >=3.99", async () => {
@@ -300,12 +315,18 @@ describe("D (PyPI): a release supports the project's Python if any of its files 
     const pypi = net.pypi.fixpy as { releases: Record<string, Array<Record<string, unknown>>> };
     pypi.releases["0.9.0"][0] = { ...pypi.releases["0.9.0"][0], requires_python: ">=3.8", yanked: true };
     stubNet(net);
-    expect(ageOf(await check({ ecosystem: "PyPI", package: "fixpy", to: "1.0.4" }, ">=3.9")).effect).toBe("proceed");
+    const age = ageOf(await check({ ecosystem: "PyPI", package: "fixpy", to: "1.0.4" }, ">=3.9"));
+    // Up to v3.1: proceed (review 10, R10-1). 0.9.0 is left out: not named.
+    expect(age.effect).toBe("wait");
+    expect(age.evidence).toContain(PYPI_NEVER);
+    expect(age.evidence).not.toContain("0.9.0");
   });
 
   it("a file with no requires_python supports every Python, whatever the others say", async () => {
     installPy(files([{ py: ">=3.99" }], null), [REC()]);
-    expect(ageOf(await check({ ecosystem: "PyPI", package: "fixpy", to: "1.0.4" }, ">=3.9")).effect).toBe("wait");
+    const age = ageOf(await check({ ecosystem: "PyPI", package: "fixpy", to: "1.0.4" }, ">=3.9"));
+    expect(age.effect).toBe("wait");
+    expect(age.evidence).toContain("0.9.0");
   });
 
   it("the python_support signal reads the release the same way: one supported file, supported", async () => {
@@ -384,22 +405,25 @@ describe("H (npm): `latest` naming an unpublished release", () => {
 });
 
 describe("W7-2 with `from`: the sentence's scope", () => {
-  it("PyPI, `from` 4.2.16: let through, 'every other release on its line (==4.2.*) or below it, from 4.2.16 up'", async () => {
-    installPy(
-      { "4.2.0": [{ at: daysAgo(500) }], "4.2.16": [{ at: daysAgo(300) }], "5.1.3": [{ at: daysAgo(100) }], "4.2.17": [{ at: daysAgo(0.5) }] },
-      [
-        {
-          id: "PYSEC-2026-9722",
-          aliases: [],
-          summary: "fixpy advisory",
-          published: daysAgo(0.6),
-          database_specific: { severity: "HIGH" },
-          affected: [{ package: { name: "fixpy", ecosystem: "PyPI" }, ranges: [{ type: "ECOSYSTEM", events: [{ introduced: "0" }, { fixed: "4.2.17" }, { introduced: "5.0" }, { fixed: "5.1.3" }] }] }],
-        } as unknown as OsvVulnerability,
-      ],
-    );
-    const age = ageOf(await check({ ecosystem: "PyPI", package: "fixpy", from: "4.2.16", to: "4.2.17" }));
+  // Up to v3.1 this was a PyPI let-through; PyPI lets nothing inside the hold through now (review 10,
+  // R10-1), so the scope is shown on npm, whose lines are majors: 5.1.3 is on another line above 4.2.17.
+  it("npm, `from` 4.2.16: let through, 'every other release on its line (4.x) or below it, from 4.2.16 up'", async () => {
+    net.npm.fixpkg = npmDoc("fixpkg", { "4.2.0": { at: daysAgo(500) }, "4.2.16": { at: daysAgo(300) }, "5.1.3": { at: daysAgo(100) }, "4.2.17": { at: daysAgo(0.5) } });
+    net.osv = [
+      {
+        id: "GHSA-v31v-w72f-aaaa",
+        aliases: [],
+        summary: "fixpkg advisory",
+        published: daysAgo(0.6),
+        database_specific: { severity: "HIGH" },
+        affected: [{ package: { name: "fixpkg", ecosystem: "npm" }, ranges: [{ type: "SEMVER", events: [{ introduced: "0" }, { fixed: "4.2.17" }, { introduced: "5.0.0" }, { fixed: "5.1.3" }] }] }],
+      } as unknown as OsvVulnerability,
+    ];
+    stubNet(net);
+    const age = ageOf(await check({ ecosystem: "npm", package: "fixpkg", from: "4.2.16", to: "4.2.17" }));
     expect(age.effect, age.evidence).toBe("proceed");
+    expect(age.evidence).toContain("every other release on its line (4.x) or below it, from 4.2.16 up, that is past the hold (1 of them)");
     expect(age.evidence).toContain("a security fix is not held back");
   });
 });
+

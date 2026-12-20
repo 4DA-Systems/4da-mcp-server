@@ -178,8 +178,17 @@ describe.each(CASES)("$eco: a young release that fixes an advisory affecting `fr
 
     // Past the hold from 1.0.3 up there is only 1.0.3 itself, which the advisory affects: nothing settled
     // can take the young fix's place, and the record names 1.0.4 as the fix for 1.0.3.
-    it("the exact fix 1.0.4, the release the record names, is not held back, and the answer says why", async () => {
+    it("the exact fix 1.0.4, the release the record names, is not held back (PyPI: it waits), and the answer says why", async () => {
       const [r] = (await check([{ ecosystem: eco, package: pkg, from: v("1.0.3"), to: pin("1.0.4") }])).results;
+      if (eco === "PyPI") {
+        // Up to v3.1: proceed, "a security fix is not held back". Review 10, R10-1: PyPI lets nothing inside the hold through.
+        expect(r).toMatchObject({ to: v("1.0.4"), verdict: "wait" });
+        expect(ageOf(r).evidence).toContain(
+          `under the 3-day hold. The record of ${id} names it as the fixed release for ${v("1.0.3")}, and no settled release on its line or below it, from ${v("1.0.3")} up, can take its place, but on PyPI no release inside the hold is let through, not even a fix: an upload token can add a file to any release, pip installs the file it prefers, and nothing tells that file from the maintainer's.`,
+        );
+        expect(r.reason).not.toContain("a security fix is not held back");
+        return;
+      }
       expect(r).toMatchObject({ to: v("1.0.4"), verdict: "proceed" });
       const age = ageOf(r);
       expect(age.effect).toBe("proceed");
@@ -334,8 +343,15 @@ describe.each(NEW_LINE)("$eco: the first release of a new line, hours old", ({ e
     );
     stubNet(net);
     const [r] = (await check([{ ecosystem: eco, package: pkg, from: v(old), to: pin(young) }])).results;
-    // A new major is a review of its own (upgrade_type); on PyPI the new line is a minor. The age is what is asked here.
-    expect(r).toMatchObject({ to: v(young), verdict: eco === "PyPI" ? "proceed" : "review" });
+    if (eco === "PyPI") {
+      // Up to v3.1: proceed. Review 10, R10-1: PyPI lets nothing inside the hold through, and says the release is the fix.
+      expect(r).toMatchObject({ to: v(young), verdict: "wait" });
+      expect(ageOf(r).evidence).toContain(`names it as the fixed release for ${v(old)}, and no settled release of ${pkg}, from ${v(old)} up, can take its place, but on PyPI no release inside the hold is let through`);
+      expect(r.reason).not.toContain("a security fix is not held back");
+      return;
+    }
+    // A new major is a review of its own (upgrade_type). The age is what is asked here.
+    expect(r).toMatchObject({ to: v(young), verdict: "review" });
     const age = ageOf(r);
     expect(age.effect).toBe("proceed");
     expect(age.evidence).toContain(`names it as the fixed release for ${v(old)}, and every other release of ${pkg}, from ${v(old)} up, that is past the hold (2 of them) is affected by an advisory of ${pkg} whose record declares ${v(young)} clear (${v(young)} lies past a fixed release it names); a security fix is not held back.`);
@@ -394,7 +410,7 @@ it("a young release passed over where no settled one can be written: the note sa
   expect(held.range_check.too_new_note).not.toContain("dependency_check says wait for");
 });
 
-it("PyPI: a settled fix on another X.Y series above the young fix is not in its neighbourhood, so the young fix is not held back", async () => {
+it("PyPI: a settled fix on another X.Y series above the young fix is not in its neighbourhood: it is not named, and the young fix waits only because PyPI lets nothing inside the hold through", async () => {
   install(
     net,
     [
@@ -410,8 +426,10 @@ it("PyPI: a settled fix on another X.Y series above the young fix is not in its 
   );
   stubNet(net);
   const [r] = (await check([{ ecosystem: "PyPI", package: "fixpy", from: "1.0.0", to: "1.0.1" }])).results;
-  expect(r.verdict).toBe("proceed");
-  expect(ageOf(r).evidence).toContain("every other release on its line (==1.0.*) or below it, from 1.0.0 up, that is past the hold (1 of them) is affected by an advisory of fixpy whose record declares 1.0.1 clear (1.0.1 lies past a fixed release it names); a security fix is not held back.");
+  // Up to v3.1: proceed, "a security fix is not held back" (review 10, R10-1).
+  expect(r.verdict).toBe("wait");
+  expect(ageOf(r).evidence).toContain("names it as the fixed release for 1.0.0, and no settled release on its line or below it, from 1.0.0 up, can take its place, but on PyPI no release inside the hold is let through");
+  expect(ageOf(r).evidence).not.toContain("1.1.1");
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -433,11 +451,11 @@ describe("releaseAgeSignal: each ruling of the hold, in its words", () => {
     twin: null,
     namedFixBelow: null,
     fixedForFrom: { "GHSA-high-0000-0021": ["3.1.0"] },
-    leftOut: { python: 0, prerelease: 0 },
+    leftOut: { prerelease: 0 },
   };
   const notNamed = { fix: "not_named" as const, namedFix: [], fixedForFrom: {} };
   const standIn = (s: Partial<HoldRelease> = {}, over: Partial<typeof words> | typeof notNamed = {}): HoldRuling => ({ ...words, ...over, ruling: "wait", ground: "stand_in", preferred: true, standIn: { version: "3.0.9", onLine: true, belowT: true, settled: "yes", worse: "no", line: "3.x", ...s } });
-  const maybe: HoldRuling = { ...words, ruling: "wait", ground: "maybe", count: 3, noDate: 1, ageUnread: 0, fileAdded: 0, range: 1, unfixed: 1, holdings: 2, holdsMore: 0, knownAffected: 0, withdrawn: 0, farBack: 0 };
+  const maybe: HoldRuling = { ...words, ruling: "wait", ground: "maybe", count: 3, noDate: 1, ageUnread: 0, fileAdded: 0, pythonUnread: 0, range: 1, unfixed: 1, holdings: 2, holdsMore: 0, knownAffected: 0, withdrawn: 0, farBack: 0 };
   const securityFix = (settled: number): HoldRuling => ({ ...words, ruling: "let_through", ground: "security_fix", settled });
   const waiver: HoldRuling = { ...words, ruling: "let_through", ground: "no_settled_safe_release", settled: 4 };
   const plain: HoldRuling = { ...words, ...notNamed, ruling: "wait", ground: "plain" };
@@ -489,7 +507,7 @@ describe("releaseAgeSignal: each ruling of the hold, in its words", () => {
     expect(age(fixes, maybe).evidence).toBe(
       `${AGE}, under the 3-day hold, and the record of GHSA-high-0000-0021 names it as the fixed release for 3.0.0, but 3 other releases of fixture on its line (3.x) or below it, from 3.0.0 up, that are past the hold, or of an age not known, are not shown worse than 3.1.0, and none can be named in its place (no publish date was read for 1 of them; an advisory's range cannot decide 1 of them; an advisory affects 1 of them whose record does not declare 3.1.0 clear (3.1.0 is only outside the releases it lists, which is not a fix anyone declared); what 2 of them hold or require (or what 3.1.0 does) was not examined), so the hold stands.${CLEARS}`,
     );
-    const one: HoldRuling = { ...words, ...notNamed, ruling: "wait", ground: "maybe", count: 1, noDate: 0, ageUnread: 1, fileAdded: 0, range: 0, unfixed: 0, holdings: 1, holdsMore: 0, knownAffected: 0, withdrawn: 0, farBack: 0 };
+    const one: HoldRuling = { ...words, ...notNamed, ruling: "wait", ground: "maybe", count: 1, noDate: 0, ageUnread: 1, fileAdded: 0, pythonUnread: 0, range: 0, unfixed: 0, holdings: 1, holdsMore: 0, knownAffected: 0, withdrawn: 0, farBack: 0 };
     expect(age(nothingFixed, one).evidence).toContain(
       `releases younger than 3 days are held so a compromised publish can be caught and pulled first. Another release of fixture on its line (3.x) or below it, from 3.0.0 up, that is of an age not known is not shown worse than 3.1.0, and none can be named in its place (the age of it was not judged on this host's clock; what it holds or requires (or what 3.1.0 does) was not examined), so the hold stands.`,
     );
@@ -589,7 +607,7 @@ describe("holdRulingOf: the ruling's input from the item", () => {
     releases,
     namedFix: ["GHSA-x"],
     namedStale: [],
-    leftOut: { python: 0, prerelease: 0 },
+    leftOut: { prerelease: 0 },
     twin: null,
     judgedPublishedAt: daysAgo(1),
     judgedNewestFileAt: null,

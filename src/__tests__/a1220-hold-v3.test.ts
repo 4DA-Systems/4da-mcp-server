@@ -39,6 +39,9 @@ type Result = Record<string, any>;
 const check = async (item: Record<string, unknown>, intel = new LiveIntelligence(new Database(":memory:"))) =>
   ((await executeDependencyCheck(noDb, { items: [item], response_format: "detailed" } as never, intel, { now: NOW })) as unknown as { results: Result[] }).results[0];
 const ageOf = (r: Result) => (r.signals as Array<{ id: string; effect: string; evidence: string; value: Record<string, unknown> }>).find((s) => s.id === "release_age")!;
+/** What a let-through of the rule answers: PyPI lets nothing inside the hold through (hold v3.2, review 10, R10-1). */
+const LET = (eco: string) => (eco === "PyPI" ? "wait" : "proceed");
+const PYPI_NEVER = "but on PyPI no release inside the hold is let through, not even a fix: an upload token can add a file to any release";
 
 type Eco = "npm" | "crates.io" | "PyPI" | "Go";
 type History = Array<[string, number]>;
@@ -102,11 +105,21 @@ const FIX_HISTORY: History = [
 describe.each(CASES)("L1 on $eco: only the release a record names as fixed, equal, never one above it", ({ eco, pkg, id, v, pin }) => {
   beforeEach(() => install(eco, FIX_HISTORY, [{ id, events: [[{ introduced: "0" }, { fixed: "1.0.4" }]] }]));
 
-  it("the named fix is let through, with `from` and without", async () => {
+  it("the named fix is let through, with `from` and without (PyPI: waits, saying it is the fix)", async () => {
     const fresh = await check({ ecosystem: eco, package: pkg, to: pin("1.0.4") });
+    const upgrade = await check({ ecosystem: eco, package: pkg, from: v("1.0.3"), to: pin("1.0.4") });
+    if (eco === "PyPI") {
+      // Up to v3.1 both were let through (review 10, R10-1: an upload token adds a wheel within minutes).
+      expect(ageOf(fresh).effect).toBe("wait");
+      expect(ageOf(fresh).value).not.toHaveProperty("hold_waived");
+      expect(ageOf(fresh).evidence).toContain(`The record of ${id} names it as a fixed release, and no settled release on its line or below it can take its place, ${PYPI_NEVER}`);
+      expect(ageOf(upgrade).effect).toBe("wait");
+      expect(ageOf(upgrade).evidence).toContain(`The record of ${id} names it as the fixed release for ${v("1.0.3")}, and no settled release on its line or below it, from ${v("1.0.3")} up, can take its place, ${PYPI_NEVER}`);
+      expect(ageOf(upgrade).evidence).not.toContain("a security fix is not held back");
+      return;
+    }
     expect(ageOf(fresh)).toMatchObject({ effect: "proceed", value: { hold_waived: "no_settled_safe_release" } });
     expect(ageOf(fresh).evidence).toContain(`but the record of ${id} names it as a fixed release, and every other release`);
-    const upgrade = await check({ ecosystem: eco, package: pkg, from: v("1.0.3"), to: pin("1.0.4") });
     expect(ageOf(upgrade).effect).toBe("proceed");
     expect(ageOf(upgrade).evidence).toContain(`but the record of ${id} names it as the fixed release for ${v("1.0.3")}, and`);
   });
@@ -362,8 +375,8 @@ describe.each(CASES)("L3 on $eco: a withdrawn settled release holds the young on
       [{ id, events: [[{ introduced: "1.0.0" }, { fixed: "1.0.3" }]] }],
       ["1.0.2"],
     );
-    // 1.0.2 affected and withdrawn: worse, it holds nothing back; the named fix 1.0.3 is let through.
-    expect(ageOf(await check({ ecosystem: eco, package: pkg, to: pin("1.0.3") })).effect).toBe("proceed");
+    // 1.0.2 affected and withdrawn: worse, it holds nothing back; the named fix 1.0.3 is let through (PyPI: never).
+    expect(ageOf(await check({ ecosystem: eco, package: pkg, to: pin("1.0.3") })).effect).toBe(LET(eco));
     // A clean release, withdrawn, does hold it back.
     install(
       eco,
@@ -406,7 +419,7 @@ describe("L3: a record with several introduced/fixed pairs declares the young fi
     const second = eco === "PyPI" ? ["1.38.3", "1.38.5"] : ["1.39.0", "1.42.1"];
     install(eco, h, [{ id: c.id, events: [[{ introduced: "0.2.5" }, { fixed: "1.38.2" }, { introduced: second[0] }, { fixed: second[1] }]] }]);
     const r = await check({ ecosystem: eco, package: c.pkg, from: c.v("1.38.1"), to: c.pin("1.38.2") });
-    expect(ageOf(r).effect, ageOf(r).evidence).toBe("proceed");
+    expect(ageOf(r).effect, ageOf(r).evidence).toBe(LET(eco));
     expect(ageOf(r).evidence).not.toContain("names no fixed release");
   });
 });

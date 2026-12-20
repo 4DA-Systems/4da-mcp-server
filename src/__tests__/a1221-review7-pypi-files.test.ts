@@ -104,10 +104,12 @@ describe("R7-1d: a file added to a young named fix inside its own hold", () => {
       expect(r.verdict, `${from}: ${r.reason}`).toBe("wait");
     }
   });
-  it("control: the same files uploaded together (moments apart) are the named fix, let through", async () => {
+  it("control: the same files uploaded together (moments apart) are the named fix (up to v3.1 let through; review 10, R10-1: PyPI lets nothing inside the hold through)", async () => {
     const first = daysAgo(1);
     install({ "1.0.0": [daysAgo(300)], "1.0.1": [daysAgo(200)], "1.0.4": [first, new Date(Date.parse(first) + 60_000).toISOString()] });
-    expect((await check({ ecosystem: "PyPI", package: "fixpy", to: "1.0.4" })).verdict).toBe("proceed");
+    const r = await check({ ecosystem: "PyPI", package: "fixpy", to: "1.0.4" });
+    expect(r.verdict).toBe("wait");
+    expect(ageOf(r).evidence).toContain("names it as a fixed release, and no settled release on its line or below it can take its place, but on PyPI no release inside the hold is let through");
   });
 });
 

@@ -153,11 +153,13 @@ export function projectPypiProject(name: string, doc: PyPIProject): PackageRelea
   for (const [version, rawFiles] of Object.entries(doc.releases ?? {})) {
     const files = Array.isArray(rawFiles) ? rawFiles : [];
     if (files.length === 0 || !parsePep440(version)) continue;
-    const times = files
-      .map((f) => f.upload_time_iso_8601)
-      .filter((t): t is string => typeof t === "string" && Number.isFinite(Date.parse(t)))
-      .sort((a, b) => Date.parse(a) - Date.parse(b));
-    const publishedAt = times[0] ?? null;
+    const read = files.map((f) => f.upload_time_iso_8601);
+    const times = read.filter((t): t is string => typeof t === "string" && Number.isFinite(Date.parse(t))).sort((a, b) => Date.parse(a) - Date.parse(b));
+    // A file whose upload time does not read could have been added today: the release is not dated at
+    // all (its age unknown, never settled, never named, never let through), rather than dated by the
+    // files that do read (review 10, R10M39).
+    const undated = times.length < read.length;
+    const publishedAt = undated ? null : (times[0] ?? null);
     const newest = times[times.length - 1];
     // A file uploaded more than 10 minutes after the first was added to the release (FILE_ADDED_AFTER_MS).
     const added = newest !== undefined && publishedAt !== null && Date.parse(newest) - Date.parse(publishedAt) > FILE_ADDED_AFTER_MS;

@@ -153,10 +153,15 @@ export function releasePythonSupport(project: ProjectPython, release: ReleasePyt
   if (!release || release.requiresPython === undefined) return { status: "unread", why: "the Python versions it supports were not read from PyPI" };
   // Files with different requirements: the release supports what any of them does (review 7, R7-1c).
   if (release.requiresPythonAny && release.requiresPythonAny.length > 1) {
-    const each = release.requiresPythonAny.map((spec) => releasePythonSupport(project, { requiresPython: spec }));
+    // The first file that supports every Python declared, uncapped, settles it: the rest are not read.
+    const each: PythonSupport[] = [];
+    for (const spec of release.requiresPythonAny) {
+      const s = releasePythonSupport(project, { requiresPython: spec });
+      if (s.status === "supported" && !s.capped) return s;
+      each.push(s);
+    }
     const missing = (s: PythonSupport) => (s.status === "unsupported" ? s.missing.length : Number.MAX_SAFE_INTEGER);
     return (
-      each.find((s) => s.status === "supported" && !s.capped) ??
       each.find((s) => s.status === "supported") ??
       [...each].filter((s) => s.status === "unsupported").sort((a, b) => missing(a) - missing(b))[0] ??
       each[0]

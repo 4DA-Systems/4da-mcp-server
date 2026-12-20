@@ -65,7 +65,7 @@ const check = async (item: Record<string, unknown>, python: string | null = null
 const ageOf = (r: Result) => (r.signals as Array<{ id: string; effect: string; evidence: string; value: Record<string, unknown> }>).find((s) => s.id === "release_age")!;
 
 describe("W7-1: the let-through sentence counts only the releases the project's Python can install, and says every other release is affected", () => {
-  it("0.9.0 (settled, clean, below 1.0.4) needs Python 3.12; the project declares >=3.9: let through, and the sentence must not say every other release below 1.0.4 is affected", async () => {
+  it("0.9.0 (settled, clean, below 1.0.4) needs Python 3.12; the project declares >=3.9: the sentence must not say every other release below 1.0.4 is affected (since review 10 PyPI lets nothing through, so no count is said)", async () => {
     net.pypi.fixpy = {
       releases: {
         "0.9.0": [{ upload_time_iso_8601: daysAgo(400), requires_python: ">=3.12" }],
@@ -78,15 +78,17 @@ describe("W7-1: the let-through sentence counts only the releases the project's 
     net.osv = [advisory("PYSEC-2026-9711", "PyPI", "fixpy", "1.0.4", { severity: "HIGH", introduced: "1.0.0" })];
     stubNet(net);
     const age = ageOf(await check({ ecosystem: "PyPI", package: "fixpy", to: "1.0.4" }, ">=3.9"));
-    expect(age.effect).toBe("proceed");
-    // Said today: "every other release on its line (==1.0.*) or below it that is past the hold (2 of them) is affected by an advisory ..."
-    expect(age.evidence, age.evidence).toMatch(/Python/);
-    expect(age.evidence).toContain("not counting 1 that declares no support for the project's Python");
+    // v3.1 let it through, "(2 of them, not counting 1 that declares no support for the project's Python)".
+    // Review 10, R10-1: PyPI lets nothing inside the hold through, so no let-through count is said there.
+    expect(age.effect).toBe("wait");
+    expect(age.evidence).toContain("but on PyPI no release inside the hold is let through");
+    expect(age.evidence).not.toMatch(/every other release .* is affected/);
+    expect(age.evidence).not.toContain("0.9.0");
   });
 });
 
 describe("W7-2: 'no settled release can take its place' beside a settled clean release on a newer line", () => {
-  it("PyPI, no `from`: 5.1.3 is settled and clear of every advisory; the young backport fix 4.2.17 is let through 'so no settled release can take its place'", async () => {
+  it("PyPI, no `from`: 5.1.3 is settled and clear of every advisory; the young backport fix 4.2.17 was let through 'so no settled release can take its place' (it waits since review 10)", async () => {
     net.pypi.fixpy = {
       releases: {
         "4.2.0": [{ upload_time_iso_8601: daysAgo(500) }],
@@ -109,9 +111,9 @@ describe("W7-2: 'no settled release can take its place' beside a settled clean r
     ];
     stubNet(net);
     const age = ageOf(await check({ ecosystem: "PyPI", package: "fixpy", to: "4.2.17" }));
-    expect(age.effect, age.evidence).toBe("proceed");
-    expect(age.evidence, age.evidence).not.toContain("so no settled release can take its place");
-    expect(age.evidence).toContain("so no settled release on its line or below it can take its place");
+    expect(age.effect, age.evidence).toBe("wait");
+    expect(age.evidence, age.evidence).not.toContain("no settled release can take its place");
+    expect(age.evidence).toContain("no settled release on its line or below it can take its place, but on PyPI");
   });
 });
 

@@ -122,7 +122,7 @@ describe("H3, H5: the fix the record names lets the young release through, as be
     expect(ageOf(upgrade).evidence).toContain("a security fix is not held back.");
   });
 
-  it("H5: PyPI, a record with both an enumerated list and a range fixed at the young release: let through", async () => {
+  it("H5: PyPI, a record with both an enumerated list and a range fixed at the young release: the fix it names (PyPI lets nothing inside the hold through: it waits, saying so)", async () => {
     const at = (d: number) => [{ upload_time_iso_8601: daysAgo(d) }];
     net.pypi.fixpy = { releases: { "1.0.0": at(400), "1.0.1": at(300), "1.0.2": at(200), "1.0.3": at(100), "1.0.4": at(0.5) }, requires: { "1.0.0": [], "1.0.1": [], "1.0.2": [], "1.0.3": [], "1.0.4": [] } };
     net.osv = [
@@ -142,10 +142,15 @@ describe("H3, H5: the fix the record names lets the young release through, as be
       } as unknown as OsvVulnerability,
     ];
     stubNet(net);
-    expect(ageOf(await check({ ecosystem: "PyPI", package: "fixpy", to: "1.0.4" }))).toMatchObject({ effect: "proceed", value: { hold_waived: "no_settled_safe_release" } });
+    // Up to v3.1 both were let through (hold_waived; "a security fix is not held back"). Review 10, R10-1:
+    // PyPI lets nothing inside the hold through; the answer still says the record names it as the fix.
+    const fresh = ageOf(await check({ ecosystem: "PyPI", package: "fixpy", to: "1.0.4" }));
+    expect(fresh.effect).toBe("wait");
+    expect(fresh.evidence).toContain("The record of PYSEC-2026-8005 names it as a fixed release, and no settled release on its line or below it can take its place, but on PyPI");
     const upgrade = await check({ ecosystem: "PyPI", package: "fixpy", from: "1.0.3", to: "1.0.4" });
-    expect(ageOf(upgrade).effect).toBe("proceed");
-    expect(ageOf(upgrade).evidence).toContain("a security fix is not held back.");
+    expect(ageOf(upgrade).effect).toBe("wait");
+    expect(ageOf(upgrade).evidence).toContain("The record of PYSEC-2026-8005 names it as the fixed release for 1.0.3");
+    expect(ageOf(upgrade).evidence).not.toContain("a security fix is not held back");
   });
 });
 

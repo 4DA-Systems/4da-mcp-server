@@ -8,22 +8,26 @@
  * depends on, and can deprecate, yank, retract or delete releases and (PyPI) add files to an old one.
  * They do not control the advisory database, the publish times of releases that stay, or (npm,
  * crates.io, Go) the content of an existing version. On PyPI they DO control what any existing release
- * installs (they can add a file pip prefers) and can delete releases (review 7). Eight review rounds
+ * installs (they can add a file pip prefers) and can delete releases (review 7). Nine review rounds
  * each found a let-through resting on something the token holder controls: what a release holds
  * (review 6, R6-1), which releases are withdrawn (R6-6), any release at or above a record's fix (R6-2),
  * a release list read in part (R6-3), a PyPI file added to the fix itself, to a settled release, or
- * with a Python requirement nobody meets (review 7, R7-1). The let-through rests on the advisory
- * database (and when each record was published) and on the publish times of releases that stay; on
- * PyPI a deleted release is the one thing it cannot see.
+ * with a Python requirement nobody meets (review 7, R7-1), and a PyPI file added to the maintainer's
+ * own fix within minutes of its first, which no window can tell from the maintainer's wheels
+ * (review 10, R10-1). So on PyPI nothing inside the hold is let through (P below); elsewhere the
+ * let-through rests on the advisory database (and when each issue was first published) and on the
+ * publish times of releases that stay.
  *
  * Asked only where the judged release T has a publish time, the clock checks passed, and T is inside
  * the hold. T waits unless ALL of L1 to L4 hold; then, and only then, it is let through.
  *
  * L1. T is the named fix. An advisory record of the package has a readable range whose `fixed`
- *     event EQUALS T (not "at or above": a release above the named fix is never one), and the record
- *     was published at most 7 days before T was (a record with no publish date names nothing: a fix
- *     announced long before the release that claims to be it, or one the maintainer never published,
- *     is held; review 7, R7-2). No other published release equals T in the ecosystem's order (a twin:
+ *     event EQUALS T (not "at or above": a release above the named fix is never one), and the record's
+ *     issue was first published at most 7 days before T was: the earliest `published` of the record
+ *     and of every record of the package that shares an id or an alias with it, transitively (an
+ *     issue with no dated record names nothing: a fix announced long before the release that claims
+ *     to be it, or one the maintainer never published, is held; review 7, R7-2; a late alias record,
+ *     a PYSEC years after its GHSA, does not open the window again; review 10, R10-4). No other published release equals T in the ecosystem's order (a twin:
  *     PyPI 1.0.4 beside 1.0.4.0, or build metadata). With `from`: T is above `from`, and `from` lies in
  *     the range that `fixed` closes. A PyPI release that gained a file more than 10 minutes after its
  *     first is never let through, whatever the age of its first file (R7-1d).
@@ -43,12 +47,19 @@
  *     stand-in) only when it is settled, not withdrawn, has nothing unknown and is within the
  *     alternative's distance limits (holdRulingOf), and otherwise the reason is said.
  * L4. With no `from`, at least one settled neighbour exists (each then worse by L3).
+ * P.  PyPI (`filesAddable`): never let through. An upload token can add a file to any release, pip
+ *     installs the file it prefers, and nothing tells that file from the maintainer's; honest
+ *     releases spread their files over up to 10 minutes, so no window separates the two (review 10,
+ *     R10-1). Where L1 to L4 would let T through, T waits on its own ground (`files_addable`), which
+ *     says that T is the fix a record names, why PyPI lets nothing through, and when it clears. A
+ *     neighbour whose Python requirement does not read is in the pool and holds T back, never named
+ *     (R10-3: whether the project's Python installs it is not known).
  *
  * The ruling, in this order: (a) not whole: wait, not shown. (b) A neighbour that can be named:
  * wait, naming it. (c) One that holds T back and cannot be named: wait, saying how many and why.
- * (d) L1 fails: wait. (e) With `from`: let through (a security fix is not held back); with no `from`,
- * a settled neighbour: let through (no settled safe release). (f) Otherwise wait. The range asked
- * plays no part.
+ * (d) L1 fails: wait. (e) PyPI: wait (`files_addable`). (f) With `from`: let through (a security
+ * fix is not held back); with no `from`, a settled neighbour: let through (no settled safe release).
+ * (g) Otherwise wait. The range asked plays no part.
  */
 
 export type Tri = "yes" | "no" | "unknown";
@@ -87,6 +98,8 @@ export interface HoldRelease {
   knownAffected?: boolean;
   /** Withdrawn: deprecated (npm), yanked (crates.io, PyPI), unpublished (npm) or retracted (Go). In the pool; never named. */
   withdrawn?: boolean;
+  /** PyPI: its Python requirement does not read, so whether the project's Python installs it is not known. In the pool; never named (R10-3). */
+  pythonUnread?: boolean;
   /** Its first publish time, for the distance limit (holdRulingOf). */
   publishedAt?: string | null;
   /** PyPI: its newest file, uploaded more than 10 minutes after its first (holdRulingOf reads it with `publishedAt`). */
@@ -111,9 +124,11 @@ export interface HoldInput {
    */
   namedFix: readonly string[];
   /** L1, for the words: those that name T so but whose record is older than that (daysBefore), or undated (null). */
-  namedStale?: ReadonlyArray<{ id: string; daysBefore: number | null }>;
-  /** For the words: settled releases in the neighbourhood the pool leaves out (the project's Python; prereleases). */
-  leftOut?: { python: number; prerelease: number };
+  namedStale?: ReadonlyArray<{ id: string; daysBefore: number | null; firstId?: string }>;
+  /** For the words of a let-through: settled releases in the neighbourhood the pool leaves out (prereleases). */
+  leftOut?: { prerelease: number };
+  /** P: PyPI, where an upload token can add a file to any release: nothing inside the hold is let through. */
+  filesAddable?: boolean;
   /** L1: another published release equal to T in the ecosystem's order. */
   twin?: string | null;
   /** L1: PyPI, T's first file is past the hold and a file was added to it inside the hold. */
@@ -142,11 +157,11 @@ interface Words {
   /** L1, and the advisories whose record names T as fixed. */
   fix: FixStanding;
   namedFix: readonly string[];
-  namedStale: ReadonlyArray<{ id: string; daysBefore: number | null }>;
+  namedStale: ReadonlyArray<{ id: string; daysBefore: number | null; firstId?: string }>;
   twin: string | null;
   namedFixBelow: { version: string; publishedAt: string | null; newestFileAt?: string } | null;
   fixedForFrom: Readonly<Record<string, readonly string[]>>;
-  leftOut: { python: number; prerelease: number };
+  leftOut: { prerelease: number };
 }
 
 export type HoldRuling = Words &
@@ -161,6 +176,7 @@ export type HoldRuling = Words &
         noDate: number;
         ageUnread: number;
         fileAdded: number;
+        pythonUnread: number;
         range: number;
         unfixed: number;
         holdings: number;
@@ -169,6 +185,7 @@ export type HoldRuling = Words &
         withdrawn: number;
         farBack: number;
       }
+    | { ruling: "wait"; ground: "files_addable"; settled: number }
     | { ruling: "let_through"; ground: "security_fix"; settled: number }
     | { ruling: "let_through"; ground: "no_settled_safe_release"; settled: number }
     | { ruling: "wait"; ground: "plain" }
@@ -192,7 +209,7 @@ function fixStanding(input: HoldInput): FixStanding {
 
 /** A neighbour that holds T back and can be named in its place: settled, not worse, nothing unknown, not withdrawn, not too far back. */
 export function nameable(r: HoldRelease): boolean {
-  return r.settled === "yes" && r.worse === "no" && r.knownAffected !== true && r.withdrawn !== true && r.farBack !== true;
+  return r.settled === "yes" && r.worse === "no" && r.knownAffected !== true && r.withdrawn !== true && r.farBack !== true && r.pythonUnread !== true;
 }
 
 /** The ruling on a judged release inside the hold (the head of this file). */
@@ -206,7 +223,7 @@ export function holdRuling(input: HoldInput): HoldRuling {
     twin: input.twin ?? null,
     namedFixBelow: input.namedFixBelow ?? null,
     fixedForFrom: input.fixedForFrom ?? {},
-    leftOut: input.leftOut ?? { python: 0, prerelease: 0 },
+    leftOut: input.leftOut ?? { prerelease: 0 },
   };
   // L2.
   if (input.listIncomplete) return { ...words, ruling: "wait", ground: "not_shown", why: "list_incomplete" };
@@ -232,6 +249,7 @@ export function holdRuling(input: HoldInput): HoldRuling {
       noDate: count((r) => r.settled === "unknown" && r.settledUnknown === "no_date"),
       ageUnread: count((r) => r.settled === "unknown" && r.settledUnknown === "age_unread"),
       fileAdded: count((r) => r.settled === "unknown" && r.settledUnknown === "file_added"),
+      pythonUnread: count((r) => r.pythonUnread === true),
       range: count((r) => r.worse === "unknown" && r.worseUnknown?.range === true),
       unfixed: count((r) => r.worse === "unknown" && r.worseUnknown?.unfixed === true),
       holdings: count((r) => r.worse === "unknown" && r.worseUnknown?.holdings === true),
@@ -245,6 +263,8 @@ export function holdRuling(input: HoldInput): HoldRuling {
   if (words.fix !== "named") return { ...words, ruling: "wait", ground: "plain" };
   // L4. Every neighbour is inside the hold or worse than T.
   const settled = near.filter((r) => r.settled === "yes").length;
+  // P. PyPI lets nothing inside the hold through, a named fix included (review 10, R10-1).
+  if (input.filesAddable === true) return { ...words, ruling: "wait", ground: "files_addable", settled };
   if (input.from) return { ...words, ruling: "let_through", ground: "security_fix", settled };
   if (settled > 0) return { ...words, ruling: "let_through", ground: "no_settled_safe_release", settled };
   return { ...words, ruling: "wait", ground: "plain" };
@@ -266,6 +286,9 @@ export function heldBackReasons(ruling: Extract<HoldRuling, { ground: "maybe" }>
     ruling.ageUnread > 0 ? `the age of ${n(ruling.ageUnread)} was not judged on this host's clock` : null,
     ruling.fileAdded > 0
       ? `a file was added to ${n(ruling.fileAdded)} inside the hold, ${one || ruling.fileAdded === 1 ? "its" : "their"} first file being past it, and installing ${one || ruling.fileAdded === 1 ? "it" : "them"} now takes that file`
+      : null,
+    ruling.pythonUnread > 0
+      ? `the Python requirement of ${n(ruling.pythonUnread)} does not read, so whether the project's Python installs ${one || ruling.pythonUnread === 1 ? "it" : "them"} is not known`
       : null,
     ruling.range > 0 ? `an advisory's range cannot decide ${n(ruling.range)}` : null,
     ruling.knownAffected > 0 ? `an advisory affects ${n(ruling.knownAffected)} whose range cannot decide ${to}` : null,

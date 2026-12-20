@@ -15,13 +15,15 @@
 
 import { andList } from "../live/held-dependencies.js";
 import { normalizePythonName } from "../live/lockfile-parsers-pygo.js";
-import { mergeProjectPythons, readProjectPythonAt, releasePythonSupport, type ProjectPython } from "../live/project-python.js";
+import { mergeProjectPythons, readProjectPythonAt, releasePythonSupport, type ProjectPython, type PythonSupport } from "../live/project-python.js";
 import type { PackageReleaseIndex, ReleaseRecord } from "../live/release-metadata.js";
 import type { CheckItem, Signal } from "./dependency-check-signals.js";
 
 /** checkRange's filter: releases that do not support the project's Python are not safe picks. */
 export interface PythonRangeFilter {
   unsupported: (version: string) => boolean;
+  /** Its Python requirement does not read (a part of `unsupported`): the release-age hold keeps it in its pool, never named. */
+  unread: (version: string) => boolean;
   /** Which of `left` (ascending) need which Python, and what the project declares. */
   note: (left: string[]) => string;
 }
@@ -187,9 +189,17 @@ function projectsSignal(item: CheckItem, to: ReleaseRecord | undefined, project:
 /** The range filter for one package's releases; undefined when nothing is judged. */
 export function pythonRangeFilter(project: ProjectPython | null, ecosystem: string, index: PackageReleaseIndex): PythonRangeFilter | undefined {
   if (ecosystem !== "PyPI" || !project) return undefined;
-  const support = (v: string) => releasePythonSupport(project, index.releases[v]);
+  // Read once per release (review 10, R10-5: the hold asked twice per release, and a release given
+  // 200 files of 200 requirements cost each of them a reading every time).
+  const read = new Map<string, PythonSupport>();
+  const support = (v: string) => {
+    let s = read.get(v);
+    if (!s) read.set(v, (s = releasePythonSupport(project, index.releases[v])));
+    return s;
+  };
   return {
     unsupported: (v) => support(v).status !== "supported",
+    unread: (v) => support(v).status === "unread",
     note: (left) => {
       const groups = new Map<string, string[]>();
       for (const v of left) {

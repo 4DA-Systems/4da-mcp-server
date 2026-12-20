@@ -78,7 +78,7 @@ type Rng = ReturnType<typeof rng>;
 // (a) Plain data.
 // ---------------------------------------------------------------------------------------------
 
-type Oracle = { ground: "not_shown" } | { ground: "stand_in"; standIn: string } | { ground: "maybe"; count: number } | { ground: "security_fix" | "no_settled_safe_release" | "plain" };
+type Oracle = { ground: "not_shown" } | { ground: "stand_in"; standIn: string } | { ground: "maybe"; count: number } | { ground: "security_fix" | "no_settled_safe_release" | "plain" | "files_addable" };
 
 /** The rule's words, read literally: L2, then L3 (a release that can be named, then one that holds T back), L1, L4. */
 function oracle(i: HoldInput): Oracle {
@@ -92,7 +92,7 @@ function oracle(i: HoldInput): Oracle {
     if (r.settled === "yes") settledYes += 1;
     if (r.settled === "no" || r.worse === "yes") continue;
     holding += 1;
-    if (r.settled === "yes" && r.worse === "no" && !r.knownAffected && !r.withdrawn && !r.farBack) standIns.push(r);
+    if (r.settled === "yes" && r.worse === "no" && !r.knownAffected && !r.withdrawn && !r.farBack && !r.pythonUnread) standIns.push(r);
   }
   if (standIns.length > 0) {
     if (i.preferred && standIns.some((r) => r.version === i.preferred)) return { ground: "stand_in", standIn: i.preferred };
@@ -103,6 +103,8 @@ function oracle(i: HoldInput): Oracle {
   if (holding > 0) return { ground: "maybe", count: holding };
   const named = !i.fileAdded && !i.twin && (!i.from || i.aboveFrom) && i.namedFix.length > 0;
   if (!named) return { ground: "plain" };
+  // P: PyPI lets nothing inside the hold through, a named fix included (review 10, R10-1).
+  if (i.filesAddable) return { ground: "files_addable" };
   if (i.from) return { ground: "security_fix" };
   return settledYes > 0 ? { ground: "no_settled_safe_release" } : { ground: "plain" };
 }
@@ -131,6 +133,7 @@ function plainScenario(r: Rng): HoldInput {
       ...(worse !== "yes" && r.chance(0.1) ? { knownAffected: true } : {}),
       ...(r.chance(0.15) ? { withdrawn: true } : {}),
       ...(r.chance(0.1) ? { farBack: true } : {}),
+      ...(r.chance(0.06) ? { pythonUnread: true } : {}),
     });
   }
   const pref = r.next();
@@ -144,6 +147,7 @@ function plainScenario(r: Rng): HoldInput {
     namedStale: r.chance(0.2) ? [{ id: "GHSA-b", daysBefore: 30 }] : [],
     twin: r.chance(0.07) ? "1.0.9.0" : null,
     fileAdded: r.chance(0.07),
+    filesAddable: r.chance(0.25),
     listIncomplete: r.chance(0.04),
     factsBuilt: !r.chance(0.04),
     releasesPartial: r.chance(0.04),
@@ -162,12 +166,14 @@ describe("(a) holdRuling against the oracle, on random plain data", () => {
         const got = holdRuling(input);
         const view = got.ground === "stand_in" ? { ground: got.ground, standIn: got.standIn.version } : got.ground === "maybe" ? { ground: got.ground, count: got.count } : { ground: got.ground };
         expect(view, `seed ${seed} scenario ${k}: ${JSON.stringify(input)}`).toEqual(want);
-        if (got.ground === "maybe") expect(got.noDate + got.ageUnread + got.fileAdded + got.range + got.unfixed + got.holdings + got.holdsMore + got.knownAffected + got.withdrawn + got.farBack).toBeGreaterThanOrEqual(1);
+        if (got.ground === "maybe") expect(got.noDate + got.ageUnread + got.fileAdded + got.pythonUnread + got.range + got.unfixed + got.holdings + got.holdsMore + got.knownAffected + got.withdrawn + got.farBack).toBeGreaterThanOrEqual(1);
+        // P as a property: PyPI never lets a release inside the hold through.
+        if (input.filesAddable) expect(got.ruling, `seed ${seed} scenario ${k}`).toBe("wait");
         expect(got.ruling).toBe(got.ground === "security_fix" || got.ground === "no_settled_safe_release" ? "let_through" : "wait");
         counts[got.ground] = (counts[got.ground] ?? 0) + 1;
       }
     }
-    for (const g of ["not_shown", "stand_in", "maybe", "security_fix", "no_settled_safe_release", "plain"]) expect(counts[g] ?? 0, g).toBeGreaterThanOrEqual(150);
+    for (const g of ["not_shown", "stand_in", "maybe", "security_fix", "no_settled_safe_release", "plain", "files_addable"]) expect(counts[g] ?? 0, g).toBeGreaterThanOrEqual(150);
     report("(a)", counts);
   });
 });
@@ -227,8 +233,32 @@ interface Rec {
   id: string;
   ranges: Range[];
   listed?: string[];
-  /** When the record was published, in days ago; null: it gives no date (it names nothing). */
+  /** When the record was published, in days ago; null: it gives no date. */
   published: number | null;
+  /** Other ids of the same issue (a CVE, a PYSEC or GHSA twin). */
+  aliases?: string[];
+}
+
+/**
+ * When a record's issue was first published, in days ago (the largest), read by this file its own way:
+ * the records that share an id or an alias with it, grown by repeated sweeps until none joins. null:
+ * no record of the issue gives a date (it names nothing).
+ */
+function issueDays(recs: Rec[], a: Rec): number | null {
+  const names = (x: Rec) => [x.id, ...(x.aliases ?? [])];
+  const group = [a];
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const b of recs) {
+      if (group.includes(b)) continue;
+      if (group.some((g) => names(g).some((n) => names(b).includes(n)))) {
+        group.push(b);
+        grew = true;
+      }
+    }
+  }
+  const dated = group.map((g) => g.published).filter((p): p is number => p !== null);
+  return dated.length > 0 ? Math.max(...dated) : null;
 }
 type Reading = "affected" | "presumed" | "undecided" | "clear";
 const inPair = (p: Pair, v: string) =>
@@ -265,7 +295,7 @@ function osvOf(eco: CheckEcosystem, pkg: string, recs: Rec[]): OsvVulnerability[
   const bare = (v: string) => (eco === "Go" ? v.replace(/^v/, "") : v);
   return recs.map((a) => ({
     id: a.id,
-    aliases: [],
+    aliases: a.aliases ?? [],
     ...(a.published !== null ? { published: daysAgo(a.published) } : {}),
     summary: `${pkg} advisory ${a.id}`,
     database_specific: { severity: "HIGH" },
@@ -339,13 +369,17 @@ const isYoung = (x: Rel) => {
   const a = heldAgo(x);
   return a !== null && a < 3;
 };
-/** Supports the project's Python: any file (not yanked; every one when all are) admits it; one that does not read counts for nothing. */
-function supports(x: Rel): boolean {
-  if (!x.files) return true;
+/**
+ * Supports the project's Python: any file (not yanked; every one when all are) admits it; one that does
+ * not read counts for nothing; when none reads, "unread" (in the pool, never named; review 10, R10-3).
+ */
+function supports(x: Rel): "yes" | "no" | "unread" {
+  if (!x.files) return "yes";
   const live = x.files.filter((f) => !f.yanked && !x.withdrawn);
   const pool = live.length > 0 ? live : x.files;
   const read = pool.map((f) => specAdmits(f.spec)).filter((a): a is boolean => a !== null);
-  return read.some((a) => a);
+  if (read.length === 0) return "unread";
+  return read.some((a) => a) ? "yes" : "no";
 }
 
 function spell(eco: CheckEcosystem, nums: [number, number, number], pre: number | null = null): string {
@@ -435,6 +469,13 @@ function genHistory(r: Rng): Hist {
     }
     recs.push({ id: `GHSA-orcl-${k}`, ranges, published: publishedFor(r, null), ...(r.chance(0.12) ? { listed: sorted.filter(() => r.chance(0.3)).filter((v) => !isPre(v)) } : {}) });
   }
+  // Two records of one issue now and then, linked by a shared alias (a chain of three, sometimes).
+  if (recs.length >= 2 && r.chance(0.3)) {
+    const [x, y] = [r.pick(recs), r.pick(recs)];
+    if (x !== y) for (const z of [x, y]) z.aliases = [...(z.aliases ?? []), "CVE-orcl-0"];
+    const w = r.pick(recs);
+    if (r.chance(0.3) && w !== y) for (const z of [y, w]) z.aliases = [...(z.aliases ?? []), "CVE-orcl-1"];
+  }
   // A record naming a young release as its fix, most of the time (L1 is otherwise rare).
   const young = rels.filter((x) => isYoung(x) && !isPre(x.v));
   if (young.length > 0 && r.chance(0.6)) {
@@ -446,7 +487,14 @@ function genHistory(r: Rng): Hist {
     // tokio's shape now and then: a second pair above the fix.
     const above = sorted.filter((v) => cmpV(v, fix) > 0 && !isPre(v));
     if (above.length > 0 && r.chance(0.3)) pairs.push({ introduced: above[0], ...(r.chance(0.6) ? { fixed: spell(eco, [major(above[0]) + 1, 0, 0]) } : {}) });
-    recs.push({ id: "GHSA-orcl-fix", ranges: [{ pairs }], published: publishedFor(r, firstAgo(fixRel)) });
+    const fixRec: Rec = { id: "GHSA-orcl-fix", ranges: [{ pairs }], published: publishedFor(r, firstAgo(fixRel)) };
+    recs.push(fixRec);
+    // Review 10, R10-4: another record of the same issue (a PYSEC or GO twin), dated apart from it, named
+    // by its alias or by the GHSA id itself; sometimes the only dated one.
+    if (r.chance(0.4)) {
+      fixRec.aliases = ["CVE-orcl-fix"];
+      recs.push({ id: "PYSEC-orcl-fix", ranges: [{ pairs }], published: publishedFor(r, firstAgo(fixRel)), aliases: r.chance(0.5) ? ["CVE-orcl-fix"] : ["GHSA-orcl-fix"] });
+    }
   }
   return { eco, rels, recs, python: eco === "PyPI" && r.chance(0.5) };
 }
@@ -490,11 +538,12 @@ function historyOracle(h: Hist, t: string, from: string | null): { effect: "proc
     return lateFile(x) && (firstAgo(x) ?? 0) >= 3 ? "unknown" : "no";
   };
   const line = lineOfV(h.eco, t);
-  const unsupportedT = h.python && !supports(T);
+  const unsupportedT = h.python && supports(T) !== "yes";
+  const unreadPython = (x: Rel) => h.python && !unsupportedT && supports(x) === "unread";
   const others = h.rels.filter((x) => x.v !== t && (isPre(t) || !isPre(x.v)));
   // Established by a release on the line past the hold (one given a file inside it is not).
   const established = others.some((x) => lineOfV(h.eco, x.v) === line && settled(x) === "yes");
-  const pool = others.filter((x) => (from === null || cmpV(x.v, from) >= 0) && (!h.python || unsupportedT || supports(x)));
+  const pool = others.filter((x) => (from === null || cmpV(x.v, from) >= 0) && (!h.python || unsupportedT || supports(x) !== "no"));
   const near = pool.filter((x) => lineOfV(h.eco, x.v) === line || cmpV(x.v, t) < 0 || !established);
   const recs = h.recs;
   const tClear = recs.filter((a) => readingOf(a, t) === "clear");
@@ -516,14 +565,17 @@ function historyOracle(h: Hist, t: string, from: string | null): { effect: "proc
     return behind > 1 || (f !== null && f > 548);
   };
   const holding = near.filter((x) => settled(x) !== "no" && worse(x) !== "yes");
-  const nameable = holding.filter((x) => settled(x) === "yes" && worse(x) === "no" && !knownAffected(x) && !x.withdrawn && !x.unpublished && !farBack(x));
+  const nameable = holding.filter((x) => settled(x) === "yes" && worse(x) === "no" && !knownAffected(x) && !x.withdrawn && !x.unpublished && !farBack(x) && !unreadPython(x));
   if (nameable.length > 0) return { effect: "wait", ground: "stand_in" };
   if (holding.length > 0) return { effect: "wait", ground: "maybe" };
   // L1: a file added to T (more than 10 minutes after its first), a twin, an upgrade, a fresh record's fix equal to T.
   const fileAdded = lateFile(T);
   const twin = h.rels.some((x) => x.v !== t && cmpV(x.v, t) === 0);
   const first = firstAgo(T)!;
-  const fresh = (a: Rec) => a.published !== null && a.published - first <= 7;
+  const fresh = (a: Rec) => {
+    const d = issueDays(recs, a);
+    return d !== null && d - first <= 7;
+  };
   const names = (a: Rec) => a.ranges.some((rg) => !rg.unreadable && rg.pairs.some((p) => p.fixed !== undefined && cmpV(p.fixed, t) === 0 && (from === null || inPair(p, from))));
   const upgrade = from === null || cmpV(t, from) > 0;
   const named = !fileAdded && !twin && upgrade && recs.some((a) => fresh(a) && names(a));
@@ -531,6 +583,8 @@ function historyOracle(h: Hist, t: string, from: string | null): { effect: "proc
     const why = fileAdded ? "file added" : twin ? "twin" : upgrade && recs.some(names) ? "stale record" : null;
     return { effect: "wait", ground: why ? `plain (${why})` : "plain" };
   }
+  // P: PyPI lets nothing inside the hold through (review 10, R10-1).
+  if (h.eco === "PyPI") return { effect: "wait", ground: "files addable" };
   if (from !== null) return { effect: "proceed", ground: "security_fix" };
   return near.some((x) => settled(x) === "yes") ? { effect: "proceed", ground: "no_settled_safe_release" } : { effect: "wait", ground: "plain" };
 }
@@ -575,7 +629,8 @@ describe("(b) the product's facts against the oracle, on random histories of fou
       judged += 1;
     }
     expect(judged).toBeGreaterThanOrEqual(4_000);
-    for (const eco of ECOS) for (const g of ["stand_in", "maybe", "plain", "security_fix", "no_settled_safe_release"]) expect(counts[`${eco} ${g}`] ?? 0, `${eco} ${g}`).toBeGreaterThanOrEqual(10);
+    for (const eco of ECOS) for (const g of eco === "PyPI" ? ["stand_in", "maybe", "plain", "files addable"] : ["stand_in", "maybe", "plain", "security_fix", "no_settled_safe_release"]) expect(counts[`${eco} ${g}`] ?? 0, `${eco} ${g}`).toBeGreaterThanOrEqual(10);
+    expect(Object.keys(counts).filter((k) => k.startsWith("PyPI security_fix") || k.startsWith("PyPI no_settled"))).toEqual([]);
     for (const g of ["plain (twin)", "plain (file added)", "plain (stale record)"]) expect(Object.entries(counts).filter(([key]) => key.endsWith(g)).reduce((n, [, c]) => n + c, 0), g).toBeGreaterThanOrEqual(5);
     report("(b)", { judged, ...counts });
   });
@@ -718,12 +773,47 @@ describe("(c) the attacker", () => {
         if (got.effect !== "proceed") continue;
         letThrough += 1;
         const first = firstAgo(T)!;
-        const named = before.recs.some((a) => a.published !== null && a.published - first <= 7 && a.ranges.some((rg) => rg.pairs.some((p) => p.fixed !== undefined && cmpV(p.fixed, v) === 0)));
+        expect(h.eco, `attacked ${attacked}: PyPI let ${v} through`).not.toBe("PyPI");
+        const named = before.recs.some((a) => {
+          const d = issueDays(before.recs, a);
+          return d !== null && d - first <= 7 && a.ranges.some((rg) => rg.pairs.some((p) => p.fixed !== undefined && cmpV(p.fixed, v) === 0));
+        });
         expect(named, `attacked ${attacked}: ${v} from ${from} let through\n  ${JSON.stringify(h)}\n  ${got.evidence}`).toBe(true);
         expect(got.effect).toBe(historyOracle(h, v, from).effect);
       }
     }
     report("(c) attacker-published", { attacked, letThrough, ...grounds });
+  });
+
+  it("PyPI, P: no release inside the hold, or given a file inside it, is ever let through, under every move (a file on it at any offset from 0 to 15 minutes after its first included)", () => {
+    const r = rng(10_1222);
+    const grounds: Record<string, number> = {};
+    let judged = 0;
+    let raced = 0;
+    while (judged < 3_000) {
+      const h = genHistory(r);
+      if (h.eco !== "PyPI") continue;
+      const candidates = h.rels.filter((x) => x.files && (isYoung(x) || (firstAgo(x) ?? 0) >= 3));
+      if (candidates.length === 0) continue;
+      const T = r.pick(candidates);
+      // A settled T is given a file inside the hold; any T may be given one 0 to 15 minutes after its first.
+      if (!isYoung(T)) T.files!.push({ at: Math.round(r.next() * 2.9 * 1000) / 1000, spec: r.pick(SPECS) });
+      if (r.chance(0.6)) {
+        T.files!.push({ at: Math.max(0, firstAgo(T)! - (r.next() * 15) / 1440), spec: r.pick(SPECS) });
+        raced += 1;
+      }
+      attack(r, h, T.v);
+      if (!isYoung(T)) continue;
+      const from = r.chance(0.5) ? r.pick(h.rels).v : null;
+      const got = productOf(h, T.v, from);
+      grounds[got.ground] = (grounds[got.ground] ?? 0) + 1;
+      judged += 1;
+      expect(got.effect, `PyPI ${T.v} from ${from} let through:\n  ${JSON.stringify(h)}\n  ${got.evidence}`).not.toBe("proceed");
+      expect(historyOracle(h, T.v, from).effect).toBe("wait");
+      expect(got.evidence).not.toContain("a security fix is not held back");
+    }
+    expect(grounds.files_addable ?? 0, "the named fix reached").toBeGreaterThanOrEqual(30);
+    report("(c) PyPI never", { judged, raced, ...grounds });
   });
 });
 
@@ -806,6 +896,11 @@ function npmHistory(r: Rng): Hist {
   for (;;) {
     const h = genHistory(r);
     if (h.eco !== "npm") continue;
+    // The npm registry refuses a version equal to a published one but for build metadata (`npm publish`
+    // of 1.0.8+build.1 beside 1.0.8 is a conflict), so an npm history end to end has no such twin. The
+    // ruling's twin check is held on every registry in (b). (Review 10 round: with one, an `avoid`
+    // answer can name 1.0.8+build.1, which a direct check reads as the young 1.0.8; unreachable on npm.)
+    if (h.rels.some((x) => x.v.includes("+"))) continue;
     return h;
   }
 }
