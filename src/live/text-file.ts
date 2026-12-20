@@ -125,9 +125,10 @@ const errorCode = (error: unknown): string => {
  * readers decode it (decodeText) under the same size cap. It never answers "empty" for a file it
  * could not read: over the cap, an I/O error, or bytes that decode to no text (NUL characters) is
  * `unreadable`, and the caller treats the names that file could have made private as private.
- * Absent means nothing is at the path (or something that is not a file).
+ * Absent means nothing is at the path (or something that is not a file). `limit`: a smaller cap for a
+ * registry configuration file (config-limits.ts), checked before the file is read, with its own words.
  */
-export function readRuleFile(file: string): RuleFileRead {
+export function readRuleFile(file: string, limit?: { bytes: number; words: string }): RuleFileRead {
   let size: number;
   try {
     const stat = fs.statSync(file);
@@ -136,6 +137,7 @@ export function readRuleFile(file: string): RuleFileRead {
   } catch (error) {
     return NO_FILE.has(errorCode(error)) ? { state: "absent" } : { state: "unreadable", reason: `could not be read (${errorCode(error)})` };
   }
+  if (limit && size > limit.bytes) return { state: "unreadable", reason: limit.words };
   if (size > maxLockfileBytes()) return { state: "unreadable", reason: tooLargeText(size) };
   let text: string;
   try {

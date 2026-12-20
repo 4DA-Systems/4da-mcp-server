@@ -33,7 +33,7 @@
  *   ones (4.5.3) use one pattern with no escapes. Both are read.
  */
 
-import { isPublicNpmRegistry, sourceLabel } from "./private-hosts.js";
+import { hasScheme, isPublicNpmRegistry, sourceLabel } from "./private-hosts.js";
 
 /** One tool's reading of a value: what it would use, or null when it could not (with the variables that were not set). */
 export interface Reading {
@@ -56,6 +56,8 @@ const read = (value: string, unset: string[], used: string[] = []): Reading => (
 
 /** npm: `${NAME}`, and with `optional` (npm 11, Bun's .npmrc reader) `${NAME?}`. */
 function npmFamily(raw: string, env: NodeJS.ProcessEnv, optional: boolean): Reading {
+  // No `${`: nothing to expand (and no escape of one); read as it is, with no pattern run over it.
+  if (!raw.includes("${")) return { value: raw, unset: [] };
   const unset: string[] = [];
   const used: string[] = [];
   const expr = optional ? /(?<!\\)(\\*)\$\{([^${}?]+)(\?)?\}/g : /(?<!\\)(\\*)\$\{([^${}]+)\}/g;
@@ -77,13 +79,31 @@ export const npm10Reading: RegistryReader = (raw, env) => npmFamily(raw, env, fa
 /** npm 11. */
 export const npm11Reading: RegistryReader = (raw, env) => npmFamily(raw, env, true);
 
+/**
+ * pnpm's `/([^:-]+)(:?)-(.+)/.exec(name)` (`NAME-default`, `NAME:-default`), by position: the regular
+ * expression restarted at every character of a long name with no `-` in it, quadratic in its length.
+ */
+function pnpmFallback(name: string): [string, string, string, string] | null {
+  let start = 0;
+  for (let i = 0; i < name.length; i++) {
+    const c = name[i];
+    if (c !== ":" && c !== "-") continue;
+    if (i > start) {
+      if (c === "-" && i + 1 < name.length) return [name.slice(start), name.slice(start, i), "", name.slice(i + 1)];
+      if (c === ":" && name[i + 1] === "-" && i + 2 < name.length) return [name.slice(start), name.slice(start, i), ":", name.slice(i + 2)];
+    }
+    start = i + 1;
+  }
+  return null;
+}
+
 /** pnpm: `${NAME}`, `${NAME-default}`, `${NAME:-default}`. */
 export const pnpmReading: RegistryReader = (raw, env) => {
   const unset: string[] = [];
   const used: string[] = [];
   const value = raw.replace(/(?<!\\)(\\*)\$\{([^${}]+)\}/g, (orig: string, esc: string, name: string) => {
     if (esc.length % 2) return orig.slice((esc.length + 1) / 2);
-    const fallback = /([^:-]+)(:?)-(.+)/.exec(name);
+    const fallback = pnpmFallback(name);
     let got: string | undefined;
     if (!fallback) {
       got = env[name];
@@ -103,7 +123,12 @@ export const pnpmReading: RegistryReader = (raw, env) => {
 /** Bun, any registry URL: `$NAME` as the whole value. */
 export const bunUrlReading: RegistryReader = (raw, env) => {
   if (!raw.startsWith("$")) return { value: raw, unset: [] };
-  const name = raw.slice(1).replace(/^\/+|\/+$/g, "");
+  // The slashes around the name taken off by position (`/\/+$/` was quadratic in a run of them that does not end the value).
+  let from = 1;
+  let to = raw.length;
+  while (from < to && raw[from] === "/") from++;
+  while (to > from && raw[to - 1] === "/") to--;
+  const name = raw.slice(from, to);
   const got = env[name];
   if (got !== undefined && got.length > 1) return { value: got, unset: [], used: [name] };
   return { value: null, unset: VARIABLE_NAME.test(name) ? [name] : [] };
@@ -158,17 +183,46 @@ export const yarnReading: RegistryReader = (input, env) => {
 export const yarnLegacyReading: RegistryReader = (raw, env) => {
   const unset: string[] = [];
   const used: string[] = [];
-  const value = raw.replace(/\$\{([\w]+)(:)?(?:-([^}]*))?\}/g, (_orig: string, name: string, colon: string | undefined, fallback: string | undefined) => {
+  // `/\$\{([\w]+)(:)?(?:-([^}]*))?\}/g`, by position: the expression walked to the next `}` from every
+  // `${NAME-` that had none, quadratic in a value with many of them (review 8, the MAJOR).
+  const isWord = (c: string | undefined) => c !== undefined && /\w/.test(c);
+  let out = "";
+  let i = 0;
+  for (let d = raw.indexOf("${", i); d >= 0; d = raw.indexOf("${", i)) {
+    let j = d + 2;
+    while (isWord(raw[j])) j++;
+    const name = raw.slice(d + 2, j);
+    let colon = false;
+    let fallback: string | undefined;
+    let close = -1;
+    if (name) {
+      if (raw[j] === ":" && (raw[j + 1] === "}" || raw[j + 1] === "-")) {
+        colon = true;
+        j++;
+      }
+      if (raw[j] === "}") close = j;
+      else if (raw[j] === "-") {
+        close = raw.indexOf("}", j + 1);
+        // No `}` after this point: no later `${...}` can close either.
+        if (close < 0) break;
+        fallback = raw.slice(j + 1, close);
+      }
+    }
+    if (close < 0) {
+      out += raw.slice(i, d + 1);
+      i = d + 1;
+      continue;
+    }
+    out += raw.slice(i, d);
     const set = env[name];
     if (set || (set !== undefined && !colon)) {
       used.push(name);
-      return set ?? "";
-    }
-    if (fallback !== undefined) return fallback;
-    unset.push(name);
-    return "";
-  });
-  return read(value, unset, used);
+      out += set ?? "";
+    } else if (fallback !== undefined) out += fallback;
+    else unset.push(name);
+    i = close + 1;
+  }
+  return read(out + raw.slice(i), unset, used);
 };
 
 /** A value no tool expands (pnpm-workspace.yaml, a lockfile). */
@@ -183,6 +237,8 @@ export const BUNFIG_READERS: readonly RegistryReader[] = [bunUrlReading];
 
 /** An http(s) URL with a host, quotes around it dropped, or null. */
 export function registryUrl(text: string): URL | null {
+  // No scheme: the URL constructor would throw, which is slow (private-hosts.ts hasScheme).
+  if (!hasScheme(text)) return null;
   try {
     const url = new URL(text.trim().replace(/^["']|["']$/g, ""));
     return (url.protocol === "http:" || url.protocol === "https:") && url.hostname !== "" ? url : null;

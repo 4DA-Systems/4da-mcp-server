@@ -210,7 +210,7 @@ export class LiveIntelligence {
     this.db = db;
     this.enabled = !isOfflineMode() || options.advisorySource?.network === false;
     this.cache = new LiveCache(db);
-    this.privateRules = new PrivatePackageRules([]);
+    this.privateRules = PrivatePackageRules.read([]);
     this.rateLimiter = new RateLimiter(DEFAULT_RATE_LIMITS);
     this.osvScanner = new OsvScanner(this.cache, this.rateLimiter, options.advisorySource);
     this.hnFetcher = new HNFetcher(this.cache, this.rateLimiter);
@@ -286,6 +286,26 @@ export class LiveIntelligence {
    * its manifest's platform targets; `root` is the reported project root.
    */
   initFromProjectTree(started: string, groups: ResolutionGroup[], discovery: TreeDiscovery | null = null): void {
+    try {
+      this.initFromProjectTreeOf(started, groups, discovery);
+    } catch (error) {
+      this.failClosed(started, error);
+      throw error;
+    }
+  }
+
+  /**
+   * After an init that threw: rules that withhold every name of every ecosystem for this project, until a
+   * later read succeeds. The rules of the server's start (read from no project folder) were left in place,
+   * and the next dependency_check sent a private name (review 8, B7): no path may end in "no rules".
+   */
+  private failClosed(started: string, error: unknown): void {
+    this.privateRules = PrivatePackageRules.failed([started], process.env, [], error);
+    this.publicNames = null;
+    this.privateSet = null;
+  }
+
+  private initFromProjectTreeOf(started: string, groups: ResolutionGroup[], discovery: TreeDiscovery | null): void {
     // Started in a workspace member, the walk read the workspace root: that is the project root; started
     // below a project's own folder, that project.
     const root = discovery?.workspace?.root ?? discovery?.projectAbove?.root ?? started;
@@ -303,13 +323,20 @@ export class LiveIntelligence {
    * set left to the resolution that superseded it, when a synchronous init ran meanwhile.
    */
   async initFromProjectTreeYielding(started: string, groups: ResolutionGroup[], discovery: TreeDiscovery | null = null): Promise<boolean> {
-    const root = discovery?.workspace?.root ?? discovery?.projectAbove?.root ?? started;
-    const unlocked = unlockedPythonGroups(root, discovery?.unlockedManifests ?? [], groups);
-    const run = ++this.initRun;
-    const steps = this.applyGroupsSteps(unlocked.length > 0 ? [...groups, ...unlocked] : groups, root, discovery?.registryConfigDirs ?? []);
-    const done = await runStepsYielding(steps, () => this.initRun === run, false);
-    if (done) this.discovery = discovery;
-    return done;
+    let run = this.initRun;
+    try {
+      const root = discovery?.workspace?.root ?? discovery?.projectAbove?.root ?? started;
+      const unlocked = unlockedPythonGroups(root, discovery?.unlockedManifests ?? [], groups);
+      run = ++this.initRun;
+      const steps = this.applyGroupsSteps(unlocked.length > 0 ? [...groups, ...unlocked] : groups, root, discovery?.registryConfigDirs ?? []);
+      const done = await runStepsYielding(steps, () => this.initRun === run, false);
+      if (done) this.discovery = discovery;
+      return done;
+    } catch (error) {
+      // As initFromProjectTree: unless a newer resolution took over, the rules withhold everything.
+      if (this.initRun === run) this.failClosed(started, error);
+      throw error;
+    }
   }
 
   /**
@@ -399,7 +426,8 @@ export class LiveIntelligence {
 
   /** applyGroups as steps (runSteps / runStepsYielding, pre-publish round 10, W11); true when done. */
   private *applyGroupsSteps(groups: ResolutionGroup[], projectRoot: string | null, memberConfigDirs: string[]): Steps<true> {
-    this.privateRules = new PrivatePackageRules([...new Set([...(projectRoot ? [projectRoot] : []), ...groups.map((g) => g.dir)])], process.env, memberConfigDirs);
+    // The rules never throw (PrivatePackageRules.read): a reader that fails makes its ecosystems private (review 8, B7).
+    this.privateRules = PrivatePackageRules.read([...new Set([...(projectRoot ? [projectRoot] : []), ...groups.map((g) => g.dir)])], process.env, memberConfigDirs);
     const results: GroupResolution[] = [];
     // Each group knows the folder this server reads: a requirements include there is read for its
     // index options (resolvePython), and a re-resolution of the group keeps it (withDeclaredNames).

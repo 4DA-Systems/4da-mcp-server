@@ -489,7 +489,8 @@ describe("no private-recognition module reads a file except through readRuleFile
   it("the ones that read rule files import the one reader, which decodes and never answers empty for a file it could not read", () => {
     for (const name of ["private-packages.ts"]) expect(fs.readFileSync(path.join(src, "live", name), "utf8")).toMatch(/import \{[^}]*\breadRuleFile\b[^}]*\} from "\.\/text-file\.js";/);
     const reader = fs.readFileSync(path.join(src, "live", "text-file.ts"), "utf8");
-    expect(reader).toMatch(/export function readRuleFile\(file: string\): RuleFileRead/);
+    // Review 8: a registry configuration file is read under a smaller cap (config-limits.ts), given as `limit`.
+    expect(reader).toMatch(/export function readRuleFile\(file: string, limit\?: \{ bytes: number; words: string \}\): RuleFileRead/);
     expect(reader).toMatch(/decodeText\(fs\.readFileSync\(file\)\)/);
   });
 

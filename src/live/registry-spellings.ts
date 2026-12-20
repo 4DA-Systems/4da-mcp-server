@@ -23,11 +23,17 @@
  * withholds a public project, with a reason that names the file and the setting.
  */
 
+import { BOUND_WORDS, configTextBound, isJsSpace, MAX_CONFIG_NESTING, urlTokens, withoutPublishWords } from "./config-limits.js";
 import { judgeRegistry, literalReading, type RegistryJudgement, type RegistryReader } from "./registry-env.js";
 import { isPublicNpmRegistry, stripComment } from "./private-hosts.js";
 
 /** Physical lines, every line end the tools split on (CRLF, CR alone, LF). */
-export const physicalLines = (content: string): string[] => content.split(/\r\n|\r|\n/);
+export const physicalLines = (content: string): string[] => {
+  // One file is split by several readers in a row (the precise reader, then the net): the last split is kept.
+  if (content !== lastSplit.text) lastSplit = { text: content, lines: content.split(/\r\n|\r|\n/) };
+  return lastSplit.lines.slice();
+};
+let lastSplit: { text: string; lines: string[] } = { text: "", lines: [""] };
 
 // ---------------------------------------------------------------------------------------------
 // ini: npm's `ini` package (4.x) decode, as npm, pnpm and Yarn 1 read an `.npmrc`
@@ -195,21 +201,39 @@ export function yarn1RcEntries(content: string): { entries: Yarn1Entry[]; ignore
 
 /** One `key = value` of a TOML file, with its whole key path. */
 export interface TomlPath {
-  /** Table and key segments, quotes taken off, as written (case kept). */
+  /**
+   * Table and key segments, quotes taken off and a basic-string key's escapes read (`"registr\u0079"` is
+   * `registry`: review 8, B8), case kept. An element of an array of tables (`[[tool.uv.index]]`, or an
+   * inline `source = [{ ... }]`) is the segment `[n]`, n counting from 0.
+   */
   path: string[];
-  /** The value's text as written (a string still quoted). */
+  /** The value's text as written (a string still quoted), comments taken off, a value that spans lines joined with spaces. */
   value: string;
   line: number;
 }
 
-/** Split `a."b.c".d` into its segments, quotes taken off. */
+/** The end (exclusive) of the basic string whose opening quote is at `open`, or -1 when it does not close. */
+function basicStringEnd(text: string, open: number): number {
+  for (let i = open + 1; i < text.length; i++) {
+    if (text[i] === "\\") i++;
+    else if (text[i] === '"') return i + 1;
+  }
+  return -1;
+}
+
+/** Split `a."b.c".d` into its segments, quotes taken off, a basic string's escapes read. */
 export function tomlKeySegments(text: string): string[] {
   const out: string[] = [];
   let i = 0;
   let cur = "";
   while (i < text.length) {
     const c = text[i];
-    if (c === '"' || c === "'") {
+    if (c === '"') {
+      const end = basicStringEnd(text, i);
+      if (end < 0) return [...out, cur + text.slice(i)].map((s) => s.trim());
+      cur += tomlUnescape(text.slice(i + 1, end - 1));
+      i = end;
+    } else if (c === "'") {
       const close = text.indexOf(c, i + 1);
       if (close < 0) return [...out, cur + text.slice(i)].map((s) => s.trim());
       cur += text.slice(i + 1, close);
@@ -233,25 +257,183 @@ function tomlKeyEnd(text: string): number {
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
     if (quote) {
-      if (c === quote) quote = null;
+      if (quote === '"' && c === "\\") i++;
+      else if (c === quote) quote = null;
     } else if (c === '"' || c === "'") quote = c;
     else if (c === "=") return i;
   }
   return -1;
 }
 
+/** Where a TOML value scan is: outside strings, or in a basic, literal, multi-line basic or multi-line literal string. */
+const enum TomlMode {
+  Normal,
+  Basic,
+  Literal,
+  MultiBasic,
+  MultiLiteral,
+}
+
+/** A scan of one TOML value across the lines it spans: where it is, its bracket depth, and the deepest it went. */
+interface TomlScan {
+  mode: TomlMode;
+  depth: number;
+  deepest: number;
+}
+
+/**
+ * One line of a TOML value, scanned on from `scan`: the line without its comment (a `#` outside every
+ * string), the scan moved to its end. A one-line string ends at the line's end. One pass, so a value that
+ * spans many lines is read in time linear in its length (the old reading rescanned the whole value for
+ * every line it added).
+ */
+function scanTomlLine(text: string, scan: TomlScan): string {
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    switch (scan.mode) {
+      case TomlMode.Normal:
+        if (c === "#") return text.slice(0, i);
+        if (c === '"') {
+          if (text.startsWith('"""', i)) {
+            scan.mode = TomlMode.MultiBasic;
+            i += 2;
+          } else scan.mode = TomlMode.Basic;
+        } else if (c === "'") {
+          if (text.startsWith("'''", i)) {
+            scan.mode = TomlMode.MultiLiteral;
+            i += 2;
+          } else scan.mode = TomlMode.Literal;
+        } else if (c === "[" || c === "{") {
+          scan.depth++;
+          if (scan.depth > scan.deepest) scan.deepest = scan.depth;
+        } else if (c === "]" || c === "}") scan.depth = Math.max(0, scan.depth - 1);
+        break;
+      case TomlMode.Basic:
+        if (c === "\\") i++;
+        else if (c === '"') scan.mode = TomlMode.Normal;
+        break;
+      case TomlMode.Literal:
+        if (c === "'") scan.mode = TomlMode.Normal;
+        break;
+      case TomlMode.MultiBasic:
+        if (c === "\\") i++;
+        else if (text.startsWith('"""', i)) {
+          scan.mode = TomlMode.Normal;
+          i += 2;
+        }
+        break;
+      case TomlMode.MultiLiteral:
+        if (text.startsWith("'''", i)) {
+          scan.mode = TomlMode.Normal;
+          i += 2;
+        }
+        break;
+    }
+  }
+  if (scan.mode === TomlMode.Basic || scan.mode === TomlMode.Literal) scan.mode = TomlMode.Normal;
+  return text;
+}
+
+const tomlValueOpen = (scan: TomlScan): boolean => scan.depth > 0 || scan.mode === TomlMode.MultiBasic || scan.mode === TomlMode.MultiLiteral;
+
+/**
+ * A TOML table header (`[a.b]`, `[[a."b"]]`, a comment after it allowed): its key segments and whether it
+ * is an array of tables, or null for any other line. Read by position (the regular expression it replaces
+ * was quadratic in a run of blanks inside the brackets: review 8, the MAJOR).
+ */
+export function tomlHeaderLine(line: string): { segments: string[]; array: boolean } | null {
+  const text = line.trim();
+  if (!text.startsWith("[")) return null;
+  const array = text.startsWith("[[");
+  let i = array ? 2 : 1;
+  const start = i;
+  for (; i < text.length; i++) {
+    const c = text[i];
+    if (c === '"') {
+      const end = basicStringEnd(text, i);
+      if (end < 0) return null;
+      i = end - 1;
+    } else if (c === "'") {
+      const close = text.indexOf("'", i + 1);
+      if (close < 0) return null;
+      i = close;
+    } else if (c === "]") break;
+  }
+  if (i >= text.length) return null;
+  const key = text.slice(start, i).trim();
+  if (!key) return null;
+  i++;
+  if (array) {
+    if (text[i] !== "]") return null;
+    i++;
+  }
+  const rest = text.slice(i).trimStart();
+  if (rest !== "" && !rest.startsWith("#")) return null;
+  return { segments: tomlKeySegments(key), array };
+}
+
+/** The index after the TOML string that opens at `i` (`"..."`, `'...'`, `"""..."""`, `'''...'''`), or the text's end when it does not close. */
+function tomlStringEnd(text: string, i: number): number {
+  if (text.startsWith('"""', i)) {
+    for (let j = i + 3; j < text.length; j++) {
+      if (text[j] === "\\") j++;
+      else if (text.startsWith('"""', j)) return j + 3;
+    }
+    return text.length;
+  }
+  if (text.startsWith("'''", i)) {
+    const close = text.indexOf("'''", i + 3);
+    return close < 0 ? text.length : close + 3;
+  }
+  if (text[i] === '"') {
+    const end = basicStringEnd(text, i);
+    return end < 0 ? text.length : end;
+  }
+  const close = text.indexOf("'", i + 1);
+  return close < 0 ? text.length : close + 1;
+}
+
+/** The inner text of a bracketed value (`{ ... }` or `[ ... ]`): from after its opening bracket to before the bracket that closes it. */
+function bracketBody(value: string): string {
+  let depth = 0;
+  for (let i = 0; i < value.length; i++) {
+    const c = value[i];
+    if (c === '"' || c === "'") {
+      i = tomlStringEnd(value, i) - 1;
+      continue;
+    }
+    if (c === "[" || c === "{") depth++;
+    else if ((c === "]" || c === "}") && --depth === 0) return value.slice(1, i);
+  }
+  return value.slice(1);
+}
+
+/**
+ * Every string of a TOML value (one string, or an array of them, nested arrays and inline tables
+ * included), a basic string's escapes read. One pass.
+ */
+export function tomlValueStrings(value: string): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < value.length; i++) {
+    const c = value[i];
+    if (c !== '"' && c !== "'") continue;
+    const end = tomlStringEnd(value, i);
+    const triple = value.startsWith('"""', i) || value.startsWith("'''", i);
+    const inner = value.slice(i + (triple ? 3 : 1), Math.max(i + (triple ? 3 : 1), end - (triple ? 3 : 1)));
+    out.push(c === '"' ? tomlUnescape(inner) : inner);
+    i = end - 1;
+  }
+  return out;
+}
+
 /** The top-level `key = value` pairs of an inline table's body (`url = "x", token = "y"`), split at commas outside quotes and brackets. */
 function inlinePairs(body: string): string[] {
   const out: string[] = [];
   let depth = 0;
-  let quote: string | null = null;
   let start = 0;
   for (let i = 0; i < body.length; i++) {
     const c = body[i];
-    if (quote) {
-      if (c === "\\" && quote === '"') i++;
-      else if (c === quote) quote = null;
-    } else if (c === '"' || c === "'") quote = c;
+    if (c === '"' || c === "'") i = tomlStringEnd(body, i) - 1;
     else if (c === "{" || c === "[") depth++;
     else if (c === "}" || c === "]") depth--;
     else if (c === "," && depth === 0) {
@@ -263,65 +445,80 @@ function inlinePairs(body: string): string[] {
   return out.map((s) => s.trim()).filter(Boolean);
 }
 
+/** What tomlPaths read of a TOML file. */
+export interface TomlRead {
+  paths: TomlPath[];
+  /** Lines that are no header, no `key = value`, no comment and not blank: the raw net reads them. */
+  ignored: number[];
+  /** Set when the file is past a bound (config-limits.ts BOUND_WORDS), or a value in it never closes: it was not read whole. */
+  unread: string | null;
+}
+
 /**
- * Every key path of a TOML file: a table header's segments, then the key's (dotted, quoted), and an inline
- * table's keys under it (`registry = { url = "..." }` is `registry.url`). Multi-line values are joined by
- * tomlLines-style bracket counting; a line that is no header and no `key = value` is in `ignored`.
+ * Every key path of a TOML file: a table header's segments (an array of tables' element counted), then
+ * the key's (dotted, quoted, escapes read), and an inline table's keys under it (`registry = { url = "..." }`
+ * is `registry.url`), and each inline table of an array (`source = [{ url = "..." }]` is `source.[0].url`;
+ * the array itself is a path too, with its whole text). A value that spans lines (an array, an inline
+ * table, a multi-line string) is joined with spaces. A line that is no header and no `key = value` is in
+ * `ignored`. One pass over the text (review 8, the MAJOR); a file past a size, line or nesting bound, or
+ * whose last value never closes, is `unread` and its ecosystem fails closed. This is the one TOML reader
+ * for every registry setting the rules read: bunfig.toml, pyproject.toml, uv.toml, Pipfile and
+ * `.cargo/config.toml` (review 8, B5).
  */
-export function tomlPaths(content: string): { paths: TomlPath[]; ignored: number[] } {
+export function tomlPaths(content: string): TomlRead {
   const paths: TomlPath[] = [];
   const ignored: number[] = [];
+  const bound = configTextBound(content);
+  if (bound) return { paths, ignored, unread: bound };
   const lines = physicalLines(content);
   let table: string[] = [];
-  const add = (prefix: string[], keyText: string, valueText: string, line: number, depth: number) => {
-    const path = [...prefix, ...tomlKeySegments(keyText)];
+  const arrays = new Map<string, number>();
+  let unread: string | null = null;
+  const add = (path: string[], valueText: string, line: number) => {
     const value = valueText.trim();
-    if (value.startsWith("{") && depth < 8) {
-      const close = value.lastIndexOf("}");
-      const body = value.slice(1, close > 0 ? close : value.length);
-      for (const pair of inlinePairs(body)) {
+    if (value.startsWith("{")) {
+      for (const pair of inlinePairs(bracketBody(value))) {
         const eq = tomlKeyEnd(pair);
-        if (eq > 0) add(path, pair.slice(0, eq), pair.slice(eq + 1), line, depth + 1);
+        if (eq > 0) add([...path, ...tomlKeySegments(pair.slice(0, eq))], pair.slice(eq + 1), line);
       }
       return;
     }
     paths.push({ path, value, line });
+    if (value.startsWith("[")) {
+      const elements = inlinePairs(bracketBody(value));
+      for (const [k, element] of elements.entries()) if (element.startsWith("{")) add([...path, `[${k}]`], element, line);
+    }
   };
   for (let n = 0; n < lines.length; n++) {
-    const line = stripComment(lines[n]).trim();
-    if (!line) continue;
-    const header = /^\[\[?\s*(.+?)\s*\]\]?$/.exec(line);
-    if (header && !line.includes("=")) {
-      table = tomlKeySegments(header[1]);
+    const raw = lines[n];
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const header = tomlHeaderLine(trimmed);
+    if (header) {
+      table = header.segments;
+      if (header.array) {
+        const key = table.join("\0");
+        const k = arrays.get(key) ?? 0;
+        arrays.set(key, k + 1);
+        table = [...table, `[${k}]`];
+      }
       continue;
     }
-    const eq = tomlKeyEnd(line);
+    const eq = tomlKeyEnd(trimmed);
     if (eq <= 0) {
       ignored.push(n);
       continue;
     }
-    let value = line.slice(eq + 1);
     // A value left open (an array, an inline table, a multi-line string) runs on to the lines below.
+    const scan: TomlScan = { mode: TomlMode.Normal, depth: 0, deepest: 0 };
+    let value = scanTomlLine(trimmed.slice(eq + 1), scan);
     const start = n;
-    const open = () => {
-      const triple = (value.match(/"""|'''/g) ?? []).length % 2 === 1;
-      let depth = 0;
-      let quote: string | null = null;
-      for (let i = 0; i < value.length; i++) {
-        const c = value[i];
-        if (quote) {
-          if (c === "\\" && quote === '"') i++;
-          else if (c === quote) quote = null;
-        } else if (c === '"' || c === "'") quote = c;
-        else if (c === "[" || c === "{") depth++;
-        else if (c === "]" || c === "}") depth--;
-      }
-      return triple || depth > 0;
-    };
-    while (open() && n + 1 < lines.length && n - start < 200) value += ` ${lines[++n].trim()}`;
-    add(table, line.slice(0, eq), value, start, 0);
+    while (tomlValueOpen(scan) && n + 1 < lines.length) value += ` ${scanTomlLine(lines[++n].trim(), scan)}`;
+    if (scan.deepest > MAX_CONFIG_NESTING) return { paths, ignored, unread: BOUND_WORDS.nesting };
+    if (tomlValueOpen(scan)) unread = `has a value that is not closed (line ${start + 1}), so it was not read`;
+    add([...table, ...tomlKeySegments(trimmed.slice(0, eq))], value, start);
   }
-  return { paths, ignored };
+  return { paths, ignored, unread };
 }
 
 /** A TOML string's text: a basic string with its escapes read, a literal or multi-line one as written; null for no string. */
@@ -378,17 +575,39 @@ export function yamlUnescape(text: string): string {
  */
 export function registryLikeKey(key: string): boolean {
   if (key.includes("${")) return true;
+  // No `registry` anywhere in it: its last segment cannot end with one.
+  if (!/registry/i.test(key)) return false;
   const last = key.replace(/^-+/, "").split(/[:.]/).pop() ?? "";
   // A publish target (`npmPublishRegistry`, YARN_NPM_PUBLISH_REGISTRY) is where the project's own package
   // goes, not where its dependencies come from.
   return /registry(?:[-_]?server)?$/i.test(last) && !/publish/i.test(last);
 }
 
-/** Every URL-like token on a line (a scheme, `://`, then up to a space, quote, comma or bracket). */
-const URL_TOKEN = /[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s"'<>,}\]]*/g;
+/** Where a URL token of the net ends: a space, a quote, `<`, `>`, a comma or a closing bracket. */
+const URL_TOKEN_STOP = (c: number): boolean => isJsSpace(c) || c === 0x22 || c === 0x27 || c === 0x3c || c === 0x3e || c === 0x2c || c === 0x7d || c === 0x5d;
 
-/** Whether a line names a registry key outside its URLs (the word `registry`, any case; a publish target is not one). */
-const mentionsRegistry = (line: string): boolean => /registry/i.test(line.replace(URL_TOKEN, "").replace(/[\w-]*publish[\w-]*/gi, ""));
+/** Every URL-like token on a line (a scheme, `://`, then up to a space, quote, comma or bracket), in linear time (config-limits.ts urlTokens). */
+const lineUrls = (line: string): Array<{ at: number; url: string }> => urlTokens(line, URL_TOKEN_STOP);
+
+/** Whether a line names a registry key outside its URLs (the word `registry`, any case; a publish target is not one). One pass. */
+function mentionsRegistry(line: string): boolean {
+  // Taking URLs and publish words out can only take `registry` out, never put it in (each is cut at a character
+  // that stays), so a line without the word does not name it.
+  if (!/registry/i.test(line)) return false;
+  let rest = "";
+  let last = 0;
+  for (const t of lineUrls(line)) {
+    rest += line.slice(last, t.at);
+    last = t.at + t.url.length;
+  }
+  rest += line.slice(last);
+  return /registry/i.test(withoutPublishWords(rest));
+}
+
+/** A set of line numbers, as the raw net asks it: whether one is in it. */
+export interface LineSet {
+  has(line: number): boolean;
+}
 
 /**
  * URLs a parser could not place, beside a registry-like key: on a line it skipped (`skipped`) that names
@@ -396,23 +615,26 @@ const mentionsRegistry = (line: string): boolean => /registry/i.test(line.replac
  * raw half of the net: a file the precise reader could not follow fails closed when its text names a
  * registry that is not public (review 5: a value on the next line, a flow mapping, a block scalar).
  */
-export function rawRegistryUrls(content: string, skipped: ReadonlySet<number>): Array<{ line: number; url: string }> {
+export function rawRegistryUrls(content: string, skipped: LineSet): Array<{ line: number; url: string }> {
   const lines = physicalLines(content);
   const out: Array<{ line: number; url: string }> = [];
-  // The lines above each line that it is indented under, nearest last (one pass, a stack).
+  // The lines above each line that it is indented under, nearest last (one pass, a stack), and how many
+  // of them name `registry` (`under`), so no line looks through the stack.
   const stack: Array<{ indent: number; registry: boolean }> = [];
+  let under = 0;
   for (let n = 0; n < lines.length; n++) {
     const text = lines[n];
     if (!text.trim()) continue;
     const indent = text.length - text.trimStart().length;
-    while (stack.length > 0 && stack[stack.length - 1].indent >= indent) stack.pop();
-    const code = stripComment(text);
+    while (stack.length > 0 && stack[stack.length - 1].indent >= indent) if (stack.pop()?.registry) under--;
+    // Only a line that names `registry` or is under one that does needs its comment cut.
+    const code = under > 0 || /registry/i.test(text) ? stripComment(text) : text;
     const own = mentionsRegistry(code);
-    if (skipped.has(n) && (own || stack.some((s) => s.registry))) {
-      for (const m of code.matchAll(URL_TOKEN)) out.push({ line: n, url: m[0] });
+    if (skipped.has(n) && (own || under > 0)) {
+      for (const t of lineUrls(code)) out.push({ line: n, url: t.url });
     }
     stack.push({ indent, registry: own });
-    if (stack.length > 256) stack.shift();
+    if (own) under++;
   }
   return out;
 }

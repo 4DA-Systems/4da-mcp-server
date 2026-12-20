@@ -74,6 +74,8 @@ interface Where {
   layout: (body: string, c: Ctx) => { files: Record<string, string>; env?: Record<string, string> };
   /** The file (or variable) the reason must name. */
   named: (c: Ctx) => string;
+  /** A value read from the environment the reason must NOT show (review 8, S3: nothing of it but a host). */
+  hidden?: (c: Ctx) => string;
 }
 interface Ctx {
   scratch: string;
@@ -94,12 +96,15 @@ const WHERE: Where[] = [
   {
     name: "a file PIP_CONSTRAINT names",
     layout: (b, c) => ({ files: { "project/requirements.txt": `${PIN}\n`, "corp/constraints.txt": `${b}\n` }, env: { PIP_CONSTRAINT: path.join(c.scratch, "corp", "constraints.txt") } }),
-    named: (c) => path.join(c.scratch, "corp", "constraints.txt"),
+    // Review 8 (S3): a value read from the environment is never shown, a path included: the variable is named.
+    named: () => "PIP_CONSTRAINT",
+    hidden: (c) => path.join(c.scratch, "corp"),
   },
   {
     name: "a file PIP_REQUIREMENT names",
     layout: (b, c) => ({ files: { "project/requirements.txt": `${PIN}\n`, "corp/reqs.txt": `${b}\n` }, env: { PIP_REQUIREMENT: path.join(c.scratch, "corp", "reqs.txt") } }),
-    named: (c) => path.join(c.scratch, "corp", "reqs.txt"),
+    named: () => "PIP_REQUIREMENT",
+    hidden: (c) => path.join(c.scratch, "corp"),
   },
   {
     name: "a file pip.ini [install] constraint names",
@@ -108,15 +113,21 @@ const WHERE: Where[] = [
   },
 ];
 
-/** pip configuration files: the [global], [install] or another command's section. */
-const CONFIG_FILES: Array<{ name: string; file: (c: Ctx) => string; env?: (c: Ctx) => Record<string, string> }> = [
+/**
+ * pip configuration files: the [global], [install] or another command's section. `platforms`: where pip (and
+ * the reader, pipConfigFiles) reads that file; the case runs only there. %ProgramData%\pip\pip.ini is pip's
+ * site-wide file on Windows alone (CI's Linux legs failed all 21 cases of it on 3ed8640, where the reader is
+ * right to ignore it); the POSIX site-wide file is exercised through $XDG_CONFIG_DIRS (`/etc/xdg` by default),
+ * which the reader reads on every platform and a test can point inside its scratch folder. `/etc/pip.conf`
+ * and macOS's `/Library/Application Support/pip/pip.conf` are outside any scratch folder and not written here.
+ */
+const CONFIG_FILES: Array<{ name: string; file: (c: Ctx) => string; env?: (c: Ctx) => Record<string, string>; platforms?: NodeJS.Platform[] }> = [
   { name: "%APPDATA%\\pip\\pip.ini", file: (c) => path.join(c.home, "AppData", "Roaming", "pip", "pip.ini") },
   { name: "~/pip/pip.ini (legacy)", file: (c) => path.join(c.home, "pip", "pip.ini") },
   { name: "~/.config/pip/pip.conf", file: (c) => path.join(c.home, ".config", "pip", "pip.conf") },
   { name: "PIP_CONFIG_FILE", file: (c) => path.join(c.scratch, "corp", "pip.conf"), env: (c) => ({ PIP_CONFIG_FILE: path.join(c.scratch, "corp", "pip.conf") }) },
-  // pip reads %ProgramData%\pip\pip.ini on Windows only, and so does the reader: on Linux and macOS this case
-  // asserted a file nothing reads (21 failures on every Linux leg of CI, 2026-12-21, with none on Windows).
-  ...(process.platform === "win32" ? [{ name: "%ProgramData%\\pip\\pip.ini (site-wide)", file: (c: Ctx) => path.join(c.home, "ProgramData", "pip", "pip.ini") }] : []),
+  { name: "%ProgramData%\\pip\\pip.ini (site-wide, Windows)", file: (c) => path.join(c.home, "ProgramData", "pip", "pip.ini"), platforms: ["win32"] },
+  { name: "$XDG_CONFIG_DIRS/pip/pip.conf (site-wide, every platform)", file: (c) => path.join(c.scratch, "xdg-site", "pip", "pip.conf"), env: (c) => ({ XDG_CONFIG_DIRS: path.join(c.scratch, "xdg-site") }) },
 ];
 const SECTIONS = ["global", "install", "download"];
 
@@ -238,6 +249,7 @@ describe("review 5 pip matrix: every file pip reads an index from, every option 
         const priv = where.layout(spelling(PRIVATE), ctx);
         const live = liveFor(priv.files, priv.env);
         expect(pypiWhy(live), "private").toContain(where.named(ctx));
+        if (where.hidden) expect(pypiWhy(live), "a path from the environment is not shown").not.toContain(where.hidden(ctx));
         if (i === 0) await sendsNothing();
         // The same layout with pypi.org, in a second folder.
         clearLiveIntelligence();
@@ -253,15 +265,18 @@ describe("review 5 pip matrix: every file pip reads an index from, every option 
     for (const [i, spelling] of FIND_LINKS.entries()) {
       it(`${where.name}, find-links spelling ${i + 1}: private for a private location, public for a public wheel index`, () => {
         const priv = where.layout(spelling(FIND_PRIVATE), ctx);
-        expect(pypiWhy(liveFor(priv.files, priv.env))).toContain(where.named(ctx));
+        const why = pypiWhy(liveFor(priv.files, priv.env));
+        expect(why).toContain(where.named(ctx));
+        if (where.hidden) expect(why).not.toContain(where.hidden(ctx));
       });
     }
   }
 
   for (const config of CONFIG_FILES) {
+    const here = !config.platforms || config.platforms.includes(process.platform);
     for (const section of SECTIONS) {
       for (const key of INI_KEYS) {
-        it(`${config.name} [${section}] ${key}: private for a private index, public for pypi.org`, () => {
+        it.runIf(here)(`${config.name} [${section}] ${key}: private for a private index, public for pypi.org`, () => {
           const extraEnv = config.env?.(ctx) ?? {};
           const value = key.startsWith("extra") ? PRIVATE : key.startsWith("find") ? FIND_PRIVATE : PRIVATE;
           write(ctx.scratch, { [path.relative(ctx.scratch, config.file(ctx))]: `[${section}]\n${key} = ${value}\n` });

@@ -19,8 +19,16 @@ const PUBLIC_EXTRA_PYPI_HOSTS = new Set(["download.pytorch.org", "pypi.nvidia.co
 /** Code hosts: a repository or archive there is publicly addressable (its git or URL dependency is reported as not checkable). */
 export const CODE_HOSTS = /^(?:github\.com|codeload\.github\.com|api\.github\.com|raw\.githubusercontent\.com|gitlab\.com|bitbucket\.org)$/i;
 
+/**
+ * Whether `text` starts with a URL scheme (a letter, then letters, digits, `+`, `.`, `-`, then `:`): with
+ * none, the URL constructor always throws, and a thrown error costs about ten microseconds, which a requirements
+ * line of a hundred thousand values (`-i -i -i ...`) turned into seconds (review 8, S2).
+ */
+export const hasScheme = (text: string): boolean => /^\s*["']?[A-Za-z][A-Za-z0-9+.-]*:/.test(text);
+
 /** The lowercase host of a URL (quotes around it allowed), or null. */
 export const hostOf = (url: string): string | null => {
+  if (!hasScheme(url)) return null;
   try {
     return new URL(url.trim().replace(/^["']|["']$/g, "")).hostname.toLowerCase();
   } catch {
@@ -68,6 +76,7 @@ export function isPublicGoProxy(url: string): boolean {
 export function sourceLabel(source: string): string {
   const m = /^([a-z]+\+)?(.*)$/i.exec(source.trim());
   const prefix = m?.[1] ?? "";
+  if (!hasScheme(m?.[2] ?? source)) return `${prefix}${UNREADABLE_URL}`;
   try {
     const u = new URL(m?.[2] ?? source);
     return `${prefix}${u.protocol}//${u.host}${u.pathname}`.replace(/\/+$/, "");
@@ -102,13 +111,68 @@ export const tomlString = (raw: string): string | null => {
   return m ? (m[1] ?? m[2] ?? "") : null;
 };
 
-/** Every string literal in a TOML value (an array `["a", 'b']`, or one string). */
-export const tomlStrings = (raw: string): string[] => [...raw.matchAll(/"((?:[^"\\]|\\.)*)"|'([^']*)'/g)].map((m) => m[1] ?? m[2] ?? "");
+/**
+ * A quoted string at `i` of `text` as the pattern `"((?:[^"\\]|\\.)*)"|'([^']*)'` reads one: its inner text
+ * and end, or null when it does not close. `noBasic` / `noLiteral` record that a string of that kind did not
+ * close once: none that opens later can (its text after the opening quote is read the same way), so the
+ * search is not repeated and a run of unclosed quotes costs one pass (review 8, the MAJOR).
+ */
+function quotedAt(text: string, i: number, state: { noBasic: boolean; noLiteral: boolean }): { inner: string; end: number } | null {
+  if (text[i] === '"') {
+    if (state.noBasic) return null;
+    for (let j = i + 1; j < text.length; j++) {
+      if (text[j] === "\\") j++;
+      else if (text[j] === '"') return { inner: text.slice(i + 1, j), end: j + 1 };
+    }
+    state.noBasic = true;
+    return null;
+  }
+  if (state.noLiteral) return null;
+  const close = text.indexOf("'", i + 1);
+  if (close < 0) {
+    state.noLiteral = true;
+    return null;
+  }
+  return { inner: text.slice(i + 1, close), end: close + 1 };
+}
 
-/** A key of a TOML inline table (`{ url = "x", token = "y" }`), or null. */
+/** Every string literal in a TOML value (an array `["a", 'b']`, or one string), as written. One pass. */
+export const tomlStrings = (raw: string): string[] => {
+  const out: string[] = [];
+  const state = { noBasic: false, noLiteral: false };
+  for (let i = 0; i < raw.length; i++) {
+    if (raw[i] !== '"' && raw[i] !== "'") continue;
+    const s = quotedAt(raw, i, state);
+    if (!s) continue;
+    out.push(s.inner);
+    i = s.end - 1;
+  }
+  return out;
+};
+
+const isBlank = (c: string | undefined): boolean => c === " " || c === "\t" || c === "\n" || c === "\r" || c === "\v" || c === "\f";
+
+/**
+ * A key of a TOML inline table (`{ url = "x", token = "y" }`), or null: the first `key = "..."` at the start
+ * or after a `{` or `,`, as the pattern `(?:^|[{,])\s*key\s*=\s*(<string>)` found it, in one pass.
+ */
 export const inlineKey = (table: string, key: string): string | null => {
-  const m = new RegExp(`(?:^|[{,])\\s*${key}\\s*=\\s*("(?:[^"\\\\]|\\\\.)*"|'[^']*')`).exec(table);
-  return m ? tomlString(m[1]) : null;
+  const state = { noBasic: false, noLiteral: false };
+  for (let at = 0; at < table.length; at++) {
+    if (at > 0 && table[at - 1] !== "{" && table[at - 1] !== ",") continue;
+    let i = at;
+    while (isBlank(table[i])) i++;
+    if (!table.startsWith(key, i)) continue;
+    i += key.length;
+    while (isBlank(table[i])) i++;
+    if (table[i] !== "=") continue;
+    i++;
+    while (isBlank(table[i])) i++;
+    if (table[i] !== '"' && table[i] !== "'") continue;
+    const s = quotedAt(table, i, state);
+    if (s) return tomlString(table.slice(i, s.end));
+  }
+  return null;
 };
 
 /** A boolean key of a TOML inline table, or null. */
@@ -117,10 +181,23 @@ export const inlineBool = (table: string, key: string): boolean | null => {
   return m ? m[1] === "true" : null;
 };
 
-/** `[table]` or `[[array-of-tables]]` header name, or null. */
+/**
+ * `[table]` or `[[array-of-tables]]` header name, or null. By position, as the pattern
+ * `^\[(\[)?\s*([^\]]+?)\s*\]\]?\s*$` read it (that pattern was quadratic in a run of blanks inside the brackets).
+ */
 export const tomlHeader = (line: string): { name: string; array: boolean } | null => {
-  const m = /^\[(\[)?\s*([^\]]+?)\s*\]\]?\s*$/.exec(line);
-  return m ? { name: m[2].replace(/\s*\.\s*/g, ".").replace(/["']/g, ""), array: Boolean(m[1]) } : null;
+  if (line[0] !== "[") return null;
+  const array = line[1] === "[";
+  const close = line.indexOf("]", array ? 2 : 1);
+  if (close < 0) return null;
+  const name = line.slice(array ? 2 : 1, close).trim();
+  if (!name) return null;
+  let rest = close + 1;
+  if (line[rest] === "]") rest++;
+  if (line.slice(rest).trim() !== "") return null;
+  // `\s*\.\s*` -> `.`, by position (a run of blanks is walked once).
+  const parts = name.split(".").map((p, i, all) => (i === 0 ? p.trimEnd() : i === all.length - 1 ? p.trimStart() : p.trim()));
+  return { name: parts.join(".").replace(/["']/g, ""), array };
 };
 
 /** `key = value` of one TOML line (comments stripped), or null. */
@@ -141,7 +218,7 @@ export const tomlLines = (content: string): string[] => {
     if (!line) continue;
     const depth = bracketDepth(line);
     // A table header ends any value left open (an unbalanced bracket in a multi-line string).
-    if (open > 0 && /^\[\[?\s*[A-Za-z0-9_."' -]+?\s*\]\]?$/.test(line) && !/^\[\s*["']/.test(line)) open = 0;
+    if (open > 0 && plainHeaderLine(line)) open = 0;
     if (open > 0) {
       out[out.length - 1] += ` ${line}`;
       open += depth;
@@ -153,6 +230,24 @@ export const tomlLines = (content: string): string[] => {
   }
   return out;
 };
+
+/**
+ * Whether a trimmed line is a table header of plain key characters (`[a.b]`, `[[a]]`), not one that starts
+ * with a quote: `^\[\[?\s*[A-Za-z0-9_."' -]+?\s*\]\]?$` and not `^\[\s*["']`, by position.
+ */
+function plainHeaderLine(line: string): boolean {
+  if (line[0] !== "[") return false;
+  const open = line[1] === "[" ? 2 : 1;
+  const close = line.indexOf("]", open);
+  if (close < 0) return false;
+  const end = line[close + 1] === "]" ? close + 2 : close + 1;
+  if (end !== line.length) return false;
+  const name = line.slice(open, close);
+  const first = line.slice(1).trimStart()[0];
+  if (!name.trim() || first === '"' || first === "'") return false;
+  for (const c of name) if (!/[A-Za-z0-9_."' -]/.test(c) && !/\s/.test(c)) return false;
+  return true;
+}
 
 /** Open minus closed brackets and braces outside quotes. */
 function bracketDepth(line: string): number {

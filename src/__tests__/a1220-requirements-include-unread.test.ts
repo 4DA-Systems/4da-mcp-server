@@ -606,7 +606,8 @@ describe("an index value that is no URL names no mirror to declare", () => {
 
   it("a local --find-links folder has no host either: no mirror advice", () => {
     const live = liveFor({ "requirements.txt": `--find-links ./wheels\n${PIN}` });
-    expect(live.registryPrivate("PyPI")).toMatch(/sets --find-links file:\/\/\/wheels: pip may install any package of it from there, not pypi\.org$/);
+    // Review 8 (the nit): the folder as written, not `file:///wheels`.
+    expect(live.registryPrivate("PyPI")).toMatch(/sets --find-links the local folder \.\/wheels: pip may install any package of it from there, not pypi\.org$/);
   });
 });
 

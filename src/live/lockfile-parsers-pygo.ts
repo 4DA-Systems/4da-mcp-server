@@ -26,7 +26,7 @@ import { danglingDamage, INTERIOR_DAMAGE, manifestAheadProblem, manifestAheadTex
 import { isMergeConflictError, readTextFile } from "./text-file.js";
 import { insideDir, isPublicExtraPypiIndex, isPublicPypiIndex, sourceLabel, type PrivateIndexEntry } from "./private-packages.js";
 import { pushAll } from "../array-utils.js";
-import { findLinksLabel, isPublicFindLinks, pipLineOptions, privateDirectReference } from "./private-configs.js";
+import { envHostLabel, fileLocationLabel, findLinksLabel, isPublicFindLinks, pipLineOptions, privateDirectReference } from "./private-configs.js";
 import { pipLogicalLines, requirementsIndexNet, shlexSplit } from "./requirements-lines.js";
 
 // =============================================================================
@@ -310,9 +310,14 @@ export function resolvePython(cwd: string, scanRoot: string = cwd): VersionSourc
     if (privateSource) {
       // A registry-kind reason: pip may fetch ANY name of this install from it, a name not pinned yet
       // included, so it is recorded for the group as well as for each pin (pre-publish round 10, W4).
-      const setting = replaced ? "--index-url" : (options.settings.find((s) => s.value === privateExtra)?.option ?? "--extra-index-url");
-      for (const { name, version } of pins) privateIndex.push({ name, version, registry: sourceLabel(privateSource), file, wide: setting });
-      registryWide.push({ file, registry: sourceLabel(privateSource), setting });
+      // What the answer shows of it (review 8, S3): as written in the file (no credentials; a local folder as
+      // the folder), and one a `${NAME}` of this environment put there by its host only, the variable named.
+      const from = options.settings.find((s) => s.value === privateSource && (replaced ? s.option === "--index-url" : true));
+      const base = replaced ? "--index-url" : (from?.option ?? "--extra-index-url");
+      const setting = from?.vars ? `${base} (through ${from.vars.join(", ")}, read from this server's environment)` : base;
+      const shown = from?.vars ? envHostLabel(privateSource) : fileLocationLabel(privateSource);
+      for (const { name, version } of pins) privateIndex.push({ name, version, registry: shown, file, wide: setting });
+      registryWide.push({ file, registry: shown, setting });
     }
     // An include whose options were not read (outside the project, a URL, a variable not set here,
     // missing): the index it may set is not known, so the file installs from a source that is not
@@ -325,7 +330,11 @@ export function resolvePython(cwd: string, scanRoot: string = cwd): VersionSourc
       for (const { name, version } of pins) privateIndex.push({ name, version, registry: INDEX_NOT_KNOWN, file, wide: setting, indexUnknown });
       registryWide.push({ file, registry: INDEX_NOT_KNOWN, setting, indexUnknown });
     }
-    for (const index of options.extra) if (!isPublicPypiIndex(index)) extraIndexes.push({ file, index: sourceLabel(index) });
+    for (const index of options.extra) {
+      if (isPublicPypiIndex(index)) continue;
+      const fromEnv = options.settings.some((s) => s.value === index && s.vars);
+      extraIndexes.push({ file, index: fromEnv ? envHostLabel(index) : fileLocationLabel(index) });
+    }
   }
   // A pin is dev-only when every file that pins it is installed for development only
   // (devOnlyRequirements); any other pin keeps an unknown scope, which is never discounted.
@@ -1047,25 +1056,61 @@ function safeRead(file: string): string {
  * index: pip may take any package from it). Options are read as pip's optparse reads them
  * (pipLineOptions): `-i<url>` attached, and any unambiguous prefix of a long option (`--index`,
  * `--extra-index`, `--find`). Each of those spellings sent every pin to OSV.dev (R8, B4).
+ *
+ * pip expands `${NAME}` on every line before it reads the options there (req_file.expand_env_variables),
+ * so a line that is `${ZQIDXOPT}` alone, set to `--index-url <private>`, set pip's index (pip 25.0.1) and was
+ * read as no option at all (review 8, B8). Each line is read as pip reads it here (expanded from `env`) and as
+ * written; a value from the expanded reading carries `vars`, the variables it came through, and is shown by
+ * its host only.
  */
-export function indexOptions(content: string): IndexOptions {
+export function indexOptions(content: string, env: NodeJS.ProcessEnv = process.env): IndexOptions {
   let index: string | null = null;
   const extra: string[] = [];
   const settings: IndexOptions["settings"] = [];
-  for (const raw of optionLines(content)) {
-    for (const { option, value } of pipLineOptions(raw)) {
-      if (!value) continue;
-      // pip takes the last --index-url; a non-public one anywhere is what is judged (one-sided on purpose).
-      if (option === "index-url") {
-        if (!index || isPublicPypiIndex(index)) index = value;
+  // Each option and value is kept once: a value repeated changes nothing pip installs from (review 8, S2).
+  const seen = new Map<string, Set<string>>();
+  const first = (option: string, value: string): boolean => {
+    let values = seen.get(option);
+    if (!values) seen.set(option, (values = new Set()));
+    if (values.has(value)) return false;
+    values.add(value);
+    return true;
+  };
+  for (const written of pipLogicalLines(content)) {
+    const expanded = expandPipLine(written, env);
+    // The expanded reading first: a private index it names is the reason, before a `${NAME}` no URL can be read from.
+    const readings = expanded.line !== written ? [{ line: expanded.line, vars: expanded.used }, { line: written, vars: null }] : [{ line: written, vars: null }];
+    for (const { line, vars } of readings) {
+      if (!line.includes("-")) continue;
+      for (const { option, value } of pipLineOptions(line)) {
+        if (!value) continue;
+        // pip takes the last --index-url; a non-public one anywhere is what is judged (one-sided on purpose).
+        if (option === "index-url") {
+          if (!index || isPublicPypiIndex(index)) index = value;
+        }
+        else if (option !== "extra-index-url" && (option !== "find-links" || isPublicFindLinks(value))) continue;
+        if (!first(option, value)) continue;
+        if (option === "extra-index-url") extra.push(value);
+        else if (option === "find-links") extra.push(findLinksLabel(value));
+        settings.push({ option: `--${option}`, value: option === "find-links" ? findLinksLabel(value) : value, ...(vars ? { vars } : {}) });
       }
-      else if (option === "extra-index-url") extra.push(value);
-      else if (option === "find-links" && !isPublicFindLinks(value)) extra.push(findLinksLabel(value));
-      else continue;
-      settings.push({ option: `--${option}`, value: option === "find-links" ? findLinksLabel(value) : value });
     }
   }
   return { index, extra, settings, unread: [] };
+}
+
+/** One logical requirements line with pip's `${NAME}` expanded from `env` (expandPipVariables), and the variables it used. */
+export function expandPipLine(line: string, env: NodeJS.ProcessEnv = process.env): { line: string; used: string[] } {
+  if (!line.includes("${")) return { line, used: [] };
+  const used = setPipVariables(line, env);
+  return used.length === 0 ? { line, used } : { line: expandPipVariables(line, env).value, used };
+}
+
+/** The `${NAME}` variables of `text` that are set (and not empty) in `env`, each looked up once. */
+function setPipVariables(text: string, env: NodeJS.ProcessEnv): string[] {
+  const names = new Set<string>();
+  for (const m of text.matchAll(PIP_VARIABLE)) names.add(m[1]);
+  return [...names].filter((name) => Boolean(env[name]));
 }
 
 /**
@@ -1075,7 +1120,8 @@ export function indexOptions(content: string): IndexOptions {
 export interface IndexOptions {
   index: string | null;
   extra: string[];
-  settings: Array<{ option: string; value: string }>;
+  /** Each value with the option it came from; `vars`: the `${NAME}` variables of this environment it came through (shown by its host only). */
+  settings: Array<{ option: string; value: string; vars?: string[] }>;
   /**
    * Includes whose options were not read: an index one of them sets is not known, and pip applies
    * it to the whole install, so no name of that install is known to come from pypi.org.
@@ -1142,6 +1188,18 @@ export function contentIndexOptions(content: string): IndexOptions & { compiledI
   for (const hit of requirementsIndexNet(content)) {
     const value = hit.option === "--find-links" ? findLinksLabel(hit.value) : hit.value;
     if (!known.has(value)) noteIndex(hit.option, hit.value, hit.written);
+  }
+  // The net over the text as pip expands it (`${NAME}` set here): what only the expanded text names (review 8, B8).
+  const used = content.includes("${") ? setPipVariables(content, process.env) : [];
+  if (used.length > 0) {
+    const seen = new Set(settings.map((s) => s.value));
+    for (const hit of requirementsIndexNet(expandPipVariables(content).value)) {
+      const value = hit.option === "--find-links" ? findLinksLabel(hit.value) : hit.value;
+      if (seen.has(value)) continue;
+      noteIndex(hit.option, hit.value, hit.written);
+      const last = settings[settings.length - 1];
+      if (last && last.value === value) last.vars = used;
+    }
   }
   // A compiled file (uv pip compile, pip-compile): the index options on the command line its header
   // names, and below, the input files it names (review 5, B10).

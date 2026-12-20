@@ -13,6 +13,7 @@
  *   with `-`, and are split as a POSIX shell splits words, so `-r "base reqs.txt"` names one file.
  */
 
+import { isJsSpace, urlTokens } from "./config-limits.js";
 import { isPublicExtraPypiIndex, isPublicPypiIndex } from "./private-hosts.js";
 
 /** Python's str.splitlines separators: \r\n, \n, \r, \v, \f, \x1c, \x1d, \x1e, \x85, \u2028, \u2029. */
@@ -47,6 +48,15 @@ export function stripPipComment(line: string): string {
  * joins (a comment line never continued, no space inserted), comments cut, blank lines dropped.
  */
 export function pipLogicalLines(content: string): string[] {
+  // The options reader and the net read the same file in a row: the last result is kept (review 8, S2).
+  if (content === lastLogical.text) return lastLogical.lines.slice();
+  const lines = logicalLinesOf(content);
+  lastLogical = { text: content, lines };
+  return lines.slice();
+}
+let lastLogical: { text: string; lines: string[] } = { text: "", lines: [] };
+
+function logicalLinesOf(content: string): string[] {
   const out: string[] = [];
   let pending: string[] = [];
   const emit = (line: string) => {
@@ -182,8 +192,8 @@ function notIndexOption(word: string): boolean {
   return name.length > 0 && NOT_INDEX_LONG.some((full) => full.startsWith(name));
 }
 
-/** Every URL-like token of a line. */
-const URL_WORD = /[A-Za-z][A-Za-z0-9+.-]*:\/\/\S*/g;
+/** Every URL-like token of a line (a scheme, `://`, then up to whitespace), in linear time: the regular expression it replaces was quadratic in a long word (review 8, the MAJOR). */
+const lineUrlWords = (line: string): string[] => urlTokens(line, isJsSpace).map((t) => t.url);
 
 /**
  * The net under the requirements reader: every index setting on any line, physical or as pip joins it,
@@ -195,11 +205,14 @@ const URL_WORD = /[A-Za-z][A-Za-z0-9+.-]*:\/\/\S*/g;
  */
 export function requirementsIndexNet(content: string): Array<{ option: string; written: string; value: string }> {
   const hits: Array<{ option: string; written: string; value: string }> = [];
-  const seen = new Set<string>();
+  // Seen values per option, with no key string built per word (a line of a hundred thousand options made
+  // the garbage collector the slowest part of the read: review 8, S2).
+  const seen = new Map<string, Set<string>>();
   const hit = (option: string, written: string, value: string) => {
-    const key = `${option}\0${value}`;
-    if (!seen.has(key)) {
-      seen.add(key);
+    let values = seen.get(option);
+    if (!values) seen.set(option, (values = new Set()));
+    if (!values.has(value)) {
+      values.add(value);
       hits.push({ option, written, value });
     }
   };
@@ -207,6 +220,8 @@ export function requirementsIndexNet(content: string): Array<{ option: string; w
     if (!line.includes("-") && !line.includes("://")) continue;
     const words = line.split(/\s+/).filter(Boolean);
     for (let i = 0; i < words.length; i++) {
+      // The same option and value as the word pair before: already judged.
+      if (i >= 2 && words[i] === words[i - 2] && words[i + 1] === words[i - 1]) continue;
       const found = netIndexOption(words[i]);
       if (!found) continue;
       const value = (found.attached ?? words[i + 1] ?? "").replace(/^["']|["']$/g, "");
@@ -216,7 +231,7 @@ export function requirementsIndexNet(content: string): Array<{ option: string; w
     }
     const first = words[0] ?? "";
     if (first.startsWith("-") && !notIndexOption(first) && !netIndexOption(first)) {
-      for (const m of line.matchAll(URL_WORD)) if (!isPublicExtraPypiIndex(m[0])) hit("--extra-index-url", first.split("=")[0].slice(0, 40), m[0]);
+      for (const url of lineUrlWords(line)) if (!isPublicExtraPypiIndex(url)) hit("--extra-index-url", first.split("=")[0].slice(0, 40), url);
     }
   }
   return hits;

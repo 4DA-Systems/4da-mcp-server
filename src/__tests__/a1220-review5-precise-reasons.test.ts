@@ -185,12 +185,16 @@ describe("review 5: pip's settings, one by one", () => {
 
   it("PIP_CONSTRAINT naming a network path: never opened, and the index is not known", () => {
     // The host is this machine: were the path ever opened (a mutant of the check), no name would leave it.
-    expect(pypiWhy({ PIP_CONSTRAINT: "\\\\127.0.0.1\\zqshare\\constraints.txt" })).toMatch(/^the index pip installs it from is not known: PIP_CONSTRAINT names \\\\127\.0\.0\.1\\zqshare\\constraints\.txt, which is a network path, which this server never opens/);
+    // Review 8 (S3): the path came from the environment, so the answer names the variable, never the value.
+    const why = pypiWhy({ PIP_CONSTRAINT: "\\\\127.0.0.1\\zqshare\\constraints.txt" });
+    expect(why).toMatch(/^the index pip installs it from is not known: PIP_CONSTRAINT, read from this server's environment, names a constraints or requirements file, which is a network path, which this server never opens/);
+    expect(why).not.toContain("zqshare");
   });
 
   it("PIP_CONSTRAINT naming a file that is not there: the index is not known, and the reason says which file", () => {
     const missing = path.join(scratch, "corp", "missing.txt");
-    expect(pypiWhy({ PIP_CONSTRAINT: missing })).toBe(`the index pip installs it from is not known: PIP_CONSTRAINT names ${missing}, which was not found; pip reads the index options of that file, so the index it installs from is not known: make that file readable where this server runs, or remove the setting`);
+    // Review 8 (S3): the file is named by the variable that names it; its path came from the environment and is not shown.
+    expect(pypiWhy({ PIP_CONSTRAINT: missing })).toBe(`the index pip installs it from is not known: PIP_CONSTRAINT, read from this server's environment, names a constraints or requirements file, which was not found; pip reads the index options of that file, so the index it installs from is not known: make that file readable where this server runs, or remove the setting`);
   });
 
   it("a compiled file's header command line names the index", () => {
