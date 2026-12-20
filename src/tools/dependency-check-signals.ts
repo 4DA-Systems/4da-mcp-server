@@ -569,15 +569,32 @@ export function releaseAgeSignal(item: CheckItem, to: ReleaseRecord, advisories:
  * which says when and why). A caller that passes no ruling gets the hold: nothing was shown.
  */
 function heldSignal(item: CheckItem, value: { days: number; published_at: string }, ageText: string, clears: string, advisories: Signal, given: HoldRuling | null, now: Date): Signal {
-  const ruling: HoldRuling = given ?? { ruling: "wait", ground: "not_shown", why: "not_compared", line: null, established: false, fix: "not_named", namedFix: [], twin: null, namedFixBelow: null, fixedForFrom: {} };
+  const ruling: HoldRuling = given ?? {
+    ruling: "wait",
+    ground: "not_shown",
+    why: "not_compared",
+    line: null,
+    established: false,
+    fix: "not_named",
+    namedFix: [],
+    namedStale: [],
+    twin: null,
+    namedFixBelow: null,
+    fixedForFrom: {},
+    leftOut: { python: 0, prerelease: 0 },
+  };
   const counted = (advisories.value as { fixed_by_this_change?: string[] } | null)?.fixed_by_this_change ?? [];
   // At most three named in the sentence (litellm 1.40.0 to 1.114.2 named 31); all are in the advisories signal's `fixed_by_this_change`.
   const idList = (ids: readonly string[]) => (ids.length > 3 ? `${ids.slice(0, 3).join(", ")} and ${ids.length - 3} more` : ids.join(", "));
   const waits = (evidence: string): Signal => ({ id: "release_age", value: { ...value, hold_clears_at: clears }, effect: "wait", evidence: `${evidence} It clears the hold at ${clears}.` });
   const hold = `${WAIT_DAYS}-day hold`;
   const fileAdded = ruling.fix === "file_added";
+  // The age text leaves out a file added within the same tenth of a day: said here, by how long after the first it came.
+  const file = value as { published_at: string; newest_file_at?: string };
+  const lateBy = file.newest_file_at ? Math.round((Date.parse(file.newest_file_at) - Date.parse(file.published_at)) / 60_000) : null;
+  const addedNote = fileAdded && lateBy !== null && !ageText.includes("a file was added") ? `, and a file was added to it ${lateBy} minutes after its first (${file.newest_file_at})` : "";
   const plain = fileAdded
-    ? `${ageText}: a file added to a release is installed like a new release, so it is held until that file is ${WAIT_DAYS} days old, and never let through as a fix.`
+    ? `${ageText}${addedNote}: a file added to a release is installed like a new release, so it is held until that file is ${WAIT_DAYS} days old, and never let through as a fix.`
     : `${ageText}; releases younger than ${WAIT_DAYS} days are held so a compromised publish can be caught and pulled first.`;
   // L1: a record names `to` as the fixed release (dependency-check-hold.ts). Only such a release is called a fix here.
   const named = ruling.fix === "named" && ruling.namedFix.length > 0;
@@ -591,7 +608,15 @@ function heldSignal(item: CheckItem, value: { days: number; published_at: string
   const scope = `${ruling.established ? `on its line${ruling.line ? ` (${ruling.line})` : ""} or below it` : `of ${item.package}`}${item.from ? `, from ${item.from} up,` : ""}`;
   /** What the releases beside `to` have, as the ruling counts it (L3): only an advisory of the package itself. */
   const worseWords = `is affected by an advisory of ${item.package} whose record declares ${item.to} clear (${item.to} lies past a fixed release it names)`;
-  const n = (k: number) => `${k} of them`;
+  // The releases the pool left out, said where the count is (review 7, W7-1).
+  const { python, prerelease } = ruling.leftOut;
+  const leftOut = [python > 0 ? `${python} that ${python === 1 ? "declares" : "declare"} no support for the project's Python` : null, prerelease > 0 ? `${prerelease} prerelease${prerelease === 1 ? "" : "s"}` : null].filter((p): p is string => p !== null);
+  const notCounting = leftOut.length > 0 ? `not counting ${leftOut.join(" and ")}` : "";
+  const n = (k: number) => `${k} of them${notCounting ? `, ${notCounting}` : ""}`;
+  // The age the hold reads (PyPI: the newest file's, which is the same for any release that is let through).
+  const heldDays = (value as { newest_file_days?: number }).newest_file_days ?? value.days;
+  /** Where nothing settled can take its place: the releases compared (review 7, W7-2: one on another line above `to` was never compared). */
+  const compared = ruling.established ? "on its line or below it" : `of ${item.package}`;
   switch (ruling.ground) {
     case "not_shown": {
       const why =
@@ -613,14 +638,22 @@ function heldSignal(item: CheckItem, value: { days: number; published_at: string
     case "maybe": {
       const one = ruling.count === 1;
       const these = one ? `another release of ${item.package}` : `${ruling.count} other releases of ${item.package}`;
-      // Past the hold, of an age not known, or some of each.
+      // Past the hold, of an age not known, given a file inside the hold, or some of each.
       const unknownAge = ruling.noDate + ruling.ageUnread;
-      const age = unknownAge === 0 ? "past the hold" : unknownAge === ruling.count ? "of an age not known" : "past the hold, or of an age not known,";
+      const kinds = [
+        ruling.count - unknownAge - ruling.fileAdded > 0 ? "past the hold" : null,
+        unknownAge > 0 ? "of an age not known" : null,
+        ruling.fileAdded > 0 ? "given a file inside the hold" : null,
+      ].filter((k): k is string => k !== null);
+      const age = kinds.length === 1 ? kinds[0] : `${kinds.join(", or ")},`;
       const body = `${these} ${scope.startsWith("of ") ? "" : `${scope} `}that ${one ? "is" : "are"} ${age} ${one ? "is" : "are"} not shown worse than ${item.to}, and none can be named in its place (${heldBackReasons(ruling, item.to)}), so the hold stands.`;
       return waits(`${named ? `${lead} ${body}` : `${plain} ${cap(body)}`}${notFix}`);
     }
     case "security_fix": {
-      const none = ruling.settled === 0 ? `no other release ${scope} is past the hold` : `every other release ${scope} that is past the hold (${n(ruling.settled)}) ${worseWords}`;
+      const none =
+        ruling.settled === 0
+          ? `no other release ${scope} is past the hold${notCounting ? ` (${notCounting})` : ""}`
+          : `every other release ${scope} that is past the hold (${n(ruling.settled)}) ${worseWords}`;
       return { id: "release_age", value, effect: "proceed", evidence: `${ageText}, under the ${hold}, but ${namesIt}, and ${none}; a security fix is not held back.` };
     }
     case "no_settled_safe_release":
@@ -629,8 +662,8 @@ function heldSignal(item: CheckItem, value: { days: number; published_at: string
         value: { ...value, hold_waived: "no_settled_safe_release" },
         effect: "proceed",
         evidence:
-          `${ageText}, under the ${hold}, but ${namesIt}, and every other release ${scope} that is past the hold (${n(ruling.settled)}) ${worseWords}, so no settled release can take its place; ` +
-          `a vulnerable release is the worse risk, so the hold is not applied. Tell the user this version is ${value.days} day${value.days === 1 ? "" : "s"} old.`,
+          `${ageText}, under the ${hold}, but ${namesIt}, and every other release ${scope} that is past the hold (${n(ruling.settled)}) ${worseWords}, so no settled release ${compared} can take its place; ` +
+          `a vulnerable release is the worse risk, so the hold is not applied. Tell the user this version is ${heldDays} day${heldDays === 1 ? "" : "s"} old.`,
       };
     case "plain":
       return waits(`${plain}${notFix}`);
@@ -638,10 +671,11 @@ function heldSignal(item: CheckItem, value: { days: number; published_at: string
 }
 
 /**
- * Why `to` is not let through as a fix, where that is not already said: a twin; with `from`, each
+ * Why `to` is not let through as a fix, where that is not already said: a twin; a record that names
+ * `to` but was published more than 7 days before it (or gives no publish date); with `from`, each
  * advisory the advisories signal counts as fixed that no record names `to` as the fix for (and the
- * release its record does name); and the young release below `to` a record names as fixed, to check
- * and write instead of a later one (review 6, R6-2).
+ * release its record does name), at most three and the rest counted; and the young release below
+ * `to` a record names as fixed, to check and write instead of a later one (review 6, R6-2).
  */
 function notFixNote(item: CheckItem, ruling: HoldRuling, counted: readonly string[], now: Date): string {
   if (ruling.ruling === "let_through" || ruling.fix === "named" || ruling.fix === "file_added") return "";
@@ -649,9 +683,23 @@ function notFixNote(item: CheckItem, ruling: HoldRuling, counted: readonly strin
     return ` ${ruling.twin}, another release of ${item.package}, is the same version as ${item.to} in ${item.ecosystem}'s order, so neither is let through as the release an advisory record names as fixed.`;
   }
   const parts: string[] = [];
+  const dayWords = (d: number) => `${d} day${d === 1 ? "" : "s"}`;
+  if (ruling.fix === "stale") {
+    // Review 7, R7-2: a record names it, but long before it appeared (a fix the maintainer never published, or one uploaded again).
+    for (const { id, daysBefore } of ruling.namedStale.slice(0, 3)) {
+      parts.push(
+        daysBefore !== null
+          ? ` The record of ${id} names ${item.to} as fixed, but it was published ${dayWords(daysBefore)} before ${item.to} was: a release that appears long after its advisory is held like any other.`
+          : ` The record of ${id} names ${item.to} as fixed, but it gives no publish date, so it does not show that ${item.to} appeared when its advisory did: held like any other release.`,
+      );
+    }
+    if (ruling.namedStale.length > 3) parts.push(` ${ruling.namedStale.length - 3} more records name it so and are older than ${item.to} by more than ${NAMED_FIX_DAYS} days.`);
+  }
   const said = new Set<string>();
-  if (item.from && ruling.fix === "not_named") {
-    for (const id of counted.slice(0, 3)) {
+  if (item.from && (ruling.fix === "not_named" || ruling.fix === "stale")) {
+    // The records whose fix is `to` itself are said above (stale); each other one says the release it names.
+    const notes = counted.filter((id) => !(ruling.fixedForFrom[id] ?? []).includes(item.to));
+    for (const id of notes.slice(0, 3)) {
       const fixed = ruling.fixedForFrom[id] ?? [];
       for (const f of fixed) said.add(f);
       parts.push(
@@ -660,21 +708,31 @@ function notFixNote(item: CheckItem, ruling: HoldRuling, counted: readonly strin
           : ` ${id} affects ${item.from} and not ${item.to}, but its record names no fixed release for ${item.from}: ${item.to} is only outside the releases it lists, which is not a fix anyone declared, so it is not let through as one.`,
       );
     }
+    // At most three are said; the rest are counted (review 7: electron's answer named 3 of 52 and counted none).
+    if (notes.length > 3) parts.push(` ${notes.length - 3} more advisories that affect ${item.from} and not ${item.to} are listed in fixed_by_this_change; none names ${item.to} as its fixed release.`);
   }
   const below = ruling.namedFixBelow;
-  if (below && below.version !== item.to && ruling.fix === "not_named") {
-    const at = below.publishedAt ? Date.parse(below.publishedAt) : Number.NaN;
-    const days = Number.isFinite(at) ? Math.round((Math.max(0, now.getTime() - at) / DAY_MS) * 10) / 10 : null;
-    const age = days !== null ? `${days} day${days === 1 ? "" : "s"} old and itself inside the hold` : "itself inside the hold";
+  if (below && below.version !== item.to && (ruling.fix === "not_named" || ruling.fix === "stale")) {
+    const ago = (iso: string | null | undefined) => {
+      const at = iso ? Date.parse(iso) : Number.NaN;
+      return Number.isFinite(at) ? Math.round((Math.max(0, now.getTime() - at) / DAY_MS) * 10) / 10 : null;
+    };
+    // Review 7, W7-3: one given a file inside the hold is inside it for that file, not for its first.
+    const fileDays = ago(below.newestFileAt);
+    const days = ago(below.publishedAt);
+    const inside = fileDays !== null ? `itself inside the hold (a file was added to it ${dayWords(fileDays)} ago)` : days !== null ? `${dayWords(days)} old and itself inside the hold` : "itself inside the hold";
     const check = `check ${below.version} with dependency_check before writing it.`;
     parts.push(
       said.has(below.version)
-        ? ` ${below.version} is ${age}: ${check}`
-        : ` The release an advisory record names as fixed${item.from ? ` for ${item.from}` : ""} is ${below.version}, ${age}, and ${item.to} is above it: no release above the named fix is let through as one; ${check}`,
+        ? ` ${below.version} is ${inside}: ${check}`
+        : ` The release an advisory record names as fixed${item.from ? ` for ${item.from}` : ""} is ${below.version}, ${inside}, and ${item.to} is above it: no release above the named fix is let through as one; ${check}`,
     );
   }
   return parts.join("");
 }
+
+/** A record names a release as its fix only when published at most this many days before it (dependency-check-versions.ts NAMED_FIX_RECORD_DAYS). */
+const NAMED_FIX_DAYS = 7;
 
 export function publishTrustSignal(item: CheckItem, to: ReleaseRecord, base: ReturnType<typeof selectBaseline>): Signal {
   if (item.ecosystem === "PyPI" || item.ecosystem === "Go") {

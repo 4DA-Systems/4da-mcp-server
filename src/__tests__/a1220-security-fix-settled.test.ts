@@ -424,10 +424,20 @@ describe("releaseAgeSignal: each ruling of the hold, in its words", () => {
   const fixes: Signal = { id: "advisories", value: { affecting_to: [], fixed_by_this_change: ["GHSA-high-0000-0021"] }, evidence: "none", effect: "proceed" };
   const nothingFixed: Signal = { ...fixes, value: { affecting_to: [], fixed_by_this_change: [] } };
   /** The words every ruling carries: T named as the fix by GHSA-high's record. */
-  const words = { line: "3.x", established: true, fix: "named" as const, namedFix: ["GHSA-high-0000-0021"], twin: null, namedFixBelow: null, fixedForFrom: { "GHSA-high-0000-0021": ["3.1.0"] } };
+  const words = {
+    line: "3.x",
+    established: true,
+    fix: "named" as const,
+    namedFix: ["GHSA-high-0000-0021"],
+    namedStale: [] as Array<{ id: string; daysBefore: number | null }>,
+    twin: null,
+    namedFixBelow: null,
+    fixedForFrom: { "GHSA-high-0000-0021": ["3.1.0"] },
+    leftOut: { python: 0, prerelease: 0 },
+  };
   const notNamed = { fix: "not_named" as const, namedFix: [], fixedForFrom: {} };
   const standIn = (s: Partial<HoldRelease> = {}, over: Partial<typeof words> | typeof notNamed = {}): HoldRuling => ({ ...words, ...over, ruling: "wait", ground: "stand_in", preferred: true, standIn: { version: "3.0.9", onLine: true, belowT: true, settled: "yes", worse: "no", line: "3.x", ...s } });
-  const maybe: HoldRuling = { ...words, ruling: "wait", ground: "maybe", count: 3, noDate: 1, ageUnread: 0, range: 1, unfixed: 1, holdings: 2, holdsMore: 0, knownAffected: 0, withdrawn: 0, farBack: 0 };
+  const maybe: HoldRuling = { ...words, ruling: "wait", ground: "maybe", count: 3, noDate: 1, ageUnread: 0, fileAdded: 0, range: 1, unfixed: 1, holdings: 2, holdsMore: 0, knownAffected: 0, withdrawn: 0, farBack: 0 };
   const securityFix = (settled: number): HoldRuling => ({ ...words, ruling: "let_through", ground: "security_fix", settled });
   const waiver: HoldRuling = { ...words, ruling: "let_through", ground: "no_settled_safe_release", settled: 4 };
   const plain: HoldRuling = { ...words, ...notNamed, ruling: "wait", ground: "plain" };
@@ -455,7 +465,7 @@ describe("releaseAgeSignal: each ruling of the hold, in its words", () => {
     expect(s.effect).toBe("proceed");
     expect(s.value).toEqual({ days: 1, published_at: daysAgo(1), hold_waived: "no_settled_safe_release" });
     expect(s.evidence).toBe(
-      `${AGE}, under the 3-day hold, but the record of GHSA-high-0000-0021 names it as a fixed release, and every other release on its line (3.x) or below it that is past the hold (4 of them) ${DECLARES}, so no settled release can take its place; a vulnerable release is the worse risk, so the hold is not applied. Tell the user this version is 1 day old.`,
+      `${AGE}, under the 3-day hold, but the record of GHSA-high-0000-0021 names it as a fixed release, and every other release on its line (3.x) or below it that is past the hold (4 of them) ${DECLARES}, so no settled release on its line or below it can take its place; a vulnerable release is the worse risk, so the hold is not applied. Tell the user this version is 1 day old.`,
     );
   });
 
@@ -479,7 +489,7 @@ describe("releaseAgeSignal: each ruling of the hold, in its words", () => {
     expect(age(fixes, maybe).evidence).toBe(
       `${AGE}, under the 3-day hold, and the record of GHSA-high-0000-0021 names it as the fixed release for 3.0.0, but 3 other releases of fixture on its line (3.x) or below it, from 3.0.0 up, that are past the hold, or of an age not known, are not shown worse than 3.1.0, and none can be named in its place (no publish date was read for 1 of them; an advisory's range cannot decide 1 of them; an advisory affects 1 of them whose record does not declare 3.1.0 clear (3.1.0 is only outside the releases it lists, which is not a fix anyone declared); what 2 of them hold or require (or what 3.1.0 does) was not examined), so the hold stands.${CLEARS}`,
     );
-    const one: HoldRuling = { ...words, ...notNamed, ruling: "wait", ground: "maybe", count: 1, noDate: 0, ageUnread: 1, range: 0, unfixed: 0, holdings: 1, holdsMore: 0, knownAffected: 0, withdrawn: 0, farBack: 0 };
+    const one: HoldRuling = { ...words, ...notNamed, ruling: "wait", ground: "maybe", count: 1, noDate: 0, ageUnread: 1, fileAdded: 0, range: 0, unfixed: 0, holdings: 1, holdsMore: 0, knownAffected: 0, withdrawn: 0, farBack: 0 };
     expect(age(nothingFixed, one).evidence).toContain(
       `releases younger than 3 days are held so a compromised publish can be caught and pulled first. Another release of fixture on its line (3.x) or below it, from 3.0.0 up, that is of an age not known is not shown worse than 3.1.0, and none can be named in its place (the age of it was not judged on this host's clock; what it holds or requires (or what 3.1.0 does) was not examined), so the hold stands.`,
     );
@@ -578,6 +588,8 @@ describe("holdRulingOf: the ruling's input from the item", () => {
     lineEstablished: true,
     releases,
     namedFix: ["GHSA-x"],
+    namedStale: [],
+    leftOut: { python: 0, prerelease: 0 },
     twin: null,
     judgedPublishedAt: daysAgo(1),
     judgedNewestFileAt: null,
@@ -608,13 +620,25 @@ describe("holdRulingOf: the ruling's input from the item", () => {
     expect(holdRulingOf(item({ holdFacts: worse, from: undefined }), NOW).ground).toBe("no_settled_safe_release");
   });
 
-  it("a PyPI release whose first file is past the hold and gained a file inside it: never let through", () => {
+  it("a PyPI release that gained a file more than 10 minutes after its first: never let through, whatever the age of its first file", () => {
     const added = facts([rel("3.0.0", "yes", "yes")], { judgedPublishedAt: daysAgo(400), judgedNewestFileAt: daysAgo(0.5) });
     expect(holdRulingOf(item({ holdFacts: added }), NOW)).toMatchObject({ ground: "plain", fix: "file_added" });
     expect(holdRulingOf(item({ holdFacts: added, from: undefined }), NOW)).toMatchObject({ ground: "plain", fix: "file_added" });
-    // Its first file inside the hold too: a new release, judged as one.
+    // Its first file inside the hold too (review 7, R7-1d: v3 let this through, the added file with it).
     const fresh = facts([rel("3.0.0", "yes", "yes")], { judgedPublishedAt: daysAgo(1), judgedNewestFileAt: daysAgo(0.5) });
-    expect(holdRulingOf(item({ holdFacts: fresh }), NOW)).toMatchObject({ ground: "security_fix" });
+    expect(holdRulingOf(item({ holdFacts: fresh }), NOW)).toMatchObject({ ground: "plain", fix: "file_added" });
+    // No file added (the reader sets judgedNewestFileAt only past 10 minutes): the named fix.
+    expect(holdRulingOf(item({ holdFacts: facts([rel("3.0.0", "yes", "yes")]) }), NOW)).toMatchObject({ ground: "security_fix" });
+  });
+
+  it("a PyPI neighbour whose first file is past the hold and that was given a file inside it holds `to` back, never named and never counted settled (review 7, R7-1)", () => {
+    const given = (first: number) => ({ ...rel("3.0.5", "no", "no", true, daysAgo(first)), newestFileAt: daysAgo(0.4) });
+    const r = holdRulingOf(item({ holdFacts: facts([rel("3.0.0", "yes", "yes"), given(300)]) }), NOW);
+    expect(r).toMatchObject({ ground: "maybe", count: 1, fileAdded: 1 });
+    // Its first file inside the hold too: young, and it holds nothing back.
+    expect(holdRulingOf(item({ holdFacts: facts([rel("3.0.0", "yes", "yes"), given(2)]) }), NOW).ground).toBe("security_fix");
+    // Not a settled neighbour for L4 either: alone, with no `from`, the named fix waits.
+    expect(holdRulingOf(item({ holdFacts: facts([{ ...given(300), worse: "yes" }]), from: undefined }), NOW).ground).toBe("plain");
   });
 
   it("the distance limits: a neighbour more than a major back or 18 months old is never named; the installed release is", () => {
@@ -670,9 +694,10 @@ describe("holdFactsOf: the pool, the line, the neighbourhood, and each release r
   const index = indexOf(versions);
   const young = (v: string) => v === "2.0.4";
   /** One advisory over [introduced, fixed); `unreadable` adds a range no reader can place (every release undecided); `presumed`: a fix with no introduced. */
-  const adv = (id: string, introduced: string, fixed: string | null, opts: { unreadable?: boolean; presumed?: boolean } = {}) =>
+  const adv = (id: string, introduced: string, fixed: string | null, opts: { unreadable?: boolean; presumed?: boolean; published?: string | null } = {}) =>
     ({
       id,
+      ...(opts.published === null ? {} : { published: opts.published ?? daysAgo(2) }),
       spans: [
         ...(opts.unreadable ? [{ introduced: "0", fixed: null, lastAffected: "9.9-NA", unread: "nothing" }] : []),
         ...(opts.unreadable && introduced === "" ? [] : [{ introduced, fixed, lastAffected: null, ...(opts.presumed ? { presumed: true } : {}) }]),

@@ -7,7 +7,7 @@
 import { andList } from "../live/held-dependencies.js";
 import type { Verdict } from "./dependency-check-signals.js";
 import { compareIn, type RangeCheck } from "./dependency-check-versions.js";
-import { holdRuling, standInPlace, type HoldRuling } from "./dependency-check-hold.js";
+import { holdRuling, standInPlace, type HoldRelease, type HoldRuling } from "./dependency-check-hold.js";
 import { beyondOfferDistance } from "./dependency-check-held.js";
 import type { ListGap, Resolved } from "./dependency-check-items.js";
 
@@ -165,24 +165,36 @@ export function settledRelease(item: Resolved, rc: RangeCheck): string | null {
  *
  * What only `now` decides is read here: a neighbour too far back to be named in `to`'s place (the
  * alternative's distance limits, dependency-check-held.ts beyondOfferDistance; the installed release
- * is never too far back to keep), and a PyPI `to` whose first file is past the hold while a file was
- * added to it inside the hold (no new release: never the named fix).
+ * is never too far back to keep), and a PyPI neighbour whose first file is past the hold while a file
+ * added to it is inside the hold (of an age not known: it holds `to` back and is never named; review
+ * 7, R7-1: read as inside the hold, it no longer held `to` back, so a token holder's added file
+ * emptied the neighbourhood).
+ *
+ * A PyPI `to` that gained a file more than 10 minutes after its first is never the named fix, whatever
+ * the age of its first file (review 7, R7-1d: a wheel added to the maintainer's day-old fix rode its
+ * let-through); it waits until that file is 3 days old.
  */
 export function holdRulingOf(item: Resolved, now: Date): HoldRuling {
   const facts = item.holdFacts;
   const rc = item.rangeCheck;
   const built = Boolean(facts) && facts!.judged === item.to;
-  const firstAt = facts?.judgedPublishedAt ? Date.parse(facts.judgedPublishedAt) : Number.NaN;
-  const fileAdded = built && facts!.judgedNewestFileAt !== null && Number.isFinite(firstAt) && now.getTime() - firstAt >= HOLD_DAYS * DAY_MS;
+  const fileAdded = built && facts!.judgedNewestFileAt !== null;
+  const firstPast = (r: HoldRelease) => {
+    const first = r.publishedAt ? Date.parse(r.publishedAt) : Number.NaN;
+    return Number.isFinite(first) && now.getTime() - first >= HOLD_DAYS * DAY_MS;
+  };
   return holdRuling({
-    releases: (facts?.releases ?? []).map((r) =>
-      r.version !== item.from && beyondOfferDistance(item.ecosystem, item.to, r.version, r.publishedAt ?? null, now) ? { ...r, farBack: true } : r,
-    ),
+    releases: (facts?.releases ?? []).map((r) => {
+      const dated = r.settled === "no" && r.newestFileAt !== undefined && firstPast(r) ? { ...r, settled: "unknown" as const, settledUnknown: "file_added" as const } : r;
+      return dated.version !== item.from && beyondOfferDistance(item.ecosystem, item.to, dated.version, dated.publishedAt ?? null, now) ? { ...dated, farBack: true } : dated;
+    }),
     lineEstablished: facts?.lineEstablished ?? false,
     line: facts?.line ?? null,
     from: Boolean(item.from),
     aboveFrom: Boolean(item.from) && compareIn(item.ecosystem, item.to, item.from!) > 0,
     namedFix: built ? facts!.namedFix : [],
+    namedStale: built ? facts!.namedStale : [],
+    leftOut: built ? facts!.leftOut : { python: 0, prerelease: 0 },
     twin: built ? facts!.twin : null,
     fileAdded,
     listIncomplete: Boolean(item.listGap || item.batchUnread),

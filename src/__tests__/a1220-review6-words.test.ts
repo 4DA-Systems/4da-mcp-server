@@ -26,7 +26,7 @@ import { LiveIntelligence } from "../live/index.js";
 import { executeDependencyCheck } from "../tools/dependency-check.js";
 import type { FourDADatabase } from "../db.js";
 import type { OsvVulnerability } from "../live/types.js";
-import { emptyNet, npmDoc, onlineForTests, stubNet, type Net } from "./helpers/a1119-check-net.js";
+import { emptyNet, npmDoc, onlineForTests, RECORD_PUBLISHED, stubNet, type Net } from "./helpers/a1119-check-net.js";
 
 const noDb = null as unknown as FourDADatabase;
 const NOW = new Date("2026-12-01T12:00:00Z");
@@ -49,7 +49,7 @@ const check = async (item: Record<string, unknown>) =>
 const ageOf = (r: Result) => (r.signals as Array<{ id: string; effect: string; evidence: string; value: Record<string, unknown> }>).find((s) => s.id === "release_age")!;
 
 const record = (eco: string, name: string, id: string, events: Array<Record<string, string>>): OsvVulnerability =>
-  ({ id, aliases: [], summary: `${name} advisory`, database_specific: { severity: "HIGH" }, affected: [{ package: { name, ecosystem: eco }, ranges: [{ type: "SEMVER", events }] }] }) as unknown as OsvVulnerability;
+  ({ id, aliases: [], published: RECORD_PUBLISHED, summary: `${name} advisory`, database_specific: { severity: "HIGH" }, affected: [{ package: { name, ecosystem: eco }, ranges: [{ type: "SEMVER", events }] }] }) as unknown as OsvVulnerability;
 
 describe("W1: a record with one introduced/fixed pair per long-term line (tokio RUSTSEC-2025-0023's shape)", () => {
   beforeEach(() => {

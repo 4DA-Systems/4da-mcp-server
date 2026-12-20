@@ -18,6 +18,7 @@ import { parseSemverPrecedence } from "./semver-precedence.js";
 import { isDeclaredNotice, isMaintenanceRecord } from "./maintenance.js";
 import { isMalwareRecord } from "./malware.js";
 import { pushAll } from "../array-utils.js";
+import { thirdPartyTimestamp } from "../untrusted-text.js";
 
 /**
  * One affected span: [introduced, fixed), or [introduced, lastAffected]
@@ -65,6 +66,13 @@ export interface AdvisoryRanges {
   malware?: boolean;
   /** The record's `aliases`: the same issue's ids elsewhere (GHSA, PYSEC, CVE). Absent on entries cached by earlier versions. */
   aliases?: string[];
+  /**
+   * When the record was published (OSV's `published`, kept only when it reads as a date). The
+   * release-age hold lets a young release through as the fix a record names only when the record was
+   * published at most 7 days before it (dependency-check-hold.ts L1, review 7): a record with none
+   * names nothing. Absent on entries cached by earlier versions.
+   */
+  published?: string;
 }
 
 type RangeEvent = { kind: "introduced" | "fixed" | "last_affected"; value: string };
@@ -238,6 +246,7 @@ export function advisoryRanges(vuln: OsvVulnerability, packageName: string, ecos
     ...(isDeclaredNotice(vuln, packageName, ecosystem) ? { declaredNotice: true } : {}),
     ...(malware ? { malware: true } : {}),
     ...(vuln.aliases && vuln.aliases.length > 0 ? { aliases: [...vuln.aliases] } : {}),
+    ...(thirdPartyTimestamp(vuln.published) ? { published: thirdPartyTimestamp(vuln.published) } : {}),
   };
 }
 
@@ -417,7 +426,8 @@ export function releaseKey(version: string): string | null {
   const hit = RELEASE_KEYS.get(version);
   if (hit !== undefined) return hit;
   const key = releaseKeyOf(version);
-  if (RELEASE_KEYS.size >= 20_000) RELEASE_KEYS.delete(RELEASE_KEYS.keys().next().value!);
+  // Emptied when full (semver-precedence.ts MEMO says why).
+  if (RELEASE_KEYS.size >= 20_000) RELEASE_KEYS.clear();
   RELEASE_KEYS.set(version, key);
   return key;
 }

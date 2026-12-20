@@ -18,7 +18,7 @@ import { LiveIntelligence } from "../live/index.js";
 import { executeDependencyCheck } from "../tools/dependency-check.js";
 import type { FourDADatabase } from "../db.js";
 import type { OsvVulnerability } from "../live/types.js";
-import { advisory, cmpVersions, emptyNet, npmDoc, onlineForTests, stubNet, type Net } from "./helpers/a1119-check-net.js";
+import { advisory, cmpVersions, emptyNet, npmDoc, onlineForTests, RECORD_PUBLISHED, stubNet, type Net } from "./helpers/a1119-check-net.js";
 
 const noDb = null as unknown as FourDADatabase;
 const NOW = new Date("2026-12-01T12:00:00Z");
@@ -82,6 +82,7 @@ function install(eco: Eco, history: History, records: Array<{ id: string; events
         aliases: [],
         summary: `${c.pkg} advisory`,
         database_specific: { severity: "HIGH" },
+        published: RECORD_PUBLISHED,
         affected: [{ package: { name: c.pkg, ecosystem: eco }, ranges: r.events.map((events) => ({ type: eco === "PyPI" || eco === "Go" ? "ECOSYSTEM" : "SEMVER", events })) }],
       }) as unknown as OsvVulnerability,
   );
@@ -211,7 +212,7 @@ describe("L1: a PyPI file added to an old release", () => {
     }
   });
 
-  it("files uploaded moments apart, as nearly every release's are: the words name one age, and the hold clears by the later file", async () => {
+  it("files uploaded moments apart, as nearly every release's are: one upload, one age, and the hold clears by the first file", async () => {
     const first = daysAgo(1.5);
     const wheel = new Date(Date.parse(first) + 40_000).toISOString();
     net.pypi.fixpy = {
@@ -224,8 +225,11 @@ describe("L1: a PyPI file added to an old release", () => {
     expect(age.effect).toBe("wait");
     expect(age.evidence).toContain(`1.0.1 was published 1.5 days ago (${first}); releases younger than 3 days are held`);
     expect(age.evidence).not.toContain("a file was added to it");
-    // The times are both in the value, and the hold clears three days after the later one.
-    expect(age.value).toMatchObject({ days: 1.5, published_at: first, newest_file_at: wheel, newest_file_days: 1.5, hold_clears_at: new Date(Date.parse(wheel) + 3 * 86_400_000).toISOString() });
+    // A file uploaded within 10 minutes of the first is the same upload (v3.1, review 7): nothing is
+    // said of it, the value carries no second time, and the hold clears three days after the first.
+    // (v3 kept the later file's time, and the hold cleared 40 seconds later.)
+    expect(age.value).toMatchObject({ days: 1.5, published_at: first, hold_clears_at: new Date(Date.parse(first) + 3 * 86_400_000).toISOString() });
+    expect(age.value).not.toHaveProperty("newest_file_at");
   });
 
   it("a file added hours later, inside the hold with the release: both ages are said", async () => {

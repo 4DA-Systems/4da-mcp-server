@@ -26,7 +26,7 @@ import { advisoryRanges, recordDeclaresClear } from "../live/osv-ranges.js";
 import type { OsvVulnerability } from "../live/types.js";
 import type { PackageReleaseIndex } from "../live/release-metadata.js";
 import type { FourDADatabase } from "../db.js";
-import { advisory, emptyNet, npmDoc, onlineForTests, stubNet, type Net } from "./helpers/a1119-check-net.js";
+import { advisory, emptyNet, npmDoc, onlineForTests, RECORD_PUBLISHED, stubNet, type Net } from "./helpers/a1119-check-net.js";
 
 const noDb = null as unknown as FourDADatabase;
 const NOW = new Date("2026-12-01T12:00:00Z");
@@ -54,6 +54,7 @@ const npmRecord = (id: string, ranges: Array<Array<Record<string, string>>>, ver
   ({
     id,
     aliases: [],
+    published: RECORD_PUBLISHED,
     summary: `fixpkg advisory ${id}`,
     database_specific: { severity: "HIGH" },
     affected: [{ package: { name: "fixpkg", ecosystem: "npm" }, ...(ranges.length > 0 ? { ranges: ranges.map((events) => ({ type: "SEMVER", events })) } : {}), ...(versions ? { versions } : {}) }],
@@ -128,6 +129,7 @@ describe("H3, H5: the fix the record names lets the young release through, as be
       {
         id: "PYSEC-2026-8005",
         aliases: [],
+        published: RECORD_PUBLISHED,
         summary: "fixpy advisory",
         database_specific: { severity: "HIGH" },
         affected: [

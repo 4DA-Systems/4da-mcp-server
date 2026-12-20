@@ -90,6 +90,10 @@ function route(url: string, init?: RequestInit): Response {
     return json({
       vulns: [...byId.values()].map((v) => ({
         id: v.id,
+        // Every OSV record carries the time it was published; here the fixtures' clock, after every
+        // release they list, so a record names its fix (hold v3.1: one published more than 7 days
+        // before the release names nothing).
+        published: NOW.toISOString(),
         summary: v.summary,
         database_specific: { severity: v.severity },
         affected: [{ package: { name: pkg.name, ecosystem: pkg.ecosystem }, versions: v.versions, ...(v.fixed ? { ranges: [{ type: "SEMVER", events: [{ introduced: "0" }, { fixed: v.fixed }] }] } : {}) }],

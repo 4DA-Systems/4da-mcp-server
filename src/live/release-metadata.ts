@@ -31,11 +31,13 @@ export interface ReleaseRecord {
   /** ISO publish time, or null when the registry does not say. PyPI: the release's first file. */
   publishedAt: string | null;
   /**
-   * PyPI: the upload time of the release's newest file, when it is later than its first
-   * (`publishedAt`). A publish token can add a file (a wheel for a platform or Python the release
-   * did not have, which pip prefers over the sdist) to a release published long ago, and that file
-   * is installed like a new release: the release-age hold dates the release by it (heldSince;
-   * review 6, R6-5). Absent elsewhere, and when every file was uploaded at once.
+   * PyPI: the upload time of the release's newest file, when it was uploaded more than 10 minutes
+   * after its first (`publishedAt`; pypi-releases.ts FILE_ADDED_AFTER_MS: an sdist and its wheels,
+   * minutes apart, are one upload). A publish token can add a file (a wheel for a platform or Python
+   * the release did not have, which pip prefers over the sdist) to any release, and that file is
+   * installed like a new release: the release-age hold dates the release by it (heldSince; review 6,
+   * R6-5), never lets it through as a fix (review 7, R7-1d), and while it is inside the hold the
+   * release still holds a young one back without standing in for it (R7-1). Absent elsewhere.
    */
   newestFileAt?: string;
   /**
@@ -67,6 +69,8 @@ export interface ReleaseRecord {
   requiresPython?: string | null;
   /** PyPI: the release declares a Python requirement that does not read as a specifier. */
   requiresPythonUnreadable?: true;
+  /** PyPI: its files declare different readable requirements; it supports a Python any of them admits (project-python.ts). */
+  requiresPythonAny?: string[];
 }
 
 /** The registries dependency_check reads. */

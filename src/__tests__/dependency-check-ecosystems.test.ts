@@ -4,7 +4,10 @@
  * ecosystem — offline, against responses recorded from the live registries
  * and OSV.dev on 2026-10-11 (fixtures/dependency-check/recorded/), plus small
  * synthetic modules for cases no stable real package shows (a retraction, a
- * yank, `+incompatible`).
+ * yank, `+incompatible`). The recorded advisory lists were kept without each
+ * record's `published`; it was read back from OSV.dev on 2026-12-21 (a record's
+ * publish time does not change) for the release-age hold, which names a fix only
+ * from a record published at most 7 days before it (v3.1).
  *
  * The OSV oracle tests are the point: for every recorded release, the
  * constraint check's "safe" set (computed locally from each advisory's
@@ -387,7 +390,7 @@ describe("Go", () => {
     const fix = signal(out.results[2], "release_age");
     expect(fix.value).toMatchObject({ hold_waived: "no_settled_safe_release" });
     expect(fix.evidence).toMatch(
-      /names it as a fixed release, and every other release on its line \(v0\) or below it that is past the hold \(\d+ of them\) is affected by an advisory of golang\.org\/x\/net whose record declares v0\.60\.0 clear \(v0\.60\.0 lies past a fixed release it names\), so no settled release can take its place/,
+      /names it as a fixed release, and every other release on its line \(v0\) or below it that is past the hold \(\d+ of them\) is affected by an advisory of golang\.org\/x\/net whose record declares v0\.60\.0 clear \(v0\.60\.0 lies past a fixed release it names\), so no settled release on its line or below it can take its place/,
     );
     expect(fix.evidence).toMatch(/Tell the user this version is \d/);
     for (const r of out.results.slice(0, 2)) {

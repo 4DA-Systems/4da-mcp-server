@@ -82,6 +82,8 @@ const CACHE_VERSION = 17;
 /** How long a crate's yanked releases are kept for the scan's yank check (a1201, N1). */
 const YANKS_TTL = 6 * 3600;
 const crateYanksKey = (name: string) => `fixpath:v${CACHE_VERSION}:crate-yanks:${name}`;
+// A package's advisory list is keyed `v<CACHE_VERSION>-2`: "-2", each advisory keeps its record's `published` time
+// (osv-ranges.ts AdvisoryRanges.published), which the release-age hold reads; a list cached without it is not read.
 /** How long "the registry does not serve this version" is believed: it may be published later. */
 const ABSENT_TTL = 3600;
 
@@ -305,7 +307,7 @@ export class FixPathSources {
 
   /** Local state only, no lookup: the list is asked for again by the next `packageAdvisories` for it. */
   readonly refreshAdvisoriesOnNextRead = (ecosystem: OsvEcosystem, name: string): void => {
-    this.refreshDue.add(`fixpath:v${CACHE_VERSION}:osv-package:${ecosystem}:${name}`);
+    this.refreshDue.add(`fixpath:v${CACHE_VERSION}-2:osv-package:${ecosystem}:${name}`);
   };
 
   /**
@@ -315,14 +317,14 @@ export class FixPathSources {
    * An arrow member, as every lookup here is (the private-guard test holds prototype lookups).
    */
   readonly advisoryFetchedAt = (releases: ReadonlyArray<{ ecosystem: OsvEcosystem; name: string; version: string }>): Array<{ answer: string | null; list: string | null }> => {
-    const listKey = (r: { ecosystem: OsvEcosystem; name: string }) => `fixpath:v${CACHE_VERSION}:osv-package:${r.ecosystem}:${r.name}`;
+    const listKey = (r: { ecosystem: OsvEcosystem; name: string }) => `fixpath:v${CACHE_VERSION}-2:osv-package:${r.ecosystem}:${r.name}`;
     const rows = this.cache.getStaleMany<unknown>([...new Set(releases.flatMap((r) => [osvCacheKey(r), listKey(r)]))]);
     return releases.map((r) => ({ answer: rows.get(osvCacheKey(r))?.fetchedAt ?? null, list: rows.get(listKey(r))?.fetchedAt ?? null }));
   };
 
   /** Every non-withdrawn OSV advisory for a package, as ranges; null when OSV could not be read. */
   async packageAdvisories(ecosystem: OsvEcosystem, name: string): Promise<AdvisoryRanges[] | null> {
-    const key = `fixpath:v${CACHE_VERSION}:osv-package:${ecosystem}:${name}`;
+    const key = `fixpath:v${CACHE_VERSION}-2:osv-package:${ecosystem}:${name}`;
     const due = this.refreshDue.delete(key);
     const hit = this.cached<AdvisoryRanges[]>(key);
     if (hit && !due) return hit;

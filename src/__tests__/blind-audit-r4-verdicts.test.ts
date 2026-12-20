@@ -126,8 +126,10 @@ afterEach(() => {
 type Result = Record<string, any>;
 const check = async (items: unknown[]) =>
   (await executeDependencyCheck(null, { items } as never, new LiveIntelligence(new Database(":memory:")), { now: NOW })) as unknown as { results: Result[] };
+// Published at the test's clock, as an OSV record always carries a date (hold v3.1: a record names a
+// release as its fix only when published at most 7 days before it).
 const npmRecord = (id: string, name: string, events: Array<Record<string, string>>, severity = "HIGH"): OsvVulnerability =>
-  ({ id, aliases: [], summary: `${name} advisory`, database_specific: { severity }, affected: [{ package: { name, ecosystem: "npm" }, ranges: [{ type: "SEMVER", events }] }] }) as unknown as OsvVulnerability;
+  ({ id, aliases: [], published: NOW.toISOString(), summary: `${name} advisory`, database_specific: { severity }, affected: [{ package: { name, ecosystem: "npm" }, ranges: [{ type: "SEMVER", events }] }] }) as unknown as OsvVulnerability;
 
 // ---------------------------------------------------------------------------------------------
 // 1. An advisory list that leaves out what the batch query named names no safe release
