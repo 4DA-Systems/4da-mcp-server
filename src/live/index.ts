@@ -66,6 +66,13 @@ import type {
   LiveIntelligenceStatus,
 } from "./types.js";
 import { isOfflineMode } from "../env-flags.js";
+import { errorKind, initFailureReason, type InitStep } from "./init-failure.js";
+
+/**
+ * How a project is listed again when a failed init is retried (LiveIntelligence.retryInit): its resolution groups
+ * and the walk's report, read afresh (the server walks the tree again; a caller with no walk gives the same groups).
+ */
+export type ProjectWalk = () => { groups: ResolutionGroup[]; discovery: TreeDiscovery | null };
 
 export type {
   VulnerabilityScanResult,
@@ -108,6 +115,11 @@ const MATCHES_KEPT_CHARS = 8_000_000;
  * past it the scan is taken again.
  */
 export const MAX_STORED_SCAN_AGE_MS = 60 * 60 * 1000;
+
+/** The project root of a walk started in `started`: the workspace root it read, the project above it, or the folder itself. */
+function projectRootOf(started: string, discovery: TreeDiscovery | null): string {
+  return discovery?.workspace?.root ?? discovery?.projectAbove?.root ?? started;
+}
 
 export class LiveIntelligence {
   private db: SqliteDatabase | null;
@@ -185,6 +197,18 @@ export class LiveIntelligence {
   /** privateShortIndex of this project, reset with privateSet. */
   private privateShorts: ReturnType<typeof privateShortIndex> | null = null;
   private initialized = false;
+  /**
+   * The layer's state (init-failure.ts): not yet read (`initialized` false, no failure), read (`initialized`),
+   * or FAILED (this is set): reading the project threw. While FAILED every name of every ecosystem is withheld
+   * with this reason and the dependency set is empty; nothing but an init that finishes clears it (review 9, F1).
+   */
+  private failure: { reason: string; at: number } | null = null;
+  /** The step reading the project is at now, named when it throws (failClosed). */
+  private initStep: InitStep = "walking the project tree";
+  /** What retryInit reads while FAILED: the folder the init started in and how its groups are listed again. */
+  private rereadWith: { started: string; walk: ProjectWalk } | null = null;
+  /** A retry running now: a call that arrives meanwhile awaits it and never starts another. */
+  private retrying: Promise<boolean> | null = null;
   /**
    * Bumped by every resolution that starts: an init run in steps (initFromProjectTreeYielding)
    * stops at its next pause once another one has started, so it never writes over a newer set.
@@ -270,7 +294,9 @@ export class LiveIntelligence {
     devDeps: string[],
     language: string,
   ): void {
-    this.applyGroups([{ dir: projectPath, language, deps, devDeps, targets: {} }], projectPath);
+    const groups = [{ dir: projectPath, language, deps, devDeps, targets: {} }];
+    this.rereadWith = { started: projectPath, walk: () => ({ groups, discovery: null }) };
+    this.applyGroups(groups, projectPath);
   }
 
   /**
@@ -290,6 +316,7 @@ export class LiveIntelligence {
       devDeps,
       targets: depTargets,
     }));
+    this.rereadWith = { started: projectPath, walk: () => ({ groups, discovery: null }) };
     this.applyGroups(groups, projectPath);
   }
 
@@ -298,30 +325,137 @@ export class LiveIntelligence {
    * project-tree.ts): each group resolves from its own directory and keeps
    * its manifest's platform targets; `root` is the reported project root.
    */
-  initFromProjectTree(started: string, groups: ResolutionGroup[], discovery: TreeDiscovery | null = null): void {
+  initFromProjectTree(started: string, groups: ResolutionGroup[], discovery: TreeDiscovery | null = null, walk?: ProjectWalk): void {
+    this.rereadWith = { started, walk: walk ?? (() => ({ groups, discovery })) };
+    this.initStep = "walking the project tree";
     try {
       this.initFromProjectTreeOf(started, groups, discovery);
     } catch (error) {
-      this.failClosed(started, error);
+      // Also when applyGroups failed closed itself (failClosed sets the rules once and words the same step).
+      this.failClosed(projectRootOf(started, discovery), groups, discovery?.registryConfigDirs ?? [], error);
       throw error;
     }
   }
 
   /**
-   * After an init that threw: rules that withhold every name of every ecosystem for this project, until a
-   * later read succeeds. The rules of the server's start (read from no project folder) were left in place,
-   * and the next dependency_check sent a private name (review 8, B7): no path may end in "no rules".
+   * Enter FAILED (init-failure.ts): reading the project threw. Nothing it read is kept: the dependency set and
+   * every index built from it are emptied, and the stored scan and the warmup dropped, so no answer stands on a
+   * half-built set. Every name of every ecosystem is withheld with the reason (privateReason, ecosystemPrivate),
+   * whatever the rules say. The rules are failed rules (every ecosystem private, whatever folders they name), and
+   * nothing reads them again while FAILED (refreshPrivateRules returns at once): only an init that finishes replaces
+   * them, with a whole read. Review 8, B7 left rules for the start folder only; the next call's refresh read those
+   * again, succeeded, and sent a private name from then on (review 9, F1).
    */
-  private failClosed(started: string, error: unknown): void {
-    this.privateRules = PrivatePackageRules.failed([started], process.env, [], error);
+  private failClosed(root: string | null, groups: ReadonlyArray<{ dir: string }>, memberDirs: string[], error: unknown): void {
+    const dirs = [...new Set([...(root ? [root] : []), ...(this.projectRoot ? [this.projectRoot] : []), ...groups.map((g) => g.dir), ...this.groupResults.map((r) => r.group.dir)])];
+    this.privateRules = PrivatePackageRules.failed(dirs, process.env, memberDirs, error);
+    this.failure = { reason: initFailureReason(this.initStep, errorKind(error)), at: Date.now() };
+    this.initialized = false;
+    if (root) this.projectRoot = root;
+    this.groupResults = [];
+    this.resolvedDeps = [];
+    this.auditDeps = [];
+    this.privateDeps = [];
+    this.privateAudit = [];
+    this.npmLockPrivate = new Map();
+    this.manifestPrivate = new Map();
+    this.localPackages = new Map();
+    this.ownPackages = new Set();
+    this.wideNames = new Map();
+    this.registryWide = new Map();
+    this.groupWide = new Map();
+    this.groupUnread = new Map();
+    this.unreadReasons = new Map();
+    this.indexNotReadReasons = new Set();
+    this.lockPrivateIndexes = new WeakMap();
     this.publicNames = null;
     this.privateSet = null;
+    this.privateShorts = null;
+    this.resolvedAt = null;
+    this.generation++;
+    this.lastVulnScan = null;
+    this.warmup = null;
+    this.warmupFailedAt = null;
+  }
+
+  /** Why every name is withheld because reading the project failed (the layer is FAILED), or null: read, or not yet read. */
+  initFailure(): string | null {
+    return this.failure?.reason ?? null;
+  }
+
+  /**
+   * While FAILED: read the whole project again (the walk, the rules, every group, the dependency set), in steps
+   * so pings are answered meanwhile. A call that arrives while a retry runs awaits that one: never two at once.
+   * True when the project was read (the layer left FAILED).
+   */
+  retryInit(): Promise<boolean> {
+    const again = this.rereadWith;
+    if (!this.failure || !again) return Promise.resolve(false);
+    this.retrying ??= this.retryOnce(again).finally(() => {
+      this.retrying = null;
+    });
+    return this.retrying;
+  }
+
+  private retryOnce({ started, walk }: { started: string; walk: ProjectWalk }): Promise<boolean> {
+    return this.readProjectYielding(started, walk);
+  }
+
+  /** The walk, run as the first step of reading the project; null (FAILED) when it throws. */
+  private listProject(started: string, walk: ProjectWalk): ReturnType<ProjectWalk> | null {
+    this.rereadWith = { started, walk };
+    this.initStep = "walking the project tree";
+    try {
+      return walk();
+    } catch (error) {
+      this.failClosed(this.projectRoot ?? started, [], [], error);
+      return null;
+    }
+  }
+
+  /**
+   * The server's init (main.ts): `walk` lists the project (the tree walk), then its groups are read. Never throws:
+   * a throw in either step leaves the layer FAILED, and each later call reads it again with the same walk
+   * (retryInit). True when the project was read.
+   */
+  readProject(started: string, walk: ProjectWalk): boolean {
+    const listed = this.listProject(started, walk);
+    if (!listed) return false;
+    try {
+      this.initFromProjectTree(started, listed.groups, listed.discovery, walk);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** readProject in steps (initFromProjectTreeYielding). False when FAILED, or when a synchronous init took over meanwhile. */
+  async readProjectYielding(started: string, walk: ProjectWalk): Promise<boolean> {
+    const listed = this.listProject(started, walk);
+    if (!listed) return false;
+    try {
+      return (await this.initFromProjectTreeYielding(started, listed.groups, listed.discovery, walk)) && !this.failure;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * The top of every tool call (main.ts), before the tool runs. FAILED: the project is read again (retryInit),
+   * at most once per call: not when the layer failed after `calledAt` (this call's own init just tried), and
+   * joining a retry already running. Otherwise the private rules are read again when a file they came from
+   * changed (refreshPrivateRules: stat calls only). Settles when that is done; never rejects.
+   */
+  beginCall(calledAt: number): Promise<void> {
+    if (this.failure) return this.failure.at >= calledAt ? Promise.resolve() : this.retryInit().then(() => undefined);
+    this.refreshPrivateRules();
+    return Promise.resolve();
   }
 
   private initFromProjectTreeOf(started: string, groups: ResolutionGroup[], discovery: TreeDiscovery | null): void {
     // Started in a workspace member, the walk read the workspace root: that is the project root; started
     // below a project's own folder, that project.
-    const root = discovery?.workspace?.root ?? discovery?.projectAbove?.root ?? started;
+    const root = projectRootOf(started, discovery);
     // A pyproject.toml in a subfolder with no lockfile is a group too (unlockedPythonGroups): its
     // index rules apply to its names and its dependencies are listed, never sent (pre-publish round 10, W4).
     const unlocked = unlockedPythonGroups(root, discovery?.unlockedManifests ?? [], groups);
@@ -335,10 +469,12 @@ export class LiveIntelligence {
    * 150,000-entry lockfile is read (it waited 2.3 s; pre-publish round 10, W11). False, with the
    * set left to the resolution that superseded it, when a synchronous init ran meanwhile.
    */
-  async initFromProjectTreeYielding(started: string, groups: ResolutionGroup[], discovery: TreeDiscovery | null = null): Promise<boolean> {
+  async initFromProjectTreeYielding(started: string, groups: ResolutionGroup[], discovery: TreeDiscovery | null = null, walk?: ProjectWalk): Promise<boolean> {
+    this.rereadWith = { started, walk: walk ?? (() => ({ groups, discovery })) };
+    this.initStep = "walking the project tree";
     let run = this.initRun;
+    const root = projectRootOf(started, discovery);
     try {
-      const root = discovery?.workspace?.root ?? discovery?.projectAbove?.root ?? started;
       const unlocked = unlockedPythonGroups(root, discovery?.unlockedManifests ?? [], groups);
       run = ++this.initRun;
       const steps = this.applyGroupsSteps(unlocked.length > 0 ? [...groups, ...unlocked] : groups, root, discovery?.registryConfigDirs ?? []);
@@ -346,8 +482,8 @@ export class LiveIntelligence {
       if (done) this.discovery = discovery;
       return done;
     } catch (error) {
-      // As initFromProjectTree: unless a newer resolution took over, the rules withhold everything.
-      if (this.initRun === run) this.failClosed(started, error);
+      // As initFromProjectTree: unless a newer resolution took over, FAILED (every name withheld).
+      if (this.initRun === run) this.failClosed(root, groups, discovery?.registryConfigDirs ?? [], error);
       throw error;
     }
   }
@@ -426,15 +562,20 @@ export class LiveIntelligence {
   ): void {
     // Each resolver stamps `sourceDirs: [dir]` at the point of resolution, so
     // the dedupe can union provenance instead of discarding it.
-    this.applyGroups(
-      groups.map((g) => ({ ...g, targets: {} })),
-      commonPathRoot(groups.map((g) => g.dir)),
-    );
+    const listed = groups.map((g) => ({ ...g, targets: {} }));
+    const root = commonPathRoot(groups.map((g) => g.dir));
+    this.rereadWith = root ? { started: root, walk: () => ({ groups: listed, discovery: null }) } : null;
+    this.applyGroups(listed, root);
   }
 
   private applyGroups(groups: ResolutionGroup[], projectRoot: string | null, memberConfigDirs: string[] = []): void {
     this.initRun++;
-    runSteps(this.applyGroupsSteps(groups, projectRoot, memberConfigDirs));
+    try {
+      runSteps(this.applyGroupsSteps(groups, projectRoot, memberConfigDirs));
+    } catch (error) {
+      this.failClosed(projectRoot, groups, memberConfigDirs, error);
+      throw error;
+    }
   }
 
   /** applyGroups as steps (runSteps / runStepsYielding, pre-publish round 10, W11); true when done. */
@@ -442,10 +583,13 @@ export class LiveIntelligence {
     // The rules never throw (PrivatePackageRules.read): a reader that fails makes its ecosystems private (review 8, B7).
     this.privateRules = PrivatePackageRules.read([...new Set([...(projectRoot ? [projectRoot] : []), ...groups.map((g) => g.dir)])], process.env, memberConfigDirs);
     const results: GroupResolution[] = [];
+    const onStep = (step: InitStep) => {
+      this.initStep = step;
+    };
     // Each group knows the folder this server reads: a requirements include there is read for its
     // index options (resolvePython), and a re-resolution of the group keeps it (withDeclaredNames).
     for (const group of projectRoot ? groups.map((g) => ({ ...g, scanRoot: projectRoot })) : groups) {
-      results.push(yield* resolveGroupSteps(group));
+      results.push(yield* resolveGroupSteps(group, onStep));
       yield;
     }
     this.groupResults = results;
@@ -453,6 +597,8 @@ export class LiveIntelligence {
     this.projectRoot = projectRoot;
     yield* this.rebuildDependencySetSteps();
     this.initialized = true;
+    // Read: out of FAILED (only an init that finishes gets here).
+    this.failure = null;
     return true;
   }
 
@@ -466,6 +612,7 @@ export class LiveIntelligence {
 
   /** rebuildDependencySet as steps, pausing between its passes (pre-publish round 10, W11). */
   private *rebuildDependencySetSteps(): Steps<void> {
+    this.initStep = "classifying private names";
     this.lockPrivateIndexes = new WeakMap();
     this.publicNames = null;
     this.privateSet = null;
@@ -576,7 +723,9 @@ export class LiveIntelligence {
     };
     const resolvedOpen: ResolvedDependency[] = [];
     for (const r of this.groupResults) for (const dep of r.resolved) if (isPublic(r, dep)) resolvedOpen.push(dep);
+    this.initStep = "building the dependency set";
     this.resolvedDeps = yield* dedupeDependenciesSteps(resolvedOpen);
+    this.initStep = "classifying private names";
     // Every copy the lockfiles hold, in their order, split as it is checked: no wrapper object per
     // copy and no filtered copies of the list (150,000 of each for a 150,000-entry lockfile), with a
     // pause every STEP_MASK + 1 copies (pre-publish round 10, W11).
@@ -595,8 +744,10 @@ export class LiveIntelligence {
         else if (!this.ownPackageIn(r, dep)) auditPrivate.push(dep);
       }
     }
+    this.initStep = "building the dependency set";
     this.auditDeps = yield* dedupeDependenciesSteps(auditOpen);
     this.privateAudit = yield* dedupeDependenciesSteps(auditPrivate);
+    this.initStep = "classifying private names";
     this.privateDeps = this.privateAudit.map((dep) => ({
       ecosystem: dep.ecosystem,
       name: dep.name,
@@ -765,11 +916,14 @@ export class LiveIntelligence {
    * from a private registry or index. dependency_check asks this before any lookup.
    */
   privateReason(ecosystem: string, name: string): string | null {
+    // FAILED: every name of every ecosystem, with why (init-failure.ts; review 9, F1).
+    if (this.failure) return this.failure.reason;
     return this.privateMatch(ecosystem, name)?.why ?? null;
   }
 
   /** privateReason with no ecosystem said: privateMatch tries every ecosystem whichever it is asked first (PrivateNameSource.privateAnywhere). */
   privateAnywhere(name: string): string | null {
+    if (this.failure) return this.failure.reason;
     return this.privateMatch("npm", name)?.why ?? null;
   }
 
@@ -971,7 +1125,8 @@ export class LiveIntelligence {
    * server record "private").
    */
   privateRegistryRuleCovers(ecosystem: string, name: string): boolean {
-    if (!ALL_PRIVATE_ECOSYSTEMS.includes(ecosystem)) return false;
+    // FAILED: no rule is known to cover it; the ledger records "local_source", which the hook holds (check-ledger.ts).
+    if (this.failure || !ALL_PRIVATE_ECOSYSTEMS.includes(ecosystem)) return false;
     const dirs = [this.projectRoot, ...this.groupResults.filter((r) => mapEcosystem(r.group.language) === ecosystem).map((r) => r.group.dir)];
     if (dirs.some((d) => this.privateRules.registryConfigured(ecosystem, d))) return true;
     // A requirements file of the project that sets an index or find-links: the same fact that
@@ -1018,7 +1173,8 @@ export class LiveIntelligence {
    * declare or a private registry to ask is advice nobody can follow there.
    */
   indexNotRead(why: string): boolean {
-    return this.indexNotReadReasons.has(why);
+    // FAILED: where any package comes from is not known; the answers say what to do, never a mirror to declare.
+    return (this.failure !== null && why === this.failure.reason) || this.indexNotReadReasons.has(why);
   }
 
   /**
@@ -1057,6 +1213,7 @@ export class LiveIntelligence {
    * read here, and `{PyPI, zqxpy-new}` reached OSV.dev and pypi.org.
    */
   registryPrivate(ecosystem: string): string | null {
+    if (this.failure) return this.failure.reason;
     return this.privateRules.ecosystemWide(ecosystem, this.projectRoot, false) ?? this.registryWide.get(ecosystem) ?? null;
   }
 
@@ -1131,7 +1288,9 @@ export class LiveIntelligence {
    * them. Stat calls only; called at the top of every tool call. True when anything changed.
    */
   refreshPrivateRules(): boolean {
-    if (!this.privateRules.stale()) return false;
+    // FAILED: the failed rules are never read again here (they would come back narrower: no lockfile host, no
+    // requirements index); only an init that finishes leaves FAILED (retryInit; review 9, F1).
+    if (this.failure || !this.privateRules.stale()) return false;
     const before = this.privateRules.fingerprint();
     this.privateRules = this.privateRules.reread();
     // A file rewritten with the same rules (a touched .npmrc) changes nothing: the dependency set
@@ -1139,7 +1298,8 @@ export class LiveIntelligence {
     // shared empty .npmrc (CI run 43253624606).
     if (this.privateRules.fingerprint() === before) return false;
     if (this.initialized) {
-      this.rebuildDependencySet();
+      // A rebuild that throws leaves a set half built: FAILED instead (it withholds every name).
+      if (!this.rebuildOrFail()) return true;
       this.generation++;
       this.lastVulnScan = null;
       this.warmup = null;
@@ -1148,8 +1308,21 @@ export class LiveIntelligence {
     return true;
   }
 
+  /** rebuildDependencySet; when it throws, FAILED (failClosed) and false. */
+  private rebuildOrFail(): boolean {
+    try {
+      this.rebuildDependencySet();
+      return true;
+    } catch (error) {
+      this.failClosed(this.projectRoot, this.groupResults.map((r) => r.group), this.discovery?.registryConfigDirs ?? [], error);
+      return false;
+    }
+  }
+
   /** The notice for an `.npmrc` default registry that is not public (PrivatePackageRules.npmRegistryNotice), or null. */
   getRegistryNotice(): string | null {
+    // FAILED: each answer gives the failure itself; the failed rules' "registry configuration could not be read" would misname it.
+    if (this.failure) return null;
     const notices = [
       this.privateRules.npmRegistryNotice(this.npmNoticeDirs()),
       this.pipExtraNotice(),
@@ -1232,16 +1405,26 @@ export class LiveIntelligence {
 
   refreshIfLockfilesChanged(): boolean {
     const rulesChanged = this.refreshPrivateRules();
+    // FAILED: `initialized` is false (failClosed), so nothing is re-resolved; only a retry of the whole init reads it again.
     if (!this.initialized || this.groupResults.length === 0) return rulesChanged;
     let changed = false;
-    this.groupResults = this.groupResults.map((result) => {
-      if (!groupIsStale(result)) return result;
-      changed = true;
-      // With the names the manifest declares now: a dependency added or removed is a row or is gone.
-      return resolveGroup(withDeclaredNames(result.group));
-    });
+    const onStep = (step: InitStep) => {
+      this.initStep = step;
+    };
+    try {
+      this.groupResults = this.groupResults.map((result) => {
+        if (!groupIsStale(result)) return result;
+        changed = true;
+        // With the names the manifest declares now: a dependency added or removed is a row or is gone.
+        return resolveGroup(withDeclaredNames(result.group), onStep);
+      });
+    } catch (error) {
+      // A re-resolution that throws: FAILED, as at init (review 9, F1); the next call reads the project again.
+      this.failClosed(this.projectRoot, this.groupResults.map((r) => r.group), this.discovery?.registryConfigDirs ?? [], error);
+      return true;
+    }
     if (!changed) return rulesChanged;
-    this.rebuildDependencySet();
+    if (!this.rebuildOrFail()) return true;
     this.generation++;
     this.lastVulnScan = null;
     this.warmup = null;
@@ -1329,6 +1512,8 @@ export class LiveIntelligence {
     const ws = this.discovery?.workspace;
     const norm = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
     const reported = ws && norm(projectPath) === norm(ws.startedIn) ? ws.root : projectPath;
+    // FAILED: nothing is scanned, and the result is no clean one (offline, with why).
+    if (this.failure) return emptyVulnResult(reported, true, { count: 0, reason: this.failure.reason });
     return this.runInContext(() => this.scanVulnerabilitiesIn(reported, options));
   }
 
@@ -1601,6 +1786,7 @@ export class LiveIntelligence {
     return !this.enabled;
   }
 
+  /** Read: an init finished, and the layer is not FAILED since (failClosed sets `initialized` false). */
   isInitialized(): boolean {
     return this.initialized;
   }

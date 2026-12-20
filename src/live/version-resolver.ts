@@ -151,6 +151,15 @@ export function lockScopeOf(read: Pick<VersionSource, "instances" | "declared" |
   return { instances: read.instances, declared: read.declared, graded: read.scopeGraded === true };
 }
 
+/**
+ * A dependency's platform target from the manifest's table, or null: an own key holding a string only. A dependency
+ * named `constructor` (or `toString`, `valueOf`, `hasOwnProperty`) read Object.prototype's member from a plain
+ * object, and `target.trim` threw out of the init (review 9, F1).
+ */
+function ownTarget(targets: Record<string, string>, name: string): string | null {
+  return Object.hasOwn(targets, name) ? targets[name] : null;
+}
+
 /** `resolveVersions` over a version map the caller already read from `cwd`. */
 export function resolveVersionsFrom(
   cwd: string,
@@ -168,7 +177,7 @@ export function resolveVersionsFrom(
   const build = (rawName: string, isDev: boolean): ResolvedDependency => {
     const name =
       ecosystem === "crates.io" ? canonicalCrateName(rawName, versionMap) : rawName;
-    const target = targets[rawName] ?? targets[name] ?? null;
+    const target = ownTarget(targets, rawName) ?? ownTarget(targets, name);
     const version = versionMap.get(normalizePackageName(name, ecosystem)) || null;
     // A devDependency is graded by what reaches the copy it resolves to, not by its section alone.
     const graded = isDev && version ? declaredScope(index, copyKey(name, version, ecosystem), !runtimeNames.has(rawName)) : { isDev, devScopeKnown: true };
@@ -279,7 +288,7 @@ export function resolveAuditVersionsFrom(
     const inRuntimeSection = resolvesHere && directNames.has(normalized);
     const isDirect = inRuntimeSection || (resolvesHere && devNames.has(normalized)) || index.declaredRuntime.has(key);
     const graded = isDirect ? declaredScope(index, key, !inRuntimeSection) : { isDev: dev === true, devScopeKnown: dev !== undefined };
-    const declaredTarget = targets[name] ?? null;
+    const declaredTarget = ownTarget(targets, name);
     const builtOnHost = hostCrates ? hostCrates.has(name) : true;
     // Prefer the manifest's own cfg() spec when it has one — it is the more
     // precise, human-readable explanation. Fall back to naming the triple the

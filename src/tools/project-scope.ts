@@ -298,7 +298,10 @@ export function liveIntelFor<T extends Pick<LiveIntelligence, "getProjectRoot">>
     raw = undefined;
   }
   const scoped = new LiveIntelligence(raw ?? getServerCacheDb());
-  const { entries, discovery } = scanProjectTree(scope.path);
-  scoped.initFromProjectTree(scope.path, treeResolutionGroups(entries), discovery);
+  // Never throws: a walk or a resolution that throws leaves the layer FAILED, and every tool answers NOT CHECKED with why (review 9, F1).
+  scoped.readProject(scope.path, () => {
+    const { entries, discovery } = scanProjectTree(scope.path);
+    return { groups: treeResolutionGroups(entries), discovery };
+  });
   return scoped;
 }

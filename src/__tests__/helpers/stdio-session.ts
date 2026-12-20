@@ -43,6 +43,8 @@ export interface SessionOptions {
   idleAfterListMs?: number;
   /** Before the idle wait, wait (up to `idleAfterListMs` x 20) until stderr contains this: the background init finished. */
   idleUntilStderr?: string;
+  /** Run before each tool call (its index in `calls`): a test changes the project between calls. */
+  beforeCall?: (index: number) => void | Promise<void>;
 }
 
 export const resultText = (r: ToolResult) => (r.content ?? []).map((c) => c.text ?? "").join("\n");
@@ -129,7 +131,8 @@ export async function stdioSession(
     }
     if (options.idleAfterListMs) await new Promise((resolve) => setTimeout(resolve, options.idleAfterListMs));
     const results: ToolResult[] = [];
-    for (const [name, args] of calls) {
+    for (const [index, [name, args]] of calls.entries()) {
+      await options.beforeCall?.(index);
       const r = await rpc("tools/call", { name, arguments: args }, `tools/call ${name}`);
       results.push((r.result ?? { isError: true, content: [{ text: JSON.stringify(r.error) }] }) as ToolResult);
     }

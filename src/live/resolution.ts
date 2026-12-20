@@ -41,6 +41,7 @@ import { runSteps, type Steps } from "./yield-point.js";
 import type { InstallDriftRecord, ResolutionSourceRecord, ResolvedDependency } from "./types.js";
 import type { LockfileProblem, UncheckableDependency, UnpinnedRequirements, VersionSource } from "./lockfile-types.js";
 import type { PrivateIndexEntry } from "./private-packages.js";
+import type { InitStep } from "./init-failure.js";
 
 /** The inputs of one resolution, kept so the same resolution can be re-run. */
 export interface ResolutionGroup {
@@ -350,15 +351,17 @@ function enclosingNpmWorkspace(dir: string, watched: Set<string>): string | null
   return null;
 }
 
-export function resolveGroup(group: ResolutionGroup): GroupResolution {
-  return runSteps(resolveGroupSteps(group));
+export function resolveGroup(group: ResolutionGroup, onStep: (step: InitStep) => void = () => undefined): GroupResolution {
+  return runSteps(resolveGroupSteps(group, onStep));
 }
 
 /**
  * resolveGroup as steps: the same resolution, pausing inside the lockfile read and between its
- * stages when run by runStepsYielding (the first call's init; pre-publish round 10, W11).
+ * stages when run by runStepsYielding (the first call's init; pre-publish round 10, W11). `onStep`
+ * hears each stage as it starts, so a throw is named by its stage (init-failure.ts).
  */
-export function* resolveGroupSteps(group: ResolutionGroup): Steps<GroupResolution> {
+export function* resolveGroupSteps(group: ResolutionGroup, onStep: (step: InitStep) => void = () => undefined): Steps<GroupResolution> {
+  onStep("reading a lockfile");
   const resolvedAt = new Date().toISOString();
   const ecosystem = mapEcosystem(group.language);
   const manifest = manifestCandidate(group.dir, ecosystem);
@@ -400,6 +403,7 @@ export function* resolveGroupSteps(group: ResolutionGroup): Steps<GroupResolutio
     };
   }
 
+  onStep("parsing a lockfile");
   const read = yield* resolveVersionSourceSteps(group.dir, ecosystem, group.scanRoot);
   // The include files read for their index options (PyPI), there or not: an edit that adds an index
   // to one, or a missing one created, changes which names are private, so it re-resolves the group.
@@ -411,6 +415,7 @@ export function* resolveGroupSteps(group: ResolutionGroup): Steps<GroupResolutio
   const manifestBroken = manifest !== null && !manifestNamed ? manifestSyntaxProblem(manifest) : null;
   const manifestProblems: LockfileProblem[] = manifest !== null && manifestBroken ? [{ file: manifest, error: manifestProblemText(manifestBroken), ecosystem }] : [];
   yield;
+  onStep("resolving versions");
   const readFiles = read.source ? [read.source, ...(read.extraSources ?? [])] : [];
   // The manifest is watched whether or not a lockfile was read: a dependency added to or removed
   // from it is a direct row, or is gone, on the next call, and decides whether the lockfile is

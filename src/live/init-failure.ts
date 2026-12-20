@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * A live layer is in one of three states: not yet read, read, or FAILED (LiveIntelligence.initFailure).
+ * It is FAILED when reading the project into it threw, at any step: the walk, a lockfile read or parsed, the
+ * versions resolved, the private names classified, the dependency set built (the registry configuration's
+ * readers never throw: each one that fails makes its own ecosystems private, PrivatePackageRules).
+ * While FAILED every name of every ecosystem is withheld and every tool answers NOT CHECKED with the reason
+ * this module words; each later call reads the whole project again (LiveIntelligence.retryInit), and only an
+ * init that finishes leaves FAILED.
+ *
+ * Review 9 (2026-12-21), F1: the failed init left rules for the start folder only; the next call's refresh read
+ * them again as stale, succeeded, and from then on a name the lockfile installs from a company host, a
+ * sub-project's `--index-url` and a workspace member's `.npmrc` scope were sent, until a restart.
+ */
+
+/** A step of reading the project, named in the reason a FAILED layer gives. */
+export type InitStep =
+  | "walking the project tree"
+  | "reading a lockfile"
+  | "parsing a lockfile"
+  | "resolving versions"
+  | "classifying private names"
+  | "building the dependency set";
+
+/**
+ * The kind of a thrown error, never its message: a message can quote the file it failed on. An Error's class
+ * name when it is a plain word (TypeError, RangeError, SyntaxError), else "an error".
+ */
+export function errorKind(error: unknown): string {
+  return error instanceof Error && /^[A-Za-z]{1,40}$/.test(error.name) ? error.name : "an error";
+}
+
+/** Every reason a FAILED layer gives starts so (a test and the answers find it by this). */
+export const INIT_FAILED_START = "this project could not be read";
+
+/** Why every name is withheld while the layer is FAILED: the step and the kind of error, and what happens next. */
+export function initFailureReason(step: InitStep, kind: string): string {
+  return (
+    `${INIT_FAILED_START}: ${step} stopped with ${kind}. Until it can be read, no package of any ecosystem is treated as public: ` +
+    "nothing about any of them is sent and nothing is checked. The server reads the project again on every call; if this persists, " +
+    "report the step and the error to the 4DA MCP server's maintainers"
+  );
+}

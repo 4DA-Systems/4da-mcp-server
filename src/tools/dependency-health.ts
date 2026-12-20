@@ -170,7 +170,10 @@ function nothingChecked(start: number, liveIntel: LiveIntelligence | null, only?
           .map((p) => `${p.name} (${p.why})`)
           .join("; ")}${priv.length > 3 ? `; and ${priv.length - 3} more (vulnerability_scan lists each with why)` : ""}.`
       : null;
+  // The project could not be read (the layer is FAILED): said first, with why (review 9, F1).
+  const failed = liveIntel?.initFailure?.() ?? null;
   const notes = [
+    ...(failed ? [`NOT CHECKED: ${failed}.`] : []),
     ...(privateNote ? [privateNote] : []),
     ...exclusionNotes(discovery),
     ...lockfileProblemNotes(problems),

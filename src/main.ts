@@ -53,7 +53,7 @@ import { runSetup } from "./setup.js";
 import { pinnedNpx, serverUsage } from "./usage.js";
 import { runDoctor } from "./doctor.js";
 import { exclusionNotes, scanProjectTree, treeResolutionGroups, type TreeDiscovery } from "./project-tree.js";
-import { LiveIntelligence } from "./live/index.js";
+import { LiveIntelligence, type ProjectWalk } from "./live/index.js";
 import { setLiveIntelligence } from "./live-singleton.js";
 import { enableRegistryClockCheck } from "./live/clock-check.js";
 import { SERVER_INSTRUCTIONS } from "./server-instructions.js";
@@ -191,29 +191,47 @@ async function prepareInSteps(): Promise<void> {
   if (!db) finishInit(step, prepared);
 }
 
-/** The project tree of an init, and whether the live layer already resolved it (resolveInSteps). */
+/** The project tree of an init (null when the walk threw), read into the live layer already (resolveInSteps). */
 interface PreparedTree {
   cwd: string;
-  tree: ReturnType<typeof projectTreeFor>;
-  resolved: boolean;
+  tree: ReturnType<typeof projectTreeFor> | null;
+}
+
+/**
+ * The walk of `cwd` as the live layer reads it (projectTreeFor), with its resolution groups: the first step of
+ * the init, and what each call runs again while the layer is FAILED (LiveIntelligence.retryInit). `seen` hears
+ * every tree the walk returns.
+ */
+function projectWalk(cwd: string, seen: (tree: ReturnType<typeof projectTreeFor>) => void = () => undefined): ProjectWalk {
+  return () => {
+    const tree = projectTreeFor(cwd);
+    seen(tree);
+    const groups = treeResolutionGroups(tree.entries);
+    if (groups.length > 0) loading = { projects: groups.length, bytes: lockfileBytes(groups) };
+    return { groups, discovery: tree.discovery };
+  };
 }
 
 /**
  * The project tree, and its lockfiles resolved into `step.live` in steps
- * (initFromProjectTreeYielding), before the init is finished, with or without the app's database.
+ * (readProjectYielding), before the init is finished, with or without the app's database.
  * The resolution was one synchronous step of 2.3 s on a 150,000-entry pnpm-lock.yaml, and a `ping`
  * sent during the first tool call waited for all of it (pre-publish round 10, W11). A caller that
  * needs the database meanwhile (getDatabase) finishes the init synchronously; this one then stops
  * at its next pause and leaves the set to it (`db` is set, so prepareInSteps does not finish again).
+ * Never throws: a walk or a resolution that throws leaves the layer FAILED (it withholds every name and
+ * says why), and it is not read again in this call (review 9, F1).
  */
-async function resolveInSteps(step: { db: FourDADatabase; live: LiveIntelligence }): Promise<PreparedTree | null> {
+async function resolveInSteps(step: { db: FourDADatabase; live: LiveIntelligence }): Promise<PreparedTree> {
   const cwd = resolveProjectDir();
-  const tree = projectTreeFor(cwd);
-  if (tree.entries.length === 0) return { cwd, tree, resolved: false };
-  const groups = treeResolutionGroups(tree.entries);
-  loading = { projects: groups.length, bytes: lockfileBytes(groups) };
-  const resolved = await step.live.initFromProjectTreeYielding(cwd, groups, tree.discovery);
-  return { cwd, tree, resolved };
+  const seen: { tree: ReturnType<typeof projectTreeFor> | null } = { tree: null };
+  await step.live.readProjectYielding(
+    cwd,
+    projectWalk(cwd, (t) => {
+      seen.tree = t;
+    }),
+  );
+  return { cwd, tree: seen.tree };
 }
 
 /** What the init in steps is reading, for the answer of a call whose budget ended first. */
@@ -258,12 +276,25 @@ function finishInit(step: { db: FourDADatabase; live: LiveIntelligence }, prepar
   // extension servers from an app directory, not the user's code); the .mcpb bundle wires its
   // directory picker to it.
   const cwd = prepared?.cwd ?? resolveProjectDir();
-  const { entries: tree, discovery } = prepared?.tree ?? projectTreeFor(cwd);
-  if (tree.length === 0) {
-    // A system directory: nothing is scanned (projectTreeFor). The tools say so and ask for project_path.
-    liveIntel.initFromProjectTree(cwd, [], discovery);
-    return;
+  const seen: { tree?: ReturnType<typeof projectTreeFor> | null } = { tree: prepared?.tree ?? null };
+  // Also with NO groups: the walk's report of what it found but does not read (pom.xml,
+  // build.gradle, test-fixture lockfiles) is what every tool's coverage note is built from
+  // (readiness audit H3). Already done, in steps, when the init came from a tool call (resolveInSteps).
+  // The walk and the resolution as one: a throw in either leaves the layer FAILED, never half read (review 9, F1).
+  if (!prepared) {
+    liveIntel.readProject(
+      cwd,
+      projectWalk(cwd, (t) => {
+        seen.tree = t;
+      }),
+    );
   }
+  const failed = liveIntel.initFailure();
+  if (failed) console.error(`[4DA] NOT CHECKED: ${failed}.`);
+  if (!seen.tree) return;
+  const { entries: tree, discovery } = seen.tree;
+  // A system directory: nothing is scanned (projectTreeFor). The tools say so and ask for project_path.
+  if (tree.length === 0) return;
   const scan = tree[0].scan;
   // The standalone store keeps the project's stack for get_context. The app's database is the
   // user's own profile and is never written here.
@@ -277,10 +308,7 @@ function finishInit(step: { db: FourDADatabase; live: LiveIntelligence }, prepar
 
   const mode = db.isStandalone ? "Standalone mode" : "4DA app database attached; dependencies are read from disk";
   console.error(`[4DA] ${mode}: scanned ${scan.projectPath} (${tree.length} project${tree.length === 1 ? "" : "s"})`);
-  // Also with NO groups: the walk's report of what it found but does not read (pom.xml,
-  // build.gradle, test-fixture lockfiles) is what every tool's coverage note is built from
-  // (readiness audit H3). Already done, in steps, when the init came from a tool call (resolveInSteps).
-  if (!prepared?.resolved) liveIntel.initFromProjectTree(cwd, groups, discovery);
+  if (failed) return;
   if (groups.length > 0) {
     console.error(
       `[4DA]   Detected: ${detected.join(", ") || "lockfiles"} | ${scan.dependencies.length} deps, ${scan.devDependencies.length} dev deps at the root`
@@ -307,13 +335,22 @@ function initWithoutDatabase(why: string): void {
   liveIntel = new LiveIntelligence(null);
   setLiveIntelligence(liveIntel);
   const cwd = resolveProjectDir();
-  const { entries, discovery } = projectTreeFor(cwd);
-  const groups = treeResolutionGroups(entries);
+  const seen: { tree?: ReturnType<typeof projectTreeFor> } = {};
   console.error(`[4DA] ${why}: the dependency tools run without a database (${cwd}).`);
-  // Kept with no groups too: the coverage notes come from the walk (H3).
-  liveIntel.initFromProjectTree(cwd, groups, discovery);
-  if (groups.length === 0) {
-    console.error(`[4DA]   ${noSupportedProjectNote(cwd, discovery)}`);
+  // Kept with no groups too: the coverage notes come from the walk (H3). A throw leaves the layer FAILED (review 9, F1).
+  liveIntel.readProject(
+    cwd,
+    projectWalk(cwd, (t) => {
+      seen.tree = t;
+    }),
+  );
+  const failed = liveIntel.initFailure();
+  if (failed) {
+    console.error(`[4DA] NOT CHECKED: ${failed}.`);
+    return;
+  }
+  if (seen.tree && treeResolutionGroups(seen.tree.entries).length === 0) {
+    console.error(`[4DA]   ${noSupportedProjectNote(cwd, seen.tree.discovery)}`);
     return;
   }
 }
@@ -488,7 +525,11 @@ export function buildServer(): Server {
       if (!ready) return stillReadingAnswer();
       const { database, note: unavailableNote } = databaseFor(name);
       // A changed .npmrc, .yarnrc.yml, go env file or environment re-reads which names are private (stat calls only).
-      liveIntel?.refreshPrivateRules();
+      // A layer whose init failed reads the whole project again instead, once per call (LiveIntelligence.beginCall,
+      // review 9, F1); in steps, so a ping is answered meanwhile, and within the call's budget.
+      const live = liveIntel;
+      const begun = live ? await settleWithin(live.beginCall(startedAt).then(() => true), startedAt + callBudgetMs() - Date.now(), () => false) : true;
+      if (!begun) return stillReadingAnswer();
       const result = await dispatchTool(name, database, args as Record<string, unknown> | undefined, { startedAt });
       const note = database?.takeCreationNote() ?? unavailableNote;
       // Round 14, X1: every result leaves through the output screen (output-screen.ts).

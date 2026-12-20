@@ -304,7 +304,8 @@ describe("review 8, B7 end to end: a reader that throws sends no name of the eco
     expect(() => live.initFromProjectTree(ctx.project, treeResolutionGroups(entries), discovery)).toThrow(RangeError);
     vi.restoreAllMocks();
     setLiveIntelligence(live);
-    for (const eco of ECOSYSTEMS) expect(live.registryPrivate(eco), eco).toMatch(/could not be read: this project's registry configuration, its reader stopped with RangeError/);
+    // Review 9, F1: the layer is FAILED, and says at which step and with which kind of error (init-failure.ts).
+    for (const eco of ECOSYSTEMS) expect(live.registryPrivate(eco), eco).toMatch(/this project could not be read: walking the project tree stopped with RangeError/);
     for (const eco of ECOSYSTEMS) await call("dependency_check", { items: [{ ecosystem: eco, package: PROBE[eco], to: "1.0.0" }] });
     expect(sent.filter((s) => /zq/i.test(s))).toEqual([]);
   });

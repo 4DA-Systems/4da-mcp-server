@@ -494,11 +494,19 @@ async function executeStandalonePlanner(
 ): Promise<UpgradePlanResult> {
   // A server started in an operating-system directory scanned nothing (project-scope.ts): said, not "0 recommendations".
   const refused = liveIntel?.getProjectRoot() ? systemDirectoryProblem(liveIntel.getProjectRoot()!) : null;
+  // A long-lived server must not plan from the versions it read at startup:
+  // re-resolve if a lockfile (or node_modules) changed. Stat calls only. Before the check below: a
+  // re-resolution that throws leaves the layer FAILED (review 9, F1).
+  if (liveIntel?.isInitialized() && !refused) liveIntel.refreshIfLockfilesChanged();
+  // The project could not be read (the layer is FAILED): nothing was planned or sent (review 9, F1).
+  const failed = liveIntel?.initFailure?.() ?? null;
   if (!liveIntel || !liveIntel.isInitialized() || refused) {
     return {
       summary: refused
         ? `Nothing was planned. ${serverDirectoryRefusal(refused)}`
-        : "No project detected. Run from a directory with package.json, Cargo.toml, pyproject.toml, or go.mod.",
+        : failed
+          ? `NOT CHECKED: ${failed}. Nothing was planned.`
+          : "No project detected. Run from a directory with package.json, Cargo.toml, pyproject.toml, or go.mod.",
       partial: false,
       rows_not_checked: 0,
       run_order: [],
@@ -519,9 +527,6 @@ async function executeStandalonePlanner(
     };
   }
 
-  // A long-lived server must not plan from the versions it read at startup:
-  // re-resolve if a lockfile (or node_modules) changed. Stat calls only.
-  liveIntel.refreshIfLockfilesChanged();
 
   // Dev dependencies by default, as vulnerability_scan (A8): leaving them out hid 30 of navcal's
   // 34 vulnerable versions, vitest's critical among them (readiness audit H4).

@@ -186,8 +186,11 @@ class PrivateElsewhere {
     if (this.layers.size < MAX_OTHER_PROJECTS && fs.existsSync(dir) && !systemDirectoryProblem(dir)) {
       try {
         live = new LiveIntelligence(null);
-        const { entries, discovery } = scanProjectTree(dir);
-        live.initFromProjectTree(dir, treeResolutionGroups(entries), discovery);
+        // Never throws: a project that cannot be read is FAILED and calls every term private (review 9, F1).
+        live.readProject(dir, () => {
+          const { entries, discovery } = scanProjectTree(dir);
+          return { groups: treeResolutionGroups(entries), discovery };
+        });
       } catch {
         live = null;
       } finally {
@@ -219,6 +222,10 @@ export async function executeEcosystemPulse(
       note: "Live intelligence not available. Set FOURDA_OFFLINE=false and restart.",
     };
   }
+
+  // The project could not be read (the layer is FAILED): which terms are private is not known, so none is searched (review 9, F1).
+  const failed = liveIntel.initFailure?.() ?? null;
+  if (failed) return { headlines: [], total: 0, source: "hacker_news", note: `NOT CHECKED: ${failed}. Hacker News was not searched; this says nothing about news for your stack.` };
 
   // Fetched when asked for, never at startup: the search terms are names from
   // the user's projects, and HN should see them only when the user asks for

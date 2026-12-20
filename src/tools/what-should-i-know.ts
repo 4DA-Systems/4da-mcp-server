@@ -376,6 +376,7 @@ export type BriefingLiveIntel = Pick<LiveIntelligence, "ensureVulnerabilities" |
       | "privateReason"
       | "lookupPrivateReason"
       | "getLockfileProblems"
+      | "initFailure"
     >
   >;
 
@@ -1928,11 +1929,19 @@ function lockfilesNotRead(liveIntel: BriefingLiveIntel | null): { notes: string[
   const gaps = [...mergeConflicts, ...unreadable, ...partial, ...refused];
   const unreadableLocks = unreadable.filter((p) => isLockfileName(p.file));
   const reasonOf = (p: (typeof gaps)[number]) => (mergeConflicts.includes(p) ? "merge_conflict" : unreadable.includes(p) ? "unreadable" : partial.includes(p) ? "partial" : "refused") as "merge_conflict" | "unreadable" | "partial" | "refused";
+  // The project could not be read at all (the layer is FAILED): said first, with why (review 9, F1).
+  let failed: string | null = null;
+  try {
+    failed = liveIntel?.initFailure?.() ?? null;
+  } catch {
+    failed = null;
+  }
   return {
     // The walk first: what it never reached can hold any of the task's packages.
     // Round 20b: a lockfile that could not be read is said by SCAN_LOCKFILE_UNREADABLE whatever the failure (EISDIR,
     // EACCES, EPERM, ENOENT after discovery, a decode error), with its path and the error; other files keep their notes.
     notes: [
+      ...(failed ? [`NOT CHECKED: ${failed}.`] : []),
       ...(walk ? [walk] : []),
       ...(unreadableLocks.length > 0 ? [lockfileUnreadableNote(unreadableLocks.map((p) => `${show(p.file)} (${String(p.error).replace(/^could not be read \((.*)\)$/s, "$1")})`))] : []),
       ...lockfileProblemNotes(gaps.filter((p) => !unreadableLocks.includes(p)), show),
