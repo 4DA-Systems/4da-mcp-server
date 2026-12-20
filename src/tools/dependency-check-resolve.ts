@@ -11,7 +11,7 @@ import type { CheckEcosystem, PackageReleaseIndex, RegistryLookup } from "../liv
 import type { ProjectPython } from "../live/project-python.js";
 import { noteRegistryFacts } from "./dependency-check-facts.js";
 import { pickAges } from "./dependency-check-clock.js";
-import { checkRange, compareIn, isPrereleaseIn, ownSafeInRange, rangeAdmits, rangeNamesPrerelease } from "./dependency-check-versions.js";
+import { checkRangeFacts, compareIn, isPrereleaseIn, ownSafeInRange, rangeAdmits, rangeNamesPrerelease } from "./dependency-check-versions.js";
 import { judgedRangeCandidates as rangeCandidates, type HeldRangeFilter } from "./dependency-check-held.js";
 import { pythonRangeFilter } from "./dependency-check-python.js";
 import { npmPick, type NpmWhy } from "./dependency-check-resolution.js";
@@ -210,7 +210,7 @@ export function resolveTarget(
   }
   const python = pythonRangeFilter(projectPython, r.ecosystem, index);
   const ages = pickAges(index, now);
-  const rangeCheck = checkRange({
+  const { rangeCheck, holdFacts } = checkRangeFacts({
     ecosystem: r.ecosystem,
     index,
     range,
@@ -234,7 +234,7 @@ export function resolveTarget(
   // proceed (judged as 0.2.4) while npm installs 1.2.5 (GHSA-xvch-5gv4-984h, critical); cargo
   // resolves smallvec "<1.6.1" to 1.6.0 (RUSTSEC-2021-0003). The safe exact pins stay in
   // range_check, and the reason says to pin one (withAlternatives).
-  return { ...base, ...highest(resolvedRelease(r.ecosystem, admitted, allowPrerelease)), requested: r.raw, rangeCheck, resolvesRange: true };
+  return { ...base, ...highest(resolvedRelease(r.ecosystem, admitted, allowPrerelease)), requested: r.raw, rangeCheck, holdFacts, resolvesRange: true };
 }
 
 /** npm: `to` is npm's pick; `npmAlso` names the highest admitted release when npm picks another. */

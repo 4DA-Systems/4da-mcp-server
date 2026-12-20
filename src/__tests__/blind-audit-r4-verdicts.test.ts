@@ -238,11 +238,19 @@ describe("defect 2: safe.smallest and safe.newest never name a release the hold 
     expect(r.reason).toContain("named because no settled safe release can take their place");
   });
 
-  it("a security fix is not held back: above an affected `from` the smallest fix keeps its place", async () => {
+  it("a security fix is not held back: above an affected `from` the smallest fix keeps its place, and is said to be inside the hold", async () => {
     OSV.push(npmRecord("GHSA-young-fix", "ws", [{ introduced: "7.0.0" }, { fixed: "7.5.14" }]));
     const [r] = (await check([{ ecosystem: "npm", package: "ws", from: "7.4.6", to: "7.x" }])).results;
-    expect(r.range_check).toMatchObject({ smallest_safe_upgrade: "7.5.14" });
-    expect(r.range_check.too_new).toBeUndefined();
+    expect(r.range_check).toMatchObject({ smallest_safe_upgrade: "7.5.14", newest_safe_in_range: "7.5.14" });
+    // Up to 6.7.2 the picks above an affected `from` were not held at all, so a release 1.4 days old
+    // was named with nothing said of its age (audit 2026-12-19, F6). It keeps its place only because
+    // no settled release fixes the advisory, and the answer says it is inside the hold.
+    expect(r.range_check.too_new).toEqual(["7.5.14"]);
+    expect(r.reason).toContain("7.5.14 is named because no settled safe release can take its place");
+    expect(r.reason).toContain("or it fixes one affecting `from` that no release past the hold fixes");
+    // The range installs 7.5.14, and no release past the hold carries the fix: not held back.
+    expect(r).toMatchObject({ to: "7.5.14", verdict: "proceed" });
+    expect(r.reason).toContain("no release in 7.x past the hold above 7.4.6 is free of known advisories; a security fix is not held back");
   });
 });
 

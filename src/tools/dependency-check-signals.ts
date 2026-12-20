@@ -20,6 +20,7 @@ import { compareIn, isPrereleaseIn, versionParts } from "./dependency-check-vers
 import { deprecationAvoids } from "../live/withdrawn-releases.js";
 import { andList, clearsText, heldSeverity, heldText, type HeldCheck, type HeldDependency } from "../live/held-dependencies.js";
 import { quoteThirdParty } from "../untrusted-text.js";
+import type { SettledFix } from "./dependency-check-reason.js";
 import { CLOCK_TOLERANCE_MS, clockOffByDays, clockRemedyWords, clockSkewWords, clockSpanWords, provablyPastHold, type HostClockSkew } from "../live/host-clock.js";
 
 export type Verdict = "proceed" | "wait" | "review" | "avoid" | "unknown";
@@ -479,7 +480,7 @@ export interface HoldWaiver {
  * right clock, its age said as "at least" and never counted from the host's clock, and the clock
  * said. Every other release under such a clock is unknown, as before.
  */
-export function releaseAgeSignal(item: CheckItem, to: ReleaseRecord, advisories: Signal, now: Date, waiver?: HoldWaiver, clock?: HostClockSkew | null, registriesNow?: number | null): Signal {
+export function releaseAgeSignal(item: CheckItem, to: ReleaseRecord, advisories: Signal, now: Date, waiver?: HoldWaiver, clock?: HostClockSkew | null, registriesNow?: number | null, settledFix?: SettledFix): Signal {
   // A publish time that is not a date is no publish time (and is never printed).
   if (!to.publishedAt || !Number.isFinite(Date.parse(to.publishedAt))) {
     return { id: "release_age", value: null, evidence: `The registry gives no publish time for ${item.to}.`, effect: "unknown" };
@@ -540,13 +541,22 @@ export function releaseAgeSignal(item: CheckItem, to: ReleaseRecord, advisories:
   if (days >= WAIT_DAYS) {
     return { id: "release_age", value, evidence: `${ageText}.`, effect: "proceed" };
   }
+  // The time it clears the hold, so a wait says when to ask again (a1201, B4 and N1).
+  const clears = new Date(Date.parse(to.publishedAt) + WAIT_DAYS * DAY_MS).toISOString();
   const fixed = (advisories.value as { fixed_by_this_change?: string[] } | null)?.fixed_by_this_change ?? [];
-  if (fixed.length > 0) {
+  // A security fix is not held back, when no release past the hold carries it (`settledFix`,
+  // dependency-check-reason.ts settledFixOf; audit 2026-12-19, F6). Not shown that none does (also a
+  // caller that passes nothing): the hold stands, as it does for any other release.
+  // At most three named in the sentence (litellm 1.40.0 to 1.114.2 named 31); all are in the advisories signal's `fixed_by_this_change`.
+  const fixedIds = fixed.length > 3 ? `${fixed.slice(0, 3).join(", ")} and ${fixed.length - 3} more` : fixed.join(", ");
+  if (fixed.length > 0 && settledFix?.has === "none") {
     return {
       id: "release_age",
       value,
       effect: "proceed",
-      evidence: `${ageText}, under the ${WAIT_DAYS}-day hold, but it fixes ${fixed.join(", ")} affecting ${item.from}; a security fix is not held back.`,
+      evidence:
+        `${ageText}, under the ${WAIT_DAYS}-day hold, but it fixes ${fixedIds} affecting ${item.from}, and no release ${settledFix.where} past the hold above ${item.from} is free of known advisories; ` +
+        `a security fix is not held back.`,
     };
   }
   if (waiver) {
@@ -560,8 +570,22 @@ export function releaseAgeSignal(item: CheckItem, to: ReleaseRecord, advisories:
         `Tell the user this version is ${value.days} day${value.days === 1 ? "" : "s"} old.`,
     };
   }
-  // The time it clears the hold, so a wait says when to ask again (a1201, B4 and N1).
-  const clears = new Date(Date.parse(to.publishedAt) + WAIT_DAYS * DAY_MS).toISOString();
+  if (fixed.length > 0) {
+    const fixes = `It fixes ${fixedIds} affecting ${item.from}`;
+    const held = "a fix that a settled release already carries is held like any other release, so a compromised publish can be caught and pulled first.";
+    const why =
+      settledFix?.has === "settled" && settledFix.elsewhere
+        ? `${fixes}, and so does ${settledFix.version}, which is past the hold and clear of ${item.package}'s own advisories, while no release ${settledFix.where} is past the hold yet: on a line that new, ${held}`
+        : settledFix?.has === "settled"
+          ? `${fixes}, and so does ${settledFix.version} ${settledFix.where}, which is past the hold with no known advisory: ${held}`
+          : `${fixes}, but it was not shown that no release past the hold carries the same fix (${settledFix?.has === "unread" ? settledFix.why : "the other releases were not compared"}), so the hold stands.`;
+    return {
+      id: "release_age",
+      value: { ...value, hold_clears_at: clears },
+      effect: "wait",
+      evidence: `${ageText}, under the ${WAIT_DAYS}-day hold. ${why} It clears the hold at ${clears}.`,
+    };
+  }
   return {
     id: "release_age",
     value: { ...value, hold_clears_at: clears },
@@ -886,7 +910,7 @@ export function decide(signals: Signal[], ecosystem?: CheckEcosystem): { verdict
     const hits = signals.filter((s) => s.effect === verdict);
     if (hits.length === 0) continue;
     if (verdict === "proceed") {
-      const fixes = signals.find((s) => s.id === "release_age" && /security fix/.test(s.evidence));
+      const fixes = signals.find((s) => s.id === "release_age" && s.effect === "proceed" && /a security fix is not held back/.test(s.evidence));
       const reason = fixes ? fixes.evidence : proceedReason(signals, ecosystem);
       // A proceed on a host whose clock is off says so: the age was counted from the registries' time (releaseAgeSignal).
       const proven = signals.find((s) => s.id === "release_age" && (s.value as { days_at_least?: number } | null)?.days_at_least !== undefined);

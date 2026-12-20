@@ -39,7 +39,7 @@ import { compareIn, isPrereleaseIn, type RangeCheck } from "./dependency-check-v
 import { head, lookupKey, type ItemResult, type Resolved } from "./dependency-check-items.js";
 import { mapLimit, REGISTRY_CONCURRENCY, type Lookups, type PassContext } from "./dependency-check-lookups.js";
 import type { Findings } from "./dependency-check-findings.js";
-import { NAME_FINDING_NAMES_NONE, batchUnreadText, holdLineText, listGapText, outsideRangeText, settledRelease, withAlternatives } from "./dependency-check-reason.js";
+import { NAME_FINDING_NAMES_NONE, batchUnreadText, holdLineText, listGapText, outsideRangeText, settledFixOf, settledRelease, withAlternatives } from "./dependency-check-reason.js";
 
 /** First-publish lookups for newly introduced dependencies, per call (each is a registry read). */
 const MAX_NEW_DEP_LOOKUPS = 40;
@@ -205,7 +205,8 @@ function judgedResult(p: Plan, { extra, bad, nameCheck }: PlanFacts, a: AnswerIn
     advisories,
     ...(nameCheck ? [nameCheck] : []),
     ...[a.findings.caseVariants.get(item)].filter((s): s is Signal => s !== undefined),
-    releaseAgeSignal(item, to, advisories, now, holdWaivers.get(item), clock, registriesNow),
+    // A young `to` that fixes an advisory affecting `from` is let through the hold only when no settled release carries the fix.
+    releaseAgeSignal(item, to, advisories, now, holdWaivers.get(item), clock, registriesNow, settledFixOf(item)),
     publishTrustSignal(item, to, trustBaseline(index!, item)),
     installScriptSignal(item, to, item.from ? index!.releases[item.from] ?? null : null),
     newDependenciesSignal(item, to, base, p.introduced, createdForItem, now, clock),
@@ -220,7 +221,7 @@ function judgedResult(p: Plan, { extra, bad, nameCheck }: PlanFacts, a: AnswerIn
   // A finding against the name itself (a near-miss of a popular package): no release of it is named to write instead.
   const nameFinding = nameCheck?.effect === "review" || nameCheck?.effect === "avoid";
   // a1201 (B4): the line of a young `to` is the settled release to write instead of waiting, so it
-  // is part of a `wait` answer only (a hold waived or a security fix answers proceed without it).
+  // is part of a `wait` answer only (a hold waived, or a security fix no settled release carries, answers proceed without it).
   if (item.holdLine && item.rangeCheck) {
     const { rangeCheck: line, holdLine: _held, ...asBefore } = item;
     const reason = withAlternatives(decided.reason, asBefore, decided.verdict, against, nameFinding);

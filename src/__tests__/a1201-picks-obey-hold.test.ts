@@ -111,7 +111,10 @@ describe.each(CASES)("$eco: every release an answer names is one a direct check 
   it("with `from` an affected release, the smallest upgrade is a fix and nothing named is held", async () => {
     const [r] = (await check([{ ecosystem: eco, package: pkg, from: v("1.0.0"), to: range }])).results;
     expect(r.range_check.smallest_safe_upgrade).toBe(v("1.0.1"));
-    // Above an affected `from` a security fix is not held back, in the picks as in a direct check.
+    // Above an affected `from` the picks obey the hold too (audit 2026-12-19, F6: 1.0.5, half a day
+    // old, was named newest with no `too_new`, while 1.0.1 to 1.0.3 carry the same fix).
+    expect(r.range_check.newest_safe_in_range).toBe(v("1.0.3"));
+    expect(r.range_check.too_new).toEqual([v("1.0.4"), v("1.0.5")]);
     await expectWritable(eco, pkg, named(r), v("1.0.0"));
   });
 

@@ -7,7 +7,7 @@
  */
 
 import type { AdvisoryFacts, CheckItem } from "./dependency-check-signals.js";
-import { checkRange, compareIn, isPrereleaseIn, lineOf, ownSafeInRange } from "./dependency-check-versions.js";
+import { checkRangeFacts, compareIn, isPrereleaseIn, lineOf, ownSafeInRange, type HoldFacts } from "./dependency-check-versions.js";
 import { dateGoPicks, namedPicks, noteUndatedPicks } from "./dependency-check-godates.js";
 import { adviseNoSafeRelease, judgedRangeCandidates as rangeCandidates, minimumsCaveat, offerRequirementCleanOutside } from "./dependency-check-held.js";
 import { lacksProjectPython, pythonRangeFilter } from "./dependency-check-python.js";
@@ -81,10 +81,12 @@ export async function checkSameLines(ctx: PassContext, lookups: Lookups, affecte
     const filter = judgeOf(item.ecosystem)?.rangeFilter(item.package) ?? undefined;
     const python = pythonRangeFilter(pythons.of(item), item.ecosystem, index);
     // The safe releases on the line of a stable `to` are stable ones; of a prerelease `to`, prereleases too.
+    // What the last check found about the hold above `from` (the security-fix exception reads it).
+    let facts: HoldFacts | null = null;
     const check = () => {
       // Read at each check: Go dates arrive between them (dateGoPicks).
       const ages = pickAges(index, now);
-      return checkRange({
+      const checked = checkRangeFacts({
         ecosystem: item.ecosystem,
         index,
         range: line,
@@ -98,15 +100,19 @@ export async function checkSameLines(ctx: PassContext, lookups: Lookups, affecte
         ageUnread: ages.unread,
         holdUnread: ages.holdUnread,
       });
+      facts = checked.holdFacts;
+      return checked.rangeCheck;
     };
     if (item.ecosystem !== "Go") {
       item.rangeCheck = check();
+      item.holdFacts = facts;
       continue;
     }
     // Go (a1201, B1): the releases the line names are dated first, so each obeys the release-age hold.
     const { result, undated } = await dateGoPicks(ctx.sources.Go, item.package, index, () => ({ rangeCheck: check() }));
     noteUndatedPicks(result.rangeCheck, undated);
     item.rangeCheck = result.rangeCheck;
+    item.holdFacts = facts;
   }
 }
 
