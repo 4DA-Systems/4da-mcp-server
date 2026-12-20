@@ -70,6 +70,15 @@ const VERSION_DEPS_TTL = 30 * 86_400;
 const MAX_OSV_PAGES = 10;
 
 /**
+ * `table[key]` only when the table itself holds the key. A table keyed by a package name read from a registry or a
+ * cache (JSON, so with a prototype) answers for a package named `constructor` or `toString` with Object.prototype's
+ * member otherwise: a function where a requirement list was expected (review 9, the class of F1).
+ */
+function own<T>(table: Record<string, T> | null | undefined, key: string): T | undefined {
+  return table && Object.hasOwn(table, key) ? table[key] : undefined;
+}
+
+/**
  * Bump when the shape of anything this module caches changes (10: npm facts carry `heldSpecs`, audit 6.2.5 D-4;
  * 11: advisory ranges carry `aliases`, so a GHSA record and its PYSEC twin count once; 12: range bounds
  * are read the OSV way, osv-ranges.ts coerceBound, so GHSA-92cp-5422-2mw7's `9.6.0b1` is a bound, not unreadable;
@@ -401,8 +410,8 @@ export class FixPathSources {
   async parentRequirements(ecosystem: OsvEcosystem, parent: string, parentVersion: string, dep: string): Promise<string[] | null> {
     if (ecosystem === "crates.io") {
       const sparse = await this.cratesSparse(parent);
-      const deps = sparse?.reqs[parentVersion];
-      return deps ? (deps[dep] ?? []).map((d) => d.req) : null;
+      const deps = own(sparse?.reqs, parentVersion);
+      return deps ? (own(deps, dep) ?? []).map((d) => d.req) : null;
     }
     if (ecosystem !== "npm") return null;
     const key = `fixpath:v${CACHE_VERSION}:npm-version-deps:${parent}@${parentVersion}`;
@@ -416,7 +425,8 @@ export class FixPathSources {
       deps = { ...release.optionalDependencies, ...release.dependencies };
       this.store(key, deps, "npm", VERSION_DEPS_TTL);
     }
-    return typeof deps[dep] === "string" ? [deps[dep]] : [];
+    const req = own(deps, dep);
+    return typeof req === "string" ? [req] : [];
   }
 
   /**
@@ -434,7 +444,7 @@ export class FixPathSources {
     if (ecosystem === "crates.io") {
       const sparse = await this.cratesSparse(parent);
       if (!sparse) return null;
-      return Object.fromEntries(Object.entries(sparse.reqs).map(([v, deps]) => [v, { reqs: (deps[dep] ?? []).map((d) => d.req), peer: false }]));
+      return Object.fromEntries(Object.entries(sparse.reqs).map(([v, deps]) => [v, { reqs: (own(deps, dep) ?? []).map((d) => d.req), peer: false }]));
     }
     if (ecosystem !== "npm") return null;
     // "-peers": entries written before `alsoPeer` existed never answer for it.
@@ -445,8 +455,8 @@ export class FixPathSources {
     if (!doc) return null;
     const out: RequirementHistory = {};
     for (const [version, m] of Object.entries(doc.versions ?? {})) {
-      const req = m?.dependencies?.[dep] ?? m?.optionalDependencies?.[dep];
-      const peer = m?.peerDependencies?.[dep];
+      const req = own(m?.dependencies, dep) ?? own(m?.optionalDependencies, dep);
+      const peer = own(m?.peerDependencies, dep);
       out[version] =
         typeof req === "string"
           ? { reqs: [req], peer: false, ...(typeof peer === "string" ? { alsoPeer: true as const } : {}) }
@@ -671,7 +681,10 @@ export class FixPathSources {
           if (byDefault.length > 0) out.defaultDeps![entry.vers] = byDefault;
           const weak = [...weakDefaultDependencies(entry)].filter((d) => optional.has(d)).map((d) => optional.get(d)!);
           if (weak.length > 0) out.weakDeps![entry.vers] = weak;
-          const reqs: Record<string, CrateDepReq[]> = {};
+          // Keyed by crate name, with no prototype: a crate named `constructor` is a name like any other. On a plain
+          // object `reqs[crate] ??= []` found Object.prototype's member, the push threw, and the release's whole
+          // index line was dropped as malformed (review 9, the class of F1).
+          const reqs: Record<string, CrateDepReq[]> = Object.create(null) as Record<string, CrateDepReq[]>;
           for (const d of entry.deps ?? []) {
             if (d.kind === "dev") continue;
             const crate = d.package ?? d.name;
