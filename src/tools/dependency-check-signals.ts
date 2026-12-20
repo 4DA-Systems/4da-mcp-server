@@ -552,8 +552,10 @@ export function releaseAgeSignal(item: CheckItem, to: ReleaseRecord, advisories:
   const dayWords = (d: number) => `${d} day${d === 1 ? "" : "s"}`;
   // Said only where the two ages read differently. Nearly every PyPI release has files uploaded seconds or
   // minutes apart (an sdist, then its wheels), and "published 1.5 days ago, and a file was added to it 1.5
-  // days ago" says nothing (seen for litellm, uv and boto3 on the real registry, 2026-12-21). The two times
-  // are in the value either way, and the hold clears by the later one.
+  // days ago" says nothing (seen for litellm, uv and boto3 on the real registry, 2026-12-21). A file within
+  // 10 minutes of the first is no added file at all (pypi-releases.ts FILE_ADDED_AFTER_MS); one later than
+  // that whose age reads the same is said by how many minutes after the first it came (`addedNote` below).
+  // Both times are in the value, and the hold clears by the later one.
   const fileText = fileAt && round(fileDays) !== round(days) ? `, and a file was added to it ${dayWords(round(fileDays))} ago (${fileAt})` : "";
   const ageText = `${item.to} was published ${dayWords(value.days)} ago (${when})${fileText}`;
   if (fileDays >= WAIT_DAYS) {

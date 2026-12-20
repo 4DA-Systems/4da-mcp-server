@@ -273,8 +273,9 @@ describe("C (PyPI): a settled release given a file inside the hold still holds T
 });
 
 describe("D (PyPI): a release supports the project's Python if any of its files does", () => {
-  const files = (extra: Array<{ py?: string; yanked?: boolean }>, base: string | undefined = ">=3.8"): PyFiles => ({
-    "0.9.0": [{ at: daysAgo(400), ...(base !== undefined ? { py: base } : {}) }, ...extra.map((e) => ({ at: daysAgo(400), ...e }))],
+  /** 0.9.0's first file requires `base` (null: declares nothing), its others `extra`. */
+  const files = (extra: Array<{ py?: string; yanked?: boolean }>, base: string | null = ">=3.8"): PyFiles => ({
+    "0.9.0": [{ at: daysAgo(400), ...(base !== null ? { py: base } : {}) }, ...extra.map((e) => ({ at: daysAgo(400), ...e }))],
     "1.0.0": [{ at: daysAgo(300), py: ">=3.8" }],
     "1.0.1": [{ at: daysAgo(200), py: ">=3.8" }],
     "1.0.4": [{ at: daysAgo(0.5), py: ">=3.8" }],
@@ -295,7 +296,7 @@ describe("D (PyPI): a release supports the project's Python if any of its files 
   });
 
   it("a yanked file counts for nothing beside files that are not (pip skips it): 0.9.0's only live file requires >=3.99", async () => {
-    installPy(files([{ py: ">=3.99" }], undefined), [REC()]);
+    installPy(files([{ py: ">=3.99" }], null), [REC()]);
     const pypi = net.pypi.fixpy as { releases: Record<string, Array<Record<string, unknown>>> };
     pypi.releases["0.9.0"][0] = { ...pypi.releases["0.9.0"][0], requires_python: ">=3.8", yanked: true };
     stubNet(net);
@@ -303,7 +304,7 @@ describe("D (PyPI): a release supports the project's Python if any of its files 
   });
 
   it("a file with no requires_python supports every Python, whatever the others say", async () => {
-    installPy(files([{ py: ">=3.99" }], undefined), [REC()]);
+    installPy(files([{ py: ">=3.99" }], null), [REC()]);
     expect(ageOf(await check({ ecosystem: "PyPI", package: "fixpy", to: "1.0.4" }, ">=3.9")).effect).toBe("wait");
   });
 
