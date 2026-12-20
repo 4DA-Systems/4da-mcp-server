@@ -40,6 +40,8 @@ export function markIndexNotRead(found: PrivateTaskPackage[], indexNotRead: ((wh
 
 /** The briefing's action when every private entry left to act on is one whose index was not read. */
 export const INDEX_NOT_READ_ACTION = "Have that index read (the reason says how), then ask again: until it is read, where these packages come from is not known and this server sends none of their names.";
+/** Added to the private action when the task also touches a package whose index was not read. */
+export const INDEX_NOT_READ_ALSO = " For the ones whose index is not known, have that index read (the reason says how), then ask again.";
 
 export interface PrivateLookup {
   getPrivateAuditDeps?(): ResolvedDependency[];

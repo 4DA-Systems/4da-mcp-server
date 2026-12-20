@@ -119,7 +119,7 @@ import { CREDENTIAL_REFUSAL } from "../argument-screen.js";
 import { checkAndRecord, type DependencyCheckParams } from "./dependency-check.js";
 import type { CheckEcosystem } from "../live/release-metadata.js";
 import { ADVISORY_SUMMARY_MAX, quoteThirdParty } from "../untrusted-text.js";
-import { INDEX_NOT_READ_ACTION, markIndexNotRead, privateAdvisoryText, privateAnywhere, privateTaskPackages, type PrivateTaskPackage } from "./briefing-private.js";
+import { INDEX_NOT_READ_ACTION, INDEX_NOT_READ_ALSO, markIndexNotRead, privateAdvisoryText, privateAnywhere, privateTaskPackages, type PrivateTaskPackage } from "./briefing-private.js";
 import type { FourDADatabase } from "../db.js";
 import type { LiveIntelligence } from "../live/index.js";
 import type { VulnerabilityScanResult } from "../live/types.js";
@@ -1114,7 +1114,7 @@ async function executeBriefing(
           ? "Review where these come from (a path, git, a URL, a workspace, an alias, or a catalog that could not be read: fix it), or ask about the registry package they install: this server does not look them up by these names."
           : privateOnes.length === 0
             ? INDEX_NOT_READ_ACTION
-            : `Check it with your private registry's own tooling before changing its version: this server never sends a private name anywhere.${privateTask.some((p) => p.index_not_read) ? " For the ones whose index is not known, have that index read (the reason says how), then ask again." : ""}`,
+            : "Check it with your private registry's own tooling before changing its version: this server never sends a private name anywhere." + (privateTask.some((p) => p.index_not_read) ? INDEX_NOT_READ_ALSO : ""),
       url: null,
       scope: "task",
       version_confirmed: false,
