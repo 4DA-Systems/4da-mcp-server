@@ -10,6 +10,7 @@
  * index, FOURDA_PRIVATE_PACKAGES). Set FOURDA_OFFLINE=true to disable all network calls.
  */
 
+import * as fs from "node:fs";
 import * as path from "node:path";
 import type { SqliteDatabase } from "../sqlite-driver.js";
 import { LiveCache } from "./cache.js";
@@ -409,6 +410,9 @@ export class LiveIntelligence {
   }
 
   private retryOnce({ started, walk }: { started: string; walk: ProjectWalk }): Promise<boolean> {
+    // The project's folder gone (moved away, a network drive down): reading nothing is not reading the project, whose
+    // names are still not known. FAILED until the folder is back (review 13, F1).
+    if (!fs.existsSync(this.projectRoot ?? started)) return Promise.resolve(false);
     return this.readProjectYielding(started, walk);
   }
 

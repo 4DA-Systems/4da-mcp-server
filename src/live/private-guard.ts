@@ -28,7 +28,7 @@
 import * as fs from "node:fs";
 import { AsyncLocalStorage } from "node:async_hooks";
 
-import { normName, pep503 } from "./private-packages.js";
+import { normName, NOT_REGISTRY_MARK, pep503 } from "./private-packages.js";
 
 /** What one live layer says is private: why a name is, or null. */
 export interface PrivateNameSource {
@@ -50,6 +50,10 @@ export interface PrivateNameSource {
    * without it is asked once per ecosystem (privateNameInText reads every word of a text).
    */
   privateAnywhere?(name: string): string | null;
+  /** privateReason with the ecosystem whose rule makes the name private (the server's layer, for the exemption: serverWhy). */
+  privateMatch?(ecosystem: string, name: string): { ecosystem: string; why: string } | null;
+  /** Why every name is withheld because the project could not be read, or null (LiveIntelligence.initFailure). */
+  initFailure?(): string | null;
 }
 
 /** True when the source's project directory no longer exists. */
@@ -264,7 +268,10 @@ export function resetPrivateGuard(): void {
 
 function* liveSources(): Generator<PrivateNameSource> {
   for (const [key, entry] of byKey) {
-    if (rootGone(entry.source, entry.root)) {
+    // The server's own layer is the server's whether or not its folder exists at this instant (a rename and back, a
+    // network drive): never dropped, it still holds its rules. Dropping it lost serverWhy's source for the rest of the
+    // process (review 13, F1).
+    if (key !== SERVER_SOURCE_KEY && rootGone(entry.source, entry.root)) {
       byKey.delete(key);
       epoch++;
       continue;
@@ -502,6 +509,9 @@ function computeNameForms(name: string): string[] {
     }
     // An ecosystem prefix, or a code-host shorthand npm reads as `user/repo` (`github:acme/ui`).
     next(n.replace(/^(?:npm|pypi|cargo|crate|go|gem|composer|github|gitlab|bitbucket):/i, ""));
+    // A purl given as the name (`pkg:npm/%40acme/vault@1.0.0`): the package it names (review 13, F6).
+    const purl = purlName(n);
+    if (purl) next(purl[1]);
     // `acme/ui` (the `@` dropped) is a form of `@acme/ui`: npm reads a bare `user/repo` as a GitHub
     // shorthand, and an agent that drops the `@` still means the scoped package. Only two segments
     // and no dot in the first, so a Go path (`github.com/acme/ui`) is never read as one.
@@ -589,7 +599,8 @@ export const SERVER_SOURCE_KEY = "server";
  * Why the project the server was started for withholds `name`, asked for a request made for ANOTHER project (`own`),
  * or null. That project's name-level reading (a scope it maps to a private registry, a name its lockfile installs from
  * a private host, every name while it could not be read) applies to every request of the process, except for a name
- * the asking project itself installs from the public registry. Never its registry-wide reading (ecosystemPrivate):
+ * the asking project itself installs from the public registry: read, in the ecosystem where that project holds it
+ * private (review 13, F2); FAILED, where that is not known, in the ecosystem asked. Never its registry-wide reading (ecosystemPrivate):
  * another project's default registry is its own business. Review 11: with the server's project FAILED, or holding a
  * member's private scope, what_should_i_know with project_path to a sub-project sent the name (F1, F2). Only the
  * server's layer, never every source: scoped layers are held weakly, and one broken project_path must not change
@@ -599,13 +610,34 @@ function serverWhy(own: PrivateNameSource, ecosystem: string | null, names: read
   // For the server's own requests this asks it again, and it has just answered null in privateWhy's loop.
   const server = byKey.get(SERVER_SOURCE_KEY)?.source;
   if (!server) return null;
+  // The exemption is judged on the name as the request spells it: its folded spelling is the same name, and a project
+  // installing `left‐pad` had it refused through `left-pad` (review 13, F3).
+  const raw = names[0];
+  const ecosystems = ecosystem ? [ecosystem] : ALL_ECOSYSTEMS;
+  if (server.initFailure?.()) {
+    // FAILED: where the server's project holds a name private is not known. The asking project's own public package is
+    // exempt in the ecosystem the request names (none named: in any), so its own dependencies stay checkable.
+    if (ecosystem ? own.installsPublicly?.(ecosystem, raw) : ALL_ECOSYSTEMS.some((eco) => own.installsPublicly?.(eco, raw))) return null;
+    for (const n of names) {
+      for (const eco of ecosystems) {
+        const why = server.privateReason(eco, n);
+        if (why) return serverWords(server, why);
+      }
+    }
+    return null;
+  }
+  // Read: exempt only where the server's project holds the name private, as the names remembered for the process are
+  // (rememberedPrivate): its npm-private name is still withheld for a project installing a PyPI package of that name
+  // (review 13, F2). A name it takes from git, a path or a URL is no registry's package: there the asking project's
+  // public package of that name is exempt in the ecosystem asked (any, for free text), as nonRegistryElsewhere does.
   for (const n of names) {
-    // The asking project's own public package: in the ecosystem the request names, or (none named: free text, a
-    // search term) in any.
-    if (ecosystem ? own.installsPublicly?.(ecosystem, n) : ALL_ECOSYSTEMS.some((eco) => own.installsPublicly?.(eco, n))) continue;
-    for (const eco of ecosystem ? [ecosystem] : ALL_ECOSYSTEMS) {
+    for (const eco of ecosystems) {
       const why = server.privateReason(eco, n);
-      if (why) return serverWords(server, why);
+      if (!why) continue;
+      const where = server.privateMatch?.(eco, n)?.ecosystem ?? eco;
+      const exemptIn = !why.includes(NOT_REGISTRY_MARK) ? [where] : ecosystem ? [where, ecosystem] : ALL_ECOSYSTEMS;
+      if (exemptIn.some((e) => own.installsPublicly?.(e, raw))) continue;
+      return serverWords(server, why);
     }
   }
   return null;
