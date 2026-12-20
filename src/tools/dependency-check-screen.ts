@@ -50,7 +50,7 @@ export async function screenItems(all: Requested[], liveIntel: LiveIntelligence 
   const requested = all.filter((_, i) => !privateWhy[i] && !(goPath[i] && !goPath[i]!.ok) && !badName[i]);
   const privateItems = all.flatMap((r, i) => {
     const why = privateWhy[i];
-    if (why) return [{ at: i, result: privateResult(r, why, liveIntel?.withheldUnreadableFile?.(why) ?? null, privateKind(liveIntel, r)) }];
+    if (why) return [{ at: i, result: privateResult(r, why, liveIntel?.withheldUnreadableFile?.(why) ?? null, privateKind(liveIntel, r), liveIntel?.indexNotRead?.(why) ?? false) }];
     const bad = badName[i];
     if (bad) return [{ at: i, result: badNameResult(r, bad) }];
     const g = goPath[i];
@@ -210,7 +210,10 @@ function privateKind(liveIntel: LiveIntelligence | null, r: Requested): { rule: 
   }
 }
 
-function privateResult(r: Requested, why: string, unreadFile: string | null, kind: { rule: string; host: string | null } | null = null): ItemResult {
+/** How an item withheld because the index it would come from is not known starts (privateResult); dependency_check's summary counts these apart. */
+export const INDEX_NOT_KNOWN_START = "NOT CHECKED (private): not checked: the index this project installs";
+
+function privateResult(r: Requested, why: string, unreadFile: string | null, kind: { rule: string; host: string | null } | null = null, indexNotRead = false): ItemResult {
   if (unreadFile) {
     const kind = unreadFileKind(unreadFile);
     return {
@@ -247,6 +250,18 @@ function privateResult(r: Requested, why: string, unreadFile: string | null, kin
       ...head(provisional(r)),
       verdict: "unknown",
       reason: `NOT CHECKED (not a registry release): ${r.package}: ${why}. Nothing about it was sent to OSV.dev or a registry, and nothing about ${provisional(r).to} is known. This is not a clean result: review the code it comes from, or ask about the registry package it installs.`,
+      signals: [],
+      not_checked: "private",
+    };
+  }
+  // An index nobody read (a requirements include that was not read, an index value that is no URL):
+  // there is no host to declare a mirror and no private registry to ask, so the answer names neither;
+  // the reason says what has the index read (audit 2026-12-20).
+  if (indexNotRead) {
+    return {
+      ...head(provisional(r)),
+      verdict: "unknown",
+      reason: `${INDEX_NOT_KNOWN_START} ${r.package} from is not known (${why}), so nothing about ${r.package} was sent to OSV.dev or a public registry, and nothing about ${provisional(r).to} is known. This is not a clean result: once that index can be read (the reason says how), call dependency_check again.`,
       signals: [],
       not_checked: "private",
     };

@@ -49,6 +49,11 @@ export interface ResolutionGroup {
   deps: string[];
   devDeps: string[];
   targets: Record<string, string>;
+  /**
+   * The folder this server reads, when the group came from one (LiveIntelligence's project root):
+   * a requirements include is read for its index options anywhere inside it (resolvePython).
+   */
+  scanRoot?: string;
 }
 
 export interface GroupResolution {
@@ -395,7 +400,11 @@ export function* resolveGroupSteps(group: ResolutionGroup): Steps<GroupResolutio
     };
   }
 
-  const read = yield* resolveVersionSourceSteps(group.dir, ecosystem);
+  const read = yield* resolveVersionSourceSteps(group.dir, ecosystem, group.scanRoot);
+  // The include files read for their index options (PyPI), there or not: an edit that adds an index
+  // to one, or a missing one created, changes which names are private, so it re-resolves the group.
+  // Unwatched, a project read as public stayed public until a restart (audit 2026-12-20).
+  for (const file of read.inputs ?? []) if (!signatures.has(file)) signatures.set(file, fileSignature(file));
   // A manifest that cannot be parsed, whatever the lockfile beside it: named as unreadable, never
   // "nothing declared" (review 2026-11-24: beside a readable lockfile it read as complete and clean).
   const manifestNamed = manifest !== null && (read.problems ?? []).some((p) => path.resolve(p.file) === path.resolve(manifest));

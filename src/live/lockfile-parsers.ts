@@ -99,17 +99,19 @@ export function manifestCandidate(cwd: string, ecosystem: OsvEcosystem): string 
  * is present but could not be read (`problems`). A damaged or conflicted
  * lockfile used to fall through silently to the next candidate or to "no
  * lockfile" (audit B-9): now the answer names the file and the error.
+ * `scanRoot`: the folder this server reads, when it is above `cwd` (resolvePython reads a
+ * requirements include's index options anywhere inside it).
  */
-export function resolveVersionSource(cwd: string, ecosystem: OsvEcosystem): VersionSource {
-  return runSteps(resolveVersionSourceSteps(cwd, ecosystem));
+export function resolveVersionSource(cwd: string, ecosystem: OsvEcosystem, scanRoot?: string): VersionSource {
+  return runSteps(resolveVersionSourceSteps(cwd, ecosystem, scanRoot));
 }
 
 /** resolveVersionSource, pausing inside the readers that can take seconds (pnpm; pre-publish round 10, W11). */
-export function* resolveVersionSourceSteps(cwd: string, ecosystem: OsvEcosystem): Steps<VersionSource> {
+export function* resolveVersionSourceSteps(cwd: string, ecosystem: OsvEcosystem, scanRoot?: string): Steps<VersionSource> {
   let read: VersionSource;
   let thrown: LockfileProblem | null = null;
   try {
-    read = yield* readVersionSourceSteps(cwd, ecosystem);
+    read = yield* readVersionSourceSteps(cwd, ecosystem, scanRoot);
   } catch (error) {
     read = emptySource();
     const file = (LOCKFILES[ecosystem] ?? []).map((n) => path.join(cwd, n)).find((f) => fs.existsSync(f));
@@ -164,7 +166,7 @@ function conflictedInputs(cwd: string, ecosystem: OsvEcosystem, read: VersionSou
   return conflicted;
 }
 
-function* readVersionSourceSteps(cwd: string, ecosystem: OsvEcosystem): Steps<VersionSource> {
+function* readVersionSourceSteps(cwd: string, ecosystem: OsvEcosystem, scanRoot?: string): Steps<VersionSource> {
   switch (ecosystem) {
     case "npm":
       return yield* resolveNpmSteps(cwd);
@@ -179,7 +181,7 @@ function* readVersionSourceSteps(cwd: string, ecosystem: OsvEcosystem): Steps<Ve
       return read;
     }
     case "PyPI":
-      return resolvePython(cwd);
+      return resolvePython(cwd, scanRoot);
     case "Go":
       return resolveGo(cwd);
     case "RubyGems":

@@ -965,20 +965,24 @@ export async function executeUpgradeImpact(
   params: UpgradeImpactParams,
   liveIntel: LiveIntelligence | null,
 ): Promise<Record<string, unknown>> {
+  // Re-resolved first: which names are private follows the files too (an index added to a requirements
+  // file or to a file it includes). The private check ran on the set read before, so the first
+  // upgrade_impact after such an edit judged the name by the old files (audit 2026-12-20).
+  const ready = liveIntel?.isInitialized() ?? false;
+  if (ready) liveIntel?.refreshIfLockfilesChanged();
   // A private package's name is never sent to a registry (live/private-packages.ts).
   if (liveIntel && typeof params?.package === "string") {
     const ecosystems: string[] = params.ecosystem ? [params.ecosystem] : ["npm", "crates.io", "PyPI", "Go"];
     // A named ecosystem is a lookup there: its private registry or proxy makes any name private (R8). A guessed one is not.
     const why = ecosystems.map((e) => ((params.ecosystem && liveIntel.lookupPrivateReason) || liveIntel.privateReason).call(liveIntel, e, params.package.trim())).find(Boolean);
     if (why) {
-      return {
-        error: `NOT CHECKED (private): ${params.package} is a private package (${why}), so its name is not sent to a public registry and its changelog was not read. Read its release notes from your private registry.`,
-        not_checked: "private",
-      };
+      // An index nobody read (a requirements include not read): no private registry to read it from (audit 2026-12-20).
+      const error = liveIntel.indexNotRead?.(why)
+        ? `NOT CHECKED (private): the index this project installs ${params.package} from is not known (${why}), so its name is not sent to a public registry and its changelog was not read. Once that index can be read (the reason says how), ask again.`
+        : `NOT CHECKED (private): ${params.package} is a private package (${why}), so its name is not sent to a public registry and its changelog was not read. Read its release notes from your private registry.`;
+      return { error, not_checked: "private" };
     }
   }
-  const ready = liveIntel?.isInitialized() ?? false;
-  if (ready) liveIntel?.refreshIfLockfilesChanged();
   const installed: InstalledDep[] = ready && liveIntel ? [...liveIntel.getResolvedDeps(), ...liveIntel.getAuditDeps()] : [];
   const root = (ready ? liveIntel?.getProjectRoot() : null) ?? process.cwd();
   // What the target holds is judged with the planner's sources and the shared, private-aware

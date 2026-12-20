@@ -72,9 +72,12 @@ export function sourceLabel(source: string): string {
     const u = new URL(m?.[2] ?? source);
     return `${prefix}${u.protocol}//${u.host}${u.pathname}`.replace(/\/+$/, "");
   } catch {
-    return prefix ? `${prefix}(unreadable URL)` : "(unreadable URL)";
+    return `${prefix}${UNREADABLE_URL}`;
   }
 }
+
+/** What sourceLabel gives for a value that is no URL (`${ZQ_INDEX}`, `host/simple`): nothing about it can be read. */
+export const UNREADABLE_URL = "(unreadable URL)";
 
 // ---------------------------------------------------------------------------------------------
 // A small TOML reader: tables, arrays of tables, `key = value` lines, inline tables and arrays.

@@ -76,7 +76,7 @@ import { cargoBareVersion, cargoPartialBare, mergeCargoBare, mergeCargoPartial, 
 import { ECOSYSTEMS, head, provisional, type ItemResult, type Requested } from "./dependency-check-items.js";
 import { isNameFinding } from "./dependency-check-reason.js";
 import { unreadFileKind } from "../live/private-packages.js";
-import { offlineResults, screenItems, versionLooksSecret } from "./dependency-check-screen.js";
+import { INDEX_NOT_KNOWN_START, offlineResults, screenItems, versionLooksSecret } from "./dependency-check-screen.js";
 import { itemResults, nameCrateSpellings, readFirstPublished } from "./dependency-check-verdict.js";
 import { gatherFindings } from "./dependency-check-findings.js";
 import { noteNewerRust } from "./dependency-check-rust-version.js";
@@ -692,11 +692,14 @@ function summaryLine(results: ItemResult[], parts: string[]): string {
   const unread = results.filter((r) => r.not_checked === "private" && r.unreadable_file);
   // Not a registry release (a path, git, a URL, a workspace member, an alias key): not private either.
   const local = results.filter((r) => r.not_checked === "private" && !r.unreadable_file && /^NOT CHECKED \((?:not a registry release|catalog not read|ambiguous npm: spec)\)/.test(r.reason)).length;
-  const priv = privateCount - unread.length - local;
+  // The index the project installs from is not known (a requirements include not read): no private registry to ask.
+  const unknownIndex = results.filter((r) => r.not_checked === "private" && !r.unreadable_file && r.reason.startsWith(INDEX_NOT_KNOWN_START)).length;
+  const priv = privateCount - unread.length - local - unknownIndex;
   const files = [...new Set(unread.map((r) => r.unreadable_file!))];
   const withheld = [
     ...(priv > 0 ? [`${priv} not checked (private): never looked up, verdict unknown`] : []),
     ...(local > 0 ? [`${local} not checked (not a registry release): never looked up, verdict unknown`] : []),
+    ...(unknownIndex > 0 ? [`${unknownIndex} not checked (the index is not known): never looked up, verdict unknown`] : []),
     ...(unread.length > 0 ? [`${unread.length} not checked (unreadable ${files.every((f) => unreadFileKind(f) === "lockfile") ? "lockfile" : "file"}): withheld, never looked up, verdict unknown`] : []),
   ];
   const notChecked = withheld.join("; ");
@@ -704,6 +707,7 @@ function summaryLine(results: ItemResult[], parts: string[]): string {
     const remedies = [
       ...(priv > 0 ? [`check ${priv === 1 ? "the private one" : "the private ones"} with your private registry's own tooling`] : []),
       ...(local > 0 ? [`review the code ${local === 1 ? "the other one comes" : "the others come"} from, or ask about the registry package ${local === 1 ? "it installs" : "they install"}`] : []),
+      ...(unknownIndex > 0 ? [`have the index read (each item's reason says how), then ask again`] : []),
       ...(unread.length > 0 ? [`repair or regenerate ${files.slice(0, 3).join(", ")}${files.length > 3 ? ", ..." : ""} (reinstall), then ask again`] : []),
     ];
     return `NOT CHECKED: ${notChecked}. Nothing was sent: ${remedies.join("; ")}. This is not a clean result.`;

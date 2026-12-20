@@ -47,6 +47,7 @@ import {
   PrivatePackageRules,
   pythonLocalPackages,
   requirementsWideReason,
+  indexNotReadLabel,
   type PrivateDependency,
   type PrivateIndexEntry,
   type PrivateKind,
@@ -160,6 +161,8 @@ export class LiveIntelligence {
   private groupUnread = new Map<GroupResolution, string>();
   /** A private reason that stems only from a file that could not be read -> that file (withheldUnreadableFile). */
   private unreadReasons = new Map<string, string>();
+  /** Private reasons that name an index nobody read: a requirements include not read, a value that is no URL (indexNotRead). */
+  private indexNotReadReasons = new Set<string>();
   /** privateReason's indexes (lockPrivateIndex); reset by rebuildDependencySet. */
   private lockPrivateIndexes = new WeakMap<GroupResolution, Map<string, Map<string, PrivateIndexEntry[]>>>();
   private publicNames: Set<string> | null = null;
@@ -396,7 +399,9 @@ export class LiveIntelligence {
   private *applyGroupsSteps(groups: ResolutionGroup[], projectRoot: string | null, memberConfigDirs: string[]): Steps<true> {
     this.privateRules = new PrivatePackageRules([...new Set([...(projectRoot ? [projectRoot] : []), ...groups.map((g) => g.dir)])], process.env, memberConfigDirs);
     const results: GroupResolution[] = [];
-    for (const group of groups) {
+    // Each group knows the folder this server reads: a requirements include there is read for its
+    // index options (resolvePython), and a re-resolution of the group keeps it (withDeclaredNames).
+    for (const group of projectRoot ? groups.map((g) => ({ ...g, scanRoot: projectRoot })) : groups) {
       results.push(yield* resolveGroupSteps(group));
       yield;
     }
@@ -483,6 +488,14 @@ export class LiveIntelligence {
     this.groupWide = new Map();
     this.groupUnread = new Map();
     this.unreadReasons = new Map();
+    // The reasons, as requirementsWideReason words them for the group and for each pin, that name an
+    // index nobody read: the answers say what has it read, never a mirror to declare (indexNotRead).
+    this.indexNotReadReasons = new Set();
+    for (const r of this.groupResults) {
+      for (const w of [...(r.registryWide ?? []), ...(r.privateIndex ?? []).flatMap((p) => (p.wide ? [{ file: p.file, setting: p.wide, registry: p.registry, indexUnknown: p.indexUnknown }] : []))]) {
+        if (w.indexUnknown || indexNotReadLabel(w.registry)) this.indexNotReadReasons.add(requirementsWideReason(w.file, w.setting, w.registry, w.indexUnknown));
+      }
+    }
     for (const r of this.groupResults) {
       const ecosystem = mapEcosystem(r.group.language);
       const forNewFound = this.groupRegistryReason(r, false);
@@ -877,6 +890,16 @@ export class LiveIntelligence {
 
   lookupPrivateReason(ecosystem: string, name: string): string | null {
     return this.privateReason(ecosystem, name) ?? this.ecosystemPrivate(ecosystem, name);
+  }
+
+  /**
+   * Whether `why` (a reason this project gave, as lookupPrivateReason returned it) withholds a name
+   * because the index it would come from is not known: an include of a requirements file that was not
+   * read, or an index value that is no URL. Such an answer says what has the index read; a mirror to
+   * declare or a private registry to ask is advice nobody can follow there.
+   */
+  indexNotRead(why: string): boolean {
+    return this.indexNotReadReasons.has(why);
   }
 
   /**

@@ -55,6 +55,7 @@ import {
   tomlKeyValue,
   tomlLines,
   tomlString,
+  UNREADABLE_URL,
 } from "./private-hosts.js";
 import {
   cargoConfigFiles,
@@ -2391,11 +2392,23 @@ export function lockEntryReason(entry: PrivateIndexEntry): string {
 
 /**
  * The reason for a requirements file's `--index-url`, extra index or find-links location that is not
- * public; or, given `indexUnknown`, for one whose index is not known because an include of it was not
- * read (that reason is whole: no mirror can be declared for an index nobody read).
+ * public. The FOURDA_PUBLIC_MIRRORS escape is named only for a location with a host to name. Two
+ * reasons are for an index nobody read, and say what has it read instead: `indexUnknown` (an include
+ * of the file that was not read; that reason is whole), and a value that is no URL (`--index-url
+ * ${ZQ_INDEX}`, which this server does not expand). Until 2026-12-20 both ended "set
+ * FOURDA_PUBLIC_MIRRORS to its host", which no host could follow.
  */
 export function requirementsWideReason(file: string, setting: string, registry: string, indexUnknown?: string): string {
-  return indexUnknown ?? `${file} sets ${setting} ${registry}: pip may install any package of it from there, not pypi.org; ${PUBLIC_MIRRORS_HINT}`;
+  if (indexUnknown) return indexUnknown;
+  if (indexNotReadLabel(registry)) return `${file} sets ${setting} to a value that is not a URL this server can read, so the index pip installs any package of it from is not known: write that index's URL there in its place`;
+  const base = `${file} sets ${setting} ${registry}: pip may install any package of it from there, not pypi.org`;
+  // A location with no host (a local `--find-links` folder, `file:///...`) has none to declare a mirror.
+  return hostOf(registry.replace(/^[a-z]+\+/i, "")) ? `${base}; ${PUBLIC_MIRRORS_HINT}` : base;
+}
+
+/** Whether a requirements location, as sourceLabel shows it, is a value that is no URL: an index nobody can read. */
+export function indexNotReadLabel(registry: string): boolean {
+  return registry.endsWith(UNREADABLE_URL);
 }
 
 /**

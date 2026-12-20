@@ -485,7 +485,7 @@ describe("R7: what stays public, and the helpers' edges", () => {
     // this file installs from is not known: private, the include named, the index never read
     // (a1220-requirements-include-unread.test.ts). The a.txt <-> b.txt loop still ends.
     const why = live.privateReason("PyPI", "requests") ?? "";
-    expect(why).toMatch(/requirements\.txt includes `-r \.\.\/outside\.txt`, which was not read: it points outside the project directory/);
+    expect(why).toMatch(/requirements\.txt includes `-r \.\.\/outside\.txt`, which was not read: it points outside the folder this server reads/);
     expect(why).not.toMatch(/zq\.internal/);
     expect(live.getLockfileProblems().some((p) => p.refused)).toBe(true);
   });

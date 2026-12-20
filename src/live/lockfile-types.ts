@@ -68,6 +68,12 @@ export interface VersionSource {
    */
   registryWide?: Array<{ file: string; registry: string; setting: string; indexUnknown?: string }>;
   /**
+   * PyPI: the include files read (or looked for, inside the folder this server reads) for their
+   * index options, beyond `source` and `extraSources`: a change to any of them changes which names
+   * are private, so the resolution watches them (resolveGroupSteps).
+   */
+  inputs?: string[];
+  /**
    * PyPI: every file read records the index each package came from (uv.lock, poetry.lock,
    * Pipfile.lock), so the configured indexes need not be judged for them. Not set when a pdm.lock
    * (which records none) or a requirements file was read (R8, B4).
@@ -235,7 +241,7 @@ export function found(
   instances: InstanceSet | PackageInstance[],
   source: string,
   kind: SourceKind,
-  extra: Pick<VersionSource, "extraSources" | "ranges" | "direct" | "uncheckable" | "aliases" | "unpinned" | "problems" | "privateIndex" | "extraIndexes" | "registryWide" | "indexRecorded" | "declared" | "scopeGraded"> = {},
+  extra: Pick<VersionSource, "extraSources" | "ranges" | "direct" | "uncheckable" | "aliases" | "unpinned" | "problems" | "privateIndex" | "extraIndexes" | "registryWide" | "inputs" | "indexRecorded" | "declared" | "scopeGraded"> = {},
 ): VersionSource {
   return {
     versions,

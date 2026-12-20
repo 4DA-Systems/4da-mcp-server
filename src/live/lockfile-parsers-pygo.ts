@@ -24,7 +24,7 @@ import { inlineTableKeys, poetryLockedNames, poetryRequirements } from "./poetry
 import { tomlHeader, tomlKeyValue, tomlLines, tomlString } from "./private-hosts.js";
 import { danglingDamage, INTERIOR_DAMAGE, manifestAheadProblem, manifestAheadText, notComparedProblem } from "./lockfile-parsers-rbphp.js";
 import { isMergeConflictError, readTextFile } from "./text-file.js";
-import { isPublicExtraPypiIndex, isPublicPypiIndex, sourceLabel, type PrivateIndexEntry } from "./private-packages.js";
+import { insideDir, isPublicExtraPypiIndex, isPublicPypiIndex, sourceLabel, type PrivateIndexEntry } from "./private-packages.js";
 import { pushAll } from "../array-utils.js";
 import { findLinksLabel, isPublicFindLinks, pipLineOptions, privateDirectReference } from "./private-configs.js";
 
@@ -156,8 +156,12 @@ export function devOnlyRequirements(includes: ReadonlyArray<{ from: string; to: 
  * whatever sat beside the first: langchain's libs/community has a
  * poetry.lock and _test_minimum_requirements.txt, and only the lock was read.
  * The version a direct dependency resolves to comes from a lockfile first.
+ *
+ * `scanRoot` is the folder this server reads (the project it was started in, or a scan's
+ * `project_path`): an include of a requirements file is read for its index options anywhere inside
+ * it, also outside `cwd`; its pins only inside `cwd`, as before.
  */
-export function resolvePython(cwd: string): VersionSource {
+export function resolvePython(cwd: string, scanRoot: string = cwd): VersionSource {
   const versions = new Map<string, string>();
   const instances = new InstanceSet();
   const sources: string[] = [];
@@ -278,6 +282,12 @@ export function resolvePython(cwd: string): VersionSource {
   const registryWide: NonNullable<VersionSource["registryWide"]> = [];
   /** Every pin the requirement files install, in the order read; its scope is decided once every include is known. */
   const requirementPins: Array<{ name: string; version: string }> = [];
+  // An include is read for its index options anywhere in the folder this server reads: the server
+  // reads every manifest and lockfile there already. `docs/requirements.txt` saying `-r
+  // ../requirements.txt` is the usual shape, and its pins were checked up to 6.7.2.
+  const optionsRoot = insideDir(scanRoot, cwd) ? scanRoot : cwd;
+  /** The files read (or looked for) for their options: a change to any of them changes what is private. */
+  const optionInputs = new Set<string>();
   for (const file of requirementFiles(cwd)) {
     const pins = readRequirementsFile(file, new Set(), cwd, collected, extras);
     // Unreadable: readRequirementsFile named it in `collected`.
@@ -292,7 +302,7 @@ export function resolvePython(cwd: string): VersionSource {
     // said so). The answer still names the extra index (LiveIntelligence.getRegistryNotice).
     // The options of every file it includes (`-r base.txt`, `-c constraints.txt`, nested) apply to the
     // whole install: `--index-url` in an included base.txt sent every pin to OSV.dev (R7, 1).
-    const options = requirementIndexOptions(file, cwd);
+    const options = requirementIndexOptions(file, optionsRoot, optionInputs);
     const privateExtra = options.extra.find((index) => !isPublicExtraPypiIndex(index));
     const replaced = options.index && !isPublicPypiIndex(options.index) ? options.index : null;
     const privateSource = replaced ?? privateExtra;
@@ -371,6 +381,7 @@ export function resolvePython(cwd: string): VersionSource {
     ...(privateIndex.length > 0 ? { privateIndex } : {}),
     ...(extraIndexes.length > 0 ? { extraIndexes } : {}),
     ...(registryWide.length > 0 ? { registryWide } : {}),
+    ...(optionInputs.size > 0 ? { inputs: [...optionInputs] } : {}),
   };
 
   if (sources.length === 0) return { ...emptySource(), ...extra };
@@ -1061,23 +1072,21 @@ const MAX_INCLUDE_DEPTH = 16;
 /**
  * The index options of a requirements file and of every file it includes, `-r` and `-c` (pip reads
  * options from a constraints file too: req_file.py hands every option line to the finder), nested,
- * each relative to the file that names it and confined to `root` as the pins are (a loop stops
- * there). pip applies an option from any of them to the whole install. The last `--index-url` read
- * is pip's, but a non-public one anywhere is what matters.
+ * each relative to the file that names it and confined to `root`, the folder this server reads
+ * (resolvePython's scanRoot; a loop stops there). pip applies an option from any of them to the
+ * whole install. The last `--index-url` read is pip's, but a non-public one anywhere is what matters.
  *
- * An include that was not read (outside the project, a URL, a `${NAME}` not set here, missing or
+ * An include that was not read (outside `root`, a URL, a `${NAME}` not set here, missing or
  * unreadable, past MAX_INCLUDE_DEPTH) is in `unread`: what it sets is not known. Until 2026-12-20
  * such an include was skipped silently, and a private `--index-url` in `-r ../base.txt` sent every
- * pin of the file to OSV.dev and pypi.org.
+ * pin of the file to OSV.dev and pypi.org. Every include path inside `root` it read or looked for
+ * is added to `inputs`: what is private changes when one of them does (resolveGroupSteps watches them).
  */
-export function requirementIndexOptions(file: string, root: string, visited: Set<string> = new Set(), depth = 0): IndexOptions {
-  const key = path.resolve(file).toLowerCase();
-  if (visited.has(key)) return { index: null, extra: [], settings: [], unread: [] };
-  visited.add(key);
-  return includedIndexOptions(file, safeRead(file), root, visited, depth);
+export function requirementIndexOptions(file: string, root: string, inputs: Set<string> = new Set()): IndexOptions {
+  return includedIndexOptions(file, safeRead(file), root, new Set([path.resolve(file).toLowerCase()]), 0, inputs);
 }
 
-function includedIndexOptions(file: string, content: string, root: string, visited: Set<string>, depth: number): IndexOptions {
+function includedIndexOptions(file: string, content: string, root: string, visited: Set<string>, depth: number, inputs: Set<string>): IndexOptions {
   const own = indexOptions(content);
   let index = own.index;
   const extra = [...own.extra];
@@ -1086,16 +1095,16 @@ function includedIndexOptions(file: string, content: string, root: string, visit
   for (const include of requirementIncludes(content)) {
     const notRead = (why: string, remedy: string) => unread.push({ from: path.resolve(file), include: `-${include.option} ${includeShown(include)}`, why, remedy });
     if (include.remote || include.unset.length > 0) {
-      notRead(includeNotReadWhy(include), include.remote ? "save that file in the project directory and include it by its path" : `start this server with ${include.unset.join(" and ")} set as ${include.unset.length === 1 ? "it is" : "they are"} where pip runs`);
+      notRead(includeNotReadWhy(include), include.remote ? "save that file in the folder this server reads and include it by its path" : `start this server with ${include.unset.join(" and ")} set as ${include.unset.length === 1 ? "it is" : "they are"} where pip runs`);
       continue;
     }
     const included = confinedInclude(path.dirname(file), include.target, root);
     if (included === null) {
-      // `root` is the folder of the requirements file's own project (resolvePython's cwd), also when
-      // the server was started above it: starting the server elsewhere does not have the file read.
-      notRead(`points outside the project directory (${path.resolve(root)}), and includes outside it are never read`, `move that file into the project directory, or write what it sets in ${path.basename(file)} itself in place of that line`);
+      notRead(`points outside the folder this server reads (${path.resolve(root)}), and files outside it are never read`, `start this server in a folder that holds both files, move that file into it, or write what it sets in ${path.basename(file)} itself in place of that line`);
       continue;
     }
+    // Watched from here on, there or not: one created, edited or removed later changes the answer.
+    inputs.add(path.resolve(included));
     const key = path.resolve(included).toLowerCase();
     if (visited.has(key)) continue;
     if (depth + 1 > MAX_INCLUDE_DEPTH) {
@@ -1111,7 +1120,7 @@ function includedIndexOptions(file: string, content: string, root: string, visit
       continue;
     }
     visited.add(key);
-    const nested = includedIndexOptions(included, text, root, visited, depth + 1);
+    const nested = includedIndexOptions(included, text, root, visited, depth + 1, inputs);
     // A replacing index that is not public wins over a public one, wherever it is.
     if (nested.index && (!index || isPublicPypiIndex(index))) index = nested.index;
     pushAll(extra, nested.extra);

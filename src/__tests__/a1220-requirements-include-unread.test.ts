@@ -14,12 +14,19 @@
  * upgrade_planner 4, upgrade_impact 1, ecosystem_pulse 1), against 0 with the index in an include
  * inside the project.
  *
- * Now an include whose options were not read means the index of that file is not known: its names
- * (and those of every file that includes it) are private through the mechanism an unreadable
- * `--index-url ${ZQ_INDEX}` already used (VersionSource.registryWide and the file's privateIndex
- * entries), with a reason that names the file, the include, why it was not read and what has it read.
- * `${NAME}` in an include is expanded from this server's environment as pip expands it, and the
- * include is followed when it then stays inside the project.
+ * Now an include is read for its index options anywhere inside the folder this server reads (the
+ * project it was started in, or a scan's project_path), also outside the requirements file's own
+ * folder: `docs/requirements.txt` saying `-r ../requirements.txt` is public and checked when the root
+ * file sets no index, as up to 6.7.2, and private when it does. Its pins are read as before (inside
+ * the file's own folder only). An include whose options were not read (outside the folder this
+ * server reads, a URL, a `${NAME}` not set here, missing, unreadable, past 16 deep) means the index
+ * of that file is not known: its names (and those of every file that includes it) are private
+ * through the mechanism an unreadable `--index-url ${ZQ_INDEX}` already used (VersionSource.registryWide
+ * and the file's privateIndex entries), with a reason that names the file, the include, why it was
+ * not read and what has it read, and no answer names a mirror to declare or a private registry to
+ * ask for an index nobody read. `${NAME}` in an include is expanded from this server's environment
+ * as pip expands it. Every include file read (or looked for) for its options is watched: an edit
+ * that adds an index to one makes the next call withhold the names.
  *
  * Every request goes to a stubbed fetch: nothing leaves the process. Private names carry `zq`.
  */
@@ -130,13 +137,16 @@ afterEach(() => {
   }
 });
 
-/** The project's live layer, made the server's; `outside` is written beside the project, in its parent folder. */
-function liveFor(files: Record<string, string>, outside: Record<string, string> = {}): LiveIntelligence {
+/**
+ * The project's live layer, made the server's; `outside` is written beside the project, in its parent
+ * folder. `at`: the folder the server is started in (the project by default).
+ */
+function liveFor(files: Record<string, string>, outside: Record<string, string> = {}, at: string = project): LiveIntelligence {
   writeFiles(project, files);
   writeFiles(scratch, outside);
   const live = new LiveIntelligence(null);
-  const { entries, discovery } = scanProjectTree(project);
-  live.initFromProjectTree(project, treeResolutionGroups(entries), discovery);
+  const { entries, discovery } = scanProjectTree(at);
+  live.initFromProjectTree(at, treeResolutionGroups(entries), discovery);
   setLiveIntelligence(live);
   return live;
 }
@@ -181,8 +191,10 @@ function chain(): Record<string, string> {
   return files;
 }
 
-/** The outside wording, which names the project directory: checked against `project` in the test. */
-const OUTSIDE = /it points outside the project directory \(([^)]+)\), and includes outside it are never read/;
+/** The outside wording, which names the folder this server reads: checked against `project` in the test. */
+const OUTSIDE = /it points outside the folder this server reads \(([^)]+)\), and files outside it are never read/;
+/** The way out an include outside that folder names. */
+const WAY_OUT = (file: string) => new RegExp(`start this server in a folder that holds both files, move that file into it, or write what it sets in ${file.replace(/\./g, "\\.")} itself in place of that line$`);
 
 interface Shape {
   name: string;
@@ -199,12 +211,12 @@ interface Shape {
 
 const UNREAD: Shape[] = [
   {
-    name: "-r ../base.txt (outside the project)",
+    name: "-r ../base.txt (outside the folder this server reads)",
     files: { "requirements.txt": `-r ../base.txt\n${PIN}` },
     outside: { "base.txt": INDEX },
     include: /includes `-r \.\.\/base\.txt`, which was not read/,
     why: OUTSIDE,
-    remedy: /move that file into the project directory, or write what it sets in requirements\.txt itself in place of that line$/,
+    remedy: WAY_OUT("requirements.txt"),
     coverage: /^`-r \.\.\/base\.txt` in requirements\.txt points outside the project directory, and includes outside it are never read, so the pins in it were not checked$/,
   },
   {
@@ -213,7 +225,7 @@ const UNREAD: Shape[] = [
     outside: { "constraints.txt": INDEX },
     include: /includes `-c \.\.\/constraints\.txt`, which was not read/,
     why: OUTSIDE,
-    remedy: /write what it sets in requirements\.txt itself in place of that line$/,
+    remedy: WAY_OUT("requirements.txt"),
     coverage: /^`-c \.\.\/constraints\.txt` in requirements\.txt points outside the project directory, .*so the constraints in it were not checked$/,
   },
   {
@@ -225,13 +237,13 @@ const UNREAD: Shape[] = [
     coverage: /^`-r \$\{ZQ_REQS\}\/base\.txt` in requirements\.txt names ZQ_REQS, which is not set in the environment this server was started in, so the pins in it were not checked$/,
   },
   {
-    name: "-r ${ZQ_REQS}/base.txt with ZQ_REQS set to a folder outside the project",
+    name: "-r ${ZQ_REQS}/base.txt with ZQ_REQS set to a folder outside the folder this server reads",
     files: { "requirements.txt": `-r \${ZQ_REQS}/base.txt\n${PIN}` },
     outside: { "corp/base.txt": INDEX },
     env: () => ({ ZQ_REQS: path.join(scratch, "corp") }),
     include: /includes `-r \$\{ZQ_REQS\}\/base\.txt`, which was not read/,
     why: OUTSIDE,
-    remedy: /write what it sets in requirements\.txt itself in place of that line$/,
+    remedy: WAY_OUT("requirements.txt"),
     // Named as written: the variable, not the folder it expands to.
     coverage: /^`-r \$\{ZQ_REQS\}\/base\.txt` in requirements\.txt points outside the project directory/,
   },
@@ -248,7 +260,7 @@ const UNREAD: Shape[] = [
     files: { "requirements.txt": `--requirement=https://zqtoken:s3cret@reqs.zqcorp.dev/base.txt?sig=zqsig\n${PIN}` },
     include: /includes `-r https:\/\/reqs\.zqcorp\.dev\/base\.txt`, which was not read/,
     why: /it is a URL, and this server never fetches a requirements file/,
-    remedy: /save that file in the project directory and include it by its path$/,
+    remedy: /save that file in the folder this server reads and include it by its path$/,
     coverage: /^`-r https:\/\/reqs\.zqcorp\.dev\/base\.txt` in requirements\.txt is a URL, and this server never fetches a requirements file, so the pins in it were not checked$/,
   },
   {
@@ -257,7 +269,7 @@ const UNREAD: Shape[] = [
     env: () => ({ ZQ_REQS: "https://reqs.zqcorp.dev" }),
     include: /includes `-r \$\{ZQ_REQS\}\/base\.txt`, which was not read/,
     why: /it is a URL/,
-    remedy: /save that file in the project directory/,
+    remedy: /save that file in the folder this server reads/,
     coverage: /^`-r \$\{ZQ_REQS\}\/base\.txt` in requirements\.txt is a URL/,
   },
   {
@@ -267,7 +279,7 @@ const UNREAD: Shape[] = [
     include: /includes `-r \.\.\/\.\.\/base\.txt` \(in sub\/a\.txt\), which was not read/,
     why: OUTSIDE,
     // The line is in sub/a.txt: that is the file to write it in.
-    remedy: /write what it sets in a\.txt itself in place of that line$/,
+    remedy: WAY_OUT("a.txt"),
     coverage: /^`-r \.\.\/\.\.\/base\.txt` in a\.txt points outside the project directory/,
   },
   {
@@ -304,26 +316,19 @@ describe("an include whose options were not read: the file's names are private, 
       expect(answers.vulnerability_scan.body.coverage.private_dependency_list).toEqual([expect.objectContaining({ name: "zqxpy-core", why, kind: "registry" })]);
       for (const item of answers.dependency_check.body.results as Array<Record<string, string>>) {
         expect(item.not_checked).toBe("private");
-        expect(item.reason).toMatch(/^NOT CHECKED \(private\)/);
-        expect(item.reason).toContain(why);
+        expect(item.reason.startsWith(`NOT CHECKED (private): not checked: the index this project installs ${item.package} from is not known (${why}), so nothing about ${item.package} was sent`), item.reason).toBe(true);
+        expect(item.reason).toMatch(/once that index can be read \(the reason says how\), call dependency_check again\.$/);
       }
+      // An index nobody read: no mirror to declare, no private registry to ask, in any answer.
+      for (const tool of ["dependency_check", "upgrade_impact"]) expect(answers[tool].raw, tool).not.toMatch(/FOURDA_PUBLIC_MIRRORS|private registry/);
+      expect(answers.dependency_check.body.summary).toMatch(/2 not checked \(the index is not known\): never looked up, verdict unknown\. Nothing was sent: have the index read \(each item's reason says how\), then ask again/);
+      expect(answers.upgrade_impact.body.error).toBe(`NOT CHECKED (private): the index this project installs zqxpy-core from is not known (${why}), so its name is not sent to a public registry and its changelog was not read. Once that index can be read (the reason says how), ask again.`);
       expect(answers.dependency_health.body.healthScore).toBeNull();
       expect(answers.dependency_health.body.summary).toContain(why);
       expect(answers.upgrade_planner.body.summary).toMatch(/^NOT CHECKED \(private\): 1 dependency is private \(zqxpy-core\)/);
       expect(answers.upgrade_impact.raw).toMatch(/not_checked\\":\\"private/);
     });
   }
-
-  it("the cost, as it stands: includes are confined to the requirements file's own project folder, also when the server is started above it", async () => {
-    // A monorepo with the server at its root: services/api is a project of its own, and its shared
-    // `-r ../../requirements/base.txt` is outside that folder. It is not read (B-11 confines includes
-    // to resolvePython's cwd), so the sub-project's names are withheld, and the reason says so.
-    const live = liveFor({ "requirements/base.txt": "zqxpy-shared==1.0.0\n", "services/api/requirements.txt": `-r ../../requirements/base.txt\n${PIN}` });
-    const why = live.registryPrivate("PyPI") ?? "";
-    expect(why).toContain(`points outside the project directory (${path.join(project, "services", "api")}), and includes outside it are never read`);
-    await callAll();
-    expect(leaks(/zqxpy-core|zqxpy-new/)).toEqual([]);
-  });
 
   it("what_should_i_know withholds a PyPI name the task adds", async () => {
     liveFor({ "requirements.txt": `-r ../base.txt\n${PIN}` }, { "base.txt": INDEX });
@@ -413,7 +418,7 @@ describe("the reader underneath: what was not read, and the coverage that names 
     const options = requirementIndexOptions(path.join(project, "requirements.txt"), project);
     expect(options.extra).toEqual(["https://extra.zqcorp.dev/simple"]);
     expect(options.unread.map((u) => [u.include, u.why])).toEqual([
-      ["-r ../out.txt", `points outside the project directory (${project}), and includes outside it are never read`],
+      ["-r ../out.txt", `points outside the folder this server reads (${project}), and files outside it are never read`],
       ["-r gone.txt", "was not found"],
       ["-r https://reqs.zqcorp.dev/r.txt", "is a URL, and this server never fetches a requirements file"],
       ["-r ${ZQ_REQS}/x.txt", "names ZQ_REQS, which is not set in the environment this server was started in"],
@@ -423,13 +428,13 @@ describe("the reader underneath: what was not read, and the coverage that names 
     // own, which names the first and counts the others.
     const wide = resolvePython(project).registryWide ?? [];
     expect(wide.map((w) => w.setting)).toEqual(["--extra-index-url", "-r ../out.txt"]);
-    expect(wide[1].indexUnknown).toMatch(/includes `-r \.\.\/out\.txt`, which was not read: it points outside the project directory \([^)]+\), and includes outside it are never read; 3 more includes were not read either\. pip applies/);
+    expect(wide[1].indexUnknown).toMatch(/includes `-r \.\.\/out\.txt`, which was not read: it points outside the folder this server reads \([^)]+\), and files outside it are never read; 3 more includes were not read either\. pip applies/);
   });
 
   it("a URL is never fetched, whatever a variable in it expands to, and is shown without what is written around the host", () => {
     writeFiles(project, { "requirements.txt": "-r https://zqu:zqp@${ZQ_HOST}/x.txt?t=zqt\n" });
     expect(requirementIndexOptions(path.join(project, "requirements.txt"), project).unread.map((u) => [u.include, u.why, u.remedy])).toEqual([
-      ["-r https://${ZQ_HOST}/x.txt", "is a URL, and this server never fetches a requirements file", "save that file in the project directory and include it by its path"],
+      ["-r https://${ZQ_HOST}/x.txt", "is a URL, and this server never fetches a requirements file", "save that file in the folder this server reads and include it by its path"],
     ]);
   });
 
@@ -477,5 +482,130 @@ describe("controls: an include the server reads decides alone", () => {
     const answers = await callAll();
     expect(leaks(/zqxpy/i)).toEqual([]);
     expect(answers.vulnerability_scan.body.summary).toMatch(/^NOT CHECKED \(private\)/);
+  });
+});
+
+describe("an include outside the requirements file's own folder, inside the folder this server reads: read for its index options", () => {
+  /** A root requirements file, and docs/requirements.txt that includes it (the usual layout). */
+  const docs = (root: string) => ({ "requirements.txt": root, "docs/requirements.txt": "-r ../requirements.txt\nzqxpy-docs==1.0.0\n" });
+
+  it("a clean include: public, and docs' own pins are sent as up to 6.7.2; the include's pins stay unread there, as before", async () => {
+    const live = liveFor(docs(PIN));
+    expect(live.registryPrivate("PyPI")).toBeNull();
+    expect(live.getPrivateDependencies()).toEqual([]);
+    // Coverage as up to 6.7.2: docs does not read the root file's pins (the root project does).
+    expect(live.getLockfileProblems().map((p) => [p.file, p.refused, p.error])).toEqual([
+      [path.join(project, "requirements.txt"), true, "`-r ../requirements.txt` in requirements.txt points outside the project directory, and includes outside it are never read, so the pins in it were not checked"],
+    ]);
+    const answers = await callAll();
+    expect(answers.vulnerability_scan.body.total_dependencies_scanned).toBe(2);
+    expect(answers.vulnerability_scan.body.summary).not.toMatch(/NOT CHECKED \(private\)/);
+    for (const name of ["zqxpy-docs", "zqxpy-core", "zqxpy-new"]) expect(leaks(new RegExp(name)).length, name).toBeGreaterThan(0);
+  });
+
+  it("the include sets a private index: docs' names are private by it, and nothing is sent", async () => {
+    const live = liveFor(docs(`${INDEX}${PIN}`));
+    expect(live.privateReason("PyPI", "zqxpy-docs")).toMatch(/docs[\\/]requirements\.txt sets --index-url https:\/\/pypi\.zqcorp\.dev\/simple: pip may install any package of it from there/);
+    await callAll();
+    expect(leaks(/zqxpy/i)).toEqual([]);
+  });
+
+  for (const [label, root] of [
+    ["sets a private index", `${INDEX}${PIN}`],
+    ["sets none", PIN],
+  ] as Array<[string, string]>) {
+    it(`the server started in docs, the root file ${label}: the include is outside the folder it reads, so nothing is sent and the way out is named`, async () => {
+      const at = path.join(project, "docs");
+      const live = liveFor(docs(root), {}, at);
+      const why = live.registryPrivate("PyPI") ?? "";
+      expect(why).toContain(`requirements.txt includes \`-r ../requirements.txt\`, which was not read: it points outside the folder this server reads (${at}), and files outside it are never read.`);
+      expect(why).toMatch(WAY_OUT("requirements.txt"));
+      const answers = await callAll();
+      expect(leaks(/zqxpy/i)).toEqual([]);
+      for (const tool of ["dependency_check", "upgrade_impact"]) expect(answers[tool].raw, tool).not.toMatch(/FOURDA_PUBLIC_MIRRORS|private registry/);
+    });
+  }
+
+  it("a monorepo with the server at its root: a service's -r ../../requirements/base.txt is read for its options", async () => {
+    const services = { "services/api/requirements.txt": `-r ../../requirements/base.txt\n${PIN}` };
+    const clean = liveFor({ ...services, "requirements/base.txt": "zqxpy-shared==1.0.0\n" });
+    expect(clean.registryPrivate("PyPI")).toBeNull();
+    await call("dependency_check", { items: [{ ecosystem: "PyPI", package: "zqxpy-core", to: "1.0.0" }] });
+    expect(leaks(/zqxpy-core/).length).toBeGreaterThan(0);
+    sent = [];
+    const withIndex = liveFor({ ...services, "requirements/base.txt": `${INDEX}zqxpy-shared==1.0.0\n` });
+    expect(withIndex.privateReason("PyPI", "zqxpy-core")).toMatch(/services[\\/]api[\\/]requirements\.txt sets --index-url https:\/\/pypi\.zqcorp\.dev\/simple/);
+    await callAll();
+    expect(leaks(/zqxpy/i)).toEqual([]);
+  });
+
+  it("nested includes follow the same rule: two files outside the service's folder, the second sets the index", async () => {
+    const files = { "services/api/requirements.txt": `-r ../common/base.txt\n${PIN}`, "services/common/base.txt": "-r ../../requirements/shared.txt\n" };
+    expect(liveFor({ ...files, "requirements/shared.txt": "zqxpy-shared==1.0.0\n" }).registryPrivate("PyPI")).toBeNull();
+    const live = liveFor({ ...files, "requirements/shared.txt": `${INDEX}zqxpy-shared==1.0.0\n` });
+    expect(live.privateReason("PyPI", "zqxpy-core")).toMatch(/services[\\/]api[\\/]requirements\.txt sets --index-url https:\/\/pypi\.zqcorp\.dev\/simple/);
+    await callAll();
+    expect(leaks(/zqxpy/i)).toEqual([]);
+  });
+
+  it("the include files read for options are the resolution's inputs; a file outside the folder this server reads is never one", () => {
+    writeFiles(project, { ...docs(PIN), "docs/more.txt": "-r ../../outside.txt\n-r ../gone.txt\n" });
+    writeFiles(project, { "docs/requirements.txt": "-r ../requirements.txt\n-r more.txt\nzqxpy-docs==1.0.0\n" });
+    const docsDir = path.join(project, "docs");
+    expect((resolvePython(docsDir, project).inputs ?? []).sort()).toEqual([path.join(project, "docs", "more.txt"), path.join(project, "gone.txt"), path.join(project, "requirements.txt")].sort());
+    // With no folder above it to read, only docs' own files are inputs.
+    expect(resolvePython(docsDir).inputs).toEqual([path.join(project, "docs", "more.txt")]);
+  });
+});
+
+describe("change detection: an edit to an include read for its options re-reads which names are private", () => {
+  for (const [label, files, include] of [
+    ["an include outside the file's folder (docs/requirements.txt says -r ../shared/base.txt)", { "docs/requirements.txt": "-r ../shared/base.txt\nzqxpy-docs==1.0.0\n", "shared/base.txt": "zqxpy-shared==1.0.0\n" }, "shared/base.txt"],
+    ["an include in the file's folder that is no requirements file of its own (-r base.txt)", { "docs/requirements.txt": "-r base.txt\nzqxpy-docs==1.0.0\n", "docs/base.txt": "zqxpy-shared==1.0.0\n" }, "docs/base.txt"],
+  ] as Array<[string, Record<string, string>, string]>) {
+    it(`${label}: a private --index-url added after a first call: the next call sends nothing`, async () => {
+      const live = liveFor(files);
+      await call("dependency_check", { items: [{ ecosystem: "PyPI", package: "zqxpy-docs", to: "1.0.0" }] });
+      expect(leaks(/zqxpy-docs/).length).toBeGreaterThan(0);
+      sent = [];
+      fs.writeFileSync(path.join(project, include), `${INDEX}zqxpy-shared==1.0.0\n`);
+      // upgrade_impact first: it judged the name before re-reading the files until this change.
+      for (const [tool, args] of [["upgrade_impact", { package: "zqxpy-docs", ecosystem: "PyPI" }], ...TOOLS] as Array<[string, Record<string, unknown>]>) await call(tool, args);
+      expect(leaks(/zqxpy/i)).toEqual([]);
+      expect(live.registryPrivate("PyPI")).toMatch(/sets --index-url https:\/\/pypi\.zqcorp\.dev\/simple/);
+    });
+  }
+
+  it("an include that was missing and is then created is read on the next call", async () => {
+    const live = liveFor({ "docs/requirements.txt": "-r ../shared/base.txt\nzqxpy-docs==1.0.0\n" });
+    expect(live.registryPrivate("PyPI")).toMatch(/includes `-r \.\.\/shared\/base\.txt`, which was not read: it was not found/);
+    writeFiles(project, { "shared/base.txt": "zqxpy-shared==1.0.0\n" });
+    await call("dependency_check", { items: [{ ecosystem: "PyPI", package: "zqxpy-docs", to: "1.0.0" }] });
+    expect(live.registryPrivate("PyPI")).toBeNull();
+    expect(leaks(/zqxpy-docs/).length).toBeGreaterThan(0);
+  });
+});
+
+describe("an index value that is no URL names no mirror to declare", () => {
+  it("--index-url ${ZQ_INDEX}: the reason says what has it read, and no answer names FOURDA_PUBLIC_MIRRORS or a private registry", async () => {
+    const live = liveFor({ "requirements.txt": `--index-url \${ZQ_INDEX}\n${PIN}` });
+    const why = live.registryPrivate("PyPI") ?? "";
+    expect(why).toBe(`${path.join(project, "requirements.txt")} sets --index-url to a value that is not a URL this server can read, so the index pip installs any package of it from is not known: write that index's URL there in its place`);
+    const answers = await callAll();
+    expect(leaks(/zqxpy/i)).toEqual([]);
+    for (const tool of ["dependency_check", "upgrade_impact"]) expect(answers[tool].raw, tool).not.toMatch(/FOURDA_PUBLIC_MIRRORS|private registry/);
+    expect(answers.dependency_check.body.results[0].reason).toContain(`the index this project installs zqxpy-new from is not known (${why})`);
+  });
+
+  it("control: an index with a host keeps the mirror advice, which can be followed there", async () => {
+    const live = liveFor({ "requirements.txt": `${INDEX}${PIN}` });
+    expect(live.registryPrivate("PyPI")).toMatch(/; set FOURDA_PUBLIC_MIRRORS to its host if it only mirrors the public registry$/);
+    expect((await call("dependency_check", { items: [{ ecosystem: "PyPI", package: "zqxpy-new", to: "1.0.0" }] })).raw).toMatch(/add its host to FOURDA_PUBLIC_MIRRORS/);
+    expect((await call("upgrade_impact", { package: "zqxpy-core", ecosystem: "PyPI" })).body.error).toMatch(/Read its release notes from your private registry\.$/);
+  });
+
+  it("a local --find-links folder has no host either: no mirror advice", () => {
+    const live = liveFor({ "requirements.txt": `--find-links ./wheels\n${PIN}` });
+    expect(live.registryPrivate("PyPI")).toMatch(/sets --find-links file:\/\/\/wheels: pip may install any package of it from there, not pypi\.org$/);
   });
 });
