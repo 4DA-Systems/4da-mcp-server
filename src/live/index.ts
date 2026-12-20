@@ -82,8 +82,21 @@ export type {
 const WARMUP_RETRY_MS = 60_000;
 /** Every ecosystem a private rule can name: privateReason judges a name under all of them. */
 const ALL_PRIVATE_ECOSYSTEMS = ["npm", "crates.io", "PyPI", "Go", "RubyGems", "Packagist"];
-/** How many of privateMatch's answers are kept for one state (keptMatches): past it they are made afresh each time. */
+/** privateMatch's answers for one state of everything they are read from (LiveIntelligence.keptMatches). */
+interface KeptMatches {
+  state: unknown[];
+  matches: Map<string, { ecosystem: string; why: string } | null>;
+  /** The characters of the kept answers' keys. */
+  chars: number;
+}
+
+/**
+ * How many of privateMatch's answers are kept for one state (keptMatches), and how many characters
+ * their names may hold in all: past either they are made afresh each time (250,000 names of 512
+ * characters would hold 270 MB; review 9).
+ */
 const MATCHES_KEPT = 250_000;
+const MATCHES_KEPT_CHARS = 8_000_000;
 
 /**
  * How long a finished scan may stand in for a new one. The server lives as
@@ -630,15 +643,28 @@ export class LiveIntelligence {
     ) {
       return;
     }
+    // Asked as this project's own request, the guard reads this layer and the names remembered for
+    // the process, nothing else: the very state privateMatch's answers are kept for (keptMatches,
+    // whose holder is replaced whenever any of it changes). Where nothing was refused in that state,
+    // nothing is refused in it now. Asked again of every dependency on every call, a scan of 30,000
+    // dependencies under any rule at all (a server started by `pnpm run` has pnpm's own @jsr scope)
+    // took 106 ms where 6.7.2 took 48 (review 9, F2).
+    const state = this.keptMatches();
+    if (this.nothingRefusedIn === state) return;
     const refused = new Map<string, string>();
     const key = (d: { ecosystem: string; name: string }) => `${d.ecosystem}\0${d.name}`;
-    for (const d of this.auditDeps) {
-      if (refused.has(key(d))) continue;
-      // This layer's own reading, then the guard's (the very question it asks of the request), so the two cannot disagree.
-      const why = this.privateReason(d.ecosystem, d.name) ?? guardRefusalReason(d.ecosystem, d.name);
-      if (why) refused.set(key(d), why);
+    this.runInContext(() => {
+      for (const d of this.auditDeps) {
+        if (refused.has(key(d))) continue;
+        // This layer's own reading, then the guard's (the very question it asks of the request), so the two cannot disagree.
+        const why = this.privateReason(d.ecosystem, d.name) ?? guardRefusalReason(d.ecosystem, d.name);
+        if (why) refused.set(key(d), why);
+      }
+    });
+    if (refused.size === 0) {
+      this.nothingRefusedIn = state;
+      return;
     }
-    if (refused.size === 0) return;
     const out = this.auditDeps.filter((d) => refused.has(key(d)));
     this.auditDeps = this.auditDeps.filter((d) => !refused.has(key(d)));
     this.resolvedDeps = this.resolvedDeps.filter((d) => !refused.has(key(d)));
@@ -649,6 +675,9 @@ export class LiveIntelligence {
     this.privateSet = null;
     this.privateShorts = null;
   }
+
+  /** The state (keptMatches' holder for it, by identity) in which takeOutRefused last found nothing to take out. */
+  private nothingRefusedIn: KeptMatches | null = null;
 
   /** Whether `dir` is inside the scanned project (the group's own directory when no project is set). */
   private insideProject(r: GroupResolution, dir: string): boolean {
@@ -751,11 +780,20 @@ export class LiveIntelligence {
   privateMatch(ecosystem: string, name: string): { ecosystem: string; why: string } | null {
     const kept = this.keptMatches();
     const key = `${ecosystem}\0${name}`;
-    const hit = kept.get(key);
+    const hit = kept.matches.get(key);
     if (hit !== undefined) return hit;
     const match = this.privateMatchNow(ecosystem, name);
-    if (kept.size < MATCHES_KEPT && name.length <= 512) kept.set(key, match);
+    if (kept.matches.size < MATCHES_KEPT && name.length <= 512 && kept.chars + key.length <= MATCHES_KEPT_CHARS) {
+      kept.matches.set(key, match);
+      kept.chars += key.length;
+    }
     return match;
+  }
+
+  /** How many of privateMatch's answers are kept now, and the characters of their names (tests assert the bounds). */
+  privateMatchesKept(): { answers: number; chars: number } {
+    const kept = this.keptMatches();
+    return { answers: kept.matches.size, chars: kept.chars };
   }
 
   /**
@@ -770,7 +808,7 @@ export class LiveIntelligence {
    * source by any project in this process. A name is never called public on an answer made before
    * such a change.
    */
-  private keptMatches(): Map<string, { ecosystem: string; why: string } | null> {
+  private keptMatches(): KeptMatches {
     // The resolution by its generation and the time it was built, not by the array that holds it:
     // refreshIfLockfilesChanged maps that array afresh at the top of every call, changed or not.
     const state: unknown[] = [
@@ -792,12 +830,12 @@ export class LiveIntelligence {
       guardEpoch(),
     ];
     const held = this.matchesKept;
-    if (held && held.state.length === state.length && held.state.every((v, i) => v === state[i])) return held.matches;
-    this.matchesKept = { state, matches: new Map() };
-    return this.matchesKept.matches;
+    if (held && held.state.length === state.length && held.state.every((v, i) => v === state[i])) return held;
+    this.matchesKept = { state, matches: new Map(), chars: 0 };
+    return this.matchesKept;
   }
 
-  private matchesKept: { state: unknown[]; matches: Map<string, { ecosystem: string; why: string } | null> } | null = null;
+  private matchesKept: KeptMatches | null = null;
 
   private privateMatchNow(ecosystem: string, name: string): { ecosystem: string; why: string } | null {
     // Any form of the name a registry could read as it (`npm:x`, `x@1.0.0`, `x[extra]`, a URL...),

@@ -253,6 +253,7 @@ export function rememberedPrivate(
 export function resetPrivateGuard(): void {
   epoch++;
   NAME_FORMS.clear();
+  nameFormsWeight = 0;
   byKey.clear();
   sources.clear();
   remembered.clear();
@@ -423,23 +424,42 @@ function withoutSpecifier(name: string): string {
 /**
  * The forms of a name, kept: the function is pure, and a scan asks it of every dependency on every
  * call (30,000 names took 0.6 s a call once any private rule existed, which a server started by
- * `pnpm run` always has: pnpm's own `@jsr` registry; 2026-12-21). Bounded: past NAME_FORMS_KEPT names
- * the kept ones are dropped, and a name longer than NAME_FORMS_LONGEST is never kept. The array is
- * frozen, since every caller shares it.
+ * `pnpm run` always has: pnpm's own `@jsr` registry; 2026-12-21). The array is frozen, since every
+ * caller shares it.
+ *
+ * Bounded by what is kept, not only by how many (review 9, F3: a crafted 512-character name has 160
+ * forms of 12,000 characters, and 100,000 of them, which a lockfile or an agent's arguments can
+ * supply, held 2.6 GB). A name longer than NAME_FORMS_LONGEST, or whose forms weigh more than
+ * NAME_FORMS_HEAVIEST, is never kept; past NAME_FORMS_KEPT names, or NAME_FORMS_WEIGHT in all, the
+ * kept ones are dropped. A weight is in characters: the name, its forms, and 16 more for each string.
  */
 const NAME_FORMS = new Map<string, string[]>();
 const NAME_FORMS_KEPT = 100_000;
 const NAME_FORMS_LONGEST = 512;
+const NAME_FORMS_HEAVIEST = 8_192;
+const NAME_FORMS_WEIGHT = 8_000_000;
+let nameFormsWeight = 0;
 
 export function nameForms(name: string): string[] {
   const kept = NAME_FORMS.get(name);
   if (kept) return kept;
   const forms = Object.freeze(computeNameForms(name)) as string[];
-  if (name.length <= NAME_FORMS_LONGEST) {
-    if (NAME_FORMS.size >= NAME_FORMS_KEPT) NAME_FORMS.clear();
-    NAME_FORMS.set(name, forms);
+  if (name.length > NAME_FORMS_LONGEST) return forms;
+  let weight = name.length + 16;
+  for (const form of forms) weight += form.length + 16;
+  if (weight > NAME_FORMS_HEAVIEST) return forms;
+  if (NAME_FORMS.size >= NAME_FORMS_KEPT || nameFormsWeight + weight > NAME_FORMS_WEIGHT) {
+    NAME_FORMS.clear();
+    nameFormsWeight = 0;
   }
+  NAME_FORMS.set(name, forms);
+  nameFormsWeight += weight;
   return forms;
+}
+
+/** How many names' forms are kept, what they weigh, and the two bounds (tests assert them). */
+export function nameFormsKept(): { names: number; weight: number; most: number; heaviest: number } {
+  return { names: NAME_FORMS.size, weight: nameFormsWeight, most: NAME_FORMS_KEPT, heaviest: NAME_FORMS_WEIGHT };
 }
 
 function computeNameForms(name: string): string[] {
