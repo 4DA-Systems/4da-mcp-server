@@ -32,7 +32,9 @@ export interface ReleaseRecord {
   publishedAt: string | null;
   /**
    * Go: the version's commit time, set when the proxy first stored the version later than that
-   * (`publishedAt` is then the time it was stored: go-releases.ts). Absent elsewhere.
+   * (`publishedAt` is then the time it was stored: go-releases.ts), and when the read that says
+   * when it was stored failed (`publishedAt` is then null: the commit time is no publish time).
+   * Absent elsewhere.
    */
   committedAt?: string;
   trust: TrustLevel;

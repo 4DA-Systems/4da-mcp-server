@@ -31,7 +31,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { ensureRegistryClock } from "./clock-check.js";
-import { CLOCK_TOLERANCE_MS, clockOffByDays, clockRemedyWords, clockSkewWords, clockSpanWords, hostClockSkew, type HostClockSkew } from "./host-clock.js";
+import { CLOCK_TOLERANCE_MS, clockOffByDays, clockRemedyWords, clockSkewWords, clockSpanWords, daysOff, hostClockSkew, type HostClockSkew } from "./host-clock.js";
 import { nameMatchesAny, pnpmYamlList } from "./js-manifests.js";
 import { compareVersions } from "./version-compare.js";
 import { isPreRelease } from "./semver-utils.js";
@@ -515,7 +515,7 @@ export function releaseAgeHold(gate: ReleaseAgeGate, wanted: Wanted, form: Form,
         exception,
         text,
         host_clock: clock ? clock.direction : "behind",
-        ...(clock ? clockOffByDays(clock) : { host_clock_off_by_days: Math.round((offBy / 86_400_000) * 10) / 10 }),
+        ...(clock ? clockOffByDays(clock) : { host_clock_off_by_days: daysOff(offBy) }),
       };
     }
   }

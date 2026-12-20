@@ -323,9 +323,19 @@ export function clockRemedyClause(clock: HostClockSkew | null | undefined): stri
   return clock?.direction === "unverified" ? "ask again when the registries can be reached" : "set the host's clock and ask again";
 }
 
-/** `host_clock_off_by_days` for `clock`: how far off, in days to one decimal; absent for a clock that could not be checked (nothing was measured). */
+/**
+ * A clock offset in days: to one decimal, and to two where that would read 0. A clock is called off
+ * from one hour, and 1 h to 1 h 12 min rounds to 0.0 days: `host_clock: "ahead"` beside
+ * `host_clock_off_by_days: 0` (audit 2026-12-19). 65 minutes is 0.05.
+ */
+export function daysOff(ms: number): number {
+  const days = ms / 86_400_000;
+  return Math.round(days * 10) / 10 || Math.round(days * 100) / 100;
+}
+
+/** `host_clock_off_by_days` for `clock`: how far off (daysOff); absent for a clock that could not be checked (nothing was measured). */
 export function clockOffByDays(clock: HostClockSkew): { host_clock_off_by_days?: number } {
-  return clock.direction === "unverified" ? {} : { host_clock_off_by_days: Math.round((clock.ms / 86_400_000) * 10) / 10 };
+  return clock.direction === "unverified" ? {} : { host_clock_off_by_days: daysOff(clock.ms) };
 }
 
 /** Forget every reading (tests). */

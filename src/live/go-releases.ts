@@ -17,9 +17,17 @@
  *   commit time (github.com/stretchr/testify v1.12.0: 67.7 days; golang.org/x/sys v0.47.0: 7.8).
  *   The proxy says when it first stored a version: the `Last-Modified` of its `.mod` (and `.zip`),
  *   which equalled index.golang.org's first-seen time for every version compared and was never
- *   earlier than the commit time in the 122. A tagged version's publish time is the later of the
- *   two (storedAt); the commit time is kept beside it (`committedAt`) and said. A pseudo-version
- *   keeps its commit time: it names a commit, and the proxy stores it when first asked.
+ *   earlier than the commit time in the 122. A version's publish time is the later of the two
+ *   (storedAt); the commit time is kept beside it (`committedAt`) and said. A pseudo-version is
+ *   dated the same way (2026-12-20): up to then it kept its commit time, so an untagged module,
+ *   whose `latest` is a pseudo-version, was as old as its author dated the commit. Read that day,
+ *   14 pseudo-versions of well-known modules: the newest of each was stored within 10 minutes of
+ *   its commit. A commit nobody fetched through the proxy is stored when first asked for, by this
+ *   server included, and is 0 days old from then, as a tag nobody fetched is.
+ *   A go.mod that could not be read says nothing of when the version was stored: the version then
+ *   has no publish time in that call (`publishedAt` null, `committedAt` set), and its age is not
+ *   judged. An answer that carries no `Last-Modified` (none was seen in 235 reads) leaves the
+ *   commit time in place.
  * - The latest version's `go.mod`: its `retract` directives withdraw versions
  *   (`go get` skips them), reported like a yank.
  * - An untagged module: `@latest` gives its newest pseudo-version.
@@ -284,11 +292,11 @@ export class GoReleasesReader implements ReleaseMetadataSource {
       const releases: Record<string, ReleaseRecord> = {};
       for (const version of versions) releases[version] = record(version, null, retractions);
 
-      // Each tagged version's .info, and beside it when the proxy first stored it (the head of this
-      // file): asked together, so dating a release takes one round trip as before.
+      // Each version's .info, and beside it when the proxy first stored it (the head of this file):
+      // asked together, so dating a release takes one round trip as before. A pseudo-version too.
       const reads = await Promise.all(
         want.map(async (version) => {
-          const [read, stored] = await Promise.all([this.info(module, version, credit), pseudoVersionTime(version) === null ? this.storedAt(module, version) : null]);
+          const [read, stored] = await Promise.all([this.info(module, version, credit), this.storedAt(module, version)]);
           return { version, read, stored };
         }),
       );
@@ -302,8 +310,13 @@ export class GoReleasesReader implements ReleaseMetadataSource {
         if (info.Version && info.Version !== version) continue;
         const time = info.Time ?? pseudoVersionTime(version);
         const stored = storedOf.get(version) ?? null;
-        const later = time && stored && Date.parse(stored) > Date.parse(time);
         const { committedAt: _before, ...known } = releases[version] ?? record(version, null, retractions);
+        // When it was stored could not be read: the commit time alone is no publish time (its author wrote it).
+        if (stored === STORED_UNREAD) {
+          releases[version] = { ...known, publishedAt: null, ...(time ? { committedAt: time } : {}) };
+          continue;
+        }
+        const later = time && stored && Date.parse(stored) > Date.parse(time);
         releases[version] = { ...known, publishedAt: later ? stored : (time ?? null), ...(later ? { committedAt: time } : {}) };
       }
       return {
@@ -485,12 +498,13 @@ export class GoReleasesReader implements ReleaseMetadataSource {
   }
 
   /**
-   * When the proxy first stored tagged `version` (ISO), or null when it did not say or could not be
-   * asked: the commit time then stands, as before. The go.mod read that says it is the one
-   * getRequirements makes, so a release that is judged costs no request more; where that go.mod
-   * was read by a server that kept no `Last-Modified`, its headers alone are asked for.
+   * When the proxy first stored `version` (ISO); null when its answer did not say (the commit time
+   * then stands) or the proxy has no go.mod for it; STORED_UNREAD when the go.mod could not be read,
+   * which is not "it did not say". The go.mod read that says it is the one getRequirements makes,
+   * so a release that is judged costs no request more; where that go.mod was read by a server that
+   * kept no `Last-Modified`, its headers alone are asked for.
    */
-  private async storedAt(module: string, version: string): Promise<string | null> {
+  private async storedAt(module: string, version: string): Promise<string | null | typeof STORED_UNREAD> {
     const key = storedKey(module, version);
     const hit = this.cache.get<{ storedAt: string | null }>(key);
     if (hit) return hit.storedAt;
@@ -499,15 +513,21 @@ export class GoReleasesReader implements ReleaseMetadataSource {
         const res = await this.get(`${GO_PROXY}/${escapeGoPath(module)}/@v/${escapeGoPath(version)}.mod`, undefined, "fixpath-registry", "HEAD");
         void res.body?.cancel().catch(() => undefined);
         if (res.ok) this.noteStored(module, version, res);
+        else if (res.status !== 404 && res.status !== 410) return STORED_UNREAD;
       } catch {
-        // Not read: the commit time stands.
+        return STORED_UNREAD;
       }
     } else {
-      await this.getRequirements(module, version);
+      const read = await this.getRequirements(module, version);
+      // Kept by noteStored whenever the proxy answered, also where the go.mod was of another module.
+      if (read.status === "unreachable" && !this.cache.get(key)) return STORED_UNREAD;
     }
     return this.cache.get<{ storedAt: string | null }>(key)?.storedAt ?? null;
   }
 }
+
+/** storedAt: the go.mod that says when the version was stored could not be read. */
+const STORED_UNREAD = "unread" as const;
 
 /** Tokens a getReleases call took from the limit for its own reads: one spent per read, the rest refunded. */
 interface Credit {

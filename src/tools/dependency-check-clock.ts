@@ -37,7 +37,7 @@
 
 import { CLOCK_TOLERANCE_MS, clockRemedyClause, clockRemedyWords, clockSkewWords, clockSpanWords, hostClockSkew, provablyPastHold, registriesNowAtLeast, type HostClockSkew } from "../live/host-clock.js";
 import type { PackageReleaseIndex, RegistryLookup } from "../live/release-metadata.js";
-import { namedPicks } from "./dependency-check-godates.js";
+import { namedPicks, undatedWords } from "./dependency-check-godates.js";
 import { lookupKey, type Resolved } from "./dependency-check-items.js";
 import { compareIn, type RangeCheck } from "./dependency-check-versions.js";
 
@@ -142,18 +142,23 @@ export function noteUnreadAges(
     const passedOver = proven.length > 0 ? rc.safe_versions.filter(holdUnread) : [];
     const flagged = sorted([...picks, ...passedOver, ...(rc.too_new ?? [])]);
     if (flagged.length === 0) return;
-    const all = sorted([...(rc.age_unread ?? []), ...flagged]);
+    // Go: a named release with no publish date read is listed for that, not for the clock, and what
+    // is said of it stays (it was dropped with the note this branch rewrites; audit 2026-12-19).
+    const undated = namedPicks(rc).filter((v) => index.releases[v] !== undefined && !index.releases[v].publishedAt && (rc.age_unread ?? []).includes(v));
+    const all = sorted([...(rc.age_unread ?? []).filter((v) => !undated.includes(v)), ...flagged]);
     const one = all.length === 1;
     delete rc.too_new;
-    rc.age_unread = all;
+    rc.age_unread = sorted([...all, ...undated]);
     rc.host_clock = clock.direction;
     const settled = proven.filter((v) => !all.includes(v));
+    const noDate = undated.length > 0 ? `; ${undatedWords(undated)}` : "";
     rc.too_new_note =
       `${clockSkewWords(clock, now.toISOString())}, so whether ${list(all)} ${one ? "is" : "are"} inside the ${HOLD_DAYS}-day release hold was not checked` +
       `${clock.direction === "behind" ? "" : " (a release that looks past the hold on this clock may still be inside it)"}: ${clockRemedyClause(clock)} before writing ${one ? "it" : "any of them"}` +
       (settled.length > 0
         ? `; ${list(settled)} ${settled.length === 1 ? "is" : "are"} past the hold whichever clock is right (${settled.length === 1 ? "its" : "their"} age was counted from the time the registries' answers carried)`
-        : "");
+        : "") +
+      noDate;
     return;
   }
   // Dated after this host's clock, and named or among the newest safe releases passed over for it.

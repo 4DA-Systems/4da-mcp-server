@@ -21,7 +21,7 @@ import { deprecationAvoids } from "../live/withdrawn-releases.js";
 import { andList, clearsText, heldSeverity, heldText, type HeldCheck, type HeldDependency } from "../live/held-dependencies.js";
 import { quoteThirdParty } from "../untrusted-text.js";
 import type { SettledFix } from "./dependency-check-reason.js";
-import { CLOCK_TOLERANCE_MS, clockOffByDays, clockRemedyWords, clockSkewWords, clockSpanWords, provablyPastHold, type HostClockSkew } from "../live/host-clock.js";
+import { CLOCK_TOLERANCE_MS, clockOffByDays, clockRemedyWords, clockSkewWords, clockSpanWords, daysOff, provablyPastHold, type HostClockSkew } from "../live/host-clock.js";
 
 export type Verdict = "proceed" | "wait" | "review" | "avoid" | "unknown";
 export type SignalEffect = Verdict | "info";
@@ -483,6 +483,15 @@ export interface HoldWaiver {
 export function releaseAgeSignal(item: CheckItem, to: ReleaseRecord, advisories: Signal, now: Date, waiver?: HoldWaiver, clock?: HostClockSkew | null, registriesNow?: number | null, settledFix?: SettledFix): Signal {
   // A publish time that is not a date is no publish time (and is never printed).
   if (!to.publishedAt || !Number.isFinite(Date.parse(to.publishedAt))) {
+    // Go: the read that says when the proxy first stored the version failed. Its commit time is known, and is no publish time.
+    if (to.committedAt) {
+      return {
+        id: "release_age",
+        value: { published_at: null, committed_at: to.committedAt },
+        evidence: `When the Go proxy first stored ${item.to} could not be read in this call (its commit is dated ${to.committedAt}, a time its author wrote), so its age was not judged. Ask again.`,
+        effect: "unknown",
+      };
+    }
     return { id: "release_age", value: null, evidence: `The registry gives no publish time for ${item.to}.`, effect: "unknown" };
   }
   if (clock && provablyPastHold(Date.parse(to.publishedAt), registriesNow ?? null, WAIT_DAYS)) {
@@ -502,7 +511,7 @@ export function releaseAgeSignal(item: CheckItem, to: ReleaseRecord, advisories:
   if (afterNow > CLOCK_TOLERANCE_MS) {
     return {
       id: "release_age",
-      value: { published_at: to.publishedAt, host_clock: "behind", host_clock_off_by_days: Math.round((afterNow / DAY_MS) * 10) / 10 },
+      value: { published_at: to.publishedAt, host_clock: "behind", host_clock_off_by_days: daysOff(afterNow) },
       effect: "unknown",
       evidence:
         `The registry gives ${item.to}'s publish time as ${to.publishedAt}, about ${clockSpanWords(afterNow)} after this host's clock (${now.toISOString()}): ` +
@@ -525,7 +534,7 @@ export function releaseAgeSignal(item: CheckItem, to: ReleaseRecord, advisories:
   if (clock) {
     return {
       id: "release_age",
-      value: { published_at: to.publishedAt, host_clock: clock.direction, host_clock_off_by_days: Math.round((clock.ms / DAY_MS) * 10) / 10 },
+      value: { published_at: to.publishedAt, host_clock: clock.direction, host_clock_off_by_days: daysOff(clock.ms) },
       effect: "unknown",
       evidence:
         `This host's clock (${now.toISOString()}) is about ${clockSpanWords(clock.ms)} ${clock.direction === "ahead" ? "ahead of" : "behind"} the time the registries' own answers carried ` +

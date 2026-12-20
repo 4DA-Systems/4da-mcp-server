@@ -75,7 +75,12 @@ export async function dateGoPicks<T extends { rangeCheck?: RangeCheck }>(
 export function noteUndatedPicks(rc: RangeCheck, undated: string[]): void {
   if (undated.length === 0) return;
   rc.age_unread = [...new Set([...(rc.age_unread ?? []), ...undated])];
-  const list = undated.join(", ");
-  const words = `the Go proxy gave no publish date for ${list} in this call, so whether ${undated.length === 1 ? "it is" : "they are"} inside the 3-day release hold was not checked: check ${undated.length === 1 ? "it" : "each"} with dependency_check before writing ${undated.length === 1 ? "it" : "them"}`;
+  const words = undatedWords(undated);
   rc.too_new_note = rc.too_new_note ? `${rc.too_new_note}; ${words}` : words;
+}
+
+/** What is said of named releases whose publish date was not read. */
+export function undatedWords(undated: string[]): string {
+  const list = undated.join(", ");
+  return `the Go proxy gave no publish date for ${list} in this call, so whether ${undated.length === 1 ? "it is" : "they are"} inside the 3-day release hold was not checked: check ${undated.length === 1 ? "it" : "each"} with dependency_check before writing ${undated.length === 1 ? "it" : "them"}`;
 }
