@@ -160,12 +160,13 @@ export const PUBLIC_MIRRORS_HINT = "set FOURDA_PUBLIC_MIRRORS to its host if it 
 
 /**
  * The clause that ends a reason for a registry, index or proxy setting: its own remedy when declaring a mirror does
- * not fit it, the mirror hint when it names a host, and nothing when it names none (a local folder, a value that is
- * no URL: there is no host to declare). Review 9, F6.
+ * not fit it, the mirror hint when it names a host or one that could not be read (written plainly, it may be a
+ * mirror), and nothing when the location has none (a local folder, find-links only: there is no host to declare).
+ * Review 9, F6.
  */
 function settingHint(setting: PrivateSetting): string {
   if (setting.remedy) return `; ${setting.remedy}`;
-  return setting.host || hostOf(setting.url) ? `; ${PUBLIC_MIRRORS_HINT}` : "";
+  return setting.unread || setting.host || hostOf(setting.url) ? `; ${PUBLIC_MIRRORS_HINT}` : "";
 }
 
 /** The remedy for a pip setting in a virtual environment outside the folders this server reads (PrivateSetting.remedy). */

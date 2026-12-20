@@ -172,24 +172,26 @@ function resetProject(): void {
 }
 
 describe("W12: uv find-links and no-index keep every PyPI name of the project private", () => {
-  const LAYOUTS: Array<{ name: string; files: Record<string, string>; env?: Record<string, string>; setting: RegExp }> = [
+  // `hostless`: uv consults no index, only a local folder: there is no host to declare a mirror (review 9, F6).
+  const LAYOUTS: Array<{ name: string; files: Record<string, string>; env?: Record<string, string>; setting: RegExp; hostless?: true }> = [
     { name: "UV_FIND_LINKS + requirements.txt", files: { "requirements.txt": DEPS }, env: { UV_FIND_LINKS: "https://pkgs.acme.dev/wheels" }, setting: /find-links, UV_FIND_LINKS/ },
     { name: "project uv.toml find-links", files: { "requirements.txt": DEPS, "uv.toml": 'find-links = ["https://pkgs.acme.dev/wheels"]\n' }, setting: /find-links, \S*uv\.toml/ },
     { name: "pyproject [tool.uv] find-links", files: { "pyproject.toml": pyproject('[tool.uv]\nfind-links = ["https://pkgs.acme.dev/wheels"]\n') }, setting: /find-links, \S*pyproject\.toml/ },
     { name: "pyproject [tool.uv.pip] find-links", files: { "pyproject.toml": pyproject('[tool.uv.pip]\nfind-links = ["https://pkgs.acme.dev/wheels"]\n') }, setting: /find-links, \S*pyproject\.toml/ },
-    { name: "pyproject [tool.uv] no-index + local find-links", files: { "pyproject.toml": pyproject('[tool.uv]\nno-index = true\nfind-links = ["./wheels"]\n') }, setting: /(?:no-index|find-links), \S*pyproject\.toml/ },
+    { name: "pyproject [tool.uv] no-index + local find-links", files: { "pyproject.toml": pyproject('[tool.uv]\nno-index = true\nfind-links = ["./wheels"]\n') }, setting: /(?:no-index|find-links), \S*pyproject\.toml/, hostless: true },
   ];
   for (const layout of LAYOUTS) {
     it(`${layout.name}: zqx-billing is never sent, and the answer names the setting`, async () => {
       for (const [k, v] of Object.entries(layout.env ?? {})) setEnv(k, v);
       const live = liveFor(layout.files);
       expect(live.registryPrivate("PyPI")).toMatch(layout.setting);
-      expect(live.registryPrivate("PyPI")).toMatch(/FOURDA_PUBLIC_MIRRORS/);
+      if (layout.hostless) expect(live.registryPrivate("PyPI")).not.toMatch(/FOURDA_PUBLIC_MIRRORS/);
+      else expect(live.registryPrivate("PyPI")).toMatch(/FOURDA_PUBLIC_MIRRORS/);
       const answers = await callAll();
       expect(leaks(/zqx/i)).toEqual([]);
       for (const [tool, answer] of Object.entries(answers)) {
         expect(answer, tool).toMatch(/NOT CHECKED \(private\)|not_checked\\":\\"private/);
-        expect(answer, tool).toMatch(/FOURDA_PUBLIC_MIRRORS/);
+        if (!layout.hostless) expect(answer, tool).toMatch(/FOURDA_PUBLIC_MIRRORS/);
       }
     });
   }
