@@ -571,7 +571,7 @@ function heldSignal(item: CheckItem, value: { days: number; published_at: string
       ? ` ${idList(undeclared)} ${undeclared.length === 1 ? "affects" : "affect"} ${item.from} and not ${item.to}, but ${undeclared.length === 1 ? "its record names" : "their records name"} no fixed release for ${item.from}: ${item.to} is only outside the releases ${undeclared.length === 1 ? "it lists" : "they list"}, which is not a fix anyone declared, so it is not let through as one.`
       : "";
   /** What the releases beside `to` have that `to` does not, as the ruling counts it. */
-  const worseWords = `an advisory whose record clears ${item.to} (a fixed release at or below it, or a first affected release above it) or an affected dependency that ${item.to} does not hold`;
+  const worseWords = `an advisory whose record clears ${item.to} (a fixed release at or below it) or an affected dependency that ${item.to} does not hold`;
   const n = (k: number) => `${k} of them`;
   /** The releases the ruling weighed: on `to`'s line or below it when the line is established, else every one; from `from` up. */
   const scope = `${ruling.established ? `on its line${ruling.line ? ` (${ruling.line})` : ""} or below it` : `of ${item.package}`}${item.from ? `, from ${item.from} up,` : ""}`;
@@ -596,7 +596,7 @@ function heldSignal(item: CheckItem, value: { days: number; published_at: string
         ruling.ageUnread > 0 ? `the age of ${one ? "it" : n(ruling.ageUnread)} was not judged on this host's clock` : null,
         ruling.range > 0 ? `an advisory's range cannot decide ${one ? "it" : n(ruling.range)}` : null,
         ruling.unfixed > 0
-          ? `an advisory that affects ${one ? "it" : n(ruling.unfixed)} names no fixed release for ${one ? "it" : "them"}, so ${item.to} is only outside the releases it lists, which is not a fix anyone declared`
+          ? `an advisory that affects ${one ? "it" : n(ruling.unfixed)} names no fixed release at or below ${item.to}, so ${item.to} is only outside the releases it lists, which is not a fix anyone declared`
           : null,
         ruling.holdings > 0 ? `what ${one ? "it holds or requires" : `${n(ruling.holdings)} hold or require`} was not examined` : null,
       ].filter((p): p is string => p !== null);

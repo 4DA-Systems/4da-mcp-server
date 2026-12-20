@@ -327,10 +327,13 @@ export function advisoryKnownToAffect(advisory: AdvisoryRanges, version: string,
 
 /**
  * Whether the advisory's record DECLARES `target` clear of it, for a release `affected` it affects:
- * a span the record opens with an `introduced` event contains `affected`, and either names a fixed
- * release at or below `target`, or opens above `target` (the fault came in after it). Only a span
- * whose every bound was read declares anything; a presumed span (a fix with no `introduced`) and a
- * release that is only in the record's enumerated list declare nothing.
+ * a span the record opens with an `introduced` event contains `affected` and names a fixed release
+ * at or below `target`. Only a span whose every bound was read declares anything; a presumed span
+ * (a fix with no `introduced`) and a release that is only in the record's enumerated list declare
+ * nothing. Nor does a span that opens ABOVE `target`: a record written when a package's first
+ * release was 1.1.0 says nothing of a 1.0.5 published later, and whoever holds a publish token can
+ * publish a low version number and point `latest` at it (lead's review, 2026-12-20: with every
+ * settled release in such a span, that release was let through as "no settled safe release").
  *
  * Being outside what a record covers is not the same: an advisory with no fix on record (a span
  * closed by `last_affected`, or a record that only enumerates its affected versions) covers no
@@ -342,9 +345,7 @@ export function advisoryKnownToAffect(advisory: AdvisoryRanges, version: string,
  */
 export function advisoryDeclaresClear(advisory: AdvisoryRanges, affected: string, target: string, ecosystem: string): boolean {
   if (!isComparable(affected, ecosystem) || !isComparable(target, ecosystem)) return false;
-  return readIndex(advisory, ecosystem).firm.some(
-    (s) => spanContains(s, affected, ecosystem) && ((s.fixed !== null && compareVersions(target, s.fixed, ecosystem) >= 0) || compareToLowerBound(target, s.introduced, ecosystem) < 0),
-  );
+  return readIndex(advisory, ecosystem).firm.some((s) => spanContains(s, affected, ecosystem) && s.fixed !== null && compareVersions(target, s.fixed, ecosystem) >= 0);
 }
 
 /** A span whose bounds were read contains a comparable version (advisoryReading's own test). */

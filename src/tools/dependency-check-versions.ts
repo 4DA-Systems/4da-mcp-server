@@ -658,9 +658,10 @@ function worseReader(input: HoldFactsInput): { byAdvisory: (v: string) => Tri; a
         range = true;
         continue;
       }
-      // Worse only on what the record declares of the judged release: a fixed release at or below it,
-      // or a span that opens above it. Outside a record with no fix on it (`last_affected`, or a list of
-      // affected versions) is where every release published after the record falls: no fix anyone declared.
+      // Worse only on what the record declares of the judged release: a fixed release at or below it.
+      // Outside a record with no such fix on it (`last_affected`, a list of affected versions, a range
+      // that opens above the judged release) is where a release the record never knew falls: no fix
+      // anyone declared.
       if (advisoryDeclaresClear(a, v, judged, ecosystem)) {
         worse = "yes";
         break;

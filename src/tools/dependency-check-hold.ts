@@ -26,9 +26,9 @@
  * 4. Settled: yes (a publish date read, past the hold, its age judged), no (inside the hold), or
  *    unknown (no date read, as on Go; or an age the clock helpers do not judge).
  * 5. Worse than T, on what is known: an advisory that affects R and whose record DECLARES T clear of
- *    it (a fixed release at or below T, or a span that opens above T) says worse; one that affects R
- *    while T is only outside what its record lists (no fix on record: `last_affected`, or a list of
- *    affected versions) says unknown, as does one whose range cannot decide R; one T is not shown
+ *    it (a fixed release at or below T) says worse; one that affects R while T is only outside what
+ *    its record lists (no fix at or below T on record: `last_affected`, a list of affected versions,
+ *    or a range that opens above T) says unknown, as does one whose range cannot decide R; one T is not shown
  *    clear of says nothing. What it holds or requires (where a judge reads it): not examined says unknown; an
  *    affected dependency T does not hold says worse (T not examined: unknown). Worse if any says
  *    worse, else unknown if any says unknown, else no.
@@ -80,7 +80,7 @@ export interface HoldInput {
   from: boolean;
   /** T is above `from`. */
   aboveFrom: boolean;
-  /** T fixes an advisory affecting `from`, as its record declares (a fixed release at or below T, or a span opening above T). */
+  /** T fixes an advisory affecting `from`, as its record declares (a fixed release at or below T). */
   fixes: boolean;
   /** For the words only: the ids of the advisories affecting `from` whose record declares T clear of them. */
   declaredFixes?: readonly string[];

@@ -208,14 +208,13 @@ function reading(a: Adv, v: string): Reading {
 /**
  * Whether the record DECLARES `target` clear of the advisory for a release `v` it affects, by this
  * file's own reading: a range opened by `introduced` holds `v` and names a fix at or below
- * `target`, or opens above `target`. An enumerated version, a `last_affected` bound below the target
- * and a presumed range declare nothing.
+ * `target`. An enumerated version, a `last_affected` bound below the target, a range that opens
+ * above the target and a presumed range declare nothing.
  */
 function declaresClear(a: Adv, v: string, target: string): boolean {
   for (const s of a.spans) {
     if (s.introduced === null || !spanCovers(s, v)) continue;
     if (s.fixed !== undefined && cmp(target, s.fixed) >= 0) return true;
-    if (s.introduced !== "0" && cmp(target, s.introduced) < 0) return true;
   }
   return false;
 }

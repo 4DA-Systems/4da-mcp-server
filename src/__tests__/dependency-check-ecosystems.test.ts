@@ -388,7 +388,7 @@ describe("Go", () => {
       expect(age.value).toMatchObject({ hold_waived: "no_settled_safe_release" });
       // Every release beside it that is past the hold (on v0, or below it) has an advisory whose record clears it (review 4: one ruling).
       expect(age.evidence).toMatch(
-        /every other release on its line \(v0\) or below it that is past the hold \(\d+ of them\) has an advisory whose record clears v0\.6[01]\.0 \(a fixed release at or below it, or a first affected release above it\) or an affected dependency that v0\.6[01]\.0 does not hold, so no settled release can take its place/,
+        /every other release on its line \(v0\) or below it that is past the hold \(\d+ of them\) has an advisory whose record clears v0\.6[01]\.0 \(a fixed release at or below it\) or an affected dependency that v0\.6[01]\.0 does not hold, so no settled release can take its place/,
       );
       expect(age.evidence).toMatch(/Tell the user this version is \d/);
     }
