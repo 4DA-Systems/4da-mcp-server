@@ -1308,6 +1308,8 @@ export class LiveIntelligence {
     // FAILED: the failed rules are never read again here (they would come back narrower: no lockfile host, no
     // requirements index); only an init that finishes leaves FAILED (retryInit; review 9, F1).
     if (this.failure || !this.privateRules.stale()) return false;
+    // The project's folder away (a rename and back, a network drive): its rules are held, not read again from nothing.
+    if (this.folderAway()) return false;
     const before = this.privateRules.fingerprint();
     this.privateRules = this.privateRules.reread();
     // A file rewritten with the same rules (a touched .npmrc) changes nothing: the dependency set
@@ -1324,6 +1326,14 @@ export class LiveIntelligence {
       this.warmupFailedAt = null;
     }
     return true;
+  }
+
+  /**
+   * The project's folder does not exist at this instant. What was read from it stands until it is back: reading its
+   * files again from nothing dropped the rules of every call made meanwhile (round 6, beside review 13's F1).
+   */
+  private folderAway(): boolean {
+    return this.projectRoot !== null && !fs.existsSync(this.projectRoot);
   }
 
   /** rebuildDependencySet; when it throws, FAILED (failClosed). */
@@ -1420,6 +1430,8 @@ export class LiveIntelligence {
   }
 
   refreshIfLockfilesChanged(): boolean {
+    // The folder away: the set read before is held, as the rules are (refreshPrivateRules).
+    if (this.folderAway()) return false;
     const rulesChanged = this.refreshPrivateRules();
     // FAILED: `initialized` is false (failClosed), so nothing is re-resolved; only a retry of the whole init reads it again.
     if (!this.initialized || this.groupResults.length === 0) return rulesChanged;

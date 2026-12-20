@@ -233,6 +233,37 @@ describe("review 13, F1: the server's guard entry is kept while its folder is aw
   });
 });
 
+describe("the server's folder away during a call (round 6, beside review 13's F1)", () => {
+  it("Before the fix: read state, a call made while the folder was away read the rules again from nothing, and that call sent the scope's names", async () => {
+    write(project, { ".npmrc": SCOPE_RULE });
+    const live = server(false);
+    const svc = layerOf(plainOther());
+    fs.renameSync(project, `${project}-away`);
+    try {
+      // The top of a tool call: the rules are read again when a file they came from changed (here: is gone).
+      await live.beginCall(callMark());
+      live.refreshIfLockfilesChanged();
+      expect(live.initFailure()).toBeNull();
+      expect(guardRefusalReason("npm", "@zqco/vault")).not.toBeNull();
+      expect(withPrivateContext(svc, () => guardRefusalReason("npm", "@zqco/vault"))).toMatch(/^the project this server was started for/);
+      expect(refusal(svc, "https://registry.npmjs.org/@zqco%2fvault")).not.toBeNull();
+      expect(live.getAuditDeps().map((d) => d.name)).toContain("ms");
+    } finally {
+      fs.renameSync(`${project}-away`, project);
+    }
+    // Back: read as before, the rule still there.
+    await live.beginCall(callMark());
+    live.refreshIfLockfilesChanged();
+    expect(guardRefusalReason("npm", "@zqco/vault")).not.toBeNull();
+    expect(live.getAuditDeps().map((d) => d.name)).toContain("ms");
+    // A rule removed while the folder is there is read as removed: the hold is only for a folder that is gone.
+    fs.rmSync(path.join(project, ".npmrc"));
+    await live.beginCall(callMark());
+    expect(guardRefusalReason("npm", "@zqco/vault")).toBeNull();
+    svc.dispose();
+  });
+});
+
 describe("review 13, F2: the exemption across ecosystems, read state and FAILED", () => {
   it("read state, the review's twin: the server's npm-private zq-billing is withheld for `other` in free text and as other's own PyPI lookup", () => {
     server(false);
