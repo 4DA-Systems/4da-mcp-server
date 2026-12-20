@@ -75,6 +75,15 @@ describe("pip reads the pip.ini of every virtual environment of the project, act
     fs.writeFileSync(path.join(sibling, "pip.conf"), `[global]\nindex-url = ${INDEX}\n`);
     expect(wide("PyPI", l)).toContain(sibling);
   });
+  it("a virtualenv created beside the project after the rules were read is read at the next reading (what a folder above holds is kept only while it is unchanged)", () => {
+    const l = layout({ "requirements.txt": "six==1.16.0\n" });
+    expect(wide("PyPI", l)).toBeNull();
+    const sibling = path.join(path.dirname(l.dir), "later-venv");
+    fs.mkdirSync(sibling, { recursive: true });
+    fs.writeFileSync(path.join(sibling, "pyvenv.cfg"), "home = /usr/bin\n");
+    fs.writeFileSync(path.join(sibling, "pip.conf"), `[global]\nindex-url = ${INDEX}\n`);
+    expect(wide("PyPI", l)).toContain(sibling);
+  });
   it("a folder that is no virtual environment is not read for a pip.ini (a stray pip.conf in a sub-folder stays public)", () => {
     const l = layout({ "requirements.txt": "six==1.16.0\n", "docs/pip.conf": `[global]\nindex-url = ${INDEX}\n` });
     expect(wide("PyPI", l)).toBeNull();

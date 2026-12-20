@@ -251,8 +251,8 @@ export function npmEnvConfig(env: NodeJS.ProcessEnv): {
       // What npm and pnpm hand to every script they run (lifecycle-scripts' and pnpm's own export of
       // their settings): each character of a key that is no letter or digit written `_`, so
       // `@jsr:registry` arrives as `npm_config__jsr_registry`. pnpm 10 has that setting by default
-      // (JSR's npm registry), so every server started through `pnpm dlx`, `pnpm exec` or a package
-      // script carries it. It is a SCOPE's registry, never the default one: the first version of the
+      // (JSR's npm registry), so every server started by a pnpm package script (`pnpm run`, `pnpm test`)
+      // carries it (pnpm 10.34.6's `exec` and `dlx` do not export it: review 8). It is a SCOPE's registry, never the default one: the first version of the
       // net read it as the default and every npm package of every project was NOT CHECKED (1,452
       // tests failed under `pnpm test`, 2026-12-21). The scope's own `-`, `.` and `_` all arrive as `_`.
       const exported = npmExportedScope(name);

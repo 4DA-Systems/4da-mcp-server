@@ -1296,22 +1296,50 @@ export function virtualenvConfigFiles(own: readonly string[], above: readonly st
   // is looked for under the conventional names only.
   const isVenv = (dir: string, conventional: boolean) => fs.existsSync(path.join(dir, "pyvenv.cfg")) || (conventional && fs.existsSync(path.join(dir, "conda-meta")));
   const ownSet = new Set(own.map((d) => path.resolve(d)));
+  const temp = tempFolderKeys();
   for (const folder of new Set([...ownSet, ...above.map((d) => path.resolve(d))])) {
-    // A file system's root holds the system's folders, not a project's environments.
-    if (!ownSet.has(folder) && path.dirname(folder) === folder) continue;
-    const limit = ownSet.has(folder) ? MAX_VENV_CHILDREN : MAX_VENV_CHILDREN_ABOVE;
+    const scanned = ownSet.has(folder);
+    // A file system's root holds the system's folders, and the system's temporary folder other processes'
+    // folders, not a project's environments.
+    if (!scanned && (path.dirname(folder) === folder || temp.has(fileKey(folder)))) continue;
+    // A folder above the project changes rarely: what it held is kept while its own signature (entries
+    // added, removed or renamed in it change it) holds.
+    const signature = scanned ? null : fileSignature(folder);
+    const kept = signature ? venvsAbove.get(folder) : undefined;
+    if (kept && kept.signature === signature) {
+      for (const f of kept.files) out.add(f);
+      continue;
+    }
+    const found: string[] = [];
     // Listed entry by entry up to the limit: a folder above the project (the temporary folder) can hold tens
     // of thousands of entries, and listing them all cost 100 ms on every read of the rules.
-    const names = childFolders(folder, limit).filter((n) => !VENV_NAMES.includes(n));
+    const names = childFolders(folder, scanned ? MAX_VENV_CHILDREN : MAX_VENV_CHILDREN_ABOVE).filter((n) => !VENV_NAMES.includes(n));
     for (const name of [...VENV_NAMES, ...names]) {
       const dir = path.join(folder, name);
-      if (isVenv(dir, VENV_NAMES.includes(name))) {
-        out.add(path.join(dir, "pip.ini"));
-        out.add(path.join(dir, "pip.conf"));
-      }
+      if (isVenv(dir, VENV_NAMES.includes(name))) found.push(path.join(dir, "pip.ini"), path.join(dir, "pip.conf"));
+    }
+    for (const f of found) out.add(f);
+    if (signature) {
+      if (venvsAbove.size >= 256) venvsAbove.clear();
+      venvsAbove.set(folder, { signature, files: found });
     }
   }
   return [...out];
+}
+
+/** virtualenvConfigFiles' findings in each folder above a project, with the folder's signature then. */
+const venvsAbove = new Map<string, { signature: string; files: string[] }>();
+
+/** The system's temporary folder as written and as the file system names it (a short name, a link). */
+function tempFolderKeys(): Set<string> {
+  const tmp = os.tmpdir();
+  let real = tmp;
+  try {
+    real = fs.realpathSync(tmp);
+  } catch {
+    // Not there: its name as written.
+  }
+  return new Set([fileKey(tmp), fileKey(real)]);
 }
 
 /**
