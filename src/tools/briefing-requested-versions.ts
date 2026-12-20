@@ -757,8 +757,8 @@ export async function checkRequestedVersions(liveIntel: NameCheckLive | null, re
     const held = new Set([...(rc.too_new ?? []), ...(rc.age_unread ?? [])]);
     const above = (v: string) => !r.from || compareIn(r.ecosystem, v, r.from) > 0;
     const writable = (v: string | null | undefined) => (typeof v === "string" && !held.has(v) && above(v) ? v : null);
-    const safe = { smallest: writable(rc.smallest_safe_upgrade ?? rc.smallest_safe_in_range), newest: writable(rc.newest_safe_in_range) };
-    return safe.smallest || safe.newest ? { safe } : {};
+    // Present with a range check, as before, also when it names nothing (both null): only a name finding leaves it out.
+    return { safe: { smallest: writable(rc.smallest_safe_upgrade ?? rc.smallest_safe_in_range), newest: writable(rc.newest_safe_in_range) } };
   };
   /** A namesake's near-miss review, and an answer about a release the ecosystem has and a name it knows (W16). */
   const nameOnly = new WeakSet<RequestedVersionFinding>();
