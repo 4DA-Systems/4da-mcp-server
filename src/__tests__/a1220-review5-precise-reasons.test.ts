@@ -209,6 +209,13 @@ describe("review 5: pip's settings, one by one", () => {
     expect(contentIndexOptions(`six==1.16.0\t--index-url ${IDX}\n`).index).toBe(IDX);
   });
 
+  it("B7: a comment line ending in a backslash is not joined to the line under it, in the options reader itself", () => {
+    // pip's join_lines never continues a comment line; the net's physical-line reading would catch it too.
+    expect(indexOptions(`# run it from C:\\\n--index-url ${IDX}\nsix==1.16.0\n`).index).toBe(IDX);
+    // A line that is no comment and ends in `\` is joined to the next with no space, as pip joins it.
+    expect(indexOptions(`--index-url \\\n${IDX}\n`).index).toBe(IDX);
+  });
+
   it("B8: an --index-url line longer than 4,096 characters is read by the options reader itself", () => {
     expect(indexOptions(`--index-url ${IDX} ${"--pre ".repeat(800)}\n`).index).toBe(IDX);
   });
