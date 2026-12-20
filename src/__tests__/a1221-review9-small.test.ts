@@ -155,6 +155,19 @@ describe("review 9, F5: a requirements -r chain is followed to any depth, within
     live.dispose();
   });
 
+  it(`the time bound is ${INCLUDE_READ_MS / 1000} s on the includes' clock: an include read at exactly the bound is read, one a millisecond past it is not (review 13, M12)`, () => {
+    expect(INCLUDE_READ_MS).toBe(2_000);
+    const root = path.join(scratch, `edge${n++}`);
+    write(root, chain(3, PRIVATE_INDEX));
+    // The start reads the clock once; every later read is each include's check.
+    let reads = 0;
+    vi.spyOn(INCLUDE_CLOCK, "now").mockImplementation(() => (reads++ === 0 ? 1e12 : 1e12 + 2_000));
+    expect(requirementIndexOptions(path.join(root, "requirements.txt"), root).unread).toEqual([]);
+    reads = 0;
+    vi.spyOn(INCLUDE_CLOCK, "now").mockImplementation(() => (reads++ === 0 ? 1e12 : 1e12 + 2_001));
+    expect(requirementIndexOptions(path.join(root, "requirements.txt"), root).unread).toEqual([expect.objectContaining({ include: "-r r1.txt", why: "was not reached: reading the includes took longer than 2 s" })]);
+  });
+
   it("a loop is read once: no bound is reached, nothing is called not read", () => {
     const root = path.join(scratch, `loop${n++}`);
     write(root, { "requirements.txt": "-r a.txt\n", "a.txt": "-r b.txt\n", "b.txt": "-r a.txt\n-r requirements.txt\n" });

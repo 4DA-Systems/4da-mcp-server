@@ -336,6 +336,22 @@ describe("review 9, F1: a throw at any stage of reading the project leaves the l
     expect(live.lookupPrivateReason("npm", "ms")).toBeNull();
   });
 
+  it("a re-resolution whose rebuild of the dependency set throws is FAILED too, never the set half built (review 13, M10)", () => {
+    const live = new LiveIntelligence(null);
+    expect(live.readProject(project, walk)).toBe(true);
+    expect(live.getAuditDeps().map((d) => d.name)).toContain("ms");
+    // The lockfile changes; its groups re-resolve, and the rebuild after them throws.
+    const lockfile = path.join(project, "package-lock.json");
+    fs.writeFileSync(lockfile, `${fs.readFileSync(lockfile, "utf8")}\n`);
+    fs.utimesSync(lockfile, new Date(), new Date(Date.now() + 5_000));
+    faults.stage = "building the dependency set";
+    expect(live.refreshIfLockfilesChanged()).toBe(true);
+    expect(live.initFailure()).toContain(`${INIT_FAILED_START}: building the dependency set stopped with TypeError`);
+    expect(live.isInitialized()).toBe(false);
+    expect(live.getAuditDeps()).toEqual([]);
+    for (const [eco, name] of [...PRIVATE, ["npm", "ms"]]) expect(live.lookupPrivateReason(eco, name), `${eco} ${name}`).toContain(INIT_FAILED_START);
+  });
+
   it("rules re-read after a good init whose rebuild throws: FAILED, never a set half rebuilt", () => {
     const live = new LiveIntelligence(null);
     expect(live.readProject(project, walk)).toBe(true);
