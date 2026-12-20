@@ -18,6 +18,7 @@ import * as path from "node:path";
 
 import { pushAll } from "../array-utils.js";
 import { wildcardMatch } from "./glob-match.js";
+import { npm10Reading, NPMRC_READERS, scopeRegistryPublic, YARNRC_READERS } from "./registry-env.js";
 import {
   hostOf,
   inlineBool,
@@ -25,7 +26,6 @@ import {
   isPublicCratesSource,
   isPublicExtraPypiIndex,
   isPublicGoProxy,
-  isPublicNpmRegistry,
   isPublicPypiIndex,
   sourceLabel,
   tomlHeader,
@@ -39,6 +39,12 @@ import {
 export interface PrivateSetting {
   url: string;
   from: string;
+  /**
+   * The setting is there and could not be read as a URL (a variable not set where this server
+   * runs, a malformed value): `url` is then a label, never a host, and the setting fails closed
+   * (audit 2026-12-20, L1).
+   */
+  unread?: true;
 }
 
 /**
@@ -82,7 +88,12 @@ export const declaredMirror = (url: string, mirrors: ReadonlySet<string>): boole
 /** Environment variables whose names match, any case (npm and yarn read theirs case-insensitively). */
 function envMatching(env: NodeJS.ProcessEnv, re: RegExp): Array<[string, string]> {
   const out: Array<[string, string]> = [];
-  for (const [key, value] of Object.entries(env)) if (value !== undefined && re.test(key)) out.push([key, value]);
+  // Only the matching variables are read: the rules record each variable they read (PrivatePackageRules.consulted).
+  for (const key of Object.keys(env)) {
+    if (!re.test(key)) continue;
+    const value = env[key];
+    if (value !== undefined) out.push([key, value]);
+  }
   return out;
 }
 
@@ -91,8 +102,26 @@ function envMatching(env: NodeJS.ProcessEnv, re: RegExp): Array<[string, string]
 // ---------------------------------------------------------------------------------------------
 
 /**
+ * A path-type npm setting as npm reads it (@npmcli/config parse-field.js): `${NAME}` expanded from the
+ * environment, then a leading `~/` (Windows: `~\` too) under the home folder. Null when a variable in
+ * it is not set here: which file npm reads is then not known (audit 2026-12-20, L1).
+ */
+export function npmPathSetting(value: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): { path: string | null; unset: string[] } {
+  const expanded = npm10Reading(value.trim(), env);
+  if (expanded.value === null) return { path: null, unset: expanded.unset };
+  const home = env.HOME || os.homedir();
+  const p = platform === "win32" ? path.win32 : path.posix;
+  const homePattern = platform === "win32" ? /^~[/\\]/ : /^~\//;
+  return { path: homePattern.test(expanded.value) && home ? p.resolve(home, expanded.value.slice(2)) : expanded.value, unset: [] };
+}
+
+/**
  * npm's settings from the environment, as npm reads them: `npm_config_<key>` in any case, `_` in a
  * key read as `-`. `npm_config_@acme:registry=https://npm.acme.dev/` maps the scope (R7, 5).
+ * `registry` is the value as written, judged by the caller (judgeRegistry), as every other default
+ * registry is; a scope's value is judged here, every reading npm, pnpm and Bun make of it (L1). A path
+ * setting (`userconfig`, `globalconfig`, `prefix`) is expanded as npm does (npmPathSetting); one with a
+ * variable that is not set here is in `unreadPaths`, and the caller fails closed.
  */
 export function npmEnvConfig(env: NodeJS.ProcessEnv): {
   userconfig: string | null;
@@ -100,31 +129,38 @@ export function npmEnvConfig(env: NodeJS.ProcessEnv): {
   prefix: string | null;
   registry: PrivateSetting | null;
   scopes: Array<{ scope: string; from: string }>;
+  unreadPaths: Array<{ from: string; unset: string[] }>;
 } {
   let userconfig: string | null = null;
   let globalconfig: string | null = null;
   let prefix: string | null = null;
   let registry: PrivateSetting | null = null;
   const scopes: Array<{ scope: string; from: string }> = [];
+  const unreadPaths: Array<{ from: string; unset: string[] }> = [];
+  const pathOf = (key: string, value: string): string | null => {
+    const got = npmPathSetting(value, env);
+    if (got.path === null) unreadPaths.push({ from: key, unset: got.unset });
+    return got.path;
+  };
   for (const [key, value] of envMatching(env, /^npm_config_/i)) {
     const raw = key.slice("npm_config_".length);
     const name = raw.toLowerCase();
     const dashed = name.replace(/(?!^)_/g, "-");
     if (!value.trim()) continue;
-    if (dashed === "userconfig") userconfig = value.trim();
-    else if (dashed === "globalconfig") globalconfig = value.trim();
-    else if (dashed === "prefix") prefix = value.trim();
-    else if (dashed === "registry") {
-      if (!isPublicNpmRegistry(value)) registry = { url: value.trim(), from: key };
-    } else {
+    if (dashed === "userconfig") userconfig = pathOf(key, value);
+    else if (dashed === "globalconfig") globalconfig = pathOf(key, value);
+    else if (dashed === "prefix") prefix = pathOf(key, value);
+    else if (dashed === "registry") registry = { url: value.trim(), from: key };
+    else {
       const m = /^(@[^:]+):registry$/.exec(name);
-      if (m && !isPublicNpmRegistry(value)) {
+      if (m && !scopeRegistryPublic(value, NPMRC_READERS, env)) {
         for (const scope of new Set([m[1], m[1].replace(/_/g, "-")])) scopes.push({ scope, from: key });
       }
     }
   }
+  // npm takes PREFIX as it is (@npmcli/config loadGlobalPrefix): no variable, no `~`.
   if (!prefix && env.PREFIX?.trim()) prefix = env.PREFIX.trim();
-  return { userconfig, globalconfig, prefix, registry, scopes };
+  return { userconfig, globalconfig, prefix, registry, scopes, unreadPaths };
 }
 
 /**
@@ -161,19 +197,22 @@ export function yarnrcRegistry(content: string): string | null {
   return null;
 }
 
-/** yarn's settings from the environment: `YARN_NPM_REGISTRY_SERVER`, and `YARN_NPM_SCOPES` as YAML flow or JSON. */
+/**
+ * yarn's settings from the environment: `YARN_NPM_REGISTRY_SERVER` (the value as written, judged by
+ * the caller), and `YARN_NPM_SCOPES` as YAML flow or JSON, each scope's server judged as Yarn reads it.
+ */
 export function yarnEnvConfig(env: NodeJS.ProcessEnv, parseFlowMap: (text: string) => unknown): { registry: PrivateSetting | null; scopes: Array<{ scope: string; from: string }> } {
   let registry: PrivateSetting | null = null;
   const scopes: Array<{ scope: string; from: string }> = [];
   for (const [key, value] of envMatching(env, /^yarn_npm_registry_server$/i)) {
-    if (value.trim() && !isPublicNpmRegistry(value)) registry = { url: value.trim(), from: key };
+    if (value.trim()) registry = { url: value.trim(), from: key };
   }
   for (const [key, value] of envMatching(env, /^yarn_npm_scopes$/i)) {
     const parsed = parseFlowMap(value.trim()) as Record<string, unknown> | null;
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
     for (const [scope, conf] of Object.entries(parsed)) {
       const server = conf && typeof conf === "object" ? (conf as Record<string, unknown>).npmRegistryServer : undefined;
-      if (typeof server === "string" && server && !isPublicNpmRegistry(server)) scopes.push({ scope: `@${scope.replace(/^@/, "").toLowerCase()}`, from: key });
+      if (typeof server === "string" && server && !scopeRegistryPublic(server, YARNRC_READERS, env)) scopes.push({ scope: `@${scope.replace(/^@/, "").toLowerCase()}`, from: key });
     }
   }
   return { registry, scopes };
@@ -611,13 +650,26 @@ export function cargoConfigFiles(dirs: string[], env: NodeJS.ProcessEnv, ancesto
 }
 
 /**
+ * A registry's index set in the environment, as Cargo reads it: `CARGO_REGISTRIES_<NAME>_INDEX`, the
+ * name in capitals with `-` and `.` as `_` (doc.rust-lang.org/cargo/reference/config.html). Cargo takes
+ * it over the files' `[registries.<name>] index`; `[source]` tables have no variables.
+ */
+function cargoEnvIndex(env: NodeJS.ProcessEnv, name: string): string | null {
+  const value = env[`CARGO_REGISTRIES_${name.toUpperCase().replace(/[-.]/g, "_")}_INDEX`]?.trim();
+  return value ? value : null;
+}
+
+/**
  * What Cargo configuration files say, together: the registry crates.io is replaced by
  * (`[source.crates-io] replace-with = "acme"`, `[source.acme] registry = "https://..."` or a
- * `[registries.acme] index`) when it is not crates.io, and the crates a `[patch.*]` table takes
- * from git or another registry. A vendored directory or local registry is a copy of crates.io.
+ * `[registries.acme] index`, or CARGO_REGISTRIES_ACME_INDEX) when it is not crates.io, and the crates a
+ * `[patch.*]` table takes from git or another registry. A vendored directory or local registry is a
+ * copy of crates.io. A replacement no file and no variable defines is not known, so it is never read
+ * as crates.io: a registry defined only in the environment let every crate name reach crates.io and
+ * OSV.dev (audit 2026-12-20, L1).
  */
-export function cargoConfigPrivate(files: Array<{ file: string; content: string }>): { mirror: PrivateSetting | null; patched: Array<{ name: string; registry: string; file: string }> } {
-  const sources = new Map<string, { registry: string | null; replaceWith: string | null; file: string }>();
+export function cargoConfigPrivate(files: Array<{ file: string; content: string }>, env: NodeJS.ProcessEnv = process.env): { mirror: PrivateSetting | null; patched: Array<{ name: string; registry: string; file: string }> } {
+  const sources = new Map<string, { registry: string | null; replaceWith: string | null; git: string | null; copy: boolean; file: string }>();
   const registries = new Map<string, string>();
   const patched: Array<{ name: string; registry: string; file: string }> = [];
   for (const { file, content } of files) {
@@ -645,9 +697,11 @@ export function cargoConfigPrivate(files: Array<{ file: string; content: string 
       }
       const source = /^source\.(.+)$/.exec(table)?.[1];
       if (source) {
-        const entry = sources.get(source) ?? { registry: null, replaceWith: null, file };
+        const entry = sources.get(source) ?? { registry: null, replaceWith: null, git: null, copy: false, file };
         if (kv.key === "registry") entry.registry = tomlString(kv.value);
         if (kv.key === "replace-with") entry.replaceWith = tomlString(kv.value);
+        if (kv.key === "git") entry.git = tomlString(kv.value);
+        if (kv.key === "directory" || kv.key === "local-registry") entry.copy = true;
         if (!sources.has(source)) sources.set(source, entry);
         continue;
       }
@@ -663,7 +717,8 @@ export function cargoConfigPrivate(files: Array<{ file: string; content: string 
         continue;
       }
       if (table === "source" && kv.value.startsWith("{")) {
-        const entry = { registry: inlineKey(kv.value, "registry"), replaceWith: inlineKey(kv.value, "replace-with"), file };
+        const copy = inlineKey(kv.value, "directory") !== null || inlineKey(kv.value, "local-registry") !== null;
+        const entry = { registry: inlineKey(kv.value, "registry"), replaceWith: inlineKey(kv.value, "replace-with"), git: inlineKey(kv.value, "git"), copy, file };
         if (!sources.has(kv.key)) sources.set(kv.key, entry);
         continue;
       }
@@ -678,17 +733,21 @@ export function cargoConfigPrivate(files: Array<{ file: string; content: string 
   let mirror: PrivateSetting | null = null;
   const replaced = sources.get("crates-io");
   let target = replaced?.replaceWith ?? null;
+  const from = replaced?.file ?? "Cargo configuration";
   for (let hop = 0; target && hop < 8 && !mirror; hop++) {
     const src = sources.get(target);
-    const url = src?.registry ?? registries.get(target) ?? null;
+    const url = src?.registry ?? cargoEnvIndex(env, target) ?? registries.get(target) ?? null;
     if (url) {
       const full = /^[a-z]+\+/i.test(url) ? url : `registry+${url}`;
-      if (!isPublicCratesSource(full) && !isPublicCratesSource(url) && !/index\.crates\.io|github\.com\/rust-lang\/crates\.io-index/i.test(url)) mirror = { url: sourceLabel(url), from: replaced?.file ?? "Cargo configuration" };
+      if (!isPublicCratesSource(full) && !isPublicCratesSource(url) && !/index\.crates\.io|github\.com\/rust-lang\/crates\.io-index/i.test(url)) mirror = { url: sourceLabel(url), from };
       break;
     }
-    if (!src) break;
+    // A git repository in crates.io's place: every crate comes from it.
+    if (src?.git) mirror = { url: sourceLabel(src.git), from };
+    // A replacement no file and no variable defines, or a source of no kind read here: not known, never crates.io.
+    else if (!src || (!src.copy && !src.replaceWith)) mirror = { url: `the source "${target}", which no Cargo configuration file or CARGO_REGISTRIES_ variable this server reads defines`, from, unread: true };
     // A vendored directory or local registry: crates.io's own crates, copied.
-    target = src.replaceWith;
+    else target = src.replaceWith;
   }
   return { mirror, patched };
 }

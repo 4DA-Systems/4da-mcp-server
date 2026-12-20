@@ -82,6 +82,17 @@ import {
   yarnrcRegistry,
   type PrivateSetting,
 } from "./private-configs.js";
+import {
+  BUNFIG_READERS,
+  judgeRegistry,
+  literalReading,
+  npm11Reading,
+  NPMRC_READERS,
+  type RegistryReader,
+  scopeRegistryPublic,
+  unreadRegistryWords,
+  YARNRC_READERS,
+} from "./registry-env.js";
 
 export { isPublicCratesSource, isPublicExtraPypiIndex, isPublicNpmRegistry, isPublicPypiIndex, sourceLabel } from "./private-hosts.js";
 
@@ -176,12 +187,17 @@ export interface PrivateIndexEntry {
 const unreadEntry = (file: string, reason: string): PrivateIndexEntry => ({ name: "", version: null, registry: "a file that could not be read", file, unread: reason });
 
 /** Scopes one `.npmrc` maps to a non-public registry (`@acme:registry=...`). */
-export function npmrcPrivateScopes(content: string): string[] {
-  return npmrcRead(content).scopes;
+export function npmrcPrivateScopes(content: string, env: NodeJS.ProcessEnv = process.env): string[] {
+  return npmrcRead(content, env).scopes;
 }
 
-/** One `.npmrc`: the scopes it maps to a non-public registry, and its own default `registry=` host (a mirror). */
-function npmrcRead(content: string): { scopes: string[]; defaultHost: string | null; defaultRegistry: string | null } {
+/**
+ * One `.npmrc`: the scopes it maps to a registry that is not public under every reading npm, pnpm
+ * and Bun make of it (registry-env.ts: `@acme:registry=${CORP_NPM}` is private unless CORP_NPM is set
+ * here to the public registry), and its own default `registry=` as written (the caller judges it).
+ * A key is expanded as npm expands one (`${SCOPE}:registry`).
+ */
+function npmrcRead(content: string, env: NodeJS.ProcessEnv): { scopes: string[]; defaultRegistry: string | null } {
   const scopes: string[] = [];
   let defaultRegistry: string | null = null;
   for (const raw of content.split(/\r?\n/)) {
@@ -190,13 +206,14 @@ function npmrcRead(content: string): { scopes: string[]; defaultHost: string | n
     // ini keys may be quoted: `"@acme:registry"=https://...` maps the scope as surely as the bare key (R7, 5).
     const kv = /^(?:"([^"]*)"|'([^']*)'|([^=]+?))\s*=\s*(.+)$/.exec(line);
     if (!kv) continue;
-    const key = (kv[1] ?? kv[2] ?? kv[3] ?? "").trim();
+    const written = (kv[1] ?? kv[2] ?? kv[3] ?? "").trim();
+    const key = npm11Reading(written, env).value ?? written;
     const value = kv[4].trim();
     const m = /^(@[^:\s=]+):registry$/i.exec(key);
-    if (m && !isPublicNpmRegistry(value)) scopes.push(m[1].toLowerCase());
+    if (m && !scopeRegistryPublic(value, NPMRC_READERS, env)) scopes.push(m[1].toLowerCase());
     if (/^registry$/i.test(key)) defaultRegistry = value.replace(/^["']|["']$/g, "");
   }
-  return { scopes, defaultHost: defaultRegistry ? hostOf(defaultRegistry) : null, defaultRegistry };
+  return { scopes, defaultRegistry };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -354,15 +371,18 @@ export function parseYamlSubset(content: string): YamlMap {
   return root;
 }
 
-/** Scopes a `.yarnrc.yml` maps to a registry server other than the public one (`npmScopes.<scope>.npmRegistryServer`). */
-export function yarnrcPrivateScopes(content: string): string[] {
+/**
+ * Scopes a `.yarnrc.yml` maps to a registry server other than the public one
+ * (`npmScopes.<scope>.npmRegistryServer`), the server read as Yarn expands its variables.
+ */
+export function yarnrcPrivateScopes(content: string, env: NodeJS.ProcessEnv = process.env): string[] {
   const scopes = parseYamlSubset(content).npmScopes;
   if (!scopes || typeof scopes !== "object" || Array.isArray(scopes)) return [];
   const out: string[] = [];
   for (const [scope, conf] of Object.entries(scopes)) {
     if (!conf || typeof conf !== "object" || Array.isArray(conf)) continue;
     const server = conf.npmRegistryServer;
-    if (typeof server === "string" && server && !isPublicNpmRegistry(server)) out.push(`@${scope.replace(/^@/, "").toLowerCase()}`);
+    if (typeof server === "string" && server && !scopeRegistryPublic(server, YARNRC_READERS, env)) out.push(`@${scope.replace(/^@/, "").toLowerCase()}`);
   }
   return out;
 }
@@ -374,9 +394,10 @@ const bunScope = (raw: string): string => `@${(tomlString(raw) ?? raw.trim()).re
  * bunfig.toml: the scopes `[install.scopes]` maps to a registry other than the public one (a URL
  * string, `{ url = ... }`, or an `[install.scopes.<scope>]` table), and the `[install] registry`
  * (bun's default registry: a mirror, as an `.npmrc` `registry=` is). Bun installed `@acme/ui` from
- * a private registry and the server sent it to OSV.dev and npm (blind audit round 4).
+ * a private registry and the server sent it to OSV.dev and npm (blind audit round 4). A scope's URL
+ * is read as Bun expands one (`$NAME`, registry-env.ts); the default registry is returned as written.
  */
-export function bunfigRegistries(content: string): { scopes: string[]; registry: string | null } {
+export function bunfigRegistries(content: string, env: NodeJS.ProcessEnv = process.env): { scopes: string[]; registry: string | null } {
   const scopes: string[] = [];
   let registry: string | null = null;
   let section = "";
@@ -397,9 +418,9 @@ export function bunfigRegistries(content: string): { scopes: string[]; registry:
     const value = kv[2].trim();
     const url = value.startsWith("{") ? inlineKey(value, "url") : tomlString(value);
     if (section === "install.scopes") {
-      if (url && !isPublicNpmRegistry(url)) scopes.push(bunScope(kv[1]));
+      if (url && !scopeRegistryPublic(url, BUNFIG_READERS, env)) scopes.push(bunScope(kv[1]));
     } else if (tableScope && key === "url") {
-      if (url && !isPublicNpmRegistry(url)) scopes.push(tableScope);
+      if (url && !scopeRegistryPublic(url, BUNFIG_READERS, env)) scopes.push(tableScope);
     } else if (section === "install" && key === "registry" && url) {
       registry = url;
     }
@@ -407,7 +428,7 @@ export function bunfigRegistries(content: string): { scopes: string[]; registry:
   return { scopes: [...new Set(scopes)], registry };
 }
 
-/** The registry label of a pnpm-workspace.yaml setting this reader cannot follow and that names no URL. */
+/** The registry label of a pnpm-workspace.yaml setting this reader cannot follow and that names no URL (PrivateSetting.unread). */
 const UNREAD_REGISTRY = "a registry pnpm-workspace.yaml sets";
 
 /** What pnpmWorkspaceRegistries read from one pnpm-workspace.yaml. */
@@ -898,8 +919,8 @@ export function pipConfigIndexes(content: string): { index: string | null; extra
 
 /** The environment that decides the rules: a change to any of them re-reads them. */
 const RULE_ENV = ["PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL", "PIP_CONFIG_FILE", "FOURDA_PRIVATE_PACKAGES", "FOURDA_PUBLIC_MIRRORS", "GOPRIVATE", "GONOPROXY", "GONOSUMDB", "GOPROXY", "GOENV", "HOME", "USERPROFILE", "APPDATA", "XDG_CONFIG_HOME", "XDG_CONFIG_DIRS", "VIRTUAL_ENV", "ProgramData", "PROGRAMDATA", "ALLUSERSPROFILE", "PREFIX", "CARGO_HOME", "UV_CONFIG_FILE", "UV_NO_CONFIG", "UV_DEFAULT_INDEX", "UV_INDEX_URL", "UV_INDEX", "UV_EXTRA_INDEX_URL", "UV_FIND_LINKS", "UV_NO_INDEX"];
-/** Variables read by prefix, any case: npm's `npm_config_*`, yarn's `YARN_*` and pip's `PIP_*`. */
-const RULE_ENV_PREFIX = /^(?:npm_config_|yarn_|pip_)/i;
+/** Variables read by prefix, any case: npm's `npm_config_*`, yarn's `YARN_*`, pip's `PIP_*` and Cargo's `CARGO_REGISTRIES_*`. */
+const RULE_ENV_PREFIX = /^(?:npm_config_|yarn_|pip_|cargo_registries_)/i;
 
 /**
  * A setting read from a file inside a directory applies to that directory and below (`scope`); one
@@ -922,7 +943,7 @@ const fileKey = (f: string): string => (process.platform === "win32" ? path.reso
 /** The first setting that applies to `dir` (null: only the user's, the system's, the environment's). */
 function settingFor(list: readonly ScopedSetting[], dir: string | null): PrivateSetting | null {
   const hit = list.find((s) => (dir === null ? s.scope === null : within(path.resolve(dir), s.scope)));
-  return hit ? { url: hit.url, from: hit.from } : null;
+  return hit ? { url: hit.url, from: hit.from, ...(hit.unread ? { unread: true as const } : {}) } : null;
 }
 
 /** Round 22 (S1): the first setting that applies to `dir`, with the folder of the file that holds it (null: user-level or environment). */
@@ -930,14 +951,15 @@ function scopedSettingFor(list: readonly ScopedSetting[], dir: string): ScopedSe
   return list.find((s) => within(path.resolve(dir), s.scope)) ?? null;
 }
 
-/** The environment the rules depend on, as one string. */
-const envKeyOf = (env: NodeJS.ProcessEnv): string =>
+/** The environment the rules depend on, as one string: `named`, the variables a registry setting names (L1), included. */
+const envKeyOf = (env: NodeJS.ProcessEnv, named: readonly string[] = []): string =>
   [
     ...RULE_ENV.map((k) => `${k}=${env[k] ?? ""}`),
     ...Object.keys(env)
       .filter((k) => RULE_ENV_PREFIX.test(k))
       .sort()
       .map((k) => `${k}=${env[k] ?? ""}`),
+    ...[...named].sort().map((k) => `${k}=${env[k] ?? ""}`),
   ].join("\n");
 
 /** `dir` and each directory above it, nearest first (at most 32 levels). */
@@ -1010,6 +1032,8 @@ export class PrivatePackageRules {
   /** Every file the rules were read from (present or not), with its signature then. */
   private readonly inputs: Map<string, FileSignature>;
   private readonly envKey: string;
+  /** Every variable read while the rules were read (a registry setting's `${NAME}` among them): stale() compares them too. */
+  private readonly consulted: string[];
 
   /**
    * `memberDirs`: directories below the project the tree walk found a registry configuration in
@@ -1034,7 +1058,16 @@ export class PrivatePackageRules {
     // project of a tree made every crate and PyPI package of its siblings private (R8, nit).
     const withParents = [...new Set(dirs.flatMap((d) => ancestorsOf(path.resolve(d))))];
     const scopeDirs = [...new Set([...withParents, ...memberDirs.map((d) => path.resolve(d))])];
-    const npmEnv = npmEnvConfig(env);
+    // The variables a registry setting names (`registry=${CORP_NPM}`), read through this, are part of
+    // the environment the rules depend on: a change to one reads them again (stale).
+    const consulted = new Set<string>();
+    const tracked: NodeJS.ProcessEnv = new Proxy(env, {
+      get: (target, key) => {
+        if (typeof key === "string") consulted.add(key);
+        return Reflect.get(target, key);
+      },
+    });
+    const npmEnv = npmEnvConfig(tracked);
     type Scoped = { file: string; scope: string | null };
     const inDirs = (name: string): Scoped[] => scopeDirs.map((d) => ({ file: path.resolve(d, name), scope: d }));
     const global = (files: Array<string | null>): Scoped[] => files.filter((f): f is string => Boolean(f)).map((f) => ({ file: path.resolve(f), scope: null }));
@@ -1065,7 +1098,6 @@ export class PrivatePackageRules {
     const cargoFiles = cargoConfigFiles(dirs, env, ancestorsOf).map((file) => ({ file, scope: cargoGlobal.has(file) ? null : path.dirname(path.dirname(file)) }));
     // Signatures first: a write that lands while a file is read still reads as a change.
     this.inputs = signatureMap([...[...npmrcs, ...yarnrcs, ...bunfigs, ...pnpmWorkspaces, ...uvFiles, ...pyprojects, ...pipfiles, ...cargoFiles].map((f) => f.file), ...(goFile ? [goFile] : []), ...pipFiles]);
-    this.envKey = envKeyOf(env);
     // A file's text, "" when nothing is there. One that is there and could not be read is recorded:
     // its ecosystem fails closed under `scope`, it is never an empty file.
     const read = (file: string, ecosystem: string, scope: string | null): string => {
@@ -1120,55 +1152,66 @@ export class PrivatePackageRules {
     // The no-index label is not a URL: kept as it is, and no mirror can declare it public.
     pushAll(this.pythonIndexes, python.filter((p) => !isMirror(p.url)).map((p) => ({ ...p, url: p.url === UV_NO_INDEX_LABEL ? p.url : sourceLabel(p.url) })));
 
-    // npm, yarn, bun.
+    // npm, yarn, bun. Every default registry is judged as each tool that reads its file would expand
+    // it (registry-env.ts): public, a private host, or a setting that could not be read, which fails
+    // closed. One whose host could not be read was dropped, and `registry=${CORP_NPM}` sent every npm
+    // name (audit 2026-12-20, L1).
     const npmDefaults: ScopedSetting[] = [];
+    const servesPublic = (url: string) => isPublicNpmRegistry(url) || isMirror(url);
+    const noteDefault = (raw: string, readers: readonly RegistryReader[], from: string, scope: string | null, label: string) => {
+      const judged = judgeRegistry(raw, readers, tracked, servesPublic);
+      if (judged.kind === "private") npmDefaults.push({ url: sourceLabel(judged.url), from, scope });
+      else if (judged.kind === "unread") npmDefaults.push({ url: `a registry ${label} sets`, from: `${from}: ${unreadRegistryWords(judged.unset)}`, scope, unread: true });
+    };
     for (const { scope, from } of npmEnv.scopes) if (!this.npmScopes.has(scope)) {
       this.npmScopes.set(scope, from);
       this.npmScopeDirs.set(scope, null);
       this.npmScopeOf.set(scope, "npm");
     }
-    if (npmEnv.registry) npmDefaults.push({ ...npmEnv.registry, scope: null });
+    if (npmEnv.registry) noteDefault(npmEnv.registry.url, NPMRC_READERS, npmEnv.registry.from, null, npmEnv.registry.from);
+    // npm_config_userconfig / globalconfig naming a variable not set here: which file npm reads is not known.
+    for (const { from, unset } of npmEnv.unreadPaths) npmDefaults.push({ url: `a registry the file ${from} names may set`, from: `${from}: the file it names could not be read as a path${unset.length > 0 ? `, and ${unset.join(", ")} ${unset.length === 1 ? "is" : "are"} not set in the environment this server was started in` : ""}`, scope: null, unread: true });
     const seen = new Set<string>();
     for (const { file, scope } of npmrcs) {
       if (seen.has(file)) continue;
       seen.add(file);
-      const rc = npmrcRead(read(file, "npm", scope));
+      const rc = npmrcRead(read(file, "npm", scope), tracked);
       for (const s of rc.scopes) if (!this.npmScopes.has(s)) {
         this.npmScopes.set(s, file);
         this.npmScopeDirs.set(s, ruleDir(file, scope));
         this.npmScopeOf.set(s, "npm");
       }
-      if (rc.defaultRegistry && !isPublicNpmRegistry(rc.defaultRegistry)) npmDefaults.push({ url: rc.defaultRegistry, from: file, scope });
+      if (rc.defaultRegistry) noteDefault(rc.defaultRegistry, NPMRC_READERS, file, scope, ".npmrc");
     }
     for (const { file, scope } of yarnrcs) {
       if (seen.has(file)) continue;
       seen.add(file);
       const text = read(file, "npm", scope);
-      for (const s of yarnrcPrivateScopes(text)) if (!this.npmScopes.has(s)) {
+      for (const s of yarnrcPrivateScopes(text, tracked)) if (!this.npmScopes.has(s)) {
         this.npmScopes.set(s, file);
         this.npmScopeDirs.set(s, ruleDir(file, scope));
         this.npmScopeOf.set(s, "yarn");
       }
       const server = yarnrcRegistry(text);
-      if (server && !isPublicNpmRegistry(server)) npmDefaults.push({ url: server, from: file, scope });
+      if (server) noteDefault(server, YARNRC_READERS, file, scope, path.basename(file));
     }
-    const yarnEnv = yarnEnvConfig(env, (text) => parseFlow(text).value);
+    const yarnEnv = yarnEnvConfig(tracked, (text) => parseFlow(text).value);
     for (const { scope, from } of yarnEnv.scopes) if (!this.npmScopes.has(scope)) {
       this.npmScopes.set(scope, from);
       this.npmScopeDirs.set(scope, null);
       this.npmScopeOf.set(scope, "yarn");
     }
-    if (yarnEnv.registry) npmDefaults.push({ ...yarnEnv.registry, scope: null });
+    if (yarnEnv.registry) noteDefault(yarnEnv.registry.url, YARNRC_READERS, yarnEnv.registry.from, null, yarnEnv.registry.from);
     for (const { file, scope } of bunfigs) {
       if (seen.has(file)) continue;
       seen.add(file);
-      const bunfig = bunfigRegistries(read(file, "npm", scope));
+      const bunfig = bunfigRegistries(read(file, "npm", scope), tracked);
       for (const s of bunfig.scopes) if (!this.npmScopes.has(s)) {
         this.npmScopes.set(s, file);
         this.npmScopeDirs.set(s, ruleDir(file, scope));
         this.npmScopeOf.set(s, "bun");
       }
-      if (bunfig.registry && !isPublicNpmRegistry(bunfig.registry)) npmDefaults.push({ url: bunfig.registry, from: file, scope });
+      if (bunfig.registry) noteDefault(bunfig.registry, BUNFIG_READERS, file, scope, path.basename(file));
     }
     for (const { file, scope } of pnpmWorkspaces) {
       if (seen.has(file)) continue;
@@ -1179,12 +1222,17 @@ export class PrivatePackageRules {
         this.npmScopeDirs.set(s, ruleDir(file, scope));
         this.npmScopeOf.set(s, "pnpm");
       }
-      if (workspace.registry && !isPublicNpmRegistry(workspace.registry)) npmDefaults.push({ url: workspace.registry, from: file, scope });
+      // pnpm expands no variable in pnpm-workspace.yaml (pnpm.io/settings).
+      if (workspace.registry) noteDefault(workspace.registry, [literalReading], file, scope, "pnpm-workspace.yaml");
       // A registry setting this reader cannot follow fails closed: pnpm may fetch any name from a
       // registry it names, so npm under this folder is registry-private (pre-publish round 10, W10).
-      if (workspace.unread) npmDefaults.push({ url: workspace.unread.url ?? UNREAD_REGISTRY, from: `${file}, a registry setting this server cannot read; write it as plain registry/registries URLs`, scope });
+      const unreadFrom = `${file}, a registry setting this server cannot read; write it as plain registry/registries URLs`;
+      if (workspace.unread?.url) noteDefault(workspace.unread.url, [literalReading], unreadFrom, scope, "pnpm-workspace.yaml");
+      else if (workspace.unread) npmDefaults.push({ url: UNREAD_REGISTRY, from: unreadFrom, scope, unread: true });
     }
-    pushAll(this.npmDefaults, npmDefaults.filter((d) => (d.url === UNREAD_REGISTRY || hostOf(d.url) !== null) && !isMirror(d.url)).map((d) => ({ ...d, url: d.url === UNREAD_REGISTRY ? d.url : sourceLabel(d.url) })));
+    pushAll(this.npmDefaults, npmDefaults);
+    this.envKey = envKeyOf(env, [...consulted]);
+    this.consulted = [...consulted];
 
     // Go.
     const fromFile = goEnvPairs(goFile ? read(goFile, "Go", null) : "");
@@ -1201,7 +1249,7 @@ export class PrivatePackageRules {
     // Cargo.
     pushAll(this.cargoConfigs, cargoFiles.map(({ file, scope }) => ({ file, scope, content: read(file, "crates.io", scope) })));
     // `[patch]` names one crate: private wherever it is named. The source replacement is per directory (cargoMirrorFor).
-    const cargo = cargoConfigPrivate(this.cargoConfigs);
+    const cargo = cargoConfigPrivate(this.cargoConfigs, env);
     for (const p of cargo.patched) {
       const key = normName("crates.io", p.name);
       if (!this.cargoPatched.has(key)) this.cargoPatched.set(key, `${p.file} patches it from ${p.registry}, not crates.io`);
@@ -1219,7 +1267,7 @@ export class PrivatePackageRules {
 
   /** True when a file the rules came from, or the environment behind them, has changed since. */
   stale(env: NodeJS.ProcessEnv = this.env): boolean {
-    return envKeyOf(env) !== this.envKey || anySignatureChanged(this.inputs);
+    return envKeyOf(env, this.consulted) !== this.envKey || anySignatureChanged(this.inputs);
   }
 
   /**
@@ -1358,7 +1406,7 @@ export class PrivatePackageRules {
     const files = this.cargoConfigs
       .filter((c) => (dir === null ? c.scope === null : within(key, c.scope)))
       .sort((a, b) => (b.scope?.length ?? -1) - (a.scope?.length ?? -1));
-    const mirror = cargoConfigPrivate(files).mirror;
+    const mirror = cargoConfigPrivate(files, this.env).mirror;
     const result = mirror && !declaredMirror(mirror.url, this.publicMirrors) ? mirror : null;
     this.cargoMirrors.set(key, result);
     return result;
@@ -1430,7 +1478,7 @@ export class PrivatePackageRules {
     const registry = dirs.map((d) => this.npmRegistryFor(d)).find(Boolean);
     if (!registry) return null;
     const host = hostOf(registry.url) ?? registry.url;
-    if (registry.url === UNREAD_REGISTRY) return `Your npm registry could not be read (${registry.from}), so it may not be the public registry. The npm packages of this project were treated as private: never sent, and not checked. If it only mirrors registry.npmjs.org, write its URL plainly and set FOURDA_PUBLIC_MIRRORS to its host to check them.`;
+    if (registry.unread) return `Your npm registry could not be read (${registry.from}), so it may not be the public registry. The npm packages of this project were treated as private: never sent, and not checked. If it only mirrors registry.npmjs.org, write its URL plainly and set FOURDA_PUBLIC_MIRRORS to its host to check them.`;
     return `Your npm registry is ${host} (${registry.from}), not the public registry. Any package may be published only there, so the npm packages of this project were treated as private: never sent, and not checked. If ${host} only mirrors registry.npmjs.org, set FOURDA_PUBLIC_MIRRORS=${host} to check them.`;
   }
 
