@@ -12,7 +12,7 @@ import type { CheckEcosystem } from "../live/release-metadata.js";
 import { PYPI_NAME } from "../live/upgrade-pypi.js";
 import { credentialShape } from "./briefing-task-screen.js";
 import { isNpmPackageName, quoteThirdParty } from "../untrusted-text.js";
-import { AMBIGUOUS_SPEC_MARK, NOT_REGISTRY_MARK, UNREAD_CATALOG_MARK, unreadFileKind, PUBLIC_MIRRORS_HINT } from "../live/private-packages.js";
+import { AMBIGUOUS_SPEC_MARK, NOT_REGISTRY_MARK, UNREAD_CATALOG_MARK, unreadFileKind, PUBLIC_MIRRORS_HINT, VENV_ELSEWHERE_REMEDY, NPM_GLOBAL_ELSEWHERE_REMEDY } from "../live/private-packages.js";
 import { cachedAdvisoryNotes } from "./dependency-check-offline.js";
 import { head, provisional, type ItemResult, type Requested } from "./dependency-check-items.js";
 
@@ -270,11 +270,14 @@ function privateResult(r: Requested, why: string, unreadFile: string | null, kin
   // is no private package: the answer says what was not checked, and how to have it checked.
   if (kind?.rule === "registry-wide") {
     const where = kind.host ? `this project's default registry is ${kind.host}, which 4DA does not know as public (${why})` : `this project installs from a registry 4DA does not know as public (${why})`;
-    // The remedy follows the reason (private-packages.ts settingHint; review 9, F6): declaring a mirror is advised
-    // only where the reason itself says the setting may name one. A location with no host (a find-links folder, uv
-    // no-index) has none to declare, and a setting with its own remedy (a virtual environment beside the project)
-    // is corrected in the file the reason names.
-    const remedy = why.includes(PUBLIC_MIRRORS_HINT)
+    // The remedy follows the reason (private-packages.ts settingHint; review 9, F6). Declaring a mirror is advised
+    // where the reason itself says the setting may name one, and for any registry with a host whose reason gives
+    // no remedy of its own. A location with no host (a find-links folder, uv no-index) has none to declare, and a
+    // setting with its own remedy (a virtual environment beside the project, npm's global npmrc read beside the
+    // one a launcher named) is corrected in the file the reason names.
+    const ownRemedy = why.includes(VENV_ELSEWHERE_REMEDY) || why.includes(NPM_GLOBAL_ELSEWHERE_REMEDY);
+    const mirror = why.includes(PUBLIC_MIRRORS_HINT) || (Boolean(kind.host) && !ownRemedy);
+    const remedy = mirror
       ? "if that registry proxies the public one, add its host to FOURDA_PUBLIC_MIRRORS and the package is checked like any other"
       : "correct or remove the setting the reason names, then call dependency_check again";
     return {
