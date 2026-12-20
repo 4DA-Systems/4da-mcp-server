@@ -116,6 +116,17 @@ const MATCHES_KEPT_CHARS = 8_000_000;
  */
 export const MAX_STORED_SCAN_AGE_MS = 60 * 60 * 1000;
 
+/**
+ * A count that only grows, for the whole process: each tool call's start (main.ts) and each failure take the next
+ * value, so whether a failure came before a call is read from the count, never from a clock. The gate compared
+ * wall-clock times, and a host clock set back after a failure stopped every retry until it passed the failure time
+ * (review 11, F3). Two marks are never equal.
+ */
+let marks = 0;
+export function callMark(): number {
+  return ++marks;
+}
+
 /** The project root of a walk started in `started`: the workspace root it read, the project above it, or the folder itself. */
 function projectRootOf(started: string, discovery: TreeDiscovery | null): string {
   return discovery?.workspace?.root ?? discovery?.projectAbove?.root ?? started;
@@ -349,7 +360,7 @@ export class LiveIntelligence {
   private failClosed(root: string | null, groups: ReadonlyArray<{ dir: string }>, memberDirs: string[], error: unknown): void {
     const dirs = [...new Set([...(root ? [root] : []), ...(this.projectRoot ? [this.projectRoot] : []), ...groups.map((g) => g.dir), ...this.groupResults.map((r) => r.group.dir)])];
     this.privateRules = PrivatePackageRules.failed(dirs, process.env, memberDirs, error);
-    this.failure = { reason: initFailureReason(this.initStep, errorKind(error)), at: Date.now() };
+    this.failure = { reason: initFailureReason(this.initStep, errorKind(error)), at: callMark() };
     this.initialized = false;
     if (root) this.projectRoot = root;
     this.groupResults = [];
@@ -434,16 +445,17 @@ export class LiveIntelligence {
     const listed = this.listProject(started, walk);
     if (!listed) return false;
     try {
-      return (await this.initFromProjectTreeYielding(started, listed.groups, listed.discovery, walk)) && !this.failure;
+      // True only when the init finished, which leaves FAILED (applyGroupsSteps).
+      return await this.initFromProjectTreeYielding(started, listed.groups, listed.discovery, walk);
     } catch {
       return false;
     }
   }
 
   /**
-   * The top of every tool call (main.ts), before the tool runs. FAILED: the project is read again (retryInit),
-   * at most once per call: not when the layer failed after `calledAt` (this call's own init just tried), and
-   * joining a retry already running. Otherwise the private rules are read again when a file they came from
+   * The top of every tool call (main.ts), before the tool runs; `calledAt` is the call's callMark, taken when it began.
+   * FAILED: the project is read again (retryInit), at most once per call: not when the layer failed after
+   * `calledAt` (this call's own init just tried), and joining a retry already running. Otherwise the private rules are read again when a file they came from
    * changed (refreshPrivateRules: stat calls only). Settles when that is done; never rejects.
    */
   beginCall(calledAt: number): Promise<void> {
@@ -482,8 +494,9 @@ export class LiveIntelligence {
       if (done) this.discovery = discovery;
       return done;
     } catch (error) {
-      // As initFromProjectTree: unless a newer resolution took over, FAILED (every name withheld).
-      if (this.initRun === run) this.failClosed(root, groups, discovery?.registryConfigDirs ?? [], error);
+      // As initFromProjectTree: FAILED (every name withheld). A run a newer one took over never throws: it stops at
+      // its next pause, before another step runs (runStepsYielding).
+      this.failClosed(root, groups, discovery?.registryConfigDirs ?? [], error);
       throw error;
     }
   }
@@ -1298,8 +1311,9 @@ export class LiveIntelligence {
     // shared empty .npmrc (CI run 43253624606).
     if (this.privateRules.fingerprint() === before) return false;
     if (this.initialized) {
-      // A rebuild that throws leaves a set half built: FAILED instead (it withholds every name).
-      if (!this.rebuildOrFail()) return true;
+      // A rebuild that throws leaves a set half built: FAILED instead (it withholds every name; failClosed has
+      // already done what follows).
+      this.rebuildOrFail();
       this.generation++;
       this.lastVulnScan = null;
       this.warmup = null;
@@ -1308,14 +1322,12 @@ export class LiveIntelligence {
     return true;
   }
 
-  /** rebuildDependencySet; when it throws, FAILED (failClosed) and false. */
-  private rebuildOrFail(): boolean {
+  /** rebuildDependencySet; when it throws, FAILED (failClosed). */
+  private rebuildOrFail(): void {
     try {
       this.rebuildDependencySet();
-      return true;
     } catch (error) {
       this.failClosed(this.projectRoot, this.groupResults.map((r) => r.group), this.discovery?.registryConfigDirs ?? [], error);
-      return false;
     }
   }
 
@@ -1424,7 +1436,7 @@ export class LiveIntelligence {
       return true;
     }
     if (!changed) return rulesChanged;
-    if (!this.rebuildOrFail()) return true;
+    this.rebuildOrFail();
     this.generation++;
     this.lastVulnScan = null;
     this.warmup = null;

@@ -19,16 +19,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { LiveIntelligence, type ProjectWalk } from "../live/index.js";
-import { resetPrivateGuard } from "../live/private-guard.js";
+import { callMark, LiveIntelligence, type ProjectWalk } from "../live/index.js";
+import { guardRefusalReason, resetPrivateGuard, withPrivateContext } from "../live/private-guard.js";
 import { clearLiveIntelligence, setLiveIntelligence } from "../live-singleton.js";
 import { dispatchTool } from "../tool-dispatch.js";
 import { scanProjectTree, treeResolutionGroups } from "../project-tree.js";
-import { INIT_FAILED_START } from "../live/init-failure.js";
+import { errorKind, INIT_FAILED_START } from "../live/init-failure.js";
 
 /** The stage that throws now (null: none), and the message every thrown error carries: no answer may show it. */
 const { faults, boom } = vi.hoisted(() => {
-  const faults = { stage: null as string | null, message: "zqTHROWNmessage" };
+  // `hold`: a promise the next dependency-set build waits on (a retry held between its steps, review 11).
+  const faults = { stage: null as string | null, message: "zqTHROWNmessage", hold: null as Promise<void> | null };
   const boom = (stage: string) => {
     if (faults.stage === stage) throw new TypeError(faults.message);
   };
@@ -61,9 +62,19 @@ vi.mock("../live/dependency-set.js", async (importOriginal) => {
     ...real,
     dedupeDependenciesSteps: function* (...args: Parameters<typeof real.dedupeDependenciesSteps>) {
       boom("building the dependency set");
+      const hold = faults.hold;
+      if (hold) {
+        faults.hold = null;
+        yield hold;
+      }
       return yield* real.dedupeDependenciesSteps(...args);
     },
   };
+});
+vi.mock("../live/resolution.js", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../live/resolution.js")>();
+  // Before any group is resolved: the Python manifests the walk found with no lockfile (review 11, X09).
+  return { ...real, unlockedPythonGroups: (...args: Parameters<typeof real.unlockedPythonGroups>) => (boom("listing manifests"), real.unlockedPythonGroups(...args)) };
 });
 vi.mock("../live/private-packages.js", async (importOriginal) => {
   const real = await importOriginal<typeof import("../live/private-packages.js")>();
@@ -146,7 +157,7 @@ const walk: ProjectWalk = () => {
 
 /** One tool call as main.ts makes it: the top-of-call step (a retry while FAILED), then the tool. */
 async function call(live: LiveIntelligence, tool: string, args: Record<string, unknown>): Promise<string> {
-  await live.beginCall(Date.now());
+  await live.beginCall(callMark());
   return JSON.stringify(await dispatchTool(tool, null, args).catch((error: unknown) => ({ thrown: String(error) })));
 }
 
@@ -191,6 +202,7 @@ beforeEach(() => {
 
 afterEach(() => {
   faults.stage = null;
+  faults.hold = null;
   vi.unstubAllGlobals();
   clearLiveIntelligence();
   for (const [k, v] of saved) {
@@ -318,7 +330,7 @@ describe("review 9, F1: a throw at any stage of reading the project leaves the l
     for (const [eco, name] of [...PRIVATE, ["npm", "ms"]]) expect(live.lookupPrivateReason(eco, name), `${eco} ${name}`).toContain(INIT_FAILED_START);
     faults.stage = null;
     await new Promise((resolve) => setTimeout(resolve, 5));
-    await live.beginCall(Date.now());
+    await live.beginCall(callMark());
     expect(live.initFailure()).toBeNull();
     for (const [eco, name] of PRIVATE) expect(live.lookupPrivateReason(eco, name), `${eco} ${name}`).not.toBeNull();
     expect(live.lookupPrivateReason("npm", "ms")).toBeNull();
@@ -357,7 +369,7 @@ describe("review 9, F1: a throw at any stage of reading the project leaves the l
     for (const [eco, name] of PRIVATE) expect(live.lookupPrivateReason(eco, name), `${eco} ${name}`).toContain(INIT_FAILED_START);
     broken = false;
     await new Promise((resolve) => setTimeout(resolve, 5));
-    await live.beginCall(Date.now());
+    await live.beginCall(callMark());
     expect(live.initFailure()).toBeNull();
     for (const [eco, name] of PRIVATE) expect(live.lookupPrivateReason(eco, name), `${eco} ${name}`).not.toBeNull();
   });
@@ -382,14 +394,183 @@ describe("review 9, F1: a throw at any stage of reading the project leaves the l
   it("at most one retry per call: a call whose own init just failed does not retry, and concurrent calls share one", async () => {
     faults.stage = "resolving versions";
     const live = new LiveIntelligence(null);
-    const calledAt = Date.now();
+    const calledAt = callMark();
     expect(live.readProject(project, walk)).toBe(false);
     const spy = vi.spyOn(live, "readProjectYielding");
     await live.beginCall(calledAt);
     expect(spy).not.toHaveBeenCalled();
     await new Promise((resolve) => setTimeout(resolve, 5));
-    const now = Date.now();
+    const now = callMark();
     await Promise.all([live.beginCall(now), live.beginCall(now), live.beginCall(now)]);
     expect(spy).toHaveBeenCalledTimes(1);
+  });
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // Review 11 (2026-12-21), F5: the decision lines of review 9's fix that no test reached.
+  // ---------------------------------------------------------------------------------------------------------------
+
+  for (const how of ["readProject", "readProjectYielding"] as const) {
+    it(`a throw before the groups are read (the Python manifests with no lockfile, ${how}) is FAILED, not "not yet read" (X09)`, async () => {
+      faults.stage = "listing manifests";
+      const live = new LiveIntelligence(null);
+      const read = how === "readProject" ? live.readProject(project, walk) : await live.readProjectYielding(project, walk);
+      expect(read).toBe(false);
+      expect(live.initFailure()).toContain(`${INIT_FAILED_START}: walking the project tree stopped with TypeError`);
+      for (const [eco, name] of [...PRIVATE, ["npm", "ms"]]) expect(live.lookupPrivateReason(eco, name), `${eco} ${name}`).toContain(INIT_FAILED_START);
+    });
+  }
+
+  it("a walk that throws keeps the folder it was started in as the project root (X10)", () => {
+    const live = new LiveIntelligence(null);
+    expect(
+      live.readProject(project, () => {
+        throw new SyntaxError(faults.message);
+      }),
+    ).toBe(false);
+    expect(live.getProjectRoot()).toBe(project);
+  });
+
+  it("a retry held between its steps is FAILED until it finishes: every request-path reader answers with the failure (X05)", async () => {
+    faults.stage = "resolving versions";
+    const live = new LiveIntelligence(null);
+    setLiveIntelligence(live);
+    expect(live.readProject(project, walk)).toBe(false);
+    const reason = live.initFailure() ?? "";
+    faults.stage = null;
+    let release: () => void = () => undefined;
+    faults.hold = new Promise<void>((resolve) => (release = resolve));
+    const retry = live.retryInit();
+    for (let i = 0; i < 200 && faults.hold !== null; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+    // Held inside the dependency set's build: the fresh rules and groups are in, the set is not.
+    expect(faults.hold).toBeNull();
+    expect(live.initFailure()).toBe(reason);
+    expect(live.isInitialized()).toBe(false);
+    for (const [eco, name] of [...PRIVATE, ["npm", "ms"], ["PyPI", "requests"]]) {
+      expect(live.privateReason(eco, name), `privateReason ${eco} ${name}`).toBe(reason);
+      expect(live.lookupPrivateReason(eco, name), `lookupPrivateReason ${eco} ${name}`).toBe(reason);
+      expect(live.privateRegistryRuleCovers(eco, name), `privateRegistryRuleCovers ${eco} ${name}`).toBe(false);
+      expect(withPrivateContext(live, () => guardRefusalReason(eco, name)), `guard, this project ${eco} ${name}`).toBe(reason);
+      expect(guardRefusalReason(eco, name), `guard, no project ${eco} ${name}`).toBe(reason);
+    }
+    expect(live.privateAnywhere("ms")).toBe(reason);
+    expect(live.registryPrivate("npm")).toBe(reason);
+    expect(live.indexNotRead(reason)).toBe(true);
+    expect(live.getRegistryNotice()).toBeNull();
+    expect((await live.scanVulnerabilities(project)).uncheckedReason).toBe(reason);
+    expect(sent).toEqual([]);
+    release();
+    expect(await retry).toBe(true);
+    expect(live.initFailure()).toBeNull();
+    expect(live.lookupPrivateReason("npm", "ms")).toBeNull();
+  });
+
+  it("a scan started before the failure is neither stored nor handed out after it, nor after the recovery (X01, X02)", async () => {
+    // A version no other test scans: the warm-up must ask OSV.dev, not answer from an earlier test's cached answer.
+    for (const file of ["package.json", "package-lock.json"]) fs.writeFileSync(path.join(project, file), fs.readFileSync(path.join(project, file), "utf8").replaceAll("2.1.3", "2.0.0"));
+    const live = new LiveIntelligence(null);
+    setLiveIntelligence(live);
+    expect(live.readProject(project, walk)).toBe(true);
+    // OSV.dev holds its answer to the warm-up's batch until released.
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const real = globalThis.fetch;
+    let asked = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        asked = true;
+        await held;
+        return real(input, init);
+      }),
+    );
+    live.startVulnerabilityWarmup(project);
+    // The warm-up's batch is out (held at OSV.dev) before anything changes: a scan in flight across the failure.
+    for (let i = 0; i < 500 && !asked; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(asked).toBe(true);
+    // The lockfile gains a dependency, and its re-resolution throws.
+    const lockfile = path.join(project, "package-lock.json");
+    const json = JSON.parse(fs.readFileSync(lockfile, "utf8")) as { packages: Record<string, unknown> };
+    json.packages["node_modules/left-pad"] = { version: "1.3.0", resolved: "https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz", integrity: `sha512-${"A".repeat(86)}==` };
+    fs.writeFileSync(lockfile, JSON.stringify(json));
+    fs.utimesSync(lockfile, new Date(), new Date(Date.now() + 5_000));
+    faults.stage = "resolving versions";
+    expect(live.refreshIfLockfilesChanged()).toBe(true);
+    expect(live.initFailure()).not.toBeNull();
+    faults.stage = null;
+    await live.beginCall(callMark());
+    expect(live.initFailure()).toBeNull();
+    // The old batch answers now: about the set before the failure (without left-pad).
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const stored = live.getVulnerabilities();
+    if (stored) expect(stored.totalScanned, "a scan of the old set is not stored").not.toBe(1);
+    const now = await live.ensureVulnerabilities(project, 10_000);
+    expect(now?.totalScanned, "a scan of the set read after the recovery").toBe(2);
+  });
+
+  it("a re-resolution that fails leaves no group, row or private entry of the set before it (X03, X04, X22)", () => {
+    const live = new LiveIntelligence(null);
+    expect(live.readProject(project, walk)).toBe(true);
+    expect(live.lockfileFor(project, "npm")).not.toBeNull();
+    expect(live.getResolvedDeps().length).toBeGreaterThan(0);
+    expect(live.getPrivateDependencies().length).toBeGreaterThan(0);
+    expect(live.getPrivateAuditDeps().length).toBeGreaterThan(0);
+    const lockfile = path.join(project, "package-lock.json");
+    fs.writeFileSync(lockfile, `${fs.readFileSync(lockfile, "utf8")}\n`);
+    fs.utimesSync(lockfile, new Date(), new Date(Date.now() + 5_000));
+    faults.stage = "resolving versions";
+    expect(live.refreshIfLockfilesChanged()).toBe(true);
+    expect(live.lockfileFor(project, "npm")).toBeNull();
+    expect(live.getResolvedDeps()).toEqual([]);
+    expect(live.getPrivateDependencies()).toEqual([]);
+    expect(live.getPrivateAuditDeps()).toEqual([]);
+  });
+
+  it("vulnerability_scan with project_path naming a project that cannot be read answers NOT CHECKED with why (X15)", async () => {
+    const live = new LiveIntelligence(null);
+    setLiveIntelligence(live);
+    expect(live.readProject(project, walk)).toBe(true);
+    const other = path.join(scratch, "other");
+    fs.mkdirSync(other, { recursive: true });
+    fs.writeFileSync(path.join(other, "package.json"), JSON.stringify({ name: "other", version: "1.0.0", dependencies: { ms: "2.1.3" } }));
+    fs.writeFileSync(path.join(other, "package-lock.json"), JSON.stringify(lock([["ms", "2.1.3", "registry.npmjs.org"]])));
+    faults.stage = "reading a lockfile";
+    const answer = JSON.parse(await call(live, "vulnerability_scan", { project_path: other })) as { structuredContent: { summary?: string } };
+    expect(answer.structuredContent.summary).toMatch(new RegExp(`^NOT CHECKED: ${INIT_FAILED_START}: reading a lockfile stopped with TypeError`));
+  });
+
+  it("the briefing leads with NOT CHECKED and the reason while the project cannot be read (X18)", async () => {
+    faults.stage = "resolving versions";
+    const live = new LiveIntelligence(null);
+    setLiveIntelligence(live);
+    expect(live.readProject(project, walk)).toBe(false);
+    const answer = JSON.parse(await call(live, "what_should_i_know", { task: "bump ms to 2.1.3" })) as { structuredContent: { summary: string } };
+    expect(answer.structuredContent.summary.startsWith(`NOT CHECKED: ${live.initFailure()}.`)).toBe(true);
+  });
+
+  it("upgrade_planner re-resolves before it plans: a re-resolution that throws is FAILED and said (X19)", async () => {
+    const live = new LiveIntelligence(null);
+    setLiveIntelligence(live);
+    expect(live.readProject(project, walk)).toBe(true);
+    const lockfile = path.join(project, "package-lock.json");
+    fs.writeFileSync(lockfile, `${fs.readFileSync(lockfile, "utf8")}\n`);
+    fs.utimesSync(lockfile, new Date(), new Date(Date.now() + 5_000));
+    faults.stage = "resolving versions";
+    const answer = JSON.parse(JSON.stringify(await dispatchTool("upgrade_planner", null, {}))) as { structuredContent: { summary: string } };
+    expect(answer.structuredContent.summary).toMatch(new RegExp(`^NOT CHECKED: ${INIT_FAILED_START}: resolving versions stopped with TypeError`));
+  });
+
+  it("a project that is read is not read again by retryInit (X07)", async () => {
+    const live = new LiveIntelligence(null);
+    expect(live.readProject(project, walk)).toBe(true);
+    const reads = vi.spyOn(live, "readProjectYielding");
+    expect(await live.retryInit()).toBe(false);
+    expect(reads).not.toHaveBeenCalled();
+  });
+
+  it("an error's kind is its class name only when that is a plain word: a name carrying text is never quoted (X21)", () => {
+    expect(errorKind(new RangeError("zq"))).toBe("RangeError");
+    for (const name of ["C:\\zq\\secret.txt", "zq secret", "Type Error", "x".repeat(41), ""]) expect(errorKind(Object.assign(new Error("m"), { name })), name).toBe("an error");
+    expect(errorKind("zq a string thrown")).toBe("an error");
   });
 });

@@ -53,7 +53,7 @@ import { runSetup } from "./setup.js";
 import { pinnedNpx, serverUsage } from "./usage.js";
 import { runDoctor } from "./doctor.js";
 import { exclusionNotes, scanProjectTree, treeResolutionGroups, type TreeDiscovery } from "./project-tree.js";
-import { LiveIntelligence, type ProjectWalk } from "./live/index.js";
+import { callMark, LiveIntelligence, type ProjectWalk } from "./live/index.js";
 import { setLiveIntelligence } from "./live-singleton.js";
 import { enableRegistryClockCheck } from "./live/clock-check.js";
 import { SERVER_INSTRUCTIONS } from "./server-instructions.js";
@@ -505,6 +505,8 @@ export function buildServer(): Server {
   server.setRequestHandler("tools/call", ownHandler(async (request) => {
     // The call's time budget counts from here: the first call of a session also pays for the project scan.
     const startedAt = Date.now();
+    // Where this call stands among the failures of the project's reading (LiveIntelligence.beginCall): a count, no clock.
+    const calledAt = callMark();
     const { name, arguments: args } = request.params;
 
     // An unknown tool NAME is a JSON-RPC Invalid Params error (MCP spec), not
@@ -543,7 +545,7 @@ export function buildServer(): Server {
       // A layer whose init failed reads the whole project again instead, once per call (LiveIntelligence.beginCall,
       // review 9, F1); in steps, so a ping is answered meanwhile, and within the call's budget.
       const live = liveIntel;
-      const begun = live ? await settleWithin(live.beginCall(startedAt).then(() => true), startedAt + callBudgetMs() - Date.now(), () => false) : true;
+      const begun = live ? await settleWithin(live.beginCall(calledAt).then(() => true), startedAt + callBudgetMs() - Date.now(), () => false) : true;
       if (!begun) return stillReadingAnswer();
       // A project walked again by this call's retry (it was FAILED): its stack reaches the standalone store now.
       storeProjectStack();
