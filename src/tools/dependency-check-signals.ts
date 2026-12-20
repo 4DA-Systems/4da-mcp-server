@@ -582,12 +582,15 @@ export function releaseAgeSignal(item: CheckItem, to: ReleaseRecord, advisories:
   if (fixed.length > 0) {
     const fixes = `It fixes ${fixedIds} affecting ${item.from}`;
     const held = "a fix that a settled release already carries is held like any other release, so a compromised publish can be caught and pulled first.";
+    const other = (v: string) => `${v}, which is past the hold with no known advisory`;
     const why =
-      settledFix?.has === "settled" && settledFix.elsewhere
-        ? `${fixes}, and so does ${settledFix.version}, which is past the hold and clear of ${item.package}'s own advisories, while no release ${settledFix.where} is past the hold yet: on a line that new, ${held}`
-        : settledFix?.has === "settled"
-          ? `${fixes}, and so does ${settledFix.version} ${settledFix.where}, which is past the hold with no known advisory: ${held}`
-          : `${fixes}, but it was not shown that no release past the hold carries the same fix (${settledFix?.has === "unread" ? settledFix.why : "the other releases were not compared"}), so the hold stands.`;
+      settledFix?.has === "settled" && settledFix.elsewhere === "new-line"
+        ? `${fixes}, and so does ${other(settledFix.version)}, while no release ${settledFix.where} is past the hold yet: on a line that new, ${held}`
+        : settledFix?.has === "settled" && settledFix.elsewhere === "between"
+          ? `${fixes}, and so does ${other(settledFix.version)}, on the way from ${item.from} to ${item.to}: ${held}`
+          : settledFix?.has === "settled"
+            ? `${fixes}, and so does ${settledFix.version} ${settledFix.where}, which is past the hold with no known advisory: ${held}`
+            : `${fixes}, but it was not shown that no release past the hold carries the same fix (${settledFix?.has === "unread" ? settledFix.why : "the other releases were not compared"}), so the hold stands.`;
     return {
       id: "release_age",
       value: { ...value, hold_clears_at: clears },
@@ -919,7 +922,11 @@ export function decide(signals: Signal[], ecosystem?: CheckEcosystem): { verdict
     const hits = signals.filter((s) => s.effect === verdict);
     if (hits.length === 0) continue;
     if (verdict === "proceed") {
-      const fixes = signals.find((s) => s.id === "release_age" && s.effect === "proceed" && /a security fix is not held back/.test(s.evidence));
+      // A release let through the hold says so, with its age, in the reason: the security-fix
+      // exception, and the waiver ("tell the user its age": it read "No advisory or age concern found").
+      const fixes = signals.find(
+        (s) => s.id === "release_age" && s.effect === "proceed" && (/a security fix is not held back/.test(s.evidence) || (s.value as { hold_waived?: string } | null)?.hold_waived !== undefined),
+      );
       const reason = fixes ? fixes.evidence : proceedReason(signals, ecosystem);
       // A proceed on a host whose clock is off says so: the age was counted from the registries' time (releaseAgeSignal).
       const proven = signals.find((s) => s.id === "release_age" && (s.value as { days_at_least?: number } | null)?.days_at_least !== undefined);

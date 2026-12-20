@@ -251,11 +251,15 @@ export function isClockHost(host: string): boolean {
 }
 
 /**
- * The registries were asked for the time and none of `hosts` answered (live/clock-check.ts). Kept
- * only while no reading is held: with one, the clock is what the reading says.
+ * The registries were asked for the time and none of `hosts` answered (live/clock-check.ts). Not
+ * kept while a reading is held that will still stand `marginMs` from now: with one, the clock is
+ * what the reading says. A reading about to run out does not keep the note away: it was asked
+ * again because it will not last the call, and when it lapses with no note the host's clock was
+ * believed, on a host the same readings had just called 10 days ahead (independent review,
+ * 2026-12-20). The note shows once no reading stands (hostClockSkew).
  */
-export function noteClockUnverified(hosts: string[], wall = Date.now(), mono = performance.now()): void {
-  if (validReadings(wall, mono).length > 0) return;
+export function noteClockUnverified(hosts: string[], wall = Date.now(), mono = performance.now(), marginMs = 0): void {
+  if (validReadings(wall + marginMs, mono + marginMs).length > 0) return;
   // Calls of one answer run side by side and each asks its own registry: every host asked lately is named, once.
   const lately = (unverified?.hosts ?? []).filter((h) => mono - h.mono <= UNVERIFIED_NAMED_MS && !hosts.includes(h.host));
   unverified = { hosts: [...lately, ...hosts.map((host) => ({ host, mono }))] };

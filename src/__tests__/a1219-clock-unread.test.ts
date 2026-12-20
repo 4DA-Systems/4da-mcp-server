@@ -615,6 +615,21 @@ describe("what else reads an age off the host's clock says a clock that was not 
       expect(net.requests).toEqual([]);
     });
 
+    it("the plan's run_order: the time is asked for also when every publish time is already known from the rows (third review, 2026-12-20)", async () => {
+      const young = new Date(Date.now() - 10.6 * DAY).toISOString();
+      const read = async () => ({ status: "ok", data: { releases: { "7.0.6": { publishedAt: "2024-11-18T13:59:52.000Z" }, "7.1.2": { publishedAt: young } } } });
+      const rows = [{ ecosystem: "npm", package: "cross-spawn", currentVersion: "7.0.6", targetVersion: "7.1.2" }];
+      const runOrder = [{ n: 1, dir: ".", run: RUN, fixes: ["npm:cross-spawn"] }];
+      const net = emptyNet();
+      stubNetWithTime(net, () => Date.now() - 10 * DAY);
+      enableRegistryClockCheck();
+      // The rows read the times: nothing is left to read, and the gate is still judged against a clock that must be checked first.
+      const known = () => ({ "7.0.6": "2024-11-18T13:59:52.000Z", "7.1.2": young });
+      const holds = await (runOrderReleaseAgeHolds as (...args: unknown[]) => Promise<{ steps: Map<number, ReleaseAgeHold> }>)(dir, runOrder, rows, known, read, 3_000);
+      expect([...net.requests].sort()).toEqual(["HEAD https://api.osv.dev/", "HEAD https://registry.npmjs.org/-/ping"]);
+      expect(holds.steps.get(1)).toMatchObject({ held: null, host_clock: "ahead", host_clock_off_by_days: 10 });
+    });
+
     it("a project with no gate: nothing is read, and nothing is asked", async () => {
       fs.rmSync(path.join(dir, "pnpm-workspace.yaml"));
       const net = emptyNet();

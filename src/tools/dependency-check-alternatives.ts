@@ -7,7 +7,7 @@
  */
 
 import type { AdvisoryFacts, CheckItem } from "./dependency-check-signals.js";
-import { checkRangeFacts, compareIn, isPrereleaseIn, lineOf, ownSafeInRange, type HoldFacts } from "./dependency-check-versions.js";
+import { checkRangeFacts, compareIn, isPrereleaseIn, lineOf, ownSafeInRange, standInCandidates, type HoldFacts } from "./dependency-check-versions.js";
 import { dateGoPicks, namedPicks, noteUndatedPicks } from "./dependency-check-godates.js";
 import { adviseNoSafeRelease, judgedRangeCandidates as rangeCandidates, minimumsCaveat, offerRequirementCleanOutside } from "./dependency-check-held.js";
 import { lacksProjectPython, pythonRangeFilter } from "./dependency-check-python.js";
@@ -47,6 +47,9 @@ export async function findAffectedExact(ctx: PassContext, lookups: Lookups, item
   return affectedExact;
 }
 
+/** The hold's three readings of a release's age (pickAges), as a range check takes them. */
+const holdOf = (a: ReturnType<typeof pickAges>) => ({ young: a.young, ageUnread: a.unread, holdUnread: a.holdUnread });
+
 /** The range check over each affected exact target's own line, what its candidates bring with them judged first. */
 export async function checkSameLines(ctx: PassContext, lookups: Lookups, affectedExact: Resolved[], batchRead: (item: CheckItem) => boolean): Promise<void> {
   const { now, pythons, supportsPython, judgeOf, judgeAll } = ctx;
@@ -63,17 +66,32 @@ export async function checkSameLines(ctx: PassContext, lookups: Lookups, affecte
       .filter((l) => judgeOf(l.item.ecosystem) !== null)
       .map((l) => {
         const ages = pickAges(l.index, now);
-        return {
-          ecosystem: l.item.ecosystem,
-          pkg: l.item.package,
-          versions: rangeCandidates(
-            l.item.ecosystem,
-            ownSafeInRange({ ecosystem: l.item.ecosystem, index: l.index, range: l.line, advisories: l.advisories, allowPrerelease: isPrereleaseIn(l.item.ecosystem, l.item.to) }).filter(supportsPython(l.item, l.index)),
-            (v) => !l.item.from || compareIn(l.item.ecosystem, v, l.item.from) > 0,
-            installedNotJudged(l.item),
-            (v) => !ages.young(v) && !ages.holdUnread(v),
-          ),
-        };
+        const python = pythonRangeFilter(pythons.of(l.item), l.item.ecosystem, l.index);
+        // A young `to` asked with `from`: the releases on other lines that may stand in for it are
+        // examined too, so that one that holds an affected dependency is not said to carry the fix.
+        const standIns =
+          l.item.holdLine && l.item.from
+            ? standInCandidates({
+                ecosystem: l.item.ecosystem,
+                index: l.index,
+                range: l.line,
+                basis: "same_line",
+                advisories: l.advisories,
+                from: l.item.from,
+                judged: l.item.to,
+                allowPrerelease: isPrereleaseIn(l.item.ecosystem, l.item.to),
+                ...(python ? { python } : {}),
+                ...holdOf(ages),
+              })
+            : [];
+        const inLine = rangeCandidates(
+          l.item.ecosystem,
+          ownSafeInRange({ ecosystem: l.item.ecosystem, index: l.index, range: l.line, advisories: l.advisories, allowPrerelease: isPrereleaseIn(l.item.ecosystem, l.item.to) }).filter(supportsPython(l.item, l.index)),
+          (v) => !l.item.from || compareIn(l.item.ecosystem, v, l.item.from) > 0,
+          installedNotJudged(l.item),
+          (v) => !ages.young(v) && !ages.holdUnread(v),
+        );
+        return { ecosystem: l.item.ecosystem, pkg: l.item.package, versions: [...new Set([...inLine, ...standIns])] };
       }),
   );
   for (const { item, index, advisories, line } of lines) {
@@ -93,6 +111,7 @@ export async function checkSameLines(ctx: PassContext, lookups: Lookups, affecte
         basis: "same_line",
         advisories,
         from: item.from,
+        judged: item.to,
         allowPrerelease: isPrereleaseIn(item.ecosystem, item.to),
         ...(filter ? { held: filter } : {}),
         ...(python ? { python } : {}),

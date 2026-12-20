@@ -64,7 +64,7 @@ export async function gatherFindings(ctx: PassContext, lookups: Lookups, items: 
 const GO_WAIVER_READS = 8;
 
 /**
- * Clean `to` versions inside the release-age hold for which holding back
+ * Clean `to` versions, asked with no `from`, inside the release-age hold for which holding back
  * leaves nothing safe to write: every safe release on the line is inside the
  * hold as well, and the line has older releases, all with a known advisory.
  * A package whose only releases are new keeps the hold, which is what it is for.
@@ -82,6 +82,12 @@ async function findHoldWaivers(
   const out = new Map<Resolved, HoldWaiver>();
   const held = items.filter((i) => {
     const lookup = indexes.get(lookupKey(i));
+    // With `from`, nothing is waived here: whether holding back leaves the user on a release with a
+    // known advisory is then the security-fix exception's question, which is asked of `from`
+    // (dependency-check-reason.ts settledFixOf). The waiver looked at `to`'s line alone: PyPI
+    // `{from 1.0.5, to 1.1.1}`, 1.0.5 clean and past the hold, 1.1.0 affected, answered proceed for
+    // a release half a day old, "No advisory or age concern found" (independent review, 2026-12-20).
+    if (i.from) return false;
     if (i.unresolved || lookup?.status !== "ok") return false;
     const facts = advisoriesFor(i);
     return facts.available && !hasRealAdvisory(facts) && pickAges(lookup.data, now).young(i.to);

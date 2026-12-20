@@ -27,7 +27,7 @@
  */
 
 import { cargoReqAdmits, npmRangeAdmits } from "../live/range-satisfies.js";
-import { advisoriesAffecting, isPrereleaseVersion, oneIdPerAdvisory, type AdvisoryRanges } from "../live/osv-ranges.js";
+import { advisoriesAffecting, advisoryKnownToAffect, isPrereleaseVersion, oneIdPerAdvisory, type AdvisoryRanges } from "../live/osv-ranges.js";
 import { comparePep440, compareVersions, parsePep440 } from "../live/version-compare.js";
 import { parseSemverPrecedence } from "../live/semver-precedence.js";
 import type { CheckEcosystem, PackageReleaseIndex } from "../live/release-metadata.js";
@@ -455,6 +455,16 @@ const HOLD_DAYS = 3;
  * What a range check found about the release-age hold above `from`, beside its picks: what the
  * security-fix exception is decided on (dependency-check-reason.ts settledFixOf). Kept beside the
  * range check, never in it: `range_check` is part of the answer, and these are not for writing.
+ *
+ * The exception lets a release inside the hold through, so every doubt here must count against it.
+ * A release "stands in" for the young one when it is past the hold by a date that was read, no
+ * advisory of the package is known or suspected to affect it, and it is stable, installable and
+ * supports the project's Python. A release that MAY be one (no date read; an advisory whose range
+ * cannot decide it) is counted as unsure, and holds the young release too. The advisory reading
+ * that decides "safe" is fail-closed (a range that cannot be read affects every release), which is
+ * right for naming a release and wrong here: read that way, "no settled release is clean" was true
+ * of a package whose one advisory ends at `last_affected: "2.9.0-NA"`, and a release half a day
+ * old was let through as the only fix (independent review, 2026-12-20).
  */
 export interface HoldFacts {
   /**
@@ -470,13 +480,25 @@ export interface HoldFacts {
    */
   settledNotExamined: number;
   /**
-   * The newest stable release of the package past the hold above `from`, in the range or outside
-   * it, that none of the package's own advisories affects (and that supports the project's
-   * Python); null when there is none. What it holds or requires is not examined here.
+   * Releases in the range past the hold above `from` that no advisory is known to affect, but that
+   * an advisory's range cannot decide (osv-ranges.ts advisoryReading "presumed" or "undecided"):
+   * not named safe, and not shown to be affected either.
    */
-  settledCleanAnywhere: string | null;
-  /** Such a release with no publish date read (Go: only the releases a call names are dated): it may be past the hold. */
-  undatedCleanAnywhere: boolean;
+  undecidedInRange: number;
+  /** Stable releases outside the range between `from` and the judged release (another line on the way). */
+  outsideBelow: number;
+  /**
+   * The newest release outside the range that stands in, strictly between `from` and the judged
+   * release: a settled fix on the way there carries the fix whatever line the judged release is on
+   * (`{from 1.0.0, to 2.0.1}` with 1.0.5 settled and clean was let through because 2.x has settled
+   * releases, all affected by an advisory of 2.x alone; independent review, 2026-12-20).
+   */
+  settledClearBelow: string | null;
+  /** Releases there that may stand in: no date read, or undecided by an advisory's range. */
+  unsureBelow: number;
+  /** The same above the judged release, outside the range: asked about only when the range has no release past the hold. */
+  settledClearAbove: string | null;
+  unsureAbove: number;
 }
 
 type RangeInput = {
@@ -516,13 +538,52 @@ type RangeInput = {
    * declares is no safe pick, in range or outside it; `python_note` says which were left out.
    */
   python?: { unsupported: (version: string) => boolean; note: (left: string[]) => string };
+  /** The release being judged (`to`): what the hold facts are counted against. Without it there are none. */
+  judged?: string;
 };
 
 export function checkRange(input: RangeInput): RangeCheck {
   return checkRangeFacts(input).rangeCheck;
 }
 
-/** The range check, and what it found about the hold above `from` (null without `from` or without the hold). */
+/**
+ * The stable, installable releases outside the range above `from`, on the project's Python, apart
+ * from the judged release: other lines, below it (on the way from `from`) and above it.
+ */
+function outsideRange(input: RangeInput, candidates: string[], installable: string[]): { below: string[]; over: string[] } {
+  const { ecosystem } = input;
+  const from = input.from!;
+  const judged = input.judged!;
+  const inRange = new Set(candidates);
+  const outside = installable.filter((v) => !inRange.has(v) && v !== judged && compareIn(ecosystem, v, from) > 0 && !isPrereleaseIn(ecosystem, v) && !input.python?.unsupported(v));
+  return { below: outside.filter((v) => compareIn(ecosystem, v, judged) < 0), over: outside.filter((v) => compareIn(ecosystem, v, judged) > 0) };
+}
+
+/** Releases outside the range examined per side for what they hold or require, before one is said to stand in (PyPI: a request each). */
+const STAND_INS_EXAMINED = 2;
+
+/**
+ * The releases outside the range that may stand in for a young judged release (HoldFacts), newest
+ * first, for the caller to have examined before the range check is made: past the hold, clear of the
+ * package's own advisories. Those above the judged release are asked about only when the range has
+ * no release past the hold.
+ */
+export function standInCandidates(input: RangeInput): string[] {
+  const { ecosystem, index } = input;
+  const young = input.young;
+  if (!young || input.from === undefined || input.judged === undefined) return [];
+  const withdrawn = unofferedReleases(index);
+  const offered = Object.keys(index.releases).filter((v) => !withdrawn.has(v));
+  const { candidates } = rangeCandidates(ecosystem, offered, input.range, input.allowPrerelease ?? false);
+  const unread = input.holdUnread ?? input.ageUnread;
+  const settled = (v: string) => Boolean(index.releases[v]?.publishedAt) && !young(v) && !unread?.(v);
+  const clear = (v: string) => settled(v) && advisoriesAffecting(input.advisories, v, ecosystem).length === 0;
+  const { below, over } = outsideRange(input, candidates, offered);
+  const newestFirst = (vs: string[]) => vs.filter(clear).sort((a, b) => compareIn(ecosystem, b, a)).slice(0, STAND_INS_EXAMINED);
+  return [...newestFirst(below), ...(candidates.some(settled) ? [] : newestFirst(over))];
+}
+
+/** The range check, and what it found about the hold above `from` (null without `from`, the judged release or the hold). */
 export function checkRangeFacts(input: RangeInput): { rangeCheck: RangeCheck; holdFacts: HoldFacts | null } {
   const { ecosystem, index, range, basis } = input;
   // Withdrawn releases and those the deprecation signal judges avoid are never a safe pick (round 10, W13).
@@ -595,21 +656,35 @@ export function checkRangeFacts(input: RangeInput): { rangeCheck: RangeCheck; ho
   }
   if (hold) applyHold(out, safe, hold, ecosystem, input.from, input.holdUnread ?? input.ageUnread, input.from !== undefined && affecting(input.from).length > 0);
   let holdFacts: HoldFacts | null = null;
-  if (hold && input.from !== undefined) {
+  if (hold && input.from !== undefined && input.judged !== undefined) {
     const from = input.from;
     const unread = input.holdUnread ?? input.ageUnread;
     // Past the hold by a date that was read: an undated release (Go) is not known to be.
     const dated = (v: string) => Boolean(index.releases[v]?.publishedAt);
     const settled = (v: string) => dated(v) && !hold(v) && !unread?.(v);
     const above = (v: string) => compareIn(ecosystem, v, from) > 0;
-    const cleanAbove = installable.filter((v) => above(v) && !isPrereleaseIn(ecosystem, v) && affecting(v).length === 0 && !input.python?.unsupported(v));
-    const settledClean = cleanAbove.filter(settled).sort((a, b) => compareIn(ecosystem, a, b));
+    // An advisory's record places the release among the affected (never an unreadable or presumed range).
+    const knownAffected = (v: string) => input.advisories.some((a) => !a.maintenance && advisoryKnownToAffect(a, v, ecosystem));
+    const undecided = (v: string) => affecting(v).length > 0 && !knownAffected(v);
+    const settledAbove = candidates.filter((v) => above(v) && settled(v));
+    const standsInRange = safe.some((v) => above(v) && settled(v));
+    // Outside the range (other lines), what it holds or requires counts as in the range: a release
+    // examined and found to hold an affected dependency does not stand in, and one not examined may.
+    const { below, over } = outsideRange(input, candidates, installable);
+    const stands = (v: string) => settled(v) && affecting(v).length === 0 && input.held?.unsafe(v) !== true;
+    // May stand in: nothing known against it, and no date was read, an advisory cannot decide it, or what it holds was not examined.
+    const unsure = (v: string) => !knownAffected(v) && (dated(v) ? settled(v) && (undecided(v) || (affecting(v).length === 0 && input.held?.notChecked?.(v) === true)) : true);
+    const newest = (vs: string[]) => vs.sort((a, b) => compareIn(ecosystem, a, b))[vs.length - 1] ?? null;
     holdFacts = {
       settledInRange: candidates.some(settled),
       // No examined release past the hold above `from` is safe, and some there were never examined.
-      settledNotExamined: safe.some((v) => above(v) && settled(v)) ? 0 : ownSafe.filter((v) => above(v) && settled(v) && input.held?.notChecked?.(v) === true).length,
-      settledCleanAnywhere: settledClean[settledClean.length - 1] ?? null,
-      undatedCleanAnywhere: cleanAbove.some((v) => !dated(v)),
+      settledNotExamined: standsInRange ? 0 : ownSafe.filter((v) => above(v) && settled(v) && input.held?.notChecked?.(v) === true).length,
+      undecidedInRange: standsInRange ? 0 : settledAbove.filter(undecided).length,
+      outsideBelow: below.length,
+      settledClearBelow: newest(below.filter(stands)),
+      unsureBelow: below.filter(unsure).length,
+      settledClearAbove: newest(over.filter(stands)),
+      unsureAbove: over.filter(unsure).length,
     };
   }
   // The withdrawn releases that would otherwise have been the smallest safe pick (FX-H5).

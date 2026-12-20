@@ -35,7 +35,7 @@ import {
   type Signal,
   type Verdict,
 } from "./dependency-check-signals.js";
-import { compareIn, isPrereleaseIn, type RangeCheck } from "./dependency-check-versions.js";
+import { compareIn, isPrereleaseIn, rangeAdmits, type RangeCheck } from "./dependency-check-versions.js";
 import { head, lookupKey, type ItemResult, type Resolved } from "./dependency-check-items.js";
 import { mapLimit, REGISTRY_CONCURRENCY, type Lookups, type PassContext } from "./dependency-check-lookups.js";
 import type { Findings } from "./dependency-check-findings.js";
@@ -234,7 +234,28 @@ function judgedResult(p: Plan, { extra, bad, nameCheck }: PlanFacts, a: AnswerIn
     const settled = settledRelease(item, line);
     return { ...head(item), verdict: decided.verdict, reason: `${reason} | ${holdLineText(item, line)}`, signals, ...(settled ? { range_check: line } : {}), ...noticesOf(advisories) };
   }
-  return { ...head(item), verdict: decided.verdict, reason: withAlternatives(decided.reason, item, decided.verdict, against, nameFinding), signals, ...extra, ...noticesOf(advisories) };
+  const reason = withAlternatives(decided.reason, item, decided.verdict, against, nameFinding);
+  return { ...head(item), verdict: decided.verdict, reason: `${reason}${keepsInstalledText(item, advisories)}`, signals, ...extra, ...noticesOf(advisories) };
+}
+
+/**
+ * A constraint that also admits `from`, the installed release: writing it installs nothing new
+ * while a lockfile holds `from`, whatever the release it would resolve to on a fresh install.
+ * `{npm, lodash, from 4.17.20, to "^4.17.20"}` answered proceed, "This change fixes ..." and "Safe
+ * in ^4.17.20: smallest 4.18.1", with nothing said of the copy the lockfile keeps (audit 2026-12-08,
+ * 14; seen again 2026-12-20). npm, PyPI and Go: a bare Cargo version is judged with what a lockfile
+ * keeps already (dependency-check-resolution.ts).
+ */
+function keepsInstalledText(item: Resolved, advisories: Signal): string {
+  const rc = item.rangeCheck;
+  if (!item.resolvesRange || !item.from || !rc || rc.basis !== "requested" || item.ecosystem === "crates.io") return "";
+  if (item.from === item.to || rangeAdmits(item.ecosystem, rc.range, item.from) !== true) return "";
+  const fixed = (advisories.value as { fixed_by_this_change?: string[] } | null)?.fixed_by_this_change ?? [];
+  const ids = fixed.length > 3 ? `${fixed.slice(0, 3).join(", ")} and ${fixed.length - 3} more` : fixed.join(", ");
+  const affected = fixed.length > 0 ? `, which ${ids} affect${fixed.length === 1 ? "s" : ""}` : "";
+  const pin = rc.smallest_safe_upgrade;
+  const pinIt = pin && !(rc.too_new ?? []).includes(pin) && !(rc.age_unread ?? []).includes(pin) ? `pin ${pin} exactly or ` : "";
+  return ` | ${rc.range} also admits ${item.from}, the installed release${affected}: a lockfile that holds ${item.from} keeps it, so writing the range alone installs nothing new. To move off ${item.from}, ${pinIt}refresh the lockfile for ${item.package}.`;
 }
 
 /** The unmaintained-package notices an advisories signal carries, as the answer's field. */

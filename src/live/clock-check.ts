@@ -72,7 +72,8 @@ const READING_MARGIN_MS = 30_000;
 const MAX_HOSTS = 3;
 
 let enabled = false;
-const inFlight = new Map<string, Promise<void>>();
+/** The request to each host that is under way, with the wait it was given. */
+const inFlight = new Map<string, { request: Promise<void>; timeoutMs: number }>();
 const failedAt = new Map<string, number>();
 
 /** Turn the check on (the server, at start) or off (tests restore the state they found). */
@@ -91,10 +92,25 @@ export function resetRegistryClockCheck(): void {
   failedAt.clear();
 }
 
-/** Ask `host` for the time once; concurrent callers share the request. Never rejects. */
+/**
+ * Ask `host` for the time once; concurrent callers share the request. Never rejects.
+ *
+ * A caller that can wait longer than the request under way was given does not inherit its cut: a
+ * call with 4 seconds that joined one started by a call nearly out of time (250 ms) ended with an
+ * unverified clock, every dated release unknown, while the host answered in 1.2 s (independent
+ * review, 2026-12-20). When that request ends with no answer of the host, it asks again with what
+ * is left of its own wait.
+ */
 function ask(host: string, timeoutMs: number, mono: number): Promise<void> {
   const running = inFlight.get(host);
-  if (running) return running;
+  if (running) {
+    if (running.timeoutMs >= timeoutMs) return running.request;
+    const joined = performance.now();
+    return running.request.then(() => {
+      const left = timeoutMs - (performance.now() - joined);
+      return clockReadingHosts().has(host) || left <= 0 ? undefined : ask(host, left, mono);
+    });
+  }
   const request = (async () => {
     try {
       const response = await fetchWithTimeout(TIME_URL[host], { method: "HEAD", headers: { "User-Agent": USER_AGENT } }, timeoutMs);
@@ -110,7 +126,7 @@ function ask(host: string, timeoutMs: number, mono: number): Promise<void> {
       inFlight.delete(host);
     }
   })();
-  inFlight.set(host, request);
+  inFlight.set(host, { request, timeoutMs });
   return request;
 }
 
@@ -148,5 +164,9 @@ export async function ensureRegistryClock(ecosystems: Iterable<string>, budgetMs
     }
   });
   // None answered, now or a moment ago: the clock was not checked, and nothing is judged from it.
-  if (hosts.length > 0 && clockReadingHosts().size === 0) noteClockUnverified(hosts);
+  // Asked of the readings as they will stand when the pass reads the clock (the margin above), not as
+  // they stand this instant: a reading about to lapse, asked again in vain, must leave the note behind.
+  if (hosts.length > 0 && clockReadingSources(Date.now() + READING_MARGIN_MS, performance.now() + READING_MARGIN_MS).size === 0) {
+    noteClockUnverified(hosts, Date.now(), performance.now(), READING_MARGIN_MS);
+  }
 }

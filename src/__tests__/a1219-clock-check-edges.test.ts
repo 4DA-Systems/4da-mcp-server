@@ -145,7 +145,60 @@ describe("a check cut short says nothing of the host", () => {
   });
 });
 
+describe("a wait shorter than the whole one says nothing of the host either (third review, 2026-12-20)", () => {
+  it("cut off at a second and a half (upgrade_planner's budget): not remembered as a host that does not answer", async () => {
+    const net = emptyNet();
+    stubNetWithTime(net, () => null);
+    enableRegistryClockCheck();
+    await ensureRegistryClock(["npm"], 1_500, 1_000);
+    expect(net.requests).toHaveLength(2);
+    // Asked again at once by the next call: only a host that had its whole 4 seconds is left alone for 30.
+    await ensureRegistryClock(["npm"], CLOCK_CHECK_TIMEOUT_MS, 2_000);
+    expect(net.requests).toHaveLength(4);
+  });
+
+  it("a call with its whole wait that joins a request another call cut at a quarter of a second asks again when that one ends unanswered", async () => {
+    const net = emptyNet();
+    // The hosts answer in 600 ms: past the 250 ms of a call with no time left, well inside 4 s.
+    stubNetWithTime(net, () => Date.now(), 600);
+    enableRegistryClockCheck();
+    const short = ensureRegistryClock(["npm"], 0);
+    const whole = ensureRegistryClock(["npm"], CLOCK_CHECK_TIMEOUT_MS);
+    await Promise.all([short, whole]);
+    expect(clockReadingHosts().size).toBeGreaterThan(0);
+    expect(hostClockSkew()).toBeNull();
+  });
+});
+
 describe("a reading is held for the pass that follows, not only for the moment the check looks", () => {
+  it("readings 20 seconds short of running out are asked for again: a pass runs longer than that", async () => {
+    const net = emptyNet();
+    stubNetWithTime(net, () => Date.now());
+    enableRegistryClockCheck();
+    const age = READING_STANDS_MS - 20_000;
+    noteServerClock("registry.npmjs.org", dated(Date.now() - age), Date.now() - age, performance.now() - age);
+    noteServerClock("api.osv.dev", dated(Date.now() - age), Date.now() - age, performance.now() - age);
+    await ensureRegistryClock(["npm"]);
+    expect(timeRequests(net).length).toBeGreaterThan(0);
+  });
+
+  it("readings about to run out, asked again in vain: when they have lapsed the clock is unverified, not believed (it was believed, on a host just called 10 days ahead)", async () => {
+    const net = emptyNet();
+    stubNetWithTime(net, () => null);
+    enableRegistryClockCheck();
+    const age = READING_STANDS_MS - 5_000;
+    noteServerClock("registry.npmjs.org", dated(Date.now() - age - 10 * DAY), Date.now() - age, performance.now() - age);
+    noteServerClock("api.osv.dev", dated(Date.now() - age - 10 * DAY), Date.now() - age, performance.now() - age);
+    expect(hostClockSkew()).toMatchObject({ direction: "ahead" });
+    await ensureRegistryClock(["npm"]);
+    expect(timeRequests(net).length).toBeGreaterThan(0);
+    // While the old readings stand, the clock is what they say.
+    expect(hostClockSkew()).toMatchObject({ direction: "ahead" });
+    // Ten seconds on they are gone, and nothing answered when asked.
+    expect(hostClockSkew(Date.now() + 10_000, performance.now() + 10_000)).toMatchObject({ direction: "unverified" });
+  });
+
+
   it("two hosts read a second short of a quarter of an hour ago: the time is asked for again (nothing was asked, and 2 s later the verdict read no clock at all)", async () => {
     const net = emptyNet();
     stubNetWithTime(net, () => Date.now() - 10 * DAY);

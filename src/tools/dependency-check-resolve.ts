@@ -210,6 +210,8 @@ export function resolveTarget(
   }
   const python = pythonRangeFilter(projectPython, r.ecosystem, index);
   const ages = pickAges(index, now);
+  // The release the constraint installs: what the verdict is about, and what the hold facts are counted against.
+  const resolved = onlyPrereleases ? null : highest(resolvedRelease(r.ecosystem, admitted, allowPrerelease));
   const { rangeCheck, holdFacts } = checkRangeFacts({
     ecosystem: r.ecosystem,
     index,
@@ -217,6 +219,7 @@ export function resolveTarget(
     basis: "requested",
     advisories,
     from: r.from,
+    ...(resolved ? { judged: resolved.to } : {}),
     allowPrerelease,
     ...(held ? { held } : {}),
     ...(python ? { python } : {}),
@@ -234,7 +237,7 @@ export function resolveTarget(
   // proceed (judged as 0.2.4) while npm installs 1.2.5 (GHSA-xvch-5gv4-984h, critical); cargo
   // resolves smallvec "<1.6.1" to 1.6.0 (RUSTSEC-2021-0003). The safe exact pins stay in
   // range_check, and the reason says to pin one (withAlternatives).
-  return { ...base, ...highest(resolvedRelease(r.ecosystem, admitted, allowPrerelease)), requested: r.raw, rangeCheck, holdFacts, resolvesRange: true };
+  return { ...base, ...resolved!, requested: r.raw, rangeCheck, holdFacts, resolvesRange: true };
 }
 
 /** npm: `to` is npm's pick; `npmAlso` names the highest admitted release when npm picks another. */
