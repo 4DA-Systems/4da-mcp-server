@@ -609,3 +609,86 @@ describe("an index value that is no URL names no mirror to declare", () => {
     expect(live.registryPrivate("PyPI")).toMatch(/sets --find-links file:\/\/\/wheels: pip may install any package of it from there, not pypi\.org$/);
   });
 });
+
+/**
+ * The briefing sorted private names by marks in the reason text, and an index nobody read carries none: the
+ * task's package was "a private package" to "check with your private registry's own tooling", though nobody
+ * knows it to be private and there is no registry to ask. It is worded apart now, as dependency_check and
+ * upgrade_impact word it, and the entry says `index_not_read`.
+ */
+describe("what_should_i_know words an index nobody read apart from a private package", () => {
+  const NOT_PRIVATE_WORDS = /a private package|private packages|is private \(|private registry|FOURDA_PUBLIC_MIRRORS/;
+  const ACTION = "Have that index read (the reason says how), then ask again: until it is read, where these packages come from is not known and this server sends none of their names.";
+
+  it("a name the task adds beside an include that was not read: the index is not known, and the action says to have it read", async () => {
+    const live = liveFor({ "requirements.txt": `-r ../base.txt\n${PIN}` }, { "base.txt": INDEX });
+    const why = live.registryPrivate("PyPI") ?? "";
+    const { body, raw } = await call("what_should_i_know", { task: "pip install zqxpy-new" });
+    expect(leaks(/zqxpy/i)).toEqual([]);
+    expect(body.private_dependencies).toEqual([{ package: "zqxpy-new", ecosystem: "PyPI", installed: [], why, index_not_read: true }]);
+    expect(body.advisories[0].title).toBe(
+      `NOT CHECKED (the index is not known): the task touches zqxpy-new, and the index this project installs it from is not known (${why}): nothing about it was looked up (no advisories, no releases, no breaking changes), so this briefing says nothing about it`,
+    );
+    expect(body.advisories[0].action).toBe(ACTION);
+    expect(body.delegation_assessment.level).not.toBe("safe_to_delegate");
+    expect(body.delegation_assessment.reason).toContain(`zqxpy-new was not checked: the index this project installs it from is not known (${why})`);
+    expect(raw).not.toMatch(NOT_PRIVATE_WORDS);
+  });
+
+  it("an installed pin of that file is worded the same, with its installed version", async () => {
+    const live = liveFor({ "requirements.txt": `-r ../base.txt\n${PIN}` }, { "base.txt": INDEX });
+    const why = live.registryPrivate("PyPI") ?? "";
+    const { body, raw } = await call("what_should_i_know", { task: "upgrade zqxpy-core to 2.0.0 in requirements.txt" });
+    expect(leaks(/zqxpy/i)).toEqual([]);
+    expect(body.private_dependencies).toEqual([{ package: "zqxpy-core", ecosystem: "PyPI", installed: ["1.0.0"], why, index_not_read: true }]);
+    expect(body.advisories[0].title).toMatch(/^NOT CHECKED \(the index is not known\): the task touches zqxpy-core 1\.0\.0, and the index this project installs it from is not known \(/);
+    expect(body.advisories[0].action).toBe(ACTION);
+    expect(raw).not.toMatch(NOT_PRIVATE_WORDS);
+  });
+
+  it("--index-url ${ZQ_INDEX}: the same wording, for the other index nobody read", async () => {
+    liveFor({ "requirements.txt": `--index-url \${ZQ_INDEX}\n${PIN}` });
+    const { body, raw } = await call("what_should_i_know", { task: "pip install zqxpy-new" });
+    expect(leaks(/zqxpy/i)).toEqual([]);
+    expect(body.private_dependencies[0]).toMatchObject({ package: "zqxpy-new", index_not_read: true });
+    expect(body.advisories[0].title).toMatch(/^NOT CHECKED \(the index is not known\): the task touches zqxpy-new, and the index this project installs it from is not known \(.* sets --index-url to a value that is not a URL this server can read/);
+    expect(body.advisories[0].action).toBe(ACTION);
+    expect(raw).not.toMatch(NOT_PRIVATE_WORDS);
+  });
+
+  it("two names of one unread index: the reason is said once, and both are 'them'", async () => {
+    const live = liveFor({ "requirements.txt": `-r ../base.txt\n${PIN}` }, { "base.txt": INDEX });
+    const why = live.registryPrivate("PyPI") ?? "";
+    const { body } = await call("what_should_i_know", { task: "pip install zqxpy-new zqxpy-other" });
+    expect(leaks(/zqxpy/i)).toEqual([]);
+    expect(body.advisories[0].title).toBe(
+      `NOT CHECKED (the index is not known): the task touches zqxpy-new, zqxpy-other, and the index this project installs them from is not known (${why}): nothing about them was looked up (no advisories, no releases, no breaking changes), so this briefing says nothing about them`,
+    );
+  });
+
+  it("beside a package that IS private, each is worded as what it is, and the action says both", async () => {
+    liveFor({ "requirements.txt": `-r ../base.txt\n${PIN}`, ".npmrc": "@zqcorp:registry=https://npm.zqcorp.dev/\n", "package.json": JSON.stringify({ name: "proj", version: "1.0.0", private: true }) }, { "base.txt": INDEX });
+    const { body } = await call("what_should_i_know", { task: "npm install @zqcorp/zq-vault\npip install zqxpy-new" });
+    expect(leaks(/zq/i)).toEqual([]);
+    const byName = new Map<string, { index_not_read?: true }>(body.private_dependencies.map((p: { package: string; index_not_read?: true }) => [p.package, p]));
+    expect(byName.get("zqxpy-new")?.index_not_read).toBe(true);
+    expect(byName.get("@zqcorp/zq-vault")?.index_not_read).toBeUndefined();
+    expect(body.advisories[0].title).toMatch(/NOT CHECKED \(the index is not known\): the task touches zqxpy-new, and the index this project installs it from is not known \(/);
+    expect(body.advisories[0].title).toMatch(/NOT CHECKED \(private\): the task touches @zqcorp\/zq-vault, a private package: /);
+    expect(body.advisories[0].action).toBe(
+      "Check it with your private registry's own tooling before changing its version: this server never sends a private name anywhere. For the ones whose index is not known, have that index read (the reason says how), then ask again.",
+    );
+    expect(body.delegation_assessment.reason).toMatch(/@zqcorp\/zq-vault is private \(.*\) and was not checked: confirm its version and advisories with your private registry/);
+    expect(body.delegation_assessment.reason).toContain("zqxpy-new was not checked: the index this project installs it from is not known (");
+  });
+
+  it("control: an index with a host IS a private index: the package is private, and the registry's own tooling is the way", async () => {
+    liveFor({ "requirements.txt": `${INDEX}${PIN}` });
+    const { body } = await call("what_should_i_know", { task: "pip install zqxpy-new" });
+    expect(leaks(/zqxpy/i)).toEqual([]);
+    expect(body.private_dependencies[0].index_not_read).toBeUndefined();
+    expect(body.advisories[0].title).toBe("NOT CHECKED (private): the task touches zqxpy-new, a private package: nothing about it was looked up (no advisories, no releases, no breaking changes), so this briefing says nothing about it");
+    expect(body.advisories[0].action).toBe("Check it with your private registry's own tooling before changing its version: this server never sends a private name anywhere.");
+    expect(body.delegation_assessment.reason).toMatch(/zqxpy-new is private \(.*\) and was not checked: confirm its version and advisories with your private registry/);
+  });
+});

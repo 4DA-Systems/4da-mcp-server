@@ -119,7 +119,7 @@ import { CREDENTIAL_REFUSAL } from "../argument-screen.js";
 import { checkAndRecord, type DependencyCheckParams } from "./dependency-check.js";
 import type { CheckEcosystem } from "../live/release-metadata.js";
 import { ADVISORY_SUMMARY_MAX, quoteThirdParty } from "../untrusted-text.js";
-import { privateAdvisoryText, privateAnywhere, privateTaskPackages, type PrivateTaskPackage } from "./briefing-private.js";
+import { INDEX_NOT_READ_ACTION, markIndexNotRead, privateAdvisoryText, privateAnywhere, privateTaskPackages, type PrivateTaskPackage } from "./briefing-private.js";
 import type { FourDADatabase } from "../db.js";
 import type { LiveIntelligence } from "../live/index.js";
 import type { VulnerabilityScanResult } from "../live/types.js";
@@ -370,6 +370,7 @@ export type BriefingLiveIntel = Pick<LiveIntelligence, "ensureVulnerabilities" |
       | "getReleaseSources"
       | "getPrivateAuditDeps"
       | "getPrivateDependencies"
+      | "indexNotRead"
       | "privateReason"
       | "lookupPrivateReason"
       | "getLockfileProblems"
@@ -1097,16 +1098,23 @@ async function executeBriefing(
   // One row per task package (the per-advisory detail is in task_dependencies;
   // listing every advisory twice doubled the briefing).
   const advisories: Advisory[] = [];
+  // Every private entry is in by here: the ones whose index nobody read are worded apart (never "a private
+  // package", never "your private registry's own tooling": audit 2026-12-20).
+  markIndexNotRead(privateTask, liveIntel?.indexNotRead ? (why) => liveIntel.indexNotRead?.(why) ?? false : undefined);
   if (privateTask.length > 0) {
+    const notLookedUpByName = (p: PrivateTaskPackage) => p.why.includes(NOT_REGISTRY_MARK) || p.why.includes(UNREAD_CATALOG_MARK) || p.why.includes(AMBIGUOUS_SPEC_MARK);
+    const privateOnes = privateTask.filter((p) => !p.unreadable_file && !p.index_not_read && !notLookedUpByName(p));
     advisories.push({
       title: privateAdvisoryText(privateTask),
       signal_type: "security_alert",
       priority: "medium",
       action: privateTask.every((p) => p.unreadable_file)
         ? "Repair or regenerate the lockfile that could not be read (reinstall), then ask again: until it is read, where these packages come from is not known and this server sends none of their names."
-        : privateTask.every((p) => p.unreadable_file || p.why.includes(NOT_REGISTRY_MARK) || p.why.includes(UNREAD_CATALOG_MARK) || p.why.includes(AMBIGUOUS_SPEC_MARK))
+        : privateTask.every((p) => p.unreadable_file || notLookedUpByName(p))
           ? "Review where these come from (a path, git, a URL, a workspace, an alias, or a catalog that could not be read: fix it), or ask about the registry package they install: this server does not look them up by these names."
-          : "Check it with your private registry's own tooling before changing its version: this server never sends a private name anywhere.",
+          : privateOnes.length === 0
+            ? INDEX_NOT_READ_ACTION
+            : `Check it with your private registry's own tooling before changing its version: this server never sends a private name anywhere.${privateTask.some((p) => p.index_not_read) ? " For the ones whose index is not known, have that index read (the reason says how), then ask again." : ""}`,
       url: null,
       scope: "task",
       version_confirmed: false,
@@ -2016,7 +2024,9 @@ function assessDelegation(input: {
   const privateReasons = (input.privateTask ?? []).map((p) =>
     p.unreadable_file
       ? `${p.package} was not checked: ${p.unreadable_file} could not be read, so where it is installed from is not known (${p.why})`
-      : /^marked private by the caller: not looked up for the task/.test(p.why)
+      : p.index_not_read
+        ? `${p.package} was not checked: the index this project installs it from is not known (${p.why})`
+        : /^marked private by the caller: not looked up for the task/.test(p.why)
         ? `you marked ${p.package} private: it was not looked up for the task (this project's own scan still read it with the installed dependencies); confirm what the task changes in it with your private registry`
         : `${p.package} is private (${p.why}) and was not checked: confirm its version and advisories with your private registry`,
   );
