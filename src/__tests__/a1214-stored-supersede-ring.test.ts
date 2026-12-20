@@ -183,9 +183,11 @@ describe("the alignment check says the decisions about the technology are not in
     expect((await dm({ action: "list" })).supersede_rings).toEqual([{ decision_ids: [4], note: SELF(4) }]);
   });
 
-  it("a store with no decisions table answers as before", async () => {
+  it("a store with no decisions table finds no ring, and the check answers NOT CHECKED (audit 2026-12-20, F-MEM-3)", async () => {
     db.getRawDb().exec("DROP TABLE developer_decisions");
     expect(supersedeRings(db.getRawDb())).toEqual([]);
-    expect((await align("Kafka")).recommendation).toMatch(/^No decision history available/);
+    const r = await align("Kafka");
+    expect(r.aligned).toBe(false);
+    expect(r.recommendation).toMatch(/^NOT CHECKED: this server's recorded decisions \(developer_decisions\) could not be read \(no such table: developer_decisions\)/);
   });
 });

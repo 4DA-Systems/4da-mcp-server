@@ -90,6 +90,8 @@ interface AlignmentResult {
   semantic_note?: string;
   /** Decisions that mention the technology and supersede each other, so that none of them is in force. */
   not_in_force?: SupersedeRing[];
+  /** Set when the recorded decisions could not be read: what could not be read, and why. The answer is then NOT CHECKED. */
+  not_checked?: string;
 }
 
 // ============================================================================
@@ -137,6 +139,51 @@ function loadActiveDecisions(
        LIMIT 500`,
     )
     .all() as DecisionRow[];
+}
+
+/** The active decisions, or what could not be read and why. */
+type ActiveDecisions = { rows: DecisionRow[]; unread: null } | { rows: null; unread: string };
+
+/**
+ * The active decisions. A read that fails (the desktop app's database without developer_decisions,
+ * or without a column this check reads) is said, never taken as "no decisions": the check answered
+ * "Proceed" over it, and what_should_i_know safe_to_delegate (audit 2026-12-20, F-MEM-3).
+ */
+function readActiveDecisions(db: FourDADatabase): ActiveDecisions {
+  try {
+    return { rows: loadActiveDecisions(db.getRawDb()), unread: null };
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    return { rows: null, unread: `${db.isReadOnly ? "the desktop app's" : "this server's"} recorded decisions (developer_decisions) could not be read (${detail})` };
+  }
+}
+
+/** What a briefing says when the recorded decisions could not be read (what_should_i_know; F-MEM-3). */
+export const decisionsNotCheckedLine = (unread: string): string =>
+  `NOT CHECKED: ${unread}, so this briefing cannot say whether the task goes against a recorded decision.`;
+
+/**
+ * The answer when the recorded decisions could not be read: NOT CHECKED, never aligned and never
+ * "proceed", in the words this check uses for a technology it cannot judge (withRings).
+ */
+function decisionsNotChecked(db: FourDADatabase, technology: string, unread: string): AlignmentResult {
+  // Where a decision recorded now went (db.writerFor): the app's table, or with none the server's own store.
+  const app = !db.isReadOnly
+    ? ""
+    : db.hasTable("developer_decisions")
+      ? " This version of the 4DA app's database lacks what this check reads: update the app."
+      : " This version of the 4DA app's database has no table for decisions: one recorded through this server is kept in the server's own store, which this check does not read.";
+  return {
+    aligned: false,
+    technology,
+    relevant_decisions: [],
+    conflicts: [],
+    possible_conflicts: [],
+    confidence: 0,
+    recommendation: `NOT CHECKED: ${unread}, so this check cannot say whether '${technology}' was decided against. This is not a go-ahead: ask the developer before relying on it.${app}`,
+    recall_mode: "ranked_lexical",
+    not_checked: unread,
+  };
 }
 
 function parseAlts(row: DecisionRow): string[] {
@@ -216,14 +263,11 @@ export function taskNamedAlternatives(
   db: FourDADatabase,
   task: string,
   dismissed: (name: string) => boolean = () => false,
-): Array<{ technology: string; decision_id: number; reason: string }> {
-  let rows: DecisionRow[];
-  try {
-    rows = loadActiveDecisions(db.getRawDb());
-  } catch {
-    // No decisions table: nothing to conflict with.
-    return [];
-  }
+): Array<{ technology: string; decision_id: number; reason: string }> & { unread?: string } {
+  const read = readActiveDecisions(db);
+  // Decisions that could not be read: nothing found, and the caller is told why (F-MEM-3).
+  if (read.rows === null) return Object.assign([], { unread: read.unread });
+  const rows = read.rows;
   const text = taskText(task);
   const out: Array<{ technology: string; decision_id: number; reason: string }> = [];
   for (const row of rows) {
@@ -421,22 +465,9 @@ export function executeCheckDecisionAlignment(
 ): AlignmentResult | Promise<AlignmentResult> {
   const rawDb = db.getRawDb();
 
-  let candidates: DecisionRow[];
-  try {
-    candidates = loadActiveDecisions(rawDb);
-  } catch {
-    // developer_decisions table may not exist yet — safe default.
-    return {
-      aligned: true,
-      technology: params.technology,
-      relevant_decisions: [],
-      conflicts: [],
-      possible_conflicts: [],
-      confidence: 0.5,
-      recommendation: `No decision history available. The developer_decisions table may not exist yet. Proceed with ${params.technology}.`,
-      recall_mode: "ranked_lexical",
-    };
-  }
+  const read = readActiveDecisions(db);
+  if (read.rows === null) return decisionsNotChecked(db, params.technology, read.unread);
+  const candidates = read.rows;
 
   const query = [params.technology, params.pattern].filter(Boolean).join(" ");
   // lexicalOnly: what_should_i_know's decision-conflict check, which sends no task text for embedding (C1).

@@ -137,7 +137,7 @@ import { adviceFor, NO_SCAN_ADVICE, scanAdvice } from "./scan-advice.js";
 import { getLiveIntelligence } from "../live-singleton.js";
 import { createRelevanceScorer } from "./recall.js";
 import { getEmbeddingConfig } from "../embeddings.js";
-import { executeCheckDecisionAlignment, taskNamedAlternatives } from "./decision-enforcement.js";
+import { decisionsNotCheckedLine, executeCheckDecisionAlignment, taskNamedAlternatives } from "./decision-enforcement.js";
 import {
   advisoriesFor,
   caretLine,
@@ -1220,7 +1220,8 @@ async function executeBriefing(
     ...waiting.map((w) => w.word),
     ...packages.map((p) => p.name),
   ].filter((n) => !notPackageKeys.has(forbiddenKey(n)));
-  const decisionConflicts = db ? await decisionConflictsFor(db, decisionNames, task, (name) => notPackageKeys.has(forbiddenKey(name))) : [];
+  const decisionRead = db ? await decisionConflictsFor(db, decisionNames, task, (name) => notPackageKeys.has(forbiddenKey(name))) : { conflicts: [], unread: null };
+  const decisionConflicts = decisionRead.conflicts;
 
   // ── 4. Judge-accepted reading about the task's packages ───────────────
   const relatedReading = db ? judgedReadingFor(db, packages) : [];
@@ -1312,6 +1313,15 @@ async function executeBriefing(
     const maliciousInCommands = [...new Set(evidence.commands.filter((c) => !c.canonical).flatMap((c) => c.words.filter((w) => knownMalwareOnly(w, c.ecosystem))))];
     if (maliciousInCommands.length > 0 && assessed.level !== "human_only")
       raiseToHuman(`${maliciousInCommands.join(", ")} ${maliciousInCommands.length === 1 ? "is a name" : "are names"} that is malware in every release (this server's bundled list), written in a command of the task this briefing could not read whole: a human decides.`);
+    // Audit 2026-12-20, F-MEM-3: the recorded decisions could not be read, so no conflict with them is known either
+    // way: never safe_to_delegate, and said whatever else holds the level.
+    if (decisionRead.unread !== null) {
+      const said = decisionsNotCheckedLine(decisionRead.unread);
+      if (assessed.level === "safe_to_delegate") {
+        assessed.level = "review_needed";
+        assessed.reason = said;
+      } else assessed.reason = `${assessed.reason} ${said}`;
+    }
     // Round 6b, item 1: refused entries are the caller's arguments, not words of the task; the level is no more
     // reassuring than review_needed while one is refused.
     if (tooMany) {
@@ -1691,6 +1701,8 @@ function projectAdvisories(scan: VulnerabilityScanResult, touched: Touched): Adv
  */
 export async function decisionConflictsFor(db: FourDADatabase, names: string[], task?: string, dismissed?: (name: string) => boolean) {
   const out: Array<{ technology: string; decision_id: number; reason: string }> = [];
+  // Audit 2026-12-20, F-MEM-3: what could not be read. Decisions that could not be read are no "no conflict".
+  let unread: string | null = null;
   const seen = new Set<string>();
   for (const name of names) {
     const key = name.toLowerCase();
@@ -1699,18 +1711,21 @@ export async function decisionConflictsFor(db: FourDADatabase, names: string[], 
     try {
       // Ranked on this machine: a task's package names are task text, never sent for embedding (C1).
       const result = await executeCheckDecisionAlignment(db, { technology: name }, { lexicalOnly: true });
+      unread ??= result.not_checked ?? null;
       for (const c of result.conflicts) out.push({ technology: name, decision_id: c.decision_id, reason: c.reason });
-    } catch {
-      // No decisions table: nothing to conflict with.
+    } catch (error) {
+      unread ??= error instanceof Error ? error.message : String(error);
     }
   }
   if (task) {
-    for (const named of taskNamedAlternatives(db, task, dismissed)) {
+    const alternatives = taskNamedAlternatives(db, task, dismissed);
+    unread ??= alternatives.unread ?? null;
+    for (const named of alternatives) {
       // One decision is said once for one rejected alternative, whichever of the two readings found it (R10).
       if (!out.some((c) => c.decision_id === named.decision_id && (c.technology.toLowerCase() === named.technology.toLowerCase() || c.reason === named.reason))) out.push(named);
     }
   }
-  return out;
+  return { conflicts: out, unread };
 }
 
 /** "lodahs (avoid)", "expres (review: did you mean express?)", "left-pad (proceed)". */
