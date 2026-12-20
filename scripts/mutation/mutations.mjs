@@ -2885,7 +2885,7 @@ export const mutations = [
   { id: "RQ03", area: "requirements-spellings", file: "src/live/lockfile-parsers-pygo.ts",
     find: "  return pipLogicalLines(content).filter((line) => line.includes(\"-\"));",
     replace: "  return requirementLines(content).filter((line) => line.includes(\"-\"));",
-    intent: "an option line over 4,096 characters is dropped by the options reader (B8)",
+    intent: "an include on a line over 4,096 characters is dropped by the include reader, and its private index is never read (B8)",
     tests: ["src/__tests__/a1220-review5-precise-reasons.test.ts"] },
   { id: "RQ04", area: "requirements-spellings", file: "src/live/requirements-lines.ts",
     find: "  return /[\"']/.test(options) ? (shlexSplit(options) ?? plain()) : plain();",
