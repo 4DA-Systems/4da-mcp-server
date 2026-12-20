@@ -114,7 +114,9 @@ const CONFIG_FILES: Array<{ name: string; file: (c: Ctx) => string; env?: (c: Ct
   { name: "~/pip/pip.ini (legacy)", file: (c) => path.join(c.home, "pip", "pip.ini") },
   { name: "~/.config/pip/pip.conf", file: (c) => path.join(c.home, ".config", "pip", "pip.conf") },
   { name: "PIP_CONFIG_FILE", file: (c) => path.join(c.scratch, "corp", "pip.conf"), env: (c) => ({ PIP_CONFIG_FILE: path.join(c.scratch, "corp", "pip.conf") }) },
-  { name: "%ProgramData%\\pip\\pip.ini (site-wide)", file: (c) => path.join(c.home, "ProgramData", "pip", "pip.ini") },
+  // pip reads %ProgramData%\pip\pip.ini on Windows only, and so does the reader: on Linux and macOS this case
+  // asserted a file nothing reads (21 failures on every Linux leg of CI, 2026-12-21, with none on Windows).
+  ...(process.platform === "win32" ? [{ name: "%ProgramData%\\pip\\pip.ini (site-wide)", file: (c: Ctx) => path.join(c.home, "ProgramData", "pip", "pip.ini") }] : []),
 ];
 const SECTIONS = ["global", "install", "download"];
 
