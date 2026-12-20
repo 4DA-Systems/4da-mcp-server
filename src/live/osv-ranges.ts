@@ -329,8 +329,9 @@ export function advisoryKnownToAffect(advisory: AdvisoryRanges, version: string,
  * Whether the advisory's record DECLARES `target` clear of it: `target` lies in a gap the record
  * opens with a `fixed` event. The record's readable ranges (an `introduced` event opens them, every
  * bound read) and its enumerated versions are read as one: of the places below `target` where the
- * affected releases they hold end, the nearest must be a `fixed` event of a readable range, and a
- * readable range must open at or below `target`. A property of the record and `target` alone, never
+ * affected releases they hold end, the nearest must be a `fixed` event of a readable range (which
+ * opens at or below `target`, so `target` is never below where the record's ranges open). A property
+ * of the record and `target` alone, never
  * of the release it is compared with (review 6, W1: tokio RUSTSEC-2025-0023 has one
  * introduced/fixed pair per long-term line, 0.2.5..1.38.2 and 1.39.0..1.42.1; the young 1.38.2 is
  * the fix it names, and 1.39.x, in the next pair, is affected by a record that declares 1.38.2 clear.
@@ -360,17 +361,15 @@ export function recordDeclaresClear(advisory: AdvisoryRanges, target: string, ec
       if (d > 0 || (d === 0 && !fixed)) nearest = { at, fixed };
     }
   };
-  let opens = false;
   for (const s of [...index.firm, ...index.presumed]) {
     if (compareToLowerBound(target, s.introduced, ecosystem) < 0) continue;
     // `target` is clear of the record, so a range opened at or below it ends at or below it.
-    if (!s.presumed) opens = true;
     if (s.fixed !== null) consider(s.fixed, !s.presumed);
     else if (s.lastAffected !== null) consider(s.lastAffected, false);
   }
   for (const v of index.all) if (cmp(v, target) < 0) consider(v, false);
   const end = nearest as { at: string; fixed: boolean } | null;
-  return opens && end !== null && end.fixed;
+  return end !== null && end.fixed;
 }
 
 /**

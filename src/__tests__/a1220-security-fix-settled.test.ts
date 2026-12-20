@@ -526,6 +526,10 @@ describe("releaseAgeSignal: each ruling of the hold, in its words", () => {
   it("a twin, and a PyPI file added to an old release: never the named fix, and said", () => {
     const twin: HoldRuling = { ...plain, fix: "twin", twin: "3.1.0+build.1" };
     expect(age(fixes, twin).evidence).toContain(" 3.1.0+build.1, another release of fixture, is the same version as 3.1.0 in npm's order, so neither is let through as the release an advisory record names as fixed.");
+    // A record names 3.1.0 as fixed, but with a twin it is never called the fix, beside a stand-in or not.
+    const twinStandIn = standIn({}, { fix: "twin", twin: "3.1.0+build.1" } as never);
+    expect(age(fixes, twinStandIn).evidence).not.toContain("names it as");
+    expect(age(fixes, twinStandIn).evidence).toContain("releases younger than 3 days are held so a compromised publish can be caught and pulled first. 3.0.9 on 3.1.0's line (3.x)");
     const added: HoldRuling = { ...plain, fix: "file_added" };
     const record = { version: "3.1.0", publishedAt: daysAgo(400), newestFileAt: daysAgo(0.5) } as ReleaseRecord;
     const s = releaseAgeSignal({ ...item, ecosystem: "PyPI" }, record, fixes, NOW, added, null, null);

@@ -455,3 +455,23 @@ describe("L4: with no `from`, a settled neighbour must exist", () => {
     expect(ageOf(r).value.hold_waived).toBeUndefined();
   });
 });
+
+describe("PyPI: the alternative outside a range is never one given a file inside the hold", () => {
+  it("nothing in range is safe, and the only clean release outside it gained a file half a day ago: it is not offered as settled", async () => {
+    net.pypi.fixpy = {
+      releases: {
+        "1.0.0": [{ upload_time_iso_8601: daysAgo(500) }],
+        "1.0.1": [{ upload_time_iso_8601: daysAgo(450) }],
+        "1.1.0": [{ upload_time_iso_8601: daysAgo(400) }, { upload_time_iso_8601: daysAgo(0.5) }],
+      },
+      requires: { "1.0.0": [], "1.0.1": [], "1.1.0": [] },
+    };
+    net.osv = [advisory("PYSEC-2026-9307", "PyPI", "fixpy", "1.1.0", { severity: "HIGH" })];
+    stubNet(net);
+    const r = await check({ ecosystem: "PyPI", package: "fixpy", to: "==1.0.*" });
+    // What it requires is judged only for a settled release outside the range (dependency-check-held.ts offerJudgedOutside):
+    // dated by its newest file, 1.1.0 is not one, so no alternative is offered.
+    expect(r.range_check.newest_safe_outside_range ?? null).toBeNull();
+    expect(r.reason).not.toContain("Newest safe release outside it");
+  });
+});

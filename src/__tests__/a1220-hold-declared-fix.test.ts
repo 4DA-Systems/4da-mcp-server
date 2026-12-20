@@ -272,6 +272,8 @@ describe("recordDeclaresClear: the target lies in a gap the record opens with a 
     ["a range closed by last_affected, then a later fixed pair the target is past", span([{ introduced: "0" }, { last_affected: "1.5.0" }], [{ introduced: "2.0.0" }, { fixed: "2.1.1" }]), "2.1.1", true],
     ["overlapping: last_affected reaching past the fix", span([{ introduced: "0" }, { last_affected: "1.5.0" }], [{ introduced: "1.0.0" }, { fixed: "1.2.0" }]), "2.0.0", false],
     ["overlapping: the fix reaching past last_affected", span([{ introduced: "0" }, { fixed: "1.0.0" }], [{ introduced: "0.5.0" }, { last_affected: "0.8.0" }]), "2.0.0", true],
+    // At one version a last_affected bound reaches it and a fixed event stops short of it: the affected releases end there, at no fix.
+    ["a fixed event and a last_affected bound at one version", span([{ introduced: "0" }, { fixed: "1.0.3" }], [{ introduced: "1.0.0" }, { last_affected: "1.0.3" }]), "1.0.4", false],
   ] as const)("%s", (_name, a, target, want) => {
     expect(declares(a, target)).toBe(want);
   });
