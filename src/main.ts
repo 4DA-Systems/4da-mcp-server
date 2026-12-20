@@ -197,6 +197,22 @@ interface PreparedTree {
   tree: ReturnType<typeof projectTreeFor> | null;
 }
 
+/** The last tree a walk returned, and the one whose root stack the standalone store was given (storeProjectStack). */
+let walkedTree: ReturnType<typeof projectTreeFor> | null = null;
+let storedTree: ReturnType<typeof projectTreeFor> | null = null;
+
+/**
+ * The standalone store keeps the project's stack for get_context: given the root's scan of each walk once. The
+ * app's database is the user's own profile and is never written here. Also after a retry: a server whose first
+ * walk threw had no tree to store, and when a later call read the project, get_context still answered from an
+ * empty or an older stack (found while fixing review 9, F1).
+ */
+function storeProjectStack(): void {
+  if (!db?.isStandalone || !walkedTree || walkedTree === storedTree || walkedTree.entries.length === 0) return;
+  db.populateFromScan(walkedTree.entries[0].scan);
+  storedTree = walkedTree;
+}
+
 /**
  * The walk of `cwd` as the live layer reads it (projectTreeFor), with its resolution groups: the first step of
  * the init, and what each call runs again while the layer is FAILED (LiveIntelligence.retryInit). `seen` hears
@@ -205,6 +221,7 @@ interface PreparedTree {
 function projectWalk(cwd: string, seen: (tree: ReturnType<typeof projectTreeFor>) => void = () => undefined): ProjectWalk {
   return () => {
     const tree = projectTreeFor(cwd);
+    walkedTree = tree;
     seen(tree);
     const groups = treeResolutionGroups(tree.entries);
     if (groups.length > 0) loading = { projects: groups.length, bytes: lockfileBytes(groups) };
@@ -296,9 +313,7 @@ function finishInit(step: { db: FourDADatabase; live: LiveIntelligence }, prepar
   // A system directory: nothing is scanned (projectTreeFor). The tools say so and ask for project_path.
   if (tree.length === 0) return;
   const scan = tree[0].scan;
-  // The standalone store keeps the project's stack for get_context. The app's database is the
-  // user's own profile and is never written here.
-  if (db.isStandalone) db.populateFromScan(scan);
+  storeProjectStack();
   const groups = treeResolutionGroups(tree);
 
   const detected = [
@@ -530,6 +545,8 @@ export function buildServer(): Server {
       const live = liveIntel;
       const begun = live ? await settleWithin(live.beginCall(startedAt).then(() => true), startedAt + callBudgetMs() - Date.now(), () => false) : true;
       if (!begun) return stillReadingAnswer();
+      // A project walked again by this call's retry (it was FAILED): its stack reaches the standalone store now.
+      storeProjectStack();
       const result = await dispatchTool(name, database, args as Record<string, unknown> | undefined, { startedAt });
       const note = database?.takeCreationNote() ?? unavailableNote;
       // Round 14, X1: every result leaves through the output screen (output-screen.ts).
