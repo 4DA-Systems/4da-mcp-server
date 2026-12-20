@@ -1141,8 +1141,15 @@ export interface UnreadInclude {
   remedy: string;
 }
 
-/** At most this many files deep a requirements file's includes are followed for its index options. */
-const MAX_INCLUDE_DEPTH = 16;
+/**
+ * The bounds of one read of a requirements file's index options, its includes followed to any depth (each file once:
+ * a loop stops at a file read before): at most this many files, and for at most this long. Past either, an include
+ * not read yet is not read, and the file's names are withheld (IndexOptions.unread). Until review 9 (F5) the bound was
+ * a depth of 16, and a chain of 17 withheld every PyPI name, where the pins of the same chain were read whole and
+ * 6.7.2 checked them.
+ */
+export const MAX_INCLUDE_FILES = 512;
+export const INCLUDE_READ_MS = 2_000;
 
 /**
  * The index options of a requirements file and of every file it includes, `-r` and `-c` (pip reads
@@ -1152,13 +1159,13 @@ const MAX_INCLUDE_DEPTH = 16;
  * whole install. The last `--index-url` read is pip's, but a non-public one anywhere is what matters.
  *
  * An include that was not read (outside `root`, a URL, a `${NAME}` not set here, missing or
- * unreadable, past MAX_INCLUDE_DEPTH) is in `unread`: what it sets is not known. Until 2026-12-20
+ * unreadable, past MAX_INCLUDE_FILES or INCLUDE_READ_MS) is in `unread`: what it sets is not known. Until 2026-12-20
  * such an include was skipped silently, and a private `--index-url` in `-r ../base.txt` sent every
  * pin of the file to OSV.dev and pypi.org. Every include path inside `root` it read or looked for
  * is added to `inputs`: what is private changes when one of them does (resolveGroupSteps watches them).
  */
 export function requirementIndexOptions(file: string, root: string, inputs: Set<string> = new Set()): IndexOptions {
-  return includedIndexOptions(file, safeRead(file), root, new Set([fileIdentity(file)]), 0, inputs);
+  return includedIndexOptions(file, safeRead(file), root, new Set([fileIdentity(file)]), { files: 1, until: performance.now() + INCLUDE_READ_MS }, inputs);
 }
 
 /**
@@ -1209,7 +1216,7 @@ export function contentIndexOptions(content: string): IndexOptions & { compiledI
   return { index, extra, settings, unread: [], compiledInputs };
 }
 
-function includedIndexOptions(file: string, content: string, root: string, visited: Set<string>, depth: number, inputs: Set<string>): IndexOptions {
+function includedIndexOptions(file: string, content: string, root: string, visited: Set<string>, budget: { files: number; until: number }, inputs: Set<string>): IndexOptions {
   const own = contentIndexOptions(content);
   let index = own.index;
   const extra = [...own.extra];
@@ -1234,8 +1241,12 @@ function includedIndexOptions(file: string, content: string, root: string, visit
     inputs.add(path.resolve(included));
     const key = fileIdentity(included);
     if (visited.has(key)) continue;
-    if (depth + 1 > MAX_INCLUDE_DEPTH) {
-      notRead(`is more than ${MAX_INCLUDE_DEPTH} includes deep`, "include it from a file nearer the top");
+    if (budget.files >= MAX_INCLUDE_FILES) {
+      notRead(`is past the ${MAX_INCLUDE_FILES} files this server reads for one requirements file's includes`, "include fewer files, or write what it sets in a file nearer the top");
+      continue;
+    }
+    if (performance.now() > budget.until) {
+      notRead(`was not reached: reading the includes took longer than ${INCLUDE_READ_MS / 1000} s`, "include fewer files, or write what it sets in a file nearer the top");
       continue;
     }
     let text: string;
@@ -1250,7 +1261,8 @@ function includedIndexOptions(file: string, content: string, root: string, visit
       continue;
     }
     visited.add(key);
-    const nested = includedIndexOptions(included, text, root, visited, depth + 1, inputs);
+    budget.files++;
+    const nested = includedIndexOptions(included, text, root, visited, budget, inputs);
     // A replacing index that is not public wins over a public one, wherever it is.
     if (nested.index && (!index || isPublicPypiIndex(index))) index = nested.index;
     pushAll(extra, nested.extra);

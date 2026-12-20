@@ -58,6 +58,11 @@ export interface PrivateSetting {
    * MAY install from it.
    */
   maybe?: true;
+  /**
+   * What to do about it, when declaring a mirror (FOURDA_PUBLIC_MIRRORS) is not the fitting remedy: a setting in
+   * a virtual environment outside the project, npm's own global file read under another manager (review 9, F6).
+   */
+  remedy?: string;
 }
 
 // ---------------------------------------------------------------------------------------------

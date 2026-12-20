@@ -158,6 +158,24 @@ export const AMBIGUOUS_SPEC_MARK = "so neither was looked up";
 
 export const PUBLIC_MIRRORS_HINT = "set FOURDA_PUBLIC_MIRRORS to its host if it only mirrors the public registry";
 
+/**
+ * The clause that ends a reason for a registry, index or proxy setting: its own remedy when declaring a mirror does
+ * not fit it, the mirror hint when it names a host, and nothing when it names none (a local folder, a value that is
+ * no URL: there is no host to declare). Review 9, F6.
+ */
+function settingHint(setting: PrivateSetting): string {
+  if (setting.remedy) return `; ${setting.remedy}`;
+  return setting.host || hostOf(setting.url) ? `; ${PUBLIC_MIRRORS_HINT}` : "";
+}
+
+/** The remedy for a pip setting in a virtual environment outside the folders this server reads (PrivateSetting.remedy). */
+export const VENV_ELSEWHERE_REMEDY =
+  "pip reads that file only in the virtual environment it belongs to, which is outside the folders this server reads: if this project is not installed with that environment, remove or correct the setting in that file";
+
+/** The remedy for npm's own global file, read though this server was started with npm_config_globalconfig naming another (PrivateSetting.remedy). */
+export const NPM_GLOBAL_ELSEWHERE_REMEDY =
+  "that file is npm's own global configuration, read although this server was started with npm_config_globalconfig naming another file (as `pnpm run` sets it): if nothing should install from that registry, remove or correct the setting in that file";
+
 /** A lockfile entry installed from a registry that is not the public one (or from git). */
 export interface PrivateIndexEntry {
   name: string;
@@ -1295,16 +1313,20 @@ const VENV_NAMES = [".venv", "venv", "env", ".env", "virtualenv", ".virtualenv",
 
 /**
  * The pip configuration of every virtual environment of the project, whatever VIRTUAL_ENV says: `pip.ini`
- * and `pip.conf` in each child folder of a scanned folder (`own`) or a folder above one (`above`) that holds
- * a `pyvenv.cfg` (a virtualenv, `python -m venv`, uv's `.venv`) or `conda-meta` (a conda environment). pip
- * reads `sys.prefix`'s file with no activation at all (the setup Azure Artifacts documents), and only
- * VIRTUAL_ENV's was read, so `.venv/pip.ini` naming a private index sent every pin (review 8, B1).
+ * and `pip.conf` in each child folder of a scanned folder (`own`: the project root and the folder of each
+ * project the walk found in it) or a folder above one (`above`) that holds a `pyvenv.cfg` (a virtualenv,
+ * `python -m venv`, uv's `.venv`) or `conda-meta` (a conda environment), whatever the child folder is named.
+ * Not read: an environment deeper than a direct child of those folders, the child folders of a scanned
+ * folder past the first MAX_VENV_CHILDREN, and of a folder above one past the conventional names and the
+ * first MAX_VENV_CHILDREN_ABOVE others. pip reads `sys.prefix`'s file with no activation at all (the setup
+ * Azure Artifacts documents), and only VIRTUAL_ENV's was read, so `.venv/pip.ini` naming a private index
+ * sent every pin (review 8, B1). `conda-meta` was looked for under the conventional names only, so a conda
+ * environment created with `conda create -p env-dev` was not read (review 9).
  */
 export function virtualenvConfigFiles(own: readonly string[], above: readonly string[] = []): string[] {
   const out = new Set<string>();
-  // One file-system call per folder: `pyvenv.cfg` (every virtualenv has one); a conda environment's `conda-meta`
-  // is looked for under the conventional names only.
-  const isVenv = (dir: string, conventional: boolean) => fs.existsSync(path.join(dir, "pyvenv.cfg")) || (conventional && fs.existsSync(path.join(dir, "conda-meta")));
+  // Two file-system calls per folder at most: `pyvenv.cfg` (every virtualenv has one), then `conda-meta`.
+  const isVenv = (dir: string) => fs.existsSync(path.join(dir, "pyvenv.cfg")) || fs.existsSync(path.join(dir, "conda-meta"));
   const ownSet = new Set(own.map((d) => path.resolve(d)));
   const temp = tempFolderKeys();
   for (const folder of new Set([...ownSet, ...above.map((d) => path.resolve(d))])) {
@@ -1326,7 +1348,7 @@ export function virtualenvConfigFiles(own: readonly string[], above: readonly st
     const names = childFolders(folder, scanned ? MAX_VENV_CHILDREN : MAX_VENV_CHILDREN_ABOVE).filter((n) => !VENV_NAMES.includes(n));
     for (const name of [...VENV_NAMES, ...names]) {
       const dir = path.join(folder, name);
-      if (isVenv(dir, VENV_NAMES.includes(name))) found.push(path.join(dir, "pip.ini"), path.join(dir, "pip.conf"));
+      if (isVenv(dir)) found.push(path.join(dir, "pip.ini"), path.join(dir, "pip.conf"));
     }
     for (const f of found) out.add(f);
     if (signature) {
@@ -1491,7 +1513,7 @@ const fileKey = (f: string): string => (process.platform === "win32" ? path.reso
 /** The first setting that applies to `dir` (null: only the user's, the system's, the environment's). */
 function settingFor(list: readonly ScopedSetting[], dir: string | null): PrivateSetting | null {
   const hit = list.find((s) => (dir === null ? s.scope === null : within(path.resolve(dir), s.scope)));
-  return hit ? { url: hit.url, from: hit.from, ...(hit.unread ? { unread: true as const } : {}), ...(hit.host !== undefined ? { host: hit.host } : {}), ...(hit.maybe ? { maybe: true as const } : {}) } : null;
+  return hit ? { url: hit.url, from: hit.from, ...(hit.unread ? { unread: true as const } : {}), ...(hit.host !== undefined ? { host: hit.host } : {}), ...(hit.maybe ? { maybe: true as const } : {}), ...(hit.remedy ? { remedy: hit.remedy } : {}) } : null;
 }
 
 /** Round 22 (S1): the first setting that applies to `dir`, with the folder of the file that holds it (null: user-level or environment). */
@@ -1805,7 +1827,12 @@ export class PrivatePackageRules {
     const ruleDir = (file: string, scope: string | null): string | null => (userLevel.has(fileKey(file)) ? null : scope);
     const goFile = guard(GO, "the `go env -w` file's location", null, () => goEnvPath(env));
     // pip's own files, and the pip.ini / pip.conf of every virtual environment of the project (review 8, B1).
-    const pipFiles = [...new Set([...guard(PYPI, "pip's configuration files", [] as string[], () => CONFIG_READERS.pipConfigFiles(env)), ...guard(PYPI, "the virtual environments of this project", [] as string[], () => CONFIG_READERS.virtualenvs(dirs, withParents))])];
+    const venvFiles = guard(PYPI, "the virtual environments of this project", [] as string[], () => CONFIG_READERS.virtualenvs(dirs, withParents));
+    const pipFiles = [...new Set([...guard(PYPI, "pip's configuration files", [] as string[], () => CONFIG_READERS.pipConfigFiles(env)), ...venvFiles])];
+    // A virtual environment found beside the project (in a folder above it), not in one of its own folders: its
+    // setting is withheld all the same, with the remedy that fits it (review 9, F6).
+    const ownFolders = dirs.map((d) => path.resolve(d));
+    const venvElsewhere = new Set(venvFiles.filter((f) => !ownFolders.some((d) => within(path.resolve(f), d))).map((f) => fileKey(f)));
     // uv finds `uv.toml` and `pyproject.toml` in the project and the directories above it; pipenv the Pipfile.
     const uvFiles = [...withParents.map((d) => ({ file: path.join(d, "uv.toml"), scope: d })), ...global(guard(PYPI, "uv's configuration files", [] as string[], () => uvConfigFiles(env)))];
     const pyprojects = withParents.map((d) => ({ file: path.join(d, "pyproject.toml"), scope: d }));
@@ -1831,8 +1858,8 @@ export class PrivatePackageRules {
     // `env`: the value came from a variable of this server's environment, and is shown by its host only (review 5, the MAJOR).
     let pipIndex: (PrivateSetting & { env?: true }) | null = null;
     const extra: Array<PrivateSetting & { env?: true }> = [];
-    const noteIndex = (url: string, from: string, fromEnv = false) => {
-      if (!pipIndex || !isPublicPypiIndex(url)) pipIndex = { url, from, ...(fromEnv ? { env: true as const } : {}) };
+    const noteIndex = (url: string, from: string, fromEnv = false, remedy?: string) => {
+      if (!pipIndex || !isPublicPypiIndex(url)) pipIndex = { url, from, ...(fromEnv ? { env: true as const } : {}), ...(remedy ? { remedy } : {}) };
     };
     /** Constraints and requirements files pip.ini or the environment names: pip reads their index options (review 5, B9). */
     const optionFiles: Array<{ file: string; from: string; env?: true }> = [];
@@ -1841,9 +1868,10 @@ export class PrivatePackageRules {
       if (text === null) continue;
       const conf = guard(PYPI, file, null, () => CONFIG_READERS.pipConfig(text));
       if (!conf) continue;
-      for (const index of conf.indexes) noteIndex(index, file);
-      if (conf.noIndex) noteIndex(PIP_NO_INDEX_LABEL, `no-index, ${file}`);
-      pushAll(extra, conf.extra.map((url) => ({ url, from: file })));
+      const remedy = venvElsewhere.has(fileKey(file)) ? VENV_ELSEWHERE_REMEDY : undefined;
+      for (const index of conf.indexes) noteIndex(index, file, false, remedy);
+      if (conf.noIndex) noteIndex(PIP_NO_INDEX_LABEL, `no-index, ${file}`, false, remedy);
+      pushAll(extra, conf.extra.map((url) => ({ url, from: file, ...(remedy ? { remedy } : {}) })));
       pushAll(optionFiles, conf.files.map((f) => ({ file: f, from: `constraint or requirement, ${file}` })));
     }
     // PIP_INDEX_URL, PIP_PYPI_URL, PIP_EXTRA_INDEX_URL, PIP_FIND_LINKS, PIP_NO_INDEX, and the prefixes pip's options accept (R8, B4).
@@ -1862,7 +1890,10 @@ export class PrivatePackageRules {
       pushAll(extra, options.extra.map((e) => ({ url: e.url, from: `${options.file}, which ${from} names`, ...(e.vars ? { env: true as const } : {}) })));
     }
     const chosen = pipIndex as (PrivateSetting & { env?: true }) | null;
-    const pipLabel = (s: PrivateSetting & { env?: true }): PrivateSetting => (s.url === PIP_NO_INDEX_LABEL ? { url: s.url, from: s.env ? `${s.from}, read from this server's environment` : s.from } : s.env ? envSetting(s.url, s.from) : { url: fileLocationLabel(s.url), from: s.from });
+    const pipLabel = (s: PrivateSetting & { env?: true }): PrivateSetting => ({
+      ...(s.url === PIP_NO_INDEX_LABEL ? { url: s.url, from: s.env ? `${s.from}, read from this server's environment` : s.from } : s.env ? envSetting(s.url, s.from) : { url: fileLocationLabel(s.url), from: s.from }),
+      ...(s.remedy ? { remedy: s.remedy } : {}),
+    });
     this.pipIndex = chosen && !isPublicPypiIndex(chosen.url) && !isMirror(chosen.url) ? pipLabel(chosen) : pipUnknown;
     const extraPrivate = extra.filter((e) => !isPublicExtraPypiIndex(e.url) && !isMirror(e.url));
     this.pipExtra = [...new Set(extraPrivate.map((e) => pipLabel(e).url))];
@@ -1920,9 +1951,9 @@ export class PrivatePackageRules {
     const npmDefaults: ScopedSetting[] = [];
     const netDefaults: ScopedSetting[] = [];
     const servesPublic = (url: string) => isPublicNpmRegistry(url) || isMirror(url);
-    const noteDefault = (raw: string, readers: readonly RegistryReader[], from: string, scope: string | null, label: string, origin: "file" | "environment" = "file"): boolean => {
+    const noteDefault = (raw: string, readers: readonly RegistryReader[], from: string, scope: string | null, label: string, origin: "file" | "environment" = "file", remedy?: string): boolean => {
       const judged = judgeRegistry(raw, readers, tracked, servesPublic);
-      if (judged.kind === "private") npmDefaults.push({ ...shownRegistry(raw, judged, from, origin), scope });
+      if (judged.kind === "private") npmDefaults.push({ ...shownRegistry(raw, judged, from, origin), scope, ...(remedy ? { remedy } : {}) });
       else if (judged.kind === "unread") npmDefaults.push({ url: `a registry ${label} sets`, from: `${from}: ${unreadRegistryWords(judged.unset)}`, scope, unread: true });
       // Public because a variable of this server's environment says so: the answer says it (envRegistryNote).
       else if (origin === "file" && judged.vars && judged.vars.length > 0) this.envPublic.push({ from, vars: judged.vars });
@@ -1933,21 +1964,21 @@ export class PrivatePackageRules {
      * and is judged whole; a further one (the text as written) counts only when it names another host. A
      * value that is no string (a map, a list) could not be read.
      */
-    const noteDefaultValues = (values: ReadonlyArray<string | null>, readers: readonly RegistryReader[], from: string, scope: string | null, label: string) => {
+    const noteDefaultValues = (values: ReadonlyArray<string | null>, readers: readonly RegistryReader[], from: string, scope: string | null, label: string, remedy?: string) => {
       const verdict = defaultVerdict(values, readers, tracked, servesPublic);
       if (verdict === "no-value") npmDefaults.push({ url: `a registry ${label} sets`, from: `${from}: its registry setting is not one plain value (a map or a list); write the URL plainly`, scope, unread: true });
       else if (verdict === null) {
         // Public: noteDefault records a variable that made it so (envRegistryNote).
-        if (typeof values[0] === "string") noteDefault(values[0], readers, from, scope, label);
-      } else if (verdict.judged.kind === "private") npmDefaults.push({ ...shownRegistry(verdict.raw, verdict.judged, from, "file"), scope });
+        if (typeof values[0] === "string") noteDefault(values[0], readers, from, scope, label, "file", remedy);
+      } else if (verdict.judged.kind === "private") npmDefaults.push({ ...shownRegistry(verdict.raw, verdict.judged, from, "file"), scope, ...(remedy ? { remedy } : {}) });
       else npmDefaults.push({ url: `a registry ${label} sets`, from: `${from}: ${unreadRegistryWords(verdict.judged.unset)}`, scope, unread: true });
     };
     /** The net's hits for one file or variable: npm MAY install from what each names (PrivateSetting.maybe). */
-    const noteNet = (candidates: NetCandidate[], where: string, scope: string | null, origin: "file" | "environment") => {
+    const noteNet = (candidates: NetCandidate[], where: string, scope: string | null, origin: "file" | "environment", remedy?: string) => {
       for (const hit of registryNetHits(candidates, tracked, servesPublic)) {
         const named = hit.setting === where ? where : `${where}: ${hit.setting}`;
         const from = `${named}, a registry setting this server does not read the way every package manager does, so it is taken as the registry; correct or remove it if nothing should install from it`;
-        if (hit.judged.kind === "private") netDefaults.push({ ...shownRegistry(hit.raw, hit.judged, from, origin), scope, maybe: true });
+        if (hit.judged.kind === "private") netDefaults.push({ ...shownRegistry(hit.raw, hit.judged, from, origin), scope, maybe: true, ...(remedy ? { remedy } : {}) });
         else netDefaults.push({ url: "a registry that could not be read", from: `${from}; ${unreadRegistryWords(hit.judged.unset)}`, scope, unread: true, maybe: true });
       }
     };
@@ -1985,6 +2016,10 @@ export class PrivatePackageRules {
     // npmGlobalConfigFiles already read (with every default prefix); followed again here, an unset variable in
     // the Windows installer's `prefix=${APPDATA}\npm` would read as a file nobody can name.
     const builtinKeys = new Set(builtinNpmrcs.map((f) => fileKey(f)));
+    // npm's own global and builtin files, read although npm_config_globalconfig names another (pnpm sets it to its
+    // own rc under `pnpm run`): withheld all the same, with the remedy that fits them (review 9, F6).
+    const globalNamed = new Set((npmEnv?.globalconfigs ?? []).map((f) => fileKey(path.resolve(f))));
+    const npmGlobalElsewhere = new Set(globalNamed.size === 0 ? [] : [...globalNpmrcs, ...builtinNpmrcs].map((f) => fileKey(path.resolve(f))).filter((k) => !globalNamed.has(k)));
     for (let q = 0; q < npmrcQueue.length; q++) {
       const { file, scope, depth } = npmrcQueue[q];
       if (q >= MAX_FOLLOWED) {
@@ -1995,8 +2030,9 @@ export class PrivatePackageRules {
       const rc = readNpm("npmrc", file, scope);
       if (!rc) continue;
       for (const s of rc.scopes) addScope(s, file, ruleDir(file, scope), "npm");
-      for (const d of rc.defaults) noteDefaultValues(d.values, d.readers, file, scope, ".npmrc");
-      noteNet(rc.net, file, scope, "file");
+      const remedy = npmGlobalElsewhere.has(fileKey(file)) ? NPM_GLOBAL_ELSEWHERE_REMEDY : undefined;
+      for (const d of rc.defaults) noteDefaultValues(d.values, d.readers, file, scope, ".npmrc", remedy);
+      noteNet(rc.net, file, scope, "file", remedy);
       for (const { key, value } of rc.follow) {
         if (builtinKeys.has(fileKey(file)) && key !== "userconfig") continue;
         if (depth + 1 > MAX_CONFIG_CHAIN) {
@@ -2367,13 +2403,13 @@ export class PrivatePackageRules {
   }
 
   private ecosystemWideOf(ecosystem: string, dir: string | null, indexRecorded: boolean): string | null {
-    const hint = PUBLIC_MIRRORS_HINT;
+    const hint = settingHint;
     const npm = ecosystem === "npm" ? this.npmRegistryFor(dir) : null;
     // A setting the net found: npm MAY install from it (it is in a spelling not every tool reads as the registry).
-    if (npm) return `npm ${npm.maybe ? "may install" : "installs"} it from ${npm.url} (${npm.from}), not the public registry; ${hint}`;
-    if (ecosystem === "Go" && this.goProxy) return `go downloads it through ${this.goProxy.url} (${this.goProxy.from}), not the public proxy; ${hint}`;
+    if (npm) return `npm ${npm.maybe ? "may install" : "installs"} it from ${npm.url} (${npm.from}), not the public registry${hint(npm)}`;
+    if (ecosystem === "Go" && this.goProxy) return `go downloads it through ${this.goProxy.url} (${this.goProxy.from}), not the public proxy${hint(this.goProxy)}`;
     const cargo = ecosystem === "crates.io" ? this.cargoMirrorFor(dir) : null;
-    if (cargo) return `cargo replaces crates.io with ${cargo.url} (${cargo.from}); ${hint}`;
+    if (cargo) return `cargo replaces crates.io with ${cargo.url} (${cargo.from})${hint(cargo)}`;
     if (ecosystem === "PyPI" && !indexRecorded) {
       // The setting and the escape are named: under a private pip index a public `requests` is not
       // looked up either, and the answer said neither why nor how to have it checked (pre-publish round 10, W4).
@@ -2381,10 +2417,10 @@ export class PrivatePackageRules {
       if (this.pipIndex?.unread) return `the index pip installs it from is not known: ${this.pipIndex.from}`;
       // no-index: pip consults no index, only find-links locations; there is no host to declare a mirror of.
       if (this.pipIndex?.url === PIP_NO_INDEX_LABEL) return `pip installs it only from find-links locations (${this.pipIndex.from}), never from pypi.org`;
-      if (this.pipIndex) return `pip installs it from ${this.pipIndex.url} (index-url, ${this.pipIndex.from}), not pypi.org; ${hint}`;
-      if (this.pipExtraFrom) return `pip may install it from ${this.pipExtraFrom.url} (an extra index or find-links location, ${this.pipExtraFrom.from}), not pypi.org; ${hint}`;
+      if (this.pipIndex) return `pip installs it from ${this.pipIndex.url} (index-url, ${this.pipIndex.from}), not pypi.org${hint(this.pipIndex)}`;
+      if (this.pipExtraFrom) return `pip may install it from ${this.pipExtraFrom.url} (an extra index or find-links location, ${this.pipExtraFrom.from}), not pypi.org${hint(this.pipExtraFrom)}`;
       const python = this.pythonIndexFor(dir);
-      if (python) return `uv, Poetry, PDM or pipenv may install it from ${python.url} (${python.from}), not pypi.org; ${hint}`;
+      if (python) return `uv, Poetry, PDM or pipenv may install it from ${python.url} (${python.from}), not pypi.org${hint(python)}`;
     }
     // A rule file that is there and could not be read may make any name of its ecosystem private.
     // Not for PyPI when every package's index is recorded: the lockfile itself shows where each comes from.
@@ -2417,7 +2453,8 @@ export class PrivatePackageRules {
     if (!registry) return null;
     const host = registry.host ?? hostOf(registry.url) ?? registry.url;
     if (registry.unread) return `Your npm registry could not be read (${registry.from}), so it may not be the public registry. The npm packages of this project were treated as private: never sent, and not checked. If it only mirrors registry.npmjs.org, write its URL plainly and set FOURDA_PUBLIC_MIRRORS to its host to check them.`;
-    return `Your npm registry ${registry.maybe ? "may be" : "is"} ${host} (${registry.from}), not the public registry. Any package may be published only there, so the npm packages of this project were treated as private: never sent, and not checked. If ${host} only mirrors registry.npmjs.org, set FOURDA_PUBLIC_MIRRORS=${host} to check them.`;
+    const remedy = registry.remedy ? ` To have them checked: ${registry.remedy}.` : ` If ${host} only mirrors registry.npmjs.org, set FOURDA_PUBLIC_MIRRORS=${host} to check them.`;
+    return `Your npm registry ${registry.maybe ? "may be" : "is"} ${host} (${registry.from}), not the public registry. Any package may be published only there, so the npm packages of this project were treated as private: never sent, and not checked.${remedy}`;
   }
 
   /**

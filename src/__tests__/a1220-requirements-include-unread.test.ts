@@ -185,9 +185,10 @@ async function callAll(): Promise<Record<string, { raw: string; body: Record<str
 }
 
 /** A chain requirements.txt -> r1.txt -> ... -> r17.txt; r17.txt sets the private index. */
+/** A chain of includes past the 512 files one read follows (review 9, F5: until then the bound was 16 deep). */
 function chain(): Record<string, string> {
-  const files: Record<string, string> = { "requirements.txt": `-r r1.txt\n${PIN}`, "r17.txt": INDEX };
-  for (let i = 1; i <= 16; i++) files[`r${i}.txt`] = `-r r${i + 1}.txt\n`;
+  const files: Record<string, string> = { "requirements.txt": `-r r1.txt\n${PIN}`, "r512.txt": INDEX };
+  for (let i = 1; i <= 511; i++) files[`r${i}.txt`] = `-r r${i + 1}.txt\n`;
   return files;
 }
 
@@ -283,11 +284,11 @@ const UNREAD: Shape[] = [
     coverage: /^`-r \.\.\/\.\.\/base\.txt` in a\.txt points outside the project directory/,
   },
   {
-    name: "a chain more than 16 includes deep",
+    name: "a chain past the 512 files one read follows",
     files: chain(),
-    include: /includes `-r r17\.txt` \(in r16\.txt\), which was not read/,
-    why: /it is more than 16 includes deep/,
-    remedy: /include it from a file nearer the top$/,
+    include: /includes `-r r512\.txt` \(in r511\.txt\), which was not read/,
+    why: /it is past the 512 files this server reads for one requirements file's includes/,
+    remedy: /include fewer files, or write what it sets in a file nearer the top$/,
   },
 ];
 
