@@ -11,6 +11,7 @@
  */
 
 import * as fs from "node:fs";
+import { fileSignature } from "./file-signature.js";
 import * as path from "node:path";
 import type { SqliteDatabase } from "../sqlite-driver.js";
 import { LiveCache } from "./cache.js";
@@ -55,7 +56,7 @@ import {
 } from "./private-packages.js";
 import { declaredMirror } from "./private-configs.js";
 import { PrivateAwareFixPathSources } from "./private-fix-sources.js";
-import { guardRefusalReason, nameForms, NOT_REGISTRY_MARK, nonRegistryElsewhere, nonRegistryProjectCount, privateShortIndex, unreadFileElsewhere, registerPrivateNames, rememberedPrivate, rememberedPrivateCount, rememberPrivateName, setNonRegistryNames, shortKey, unregisterPrivateNames, withPrivateContext, guardEpoch } from "./private-guard.js";
+import { guardRefusalReason, nameForms, serverAnswersToken, NOT_REGISTRY_MARK, nonRegistryElsewhere, nonRegistryProjectCount, privateShortIndex, unreadFileElsewhere, registerPrivateNames, rememberedPrivate, rememberedPrivateCount, rememberPrivateName, setNonRegistryNames, shortKey, unregisterPrivateNames, withPrivateContext, guardEpoch } from "./private-guard.js";
 import type {
   InstallDriftRecord,
   ResolutionProvenance,
@@ -105,6 +106,18 @@ interface KeptMatches {
  */
 const MATCHES_KEPT = 250_000;
 const MATCHES_KEPT_CHARS = 8_000_000;
+
+/**
+ * The one stat call a read layer with no group makes per call to see whether a project appeared in its folder
+ * (lookForProject): through this object only, so a test counts the calls and proves no walk runs for a folder that
+ * did not change.
+ */
+export const PROJECT_FOLDER = { signature: (dir: string): string => fileSignature(dir) };
+
+/** Whether a walk found anything to read: a locked group, or a Python manifest with no lockfile (unlockedPythonGroups). */
+function foundProject(listed: ReturnType<ProjectWalk>): boolean {
+  return listed.groups.length > 0 || (listed.discovery?.unlockedManifests?.length ?? 0) > 0;
+}
 
 /**
  * How long a finished scan may stand in for a new one. The server lives as
@@ -221,6 +234,8 @@ export class LiveIntelligence {
   private rereadWith: { started: string; walk: ProjectWalk } | null = null;
   /** A retry running now: a call that arrives meanwhile awaits it and never starts another. */
   private retrying: Promise<boolean> | null = null;
+  /** The folder the last walk started in, as one stat call saw it then (lookForProject). */
+  private walkedFolder: string | null = null;
   /**
    * Bumped by every resolution that starts: an init run in steps (initFromProjectTreeYielding)
    * stops at its next pause once another one has started, so it never writes over a newer set.
@@ -410,15 +425,13 @@ export class LiveIntelligence {
   }
 
   private retryOnce({ started, walk }: { started: string; walk: ProjectWalk }): Promise<boolean> {
-    // The project's folder gone (moved away, a network drive down): reading nothing is not reading the project, whose
-    // names are still not known. FAILED until the folder is back (review 13, F1).
-    if (!fs.existsSync(this.projectRoot ?? started)) return Promise.resolve(false);
-    return this.readProjectYielding(started, walk);
+    return this.readProjectYielding(started, walk, true);
   }
 
   /** The walk, run as the first step of reading the project; null (FAILED) when it throws. */
   private listProject(started: string, walk: ProjectWalk): ReturnType<ProjectWalk> | null {
     this.rereadWith = { started, walk };
+    this.walkedFolder = PROJECT_FOLDER.signature(started);
     this.initStep = "walking the project tree";
     try {
       return walk();
@@ -444,10 +457,16 @@ export class LiveIntelligence {
     }
   }
 
-  /** readProject in steps (initFromProjectTreeYielding). False when FAILED, or when a synchronous init took over meanwhile. */
-  async readProjectYielding(started: string, walk: ProjectWalk): Promise<boolean> {
+  /**
+   * readProject in steps (initFromProjectTreeYielding). False when FAILED, or when a synchronous init took over meanwhile.
+   * `retry` (retryInit): a walk that finds no project has not read the one that failed (its folder gone, or an empty
+   * folder in its place: a re-clone, `rm -rf` then `mkdir`, a sync restore). The layer stays FAILED with the same reason
+   * and the next call tries again; a project left with no manifest at all stays FAILED until a restart (review 14, F1).
+   */
+  async readProjectYielding(started: string, walk: ProjectWalk, retry = false): Promise<boolean> {
     const listed = this.listProject(started, walk);
     if (!listed) return false;
+    if (retry && !foundProject(listed)) return false;
     try {
       // True only when the init finished, which leaves FAILED (applyGroupsSteps).
       return await this.initFromProjectTreeYielding(started, listed.groups, listed.discovery, walk);
@@ -464,8 +483,27 @@ export class LiveIntelligence {
    */
   beginCall(calledAt: number): Promise<void> {
     if (this.failure) return this.failure.at >= calledAt ? Promise.resolve() : this.retryInit().then(() => undefined);
+    if (this.initialized && this.groupResults.length === 0) return this.lookForProject();
     this.refreshPrivateRules();
     return Promise.resolve();
+  }
+
+  /**
+   * Read, with no group: started while its folder was away or empty, a layer read nothing and never looked again
+   * (refreshIfLockfilesChanged has no group to see change; review 14, P7). One stat call of the folder per call; when it
+   * differs from the walk's (the folder appeared, or an entry of it was added, removed or renamed), the project is walked
+   * again as a retry walks it. An unchanged folder that is no project is never walked again.
+   */
+  private lookForProject(): Promise<void> {
+    const again = this.rereadWith;
+    if (!again || PROJECT_FOLDER.signature(again.started) === this.walkedFolder) {
+      this.refreshPrivateRules();
+      return Promise.resolve();
+    }
+    this.retrying ??= this.readProjectYielding(again.started, again.walk).finally(() => {
+      this.retrying = null;
+    });
+    return this.retrying.then(() => undefined);
   }
 
   private initFromProjectTreeOf(started: string, groups: ResolutionGroup[], discovery: TreeDiscovery | null): void {
@@ -798,10 +836,16 @@ export class LiveIntelligence {
    * dependency came back NOT CHECKED and the summary said "OSV.dev unreachable" (blind audit round 5, 2).
    */
   private takeOutRefused(): void {
+    // The server's layer judges this layer's requests too (serverWhy), when this is not that layer: its answers are part
+    // of the state a kept "nothing refused" stands for. A scan made for another project skipped this whole check, kept
+    // the bare name of the server's private scope, and the guard then refused the batch (review 14, F4).
+    const server = serverAnswersToken(this);
     // Nothing anywhere can make a name private: no rule, no private or non-registry entry in this
     // project's files (a git dependency set aside as not checkable is one, and is in no privateDeps:
-    // audit 2026-12-08, finding 3), nothing remembered, nothing another project takes from elsewhere.
+    // audit 2026-12-08, finding 3), nothing remembered, nothing another project takes from elsewhere,
+    // no server's layer beside this one.
     if (
+      server === null &&
       this.privateRules.empty &&
       this.privateDeps.length === 0 &&
       rememberedPrivateCount() === 0 &&
@@ -818,7 +862,7 @@ export class LiveIntelligence {
     // dependencies under any rule at all (a server started by `pnpm run` has pnpm's own @jsr scope)
     // took 106 ms where 6.7.2 took 48 (review 9, F2).
     const state = this.keptMatches();
-    if (this.nothingRefusedIn === state) return;
+    if (this.nothingRefusedIn?.state === state && this.nothingRefusedIn.server === server) return;
     const refused = new Map<string, string>();
     const key = (d: { ecosystem: string; name: string }) => `${d.ecosystem}\0${d.name}`;
     this.runInContext(() => {
@@ -830,7 +874,7 @@ export class LiveIntelligence {
       }
     });
     if (refused.size === 0) {
-      this.nothingRefusedIn = state;
+      this.nothingRefusedIn = { state, server };
       return;
     }
     const out = this.auditDeps.filter((d) => refused.has(key(d)));
@@ -844,8 +888,11 @@ export class LiveIntelligence {
     this.privateShorts = null;
   }
 
-  /** The state (keptMatches' holder for it, by identity) in which takeOutRefused last found nothing to take out. */
-  private nothingRefusedIn: KeptMatches | null = null;
+  /**
+   * The state in which takeOutRefused last found nothing to take out: this layer's (keptMatches' holder, by identity)
+   * and the server's layer's (serverAnswersToken; null when none judges this layer).
+   */
+  private nothingRefusedIn: { state: KeptMatches; server: object | null } | null = null;
 
   /** Whether `dir` is inside the scanned project (the group's own directory when no project is set). */
   private insideProject(r: GroupResolution, dir: string): boolean {
@@ -959,6 +1006,33 @@ export class LiveIntelligence {
       kept.chars += key.length;
     }
     return match;
+  }
+
+  /**
+   * Every reason this project's own reading has for the name, under every ecosystem, each with the ecosystem it holds
+   * the name private in (PrivateNameSource.privateMatches): its rules and lockfiles for every form of the name, the bare
+   * name of a private scope, the short name of a private package. Not the names remembered for the process, nor what
+   * other projects take from elsewhere: the guard reads those itself. The server's layer, read state (serverWhy).
+   */
+  privateMatches(ecosystem: string, name: string): Array<{ ecosystem: string; why: string }> {
+    const forms = nameForms(name);
+    const out: Array<{ ecosystem: string; why: string }> = [];
+    for (const eco of [ecosystem, ...ALL_PRIVATE_ECOSYSTEMS.filter((e) => e !== ecosystem)]) {
+      for (const form of forms) {
+        const why = this.privateReasonExact(eco, form) ?? this.privateSetReason(eco, form);
+        if (why) out.push({ ecosystem: eco, why });
+      }
+    }
+    const scope = this.privateScopeFragment(forms);
+    if (scope) out.push({ ecosystem: "npm", why: scope });
+    const short = this.privateShortName(forms);
+    if (short) out.push(short);
+    return out;
+  }
+
+  /** The holder of this layer's kept answers: replaced whenever anything they were read from is (PrivateNameSource.answersToken). */
+  answersToken(): object {
+    return this.keptMatches();
   }
 
   /** How many of privateMatch's answers are kept now, and the characters of their names (tests assert the bounds). */
@@ -1307,16 +1381,19 @@ export class LiveIntelligence {
   refreshPrivateRules(): boolean {
     // FAILED: the failed rules are never read again here (they would come back narrower: no lockfile host, no
     // requirements index); only an init that finishes leaves FAILED (retryInit; review 9, F1).
+    // A file or folder the rules came from that is gone (the root or a member's folder away, an emptied root) keeps its
+    // rules in force beside the fresh read (PrivatePackageRules.reread: the held set; review 14, F2).
     if (this.failure || !this.privateRules.stale()) return false;
-    // The project's folder away (a rename and back, a network drive): its rules are held, not read again from nothing.
-    if (this.folderAway()) return false;
     const before = this.privateRules.fingerprint();
     this.privateRules = this.privateRules.reread();
     // A file rewritten with the same rules (a touched .npmrc) changes nothing: the dependency set
     // and the stored scan stand. Dropping them anyway lost a scan to a test worker rewriting the
     // shared empty .npmrc (CI run 43253624606).
     if (this.privateRules.fingerprint() === before) return false;
-    if (this.initialized) {
+    // A group whose lockfiles changed since it was resolved (its folder away, the project's own included) is not built
+    // again here from that resolution: with its lockfiles unread, a name they install from a private host joined the
+    // public set (round 7). refreshIfLockfilesChanged resolves such a group again, then builds the set.
+    if (this.initialized && !this.groupResults.some(groupIsStale)) {
       // A rebuild that throws leaves a set half built: FAILED instead (it withholds every name; failClosed has
       // already done what follows).
       this.rebuildOrFail();
@@ -1329,8 +1406,8 @@ export class LiveIntelligence {
   }
 
   /**
-   * The project's folder does not exist at this instant. What was read from it stands until it is back: reading its
-   * files again from nothing dropped the rules of every call made meanwhile (round 6, beside review 13's F1).
+   * The project's folder does not exist at this instant: the dependency set read from it stands until it is back
+   * (refreshIfLockfilesChanged). Its rules have the held set (PrivatePackageRules.reread).
    */
   private folderAway(): boolean {
     return this.projectRoot !== null && !fs.existsSync(this.projectRoot);
@@ -1430,7 +1507,7 @@ export class LiveIntelligence {
   }
 
   refreshIfLockfilesChanged(): boolean {
-    // The folder away: the set read before is held, as the rules are (refreshPrivateRules).
+    // The folder away: the set read before stands (its rules are held by PrivatePackageRules.reread).
     if (this.folderAway()) return false;
     const rulesChanged = this.refreshPrivateRules();
     // FAILED: `initialized` is false (failClosed), so nothing is re-resolved; only a retry of the whole init reads it again.

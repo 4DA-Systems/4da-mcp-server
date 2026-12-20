@@ -33,7 +33,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import { stripTrailingCommas } from "./bun-lockfile.js";
-import { anySignatureChanged, fileSignature, signatureMap, type FileSignature } from "./file-signature.js";
+import { ABSENT, anySignatureChanged, fileSignature, signatureMap, type FileSignature } from "./file-signature.js";
 import { pushAll } from "../array-utils.js";
 import { exactVersion, MAX_LOCKFILE_LINE, parsePnpmKey, textLines } from "./js-lockfile-readers.js";
 import { readRuleFile } from "./text-file.js";
@@ -1692,6 +1692,12 @@ export class PrivatePackageRules {
   private retry = false;
   /** Every file the rules were read from (present or not), with its signature then. */
   private inputs: Map<string, FileSignature> = new Map();
+  /**
+   * The rules of earlier reads, kept in force beside this one because a file or folder they were read from is gone
+   * (reread). Every answer that can withhold a name asks them too; one is dropped when every source it was read from is
+   * back. A member's folder renamed away and back took its `.npmrc` scope with it for every call in between (review 14, F2).
+   */
+  private held: readonly HeldRules[] = [];
   private envKey = "";
   /** Every variable read while the rules were read (a registry setting's `${NAME}` among them): stale() compares them too. */
   private consulted: string[] = [];
@@ -2192,28 +2198,57 @@ export class PrivatePackageRules {
    * away a scan: refreshPrivateRules compares this.)
    */
   fingerprint(): string {
-    return JSON.stringify([
+    const own = JSON.stringify(this.fingerprintParts());
+    return this.held.length === 0 ? own : JSON.stringify([own, this.held.map((h) => [h.missing, h.rules.fingerprintParts()])]);
+  }
+
+  /** What this read says, part by part (fingerprint; saysMoreThan): its own rules, never the held ones. */
+  private fingerprintParts(): string[][] {
+    return [
       [...this.npmScopes.keys()].sort(),
       this.goPatterns.map((g) => `${g.key}=${g.value}`).sort(),
       this.listed.map((l) => `${l.ecosystem ?? "*"}:${l.pattern}`).sort(),
       [...this.publicMirrors].sort(),
-      this.pipIndex?.url ?? "",
+      this.pipIndex ? [this.pipIndex.url] : [],
       [...this.pipExtra].sort(),
       this.pythonIndexes.map((s) => `${s.scope ?? "*"}|${s.url}`),
       this.npmDefaults.map((s) => `${s.scope ?? "*"}|${s.url}|${s.host ?? ""}|${s.maybe ? "maybe" : ""}`),
       this.envPublic.map((e) => `${e.from}|${e.vars.join(",")}`),
-      this.goProxy?.url ?? "",
+      this.goProxy ? [this.goProxy.url] : [],
       this.cargoConfigs.filter((c) => c.content).map((c) => `${c.scope ?? "*"}|${c.content}`),
       [...this.cargoPatched.keys()].sort(),
       [...this.pipfileNames.keys()].sort(),
       this.unreadable.map((u) => `${u.ecosystem}|${u.scope ?? "*"}|${u.file}|${u.reason}`),
       this.failures.map((f) => `${f.ecosystems.join(",")}|${f.where}|${f.what}`),
-    ]);
+    ];
   }
 
   /** The same rules read again (after stale()). */
   reread(env: NodeJS.ProcessEnv = process.env): PrivatePackageRules {
-    return PrivatePackageRules.read(this.dirs, env, this.memberDirs);
+    const fresh = PrivatePackageRules.read(this.dirs, env, this.memberDirs);
+    const gone = (p: string) => fileSignature(p) === ABSENT;
+    // Everything that exists is read again (additions and edits count); what this read had from a file or folder that is
+    // gone now stays in force beside it, unless the fresh read says all of it anyway (a deleted file that held no rule).
+    const missing = [...this.inputs].filter(([p, signature]) => signature !== ABSENT && gone(p)).map(([p]) => p);
+    const held = this.held.filter((h) => h.missing.some(gone));
+    if (missing.length > 0 && this.saysMoreThan(fresh)) held.push({ rules: this, missing });
+    fresh.held = held;
+    return fresh;
+  }
+
+  /** Whether this read has a rule, setting or failure `other` does not. */
+  private saysMoreThan(other: PrivatePackageRules): boolean {
+    const theirs = other.fingerprintParts();
+    return this.fingerprintParts().some((part, i) => part.some((x) => !theirs[i].includes(x)));
+  }
+
+  /** The first answer a held set gives (`ask` reads its own rules only), worded with where it was read and why it stands. */
+  private fromHeld<T>(ask: (rules: PrivatePackageRules) => T | null, word: (answer: T, kept: string) => T): T | null {
+    for (const h of this.held) {
+      const answer = ask(h.rules);
+      if (answer !== null) return word(answer, heldWords(h.missing));
+    }
+    return null;
   }
 
   /**
@@ -2267,6 +2302,10 @@ export class PrivatePackageRules {
   }
 
   registryRuleCovers(ecosystem: string, name: string): boolean {
+    return this.registryRuleCoversOwn(ecosystem, name) || this.held.some((h) => h.rules.registryRuleCoversOwn(ecosystem, name));
+  }
+
+  private registryRuleCoversOwn(ecosystem: string, name: string): boolean {
     try {
       return this.registryRuleCoversOf(ecosystem, name);
     } catch {
@@ -2291,6 +2330,10 @@ export class PrivatePackageRules {
 
   /** Why this name is private, or null when nothing says it is. Never throws: a rule that cannot be applied makes the name private. */
   reasonFor(ecosystem: string, name: string): string | null {
+    return this.reasonForOwn(ecosystem, name) ?? this.fromHeld((r) => r.reasonForOwn(ecosystem, name), (why, kept) => `${why} (${kept})`);
+  }
+
+  private reasonForOwn(ecosystem: string, name: string): string | null {
     try {
       return this.reasonForOf(ecosystem, name);
     } catch (error) {
@@ -2323,6 +2366,10 @@ export class PrivatePackageRules {
 
   /** The default npm registry that is not public and applies to `dir` (null: the user's, global or environment setting only). */
   npmRegistryFor(dir: string | null): PrivateSetting | null {
+    return this.npmRegistryForOwn(dir) ?? this.fromHeld((r) => r.npmRegistryForOwn(dir), heldSetting);
+  }
+
+  private npmRegistryForOwn(dir: string | null): PrivateSetting | null {
     return settingFor(this.npmDefaults, dir);
   }
 
@@ -2369,6 +2416,10 @@ export class PrivatePackageRules {
    * PDM's or pipenv's index. A private-registry rule as 6.5.0 had it (round 3 of the hook review, item 2).
    */
   registryConfigured(ecosystem: string, dir: string | null): boolean {
+    return this.registryConfiguredOwn(ecosystem, dir) || this.held.some((h) => h.rules.registryConfiguredOwn(ecosystem, dir));
+  }
+
+  private registryConfiguredOwn(ecosystem: string, dir: string | null): boolean {
     if (this.failureFor(ecosystem)) return true;
     try {
       return this.registryConfiguredOf(ecosystem, dir);
@@ -2378,7 +2429,7 @@ export class PrivatePackageRules {
   }
 
   private registryConfiguredOf(ecosystem: string, dir: string | null): boolean {
-    if (ecosystem === "npm") return this.npmRegistryFor(dir) !== null;
+    if (ecosystem === "npm") return this.npmRegistryForOwn(dir) !== null;
     if (ecosystem === "Go") return Boolean(this.goProxy);
     if (ecosystem === "crates.io") return this.cargoMirrorFor(dir) !== null;
     if (ecosystem === "PyPI") return Boolean(this.pipIndex || this.pipExtraFrom || this.pythonIndexFor(dir));
@@ -2386,6 +2437,10 @@ export class PrivatePackageRules {
   }
 
   ecosystemWide(ecosystem: string, dir: string | null, indexRecorded: boolean): string | null {
+    return this.ecosystemWideOwn(ecosystem, dir, indexRecorded) ?? this.fromHeld((r) => r.ecosystemWideOwn(ecosystem, dir, indexRecorded), (why, kept) => `${why} (${kept})`);
+  }
+
+  private ecosystemWideOwn(ecosystem: string, dir: string | null, indexRecorded: boolean): string | null {
     // A reader that threw: every name of the ecosystems it governs is private, project-wide, whatever
     // else is configured (review 8, B7). Nothing here may throw either: a throw is a private answer.
     const failed = this.failureFor(ecosystem);
@@ -2405,7 +2460,7 @@ export class PrivatePackageRules {
 
   private ecosystemWideOf(ecosystem: string, dir: string | null, indexRecorded: boolean): string | null {
     const hint = settingHint;
-    const npm = ecosystem === "npm" ? this.npmRegistryFor(dir) : null;
+    const npm = ecosystem === "npm" ? this.npmRegistryForOwn(dir) : null;
     // A setting the net found: npm MAY install from it (it is in a spelling not every tool reads as the registry).
     if (npm) return `npm ${npm.maybe ? "may install" : "installs"} it from ${npm.url} (${npm.from}), not the public registry${hint(npm)}`;
     if (ecosystem === "Go" && this.goProxy) return `go downloads it through ${this.goProxy.url} (${this.goProxy.from}), not the public proxy${hint(this.goProxy)}`;
@@ -2472,13 +2527,34 @@ export class PrivatePackageRules {
 
   /** Which file maps `scope` (`@acme`) to a private registry, or null. */
   privateScopeFile(scope: string): string | null {
-    return this.npmScopes.get(scope.toLowerCase()) ?? null;
+    const key = scope.toLowerCase();
+    return this.npmScopes.get(key) ?? this.fromHeld((r) => r.npmScopes.get(key) ?? null, (file, kept) => `${file} (${kept})`);
   }
 
-  /** Whether any rule exists (a project with none skips the per-name checks). */
+  /**
+   * Whether this read has any rule (a project with none skips the per-name checks). Held rules are not asked: the
+   * dependency set is built with them (reasonFor, ecosystemWide), so the take-out this gates refuses nothing they add.
+   */
   get empty(): boolean {
     return this.npmScopes.size === 0 && this.goPatterns.length === 0 && this.listed.length === 0 && this.cargoPatched.size === 0 && this.pipfileNames.size === 0 && this.failures.length === 0;
   }
+}
+
+/** Rules an earlier read had from a file or folder that is gone (PrivatePackageRules.reread). */
+interface HeldRules {
+  readonly rules: PrivatePackageRules;
+  /** What the held rules were read from that was gone at the re-read: they stand until every one is back. */
+  readonly missing: readonly string[];
+}
+
+/** Why a held rule still stands, in its reason: a user who removed the setting for good knows what to do. */
+function heldWords(missing: readonly string[]): string {
+  return `read from ${missing[0]}${missing.length > 1 ? ` (and ${missing.length - 1} more)` : ""}, which is no longer there: kept until it is back or the server is restarted`;
+}
+
+/** A held registry setting, its `from` saying why it still stands. */
+function heldSetting(setting: PrivateSetting, kept: string): PrivateSetting {
+  return { ...setting, from: `${setting.from}; ${kept}` };
 }
 
 /**

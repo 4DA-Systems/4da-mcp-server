@@ -155,7 +155,8 @@ describe("review 8, B7: each reader that throws leaves its ecosystems private, n
   it("a query whose own reading throws answers private (ecosystemWide), and a name rule that throws makes the name private (reasonFor)", () => {
     write(ctx.project, { ".npmrc": "registry=https://registry.npmjs.org/\n" });
     const rules = new PrivatePackageRules([ctx.project], baseEnv(ctx));
-    vi.spyOn(rules, "npmRegistryFor").mockImplementation(thrower);
+    // The reading of this rule set's own settings (round 7: npmRegistryFor also asks the held sets, which never throw into it).
+    vi.spyOn(rules as unknown as { npmRegistryForOwn: () => null }, "npmRegistryForOwn").mockImplementation(thrower);
     expect(rules.ecosystemWide("npm", ctx.project, false)).toMatch(/could not be read: this project's registry configuration, its reader stopped with RangeError/);
     vi.spyOn(rules as unknown as { reasonForOf: () => string | null }, "reasonForOf").mockImplementation(thrower);
     expect(rules.reasonFor("npm", "left-pad")).toMatch(/could not be read: the private-name rules, its reader stopped with RangeError/);

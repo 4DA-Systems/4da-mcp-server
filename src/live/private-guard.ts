@@ -28,7 +28,7 @@
 import * as fs from "node:fs";
 import { AsyncLocalStorage } from "node:async_hooks";
 
-import { normName, NOT_REGISTRY_MARK, pep503 } from "./private-packages.js";
+import { normName, pep503 } from "./private-packages.js";
 
 /** What one live layer says is private: why a name is, or null. */
 export interface PrivateNameSource {
@@ -50,8 +50,14 @@ export interface PrivateNameSource {
    * without it is asked once per ecosystem (privateNameInText reads every word of a text).
    */
   privateAnywhere?(name: string): string | null;
-  /** privateReason with the ecosystem whose rule makes the name private (the server's layer, for the exemption: serverWhy). */
-  privateMatch?(ecosystem: string, name: string): { ecosystem: string; why: string } | null;
+  /**
+   * Every reason this project's own reading has for the name, in every ecosystem (its rules, its lockfiles, its private
+   * scopes and short names; never the names remembered for the process), each with the ecosystem it holds the name
+   * private in: the server's layer, for the exemption (serverWhy). Read state only.
+   */
+  privateMatches?(ecosystem: string, name: string): Array<{ ecosystem: string; why: string }>;
+  /** An object whose identity changes whenever this source's answers may (LiveIntelligence: its kept answers' holder). */
+  answersToken?(): object;
   /** Why every name is withheld because the project could not be read, or null (LiveIntelligence.initFailure). */
   initFailure?(): string | null;
 }
@@ -599,8 +605,8 @@ export const SERVER_SOURCE_KEY = "server";
  * Why the project the server was started for withholds `name`, asked for a request made for ANOTHER project (`own`),
  * or null. That project's name-level reading (a scope it maps to a private registry, a name its lockfile installs from
  * a private host, every name while it could not be read) applies to every request of the process, except for a name
- * the asking project itself installs from the public registry: read, in the ecosystem where that project holds it
- * private (review 13, F2); FAILED, where that is not known, in the ecosystem asked. Never its registry-wide reading (ecosystemPrivate):
+ * the asking project itself installs from the public registry: read, in every ecosystem where that project holds it
+ * private (review 13, F2; review 14, F3); FAILED, where that is not known, in the ecosystem asked. Never its registry-wide reading (ecosystemPrivate):
  * another project's default registry is its own business. Review 11: with the server's project FAILED, or holding a
  * member's private scope, what_should_i_know with project_path to a sub-project sent the name (F1, F2). Only the
  * server's layer, never every source: scoped layers are held weakly, and one broken project_path must not change
@@ -626,21 +632,33 @@ function serverWhy(own: PrivateNameSource, ecosystem: string | null, names: read
     }
     return null;
   }
-  // Read: exempt only where the server's project holds the name private, as the names remembered for the process are
-  // (rememberedPrivate): its npm-private name is still withheld for a project installing a PyPI package of that name
-  // (review 13, F2). A name it takes from git, a path or a URL is no registry's package: there the asking project's
-  // public package of that name is exempt in the ecosystem asked (any, for free text), as nonRegistryElsewhere does.
+  // Read: one exemption, decided from the rules. Each reason the server's project has for the name holds it private in
+  // one ecosystem, and is exempt only where the asking project installs the name from that ecosystem's public registry;
+  // a name passes when every one is. A name it takes from git, a path or a URL counts as one (review 14, F3, F5: an
+  // exemption chosen from the first reason's words let a private npm scope through behind a PyPI git package).
+  // privateReason gates it, so the costlier list is read only for a name the server's layer holds; reasons it has only
+  // from the names remembered for the process are left to the guard's own reading of those (rememberedPrivate).
   for (const n of names) {
     for (const eco of ecosystems) {
       const why = server.privateReason(eco, n);
       if (!why) continue;
-      const where = server.privateMatch?.(eco, n)?.ecosystem ?? eco;
-      const exemptIn = !why.includes(NOT_REGISTRY_MARK) ? [where] : ecosystem ? [where, ecosystem] : ALL_ECOSYSTEMS;
-      if (exemptIn.some((e) => own.installsPublicly?.(e, raw))) continue;
-      return serverWords(server, why);
+      const reasons = server.privateMatches?.(eco, n) ?? [{ ecosystem: eco, why }];
+      const held = reasons.find((r) => !own.installsPublicly?.(r.ecosystem, raw));
+      if (held) return serverWords(server, held.why);
     }
   }
   return null;
+}
+
+/**
+ * For a layer that is not the server's: an object whose identity changes whenever the server's layer's answers may
+ * (a kept "nothing refused" stands only while it is the same), or null when no server's layer judges this layer's
+ * requests (none is registered, or it is this one). A source with no token gives a new object every time: never kept.
+ */
+export function serverAnswersToken(own: PrivateNameSource): object | null {
+  const server = byKey.get(SERVER_SOURCE_KEY)?.source;
+  if (!server || server === own) return null;
+  return server.answersToken?.() ?? {};
 }
 
 /** A reason of the server's project, given for a request made for another project: it says whose it is. */

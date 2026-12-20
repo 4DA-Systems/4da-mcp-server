@@ -256,8 +256,9 @@ describe("the server's folder away during a call (round 6, beside review 13's F1
     live.refreshIfLockfilesChanged();
     expect(guardRefusalReason("npm", "@zqco/vault")).not.toBeNull();
     expect(live.getAuditDeps().map((d) => d.name)).toContain("ms");
-    // A rule removed while the folder is there is read as removed: the hold is only for a folder that is gone.
-    fs.rmSync(path.join(project, ".npmrc"));
+    // A rule removed from a file that is still there is read as removed: only what a gone file or folder held is kept
+    // (round 7: a file deleted for good keeps its rules until a restart; a1221-review14-privacy).
+    fs.writeFileSync(path.join(project, ".npmrc"), "save-exact=true\n");
     await live.beginCall(callMark());
     expect(guardRefusalReason("npm", "@zqco/vault")).toBeNull();
     svc.dispose();
@@ -300,17 +301,24 @@ describe("review 13, F2: the exemption across ecosystems, read state and FAILED"
     svc.dispose();
   });
 
-  it("read state, control: a name the server's project takes from git in one ecosystem; the asked project's public package of that name in another stays checkable", () => {
+  it("read state (round 7, the accepted cost): a name the server's project takes from git in one ecosystem withholds the asked project's public package of that name in another, unless it installs it in that one too", () => {
     write(project, { "requirements.txt": "zq-gitname @ git+https://git.zqcorp.dev/zq-gitname.git\n" });
     server(false);
     const other = path.join(scratch, "other");
     const deps: Array<[string, string, string]> = [["zq-gitname", "1.0.0", "registry.npmjs.org"]];
     write(other, { "package.json": JSON.stringify({ name: "other", version: "1.0.0", dependencies: { "zq-gitname": "1.0.0" } }), "package-lock.json": JSON.stringify(lock(deps)) });
     const svc = layerOf(other);
-    expect(withPrivateContext(svc, () => guardRefusalReason("npm", "zq-gitname"))).toBeNull();
-    // Not exempt where the asked project does not install it publicly.
+    // Round 6 exempted it in the ecosystem asked, chosen from the reason's words (review 14, F3, F5); now every reason
+    // must be exempt where it holds the name: the git one holds it in PyPI, which `other` does not install it from.
+    expect(withPrivateContext(svc, () => guardRefusalReason("npm", "zq-gitname"))).toMatch(/^the project this server was started for/);
     expect(withPrivateContext(svc, () => guardRefusalReason("PyPI", "zq-gitname"))).not.toBeNull();
     svc.dispose();
+    // The same project installing it from PyPI's public index too: every reason exempt, checked.
+    const both = path.join(scratch, "both");
+    write(both, { "package.json": JSON.stringify({ name: "both", version: "1.0.0", dependencies: { "zq-gitname": "1.0.0" } }), "package-lock.json": JSON.stringify(lock(deps)), "requirements.txt": "zq-gitname==1.0.0\n" });
+    const twice = layerOf(both);
+    expect(withPrivateContext(twice, () => guardRefusalReason("npm", "zq-gitname"))).toBeNull();
+    twice.dispose();
   });
 
   it("FAILED, the review's twin (the lead's decision): the asked project's own PyPI zq-billing is still checked, since where the server's project holds it private is not known; npm's is withheld", () => {
@@ -423,7 +431,8 @@ describe("the server's reading, asked by a source that reads only the names it i
       ["PyPI\0zq-py", "PyPI"],
     ]);
     const match = (eco: string, n: string) => (rules.has(`${eco}\0${n}`) ? { ecosystem: eco, why: `zq rule: ${n} in ${eco}` } : null);
-    const fake: PrivateNameSource = { privateReason: (eco, n) => match(eco, n)?.why ?? null, privateMatch: match, getProjectRoot: () => null };
+    // No privateMatches: each answer stands for the ecosystem it was asked in.
+    const fake: PrivateNameSource = { privateReason: (eco, n) => match(eco, n)?.why ?? null, getProjectRoot: () => null };
     registerPrivateNames(fake, SERVER_SOURCE_KEY);
     const own: PrivateNameSource = { privateReason: () => null, installsPublicly: (eco, n) => eco === "npm" && n === "zq-two" };
     const ask = (eco: string | null, name: string) => withPrivateContext(own, () => (eco ? guardRefusalReason(eco, name) : (privateNameInText(name)?.why ?? null)));
@@ -436,6 +445,14 @@ describe("the server's reading, asked by a source that reads only the names it i
     // Controls: the asking project's own public npm package, and a name no rule holds.
     expect(ask("npm", "zq-two")).toBeNull();
     expect(ask("PyPI", "zq-two")).not.toBeNull();
+    expect(ask(null, "requests")).toBeNull();
+    // With every reason listed (privateMatches, round 7): zq-two is private in PyPI too, which the asking project does
+    // not install it from, so its npm lookup is withheld as well.
+    resetPrivateGuard();
+    const every: PrivateNameSource = { ...fake, privateMatches: (_eco, n) => [...rules.values()].filter((e) => rules.has(`${e}\0${n}`)).map((e) => ({ ecosystem: e, why: `zq rule: ${n} in ${e}` })) };
+    registerPrivateNames(every, SERVER_SOURCE_KEY);
+    expect(ask("npm", "zq-two")).toBe("the project this server was started for withholds it: zq rule: zq-two in PyPI");
+    expect(ask("npm", "left-pad")).toBe("the project this server was started for withholds it: zq rule: left-pad in npm");
     expect(ask(null, "requests")).toBeNull();
   });
 });
