@@ -170,7 +170,7 @@ export function projectPypiProject(name: string, doc: PyPIProject): PackageRelea
       version,
       publishedAt,
       ...(added ? { newestFileAt: newest } : {}),
-      ...(undated ? { fileTimeUnread: true as const } : {}),
+      ...(undated ? { fileTimeUnread: true as const, ...(newest !== undefined ? { newestReadFileAt: newest } : {}) } : {}),
       trust: 0,
       trustEvidence: PYPI_NOT_APPLICABLE,
       installScripts: null,

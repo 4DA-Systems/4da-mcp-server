@@ -123,6 +123,8 @@ export interface HoldInput {
    * holding `from`) and whose record was published at most 7 days before T was.
    */
   namedFix: readonly string[];
+  /** For the words: those of `namedFix` whose record declares an informational class, not a vulnerability (review 14, H1). */
+  namedInformational?: readonly string[];
   /** L1, for the words: those that name T so but whose record is older than that (daysBefore), or undated (null). */
   namedStale?: ReadonlyArray<{ id: string; daysBefore: number | null; firstId?: string }>;
   /** For the words of a let-through: settled releases in the neighbourhood the pool leaves out (prereleases). */
@@ -157,6 +159,7 @@ interface Words {
   /** L1, and the advisories whose record names T as fixed. */
   fix: FixStanding;
   namedFix: readonly string[];
+  namedInformational: readonly string[];
   namedStale: ReadonlyArray<{ id: string; daysBefore: number | null; firstId?: string }>;
   twin: string | null;
   namedFixBelow: { version: string; publishedAt: string | null; newestFileAt?: string } | null;
@@ -219,6 +222,7 @@ export function holdRuling(input: HoldInput): HoldRuling {
     established: input.lineEstablished,
     fix: fixStanding(input),
     namedFix: input.namedFix,
+    namedInformational: input.namedInformational ?? [],
     namedStale: input.namedStale ?? [],
     twin: input.twin ?? null,
     namedFixBelow: input.namedFixBelow ?? null,

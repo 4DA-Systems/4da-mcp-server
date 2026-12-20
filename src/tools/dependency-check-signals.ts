@@ -21,6 +21,7 @@ import { deprecationAvoids } from "../live/withdrawn-releases.js";
 import { andList, clearsText, heldSeverity, heldText, type HeldCheck, type HeldDependency } from "../live/held-dependencies.js";
 import { quoteThirdParty } from "../untrusted-text.js";
 import { heldBackReasons, standInPlace, type HoldRuling } from "./dependency-check-hold.js";
+import { youngByAReadFile } from "./dependency-check-clock.js";
 import { CLOCK_TOLERANCE_MS, clockOffByDays, clockRemedyWords, clockSkewWords, clockSpanWords, daysOff, provablyPastHold, type HostClockSkew } from "../live/host-clock.js";
 
 export type Verdict = "proceed" | "wait" | "review" | "avoid" | "unknown";
@@ -482,6 +483,16 @@ export function releaseAgeSignal(item: CheckItem, to: ReleaseRecord, advisories:
     }
     // PyPI: a file whose upload time does not read leaves the release undated (pypi-releases.ts; review 12, R12-3).
     if (to.fileTimeUnread) {
+      // Review 14, H2: a file whose time reads, inside the hold, is enough to hold it, whatever the other file's time.
+      if (to.newestReadFileAt && youngByAReadFile(to, now)) {
+        const days = Math.round(((now.getTime() - Date.parse(to.newestReadFileAt)) / DAY_MS) * 10) / 10;
+        return {
+          id: "release_age",
+          value: { published_at: null, newest_read_file_at: to.newestReadFileAt, newest_read_file_days: days },
+          evidence: `${item.to} has a file uploaded ${days} day${days === 1 ? "" : "s"} ago (${to.newestReadFileAt}), under the 3-day hold, and the upload time PyPI gives for another of its files does not read, so when that file was added is not known: ${item.to} is held, and when it clears the hold cannot be said.`,
+          effect: "wait",
+        };
+      }
       return { id: "release_age", value: null, evidence: `The upload time PyPI gives for one of the files of ${item.to} does not read, so when that file was added is not known and the age of ${item.to} was not judged.`, effect: "unknown" };
     }
     return { id: "release_age", value: null, evidence: `The registry gives no publish time for ${item.to}.`, effect: "unknown" };
@@ -583,6 +594,7 @@ function heldSignal(item: CheckItem, value: { days: number; published_at: string
     established: false,
     fix: "not_named",
     namedFix: [],
+    namedInformational: [],
     namedStale: [],
     twin: null,
     namedFixBelow: null,
@@ -624,6 +636,9 @@ function heldSignal(item: CheckItem, value: { days: number; published_at: string
   const n = (k: number) => `${k} of them${notCounting ? `, ${notCounting}` : ""}`;
   // The age the hold reads (PyPI: the newest file's, which is the same for any release that is let through).
   const heldDays = (value as { newest_file_days?: number }).newest_file_days ?? value.days;
+  // Review 14, H1: a record that declares an informational class (unmaintained) and carries a `fixed` event
+  // names `to` like any advisory record, but what it fixes is no vulnerability: the release is not called a security fix.
+  const informationalOnly = ruling.namedFix.length > 0 && ruling.namedFix.every((id) => ruling.namedInformational.includes(id));
   /** Where nothing settled can take its place: the releases compared (review 7, W7-2: one on another line above `to` was never compared). */
   const compared = ruling.established ? "on its line or below it" : `of ${item.package}`;
   switch (ruling.ground) {
@@ -663,7 +678,7 @@ function heldSignal(item: CheckItem, value: { days: number; published_at: string
         ruling.settled === 0
           ? `no other release ${scope} is past the hold${notCounting ? ` (${notCounting})` : ""}`
           : `every other release ${scope} that is past the hold (${n(ruling.settled)}) ${worseWords}`;
-      return { id: "release_age", value, effect: "proceed", evidence: `${ageText}, under the ${hold}, but ${namesIt}, and ${none}; a security fix is not held back.` };
+      return { id: "release_age", value, effect: "proceed", evidence: `${ageText}, under the ${hold}, but ${namesIt}, and ${none}; ${informationalOnly ? INFORMATIONAL_LET_THROUGH : SECURITY_LET_THROUGH}` };
     }
     case "no_settled_safe_release":
       return {
@@ -672,7 +687,7 @@ function heldSignal(item: CheckItem, value: { days: number; published_at: string
         effect: "proceed",
         evidence:
           `${ageText}, under the ${hold}, but ${namesIt}, and every other release ${scope} that is past the hold (${n(ruling.settled)}) ${worseWords}, so no settled release ${compared} can take its place; ` +
-          `a vulnerable release is the worse risk, so the hold is not applied. Tell the user this version is ${heldDays} day${heldDays === 1 ? "" : "s"} old.`,
+          `${informationalOnly ? INFORMATIONAL_LET_THROUGH : "a vulnerable release is the worse risk, so the hold is not applied."} Tell the user this version is ${heldDays} day${heldDays === 1 ? "" : "s"} old.`,
       };
     case "files_addable": {
       // P (review 10, R10-1): the fix a record names, said as such, and why PyPI lets nothing inside the hold through.
@@ -1075,8 +1090,16 @@ function proceedReason(signals: Signal[], ecosystem?: CheckEcosystem): string {
  * fix no settled release can stand in for, or no settled safe release at all (`hold_waived`).
  */
 export function isHoldLetThrough(s: Signal): boolean {
-  return s.id === "release_age" && s.effect === "proceed" && (/a security fix is not held back/.test(s.evidence) || (s.value as { hold_waived?: string } | null)?.hold_waived !== undefined);
+  return (
+    s.id === "release_age" &&
+    s.effect === "proceed" &&
+    (s.evidence.includes(SECURITY_LET_THROUGH) || s.evidence.includes(INFORMATIONAL_LET_THROUGH) || (s.value as { hold_waived?: string } | null)?.hold_waived !== undefined)
+  );
 }
+
+/** How a let-through ends: for a vulnerability's fix, and for the fix an informational record names (review 14, H1). */
+const SECURITY_LET_THROUGH = "a security fix is not held back.";
+const INFORMATIONAL_LET_THROUGH = "the record is informational (it declares no vulnerability), and the release an advisory record names as fixed is not held back.";
 
 /** The item verdict and its one-line reason, from the strongest signal effect. */
 export function decide(signals: Signal[], ecosystem?: CheckEcosystem): { verdict: Verdict; reason: string } {

@@ -507,6 +507,8 @@ export interface HoldFacts {
    * the earliest of its issue's records (issueDates).
    */
   namedFix: string[];
+  /** For the words: those of `namedFix` that declare an informational class (unmaintained) rather than a vulnerability (review 14, H1). */
+  namedInformational: string[];
   /**
    * L1, for the words: the advisories that name the judged release so but whose issue was first
    * published more than 7 days before it (`daysBefore`, rounded up to a tenth, and `firstId`, the
@@ -644,7 +646,8 @@ function holdShape(input: HoldFactsInput): HoldShape {
   const settled = (v: string): { settled: Tri; why?: "no_date" | "age_unread" } => {
     // PyPI: as young as its newest file (release-metadata.ts heldSince), as the hold reads every release.
     const at = heldSince(index.releases[v]);
-    if (!at || !Number.isFinite(Date.parse(at))) return { settled: "unknown", why: "no_date" };
+    // Not dated, but a file of it is known to be inside the hold (PyPI; review 14, H2): not settled.
+    if (!at || !Number.isFinite(Date.parse(at))) return input.young(v) ? { settled: "no" } : { settled: "unknown", why: "no_date" };
     if (input.ageUnread?.(v)) return { settled: "unknown", why: "age_unread" };
     return { settled: input.young(v) ? "no" : "yes" };
   };
@@ -862,6 +865,8 @@ function issueDates(advisories: readonly AdvisoryRanges[]): Map<AdvisoryRanges, 
   // Union-find over the names (ids and aliases) the records carry.
   const parent = new Map<string, string>();
   const root = (x: string): string => {
+    // A name no dating record carries (a notice's own id) is its own root, with no date.
+    if (!parent.has(x)) return x;
     let r = x;
     while (parent.get(r) !== r) r = parent.get(r)!;
     for (let y = x; parent.get(y) !== r; ) {
@@ -892,7 +897,8 @@ function issueDates(advisories: readonly AdvisoryRanges[]): Map<AdvisoryRanges, 
     const was = earliest.get(r);
     if (!was || at < was.at) earliest.set(r, { at, first: a.id });
   }
-  const out = new Map(advisories.map((a) => [a, a.maintenance ? null : (earliest.get(root(a.id)) ?? null)] as const));
+  // A notice (left out above) has no root: its date is null, and it is never asked for (it names nothing).
+  const out = new Map(advisories.map((a) => [a, earliest.get(root(a.id)) ?? null] as const));
   ISSUE_DATES.set(advisories, out);
   return out;
 }
@@ -948,14 +954,16 @@ function fixedEvents(advisories: readonly AdvisoryRanges[], ecosystem: CheckEcos
  * but were published earlier (for the words), and, for the words, the newest release below it that a
  * record names as fixed so while it is inside the hold itself.
  */
-function namedFixFacts(input: HoldFactsInput): Pick<HoldFacts, "namedFix" | "namedStale" | "namedFixBelow"> {
+function namedFixFacts(input: HoldFactsInput): Pick<HoldFacts, "namedFix" | "namedInformational" | "namedStale" | "namedFixBelow"> {
   const { ecosystem, index, judged, from } = input;
   const real = input.advisories.filter((a) => !a.maintenance);
   const holdsFrom = (s: AffectedSpan) => from === undefined || rangeHolds(s, from, ecosystem);
   const above = from === undefined || compareIn(ecosystem, judged, from) > 0;
   const naming = above ? real.filter((a) => rangesFixedAt(a, judged, ecosystem).some(holdsFrom)) : [];
   const firstUpload = index.releases[judged]?.publishedAt;
-  const namedFix = naming.filter((a) => freshFor(a, input.advisories, firstUpload)).map((a) => a.id);
+  const named = naming.filter((a) => freshFor(a, input.advisories, firstUpload));
+  const namedFix = named.map((a) => a.id);
+  const namedInformational = named.filter((a) => a.informational === true).map((a) => a.id);
   const namedStale = naming.filter((a) => !freshFor(a, input.advisories, firstUpload)).map((a) => {
     const lead = recordLead(a, input.advisories, firstUpload);
     const first = issueDates(input.advisories).get(a)?.first;
@@ -973,6 +981,7 @@ function namedFixFacts(input: HoldFactsInput): Pick<HoldFacts, "namedFix" | "nam
   const record = newest ? index.releases[newest] : undefined;
   return {
     namedFix,
+    namedInformational,
     namedStale,
     namedFixBelow: newest ? { version: newest, publishedAt: record?.publishedAt ?? null, ...(record?.newestFileAt ? { newestFileAt: record.newestFileAt } : {}) } : null,
   };

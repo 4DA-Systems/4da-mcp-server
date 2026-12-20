@@ -111,7 +111,9 @@ describe("R12M15 (PyPI): a file exactly 10 minutes after the first is not a file
 
 describe("R12-3 (PyPI): `to` with a file whose upload time does not read", () => {
   it("says the file's upload time does not read, not that the registry gives no publish time", async () => {
-    installPy({ "1.0.0": [{ upload_time_iso_8601: daysAgo(300) }], "1.0.4": [{ upload_time_iso_8601: daysAgo(0.5) }, { upload_time_iso_8601: "not-a-time" }] }, []);
+    // Its readable file 4 days old: no file is known to be inside the hold, so its age is not judged (review 14, H2:
+    // with that file 0.5 days old it waits, a1221-hold-v34; v3.3 answered unknown for it as well).
+    installPy({ "1.0.0": [{ upload_time_iso_8601: daysAgo(300) }], "1.0.4": [{ upload_time_iso_8601: daysAgo(4) }, { upload_time_iso_8601: "not-a-time" }] }, []);
     const r = await check({ ecosystem: "PyPI", package: "zq-v33py", to: "1.0.4" });
     const age = ageOf(r);
     expect(age.effect).toBe("unknown");

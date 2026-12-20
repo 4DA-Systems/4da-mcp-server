@@ -62,6 +62,12 @@ export interface AdvisoryRanges {
    * entries cached before 6.3.
    */
   declaredNotice?: boolean;
+  /**
+   * dependency_check's view (dependency-check-lookups.ts verdictView): a record that declares an
+   * informational class and carries a `fixed` event, read as an advisory there. The hold's words do
+   * not call the release it names a security fix (review 14, H1).
+   */
+  informational?: true;
   /** A malicious-package record (malware.ts isMalwareRecord). */
   malware?: boolean;
   /** The record's `aliases`: the same issue's ids elsewhere (GHSA, PYSEC, CVE). Absent on entries cached by earlier versions. */

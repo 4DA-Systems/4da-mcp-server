@@ -62,6 +62,12 @@ export interface PickAges {
  * The time the hold dates a release by (epoch ms): its publish time, or (PyPI) its newest file's
  * when later (release-metadata.ts heldSince); null when the registry gave none that is a date.
  */
+/** PyPI: a release not dated because one file's upload time does not read, another file of which was uploaded inside the hold. */
+export function youngByAReadFile(release: { fileTimeUnread?: true; newestReadFileAt?: string } | undefined, now: Date): boolean {
+  const t = release?.fileTimeUnread && release.newestReadFileAt ? Date.parse(release.newestReadFileAt) : Number.NaN;
+  return Number.isFinite(t) && (now.getTime() - t) / DAY_MS < HOLD_DAYS;
+}
+
 function datedAt(index: PackageReleaseIndex, version: string): number | null {
   const at = heldSince(index.releases[version]);
   const t = at ? Date.parse(at) : Number.NaN;
@@ -84,7 +90,9 @@ export function pickAges(
   };
   const young = (version: string) => {
     const t = datedAt(index, version);
-    return t !== null && !unread(version) && (now.getTime() - t) / DAY_MS < HOLD_DAYS;
+    // PyPI, not dated (a file's upload time does not read): inside the hold when a file whose time reads is (review 14, H2).
+    if (t === null) return youngByAReadFile(index.releases[version], now);
+    return !unread(version) && (now.getTime() - t) / DAY_MS < HOLD_DAYS;
   };
   const holdUnread = (version: string) => {
     const t = datedAt(index, version);

@@ -47,6 +47,12 @@ export interface ReleaseRecord {
    */
   fileTimeUnread?: true;
   /**
+   * PyPI, with `fileTimeUnread`: the upload time of the newest file whose time does read. Inside the
+   * hold, it makes the release inside it whatever the other file's time (review 14, H2): `to` waits
+   * and a neighbour is not settled. Absent elsewhere.
+   */
+  newestReadFileAt?: string;
+  /**
    * Go: the version's commit time, set when the proxy first stored the version later than that
    * (`publishedAt` is then the time it was stored: go-releases.ts), and when the read that says
    * when it was stored failed (`publishedAt` is then null: the commit time is no publish time).
