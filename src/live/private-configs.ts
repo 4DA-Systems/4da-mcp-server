@@ -18,6 +18,7 @@ import * as path from "node:path";
 
 import { pushAll } from "../array-utils.js";
 import { wildcardMatch } from "./glob-match.js";
+import { pipOptionWords, stripPipComment } from "./requirements-lines.js";
 import { npm10Reading, NPMRC_READERS, scopeRegistryPublic, YARNRC_READERS } from "./registry-env.js";
 import {
   hostOf,
@@ -45,6 +46,23 @@ export interface PrivateSetting {
    * (audit 2026-12-20, L1).
    */
   unread?: true;
+  /**
+   * The host the setting names, when `url` is a label that shows less (a value read from this server's
+   * environment shows its host only, a value with variables in it is shown as written: review 5).
+   */
+  host?: string | null;
+  /**
+   * Found by the net under the precise readers (registry-spellings.ts): a registry-like setting in a
+   * spelling that not every package manager reads as the registry, taken as one. Answers say the tool
+   * MAY install from it.
+   */
+  maybe?: true;
+}
+
+/** A value from a variable of this server's environment, as an answer may show it: its host only (review 5, the MAJOR). */
+export function envSetting(url: string, variable: string, setting?: string): PrivateSetting {
+  const host = hostOf(url.replace(/^[a-z]+\+/i, ""));
+  return { url: host ?? "a value that is no URL", from: `${setting ? `${setting}, ` : ""}${variable}, read from this server's environment`, host };
 }
 
 /**
@@ -198,14 +216,19 @@ export function yarnrcRegistry(content: string): string | null {
 }
 
 /**
- * yarn's settings from the environment: `YARN_NPM_REGISTRY_SERVER` (the value as written, judged by
- * the caller), and `YARN_NPM_SCOPES` as YAML flow or JSON, each scope's server judged as Yarn reads it.
+ * yarn's settings from the environment: `YARN_NPM_REGISTRY_SERVER` (Yarn 2+) and `YARN_REGISTRY`
+ * (Yarn 1, which reads any `YARN_*` variable, any case, as its setting: review 5, B1), each the value as
+ * written, judged by the caller; and `YARN_NPM_SCOPES` as YAML flow or JSON, each scope's server judged as
+ * Yarn reads it.
  */
-export function yarnEnvConfig(env: NodeJS.ProcessEnv, parseFlowMap: (text: string) => unknown): { registry: PrivateSetting | null; scopes: Array<{ scope: string; from: string }> } {
+export function yarnEnvConfig(env: NodeJS.ProcessEnv, parseFlowMap: (text: string) => unknown): { registry: PrivateSetting | null; registries: PrivateSetting[]; scopes: Array<{ scope: string; from: string }> } {
   let registry: PrivateSetting | null = null;
+  const registries: PrivateSetting[] = [];
   const scopes: Array<{ scope: string; from: string }> = [];
-  for (const [key, value] of envMatching(env, /^yarn_npm_registry_server$/i)) {
-    if (value.trim()) registry = { url: value.trim(), from: key };
+  for (const [key, value] of envMatching(env, /^yarn_(?:npm_registry_server|registry)$/i)) {
+    if (!value.trim()) continue;
+    registries.push({ url: value.trim(), from: key });
+    registry ??= { url: value.trim(), from: key };
   }
   for (const [key, value] of envMatching(env, /^yarn_npm_scopes$/i)) {
     const parsed = parseFlowMap(value.trim()) as Record<string, unknown> | null;
@@ -215,7 +238,7 @@ export function yarnEnvConfig(env: NodeJS.ProcessEnv, parseFlowMap: (text: strin
       if (typeof server === "string" && server && !scopeRegistryPublic(server, YARNRC_READERS, env)) scopes.push({ scope: `@${scope.replace(/^@/, "").toLowerCase()}`, from: key });
     }
   }
-  return { registry, scopes };
+  return { registry, registries, scopes };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -229,7 +252,7 @@ export function yarnEnvConfig(env: NodeJS.ProcessEnv, parseFlowMap: (text: strin
  * spellings were read, and `--index https://pypi.acme.dev/simple` sent every pin to OSV.dev (R8, B4).
  */
 const PIP_LONG_OPTIONS = [
-  "index-url", "extra-index-url", "no-index", "constraint", "requirement", "editable", "find-links",
+  "index-url", "pypi-url", "extra-index-url", "no-index", "constraint", "requirement", "editable", "find-links",
   "no-binary", "only-binary", "prefer-binary", "require-hashes", "pre", "trusted-host", "use-feature",
   "global-option", "config-settings", "hash",
 ];
@@ -237,23 +260,31 @@ const PIP_LONG_OPTIONS = [
 const PIP_VALUE_OPTIONS = new Set(["index-url", "extra-index-url", "constraint", "requirement", "editable", "find-links", "no-binary", "only-binary", "trusted-host", "use-feature", "global-option", "config-settings", "hash"]);
 /** Short options and the long option each is. */
 const PIP_SHORT_OPTIONS: Record<string, string> = { i: "index-url", f: "find-links", r: "requirement", c: "constraint", e: "editable" };
+/**
+ * Aliases: `--pypi-url` is a second long name of `--index-url` (pip/_internal/cli/cmdoptions.py: "-i",
+ * "--index-url", "--pypi-url"), so its prefixes (`--py`...), PIP_PYPI_URL and a pip.ini `pypi-url` set the
+ * index too. It was not read, and `--pypi-url <private>` sent every pin to OSV.dev (review 5, B6).
+ */
+const PIP_ALIASES: Record<string, string> = { "pypi-url": "index-url" };
 
 /** The pip long option `name` names (exactly, or as optparse's unambiguous prefix), or null. */
 export function resolvePipOption(name: string): string | null {
   const key = name.toLowerCase().replaceAll("_", "-");
   if (!key) return null;
-  if (PIP_LONG_OPTIONS.includes(key)) return key;
+  if (PIP_LONG_OPTIONS.includes(key)) return PIP_ALIASES[key] ?? key;
   const hits = PIP_LONG_OPTIONS.filter((o) => o.startsWith(key));
-  return hits.length === 1 ? hits[0] : null;
+  return hits.length === 1 ? (PIP_ALIASES[hits[0]] ?? hits[0]) : null;
 }
 
 /**
- * The options on one logical requirements line, as pip's optparse reads them: `--name value`,
- * `--name=value`, an unambiguous prefix of a long option, `-x value` and the attached `-xvalue`
- * (`-ihttps://...`, `-f./wheels`, `-rbase.txt`). Quotes around a value are dropped.
+ * The options on one logical requirements line, as pip reads them: options start at the first word
+ * that starts with `-` and are split as shlex splits them (break_args_options, so `-r "base reqs.txt"`
+ * names one file: review 5), then as optparse reads them: `--name value`, `--name=value`, an unambiguous
+ * prefix of a long option, `-x value` and the attached `-xvalue` (`-ihttps://...`, `-f./wheels`,
+ * `-rbase.txt`).
  */
 export function pipLineOptions(line: string): Array<{ option: string; value: string | null }> {
-  const tokens = line.replace(/(^|\s)#.*$/, "").trim().split(/\s+/).filter(Boolean);
+  const tokens = pipOptionWords(stripPipComment(line));
   const out: Array<{ option: string; value: string | null }> = [];
   const clean = (v: string | undefined) => (v === undefined ? null : v.replace(/^["']|["']$/g, "") || null);
   for (let i = 0; i < tokens.length; i++) {
@@ -281,22 +312,33 @@ export function pipLineOptions(line: string): Array<{ option: string; value: str
  */
 export const isPublicFindLinks = (location: string): boolean => /^https?:\/\//i.test(location.trim()) && isPublicExtraPypiIndex(location.trim());
 
+/** A pip boolean switch that is on: anything but pip's false words (strtobool) and nothing. */
+export const pipSwitchOn = (value: string | undefined): boolean => !/^(?:|0|n|no|f|false|off)$/i.test(value?.trim() ?? "");
+
+/** The label of pip's `no-index`: pip consults no index, so every name comes from a find-links location (as uv's). */
+export const PIP_NO_INDEX_LABEL = "find-links locations only (no-index)";
+
 /**
- * pip's index settings from the environment: `PIP_<OPTION>` for index-url, extra-index-url and
- * find-links, any case, the option named as pip spells it or by an unambiguous prefix
- * (PIP_INDEX_URL, PIP_INDEX, PIP_EXTRA_INDEX, PIP_FIND_LINKS). Values are whitespace-separated lists.
+ * pip's index settings from the environment: `PIP_<OPTION>` for index-url (and its alias pypi-url),
+ * extra-index-url and find-links, any case, the option named as pip spells it or by an unambiguous
+ * prefix (PIP_INDEX_URL, PIP_PYPI_URL, PIP_INDEX, PIP_EXTRA_INDEX, PIP_FIND_LINKS); PIP_NO_INDEX; and the
+ * files PIP_CONSTRAINT and PIP_REQUIREMENT name, whose index options pip reads (review 5, B9). Values are
+ * whitespace-separated lists.
  */
-export function pipEnvIndexes(env: NodeJS.ProcessEnv): { index: PrivateSetting[]; extra: PrivateSetting[] } {
+export function pipEnvIndexes(env: NodeJS.ProcessEnv): { index: PrivateSetting[]; extra: PrivateSetting[]; files: Array<{ file: string; from: string }> } {
   const index: PrivateSetting[] = [];
   const extra: PrivateSetting[] = [];
+  const files: Array<{ file: string; from: string }> = [];
   for (const [key, value] of envMatching(env, /^pip_/i)) {
     const option = resolvePipOption(key.slice(4));
     const values = value.split(/\s+/).filter(Boolean);
     if (option === "index-url" && values[0]) index.push({ url: values[0], from: key });
     else if (option === "extra-index-url") pushAll(extra, values.map((url) => ({ url, from: key })));
     else if (option === "find-links") pushAll(extra, values.filter((v) => !isPublicFindLinks(v)).map((v) => ({ url: findLinksLabel(v), from: key })));
+    else if (option === "no-index" && pipSwitchOn(value)) index.push({ url: PIP_NO_INDEX_LABEL, from: key });
+    else if (option === "constraint" || option === "requirement") pushAll(files, values.map((file) => ({ file, from: key })));
   }
-  return { index, extra };
+  return { index, extra, files };
 }
 
 /** A find-links location as an index URL: a URL as it is, a local directory as `file:` (never public). */
@@ -488,7 +530,8 @@ export function uvEnvIndexes(env: NodeJS.ProcessEnv): PrivateSetting[] {
     if (!isPublicFindLinks(location)) out.push({ url: findLinksLabel(location), from: "find-links, UV_FIND_LINKS" });
   }
   if (uvSwitchOn(env.UV_NO_INDEX)) out.push({ url: UV_NO_INDEX_LABEL, from: "no-index, UV_NO_INDEX" });
-  for (const key of ["UV_DEFAULT_INDEX", "UV_INDEX_URL"]) {
+  // PIPENV_PYPI_MIRROR (pipenv puts it in place of pypi.org) and PDM_PYPI_URL (PDM's `pypi.url`) replace pypi.org too.
+  for (const key of ["UV_DEFAULT_INDEX", "UV_INDEX_URL", "PIPENV_PYPI_MIRROR", "PDM_PYPI_URL"]) {
     const url = env[key]?.trim();
     if (url && !isPublicPypiIndex(url)) out.push({ url, from: key });
   }
@@ -736,10 +779,13 @@ export function cargoConfigPrivate(files: Array<{ file: string; content: string 
   const from = replaced?.file ?? "Cargo configuration";
   for (let hop = 0; target && hop < 8 && !mirror; hop++) {
     const src = sources.get(target);
-    const url = src?.registry ?? cargoEnvIndex(env, target) ?? registries.get(target) ?? null;
+    const fromEnv = src?.registry ? null : cargoEnvIndex(env, target);
+    const url = src?.registry ?? fromEnv ?? registries.get(target) ?? null;
     if (url) {
       const full = /^[a-z]+\+/i.test(url) ? url : `registry+${url}`;
-      if (!isPublicCratesSource(full) && !isPublicCratesSource(url) && !/index\.crates\.io|github\.com\/rust-lang\/crates\.io-index/i.test(url)) mirror = { url: sourceLabel(url), from };
+      // A value from CARGO_REGISTRIES_<NAME>_INDEX is shown by its host only: its path may hold a token (review 5, the MAJOR).
+      const variable = `CARGO_REGISTRIES_${target.toUpperCase().replace(/[-.]/g, "_")}_INDEX`;
+      if (!isPublicCratesSource(full) && !isPublicCratesSource(url) && !/index\.crates\.io|github\.com\/rust-lang\/crates\.io-index/i.test(url)) mirror = fromEnv ? { ...envSetting(url, variable), from: `${from}; ${variable}, read from this server's environment` } : { url: sourceLabel(url), from };
       break;
     }
     // A git repository in crates.io's place: every crate comes from it.

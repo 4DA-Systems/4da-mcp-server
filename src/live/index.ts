@@ -1034,6 +1034,8 @@ export class LiveIntelligence {
     const notices = [
       this.privateRules.npmRegistryNotice(this.npmNoticeDirs()),
       this.pipExtraNotice(),
+      // A registry read as public only because of a variable of this server's environment (review 5).
+      this.privateRules.envRegistryNote(),
     ].filter((n): n is string => Boolean(n));
     return notices.length > 0 ? notices.join(" ") : null;
   }

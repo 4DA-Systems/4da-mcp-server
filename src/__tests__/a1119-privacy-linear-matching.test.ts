@@ -86,7 +86,8 @@ describe("the YAML configuration readers walk a long line once", () => {
   const spacedKey = `a${" ".repeat(SIZE)}b\n`;
 
   it(".yarnrc.yml: a megabyte of indentation before a word, and inside a key", () => {
-    expect(parseYamlSubset(indentRun)).toEqual({ importers: {} });
+    // Review 5: a value on the line under its key is that key's scalar, as js-yaml reads it (it was an empty map).
+    expect(parseYamlSubset(indentRun)).toEqual({ importers: "x" });
     expect(parseYamlSubset(spacedKey)).toEqual({});
     expect(yarnrcPrivateScopes(`${indentRun}npmScopes:\n  zqacme:\n    npmRegistryServer: "https://npm.zqacme.example/"\n`)).toEqual(["@zqacme"]);
     expect(yarnrcRegistry(`npmRegistryServer: x${" ".repeat(SIZE)}y\n`)).toBe(`x${" ".repeat(SIZE)}y`);

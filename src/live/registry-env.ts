@@ -33,12 +33,17 @@
  *   ones (4.5.3) use one pattern with no escapes. Both are read.
  */
 
-import { isPublicNpmRegistry } from "./private-hosts.js";
+import { isPublicNpmRegistry, sourceLabel } from "./private-hosts.js";
 
 /** One tool's reading of a value: what it would use, or null when it could not (with the variables that were not set). */
 export interface Reading {
   value: string | null;
   unset: string[];
+  /**
+   * The variables whose value it took from the environment: what of the reading came from there and so
+   * may never be shown beyond its host (review 5, the MAJOR: a token in a registry URL's path).
+   */
+  used?: string[];
 }
 
 /** How one tool expands the variables in a setting's value. */
@@ -47,11 +52,12 @@ export type RegistryReader = (raw: string, env: NodeJS.ProcessEnv) => Reading;
 /** A variable name worth naming in an answer (a value such as `{X}` is no variable to set). */
 const VARIABLE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
-const read = (value: string, unset: string[]): Reading => ({ value: unset.length > 0 ? null : value, unset });
+const read = (value: string, unset: string[], used: string[] = []): Reading => ({ value: unset.length > 0 ? null : value, unset, ...(used.length > 0 ? { used } : {}) });
 
 /** npm: `${NAME}`, and with `optional` (npm 11, Bun's .npmrc reader) `${NAME?}`. */
 function npmFamily(raw: string, env: NodeJS.ProcessEnv, optional: boolean): Reading {
   const unset: string[] = [];
+  const used: string[] = [];
   const expr = optional ? /(?<!\\)(\\*)\$\{([^${}?]+)(\?)?\}/g : /(?<!\\)(\\*)\$\{([^${}]+)\}/g;
   const value = raw.replace(expr, (...m: string[]) => {
     const [orig, esc, name] = m;
@@ -60,9 +66,10 @@ function npmFamily(raw: string, env: NodeJS.ProcessEnv, optional: boolean): Read
     if (esc.length % 2) return orig.slice((esc.length + 1) / 2);
     const got = env[name];
     if (got === undefined && modifier !== "?") unset.push(name);
+    if (got !== undefined) used.push(name);
     return `${esc.slice(esc.length / 2)}${got ?? ""}`;
   });
-  return read(value, unset);
+  return read(value, unset, used);
 }
 
 /** npm 10 (the `?` modifier is part of the name). */
@@ -73,19 +80,24 @@ export const npm11Reading: RegistryReader = (raw, env) => npmFamily(raw, env, tr
 /** pnpm: `${NAME}`, `${NAME-default}`, `${NAME:-default}`. */
 export const pnpmReading: RegistryReader = (raw, env) => {
   const unset: string[] = [];
+  const used: string[] = [];
   const value = raw.replace(/(?<!\\)(\\*)\$\{([^${}]+)\}/g, (orig: string, esc: string, name: string) => {
     if (esc.length % 2) return orig.slice((esc.length + 1) / 2);
     const fallback = /([^:-]+)(:?)-(.+)/.exec(name);
     let got: string | undefined;
-    if (!fallback) got = env[name];
-    else {
+    if (!fallback) {
+      got = env[name];
+      if (got !== undefined) used.push(name);
+    } else {
       const set = env[fallback[1]];
-      got = set === undefined || (!set && fallback[2]) ? fallback[3] : set;
+      const takesDefault = set === undefined || (!set && fallback[2]);
+      got = takesDefault ? fallback[3] : set;
+      if (!takesDefault) used.push(fallback[1]);
     }
     if (got === undefined) unset.push(name);
     return `${esc.slice(esc.length / 2)}${got ?? ""}`;
   });
-  return read(value, unset);
+  return read(value, unset, used);
 };
 
 /** Bun, any registry URL: `$NAME` as the whole value. */
@@ -93,14 +105,16 @@ export const bunUrlReading: RegistryReader = (raw, env) => {
   if (!raw.startsWith("$")) return { value: raw, unset: [] };
   const name = raw.slice(1).replace(/^\/+|\/+$/g, "");
   const got = env[name];
-  if (got !== undefined && got.length > 1) return { value: got, unset: [] };
+  if (got !== undefined && got.length > 1) return { value: got, unset: [], used: [name] };
   return { value: null, unset: VARIABLE_NAME.test(name) ? [name] : [] };
 };
 
 /** Bun reading an `.npmrc` line: its ini reader's `${NAME}` / `${NAME?}`, then the URL rule. */
 export const bunNpmrcReading: RegistryReader = (raw, env) => {
   const ini = npmFamily(raw, env, true);
-  return ini.value === null ? ini : bunUrlReading(ini.value, env);
+  if (ini.value === null) return ini;
+  const url = bunUrlReading(ini.value, env);
+  return { ...url, used: [...(ini.used ?? []), ...(url.used ?? [])] };
 };
 
 /** Yarn 2+ from 2026-02: nested defaults and escapes (a port of replaceEnvVariables). */
@@ -108,6 +122,7 @@ export const yarnReading: RegistryReader = (input, env) => {
   let output = "";
   let current = 0;
   let depth = 0;
+  const used: string[] = [];
   const iterator = input.matchAll(/\\(?<escaped>[\\$}])|\$\{(?<variable>[a-zA-Z]\w*)(?<operator>:-|-|(?=\}))|(?<unknown>\$\{)|\}/g);
   // Past the default of a variable that was set: to the brace that closes it.
   const skip = (): number => {
@@ -127,6 +142,7 @@ export const yarnReading: RegistryReader = (input, env) => {
       depth++;
       if ((operator === "" && value !== undefined) || (operator === ":-" && value !== undefined && value !== "") || (operator === "-" && value !== undefined)) {
         output += value;
+        used.push(variable);
         current = skip();
       } else if (operator === "") return { value: null, unset: [variable] };
     } else if (match === "}") {
@@ -135,21 +151,24 @@ export const yarnReading: RegistryReader = (input, env) => {
     } else if (unknown) return { value: null, unset: [] };
   }
   if (depth > 0) return { value: null, unset: [] };
-  return { value: output + input.slice(current), unset: [] };
+  return { value: output + input.slice(current), unset: [], ...(used.length > 0 ? { used } : {}) };
 };
 
 /** Yarn 2+ before 2025-11 (4.5.3): one pattern, no nesting, no escapes. */
 export const yarnLegacyReading: RegistryReader = (raw, env) => {
   const unset: string[] = [];
+  const used: string[] = [];
   const value = raw.replace(/\$\{([\w]+)(:)?(?:-([^}]*))?\}/g, (_orig: string, name: string, colon: string | undefined, fallback: string | undefined) => {
     const set = env[name];
-    if (set) return set;
-    if (set !== undefined && !colon) return set;
+    if (set || (set !== undefined && !colon)) {
+      used.push(name);
+      return set ?? "";
+    }
     if (fallback !== undefined) return fallback;
     unset.push(name);
     return "";
   });
-  return read(value, unset);
+  return read(value, unset, used);
 };
 
 /** A value no tool expands (pnpm-workspace.yaml, a lockfile). */
@@ -172,34 +191,91 @@ export function registryUrl(text: string): URL | null {
   }
 }
 
+/**
+ * Whether a reading is a plain registry URL: http(s), a host of letters, digits, dots and dashes, an
+ * optional port, then nothing a reader could take another way (no userinfo, backslash, `@`, whitespace
+ * or control character). A reading that is not plain is never public (review 5, B11): Yarn 4.9.1 reads
+ * the YAML escape `\x40` and npm 10.9.2 the ini escape `\;` so that registry.npmjs.org becomes the
+ * userinfo of a private host, while a WHATWG parse of the text as written sees the public host.
+ */
+export function plainRegistryUrl(text: string): boolean {
+  const m = /^https?:\/\/([A-Za-z0-9.-]+)(?::\d{1,5})?(?:[/?#][^\s\\@]*)?$/.exec(text);
+  // A control character anywhere (C0, DEL, C1) is never plain.
+  if (!m || [...text].some((c) => c.charCodeAt(0) < 0x20 || (c.charCodeAt(0) >= 0x7f && c.charCodeAt(0) <= 0x9f))) return false;
+  const url = registryUrl(text);
+  return url !== null && url.username === "" && url.password === "" && url.hostname === m[1].toLowerCase();
+}
+
 /** What a registry setting says, every reading of it taken together. */
 export type RegistryJudgement =
-  /** Every reading is a registry `servesPublic` accepts. */
-  | { kind: "public" }
-  /** A reading names a registry on another host: `url` as that reading has it. */
-  | { kind: "private"; url: string }
-  /** No reading names another host, and at least one names none: the variables it found unset. */
+  /** Every reading is a plain URL of a registry `servesPublic` accepts; `vars`: the variables read from this environment to get there. */
+  | { kind: "public"; vars?: string[] }
+  /**
+   * A reading names a registry on another host: `url` as that reading has it, its `host`, and `vars`,
+   * the variables that reading took from this server's environment (shownRegistry never shows more
+   * than the host of what came from there).
+   */
+  | { kind: "private"; url: string; host?: string; vars?: string[] }
+  /** No reading names another host, and at least one names none or is no plain URL: the variables it found unset. */
   | { kind: "unread"; unset: string[] };
+
+/** A variable as it may be named: `X` of `X?` (npm 11's optional form) or `X:-default` (pnpm's default), else nothing. */
+const variableNamed = (name: string): string | null => /^[A-Za-z_][A-Za-z0-9_]*/.exec(name)?.[0] ?? null;
 
 /**
  * How a registry setting reads under `readers`. `servesPublic`: whether a readable URL serves only
- * the public registry (a public host; for a default registry, a declared mirror too).
+ * the public registry (a public host; for a default registry, a declared mirror too). A reading that is
+ * no plain URL (plainRegistryUrl) is never public: on a host that is not public it is private, else unread.
  */
 export function judgeRegistry(raw: string, readers: readonly RegistryReader[], env: NodeJS.ProcessEnv, servesPublic: (url: string) => boolean = isPublicNpmRegistry): RegistryJudgement {
   const unset = new Set<string>();
+  const vars = new Set<string>();
   let unread = false;
   const value = raw.trim().replace(/^["']|["']$/g, "");
   for (const reader of readers) {
     const reading = reader(value, env);
     for (const name of reading.unset) unset.add(name);
     const text = reading.value === null ? null : reading.value.trim().replace(/^["']|["']$/g, "");
-    if (text === null || registryUrl(text) === null) {
+    const url = text === null ? null : registryUrl(text);
+    if (text === null || url === null) {
       unread = true;
       continue;
     }
-    if (!servesPublic(text)) return { kind: "private", url: text };
+    const used = [...new Set((reading.used ?? []).map(variableNamed).filter((n): n is string => n !== null))];
+    if (!servesPublic(text)) return { kind: "private", url: text, host: url.hostname.toLowerCase(), vars: used };
+    if (!plainRegistryUrl(text)) unread = true;
+    for (const name of used) vars.add(name);
   }
-  return unread ? { kind: "unread", unset: [...unset].filter((n) => VARIABLE_NAME.test(n)) } : { kind: "public" };
+  if (!unread) return vars.size > 0 ? { kind: "public", vars: [...vars] } : { kind: "public" };
+  // `X?` (npm 10 reads the modifier as part of the name) and `X:-default` (npm reads it all as a name) name X.
+  return { kind: "unread", unset: [...new Set([...unset].map(variableNamed).filter((n): n is string => n !== null))] };
+}
+
+/** A registry value as written, nothing in it expanded: credentials, query and fragment taken off. */
+export function writtenRegistryLabel(raw: string): string {
+  const text = raw.trim().replace(/^["']|["']$/g, "").slice(0, 2048);
+  const bare = text.replace(/^([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^/?#]*@/, "$1").replace(/[?#].*$/, "").slice(0, 200);
+  let end = bare.length;
+  while (end > 0 && bare[end - 1] === "/") end--;
+  return bare.slice(0, end);
+}
+
+/**
+ * A private registry as an answer may show it (review 5, the MAJOR): never more of a value read from this
+ * server's environment than its host. `origin`: where `raw` itself came from, a file or a variable.
+ * - A variable's value (npm_config_registry, YARN_NPM_REGISTRY_SERVER...): its host, and `from` says the
+ *   variable was read from this server's environment.
+ * - A file's value with no variable in it: as before (sourceLabel: no credentials, query or fragment).
+ * - A file's value with variables in it (`https://npm.fury.io/${FURY_TOKEN}/acme/`, `${CORP_NPM}`): the
+ *   value as written, and `from` names the variables and the host they put it on.
+ */
+export function shownRegistry(raw: string, judged: { url: string; host?: string; vars?: string[] }, from: string, origin: "file" | "environment"): { url: string; from: string; host: string | null } {
+  const host = judged.host ?? registryUrl(judged.url)?.hostname.toLowerCase() ?? null;
+  if (origin === "environment") return { url: host ?? "a registry that could not be read", from: `${from}, read from this server's environment`, host };
+  const vars = judged.vars ?? [];
+  if (vars.length === 0) return { url: sourceLabel(judged.url), from, host };
+  const names = `${vars.slice(0, 3).join(", ")}${vars.length > 3 ? ", ..." : ""}`;
+  return { url: writtenRegistryLabel(raw), from: `${from}; ${names} ${vars.length === 1 ? "was" : "were"} read from this server's environment, which puts it on ${host ?? "a host that could not be read"}`, host };
 }
 
 /** Whether a scope's registry setting is public under every reading (an unreadable one is not). */

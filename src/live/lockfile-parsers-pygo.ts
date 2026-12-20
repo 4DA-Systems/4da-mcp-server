@@ -27,6 +27,7 @@ import { isMergeConflictError, readTextFile } from "./text-file.js";
 import { insideDir, isPublicExtraPypiIndex, isPublicPypiIndex, sourceLabel, type PrivateIndexEntry } from "./private-packages.js";
 import { pushAll } from "../array-utils.js";
 import { findLinksLabel, isPublicFindLinks, pipLineOptions, privateDirectReference } from "./private-configs.js";
+import { pipLogicalLines, requirementsIndexNet, shlexSplit } from "./requirements-lines.js";
 
 // =============================================================================
 // Python: every lockfile and requirements file in the directory, merged
@@ -825,7 +826,7 @@ export function readRequirementsFile(
   extras?: RequirementExtras,
   includedBy?: string,
 ): Array<{ name: string; version: string }> | null {
-  const key = path.resolve(file).toLowerCase();
+  const key = fileIdentity(file);
   if (visited.has(key)) return [];
   visited.add(key);
   let content: string;
@@ -984,11 +985,37 @@ function requirementLines(content: string): string[] {
   return logicalRequirementLines(content).filter((line) => line.length <= MAX_REQUIREMENT_LINE);
 }
 
+/**
+ * pip's logical lines (requirements-lines.ts: Python's splitlines, join_lines, comments cut), `--hash`
+ * options dropped. A comment line ending in `\` is no longer joined to the line under it (review 5, B7),
+ * and a comment is cut before the length cap, so a long trailing comment no longer drops its line (B8).
+ */
 function logicalRequirementLines(content: string): string[] {
-  return content
-    .replace(/\\\r?\n/g, " ")
-    .split(/\r?\n/)
-    .map((line) => (line.includes("--hash") ? withoutHashes(line) : line));
+  return pipLogicalLines(content).map((line) => (line.includes("--hash") ? withoutHashes(line) : line));
+}
+
+/**
+ * The lines a requirements file's OPTIONS are read from: every logical line, however long. No option
+ * line is dropped for its length (review 5, B8): the options are split on whitespace and shlex, both
+ * linear, so the cap that keeps the pin regexes linear is not needed here.
+ */
+function optionLines(content: string): string[] {
+  return pipLogicalLines(content).filter((line) => line.includes("-"));
+}
+
+/**
+ * What identifies a file for a loop check: its device and inode when it is there (two names of one file
+ * are one), else its resolved path as written. Lower-casing the path made `-r Base.txt` and `-r base.txt`
+ * one file on a case-sensitive folder, and the second was never read (review 5, B12).
+ */
+function fileIdentity(file: string): string {
+  try {
+    const s = fs.statSync(file, { bigint: true });
+    if (s.ino !== 0n) return `${s.dev}:${s.ino}`;
+  } catch {
+    // Not there: its path.
+  }
+  return path.resolve(file);
 }
 
 function withoutHashes(line: string): string {
@@ -1001,9 +1028,9 @@ function withoutHashes(line: string): string {
   return kept.join(" ");
 }
 
-/** Lines left out for length that are not comments: what a read missed (audit L5's class). */
+/** Lines left out for length, their comments cut first: what a read of the pins missed (audit L5's class). */
 function overlongRequirementLines(content: string): number {
-  return logicalRequirementLines(content).filter((line) => line.length > MAX_REQUIREMENT_LINE && !line.trimStart().startsWith("#")).length;
+  return logicalRequirementLines(content).filter((line) => line.length > MAX_REQUIREMENT_LINE).length;
 }
 
 function safeRead(file: string): string {
@@ -1025,11 +1052,13 @@ export function indexOptions(content: string): IndexOptions {
   let index: string | null = null;
   const extra: string[] = [];
   const settings: IndexOptions["settings"] = [];
-  for (const raw of requirementLines(content)) {
-    if (!raw.includes("-")) continue;
+  for (const raw of optionLines(content)) {
     for (const { option, value } of pipLineOptions(raw)) {
       if (!value) continue;
-      if (option === "index-url") index = value;
+      // pip takes the last --index-url; a non-public one anywhere is what is judged (one-sided on purpose).
+      if (option === "index-url") {
+        if (!index || isPublicPypiIndex(index)) index = value;
+      }
       else if (option === "extra-index-url") extra.push(value);
       else if (option === "find-links" && !isPublicFindLinks(value)) extra.push(findLinksLabel(value));
       else continue;
@@ -1083,16 +1112,56 @@ const MAX_INCLUDE_DEPTH = 16;
  * is added to `inputs`: what is private changes when one of them does (resolveGroupSteps watches them).
  */
 export function requirementIndexOptions(file: string, root: string, inputs: Set<string> = new Set()): IndexOptions {
-  return includedIndexOptions(file, safeRead(file), root, new Set([path.resolve(file).toLowerCase()]), 0, inputs);
+  return includedIndexOptions(file, safeRead(file), root, new Set([fileIdentity(file)]), 0, inputs);
 }
 
-function includedIndexOptions(file: string, content: string, root: string, visited: Set<string>, depth: number, inputs: Set<string>): IndexOptions {
+/**
+ * One requirements file's own index options, its includes not followed: what pip's options say
+ * (indexOptions), the net's hits (requirements-lines.ts: any letter case or prefix, anywhere on a
+ * line, physical or joined) that reading did not take, and a compiled file's header command line and
+ * the input files it names (review 5, B10).
+ */
+export function contentIndexOptions(content: string): IndexOptions & { compiledInputs: string[] } {
   const own = indexOptions(content);
   let index = own.index;
   const extra = [...own.extra];
   const settings = [...own.settings];
+  const noteIndex = (option: string, value: string, written = option) => {
+    if (option === "--index-url") {
+      // A replacing index that is not public wins over a public one, wherever it is.
+      if (!index || isPublicPypiIndex(index)) index = value;
+    } else if (option === "--find-links") {
+      if (isPublicFindLinks(value)) return;
+      extra.push(findLinksLabel(value));
+    } else extra.push(value);
+    settings.push({ option: written, value: option === "--find-links" ? findLinksLabel(value) : value });
+  };
+  // The net under this reader (requirements-lines.ts): an index option in any letter case or prefix,
+  // anywhere on a line, on a physical line or a joined one. What the reader above read is not repeated.
+  const known = new Set(settings.map((s) => s.value));
+  for (const hit of requirementsIndexNet(content)) {
+    const value = hit.option === "--find-links" ? findLinksLabel(hit.value) : hit.value;
+    if (!known.has(value)) noteIndex(hit.option, hit.value, hit.written);
+  }
+  // A compiled file (uv pip compile, pip-compile): the index options on the command line its header
+  // names, and below, the input files it names (review 5, B10).
+  const compiled = compiledCommandIndexOptions(content);
+  for (const s of compiled?.settings ?? []) noteIndex(s.option, s.value, `${s.option} on the command line its header names`);
+  const compiledInputs = (compiled?.inputs ?? []).filter((input) => /\.(?:in|txt)$/i.test(input));
+  return { index, extra, settings, unread: [], compiledInputs };
+}
+
+function includedIndexOptions(file: string, content: string, root: string, visited: Set<string>, depth: number, inputs: Set<string>): IndexOptions {
+  const own = contentIndexOptions(content);
+  let index = own.index;
+  const extra = [...own.extra];
+  const settings = [...own.settings];
   const unread: UnreadInclude[] = [];
-  for (const include of requirementIncludes(content)) {
+  const compiledInputs = own.compiledInputs;
+  for (const include of [...requirementIncludes(content), ...compiledInputs.map((input): RequirementInclude & { compiledInput: true } => ({ option: "r", target: input, written: input, unset: [], remote: false, compiledInput: true }))]) {
+    // The input of a compiled file is read when it is there inside the folder; one that is not is passed by,
+    // as before (it is not an include pip reads: a stated limit).
+    const compiledInput = "compiledInput" in include;
     const notRead = (why: string, remedy: string) => unread.push({ from: path.resolve(file), include: `-${include.option} ${includeShown(include)}`, why, remedy });
     if (include.remote || include.unset.length > 0) {
       notRead(includeNotReadWhy(include), include.remote ? "save that file in the folder this server reads and include it by its path" : `start this server with ${include.unset.join(" and ")} set as ${include.unset.length === 1 ? "it is" : "they are"} where pip runs`);
@@ -1100,12 +1169,12 @@ function includedIndexOptions(file: string, content: string, root: string, visit
     }
     const included = confinedInclude(path.dirname(file), include.target, root);
     if (included === null) {
-      notRead(`points outside the folder this server reads (${path.resolve(root)}), and files outside it are never read`, `start this server in a folder that holds both files, move that file into it, or write what it sets in ${path.basename(file)} itself in place of that line`);
+      if (!compiledInput) notRead(`points outside the folder this server reads (${path.resolve(root)}), and files outside it are never read`, `start this server in a folder that holds both files, move that file into it, or write what it sets in ${path.basename(file)} itself in place of that line`);
       continue;
     }
     // Watched from here on, there or not: one created, edited or removed later changes the answer.
     inputs.add(path.resolve(included));
-    const key = path.resolve(included).toLowerCase();
+    const key = fileIdentity(included);
     if (visited.has(key)) continue;
     if (depth + 1 > MAX_INCLUDE_DEPTH) {
       notRead(`is more than ${MAX_INCLUDE_DEPTH} includes deep`, "include it from a file nearer the top");
@@ -1116,7 +1185,10 @@ function includedIndexOptions(file: string, content: string, root: string, visit
       text = readTextFile(included);
     } catch (error) {
       const absent = (error as NodeJS.ErrnoException | null)?.code === "ENOENT";
-      notRead(absent ? "was not found" : unreadableReason(error), absent ? "restore the file, or remove the line" : "make the file readable");
+      if (compiledInput && absent) continue;
+      // A `file:` URL is opened by pip from the folder it runs in; here it was taken from this file's folder.
+      const where = "fileUrl" in include && include.fileUrl ? `names ${included} as a file: URL, which was not found there (pip opens it from the folder it runs in)` : "was not found";
+      notRead(absent ? where : unreadableReason(error), absent ? "restore the file, or remove the line" : "make the file readable");
       continue;
     }
     visited.add(key);
@@ -1176,6 +1248,8 @@ export interface RequirementInclude {
   unset: string[];
   /** A URL (after expansion): pip fetches it, this server never does. */
   remote: boolean;
+  /** Written as a `file:` URL; `target` is the path it names. */
+  fileUrl?: true;
 }
 
 /**
@@ -1184,16 +1258,48 @@ export interface RequirementInclude {
  */
 export function requirementIncludes(content: string, env: NodeJS.ProcessEnv = process.env): RequirementInclude[] {
   const out: RequirementInclude[] = [];
-  for (const raw of requirementLines(content)) {
+  for (const raw of optionLines(content)) {
     if (!/^\s*-/.test(raw)) continue;
     for (const { option, value } of pipLineOptions(raw)) {
       if (!value || (option !== "requirement" && option !== "constraint")) continue;
-      const { value: target, unset } = expandPipVariables(value, env);
-      out.push({ option: option === "requirement" ? "r" : "c", target, written: value, unset, remote: /^[a-z][a-z+]*:\/\//i.test(target) });
+      const { value: expanded, unset } = expandPipVariables(value, env);
+      // A `file:` URL names a local file (pip opens it through its file adapter): read as that path.
+      const local = fileUrlPath(expanded);
+      const target = local ?? expanded;
+      out.push({ option: option === "requirement" ? "r" : "c", target, written: value, unset, remote: local === null && /^[a-z][a-z+]*:\/\//i.test(target), ...(local !== null ? { fileUrl: true as const } : {}) });
     }
   }
   return out;
 }
+
+/**
+ * The local path a `file:` URL names (`file:///C:/x.txt`, `file:/abs/x.txt`, `file:./base.txt`,
+ * `file:base.txt`), or null for anything else. A relative one is taken from the including file's folder,
+ * as every other include; pip takes it from the folder it runs in, which is the project's in the usual
+ * layout (a stated limit). `-r file:./base.txt` was read as a path named `file:` and reported as not found
+ * (review 5).
+ */
+function fileUrlPath(target: string): string | null {
+  const m = /^file:(.*)$/i.exec(target);
+  if (!m) return null;
+  const rest = m[1];
+  if (rest.startsWith("//")) {
+    // `file:///C:/x` or `file:///x`; `file://host/x` is a network path, which is not read.
+    const after = rest.slice(2);
+    if (!after.startsWith("/")) return null;
+    const decoded = decodeURIComponentSafe(after);
+    return /^\/[A-Za-z]:[\\/]/.test(decoded) ? decoded.slice(1) : decoded;
+  }
+  return decodeURIComponentSafe(rest) || null;
+}
+
+const decodeURIComponentSafe = (s: string): string => {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+};
 
 /** The includes that name a local path (requirementIncludes without URLs): `target` with every `${NAME}` set here expanded. */
 export function requirementOptions(content: string, env: NodeJS.ProcessEnv = process.env): RequirementInclude[] {
@@ -1312,6 +1418,42 @@ function headerInput(head: string[]): string | null {
   const tokens = command.split(/\s+/);
   const inputs = tokens.filter((t, i) => !t.startsWith("-") && COMPILE_INPUT.test(t) && !COMPILE_FILE_OPTIONS.has(tokens[i - 1] ?? ""));
   return inputs.length === 1 ? inputs[0] : null;
+}
+
+/**
+ * The index options on the command line a compiled requirements file's header names (`uv pip compile
+ * --index-url <url> requirements.in`, `pip-compile --extra-index-url=<url> --pip-args "-i <url>"`), and
+ * the input files it names. uv writes no `--index-url` into its output unless --emit-index-url, so the
+ * index a uv-compiled file was resolved against is on that command line or in its input, and neither was
+ * read: every pin went to OSV.dev (review 5, B10). Null when the file has no such header.
+ */
+export function compiledCommandIndexOptions(content: string): { settings: Array<{ option: string; value: string }>; inputs: string[] } | null {
+  const head = content.split(/\r\n|\r|\n/, COMPILED_HEADER_LINES);
+  const at = head.findIndex((l) => /following command:|to update, run:/i.test(l));
+  if (at < 0) return null;
+  const command = head.slice(at + 1).map((l) => l.replace(/^#\s*/, "").trim()).find((l) => l.length > 0);
+  if (!command) return null;
+  const settings: Array<{ option: string; value: string }> = [];
+  const inputs: string[] = [];
+  const read = (words: string[], depth: number) => {
+    for (let i = 0; i < words.length; i++) {
+      const w = words[i];
+      const eq = w.indexOf("=");
+      const name = w.startsWith("--") ? (eq >= 0 ? w.slice(0, eq) : w) : w.slice(0, 2);
+      const attached = w.startsWith("--") ? (eq >= 0 ? w.slice(eq + 1) : null) : w.length > 2 ? w.slice(2).replace(/^=/, "") : null;
+      const value = () => attached ?? words[++i] ?? "";
+      if (name === "--index-url" || name === "--default-index" || name === "-i") settings.push({ option: "--index-url", value: value() });
+      // uv's `--index` (`name=url` or a URL) adds an index, as --extra-index-url does.
+      else if (name === "--extra-index-url" || name === "--index") settings.push({ option: "--extra-index-url", value: value().replace(/^[A-Za-z0-9_.-]+=(?=[a-z][a-z0-9+.-]*:)/i, "") });
+      else if (name === "--find-links" || name === "-f") settings.push({ option: "--find-links", value: value() });
+      else if (name === "--pip-args" && depth === 0) read(shlexSplit(value()) ?? [], 1);
+      // The output, constraints and overrides files are not inputs: their value is skipped.
+      else if (COMPILE_FILE_OPTIONS.has(name)) i += attached === null ? 1 : 0;
+      else if (!w.startsWith("-") && COMPILE_INPUT.test(w)) inputs.push(w);
+    }
+  };
+  read(shlexSplit(command) ?? command.split(/\s+/), 0);
+  return { settings: settings.filter((s) => s.value), inputs };
 }
 
 /** The one input the `# via` annotations name (`-r requirements.in`, `(pyproject.toml)`), when they name exactly one. */

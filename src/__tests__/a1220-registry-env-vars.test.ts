@@ -296,7 +296,8 @@ describe("L1: a default registry written as a variable is never dropped", () => 
 describe("L1: each tool's own expansion rule", () => {
   const env = { A: "https://a.zq.dev/", EMPTY: "" } as NodeJS.ProcessEnv;
   it("npm 10 and 11: ${NAME}, npm 11's ${NAME?}, escapes; an unset variable is not read", () => {
-    expect(npm10Reading("${A}", env)).toEqual({ value: "https://a.zq.dev/", unset: [] });
+    // Review 5: a reading names the variables it took from the environment (`used`), so an answer never shows more than their host.
+    expect(npm10Reading("${A}", env)).toEqual({ value: "https://a.zq.dev/", unset: [], used: ["A"] });
     expect(npm10Reading("${B}", env)).toEqual({ value: null, unset: ["B"] });
     expect(npm10Reading("\\${A}", env).value).toBe("${A}");
     expect(npm10Reading("${B?}", env)).toEqual({ value: null, unset: ["B?"] });
@@ -337,19 +338,20 @@ describe("L1: each tool's own expansion rule", () => {
   });
   it("judged together: public only when every reading is public; a private reading wins; else unread", () => {
     const pub = { P: PUBLIC };
-    expect(judgeRegistry("${P}", NPMRC_READERS, pub)).toEqual({ kind: "public" });
+    // Review 5: public through a variable of this environment says which (the coverage note names it).
+    expect(judgeRegistry("${P}", NPMRC_READERS, pub)).toEqual({ kind: "public", vars: ["P"] });
     expect(judgeRegistry(`"${PUBLIC}"`, NPMRC_READERS, {})).toEqual({ kind: "public" });
-    expect(judgeRegistry("${A}", NPMRC_READERS, env)).toEqual({ kind: "private", url: "https://a.zq.dev/" });
+    expect(judgeRegistry("${A}", NPMRC_READERS, env)).toEqual({ kind: "private", url: "https://a.zq.dev/", host: "a.zq.dev", vars: ["A"] });
     expect(judgeRegistry("${B}", NPMRC_READERS, env)).toEqual({ kind: "unread", unset: ["B"] });
     // npm reads `${B:-x}` as a name it does not find; pnpm takes the default: private.
-    expect(judgeRegistry(`\${B:-${PRIVATE}}`, NPMRC_READERS, env)).toEqual({ kind: "private", url: PRIVATE });
+    expect(judgeRegistry(`\${B:-${PRIVATE}}`, NPMRC_READERS, env)).toEqual({ kind: "private", url: PRIVATE, host: "npm.zqcorp.dev", vars: [] });
     // ... and a public default is still not public to npm, which reads no URL there.
     expect(judgeRegistry(`\${B:-${PUBLIC}}`, NPMRC_READERS, env).kind).toBe("unread");
-    expect(judgeRegistry("${P:-https://x.zq.dev/}", YARNRC_READERS, pub)).toEqual({ kind: "public" });
+    expect(judgeRegistry("${P:-https://x.zq.dev/}", YARNRC_READERS, pub)).toEqual({ kind: "public", vars: ["P"] });
     expect(judgeRegistry("registry.npmjs.org", NPMRC_READERS, {}).kind).toBe("unread");
     expect(judgeRegistry("ftp://registry.npmjs.org/", NPMRC_READERS, {}).kind).toBe("unread");
     expect(judgeRegistry("https://", NPMRC_READERS, {}).kind).toBe("unread");
-    expect(judgeRegistry("${A}", NPMRC_READERS, env, (u) => u.startsWith("https://a.zq.dev"))).toEqual({ kind: "public" });
+    expect(judgeRegistry("${A}", NPMRC_READERS, env, (u) => u.startsWith("https://a.zq.dev"))).toEqual({ kind: "public", vars: ["A"] });
   });
   it("the words for an unread setting name variables, never the value", () => {
     expect(unreadRegistryWords(["ZQ_X"])).toMatch(/ZQ_X is not set in the environment this server was started in/);
@@ -407,8 +409,11 @@ describe("L1: npm's user-configuration path is read as npm reads it", () => {
 describe("L1, Cargo: a replacement crates.io takes from a registry no file defines is never crates.io", () => {
   const config = (body: string) => [{ file: "config.toml", content: `[source.crates-io]\nreplace-with = "zqcorp"\n\n${body}` }];
   it("a registry defined only by CARGO_REGISTRIES_<NAME>_INDEX", () => {
-    expect(cargoConfigPrivate(config(""), { CARGO_REGISTRIES_ZQCORP_INDEX: "sparse+https://cargo.zqcorp.dev/index/" }).mirror?.url).toBe("sparse+https://cargo.zqcorp.dev/index");
-    expect(cargoConfigPrivate([{ file: "c", content: '[source.crates-io]\nreplace-with = "zq-corp"\n' }], { CARGO_REGISTRIES_ZQ_CORP_INDEX: "https://cargo.zqcorp.dev/" }).mirror?.url).toBe("https://cargo.zqcorp.dev");
+    // Review 5: a value from the environment is shown by its host only, and the variable is named.
+    const fromEnv = cargoConfigPrivate(config(""), { CARGO_REGISTRIES_ZQCORP_INDEX: "sparse+https://cargo.zqcorp.dev/index/" }).mirror;
+    expect(fromEnv?.url).toBe("cargo.zqcorp.dev");
+    expect(fromEnv?.from).toContain("CARGO_REGISTRIES_ZQCORP_INDEX, read from this server's environment");
+    expect(cargoConfigPrivate([{ file: "c", content: '[source.crates-io]\nreplace-with = "zq-corp"\n' }], { CARGO_REGISTRIES_ZQ_CORP_INDEX: "https://cargo.zqcorp.dev/" }).mirror?.url).toBe("cargo.zqcorp.dev");
   });
   it("a replacement nothing defines, or a git repository, is private", () => {
     const unknown = cargoConfigPrivate(config(""), {}).mirror;
