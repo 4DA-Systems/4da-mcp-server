@@ -24,7 +24,7 @@ import {
   hybridDecisionRecall,
   POSSIBLE_CONFLICT_THRESHOLD,
 } from "./decision-recall.js";
-import { maxOf } from "../array-utils.js";
+import { maxOf, pushAll } from "../array-utils.js";
 import { supersedeRings, type SupersedeRing } from "./decision-rings.js";
 import { ALTERNATIVE_MAX, DECISION_TEXT_MAX, LIST_ENTRIES_MAX, RowCuts, SUBJECT_MAX } from "./memory-input-bounds.js";
 
@@ -124,15 +124,21 @@ export const checkDecisionAlignmentTool = {
 // Helpers
 // ============================================================================
 
-/** Load active decisions (unranked); ranking/retrieval is layered on top. */
+const DECISION_COLUMNS = `id, decision_type, subject, decision, rationale,
+              alternatives_rejected, context_tags, confidence,
+              status, superseded_by, created_at, updated_at`;
+
+/**
+ * Load active decisions (unranked); ranking/retrieval is layered on top. The 500 most recently
+ * updated: the window for what is shown as related. A conflict is never looked for only here
+ * (rejectingDecisions).
+ */
 function loadActiveDecisions(
   rawDb: ReturnType<FourDADatabase["getRawDb"]>,
 ): DecisionRow[] {
   return rawDb
     .prepare(
-      `SELECT id, decision_type, subject, decision, rationale,
-              alternatives_rejected, context_tags, confidence,
-              status, superseded_by, created_at, updated_at
+      `SELECT ${DECISION_COLUMNS}
        FROM developer_decisions
        WHERE status = 'active'
        ORDER BY updated_at DESC
@@ -141,20 +147,53 @@ function loadActiveDecisions(
     .all() as DecisionRow[];
 }
 
-/** The active decisions, or what could not be read and why. */
-type ActiveDecisions = { rows: DecisionRow[]; unread: null } | { rows: null; unread: string };
+/** Active decisions read per page by the scan of every rejected alternative. */
+const REJECTION_SCAN_PAGE = 1000;
+/** Decisions read whole per statement once the scan found them. */
+const ROWS_BY_ID = 500;
 
 /**
- * The active decisions. A read that fails (the desktop app's database without developer_decisions,
+ * Every active decision with a rejected alternative `rejects` accepts, whatever its age or rank,
+ * most recently updated first. A conflict came only from the 50 best-ranked of the 500 most recently
+ * updated active decisions: a decision that rejected Go stopped conflicting once 500 newer decisions
+ * were recorded (f14-win500.mjs), and one that rejected Redis once 50 decisions that use Redis
+ * outranked it ("No conflicts found. Proceed with Redis.", r-mem-win50.mjs; audit 2026-12-20,
+ * F-MEM-4/5). Every active decision's alternatives are read, a page at a time; only the matches are
+ * read whole.
+ */
+function rejectingDecisions(rawDb: ReturnType<FourDADatabase["getRawDb"]>, rejects: (alternative: string) => boolean): DecisionRow[] {
+  const page = rawDb.prepare(`SELECT id, alternatives_rejected FROM developer_decisions WHERE status = 'active' AND id > ? ORDER BY id LIMIT ${REJECTION_SCAN_PAGE}`);
+  const ids: number[] = [];
+  for (let after = Number.MIN_SAFE_INTEGER; ; ) {
+    const rows = page.all(after) as Array<{ id: number; alternatives_rejected: string | null }>;
+    for (const row of rows) if (parseAlts(row).some((alt) => typeof alt === "string" && rejects(alt))) ids.push(row.id);
+    if (rows.length < REJECTION_SCAN_PAGE) break;
+    after = rows[rows.length - 1].id;
+  }
+  const out: DecisionRow[] = [];
+  for (let i = 0; i < ids.length; i += ROWS_BY_ID) {
+    const chunk = ids.slice(i, i + ROWS_BY_ID);
+    pushAll(out, rawDb.prepare(`SELECT ${DECISION_COLUMNS} FROM developer_decisions WHERE id IN (${chunk.map(() => "?").join(", ")})`).all(...chunk) as DecisionRow[]);
+  }
+  return out.sort((a, b) => (a.updated_at === b.updated_at ? b.id - a.id : a.updated_at < b.updated_at ? 1 : -1));
+}
+
+/** The active decisions (the window shown as related, and every one that rejects what is asked), or what could not be read and why. */
+type ActiveDecisions = { rows: DecisionRow[]; rejecting: DecisionRow[]; unread: null } | { rows: null; rejecting: null; unread: string };
+
+/**
+ * The active decisions, and every active decision that rejects what `rejects` accepts
+ * (rejectingDecisions). A read that fails (the desktop app's database without developer_decisions,
  * or without a column this check reads) is said, never taken as "no decisions": the check answered
  * "Proceed" over it, and what_should_i_know safe_to_delegate (audit 2026-12-20, F-MEM-3).
  */
-function readActiveDecisions(db: FourDADatabase): ActiveDecisions {
+function readActiveDecisions(db: FourDADatabase, rejects: (alternative: string) => boolean): ActiveDecisions {
   try {
-    return { rows: loadActiveDecisions(db.getRawDb()), unread: null };
+    const rawDb = db.getRawDb();
+    return { rows: loadActiveDecisions(rawDb), rejecting: rejectingDecisions(rawDb, rejects), unread: null };
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
-    return { rows: null, unread: `${db.isReadOnly ? "the desktop app's" : "this server's"} recorded decisions (developer_decisions) could not be read (${detail})` };
+    return { rows: null, rejecting: null, unread: `${db.isReadOnly ? "the desktop app's" : "this server's"} recorded decisions (developer_decisions) could not be read (${detail})` };
   }
 }
 
@@ -186,7 +225,7 @@ function decisionsNotChecked(db: FourDADatabase, technology: string, unread: str
   };
 }
 
-function parseAlts(row: DecisionRow): string[] {
+function parseAlts(row: { alternatives_rejected: string | null }): string[] {
   try {
     return JSON.parse(row.alternatives_rejected || "[]") as string[];
   } catch {
@@ -264,13 +303,14 @@ export function taskNamedAlternatives(
   task: string,
   dismissed: (name: string) => boolean = () => false,
 ): Array<{ technology: string; decision_id: number; reason: string }> & { unread?: string } {
-  const read = readActiveDecisions(db);
+  const text = taskText(task);
+  const named = (alt: string) => !dismissed(alt) && taskNamesTechnology(text, alt, termAliases);
+  // Every active decision whatever its age, not the 500 most recently updated (F-MEM-4).
+  const read = readActiveDecisions(db, named);
   // Decisions that could not be read: nothing found, and the caller is told why (F-MEM-3).
   if (read.rows === null) return Object.assign([], { unread: read.unread });
-  const rows = read.rows;
-  const text = taskText(task);
   const out: Array<{ technology: string; decision_id: number; reason: string }> = [];
-  for (const row of rows) {
+  for (const row of read.rejecting) {
     for (const alt of parseAlts(row)) {
       if (typeof alt !== "string" || dismissed(alt) || !taskNamesTechnology(text, alt, termAliases)) continue;
       if (out.some((c) => c.decision_id === row.id && c.technology.toLowerCase() === alt.toLowerCase())) continue;
@@ -465,9 +505,17 @@ export function executeCheckDecisionAlignment(
 ): AlignmentResult | Promise<AlignmentResult> {
   const rawDb = db.getRawDb();
 
-  const read = readActiveDecisions(db);
-  if (read.rows === null) return decisionsNotChecked(db, params.technology, read.unread);
+  const { technology, pattern } = params;
+  const read = readActiveDecisions(db, (alt) => rejectsAsked(alt, technology) || (pattern ? rejectsAsked(alt, pattern) : false));
+  if (read.rows === null) return decisionsNotChecked(db, technology, read.unread);
   const candidates = read.rows;
+  // A decision that rejects what is asked is classified whatever its age or rank; the ranked window
+  // decides only what else is shown as related (F-MEM-4/5).
+  const withRejecting = (rows: DecisionRow[]): DecisionRow[] => {
+    const seen = new Set(rows.map((row) => row.id));
+    const more = read.rejecting.filter((row) => !seen.has(row.id));
+    return more.length > 0 ? [...rows, ...more] : rows;
+  };
 
   const query = [params.technology, params.pattern].filter(Boolean).join(" ");
   // lexicalOnly: what_should_i_know's decision-conflict check, which sends no task text for embedding (C1).
@@ -483,14 +531,14 @@ export function executeCheckDecisionAlignment(
 
   // No provider -> synchronous lexical retrieval (classic behaviour).
   if (!config) {
-    const rows = withParts(rankDecisionsLexical(candidates, query, 50));
+    const rows = withRejecting(withParts(rankDecisionsLexical(candidates, query, 50)));
     return withRings(assembleAlignment(params, rows, new Map(), "ranked_lexical"), rawDb, params);
   }
 
   // Provider configured -> hybrid retrieval (returns a Promise; dispatch awaits).
   return hybridDecisionRecall(db, query, candidates, 50, config).then(
     ({ ranked, semanticById, recall_mode, semantic_note }) => ({
-      ...withRings(assembleAlignment(params, withParts(ranked), semanticById, recall_mode), rawDb, params),
+      ...withRings(assembleAlignment(params, withRejecting(withParts(ranked)), semanticById, recall_mode), rawDb, params),
       ...(semantic_note ? { semantic_note } : {}),
     }),
   );
