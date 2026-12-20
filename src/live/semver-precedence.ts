@@ -34,7 +34,9 @@ const TWO_PART = /^(\d+)\.(\d+)$/;
 /** Parse a version for precedence comparison, or null when it is not readable semver. */
 /** Parsed versions, kept bounded (see version-compare.ts parsePep440); results are frozen. */
 const MEMO = new Map<string, Readonly<SemverPrecedence> | null>();
-const MEMO_MAX = 20_000;
+// 60,000: review 10's flood (23,001 releases beside thousands of advisory versions) passed 20,000, and a
+// cache emptied when full and smaller than what one ruling reads misses on every read (R10-5).
+const MEMO_MAX = 60_000;
 
 export function parseSemverPrecedence(version: string): SemverPrecedence | null {
   const hit = MEMO.get(version);
