@@ -136,6 +136,15 @@ describe("npm's global and builtin configuration (B3, B4)", () => {
     fs.writeFileSync(path.join(appdata, "npm", "etc", "npmrc"), `registry=${PRIVATE}\n`);
     expect(wide("npm", { ...l, env: { ...l.env, npm_config_globalconfig: path.join(l.home, ".config", "pnpm", "rc") } })).toContain(path.join(appdata, "npm", "etc", "npmrc"));
   });
+  it("with npm_config_globalconfig set, npm's default global prefixes are still read (a node with no builtin npmrc to name them)", () => {
+    const base = path.join(scratch, `bare-node${n++}`);
+    const win = process.platform === "win32";
+    const execPath = win ? path.join(base, "node.exe") : path.join(base, "bin", "node");
+    const appdata = path.join(base, "appdata");
+    const files = npmGlobalConfigFiles({ APPDATA: appdata, npm_config_globalconfig: path.join(base, "pnpm-rc") }, process.platform, execPath);
+    expect(files).toContain(path.join(base, "pnpm-rc"));
+    expect(files).toContain(win ? path.join(appdata, "npm", "etc", "npmrc") : path.join(base, "etc", "npmrc"));
+  });
   it("the file npm_config_globalconfig names is read too, and so is npm_config_npm_globalconfig's", () => {
     for (const key of ["npm_config_globalconfig", "npm_config_npm_globalconfig", "NPM_CONFIG_NPM_GLOBALCONFIG"]) {
       const l = layout({}, { home: { "corp/npmrc": `registry=${PRIVATE}\n` } });
@@ -187,6 +196,10 @@ describe("Yarn's variables in every spelling Yarn 4 reads, and YARN_RC_FILENAME 
       expect(wide("npm", layout({}, { env: { [key]: "https://registry.yarnpkg.com" } }))).toBeNull();
     });
   }
+  it("YARN_REGISTRY and BUN_CONFIG_REGISTRY are read by the precise readers (\"installs\"), not left to the environment net (\"may install\")", () => {
+    expect(wide("npm", layout({}, { env: { YARN_REGISTRY: PRIVATE } }))).toMatch(/^npm installs it from npm\.zqcorp\.dev \(YARN_REGISTRY, read from this server's environment\)/);
+    expect(wide("npm", layout({}, { env: { bun_config_registry: PRIVATE } }))).toMatch(/^npm installs it from npm\.zqcorp\.dev \(bun_config_registry, read from this server's environment\)/);
+  });
   it("yarnSettingName camel-cases as Yarn does", () => {
     expect(yarnSettingName("YARN_NPM-REGISTRY-SERVER")).toBe("npmRegistryServer");
     expect(yarnSettingName("YARN_NPM__SCOPES")).toBe("npmScopes");
