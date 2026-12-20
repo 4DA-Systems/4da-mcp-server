@@ -139,7 +139,8 @@ interface NpmPackageFacts {
 }
 
 function packageFacts(meta: NpmAbbreviatedMeta): NpmPackageFacts {
-  const deprecations: Record<string, string> = {};
+  // No prototype: a version is only ever its own key (an installed version read from a lockfile looks this up: review 9).
+  const deprecations: Record<string, string> = Object.create(null) as Record<string, string>;
   for (const [version, entry] of Object.entries(meta.versions || {})) {
     // One line, invisible characters removed: dependency_health and upgrade_planner print it (blind audit round 3, CR/LF nit).
     if (entry?.deprecated) deprecations[version] = sanitizeThirdParty(entry.deprecated) || "deprecated";

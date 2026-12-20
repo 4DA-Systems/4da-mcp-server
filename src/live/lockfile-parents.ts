@@ -758,7 +758,9 @@ function* bunIndex(lock: BunLock): IndexBuild {
     if (names.size === 0) continue;
     const segs = segments(key);
     for (const dep of names) {
-      const range = deps?.[dep] ?? opt?.[dep] ?? peer?.[dep];
+      // Own keys of each: a `constructor` listed only under optional or peer was read from `dependencies`' prototype (review 9).
+      const own = (o: unknown) => (isRecord(o) && Object.hasOwn(o, dep) ? o[dep] : undefined);
+      const range = own(deps) ?? own(opt) ?? own(peer);
       if (typeof range !== "string") continue;
       const at = resolve(segs, dep);
       const installed = at ? entryOf(at)?.version : undefined;

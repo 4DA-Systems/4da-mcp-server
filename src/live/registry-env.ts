@@ -66,7 +66,7 @@ function npmFamily(raw: string, env: NodeJS.ProcessEnv, optional: boolean): Read
     // The group count differs between the two patterns: only the optional one has a modifier.
     const modifier = optional ? m[3] : undefined;
     if (esc.length % 2) return orig.slice((esc.length + 1) / 2);
-    const got = env[name];
+    const got = envValue(env, name);
     if (got === undefined && modifier !== "?") unset.push(name);
     if (got !== undefined) used.push(name);
     return `${esc.slice(esc.length / 2)}${got ?? ""}`;
@@ -106,10 +106,10 @@ export const pnpmReading: RegistryReader = (raw, env) => {
     const fallback = pnpmFallback(name);
     let got: string | undefined;
     if (!fallback) {
-      got = env[name];
+      got = envValue(env, name);
       if (got !== undefined) used.push(name);
     } else {
-      const set = env[fallback[1]];
+      const set = envValue(env, fallback[1]);
       const takesDefault = set === undefined || (!set && fallback[2]);
       got = takesDefault ? fallback[3] : set;
       if (!takesDefault) used.push(fallback[1]);
@@ -129,7 +129,7 @@ export const bunUrlReading: RegistryReader = (raw, env) => {
   while (from < to && raw[from] === "/") from++;
   while (to > from && raw[to - 1] === "/") to--;
   const name = raw.slice(from, to);
-  const got = env[name];
+  const got = envValue(env, name);
   if (got !== undefined && got.length > 1) return { value: got, unset: [], used: [name] };
   return { value: null, unset: VARIABLE_NAME.test(name) ? [name] : [] };
 };
@@ -163,7 +163,7 @@ export const yarnReading: RegistryReader = (input, env) => {
     current = index + match.length;
     if (escaped) output += escaped;
     else if (variable) {
-      const value = env[variable];
+      const value = envValue(env, variable);
       depth++;
       if ((operator === "" && value !== undefined) || (operator === ":-" && value !== undefined && value !== "") || (operator === "-" && value !== undefined)) {
         output += value;
@@ -214,7 +214,7 @@ export const yarnLegacyReading: RegistryReader = (raw, env) => {
       continue;
     }
     out += raw.slice(i, d);
-    const set = env[name];
+    const set = envValue(env, name);
     if (set || (set !== undefined && !colon)) {
       used.push(name);
       out += set ?? "";
@@ -234,6 +234,16 @@ export const NPMRC_READERS: readonly RegistryReader[] = [npm10Reading, npm11Read
 export const YARNRC_READERS: readonly RegistryReader[] = [yarnReading, yarnLegacyReading];
 /** Who reads a bunfig.toml. */
 export const BUNFIG_READERS: readonly RegistryReader[] = [bunUrlReading];
+
+/**
+ * A variable of `env` that a setting names, when it is set: a string, never a member every object has (`${constructor}`
+ * read Object's constructor as a value set here: review 9). Read through `env[name]`, so the rules' environment
+ * records the name as consulted (PrivatePackageRules: a change to it reads the rules again).
+ */
+function envValue(env: NodeJS.ProcessEnv, name: string): string | undefined {
+  const value: unknown = env[name];
+  return typeof value === "string" ? value : undefined;
+}
 
 /** An http(s) URL with a host, quotes around it dropped, or null. */
 export function registryUrl(text: string): URL | null {

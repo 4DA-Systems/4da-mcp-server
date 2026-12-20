@@ -83,7 +83,9 @@ function members(lockfile: string, name: string): Member[] {
         return null;
       }
     })();
-    const lockedSpec = entry.dependencies?.[name] ?? entry.devDependencies?.[name] ?? entry.optionalDependencies?.[name] ?? null;
+    // Own keys only: a package named `constructor` read Object's constructor as a locked spec (review 9).
+    const own = (section: Record<string, string> | undefined) => (section && Object.hasOwn(section, name) ? section[name] : undefined);
+    const lockedSpec = own(entry.dependencies) ?? own(entry.devDependencies) ?? own(entry.optionalDependencies) ?? null;
     const spec = json === null ? null : npmDeclared(json, name);
     if (spec === null && lockedSpec === null) continue;
     const held = pkgs[`${key}/node_modules/${name}`]?.version ?? pkgs[`node_modules/${name}`]?.version ?? null;

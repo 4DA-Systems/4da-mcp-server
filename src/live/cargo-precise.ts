@@ -167,6 +167,10 @@ export function cargoLine(version: string): string {
 }
 
 const admits = (req: string, version: string) => cargoReqAdmits(req, version) === true;
+/** `table[key]` when the key is the table's own: a crate named `constructor` is not Object's constructor (review 9). */
+function ownEntry<T>(table: Record<string, T> | undefined, key: string): T | undefined {
+  return table !== undefined && Object.hasOwn(table, key) ? table[key] : undefined;
+}
 const keyOf = (name: string, version: string) => `${name}@${version}`;
 const splitKey = (key: string): [string, string] => {
   const at = key.lastIndexOf("@");
@@ -385,7 +389,7 @@ class Check {
 
   private async requirementsOf(crate: string, version: string): Promise<Record<string, Array<{ req: string; optional: boolean }>>> {
     const r = await this.record(crate);
-    const reqs = r?.reqs[version];
+    const reqs = ownEntry(r?.reqs, version);
     if (!r || !reqs) throw new Unknown(r ? `the crates.io index lists no requirements for ${crate} ${version}` : `the crates.io index could not be read for ${crate}`);
     return reqs;
   }
@@ -397,13 +401,13 @@ class Check {
   private async enabledOptional(crate: string, version: string): Promise<Set<string>> {
     const r = await this.record(crate);
     // What the default features turn on, and what they name weakly, which the lockfile resolution brings in.
-    const out = new Set([...(r?.defaultDeps?.[version] ?? []), ...(r?.weakDeps?.[version] ?? [])]);
+    const out = new Set([...(ownEntry(r?.defaultDeps, version) ?? []), ...(ownEntry(r?.weakDeps, version) ?? [])]);
     const used = new Set<string>();
     for (const v of this.graph.locked.get(crate) ?? []) for (const d of this.graph.deps.get(keyOf(crate, v)) ?? []) used.add(splitKey(d)[0]);
     for (const d of used) out.add(d);
     // A dependency the release renames is on when the locked copy used a crate of that name: the
     // feature is the name (time 0.3.7 used serde; 0.3.47's `serde` is the serde_core package).
-    for (const [dep, local] of Object.entries(r?.renames?.[version] ?? {})) if (used.has(local)) out.add(dep);
+    for (const [dep, local] of Object.entries(ownEntry(r?.renames, version) ?? {})) if (used.has(local)) out.add(dep);
     return out;
   }
 
@@ -439,7 +443,8 @@ class Check {
       }
     } else if (CRATES_IO_SOURCE.test(src)) {
       const r = await this.record(name);
-      const entries = r?.reqs[version]?.[dep];
+      // Own keys only: a crate named `constructor` read Object's constructor and `.map` threw (review 9).
+      const entries = ownEntry(ownEntry(r?.reqs, version), dep);
       reqs = entries && entries.length > 0 ? entries.map((e) => e.req) : null;
     }
     if (!reqs || reqs.length === 0) {
@@ -778,7 +783,7 @@ class Check {
         .slice(0, MAX_PRE_TRIES * 2);
       let moved = false;
       for (const v of candidates) {
-        const pins = (hrec.reqs[v]?.[entry.dep] ?? []).map((e) => e.req);
+        const pins = (ownEntry(ownEntry(hrec.reqs, v), entry.dep) ?? []).map((e) => e.req);
         if (pins.length === 0) continue;
         const lands = depRecord.versions
           .filter((x) => !isPrereleaseVersion(x, "crates.io") && pins.every((q) => admits(q, x)) && others.every((o) => o.reqs.every((q) => admits(q, x))))

@@ -170,7 +170,8 @@ function readInstalledNames(root: string, dist: string): PythonImportNames | nul
 export function pythonImportNames(root: string | null, dist: string): PythonImportNames {
   const installed = root ? readInstalledNames(root, dist) : null;
   if (installed) return installed;
-  const known = KNOWN_IMPORT_NAMES[normalizePypiName(dist)];
+  // Own keys only: a distribution named `constructor` read Object's constructor as its import names (review 9).
+  const known = Object.hasOwn(KNOWN_IMPORT_NAMES, normalizePypiName(dist)) ? KNOWN_IMPORT_NAMES[normalizePypiName(dist)] : undefined;
   if (known) return { names: known, source: "known-mapping" };
   return { names: [normalizePypiName(dist).replace(/-/g, "_")], source: "assumed" };
 }

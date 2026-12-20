@@ -243,7 +243,9 @@ export function declaredInstalled(lockfile: string, projectDir: string, name: st
     let spec: unknown;
     try {
       const pkg = JSON.parse(fs.readFileSync(path.join(projectDir, "package.json"), "utf-8")) as Record<string, Record<string, unknown> | undefined>;
-      spec = pkg.dependencies?.[name] ?? pkg.devDependencies?.[name] ?? pkg.optionalDependencies?.[name];
+      // Own keys only: a package named `constructor` read Object's constructor from the first section (review 9).
+      const own = (section: Record<string, unknown> | undefined) => (section && Object.hasOwn(section, name) ? section[name] : undefined);
+      spec = own(pkg.dependencies) ?? own(pkg.devDependencies) ?? own(pkg.optionalDependencies);
     } catch {
       return null;
     }

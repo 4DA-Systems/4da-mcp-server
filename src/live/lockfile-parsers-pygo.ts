@@ -253,7 +253,7 @@ export function resolvePython(cwd: string, scanRoot: string = cwd): VersionSourc
           const declared: string[] = [];
           const missingCategories: string[] = [];
           for (const [category, names] of pipfileCategories(readTextFile(pipfile))) {
-            if (category === "default" || category === "develop" || category in sections) pushAll(declared, names);
+            if (category === "default" || category === "develop" || Object.hasOwn(sections, category)) pushAll(declared, names);
             else if (names.length > 0) missingCategories.push(category);
           }
           ahead = [...new Set(declared.filter((n) => !held.has(n)))].sort();

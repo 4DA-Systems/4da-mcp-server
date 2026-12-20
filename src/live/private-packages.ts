@@ -452,6 +452,15 @@ interface YamlMap {
   [key: string]: YamlValue;
 }
 
+/**
+ * A YAML map with no prototype: a key is stored as a key whatever it is. On a plain object a `__proto__` key holding
+ * a map replaced the map's prototype instead, and every reader that lists the keys missed it: an `npmScopes` entry
+ * `__proto__` mapped to a private registry was not read as private (review 9, F1).
+ */
+function newYamlMap(): YamlMap {
+  return Object.create(null) as YamlMap;
+}
+
 const unquote = (s: string) => {
   const t = s.trim();
   return (t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'")) ? t.slice(1, -1) : t;
@@ -513,7 +522,7 @@ function parseFlow(text: string, start = 0): { value: YamlValue; end: number; de
     }
     if (text[i] === "{") {
       i++;
-      const map: YamlMap = {};
+      const map = newYamlMap();
       for (;;) {
         ws();
         if (text[i] === "}") {
@@ -613,7 +622,7 @@ export function parseYamlSubset(content: string): YamlMap {
  * a size, line or nesting bound is `unread` (config-limits.ts), and the caller fails closed.
  */
 export function parseYamlLines(content: string): { map: YamlMap; skipped: number[]; unread: string | null } {
-  const root: YamlMap = {};
+  const root = newYamlMap();
   const skipped: number[] = [];
   const bound = configTextBound(content);
   if (bound) return { map: root, skipped, unread: bound };
@@ -688,7 +697,7 @@ export function parseYamlLines(content: string): { map: YamlMap; skipped: number
         n = end - 1;
         continue;
       }
-      const child: YamlMap = {};
+      const child = newYamlMap();
       parent[key] = child;
       stack.push({ indent, map: child });
       if (stack.length > MAX_CONFIG_NESTING + 1) return { map: root, skipped, unread: BOUND_WORDS.nesting };
@@ -922,7 +931,7 @@ function yamlBlock(lines: readonly string[], from: number, to: number, depth = 0
   if (i >= to) return "";
   const indent = indentOf(lines[i]);
   const sequence = isItem(lines[i]);
-  const map: YamlMap = {};
+  const map = newYamlMap();
   const list: YamlValue[] = [];
   while (i < to) {
     const line = lines[i];

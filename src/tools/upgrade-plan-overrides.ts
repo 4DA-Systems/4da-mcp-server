@@ -42,7 +42,8 @@ function entryAt(dir: string, keys: string[]): "absent" | "object" | "value" | "
   }
   for (const k of keys) {
     if (node === null || typeof node !== "object" || Array.isArray(node)) return "value";
-    if (!(k in (node as Record<string, unknown>))) return "absent";
+    // Own keys only: an override path through a package named `constructor` is no member every object has (review 9).
+    if (!Object.hasOwn(node, k)) return "absent";
     node = (node as Record<string, unknown>)[k];
   }
   return node !== null && typeof node === "object" && !Array.isArray(node) ? "object" : "value";
@@ -53,7 +54,8 @@ function declaresOtherwise(dir: string, name: string, target: string): boolean {
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf-8")) as Record<string, Record<string, unknown> | undefined>;
     return ["dependencies", "devDependencies", "optionalDependencies"].some((s) => {
-      const spec = pkg?.[s]?.[name];
+      const section = pkg?.[s];
+      const spec = section && Object.hasOwn(section, name) ? section[name] : undefined;
       return spec !== undefined && spec !== target;
     });
   } catch {

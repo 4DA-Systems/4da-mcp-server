@@ -172,7 +172,7 @@ export function scanCurrentProject(cwd: string): ProjectScanResult {
         pushAll(result.dependencies, depNames);
 
         for (const dep of depNames) {
-          if (dep in NPM_FRAMEWORK_MAP) {
+          if (Object.hasOwn(NPM_FRAMEWORK_MAP, dep)) {
             fwSet.add(NPM_FRAMEWORK_MAP[dep]);
           }
         }
@@ -184,7 +184,7 @@ export function scanCurrentProject(cwd: string): ProjectScanResult {
         pushAll(result.devDependencies, devDepNames);
 
         for (const dep of devDepNames) {
-          if (dep in NPM_DEVTOOL_MAP) {
+          if (Object.hasOwn(NPM_DEVTOOL_MAP, dep)) {
             const tool = NPM_DEVTOOL_MAP[dep];
             if (tool === "typescript") {
               langSet.add("typescript");
@@ -193,7 +193,7 @@ export function scanCurrentProject(cwd: string): ProjectScanResult {
             }
           }
           // Also check frameworks in devDependencies (common for meta-frameworks)
-          if (dep in NPM_FRAMEWORK_MAP) {
+          if (Object.hasOwn(NPM_FRAMEWORK_MAP, dep)) {
             fwSet.add(NPM_FRAMEWORK_MAP[dep]);
           }
         }
@@ -245,7 +245,7 @@ export function scanCurrentProject(cwd: string): ProjectScanResult {
       const workspace = cargoWorkspaceDeps(cwd, content);
       for (const dep of workspace.deps) {
         if (!rustDeps.includes(dep)) rustDeps.push(dep);
-        if (dep in RUST_FRAMEWORK_MAP) fwSet.add(RUST_FRAMEWORK_MAP[dep]);
+        if (Object.hasOwn(RUST_FRAMEWORK_MAP, dep)) fwSet.add(RUST_FRAMEWORK_MAP[dep]);
       }
       for (const dep of workspace.devDeps) {
         if (!rustDeps.includes(dep) && !rustDevDeps.includes(dep)) rustDevDeps.push(dep);
@@ -476,8 +476,9 @@ function parseCargoDependencies(
   const add = (name: string, dev: boolean, target: string | null) => {
     const list = dev ? devDeps : deps;
     if (!list.includes(name)) list.push(name);
-    if (target) depTargets[name] = target;
-    if (name in frameworkMap) frameworkSet.add(frameworkMap[name]);
+    // Defined, not assigned: a dependency named `__proto__` is a key like any other (review 9, F1).
+    if (target) Object.defineProperty(depTargets, name, { value: target, enumerable: true, writable: true, configurable: true });
+    if (Object.hasOwn(frameworkMap, name)) frameworkSet.add(frameworkMap[name]);
   };
   for (const raw of content.split(/\r?\n/)) {
     const line = raw.trim();
@@ -512,7 +513,7 @@ function detectPythonFramework(name: string, fwSet: Set<string>): void {
     pandas: "pandas",
     streamlit: "streamlit",
   };
-  if (name in pythonFrameworks) {
+  if (Object.hasOwn(pythonFrameworks, name)) {
     fwSet.add(pythonFrameworks[name]);
   }
 }
