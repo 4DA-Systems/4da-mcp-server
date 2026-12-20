@@ -24,6 +24,7 @@ import { detectNewPackages } from "../tools/briefing-new-packages.js";
 import { readTaskVersions } from "../tools/briefing-requested-versions.js";
 import { executeWhatShouldIKnow, type BriefingLiveIntel } from "../tools/what-should-i-know.js";
 import { waitingWords, nearMissHint } from "./helpers/a1127-task-packages.js";
+import { DECISIONS_TABLE_SQL } from "./helpers/briefing-stub.js";
 
 const dep = (name: string, version: string, ecosystem: ResolvedDependency["ecosystem"] = "npm"): ResolvedDependency => ({
   name,
@@ -227,6 +228,8 @@ const advisory = (id: string, name: string, severity: string, affected: { versio
 
 function createDb(): FourDADatabase {
   const raw = new Database(":memory:");
+  // A database whose decisions can be read, with none recorded (helpers/briefing-stub.ts).
+  raw.exec(DECISIONS_TABLE_SQL);
   const instance = Object.create(FourDADatabase.prototype) as FourDADatabase;
   (instance as any).db = raw;
   return instance;
