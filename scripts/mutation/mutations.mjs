@@ -4019,4 +4019,15 @@ export const mutations = [
     replace: "  const isVenv = (dir: string) => fs.existsSync(path.join(dir, \"pyvenv.cfg\")) || (VENV_NAMES.includes(path.basename(dir)) && fs.existsSync(path.join(dir, \"conda-meta\")));",
     intent: "conda-meta is looked for under the conventional names only again: `conda create -p env-dev` is not read",
     tests: ["src/__tests__/a1221-review9-small.test.ts", "src/__tests__/a1221-file-sets.test.ts"] },
+  // 2026-12-21: the standalone store is given the project's stack after a retry too (found while fixing review 9, F1).
+  { id: "RW01", area: "review9-walk-recovery", file: "src/main.ts",
+    find: "      // A project walked again by this call's retry (it was FAILED): its stack reaches the standalone store now.\n      storeProjectStack();\n",
+    replace: "",
+    intent: "a server whose first walk threw never gives the standalone store the project's stack: get_context stays empty after the recovery",
+    tests: ["src/__tests__/a1221-review9-walk-recovery.test.ts"] },
+  { id: "RW02", area: "review9-walk-recovery", file: "src/main.ts",
+    find: "  if (!db?.isStandalone || !walkedTree || walkedTree === storedTree || walkedTree.entries.length === 0) return;",
+    replace: "  if (!db?.isStandalone || !walkedTree || walkedTree === storedTree) return;",
+    intent: "a server started in a directory that is not scanned (no entries) reads the stack of a scan that does not exist, and the call fails",
+    tests: ["src/__tests__/a1119-rfix-net-home-server.test.ts"] },
 ];
