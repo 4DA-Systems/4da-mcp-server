@@ -205,6 +205,14 @@ export function resolveTarget(
     return { ...base, to: version, ...(version !== target.version ? { requested: r.raw } : {}) };
   }
   if (target.kind === "latest") {
+    // npm: `latest` is a dist-tag, and the release it names is what `npm install <name>`,
+    // `<name>@latest` and a package.json "latest" install, with npm, Yarn and pnpm alike: not the
+    // highest release. It was read as the highest: with the tag on a release half a day old below a
+    // settled higher one, `latest` answered proceed for the higher one while every install took the
+    // young one (review 6, R6-4, 2026-12-20; `*` already read the tag, npmPick). Whoever holds a
+    // publish token moves the tag at will, to a lower version number too, and can deprecate what
+    // it points at, so a deprecated tagged release is still the one judged.
+    if (r.ecosystem === "npm" && index.latest && index.releases[index.latest]) return { ...base, to: index.latest, requested: "latest" };
     const newest = newestOf(r.ecosystem, Object.values(index.releases).filter((x) => !x.withdrawn).map((x) => x.version));
     return newest ? { ...base, to: newest, requested: "latest" } : base;
   }
