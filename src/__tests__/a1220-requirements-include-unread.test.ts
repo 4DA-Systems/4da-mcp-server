@@ -39,7 +39,7 @@ import { LiveIntelligence } from "../live/index.js";
 import { clearLiveIntelligence, setLiveIntelligence } from "../live-singleton.js";
 import { dispatchTool } from "../tool-dispatch.js";
 import { scanProjectTree, treeResolutionGroups } from "../project-tree.js";
-import { confinedInclude, expandPipVariables, requirementIncludes, requirementIndexOptions, resolvePython } from "../live/lockfile-parsers-pygo.js";
+import { confinedInclude, expandPipVariables, INCLUDE_CLOCK, requirementIncludes, requirementIndexOptions, resolvePython } from "../live/lockfile-parsers-pygo.js";
 
 vi.mock("../live/cargo-platform.js", async (importOriginal) => ({ ...(await importOriginal<typeof import("../live/cargo-platform.js")>()), activeCratesForHost: () => null }));
 
@@ -73,6 +73,8 @@ afterAll(() => {
   }
 });
 beforeEach(() => {
+  // Time held still (far from the real clock): no case here may meet the includes' time bound, whatever the load (review 11).
+  vi.spyOn(INCLUDE_CLOCK, "now").mockReturnValue(1e12);
   scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1220-reqinc-")));
   home = path.join(scratch, "home");
   project = path.join(scratch, "project");
@@ -122,6 +124,7 @@ beforeEach(() => {
   );
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   clearLiveIntelligence();
   for (const [key, value] of savedEnv) {

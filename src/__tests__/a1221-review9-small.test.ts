@@ -17,12 +17,12 @@
  * Before the fix: the 17-deep chain withheld its names as "more than 16 includes deep", both remedies were the mirror
  * hint, and env-dev's pip.conf was not read. Nothing here makes a request. Made-up names carry `zq`.
  */
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { LiveIntelligence } from "../live/index.js";
-import { MAX_INCLUDE_FILES, requirementIndexOptions } from "../live/lockfile-parsers-pygo.js";
+import { INCLUDE_CLOCK, INCLUDE_READ_MS, MAX_INCLUDE_FILES, requirementIndexOptions } from "../live/lockfile-parsers-pygo.js";
 import { PrivatePackageRules, PUBLIC_MIRRORS_HINT } from "../live/private-packages.js";
 import { resetPrivateGuard } from "../live/private-guard.js";
 import { scanProjectTree, treeResolutionGroups } from "../project-tree.js";
@@ -101,6 +101,15 @@ function chain(count: number, last: string): Record<string, string> {
 }
 
 describe("review 9, F5: a requirements -r chain is followed to any depth, within a count of files and a time", () => {
+  // Time held still, far from the real clock: these cases are about depth and the count of files, and 513 freshly
+  // written files read in more than 2 s on a loaded machine met the time bound instead (review 11).
+  beforeEach(() => {
+    vi.spyOn(INCLUDE_CLOCK, "now").mockReturnValue(1e12);
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it("17 deep (past the old bound of 16): a public chain is checked, not withheld", () => {
     const { live } = readProject(chain(17, "requests==2.32.3\n"));
     expect(live.lookupPrivateReason("PyPI", "zqpy-core")).toBeNull();
@@ -125,6 +134,25 @@ describe("review 9, F5: a requirements -r chain is followed to any depth, within
     expect(options.unread).toHaveLength(1);
     expect(options.unread[0].why).toBe(`is past the ${MAX_INCLUDE_FILES} files this server reads for one requirements file's includes`);
     expect(options.unread[0].include).toBe(`-r r${MAX_INCLUDE_FILES}.txt`);
+  });
+
+  it(`past ${INCLUDE_READ_MS / 1000} s on the includes' clock after 5 files: the include is not read, the bound named, and the file's packages withheld`, () => {
+    // The start, then five includes, on time; the sixth include finds the clock past the budget.
+    let reads = 0;
+    vi.spyOn(INCLUDE_CLOCK, "now").mockImplementation(() => (reads++ <= 5 ? 1e12 : 1e12 + INCLUDE_READ_MS + 1));
+    const root = path.join(scratch, `slow${n++}`);
+    write(root, chain(20, PRIVATE_INDEX));
+    const options = requirementIndexOptions(path.join(root, "requirements.txt"), root);
+    expect(options.index).toBeNull();
+    expect(options.unread).toEqual([expect.objectContaining({ include: "-r r6.txt", why: `was not reached: reading the includes took longer than ${INCLUDE_READ_MS / 1000} s` })]);
+    // The same through the project: every name of the file is withheld, the bound named.
+    reads = 0;
+    const { live } = readProject(chain(20, PRIVATE_INDEX));
+    const why = live.lookupPrivateReason("PyPI", "zqpy-core") ?? "";
+    expect(why).toContain(`was not reached: reading the includes took longer than ${INCLUDE_READ_MS / 1000} s`);
+    expect(live.lookupPrivateReason("PyPI", "zqpy-new")).toBe(why);
+    expect(live.getAuditDeps().map((d) => d.name)).not.toContain("zqpy-core");
+    live.dispose();
   });
 
   it("a loop is read once: no bound is reached, nothing is called not read", () => {

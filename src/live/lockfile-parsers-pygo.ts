@@ -1150,6 +1150,12 @@ export interface UnreadInclude {
  */
 export const MAX_INCLUDE_FILES = 512;
 export const INCLUDE_READ_MS = 2_000;
+/**
+ * The clock INCLUDE_READ_MS is measured on, read through this object only (as CONFIG_READERS is): a test holds it still,
+ * so a count bound is the only one in play, or moves it past the budget after a given number of files. A count test read
+ * 513 freshly written files in more than 2 s on a loaded machine and met the time bound instead (review 11).
+ */
+export const INCLUDE_CLOCK = { now: (): number => performance.now() };
 
 /**
  * The index options of a requirements file and of every file it includes, `-r` and `-c` (pip reads
@@ -1165,7 +1171,7 @@ export const INCLUDE_READ_MS = 2_000;
  * is added to `inputs`: what is private changes when one of them does (resolveGroupSteps watches them).
  */
 export function requirementIndexOptions(file: string, root: string, inputs: Set<string> = new Set()): IndexOptions {
-  return includedIndexOptions(file, safeRead(file), root, new Set([fileIdentity(file)]), { files: 1, until: performance.now() + INCLUDE_READ_MS }, inputs);
+  return includedIndexOptions(file, safeRead(file), root, new Set([fileIdentity(file)]), { files: 1, until: INCLUDE_CLOCK.now() + INCLUDE_READ_MS }, inputs);
 }
 
 /**
@@ -1245,7 +1251,7 @@ function includedIndexOptions(file: string, content: string, root: string, visit
       notRead(`is past the ${MAX_INCLUDE_FILES} files this server reads for one requirements file's includes`, "include fewer files, or write what it sets in a file nearer the top");
       continue;
     }
-    if (performance.now() > budget.until) {
+    if (INCLUDE_CLOCK.now() > budget.until) {
       notRead(`was not reached: reading the includes took longer than ${INCLUDE_READ_MS / 1000} s`, "include fewer files, or write what it sets in a file nearer the top");
       continue;
     }
