@@ -96,7 +96,8 @@ function plainScenario(r: ReturnType<typeof rng>): HoldInput {
     const settled = lean ? (r.chance(0.7) ? "yes" : "no") : r.pick(TRIS);
     const worse = lean ? (r.chance(0.85) ? "yes" : r.pick(TRIS)) : r.pick(TRIS);
     // An unknown always has a reason (the facts builder sets at least one).
-    const range = r.chance(0.6);
+    const range = r.chance(0.5);
+    const unfixed = r.chance(0.4);
     releases.push({
       version: `1.0.${k}`,
       onLine: r.chance(0.5),
@@ -104,7 +105,7 @@ function plainScenario(r: ReturnType<typeof rng>): HoldInput {
       settled,
       ...(settled === "unknown" ? { settledUnknown: r.pick(["no_date", "age_unread"] as const) } : {}),
       worse,
-      ...(worse === "unknown" ? { worseUnknown: { range, holdings: !range || r.chance(0.5) } } : {}),
+      ...(worse === "unknown" ? { worseUnknown: { range, unfixed, holdings: (!range && !unfixed) || r.chance(0.4) } } : {}),
     });
   }
   const pref = r.next();
@@ -135,7 +136,7 @@ describe("(a) holdRuling against the oracle, on random plain data", () => {
           got.ground === "stand_in" ? { ground: got.ground, standIn: got.standIn.version } : got.ground === "maybe" ? { ground: got.ground, count: got.count } : { ground: got.ground };
         expect(gotView, `seed ${seed} scenario ${k}: ${JSON.stringify(input)}`).toEqual(want);
         // A maybe's reasons cover each release it counts at least once.
-        if (got.ground === "maybe") expect(got.noDate + got.ageUnread + got.range + got.holdings).toBeGreaterThanOrEqual(1);
+        if (got.ground === "maybe") expect(got.noDate + got.ageUnread + got.range + got.unfixed + got.holdings).toBeGreaterThanOrEqual(1);
         expect(got.ruling).toBe(got.ground === "security_fix" || got.ground === "no_settled_safe_release" ? "let_through" : "wait");
         counts[got.ground] = (counts[got.ground] ?? 0) + 1;
         scenarios += 1;
@@ -180,6 +181,8 @@ interface Adv {
   spans: Span[];
   /** A range with a bound nobody can read (as `last_affected: "2.9.0-NA"` on apache-airflow). */
   unreadable: boolean;
+  /** The record's enumerated affected versions (`affected[].versions`), with or without ranges. */
+  listed?: string[];
 }
 interface History {
   releases: Array<{ v: string; age: number }>;
@@ -197,9 +200,24 @@ function spanCovers(s: Span, v: string): boolean {
 }
 type Reading = "affected" | "presumed" | "undecided" | "clear";
 function reading(a: Adv, v: string): Reading {
+  if ((a.listed ?? []).includes(v)) return "affected";
   if (a.spans.some((s) => s.introduced !== null && spanCovers(s, v))) return "affected";
   if (a.spans.some((s) => s.introduced === null && spanCovers(s, v))) return "presumed";
   return a.unreadable ? "undecided" : "clear";
+}
+/**
+ * Whether the record DECLARES `target` clear of the advisory for a release `v` it affects, by this
+ * file's own reading: a range opened by `introduced` holds `v` and names a fix at or below
+ * `target`, or opens above `target`. An enumerated version, a `last_affected` bound below the target
+ * and a presumed range declare nothing.
+ */
+function declaresClear(a: Adv, v: string, target: string): boolean {
+  for (const s of a.spans) {
+    if (s.introduced === null || !spanCovers(s, v)) continue;
+    if (s.fixed !== undefined && cmp(target, s.fixed) >= 0) return true;
+    if (s.introduced !== "0" && cmp(target, s.introduced) < 0) return true;
+  }
+  return false;
 }
 /** OSV.dev's own answer for one version, as this stub gives it: the readable ranges opened by an `introduced` event. */
 const batchFor = (h: History, v: string) => h.advisories.filter((a) => reading(a, v) === "affected").map((a) => a.id);
@@ -213,6 +231,7 @@ function osvRecords(h: History): OsvVulnerability[] {
     affected: [
       {
         package: { name: PKG, ecosystem: "npm" },
+        ...(a.listed ? { versions: a.listed } : {}),
         ranges: [
           ...a.spans.map((s) => ({
             type: "SEMVER",
@@ -240,12 +259,15 @@ function historyOracle(h: History, to: string): { effect: "proceed" | "wait"; gr
       const t = reading(a, to);
       if (t !== "clear") continue;
       const r = reading(a, v);
-      if (r === "affected") return "yes";
+      // Worse only where the record declares `to` clear; only outside an unfixed record is unknown.
+      if (r === "affected" && declaresClear(a, v, to)) return "yes";
       if (r !== "clear") unknown = true;
     }
     return unknown ? "unknown" : "no";
   };
-  const fixes = h.from !== null && batchFor(h, h.from).some((id) => !batchFor(h, to).includes(id));
+  // A fix of `from`: an advisory OSV.dev names for `from` and not for `to`, whose record declares `to` clear.
+  const fixes =
+    h.from !== null && h.advisories.some((a) => batchFor(h, h.from!).includes(a.id) && !batchFor(h, to).includes(a.id) && reading(a, to) === "clear" && declaresClear(a, h.from!, to));
   if (near.some((v) => settled(v) === "yes" && worse(v) === "no")) return { effect: "wait", ground: "stand_in" };
   if (near.some((v) => settled(v) === "yes" && worse(v) === "unknown")) return { effect: "wait", ground: "maybe" };
   if (h.from !== null) return fixes && cmp(to, h.from) > 0 ? { effect: "proceed", ground: "security_fix" } : { effect: "wait", ground: "plain" };
@@ -293,12 +315,21 @@ function historyScenario(r: ReturnType<typeof rng>): { h: Omit<History, "to">; a
   // what every release below it has ("fix": the security fix and the waiver's ground), and a fix
   // recorded with no `introduced` event ("presumed": the only way a settled release reads unknown
   // against a `to` the record shows clear; a range nobody can read leaves `to` undecided as well).
-  const profile = r.pick(["random", "random", "fix", "presumed"] as const);
+  // And a third: an advisory with no fix on record over the releases below a young one ("unfixed": a
+  // span closed by `last_affected`, or a record that only enumerates its affected versions), which the
+  // young one is only outside of: never a declared fix.
+  const profile = r.pick(["random", "random", "fix", "fix", "presumed", "unfixed"] as const);
   if (profile !== "random" && young.length > 0) {
     const fix = r.pick(young);
-    const span: Span = profile === "fix" ? { introduced: "0", fixed: fix } : { introduced: null, fixed: fix };
-    advisories.push({ id: `GHSA-orcl-${profile}-zzzz`, severity: r.pick(["MODERATE", "HIGH"] as const), spans: [span], unreadable: false });
     const below = sorted.filter((v) => cmp(v, fix) < 0);
+    if (profile === "unfixed") {
+      const listedOnly = r.chance(0.5) && below.length > 0;
+      const span: Span[] = listedOnly || below.length === 0 ? [] : [{ introduced: "0", lastAffected: below[below.length - 1] }];
+      advisories.push({ id: "GHSA-orcl-unfixed-zzzz", severity: r.pick(["MODERATE", "HIGH"] as const), spans: span, unreadable: false, ...(listedOnly ? { listed: below } : {}) });
+    } else {
+      const span: Span = profile === "fix" ? { introduced: "0", fixed: fix } : { introduced: null, fixed: fix };
+      advisories.push({ id: `GHSA-orcl-${profile}-zzzz`, severity: r.pick(["MODERATE", "HIGH"] as const), spans: [span], unreadable: false });
+    }
     from = below.length > 0 && r.chance(0.6) ? r.pick(below) : r.chance(0.5) ? null : from;
     if (r.chance(0.6)) return { h: { releases, advisories, from }, ask: fix };
   }
@@ -387,7 +418,7 @@ describe("(b) and (c) random npm histories, end to end", () => {
     let settledTo = 0;
     let unresolved = 0;
     const named: Record<string, number> = {};
-    const SCENARIOS = 480;
+    const SCENARIOS = 600;
     for (let k = 0; k < SCENARIOS; k++) {
       const { h, ask } = historyScenario(r);
       stubHistory(h);
@@ -408,6 +439,8 @@ describe("(b) and (c) random npm histories, end to end", () => {
         const want = historyOracle({ ...h, to }, to);
         grounds[want.ground] = (grounds[want.ground] ?? 0) + 1;
         expect(ageOf(res)!.effect, `${label}\n  to ${to}: oracle ${JSON.stringify(want)}\n  got ${ageOf(res)!.evidence}`).toBe(want.effect);
+        // Held because an advisory names no fixed release (a release only outside what its record lists).
+        if (/names no fixed release/.test(ageOf(res)!.evidence)) grounds["no fix on record, said"] = (grounds["no fix on record, said"] ?? 0) + 1;
       }
       // (c) Every release named for writing, checked alone with the same `from`.
       // A stand-in an advisory is known to affect, that may affect `to` too: named, never offered to write.
@@ -420,7 +453,8 @@ describe("(b) and (c) random npm histories, end to end", () => {
       }
     }
     console.log(`(b) seed ${seed}: ${SCENARIOS} histories; young to ${young} ${JSON.stringify(grounds)}; settled to ${settledTo}; not judged ${unresolved}. (c) named releases checked alone: ${JSON.stringify(named)}.`);
-    expect(young).toBeGreaterThanOrEqual(300);
+    expect(young).toBeGreaterThanOrEqual(400);
+    expect(grounds["no fix on record, said"] ?? 0).toBeGreaterThanOrEqual(25);
     for (const as of ["pick", "pin", "instead", "stand-in", "kept"]) expect(named[as] ?? 0, as).toBeGreaterThanOrEqual(8);
     for (const g of ["stand_in", "maybe", "security_fix", "no_settled_safe_release", "plain"]) expect(grounds[g] ?? 0, g).toBeGreaterThanOrEqual(25);
   }, 600_000);

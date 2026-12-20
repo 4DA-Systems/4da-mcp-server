@@ -27,7 +27,7 @@
  */
 
 import { cargoReqAdmits, npmRangeAdmits } from "../live/range-satisfies.js";
-import { advisoriesAffecting, advisoryReading, isPrereleaseVersion, oneIdPerAdvisory, type AdvisoryRanges } from "../live/osv-ranges.js";
+import { advisoriesAffecting, advisoryDeclaresClear, advisoryReading, isPrereleaseVersion, oneIdPerAdvisory, type AdvisoryRanges } from "../live/osv-ranges.js";
 import { comparePep440, compareVersions, parsePep440 } from "../live/version-compare.js";
 import { parseSemverPrecedence } from "../live/semver-precedence.js";
 import type { CheckEcosystem, PackageReleaseIndex } from "../live/release-metadata.js";
@@ -489,6 +489,8 @@ export interface HoldFacts {
   lineEstablished: boolean;
   /** The neighbourhood, ascending: the pool's releases on the line, below the judged one, or anywhere when the line is not established. */
   releases: HoldRelease[];
+  /** With `from`: the advisories affecting it that the judged release is declared clear of, by id and alias (declaredFixesOf). */
+  declaredFixes: string[];
 }
 
 /** What the hold's facts are built from: a range check's input without the range. */
@@ -617,10 +619,20 @@ const UNNAMED = "\u0000";
  * each judging round, and on an oversized package (3,192 releases, 150 advisories of 11 spans) one
  * build read the advisories 300 to 400 ms.
  */
-const ADVISORY_READS = new WeakMap<readonly AdvisoryRanges[], Map<string, Map<string, { worse: Tri; knownAffected: boolean }>>>();
+const ADVISORY_READS = new WeakMap<readonly AdvisoryRanges[], Map<string, Map<string, AdvisoryRead>>>();
+
+/** What the advisories say of one release against the judged one: worse, and why not known when unknown. */
+interface AdvisoryRead {
+  worse: Tri;
+  /** An advisory's range cannot decide the release (presumed, undecided). */
+  range: boolean;
+  /** An advisory affects the release and the judged release is only outside what its record lists: no fix or bound declares it clear. */
+  unfixed: boolean;
+  knownAffected: boolean;
+}
 
 /** Whether a release is worse than the judged one, by its advisories and by what it holds or requires (dependency-check-hold.ts, step 5). */
-function worseReader(input: HoldFactsInput): { byAdvisory: (v: string) => Tri; byHoldings: (v: string) => Tri; knownAffected: (v: string) => boolean } {
+function worseReader(input: HoldFactsInput): { byAdvisory: (v: string) => Tri; advisoryRead: (v: string) => AdvisoryRead; byHoldings: (v: string) => Tri; knownAffected: (v: string) => boolean } {
   const { ecosystem, judged, held } = input;
   // Only an advisory the judged release is shown clear of can make another worse: one it is not shown
   // clear of, it has too, or the two cannot be told apart. Read once, not per release.
@@ -633,19 +645,30 @@ function worseReader(input: HoldFactsInput): { byAdvisory: (v: string) => Tri; b
   const key = `${ecosystem}\0${judged}`;
   let seen = byJudged.get(key);
   if (!seen) byJudged.set(key, (seen = new Map()));
-  const read = (v: string): { worse: Tri; knownAffected: boolean } => {
+  const read = (v: string): AdvisoryRead => {
     const hit = seen.get(v);
     if (hit) return hit;
     let worse: Tri = "no";
+    let range = false;
+    let unfixed = false;
     for (const a of clearOfJudged) {
       const r = advisoryReading(a, v, ecosystem);
-      if (r === "affected") {
+      if (r === "clear") continue;
+      if (r !== "affected") {
+        range = true;
+        continue;
+      }
+      // Worse only on what the record declares of the judged release: a fixed release at or below it,
+      // or a span that opens above it. Outside a record with no fix on it (`last_affected`, or a list of
+      // affected versions) is where every release published after the record falls: no fix anyone declared.
+      if (advisoryDeclaresClear(a, v, judged, ecosystem)) {
         worse = "yes";
         break;
       }
-      if (r !== "clear") worse = "unknown";
+      unfixed = true;
     }
-    const out = { worse, knownAffected: undecidedForJudged.some((a) => advisoryReading(a, v, ecosystem) === "affected") };
+    if (worse !== "yes" && (range || unfixed)) worse = "unknown";
+    const out = { worse, range, unfixed, knownAffected: undecidedForJudged.some((a) => advisoryReading(a, v, ecosystem) === "affected") };
     seen.set(v, out);
     return out;
   };
@@ -661,7 +684,7 @@ function worseReader(input: HoldFactsInput): { byAdvisory: (v: string) => Tri; b
     if (names.includes(UNNAMED) || judgedNames.includes(UNNAMED)) return judgedNames.length === 0 ? "yes" : "unknown";
     return names.some((n) => !judgedNames.includes(n)) ? "yes" : "no";
   };
-  return { byAdvisory, byHoldings, knownAffected };
+  return { byAdvisory, advisoryRead: read, byHoldings, knownAffected };
 }
 
 /**
@@ -673,10 +696,11 @@ export function holdFactsOf(input: HoldFactsInput): HoldFacts | null {
   if (!input.young(input.judged)) return null;
   const { ecosystem } = input;
   const shape = holdShape(input);
-  const { byAdvisory, byHoldings, knownAffected } = worseReader(input);
+  const { advisoryRead, byHoldings, knownAffected } = worseReader(input);
   const releases = shape.near.map((v): HoldRelease => {
     const s = shape.settled(v);
-    const advisory = byAdvisory(v);
+    const read = advisoryRead(v);
+    const advisory = read.worse;
     const holdings = advisory === "yes" ? "no" : byHoldings(v);
     const worse: Tri = advisory === "yes" || holdings === "yes" ? "yes" : advisory === "unknown" || holdings === "unknown" ? "unknown" : "no";
     return {
@@ -687,11 +711,26 @@ export function holdFactsOf(input: HoldFactsInput): HoldFacts | null {
       settled: s.settled,
       ...(s.why ? { settledUnknown: s.why } : {}),
       worse,
-      ...(worse === "unknown" ? { worseUnknown: { range: advisory === "unknown", holdings: holdings === "unknown" } } : {}),
+      ...(worse === "unknown" ? { worseUnknown: { range: read.range, unfixed: read.unfixed, holdings: holdings === "unknown" } } : {}),
       ...(worse !== "yes" && knownAffected(v) ? { knownAffected: true } : {}),
     };
   });
-  return { judged: input.judged, line: shape.line, lineEstablished: shape.established, releases };
+  return { judged: input.judged, line: shape.line, lineEstablished: shape.established, releases, declaredFixes: declaredFixesOf(input) };
+}
+
+/**
+ * The advisories affecting `from` that the judged release is DECLARED clear of (osv-ranges.ts
+ * advisoryDeclaresClear), by id and alias: the security fix the hold lets through. The advisories
+ * signal's `fixed_by_this_change` also counts one the judged release is only outside of (an
+ * advisory with no fix on record covers no release published after it): that one is no fix anyone
+ * declared, and does not let a young release through.
+ */
+function declaredFixesOf(input: HoldFactsInput): string[] {
+  const { ecosystem, judged, from } = input;
+  if (from === undefined) return [];
+  return input.advisories
+    .filter((a) => !a.maintenance && advisoryReading(a, from, ecosystem) === "affected" && advisoryReading(a, judged, ecosystem) === "clear" && advisoryDeclaresClear(a, from, judged, ecosystem))
+    .flatMap((a) => [a.id, ...(a.aliases ?? [])]);
 }
 
 /** Per group (the judged release's line, below it on other lines, elsewhere), the releases that may stand in examined first (PyPI: a request each). */

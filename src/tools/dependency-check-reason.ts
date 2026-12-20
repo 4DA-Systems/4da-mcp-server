@@ -161,17 +161,23 @@ export function settledRelease(item: Resolved, rc: RangeCheck): string | null {
  * range check found beside its picks (Resolved.holdFacts) and what the advisories signal says `to`
  * fixes (`fixed_by_this_change`). Facts built for another release, or not built at all, are not
  * shown: the hold stands.
+ *
+ * A fix lets a young release through only where the advisory's record declares it (HoldFacts
+ * declaredFixes): `fixed_by_this_change` also counts an advisory with no fix on record that `to` is
+ * only outside of, as every release published after the record is.
  */
 export function holdRulingOf(item: Resolved, fixedByThisChange: readonly string[]): HoldRuling {
   const facts = item.holdFacts;
   const rc = item.rangeCheck;
+  const declared = fixedByThisChange.filter((id) => facts?.declaredFixes.includes(id) === true);
   return holdRuling({
     releases: facts?.releases ?? [],
     lineEstablished: facts?.lineEstablished ?? false,
     line: facts?.line ?? null,
     from: Boolean(item.from),
     aboveFrom: Boolean(item.from) && compareIn(item.ecosystem, item.to, item.from!) > 0,
-    fixes: fixedByThisChange.length > 0,
+    fixes: declared.length > 0,
+    declaredFixes: declared,
     listIncomplete: Boolean(item.listGap || item.batchUnread),
     factsBuilt: Boolean(facts) && facts!.judged === item.to,
     preferred: rc ? settledRelease(item, rc) : null,

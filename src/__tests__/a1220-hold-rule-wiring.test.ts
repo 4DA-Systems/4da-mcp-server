@@ -54,7 +54,7 @@ describe("the releases that may stand in are examined however `to` is asked", ()
     const r = await check({ ecosystem: "npm", package: "fixpkg", from: "1.0.0", to });
     expect(r.to).toBe("2.0.0");
     expect(ageOf(r).effect, ageOf(r).evidence).toBe("proceed");
-    expect(ageOf(r).evidence).toContain("every other release of fixpkg, from 1.0.0 up, that is past the hold (3 of them) has an advisory or an affected dependency that 2.0.0 does not");
+    expect(ageOf(r).evidence).toContain("every other release of fixpkg, from 1.0.0 up, that is past the hold (3 of them) has an advisory whose record clears 2.0.0 (a fixed release at or below it, or a first affected release above it) or an affected dependency that 2.0.0 does not hold");
   });
 });
 

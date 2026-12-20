@@ -181,7 +181,7 @@ describe.each(CASES)("$eco: a young release that fixes an advisory affecting `fr
       const age = ageOf(r);
       expect(age.effect).toBe("proceed");
       expect(age.evidence).toContain(
-        `under the 3-day hold, but it fixes ${id} affecting ${v("1.0.3")}, and every other release on its line (${line}) or below it, from ${v("1.0.3")} up, that is past the hold (1 of them) has an advisory or an affected dependency that ${v(to)} does not; a security fix is not held back.`,
+        `under the 3-day hold, but it fixes ${id} affecting ${v("1.0.3")}, and every other release on its line (${line}) or below it, from ${v("1.0.3")} up, that is past the hold (1 of them) has an advisory whose record clears ${v(to)} (a fixed release at or below it, or a first affected release above it) or an affected dependency that ${v(to)} does not hold; a security fix is not held back.`,
       );
       expect((age.value as Record<string, unknown>).hold_waived).toBeUndefined();
       expect(r.reason).toContain("a security fix is not held back");
@@ -195,7 +195,7 @@ describe.each(CASES)("$eco: a young release that fixes an advisory affecting `fr
       expect(r.range_check.too_new_note).toContain(`${v("1.0.4")}, ${v("1.0.5")} are named because no settled safe release can take their place`);
       expect(r.range_check.too_new_note).toContain("inside the release hold: check each with dependency_check before writing them");
       expect(r.range_check.too_new_note).not.toContain("dependency_check says wait");
-      expect(ageOf(r).evidence).toContain(`from ${v("1.0.3")} up, that is past the hold (1 of them) has an advisory or an affected dependency that ${v("1.0.5")} does not; a security fix is not held back.`);
+      expect(ageOf(r).evidence).toContain(`from ${v("1.0.3")} up, that is past the hold (1 of them) has an advisory whose record clears ${v("1.0.5")} (a fixed release at or below it, or a first affected release above it) or an affected dependency that ${v("1.0.5")} does not hold; a security fix is not held back.`);
     });
 
     it("from the clean old release nothing is fixed: held, and the installed release can be kept", async () => {
@@ -322,7 +322,7 @@ describe.each(NEW_LINE)("$eco: the first release of a new line, hours old", ({ e
     expect(r).toMatchObject({ to: v(young), verdict: eco === "PyPI" ? "proceed" : "review" });
     const age = ageOf(r);
     expect(age.effect).toBe("proceed");
-    expect(age.evidence).toContain(`affecting ${v(old)}, and every other release of ${pkg}, from ${v(old)} up, that is past the hold (2 of them) has an advisory or an affected dependency that ${v(young)} does not; a security fix is not held back.`);
+    expect(age.evidence).toContain(`affecting ${v(old)}, and every other release of ${pkg}, from ${v(old)} up, that is past the hold (2 of them) has an advisory whose record clears ${v(young)} (a fixed release at or below it, or a first affected release above it) or an affected dependency that ${v(young)} does not hold; a security fix is not held back.`);
     // Under the review for the major too, the reason says it, with the age (review 4, F10).
     expect(r.reason).toContain("a security fix is not held back");
     expect(r.reason).toContain("0.5 days ago");
@@ -390,7 +390,7 @@ it("PyPI: a settled fix on another X.Y series above the young fix is not in its 
   stubNet(net);
   const [r] = (await check([{ ecosystem: "PyPI", package: "fixpy", from: "1.0.0", to: "1.0.1" }])).results;
   expect(r.verdict).toBe("proceed");
-  expect(ageOf(r).evidence).toContain("every other release on its line (==1.0.*) or below it, from 1.0.0 up, that is past the hold (1 of them) has an advisory or an affected dependency that 1.0.1 does not; a security fix is not held back.");
+  expect(ageOf(r).evidence).toContain("every other release on its line (==1.0.*) or below it, from 1.0.0 up, that is past the hold (1 of them) has an advisory whose record clears 1.0.1 (a fixed release at or below it, or a first affected release above it) or an affected dependency that 1.0.1 does not hold; a security fix is not held back.");
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -404,7 +404,7 @@ describe("releaseAgeSignal: each ruling of the hold, in its words", () => {
   const nothingFixed: Signal = { ...fixes, value: { affecting_to: [], fixed_by_this_change: [] } };
   const words = { line: "3.x", established: true };
   const standIn = (s: Partial<HoldRelease> = {}): HoldRuling => ({ ...words, ruling: "wait", ground: "stand_in", preferred: true, standIn: { version: "3.0.9", onLine: true, belowT: true, settled: "yes", worse: "no", line: "3.x", ...s } });
-  const maybe: HoldRuling = { ...words, ruling: "wait", ground: "maybe", count: 3, noDate: 1, ageUnread: 0, range: 1, holdings: 2 };
+  const maybe: HoldRuling = { ...words, ruling: "wait", ground: "maybe", count: 3, noDate: 1, ageUnread: 0, range: 1, unfixed: 1, holdings: 2 };
   const securityFix = (settled: number): HoldRuling => ({ ...words, ruling: "let_through", ground: "security_fix", settled });
   const waiver: HoldRuling = { ...words, ruling: "let_through", ground: "no_settled_safe_release", settled: 4 };
   const plain: HoldRuling = { ...words, ruling: "wait", ground: "plain" };
@@ -417,7 +417,7 @@ describe("releaseAgeSignal: each ruling of the hold, in its words", () => {
     const s = age(fixes, securityFix(2));
     expect(s.effect).toBe("proceed");
     expect(s.evidence).toBe(
-      `${AGE}, under the 3-day hold, but it fixes GHSA-high-0000-0021 affecting 3.0.0, and every other release on its line (3.x) or below it, from 3.0.0 up, that is past the hold (2 of them) has an advisory or an affected dependency that 3.1.0 does not; a security fix is not held back.`,
+      `${AGE}, under the 3-day hold, but it fixes GHSA-high-0000-0021 affecting 3.0.0, and every other release on its line (3.x) or below it, from 3.0.0 up, that is past the hold (2 of them) has an advisory whose record clears 3.1.0 (a fixed release at or below it, or a first affected release above it) or an affected dependency that 3.1.0 does not hold; a security fix is not held back.`,
     );
     expect(s.value).toEqual({ days: 1, published_at: daysAgo(1) });
     // With nothing past the hold beside it, and on a line that is not established (every release of the package weighed).
@@ -429,7 +429,7 @@ describe("releaseAgeSignal: each ruling of the hold, in its words", () => {
     expect(s.effect).toBe("proceed");
     expect(s.value).toEqual({ days: 1, published_at: daysAgo(1), hold_waived: "no_settled_safe_release" });
     expect(s.evidence).toBe(
-      `${AGE}, under the 3-day hold, but every other release on its line (3.x) or below it that is past the hold (4 of them) has an advisory or an affected dependency that 3.1.0 does not, so no settled release can take its place; a vulnerable release is the worse risk, so the hold is not applied. Tell the user this version is 1 day old.`,
+      `${AGE}, under the 3-day hold, but every other release on its line (3.x) or below it that is past the hold (4 of them) has an advisory whose record clears 3.1.0 (a fixed release at or below it, or a first affected release above it) or an affected dependency that 3.1.0 does not hold, so no settled release can take its place; a vulnerable release is the worse risk, so the hold is not applied. Tell the user this version is 1 day old.`,
     );
   });
 
@@ -451,9 +451,9 @@ describe("releaseAgeSignal: each ruling of the hold, in its words", () => {
 
   it("maybe: wait, saying how many and why", () => {
     expect(age(fixes, maybe).evidence).toBe(
-      `${AGE}, under the 3-day hold. It fixes GHSA-high-0000-0021 affecting 3.0.0, but 3 other releases of fixture may be past the hold with ${noWorse("3.1.0")}, and that was not settled (no publish date was read for 1 of them; an advisory's range cannot decide 1 of them; what 2 of them hold or require was not examined), so the hold stands.${CLEARS}`,
+      `${AGE}, under the 3-day hold. It fixes GHSA-high-0000-0021 affecting 3.0.0, but 3 other releases of fixture may be past the hold with ${noWorse("3.1.0")}, and that was not settled (no publish date was read for 1 of them; an advisory's range cannot decide 1 of them; an advisory that affects 1 of them names no fixed release for them, so 3.1.0 is only outside the releases it lists, which is not a fix anyone declared; what 2 of them hold or require was not examined), so the hold stands.${CLEARS}`,
     );
-    const one: HoldRuling = { ...words, ruling: "wait", ground: "maybe", count: 1, noDate: 0, ageUnread: 1, range: 0, holdings: 1 };
+    const one: HoldRuling = { ...words, ruling: "wait", ground: "maybe", count: 1, noDate: 0, ageUnread: 1, range: 0, unfixed: 0, holdings: 1 };
     expect(age(nothingFixed, one).evidence).toContain(
       `under the 3-day hold, and 1 other release of fixture may be past the hold with ${noWorse("3.1.0")}, and that was not settled (the age of it was not judged on this host's clock; what it holds or requires was not examined), so the hold stands.`,
     );
@@ -471,6 +471,23 @@ describe("releaseAgeSignal: each ruling of the hold, in its words", () => {
 
   it("plain: wait, in the plain words", () => {
     expect(age(fixes, plain).evidence).toBe(`${AGE}; releases younger than 3 days are held so a compromised publish can be caught and pulled first.${CLEARS}`);
+  });
+
+  it("a fix the signal counts but no record declares: never called a fix, and said why the hold stands", () => {
+    const undeclared: HoldRuling = { ...plain, declaredFixes: [] };
+    expect(age(fixes, undeclared).evidence).toBe(
+      `${AGE}; releases younger than 3 days are held so a compromised publish can be caught and pulled first. GHSA-high-0000-0021 affects 3.0.0 and not 3.1.0, but its record names no fixed release for 3.0.0: 3.1.0 is only outside the releases it lists, which is not a fix anyone declared, so it is not let through as one.${CLEARS}`,
+    );
+    const two: Signal = { ...fixes, value: { affecting_to: [], fixed_by_this_change: ["GHSA-a", "GHSA-b"] } };
+    expect(age(two, { ...maybe, declaredFixes: [] }).evidence).toContain("and that was not settled (");
+    expect(age(two, { ...maybe, declaredFixes: [] }).evidence).toContain(" GHSA-a, GHSA-b affect 3.0.0 and not 3.1.0, but their records name no fixed release for 3.0.0: 3.1.0 is only outside the releases they list");
+    // Where one is declared and one is not: only the declared one is called a fix, and the other is said.
+    const s = age(two, { ...standIn(), declaredFixes: ["GHSA-a"] });
+    expect(s.evidence).toContain("It fixes GHSA-a affecting 3.0.0, but 3.0.9");
+    expect(s.evidence).toContain(" GHSA-b affects 3.0.0 and not 3.1.0, but its record names no fixed release for 3.0.0");
+    // The let-through sentence quotes the declared ones only.
+    expect(age(two, { ...securityFix(1), declaredFixes: ["GHSA-b"] }).evidence).toContain("but it fixes GHSA-b affecting 3.0.0, and");
+    expect(age(two, { ...securityFix(1), declaredFixes: ["GHSA-b"] }).evidence).not.toContain("GHSA-a");
   });
 
   it("names at most three of the advisories fixed, and counts the rest", () => {
@@ -505,7 +522,7 @@ describe("holdRulingOf: the ruling's input from the item", () => {
     ...over,
   });
   const rel = (version: string, settled: "yes" | "no", worse: "yes" | "no", onLine = true): HoldRelease => ({ version, onLine, belowT: true, settled, worse });
-  const facts = (releases: HoldRelease[], over: Partial<HoldFacts> = {}): HoldFacts => ({ judged: "3.1.0", line: "3.x", lineEstablished: true, releases, ...over });
+  const facts = (releases: HoldRelease[], over: Partial<HoldFacts> = {}): HoldFacts => ({ judged: "3.1.0", line: "3.x", lineEstablished: true, releases, declaredFixes: ["GHSA-x"], ...over });
   const item = (over: Partial<Resolved> = {}): Resolved => ({ ecosystem: "npm", package: "fixture", from: "3.0.0", to: "3.1.0", rangeCheck: rc(), holdFacts: facts([rel("3.0.0", "yes", "yes")]), ...over }) as Resolved;
   const FIXES = ["GHSA-x"];
 
@@ -523,6 +540,10 @@ describe("holdRulingOf: the ruling's input from the item", () => {
     expect(holdRulingOf(item({ holdFacts: worse, from: "3.2.0" }), FIXES).ground).toBe("plain");
     expect(holdRulingOf(item({ holdFacts: worse, from: "3.1.0" }), FIXES).ground).toBe("plain");
     expect(holdRulingOf(item({ holdFacts: worse }), []).ground).toBe("plain");
+    // A fix the advisory's record does not declare (`to` only outside what it lists) is no ground; an alias of a declared one is.
+    expect(holdRulingOf(item({ holdFacts: facts([rel("3.0.0", "yes", "yes")], { declaredFixes: [] }) }), FIXES).ground).toBe("plain");
+    expect(holdRulingOf(item({ holdFacts: facts([rel("3.0.0", "yes", "yes")], { declaredFixes: ["PYSEC-y", "GHSA-x"] }) }), FIXES)).toMatchObject({ ground: "security_fix", declaredFixes: ["GHSA-x"] });
+    expect(holdRulingOf(item({ holdFacts: facts([rel("3.0.0", "yes", "yes")], { declaredFixes: ["GHSA-x"] }) }), ["GHSA-x", "GHSA-z"])).toMatchObject({ ground: "security_fix", declaredFixes: ["GHSA-x"] });
     // No `from`: the settled releases beside it, all worse, let it through.
     expect(holdRulingOf(item({ holdFacts: worse, from: undefined }), FIXES).ground).toBe("no_settled_safe_release");
   });

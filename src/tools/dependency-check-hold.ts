@@ -25,9 +25,11 @@
  *    the line is not established.
  * 4. Settled: yes (a publish date read, past the hold, its age judged), no (inside the hold), or
  *    unknown (no date read, as on Go; or an age the clock helpers do not judge).
- * 5. Worse than T, on what is known: an advisory that affects R and that T is clear of says worse;
- *    one whose range cannot decide R while T is clear of it says unknown; one T is not shown clear of
- *    says nothing. What it holds or requires (where a judge reads it): not examined says unknown; an
+ * 5. Worse than T, on what is known: an advisory that affects R and whose record DECLARES T clear of
+ *    it (a fixed release at or below T, or a span that opens above T) says worse; one that affects R
+ *    while T is only outside what its record lists (no fix on record: `last_affected`, or a list of
+ *    affected versions) says unknown, as does one whose range cannot decide R; one T is not shown
+ *    clear of says nothing. What it holds or requires (where a judge reads it): not examined says unknown; an
  *    affected dependency T does not hold says worse (T not examined: unknown). Worse if any says
  *    worse, else unknown if any says unknown, else no.
  * 6. The ruling, in this order: (a) the advisory list is incomplete, or the facts were not built:
@@ -36,6 +38,7 @@
  *    saying how many and why. (d) With `from`, T above it and fixing an advisory that affects it:
  *    let through (a security fix is not held back). With no `from`, at least one settled release in
  *    the neighbourhood (each then worse): let through (no settled safe release). (e) Otherwise wait.
+ *    "Fixes" counts only an advisory affecting `from` whose record declares T clear of it.
  */
 
 export type Tri = "yes" | "no" | "unknown";
@@ -53,8 +56,12 @@ export interface HoldRelease {
   /** With `settled` unknown: no publish date was read, or its age was not judged on this host's clock. */
   settledUnknown?: "no_date" | "age_unread";
   worse: Tri;
-  /** With `worse` unknown: an advisory's range cannot decide it, or what it (or T) holds or requires was not examined. */
-  worseUnknown?: { range?: boolean; holdings?: boolean };
+  /**
+   * With `worse` unknown: an advisory's range cannot decide it; an advisory affects it and names no
+   * fix or bound that declares T clear (`unfixed`: T is only outside the releases it lists); or what it
+   * (or T) holds or requires was not examined.
+   */
+  worseUnknown?: { range?: boolean; unfixed?: boolean; holdings?: boolean };
   /**
    * For the words only: an advisory is known to affect it that T is not shown clear of (the range
    * cannot decide T). The ruling counts it no worse; the answer never names it as the release to
@@ -73,8 +80,10 @@ export interface HoldInput {
   from: boolean;
   /** T is above `from`. */
   aboveFrom: boolean;
-  /** T fixes an advisory affecting `from` (the advisories signal's `fixed_by_this_change`). */
+  /** T fixes an advisory affecting `from`, as its record declares (a fixed release at or below T, or a span opening above T). */
   fixes: boolean;
+  /** For the words only: the ids of the advisories affecting `from` whose record declares T clear of them. */
+  declaredFixes?: readonly string[];
   /** The package's advisory list is incomplete (Resolved.listGap / batchUnread). */
   listIncomplete: boolean;
   /** The facts about the other releases were built for T. */
@@ -87,13 +96,15 @@ interface Words {
   /** T's line, and whether it is established (for the words). */
   line: string | null;
   established: boolean;
+  /** The advisories affecting `from` whose record declares T clear of them (absent: every one the signal counts as fixed). */
+  declaredFixes?: readonly string[];
 }
 
 export type HoldRuling = Words &
   (
     | { ruling: "wait"; ground: "not_shown"; why: "list_incomplete" | "not_compared" }
     | { ruling: "wait"; ground: "stand_in"; standIn: HoldRelease; preferred: boolean }
-    | { ruling: "wait"; ground: "maybe"; count: number; noDate: number; ageUnread: number; range: number; holdings: number }
+    | { ruling: "wait"; ground: "maybe"; count: number; noDate: number; ageUnread: number; range: number; unfixed: number; holdings: number }
     | { ruling: "let_through"; ground: "security_fix"; settled: number }
     | { ruling: "let_through"; ground: "no_settled_safe_release"; settled: number }
     | { ruling: "wait"; ground: "plain" }
@@ -108,7 +119,7 @@ export function standInPlace(s: HoldRelease, to: string, line: string | null): s
 
 /** The ruling on a judged release inside the hold (the head of this file). */
 export function holdRuling(input: HoldInput): HoldRuling {
-  const words: Words = { line: input.line ?? null, established: input.lineEstablished };
+  const words: Words = { line: input.line ?? null, established: input.lineEstablished, ...(input.declaredFixes ? { declaredFixes: input.declaredFixes } : {}) };
   if (input.listIncomplete) return { ...words, ruling: "wait", ground: "not_shown", why: "list_incomplete" };
   if (!input.factsBuilt) return { ...words, ruling: "wait", ground: "not_shown", why: "not_compared" };
   const near = input.releases.filter((r) => r.onLine || r.belowT || !input.lineEstablished);
@@ -130,6 +141,7 @@ export function holdRuling(input: HoldInput): HoldRuling {
       noDate: count((r) => r.settled === "unknown" && r.settledUnknown === "no_date"),
       ageUnread: count((r) => r.settled === "unknown" && r.settledUnknown !== "no_date"),
       range: count((r) => r.worse === "unknown" && r.worseUnknown?.range === true),
+      unfixed: count((r) => r.worse === "unknown" && r.worseUnknown?.unfixed === true),
       holdings: count((r) => r.worse === "unknown" && r.worseUnknown?.holdings === true),
     };
   }

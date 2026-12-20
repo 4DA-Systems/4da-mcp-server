@@ -252,7 +252,7 @@ describe("defect 2: safe.smallest and safe.newest never name a release the hold 
     // The range installs 7.5.14, and from 7.4.6 up every release past the hold on 7.x has the advisory: not held back.
     expect(r).toMatchObject({ to: "7.5.14", verdict: "proceed" });
     expect(r.reason).toContain("from 7.4.6 up, that is past the hold");
-    expect(r.reason).toContain("has an advisory or an affected dependency that 7.5.14 does not; a security fix is not held back");
+    expect(r.reason).toContain("has an advisory whose record clears 7.5.14 (a fixed release at or below it, or a first affected release above it) or an affected dependency that 7.5.14 does not hold; a security fix is not held back");
   });
 });
 

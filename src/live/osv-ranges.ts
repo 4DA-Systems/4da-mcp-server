@@ -299,11 +299,7 @@ export function advisoryReading(advisory: AdvisoryRanges, version: string, ecosy
   // Every bound in `firm` and `presumed` was read, so a comparison below is never the "0 for
   // unreadable" of compareVersions. A version the ecosystem cannot order is inside any span that
   // names no fix, as before.
-  const inside = (s: AffectedSpan) =>
-    comparable
-      ? compareToLowerBound(version, s.introduced, ecosystem) >= 0 &&
-        (s.fixed !== null ? compareVersions(version, s.fixed, ecosystem) < 0 : s.lastAffected === null || compareVersions(version, s.lastAffected, ecosystem) <= 0)
-      : s.fixed === null;
+  const inside = (s: AffectedSpan) => (comparable ? spanContains(s, version, ecosystem) : s.fixed === null);
   if (index.firm.some(inside)) return "affected";
   if (index.presumed.some(inside)) return "presumed";
   return index.undecidable ? "undecided" : "clear";
@@ -327,6 +323,36 @@ export function advisoryAffects(advisory: AdvisoryRanges, version: string, ecosy
  */
 export function advisoryKnownToAffect(advisory: AdvisoryRanges, version: string, ecosystem: string): boolean {
   return advisoryReading(advisory, version, ecosystem) === "affected";
+}
+
+/**
+ * Whether the advisory's record DECLARES `target` clear of it, for a release `affected` it affects:
+ * a span the record opens with an `introduced` event contains `affected`, and either names a fixed
+ * release at or below `target`, or opens above `target` (the fault came in after it). Only a span
+ * whose every bound was read declares anything; a presumed span (a fix with no `introduced`) and a
+ * release that is only in the record's enumerated list declare nothing.
+ *
+ * Being outside what a record covers is not the same: an advisory with no fix on record (a span
+ * closed by `last_affected`, or a record that only enumerates its affected versions) covers no
+ * release published after it was written, so every new release reads "clear" of it. The
+ * release-age hold lets a young release through only on what a record declares (review of the hold
+ * rule, 2026-12-20: a new release of a package whose settled releases carry an unpatched advisory
+ * read as "free of an advisory every settled neighbour has", and was let through, which is what a
+ * stolen publish token produces).
+ */
+export function advisoryDeclaresClear(advisory: AdvisoryRanges, affected: string, target: string, ecosystem: string): boolean {
+  if (!isComparable(affected, ecosystem) || !isComparable(target, ecosystem)) return false;
+  return readIndex(advisory, ecosystem).firm.some(
+    (s) => spanContains(s, affected, ecosystem) && ((s.fixed !== null && compareVersions(target, s.fixed, ecosystem) >= 0) || compareToLowerBound(target, s.introduced, ecosystem) < 0),
+  );
+}
+
+/** A span whose bounds were read contains a comparable version (advisoryReading's own test). */
+function spanContains(s: AffectedSpan, version: string, ecosystem: string): boolean {
+  return (
+    compareToLowerBound(version, s.introduced, ecosystem) >= 0 &&
+    (s.fixed !== null ? compareVersions(version, s.fixed, ecosystem) < 0 : s.lastAffected === null || compareVersions(version, s.lastAffected, ecosystem) <= 0)
+  );
 }
 
 /**

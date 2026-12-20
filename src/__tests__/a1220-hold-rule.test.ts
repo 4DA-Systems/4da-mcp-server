@@ -105,7 +105,18 @@ describe("(c) one that may be a stand-in: settled yes or unknown, worse no or un
     expect(holdRuling(input([rel("1.0.3", "yes", "unknown", { worseUnknown: { holdings: true } })]))).toMatchObject({ ruling: "wait", ground: "maybe", count: 1, noDate: 0, ageUnread: 0, range: 0, holdings: 1 });
     expect(holdRuling(input([rel("1.0.3", "unknown", "no")]))).toMatchObject({ ground: "maybe", count: 1, noDate: 1 });
     expect(holdRuling(input([rel("1.0.3", "unknown", "no", { settledUnknown: "age_unread" })]))).toMatchObject({ ground: "maybe", ageUnread: 1, noDate: 0 });
-    expect(holdRuling(input([rel("1.0.3", "unknown", "unknown", { worseUnknown: { range: true, holdings: true } })]))).toMatchObject({ ground: "maybe", count: 1, noDate: 1, range: 1, holdings: 1 });
+    expect(holdRuling(input([rel("1.0.3", "unknown", "unknown", { worseUnknown: { range: true, holdings: true } })]))).toMatchObject({ ground: "maybe", count: 1, noDate: 1, range: 1, unfixed: 0, holdings: 1 });
+    // An advisory affects it and names no fixed release: T is only outside what its record lists.
+    expect(holdRuling(input([rel("1.0.3", "yes", "unknown", { worseUnknown: { unfixed: true } })]))).toMatchObject({ ground: "maybe", count: 1, range: 0, unfixed: 1, holdings: 0 });
+    // And it holds T even where every other release is worse and T fixes what affects `from`.
+    const unfixed = [rel("1.0.0", "yes", "yes"), rel("1.0.3", "yes", "unknown", { worseUnknown: { unfixed: true } })];
+    expect(ground(input(unfixed, { from: true, aboveFrom: true, fixes: true }))).toBe("maybe");
+    expect(ground(input(unfixed))).toBe("maybe");
+  });
+
+  it("carries the declared fixes for the words, unchanged", () => {
+    expect(holdRuling(input([], { declaredFixes: ["GHSA-a"] }))).toMatchObject({ declaredFixes: ["GHSA-a"] });
+    expect(holdRuling(input([]))).not.toHaveProperty("declaredFixes");
   });
 
   it("several, each counted once in `count` and once per reason", () => {

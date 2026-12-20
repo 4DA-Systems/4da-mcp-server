@@ -139,7 +139,7 @@ describe("no settled safe release (the waiver's ground, review 4's one ruling)",
     expect(r.verdict).toBe("proceed");
     expect(ageOf(r).value).toMatchObject({ hold_waived: "no_settled_safe_release" });
     for (const reason of [r.reason, (conciseItem(r as never) as Result).reason]) {
-      expect(reason).toContain("every other release on its line (1.x) or below it that is past the hold (3 of them) has an advisory or an affected dependency that 1.0.3 does not");
+      expect(reason).toContain("every other release on its line (1.x) or below it that is past the hold (3 of them) has an advisory whose record clears 1.0.3 (a fixed release at or below it, or a first affected release above it) or an affected dependency that 1.0.3 does not hold");
       expect(reason).toContain("Tell the user this version is 0.5 days old");
       expect(reason).not.toContain("No advisory or age concern found");
     }

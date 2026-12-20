@@ -549,31 +549,45 @@ export function releaseAgeSignal(item: CheckItem, to: ReleaseRecord, advisories:
  */
 function heldSignal(item: CheckItem, value: { days: number; published_at: string }, ageText: string, clears: string, advisories: Signal, given: HoldRuling | null): Signal {
   const ruling: HoldRuling = given ?? { ruling: "wait", ground: "not_shown", why: "not_compared", line: null, established: false };
-  const fixed = (advisories.value as { fixed_by_this_change?: string[] } | null)?.fixed_by_this_change ?? [];
+  const counted = (advisories.value as { fixed_by_this_change?: string[] } | null)?.fixed_by_this_change ?? [];
+  // A fix is one the advisory's record declares (a fixed release at or below `to`, or a span opening
+  // above it): only those let a young release through, and only those are called its fixes here. The
+  // others `fixed_by_this_change` counts, `to` is only outside of (no fix on record), and that is said.
+  const declared = ruling.declaredFixes ?? counted;
+  const fixed = counted.filter((id) => declared.includes(id));
+  const undeclared = counted.filter((id) => !declared.includes(id));
   // At most three named in the sentence (litellm 1.40.0 to 1.114.2 named 31); all are in the advisories signal's `fixed_by_this_change`.
-  const fixedIds = fixed.length > 3 ? `${fixed.slice(0, 3).join(", ")} and ${fixed.length - 3} more` : fixed.join(", ");
+  const idList = (ids: string[]) => (ids.length > 3 ? `${ids.slice(0, 3).join(", ")} and ${ids.length - 3} more` : ids.join(", "));
+  const fixedIds = idList(fixed);
   const waits = (evidence: string): Signal => ({ id: "release_age", value: { ...value, hold_clears_at: clears }, effect: "wait", evidence: `${evidence} It clears the hold at ${clears}.` });
   const hold = `${WAIT_DAYS}-day hold`;
   const plain = `${ageText}; releases younger than ${WAIT_DAYS} days are held so a compromised publish can be caught and pulled first.`;
   const fixes = item.from && fixed.length > 0 ? `It fixes ${fixedIds} affecting ${item.from}` : null;
   const lead = fixes ? `${ageText}, under the ${hold}. ${fixes}, but` : `${ageText}, under the ${hold}, and`;
   const noWorse = `no advisory or affected dependency that ${item.to} is known to be free of`;
+  // Where the advisories signal says `to` fixes an advisory with no fix on record: why that lets nothing through.
+  const unfixedNote =
+    item.from && undeclared.length > 0
+      ? ` ${idList(undeclared)} ${undeclared.length === 1 ? "affects" : "affect"} ${item.from} and not ${item.to}, but ${undeclared.length === 1 ? "its record names" : "their records name"} no fixed release for ${item.from}: ${item.to} is only outside the releases ${undeclared.length === 1 ? "it lists" : "they list"}, which is not a fix anyone declared, so it is not let through as one.`
+      : "";
+  /** What the releases beside `to` have that `to` does not, as the ruling counts it. */
+  const worseWords = `an advisory whose record clears ${item.to} (a fixed release at or below it, or a first affected release above it) or an affected dependency that ${item.to} does not hold`;
   const n = (k: number) => `${k} of them`;
   /** The releases the ruling weighed: on `to`'s line or below it when the line is established, else every one; from `from` up. */
   const scope = `${ruling.established ? `on its line${ruling.line ? ` (${ruling.line})` : ""} or below it` : `of ${item.package}`}${item.from ? `, from ${item.from} up,` : ""}`;
   switch (ruling.ground) {
     case "not_shown": {
       const why = ruling.why === "list_incomplete" ? `OSV.dev's advisory list for ${item.package} is incomplete` : `the other releases of ${item.package} could not be compared`;
-      return waits(`${lead} whether a release past the hold can take its place was not shown (${why}), so the hold stands.`);
+      return waits(`${lead} whether a release past the hold can take its place was not shown (${why}), so the hold stands.${unfixedNote}`);
     }
     case "stand_in": {
       const s = ruling.standIn;
       // One an advisory is known to affect, that may affect `to` too (its range cannot decide `to`): never offered to write.
       const unsure = s.knownAffected ? `; an advisory affects it that may affect ${item.to} too (its range cannot decide ${item.to}), so check it with dependency_check before writing it` : "";
       const it = s.version === item.from ? `${s.version}, the installed release, is past the hold with ${noWorse}${unsure}` : `${s.version} ${standInPlace(s, item.to, ruling.line)}, past the hold, has ${noWorse}${unsure}`;
-      if (fixes) return waits(`${lead} ${it}: a fix that a settled release can stand in for is held like any other release, so a compromised publish can be caught and pulled first.`);
+      if (fixes) return waits(`${lead} ${it}: a fix that a settled release can stand in for is held like any other release, so a compromised publish can be caught and pulled first.${unfixedNote}`);
       // A version starts the sentence as written (a Go `v1.0.3` stays lower-case).
-      return waits(`${plain} ${it}${unsure ? "." : `, so it can be ${s.version === item.from ? "kept" : "written instead"}.`}`);
+      return waits(`${plain} ${it}${unsure ? "." : `, so it can be ${s.version === item.from ? "kept" : "written instead"}.`}${unfixedNote}`);
     }
     case "maybe": {
       const one = ruling.count === 1;
@@ -581,16 +595,19 @@ function heldSignal(item: CheckItem, value: { days: number; published_at: string
         ruling.noDate > 0 ? `no publish date was read for ${one ? "it" : n(ruling.noDate)}` : null,
         ruling.ageUnread > 0 ? `the age of ${one ? "it" : n(ruling.ageUnread)} was not judged on this host's clock` : null,
         ruling.range > 0 ? `an advisory's range cannot decide ${one ? "it" : n(ruling.range)}` : null,
+        ruling.unfixed > 0
+          ? `an advisory that affects ${one ? "it" : n(ruling.unfixed)} names no fixed release for ${one ? "it" : "them"}, so ${item.to} is only outside the releases it lists, which is not a fix anyone declared`
+          : null,
         ruling.holdings > 0 ? `what ${one ? "it holds or requires" : `${n(ruling.holdings)} hold or require`} was not examined` : null,
       ].filter((p): p is string => p !== null);
       const these = `${ruling.count} other release${one ? "" : "s"} of ${item.package}`;
-      return waits(`${lead} ${these} may be past the hold with ${noWorse}, and that was not settled (${parts.join("; ")}), so the hold stands.`);
+      return waits(`${lead} ${these} may be past the hold with ${noWorse}, and that was not settled (${parts.join("; ")}), so the hold stands.${unfixedNote}`);
     }
     case "security_fix": {
       const none =
         ruling.settled === 0
           ? `no other release ${scope} is past the hold`
-          : `every other release ${scope} that is past the hold (${n(ruling.settled)}) has an advisory or an affected dependency that ${item.to} does not`;
+          : `every other release ${scope} that is past the hold (${n(ruling.settled)}) has ${worseWords}`;
       return { id: "release_age", value, effect: "proceed", evidence: `${ageText}, under the ${hold}, but it fixes ${fixedIds} affecting ${item.from}, and ${none}; a security fix is not held back.` };
     }
     case "no_settled_safe_release":
@@ -599,11 +616,11 @@ function heldSignal(item: CheckItem, value: { days: number; published_at: string
         value: { ...value, hold_waived: "no_settled_safe_release" },
         effect: "proceed",
         evidence:
-          `${ageText}, under the ${hold}, but every other release ${scope} that is past the hold (${n(ruling.settled)}) has an advisory or an affected dependency that ${item.to} does not, so no settled release can take its place; ` +
+          `${ageText}, under the ${hold}, but every other release ${scope} that is past the hold (${n(ruling.settled)}) has ${worseWords}, so no settled release can take its place; ` +
           `a vulnerable release is the worse risk, so the hold is not applied. Tell the user this version is ${value.days} day${value.days === 1 ? "" : "s"} old.`,
       };
     case "plain":
-      return waits(plain);
+      return waits(`${plain}${unfixedNote}`);
   }
 }
 
