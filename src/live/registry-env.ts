@@ -294,6 +294,51 @@ const variableNamed = (name: string): string | null => /^[A-Za-z_][A-Za-z0-9_]*/
  * no plain URL (plainRegistryUrl) is never public: on a host that is not public it is private, else unread.
  */
 export function judgeRegistry(raw: string, readers: readonly RegistryReader[], env: NodeJS.ProcessEnv, servesPublic: (url: string) => boolean = isPublicNpmRegistry): RegistryJudgement {
+  const kept = judgedFor.get(env);
+  if (!kept) return judgeRegistryNow(raw, readers, env, servesPublic);
+  const how = `${readersKey(readers)}\0${idOf(servesPublic)}`;
+  let byRaw = kept.get(how);
+  if (!byRaw) kept.set(how, (byRaw = new Map()));
+  const hit = byRaw.get(raw);
+  if (hit) return hit;
+  const judged = judgeRegistryNow(raw, readers, env, servesPublic);
+  byRaw.set(raw, judged);
+  return judged;
+}
+
+/**
+ * judgeRegistry's answers, kept for one environment object only while it lives: the one environment of one rules read
+ * (judgingWithin). A file of a megabyte of `registry=` lines judged every line again, each reading parsed as a URL
+ * several times: 1,206 ms where 6.7.2 took 52 (review 9, F4). The answer depends on the value, the readers, what
+ * serves the public registry and the environment's values, which do not change during one read; process.env, whose
+ * values can, is never given one.
+ */
+const judgedFor = new WeakMap<object, Map<string, Map<string, RegistryJudgement>>>();
+
+/** `env`, with judgeRegistry's answers kept for it from now on: for an environment object made for one read only. */
+export function judgingWithin<T extends NodeJS.ProcessEnv>(env: T): T {
+  if (env !== process.env) judgedFor.set(env, new Map());
+  return env;
+}
+
+/** A number for each reader or predicate function, so a key does not depend on the array that holds it. */
+const functionIds = new WeakMap<object, number>();
+let nextFunctionId = 0;
+function idOf(fn: object): number {
+  let id = functionIds.get(fn);
+  if (id === undefined) functionIds.set(fn, (id = ++nextFunctionId));
+  return id;
+}
+
+/** The key of a list of readers, made once per list. */
+const readerKeys = new WeakMap<readonly RegistryReader[], string>();
+function readersKey(readers: readonly RegistryReader[]): string {
+  let key = readerKeys.get(readers);
+  if (key === undefined) readerKeys.set(readers, (key = readers.map(idOf).join(",")));
+  return key;
+}
+
+function judgeRegistryNow(raw: string, readers: readonly RegistryReader[], env: NodeJS.ProcessEnv, servesPublic: (url: string) => boolean): RegistryJudgement {
   const unset = new Set<string>();
   const vars = new Set<string>();
   let unread = false;

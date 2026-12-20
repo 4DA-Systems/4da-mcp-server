@@ -99,6 +99,7 @@ import {
 import {
   BUNFIG_READERS,
   judgeRegistry,
+  judgingWithin,
   literalReading,
   npm11Reading,
   NPMRC_READERS,
@@ -1754,12 +1755,16 @@ export class PrivatePackageRules {
     // The variables a registry setting names (`registry=${CORP_NPM}`), read through this, are part of
     // the environment the rules depend on: a change to one reads them again (stale).
     const consulted = new Set<string>();
-    const tracked: NodeJS.ProcessEnv = new Proxy(env, {
-      get: (target, key) => {
-        if (typeof key === "string") consulted.add(key);
-        return Reflect.get(target, key);
-      },
-    });
+    // Made for this read only: judgeRegistry keeps its answers for it (one value repeated on a thousand lines is
+    // judged once: review 9, F4), and they go with it.
+    const tracked: NodeJS.ProcessEnv = judgingWithin(
+      new Proxy(env, {
+        get: (target, key) => {
+          if (typeof key === "string") consulted.add(key);
+          return Reflect.get(target, key);
+        },
+      }),
+    );
     const npmEnv = guard(NPM, "npm's settings in this server's environment (npm_config_*)", null, () => CONFIG_READERS.npmEnv(tracked));
     type Scoped = { file: string; scope: string | null };
     const inDirs = (name: string): Scoped[] => scopeDirs.map((d) => ({ file: path.resolve(d, name), scope: d }));

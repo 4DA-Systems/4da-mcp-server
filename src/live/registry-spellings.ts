@@ -656,6 +656,14 @@ export interface NetCandidate {
  */
 export type NetHit = { setting: string; judged: Exclude<RegistryJudgement, { kind: "public" }>; raw: string };
 
+/** A candidate's readers and the literal reading, one list per list of readers (judgeRegistry keeps its answers by the list). */
+const withLiteralOf = new WeakMap<readonly RegistryReader[], RegistryReader[]>();
+function withLiteral(readers: readonly RegistryReader[]): RegistryReader[] {
+  let all = withLiteralOf.get(readers);
+  if (!all) withLiteralOf.set(readers, (all = [...readers, literalReading]));
+  return all;
+}
+
 /**
  * The candidates whose value is not, under every reading, a plain public registry URL (judgeRegistry with
  * plain-URL checking: an escape, userinfo or control character is never public). A value that is not a
@@ -667,7 +675,7 @@ export function registryNetHits(candidates: readonly NetCandidate[], env: NodeJS
     let worst: Exclude<RegistryJudgement, { kind: "public" }> | null = null;
     let raw = "";
     for (const [i, value] of c.values.entries()) {
-      const judged: RegistryJudgement = value === null ? { kind: "unread", unset: [] } : judgeRegistry(value, [...c.readers, literalReading], env, servesPublic);
+      const judged: RegistryJudgement = value === null ? { kind: "unread", unset: [] } : judgeRegistry(value, withLiteral(c.readers), env, servesPublic);
       // The first reading is the tool's own (quotes and escapes read); a further one (the text as written)
       // counts only when it names another host: `x ;comment` written is no plain URL, and no tool reads it so.
       if (judged.kind === "public" || (i > 0 && judged.kind !== "private")) continue;

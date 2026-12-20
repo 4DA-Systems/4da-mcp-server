@@ -108,6 +108,58 @@ describe(`review 8: about 1 MB of every adversarial shape, through every reader,
     }, 120_000);
   }
 
+  // Review 9, F4: the readers above were fast on this shape, but the rules read judges every `registry=` value it
+  // finds (the default, each repeated one as a net candidate, each scope twice) and parsed each as a URL several
+  // times: 1 MB took 1,206 ms (6.7.2: 52 ms). Each read now judges a value once (registry-env.ts judgingWithin).
+  it("1 MB of `registry=` and `@scope:registry=` lines through the whole rules read, under the budget; still public", () => {
+    const unit = "registry=https://registry.npmjs.org/\n@a:registry=https://registry.npmjs.org/\n";
+    const base = path.join(scratch, "f4");
+    const dir = path.join(base, "proj");
+    const homeDir = path.join(base, "home");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.mkdirSync(homeDir, { recursive: true });
+    fs.writeFileSync(path.join(dir, ".npmrc"), unit.repeat(Math.floor((MB - 4096) / unit.length)));
+    const env = { HOME: homeDir, USERPROFILE: homeDir, APPDATA: path.join(homeDir, "AppData", "Roaming"), LOCALAPPDATA: path.join(homeDir, "AppData", "Local"), XDG_CONFIG_DIRS: path.join(base, "none"), ProgramData: path.join(base, "pd"), CARGO_HOME: path.join(homeDir, ".cargo"), GOENV: "off", UV_NO_CONFIG: "1" };
+    let rules: PrivatePackageRules | undefined;
+    const registryMs = ms(() => (rules = PrivatePackageRules.read([dir], env)));
+    expect(registryMs).toBeLessThan(BUDGET);
+    expect(rules?.ecosystemWide("npm", dir, false)).toBeNull();
+    expect(rules?.privateScopeFile("@a")).toBeNull();
+    // Whatever the machine: no slower than a few times a megabyte of lines with no registry value in them (before the
+    // fix about nine times, 1,206 ms against 126 ms on the review's machine).
+    const other = path.join(base, "other");
+    fs.mkdirSync(other, { recursive: true });
+    const otherUnit = "//registry.npmjs.org/:_authToken=${NPM_TOKEN}\nfund=false\nsave-exact=true\n";
+    fs.writeFileSync(path.join(other, ".npmrc"), otherUnit.repeat(Math.floor((MB - 4096) / otherUnit.length)));
+    const otherMs = ms(() => PrivatePackageRules.read([other], env));
+    expect(registryMs).toBeLessThan(Math.max(4 * otherMs, 150));
+  });
+});
+
+describe("review 9, F4: a value judged once per read is judged by that read's environment only", () => {
+  it("a private value after a megabyte of public ones is private; the same value repeated stays private", () => {
+    const unit = "registry=https://registry.npmjs.org/\n";
+    const text = `${unit.repeat(Math.floor((MB - 4096) / unit.length))}@zqco:registry=https://npm.zqcorp.dev/\n@zqco2:registry=https://npm.zqcorp.dev/\nregistry=https://npm.zqcorp.dev/\n`;
+    const { rules, dir } = rulesFor({ ".npmrc": text });
+    expect(rules.privateScopeFile("@zqco")).not.toBeNull();
+    expect(rules.privateScopeFile("@zqco2")).not.toBeNull();
+    expect(rules.ecosystemWide("npm", dir, false)).toMatch(/npm\.zqcorp\.dev/);
+  });
+
+  it("`registry=${ZQ_REG}` read twice with ZQ_REG changed between the reads: each read judges it by its own environment", () => {
+    const { dir } = rulesFor({ ".npmrc": "registry=${ZQ_REG}\n@zqco:registry=${ZQ_REG}\n" });
+    const home = path.join(path.dirname(dir), "home");
+    const env = (reg: string) => ({ HOME: home, USERPROFILE: home, APPDATA: path.join(home, "a"), LOCALAPPDATA: path.join(home, "l"), XDG_CONFIG_DIRS: path.join(home, "none"), GOENV: "off", UV_NO_CONFIG: "1", ZQ_REG: reg });
+    const first = PrivatePackageRules.read([dir], env("https://registry.npmjs.org/"));
+    expect(first.ecosystemWide("npm", dir, false)).toBeNull();
+    expect(first.privateScopeFile("@zqco")).toBeNull();
+    const second = PrivatePackageRules.read([dir], env("https://npm.zqcorp.dev/"));
+    expect(second.ecosystemWide("npm", dir, false)).toMatch(/npm\.zqcorp\.dev/);
+    expect(second.privateScopeFile("@zqco")).not.toBeNull();
+  });
+});
+
+describe("review 8: bounds on the rest", () => {
   it("pnpm-workspace.yaml: a 1,200-level staircase under `registries` is read in under the budget (each level walks its lines once, to 32)", () => {
     const text = `registries:\n${Array.from({ length: 1200 }, (_, i) => `${" ".repeat(i + 1)}k${i}:`).join("\n")}\n`;
     let got: ReturnType<typeof pnpmWorkspaceRegistries> | undefined;
