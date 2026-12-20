@@ -92,6 +92,8 @@ interface AlignmentResult {
   not_in_force?: SupersedeRing[];
   /** Set when the recorded decisions could not be read: what could not be read, and why. The answer is then NOT CHECKED. */
   not_checked?: string;
+  /** Set when more active decisions reject what is asked than `conflicts` lists (CONFLICTS_LISTED): how many do. */
+  conflicts_total?: number;
 }
 
 // ============================================================================
@@ -147,6 +149,16 @@ function loadActiveDecisions(
     .all() as DecisionRow[];
 }
 
+/**
+ * Decisions listed as conflicts in one answer: the most recently updated ones that reject what is
+ * asked. Every rejecting decision is still counted (`conflicts_total`), and one is enough for the
+ * verdict. Reading every active decision for the conflict (5c3bb32) left the list with no bound:
+ * 50,000 active decisions with 5,000 rejecting Kafka answered 1.6 MB, and the briefing 2 MB (review 5).
+ */
+export const CONFLICTS_LISTED = 50;
+/** What a briefing says when more recorded decisions reject what the task touches than it lists. */
+export const DECISION_CONFLICTS_CUT_NOTE = `More recorded decisions reject what the task touches than are listed here (at most ${CONFLICTS_LISTED}, the most recently updated first): check_decision_alignment on a name gives its count (conflicts_total).`;
+
 /** Active decisions read per page by the scan of every rejected alternative. */
 const REJECTION_SCAN_PAGE = 1000;
 /** Decisions read whole per statement once the scan found them. */
@@ -166,7 +178,7 @@ function rejectingDecisions(rawDb: ReturnType<FourDADatabase["getRawDb"]>, rejec
   const ids: number[] = [];
   for (let after = Number.MIN_SAFE_INTEGER; ; ) {
     const rows = page.all(after) as Array<{ id: number; alternatives_rejected: string | null }>;
-    for (const row of rows) if (parseAlts(row).some((alt) => typeof alt === "string" && rejects(alt))) ids.push(row.id);
+    for (const row of rows) if (parseAlts(row).some((alt) => rejects(alt))) ids.push(row.id);
     if (rows.length < REJECTION_SCAN_PAGE) break;
     after = rows[rows.length - 1].id;
   }
@@ -225,12 +237,30 @@ function decisionsNotChecked(db: FourDADatabase, technology: string, unread: str
   };
 }
 
+/**
+ * The rejected alternatives a row holds, as names. This server and the app write a JSON array of
+ * strings; a store edited by hand or written by something else can hold anything, and one row whose
+ * value was JSON that is no array (`null`, `"Redis"`, `{}`, `42`) threw in every reader's `.some`,
+ * so every alignment check answered NOT CHECKED and a real conflict in another row was never said
+ * (review 5, 2026-12-20; up to 6.7.2 only when that row ranked in the first 50). An array gives its
+ * strings, a JSON string is one name, text that is no JSON is the names it lists (comma-separated:
+ * a rejected alternative is honoured however it was written), and anything else holds none.
+ */
 function parseAlts(row: { alternatives_rejected: string | null }): string[] {
+  const raw = row.alternatives_rejected;
+  if (raw === null || raw === undefined || String(raw).trim() === "") return [];
+  let value: unknown;
   try {
-    return JSON.parse(row.alternatives_rejected || "[]") as string[];
+    value = JSON.parse(String(raw));
   } catch {
-    return [];
+    return String(raw)
+      .split(",")
+      .map((name) => name.trim())
+      .filter((name) => name !== "");
   }
+  if (Array.isArray(value)) return value.filter((alt): alt is string => typeof alt === "string");
+  if (typeof value === "string") return value.trim() === "" ? [] : [value];
+  return [];
 }
 
 /**
@@ -302,7 +332,7 @@ export function taskNamedAlternatives(
   db: FourDADatabase,
   task: string,
   dismissed: (name: string) => boolean = () => false,
-): Array<{ technology: string; decision_id: number; reason: string }> & { unread?: string } {
+): Array<{ technology: string; decision_id: number; reason: string }> & { unread?: string; total?: number } {
   const text = taskText(task);
   const named = (alt: string) => !dismissed(alt) && taskNamesTechnology(text, alt, termAliases);
   // Every active decision whatever its age, not the 500 most recently updated (F-MEM-4).
@@ -310,14 +340,19 @@ export function taskNamedAlternatives(
   // Decisions that could not be read: nothing found, and the caller is told why (F-MEM-3).
   if (read.rows === null) return Object.assign([], { unread: read.unread });
   const out: Array<{ technology: string; decision_id: number; reason: string }> = [];
+  // The most recently updated first (rejectingDecisions); past CONFLICTS_LISTED they are counted, not listed.
+  let total = 0;
   for (const row of read.rejecting) {
+    const said = new Set<string>();
     for (const alt of parseAlts(row)) {
-      if (typeof alt !== "string" || dismissed(alt) || !taskNamesTechnology(text, alt, termAliases)) continue;
-      if (out.some((c) => c.decision_id === row.id && c.technology.toLowerCase() === alt.toLowerCase())) continue;
-      out.push({ technology: alt, decision_id: row.id, reason: rejectedReason(alt, row) });
+      if (dismissed(alt) || !taskNamesTechnology(text, alt, termAliases)) continue;
+      if (said.has(alt.toLowerCase())) continue;
+      said.add(alt.toLowerCase());
+      total++;
+      if (out.length < CONFLICTS_LISTED) out.push({ technology: alt, decision_id: row.id, reason: rejectedReason(alt, row) });
     }
   }
-  return out;
+  return total > out.length ? Object.assign(out, { total }) : out;
 }
 
 /** Build a human-readable recommendation string. */
@@ -511,11 +546,24 @@ export function executeCheckDecisionAlignment(
   const candidates = read.rows;
   // A decision that rejects what is asked is classified whatever its age or rank; the ranked window
   // decides only what else is shown as related (F-MEM-4/5).
+  // Past CONFLICTS_LISTED of them, the most recently updated are the ones listed: a row of the ranked
+  // window that rejects it and is not one of those is counted in conflicts_total, not listed (review 5).
+  const listed = read.rejecting.slice(0, CONFLICTS_LISTED);
+  const unlisted = read.rejecting.length > listed.length ? new Set(read.rejecting.slice(CONFLICTS_LISTED).map((row) => row.id)) : null;
   const withRejecting = (rows: DecisionRow[]): DecisionRow[] => {
-    const seen = new Set(rows.map((row) => row.id));
-    const more = read.rejecting.filter((row) => !seen.has(row.id));
-    return more.length > 0 ? [...rows, ...more] : rows;
+    const kept = unlisted ? rows.filter((row) => !unlisted.has(row.id)) : rows;
+    const seen = new Set(kept.map((row) => row.id));
+    const more = listed.filter((row) => !seen.has(row.id));
+    return more.length > 0 ? [...kept, ...more] : kept;
   };
+  const withTotal = (result: AlignmentResult): AlignmentResult =>
+    unlisted
+      ? {
+          ...result,
+          conflicts_total: read.rejecting.length,
+          recommendation: `${result.recommendation} ${read.rejecting.length} active decisions reject it; the ${result.conflicts.length} most recently updated are listed (conflicts_total).`,
+        }
+      : result;
 
   const query = [params.technology, params.pattern].filter(Boolean).join(" ");
   // lexicalOnly: what_should_i_know's decision-conflict check, which sends no task text for embedding (C1).
@@ -532,13 +580,13 @@ export function executeCheckDecisionAlignment(
   // No provider -> synchronous lexical retrieval (classic behaviour).
   if (!config) {
     const rows = withRejecting(withParts(rankDecisionsLexical(candidates, query, 50)));
-    return withRings(assembleAlignment(params, rows, new Map(), "ranked_lexical"), rawDb, params);
+    return withRings(withTotal(assembleAlignment(params, rows, new Map(), "ranked_lexical")), rawDb, params);
   }
 
   // Provider configured -> hybrid retrieval (returns a Promise; dispatch awaits).
   return hybridDecisionRecall(db, query, candidates, 50, config).then(
     ({ ranked, semanticById, recall_mode, semantic_note }) => ({
-      ...withRings(assembleAlignment(params, withRejecting(withParts(ranked)), semanticById, recall_mode), rawDb, params),
+      ...withRings(withTotal(assembleAlignment(params, withRejecting(withParts(ranked)), semanticById, recall_mode)), rawDb, params),
       ...(semantic_note ? { semantic_note } : {}),
     }),
   );

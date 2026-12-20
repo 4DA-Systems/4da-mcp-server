@@ -137,7 +137,7 @@ import { adviceFor, NO_SCAN_ADVICE, scanAdvice } from "./scan-advice.js";
 import { getLiveIntelligence } from "../live-singleton.js";
 import { createRelevanceScorer } from "./recall.js";
 import { getEmbeddingConfig } from "../embeddings.js";
-import { decisionsNotCheckedLine, executeCheckDecisionAlignment, taskNamedAlternatives } from "./decision-enforcement.js";
+import { CONFLICTS_LISTED, DECISION_CONFLICTS_CUT_NOTE, decisionsNotCheckedLine, executeCheckDecisionAlignment, taskNamedAlternatives } from "./decision-enforcement.js";
 import {
   advisoriesFor,
   caretLine,
@@ -311,6 +311,8 @@ export interface WhatShouldIKnowResult {
   decision_windows: DecisionWindow[];
   relevant_wisdom: WisdomEntry[];
   decision_conflicts: Array<{ technology: string; decision_id: number; reason: string }>;
+  /** Set when more recorded decisions reject what the task touches than decision_conflicts lists (review 5). */
+  decision_conflicts_note?: string;
   related_reading: ReturnType<typeof judgedReadingFor>;
   delegation_assessment: {
     level: DelegationLevel;
@@ -1228,7 +1230,7 @@ async function executeBriefing(
     ...waiting.map((w) => w.word),
     ...packages.map((p) => p.name),
   ].filter((n) => !notPackageKeys.has(forbiddenKey(n)));
-  const decisionRead = db ? await decisionConflictsFor(db, decisionNames, task, (name) => notPackageKeys.has(forbiddenKey(name))) : { conflicts: [], unread: null };
+  const decisionRead = db ? await decisionConflictsFor(db, decisionNames, task, (name) => notPackageKeys.has(forbiddenKey(name))) : { conflicts: [], unread: null, cut: false };
   const decisionConflicts = decisionRead.conflicts;
 
   // ── 4. Judge-accepted reading about the task's packages ───────────────
@@ -1444,6 +1446,7 @@ async function executeBriefing(
       decision_windows: decisionWindows,
       relevant_wisdom: relevantWisdom,
       decision_conflicts: decisionConflicts,
+      ...(decisionRead.cut ? { decision_conflicts_note: DECISION_CONFLICTS_CUT_NOTE } : {}),
       related_reading: relatedReading,
       delegation_assessment: delegation,
       scan_status: scanStatus,
@@ -1711,6 +1714,8 @@ export async function decisionConflictsFor(db: FourDADatabase, names: string[], 
   const out: Array<{ technology: string; decision_id: number; reason: string }> = [];
   // Audit 2026-12-20, F-MEM-3: what could not be read. Decisions that could not be read are no "no conflict".
   let unread: string | null = null;
+  // Review 5: more decisions reject a name than one answer lists (CONFLICTS_LISTED); the briefing lists as many, and says so.
+  let cut = false;
   const seen = new Set<string>();
   for (const name of names) {
     const key = name.toLowerCase();
@@ -1720,6 +1725,7 @@ export async function decisionConflictsFor(db: FourDADatabase, names: string[], 
       // Ranked on this machine: a task's package names are task text, never sent for embedding (C1).
       const result = await executeCheckDecisionAlignment(db, { technology: name }, { lexicalOnly: true });
       unread ??= result.not_checked ?? null;
+      if (result.conflicts_total !== undefined) cut = true;
       for (const c of result.conflicts) out.push({ technology: name, decision_id: c.decision_id, reason: c.reason });
     } catch (error) {
       unread ??= error instanceof Error ? error.message : String(error);
@@ -1728,12 +1734,14 @@ export async function decisionConflictsFor(db: FourDADatabase, names: string[], 
   if (task) {
     const alternatives = taskNamedAlternatives(db, task, dismissed);
     unread ??= alternatives.unread ?? null;
+    if (alternatives.total !== undefined) cut = true;
     for (const named of alternatives) {
       // One decision is said once for one rejected alternative, whichever of the two readings found it (R10).
       if (!out.some((c) => c.decision_id === named.decision_id && (c.technology.toLowerCase() === named.technology.toLowerCase() || c.reason === named.reason))) out.push(named);
     }
   }
-  return { conflicts: out, unread };
+  if (out.length > CONFLICTS_LISTED) cut = true;
+  return { conflicts: out.slice(0, CONFLICTS_LISTED), unread, cut };
 }
 
 /** "lodahs (avoid)", "expres (review: did you mean express?)", "left-pad (proceed)". */
@@ -1987,7 +1995,9 @@ function assessDelegation(input: {
   const runningDrift = advisories.filter((a) => a.scope === "project" && a.title.includes("the installed"));
 
   if (decisionConflicts.length > 0) {
-    return { level: "human_only", reason: `The task touches ${decisionConflicts.map((c) => c.technology).join(", ")}, which a recorded decision rejected. A human decides whether to revisit it.` };
+    // Each name once: three decisions that reject Kafka said "Kafka, Kafka, Kafka".
+    const touched = [...new Map(decisionConflicts.map((c) => [c.technology.toLowerCase(), c.technology])).values()];
+    return { level: "human_only", reason: `The task touches ${touched.join(", ")}, which a recorded decision rejected. A human decides whether to revisit it.` };
   }
   // A package the task adds whose NAME is the problem: malware, or a near-miss nobody installs
   // that is brand new or runs install scripts. Nothing about the project's scan changes that.
