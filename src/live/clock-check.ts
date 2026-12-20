@@ -100,11 +100,16 @@ export function resetRegistryClockCheck(): void {
  * unverified clock, every dated release unknown, while the host answered in 1.2 s (independent
  * review, 2026-12-20). When that request ends with no answer of the host, it asks again with what
  * is left of its own wait.
+ *
+ * And a caller with less time than the request under way does not wait for the whole of it: a call
+ * with 250 ms left that joined a 4-second request waited 3,016 ms, past its own budget (review 4,
+ * F8). It waits for that request or its own wait, whichever ends first; the request goes on for the
+ * caller that started it.
  */
 function ask(host: string, timeoutMs: number, mono: number): Promise<void> {
   const running = inFlight.get(host);
   if (running) {
-    if (running.timeoutMs >= timeoutMs) return running.request;
+    if (running.timeoutMs >= timeoutMs) return withinOwnWait(running.request, timeoutMs);
     const joined = performance.now();
     return running.request.then(() => {
       const left = timeoutMs - (performance.now() - joined);
@@ -128,6 +133,16 @@ function ask(host: string, timeoutMs: number, mono: number): Promise<void> {
   })();
   inFlight.set(host, { request, timeoutMs });
   return request;
+}
+
+/** `request`, or `waitMs` if that ends first. Never rejects (`request` never does), and leaves no timer behind. */
+function withinOwnWait(request: Promise<void>, waitMs: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const own = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, waitMs);
+    timer.unref?.();
+  });
+  return Promise.race([request, own]).finally(() => clearTimeout(timer));
 }
 
 /**
