@@ -2644,12 +2644,6 @@ export const mutations = [
     replace: "index.latest) return",
     intent: "a `latest` tag that names no published release is judged as that version, which no install can take",
     tests: ["src/__tests__/a1220-review6-latest-tag.test.ts"] },
-  { id: "LT03", area: "npm-latest-tag", file: "src/tools/dependency-check-resolve.ts",
-    find: "index.releases[index.latest]) return { ...base, to: index.latest, requested: \"latest\" };",
-    replace: "index.releases[index.latest] && !index.releases[index.latest].withdrawn) return { ...base, to: index.latest, requested: \"latest\" };",
-    intent: "a deprecated tagged release is passed over for the highest live one, though `latest` still installs it: deprecating a malicious release hides it from the check",
-    tests: ["src/__tests__/a1220-review6-latest-tag.test.ts"],
-    equivalent: "a deprecated release that the latest tag names is never marked withdrawn (withdrawn-releases.ts npmExcludedVersions returns nothing then), so the added test is always true" },
   // 2026-12-20, review 5 (privacy): what an answer shows of a value from the environment (SE), the npm package managers'
   // registry settings read as each tool reads them and the net under those readers (RS), pip's index settings (RQ; RQ07 is
   // the review's surviving X03; RS36 is its surviving X12).
