@@ -79,15 +79,18 @@ describe("npm: a young release on a newer line, a settled fix on `from`'s line",
     expect(["proceed", "review"]).not.toContain(r.verdict);
   });
 
-  // Claim H: a constraint spanning both lines passes 2.0.1 over and says "dependency_check says wait
-  // for it", while dependency_check on 2.0.1 with the same `from` lets it through (above).
-  it("a constraint over both lines says dependency_check holds 2.0.1: so a direct check of it must", async () => {
+  // Claim H: a constraint spanning both lines passes 2.0.1 over and said "dependency_check says wait
+  // for it", while dependency_check on 2.0.1 with the same `from` let it through. The note now says only
+  // that it is inside the hold and to check it (review 4, F5); the direct check holds it, for 1.0.5.
+  it("a constraint over both lines passes 2.0.1 over and says to check it; a direct check of it holds it", async () => {
     const [r] = (await check([{ ecosystem: "npm", package: "fixpkg", from: "1.0.0", to: ">=1.0.0" }])).results;
     expect(r.range_check.newest_safe_in_range).toBe("1.0.5");
     expect(r.range_check.too_new).toEqual(["2.0.1"]);
-    expect(r.range_check.too_new_note).toContain("2.0.1 is safe but published under 3 days ago, inside the release hold (dependency_check says wait for it)");
+    expect(r.range_check.too_new_note).toContain("2.0.1 is safe but published under 3 days ago, inside the release hold, so not named: check it with dependency_check before writing it");
+    expect(r.range_check.too_new_note).not.toContain("dependency_check says wait");
     const [alone] = (await check([{ ecosystem: "npm", package: "fixpkg", from: "1.0.0", to: "2.0.1" }])).results;
     expect(ageOf(alone).effect).toBe("wait");
+    expect(ageOf(alone).evidence).toContain("but 1.0.5 on another line (1.x), below 2.0.1, past the hold");
   });
 });
 
@@ -121,10 +124,10 @@ describe("PyPI: the newer line is the next X.Y series, so no upgrade_type review
     expect(r.verdict, r.reason).toBe("wait");
   });
 
-  // The hold waiver (dependency-check-findings.ts findHoldWaivers) has the same blind spot, and it
-  // ignores `from` altogether: from 1.0.5, clean and 100 days old, nothing is fixed, so this is the
-  // waiver alone. "Holding back would leave only vulnerable releases to write" is false: 1.0.5 itself
-  // (what is installed) is clean, and the young 1.1.1 is let through.
+  // The hold waiver (findHoldWaivers, removed with review 4) had the same blind spot, and it ignored
+  // `from` altogether: from 1.0.5, clean and 100 days old, nothing is fixed, so this was the waiver
+  // alone. "Holding back would leave only vulnerable releases to write" was false: 1.0.5 itself (what
+  // is installed) is clean, and the young 1.1.1 was let through. Now 1.0.5 stands in.
   it.each(["1.1.1", "latest"])("from the clean, settled 1.0.5, to %s (half a day old) is not proceed (the waiver)", async (to) => {
     const [r] = (await check([{ ecosystem: "PyPI", package: "fixpy", from: "1.0.5", to }])).results;
     expect(r.to).toBe("1.1.1");

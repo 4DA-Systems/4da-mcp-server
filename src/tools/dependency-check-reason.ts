@@ -7,6 +7,7 @@
 import { andList } from "../live/held-dependencies.js";
 import type { Verdict } from "./dependency-check-signals.js";
 import { compareIn, type RangeCheck } from "./dependency-check-versions.js";
+import { holdRuling, standInPlace, type HoldRuling } from "./dependency-check-hold.js";
 import type { ListGap, Resolved } from "./dependency-check-items.js";
 
 /**
@@ -130,7 +131,18 @@ function clockUnread(rc: RangeCheck, version: string): boolean {
 export function outsideRangeText(rc: RangeCheck): string {
   const outside = rc.newest_safe_outside_range;
   const withheld = rc.outside_age_unread ? ` ${rc.outside_age_unread.note}.` : "";
-  return `${outside ? ` Newest safe release outside it: ${outside}.` : ""}${withheld}`;
+  // A young one (no settled one outside the range: dependency-check-versions.ts noteYoungOutside) is said to be inside the hold.
+  const young = outside && (rc.too_new ?? []).includes(outside) ? " (published under 3 days ago, inside the release hold: check it with dependency_check before writing it)" : "";
+  return `${outside ? ` Newest safe release outside it: ${outside}${young}.` : ""}${withheld}`;
+}
+
+/**
+ * Whether a release a range check names may be named to write: not inside the release-age hold
+ * (`too_new`) and not of an age that was not judged (`age_unread`: a doubted host clock, or a Go
+ * release with no date read). One rule for "Settled release to write instead" and "pin X exactly".
+ */
+export function writableName(rc: RangeCheck, version: string): boolean {
+  return !(rc.too_new ?? []).includes(version) && !(rc.age_unread ?? []).includes(version);
 }
 
 /**
@@ -140,94 +152,55 @@ export function outsideRangeText(rc: RangeCheck): string {
  */
 export function settledRelease(item: Resolved, rc: RangeCheck): string | null {
   const newest = rc.newest_safe_in_range;
-  if (newest === null || newest === item.to || (rc.too_new ?? []).includes(newest) || (rc.age_unread ?? []).includes(newest)) return null;
+  if (newest === null || newest === item.to || !writableName(rc, newest)) return null;
   return !item.from || compareIn(item.ecosystem, newest, item.from) > 0 ? newest : null;
 }
 
 /**
- * What the security-fix exception to the release-age hold is decided on (dependency-check-signals.ts
- * releaseAgeSignal): whether a release past the hold already carries the fix. Up to 6.7.2 a young
- * `to` that fixed any advisory affecting `from` was never held: `{npm, webpack, from 5.0.0, to
- * 5.114.1}` answered proceed 1.6 days after 5.114.1 was published, while 5.113.0, past the hold,
- * fixes the same advisories (audit 2026-12-19, F6). Most upgrades of an old popular package leave a
- * version some advisory affects, so a release published an hour ago was let through for most of
- * them, which is the case the hold exists for. The exception now needs it shown that no release
- * past the hold can stand in for the young one:
- * - `settled`: one can, and the hold stands. Either it is on `to`'s line (or in the range asked
- *   for), above `from`, with no known advisory: the release to write instead. Or it is on another
- *   line (`elsewhere`), past the hold and clear of the package's own advisories: `between` `from`
- *   and `to` (a settled fix on the way there carries the fix whatever `to`'s line holds), or
- *   anywhere above `from` when `to`'s line has no release past the hold at all (`new-line`: a new
- *   major published an hour ago "fixed" every advisory of the majors before it, for everyone
- *   upgrading from them, `latest` included). A settled release on another line ABOVE `to` does not
- *   stand in on a line that has settled releases: a long-term-support line's own fresh fix is not
- *   held because a newer major has carried the fix for longer.
- * - `none`: none can, and the fix is not held back.
- * - `unread`: that was not shown, so the hold stands: `to` is no upgrade from `from`, the releases
- *   beside `to` were not compared, the advisory list is incomplete, what the settled releases hold
- *   or require was not examined, an advisory's range cannot decide a settled release, or a release
- *   that may be past the hold has no date read.
+ * The release-age hold's ruling on `to` (dependency-check-hold.ts holdRuling), from the facts the
+ * range check found beside its picks (Resolved.holdFacts) and what the advisories signal says `to`
+ * fixes (`fixed_by_this_change`). Facts built for another release, or not built at all, are not
+ * shown: the hold stands.
  */
-export type SettledFix =
-  | { has: "none"; where: string }
-  | { has: "settled"; version: string; where: string; elsewhere?: "between" | "new-line" }
-  | { has: "unread"; why: string };
-
-export function settledFixOf(item: Resolved): SettledFix {
-  const rc = item.rangeCheck;
+export function holdRulingOf(item: Resolved, fixedByThisChange: readonly string[]): HoldRuling {
   const facts = item.holdFacts;
-  // The exception is for an upgrade to a fix: a young release at or below `from` is held like any other.
-  if (!item.from || compareIn(item.ecosystem, item.to, item.from) <= 0) return { has: "unread", why: `${item.to} is not an upgrade from ${item.from ?? "the installed version"}` };
-  if (!rc || !facts) return { has: "unread", why: `the other releases of ${item.package} could not be compared` };
-  const from = item.from;
-  const where = rc.basis === "requested" ? `in ${rc.range}` : `on its line (${rc.range})`;
-  const releases = (n: number) => `${n} release${n === 1 ? "" : "s"}`;
-  // An incomplete advisory list vouches for no release (withAlternatives): not for a settled one either.
-  const listIncomplete = item.listGap || item.batchUnread ? ({ has: "unread", why: `OSV.dev's advisory list for ${item.package} is incomplete` } as const) : null;
-  const settled = settledRelease(item, rc);
-  if (settled !== null) return listIncomplete ?? { has: "settled", version: settled, where };
-  // The newest safe release there is one whose age was not judged (this host's clock, or a Go date not read): it may be past the hold.
-  const newest = rc.newest_safe_in_range;
-  if (newest !== null && newest !== item.to && (rc.age_unread ?? []).includes(newest) && compareIn(item.ecosystem, newest, from) > 0) {
-    return { has: "unread", why: `the age of ${newest} ${where} was not judged` };
-  }
-  if (facts.settledNotExamined > 0) {
-    const n = facts.settledNotExamined;
-    return { has: "unread", why: `what ${releases(n)} past the hold ${where} ${n === 1 ? "holds or requires" : "hold or require"} was not examined` };
-  }
-  const cannotDecide = (n: number, place: string) => `the published ranges of ${item.package}'s advisories cannot decide ${releases(n)} past the hold ${place}`;
-  if (facts.undecidedInRange > 0) return { has: "unread", why: cannotDecide(facts.undecidedInRange, where) };
-  // On another line, on the way from `from` to `to`.
-  const between = `between ${from} and ${item.to}`;
-  if (facts.settledClearBelow !== null) return listIncomplete ?? { has: "settled", version: facts.settledClearBelow, where, elsewhere: "between" };
-  if (facts.unsureBelow > 0) return { has: "unread", why: unsureWords(item, facts.unsureBelow, between) };
-  // An established line (or range): it has releases past the hold, and nothing settled above `from` on it, or below `to`, is clear.
-  if (facts.settledInRange) return { has: "none", where: facts.outsideBelow > 0 ? `${where}, or ${between} on another line,` : where };
-  // No release there is past the hold at all: a settled one anywhere above `from` stands in.
-  if (facts.settledClearAbove !== null) return listIncomplete ?? { has: "settled", version: facts.settledClearAbove, where, elsewhere: "new-line" };
-  if (facts.unsureAbove > 0) return { has: "unread", why: unsureWords(item, facts.unsureAbove, `above ${item.to}`) };
-  return { has: "none", where: `of ${item.package}` };
+  const rc = item.rangeCheck;
+  return holdRuling({
+    releases: facts?.releases ?? [],
+    lineEstablished: facts?.lineEstablished ?? false,
+    line: facts?.line ?? null,
+    from: Boolean(item.from),
+    aboveFrom: Boolean(item.from) && compareIn(item.ecosystem, item.to, item.from!) > 0,
+    fixes: fixedByThisChange.length > 0,
+    listIncomplete: Boolean(item.listGap || item.batchUnread),
+    factsBuilt: Boolean(facts) && facts!.judged === item.to,
+    preferred: rc ? settledRelease(item, rc) : null,
+  });
 }
 
 /**
- * Releases on another line that may stand in. Go: no date was read for them (the proxy's list has
- * none, and only the releases a call names are dated). Elsewhere: an advisory's range cannot decide
- * them, or what they hold or require was not examined (a constraint's answer examines the releases
- * in the range only).
+ * A `wait` on an exact version or `latest`: the settled release to write instead, or why none is
+ * named. The range check's own settled pick on `to`'s line first (the rule a constraint's picks
+ * follow); else the release the hold's ruling found standing in, and where it is (review 4, F6: a
+ * settled release on another line held `to` back, and the reason said "none is named to write
+ * instead"); `from` itself when that is the one, said as the installed release to keep.
  */
-function unsureWords(item: Resolved, n: number, place: string): string {
-  const these = `${n} release${n === 1 ? "" : "s"} of ${item.package} ${place}`;
-  if (item.ecosystem === "Go") return `no publish date was read for ${these} that no advisory is known to affect`;
-  const one = n === 1;
-  return `${these} ${one ? "is" : "are"} past the hold with no advisory known to affect ${one ? "it" : "them"}, and whether ${one ? "it carries" : "one of them carries"} the fix was not settled: an advisory's range cannot decide ${one ? "it" : "them"}, or what ${one ? "it holds or requires" : "they hold or require"} was not examined`;
-}
-
-export function holdLineText(item: Resolved, rc: RangeCheck): string {
+export function holdLineText(item: Resolved, rc: RangeCheck, ruling?: HoldRuling | null): string {
   const where = `on ${item.to}'s line (${rc.range})`;
   const settled = settledRelease(item, rc);
   const above = item.from ? ` above ${item.from}` : "";
   if (settled !== null) {
     return `Settled release to write instead: ${settled}, the newest ${where} past the 3-day hold with no known advisory (safe.newest), or wait until ${item.to} clears the hold.`;
+  }
+  if (ruling?.ground === "stand_in") {
+    const s = ruling.standIn;
+    const noWorse = `past the 3-day hold with no advisory or affected dependency that ${item.to} is known to be free of`;
+    // An advisory affects it that may affect `to` too: it holds `to` back, and is not offered to write (a check of it alone may refuse it).
+    if (s.knownAffected) {
+      return `${s.version}, ${s.version === item.from ? "the installed release" : standInPlace(s, item.to, ruling.line)}, is ${noWorse}, but an advisory affects it that may affect ${item.to} too, so it is not named to write instead: check it with dependency_check, or wait until ${item.to} clears the hold.`;
+    }
+    if (s.version === item.from) return `${s.version}, the installed release, is ${noWorse}: keep it, or wait until ${item.to} clears the hold.`;
+    return `Settled release to write instead: ${s.version}, ${standInPlace(s, item.to, ruling.line)}, ${noWorse}, or wait until ${item.to} clears the hold.`;
   }
   // The newest safe release there is one whose age was not judged: "none is past the hold" was not shown.
   if (rc.newest_safe_in_range !== null && clockUnread(rc, rc.newest_safe_in_range)) {

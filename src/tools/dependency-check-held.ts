@@ -165,7 +165,7 @@ export class HeldJudge {
     const all = this.specs.get(pkg);
     if (!all) {
       const reason = "what its releases install could not be read from the npm registry";
-      return { unsafe: () => true, notChecked: () => true, reason, note: HELD_RANGE_NOTE };
+      return { unsafe: () => true, notChecked: () => true, affectedNames: () => null, reason, note: HELD_RANGE_NOTE };
     }
     const unchecked = (v: string) => {
       const c = this.at(pkg, v);
@@ -176,6 +176,8 @@ export class HeldJudge {
     return {
       unsafe: (v) => unchecked(v) || this.affected(pkg, v),
       notChecked: unchecked,
+      // A release that holds nothing needs no judging; one that holds something and was not judged is not examined.
+      affectedNames: (v) => (unchecked(v) ? null : affectedNames(this.at(pkg, v))),
       reason: reasons[0] ?? "the dependencies they pin or require were not judged",
       note: HELD_RANGE_NOTE,
     };
@@ -272,6 +274,7 @@ export class RequirementJudge {
         return {
           unsafe: (v) => unchecked(v) || affected(pkg, v),
           notChecked: unchecked,
+          affectedNames: (v) => (unchecked(v) ? null : affectedNames(at(pkg, v))),
           reason: reasons[0] ?? "a call examines only the smallest and newest candidates in a range",
           note: REQUIREMENT_RANGE_NOTE,
         };
@@ -321,6 +324,12 @@ export interface HeldRangeFilter {
   unsafe: (version: string) => boolean;
   /** Left out because what it holds could not be judged (not because it is affected). */
   notChecked: (version: string) => boolean;
+  /**
+   * The affected dependencies it holds or requires, by name (HeldCheck.affected); null when it was not
+   * examined. What the release-age hold's ruling compares a release with the judged one by
+   * (dependency-check-hold.ts): one holding only what the judged release holds is no worse.
+   */
+  affectedNames: (version: string) => readonly string[] | null;
   /** Why they could not be judged. */
   reason: string;
   note: string;
@@ -538,6 +547,11 @@ export async function offerRequirementCleanOutside(input: {
   // Nothing in range was judged safe only because it could not be checked: no alternative is looked for (r7).
   if (rc.held_not_checked && (rc.affecting_all_total ?? 0) === 0) return;
   await offerJudgedOutside(input, (v) => input.index.releases[v]?.publishedAt ?? null, input.ecosystem, ages);
+}
+
+/** The names of a judged release's affected dependencies (none when it holds nothing affected). */
+function affectedNames(check: HeldCheck | undefined): readonly string[] {
+  return check?.status === "checked" ? [...new Set(check.affected.map((d) => d.name))] : [];
 }
 
 /** A held check whose affected dependencies carry only low or moderate advisories. */

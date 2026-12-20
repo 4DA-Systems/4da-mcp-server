@@ -386,7 +386,8 @@ describe("Go", () => {
       const age = signal(r, "release_age");
       expect(age.effect).toBe("proceed");
       expect(age.value).toMatchObject({ hold_waived: "no_settled_safe_release" });
-      expect(age.evidence).toMatch(/every release of v0 older than that has a known advisory/);
+      // Every release beside it that is past the hold (on v0, or below it) has an advisory it does not (review 4: one ruling).
+      expect(age.evidence).toMatch(/every other release on its line \(v0\) or below it that is past the hold \(\d+ of them\) has an advisory or an affected dependency that v0\.6[01]\.0 does not, so no settled release can take its place/);
       expect(age.evidence).toMatch(/Tell the user this version is \d/);
     }
   });

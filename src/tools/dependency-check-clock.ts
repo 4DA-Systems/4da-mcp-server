@@ -39,7 +39,7 @@ import { CLOCK_TOLERANCE_MS, clockRemedyClause, clockRemedyWords, clockSkewWords
 import type { PackageReleaseIndex, RegistryLookup } from "../live/release-metadata.js";
 import { namedPicks, undatedWords } from "./dependency-check-godates.js";
 import { lookupKey, type Resolved } from "./dependency-check-items.js";
-import { compareIn, type RangeCheck } from "./dependency-check-versions.js";
+import { compareIn, noteYoungOutside, type RangeCheck } from "./dependency-check-versions.js";
 
 const DAY_MS = 86_400_000;
 /** The release-age hold in days (dependency-check-signals.ts WAIT_DAYS). */
@@ -131,7 +131,9 @@ export function noteUnreadAges(
   clock: HostClockSkew | null = hostClockSkew(),
   registriesNow: number | null = registriesNowAtLeast(now.getTime()),
 ): void {
-  const { unread, holdUnread } = pickAges(index, now, clock, registriesNow);
+  const { young, unread, holdUnread } = pickAges(index, now, clock, registriesNow);
+  // A young release named outside the range is said to be inside the hold, as a young pick in it is (and under a doubted clock, folded into age_unread below).
+  noteYoungOutside(rc, young, index.ecosystem);
   const sorted = (vs: string[]) => [...new Set(vs)].sort((a, b) => compareIn(index.ecosystem, a, b));
   // The alternative outside the range is not offered on an unjudged age, whichever stage named it.
   const outside = rc.newest_safe_outside_range;

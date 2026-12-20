@@ -247,10 +247,12 @@ describe("defect 2: safe.smallest and safe.newest never name a release the hold 
     // no settled release fixes the advisory, and the answer says it is inside the hold.
     expect(r.range_check.too_new).toEqual(["7.5.14"]);
     expect(r.reason).toContain("7.5.14 is named because no settled safe release can take its place");
-    expect(r.reason).toContain("or it fixes one affecting `from` that no release past the hold fixes");
-    // The range installs 7.5.14, and no release past the hold carries the fix: not held back.
+    // It says to check it, never what a check of it answers (review 4, F5).
+    expect(r.reason).toContain("inside the release hold: check it with dependency_check before writing it");
+    // The range installs 7.5.14, and from 7.4.6 up every release past the hold on 7.x has the advisory: not held back.
     expect(r).toMatchObject({ to: "7.5.14", verdict: "proceed" });
-    expect(r.reason).toContain("no release in 7.x past the hold above 7.4.6 is free of known advisories; a security fix is not held back");
+    expect(r.reason).toContain("from 7.4.6 up, that is past the hold");
+    expect(r.reason).toContain("has an advisory or an affected dependency that 7.5.14 does not; a security fix is not held back");
   });
 });
 

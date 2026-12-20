@@ -1,24 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
- * Audit 2026-12-19, F6: the security-fix exception to the release-age hold.
+ * Audit 2026-12-19, F6, as the release-age hold's one ruling decides it (review 4, 2026-12-20;
+ * dependency-check-hold.ts).
  *
  * Up to 6.7.2 a release inside the 3-day hold was let through whenever it fixed any advisory
  * affecting `from`: `{npm, next, from 14.1.0, to 16.5.3}` answered proceed 1.7 days after 16.5.3 was
  * published, "a security fix is not held back", while 16.5.2, past the hold, fixes the same
- * advisories. Most upgrades of an old popular package leave a version some advisory affects, so a
- * release published an hour ago passed the hold for most of them, and with a constraint the picks
- * above an affected `from` were not held at all (a release half a day old named `newest`, with no
- * `too_new`).
+ * advisories. The first fix (a security-fix exception beside a separate waiver for an item with no
+ * `from`) was found wrong in its shape by review 4, and replaced by one rule: a young release waits
+ * while a settled release that is no worse than it can take its place, on its line or below it (on
+ * any line when its line has no settled release), from `from` up; it waits while one may be such a
+ * release and that was not settled; and only then is it let through, with `from` when it is an
+ * upgrade that fixes an advisory affecting `from`, with no `from` when the settled releases beside it
+ * are all worse.
  *
- * The rule now: a young release that fixes an advisory affecting `from` is not held back only when
- * it is shown that no release past the hold above `from` (on its line, or in the range asked for)
- * is free of known advisories. Where one is, the answer is `wait` and names it. Where that was not
- * shown, the hold stands. On a line with no release past the hold at all (a new major published an
- * hour ago), a settled release on another line stands in: such a release "fixed" every advisory of
- * the lines before it for everyone upgrading from them, `latest` included. And the exception is for
- * an upgrade: a young release below `from` is held.
- *
- * One table over the four registries, as a1201-picks-obey-hold.test.ts.
+ * One table over the four registries, as a1201-picks-obey-hold.test.ts. The rule's own branches are
+ * in a1220-hold-rule.test.ts, and random histories against an oracle in a1220-hold-rule-oracle.test.ts.
  */
 
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from "vitest";
@@ -27,9 +24,10 @@ import { LiveIntelligence } from "../live/index.js";
 import { executeDependencyCheck } from "../tools/dependency-check.js";
 import type { FourDADatabase } from "../db.js";
 import { advisory, emptyNet, npmDoc, onlineForTests, stubNet, type Net } from "./helpers/a1119-check-net.js";
-import { releaseAgeSignal, type HoldWaiver, type Signal } from "../tools/dependency-check-signals.js";
-import { settledFixOf, type SettledFix } from "../tools/dependency-check-reason.js";
-import { checkRangeFacts, type HoldFacts, type RangeCheck } from "../tools/dependency-check-versions.js";
+import { releaseAgeSignal, type Signal } from "../tools/dependency-check-signals.js";
+import { holdRulingOf } from "../tools/dependency-check-reason.js";
+import { checkRangeFacts, holdDatesWanted, holdFactsOf, standInCandidates, type HoldFacts, type HoldFactsInput, type RangeCheck } from "../tools/dependency-check-versions.js";
+import type { HoldRelease, HoldRuling } from "../tools/dependency-check-hold.js";
 import { conciseItem } from "../tools/dependency-check-concise.js";
 import type { Resolved } from "../tools/dependency-check-items.js";
 import type { PackageReleaseIndex, ReleaseRecord } from "../live/release-metadata.js";
@@ -112,6 +110,9 @@ const SETTLED_FIX: History = [
 const YOUNG_FIX: History = SETTLED_FIX;
 const YOUNG_FIX_SPANS: Span[] = [{ introduced: "1.0.1", fixed: "1.0.4" }];
 
+/** The words for a release no worse than `to`, past the hold. */
+const noWorse = (to: string) => `no advisory or affected dependency that ${to} is known to be free of`;
+
 describe.each(CASES)("$eco: a young release that fixes an advisory affecting `from`", ({ eco, pkg, range, line, id, v, pin }) => {
   describe("a release past the hold carries the same fix", () => {
     beforeEach(() => {
@@ -124,8 +125,8 @@ describe.each(CASES)("$eco: a young release that fixes an advisory affecting `fr
       expect(r).toMatchObject({ to: v("1.0.5"), verdict: "wait" });
       const age = ageOf(r);
       expect(age.effect).toBe("wait");
-      expect(age.evidence).toContain(`under the 3-day hold. It fixes ${id} affecting ${v("1.0.0")}, and so does ${v("1.0.3")} on its line (${line}), which is past the hold with no known advisory`);
-      expect(age.evidence).toContain("a fix that a settled release already carries is held like any other release");
+      expect(age.evidence).toContain(`under the 3-day hold. It fixes ${id} affecting ${v("1.0.0")}, but ${v("1.0.3")} on ${v("1.0.5")}'s line (${line}), past the hold, has ${noWorse(v("1.0.5"))}`);
+      expect(age.evidence).toContain("a fix that a settled release can stand in for is held like any other release, so a compromised publish can be caught and pulled first");
       expect(age.evidence).toContain(`It clears the hold at ${clearsAt(0.5)}`);
       expect(age.evidence).not.toContain("is not held back");
       expect(age.value).toMatchObject({ days: 0.5, hold_clears_at: clearsAt(0.5) });
@@ -145,19 +146,23 @@ describe.each(CASES)("$eco: a young release that fixes an advisory affecting `fr
       expect(r.verdict).toBe("proceed");
     });
 
-    it("a constraint names settled fixes only, and what it installs is held", async () => {
+    it("a constraint names settled fixes only, and what it installs is held as the exact version is", async () => {
       const [r] = (await check([{ ecosystem: eco, package: pkg, from: v("1.0.0"), to: range }])).results;
       expect(r).toMatchObject({ to: v("1.0.5"), verdict: "wait" });
       expect(r.range_check).toMatchObject({ smallest_safe_upgrade: v("1.0.1"), newest_safe_in_range: v("1.0.3"), too_new: [v("1.0.4"), v("1.0.5")] });
-      expect(r.reason).toContain("inside the release hold (dependency_check says wait for them), so not named");
+      // The note says the young ones are inside the hold, and to check them: it does not say what a direct check answers.
+      expect(r.reason).toContain("inside the release hold, so not named: check each with dependency_check before writing them");
+      expect(r.reason).not.toContain("dependency_check says wait");
       expect(r.reason).toContain(`Pin exactly ${v("1.0.1")}; the range as written resolves to ${v("1.0.5")} (wait).`);
-      expect(ageOf(r).evidence).toContain(`and so does ${v("1.0.3")} in ${range}, which is past the hold`);
+      // The range asked plays no part: the same release, on its line, as for the exact version.
+      expect(ageOf(r).evidence).toContain(`but ${v("1.0.3")} on ${v("1.0.5")}'s line (${line}), past the hold, has ${noWorse(v("1.0.5"))}`);
     });
 
-    it("without `from` nothing changed: the young exact version is wait and names the settled release", async () => {
+    it("without `from` the young exact version waits and names the settled release", async () => {
       const [r] = (await check([{ ecosystem: eco, package: pkg, to: pin("1.0.5") }])).results;
       expect(r.verdict).toBe("wait");
-      expect(ageOf(r).evidence).toContain("releases younger than 3 days are held so a compromised publish can be caught and pulled first");
+      expect(ageOf(r).evidence).toContain("releases younger than 3 days are held so a compromised publish can be caught and pulled first.");
+      expect(ageOf(r).evidence).toContain(`${v("1.0.3")} on ${v("1.0.5")}'s line (${line}), past the hold, has ${noWorse(v("1.0.5"))}, so it can be written instead.`);
       expect(r.reason).toContain(`Settled release to write instead: ${v("1.0.3")}`);
     });
   });
@@ -168,14 +173,16 @@ describe.each(CASES)("$eco: a young release that fixes an advisory affecting `fr
       stubNet(net);
     });
 
-    // 1.0.0, clean and past the hold, is on the line: the hold waiver ("every older release has an
-    // advisory") does not apply, so this proceed is the security-fix exception and nothing else.
+    // Past the hold from 1.0.3 up there is only 1.0.3 itself, which the advisory affects: nothing settled
+    // can take the young fix's place, and it fixes what affects `from`.
     it.each(["1.0.4", "1.0.5"])("the exact fix %s is not held back, and the answer says why", async (to) => {
       const [r] = (await check([{ ecosystem: eco, package: pkg, from: v("1.0.3"), to: pin(to) }])).results;
       expect(r).toMatchObject({ to: v(to), verdict: "proceed" });
       const age = ageOf(r);
       expect(age.effect).toBe("proceed");
-      expect(age.evidence).toContain(`under the 3-day hold, but it fixes ${id} affecting ${v("1.0.3")}, and no release on its line (${line}) past the hold above ${v("1.0.3")} is free of known advisories; a security fix is not held back.`);
+      expect(age.evidence).toContain(
+        `under the 3-day hold, but it fixes ${id} affecting ${v("1.0.3")}, and every other release on its line (${line}) or below it, from ${v("1.0.3")} up, that is past the hold (1 of them) has an advisory or an affected dependency that ${v(to)} does not; a security fix is not held back.`,
+      );
       expect((age.value as Record<string, unknown>).hold_waived).toBeUndefined();
       expect(r.reason).toContain("a security fix is not held back");
     });
@@ -186,15 +193,22 @@ describe.each(CASES)("$eco: a young release that fixes an advisory affecting `fr
       // The newest pick is not 1.0.0, a settled release below `from`: that would be a downgrade.
       expect(r.range_check).toMatchObject({ smallest_safe_upgrade: v("1.0.4"), newest_safe_in_range: v("1.0.5"), smallest_safe_in_range: v("1.0.0"), too_new: [v("1.0.4"), v("1.0.5")] });
       expect(r.range_check.too_new_note).toContain(`${v("1.0.4")}, ${v("1.0.5")} are named because no settled safe release can take their place`);
-      expect(r.range_check.too_new_note).toContain("says wait unless holding it back leaves only releases with a known advisory to write");
-      expect(r.range_check.too_new_note).not.toContain("dependency_check says wait for");
-      expect(ageOf(r).evidence).toContain(`no release in ${range} past the hold above ${v("1.0.3")} is free of known advisories; a security fix is not held back.`);
+      expect(r.range_check.too_new_note).toContain("inside the release hold: check each with dependency_check before writing them");
+      expect(r.range_check.too_new_note).not.toContain("dependency_check says wait");
+      expect(ageOf(r).evidence).toContain(`from ${v("1.0.3")} up, that is past the hold (1 of them) has an advisory or an affected dependency that ${v("1.0.5")} does not; a security fix is not held back.`);
     });
 
-    it("from the clean old release nothing is fixed, so the young release is held like any other", async () => {
+    it("from the clean old release nothing is fixed: held, and the installed release can be kept", async () => {
       const [r] = (await check([{ ecosystem: eco, package: pkg, from: v("1.0.0"), to: pin("1.0.5") }])).results;
       expect(r.verdict).toBe("wait");
-      expect(ageOf(r).evidence).toContain("releases younger than 3 days are held");
+      if (eco === "PyPI") {
+        // What 1.0.0 requires is never asked of PyPI (its version is not named to the registry), so it may stand in.
+        expect(ageOf(r).evidence).toContain(`1 other release of ${pkg} may be past the hold with ${noWorse(v("1.0.5"))}, and that was not settled (what it holds or requires was not examined), so the hold stands.`);
+      } else {
+        expect(ageOf(r).evidence).toContain("releases younger than 3 days are held");
+        expect(ageOf(r).evidence).toContain(`${v("1.0.0")}, the installed release, is past the hold with ${noWorse(v("1.0.5"))}, so it can be kept.`);
+        expect(r.reason).toContain(`${v("1.0.0")}, the installed release, is past the 3-day hold with ${noWorse(v("1.0.5"))}: keep it, or wait until ${v("1.0.5")} clears the hold.`);
+      }
     });
   });
 
@@ -218,7 +232,8 @@ describe.each(CASES)("$eco: a young release that fixes an advisory affecting `fr
     stubNet(net);
     const [r] = (await check([{ ecosystem: eco, package: pkg, from: v("1.0.0"), to: pin("1.0.1") }])).results;
     expect(r).toMatchObject({ to: v("1.0.1"), verdict: "wait" });
-    expect(ageOf(r).evidence).toContain(`and so does ${v("1.2.0")} on its line (${line})`);
+    // On its line, above it: the range check's own settled pick.
+    expect(ageOf(r).evidence).toContain(`but ${v("1.2.0")} on ${v("1.0.1")}'s line (${line}), past the hold, has ${noWorse(v("1.0.1"))}`);
     expect(r.reason).toContain(`Settled release to write instead: ${v("1.2.0")}`);
   });
 });
@@ -248,14 +263,14 @@ describe.each(CASES)("$eco: the release a constraint answer says to pin", ({ eco
 });
 
 /** `major`: the first release of a new line, as each registry numbers one (Go majors of 2 and up are other modules: v0 to v1 there). */
-const NEW_LINE: Array<{ eco: Eco; pkg: string; old: string; fixedOld: string; young: string; line: string; range: string; v: (s: string) => string; pin: (s: string) => string }> = [
-  { eco: "npm", pkg: "fixpkg", old: "1.0.0", fixedOld: "1.0.1", young: "2.0.0", line: "2.x", range: "2.x", v: (s) => s, pin: (s) => s },
-  { eco: "crates.io", pkg: "fixcrate", old: "1.0.0", fixedOld: "1.0.1", young: "2.0.0", line: "2.x", range: "2", v: (s) => s, pin: (s) => `=${s}` },
-  { eco: "PyPI", pkg: "fixpy", old: "1.0.0", fixedOld: "1.0.1", young: "1.1.0", line: "==1.1.*", range: "==1.1.*", v: (s) => s, pin: (s) => s },
-  { eco: "Go", pkg: "example.com/fixmod", old: "0.9.0", fixedOld: "0.9.1", young: "1.0.0", line: "v1", range: "v1", v: (s) => `v${s}`, pin: (s) => `v${s}` },
+const NEW_LINE: Array<{ eco: Eco; pkg: string; old: string; fixedOld: string; oldLine: string; young: string; line: string; range: string; v: (s: string) => string; pin: (s: string) => string }> = [
+  { eco: "npm", pkg: "fixpkg", old: "1.0.0", fixedOld: "1.0.1", oldLine: "1.x", young: "2.0.0", line: "2.x", range: "2.x", v: (s) => s, pin: (s) => s },
+  { eco: "crates.io", pkg: "fixcrate", old: "1.0.0", fixedOld: "1.0.1", oldLine: "1.x", young: "2.0.0", line: "2.x", range: "2", v: (s) => s, pin: (s) => `=${s}` },
+  { eco: "PyPI", pkg: "fixpy", old: "1.0.0", fixedOld: "1.0.1", oldLine: "==1.0.*", young: "1.1.0", line: "==1.1.*", range: "==1.1.*", v: (s) => s, pin: (s) => s },
+  { eco: "Go", pkg: "example.com/fixmod", old: "0.9.0", fixedOld: "0.9.1", oldLine: "v0", young: "1.0.0", line: "v1", range: "v1", v: (s) => `v${s}`, pin: (s) => `v${s}` },
 ];
 
-describe.each(NEW_LINE)("$eco: the first release of a new line, hours old", ({ eco, pkg, old, fixedOld, young, range, v, pin }) => {
+describe.each(NEW_LINE)("$eco: the first release of a new line, hours old", ({ eco, pkg, old, fixedOld, oldLine, young, range, v, pin }) => {
   describe("a settled release on the line before it carries the fix", () => {
     beforeEach(() => {
       install(
@@ -270,7 +285,7 @@ describe.each(NEW_LINE)("$eco: the first release of a new line, hours old", ({ e
       stubNet(net);
     });
 
-    it.each(["exact", "latest", "constraint"])("asked as %s: held, never let through as the line's own fix", async (kind) => {
+    it.each(["exact", "latest", "constraint"])("asked as %s: held, never let through as the line's own fix, and the release below it named", async (kind) => {
       const to = kind === "exact" ? pin(young) : kind === "latest" ? "latest" : range;
       const [r] = (await check([{ ecosystem: eco, package: pkg, from: v(old), to }])).results;
       expect(r).toMatchObject({ to: v(young), verdict: "wait" });
@@ -278,17 +293,10 @@ describe.each(NEW_LINE)("$eco: the first release of a new line, hours old", ({ e
       expect(age.effect).toBe("wait");
       expect(age.evidence).not.toContain("is not held back");
       expect(age.evidence).toContain(`It clears the hold at ${clearsAt(0.5)}`);
-      if (eco === "Go") {
-        // The Go proxy's list has no dates, and only the releases a call names are dated: the older release is not known to be past the hold.
-        expect(age.evidence).toContain(`but it was not shown that no release past the hold carries the same fix (no publish date was read for 1 release of ${pkg} between ${v(old)} and ${v(young)} that no advisory is known to affect), so the hold stands.`);
-      } else if (kind === "constraint" && (eco === "crates.io" || eco === "PyPI")) {
-        // A constraint's answer examines what the releases in the range require, not those of other lines: not settled, so held.
-        expect(age.evidence).toContain(
-          `(1 release of ${pkg} between ${v(old)} and ${v(young)} is past the hold with no advisory known to affect it, and whether it carries the fix was not settled: an advisory's range cannot decide it, or what it holds or requires was not examined), so the hold stands.`,
-        );
-      } else {
-        expect(age.evidence).toContain(`and so does ${v(fixedOld)}, which is past the hold with no known advisory, on the way from ${v(old)} to ${v(young)}: a fix that a settled release already carries is held like any other release`);
-      }
+      // Every registry alike, Go too (the release is dated before the ruling), and a constraint as the exact version.
+      expect(age.evidence).toContain(`It fixes ${CASES.find((c) => c.eco === eco)!.id} affecting ${v(old)}, but ${v(fixedOld)} on another line (${oldLine}), below ${v(young)}, past the hold, has ${noWorse(v(young))}`);
+      // On an exact version and `latest` the reason names it to write (review 4, F6), with where it is.
+      if (kind !== "constraint") expect(r.reason).toContain(`Settled release to write instead: ${v(fixedOld)}, on another line (${oldLine}), below ${v(young)}, past the 3-day hold`);
     });
 
     it("the settled release on the line before it is not held", async () => {
@@ -314,12 +322,15 @@ describe.each(NEW_LINE)("$eco: the first release of a new line, hours old", ({ e
     expect(r).toMatchObject({ to: v(young), verdict: eco === "PyPI" ? "proceed" : "review" });
     const age = ageOf(r);
     expect(age.effect).toBe("proceed");
-    expect(age.evidence).toContain(`affecting ${v(old)}, and no release of ${pkg} past the hold above ${v(old)} is free of known advisories; a security fix is not held back.`);
+    expect(age.evidence).toContain(`affecting ${v(old)}, and every other release of ${pkg}, from ${v(old)} up, that is past the hold (2 of them) has an advisory or an affected dependency that ${v(young)} does not; a security fix is not held back.`);
+    // Under the review for the major too, the reason says it, with the age (review 4, F10).
+    expect(r.reason).toContain("a security fix is not held back");
+    expect(r.reason).toContain("0.5 days ago");
   });
 });
 
 describe.each(CASES)("$eco: a young release below `from`", ({ eco, pkg, v, pin }) => {
-  it("is held although it is clear of an advisory that affects `from`: the exception is for an upgrade", async () => {
+  it("is held although it is clear of an advisory that affects `from`: the ground with `from` is an upgrade", async () => {
     // 1.0.0 to 1.0.3 clean and old; 1.0.5 affected (introduced there); 1.0.4, clean, was published half a day ago.
     install(
       net,
@@ -337,11 +348,13 @@ describe.each(CASES)("$eco: a young release below `from`", ({ eco, pkg, v, pin }
     expect(r.verdict).not.toBe("review");
     const age = ageOf(r);
     expect(age.effect).toBe("wait");
-    expect(age.evidence).toContain(`but it was not shown that no release past the hold carries the same fix (${v("1.0.4")} is not an upgrade from ${v("1.0.5")}), so the hold stands.`);
+    // From 1.0.5 up there is only 1.0.5, which the advisory affects: no stand-in, and no ground either.
+    expect(age.evidence).toContain("releases younger than 3 days are held so a compromised publish can be caught and pulled first.");
+    expect(age.evidence).not.toContain("is not held back");
   });
 });
 
-it("a young release passed over where no settled one can be written is not said to be one dependency_check holds", async () => {
+it("a young release passed over where no settled one can be written: the note says to check it, never what a check answers", async () => {
   // 1.0.1 to 1.0.3 affected; the fix 1.0.4 and two later releases are all inside the hold. Above
   // 1.0.3 the picks are 1.0.4 (smallest) and 1.0.6 (newest); 1.0.5 is neither, and a direct check
   // of it with this `from` does not hold it back either.
@@ -349,17 +362,18 @@ it("a young release passed over where no settled one can be written is not said 
   stubNet(net);
   const [r] = (await check([{ ecosystem: "npm", package: "fixpkg", from: "1.0.3", to: "1.x" }])).results;
   expect(r.range_check).toMatchObject({ smallest_safe_upgrade: "1.0.4", newest_safe_in_range: "1.0.6", too_new: ["1.0.4", "1.0.5", "1.0.6"] });
-  expect(r.range_check.too_new_note).toContain("1.0.5 is safe but published under 3 days ago, inside the release hold, so not named");
+  expect(r.range_check.too_new_note).toContain("1.0.5 is safe but published under 3 days ago, inside the release hold, so not named: check it with dependency_check before writing it");
   expect(r.range_check.too_new_note).not.toContain("dependency_check says wait for");
   const [alone] = (await check([{ ecosystem: "npm", package: "fixpkg", from: "1.0.3", to: "1.0.5" }])).results;
   expect(alone.verdict).toBe("proceed");
-  // With a settled fix above `from`, the same release is passed over for it, and a direct check holds it.
+  // With a settled fix above `from`, the same releases are passed over for it, and the note says the same.
   install(net, [...SETTLED_FIX, ["1.0.6", 0.2]], [{ introduced: "0", fixed: "1.0.1" }]);
   const [held] = (await check([{ ecosystem: "npm", package: "fixpkg", from: "1.0.0", to: "1.x" }])).results;
-  expect(held.range_check.too_new_note).toContain("1.0.4, 1.0.5, 1.0.6 are safe but published under 3 days ago, inside the release hold (dependency_check says wait for them), so not named");
+  expect(held.range_check.too_new_note).toContain("1.0.4, 1.0.5, 1.0.6 are safe but published under 3 days ago, inside the release hold, so not named: check each with dependency_check before writing them");
+  expect(held.range_check.too_new_note).not.toContain("dependency_check says wait for");
 });
 
-it("PyPI: a settled fix on another X.Y series is not on the young fix's line, so the young fix is not held back", async () => {
+it("PyPI: a settled fix on another X.Y series above the young fix is not in its neighbourhood, so the young fix is not held back", async () => {
   install(
     net,
     [
@@ -376,86 +390,109 @@ it("PyPI: a settled fix on another X.Y series is not on the young fix's line, so
   stubNet(net);
   const [r] = (await check([{ ecosystem: "PyPI", package: "fixpy", from: "1.0.0", to: "1.0.1" }])).results;
   expect(r.verdict).toBe("proceed");
-  expect(ageOf(r).evidence).toContain("no release on its line (==1.0.*) past the hold above 1.0.0 is free of known advisories; a security fix is not held back.");
+  expect(ageOf(r).evidence).toContain("every other release on its line (==1.0.*) or below it, from 1.0.0 up, that is past the hold (1 of them) has an advisory or an affected dependency that 1.0.1 does not; a security fix is not held back.");
 });
 
 // ---------------------------------------------------------------------------------------------
-// The signal alone: what each state of the settled-fix fact answers.
+// The signal alone: each ruling as release_age says it.
 // ---------------------------------------------------------------------------------------------
 
-describe("releaseAgeSignal: the exception needs it shown that no settled release carries the fix", () => {
+describe("releaseAgeSignal: each ruling of the hold, in its words", () => {
   const item = { ecosystem: "npm" as const, package: "fixture", from: "3.0.0", to: "3.1.0" };
   const release = (age: number): ReleaseRecord => ({ version: "3.1.0", publishedAt: daysAgo(age) }) as ReleaseRecord;
   const fixes: Signal = { id: "advisories", value: { affecting_to: [], fixed_by_this_change: ["GHSA-high-0000-0021"] }, evidence: "none", effect: "proceed" };
   const nothingFixed: Signal = { ...fixes, value: { affecting_to: [], fixed_by_this_change: [] } };
-  const none: SettledFix = { has: "none", where: "on its line (3.x)" };
-  const settled: SettledFix = { has: "settled", version: "3.0.9", where: "on its line (3.x)" };
-  const unread: SettledFix = { has: "unread", why: "what 4 releases past the hold on its line (3.x) hold or require was not examined" };
-  const age = (advisories: Signal, fix?: SettledFix, waiver?: HoldWaiver, days = 1) => releaseAgeSignal(item, release(days), advisories, NOW, waiver, null, null, fix);
+  const words = { line: "3.x", established: true };
+  const standIn = (s: Partial<HoldRelease> = {}): HoldRuling => ({ ...words, ruling: "wait", ground: "stand_in", preferred: true, standIn: { version: "3.0.9", onLine: true, belowT: true, settled: "yes", worse: "no", line: "3.x", ...s } });
+  const maybe: HoldRuling = { ...words, ruling: "wait", ground: "maybe", count: 3, noDate: 1, ageUnread: 0, range: 1, holdings: 2 };
+  const securityFix = (settled: number): HoldRuling => ({ ...words, ruling: "let_through", ground: "security_fix", settled });
+  const waiver: HoldRuling = { ...words, ruling: "let_through", ground: "no_settled_safe_release", settled: 4 };
+  const plain: HoldRuling = { ...words, ruling: "wait", ground: "plain" };
+  const notShown = (why: "list_incomplete" | "not_compared"): HoldRuling => ({ ...words, ruling: "wait", ground: "not_shown", why });
+  const age = (advisories: Signal, ruling?: HoldRuling | null, days = 1, it: typeof item | Omit<typeof item, "from"> = item) => releaseAgeSignal(it, release(days), advisories, NOW, ruling, null, null);
+  const AGE = `3.1.0 was published 1 day ago (${daysAgo(1)})`;
+  const CLEARS = ` It clears the hold at ${clearsAt(1)}.`;
 
-  it("none: proceed", () => {
-    const s = age(fixes, none);
+  it("security fix: proceed, saying what was weighed", () => {
+    const s = age(fixes, securityFix(2));
     expect(s.effect).toBe("proceed");
     expect(s.evidence).toBe(
-      `3.1.0 was published 1 day ago (${daysAgo(1)}), under the 3-day hold, but it fixes GHSA-high-0000-0021 affecting 3.0.0, and no release on its line (3.x) past the hold above 3.0.0 is free of known advisories; a security fix is not held back.`,
+      `${AGE}, under the 3-day hold, but it fixes GHSA-high-0000-0021 affecting 3.0.0, and every other release on its line (3.x) or below it, from 3.0.0 up, that is past the hold (2 of them) has an advisory or an affected dependency that 3.1.0 does not; a security fix is not held back.`,
+    );
+    expect(s.value).toEqual({ days: 1, published_at: daysAgo(1) });
+    // With nothing past the hold beside it, and on a line that is not established (every release of the package weighed).
+    expect(age(fixes, { ...securityFix(0), established: false }).evidence).toContain(`but it fixes GHSA-high-0000-0021 affecting 3.0.0, and no other release of fixture, from 3.0.0 up, is past the hold; a security fix is not held back.`);
+  });
+
+  it("no settled safe release (no `from`): proceed, hold_waived, and the user is told the age", () => {
+    const s = age(nothingFixed, waiver, 1, { ecosystem: "npm", package: "fixture", to: "3.1.0" });
+    expect(s.effect).toBe("proceed");
+    expect(s.value).toEqual({ days: 1, published_at: daysAgo(1), hold_waived: "no_settled_safe_release" });
+    expect(s.evidence).toBe(
+      `${AGE}, under the 3-day hold, but every other release on its line (3.x) or below it that is past the hold (4 of them) has an advisory or an affected dependency that 3.1.0 does not, so no settled release can take its place; a vulnerable release is the worse risk, so the hold is not applied. Tell the user this version is 1 day old.`,
     );
   });
 
-  it("settled: wait, naming the release that carries the fix", () => {
-    const s = age(fixes, settled);
+  it("a stand-in: wait, naming it and where it is", () => {
+    const s = age(fixes, standIn());
     expect(s.effect).toBe("wait");
-    expect(s.evidence).toContain("It fixes GHSA-high-0000-0021 affecting 3.0.0, and so does 3.0.9 on its line (3.x), which is past the hold with no known advisory");
     expect(s.value).toEqual({ days: 1, published_at: daysAgo(1), hold_clears_at: clearsAt(1) });
+    expect(s.evidence).toBe(
+      `${AGE}, under the 3-day hold. It fixes GHSA-high-0000-0021 affecting 3.0.0, but 3.0.9 on 3.1.0's line (3.x), past the hold, has ${noWorse("3.1.0")}: a fix that a settled release can stand in for is held like any other release, so a compromised publish can be caught and pulled first.${CLEARS}`,
+    );
+    expect(age(fixes, standIn({ onLine: false, line: "2.x" })).evidence).toContain("but 3.0.9 on another line (2.x), below 3.1.0, past the hold");
+    expect(age(fixes, standIn({ version: "4.0.1", onLine: false, belowT: false, line: "4.x" })).evidence).toContain("but 4.0.1 on another line (4.x), past the hold");
+    // With nothing fixed, the plain words, and the stand-in as the release to write; `from` itself as the one to keep.
+    expect(age(nothingFixed, standIn()).evidence).toBe(
+      `${AGE}; releases younger than 3 days are held so a compromised publish can be caught and pulled first. 3.0.9 on 3.1.0's line (3.x), past the hold, has ${noWorse("3.1.0")}, so it can be written instead.${CLEARS}`,
+    );
+    expect(age(nothingFixed, standIn({ version: "3.0.0" })).evidence).toContain(`3.0.0, the installed release, is past the hold with ${noWorse("3.1.0")}, so it can be kept.`);
   });
 
-  it("unread: wait, saying what was not shown", () => {
-    const s = age(fixes, unread);
-    expect(s.effect).toBe("wait");
-    expect(s.evidence).toContain("but it was not shown that no release past the hold carries the same fix (what 4 releases past the hold on its line (3.x) hold or require was not examined), so the hold stands.");
-    expect(s.evidence).toContain(`It clears the hold at ${clearsAt(1)}`);
+  it("maybe: wait, saying how many and why", () => {
+    expect(age(fixes, maybe).evidence).toBe(
+      `${AGE}, under the 3-day hold. It fixes GHSA-high-0000-0021 affecting 3.0.0, but 3 other releases of fixture may be past the hold with ${noWorse("3.1.0")}, and that was not settled (no publish date was read for 1 of them; an advisory's range cannot decide 1 of them; what 2 of them hold or require was not examined), so the hold stands.${CLEARS}`,
+    );
+    const one: HoldRuling = { ...words, ruling: "wait", ground: "maybe", count: 1, noDate: 0, ageUnread: 1, range: 0, holdings: 1 };
+    expect(age(nothingFixed, one).evidence).toContain(
+      `under the 3-day hold, and 1 other release of fixture may be past the hold with ${noWorse("3.1.0")}, and that was not settled (the age of it was not judged on this host's clock; what it holds or requires was not examined), so the hold stands.`,
+    );
   });
 
-  it("a caller that passes nothing gets the hold, never the exception", () => {
-    const s = age(fixes);
-    expect(s.effect).toBe("wait");
-    expect(s.evidence).toContain("(the other releases were not compared), so the hold stands.");
-  });
-
-  it("nothing fixed: the settled-fix fact changes nothing", () => {
-    for (const fix of [none, settled, unread, undefined]) {
-      const s = age(nothingFixed, fix);
+  it("not shown: wait, saying what was not shown; a caller that passes no ruling gets the hold", () => {
+    expect(age(fixes, notShown("list_incomplete")).evidence).toContain("It fixes GHSA-high-0000-0021 affecting 3.0.0, but whether a release past the hold can take its place was not shown (OSV.dev's advisory list for fixture is incomplete), so the hold stands.");
+    expect(age(nothingFixed, notShown("not_compared")).evidence).toContain("under the 3-day hold, and whether a release past the hold can take its place was not shown (the other releases of fixture could not be compared), so the hold stands.");
+    for (const none of [undefined, null]) {
+      const s = age(fixes, none);
       expect(s.effect).toBe("wait");
-      expect(s.evidence).toContain("releases younger than 3 days are held so a compromised publish can be caught and pulled first");
+      expect(s.evidence).toContain("(the other releases of fixture could not be compared), so the hold stands.");
     }
+  });
+
+  it("plain: wait, in the plain words", () => {
+    expect(age(fixes, plain).evidence).toBe(`${AGE}; releases younger than 3 days are held so a compromised publish can be caught and pulled first.${CLEARS}`);
   });
 
   it("names at most three of the advisories fixed, and counts the rest", () => {
     const many: Signal = { ...fixes, value: { affecting_to: [], fixed_by_this_change: ["GHSA-a", "GHSA-b", "GHSA-c", "GHSA-d", "GHSA-e"] } };
-    expect(age(many, none).evidence).toContain("but it fixes GHSA-a, GHSA-b, GHSA-c and 2 more affecting 3.0.0, and no release");
-    expect(age(many, settled).evidence).toContain("It fixes GHSA-a, GHSA-b, GHSA-c and 2 more affecting 3.0.0, and so does 3.0.9");
+    expect(age(many, securityFix(1)).evidence).toContain("but it fixes GHSA-a, GHSA-b, GHSA-c and 2 more affecting 3.0.0, and every");
+    expect(age(many, standIn()).evidence).toContain("It fixes GHSA-a, GHSA-b, GHSA-c and 2 more affecting 3.0.0, but 3.0.9");
     const four: Signal = { ...fixes, value: { affecting_to: [], fixed_by_this_change: ["GHSA-a", "GHSA-b", "GHSA-c", "GHSA-d"] } };
-    expect(age(four, none).evidence).toContain("but it fixes GHSA-a, GHSA-b, GHSA-c and 1 more affecting 3.0.0, and no release");
+    expect(age(four, securityFix(1)).evidence).toContain("but it fixes GHSA-a, GHSA-b, GHSA-c and 1 more affecting 3.0.0, and every");
     const three: Signal = { ...fixes, value: { affecting_to: [], fixed_by_this_change: ["GHSA-a", "GHSA-b", "GHSA-c"] } };
-    expect(age(three, none).evidence).toContain("but it fixes GHSA-a, GHSA-b, GHSA-c affecting 3.0.0, and no release");
+    expect(age(three, securityFix(1)).evidence).toContain("but it fixes GHSA-a, GHSA-b, GHSA-c affecting 3.0.0, and every");
   });
 
-  it("a release past the hold is proceed whatever the fact says", () => {
-    for (const fix of [none, settled, unread, undefined]) expect(age(fixes, fix, undefined, 3.5).effect).toBe("proceed");
-  });
-
-  it("the hold waiver still answers where the exception is not shown (every older release has an advisory)", () => {
-    const waiver: HoldWaiver = { line: "3.x", olderVulnerable: 4 };
-    const s = age(fixes, unread, waiver);
-    expect(s.effect).toBe("proceed");
-    expect(s.value).toMatchObject({ hold_waived: "no_settled_safe_release" });
+  it("a release past the hold is proceed whatever the ruling says", () => {
+    for (const ruling of [securityFix(1), waiver, standIn(), maybe, plain, notShown("not_compared"), undefined]) expect(age(fixes, ruling, 3.5).effect).toBe("proceed");
   });
 });
 
 // ---------------------------------------------------------------------------------------------
-// The fact itself, from what the range check found.
+// The ruling's input, from what the range check found (dependency-check-reason.ts holdRulingOf).
 // ---------------------------------------------------------------------------------------------
 
-describe("settledFixOf: what the range check shows of a settled release with the fix", () => {
+describe("holdRulingOf: the ruling's input from the item", () => {
   const rc = (over: Partial<RangeCheck> = {}): RangeCheck => ({
     range: "3.x",
     basis: "same_line",
@@ -467,118 +504,49 @@ describe("settledFixOf: what the range check shows of a settled release with the
     too_new: ["3.1.0"],
     ...over,
   });
-  /** An established line with nothing in doubt and nothing on other lines. */
-  const facts = (over: Partial<HoldFacts> = {}): HoldFacts => ({
-    settledInRange: true,
-    settledNotExamined: 0,
-    undecidedInRange: 0,
-    outsideBelow: 0,
-    settledClearBelow: null,
-    unsureBelow: 0,
-    settledClearAbove: null,
-    unsureAbove: 0,
-    ...over,
-  });
-  const item = (over: Partial<Resolved> = {}): Resolved => ({ ecosystem: "npm", package: "fixture", from: "3.0.0", to: "3.1.0", rangeCheck: rc(), holdFacts: facts(), ...over }) as Resolved;
-  /** The range check names no settled release above `from`: `to` itself is its newest safe one. */
-  const noneNamed = (over: Partial<HoldFacts> = {}, more: Partial<Resolved> = {}) => item({ rangeCheck: rc({ newest_safe_in_range: "3.1.0" }), holdFacts: facts(over), ...more });
-  const LINE = "on its line (3.x)";
+  const rel = (version: string, settled: "yes" | "no", worse: "yes" | "no", onLine = true): HoldRelease => ({ version, onLine, belowT: true, settled, worse });
+  const facts = (releases: HoldRelease[], over: Partial<HoldFacts> = {}): HoldFacts => ({ judged: "3.1.0", line: "3.x", lineEstablished: true, releases, ...over });
+  const item = (over: Partial<Resolved> = {}): Resolved => ({ ecosystem: "npm", package: "fixture", from: "3.0.0", to: "3.1.0", rangeCheck: rc(), holdFacts: facts([rel("3.0.0", "yes", "yes")]), ...over }) as Resolved;
+  const FIXES = ["GHSA-x"];
 
-  it("a settled safe release above `from`: settled, with where it was found", () => {
-    expect(settledFixOf(item())).toEqual({ has: "settled", version: "3.0.9", where: LINE });
-    expect(settledFixOf(item({ rangeCheck: rc({ basis: "requested", range: "^3.0.0" }) }))).toEqual({ has: "settled", version: "3.0.9", where: "in ^3.0.0" });
+  it("the range check's settled pick is the preferred stand-in", () => {
+    const r = holdRulingOf(item({ holdFacts: facts([rel("3.0.8", "yes", "no"), rel("3.0.9", "yes", "no")]) }), FIXES);
+    expect(r).toMatchObject({ ground: "stand_in", standIn: { version: "3.0.9" }, preferred: true });
+    // A young pick, or one at or below `from`, is not one: the newest on the line is named in its place.
+    const young = holdRulingOf(item({ rangeCheck: rc({ too_new: ["3.0.9", "3.1.0"] }), holdFacts: facts([rel("3.0.8", "yes", "no"), rel("3.0.9", "no", "no")]) }), FIXES);
+    expect(young).toMatchObject({ standIn: { version: "3.0.8" }, preferred: false });
   });
 
-  it("on a line with releases past the hold, the newest safe release is `to` itself, is young, or is not above `from`: none", () => {
-    expect(settledFixOf(noneNamed())).toEqual({ has: "none", where: LINE });
-    expect(settledFixOf(item({ rangeCheck: rc({ newest_safe_in_range: "3.0.9", too_new: ["3.0.9", "3.1.0"] }) }))).toEqual({ has: "none", where: LINE });
-    expect(settledFixOf(item({ from: "3.0.9" }))).toEqual({ has: "none", where: LINE });
-    expect(settledFixOf(item({ rangeCheck: rc({ newest_safe_in_range: null, smallest_safe_in_range: null }) }))).toEqual({ has: "none", where: LINE });
+  it("with `from` above or at `to`, or no `from`: no security fix", () => {
+    const worse = facts([rel("3.0.0", "yes", "yes")]);
+    expect(holdRulingOf(item({ holdFacts: worse }), FIXES).ground).toBe("security_fix");
+    expect(holdRulingOf(item({ holdFacts: worse, from: "3.2.0" }), FIXES).ground).toBe("plain");
+    expect(holdRulingOf(item({ holdFacts: worse, from: "3.1.0" }), FIXES).ground).toBe("plain");
+    expect(holdRulingOf(item({ holdFacts: worse }), []).ground).toBe("plain");
+    // No `from`: the settled releases beside it, all worse, let it through.
+    expect(holdRulingOf(item({ holdFacts: worse, from: undefined }), FIXES).ground).toBe("no_settled_safe_release");
   });
 
-  it("a settled clear release on another line ABOVE `to` does not stand in on an established line (a long-term-support line's own fresh fix)", () => {
-    expect(settledFixOf(noneNamed({ settledClearAbove: "4.2.0", unsureAbove: 3 }))).toEqual({ has: "none", where: LINE });
+  it("no facts, or facts about another release: not compared", () => {
+    for (const holdFacts of [null, undefined, facts([], { judged: "3.0.9" })]) expect(holdRulingOf(item({ holdFacts }), FIXES)).toMatchObject({ ground: "not_shown", why: "not_compared" });
   });
 
-  it("a settled clear release on another line BETWEEN `from` and `to` stands in, whatever `to`'s line holds", () => {
-    const between = { has: "settled", version: "2.9.4", where: LINE, elsewhere: "between" };
-    expect(settledFixOf(noneNamed({ outsideBelow: 4, settledClearBelow: "2.9.4" }, { from: "2.0.0" }))).toEqual(between);
-    // Also on a line with no release past the hold: the one on the way is the one named.
-    expect(settledFixOf(noneNamed({ settledInRange: false, outsideBelow: 4, settledClearBelow: "2.9.4", settledClearAbove: "4.2.0" }, { from: "2.0.0" }))).toEqual(between);
-  });
-
-  it("with other lines on the way and none of their releases clear: none, and the words say both places", () => {
-    expect(settledFixOf(noneNamed({ outsideBelow: 4 }, { from: "2.0.0" }))).toEqual({ has: "none", where: "on its line (3.x), or between 2.0.0 and 3.1.0 on another line," });
-  });
-
-  it("on a line with no release past the hold, a settled clear release anywhere above `from` stands in", () => {
-    expect(settledFixOf(noneNamed({ settledInRange: false, settledClearAbove: "4.2.0" }))).toEqual({ has: "settled", version: "4.2.0", where: LINE, elsewhere: "new-line" });
-  });
-
-  it("on a line with no release past the hold and none clear anywhere: none, said of the whole package", () => {
-    expect(settledFixOf(noneNamed({ settledInRange: false }))).toEqual({ has: "none", where: "of fixture" });
-  });
-
-  it("a release that may stand in (an advisory's range cannot decide it): unread, in the range, between, and above a new line", () => {
-    expect(settledFixOf(noneNamed({ undecidedInRange: 2 }))).toEqual({ has: "unread", why: "the published ranges of fixture's advisories cannot decide 2 releases past the hold on its line (3.x)" });
-    expect(settledFixOf(noneNamed({ outsideBelow: 3, unsureBelow: 1 }, { from: "2.0.0" }))).toEqual({
-      has: "unread",
-      why: "1 release of fixture between 2.0.0 and 3.1.0 is past the hold with no advisory known to affect it, and whether it carries the fix was not settled: an advisory's range cannot decide it, or what it holds or requires was not examined",
-    });
-    expect(settledFixOf(noneNamed({ settledInRange: false, unsureAbove: 2 }))).toEqual({
-      has: "unread",
-      why: "2 releases of fixture above 3.1.0 are past the hold with no advisory known to affect them, and whether one of them carries the fix was not settled: an advisory's range cannot decide them, or what they hold or require was not examined",
-    });
-    // Above `to`, an established line does not ask.
-    expect(settledFixOf(noneNamed({ unsureAbove: 2 }))).toEqual({ has: "none", where: LINE });
-  });
-
-  it("Go: a release that may stand in is one with no date read", () => {
-    const go = { ecosystem: "Go", package: "example.com/m", from: "v0.9.0", to: "v1.0.0" } as const;
-    expect(settledFixOf(noneNamed({ settledInRange: false, outsideBelow: 2, unsureBelow: 2 }, { ...go, rangeCheck: rc({ range: "v1", newest_safe_in_range: "v1.0.0" }) }))).toEqual({
-      has: "unread",
-      why: "no publish date was read for 2 releases of example.com/m between v0.9.0 and v1.0.0 that no advisory is known to affect",
-    });
-  });
-
-  it("`to` at or below `from`, or no `from`: unread (the exception is for an upgrade)", () => {
-    expect(settledFixOf(item({ from: "3.2.0" }))).toEqual({ has: "unread", why: "3.1.0 is not an upgrade from 3.2.0" });
-    expect(settledFixOf(item({ from: "3.1.0" }))).toEqual({ has: "unread", why: "3.1.0 is not an upgrade from 3.1.0" });
-    expect(settledFixOf(item({ from: undefined }))).toEqual({ has: "unread", why: "3.1.0 is not an upgrade from the installed version" });
-  });
-
-  it("no range check, or none of its facts: unread", () => {
-    const notCompared = { has: "unread", why: "the other releases of fixture could not be compared" };
-    expect(settledFixOf(item({ rangeCheck: undefined }))).toEqual(notCompared);
-    expect(settledFixOf(item({ holdFacts: null }))).toEqual(notCompared);
-    expect(settledFixOf(item({ holdFacts: undefined }))).toEqual(notCompared);
-  });
-
-  it("an incomplete advisory list vouches for no settled release: unread", () => {
-    const incomplete = { has: "unread", why: "OSV.dev's advisory list for fixture is incomplete" };
+  it("an incomplete advisory list: not shown, whatever the facts say", () => {
     const gap = { listGap: { ids: ["GHSA-x"], versions: ["3.0.9"] } } as never as Partial<Resolved>;
-    expect(settledFixOf(item(gap))).toEqual(incomplete);
-    expect(settledFixOf(item({ batchUnread: "HTTP 503" } as never))).toEqual(incomplete);
-    expect(settledFixOf(noneNamed({ outsideBelow: 4, settledClearBelow: "2.9.4" }, { from: "2.0.0", ...gap }))).toEqual(incomplete);
-    expect(settledFixOf(noneNamed({ settledInRange: false, settledClearAbove: "4.2.0" }, gap))).toEqual(incomplete);
-    // With none named safe on that list either, none is: the gap cannot add a safe release.
-    expect(settledFixOf(noneNamed({}, gap))).toEqual({ has: "none", where: LINE });
+    expect(holdRulingOf(item(gap), FIXES)).toMatchObject({ ground: "not_shown", why: "list_incomplete" });
+    expect(holdRulingOf(item({ batchUnread: "HTTP 503" } as never), FIXES)).toMatchObject({ ground: "not_shown", why: "list_incomplete" });
   });
 
-  it("the newest safe release above `from` is one whose age was not judged: unread", () => {
-    expect(settledFixOf(item({ rangeCheck: rc({ age_unread: ["3.0.9"] }) }))).toEqual({ has: "unread", why: "the age of 3.0.9 on its line (3.x) was not judged" });
-    // At or below `from` it is no release to write, judged or not.
-    expect(settledFixOf(item({ from: "3.0.9", rangeCheck: rc({ age_unread: ["3.0.9"] }) }))).toEqual({ has: "none", where: LINE });
-  });
-
-  it("settled releases above `from` that were never examined: unread, with the count", () => {
-    expect(settledFixOf(noneNamed({ settledNotExamined: 1 }))).toEqual({ has: "unread", why: "what 1 release past the hold on its line (3.x) holds or requires was not examined" });
-    const four = settledFixOf(item({ rangeCheck: rc({ newest_safe_in_range: null }), holdFacts: facts({ settledNotExamined: 4 }) }));
-    expect(four).toEqual({ has: "unread", why: "what 4 releases past the hold on its line (3.x) hold or require was not examined" });
+  it("the line and whether it is established, for the words", () => {
+    expect(holdRulingOf(item({ holdFacts: facts([], { line: "3.x", lineEstablished: false }) }), FIXES)).toMatchObject({ line: "3.x", established: false });
   });
 });
 
-describe("checkRangeFacts: what a range check finds about the hold above `from`", () => {
+// ---------------------------------------------------------------------------------------------
+// The facts, from the whole release list (dependency-check-versions.ts holdFactsOf).
+// ---------------------------------------------------------------------------------------------
+
+describe("holdFactsOf: the pool, the line, the neighbourhood, and each release read against the judged one", () => {
   // Two lines: 1.x (1.8.0, 1.9.0) and 2.x; 2.0.4 is a day old, the rest are old.
   const versions: History = [
     ["1.8.0", 600],
@@ -589,111 +557,204 @@ describe("checkRangeFacts: what a range check finds about the hold above `from`"
     ["2.0.3", 100],
     ["2.0.4", 1],
   ];
-  const indexOf = (vs: History, undated: string[] = []) =>
-    ({ name: "fixture", releases: Object.fromEntries(vs.map(([version, d]) => [version, undated.includes(version) ? { version } : { version, publishedAt: daysAgo(d) }])) }) as unknown as PackageReleaseIndex;
+  const indexOf = (vs: History, undated: string[] = [], extra: Record<string, Partial<ReleaseRecord>> = {}) =>
+    ({
+      ecosystem: "npm",
+      name: "fixture",
+      releases: Object.fromEntries(vs.map(([version, d]) => [version, { version, ...(undated.includes(version) ? {} : { publishedAt: daysAgo(d) }), ...extra[version] }])),
+    }) as unknown as PackageReleaseIndex;
   const index = indexOf(versions);
   const young = (v: string) => v === "2.0.4";
-  type Held = { unsafe: (v: string) => boolean; notChecked: (v: string) => boolean };
-  /** One advisory over [introduced, fixed); `fixed: null` with `unreadable` leaves a bound no reader can place. */
-  const adv = (id: string, introduced: string, fixed: string | null, unreadable = false) =>
-    ({ id, spans: [{ introduced, fixed, lastAffected: unreadable ? "9.9-NA" : null, ...(unreadable ? { unread: "nothing" } : {}) }], versions: [], maintenance: false }) as never;
-  const run = (opts: { held?: Held; from?: string; judged?: string | null; hold?: ((v: string) => boolean) | null; range?: string; idx?: PackageReleaseIndex; advisories?: never[] } = {}) => {
-    const hold = opts.hold === undefined ? young : opts.hold;
-    const judged = opts.judged === undefined ? "2.0.4" : opts.judged;
-    return checkRangeFacts({
-      ecosystem: "npm",
-      index: opts.idx ?? index,
-      range: opts.range ?? "2.x",
-      basis: "same_line",
-      advisories: opts.advisories ?? [],
-      ...(opts.from ? { from: opts.from } : {}),
-      ...(judged ? { judged } : {}),
-      ...(opts.held ? { held: { ...opts.held, note: "note" } } : {}),
-      ...(hold ? { young: hold } : {}),
-    });
-  };
+  /** One advisory over [introduced, fixed); `unreadable` adds a range no reader can place (every release undecided); `presumed`: a fix with no introduced. */
+  const adv = (id: string, introduced: string, fixed: string | null, opts: { unreadable?: boolean; presumed?: boolean } = {}) =>
+    ({
+      id,
+      spans: [
+        ...(opts.unreadable ? [{ introduced: "0", fixed: null, lastAffected: "9.9-NA", unread: "nothing" }] : []),
+        ...(opts.unreadable && introduced === "" ? [] : [{ introduced, fixed, lastAffected: null, ...(opts.presumed ? { presumed: true } : {}) }]),
+      ],
+      versions: [],
+      maintenance: false,
+    }) as never;
+  const facts = (over: Partial<HoldFactsInput> = {}) => holdFactsOf({ ecosystem: "npm", index, advisories: [], judged: "2.0.4", young, ...over })!;
+  const of = (f: HoldFacts | null, v: string) => f?.releases.find((r) => r.version === v);
+  const versionsOf = (f: HoldFacts | null) => f?.releases.map((r) => r.version);
 
-  it("no facts without `from`, without the judged release, or without the hold", () => {
-    expect(run().holdFacts).toBeNull();
-    expect(run({ from: "2.0.1", judged: null }).holdFacts).toBeNull();
-    expect(run({ from: "2.0.1", hold: null }).holdFacts).toBeNull();
-    expect(run({ from: "2.0.1" }).holdFacts).not.toBeNull();
+  it("none for a judged release outside the hold (nothing reads them), and checkRangeFacts carries them only inside it", () => {
+    expect(holdFactsOf({ ecosystem: "npm", index, advisories: [], judged: "2.0.3", young })).toBeNull();
+    const range = (judged: string) => checkRangeFacts({ ecosystem: "npm", index, range: "2.x", basis: "same_line", advisories: [], from: "2.0.1", judged, young }).holdFacts;
+    expect(range("2.0.3")).toBeNull();
+    expect(range("2.0.4")).toMatchObject({ judged: "2.0.4", line: "2.x", lineEstablished: true });
+    expect(checkRangeFacts({ ecosystem: "npm", index, range: "2.x", basis: "same_line", advisories: [], judged: "2.0.4" }).holdFacts).toBeNull();
   });
 
-  it("the answer's range check carries none of them", () => {
-    const { rangeCheck } = run({ from: "2.0.1" });
-    expect(Object.keys(rangeCheck).filter((k) => /settled|undated|unsure|undecided|outside|facts/i.test(k))).toEqual(["newest_safe_outside_range"].filter((k) => k in rangeCheck));
+  it("the range plays no part: any range gives the same facts", () => {
+    const by = (range: string) => checkRangeFacts({ ecosystem: "npm", index, range, basis: "requested", advisories: [], from: "1.8.0", judged: "2.0.4", young }).holdFacts;
+    expect(by("^2.0.4")).toEqual(by(">=1.0.0"));
+    expect(by("~2.0.4")).toEqual(facts({ from: "1.8.0" }));
   });
 
-  it("settledNotExamined: counted when no examined release past the hold above `from` is safe and some there were not examined", () => {
-    const notChecked = (v: string) => v === "2.0.2" || v === "2.0.3";
-    const { rangeCheck, holdFacts } = run({ held: { unsafe: notChecked, notChecked }, from: "2.0.1" });
-    expect(holdFacts!.settledNotExamined).toBe(2);
-    // 2.0.1, examined and safe, is `from` itself: nothing examined above it is past the hold.
-    expect(rangeCheck.newest_safe_in_range).toBe("2.0.1");
+  it("the pool: from `from` up (`from` itself in it), never the judged release", () => {
+    expect(versionsOf(facts({ from: "2.0.1" }))).toEqual(["2.0.1", "2.0.2", "2.0.3"]);
+    expect(versionsOf(facts())).toEqual(["1.8.0", "1.9.0", "2.0.0", "2.0.1", "2.0.2", "2.0.3"]);
   });
 
-  it("settledNotExamined: 0 when an examined release past the hold above `from` is safe; releases at or below `from`, young ones and affected ones are not counted", () => {
-    const one = (v: string) => v === "2.0.2";
-    expect(run({ held: { unsafe: one, notChecked: one }, from: "2.0.1" }).holdFacts!.settledNotExamined).toBe(0);
-    const below = (v: string) => v === "2.0.0" || v === "2.0.1";
-    const examinedUnsafe = (v: string) => v === "2.0.2" || v === "2.0.3";
-    expect(run({ held: { unsafe: (v) => below(v) || examinedUnsafe(v), notChecked: below }, from: "2.0.1" }).holdFacts!.settledNotExamined).toBe(0);
-    const onlyYoung = (v: string) => v === "2.0.4";
-    expect(run({ held: { unsafe: (v) => onlyYoung(v) || examinedUnsafe(v), notChecked: onlyYoung }, from: "2.0.1" }).holdFacts!.settledNotExamined).toBe(0);
-    expect(run({ held: { unsafe: examinedUnsafe, notChecked: () => false }, from: "2.0.1" }).holdFacts!.settledNotExamined).toBe(0);
+  it("the pool: a prerelease only for a prerelease, never a withdrawn release, and one the project's Python cannot install only for one that cannot either", () => {
+    const pre = indexOf([...versions, ["2.0.3-rc.1", 150], ["2.1.0-beta.1", 0.5]]);
+    expect(versionsOf(facts({ index: pre }))).not.toContain("2.0.3-rc.1");
+    expect(versionsOf(facts({ index: pre, judged: "2.1.0-beta.1", young: (v) => v === "2.1.0-beta.1" }))).toContain("2.0.3-rc.1");
+    const withdrawn = indexOf(versions, [], { "2.0.3": { withdrawn: "yanked" } as Partial<ReleaseRecord> });
+    expect(versionsOf(facts({ index: withdrawn }))).not.toContain("2.0.3");
+    const python = (unsupported: string[]) => ({ unsupported: (v: string) => unsupported.includes(v) });
+    expect(versionsOf(facts({ python: python(["2.0.3"]) }))).not.toContain("2.0.3");
+    expect(versionsOf(facts({ python: python(["2.0.3", "2.0.4"]) }))).toContain("2.0.3");
   });
 
-  it("settledInRange: true where the range admits a release past the hold, false on a line whose every release is young", () => {
-    expect(run({ from: "2.0.1" }).holdFacts!.settledInRange).toBe(true);
+  it("the line is established by a settled release on it, wherever `from` is; a young or undated one does not establish it", () => {
+    expect(facts({ from: "2.0.3" })).toMatchObject({ line: "2.x", lineEstablished: true });
     const allYoung = (v: string) => v.startsWith("2.");
-    expect(run({ from: "1.9.0", hold: allYoung }).holdFacts!.settledInRange).toBe(false);
+    expect(facts({ young: allYoung })).toMatchObject({ lineEstablished: false });
+    expect(facts({ index: indexOf(versions, ["2.0.0", "2.0.1", "2.0.2", "2.0.3"]) })).toMatchObject({ lineEstablished: false });
   });
 
-  it("undecidedInRange: a settled release above `from` that an unreadable range cannot decide is not counted as affected", () => {
-    // One advisory affects 2.0.0 to 2.0.3 for certain (fixed in 2.0.4): nothing is undecided.
-    expect(run({ from: "2.0.0", advisories: [adv("GHSA-firm", "2.0.0", "2.0.4")] }).holdFacts!.undecidedInRange).toBe(0);
-    // One advisory whose upper bound cannot be read: every release reads as affected for naming a safe one,
-    // and 2.0.1 to 2.0.3, past the hold above `from`, are not shown to be affected.
-    const facts = run({ from: "2.0.0", advisories: [adv("PYSEC-na", "2.0.0", null, true)] });
-    expect(facts.rangeCheck.newest_safe_in_range).toBeNull();
-    expect(facts.holdFacts!.undecidedInRange).toBe(3);
-    // Beside an advisory that affects them for certain, they are affected, not undecided.
-    expect(run({ from: "2.0.0", advisories: [adv("PYSEC-na", "2.0.0", null, true), adv("GHSA-firm", "2.0.0", "2.0.4")] }).holdFacts!.undecidedInRange).toBe(0);
+  it("the neighbourhood: the line and below it; anywhere when the line is not established", () => {
+    // Judged 1.9.0 (young) on 1.x: the 2.x releases above it are another line.
+    const at19 = facts({ judged: "1.9.0", young: (v) => v === "1.9.0" });
+    expect(versionsOf(at19)).toEqual(["1.8.0"]);
+    const lone = facts({ judged: "1.9.0", young: (v) => v === "1.9.0" || v === "1.8.0" });
+    expect(lone.lineEstablished).toBe(false);
+    expect(versionsOf(lone)).toEqual(["1.8.0", "2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4"]);
+    expect(of(lone, "2.0.3")).toMatchObject({ onLine: false, belowT: false, line: "2.x" });
+    expect(of(at19, "1.8.0")).toMatchObject({ onLine: true, belowT: true, line: "1.x" });
   });
 
-  it("another line on the way: the newest clear release past the hold between `from` and the judged release", () => {
-    expect(run({ from: "1.8.0" }).holdFacts).toMatchObject({ outsideBelow: 1, settledClearBelow: "1.9.0", unsureBelow: 0 });
-    // Never `from` itself, a release below it, or one an advisory affects.
-    expect(run({ from: "1.9.0" }).holdFacts).toMatchObject({ outsideBelow: 0, settledClearBelow: null });
-    expect(run({ from: "1.8.0", advisories: [adv("GHSA-one", "0", "2.0.0")] }).holdFacts).toMatchObject({ outsideBelow: 1, settledClearBelow: null, unsureBelow: 0 });
-    // One an unreadable range cannot decide, or with no date read, may stand in: unsure.
-    expect(run({ from: "1.8.0", advisories: [adv("PYSEC-na", "0", null, true)] }).holdFacts).toMatchObject({ settledClearBelow: null, unsureBelow: 1 });
-    expect(run({ from: "1.8.0", idx: indexOf(versions, ["1.9.0"]) }).holdFacts).toMatchObject({ settledClearBelow: null, unsureBelow: 1 });
-    // A young one does not.
-    expect(run({ from: "1.8.0", hold: (v) => v === "2.0.4" || v === "1.9.0" }).holdFacts).toMatchObject({ settledClearBelow: null, unsureBelow: 0 });
+  it("settled: yes, no inside the hold, unknown with no date or an age not judged", () => {
+    const f = facts({ index: indexOf(versions, ["2.0.2"]), ageUnread: (v) => v === "2.0.1", young: (v) => v === "2.0.4" || v === "2.0.3" });
+    expect(of(f, "2.0.0")).toMatchObject({ settled: "yes" });
+    expect(of(f, "2.0.3")).toMatchObject({ settled: "no" });
+    expect(of(f, "2.0.2")).toMatchObject({ settled: "unknown", settledUnknown: "no_date" });
+    expect(of(f, "2.0.1")).toMatchObject({ settled: "unknown", settledUnknown: "age_unread" });
   });
 
-  it("another line on the way: what it holds counts, as in the range", () => {
-    const holdsAffected = (v: string) => v === "1.9.0";
-    expect(run({ from: "1.8.0", held: { unsafe: holdsAffected, notChecked: () => false } }).holdFacts).toMatchObject({ settledClearBelow: null, unsureBelow: 0 });
-    expect(run({ from: "1.8.0", held: { unsafe: holdsAffected, notChecked: holdsAffected } }).holdFacts).toMatchObject({ settledClearBelow: null, unsureBelow: 1 });
+  it("worse by advisories: one affecting it that the judged release is clear of; unknown where a range cannot decide it; nothing where the judged release is not clear", () => {
+    // 2.0.0 to 2.0.3 affected, fixed in 2.0.4: worse.
+    const f = facts({ advisories: [adv("GHSA-firm", "2.0.0", "2.0.4")] });
+    expect(of(f, "2.0.2")).toMatchObject({ worse: "yes" });
+    expect(of(f, "1.9.0")).toMatchObject({ worse: "no" });
+    // Affecting the judged release too (open): says nothing.
+    expect(of(facts({ advisories: [adv("GHSA-open", "2.0.0", null)] }), "2.0.2")).toMatchObject({ worse: "no" });
+    // A range nobody can read: the judged release is not shown clear, so it says nothing either.
+    expect(of(facts({ advisories: [adv("PYSEC-na", "", null, { unreadable: true })] }), "2.0.2")).toMatchObject({ worse: "no" });
+    // Presumed for 2.0.2 (a fix with no introduced), clear for the judged release: unknown.
+    const presumed = of(facts({ advisories: [adv("GHSA-pres", "0", "2.0.3", { presumed: true })] }), "2.0.2");
+    expect(presumed).toMatchObject({ worse: "unknown", worseUnknown: { range: true, holdings: false } });
+    // Beside one that affects it for certain, worse.
+    expect(of(facts({ advisories: [adv("GHSA-pres", "0", "2.0.3", { presumed: true }), adv("GHSA-firm", "2.0.0", "2.0.4")] }), "2.0.2")).toMatchObject({ worse: "yes" });
+    // A maintenance notice says nothing.
+    expect(of(facts({ advisories: [{ ...(adv("RUSTSEC-note", "2.0.0", "2.0.4") as object), maintenance: true } as never] }), "2.0.2")).toMatchObject({ worse: "no" });
   });
 
-  it("above the judged release, outside the range", () => {
-    // Judged 1.9.0 on the line 1.x: the 2.x releases are another line above it.
-    const facts = run({ from: "1.8.0", judged: "1.9.0", range: "1.x", hold: (v) => v === "1.9.0" });
-    expect(facts.holdFacts).toMatchObject({ settledInRange: true, outsideBelow: 0, settledClearBelow: null, settledClearAbove: "2.0.4", unsureAbove: 0 });
-    expect(run({ from: "1.8.0", judged: "1.9.0", range: "1.x", hold: (v) => v === "1.9.0", idx: indexOf(versions, ["2.0.2"]) }).holdFacts).toMatchObject({ settledClearAbove: "2.0.4", unsureAbove: 1 });
+  it("worse by what it holds: an affected dependency the judged release does not hold; unknown when either was not examined", () => {
+    const held = (names: Record<string, string[] | null>) => ({ unsafe: () => false, note: "note", affectedNames: (v: string) => (v in names ? names[v] : []) });
+    expect(of(facts({ held: held({ "2.0.2": ["qs"], "2.0.4": [] }) }), "2.0.2")).toMatchObject({ worse: "yes" });
+    expect(of(facts({ held: held({ "2.0.2": ["qs"], "2.0.4": ["qs", "cookie"] }) }), "2.0.2")).toMatchObject({ worse: "no" });
+    expect(of(facts({ held: held({ "2.0.2": ["qs", "cookie"], "2.0.4": ["qs"] }) }), "2.0.2")).toMatchObject({ worse: "yes" });
+    expect(of(facts({ held: held({ "2.0.2": null }) }), "2.0.2")).toMatchObject({ worse: "unknown", worseUnknown: { range: false, holdings: true } });
+    expect(of(facts({ held: held({ "2.0.2": ["qs"], "2.0.4": null }) }), "2.0.2")).toMatchObject({ worse: "unknown", worseUnknown: { holdings: true } });
+    // Holding nothing affected, it is no worse whether the judged release was examined or not.
+    expect(of(facts({ held: held({ "2.0.2": [], "2.0.4": null }) }), "2.0.2")).toMatchObject({ worse: "no" });
+    // A filter that names nothing: affected against a clean judged release is worse, against an affected one unknown.
+    const unnamed = (unsafe: string[], notChecked: string[] = []) => ({ unsafe: (v: string) => unsafe.includes(v), notChecked: (v: string) => notChecked.includes(v), note: "note" });
+    expect(of(facts({ held: unnamed(["2.0.2"]) }), "2.0.2")).toMatchObject({ worse: "yes" });
+    expect(of(facts({ held: unnamed(["2.0.2", "2.0.4"]) }), "2.0.2")).toMatchObject({ worse: "unknown" });
+    expect(of(facts({ held: unnamed([], ["2.0.2"]) }), "2.0.2")).toMatchObject({ worse: "unknown" });
+  });
+});
+
+describe("standInCandidates and holdDatesWanted: what is examined or dated before the ruling", () => {
+  const versions: History = [
+    ["1.7.0", 700],
+    ["1.8.0", 600],
+    ["1.9.0", 500],
+    ["2.0.0", 400],
+    ["2.0.1", 300],
+    ["2.0.2", 200],
+    ["2.0.3", 100],
+    ["2.0.4", 1],
+  ];
+  const index = { ecosystem: "npm", name: "fixture", releases: Object.fromEntries(versions.map(([version, d]) => [version, { version, publishedAt: daysAgo(d) }])) } as unknown as PackageReleaseIndex;
+  const young = (v: string) => v === "2.0.4";
+  const input = (over: Partial<HoldFactsInput> = {}): HoldFactsInput => ({ ecosystem: "npm", index, advisories: [], judged: "2.0.4", young, ...over });
+
+  it("the newest two on the line, and the newest two below it on other lines", () => {
+    expect(standInCandidates(input())).toEqual(["2.0.3", "2.0.2", "1.9.0", "1.8.0"]);
   });
 
-  it("a prerelease, a withdrawn release and one the project's Python cannot install never stand in", () => {
-    const more: History = [...versions, ["1.9.5-rc.1", 450]];
-    expect(run({ from: "1.8.0", idx: indexOf(more) }).holdFacts).toMatchObject({ outsideBelow: 1, settledClearBelow: "1.9.0" });
-    const withdrawn = { name: "fixture", releases: { ...index.releases, "1.9.0": { version: "1.9.0", publishedAt: daysAgo(500), withdrawn: "yanked" } } } as unknown as PackageReleaseIndex;
-    expect(run({ from: "1.8.0", idx: withdrawn }).holdFacts).toMatchObject({ outsideBelow: 0, settledClearBelow: null });
-    const python = { unsupported: (v: string) => v === "1.9.0", note: () => "note" };
-    const { holdFacts } = checkRangeFacts({ ecosystem: "npm", index, range: "2.x", basis: "same_line", advisories: [], from: "1.8.0", judged: "2.0.4", young, python });
-    expect(holdFacts).toMatchObject({ outsideBelow: 0, settledClearBelow: null });
+  it("none for a judged release outside the hold", () => {
+    expect(standInCandidates(input({ judged: "2.0.3" }))).toEqual([]);
+    expect(holdDatesWanted(input({ judged: "2.0.3" }))).toEqual([]);
+  });
+
+  it("never one inside the hold, one an advisory shows worse, one below `from`, or the installed release when it is not to be named", () => {
+    const firm = { id: "GHSA-firm", spans: [{ introduced: "2.0.2", fixed: "2.0.4", lastAffected: null }], versions: [], maintenance: false } as never;
+    expect(standInCandidates(input({ advisories: [firm] }))).toEqual(["2.0.1", "2.0.0", "1.9.0", "1.8.0"]);
+    expect(standInCandidates(input({ young: (v) => v === "2.0.4" || v === "2.0.3" }))).toEqual(["2.0.2", "2.0.1", "1.9.0", "1.8.0"]);
+    expect(standInCandidates(input({ from: "2.0.1" }))).toEqual(["2.0.3", "2.0.2"]);
+    expect(standInCandidates(input({ from: "2.0.1" }), "2.0.2")).toEqual(["2.0.3", "2.0.1"]);
+  });
+
+  it("elsewhere (above it on other lines) only when its line is not established", () => {
+    // Judged 1.9.0, young, with 1.8.0 and 1.7.0 young too: 1.x is not established.
+    const lone = input({ judged: "1.9.0", young: (v) => v.startsWith("1.") });
+    expect(standInCandidates(lone)).toEqual(["2.0.4", "2.0.3"]);
+    expect(standInCandidates(input({ judged: "1.9.0", young: (v) => v === "1.9.0" }))).toEqual(["1.8.0", "1.7.0"]);
+  });
+
+  it("Go: the undated ones among them, and the newest two on the line and below it", () => {
+    const undated = { ...index, releases: Object.fromEntries(Object.entries(index.releases).map(([v, r]) => [v, v === "2.0.4" ? r : { version: v }])) } as unknown as PackageReleaseIndex;
+    expect(holdDatesWanted(input({ index: undated }))).toEqual(expect.arrayContaining(["2.0.3", "2.0.2"]));
+    expect(holdDatesWanted(input({ index: undated })).every((v) => !undated.releases[v].publishedAt)).toBe(true);
+    // Dated already: nothing to read.
+    expect(holdDatesWanted(input())).toEqual([]);
+  });
+});
+
+describe("a stand-in that an advisory is known to affect, while the advisory's range cannot decide `to`", () => {
+  // GHSA-...-pres: 1.0.0 to 1.0.2 affected (a range opened by `introduced`), and a second range with a
+  // fix and no `introduced` (read as presumed from the beginning), which cannot decide 1.0.5. OSV.dev's
+  // answer names it for 1.0.1 only. 1.0.1 is past the hold, and no advisory it has is one 1.0.5 is
+  // known to be free of: it stands in, and 1.0.5 waits. But a check of 1.0.1 alone answers avoid.
+  beforeEach(() => {
+    net.npm.fixpkg = npmDoc("fixpkg", { "1.0.1": { at: daysAgo(100) }, "1.0.5": { at: daysAgo(0.5) } });
+    net.osv = [
+      advisory("GHSA-pres-0000-0001", "npm", "fixpkg", null, {
+        severity: "HIGH",
+        extra: {
+          affected: [
+            {
+              package: { name: "fixpkg", ecosystem: "npm" },
+              ranges: [
+                { type: "SEMVER", events: [{ introduced: "1.0.0" }, { fixed: "1.0.3" }] },
+                { type: "SEMVER", events: [{ fixed: "9.0.0" }] },
+              ],
+            },
+          ],
+        } as never,
+      }),
+    ];
+    stubNet(net);
+  });
+
+  it("holds the young release, names the stand-in, and never offers it to write", async () => {
+    const [r] = (await check([{ ecosystem: "npm", package: "fixpkg", to: "1.0.5" }])).results;
+    expect(r).toMatchObject({ to: "1.0.5", verdict: "wait" });
+    expect(ageOf(r).evidence).toContain(
+      `1.0.1 on 1.0.5's line (1.x), past the hold, has ${noWorse("1.0.5")}; an advisory affects it that may affect 1.0.5 too (its range cannot decide 1.0.5), so check it with dependency_check before writing it.`,
+    );
+    expect(ageOf(r).evidence).not.toContain("so it can be written instead");
+    expect(r.reason).not.toContain("Settled release to write instead");
+    expect(r.reason).toContain(`1.0.1, on 1.0.5's line (1.x), is past the 3-day hold with ${noWorse("1.0.5")}, but an advisory affects it that may affect 1.0.5 too, so it is not named to write instead`);
+    const [alone] = (await check([{ ecosystem: "npm", package: "fixpkg", to: "1.0.1" }])).results;
+    expect(alone.verdict).toBe("avoid");
   });
 });

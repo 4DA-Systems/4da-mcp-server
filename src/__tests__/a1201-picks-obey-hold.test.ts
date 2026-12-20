@@ -135,10 +135,17 @@ describe.each(CASES)("$eco: every release an answer names is one a direct check 
     await expectWritable(eco, pkg, named(r));
   });
 
-  it("B4: with `from` already the newest settled release, no release is named and the answer says to wait", async () => {
+  it("B4: with `from` already the newest settled release, nothing above it is named and the answer says to keep it or wait", async () => {
     const [r] = (await check([{ ecosystem: eco, package: pkg, from: v("1.0.3"), to: pin("1.0.5") }])).results;
     expect(r.verdict).toBe("wait");
-    expect(r.reason).toContain(`above ${v("1.0.3")} is past the 3-day hold with no known advisory, so none is named to write instead: wait until ${v("1.0.5")} clears the hold`);
+    if (eco === "PyPI") {
+      // What the installed release requires is never asked of PyPI (its version is not named to the registry):
+      // it may stand in, and was not settled, so none is named.
+      expect(r.reason).toContain(`above ${v("1.0.3")} is past the 3-day hold with no known advisory, so none is named to write instead: wait until ${v("1.0.5")} clears the hold`);
+    } else {
+      // The installed release stands in (review 4: the hold's ruling counts `from` itself).
+      expect(r.reason).toContain(`${v("1.0.3")}, the installed release, is past the 3-day hold with no advisory or affected dependency that ${v("1.0.5")} is known to be free of: keep it, or wait until ${v("1.0.5")} clears the hold.`);
+    }
     expect(r.range_check).toBeUndefined();
   });
 

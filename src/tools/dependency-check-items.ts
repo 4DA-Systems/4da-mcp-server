@@ -79,7 +79,7 @@ export interface Resolved extends CheckItem {
   /** How `to` was read (describeReading). */
   readAs?: string;
   rangeCheck?: RangeCheck;
-  /** What `rangeCheck` found about the release-age hold above `from` (checkRangeFacts): never part of the answer. */
+  /** The release-age hold's facts about `to`, built beside `rangeCheck` (checkRangeFacts) when `to` is inside the hold: never part of the answer. */
   holdFacts?: HoldFacts | null;
   /** Set when no single version could be chosen; the item is then blocked with this text. */
   unresolved?: string;

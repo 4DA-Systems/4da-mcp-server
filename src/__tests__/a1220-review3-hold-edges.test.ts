@@ -9,9 +9,10 @@
  * - With nothing settled to write, a young release passed over is not said to be one
  *   dependency_check holds.
  * - A line of prereleases with one past the hold is no brand-new line.
- * - A release the project's Python cannot install is not counted as "not examined".
- * - The hold waiver is for an item with no `from`, and a waived hold says so, with the age, in
- *   the reason (it read "No advisory or age concern found").
+ * - A release the project's Python cannot install stands in only for one that cannot be installed either.
+ * - A young release with no `from` is let through only when every release past the hold beside it is
+ *   worse, and says so, with the age, in the reason (it read "No advisory or age concern found").
+ *   Since review 4 the same ruling decides it with `from` (dependency-check-hold.ts).
  * - A constraint that also admits the installed release says that writing it installs nothing new
  *   (audit 2026-12-08, 14).
  */
@@ -123,7 +124,7 @@ describe("a young release passed over", () => {
   });
 });
 
-describe("the hold waiver", () => {
+describe("no settled safe release (the waiver's ground, review 4's one ruling)", () => {
   // 1.0.0 to 1.0.2 affected and old; the fix, 1.0.3, is half a day old: every older release on its line has an advisory.
   const fresh: History = [
     ["1.0.0", 400],
@@ -138,7 +139,7 @@ describe("the hold waiver", () => {
     expect(r.verdict).toBe("proceed");
     expect(ageOf(r).value).toMatchObject({ hold_waived: "no_settled_safe_release" });
     for (const reason of [r.reason, (conciseItem(r as never) as Result).reason]) {
-      expect(reason).toContain("every release of 1.x older than that has a known advisory");
+      expect(reason).toContain("every other release on its line (1.x) or below it that is past the hold (3 of them) has an advisory or an affected dependency that 1.0.3 does not");
       expect(reason).toContain("Tell the user this version is 0.5 days old");
       expect(reason).not.toContain("No advisory or age concern found");
     }
@@ -152,7 +153,7 @@ describe("the hold waiver", () => {
     expect(ageOf(r).evidence).toContain("a security fix is not held back");
   });
 
-  it("with `from` a clean, settled release on another line: held (it was waived, and answered proceed for a release half a day old)", async () => {
+  it("a clean, settled release on another line below it stands in, with `from` and without (it was waived, and answered proceed for a release half a day old)", async () => {
     // 1.9.0 clean and old; 2.0.0 affected and old; 2.0.1, clean, half a day old.
     npmPackage(
       [
@@ -166,9 +167,14 @@ describe("the hold waiver", () => {
     expect(ageOf(r).effect).toBe("wait");
     expect((ageOf(r).value as Record<string, unknown>).hold_waived).toBeUndefined();
     expect(["wait"]).toContain(r.verdict);
-    // Asked with no `from`, as a new dependency of that line, the waiver stands as before.
+    expect(ageOf(r).evidence).toContain("1.9.0, the installed release, is past the hold");
+    // Asked with no `from`, as a new dependency: up to review 4 the waiver read 2.x alone ("every release
+    // of 2.x older than that has a known advisory") and let 2.0.1 through. 1.9.0, below it, stands in.
     const fresh2 = await check({ to: "2.0.1" });
-    expect(ageOf(fresh2).value).toMatchObject({ hold_waived: "no_settled_safe_release" });
+    expect(fresh2.verdict).toBe("wait");
+    expect((ageOf(fresh2).value as Record<string, unknown>).hold_waived).toBeUndefined();
+    expect(ageOf(fresh2).evidence).toContain("1.9.0 on another line (1.x), below 2.0.1, past the hold, has no advisory or affected dependency that 2.0.1 is known to be free of, so it can be written instead.");
+    expect(fresh2.reason).toContain("Settled release to write instead: 1.9.0, on another line (1.x), below 2.0.1");
   });
 });
 
@@ -204,7 +210,7 @@ describe("a constraint that also admits the installed release", () => {
   });
 });
 
-describe("checkRangeFacts: lines of prereleases, and releases the project's Python cannot install", () => {
+describe("the hold's facts: lines of prereleases, and releases the project's Python cannot install", () => {
   const indexOf = (vs: History) => ({ name: "fixture", releases: Object.fromEntries(vs.map(([version, d]) => [version, { version, publishedAt: daysAgo(d) }])) }) as unknown as PackageReleaseIndex;
 
   it("a line whose only releases are prereleases, one of them past the hold, has a release past the hold", () => {
@@ -216,10 +222,12 @@ describe("checkRangeFacts: lines of prereleases, and releases the project's Pyth
       ["3.0.0", 200],
     ]);
     const { holdFacts } = checkRangeFacts({ ecosystem: "PyPI", index, range: "==2.0.*", basis: "same_line", advisories: [], from: "1.9.0", judged: "2.0.0rc2", allowPrerelease: true, young: (v) => v === "2.0.0rc2" });
-    expect(holdFacts).toMatchObject({ settledInRange: true });
+    // Established by the prerelease past the hold, which stands in (a prerelease for a prerelease).
+    expect(holdFacts).toMatchObject({ lineEstablished: true });
+    expect(holdFacts!.releases.find((r) => r.version === "2.0.0rc1")).toMatchObject({ onLine: true, settled: "yes", worse: "no" });
   });
 
-  it("a settled release the project's Python cannot install is not one whose requirements were not examined", () => {
+  it("a settled release the project's Python cannot install is not in the pool for one it can install, and an examined affected one is worse", () => {
     const index = indexOf([
       ["2.0.0", 400],
       ["2.0.1", 300],
@@ -231,6 +239,7 @@ describe("checkRangeFacts: lines of prereleases, and releases the project's Pyth
     const python = { unsupported: (v: string) => v === "2.0.2", note: () => "note" };
     const held = { unsafe: (v: string) => v === "2.0.2" || v === "2.0.3", notChecked: (v: string) => v === "2.0.2", note: "note" };
     const { holdFacts } = checkRangeFacts({ ecosystem: "npm", index, range: "2.x", basis: "same_line", advisories: [], from: "2.0.1", judged: "2.0.4", young: (v) => v === "2.0.4", python, held });
-    expect(holdFacts).toMatchObject({ settledNotExamined: 0 });
+    expect(holdFacts!.releases.map((r) => r.version)).toEqual(["2.0.1", "2.0.3"]);
+    expect(holdFacts!.releases.find((r) => r.version === "2.0.3")).toMatchObject({ settled: "yes", worse: "yes" });
   });
 });
