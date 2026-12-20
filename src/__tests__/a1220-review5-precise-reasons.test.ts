@@ -224,6 +224,17 @@ describe("review 5: pip's settings, one by one", () => {
     expect(indexOptions(`--index-url ${IDX} ${"--pre ".repeat(800)}\n`).index).toBe(IDX);
   });
 
+  it("B8: an include on a line longer than 4,096 characters is followed, and its private index read", () => {
+    // The include reader and the index reader take their lines apart since the includes were rewritten: with the
+    // 4,096 cap put back on the include reader's lines, the case above still passed (the index reader read it), and
+    // this include was dropped in silence, its private index never read (found by the full mutation run of
+    // 2026-12-21: mutant RQ03 survived every test).
+    write(project, { "requirements.txt": `-r base.txt ${"--pre ".repeat(800)}\nsix==1.16.0\n`, "base.txt": `--index-url ${IDX}\n` });
+    const options = requirementIndexOptions(path.join(project, "requirements.txt"), project);
+    expect(options.index).toBe(IDX);
+    expect(options.unread).toEqual([]);
+  });
+
   it("an include read for its options keeps its file's line ends as pip splits them", () => {
     write(project, { "requirements.txt": "-r base.txt\r", "base.txt": `six==1.16.0\r--index-url ${IDX}\r` });
     expect(requirementIndexOptions(path.join(project, "requirements.txt"), project).index).toBe(IDX);
