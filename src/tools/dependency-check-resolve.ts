@@ -211,8 +211,11 @@ export function resolveTarget(
     // settled higher one, `latest` answered proceed for the higher one while every install took the
     // young one (review 6, R6-4, 2026-12-20; `*` already read the tag, npmPick). Whoever holds a
     // publish token moves the tag at will, to a lower version number too, and can deprecate what
-    // it points at, so a deprecated tagged release is still the one judged.
-    if (r.ecosystem === "npm" && index.latest && index.releases[index.latest]) return { ...base, to: index.latest, requested: "latest" };
+    // it points at, so a deprecated tagged release is still the one judged. A tag on an unpublished
+    // release (kept in the index from `time`) names nothing npm can install (npm fails with ETARGET):
+    // the highest release is judged, as with no tag (review 7).
+    const tagged = r.ecosystem === "npm" && index.latest ? index.releases[index.latest] : undefined;
+    if (tagged && tagged.withdrawn !== "unpublished") return { ...base, to: tagged.version, requested: "latest" };
     const newest = newestOf(r.ecosystem, Object.values(index.releases).filter((x) => !x.withdrawn).map((x) => x.version));
     return newest ? { ...base, to: newest, requested: "latest" } : base;
   }
