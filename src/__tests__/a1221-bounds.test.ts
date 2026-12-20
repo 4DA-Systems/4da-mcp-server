@@ -20,7 +20,8 @@ import { afterAll, describe, expect, it } from "vitest";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { BOUND_WORDS, MAX_CONFIG_BYTES, MAX_CONFIG_CHAIN, MAX_CONFIG_LINE, MAX_CONFIG_NESTING } from "../live/config-limits.js";
+import { BOUND_WORDS, configTextBound, MAX_CONFIG_BYTES, MAX_CONFIG_CHAIN, MAX_CONFIG_LINE, MAX_CONFIG_NESTING } from "../live/config-limits.js";
+import { readRuleFile } from "../live/text-file.js";
 import { npmConfigFile, npmConfigFilePrivate, pipConfigIndexes, pnpmWorkspaceRegistries, PrivatePackageRules } from "../live/private-packages.js";
 import { cargoConfigFacts, cargoConfigPrivate, pipfilePrivate, pythonTomlSettings } from "../live/private-configs.js";
 import { requirementsIndexNet } from "../live/requirements-lines.js";
@@ -107,6 +108,13 @@ describe(`review 8: about 1 MB of every adversarial shape, through every reader,
     }, 120_000);
   }
 
+  it("pnpm-workspace.yaml: a 1,200-level staircase under `registries` is read in under the budget (each level walks its lines once, to 32)", () => {
+    const text = `registries:\n${Array.from({ length: 1200 }, (_, i) => `${" ".repeat(i + 1)}k${i}:`).join("\n")}\n`;
+    let got: ReturnType<typeof pnpmWorkspaceRegistries> | undefined;
+    expect(ms(() => (got = pnpmWorkspaceRegistries(text)))).toBeLessThan(BUDGET);
+    expect(got?.unread).toBeDefined();
+  });
+
   it("a `.yarnrc.yml` line `a: [}` is read, and does not loop for ever (6.7.2 never returned)", () => {
     expect(npmConfigFile("yarnrc", "a: [}\n", {}).unread).toBeNull();
     expect(npmConfigFile("yarnrc", "npmRegistryServer: [}, https://npm.zqcorp.dev/]\n", {}).defaults[0]?.values).toEqual([null]);
@@ -157,6 +165,16 @@ describe("review 8: the size bound (4 MB)", () => {
   it("just under it: read as before (public)", () => {
     const { rules, dir } = rulesFor({ ".npmrc": "cache-min=10\n".repeat(Math.floor((MAX_CONFIG_BYTES - 100) / 13)) });
     expect(rules.ecosystemWide("npm", dir, false)).toBeNull();
+  });
+  it("the text itself past it, given to a reader (not through a file): not read", () => {
+    expect(npmConfigFile("npmrc", big("cache-min=10\n"), {}).unread).toBe(BOUND_WORDS.size);
+    expect(configTextBound(big("a\n"))).toBe(BOUND_WORDS.size);
+  });
+  it("a file over the cap is refused before it is read (readRuleFile's limit)", () => {
+    const file = path.join(scratch, `big${n++}.npmrc`);
+    fs.writeFileSync(file, "x".repeat(64));
+    expect(readRuleFile(file, { bytes: 10, words: BOUND_WORDS.size })).toEqual({ state: "unreadable", reason: BOUND_WORDS.size });
+    expect(readRuleFile(file, { bytes: 100, words: BOUND_WORDS.size }).state).toBe("read");
   });
 });
 

@@ -148,6 +148,24 @@ describe("review 8, B7: each reader that throws leaves its ecosystems private, n
     expect(why).not.toContain(MESSAGE);
   });
 
+  it("a query whose own reading throws answers private (ecosystemWide), and a name rule that throws makes the name private (reasonFor)", () => {
+    write(ctx.project, { ".npmrc": "registry=https://registry.npmjs.org/\n" });
+    const rules = new PrivatePackageRules([ctx.project], baseEnv(ctx));
+    vi.spyOn(rules, "npmRegistryFor").mockImplementation(thrower);
+    expect(rules.ecosystemWide("npm", ctx.project, false)).toMatch(/could not be read: this project's registry configuration, its reader stopped with RangeError/);
+    vi.spyOn(rules as unknown as { reasonForOf: () => string | null }, "reasonForOf").mockImplementation(thrower);
+    expect(rules.reasonFor("npm", "left-pad")).toMatch(/could not be read: the private-name rules, its reader stopped with RangeError/);
+    vi.spyOn(rules as unknown as { registryRuleCoversOf: () => boolean }, "registryRuleCoversOf").mockImplementation(thrower);
+    expect(rules.registryRuleCovers("npm", "left-pad")).toBe(true);
+  });
+
+  it("the constructor's whole read throwing (past every guard) withholds every ecosystem, and reads again at every call", () => {
+    vi.spyOn(PrivatePackageRules.prototype as unknown as { readRules: () => void }, "readRules").mockImplementation(thrower);
+    const rules = new PrivatePackageRules([ctx.project], baseEnv(ctx));
+    for (const eco of ECOSYSTEMS) expect(rules.ecosystemWide(eco, ctx.project, false)).toMatch(/could not be read: this project's registry configuration, its reader stopped with RangeError/);
+    expect(rules.stale()).toBe(true);
+  });
+
   it("the whole read failing (PrivatePackageRules.failed) withholds every ecosystem and is read again at every call", () => {
     const rules = PrivatePackageRules.failed([ctx.project], baseEnv(ctx), [], new TypeError(MESSAGE));
     for (const eco of ECOSYSTEMS) expect(rules.ecosystemWide(eco, ctx.project, false)).toMatch(/could not be read: this project's registry configuration, its reader stopped with TypeError/);

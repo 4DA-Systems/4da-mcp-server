@@ -155,6 +155,13 @@ describe("npm's global and builtin configuration (B3, B4)", () => {
     expect(npmBuiltinConfigFiles({ npm_execpath: "/opt/npm11/bin/npm-cli.js" }, "linux", "/usr/bin/node")).toContain("/opt/npm11/npmrc");
     expect(npmGlobalConfigFiles({}, "darwin", "/opt/homebrew/Cellar/node/23.3.0/bin/node")).toContain("/opt/homebrew/etc/npmrc");
   });
+  it("a builtin npmrc whose prefix= names a variable not set here (the Windows installer's `prefix=${APPDATA}\\npm`) withholds nothing: npm's default global files are read anyway", () => {
+    const l = layout({});
+    const cli = path.join(scratch, `npm${n++}`, "bin", "npm-cli.js");
+    fs.mkdirSync(path.dirname(cli), { recursive: true });
+    fs.writeFileSync(path.join(path.dirname(path.dirname(cli)), "npmrc"), "prefix=${ZQ_UNSET_APPDATA}\\npm\n");
+    expect(wide("npm", { ...l, env: { ...l.env, npm_execpath: cli } })).toBeNull();
+  });
   it("a builtin npmrc's registry= (Fedora- or Homebrew-style packaging) makes npm private", () => {
     const l = layout({});
     const cli = path.join(scratch, `npm${n++}`, "bin", "npm-cli.js");
@@ -216,10 +223,10 @@ describe("pip.ini keys as pip normalises them, and requirements lines expanded a
   it("pip leaves a variable that is not set (or empty) as written", () => {
     expect(indexOptions("${ZQIDXOPT}\n", { ZQIDXOPT: "" }).settings).toEqual([]);
   });
-  it("the net reads the text as pip expands it too", () => {
-    process.env.ZQ_NET_OPT = `--INDEX-URL ${INDEX}`;
+  it("the net reads the text as pip expands it too (a URL on an option line only the net reads)", () => {
+    process.env.ZQ_NET_OPT = `--trusted-host ${INDEX}`;
     try {
-      expect(contentIndexOptions("${ZQ_NET_OPT}\n").index).toBe(INDEX);
+      expect(contentIndexOptions("${ZQ_NET_OPT}\n").extra).toContain(INDEX);
     } finally {
       delete process.env.ZQ_NET_OPT;
     }

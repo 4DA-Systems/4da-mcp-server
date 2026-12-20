@@ -90,6 +90,9 @@ describe("uv, Poetry, PDM: every spelling uv 0.6.8 and the others read (B5)", ()
     ["a publish URL (where the project goes, not where its dependencies come from)", { "pyproject.toml": `[tool.uv]\npublish-url = "https://upload.zqcorp.dev/legacy/"\n[[tool.uv.index]]\nname = "pypi"\nurl = "https://pypi.org/simple"\npublish-url = "https://upload.zqcorp.dev/"\n` }],
     ["PEP 621 URLs and a direct reference (per package, read elsewhere)", { "pyproject.toml": '[project]\nname = "x"\ndependencies = ["requests>=2"]\n[project.urls]\nHomepage = "https://example.com"\n' }],
     ["pypi.org written as uv's index-url", { "pyproject.toml": '[tool.uv]\nindex-url = "https://pypi.org/simple"\n' }],
+    ["an explicit private uv index beside a default one (serves only the packages pinned to it)", { "pyproject.toml": `[[tool.uv.index]]\nname = "pypi"\nurl = "https://pypi.org/simple"\ndefault = true\n[[tool.uv.index]]\nname = "zq"\nurl = "${INDEX}"\nexplicit = true\n` }],
+    ["a uv source naming one wheel by URL (that package only: manifestPrivateSources')", { "pyproject.toml": '[tool.uv.sources]\nzq-lib = { url = "https://files.zqcorp.dev/zq_lib-1.0-py3-none-any.whl" }\n' }],
+    ["Hatch's publish index (where the project is uploaded)", { "pyproject.toml": '[tool.hatch.publish.index.repos.zq]\nurl = "https://upload.zqcorp.dev/legacy/"\n' }],
   ];
   for (const [name, files] of PUBLIC_LAYOUTS) it(`${name}: public`, () => expect(wide("PyPI", files)).toBeNull());
 });
@@ -162,7 +165,16 @@ describe("Cargo's configuration: every spelling cargo 1.97 read (B5)", () => {
   });
 });
 
+describe("a Cargo file that could not be read whole, given to the merge itself", () => {
+  it("is not crates.io", () => {
+    expect(cargoConfigPrivate([{ file: "c", content: `a = ${"{ b = ".repeat(40)}1${" }".repeat(40)}\n` }], {}).mirror?.unread).toBe(true);
+  });
+});
+
 describe("YAML and TOML keys are unescaped before they are matched (B8)", () => {
+  it("a pnpm-workspace.yaml key with an escape (js-yaml reads it)", () => {
+    expect(wide("npm", { "pnpm-workspace.yaml": '"regi\\x73try": https://npm.zqcorp.dev/\n' })).toMatch(/npm\.zqcorp\.dev/);
+  });
   it("a .yarnrc.yml key with an escape, an explicit key, a bunfig key with an escape", () => {
     expect(npmConfigFilePrivate("yarnrc", '"npm\\x52egistryServer": "https://npm.zqcorp.dev/"\n', {})).toBe(true);
     expect(npmConfigFilePrivate("yarnrc", "? npmRegistryServer\n: https://npm.zqcorp.dev/\n", {})).toBe(true);
