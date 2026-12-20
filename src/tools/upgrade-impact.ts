@@ -484,7 +484,10 @@ export async function analyzeUpgradeImpact(
     }
   }
   if (!pathChange && (order(from, to) ?? 0) >= 0) {
-    // Already on the newest stable release is an answer, not a failed call.
+    // Already on the newest stable release is an answer, not a failed call. It is about newer releases
+    // only, and says so: request 2.88.2 (deprecated, with advisories no release fixes) and ip 2.0.1
+    // were answered "nothing to upgrade" and nothing else, which reads as "nothing wrong" (audit
+    // 2026-12-20, F-UI-1). Nothing more is looked up for it: the tools that answer that are named.
     if (!wanted) {
       return {
         package: index.name,
@@ -494,7 +497,7 @@ export async function analyzeUpgradeImpact(
         up_to_date: true,
         newest_stable: to,
         ...(go ? await newerGoMajor(ctx.net, fromName) : {}),
-        summary: `${index.name} ${from} is already at or past the newest stable release (${to}); nothing to upgrade.`,
+        summary: `${index.name} ${from} is already at or past the newest stable release (${to}); nothing to upgrade. This is about newer releases only: it says nothing about advisories on ${from}, or a deprecation of it, which were not looked up here; vulnerability_scan, or dependency_check on ${index.name} ${from}, answers that.`,
       };
     }
     // A downgrade is refused, and what is known against the target is said with it (r7: it was
