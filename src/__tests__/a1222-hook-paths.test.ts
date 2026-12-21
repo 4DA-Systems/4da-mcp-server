@@ -360,7 +360,8 @@ describe("S8: a read is bounded by its bytes, whatever size the file reports", (
     file("more.txt", "requests==2.32.3\n");
     const r = run(bash("pip install -r requirements.txt"));
     expect(r.decision, r.text).toBe("allow");
-    const opens = readOpens(r);
+    // The hook's own reads (Node's module loader opens the hook's file itself, by URL, which is not one of them).
+    const opens = readOpens(r).filter(([p]) => p.startsWith(project) || p.startsWith(home));
     expect(opens.length).toBeGreaterThanOrEqual(2);
     const nonblock = fsConstants.O_NONBLOCK;
     if (nonblock !== undefined) expect(opens.filter(([, flags]) => (Number(flags) & nonblock) === 0)).toEqual([]);
