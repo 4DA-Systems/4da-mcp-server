@@ -26,7 +26,7 @@ import { _forgetPlainFoldersForTests, refusedLinkOnPath } from "../path-links.js
 import { cargoPathProblem } from "../live/cargo-paths.js";
 import { NotRegularFileError, readRegularFile, readRuleFile, readTextFile } from "../live/text-file.js";
 import { PathNotFollowedError, projectExists, projectReadFileSync, projectStatSync } from "../project-fs.js";
-import { following, installFsSeam, through } from "./helpers/fs-reach-seam.js";
+import { following, installFsSeam } from "./helpers/fs-reach-seam.js";
 
 const B = "\\";
 const kind = (text: string, own?: string): PathReach["kind"] => windowsPathReach(text, own).kind;
@@ -47,7 +47,17 @@ const link = (rel: string, target: string, type: "dir" | "file"): boolean => {
     return false;
   }
 };
-const follows = (p: string, fn: string) => p.includes("192.0.2.1") || /[\\/]pipe[\\/]zq/i.test(p) || links.some((l) => through(p, l) && (following(fn) || !through(l, p)));
+/** `p` is `link` or below it, compared as this platform's filesystem does (Linux: case matters; `venv/Lib` is not `venv/lib`). */
+const under = (p: string, link: string): boolean => {
+  const fold = (x: string) => {
+    const t = x.replace(/\\/g, "/").replace(/\/+$/, "");
+    return process.platform === "win32" || process.platform === "darwin" ? t.toLowerCase() : t;
+  };
+  const a = fold(p);
+  const b = fold(link);
+  return a === b || a.startsWith(`${b}/`);
+};
+const follows = (p: string, fn: string) => p.includes("192.0.2.1") || /[\\/]pipe[\\/]zq/i.test(p) || links.some((l) => under(p, l) && (following(fn) || !under(l, p)));
 const counted = <T,>(run: () => T): { value: T; calls: string[] } => {
   const seam = installFsSeam(follows);
   try {

@@ -46,7 +46,7 @@ import { scanProjectTree, treeResolutionGroups } from "../project-tree.js";
 import { TOOL_REGISTRY } from "../schema-registry.js";
 import { dispatchTool } from "../tool-dispatch.js";
 import { adv, createHarness, fixedIn, type Harness } from "./helpers/a1119-planner-harness.js";
-import { following, installFsSeam, through, type FsCall } from "./helpers/fs-reach-seam.js";
+import { following, installFsSeam, type FsCall } from "./helpers/fs-reach-seam.js";
 
 const B = "\\";
 const SHARE = `${B}${B}192.0.2.1${B}share${B}x`;
@@ -145,9 +145,19 @@ function link(rel: string, target: string, type: "dir" | "file"): boolean {
 }
 const links_ = (pairs: Array<[string, string, "dir" | "file"]>): boolean => pairs.every(([rel, target, type]) => link(rel, target, type));
 
+/** `p` is `link` or below it, compared as this platform's filesystem does (Linux: case matters; `venv/Lib` is not `venv/lib`). */
+const under = (p: string, link: string): boolean => {
+  const fold = (x: string) => {
+    const t = x.replace(/\\/g, "/").replace(/\/+$/, "");
+    return process.platform === "win32" || process.platform === "darwin" ? t.toLowerCase() : t;
+  };
+  const a = fold(p);
+  const b = fold(link);
+  return a === b || a.startsWith(`${b}/`);
+};
 /** A call that would follow one of the links made, or that names the share's host or the pipe. */
 const follows = (p: string, fn: string): boolean =>
-  p.includes("192.0.2.1") || /[\\/]pipe[\\/]zq-a1222/i.test(p) || links.some((l) => through(p, l) && (following(fn) || !through(l, p)));
+  p.includes("192.0.2.1") || /[\\/]pipe[\\/]zq-a1222/i.test(p) || links.some((l) => under(p, l) && (following(fn) || !under(l, p)));
 
 /** Child processes started while installed: recorded, never started (they would open the project's paths themselves). */
 function installChildSeam(): { started: string[]; restore(): void } {
@@ -226,6 +236,7 @@ const READABLE: Record<string, { files: Record<string, string>; links: Array<[st
       [".venv/pip.ini", SHARE, "file"],
       [".venv/Scripts", SHARE, "dir"],
       ["venv/lib", SHARE, "dir"],
+      ...(process.platform === "win32" ? [] : ([["venv/Lib", SHARE, "dir"]] as Array<[string, string, "dir"]>)),
     ],
   },
   npm: {
