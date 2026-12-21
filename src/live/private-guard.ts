@@ -26,6 +26,7 @@
  */
 
 import * as fs from "node:fs";
+import * as path from "node:path";
 import { AsyncLocalStorage } from "node:async_hooks";
 
 import { normName, pep503 } from "./private-packages.js";
@@ -138,13 +139,27 @@ export function privateGuardSize(): number {
  */
 const remembered = new Map<string, string>();
 const rememberedScopes = new Map<string, string>();
+/**
+ * The projects (by root) whose own reading found each remembered name private. Such a project is never exempt from it
+ * (rememberedPrivate): its lockfile gone and the manifest still declaring the name, the name counted as installed
+ * publicly and was sent (privacy round 9, found by the oracle).
+ */
+const foundBy = new Map<string, Set<string>>();
 
-/** Remember that `name` is private (in `ecosystem`), and why, for the rest of the process. */
-export function rememberPrivateName(ecosystem: string, name: string, why: string): void {
+/** Remember that `name` is private (in `ecosystem`), and why, for the rest of the process; `root`: the project that found it. */
+export function rememberPrivateName(ecosystem: string, name: string, why: string, root?: string | null): void {
   const key = `${ecosystem}\0${normName(ecosystem, foldName(name))}`;
   if (!remembered.has(key)) {
     remembered.set(key, why);
     epoch++;
+  }
+  if (root) {
+    const roots = foundBy.get(key) ?? new Set<string>();
+    if (!roots.has(path.resolve(root))) {
+      roots.add(path.resolve(root));
+      foundBy.set(key, roots);
+      epoch++;
+    }
   }
   const scope = /^@([^/]+)\//.exec(foldName(name).trim());
   if (scope && !rememberedScopes.has(scope[1].toLowerCase())) epoch++;
@@ -230,14 +245,18 @@ export function rememberedPrivateCount(): number {
 export function rememberedPrivate(
   name: string,
   installsPublicly?: (ecosystem: string, name: string) => boolean,
+  askingRoot?: string | null,
 ): { ecosystem: string; why: string } | null {
   if (remembered.size === 0) return null;
   const forms = nameForms(name);
+  const asking = askingRoot ? path.resolve(askingRoot) : null;
   for (const eco of ALL_ECOSYSTEMS) {
     for (const form of forms) {
       const n = normName(eco, form);
-      const why = remembered.get(`${eco}\0${n}`);
-      if (why && !installsPublicly?.(eco, n)) return { ecosystem: eco, why: `found private by a scan in this session: ${why}` };
+      const key = `${eco}\0${n}`;
+      const why = remembered.get(key);
+      // Exempt where the asking project installs it publicly, unless that project found it private itself.
+      if (why && (!installsPublicly?.(eco, n) || (asking !== null && foundBy.get(key)?.has(asking) === true))) return { ecosystem: eco, why: `found private by a scan in this session: ${why}` };
     }
   }
   // A Go package path under a remembered private module (R8, B5); the longest module path wins.
@@ -267,6 +286,7 @@ export function resetPrivateGuard(): void {
   byKey.clear();
   sources.clear();
   remembered.clear();
+  foundBy.clear();
   rememberedScopes.clear();
   nonRegistryByProject.clear();
   unreadFileByWhy.clear();
@@ -692,7 +712,7 @@ function privateWhy(ecosystem: string | null, name: string): string | null {
   const server = own ? serverWhy(own, ecosystem, names) : null;
   if (server) return server;
   // Found private anywhere in this process (a source may be gone, or not read the memory itself).
-  return rememberedPrivate(name, own?.installsPublicly?.bind(own))?.why ?? null;
+  return rememberedPrivate(name, own?.installsPublicly?.bind(own), own?.getProjectRoot?.())?.why ?? null;
 }
 
 /**
@@ -754,7 +774,7 @@ function privateAnywhereWhy(name: string): string | null {
   // Made for another project: the server's own project's reading too, in every ecosystem (serverWhy).
   const server = own ? serverWhy(own, null, [name]) : null;
   if (server) return server;
-  return rememberedPrivate(name, own?.installsPublicly?.bind(own))?.why ?? null;
+  return rememberedPrivate(name, own?.installsPublicly?.bind(own), own?.getProjectRoot?.())?.why ?? null;
 }
 
 /** The refusal thrown for a request that names a private package. */

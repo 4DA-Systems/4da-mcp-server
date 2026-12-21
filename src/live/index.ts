@@ -46,6 +46,7 @@ import {
   manifestPrivateSources,
   normName,
   npmLockPrivateSourcesSteps,
+  MAX_RULE_DIRS,
   PrivatePackageRules,
   pythonLocalPackages,
   requirementsWideReason,
@@ -108,11 +109,29 @@ const MATCHES_KEPT = 250_000;
 const MATCHES_KEPT_CHARS = 8_000_000;
 
 /**
- * The one stat call a read layer with no group makes per call to see whether a project appeared in its folder
- * (lookForProject): through this object only, so a test counts the calls and proves no walk runs for a folder that
- * did not change.
+ * The one stat call per watched folder a read layer makes per call (the watch set, lookForChanges): through this object
+ * only, so a test counts the calls and proves no walk runs while nothing watched changed.
  */
 export const PROJECT_FOLDER = { signature: (dir: string): string => fileSignature(dir) };
+
+/**
+ * What a walk reports that decides what the layer reads: each group (its folder and kind), the folders holding a
+ * settings file, every project folder, the manifests no lockfile holds. A walk that reports the same is read no further.
+ */
+function walkShape(listed: ReturnType<ProjectWalk>): string {
+  const key = (d: string) => path.resolve(d);
+  return JSON.stringify([
+    listed.groups.map((g) => `${g.language}|${key(g.dir)}`).sort(),
+    listOf(listed.discovery?.registryConfigDirs).map(key).sort(),
+    listOf(listed.discovery?.projectDirs).map(key).sort(),
+    listOf(listed.discovery?.unlockedManifests).map((m) => m.path).sort(),
+  ]);
+}
+
+/** A walk's list, or none: what the walk reports is read, never trusted to be well formed (a step after it judges that). */
+function listOf<T>(list: readonly T[] | undefined): readonly T[] {
+  return Array.isArray(list) ? list : [];
+}
 
 /** Whether a walk found anything to read: a locked group, or a Python manifest with no lockfile (unlockedPythonGroups). */
 function foundProject(listed: ReturnType<ProjectWalk>): boolean {
@@ -139,6 +158,10 @@ export const MAX_STORED_SCAN_AGE_MS = 60 * 60 * 1000;
 let marks = 0;
 export function callMark(): number {
   return ++marks;
+}
+/** The last mark taken (the call running now, when one is). */
+function currentMark(): number {
+  return marks;
 }
 
 /** The project root of a walk started in `started`: the workspace root it read, the project above it, or the folder itself. */
@@ -234,8 +257,23 @@ export class LiveIntelligence {
   private rereadWith: { started: string; walk: ProjectWalk } | null = null;
   /** A retry running now: a call that arrives meanwhile awaits it and never starts another. */
   private retrying: Promise<boolean> | null = null;
-  /** The folder the last walk started in, as one stat call saw it then (lookForProject). */
-  private walkedFolder: string | null = null;
+  /**
+   * The watch set (review 17): the project's root and start folder, every folder any walk reported as a project's or as
+   * holding a settings file, and each of their parents up to the root, with the signature one stat call saw at the walk.
+   * Never shrinks: a folder away is watched for its return. Bounded by MAX_RULE_DIRS (past it the rules fail closed).
+   */
+  private watched = new Map<string, string>();
+  /** What the last walk reported (walkShape): a walk that reports the same is read no further. */
+  private lastShape: string | null = null;
+  /** The call mark whose start checked the rules and the watch set: the same call's tool refresh does not check again. */
+  private checkedInCall: number | null = null;
+  /**
+   * Every group a successful reading has read, by folder, with its ecosystem and the registry-wide reason it gave (a
+   * requirements `--index-url`, a lockfile all from one private host). A group whose folder is away at a later reading
+   * is kept (awayGroups), so a new name of its ecosystem stays withheld until the folder is back (review 17, F2).
+   */
+  private knownGroups = new Map<string, { ecosystem: string; wide: string | null }>();
+  private awayGroups = new Map<string, { ecosystem: string; wide: string | null }>();
   /**
    * Bumped by every resolution that starts: an init run in steps (initFromProjectTreeYielding)
    * stops at its next pause once another one has started, so it never writes over a newer set.
@@ -432,14 +470,46 @@ export class LiveIntelligence {
   /** The walk, run as the first step of reading the project; null (FAILED) when it throws. */
   private listProject(started: string, walk: ProjectWalk): ReturnType<ProjectWalk> | null {
     this.rereadWith = { started, walk };
-    this.walkedFolder = PROJECT_FOLDER.signature(started);
+    // The watched folders as they are before the walk lists them: a change during the walk is seen on the next call.
+    const before = new Map([...new Set([...this.watched.keys(), path.resolve(started)])].map((d) => [d, PROJECT_FOLDER.signature(d)]));
     this.initStep = "walking the project tree";
+    let listed: ReturnType<ProjectWalk>;
     try {
-      return walk();
+      listed = walk();
     } catch (error) {
       this.failClosed(this.projectRoot ?? started, [], [], error);
       return null;
     }
+    this.watchWalk(started, listed, before);
+    return listed;
+  }
+
+  /** Adds what a walk reported to the watch set, with the signatures seen before it listed (new folders: now). */
+  private watchWalk(started: string, listed: ReturnType<ProjectWalk>, before: ReadonlyMap<string, string>): void {
+    const root = path.resolve(projectRootOf(started, listed.discovery));
+    const reported = [started, root, ...listed.groups.map((g) => g.dir), ...listOf(listed.discovery?.registryConfigDirs), ...listOf(listed.discovery?.projectDirs)].map((d) => path.resolve(d));
+    const dirs = new Set<string>();
+    for (const d of reported) {
+      dirs.add(d);
+      // Each parent up to the root: a folder created beside a project folder (a new member, a new sub-project) changes it.
+      for (let up = path.dirname(d); insideDir(root, up) && up !== d; up = path.dirname(up)) {
+        dirs.add(up);
+        if (up === root) break;
+      }
+    }
+    let full = listed.discovery?.projectDirsTruncated === true;
+    for (const d of dirs) {
+      if (!this.watched.has(d) && this.watched.size >= MAX_RULE_DIRS) {
+        full = true;
+        break;
+      }
+      this.watched.set(d, before.get(d) ?? PROJECT_FOLDER.signature(d));
+    }
+    for (const [d, sig] of before) if (this.watched.has(d)) this.watched.set(d, sig);
+    // Past the bound (or a walk that listed project folders only up to its own): what is not watched is not seen, so the
+    // rules fail closed, now and at every later reading, until a restart; never public.
+    if (full) this.privateRules = this.privateRules.reread(process.env, { closeFor: `the private-package rules of a project of more folders than this server watches (${MAX_RULE_DIRS.toLocaleString("en-US")}; restart the server)` });
+    this.lastShape = walkShape(listed);
   }
 
   /**
@@ -467,6 +537,11 @@ export class LiveIntelligence {
   async readProjectYielding(started: string, walk: ProjectWalk, retry = false): Promise<boolean> {
     const listed = this.listProject(started, walk);
     if (!listed) return false;
+    return this.readListed(started, walk, listed, retry);
+  }
+
+  /** readProjectYielding past its walk (a re-walk that found a different project reads it so too). */
+  private async readListed(started: string, walk: ProjectWalk, listed: ReturnType<ProjectWalk>, retry: boolean): Promise<boolean> {
     if (retry && !foundProject(listed)) {
       // FAILED still; the reason now says the project was not found there, and what to do (review 15, F5).
       if (this.failure) this.failure = { ...this.failure, reason: noProjectReason(this.failure.step, this.failure.kind, started) };
@@ -488,27 +563,56 @@ export class LiveIntelligence {
    */
   beginCall(calledAt: number): Promise<void> {
     if (this.failure) return this.failure.at >= calledAt ? Promise.resolve() : this.retryInit().then(() => undefined);
-    if (this.initialized && this.groupResults.length === 0) return this.lookForProject();
+    // The rules and the watch set are checked here once; this call's tool refresh does not check the rules again (F4).
+    this.checkedInCall = calledAt;
+    if (this.initialized) return this.lookForChanges();
     this.refreshPrivateRules();
     return Promise.resolve();
   }
 
   /**
-   * Read, with no group: started while its folder was away or empty, a layer read nothing and never looked again
-   * (refreshIfLockfilesChanged has no group to see change; review 14, P7). One stat call of the folder per call; when it
-   * differs from the walk's (the folder appeared, or an entry of it was added, removed or renamed), the project is walked
-   * again as a retry walks it. An unchanged folder that is no project is never walked again.
+   * The watch set (review 17): one stat call per watched folder. When one differs from what the last walk saw (a folder
+   * appeared, went, or had an entry added, removed or renamed), the project is walked again, at most once per call. A walk
+   * that reports what the last one did is read no further; one that reports another project, groups, member folders or
+   * settings folders is read again as a retry reads it, which never makes the layer know less (PrivatePackageRules.reread,
+   * awayGroups). A walk that finds no project at all (its folder away, or empty) keeps what was read. Before it, a layer
+   * with groups never walked again: a settings file added to a member folder that had none, a new member, a new
+   * sub-project, and a sub-project back after a FAILED recovery were never read (review 17, F1, F2).
    */
-  private lookForProject(): Promise<void> {
+  private lookForChanges(): Promise<void> {
     const again = this.rereadWith;
-    if (!again || PROJECT_FOLDER.signature(again.started) === this.walkedFolder) {
+    if (!again || !this.watchChanged()) {
       this.refreshPrivateRules();
       return Promise.resolve();
     }
-    this.retrying ??= this.readProjectYielding(again.started, again.walk).finally(() => {
+    this.retrying ??= this.walkAgain(again).finally(() => {
       this.retrying = null;
     });
     return this.retrying.then(() => undefined);
+  }
+
+  /** Whether a watched folder's signature differs from the one its walk recorded (stat calls only). */
+  private watchChanged(): boolean {
+    for (const [dir, seen] of this.watched) if (PROJECT_FOLDER.signature(dir) !== seen) return true;
+    return false;
+  }
+
+  private async walkAgain({ started, walk }: { started: string; walk: ProjectWalk }): Promise<boolean> {
+    const before = this.lastShape;
+    const listed = this.listProject(started, walk);
+    if (!listed) return false;
+    // The same report: nothing more is read than the rules that changed.
+    if (this.lastShape === before) {
+      this.refreshPrivateRules();
+      return true;
+    }
+    // No project where it was (rule 1: a walk that finds none has not read it): the groups read stand, but a folder holding
+    // a settings file that walk reported is read (a settings file added while the only sub-project is away was never read).
+    if (this.groupResults.length > 0 && !foundProject(listed)) {
+      this.refreshPrivateRules({ memberDirs: listOf(listed.discovery?.registryConfigDirs) });
+      return true;
+    }
+    return this.readListed(started, walk, listed, false);
   }
 
   private initFromProjectTreeOf(started: string, groups: ResolutionGroup[], discovery: TreeDiscovery | null): void {
@@ -644,6 +748,10 @@ export class LiveIntelligence {
     // (PrivatePackageRules.reread): every directory an earlier walk gave stays an input, and what the last rules said is
     // held while its source is missing. Built from nothing here, a re-walk forgot both (review 15, F1, F2).
     this.privateRules = this.privateRules.reread(process.env, { dirs: [...new Set([...(projectRoot ? [projectRoot] : []), ...groups.map((g) => g.dir)])], memberDirs: memberConfigDirs });
+    // A group read before whose folder is away now is kept, with the registry-wide reason it gave; one whose folder is
+    // there but is no group now was changed, and is forgotten (review 17, F2).
+    const present = new Set(groups.map((g) => path.resolve(g.dir)));
+    this.awayGroups = new Map([...this.knownGroups].filter(([dir]) => !present.has(dir) && !fs.existsSync(dir)));
     const results: GroupResolution[] = [];
     const onStep = (step: InitStep) => {
       this.initStep = step;
@@ -658,6 +766,7 @@ export class LiveIntelligence {
     // Before the set is built: which packages are the project's own is judged against its root.
     this.projectRoot = projectRoot;
     yield* this.rebuildDependencySetSteps();
+    this.knownGroups = new Map([...[...this.knownGroups].filter(([dir]) => this.awayGroups.has(dir)), ...results.map((r) => [path.resolve(r.group.dir), { ecosystem: mapEcosystem(r.group.language), wide: this.groupRegistryReason(r, false)?.why ?? null }] as const)]);
     this.initialized = true;
     // Read: out of FAILED (only an init that finishes gets here).
     this.failure = null;
@@ -778,9 +887,12 @@ export class LiveIntelligence {
     }
     const key = (dep: { ecosystem: string; name: string; version: string | null }) => `${dep.ecosystem}\0${dep.name}\0${dep.version ?? ""}`;
     const privateWhy = new Map<string, { why: string; kind: PrivateKind; unreadable_file?: string }>();
+    // The names a group's own lockfile installs from a private host: this project found them private itself (below).
+    const fromOwnLockfile = new Set<string>();
     const isPublic = (r: GroupResolution, dep: ResolvedDependency) => {
       const found = this.privateReasonIn(r, dep.ecosystem, dep.name, dep.version);
       if (found && !privateWhy.has(key(dep))) privateWhy.set(key(dep), found);
+      if (found && r.source?.kind === "lockfile" && this.lockPrivateIndex(r, dep.ecosystem).has(normName(dep.ecosystem, dep.name))) fromOwnLockfile.add(`${dep.ecosystem}\0${dep.name}`);
       return !found;
     };
     const resolvedOpen: ResolvedDependency[] = [];
@@ -823,7 +935,10 @@ export class LiveIntelligence {
     // a path, git or a URL joins this project's non-registry list instead (replaced on every rebuild).
     for (const p of this.privateDeps) {
       if (p.why.includes(NOT_REGISTRY_MARK)) nonRegistryEntries.push({ ecosystem: p.ecosystem, name: p.name, why: `${NOT_REGISTRY_MARK}: in ${nonRegistryRoot}, ${p.name}: ${p.why}` });
-      else rememberPrivateName(p.ecosystem, p.name, p.why);
+      // Not one withheld only because the rules' whole reading failed (review 17, F3).
+      // With this project's root when its own lockfile showed the private host: its lockfile gone and its manifest still
+      // naming the package, the name is no public package of it (rememberedPrivate; privacy round 9, found by the oracle).
+      else if (p.why !== this.privateRules.wholeFailureReason(p.ecosystem)) rememberPrivateName(p.ecosystem, p.name, p.why, fromOwnLockfile.has(`${p.ecosystem}\0${p.name}`) ? this.projectRoot : null);
     }
     // A name withheld because a lockfile beside it could not be read is withheld in other projects
     // too, with the same file named (check of round 2).
@@ -1119,7 +1234,7 @@ export class LiveIntelligence {
     const short = this.privateShortName(forms);
     if (short) return short;
     // Found private by any scan in this process, for any project (blind audit round 5, 4).
-    const remembered = rememberedPrivate(name, (eco, n) => this.installsPublicly(eco, n));
+    const remembered = rememberedPrivate(name, (eco, n) => this.installsPublicly(eco, n), this.projectRoot);
     if (remembered) return remembered;
     return nonRegistryElsewhere(name, this.projectRoot, (eco, n, why) => this.declaresFromRegistry(eco, n) || notThisPackage(eco, n, why));
   }
@@ -1315,7 +1430,15 @@ export class LiveIntelligence {
    */
   registryPrivate(ecosystem: string): string | null {
     if (this.failure) return this.failure.reason;
-    return this.privateRules.ecosystemWide(ecosystem, this.projectRoot, false) ?? this.registryWide.get(ecosystem) ?? null;
+    return this.privateRules.ecosystemWide(ecosystem, this.projectRoot, false) ?? this.registryWide.get(ecosystem) ?? this.awayWide(ecosystem);
+  }
+
+  /** The registry-wide reason a group whose folder is away gave for `ecosystem`, kept until it is back (awayGroups). */
+  private awayWide(ecosystem: string): string | null {
+    for (const [dir, g] of this.awayGroups) {
+      if (g.ecosystem === ecosystem && g.wide) return `${g.wide} (read from ${dir}, which is no longer there: kept until it is back or the server is restarted)`;
+    }
+    return null;
   }
 
   /** The directories whose npm registry the notice is about: every npm group's, else the project root's. */
@@ -1388,14 +1511,14 @@ export class LiveIntelligence {
    * `go env -w` file) or the environment behind them changed, and rebuild the dependency set with
    * them. Stat calls only; called at the top of every tool call. True when anything changed.
    */
-  refreshPrivateRules(): boolean {
+  refreshPrivateRules(more?: { memberDirs: readonly string[] }): boolean {
     // FAILED: the failed rules are never read again here (they would come back narrower: no lockfile host, no
     // requirements index); only an init that finishes leaves FAILED (retryInit; review 9, F1).
     // A file or folder the rules came from that is gone (the root or a member's folder away, an emptied root) keeps its
     // rules in force beside the fresh read (PrivatePackageRules.reread: the held set; review 14, F2).
-    if (this.failure || !this.privateRules.stale()) return false;
+    if (this.failure || (!more && !this.privateRules.stale())) return false;
     const before = this.privateRules.fingerprint();
-    this.privateRules = this.privateRules.reread();
+    this.privateRules = this.privateRules.reread(process.env, more ?? {});
     // A file rewritten with the same rules (a touched .npmrc) changes nothing: the dependency set
     // and the stored scan stand. Dropping them anyway lost a scan to a test worker rewriting the
     // shared empty .npmrc (CI run 43253624606).
@@ -1519,7 +1642,10 @@ export class LiveIntelligence {
   refreshIfLockfilesChanged(): boolean {
     // The folder away: the set read before stands (its rules are held by PrivatePackageRules.reread).
     if (this.folderAway()) return false;
-    const rulesChanged = this.refreshPrivateRules();
+    // This call's start checked the rules already (beginCall): once per call (review 17, F4: 898 stat calls, 6.7.2 440).
+    const checked = this.checkedInCall !== null && this.checkedInCall === currentMark();
+    this.checkedInCall = null;
+    const rulesChanged = checked ? false : this.refreshPrivateRules();
     // FAILED: `initialized` is false (failClosed), so nothing is re-resolved; only a retry of the whole init reads it again.
     if (!this.initialized || this.groupResults.length === 0) return rulesChanged;
     let changed = false;

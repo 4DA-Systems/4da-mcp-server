@@ -320,10 +320,11 @@ describe("rule 1: a layer leaves FAILED only when a retry reads a project (revie
     expect(walks).toBe(2);
     expect(live.getAuditDeps().map((d) => d.name)).toEqual(["ms"]);
     expect(guardRefusalReason("npm", "zq-billing")).not.toBeNull();
-    // Read with groups: no more stat calls of the folder for this.
+    // Read with groups (round 9): one stat per watched folder (the folder itself here), and still no walk while it holds.
     stats.mockClear();
     await live.beginCall(callMark());
-    expect(stats).not.toHaveBeenCalled();
+    await live.beginCall(callMark());
+    expect(stats).toHaveBeenCalledTimes(2);
     expect(walks).toBe(2);
   });
 
@@ -361,7 +362,9 @@ describe("rule 2: a private rule, once read, is kept while the file it came from
     const live = server14(false);
     const svc = layer14(other14());
     const api = path.join(project, "packages", "api");
-    fs.renameSync(api, `${api}-away`);
+    // Moved out of the project (moved within it, it is a member the next walk reads where it is).
+    const away = path.join(scratch, "api-away");
+    fs.renameSync(api, away);
     try {
       await call(live);
       const outside = guardRefusalReason("npm", "@zqco/vault");
@@ -372,7 +375,7 @@ describe("rule 2: a private rule, once read, is kept while the file it came from
       expect(refusal14(svc, "https://registry.npmjs.org/@zqco%2fvault")).not.toBeNull();
       expect(guardRefusalReason("npm", "zqco")).not.toBeNull();
     } finally {
-      fs.renameSync(`${api}-away`, api);
+      fs.renameSync(away, api);
     }
     // Back: the fresh read speaks for it; nothing is held.
     await call(live);
@@ -423,14 +426,15 @@ describe("rule 2: a private rule, once read, is kept while the file it came from
     const svc = layer14(other14());
     expect(guardRefusalReason("npm", "zq-svcpriv")).not.toBeNull();
     const sub = path.join(project, "svc");
-    fs.renameSync(sub, `${sub}-away`);
+    const subAway = path.join(scratch, "svc-away");
+    fs.renameSync(sub, subAway);
     try {
       await call(live);
       expect(guardRefusalReason("npm", "zq-svcpriv")).toContain("found private by a scan in this session");
       expect(withPrivateContext(svc, () => guardRefusalReason("npm", "zq-svcpriv"))).not.toBeNull();
       expect(refusal14(svc, "https://api.osv.dev/v1/query", osvBody("zq-svcpriv", "npm"))).not.toBeNull();
     } finally {
-      fs.renameSync(`${sub}-away`, sub);
+      fs.renameSync(subAway, sub);
     }
     svc.dispose();
   });
@@ -537,7 +541,8 @@ describe("rule 2: a private rule, once read, is kept while the file it came from
     write(project, { "svc/package.json": JSON.stringify({ name: "svc", version: "1.0.0", dependencies: { "zq-svcpriv": "1.0.0" } }), "svc/package-lock.json": JSON.stringify(lock([["zq-svcpriv", "1.0.0", "npm.zqcorp.dev"]])), "svc/.npmrc": "@zqsvc:registry=https://npm.zqcorp.dev/\n" });
     const live = server14(false);
     const sub = path.join(project, "svc");
-    fs.renameSync(sub, `${sub}-away`);
+    const subAway = path.join(scratch, "svc-away");
+    fs.renameSync(sub, subAway);
     try {
       // The rules change (the svc scope held): the set is not built again from the svc group's old resolution.
       await live.beginCall(callMark());
@@ -547,7 +552,7 @@ describe("rule 2: a private rule, once read, is kept while the file it came from
       expect(live.getAuditDeps().map((d) => d.name)).toEqual(["ms"]);
       expect(guardRefusalReason("npm", "zq-svcpriv")).not.toBeNull();
     } finally {
-      fs.renameSync(`${sub}-away`, sub);
+      fs.renameSync(subAway, sub);
     }
   });
 

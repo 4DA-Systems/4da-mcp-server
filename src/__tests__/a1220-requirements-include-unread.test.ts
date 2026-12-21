@@ -65,8 +65,23 @@ const writeFiles = (root: string, files: Record<string, string>) => {
 };
 const leaks = (re: RegExp) => sent.filter((s) => re.test(s));
 
-beforeAll(() => setEnv("FOURDA_OFFLINE", undefined));
+/**
+ * A standalone database with its schema, made once: each call opens a fresh copy of it. Each call built its own schema
+ * before, six per callAll, and a test making several hit the 20 s timeout under a batch's load (privacy round 9).
+ */
+let templateDb: string;
+beforeAll(() => {
+  setEnv("FOURDA_OFFLINE", undefined);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1220-reqinc-db-"));
+  templateDb = path.join(dir, "template.db");
+  new FourDADatabase(templateDb).close();
+});
 afterAll(() => {
+  try {
+    fs.rmSync(path.dirname(templateDb), { recursive: true, force: true });
+  } catch {
+    // left for the sweep
+  }
   for (const [key, value] of savedEnv) {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
@@ -156,7 +171,9 @@ function liveFor(files: Record<string, string>, outside: Record<string, string> 
 
 /** One tool's answer: the raw result as sent, and its text read as JSON when it is JSON. */
 async function call(tool: string, args: Record<string, unknown>): Promise<{ raw: string; body: Record<string, any> }> {
-  const db = new FourDADatabase(path.join(scratch, `standalone-${Math.random().toString(36).slice(2)}.db`));
+  const file = path.join(scratch, `standalone-${Math.random().toString(36).slice(2)}.db`);
+  fs.copyFileSync(templateDb, file);
+  const db = new FourDADatabase(file);
   try {
     const result = (await dispatchTool(tool, db, args).catch((error: unknown) => ({ content: [{ type: "text", text: String(error) }] }))) as { content: Array<{ text: string }> };
     let body: Record<string, any> = {};

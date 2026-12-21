@@ -1687,7 +1687,8 @@ export class PrivatePackageRules {
    * `.yarnrc.yml` of nested brackets threw out of the constructor, LiveIntelligence kept the empty rules it
    * starts with, and dependency_check sent the private name: no reader may fail open again.
    */
-  private readonly failures: Array<{ ecosystems: readonly string[]; where: string; what: string }> = [];
+  /** `whole`: the reading as a whole failed (the constructor's net, a failed reading), not one reader. */
+  private readonly failures: Array<{ ecosystems: readonly string[]; where: string; what: string; whole?: true }> = [];
   /** Set when the read failed as a whole: which files the rules depend on is not known, so every call reads them again (stale). */
   private retry = false;
   /** Every file the rules were read from (present or not), with its signature then. */
@@ -1700,6 +1701,10 @@ export class PrivatePackageRules {
   private held: readonly HeldRules[] = [];
   /** A failed reading's: the last rules that were read, which the next reading starts from (reread). */
   private lastRead: PrivatePackageRules | null = null;
+  /** Set once the layer is past a bound (its watched folders): every later reading fails closed with these words. */
+  private closedFor: string | null = null;
+  /** The folders among the inputs (watched for new environments): a folder gone is no settings file gone. */
+  private folderInputs: ReadonlySet<string> = new Set();
   private envKey = "";
   /** Every variable read while the rules were read (a registry setting's `${NAME}` among them): stale() compares them too. */
   private consulted: string[] = [];
@@ -1725,7 +1730,7 @@ export class PrivatePackageRules {
     }
     this.publicMirrors = mirrors;
     if ("failure" in options) {
-      this.failures.push({ ecosystems: RULE_ECOSYSTEMS, where: options.where ?? "this project's registry configuration", what: readerFailureWords(options.failure) });
+      this.failures.push({ ecosystems: RULE_ECOSYSTEMS, where: options.where ?? "this project's registry configuration", what: readerFailureWords(options.failure), whole: true });
       this.retry = true;
       return;
     }
@@ -1735,7 +1740,7 @@ export class PrivatePackageRules {
     try {
       this.readRules(dirs, env, memberDirs, mirrors);
     } catch (error) {
-      this.failures.push({ ecosystems: RULE_ECOSYSTEMS, where: "this project's registry configuration", what: readerFailureWords(error) });
+      this.failures.push({ ecosystems: RULE_ECOSYSTEMS, where: "this project's registry configuration", what: readerFailureWords(error), whole: true });
       this.retry = true;
     }
   }
@@ -1855,6 +1860,7 @@ export class PrivatePackageRules {
     // Signatures first: a write that lands while a file is read still reads as a change. The scanned
     // folders themselves too: a virtual environment created in one later is read then.
     this.inputs = signatureMap([...[...npmrcs, ...yarnrcs, ...yarn1rcs, ...bunfigs, ...pnpmWorkspaces, ...uvFiles, ...pyprojects, ...pipfiles, ...cargoFiles].map((f) => f.file), ...(goFile ? [goFile] : []), ...pipFiles, ...dirs.map((d) => path.resolve(d))]);
+    this.folderInputs = new Set(dirs.map((d) => path.resolve(d)));
     // A file's text, null when nothing is there. One that is there and could not be read, or is past a
     // size or line bound (config-limits.ts), is recorded: its ecosystem fails closed under `scope`.
     const read = (file: string, ecosystem: string, scope: string | null): string | null => {
@@ -2240,24 +2246,30 @@ export class PrivatePackageRules {
    * closed: every name withheld, never public. Nothing else builds rules for a layer that has some (a test reads the
    * source for it).
    */
-  reread(env: NodeJS.ProcessEnv = process.env, more: { dirs?: readonly string[]; memberDirs?: readonly string[]; failure?: unknown } = {}): PrivatePackageRules {
+  reread(env: NodeJS.ProcessEnv = process.env, more: { dirs?: readonly string[]; memberDirs?: readonly string[]; failure?: unknown; closeFor?: string } = {}): PrivatePackageRules {
     // A failed reading has no rules of its own: the next one starts from the last that was read.
     const base = this.lastRead ?? this;
     const dirs = knownDirs(this.dirs, more.dirs);
     const memberDirs = knownDirs(this.memberDirs, more.memberDirs);
-    if ("failure" in more || dirs.length + memberDirs.length > MAX_RULE_DIRS) {
+    // Past a bound the layer watches (review 17): closed now and for every later reading.
+    const closedFor = more.closeFor ?? this.closedFor;
+    if ("failure" in more || closedFor !== null || dirs.length + memberDirs.length > MAX_RULE_DIRS) {
       const failed =
         "failure" in more
           ? PrivatePackageRules.failed(dirs, env, memberDirs, more.failure)
-          : PrivatePackageRules.failed(dirs, env, memberDirs, new RangeError("bound"), `the private-package rules of more than ${MAX_RULE_DIRS.toLocaleString("en-US")} folders this process has read (restart the server)`);
+          : closedFor !== null
+            ? PrivatePackageRules.failed(dirs, env, memberDirs, new RangeError("bound"), closedFor)
+            : PrivatePackageRules.failed(dirs, env, memberDirs, new RangeError("bound"), `the private-package rules of more than ${MAX_RULE_DIRS.toLocaleString("en-US")} folders this process has read (restart the server)`);
       failed.lastRead = base;
+      failed.closedFor = closedFor;
       return failed;
     }
     const fresh = PrivatePackageRules.read(dirs, env, memberDirs);
     const gone = (p: string) => fileSignature(p) === ABSENT;
     // Everything that exists is read again (additions and edits count); what the last reading had from a file or folder
     // that is gone now stays in force beside it, unless the fresh read says all of it anyway (a deleted file that held no rule).
-    const missing = [...base.inputs].filter(([p, signature]) => signature !== ABSENT && gone(p)).map(([p]) => p);
+    // Settings files only: a project folder gone whose settings files were absent gave no rule (its files would be here).
+    const missing = [...base.inputs].filter(([p, signature]) => signature !== ABSENT && !base.folderInputs.has(p) && gone(p)).map(([p]) => p);
     const held = base.held.filter((h) => h.missing.some(gone));
     if (missing.length > 0 && base.saysMoreThan(fresh)) held.push({ rules: base, missing });
     fresh.held = held;
@@ -2488,6 +2500,16 @@ export class PrivatePackageRules {
     } catch (error) {
       return readerFailureReason("this project's registry configuration", readerFailureWords(error), ecosystem);
     }
+  }
+
+  /**
+   * The reason a failure of the whole reading gives for `ecosystem`, or null. A name withheld only by it is not
+   * remembered for the process: it is withheld anyway while the failure lasts, and remembered it stayed "found private
+   * by a scan in this session" after the rules read again, until a restart (review 17, F3).
+   */
+  wholeFailureReason(ecosystem: string): string | null {
+    const f = this.failures.find((x) => x.ecosystems.includes(ecosystem));
+    return f?.whole ? readerFailureReason(f.where, f.what, ecosystem) : null;
   }
 
   /** Why a reader that threw makes every name of `ecosystem` private, or null. */

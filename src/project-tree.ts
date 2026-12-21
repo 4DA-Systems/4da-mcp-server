@@ -240,6 +240,14 @@ const MAX_LISTED_SKIPS = 50;
 const REGISTRY_CONFIG_FILES = new Set([".npmrc", ".yarnrc.yml", "bunfig.toml", "Pipfile", "pnpm-workspace.yaml"]);
 /** At most this many such directories are read for private scopes. */
 const MAX_REGISTRY_CONFIG_DIRS = 500;
+/**
+ * A file that makes its folder a project directory (`discovery.projectDirs`): a manifest of any ecosystem this server
+ * reads, or a lockfile (lockfilesIn). A settings file added later to such a folder is read once the folder changes.
+ */
+const PROJECT_MANIFESTS = new Set(["package.json", "pyproject.toml", "Pipfile", "setup.py", "setup.cfg", "Cargo.toml", "go.mod", "go.work"]);
+const isProjectManifest = (name: string) => PROJECT_MANIFESTS.has(name) || /^requirements[\w.-]*\.(txt|in)$/i.test(name);
+/** At most this many project directories are listed; past it `projectDirsTruncated` is set. */
+const MAX_PROJECT_DIRS = 4096;
 /** Manifests listed in `discovery.unlockedManifests`; the count covers the rest. */
 const MAX_LISTED_UNLOCKED = 25;
 
@@ -314,6 +322,13 @@ export interface TreeDiscovery {
    * or not (live/private-packages.ts; blind audit round 4).
    */
   registryConfigDirs?: string[];
+  /**
+   * Every directory below the root holding a manifest or a lockfile (a group's directory, a workspace member's, an
+   * unlocked manifest's), with a settings file or not, absolute: the places the live layer watches for a settings file
+   * or a project added later (LiveIntelligence's watch set; review 17, F1). `projectDirsTruncated` past MAX_PROJECT_DIRS.
+   */
+  projectDirs?: string[];
+  projectDirsTruncated?: boolean;
   /** Set when the walk was started in a folder with no manifest and read the nearest project above it (nearestProjectAbove). */
   projectAbove?: { root: string; startedIn: string };
   /** Set when the walk was asked for a workspace member and read the workspace root instead (findWorkspaceRoot). */
@@ -874,6 +889,13 @@ function walkProjectTree(
   const noteRegistryConfig = (dir: string, names: string[]) => {
     if (registryConfigDirs.length < MAX_REGISTRY_CONFIG_DIRS && names.some((n) => REGISTRY_CONFIG_FILES.has(n))) registryConfigDirs.push(dir);
   };
+  const projectDirs: string[] = [];
+  let projectDirsTruncated = false;
+  const noteProjectDir = (dir: string, names: string[], locks: string[]) => {
+    if (locks.length === 0 && !names.some(isProjectManifest)) return;
+    if (projectDirs.length < MAX_PROJECT_DIRS) projectDirs.push(dir);
+    else projectDirsTruncated = true;
+  };
   const noteSkipped = (lockPath: string, reason: SkipReason) => {
     skippedCount++;
     skippedByReason[reason] = (skippedByReason[reason] ?? 0) + 1;
@@ -1054,6 +1076,7 @@ function walkProjectTree(
       noteRegistryConfig(sub, names);
       // Every lockfile, .gitignore-listed or not: it is what is installed.
       const locks = lockfilesIn(sub, names);
+      noteProjectDir(sub, names, locks);
       const here = locks.length > 0 ? [...covers, new LockCover(sub, childRel, locks)] : covers;
       if (locks.length > 0) {
         const reason = depth > limits.maxDepth ? "depth" : entries.length >= limits.maxProjects ? "project_limit" : null;
@@ -1098,6 +1121,8 @@ function walkProjectTree(
       ...(unlockedCount > 0 ? { unlockedManifests: unlocked, unlockedManifestsCount: unlockedCount } : {}),
       ...(gitignoredScanned.length > 0 ? { gitignoredScanned } : {}),
       ...(registryConfigDirs.length > 0 ? { registryConfigDirs } : {}),
+      ...(projectDirs.length > 0 ? { projectDirs } : {}),
+      ...(projectDirsTruncated ? { projectDirsTruncated } : {}),
     },
   };
 }
