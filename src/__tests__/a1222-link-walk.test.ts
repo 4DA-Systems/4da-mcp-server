@@ -65,7 +65,9 @@ const follows = (p: string, fn: string) => p.includes("192.0.2.1") || links.some
 beforeAll(() => setPathReachPlatformForTests("win32"));
 afterAll(() => setPathReachPlatformForTests(null));
 beforeEach(() => {
-  dir = fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1222-walk-"));
+  // The real path: on macOS the temp folder is under /var, a link to /private/var; a reader that resolves a path would
+  // name it by the other spelling, and the seam would not see that call as one through a link made here.
+  dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1222-walk-")));
   links.length = 0;
   write("package.json", PKG);
   write("package-lock.json", LOCK);
