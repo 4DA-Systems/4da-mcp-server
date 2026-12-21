@@ -515,7 +515,8 @@ export function requirementsPairs(root: string, files: readonly string[], read: 
  * to be inside the project's real root (round 12, R5), and read.
  */
 export function readProjectRequirements(root: string, f: string): RequirementsRead {
-  const shown = `a requirements file the task names, "${f.slice(0, 200)}",`;
+  // Named by the task, or by a requirements file it reads (-r / -c): "the requirements file" is true of both.
+  const shown = `the requirements file "${f.slice(0, 200)}"`;
   const target = path.resolve(root, f);
   for (const text of [f, target]) {
     const words = notOpenedWords(pathReach(text));

@@ -6046,7 +6046,7 @@ export const mutations = [
     tests: ["src/__tests__/a1222-path-reach.test.ts"] },
   { id: "UN22", area: "audit-1222-net", file: "src/path-links.ts",
     find: "    if (!stat.isSymbolicLink()) {",
-    replace: "    if (true) {",
+    replace: "    if (!stat.isSymbolicLink() || Date.now() > 0) {",
     intent: "links are not recognised: every component is taken as a plain folder and followed by the caller",
     tests: ["src/__tests__/a1222-path-reach.test.ts"] },
   { id: "UN23", area: "audit-1222-net", file: "src/path-links.ts",

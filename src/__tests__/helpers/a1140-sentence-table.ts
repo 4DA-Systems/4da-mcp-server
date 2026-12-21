@@ -202,8 +202,6 @@ export const SENTENCES: ReadonlyArray<readonly [string, SentenceRule]> = [
   ["a line longer than this briefing reads (${} characters)", "any"],
   ["a line of a requirements file it cannot read", "any"],
   ["a requirements file outside the project is not read", "any"],
-  // Audit 2026-12-22, S1: a requirements file named by a network or device path, or reached through a link to one.
-  ["a requirements file the task names, \"${}\",", "any"],
   ["the requirements files it names are more than this briefing reads (8)", "any"],
   ["the requirements file it names could not be read", "any"],
   ["the task installs it from its own package index (-i / --index-url), which is not the public one: never looked up", "any"],

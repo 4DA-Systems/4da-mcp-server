@@ -192,7 +192,7 @@ describe("S1 and S2 through the tools", () => {
       seam.restore();
     }
     expect(seam.calls).toEqual([]);
-    expect(r!.delegation_assessment.reason).toMatch(/a requirements file the task names, ".*", is a (network path on another machine, so it is not opened: reading it would sign in to that machine with your Windows credentials|Windows device-namespace path)/);
+    expect(r!.delegation_assessment.reason).toMatch(/the requirements file ".*" is a (network path on another machine, so it is not opened: reading it would sign in to that machine with your Windows credentials|Windows device-namespace path)/);
     expect(r!.delegation_assessment.level).not.toBe("safe_to_delegate");
   });
 
@@ -208,7 +208,7 @@ describe("S1 and S2 through the tools", () => {
     }
     expect(seam.calls).toEqual([]);
     // The path is shown escaped by the answer's own screen (shell-safe.ts); the reason is the network sentence.
-    expect(r!.delegation_assessment.reason).toMatch(/a requirements file the task names, "[^"]*192\.0\.2\.1[^"]*x\.txt", is a network path on another machine, so it is not opened: reading it would sign in to that machine with your Windows credentials/);
+    expect(r!.delegation_assessment.reason).toMatch(/the requirements file "[^"]*192\.0\.2\.1[^"]*x\.txt" is a network path on another machine, so it is not opened: reading it would sign in to that machine with your Windows credentials/);
     expect(r!.delegation_assessment.level).not.toBe("safe_to_delegate");
   });
 
@@ -224,6 +224,8 @@ describe("S1 and S2 through the tools", () => {
     }
     expect(seam.calls).toEqual([]);
     expect(readProjectRequirements(h.dir, "req.txt")).toBe("flask==3.0.3\n");
+    // Judged as written too: an NT object path resolves to a rooted local path, and is still said for what it is.
+    expect(readProjectRequirements(h.dir, "\\??\\UNC\\192.0.2.1\\s\\x")).toEqual({ why: "network", words: expect.stringMatching(/is a Windows device-namespace path/) });
     expect(readProjectRequirements(h.dir, "missing.txt")).toEqual({ why: "unreadable" });
   });
 });
@@ -338,6 +340,6 @@ describe("S2/S1: a local path that leads through a link to a share is refused fr
       seam.restore();
     }
     expect(seam.calls).toEqual([]);
-    expect(got).toEqual({ why: "network", words: expect.stringMatching(/^a requirements file the task names, "vendor-shared\/req\.txt", is not read: the link .* leads to ".*", a network path on another machine/) });
+    expect(got).toEqual({ why: "network", words: expect.stringMatching(/^the requirements file "vendor-shared\/req\.txt" is not read: the link .* leads to ".*", a network path on another machine/) });
   });
 });

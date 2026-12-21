@@ -152,9 +152,17 @@ describe("S3: cargo is not started for a manifest that would make it open a path
   });
 
   it(`a workspace of more than ${MAX_CARGO_MANIFESTS} manifests is not given to cargo`, () => {
+    // One pattern past the bound, and (each pattern under it) members whose path dependencies take the count past it.
     write("Cargo.toml", `[workspace]\nmembers = ["c/*"]\n`);
     for (let i = 0; i <= MAX_CARGO_MANIFESTS; i++) write(`c/m${i}/Cargo.toml`, PKG(`m${i}`));
-    expect(cargoPathProblem(dir)).toMatch(/more than 256/);
+    expect(cargoPathProblem(dir)).toMatch(/matches more than 256 folders/);
+    fs.rmSync(path.join(dir, "c"), { recursive: true });
+    const half = Math.ceil(MAX_CARGO_MANIFESTS / 2) + 1;
+    for (let i = 0; i < half; i++) {
+      write(`c/m${i}/Cargo.toml`, PKG(`m${i}`, `[dependencies]\nd${i} = { path = "../../d/d${i}" }\n`));
+      write(`d/d${i}/Cargo.toml`, PKG(`d${i}`));
+    }
+    expect(cargoPathProblem(dir)).toBe(`this workspace would load more than ${MAX_CARGO_MANIFESTS} Cargo manifests, more than this server judges before starting cargo`);
   });
 
   it("a workspace root above the manifest (the one cargo looks for) is judged too", () => {
