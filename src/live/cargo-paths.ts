@@ -26,9 +26,10 @@
  * The scan then says what it says when cargo is absent (not platform-filtered), with this reason.
  */
 
-import * as fs from "node:fs";
+import type { Dirent } from "node:fs";
 import * as path from "node:path";
 import { refusedLinkOnPath, refusedLinkWords } from "../path-links.js";
+import { projectLstatSync, projectPathRefusal, projectReaddirSync } from "../project-fs.js";
 import { notOpenedWords, pathReach, type PathReach } from "../path-reach.js";
 import { hasWildcard, wildcardMatch } from "./glob-match.js";
 import { readManifestText } from "./text-file.js";
@@ -270,7 +271,7 @@ const absoluteAnywhere = (value: string): boolean => path.win32.isAbsolute(value
 function projectRootOf(dir: string): string {
   for (let at = dir, level = 0; level < 64; level++) {
     try {
-      if (fs.lstatSync(path.join(at, ".git"), { throwIfNoEntry: false })) return at;
+      if (projectLstatSync(path.join(at, ".git"), { throwIfNoEntry: false })) return at;
     } catch {
       // Not readable: keep looking above.
     }
@@ -281,20 +282,23 @@ function projectRootOf(dir: string): string {
   return dir;
 }
 
-/** The first Cargo.toml above `dir` that declares a [workspace]: the root cargo looks for when the manifest is none. */
-function workspaceAbove(dir: string): string | null {
+/**
+ * Where a Cargo.toml would be in every folder above `dir` (64 levels at most): cargo's root search reads each one up
+ * the tree until one is the workspace's root, whatever spelling its workspace table has (`[workspace]`,
+ * `workspace.members = [...]`, `["workspace"]`), and follows a package's `workspace = "<path>"` pointer. Only the
+ * `[workspace]` header was looked for, so cargo was started for a workspace whose ancestor manifest named a share in
+ * another spelling, and connected to it (audit 2026-12-22, review B, B1: 192.0.2.141:445 SYN_SENT). Every one is
+ * judged (one that is not there is passed over, as cargo does).
+ */
+function manifestsAbove(dir: string): string[] {
+  const out: string[] = [];
   for (let at = path.dirname(dir), level = 0; level < 64; level++) {
-    const manifest = path.join(at, "Cargo.toml");
-    try {
-      if (/^[ \t]*\[[ \t]*workspace[ \t]*\]/m.test(readManifestText(manifest))) return manifest;
-    } catch {
-      // No manifest here (or none this server reads): look above.
-    }
+    out.push(path.join(at, "Cargo.toml"));
     const up = path.dirname(at);
     if (up === at) break;
     at = up;
   }
-  return null;
+  return out;
 }
 
 /** The folders a `members` pattern names below `base` (a `*` or `?` in a part is matched against that folder's listing). */
@@ -308,9 +312,13 @@ function memberDirs(base: string, pattern: string): { dirs: string[] } | { probl
         next.push(path.join(d, part));
         continue;
       }
-      let children: fs.Dirent[];
+      // The folder listed is judged first: a link on the way to it (`vendor/evil -> \\host\share` under `vendor/*/*`) was listed, so
+      // this server connected to the share, and cargo was then started and followed it too (review B, B3).
+      const refused = projectPathRefusal(d);
+      if (refused) return { problem: `is not given to cargo: ${refused}` };
+      let children: Dirent[];
       try {
-        children = fs.readdirSync(d, { withFileTypes: true });
+        children = projectReaddirSync(d, { withFileTypes: true });
       } catch {
         continue;
       }
@@ -346,8 +354,7 @@ export function cargoPathProblem(dir: string): string | null {
     queue.push({ manifest, inside });
   };
   enqueue(path.join(start, "Cargo.toml"), true);
-  const above = workspaceAbove(start);
-  if (above) enqueue(above, within(root, above));
+  for (const above of manifestsAbove(start)) enqueue(above, within(root, above));
   while (queue.length > 0) {
     if (seen.size > MAX_CARGO_MANIFESTS) return `this workspace would load more than ${MAX_CARGO_MANIFESTS} Cargo manifests, more than this server judges before starting cargo`;
     const { manifest, inside } = queue.shift()!;

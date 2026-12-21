@@ -20,7 +20,6 @@
  *   (crossbeam-epoch before crossbeam-utils, openssl before openssl-src).
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 import { pushAll } from "../array-utils.js";
 import { cargoHoldWords, cargoPreciseCheck, cargoPreciseKept, cargoStepCommand, type CargoHold, type CargoMove, type CargoPreciseVerdict } from "../live/cargo-precise.js";
@@ -30,6 +29,7 @@ import { cargoReqAdmits } from "../live/range-satisfies.js";
 import { isShellSafeName, isShellSafeVersion } from "../live/shell-safe.js";
 import { compareVersions } from "../live/version-compare.js";
 import { isPrereleaseVersion } from "../live/osv-ranges.js";
+import { projectExists, projectReadFileSync } from "../project-fs.js";
 
 /** How the reasons this pass writes start: a row with one is not counted as fixed by a command. */
 export const CARGO_STEP_REASON_START = "Cargo: no command is named for ";
@@ -72,7 +72,7 @@ export function cargoLockFor(root: string, dir: string): string | null {
   let at = path.resolve(top, dir);
   for (let i = 0; i < 32; i++) {
     const file = path.join(at, "Cargo.lock");
-    if (fs.existsSync(file)) return file;
+    if (projectExists(file)) return file;
     const r = path.relative(top, at);
     if (r === "" || r.startsWith("..") || path.isAbsolute(r)) return null;
     at = path.dirname(at);
@@ -82,7 +82,7 @@ export function cargoLockFor(root: string, dir: string): string | null {
 
 function readText(file: string): string | null {
   try {
-    return fs.readFileSync(file, "utf8");
+    return projectReadFileSync(file, "utf8");
   } catch {
     return null;
   }
@@ -420,7 +420,7 @@ export function unusedLockWords(root: string, dir: string): string | null {
   // The package cargo works on: the nearest Cargo.toml at or above the step's directory.
   let pkgDir: string | null = null;
   for (let at = path.resolve(top, dir), i = 0; i < 32; i++) {
-    if (fs.existsSync(path.join(at, "Cargo.toml"))) {
+    if (projectExists(path.join(at, "Cargo.toml"))) {
       pkgDir = at;
       break;
     }

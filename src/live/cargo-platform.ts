@@ -48,6 +48,7 @@ import { serverDataDir } from "../db.js";
 import { shutdownSignal } from "../shutdown.js";
 import { cargoPathProblem } from "./cargo-paths.js";
 import { fileSignature } from "./file-signature.js";
+import { projectExists } from "../project-fs.js";
 
 /** Rust target triple for the current host, or null for a platform we do not map. */
 export function hostTriple(): string | null {
@@ -169,7 +170,7 @@ export function activeCratesForHost(dir: string): Set<string> | null {
     cache.set(key, { signature, crates: null, why: `this host's Rust target is not one this server maps (${process.platform}/${process.arch})` });
     return null;
   }
-  if (!fs.existsSync(path.join(key, "Cargo.toml"))) {
+  if (!projectExists(path.join(key, "Cargo.toml"))) {
     cache.set(key, { signature, crates: null, why: "there is no Cargo.toml beside this Cargo.lock, so cargo cannot resolve it" });
     return null;
   }
@@ -266,7 +267,7 @@ export async function resolveActiveCratesForHost(dir: string, timeoutMs = 30_000
   const signature = signatureOf(key);
   const memo = cache.get(key);
   if (memo !== undefined && memo.signature === signature && !retryDue(memo)) return memo.crates;
-  if (!hostTriple() || !fs.existsSync(path.join(key, "Cargo.toml"))) return activeCratesForHost(key);
+  if (!hostTriple() || !projectExists(path.join(key, "Cargo.toml"))) return activeCratesForHost(key);
   ask(key, signature, timeoutMs);
   await activeCratesInFlight(key);
   return cache.get(key)?.signature === signature ? cache.get(key)!.crates : null;

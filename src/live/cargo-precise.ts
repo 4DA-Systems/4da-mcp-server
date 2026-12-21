@@ -30,7 +30,6 @@
  * crate is `held` too: the plan never lowers a version.
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 import { createHash } from "node:crypto";
 import { pushAll } from "../array-utils.js";
@@ -41,6 +40,7 @@ import { cargoReqAdmits } from "./range-satisfies.js";
 import { compareVersions } from "./version-compare.js";
 import { projectFileStat } from "./text-file.js";
 import { refusedLinkOnPath } from "../path-links.js";
+import { projectReadFileSync, projectReaddirSync } from "../project-fs.js";
 
 /** The one read this module makes: a crate's sparse-index record (FixPathSources.cratesSparse). */
 export interface CargoIndexReader {
@@ -260,7 +260,7 @@ function readText(file: string): string | null {
   try {
     // Judged first (audit 2026-12-22): a folder or file link to a network path or a device is not followed.
     projectFileStat(file);
-    return fs.readFileSync(file, "utf8");
+    return projectReadFileSync(file, "utf8");
   } catch {
     return null;
   }
@@ -302,7 +302,7 @@ function memberDirs(root: string, patterns: string[]): string[] {
       const parent = path.join(root, p.slice(0, -1));
       if (refusedLinkOnPath(parent, { below: root, systemFiles: true })) continue;
       try {
-        for (const e of fs.readdirSync(parent, { withFileTypes: true })) if (e.isDirectory()) out.push(path.join(parent, e.name));
+        for (const e of projectReaddirSync(parent, { withFileTypes: true })) if (e.isDirectory()) out.push(path.join(parent, e.name));
       } catch {
         // an unreadable pattern adds nothing
       }
