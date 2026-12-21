@@ -22,6 +22,8 @@ import { pushAll } from "../array-utils.js";
 import type { FixPathSources } from "../live/fix-paths.js";
 import { npmDeclared } from "../live/fix-paths.js";
 import { wildcardMatch } from "../live/glob-match.js";
+import { projectFileStat } from "../live/text-file.js";
+import { existsBelow } from "../path-links.js";
 import { expandWorkspaces, memberNamesOf, pnpmYamlList } from "../live/js-manifests.js";
 import { normalizePythonName } from "../live/lockfile-parsers-pygo.js";
 import { tomlHeader, tomlKeyValue, tomlLines, tomlStrings } from "../live/private-hosts.js";
@@ -46,6 +48,8 @@ export function declaredNpmOperator(root: string, dir: string, name: string): st
 
 function readText(file: string): string | null {
   try {
+    // Judged first (audit 2026-12-22): a folder or file link to a network path or a device is not followed.
+    projectFileStat(file);
     return fs.readFileSync(file, "utf-8");
   } catch {
     return null;
@@ -85,7 +89,7 @@ function memberDirs(root: string, patterns: string[], exclude: string[], file: s
   };
   const walk = (rel: string, segments: string[], at: number, depth: number): void => {
     if (at === segments.length) {
-      if (rel !== "" && fs.existsSync(path.join(root, rel, file))) found.add(rel);
+      if (rel !== "" && existsBelow(path.join(root, rel, file), root)) found.add(rel);
       return;
     }
     const segment = segments[at];
@@ -95,7 +99,7 @@ function memberDirs(root: string, patterns: string[], exclude: string[], file: s
       if (depth < 4) for (const name of children(rel)) walk(join(name), segments, at, depth + 1);
     } else if (/[*?]/.test(segment)) {
       for (const name of children(rel)) if (wildcardMatch(segment, name)) walk(join(name), segments, at + 1, depth);
-    } else if (segment !== ".." && fs.existsSync(path.join(root, join(segment)))) {
+    } else if (segment !== ".." && existsBelow(path.join(root, join(segment)), root)) {
       walk(join(segment), segments, at + 1, depth);
     }
   };
@@ -201,7 +205,7 @@ export interface RunnableRow {
 /** The PyPI rows' commands named in a uv workspace member's directory: dropped (the root's command moves the one lockfile uv uses); each stale lockfile named. */
 export function withUvWorkspaceLocks(rows: RunnableRow[], projectRoot: string, uv: UvWorkspace[]): string[] {
   const memberOf = new Map<string, UvWorkspace>();
-  for (const w of uv) if (fs.existsSync(path.join(projectRoot, w.root, "uv.lock"))) for (const m of w.members) if (fs.existsSync(path.join(projectRoot, m, "uv.lock"))) memberOf.set(m, w);
+  for (const w of uv) if (existsBelow(path.join(projectRoot, w.root, "uv.lock"), projectRoot)) for (const m of w.members) if (existsBelow(path.join(projectRoot, m, "uv.lock"), projectRoot)) memberOf.set(m, w);
   if (memberOf.size === 0) return [];
   const stale = new Set<string>();
   const lockOf = (dir: string) => `${dir}/uv.lock`;

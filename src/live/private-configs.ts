@@ -22,6 +22,7 @@ import { writtenLabel, type Located } from "./env-text.js";
 import { iniEntries, tomlPaths, tomlStringValue, tomlValueStrings, type TomlPath } from "./registry-spellings.js";
 import { readRuleFile } from "./text-file.js";
 import { wildcardMatch } from "./glob-match.js";
+import { existsBelow, refusedLinkOnPath } from "../path-links.js";
 import { pipOptionWords, stripPipComment } from "./requirements-lines.js";
 import { npm10Reading, NPMRC_READERS, scopeRegistryPublic, YARNRC_READERS } from "./registry-env.js";
 import {
@@ -890,7 +891,7 @@ export function expandMemberGlob(root: string, pattern: string): string[] {
     .filter((p) => p && p !== ".")
     .filter((p, i, all) => !(p === "**" && all[i - 1] === "**"));
   let listings = 0;
-  const list = (dir: string): string[] => (listings++ < MEMBER_GLOB_LISTINGS ? listDirs(dir) : []);
+  const list = (dir: string): string[] => (listings++ < MEMBER_GLOB_LISTINGS && !refusedLinkOnPath(dir, { below: root, systemFiles: true }) ? listDirs(dir) : []);
   for (const part of parts) {
     if (current.length === 0) break;
     const next: string[] = [];
@@ -955,7 +956,7 @@ export function cargoWorkspaceManifests(dir: string, rootContent: string): strin
       const rel = path.relative(root, d);
       if (rel.startsWith("..") || path.isAbsolute(rel) || excluded(d)) continue;
       const manifest = path.join(d, "Cargo.toml");
-      if (manifest !== path.join(root, "Cargo.toml") && fs.existsSync(manifest)) out.push(manifest);
+      if (manifest !== path.join(root, "Cargo.toml") && existsBelow(manifest, root)) out.push(manifest);
     }
   }
   return [...new Set(out)].slice(0, 500);

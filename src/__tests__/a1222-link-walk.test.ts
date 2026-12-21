@@ -28,6 +28,10 @@ import { confinedInclude } from "../live/lockfile-parsers-pygo.js";
 import { IgnoreRules } from "../gitignore.js";
 import { expandWorkspaces } from "../live/js-manifests.js";
 import { cargoWorkspaceDeps } from "../project-manifests.js";
+import { expandMember, projectCargoFeatures } from "../tools/upgrade-impact-features.js";
+import { uvWorkspaces, withUvWorkspaceLocks } from "../tools/upgrade-plan-runnable.js";
+import { memberManifests } from "../live/cargo-precise.js";
+import { cargoWorkspaceManifests, expandMemberGlob } from "../live/private-configs.js";
 import { isProjectDir } from "../tools/project-scope.js";
 import { following, installFsSeam, through } from "./helpers/fs-reach-seam.js";
 
@@ -211,6 +215,8 @@ describe("S6: the readers of a project file never follow a file link to a networ
     const { execFileSync } = await import("node:child_process");
     fs.rmSync(path.join(dir, "package-lock.json"));
     execFileSync("mkfifo", [path.join(dir, "package-lock.json")]);
+    // First the judgement alone, which opens nothing: without it the reads below would block on the FIFO (a hang, not an answer).
+    expect(() => projectFileStat(path.join(dir, "package-lock.json"))).toThrow(/is not a regular file/);
     expect(() => readTextFile(path.join(dir, "package-lock.json"))).toThrow(/is not a regular file \(a pipe, a socket or a device\), so it is not read/);
     expect(() => readManifestText(path.join(dir, "package-lock.json"))).toThrow(/is not a regular file/);
     expect(readRuleFile(path.join(dir, "package-lock.json"))).toEqual({ state: "absent" });
@@ -274,6 +280,64 @@ describe("the inventory's other sites: a path from a file's text, or a folder li
     expect(seam.calls).toEqual([]);
     expect(js!.dirs.map((d) => d.replace(/\\/g, "/"))).toEqual(["packages/a"]);
     expect(cargo!.deps).toEqual(["itoa"]);
+  });
+
+  describe("readers of workspace members after the project was read (the lead's item 1)", () => {
+    const CARGO_WS = '[workspace]\nmembers = ["crates/*", "vendor/x"]\n';
+    const crate = (name: string) => `[package]\nname = "${name}"\nversion = "0.1.0"\n[dependencies]\nitoa = { version = "1", features = ["f-${name}"] }\n`;
+    /** crates/a plain; crates/b's manifest a file link to the share; crates/evil and vendor folder links to it. */
+    const members = (): boolean => {
+      write("crates/a/Cargo.toml", crate("a"));
+      return link("crates/b/Cargo.toml", SHARE, "file") && link("crates/evil", SHARE, "dir") && link("vendor", SHARE, "dir");
+    };
+    const counted = <T,>(run: () => T): { value: T; calls: number } => {
+      const seam = installFsSeam(follows);
+      try {
+        return { value: run(), calls: seam.calls.length };
+      } finally {
+        seam.restore();
+      }
+    };
+
+    it("upgrade_impact's Cargo feature reader (upgrade-impact-features.ts readManifest, expandMember)", () => {
+      write("Cargo.toml", CARGO_WS);
+      if (!members()) return;
+      const features = counted(() => projectCargoFeatures(dir, "itoa", []));
+      expect(features.calls).toBe(0);
+      expect(features.value).toEqual(["f-a"]);
+      const listed = counted(() => expandMember(dir, "vendor/*"));
+      expect(listed).toEqual({ value: [], calls: 0 });
+    });
+
+    it("the planner's Cargo members (cargo-precise.ts memberManifests: readText, memberDirs)", () => {
+      write("Cargo.toml", '[workspace]\nmembers = ["crates/*", "vendor/*"]\n');
+      if (!members()) return;
+      const got = counted(() => memberManifests(dir));
+      expect(got.calls).toBe(0);
+      expect([...got.value.members.keys()]).toEqual(["a"]);
+    });
+
+    it("the planner's uv members (upgrade-plan-runnable.ts readText, memberDirs, withUvWorkspaceLocks)", () => {
+      write("pyproject.toml", '[project]\nname = "root"\n\n[tool.uv.workspace]\nmembers = ["pkgs/*", "vendor/x"]\n');
+      write("uv.lock", "version = 1\n");
+      write("pkgs/a/pyproject.toml", '[project]\nname = "pa"\n');
+      if (!link("pkgs/b/pyproject.toml", SHARE, "file") || !link("vendor", SHARE, "dir") || !link("pkgs/a/uv.lock", SHARE, "file")) return;
+      const ws = counted(() => uvWorkspaces(dir));
+      expect(ws.calls).toBe(0);
+      expect(ws.value.map((w) => ({ root: w.root, members: w.members, names: [...w.names].sort() }))).toEqual([{ root: ".", members: ["pkgs/a"], names: ["pa", "root"] }]);
+      const locks = counted(() => withUvWorkspaceLocks([], dir, ws.value));
+      expect(locks).toEqual({ value: [], calls: 0 });
+    });
+
+    it("the private rules' Cargo members (private-configs.ts expandMemberGlob, cargoWorkspaceManifests)", () => {
+      write("Cargo.toml", CARGO_WS);
+      if (!members()) return;
+      const globbed = counted(() => expandMemberGlob(dir, "vendor/*"));
+      expect(globbed).toEqual({ value: [], calls: 0 });
+      const manifests = counted(() => cargoWorkspaceManifests(dir, CARGO_WS));
+      expect(manifests.calls).toBe(0);
+      expect(manifests.value).toEqual([path.join(dir, "crates", "a", "Cargo.toml")]);
+    });
   });
 
   it("the .gitignore reader does not follow a .gitignore that is a link to a share", () => {
