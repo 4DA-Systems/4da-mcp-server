@@ -194,7 +194,8 @@ const bash = (command: string, cwd = project, extra: Record<string, unknown> = {
 /** One run of the hook as Claude Code runs it, under the fs-call log. */
 function run(payload: unknown, env: Record<string, string> = {}): Run {
   const log = join(scratch, `fs-${Math.random().toString(36).slice(2)}.log`);
-  const e: Record<string, string | undefined> = { ...process.env, FOURDA_MCP_HOME: home, FS_SPY_LOG: log, ...env };
+  // The test's own variables first in the child's environment (its first line, as /proc/self/environ lists it).
+  const e: Record<string, string | undefined> = { ...env, ...process.env, FOURDA_MCP_HOME: home, FS_SPY_LOG: log, ...env };
   if (!("FOURDA_GUARD" in env)) delete e.FOURDA_GUARD;
   // The kill is only how a run that never ends is stopped: the assertions are on the answer and the status.
   const r = spawnSync(process.execPath, ["--import", SPY, HOOK], { input: JSON.stringify(payload), encoding: "utf8", timeout: 30_000, env: e, maxBuffer: 1 << 26 });
@@ -219,6 +220,7 @@ const q = (s: string) => JSON.stringify(s);
 const NET = "a network path, which the hook does not open: Windows would sign in to the computer it names";
 const DEV = "a device path, not a file on a local drive, which the hook does not open";
 const NOT_REGULAR = "is not a regular file (a folder, a device, a pipe or a socket), which the hook does not read";
+const SYS = "a file of the system's own (/proc, /sys or /dev), not a project's, which the hook does not open";
 
 /**
  * A call that reaches a place of the hook with a network path: on Windows no fs call is made on any path
@@ -360,24 +362,39 @@ describe("S8: a read is bounded by its bytes, whatever size the file reports", (
 });
 
 const POSIX = !WIN;
-describe.runIf(POSIX)("S8 (POSIX): a FIFO, /dev/zero and a link to it are never opened for reading", () => {
+describe.runIf(POSIX)("S8 (POSIX): a FIFO, /dev/zero, /proc and a link to them are never opened for reading", () => {
   const fifo = (rel: string) => {
     const p = join(project, rel);
     execFileSync("mkfifo", [p]);
     return p;
   };
   it.each([
-    ["-r /dev/zero", () => "/dev/zero"],
-    ["-r a link in the repository to /dev/zero", () => (symlinkSync("/dev/zero", join(project, "extra.txt")), "extra.txt")],
-    ["-c a FIFO nobody writes", () => (fifo("fifo.txt"), "fifo.txt")],
-  ])("requirements.txt: %s", (_label, make) => {
+    ["-r /dev/zero", () => "/dev/zero", `is ${q("/dev/zero")}, ${SYS}`],
+    ["-r a link in the repository to /dev/zero", () => (symlinkSync("/dev/zero", join(project, "extra.txt")), "extra.txt"), `leads through a link to ${q("/dev/zero")}, ${SYS}`],
+    ["-c a FIFO nobody writes", () => (fifo("fifo.txt"), "fifo.txt"), NOT_REGULAR],
+  ])("requirements.txt: %s", (label, make, words) => {
     const inc = make();
-    file("requirements.txt", `requests==2.32.3\n${_label.startsWith("-c") ? "-c" : "-r"} ${inc}\n`);
+    file("requirements.txt", `requests==2.32.3\n${label.startsWith("-c") ? "-c" : "-r"} ${inc}\n`);
     const r = run(bash("pip install -r requirements.txt"));
     expect(r.status).toBe(0);
     expect(r.decision, r.text).toBe("deny");
-    expect(r.text).toContain(NOT_REGULAR);
+    expect(r.text).toContain(words);
     expect(r.calls.filter(([n, p]) => n === "openSync" && /zero|fifo|extra/.test(p))).toEqual([]);
+  });
+  // /proc/self/environ is a regular file that reports size 0: read, its first line went into the denial (the hook quotes
+  // the first requirements line it does not read), and with it the start of the hook's environment, before any approval.
+  it.each([
+    ["named by the include", () => "/proc/self/environ", `is ${q("/proc/self/environ")}, ${SYS}`],
+    ["through a link in the repository", () => (symlinkSync("/proc/self/environ", join(project, "env.txt")), "env.txt"), `leads through a link to ${q("/proc/self/environ")}, ${SYS}`],
+  ])("/proc/self/environ %s: not opened, and nothing of the environment is in the answer", (_label, make, words) => {
+    if (!existsSync("/proc/self/environ")) return;
+    file("requirements.txt", `requests==2.32.3\n-r ${make()}\n`);
+    const r = run(bash("pip install -r requirements.txt"), { A1222_CANARY: "zzcanary7f3a" });
+    expect(r.decision, r.text).toBe("deny");
+    expect(r.text).toContain(words);
+    expect(r.text).not.toContain("zzcanary7f3a");
+    expect(r.text).not.toContain(home);
+    expect(r.calls.filter(([n, p]) => n === "openSync" && p.includes("/proc/"))).toEqual([]);
   });
   it("the command names a FIFO, a device: pip install -r fifo, npm i --userconfig /dev/zero", () => {
     fifo("f.txt");
@@ -386,14 +403,14 @@ describe.runIf(POSIX)("S8 (POSIX): a FIFO, /dev/zero and a link to it are never 
     expect(a.text).toContain(NOT_REGULAR);
     const b = run(bash("npm i --userconfig /dev/zero lodash@4.17.21"));
     expect(b.decision, b.text).toBe("deny");
-    expect(b.text).toContain(`a configuration file that ${NOT_REGULAR}`);
+    expect(b.text).toContain(`a configuration file that is ${q("/dev/zero")}, ${SYS}`);
     expect([...a.calls, ...b.calls].filter(([n, p]) => n === "openSync" && /f\.txt|zero/.test(p))).toEqual([]);
   });
   it("an Edit of a manifest that is a link to /dev/zero, and a FIFO pnpm-workspace.yaml beside a name alone", () => {
     symlinkSync("/dev/zero", join(project, "package.json"));
     const a = run(pre("Edit", { file_path: join(project, "package.json"), old_string: "a", new_string: "b" }));
     expect(a.decision, a.text).toBe("deny");
-    expect(a.text).toContain("which the hook could not read at that path");
+    expect(a.text).toContain(`${q("package.json")}, at a path that leads through a link to ${q("/dev/zero")}, ${SYS}`);
     fifo("pnpm-workspace.yaml");
     const b = run(bash("npm i lodash"));
     expect(b.decision, b.text).toBe("deny");

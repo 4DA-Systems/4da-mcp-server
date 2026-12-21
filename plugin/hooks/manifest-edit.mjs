@@ -13,9 +13,10 @@
  * Edit, MultiEdit and Write calls) and judges them against the check ledger that the 4da server
  * writes in its data folder (dataDir) [test: a1123-guard-hook, a1125-w2-hook-contract]. It is a
  * guard-rail against an agent's mistakes and shortcuts, not a sandbox (L4) [test:
- * a1125-w2-hook-contract]. It opens no network connection and loads no module outside Node's own,
- * and it exits with status 0 whatever it answers [test: a1125-w2-hook-contract,
- * a651-hook-pathological-inputs]. FOURDA_GUARD is read trimmed and without regard to letter case:
+ * a1125-w2-hook-contract]. It opens no network connection and no path that leaves the machine or
+ * names a device (P7), loads no module outside Node's own, and exits with status 0 whatever it
+ * answers, ending its process once its answer is written [test: a1125-w2-hook-contract,
+ * a651-hook-pathological-inputs, a1222-hook-paths]. FOURDA_GUARD is read trimmed and without regard to letter case:
  * set to off it answers nothing; set to advise it denies nothing and advises after an Edit or
  * MultiEdit of a manifest that changes a dependency entry instead (a Write is not advised: the file
  * before it is gone); with any other value, or none, it is in the blocking mode that the promises
@@ -49,12 +50,13 @@
  * file on disk at the path as Claude Code opens it (on Windows a Git Bash drive path such as /c/x
  * read as C:/x, windowsPath) with the edit applied; when the hook cannot tell for certain which file
  * on disk the call opens (a drive-relative path such as C:x, on any drive, or a path it cannot
- * place) or cannot read that file (not found, a folder, unreadable, or over MAX_MANIFEST_BYTES) the
+ * place) or cannot read that file (not found, a folder or another file that is not a regular file,
+ * a path it does not open (P7), unreadable, or over MAX_MANIFEST_BYTES) the
  * edit is denied as not read (editTarget), and only when the file was read and the edit's old text
  * does not occur in it exactly as the edit needs (once, or anywhere with replace_all), as written or
  * with typographic quotes read as straight ones in the old text and the file, is the edit read from
  * its own old and new text [test: a1125-w2-hook-round23, a1125-w2-hook-round7,
- * a1125-w2-hook-round16, a1125-w2-hook-round39]. P2: a Write is read from the content it writes,
+ * a1125-w2-hook-round16, a1125-w2-hook-round39, a1222-hook-paths]. P2: a Write is read from the content it writes,
  * compared with the file it replaces, which is read at its path as an edit's file is, one that
  * certainly does not exist being empty, and a Write at a path whose file the hook cannot tell for
  * certain or cannot read is denied as not read, whatever file it is, manifest or configuration
@@ -258,11 +260,29 @@
  * manifest); an empty payload gets no answer; and other calls get no answer (rawHold) [test:
  * a651-hook-pathological-inputs, a1125-w2-hook-time, a1125-w2-hook-round12, a1125-w2-hook-round13].
  * P5 (bounds): a command line over MAX_ACCOUNT_CHARS characters, a manifest over MAX_MANIFEST_BYTES
- * bytes and a ledger file over MAX_LEDGER_BYTES bytes are not read, and an examined call that meets
- * one is denied as not read [test: a1125-w2-hook-contract, a651-hook-pathological-inputs].
+ * bytes and a ledger file over MAX_LEDGER_BYTES bytes, the bytes counted as they are read whatever
+ * size the file reports, are not read, and an examined call that meets one is denied as not read
+ * [test: a1125-w2-hook-contract, a651-hook-pathological-inputs, a1222-hook-paths].
  *
  * P6 (advice): a PostToolUse answer carries no permission decision, whatever the call [test:
  * a1125-w2-hook-contract].
+ *
+ * P7 (what it opens): the hook opens no path that, as Windows opens it, reaches another computer
+ * or names a device (pathNotOpened: a UNC path in any spelling, this machine's own names and the
+ * WebDAV forms included, a path of the device namespace other than one on a drive or a volume, an NT
+ * object path, and a reserved device name in any folder), whether the path comes from the call, from
+ * a project file's text or from a link, and on Windows it looks at each part of a path from the root
+ * down and judges a link's target by its text before it follows it, at most MAX_LINK_HOPS links
+ * (gatedPath); off Windows a path's text refuses nothing, and a path in the system's own trees of
+ * devices and kernel files, as written or where its links lead, is not opened [test:
+ * a1222-hook-paths]. P7: it reads a file only when it is a regular file, which it checks before the
+ * open and again on what it opened, with an open that does not wait, and it reads the file's bytes up
+ * to the bound whatever size the file reports (readRegularFile), so no read waits on a device, a pipe
+ * or a socket; a file it does not open or read in these ways is not read, and an examined call that
+ * needs it is denied as not read, the denial naming the path and why (P2, P3, L3) [test:
+ * a1222-hook-paths]. P7: its process ends once its answer is written, on every path, a worker's
+ * included, and no read it makes can wait on another computer or on a device, so the hook does not
+ * outlive its answer [test: a1222-hook-paths].
  *
  * BEST EFFORT
  *
@@ -371,12 +391,46 @@
  * server version the hook knows to share its rules (P3), and a ledger line the hook cannot read, or
  * one that parses but is no verdict object, is no verdict and makes the verdicts it may stand
  * beside unknown (readLedger) [test: a1125-w2-hook-ledger-unknown, a1125-w2-hook-round20,
- * a1125-w2-hook-round23].
+ * a1125-w2-hook-round23]. L6 (paths): what a path's text does not show is not judged: a drive letter
+ * the user mapped to a network share, a folder the user's system mounts from another computer when it
+ * is opened (an automount folder), a file a synchronisation client fetches when it is opened, and the
+ * user's own settings the hook reads without the P7 gate (its data folder, the plugin's own folder and
+ * the folders of the search path it looks a program up in) are read as local, and a read there may
+ * wait on that computer [test: a1222-hook-paths].
  *
  * NOTES ON HOW IT READS
  *
  * (Not part of the contract: behaviour that may change. Each note is pinned by the tests of the
  * round it names, and README "The guard hook" describes it for users.)
+ *
+ * WHAT IT OPENS, AND WHERE EACH PATH COMES FROM (round 43)
+ *
+ * (Round 43, S7 and S8 of the 2026-12-22 audit.) Every file-system call of the hook, by the function
+ * that makes it, where its path comes from, and what stands in front of it (P7):
+ * - gatedPath: lstatSync and readlinkSync on each part of the path it is given, from the root down,
+ *   and on each link's target once its text passed pathNotOpened (Windows); realpathSync.native on it
+ *   off Windows, after its text was checked against the system's trees.
+ * - readRegularFile: statSync, openSync, fstatSync, readSync and closeSync on the path gatedPath gave
+ *   back (a path from a call, a project file or a link), or, with its gate off, on the user's own
+ *   settings: the ledger files of the data folder (ledgerSnapshot) and the plugin's plugin.json.
+ * - Through readRegularFile, gated: editTarget (an edit's path, from the call), manifestRead and
+ *   readManifest (a requirements or constraints file a command names, the files its include and
+ *   constraint lines name, from a project file's text: requirementFileInstalls, requirementOptions,
+ *   includeRequirements; a configuration file a command names: npmConfigFileOption; an edited
+ *   manifest after the edit: postToolUse), and projectText (the project files at the call's folder,
+ *   or at the folder a directory change or option names, and above it).
+ * - Gated, no read: resolveFolder (statSync of a folder a command changes to or names), projectFolderOf
+ *   (existsSync of the manifest that marks a project, at the call's folder and above it), ledgerCall
+ *   (realpathSync.native of an edit's folder, for another spelling of the data folder; a path gatedPath
+ *   refuses keeps the text check, which reads a local share's spellings, LOCAL_SHARE).
+ * - Not gated, the user's own settings: cmdProgram (statSync of each folder of the search path, joined
+ *   with a program word from the command that holds no separator: the shell walks the same folders),
+ *   ledgerStarted, readLedger, readLedgerExists, fileIdentity and ledgerFolderMarks (existsSync,
+ *   readdirSync, statSync, realpathSync.native on the data folder, FOURDA_MCP_HOME or the default under
+ *   the user's home). None of these reads a file but through readRegularFile.
+ * A path the gate refuses is not read: a call that needs it is denied as not read with the path and
+ * why (P2 for an edit's file, P3 for a configuration file or a private record's folder, L3 for a
+ * command's files and folders), and one that does not need it goes ahead as before (P1).
  *
  * COMMANDS AND REQUIREMENTS FILES: WHAT THE HOOK DOES, BEST EFFORT (round 36)
  *

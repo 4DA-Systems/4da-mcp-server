@@ -91,7 +91,7 @@ describe("THE CONTRACT is held to its own rules", () => {
     expect(TEXT).toContain("LATEST_WINDOW_MS (1 hour)");
   });
   it("each function it names exists in the file", () => {
-    for (const f of ["managerWord", "detectsInstall", "manifestKind", "manifestBaseName", "accountCall", "judge", "boundsNothing", "sourceVerdict", "urlDependency", "ledgerCall", "rawHold", "advisedRun", "dataDir", "readLedger"]) {
+    for (const f of ["managerWord", "detectsInstall", "manifestKind", "manifestBaseName", "accountCall", "judge", "boundsNothing", "sourceVerdict", "urlDependency", "ledgerCall", "rawHold", "advisedRun", "dataDir", "readLedger", "pathNotOpened", "gatedPath", "readRegularFile"]) {
       expect(TEXT.includes(f), f).toBe(true);
       expect(new RegExp(`function ${f}\\(`).test(SOURCE), f).toBe(true);
     }
