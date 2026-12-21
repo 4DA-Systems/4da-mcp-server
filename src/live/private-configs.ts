@@ -35,7 +35,6 @@ import {
   tomlKeyValue,
   tomlLines,
   tomlStrings,
-  UNREADABLE_URL,
 } from "./private-hosts.js";
 
 /** A registry, index or proxy that is not public, and the file or variable that names it. */
@@ -94,22 +93,9 @@ export function envSetting(url: string, variable: string, setting?: string): Pri
   return { url: shown, from: `${setting ? `${setting}, ` : ""}${variable}, read from this server's environment`, host: host || null };
 }
 
-/**
- * A location that a variable of this server's environment put into a file (`--index-url ${ZQ_INDEX}` with
- * ZQ_INDEX set here), as an answer may show it: its scheme and host only, so FOURDA_PUBLIC_MIRRORS can still
- * name the host; a local one as that, and anything else as a value that could not be read.
- */
-export function envHostLabel(location: string): string {
-  const raw = location.trim();
-  if (/^file:/i.test(raw) || /^(?:\.{1,2}[\\/]|[\\/~]|[A-Za-z]:[\\/])/.test(raw)) return LOCAL_FROM_ENV;
-  try {
-    const u = new URL(raw.replace(/^[a-z]+\+(?=[a-z][a-z0-9+.-]*:\/\/)/i, ""));
-    if (u.hostname) return `${u.protocol}//${u.hostname}`;
-  } catch {
-    // No URL: said as one that could not be read.
-  }
-  return UNREADABLE_URL;
-}
+// envHostLabel ("a location a variable of this server's environment put into a file, shown by its scheme and host")
+// was removed by the audit of 2026-12-22 (S4): the file chooses where the variable stands, so that host can be the
+// variable's value. Such a location is an EnvExpanded (env-text.ts), shown as written (writtenLocationLabel).
 
 /**
  * A location written in a file, as an answer may show it: a URL as sourceLabel shows it (no credentials,

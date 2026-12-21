@@ -227,7 +227,9 @@ function scopeFields(item: { ecosystem: string; package: string; reason?: unknow
     if (s?.rule === "listed") return { private_rule: "listed" };
     const dir = s && s.dir === "environment" ? "environment" : s ? pathField(s.dir) : null;
     // A registry the rules did not name (a requirements file's --index-url, a lockfile source): its host from the answer's own reason.
-    const fromReason = typeof item.reason === "string" ? /\bhttps?:\/\/(?:[^\s/@]*@)?([a-z0-9.-]{1,253})/i.exec(item.reason)?.[1] : undefined;
+    // A whole host only (what follows it ends it: `/`, `:`, a blank, `)`, `,`, `;`, `?`, `#`, the end): `https://sk_live_...`
+    // gave "sk", the head of a credential (audit 2026-12-22, S4).
+    const fromReason = typeof item.reason === "string" ? /\bhttps?:\/\/(?:[^\s/@]*@)?([a-z0-9.-]{1,253})(?=[/:\s),;?#]|$)/i.exec(item.reason)?.[1] : undefined;
     const raw = s && typeof s.host === "string" ? s.host : fromReason;
     // A host the screen would change (a credential's shape) is not kept, whole or in part.
     const host = typeof raw === "string" && /^[a-z0-9.-]{1,253}$/i.test(raw) && screenText(raw) === raw ? raw.toLowerCase() : null;

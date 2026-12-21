@@ -858,7 +858,7 @@ export function readRequirementsFile(
     content = readTextFile(file);
   } catch (error) {
     const absent = (error as NodeJS.ErrnoException | null)?.code === "ENOENT";
-    const why = absent ? "was not found" : unreadAs !== undefined ? unreadableByCode(error) : unreadableReason(error);
+    const why = absent ? "was not found" : unreadAs !== undefined ? unreadableByCode(error, file) : unreadableReason(error);
     problems.push({ file: unreadAs ?? path.resolve(file), error: includedBy ? `${includedBy} ${why}, so the pins in it were not checked` : why });
     return null;
   }
@@ -941,10 +941,17 @@ function includeUnreadAs(from: string, target: Located): string | undefined {
   return typeof target === "string" ? undefined : path.resolve(path.dirname(from), target.written);
 }
 
-/** Why a file could not be read, by the system's error code alone: its message names the path it was opened by. */
-function unreadableByCode(error: unknown): string {
+/**
+ * Why a file opened by `opened` could not be read, never naming `opened` (a path that holds a variable's value): a
+ * system error by its code alone (its message names the path), and one of this server's own (past the size bound,
+ * merge-conflict markers), which names the file first, by what follows the name.
+ */
+function unreadableByCode(error: unknown, opened: string): string {
   const code = (error as NodeJS.ErrnoException | null)?.code;
-  return `could not be read (${typeof code === "string" && /^[A-Z0-9_]{1,40}$/.test(code) ? code : "an error"})`;
+  if (typeof code === "string" && /^[A-Z0-9_]{1,40}$/.test(code)) return `could not be read (${code})`;
+  const message = error instanceof Error ? error.message : "";
+  const rest = message.startsWith(`${opened} `) ? message.slice(opened.length + 1).slice(0, 160) : "";
+  return rest !== "" && !rest.includes(opened) && !rest.includes(path.basename(opened)) ? `could not be read: it ${rest}` : "could not be read (an error)";
 }
 
 /**
@@ -1323,7 +1330,7 @@ function includedIndexOptions(file: string, content: string, root: string, visit
       // One read through a variable is named as written, and the system's message (which names the path) by its code (S4).
       const unreadAs = includeUnreadAs(file, include.target);
       const where = "fileUrl" in include && include.fileUrl ? `names ${unreadAs ?? included} as a file: URL, which was not found there (pip opens it from the folder it runs in)` : "was not found";
-      notRead(absent ? where : unreadAs !== undefined ? unreadableByCode(error) : unreadableReason(error), absent ? "restore the file, or remove the line" : "make the file readable");
+      notRead(absent ? where : unreadAs !== undefined ? unreadableByCode(error, included) : unreadableReason(error), absent ? "restore the file, or remove the line" : "make the file readable");
       continue;
     }
     visited.add(key);
