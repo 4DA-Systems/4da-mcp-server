@@ -492,15 +492,33 @@ const SPECS = /"?((?:@[^/\s"@]+\/)?[^@\s"-][^@\s"]*)@([=^~]?)v?([0-9][^"\s]*)"?/
  */
 export function stepCrossings(step: { dir: string; run: string; fixes: string[] }, rows: SequencedRow[]): MajorCrossing[] {
   const out = namedCrossings(step, rows);
+  // A reinstall sets no version itself: it installs what the manifest and lockfile say when it runs.
+  const reinstall = parseCommand(step.run).kind === "reinstall";
   // Every other copy the plan knows this step moves: the rows it serves, whatever package each names (fix round
   // a1201, R3B: lit's `npm update table` moved ajv 7.2.4 -> 8.20.0, and `npm update tachometer` jsonwebtoken 8 -> 9,
   // with the step unmarked, since only the package the command names was compared).
   for (const r of rowsServedBy(step, rows)) {
     if (r.ecosystem !== "npm") continue;
+    // Audit 2026-12-22 (N1): a reinstall moves a row's copy to the row's target only when a command of that row
+    // in its directory sets a version for it to install (an override or resolution written before it). A row whose
+    // reinstall is the fix for node_modules behind the lockfile (installFix) sets nothing: the reinstall brings
+    // the installed copy to the lockfile's version, not to a newer major the row names as its target. Marked, the
+    // step was read by the major-step check as naming no release, held as NOT CHECKED, and taken out of run_order
+    // with every row it served (6.7.2 kept the step and only said "read upgrade_impact" for an upgrade it did not make).
+    if (reinstall && !r.commands.some((c) => c.dir === step.dir && setsAVersion(c.run))) continue;
     if (!r.currentVersion || !r.targetVersion || out.some((c) => c.package === r.package && c.from === r.currentVersion)) continue;
     if (computeSemverDistance(r.currentVersion, r.targetVersion)?.label === "major") out.push({ package: r.package, from: r.currentVersion, to: r.targetVersion });
   }
   return out;
+}
+
+/**
+ * Whether a row's command sets a version for a later reinstall to install: a version-setting command, or an
+ * override or resolution an `npm pkg set` writes. The same commands upgrade-plan-introduced.ts `versionSets`
+ * reads a reinstall's releases from (a1222-reinstall-step.test.ts holds the two together).
+ */
+export function setsAVersion(run: string): boolean {
+  return parseCommand(run).kind === "set" || /npm pkg set "(?:overrides\.|pnpm\.overrides\.|pnpm\.overrides\[|resolutions\.)[^"=]+=[^"]+"/.test(run);
 }
 
 /** The rows whose own commands include this very step. */
