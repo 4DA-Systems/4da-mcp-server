@@ -46,8 +46,9 @@ const write = (root: string, files: Record<string, string>) => {
     fs.writeFileSync(path.join(root, rel), text);
   }
 };
+// As the server walks for its live layer (main.ts projectTreeFor): each folder signed before it is listed.
 const walkOf = (dir: string): ProjectWalk => () => {
-  const { entries, discovery } = scanProjectTree(dir);
+  const { entries, discovery } = scanProjectTree(dir, undefined, { signFolders: true });
   return { groups: treeResolutionGroups(entries), discovery };
 };
 let ticks = 0;
@@ -467,6 +468,16 @@ describe("round 9: the watch set, what it does not cover, and what a walk keeps"
     expect(MAX_REGISTRY_CONFIG_DIRS).toBe(MAX_RULE_DIRS);
     expect(MAX_PROJECT_DIRS).toBe(MAX_RULE_DIRS);
     expect(WATCH_BOUND.folders).toBe(MAX_RULE_DIRS);
+  });
+
+  it("the server's own walk signs each folder before it lists it (main.ts projectTreeFor); other walks do not pay for it", () => {
+    const main = fs.readFileSync(path.join(__dirname, "..", "main.ts"), "utf8");
+    const fn = main.slice(main.indexOf("function projectTreeFor("), main.indexOf("function projectTreeFor(") + 800);
+    expect(fn).toContain("scanProjectTree(dir, undefined, { signFolders: true })");
+    fs.mkdirSync(path.join(project, "packages", "a"), { recursive: true });
+    write(project, { "packages/a/package.json": JSON.stringify({ name: "a", version: "1.0.0" }) });
+    expect(scanProjectTree(project).discovery.dirSignatures).toBeUndefined();
+    expect(Object.keys(scanProjectTree(project, undefined, { signFolders: true }).discovery.dirSignatures ?? {})).toContain(path.resolve(project, "packages", "a"));
   });
 
   it("while one settings file is missing, a rule removed from another file is kept (held), saying what it waits for", async () => {

@@ -389,7 +389,7 @@ async function runSequence(seed: number, stats: Stats): Promise<string | null> {
   let walks = 0;
   const realWalk: ProjectWalk = () => {
     walks++;
-    const { entries, discovery } = scanProjectTree(root);
+    const { entries, discovery } = scanProjectTree(root, undefined, { signFolders: true });
     return { groups: treeResolutionGroups(entries), discovery };
   };
   const live = timed(stats, "layers", () => new LiveIntelligence(null));

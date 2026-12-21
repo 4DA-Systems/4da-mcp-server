@@ -407,7 +407,8 @@ function databaseFor(tool: string): { database: FourDADatabase | null; note: str
  */
 function projectTreeFor(dir: string): ReturnType<typeof scanProjectTree> {
   const refused = systemDirectoryProblem(dir);
-  if (!refused) return scanProjectTree(dir);
+  // The live layer's walk: each folder's signature taken before it is listed (its watch set; review 17).
+  if (!refused) return scanProjectTree(dir, undefined, { signFolders: true });
   console.error(`[4DA] ${refused}`);
   return { entries: [], discovery: { projects: 0, maxDepth: MAX_DEPTH, maxProjects: MAX_PROJECTS, skipped: [], skippedCount: 0, walkTruncated: false } };
 }

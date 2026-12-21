@@ -854,7 +854,7 @@ export function nearestProjectAbove(dir: string): string | null {
 export function scanProjectTree(
   root: string,
   limits: { maxDepth: number; maxProjects: number; maxExcludedDirs?: number } = { maxDepth: MAX_DEPTH, maxProjects: MAX_PROJECTS },
-  options: { includeFixtures?: boolean } = {},
+  options: { includeFixtures?: boolean; signFolders?: boolean } = {},
 ): { entries: ProjectTreeEntry[]; discovery: TreeDiscovery } {
   const above = nearestProjectAbove(root);
   if (above) {
@@ -873,7 +873,7 @@ export function scanProjectTree(
 function walkProjectTree(
   root: string,
   limits: { maxDepth: number; maxProjects: number; maxExcludedDirs?: number },
-  options: { includeFixtures?: boolean },
+  options: { includeFixtures?: boolean; signFolders?: boolean },
 ): { entries: ProjectTreeEntry[]; discovery: TreeDiscovery } {
   const entries: ProjectTreeEntry[] = [{ dir: root, scan: scanCurrentProject(root) }];
   const ignore = new IgnoreRules(root);
@@ -918,11 +918,12 @@ function walkProjectTree(
   };
   // One directory listing per directory: it decides both whether the
   // directory is a project and which children to descend into.
-  // Each folder's signature before it is listed (TreeDiscovery.dirSignatures): the first listing's.
+  // Each folder's signature before it is listed (TreeDiscovery.dirSignatures), for the live layer's walk only
+  // (`signFolders`): one stat call per folder listed, 2,200 on a tree of 2,000 folders.
   const signatures = new Map<string, string>();
   const listing = (dir: string): fs.Dirent[] | null => {
     const key = path.resolve(dir);
-    if (!signatures.has(key)) signatures.set(key, fileSignature(dir));
+    if (options.signFolders && !signatures.has(key)) signatures.set(key, fileSignature(dir));
     try {
       return fs.readdirSync(dir, { withFileTypes: true });
     } catch {
@@ -1144,7 +1145,7 @@ function walkProjectTree(
       ...(gitignoredScanned.length > 0 ? { gitignoredScanned } : {}),
       ...(registryConfigDirs.length > 0 ? { registryConfigDirs } : {}),
       ...(projectDirs.length > 0 ? { projectDirs } : {}),
-      dirSignatures: watchedSignatures(),
+      ...(options.signFolders ? { dirSignatures: watchedSignatures() } : {}),
     },
   };
 }
