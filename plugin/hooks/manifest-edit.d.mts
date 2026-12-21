@@ -119,6 +119,10 @@ export const BUILDS_COMMAND: RegExp;
 export function callData(text: unknown): string;
 /** Round 23 (V2): a path as Claude Code opens it, or null. */
 export function windowsPath(path: string, base?: string | null): string | null;
+/** Round 43 (S7): what Windows would reach if it opened `path`, from its text alone (null off Windows, and for a path on a local drive). */
+export function pathNotOpened(path: string, platform?: string): "network" | "device" | null;
+/** Round 43 (S7): the most links the hook follows in one path (THE CONTRACT, P7). */
+export const MAX_LINK_HOPS: number;
 /** Round 23 (W4): whether a command's text names the data folder or ledger as a path segment. */
 export function namesDataSegment(text: string, env: NodeJS.ProcessEnv): boolean;
 /** Round 24 (Y1): the dependency value forms that name no registry release, with the managers that define each. */

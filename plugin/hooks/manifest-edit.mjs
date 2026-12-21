@@ -1128,9 +1128,9 @@
  * ^1"): a bare version given to cargo install is that release, which is why it is read as `=1.0.0`.
  */
 
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readlinkSync, readSync, realpathSync, statSync } from "node:fs";
 import { homedir, hostname } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, parse, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
 
@@ -1353,19 +1353,307 @@ let manifestFolder = null;
 /** S2: whether the command changes its folder (cd, pushd, Set-Location, a directory option), so a relative file it names is not where the hook looks. */
 let callChangesDir = false;
 
-function readManifest(path) {
-  try {
-    const full = windowsPath(path);
-    // Z3: a path the hook cannot place (another drive's current folder, another POSIX root) is not read.
-    if (full === null) return null;
-    path = full;
-    // One past the bound is not read, and an edit of it is held (refuse), never judged as if empty.
-    if (statSync(path).size > MAX_MANIFEST_BYTES) return refuse(`the manifest on disk is over ${MAX_MANIFEST_BYTES / 1024 / 1024} MB`);
-    return readFileSync(path, "utf8");
-  } catch {
-    return null;
+// =============================================================================
+// Opening a path (round 43: S7 and S8 of the 2026-12-22 audit)
+// =============================================================================
+//
+// Every path the hook opens that comes from the call (an edit's path, the call's folder, a file or
+// folder a command names), from a project file's text (an include, an option's value) or from a
+// link passes one gate before anything touches it: its text, as Windows would open it
+// (pathNotOpened), then on Windows each link on its way, judged by its target's text before it is
+// followed (gatedPath); and a file is read only when it is a regular file, by its bytes up to the
+// bound, whatever size it reports (readRegularFile). Before round 43, opening \\host\share\x made
+// Windows connect to that host and sign in with the user's credentials before the user approved
+// the call (a host that did not answer held the hook 24 s, past Claude Code's 10 s, which then runs
+// the call unguarded), and reading a device or a pipe (\\.\pipe\wkssvc, /dev/zero, a FIFO) blocked
+// for ever or ran out of memory. The paths the gate does not cover are the user's own settings: the
+// data folder (FOURDA_MCP_HOME, or the default under the user's home), the PATH folders cmdProgram
+// looks a program up in, and the plugin's own plugin.json; they are read through readRegularFile
+// all the same, so no read of them blocks.
+
+/** Round 43 (G9): the device names Windows opens as a device in any folder, with or without an extension. */
+const WINDOWS_DEVICE_NAMES = /^(?:con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3]|conin\$|conout\$)$/i;
+/** Round 43 (G6b): a volume's GUID name. */
+const VOLUME_GUID = /^volume\{[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}$/i;
+
+/**
+ * Round 43 (S7): what Windows would reach if it opened `path`, from the text alone, before anything
+ * touches it: "network" (another computer: Windows connects to it, over SMB or WebDAV, and signs in
+ * with the user's credentials before any answer), "device" (a device, a pipe or another object of
+ * the Windows device namespace, which also reaches the network redirector; a read of it may block
+ * for ever), or null (a path on a local drive, or one whose text does not say: a drive letter the
+ * user mapped to a share is the user's own choice of server, not a host a call or a repository
+ * names). Off Windows (`platform`) it is null for every text: two leading slashes name a local path
+ * there, and what a POSIX path names is gatedPath's and readRegularFile's to find.
+ *
+ * The grammar (Microsoft, "File path formats on Windows systems" and "Naming Files, Paths, and
+ * Namespaces"; ntdll's RtlDetermineDosPathNameType_U). S is "\" or "/", which Windows reads alike;
+ * two leading separators of any kind (`\\`, `//`, `\/`, `/\`) start a UNC or a device path. The
+ * productions G1 to G9 are the server's P1 to P9 (src/path-reach.ts, windowsPathReach), so one table
+ * of cases holds both copies (a1222-hook-paths.test.ts):
+ *   G1 drive absolute  X: S rest                     `C:\x`                    null
+ *   G2 drive relative  X: rest                       `C:x`                     null
+ *   G3 rooted          S rest (no second S)          `\x`                      null
+ *   G4 relative        rest                          `x\y`                     null
+ *   G5 UNC             S S host [S share [S rest]]   `\\h\s`, `//h/s`, `\/h`, `\\\h\s`, WebDAV's
+ *                      `\\h@SSL\x`, `\\h@8443\dav`, `\\h@SSL@443\DavWWWRoot`        network
+ *   G6 local device    S S (. or ?) S rest           `\\.\x`, `\\?\x`, `//?/x`; rest after any more
+ *                      separators (`\\?\\UNC\h` reaches `\??\\UNC\h`):
+ *                      G6a X: S rest                 `\\?\C:\x`, `\\.\C:\x`                     null
+ *                      G6b Volume{GUID} S rest       `\\?\Volume{...}\x`                         null
+ *                      G6c UNC S host ...            `\\?\UNC\h\s`, `\\.\UNC\h\s`              network
+ *                      G6d anything else             `\\.\pipe\x`, `\\?\GLOBALROOT\Device\Mup\h\s`,
+ *                          `\\.\C:` (the volume), `\\.\PhysicalDrive0`, `\\.\CONIN$`           device
+ *                      a part of only dots and blanks after the prefix: device (Windows normalises
+ *                      a `\\.\` path up to its prefix: `\\.\C:\..\UNC\h\s` is `\\.\UNC\h\s`)
+ *   G7 device root     S S (. or ?) and nothing after                                       device
+ *   G8 NT object path  S ?? S rest                   `\??\UNC\h\s`, `\??\pipe\x` (passed to the
+ *                      object manager as it is)                                           device
+ *   G9 DOS device name a part, in G1 to G4 and G6a/G6b, whose name before its first `.` or `:`,
+ *                      without trailing blanks, is CON PRN AUX NUL COM0-9 COM¹²³ LPT0-9 LPT¹²³ CONIN$
+ *                      CONOUT$ in any letter case: `C:\x\nul.txt`, `con`, `C:com1`       device
+ * The text is judged as given and with its leading and trailing blanks taken off; either form that
+ * leaves the machine or names a device decides.
+ * One difference from the server's copy, on purpose: every UNC host is a network path here, this
+ * machine's own names included (`localhost`, `127.0.0.1`, `::1`, `wsl$`, `wsl.localhost`, the
+ * computer's name), which the server reads as local for a project_path it has always accepted. The
+ * hook runs before every edit and command under a 10 s limit, a `\\wsl$\<name>` path starts that WSL
+ * distribution, and no call needs a share of this machine where its drive path serves.
+ */
+export function pathNotOpened(path, platform = process.platform) {
+  if (platform !== "win32" || typeof path !== "string") return null;
+  for (const form of new Set([path, path.trim()])) {
+    const kind = windowsReach(form);
+    if (kind) return kind;
+  }
+  return null;
+}
+/** Round 43: pathNotOpened's grammar for one form of the text. */
+function windowsReach(text) {
+  // G8: an NT object path.
+  if (/^[\\/]\?\?(?:[\\/]|$)/.test(text)) return "device";
+  if (/^[\\/]{2}/.test(text)) {
+    if (text[2] === "." || text[2] === "?") {
+      // G7, G6 (`\\.x` and `\\?x` are servers named `.x` and `?x`: G5).
+      if (text.length === 3) return "device";
+      if (text[3] === "\\" || text[3] === "/") return deviceNamespaceReach(text.slice(4));
+    }
+    return "network";
+  }
+  return dosDeviceName(text) ? "device" : null;
+}
+/** Round 43 (G6): what follows `\\.\` or `\\?\`. */
+function deviceNamespaceReach(rest) {
+  const text = rest.replace(/^[\\/]+/, "");
+  const parts = text.split(/[\\/]+/);
+  const first = parts[0];
+  const more = text.length > first.length;
+  if (parts.some((part) => /^[. ]*\.[. ]*$/.test(part))) return "device";
+  if (more && (/^[A-Za-z]:$/.test(first) || VOLUME_GUID.test(first))) return dosDeviceName(text.slice(first.length)) ? "device" : null;
+  if (more && first.toUpperCase() === "UNC") return "network";
+  return "device";
+}
+/** Round 43 (G9): whether a part of `text` (a drive letter at its start set aside) is a DOS device name. */
+function dosDeviceName(text) {
+  for (const part of text.replace(/^[A-Za-z]:/, "").split(/[\\/]+/)) {
+    if (WINDOWS_DEVICE_NAMES.test(part.split(/[.:]/)[0].replace(/ +$/, ""))) return true;
+  }
+  return false;
+}
+
+/** Round 43: the most links the hook follows in one path (Windows' own limit is 63). */
+const MAX_LINK_HOPS = 32;
+/** Round 43: per call, what lstat said of each path the link walk visited: a link's target text, "" for none, null when nothing is there. */
+const LINK_STATE = new Map();
+
+/**
+ * Round 43 (S7): the path a file-system call may be given for the absolute path `full`, as
+ * `{ path }`, or `{ notOpened, at, via }` when the hook does not open it: `full` itself refused by
+ * pathNotOpened (`at` = full), or, on Windows, a link on its way whose target is (`via` = the link,
+ * `at` = its target), a link the hook cannot read or place, or more than MAX_LINK_HOPS links.
+ * Each part of the path is looked at with lstat, which does not follow the part it is given, from
+ * the root down, and a link's target is read (readlink) and judged as text before the walk goes on
+ * from it, so no call reaches a network path or a device through a link: Windows follows a link to
+ * \\host\share as it opens a UNC path. The path given back holds no link, so the calls made on it
+ * follow none. Off Windows the text refuses nothing (pathNotOpened), and a path in the system's
+ * own trees (POSIX_SYSTEM_TREES), as written or where its links lead, is not opened
+ * (posixGatedPath); what else a link leads to is the regular-file check's (readRegularFile).
+ */
+function gatedPath(full) {
+  const kind = pathNotOpened(full);
+  if (kind) return { notOpened: kind, at: full, via: null };
+  if (process.platform !== "win32") return posixGatedPath(full);
+  let path = full;
+  let hops = 0;
+  for (;;) {
+    const root = parse(path).root;
+    const parts = path.slice(root.length).split(/[\\/]+/).filter(Boolean);
+    let at = root;
+    let moved = false;
+    for (let i = 0; i < parts.length && !moved; i++) {
+      at = /[\\/]$/.test(at) ? `${at}${parts[i]}` : `${at}\\${parts[i]}`;
+      let target = LINK_STATE.get(at);
+      if (target === undefined) {
+        try {
+          const st = lstatSync(at);
+          target = st.isSymbolicLink() ? readlinkSync(at) : "";
+        } catch (error) {
+          // Nothing there: no call on this path goes further (the caller's own stat says ENOENT).
+          if (error?.code === "ENOENT" || error?.code === "ENOTDIR") target = null;
+          // A part it cannot look at may be a link it cannot judge: not opened.
+          else return { notOpened: "unchecked", at, via: null };
+        }
+        LINK_STATE.set(at, target);
+      }
+      if (target === null) return { path };
+      if (target === "") continue;
+      if (++hops > MAX_LINK_HOPS) return { notOpened: "links", at: full, via: at };
+      const linked = pathNotOpened(target) ?? (/^[A-Za-z]:(?![\\/])/.test(target) ? "place" : null);
+      if (linked) return { notOpened: linked, at: target, via: at };
+      path = resolve(dirname(at), target, ...parts.slice(i + 1));
+      const after = pathNotOpened(path);
+      if (after) return { notOpened: after, at: path, via: at };
+      moved = true;
+    }
+    if (!moved) return { path };
   }
 }
+
+/**
+ * Round 43: the POSIX trees of the system's own files (the server's POSIX_SYSTEM_FILE_TREES,
+ * src/path-links.ts). Their files are no project's: /proc/self/environ is a regular file that
+ * reports size 0, and a requirements include of it put the start of the hook's environment (Claude
+ * Code's, with whatever keys it holds) in a denial, read by the model before the user approved
+ * anything (the hook quotes the first line it does not read); /dev's devices block or never end.
+ */
+const POSIX_SYSTEM_TREES = ["/proc", "/sys", "/dev"];
+/** Round 43: the system tree an absolute POSIX path lies in, or null. */
+const posixSystemTree = (p) => POSIX_SYSTEM_TREES.find((t) => p === t || p.startsWith(`${t}/`)) ?? null;
+/** Round 43: gatedPath off Windows: a path in a system tree, as written or once its links are resolved (realpath, which opens nothing), is not opened. */
+function posixGatedPath(full) {
+  if (posixSystemTree(full)) return { notOpened: "system", at: full, via: null };
+  let real;
+  try {
+    real = realpathSync.native(full);
+  } catch {
+    // Not there (or not reachable): the caller's own stat says so.
+    return { path: full };
+  }
+  if (posixSystemTree(real)) return { notOpened: "system", at: real, via: full };
+  return { path: full };
+}
+
+/** Round 43: the words after a file's name for a path gatedPath did not open ("... that <these words>"). */
+function notOpenedWords(gated) {
+  const what = {
+    network: "a network path, which the hook does not open: Windows would sign in to the computer it names",
+    device: "a device path, not a file on a local drive, which the hook does not open",
+    system: "a file of the system's own (/proc, /sys or /dev), not a project's, which the hook does not open",
+  };
+  // A link is named by its own name (the part of the path that is the link), its target in full.
+  const link = gated.via === null ? "" : callData(basename(gated.via));
+  if (gated.notOpened === "links") return `leads through more than ${MAX_LINK_HOPS} links, which the hook does not follow (the last is ${link})`;
+  if (gated.notOpened === "unchecked") return `lies under ${callData(gated.at)}, which the hook could not check for a link, so it does not open it`;
+  if (gated.via === null) return `is ${callData(gated.at)}, ${what[gated.notOpened]}`;
+  if (gated.notOpened === "place") return `leads through the link ${link} to ${callData(gated.at)}, a drive-relative path the hook cannot place, which it does not open`;
+  return `leads through the link ${link} to ${callData(gated.at)}, ${what[gated.notOpened]}`;
+}
+
+/** Round 43 (S8): how a file is opened for reading: read only, and where the platform has them, without blocking and without taking a terminal. */
+const OPEN_READ = fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0) | (fsConstants.O_NOCTTY ?? 0);
+/** Round 43: the words for a file that is there and is not a regular file. */
+const NOT_REGULAR = "is not a regular file (a folder, a device, a pipe or a socket), which the hook does not read";
+
+/**
+ * Round 43 (S8): a regular file's text, read by its bytes up to `max` bytes, whatever size the file
+ * reports (a device and /proc's files report 0): `{ text }`; `{ absent: true }` when nothing is
+ * there (ENOENT, ENOTDIR: `code` says which); `{ over: true }` past `max`; or `{ notRead }`, the words after the file's
+ * name that say why it was not read: a path the gate does not open (gatedPath, unless `gate` is
+ * false: the user's own data folder and the plugin's file), a folder, a device, a FIFO, a socket, or
+ * an error. The type is checked before the file is opened (stat) and again on what was opened
+ * (fstat), and the open itself does not block (O_NONBLOCK where the platform has it; a regular file
+ * that would block a read, such as /proc/kmsg, answers EAGAIN, not read): a pipe or a device is
+ * never read, so no read can hold the hook past its answer.
+ */
+function readRegularFile(full, max, gate = true) {
+  let path = full;
+  if (gate) {
+    const gated = gatedPath(full);
+    if (gated.notOpened) return { notRead: notOpenedWords(gated) };
+    path = gated.path;
+  }
+  const absent = (error) => error?.code === "ENOENT" || error?.code === "ENOTDIR";
+  let st;
+  try {
+    st = statSync(path);
+  } catch (error) {
+    return absent(error) ? { absent: true, code: error.code } : { notRead: "could not be read" };
+  }
+  if (!st.isFile()) return { notRead: NOT_REGULAR };
+  if (st.size > max) return { over: true };
+  let fd;
+  try {
+    fd = openSync(path, OPEN_READ);
+  } catch (error) {
+    return absent(error) ? { absent: true, code: error.code } : { notRead: "could not be read" };
+  }
+  try {
+    if (!fstatSync(fd).isFile()) return { notRead: NOT_REGULAR };
+    const parts = [];
+    let total = 0;
+    let chunk = Math.min(max + 1, Math.max(st.size + 1, 4096));
+    for (;;) {
+      const want = Math.min(chunk, max + 1 - total);
+      if (want <= 0) break;
+      const buffer = Buffer.allocUnsafe(want);
+      const n = readSync(fd, buffer, 0, want, null);
+      if (n === 0) break;
+      parts.push(n === want ? buffer : buffer.subarray(0, n));
+      total += n;
+      chunk = 64 * 1024;
+    }
+    if (total > max) return { over: true };
+    return { text: Buffer.concat(parts, total).toString("utf8") };
+  } catch {
+    return { notRead: "could not be read" };
+  } finally {
+    try {
+      closeSync(fd);
+    } catch {
+      // closed already
+    }
+  }
+}
+
+/**
+ * A manifest's text from disk as `{ text }`, `{ absent }` or `{ notRead }` (readRegularFile); a path
+ * windowsPath cannot place (another drive's current folder, another POSIX root, Z3) is `{ notRead:
+ * null }`, and one past MAX_MANIFEST_BYTES is refused (held, never judged as if empty).
+ */
+function manifestRead(path) {
+  let full;
+  try {
+    full = windowsPath(path);
+  } catch {
+    return { notRead: null };
+  }
+  if (full === null) return { notRead: null };
+  const got = readRegularFile(full, MAX_MANIFEST_BYTES);
+  if (got.over) {
+    refuse(`the manifest on disk is over ${MAX_MANIFEST_BYTES / 1024 / 1024} MB`);
+    return { notRead: `is over ${MAX_MANIFEST_BYTES / 1024 / 1024} MB` };
+  }
+  return got;
+}
+/** A manifest's text from disk, or null when it is missing, not opened, unreadable or far larger than a manifest (manifestRead). */
+function readManifest(path) {
+  const got = manifestRead(path);
+  return typeof got.text === "string" ? got.text : null;
+}
+/** Round 43: whether a manifestRead without text says why (a path not opened, not a regular file, over the bound), not only that it failed. */
+const readWhy = (got) => typeof got?.notRead === "string" && got.notRead !== "could not be read";
+/** Round 43: the words after "a file ... that" for a manifestRead that gave no text: why, or "the hook could not read" as before. */
+const readWords = (got) => (readWhy(got) ? got.notRead : "the hook could not read");
 
 /**
  * Round 39 (A2): the file an examined edit opens (a manifest or a configuration file), as
@@ -1378,6 +1666,7 @@ function readManifest(path) {
  * against an empty file before (review-hook34 F5: `Q:.npmrc` dropped a registry key unjudged).
  */
 function editTarget(path) {
+  targetNotOpened = null;
   const p = String(path);
   if (/^[A-Za-z]:(?![\\/])/.test(p)) return null;
   let full;
@@ -1387,23 +1676,28 @@ function editTarget(path) {
     return null;
   }
   if (full === null) return null;
-  let stat;
-  try {
-    stat = statSync(full);
-  } catch (error) {
-    return error && typeof error === "object" && error.code === "ENOENT" ? { text: "", absent: true } : null;
-  }
-  if (!stat.isFile()) return null;
-  if (stat.size > MAX_MANIFEST_BYTES) return refuse(`the manifest on disk is over ${MAX_MANIFEST_BYTES / 1024 / 1024} MB`);
-  try {
-    return { text: readFileSync(full, "utf8") };
-  } catch {
-    return null;
-  }
+  // Round 43: read as every file is (readRegularFile): a path that is not opened (a network path, a
+  // device, a link to one) or not a regular file is not read; nothing there is the empty file.
+  const got = readRegularFile(full, MAX_MANIFEST_BYTES);
+  // Only ENOENT is nothing there: ENOTDIR (a part of the path is a file) is a path it cannot place.
+  if (got.absent) return got.code === "ENOENT" ? { text: "", absent: true } : null;
+  if (got.over) return refuse(`the manifest on disk is over ${MAX_MANIFEST_BYTES / 1024 / 1024} MB`);
+  if (typeof got.text === "string") return { text: got.text };
+  if (readWhy(got) && got.notRead !== NOT_REGULAR) targetNotOpened = got.notRead;
+  return null;
 }
+/** Round 43: why the last editTarget that gave null did not open the file (notOpenedWords), or null when it was not a path the gate refused. */
+let targetNotOpened = null;
 /** Round 39 (A2): the part and the remedy of a denial for an edit whose file editTarget could not read. */
 function targetNotRead(path) {
   const name = String(path).split(/[\\/]/).pop();
+  // Round 43: a path the hook does not open (a network path, a device, a link to one) is named with why.
+  if (targetNotOpened !== null) {
+    return [
+      `${callData(name)}, at a path that ${targetNotOpened}, so the versions this edit writes were not judged`,
+      `No dependency_check verdict releases this edit. Make it to the file at its path on a local drive (not through a network path, a device or a link to one), which the hook reads; the versions the edit sets are then judged as in any other edit. ${CALL_DATA_LINE}`,
+    ];
+  }
   return [
     `${callData(name)}, which the hook could not read at that path to judge the versions this edit writes`,
     `No dependency_check verdict releases this edit. Use the file's full path (on Windows its Windows path, C:\\...\\ and the file name ${callData(name)}; a drive-relative path such as C:name is not read), which the hook reads; the versions the edit sets are then judged as in any other edit. ${CALL_DATA_LINE}`,
@@ -3038,8 +3332,10 @@ function includeRequirements(out, inc, base, depth, seen) {
   const path = resolve(base, inc.file);
   if (seen.has(path.toLowerCase())) return null;
   seen.add(path.toLowerCase());
-  const text = readManifest(path);
-  if (text === null) return refuse(`${callData(inc.file)}, a requirements file named by ${inc.kind} that the hook could not read`, "No dependency_check verdict releases this: the file it names must be readable (a path relative to the file that names it), so that the versions in it are judged.");
+  // Round 43: one the hook does not open (a network path, a device, a link to one) or that is no regular file says so.
+  const got = manifestRead(path);
+  const text = typeof got.text === "string" ? got.text : null;
+  if (text === null) return refuse(`${callData(inc.file)}, a requirements file named by ${inc.kind} that ${readWords(got)}`, "No dependency_check verdict releases this: the file it names must be readable (a path relative to the file that names it), so that the versions in it are judged.");
   // Round 34 (B2): an included file is read as strictly as the file that names it.
   const badText = requirementsTextBad(text);
   if (badText) return refuse(`${callData(inc.file)}: ${badText}`);
@@ -3095,8 +3391,9 @@ function requirementFileInstalls(file, base) {
 function requirementFileInstallsOf(file, base) {
   if (base === null || callChangesDir) return { installs: [], bad: `${callData(file)}, a requirements file the command names in a folder the hook cannot follow` };
   const path = resolve(base, windowsPath(file, base) ?? file);
-  const text = readManifest(path);
-  if (text === null) return { installs: [], bad: `${callData(file)}, a requirements file the command names that the hook could not read` };
+  const got = manifestRead(path);
+  const text = typeof got.text === "string" ? got.text : null;
+  if (text === null) return { installs: [], bad: `${callData(file)}, a requirements file the command names that ${readWords(got)}` };
   // Round 34 (B2): read strictly (coding, line ends).
   const badText = requirementsTextBad(text);
   if (badText) return { installs: [], bad: `${callData(file)}: ${badText}` };
@@ -6592,10 +6889,11 @@ function npmConfigFileOption(program, args) {
     const file = m[2] ?? args[i + 1];
     const held = (why) => ({ reason: `the option ${m[1]} (${why})`, token: m[1] });
     if (typeof file !== "string" || !file || callChangesDir) return held("a configuration file the hook cannot follow");
-    const text = readManifest(resolve(callCwd ?? ".", file));
+    const got = manifestRead(resolve(callCwd ?? ".", file));
+    const text = typeof got.text === "string" ? got.text : null;
     const config = CONFIG_FILES.find((c) => c.name === ".npmrc");
     const keys = text === null ? null : configKeys(config, text);
-    if (keys === null) return held(`${callData(file)}, a configuration file the hook could not read`);
+    if (keys === null) return held(readWhy(got) ? `${callData(file)}, a configuration file that ${got.notRead}` : `${callData(file)}, a configuration file the hook could not read`);
     const bad = [...keys.keys()].find((k) => !configInert(config, k));
     if (bad !== undefined) return held(`${callData(file)}, a configuration file that sets ${callData(bad)}`);
   }
@@ -8389,12 +8687,20 @@ function resolveFolder(base, arg, dialect = "bash") {
   let path = dialect === "powershell" && process.platform !== "win32" ? arg.replace(/\\/g, "/") : arg;
   const full = windowsPath(path, base);
   if (full === null) return null;
+  // Round 43 (S7): a folder on a network path, a device or a link to one is not opened: not named.
+  const gated = gatedPath(full);
+  if (gated.notOpened) {
+    folderNotOpened ??= `${callData(arg)}, a folder that ${notOpenedWords(gated)}`;
+    return null;
+  }
   try {
-    return statSync(full).isDirectory() ? full : null;
+    return statSync(gated.path).isDirectory() ? full : null;
   } catch {
     return null;
   }
 }
+/** Round 43: the first folder of this call that resolveFolder did not open, with why (the hold for a name alone says it), or null. */
+let folderNotOpened = null;
 
 /** L1 a: the commands that change the shell's folder; source and `.` run a script that may. */
 const DIRECTORY_CHANGES = new Set(["cd", "chdir", "pushd", "popd", "set-location", "sl", "push-location", "pop-location", "source", "."]);
@@ -9191,11 +9497,10 @@ const projectTexts = new Map();
 /** A project file's text (read once per call), null when there is none, or { unreadable }. */
 function projectText(path) {
   if (!projectTexts.has(path)) {
-    try {
-      projectTexts.set(path, statSync(path).size > MAX_MANIFEST_BYTES ? { unreadable: `over ${MAX_MANIFEST_BYTES / 1024 / 1024} MB` } : readFileSync(path, "utf8"));
-    } catch (error) {
-      projectTexts.set(path, error?.code === "ENOENT" || error?.code === "ENOTDIR" ? null : { unreadable: "could not be read" });
-    }
+    // Round 43: read as every file is (readRegularFile): one the hook does not open (the call's folder
+    // on a network path, a link to one, a device) or that is no regular file is unreadable, and says why.
+    const got = readRegularFile(path, MAX_MANIFEST_BYTES);
+    projectTexts.set(path, typeof got.text === "string" ? got.text : got.absent ? null : { unreadable: got.over ? `over ${MAX_MANIFEST_BYTES / 1024 / 1024} MB` : got.notRead });
   }
   return projectTexts.get(path);
 }
@@ -9308,7 +9613,8 @@ function declaredHeld(key, alone, ranged = []) {
   const held = (name, cause) => notReadAt(`${name} ${how(name)}, and ${cause}: ${verb(name)} (\`${name}${rule.pin}<version>\`)`, writtenAs(name), form);
   const name = bare[0];
   // (a) the folder.
-  const NOT_FOLLOWED = "a directory change this hook does not follow";
+  // Round 43: a folder the hook did not open (a network path, a device, a link to one) says so.
+  const NOT_FOLLOWED = folderNotOpened === null ? "a directory change this hook does not follow" : `a directory change this hook does not follow (${folderNotOpened})`;
   if (accountDir === null || accountWords.slice(0, start).some((w) => PREFIX_FOLDER.test(w))) return held(name, NOT_FOLLOWED);
   let folder = accountDir;
   // M1 (i): a wrapper around this command carries a directory option.
@@ -9704,7 +10010,7 @@ const NAMED_OPTIONS = {
 const NAMED_TABLES = Object.fromEntries(Object.entries(NAMED_OPTIONS).map(([k, rows]) => [k, optionTable(rows.map((r) => r[0]).join(" "))]));
 export { NAMED_OPTIONS };
 // THE CONTRACT's constants (a1125-w2-hook-contract.test.ts asserts each exists and is exported).
-export { PROMISED_MANIFESTS, GO_INERT_DIRECTIVES, RUNNER_FETCH_FORMS, PATH_NO_PACKAGE, SUBCOMMAND_PATHS, NO_PACKAGE_SUBCOMMANDS, ACCOUNT_TABLES, CREDENTIAL_KEYS, JS_MANAGERS, PNPM_INERT_KEYS, RUNNER_OPTIONS, MANAGER_GLOBAL_OPTIONS, CONFIG_SOURCE_OPTIONS, INDEX_TABLE_KEYS, NPM_OPTIONS, INERT_SETTING, MANAGERS, VERBS, MANIFESTS, MANIFEST_NAME_RULES, UNREAD_MANIFESTS, DATA_SPECS, SINK_SPECS, ADVICE_VERBS, LEDGER_WINDOW_MS, LATEST_WINDOW_MS, READ_BUDGET_MS, WALL_LIMIT_MS, WORKER_ABOVE_CHARS, SELF_LIMIT_MS, MAX_INPUT_CHARS, MAX_PARSE_CHARS, MAX_ACCOUNT_CHARS, MAX_MANIFEST_BYTES, MAX_LEDGER_BYTES, PROJECT_DEPTH, MIN_VERDICT_SERVER, OWN_SOURCE_FORMS, PATH_LAUNCHERS, REQUIREMENTS_DEPTH, REQUIREMENTS_FILES, CONFIG_WRITE_VERBS, INERT_CONFIG_KEYS, FETCH_VERBS, INERT_MANIFEST_KEYS, REQUIREMENTS_INERT_OPTIONS, CARGO_ENTRY_KEYS, CONFIG_FILES, CONFIG_INERT_KEYS, CALL_PIECE_MAX, CMD_SPECIAL, CONFIG_READERS, BUILDS_COMMAND, PY_RESOLVER_TOOLS, PY_INERT_TOOLS, PY_INERT_TOOL_RUN_KEYS, PY_PROJECT_KEYS, PY_BUILD_SYSTEM_KEYS, PY_DYNAMIC_FREE_FIELDS, MEMBER_FOLDER_KEYS, CARGO_TOP_KEYS, NPM_INSTALL_SCRIPTS, PACKAGE_EXTENSION_KEYS, NPM_WORKSPACES_KEYS, PROTOTYPE_KEYS, JS_READ_CONFIGS, SAME_FILE_MAPPINGS, GO_MAPPING_DIRECTIVES, INERT_MEMBER_KEYS, SHADOW_SECTIONS, MAPPING_SECTIONS, manifestKind, callData, windowsPath, namesDataSegment };
+export { PROMISED_MANIFESTS, GO_INERT_DIRECTIVES, RUNNER_FETCH_FORMS, PATH_NO_PACKAGE, SUBCOMMAND_PATHS, NO_PACKAGE_SUBCOMMANDS, ACCOUNT_TABLES, CREDENTIAL_KEYS, JS_MANAGERS, PNPM_INERT_KEYS, RUNNER_OPTIONS, MANAGER_GLOBAL_OPTIONS, CONFIG_SOURCE_OPTIONS, INDEX_TABLE_KEYS, NPM_OPTIONS, INERT_SETTING, MANAGERS, VERBS, MANIFESTS, MANIFEST_NAME_RULES, UNREAD_MANIFESTS, DATA_SPECS, SINK_SPECS, ADVICE_VERBS, LEDGER_WINDOW_MS, LATEST_WINDOW_MS, READ_BUDGET_MS, WALL_LIMIT_MS, WORKER_ABOVE_CHARS, SELF_LIMIT_MS, MAX_INPUT_CHARS, MAX_PARSE_CHARS, MAX_ACCOUNT_CHARS, MAX_MANIFEST_BYTES, MAX_LEDGER_BYTES, PROJECT_DEPTH, MIN_VERDICT_SERVER, OWN_SOURCE_FORMS, PATH_LAUNCHERS, REQUIREMENTS_DEPTH, REQUIREMENTS_FILES, CONFIG_WRITE_VERBS, INERT_CONFIG_KEYS, FETCH_VERBS, INERT_MANIFEST_KEYS, REQUIREMENTS_INERT_OPTIONS, CARGO_ENTRY_KEYS, CONFIG_FILES, CONFIG_INERT_KEYS, CALL_PIECE_MAX, CMD_SPECIAL, CONFIG_READERS, BUILDS_COMMAND, PY_RESOLVER_TOOLS, PY_INERT_TOOLS, PY_INERT_TOOL_RUN_KEYS, PY_PROJECT_KEYS, PY_BUILD_SYSTEM_KEYS, PY_DYNAMIC_FREE_FIELDS, MEMBER_FOLDER_KEYS, CARGO_TOP_KEYS, NPM_INSTALL_SCRIPTS, PACKAGE_EXTENSION_KEYS, NPM_WORKSPACES_KEYS, PROTOTYPE_KEYS, JS_READ_CONFIGS, SAME_FILE_MAPPINGS, GO_MAPPING_DIRECTIVES, INERT_MEMBER_KEYS, SHADOW_SECTIONS, MAPPING_SECTIONS, manifestKind, callData, windowsPath, namesDataSegment, MAX_LINK_HOPS };
 
 /** Where the manager's own arguments start in `words` (after the program, or after `-m pip`). */
 function managerStart(key, words) {
@@ -10430,10 +10736,14 @@ function ledgerSnapshot(dir) {
       if (Number(before[i].split(":")[0]) > MAX_LEDGER_BYTES) return OVER_BOUND;
       try {
         fault("ledger-unreadable");
-        return readFileSync(path, "utf8");
-      } catch (error) {
+        // Round 43 (S8): read only as a regular file, by its bytes up to the bound (a FIFO or a device
+        // in its place is unreadable, never read); the data folder is the user's own, so not gated.
+        const got = readRegularFile(path, MAX_LEDGER_BYTES, false);
+        if (typeof got.text === "string") return got.text;
         // Gone between the stat and the read (a rotation): the stats differ and the snapshot is taken again.
-        return error?.code === "ENOENT" ? null : UNREADABLE;
+        return got.absent && got.code === "ENOENT" ? null : got.over ? OVER_BOUND : UNREADABLE;
+      } catch {
+        return UNREADABLE;
       }
     });
     const after = paths.map(fileIdentity);
@@ -10467,7 +10777,9 @@ const MIN_VERDICT_SERVER = "6.7.3";
 const PINNED_SERVER = (() => {
   try {
     const here = import.meta.dirname;
-    const m = /@4da\/mcp-server@(\d+\.\d+\.\d+)/.exec(readFileSync(join(here, "..", ".claude-plugin", "plugin.json"), "utf8").slice(0, 65536));
+    // Round 43: the plugin's own file, read as a regular file by its bytes (readRegularFile, not gated: not from a call).
+    const text = readRegularFile(join(here, "..", ".claude-plugin", "plugin.json"), 1024 * 1024, false).text;
+    const m = typeof text === "string" ? /@4da\/mcp-server@(\d+\.\d+\.\d+)/.exec(text.slice(0, 65536)) : null;
     return m ? m[1] : null;
   } catch {
     return null;
@@ -10706,8 +11018,16 @@ let callMoved = false;
 function projectFolderOf(dir, eco) {
   const names = PROJECT_MANIFESTS[eco] ?? [];
   let d = dir;
+  // Round 43 (S7): a folder the hook does not open (gatedPath) cannot be shown to be the project's: none.
+  let closed = false;
+  const exists = (path) => {
+    const gated = gatedPath(path);
+    if (gated.notOpened) closed = true;
+    return !closed && existsSync(gated.path);
+  };
   for (let level = 0; level <= PROJECT_DEPTH; level++) {
-    if (names.some((n) => existsSync(join(d, n)))) return d;
+    if (names.some((n) => exists(join(d, n)))) return d;
+    if (closed) return null;
     const up = dirname(d);
     if (up === d) break;
     d = up;
@@ -11245,8 +11565,10 @@ function ledgerCall(input, env) {
   // Another spelling of the folder (an 8.3 name, a junction): the file's folder, resolved.
   try {
     const cwd = typeof input.cwd === "string" && input.cwd ? input.cwd : process.cwd();
-    const folder = realpathSync.native(dirname(resolve(cwd, path)));
-    if (inFolder(folder)) return "edit";
+    // Round 43 (S7): a folder on a network path, a device or a link to one is not opened (gatedPath):
+    // such a path is judged by its text above, which reads a local share's spellings (LOCAL_SHARE).
+    const gated = gatedPath(dirname(resolve(cwd, path)));
+    if (!gated.notOpened && inFolder(realpathSync.native(gated.path))) return "edit";
   } catch {
     // The folder does not exist: not the data folder.
   }
@@ -11328,7 +11650,8 @@ function introducedBy(input) {
         }
       }
     }
-    if (after === null) refuse(`${callData(manifestBaseName(toolInput.file_path))}, a configuration file the hook could not read at that path with this edit applied`, CONFIG_REMEDY);
+    // Round 43: a path the hook does not open (a network path, a device, a link to one) says so.
+    if (after === null) refuse(target === null && targetNotOpened !== null ? `${callData(manifestBaseName(toolInput.file_path))}, a configuration file at a path that ${targetNotOpened}` : `${callData(manifestBaseName(toolInput.file_path))}, a configuration file the hook could not read at that path with this edit applied`, CONFIG_REMEDY);
     else configFileChange(config, before, after);
     return { what: "edit", changes: [] };
   }
@@ -11386,6 +11709,8 @@ function judgeCall(input, env, now) {
   const cwd = resolve(typeof input?.cwd === "string" && input.cwd !== "" ? input.cwd : process.cwd());
   callCwd = cwd;
   REQ_FILE_CACHE.clear();
+  LINK_STATE.clear();
+  folderNotOpened = null;
   const file = typeof input?.tool_input?.file_path === "string" ? input.tool_input.file_path : null;
   callFolder = file && input.tool_name !== "Bash" && input.tool_name !== "PowerShell" ? dirname(windowsPath(file, cwd) ?? resolve(cwd, file)) : cwd;
   callManagers = (input?.tool_name === "Bash" || input?.tool_name === "PowerShell") && typeof input?.tool_input?.command === "string" ? commandManagers(input.tool_input.command, input.tool_name === "PowerShell" ? "powershell" : "bash") : null;
@@ -11689,6 +12014,9 @@ function postToolUse(input) {
  */
 export function respond(input, env = process.env, now = Date.now(), readBudgetMs = READ_BUDGET_MS) {
   fault("respond");
+  // Round 43: what the link walk saw is kept for one call only (a file may change between calls in one process).
+  LINK_STATE.clear();
+  folderNotOpened = null;
   if (!input || typeof input !== "object") return "";
   const mode = guardMode(env.FOURDA_GUARD);
   if (mode === "off") return "";
