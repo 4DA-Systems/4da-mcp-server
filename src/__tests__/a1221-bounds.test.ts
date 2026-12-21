@@ -167,21 +167,11 @@ describe("review 8: bounds on the rest", () => {
     expect(got?.unread).toBeDefined();
   });
 
-  it("pnpm-workspace.yaml: a 2,600-level staircase is read without overflowing the stack (the nesting bound stops the descent)", () => {
-    // The budget above is an absolute time: with the nesting bound removed, 1,200 levels took 2.9 s on the machine this
-    // was written on and under the 1 s budget on a CI runner, where that mutant survived every test (full mutation run,
-    // 2026-12-21). What does not depend on the machine: without the bound the reader descends once per level, and at
-    // 2,600 levels that is a RangeError (maximum call stack size exceeded) where the bounded reader answers "not read".
-    const stair = `registries:\n${Array.from({ length: 2600 }, (_, i) => `${" ".repeat(i + 1)}k${i}:`).join("\n")}\n`;
-    let got: ReturnType<typeof pnpmWorkspaceRegistries> | undefined;
-    expect(() => (got = pnpmWorkspaceRegistries(stair))).not.toThrow();
-    expect(got?.unread).toBeDefined();
-  });
-
   it("pnpm-workspace.yaml: a registry's field nested past the bound makes the file unread; nested inside it, the file is read (the nesting bound, by what it answers)", () => {
-    // The staircase test above passes without the bound wherever the stack is deep enough: on the CI runner (Linux) the
-    // reader walked 2,600 levels without overflowing, and the mutant that removes the bound survived every test again
-    // (mutation run 50762859615, 2026-12-21). What the bound ANSWERS does not depend on the machine: a URL-keyed registry
+    // The time budget above is an absolute time (the mutant that removes the bound survived it on a fast CI runner), and
+    // a test that a 2,600-level staircase does not overflow the stack held without the bound wherever the stack is deep
+    // enough (on Linux the reader walked all 2,600 levels in 12 s: the mutant survived again, mutation run 50762859615,
+    // 2026-12-21; that test is gone). What the bound ANSWERS does not depend on the machine: a URL-keyed registry
     // may carry fields of its own, read as a map; nested deeper than the bound that map is not read, and the reader
     // fails closed; without the bound it is read as any other field, and the file counts as read.
     const stair = (levels: number) => Array.from({ length: levels }, (_, i) => `${" ".repeat(4 + i)}k${i}:`).join("\n");
