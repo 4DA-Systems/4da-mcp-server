@@ -26,7 +26,6 @@
  * unverified answer and says so in `fixPathChecked`.
  */
 
-import * as fs from "node:fs";
 import { isOfflineMode } from "../env-flags.js";
 import * as path from "node:path";
 import type { LiveIntelligence } from "../live/index.js";
@@ -90,6 +89,7 @@ import { carryOverrideCommands, recordOverrideCommands } from "./upgrade-plan-ov
 import { readTargetPeers } from "./upgrade-plan-peers.js";
 import { withLockstepFamilies } from "./upgrade-planner-lockstep.js";
 import { withMemberMismatches } from "./upgrade-planner-members.js";
+import { projectExists, projectReadFileSync } from "../project-fs.js";
 
 /** One dependency the project declares that moves a blocking parent. */
 export interface ParentLever {
@@ -739,7 +739,7 @@ function declaredFixes(
 
 function readGoMod(dir: string): string | null {
   try {
-    return fs.readFileSync(path.join(dir, "go.mod"), "utf-8");
+    return projectReadFileSync(path.join(dir, "go.mod"), "utf-8");
   } catch {
     return null;
   }
@@ -856,7 +856,7 @@ async function withTransitiveCopies(input: FixPathInput, sources: FixPathSources
 function yarnClassicEntriesAt(lockfile: string, name: string, version: string): string[][] {
   let content: string;
   try {
-    content = fs.readFileSync(lockfile, "utf-8");
+    content = projectReadFileSync(lockfile, "utf-8");
   } catch {
     return [];
   }
@@ -1508,7 +1508,7 @@ const REFRESH_LABEL = " (a lockfile refresh: the declared range already admits i
 /** The manifest section of `dir`/package.json that declares `name`, or null. */
 function declaredSection(dir: string, name: string): "dependencies" | "devDependencies" | "optionalDependencies" | null {
   try {
-    const pkg = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf-8")) as Record<string, Record<string, unknown> | undefined>;
+    const pkg = JSON.parse(projectReadFileSync(path.join(dir, "package.json"), "utf-8")) as Record<string, Record<string, unknown> | undefined>;
     for (const s of ["dependencies", "devDependencies", "optionalDependencies"] as const) if (typeof pkg[s]?.[name] === "string") return s;
   } catch {
     return null;
@@ -2502,7 +2502,7 @@ function parentsReader(ctx: MoveContext, lockfile: string): ((name: string, vers
  */
 function holdersKeepOld(lockfile: string): boolean {
   const format = lockfileParentIndex(lockfile)?.format;
-  return format === "yarn" || format === "yarn-berry" || (format === "pnpm" && fs.existsSync(path.join(path.dirname(lockfile), "pnpm-workspace.yaml")));
+  return format === "yarn" || format === "yarn-berry" || (format === "pnpm" && projectExists(path.join(path.dirname(lockfile), "pnpm-workspace.yaml")));
 }
 
 /** A requirement that admits only `version` itself ("2.0.0-rc.1", "=1.2.3"): no upgrade of the copy satisfies it. */

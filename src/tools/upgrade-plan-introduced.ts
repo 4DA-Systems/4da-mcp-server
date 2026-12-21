@@ -23,7 +23,6 @@
  * (withIntroducedDependents).
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 import { readBunLock } from "../live/bun-lockfile.js";
 import { FixPathSources, HELD_UNCLEAN_REASON, releaseBundles, type PackageReleaseFacts, type ReleaseBundles } from "../live/fix-paths.js";
@@ -39,6 +38,7 @@ import { compareVersions } from "../live/version-compare.js";
 import { releaseCandidates } from "./upgrade-planner-installs.js";
 import { dropOverrideCommands, overrideCommandsOf } from "./upgrade-plan-overrides.js";
 import { leaveOut, stepKey } from "./upgrade-plan-left-out.js";
+import { projectExists, projectReadFileSync } from "../project-fs.js";
 
 type Intel = Pick<LiveIntelligence, "getFixPathSources" | "lockfileFor" | "getProjectRoot">;
 
@@ -168,7 +168,7 @@ export function nearestLockfile(liveIntel: Pick<LiveIntelligence, "lockfileFor">
 /** A bun.lockb (Bun's binary lockfile, which the scan does not read) at or above `rel`, up to the root. */
 function bunBinaryLockfile(root: string, rel: string): string | null {
   for (let dir = path.resolve(root, rel); ; dir = path.dirname(dir)) {
-    if (fs.existsSync(path.join(dir, "bun.lockb"))) return path.join(dir, "bun.lockb");
+    if (projectExists(path.join(dir, "bun.lockb"))) return path.join(dir, "bun.lockb");
     if (path.relative(root, dir) === "" || path.dirname(dir) === dir) return null;
   }
 }
@@ -326,7 +326,7 @@ function installedVersions(lockfile: string): Map<string, Set<string>> | Unsuppo
   if (base === "bun.lockb") return { unsupported: "Bun's binary lockfile" };
   let text: string;
   try {
-    text = fs.readFileSync(lockfile, "utf-8");
+    text = projectReadFileSync(lockfile, "utf-8");
   } catch {
     return null;
   }
@@ -393,7 +393,7 @@ function rangesFor(lockfile: string, pkg: string): string[] | null {
   const base = path.basename(lockfile);
   let text: string;
   try {
-    text = fs.readFileSync(lockfile, "utf-8");
+    text = projectReadFileSync(lockfile, "utf-8");
   } catch {
     return null;
   }
@@ -461,7 +461,7 @@ async function parentRanges(lookups: WalkLookups, lockfile: string, pkg: string,
 /** The range the manifest in `dir` declares for `pkg` (dependencies, devDependencies, optionalDependencies); null when it declares none. */
 function declaredRange(dir: string, pkg: string): string | null {
   try {
-    const manifest = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf-8")) as Record<string, Record<string, unknown> | undefined>;
+    const manifest = JSON.parse(projectReadFileSync(path.join(dir, "package.json"), "utf-8")) as Record<string, Record<string, unknown> | undefined>;
     for (const section of ["dependencies", "devDependencies", "optionalDependencies"]) {
       const r = manifest[section]?.[pkg];
       if (typeof r === "string") return r;

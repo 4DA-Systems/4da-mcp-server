@@ -19,7 +19,6 @@
  * plan's summary does not count it as fixed.
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 import { HELD_UNCLEAN_REASON, manualRefreshSteps, pnpmCopyOverride, pnpmKeptBy, pnpmOverrideNote, type FixPathSources, type PackageReleaseFacts } from "../live/fix-paths.js";
 import { byDeadline } from "../live/held-dependencies.js";
@@ -35,6 +34,7 @@ import { npmPick } from "./dependency-check-resolution.js";
 import { overrideHint, type FixPathInput, type FixPathStep } from "./upgrade-planner-fixpaths.js";
 import { relativeDir } from "./vulnerability-scan-format.js";
 import { nearestLockfile } from "./upgrade-plan-introduced.js";
+import { projectExists } from "../project-fs.js";
 
 type Intel = Pick<LiveIntelligence, "getFixPathSources" | "lockfileFor" | "getProjectRoot">;
 
@@ -313,7 +313,7 @@ async function sharedCopy(step: FixPathStep, dir: string, sources: FixPathSource
  */
 function keepsLocked(format: LockfileFormat, lockfile: string): boolean {
   const manager = jsManagerOf(format);
-  return manager !== null && keepsOtherRanges(manager, format === "pnpm" && fs.existsSync(path.join(path.dirname(lockfile), "pnpm-workspace.yaml")));
+  return manager !== null && keepsOtherRanges(manager, format === "pnpm" && projectExists(path.join(path.dirname(lockfile), "pnpm-workspace.yaml")));
 }
 
 /**

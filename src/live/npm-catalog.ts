@@ -17,9 +17,9 @@
  * anything else in those blocks makes the file unreadable rather than guessed at.
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 import { readTextFile } from "./text-file.js";
+import { projectStatSync } from "../project-fs.js";
 
 /** What a directory's `catalog:` dependencies resolve to. */
 export interface NpmCatalogs {
@@ -61,7 +61,7 @@ export function npmCatalogsFor(dir: string): NpmCatalogs {
 
 function isFile(file: string): boolean {
   try {
-    return fs.statSync(file).isFile();
+    return projectStatSync(file).isFile();
   } catch {
     return false;
   }

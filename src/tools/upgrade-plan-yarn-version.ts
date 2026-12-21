@@ -18,8 +18,8 @@
  * - A higher format was written by a later Yarn than 2.4: nothing is said.
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
+import { projectExists, projectReadFileSync, projectReadHead, projectStatSync } from "../project-fs.js";
 
 /** What a project says of its Yarn: the version (null when it names none) and its lockfile's format. */
 export interface ProjectYarn {
@@ -47,8 +47,8 @@ const MAX_BUNDLE_BYTES = 32 * 1024 * 1024;
 
 function read(file: string, max = 4 * 1024 * 1024): string | null {
   try {
-    if (!fs.existsSync(file) || fs.statSync(file).size > max) return null;
-    return fs.readFileSync(file, "utf8");
+    if (!projectExists(file) || projectStatSync(file).size > max) return null;
+    return projectReadFileSync(file, "utf8");
   } catch {
     return null;
   }
@@ -60,16 +60,10 @@ function berryDir(dir: string, root: string): { at: string; format: number | nul
   let at = path.resolve(dir);
   for (let i = 0; i < 32; i++) {
     const lock = path.join(at, "yarn.lock");
-    if (fs.existsSync(lock)) {
+    if (projectExists(lock)) {
       let head = "";
       try {
-        const fd = fs.openSync(lock, "r");
-        try {
-          const buf = Buffer.alloc(2048);
-          head = buf.toString("utf8", 0, fs.readSync(fd, buf, 0, buf.length, 0));
-        } finally {
-          fs.closeSync(fd);
-        }
+        head = projectReadHead(lock, 2048).toString("utf8");
       } catch {
         return null;
       }

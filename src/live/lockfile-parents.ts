@@ -18,13 +18,13 @@
  */
 
 import { createHash } from "node:crypto";
-import * as fs from "node:fs";
 import * as path from "node:path";
 import { callMemo } from "../call-budget.js";
 import { stripTrailingCommas } from "./bun-lockfile.js";
 import { exactVersion, MAX_LOCKFILE_LINE, parsePnpmKey, pnpmEntryIdentities, pnpmKeyRef, textLines, yarnBlockVersion, yarnPackageName } from "./js-lockfile-readers.js";
 import { expandWorkspaces, MAX_MEMBER_MANIFESTS, readManifestDeclarations, type ManifestDeclarations } from "./js-manifests.js";
 import { packageNameFromNodeModulesPath, parseCargoLockPackages, resolveInstallPath } from "./lockfile-parsers.js";
+import { projectReadFileSync, projectStatSync } from "../project-fs.js";
 
 export type LockfileFormat = "package-lock" | "pnpm" | "yarn" | "yarn-berry" | "bun" | "cargo";
 
@@ -79,7 +79,7 @@ interface ManifestStamp {
 
 function manifestHash(file: string): string | null {
   try {
-    return createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+    return createHash("sha256").update(projectReadFileSync(file)).digest("hex");
   } catch {
     return null;
   }
@@ -119,7 +119,7 @@ export function lockfileFormatOf(file: string): LockfileFormat | null {
   if (hit?.index) return hit.index.format;
   return callMemo(`lockfile-format:${sig}:${file}`, () => {
     try {
-      return lockfileFormat(file, fs.readFileSync(file, "utf-8"));
+      return lockfileFormat(file, projectReadFileSync(file, "utf-8"));
     } catch {
       return null;
     }
@@ -178,7 +178,7 @@ function signature(file: string): string | null {
 
 function statSignature(file: string): string | null {
   try {
-    const st = fs.statSync(file);
+    const st = projectStatSync(file);
     return `${st.mtimeMs}:${st.ctimeMs}:${st.size}`;
   } catch {
     return null;
@@ -189,7 +189,7 @@ function statSignature(file: string): string | null {
 function startBuild(file: string): { format: LockfileFormat; build: IndexBuild } | null {
   let content: string;
   try {
-    content = fs.readFileSync(file, "utf-8");
+    content = projectReadFileSync(file, "utf-8");
   } catch {
     return null;
   }

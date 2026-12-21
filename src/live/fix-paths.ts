@@ -37,7 +37,6 @@ import { escapeModulePath } from "./go-registry.js";
 import { goBasePath, goPathMajor, goVersionMajor } from "./upgrade-go.js";
 import { advisoryRanges, advisoryAffects, cleanReleases, installableFix, isGoPseudoVersion, isListedVersion, remainsText, isPrereleaseVersion, smallestCleanVersion, type AdvisoryRanges, type CleanTarget } from "./osv-ranges.js";
 import { computeSemverDistance } from "./semver-utils.js";
-import * as fs from "node:fs";
 import * as path from "node:path";
 import { yieldIfDue } from "./yield-point.js";
 import { lockfileFormatOf, lockfileParentIndex, prepareLockfileParents, type LockfileFormat, type ParentEdge } from "./lockfile-parents.js";
@@ -61,6 +60,7 @@ import { confirmTargets } from "./batch-confirm.js";
 import { isOsvAdvisoryId, osvAdvisoryId, quoteThirdParty, registryQuote } from "../untrusted-text.js";
 import type { OsvEcosystem, OsvVulnerability } from "./types.js";
 import { osvCacheKey } from "./osv-scanner.js";
+import { projectExists, projectReadFileSync } from "../project-fs.js";
 
 const TIMEOUT_MS = 15_000;
 const ADVISORY_TTL = 6 * 3600;
@@ -1706,17 +1706,17 @@ const MAX_LOCKFILE_ASCENT = 6;
 function npmManager(dir: string): NpmManager | null {
   let here = path.resolve(dir);
   for (let i = 0; i <= MAX_LOCKFILE_ASCENT; i++) {
-    if (fs.existsSync(path.join(here, "yarn.lock"))) {
+    if (projectExists(path.join(here, "yarn.lock"))) {
       let berry = false;
       try {
-        berry = fs.readFileSync(path.join(here, "yarn.lock"), "utf-8").split("\n").slice(0, 12).some((l) => l.startsWith("__metadata:"));
+        berry = projectReadFileSync(path.join(here, "yarn.lock"), "utf-8").split("\n").slice(0, 12).some((l) => l.startsWith("__metadata:"));
       } catch {
         berry = false;
       }
       return berry ? "yarn-berry" : "yarn1";
     }
-    if (fs.existsSync(path.join(here, "pnpm-lock.yaml"))) return "pnpm";
-    if (fs.existsSync(path.join(here, "package-lock.json"))) return "npm";
+    if (projectExists(path.join(here, "pnpm-lock.yaml"))) return "pnpm";
+    if (projectExists(path.join(here, "package-lock.json"))) return "npm";
     const up = path.dirname(here);
     if (up === here) break;
     here = up;
@@ -1726,7 +1726,7 @@ function npmManager(dir: string): NpmManager | null {
 
 function readText(file: string): string | null {
   try {
-    return fs.readFileSync(file, "utf-8");
+    return projectReadFileSync(file, "utf-8");
   } catch {
     return null;
   }
@@ -1926,7 +1926,7 @@ function cargoWorkspaceFix(rootDir: string, rootManifest: string, crate: string,
   for (const file of cargoWorkspaceManifests(rootDir, rootManifest)) {
     let text: string;
     try {
-      text = fs.readFileSync(file, "utf-8");
+      text = projectReadFileSync(file, "utf-8");
     } catch {
       return null;
     }
@@ -2098,7 +2098,7 @@ export function directFix(projectDir: string, ecosystem: string, name: string, i
       const manager = npmManager(projectDir);
       if (!manager) return null;
       // A yarn workspace member: yarnMemberFix (yarn's up / upgrade do not act on one member alone).
-      if ((manager === "yarn1" || manager === "yarn-berry") && !fs.existsSync(path.join(projectDir, "yarn.lock"))) return yarnMemberFix(projectDir, manager, name, installed, target);
+      if ((manager === "yarn1" || manager === "yarn-berry") && !projectExists(path.join(projectDir, "yarn.lock"))) return yarnMemberFix(projectDir, manager, name, installed, target);
       const json = read("package.json");
       const declared = json === null ? null : npmDeclared(json, name);
       if (declared === null || npmRangeAdmits(declared, installed) !== true) return null;
@@ -2245,7 +2245,7 @@ export function manualRefreshSteps(format: "yarn" | "bun", name: string): string
 
 /** Whether a pnpm lockfile sits at a workspace root (`pnpm-workspace.yaml` beside it). */
 function isPnpmWorkspaceRoot(lockfile: string): boolean {
-  return fs.existsSync(path.join(path.dirname(lockfile), "pnpm-workspace.yaml"));
+  return projectExists(path.join(path.dirname(lockfile), "pnpm-workspace.yaml"));
 }
 
 /** The refresh command for the project whose lockfile is `lockfile`; null when no command is named for it. */
@@ -2284,7 +2284,7 @@ export function pnpmKeptBy(lockfile: string, name: string, installed: string): s
   // recursive refresh (vue core's json5 -> minimist, upgrade-planner-shared-copy.ts keepsLocked).
   let head = "";
   try {
-    head = fs.readFileSync(lockfile, "utf-8").slice(0, 200);
+    head = projectReadFileSync(lockfile, "utf-8").slice(0, 200);
   } catch {
     return [];
   }
@@ -2303,7 +2303,7 @@ export function pnpmKeptBy(lockfile: string, name: string, installed: string): s
 function pnpmImporterDeclares(lockfile: string, name: string): boolean {
   let content: string;
   try {
-    content = fs.readFileSync(lockfile, "utf-8");
+    content = projectReadFileSync(lockfile, "utf-8");
   } catch {
     return false;
   }
@@ -2334,8 +2334,8 @@ export function pnpmCopyOverride(lockfile: string, name: string, installed: stri
   if (!isShellSafeName(name, "npm") || !isShellSafeVersion(installed) || !isShellSafeVersion(target)) return null;
   const dir = path.dirname(lockfile);
   try {
-    if (/^overrides:/m.test(fs.readFileSync(path.join(dir, "pnpm-workspace.yaml"), "utf-8"))) return null;
-    const pkg = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf-8")) as { pnpm?: { overrides?: Record<string, unknown> } };
+    if (/^overrides:/m.test(projectReadFileSync(path.join(dir, "pnpm-workspace.yaml"), "utf-8"))) return null;
+    const pkg = JSON.parse(projectReadFileSync(path.join(dir, "package.json"), "utf-8")) as { pnpm?: { overrides?: Record<string, unknown> } };
     if (pkg.pnpm !== undefined && (typeof pkg.pnpm !== "object" || pkg.pnpm === null)) return null;
     if (pkg.pnpm?.overrides !== undefined && (typeof pkg.pnpm.overrides !== "object" || pkg.pnpm.overrides === null || `${name}@${installed}` in pkg.pnpm.overrides)) return null;
   } catch {
@@ -2453,7 +2453,7 @@ export async function refreshVerdict(
   if (isCargo && refreshFixes) {
     let content: string;
     try {
-      content = fs.readFileSync(lockfile, "utf-8");
+      content = projectReadFileSync(lockfile, "utf-8");
     } catch {
       return null;
     }

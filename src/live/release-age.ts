@@ -28,13 +28,13 @@
  * Yarn 4.15 and later: one day) when the project sets nothing; pnpm's `.npmrc` setting.
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 import { ensureRegistryClock } from "./clock-check.js";
 import { CLOCK_TOLERANCE_MS, clockOffByDays, clockRemedyWords, clockSkewWords, clockSpanWords, daysOff, hostClockSkew, type HostClockSkew } from "./host-clock.js";
 import { nameMatchesAny, pnpmYamlList } from "./js-manifests.js";
 import { compareVersions } from "./version-compare.js";
 import { isPreRelease } from "./semver-utils.js";
+import { projectReadFileSync, projectStatSync } from "../project-fs.js";
 
 /** The package managers whose gate this module reads. */
 export type GateTool = "pnpm" | "npm" | "yarn" | "uv" | "bun";
@@ -326,9 +326,9 @@ function upTo(root: string, dir: string): string[] {
 
 function readSmall(file: string): string | null {
   try {
-    const stat = fs.statSync(file);
+    const stat = projectStatSync(file);
     if (!stat.isFile() || stat.size > 1_000_000) return null;
-    return fs.readFileSync(file, "utf8");
+    return projectReadFileSync(file, "utf8");
   } catch {
     return null;
   }

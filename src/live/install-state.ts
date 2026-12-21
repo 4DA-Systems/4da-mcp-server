@@ -11,11 +11,11 @@
  * installed copy is the one that runs.
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileSignature, type FileSignature } from "./file-signature.js";
 import { npmRangeAdmits } from "./range-satisfies.js";
 import type { InstallDriftRecord, InstallFixCommand, ResolvedDependency } from "./types.js";
+import { projectExists, projectReadFileSync, projectStatSync } from "../project-fs.js";
 
 /** Parent directories the lookup may climb for hoisted workspaces. */
 const MAX_PARENT_LEVELS = 6;
@@ -47,7 +47,7 @@ export function installFixFor(lockfilePath: string): InstallFixCommand | null {
 
 function isDirectory(p: string): boolean {
   try {
-    return fs.statSync(p).isDirectory();
+    return projectStatSync(p).isDirectory();
   } catch {
     return false;
   }
@@ -63,7 +63,7 @@ function lookupChain(dir: string): string[] {
   let current = path.resolve(dir);
   for (let level = 0; level <= MAX_PARENT_LEVELS; level++) {
     chain.push(current);
-    if (fs.existsSync(path.join(current, ".git"))) break;
+    if (projectExists(path.join(current, ".git"))) break;
     const parent = path.dirname(current);
     if (parent === current) break;
     current = parent;
@@ -79,14 +79,14 @@ function lookupChain(dir: string): string[] {
 export function findInstalledManifest(dir: string, name: string, chain: string[] = lookupChain(dir)): string | null {
   for (const d of chain) {
     const candidate = path.join(d, "node_modules", ...name.split("/"), "package.json");
-    if (fs.existsSync(candidate)) return candidate;
+    if (projectExists(candidate)) return candidate;
   }
   return null;
 }
 
 function readManifestVersion(manifest: string): string | null {
   try {
-    const parsed = JSON.parse(fs.readFileSync(manifest, "utf-8")) as { version?: unknown };
+    const parsed = JSON.parse(projectReadFileSync(manifest, "utf-8")) as { version?: unknown };
     const version = typeof parsed.version === "string" ? parsed.version.trim() : "";
     return version || null;
   } catch {
@@ -108,7 +108,7 @@ export function readInstalledVersion(dir: string, name: string): string | null {
 function manifestDirect(dir: string, specs?: Map<string, string>): Map<string, string> {
   const out = new Map<string, string>();
   try {
-    const pj = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf-8")) as Record<string, unknown>;
+    const pj = JSON.parse(projectReadFileSync(path.join(dir, "package.json"), "utf-8")) as Record<string, unknown>;
     for (const section of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]) {
       const deps = pj[section];
       if (!deps || typeof deps !== "object") continue;

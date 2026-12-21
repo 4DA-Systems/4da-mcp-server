@@ -21,11 +21,11 @@
  * override.
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 import { callMemo } from "../call-budget.js";
 import { readTextFile } from "./text-file.js";
 import type { LockfileFormat } from "./lockfile-parents.js";
+import { projectExists } from "../project-fs.js";
 
 export interface ProjectOverride {
   /** The forced spec, as written ("^6.16.0", "6.16.1"). */
@@ -111,7 +111,7 @@ function readProjectOverride(dir: string, name: string, format: LockfileFormat):
   if (format === "pnpm") {
     try {
       const file = path.join(dir, "pnpm-workspace.yaml");
-      if (fs.existsSync(file)) {
+      if (projectExists(file)) {
         const spec = workspaceYamlOverride(readTextFile(file), name);
         if (spec) return { spec, where: `"overrides" in pnpm-workspace.yaml` };
       }

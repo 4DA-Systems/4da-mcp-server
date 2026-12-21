@@ -16,11 +16,11 @@
  * in such a lockfile carries `--workspaces=false`, and its `changes` name that lockfile.
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 import { overrideCommandsOf } from "./upgrade-plan-overrides.js";
 import { npmLockfileOf } from "./upgrade-planner-members.js";
 import { relativeDir } from "./vulnerability-scan-format.js";
+import { projectReadFileSync } from "../project-fs.js";
 
 /** The flag that keeps npm on the lockfile of the directory it runs in. */
 export const OWN_LOCKFILE_FLAG = "--workspaces=false";
@@ -40,7 +40,7 @@ interface Row {
 
 function readJson(file: string): Record<string, unknown> | null {
   try {
-    return JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, unknown>;
+    return JSON.parse(projectReadFileSync(file, "utf8")) as Record<string, unknown>;
   } catch {
     return null;
   }

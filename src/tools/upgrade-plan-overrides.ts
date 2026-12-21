@@ -12,13 +12,13 @@
  * the lockfile holds (Yarn Berry and Bun cannot scope one).
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 import { yarnBlockVersion, yarnHeaderSpecs } from "../live/js-lockfile-readers.js";
 import { lockfileParentIndex, type LockfileFormat } from "../live/lockfile-parents.js";
 import { npmRangeAdmits } from "../live/range-satisfies.js";
 import { isShellSafeName, isShellSafeVersion } from "../live/shell-safe.js";
 import { rootOverrideOfDeclared } from "../live/js-command-effects.js";
+import { projectExists, projectReadFileSync } from "../project-fs.js";
 
 export interface OverrideCommand {
   dir: string;
@@ -36,7 +36,7 @@ export function overrideCommandsOf(row: object): OverrideCommand[] {
 function entryAt(dir: string, keys: string[]): "absent" | "object" | "value" | "unreadable" {
   let node: unknown;
   try {
-    node = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf-8"));
+    node = JSON.parse(projectReadFileSync(path.join(dir, "package.json"), "utf-8"));
   } catch {
     return "unreadable";
   }
@@ -52,7 +52,7 @@ function entryAt(dir: string, keys: string[]): "absent" | "object" | "value" | "
 /** Whether `dir`/package.json declares `name` itself with a spec other than exactly `target`. */
 function declaresOtherwise(dir: string, name: string, target: string): boolean {
   try {
-    const pkg = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf-8")) as Record<string, Record<string, unknown> | undefined>;
+    const pkg = JSON.parse(projectReadFileSync(path.join(dir, "package.json"), "utf-8")) as Record<string, Record<string, unknown> | undefined>;
     return ["dependencies", "devDependencies", "optionalDependencies"].some((s) => {
       const section = pkg?.[s];
       const spec = section && Object.hasOwn(section, name) ? section[name] : undefined;
@@ -93,7 +93,7 @@ function commandsFor(format: LockfileFormat, root: string, dir: string, name: st
     for (let i = 1; i < keys.length; i++) if (!["absent", "object"].includes(entryAt(abs, keys.slice(0, i)))) return null;
   }
   // pnpm 10 reads overrides from pnpm-workspace.yaml first: there the snippet is a hand edit.
-  if (format === "pnpm" && fs.existsSync(path.join(abs, "pnpm-workspace.yaml")) && /^overrides:/m.test(fs.readFileSync(path.join(abs, "pnpm-workspace.yaml"), "utf-8"))) return null;
+  if (format === "pnpm" && projectExists(path.join(abs, "pnpm-workspace.yaml")) && /^overrides:/m.test(projectReadFileSync(path.join(abs, "pnpm-workspace.yaml"), "utf-8"))) return null;
   // Yarn classic: the resolution and its install are one step. Written apart, a `yarn upgrade` of
   // another row that run_order placed between them failed with "Outdated lockfile. Please run `yarn
   // install`" (hyper v3.4.1 app/, blind set re-run 2026-12-04, lane p1 round 2).
@@ -134,7 +134,7 @@ const LOCKFILE_OF: Partial<Record<LockfileFormat, string>> = { "package-lock": "
 function heldVersions(lockfile: string, format: LockfileFormat, name: string): string[] {
   let content: string;
   try {
-    content = fs.readFileSync(lockfile, "utf-8");
+    content = projectReadFileSync(lockfile, "utf-8");
   } catch {
     return [];
   }
@@ -188,7 +188,7 @@ export function outsideDeclared(dir: string, format: LockfileFormat, name: strin
 /** The `name` of `dir`/package.json, else "." (how a lockfile index names a project without one). */
 function manifestName(dir: string): string {
   try {
-    const n = (JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf-8")) as { name?: unknown }).name;
+    const n = (JSON.parse(projectReadFileSync(path.join(dir, "package.json"), "utf-8")) as { name?: unknown }).name;
     return typeof n === "string" && n !== "" ? n : ".";
   } catch {
     return ".";

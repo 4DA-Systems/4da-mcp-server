@@ -9,11 +9,11 @@
  * roots; `devDependencies` are not.
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 import { pushAll } from "../array-utils.js";
 import { existsBelow, refusedLinkOnPath } from "../path-links.js";
 import { readManifestText } from "./text-file.js";
+import { projectReaddirSync, projectStatSync } from "../project-fs.js";
 
 export const DEPENDENCY_SECTIONS = ["dependencies", "optionalDependencies", "peerDependencies", "devDependencies"] as const;
 export type DependencySection = (typeof DEPENDENCY_SECTIONS)[number];
@@ -241,13 +241,12 @@ export function expandWorkspaces(cwd: string, patterns: string[]): WorkspaceMemb
       // Judged by its target's text first (audit 2026-12-22, S6's class): a link to a network path or a device is no member.
       const linkedDir = (name: string) => {
         try {
-          return !refusedLinkOnPath(path.join(cwd, rel, name), { below: cwd, systemFiles: true }) && fs.statSync(path.join(cwd, rel, name)).isDirectory();
+          return !refusedLinkOnPath(path.join(cwd, rel, name), { below: cwd, systemFiles: true }) && projectStatSync(path.join(cwd, rel, name)).isDirectory();
         } catch {
           return false;
         }
       };
-      return fs
-        .readdirSync(path.join(cwd, rel), { withFileTypes: true })
+      return projectReaddirSync(path.join(cwd, rel), { withFileTypes: true })
         .filter((d) => (d.isDirectory() || (d.isSymbolicLink() && linkedDir(d.name))) && !NEVER_MEMBERS.has(d.name))
         .map((d) => d.name);
     } catch {
@@ -256,7 +255,7 @@ export function expandWorkspaces(cwd: string, patterns: string[]): WorkspaceMemb
   };
   const isDir = (rel: string): boolean => {
     try {
-      return !refusedLinkOnPath(path.join(cwd, rel), { below: cwd, systemFiles: true }) && fs.statSync(path.join(cwd, rel)).isDirectory();
+      return !refusedLinkOnPath(path.join(cwd, rel), { below: cwd, systemFiles: true }) && projectStatSync(path.join(cwd, rel)).isDirectory();
     } catch {
       return false;
     }
