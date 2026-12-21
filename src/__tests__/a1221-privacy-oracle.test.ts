@@ -851,7 +851,7 @@ describe("the privacy oracle: random sequences of file-system states, the guard 
       if (broken.length >= Number(process.env.ORACLE_MAX_BROKEN ?? 5)) break;
     }
     for (const k of Object.keys(stats.ms)) stats.ms[k] = Math.round(stats.ms[k]);
-    if (process.env.ORACLE_STATS) fs.writeFileSync(process.env.ORACLE_STATS, `${JSON.stringify({ ...stats, broken: broken.length, totalMs: Math.round(performance.now() - began) }, null, 1)}\n${broken.join("\n\n")}\n`);
+    if (process.env.ORACLE_STATS) fs.writeFileSync(process.env.ORACLE_STATS, `${JSON.stringify({ ...stats, broken: broken.length, totalMs: Math.round(performance.now() - began), heapMB: Math.round(process.memoryUsage().heapUsed / 1e6) }, null, 1)}\n${broken.join("\n\n")}\n`);
     expect(broken, broken.join("\n\n")).toEqual([]);
     // The oracle reached the states it is for.
     if (ONLY_SEED === null && SEQUENCES >= 200) {
