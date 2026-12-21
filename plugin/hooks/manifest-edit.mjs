@@ -3391,15 +3391,22 @@ function includeRequirements(out, inc, base, depth, seen) {
   // Round 34 (B2): an included file is read as strictly as the file that names it.
   const badText = requirementsTextBad(text);
   if (badText) return refuse(`${callData(inc.file)}: ${badText}`);
-  for (const line of requirementsLogicalLines(text)) {
-    tick();
-    const nested = requirementsInclude(line);
-    if (nested) {
-      includeRequirements(out, nested, dirname(path), depth + 1, seen);
-      continue;
+  const outerDisk = diskFile;
+  diskFile = inc.file;
+  try {
+    for (const line of requirementsLogicalLines(text)) {
+      tick();
+      const nested = requirementsInclude(line);
+      if (nested) {
+        includeRequirements(out, nested, dirname(path), depth + 1, seen);
+        diskFile = inc.file;
+        continue;
+      }
+      const r = requirementLine(line);
+      if (r) put(out, r.name, `${inc.kind}:${inc.file}`, r.spec);
     }
-    const r = requirementLine(line);
-    if (r) put(out, r.name, `${inc.kind}:${inc.file}`, r.spec);
+  } finally {
+    diskFile = outerDisk;
   }
   return null;
 }
@@ -3454,14 +3461,18 @@ function requirementFileInstallsOf(file, base) {
   const badText = requirementsTextBad(text);
   if (badText) return { installs: [], bad: `${callData(file)}: ${badText}` };
   const options = [...requirementOptions(text, dirname(path))];
-  if (options.length > 0) return { installs: [], bad: `${callData(options[0])} in ${callData(file)}, an option line that changes where or which releases pip resolves` };
+  // Round 44 (S10): the option's name only: its value is the file's text (an index URL can carry a token).
+  if (options.length > 0) return { installs: [], bad: `${callData(options[0].split(/[\s=]/)[0])} (its value not repeated) in ${callData(file)}, an option line that changes where or which releases pip resolves` };
   const saved = manifestFolder;
   manifestFolder = dirname(path);
+  const outerDisk = diskFile;
+  diskFile = file;
   try {
     const map = declaredVersions("requirements.txt", text, () => null, -1, true);
     return { installs: [...map].flatMap(([key, specs]) => specs.map((spec) => ({ ecosystem: "PyPI", name: keyName(key), spec }))), bad: null };
   } finally {
     manifestFolder = saved;
+    diskFile = outerDisk;
   }
 }
 /** S2: the files a pip or uv pip command names with -r / -c / --overrides (and `uv pip sync`'s operands). */
@@ -3523,6 +3534,11 @@ function requirementsTextBad(text) {
   if (/\r(?!\n)|[\v\f\x1c\x1d\x1e\x85\u2028\u2029]/.test(t)) return "a requirements file with a line end other than LF or CRLF (pip and uv end a line there, this hook does not)";
   return null;
 }
+/**
+ * Round 44 (S10): the requirements file whose lines are being judged when they are read from disk (an included file, a
+ * file a command names), or null for the call's own text. A denial never repeats a line read from disk.
+ */
+let diskFile = null;
 function requirementLine(line) {
   const text = line.replace(/(^|\s)#.*$/, "").trim();
   if (text.length > MAX_LINE_CHARS) return refuse(`a requirements line over ${MAX_LINE_CHARS} characters`);
@@ -3537,7 +3553,14 @@ function requirementLine(line) {
   }
   // Round 24 (Y1 b): a line that is no requirement and none of the project's own source forms
   // (OWN_REQUIREMENT_FORM: a path, a local archive, git or file:) is held as not read.
-  const notRead = () => refuse(`${callData(text)}, a requirements line this hook does not read: write the registry version (name==1.2.3)`);
+  // Round 44 (S10): a line read from disk (an included file, a file a command names) is never repeated: its text is
+  // the file's, not the call's, and an include can name any file this account reads (`-r ../../.env`).
+  const notRead = () =>
+    refuse(
+      diskFile === null
+        ? `${callData(text)}, a requirements line this hook does not read: write the registry version (name==1.2.3)`
+        : `a line of ${callData(diskFile)} that this hook does not read (its text is not repeated: the line is read from disk, not written by this call): write the registry version (name==1.2.3)`,
+    );
   const m = /^([A-Za-z0-9][A-Za-z0-9._-]{0,99})(?![A-Za-z0-9._-])\s*(?:\[[^\]\n]{0,200}\])?\s*\(?\s*/.exec(text);
   if (!m || OWN_REQUIREMENT_FORM.test(text)) return OWN_REQUIREMENT_FORM.test(text) ? null : notRead();
   const rest = text.slice(m[0].length);
