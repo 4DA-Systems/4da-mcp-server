@@ -214,10 +214,21 @@ describe("S6: the readers of a project file never follow a file link to a networ
     expect(readRuleFile(path.join(dir, "package-lock.json"))).toEqual({ state: "absent" });
   });
 
-  it.runIf(process.platform !== "win32")("POSIX: a lockfile that is a link to /dev/zero is not read (it would read until memory ran out)", () => {
-    fs.rmSync(path.join(dir, "package-lock.json"));
-    fs.symlinkSync("/dev/zero", path.join(dir, "package-lock.json"));
-    expect(() => readTextFile(path.join(dir, "package-lock.json"))).toThrow(/is not a regular file/);
+  it.runIf(process.platform !== "win32").each([
+    ["/dev/zero", "/dev"],
+    ["/proc/self/environ", "/proc"],
+    ["/sys/kernel/mm/transparent_hugepage/enabled", "/sys"],
+  ])("POSIX: a lockfile that is a link to %s is not read (the POSIX probe: memory ran out, or the environment was quoted)", (target, tree) => {
+    const lock = path.join(dir, "package-lock.json");
+    fs.rmSync(lock);
+    fs.symlinkSync(target, lock);
+    const words = new RegExp(`is not read: the link .*package-lock\\.json leads to "${target}", a system file outside the project \\(in ${tree}: a device, a pipe or a process's own data\\), so it is not followed`);
+    expect(() => readTextFile(lock)).toThrow(words);
+    expect(() => readManifestText(lock)).toThrow(words);
+    expect(readRuleFile(lock)).toEqual({ state: "unreadable", reason: expect.stringMatching(/a system file outside the project/) });
+    // A folder link into the same tree is not followed by a reader either.
+    fs.symlinkSync(tree, path.join(dir, "sys-link"));
+    expect(() => readTextFile(path.join(dir, "sys-link", "x.json"))).toThrow(/a system file outside the project/);
   });
 });
 

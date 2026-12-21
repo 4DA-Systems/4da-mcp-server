@@ -94,7 +94,8 @@ export function isMergeConflictError(error: unknown): error is MergeConflictErro
 /**
  * The stat of a project file this server is about to read, judged before anything follows it (audit 2026-12-22):
  * - a link (the file, or a folder on the way to it) is followed only when its target, as its text says, is on this
- *   machine and names no device (path-links.ts): `package-lock.json -> \\host\share\x` made every reader connect to that host over SMB
+ *   machine and names no device (path-links.ts), and on POSIX not into /proc, /sys or /dev (`-> /proc/self/environ`
+ *   put the start of the server's environment in answers): `package-lock.json -> \\host\share\x` made every reader connect to that host over SMB
  *   and sign in with the user's credentials, from a cloned repository with no tool argument at all;
  * - it must be a regular file: a FIFO or a character device (`-> /dev/zero`) reports size 0 and passed the size cap,
  *   and readFileSync on it blocked the whole server or read until memory ran out (a folder is left to the read, which
@@ -105,12 +106,12 @@ export function isMergeConflictError(error: unknown): error is MergeConflictErro
 export function projectFileStat(file: string): fs.Stats {
   // Every folder on the way first (lately seen folders are not looked at again): a folder link to a network path is
   // followed by an lstat of anything below it.
-  const folder = refusedLinkOnPath(path.dirname(file));
+  const folder = refusedLinkOnPath(path.dirname(file), { systemFiles: true });
   if (folder) throw new Error(`${file} is not read: ${refusedLinkWords(folder)}`);
   const own = fs.lstatSync(file);
   let stat = own;
   if (own.isSymbolicLink()) {
-    const refused = refusedLinkOnPath(file, { below: path.dirname(file) });
+    const refused = refusedLinkOnPath(file, { below: path.dirname(file), systemFiles: true });
     if (refused) throw new Error(`${file} is not read: ${refusedLinkWords(refused)}`);
     stat = fs.statSync(file);
   }
@@ -163,11 +164,11 @@ export function readRuleFile(file: string, limit?: { bytes: number; words: strin
   try {
     // A link is followed only when its target, as its text says, is on this machine (audit 2026-12-22): one to a network
     // path or a device is a file that is there and is not read, so the names it could make private are private.
-    const folder = refusedLinkOnPath(path.dirname(file));
+    const folder = refusedLinkOnPath(path.dirname(file), { systemFiles: true });
     if (folder) return { state: "unreadable", reason: `is not read: ${refusedLinkWords(folder)}` };
     const own = fs.lstatSync(file);
     if (own.isSymbolicLink()) {
-      const refused = refusedLinkOnPath(file, { below: path.dirname(file) });
+      const refused = refusedLinkOnPath(file, { below: path.dirname(file), systemFiles: true });
       if (refused) return { state: "unreadable", reason: `is not read: ${refusedLinkWords(refused)}` };
     }
     const stat = own.isSymbolicLink() ? fs.statSync(file) : own;

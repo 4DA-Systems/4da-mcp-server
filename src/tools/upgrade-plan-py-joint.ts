@@ -406,7 +406,8 @@ export function compileInputs(root: string, dir: string, head: string): { exclud
  */
 export function outputFile(root: string, dir: string, head: string): string | null {
   const out = /(?:--output-file|-o) (\S+)$/.exec(head)?.[1];
-  if (!out) return null;
+  // The text as written is judged too: on Windows the resolved path below implies it, elsewhere it is what pip reads.
+  if (!out || leavesMachine(out)) return null;
   const file = path.resolve(root, dir, out);
   const rel = path.relative(path.resolve(root), file);
   return rel === "" || rel.startsWith("..") || path.isAbsolute(rel) || leavesMachine(file) ? null : file;

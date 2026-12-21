@@ -32,6 +32,19 @@ export const MAX_LINK_HOPS = 40;
 
 type ReachOptions = { platform?: NodeJS.Platform; env?: NodeJS.ProcessEnv };
 
+/**
+ * POSIX trees of the system's own files: a link into one is never a project file. Audit 2026-12-22 (POSIX probe, a
+ * Linux container): `package-lock.json -> /proc/self/environ` put the start of the server's environment in two answers
+ * (V8's JSON error quotes it), `-> /dev/zero` read until the process was killed at the 1 GB memory cap, and a FIFO in a
+ * lockfile's place left every call unanswered.
+ */
+export const POSIX_SYSTEM_FILE_TREES = ["/proc", "/sys", "/dev"];
+
+/** The system tree `p` (an absolute POSIX path) lies in, or null. */
+function systemTree(p: string): string | null {
+  return POSIX_SYSTEM_FILE_TREES.find((t) => p === t || p.startsWith(`${t}/`)) ?? null;
+}
+
 /** `p` is `base` or below it (lexically, case-insensitively on Windows and macOS). */
 function lexicallyWithin(base: string, p: string): boolean {
   const rel = path.relative(base, p);
@@ -69,7 +82,7 @@ function split(abs: string): { root: string; parts: string[] } {
  * a local one is followed to judge what lies past it. A component that is not there ends the walk
  * (nothing is followed through it). Opens nothing through a refused link.
  */
-export function refusedLinkOnPath(p: string, options: ReachOptions & { below?: string } = {}): RefusedLink | null {
+export function refusedLinkOnPath(p: string, options: ReachOptions & { below?: string; systemFiles?: boolean } = {}): RefusedLink | null {
   const abs = path.resolve(p);
   let current: string;
   let rest: string[];
@@ -113,6 +126,9 @@ export function refusedLinkOnPath(p: string, options: ReachOptions & { below?: s
     const reach = pathReach(target, options);
     if (reach.kind !== "local") return { link: next, target, reach };
     const resolved = path.resolve(path.dirname(next), target);
+    // `systemFiles` (a reader of a project file): on POSIX a link into /proc, /sys or /dev is not followed either.
+    const tree = options.systemFiles && process.platform !== "win32" ? systemTree(resolved) : null;
+    if (tree) return { link: next, target, reach: { kind: "device", name: tree } };
     const after = split(resolved);
     current = after.root;
     rest = [...after.parts, ...rest];
@@ -133,6 +149,8 @@ export function refusedLinkWords(refused: RefusedLink): string {
   const why =
     refused.reach.kind === "network"
       ? "a network path on another machine: following it would sign in to that machine with your Windows credentials"
-      : "a Windows device-namespace path (it can name a device, a pipe or another machine)";
+      : refused.reach.kind === "device" && refused.reach.name.startsWith("/")
+        ? `a system file outside the project (in ${refused.reach.name}: a device, a pipe or a process's own data)`
+        : "a Windows device-namespace path (it can name a device, a pipe or another machine)";
   return `the link ${refused.link} leads to "${refused.target}", ${why}, so it is not followed`;
 }
