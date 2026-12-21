@@ -315,6 +315,16 @@ export interface UpgradePlanResult {
 const OFFER_CHECK_BUDGET_MS = 10_000;
 /** Time run_order may spend reading the go.mod of the `go get` targets it combines. */
 const SEQUENCE_BUDGET_MS = 3_000;
+/**
+ * What each of the two passes that read a major step's tree (upgrade-plan-introduced.ts) may take: the
+ * rest of the call, less what run_order's second build and the rest still need (INTRODUCED_RESERVE_MS:
+ * 2 s, and a sequence budget). They had the sequence's 3 s. Measured 2026-12-21 (real registries): a
+ * warm call of 4 s, with 16 s of its 20 s left, still held uptime-kuma's axios step as NOT CHECKED for
+ * time, call after call; and webpack-dev-server 6.0.0's walk takes 16 to 24 s of lookups by itself.
+ * Finite: a deadline of Infinity fires at once (setTimeout).
+ */
+const INTRODUCED_BUDGET_MS = 15_000;
+const INTRODUCED_RESERVE_MS = 2_000 + SEQUENCE_BUDGET_MS;
 /** How the reason starts for a row whose target clears none of its advisories. */
 const NOT_A_FIX_START = `${NO_COMMAND_REASON_START}: it is NOT a fix, `;
 /** How the reason starts for a row whose target could not be checked against its advisories in this call. */
@@ -1070,10 +1080,11 @@ async function executeStandalonePlanner(
       .filter((d) => d.isDirect && d.ecosystem === "npm")
       .map((d) => `${d.name}\0${d.version}`),
   );
-  // Rows whose check did not finish in this call; the plan is partial when time ran out on them (C5).
-  const decided = decidePartial(JSON.stringify([root, includeDev, only ?? null, threshold, maxRecs]), limited, watch);
-  const rowsNotChecked = decided.notChecked;
-  const partial = decided.why !== null;
+  // Rows whose check did not finish in this call; the plan is partial when time ran out on them (C5). A first look
+  // for run_order's first build: the decision is made after the passes that read its major steps (below), whose
+  // rows can say NOT CHECKED for time (P1, 2026-12-21: they were not counted, and the summary did not say INCOMPLETE).
+  const planKey = JSON.stringify([root, includeDev, only ?? null, threshold, maxRecs]);
+  let decided = decidePartial(planKey, limited, watch, false);
   const yanked = await yankedPending;
   // A yanked crate's --precise goes through the same Cargo checks as the rows' (a1201 lane cargo), and its
   // steps are sequenced with the rows' (a1201 lane r3a): appended after them, they named versions earlier
@@ -1093,7 +1104,7 @@ async function executeStandalonePlanner(
       cargoDependsOn: cargoDependencyReader(root),
       extraSteps: yankedCargo.map((y) => ({ fix: `crates.io:${y.package}`, commands: y.commands!.map((c) => ({ dir: c.dir, run: c.command })) })),
       settleCargo: cargoRunOrderSettler(root, cargoBook),
-      ...(decided.why ? { incomplete: { rows: rowsNotChecked, why: partialWhyWords(decided.why) } } : {}),
+      ...(decided.why ? { incomplete: { rows: decided.notChecked, why: partialWhyWords(decided.why) } } : {}),
       budgetMs: withinCallBudget(SEQUENCE_BUDGET_MS, 500),
     });
   let sequence = await sequenceOnce();
@@ -1101,10 +1112,17 @@ async function executeStandalonePlanner(
   // being in run_order; when it is not, the row is judged again and run_order built again (lane p1, C3).
   // An unscoped resolution a major step of run_order in the same lockfile may meet (upgrade-plan-introduced.ts).
   const withdrawn = await withdrawUnrunMoves(limited, liveIntel, sequence.run_order, Date.now() + withinCallBudget(SEQUENCE_BUDGET_MS, 2000));
-  const introduced = await withIntroducedDependents(limited, sequence.run_order, liveIntel, Date.now() + withinCallBudget(SEQUENCE_BUDGET_MS, 2000));
+  const introducedDeadline = () => Date.now() + withinCallBudget(INTRODUCED_BUDGET_MS, INTRODUCED_RESERVE_MS);
+  const introduced = await withIntroducedDependents(limited, sequence.run_order, liveIntel, introducedDeadline());
   // A major step of run_order that brings in releases advisories affect is not a clean fix (upgrade-plan-introduced.ts).
-  const brings = await withIntroducedAdvisories(limited, sequence.run_order, liveIntel, Date.now() + withinCallBudget(SEQUENCE_BUDGET_MS, 2000));
-  if (withdrawn || introduced || brings) sequence = await sequenceOnce();
+  const brings = await withIntroducedAdvisories(limited, sequence.run_order, liveIntel, introducedDeadline());
+  const early = decided;
+  decided = decidePartial(planKey, limited, watch);
+  const rowsNotChecked = decided.notChecked;
+  const partial = decided.why !== null;
+  // Built again when a pass changed a row, or when the call ran short of time between the two looks (the
+  // stages above are each held to the call's budget): run_order then says it is not safe to run.
+  if (withdrawn || introduced || brings || decided.why !== early.why) sequence = await sequenceOnce();
   // A fix row partly by hand says so on the row, not only in run_order_note (upgrade-planner-hand-edits.ts).
   sayHandEdits(limited);
   // A direct upgrade after which other packages keep an affected copy of the package fixes only the project's own (upgrade-planner-shared-copy.ts).

@@ -202,7 +202,8 @@ describe("cinny-desktop: a major step that brings in affected releases below it"
     h.npmProject({ gh: "5.1.1" }, {}, { gh: { version: "5.1.1", dependencies: { hc: "^2.0.1" } }, hc: { version: "2.0.1" } });
     const { result, step } = await h.plan();
     expect(reasonsOf(step("gh"))).toMatch(/NOT CHECKED: what `npm install gh@6\.0\.0 --save-exact` brings in below gh 6\.0\.0 was not read in full/);
-    expect(reasonsOf(step("gh"))).toMatch(/a release could not be read\), so .* \(call upgrade_planner again: the lookups made so far are kept\)/);
+    // P1 (2026-12-21): a lookup that failed or was refused says to call again in a minute (the rate limits are per minute).
+    expect(reasonsOf(step("gh"))).toMatch(/a release could not be read: a registry or OSV\.dev lookup failed or was refused by this server's rate limit\), so .* \(call upgrade_planner again in a minute: the lookups made so far are kept\)/);
     expect(stepsFixing(result, "npm:gh")).toHaveLength(0);
   });
   it("says that calling again does not help when the step brings in more releases than the check reads", async () => {

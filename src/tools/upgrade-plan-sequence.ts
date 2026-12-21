@@ -630,7 +630,7 @@ function joinGroup(groups: string[][], [a, b]: [string, string]): void {
  * with every spec (`pnpm up "vitest@^4.1.12" "@vitest/coverage-v8@^4.1.11"`). Null when they differ
  * in anything but the spec (`npm install a@1 --save-exact` beside `npm install "b@^2"`).
  */
-function combineRuns(runs: string[]): string | null {
+export function combineRuns(runs: string[]): string | null {
   const parts = runs.map((r) => /^(.*?) ("?(?:@[^/\s"@]+\/)?[^@\s"]+@[^"\s]+"?)((?: --?\S+)*)$/.exec(r));
   if (parts.some((p) => !p)) return null;
   const [first] = parts as RegExpExecArray[];

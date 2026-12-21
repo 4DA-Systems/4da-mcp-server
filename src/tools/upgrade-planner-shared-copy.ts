@@ -34,6 +34,7 @@ import { compareVersions } from "../live/version-compare.js";
 import { npmPick } from "./dependency-check-resolution.js";
 import { overrideHint, type FixPathInput, type FixPathStep } from "./upgrade-planner-fixpaths.js";
 import { relativeDir } from "./vulnerability-scan-format.js";
+import { nearestLockfile } from "./upgrade-plan-introduced.js";
 
 type Intel = Pick<LiveIntelligence, "getFixPathSources" | "lockfileFor" | "getProjectRoot">;
 
@@ -141,13 +142,8 @@ export async function withdrawUnrunMoves(steps: FixPathStep[], liveIntel: Intel,
   const sources = liveIntel.getFixPathSources();
   if (!sources) return false;
   const root = liveIntel.getProjectRoot() ?? process.cwd();
-  // A workspace member's directory has no lockfile of its own: the nearest one above it holds it.
-  const lockOf = (rel: string) => {
-    for (let dir = path.resolve(root, rel); ; dir = path.dirname(dir)) {
-      const l = liveIntel.lockfileFor(dir, "npm");
-      if (l !== null || path.relative(root, dir) === "" || path.dirname(dir) === dir) return l;
-    }
-  };
+  // A workspace member's directory has no lockfile of its own: the nearest one above it holds it (one rule, upgrade-plan-introduced.ts).
+  const lockOf = (rel: string) => nearestLockfile(liveIntel, root, rel);
   const runs = (lockfile: string | null, m: PlannedMove) =>
     m.needs.every((n) => runOrder.some((s) => (lockfile === null || lockOf(s.dir) === lockfile) && stepInstalls(s.run, n.name, n.version)));
   let changed = false;

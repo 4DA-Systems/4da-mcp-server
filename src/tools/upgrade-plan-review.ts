@@ -111,15 +111,18 @@ export type PartialWhy = "budget" | "settling" | null;
  * from what the previous call of this same plan left (starship v1.0.0: two rows a stage's own lookup
  * timeout left NOT DETERMINED in the second call were checked by the third). A set that did not
  * change between two calls is not time: it is never called partial again, so asking again always
- * ends (at most one call more than needed).
+ * ends (at most one call more than needed). `remember` false: a first look that leaves the previous call's set
+ * as it is (the planner looks once before the passes that read its major steps, and decides after them).
  */
-export function decidePartial(key: string, rows: Array<Pick<ReviewRow, "ecosystem" | "package" | "currentVersion" | "action" | "risk" | "reasons">>, watch: BudgetWatch): { why: PartialWhy; notChecked: number } {
+export function decidePartial(key: string, rows: Array<Pick<ReviewRow, "ecosystem" | "package" | "currentVersion" | "action" | "risk" | "reasons">>, watch: BudgetWatch, remember = true): { why: PartialWhy; notChecked: number } {
   const notChecked = rows.filter(rowNotChecked);
   const timed = notChecked.filter((r) => r.reasons.some((x) => TIME_WORDS.test(x)) || r.action === "not_determined").map((r) => `${r.ecosystem}:${r.package}@${r.currentVersion ?? ""}`).sort().join("\n");
   const before = MEMORY.get(key);
-  MEMORY.delete(key);
-  MEMORY.set(key, timed);
-  while (MEMORY.size > MEMORY_MAX) MEMORY.delete(MEMORY.keys().next().value!);
+  if (remember) {
+    MEMORY.delete(key);
+    MEMORY.set(key, timed);
+    while (MEMORY.size > MEMORY_MAX) MEMORY.delete(MEMORY.keys().next().value!);
+  }
   if (notChecked.length === 0) return { why: null, notChecked: 0 };
   if (watch.ranOut()) return { why: "budget", notChecked: notChecked.length };
   if (timed !== "" && timed !== before) return { why: "settling", notChecked: notChecked.length };

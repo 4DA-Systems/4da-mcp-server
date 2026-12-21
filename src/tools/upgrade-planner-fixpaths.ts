@@ -1506,6 +1506,12 @@ function declaredSection(dir: string, name: string): "dependencies" | "devDepend
   return null;
 }
 
+/** The `pnpm add` that declares `pkg` at `^floor` in `section` (upgrade-plan-introduced.ts reads its form). */
+export function pnpmDeclareCommand(section: string, pkg: string, floor: string): string {
+  const flag = section === "devDependencies" ? "-D " : section === "optionalDependencies" ? "-O " : "";
+  return `pnpm add ${flag}"${pkg}@^${floor}"`;
+}
+
 /**
  * pnpm takes a package a release lists under peerDependencies (alone, or beside dependencies) from
  * the copy the project already has, even one outside the peer range: after `pnpm up
@@ -1536,8 +1542,7 @@ function pnpmPeerDeclare(
   for (const dir of [...new Set(dirs)]) {
     const section = declaredSection(dir, holder);
     if (section === null) continue;
-    const flag = section === "devDependencies" ? "-D " : section === "optionalDependencies" ? "-O " : "";
-    out.push({ dir: relativeDir(dir, root), command: `pnpm add ${flag}"${pkg}@^${floor}"` });
+    out.push({ dir: relativeDir(dir, root), command: pnpmDeclareCommand(section, pkg, floor) });
   }
   return out;
 }
