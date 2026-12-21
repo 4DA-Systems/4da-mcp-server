@@ -520,7 +520,11 @@ async function runSequence(seed: number, stats: Stats): Promise<string | null> {
       // The documented limit, pinned: the call right after the file is created (and nothing else changed) does not read it.
       if (unwatchedPending) {
         stats.unwatchedChecks++;
-        if (answers.get("npm:@zqx/vault") !== null) return log("the documented limit: a settings file created below a folder that holds no project was read on the next call");
+        // The name may be withheld for another documented reason at that call (a sub-project the server found and never
+        // read, away now, withholds its whole ecosystem: seed 17151 of the long run): the pin is about THIS file, so it
+        // reads the reason, which names the file a scope rule was read from.
+        const why = answers.get("npm:@zqx/vault");
+        if (typeof why === "string" && why.replace(/\\/g, "/").includes("/docs/")) return log("the documented limit: a settings file created below a folder that holds no project was read on the next call");
       }
       // I7: with no rule's file missing (nothing held), a name no rule in force covers is public.
       const heldEpisode = KINDS.some((k) => everInForce.has(k) && k !== "unwatched" && ruleState(k) === "missing" && inForce.get(k)) || [...seenPresent].some((k) => !fs.existsSync(ruleFile(w, k).file));
@@ -744,8 +748,10 @@ async function runSequence(seed: number, stats: Stats): Promise<string | null> {
             writeFile(ruleFile(w, "unwatched").file, ruleFile(w, "unwatched").with);
             unwatchedEver = true;
             // Asserted at the next call only the first time, and only if nothing else changed since the last call (else a
-            // walk may find it; and once a walk has reported its folder, the folder is watched for good).
-            unwatchedPending = !before && !wasDirty && steps.length >= 2 && steps[steps.length - 2].op === "call";
+            // walk may find it; and once a walk has reported its folder, the folder is watched for good). Not while the
+            // layer could not be read: a retry walks the whole project on every call, so it reads the file (more than
+            // the documented limit, the safe side; seeds 17151 and 27317 of the long run, 2026-12-21).
+            unwatchedPending = !before && !wasDirty && !failed && steps.length >= 2 && steps[steps.length - 2].op === "call";
           }
           break;
         case "svcUnproject":
