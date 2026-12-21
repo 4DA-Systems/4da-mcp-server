@@ -42,6 +42,7 @@ import {
   yarnReading,
   YARNRC_READERS,
 } from "../live/registry-env.js";
+import { EnvExpanded } from "../live/env-text.js";
 import { screenTask } from "../tools/briefing-task-screen.js";
 
 vi.mock("../live/cargo-platform.js", async (importOriginal) => ({ ...(await importOriginal<typeof import("../live/cargo-platform.js")>()), activeCratesForHost: () => null }));
@@ -215,11 +216,15 @@ describe("L1: a default registry written as a variable is never dropped", () => 
       it("set to a private registry: no request names a private package, and every answer says private", async () => {
         setEnv("ZQ_NPM_REGISTRY", PRIVATE);
         const live = liveFor({ ...PNPM_PROJECT, ...(layout.files ?? {}) }, layout.homeFiles);
-        expect(live.registryPrivate("npm")).toMatch(/npm\.zqcorp\.dev/);
+        // Audit 2026-12-22 (S4): the setting as written and the variable's name, never the host the variable holds
+        // (until then this line read /npm\.zqcorp\.dev/: the file chooses where the variable stands, so the host is its value).
+        expect(live.registryPrivate("npm")).toMatch(/npm installs it from \$\{?ZQ_NPM_REGISTRY\}? \(.*ZQ_NPM_REGISTRY was read from this server's environment\)/);
+        expect(live.registryPrivate("npm")).not.toMatch(/npm\.zqcorp\.dev/);
         const answers = Object.fromEntries(await Promise.all(TOOLS.map(async ([tool, args]) => [tool, await call(tool, args)] as const)));
         expect(leaks(/zq/i)).toEqual([]);
         expect(answers.vulnerability_scan).toMatch(/NOT CHECKED \(private\)/);
         expect(answers.dependency_check).toContain('not_checked\\":\\"private');
+        for (const [tool, text] of Object.entries(answers)) expect([tool, /npm\.zqcorp\.dev/.test(text)]).toEqual([tool, false]);
       });
 
       it("not set where this server runs: it fails closed, naming the file and the variable", async () => {
@@ -341,10 +346,17 @@ describe("L1: each tool's own expansion rule", () => {
     // Review 5: public through a variable of this environment says which (the coverage note names it).
     expect(judgeRegistry("${P}", NPMRC_READERS, pub)).toEqual({ kind: "public", vars: ["P"] });
     expect(judgeRegistry(`"${PUBLIC}"`, NPMRC_READERS, {})).toEqual({ kind: "public" });
-    expect(judgeRegistry("${A}", NPMRC_READERS, env)).toEqual({ kind: "private", url: "https://a.zq.dev/", host: "a.zq.dev", vars: ["A"] });
+    // Read through a variable: an EnvExpanded, which is the text as written wherever it is shown (S4).
+    const throughA = judgeRegistry("${A}", NPMRC_READERS, env);
+    expect(throughA.kind).toBe("private");
+    const location = throughA.kind === "private" ? throughA.location : null;
+    expect(location).toBeInstanceOf(EnvExpanded);
+    expect([String(location), JSON.stringify({ location }), (location as EnvExpanded).used]).toEqual(["${A}", '{"location":"${A}"}', ["A"]]);
+    expect((location as EnvExpanded).revealForDecision()).toBe("https://a.zq.dev/");
     expect(judgeRegistry("${B}", NPMRC_READERS, env)).toEqual({ kind: "unread", unset: ["B"] });
     // npm reads `${B:-x}` as a name it does not find; pnpm takes the default: private.
-    expect(judgeRegistry(`\${B:-${PRIVATE}}`, NPMRC_READERS, env)).toEqual({ kind: "private", url: PRIVATE, host: "npm.zqcorp.dev", vars: [] });
+    // (The default is the file's own text: nothing of it came from the environment, so it is a plain string.)
+    expect(judgeRegistry(`\${B:-${PRIVATE}}`, NPMRC_READERS, env)).toEqual({ kind: "private", location: PRIVATE });
     // ... and a public default is still not public to npm, which reads no URL there.
     expect(judgeRegistry(`\${B:-${PUBLIC}}`, NPMRC_READERS, env).kind).toBe("unread");
     expect(judgeRegistry("${P:-https://x.zq.dev/}", YARNRC_READERS, pub)).toEqual({ kind: "public", vars: ["P"] });

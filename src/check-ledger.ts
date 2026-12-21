@@ -31,6 +31,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { serverDataDir } from "./db.js";
+import { screenText } from "./output-screen.js";
 
 export const LEDGER_FILE = "check-ledger.jsonl";
 export const LEDGER_PREVIOUS_FILE = "check-ledger.1.jsonl";
@@ -134,10 +135,15 @@ export interface CheckedItem {
   go_module?: string;
 }
 
-/** A path kept as it is, or null when it is empty, too long or holds a control character. */
+/**
+ * A path kept as it is, or null when it is empty, too long, holds a control character or holds a
+ * credential-shaped substring (the screen every answer passes: a path is compared by the hook, so one the
+ * screen would change is not kept in part; the record then names no file or folder, which the hook never
+ * releases).
+ */
 function pathField(value: unknown): string | null {
   // eslint-disable-next-line no-control-regex -- a path with a control character is not kept at all
-  return typeof value === "string" && value !== "" && value.length <= MAX_PATH && !/[\u0000-\u001f\u007f-\u009f]/.test(value) ? value : null;
+  return typeof value === "string" && value !== "" && value.length <= MAX_PATH && !/[\u0000-\u001f\u007f-\u009f]/.test(value) && screenText(value) === value ? value : null;
 }
 
 /** Whether a private-registry rule covers a name (LiveIntelligence.privateRegistryRuleCovers), asked at the ledger line. */
@@ -160,10 +166,18 @@ export function withheldKind(item: { ecosystem: string; package: string }, priva
   }
 }
 
-/** One line of server text: control characters and runs of blanks become one space, capped. */
+/**
+ * One line of server text: control characters and runs of blanks become one space, every credential-shaped
+ * substring is rendered by shape as an answer renders it (output-screen.ts screenText), then it is capped.
+ *
+ * The screen: an answer passes screenJsonRpc where the transport writes it, and the ledger, which is written
+ * beside it, passed nothing. A reason that quoted a registry setting was stored whole where the answer showed
+ * `sk_l... (24 characters)` (audit 2026-12-22, S4). Screened before the cap, so a cut never leaves the head of a
+ * credential that no longer has its shape.
+ */
 function oneLine(text: string, max: number): string {
   // eslint-disable-next-line no-control-regex -- replaces control characters on purpose: an entry is one line
-  const flat = text.replace(/[\u0000-\u001f\u007f-\u009f\s]+/g, " ").trim();
+  const flat = screenText(text.replace(/[\u0000-\u001f\u007f-\u009f\s]+/g, " ").trim());
   return flat.length > max ? `${flat.slice(0, max - 3)}...` : flat;
 }
 
@@ -215,7 +229,8 @@ function scopeFields(item: { ecosystem: string; package: string; reason?: unknow
     // A registry the rules did not name (a requirements file's --index-url, a lockfile source): its host from the answer's own reason.
     const fromReason = typeof item.reason === "string" ? /\bhttps?:\/\/(?:[^\s/@]*@)?([a-z0-9.-]{1,253})/i.exec(item.reason)?.[1] : undefined;
     const raw = s && typeof s.host === "string" ? s.host : fromReason;
-    const host = typeof raw === "string" && /^[a-z0-9.-]{1,253}$/i.test(raw) ? raw.toLowerCase() : null;
+    // A host the screen would change (a credential's shape) is not kept, whole or in part.
+    const host = typeof raw === "string" && /^[a-z0-9.-]{1,253}$/i.test(raw) && screenText(raw) === raw ? raw.toLowerCase() : null;
     const rule = s?.rule === "named" ? "named" : "registry-wide";
     // Round 23 (W3): which manager's configuration holds a named rule.
     const config = rule === "named" && s && typeof s.config === "string" && CONFIG_OF.has(s.config) ? s.config : null;

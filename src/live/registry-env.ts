@@ -33,6 +33,7 @@
  *   ones (4.5.3) use one pattern with no escapes. Both are read.
  */
 
+import { EnvExpanded, shownVariables, writtenLabel, type Located } from "./env-text.js";
 import { hasScheme, isPublicNpmRegistry, sourceLabel } from "./private-hosts.js";
 
 /** One tool's reading of a value: what it would use, or null when it could not (with the variables that were not set). */
@@ -40,8 +41,8 @@ export interface Reading {
   value: string | null;
   unset: string[];
   /**
-   * The variables whose value it took from the environment: what of the reading came from there and so
-   * may never be shown beyond its host (review 5, the MAJOR: a token in a registry URL's path).
+   * The variables whose value it took from the environment: the reading then holds text from there, and
+   * nothing of it is ever shown (env-text.ts; audit 2026-12-22, S4: the host is where a file put the variable).
    */
   used?: string[];
 }
@@ -277,11 +278,11 @@ export type RegistryJudgement =
   /** Every reading is a plain URL of a registry `servesPublic` accepts; `vars`: the variables read from this environment to get there. */
   | { kind: "public"; vars?: string[] }
   /**
-   * A reading names a registry on another host: `url` as that reading has it, its `host`, and `vars`,
-   * the variables that reading took from this server's environment (shownRegistry never shows more
-   * than the host of what came from there).
+   * A reading names a registry on another host: `location` is that reading. A string when nothing of it came
+   * from this server's environment (it is the setting's own text); otherwise an EnvExpanded, which is for
+   * deciding only and is shown as the setting was written (shownRegistry).
    */
-  | { kind: "private"; url: string; host?: string; vars?: string[] }
+  | { kind: "private"; location: Located }
   /** No reading names another host, and at least one names none or is no plain URL: the variables it found unset. */
   | { kind: "unread"; unset: string[] };
 
@@ -353,7 +354,7 @@ function judgeRegistryNow(raw: string, readers: readonly RegistryReader[], env: 
       continue;
     }
     const used = [...new Set((reading.used ?? []).map(variableNamed).filter((n): n is string => n !== null))];
-    if (!servesPublic(text)) return { kind: "private", url: text, host: url.hostname.toLowerCase(), vars: used };
+    if (!servesPublic(text)) return { kind: "private", location: used.length > 0 ? new EnvExpanded(text, value, used) : text };
     if (!plainRegistryUrl(text)) unread = true;
     for (const name of used) vars.add(name);
   }
@@ -362,31 +363,29 @@ function judgeRegistryNow(raw: string, readers: readonly RegistryReader[], env: 
   return { kind: "unread", unset: [...new Set([...unset].map(variableNamed).filter((n): n is string => n !== null))] };
 }
 
-/** A registry value as written, nothing in it expanded: credentials, query and fragment taken off. */
-export function writtenRegistryLabel(raw: string): string {
-  const text = raw.trim().replace(/^["']|["']$/g, "").slice(0, 2048);
-  const bare = text.replace(/^([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^/?#]*@/, "$1").replace(/[?#].*$/, "").slice(0, 200);
-  let end = bare.length;
-  while (end > 0 && bare[end - 1] === "/") end--;
-  return bare.slice(0, end);
-}
+/** A registry value as written, nothing in it expanded: credentials, query and fragment taken off (writtenLabel). */
+export const writtenRegistryLabel = (raw: string): string => writtenLabel(raw);
 
 /**
- * A private registry as an answer may show it (review 5, the MAJOR): never more of a value read from this
- * server's environment than its host. `origin`: where `raw` itself came from, a file or a variable.
- * - A variable's value (npm_config_registry, YARN_NPM_REGISTRY_SERVER...): its host, and `from` says the
- *   variable was read from this server's environment.
+ * A private registry as an answer may show it. `origin`: where `raw` itself came from, a file or a variable.
+ * - A variable's value (npm_config_registry, YARN_NPM_REGISTRY_SERVER...): the user's own setting, shown by
+ *   its host, and `from` says the variable was read from this server's environment (review 5, the MAJOR).
  * - A file's value with no variable in it: as before (sourceLabel: no credentials, query or fragment).
- * - A file's value with variables in it (`https://npm.fury.io/${FURY_TOKEN}/acme/`, `${CORP_NPM}`): the
- *   value as written, and `from` names the variables and the host they put it on.
+ * - A file's value with variables in it (`https://npm.fury.io/${FURY_TOKEN}/acme/`, `${CORP_NPM}`,
+ *   `https://${DB_PASSWORD}.x.example/`): the value as written and the variables' names, `written` set, and
+ *   NO host. Until the audit of 2026-12-22 (S4) `from` ended "which puts it on <host>" and `host` held it: the
+ *   file chooses where the variable stands, so with it in the host that printed the variable's value, in five
+ *   tools' answers and in the check ledger (reason and registry_host).
  */
-export function shownRegistry(raw: string, judged: { url: string; host?: string; vars?: string[] }, from: string, origin: "file" | "environment"): { url: string; from: string; host: string | null } {
-  const host = judged.host ?? registryUrl(judged.url)?.hostname.toLowerCase() ?? null;
-  if (origin === "environment") return { url: host ?? "a registry that could not be read", from: `${from}, read from this server's environment`, host };
-  const vars = judged.vars ?? [];
-  if (vars.length === 0) return { url: sourceLabel(judged.url), from, host };
-  const names = `${vars.slice(0, 3).join(", ")}${vars.length > 3 ? ", ..." : ""}`;
-  return { url: writtenRegistryLabel(raw), from: `${from}; ${names} ${vars.length === 1 ? "was" : "were"} read from this server's environment, which puts it on ${host ?? "a host that could not be read"}`, host };
+export function shownRegistry(raw: string, judged: { location: Located }, from: string, origin: "file" | "environment"): { url: string; from: string; host: string | null; written?: true } {
+  const location = judged.location;
+  if (origin === "environment") {
+    // The setting IS a variable of the user's environment (rule 4 of S4): its host, as before.
+    const host = registryUrl(typeof location === "string" ? location : location.revealForDecision())?.hostname.toLowerCase() ?? null;
+    return { url: host ?? "a registry that could not be read", from: `${from}, read from this server's environment`, host };
+  }
+  if (typeof location === "string") return { url: sourceLabel(location), from, host: registryUrl(location)?.hostname.toLowerCase() ?? null };
+  return { url: writtenRegistryLabel(raw), from: `${from}; ${shownVariables(location.used)} ${location.used.length === 1 ? "was" : "were"} read from this server's environment`, host: null, written: true };
 }
 
 /** Whether a scope's registry setting is public under every reading (an unreadable one is not). */
@@ -397,7 +396,6 @@ export const scopeRegistryPublic = (raw: string, readers: readonly RegistryReade
  * Never the value itself (an unreadable value may hold a credential), only the variables found unset.
  */
 export function unreadRegistryWords(unset: readonly string[]): string {
-  const names = unset.slice(0, 3).join(", ");
-  const vars = unset.length === 0 ? "" : `, and ${names}${unset.length > 3 ? ", ..." : ""} ${unset.length === 1 ? "is" : "are"} not set in the environment this server was started in`;
+  const vars = unset.length === 0 ? "" : `, and ${shownVariables(unset)} ${unset.length === 1 ? "is" : "are"} not set in the environment this server was started in`;
   return `its registry setting could not be read as a URL${vars}; write the URL plainly, or start this server with the same environment the install runs in`;
 }

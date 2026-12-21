@@ -156,7 +156,9 @@ describe("review 9, F4: a value judged once per read is judged by that read's en
     expect(first.ecosystemWide("npm", dir, false)).toBeNull();
     expect(first.privateScopeFile("@zqco")).toBeNull();
     const second = PrivatePackageRules.read([dir], env("https://npm.zqcorp.dev/"));
-    expect(second.ecosystemWide("npm", dir, false)).toMatch(/npm\.zqcorp\.dev/);
+    // Judged private by the second read's own value; shown as written (audit 2026-12-22, S4: never the host it holds).
+    expect(second.ecosystemWide("npm", dir, false)).toMatch(/^npm installs it from \$\{ZQ_REG\} \(.*ZQ_REG was read from this server's environment\)/);
+    expect(second.ecosystemWide("npm", dir, false)).not.toMatch(/zqcorp/);
     expect(second.privateScopeFile("@zqco")).not.toBeNull();
   });
 });

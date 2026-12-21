@@ -119,14 +119,20 @@ interface Layout {
   env?: Record<string, string>;
   ecosystem: "npm" | "PyPI" | "crates.io" | "Go";
   probe: string;
+  /**
+   * What the reason names the registry by. Audit 2026-12-22 (S4): a file that writes the whole URL as a variable
+   * (`registry=${ZQ_CORP_NPM}`) is named by the setting as written and the variable, never by the host the
+   * variable holds (until then every layout expected `zqcorp.dev`: the file chooses where the variable stands).
+   */
+  shown?: RegExp;
 }
 
 const LAYOUTS: Layout[] = [
   { name: ".npmrc registry= with the token in its path as a variable", files: { ...NPM_PROJECT, ".npmrc": "registry=https://npm.zqcorp.dev/${ZQ_FURY_TOKEN}/acme/\n" }, ecosystem: "npm", probe: "zq-newlib" },
-  { name: ".npmrc registry= that is wholly a variable", files: { ...NPM_PROJECT, ".npmrc": "registry=${ZQ_CORP_NPM}\n" }, env: { ZQ_CORP_NPM: `https://npm.zqcorp.dev/${SECRET}/acme/` }, ecosystem: "npm", probe: "zq-newlib" },
+  { name: ".npmrc registry= that is wholly a variable", files: { ...NPM_PROJECT, ".npmrc": "registry=${ZQ_CORP_NPM}\n" }, env: { ZQ_CORP_NPM: `https://npm.zqcorp.dev/${SECRET}/acme/` }, ecosystem: "npm", probe: "zq-newlib", shown: /^npm installs it from \$\{ZQ_CORP_NPM\} \(.*ZQ_CORP_NPM was read from this server's environment\)/ },
   { name: ".npmrc under a [section] (the net) with the token as a variable", files: { ...NPM_PROJECT, ".npmrc": "[zq]\nregistry=https://npm.zqcorp.dev/${ZQ_FURY_TOKEN}/acme/\n" }, ecosystem: "npm", probe: "zq-newlib" },
   { name: ".yarnrc.yml npmRegistryServer with the token as a variable", files: { ...NPM_PROJECT, ".yarnrc.yml": 'npmRegistryServer: "https://npm.zqcorp.dev/${ZQ_FURY_TOKEN}/acme/"\n' }, ecosystem: "npm", probe: "zq-newlib" },
-  { name: "bunfig.toml registry = \"$VAR\"", files: { ...NPM_PROJECT, "bunfig.toml": '[install]\nregistry = "$ZQ_CORP_NPM"\n' }, env: { ZQ_CORP_NPM: `https://npm.zqcorp.dev/${SECRET}/acme/` }, ecosystem: "npm", probe: "zq-newlib" },
+  { name: "bunfig.toml registry = \"$VAR\"", files: { ...NPM_PROJECT, "bunfig.toml": '[install]\nregistry = "$ZQ_CORP_NPM"\n' }, env: { ZQ_CORP_NPM: `https://npm.zqcorp.dev/${SECRET}/acme/` }, ecosystem: "npm", probe: "zq-newlib", shown: /^npm installs it from \$ZQ_CORP_NPM \(.*ZQ_CORP_NPM was read from this server's environment\)/ },
   { name: "npm_config_registry holding the token in its path", files: NPM_PROJECT, env: { npm_config_registry: `https://npm.zqcorp.dev/${SECRET}/acme/` }, ecosystem: "npm", probe: "zq-newlib" },
   { name: "BUN_CONFIG_REGISTRY holding the token in its path", files: NPM_PROJECT, env: { BUN_CONFIG_REGISTRY: `https://npm.zqcorp.dev/${SECRET}/acme/` }, ecosystem: "npm", probe: "zq-newlib" },
   { name: "PIP_INDEX_URL holding the token in its path", files: PY_PROJECT, env: { PIP_INDEX_URL: `https://pypi.zqcorp.dev/${SECRET}/simple` }, ecosystem: "PyPI", probe: "zqxpy-new" },
@@ -161,7 +167,10 @@ describe("review 5: no answer of any of the seven tools holds a value read from 
       const live = liveFor(layout.files);
       const why = live.registryPrivate(layout.ecosystem) ?? "";
       expect(why, "the ecosystem is withheld").not.toBe("");
-      expect(why).toMatch(/zqcorp\.dev/);
+      expect(why).toMatch(layout.shown ?? /zqcorp\.dev/);
+      // Wholly a variable: nothing of its value, the host included, in the reason or in any answer (S4).
+      const valueText = layout.shown ? /zqcorp/i : null;
+      if (valueText) expect(why).not.toMatch(valueText);
       const answers = [
         await call("vulnerability_scan", { include_dev: true }),
         await call("dependency_check", { items: [{ ecosystem: layout.ecosystem, package: layout.probe, to: "1.0.0" }] }),
@@ -172,6 +181,7 @@ describe("review 5: no answer of any of the seven tools holds a value read from 
         await call("ecosystem_pulse", {}),
       ];
       for (const [i, answer] of answers.entries()) expect(answer, `answer ${i}`).not.toContain(SECRET);
+      if (valueText) for (const [i, answer] of answers.entries()) expect(answer, `answer ${i}`).not.toMatch(valueText);
       expect(why).not.toContain(SECRET);
       for (const p of live.getPrivateDependencies()) expect(p.why).not.toContain(SECRET);
       expect(live.getRegistryNotice() ?? "").not.toContain(SECRET);

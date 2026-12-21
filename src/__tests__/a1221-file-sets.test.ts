@@ -24,6 +24,7 @@ import * as path from "node:path";
 import { PrivatePackageRules, virtualenvConfigFiles } from "../live/private-packages.js";
 import { cargoHomes, homeDirs, npmBuiltinConfigFiles, npmGlobalConfigFiles, yarnSettingName } from "../live/private-configs.js";
 import { contentIndexOptions, indexOptions } from "../live/lockfile-parsers-pygo.js";
+import { EnvExpanded, type Located } from "../live/env-text.js";
 
 const PRIVATE = "https://npm.zqcorp.dev/";
 const INDEX = "https://pypi.zqcorp.dev/simple";
@@ -235,14 +236,20 @@ describe("pip.ini keys as pip normalises them, and requirements lines expanded a
       expect(wide("PyPI", l)).toContain(path.join(l.home, "pip", "pip.ini"));
     });
   }
+  // What a location reads as here (the decision's text), and what it shows (the text as written): audit 2026-12-22, S4.
+  const readsAs = (l: Located | null | undefined) => (l instanceof EnvExpanded ? l.revealForDecision() : l);
   it("a line that is wholly `${NAME}` holding `--index-url <private>` sets the index; one holding the public index does not", () => {
-    expect(indexOptions("${ZQIDXOPT}\nsix==1.16.0\n", { ZQIDXOPT: `--index-url ${INDEX}` }).index).toBe(INDEX);
-    expect(indexOptions("${ZQIDXOPT}\nsix==1.16.0\n", { ZQIDXOPT: "--index-url https://pypi.org/simple" }).index).toBe("https://pypi.org/simple");
+    expect(readsAs(indexOptions("${ZQIDXOPT}\nsix==1.16.0\n", { ZQIDXOPT: `--index-url ${INDEX}` }).index)).toBe(INDEX);
+    expect(readsAs(indexOptions("${ZQIDXOPT}\nsix==1.16.0\n", { ZQIDXOPT: "--index-url https://pypi.org/simple" }).index)).toBe("https://pypi.org/simple");
     expect(indexOptions("${ZQIDXOPT}\nsix==1.16.0\n", {}).index).toBeNull();
+    // Shown, the option that came out of the variable is the line as written: nothing of the value.
+    expect(String(indexOptions("${ZQIDXOPT}\nsix==1.16.0\n", { ZQIDXOPT: `--index-url ${INDEX}` }).index)).toBe("${ZQIDXOPT}");
   });
-  it("a value expanded from the environment carries the variables it came through (shown by its host only)", () => {
+  it("a value expanded from the environment carries the variables it came through (shown as written, never its value: S4)", () => {
     const got = indexOptions("--extra-index-url ${ZQ_IDX}\n", { ZQ_IDX: INDEX });
-    expect(got.settings.find((s) => s.value === INDEX)?.vars).toEqual(["ZQ_IDX"]);
+    const value = got.settings.find((s) => readsAs(s.value) === INDEX)?.value;
+    expect(value).toBeInstanceOf(EnvExpanded);
+    expect([(value as EnvExpanded).used, String(value), JSON.stringify(got)]).toEqual([["ZQ_IDX"], "${ZQ_IDX}", expect.not.stringContaining("zqcorp")]);
     // Read as written too: `${ZQ_IDX}` is a value no URL can be read from (fails closed when the variable is not set here).
     expect(indexOptions("--index-url ${ZQ_IDX}\n", {}).index).toBe("${ZQ_IDX}");
   });
@@ -252,7 +259,10 @@ describe("pip.ini keys as pip normalises them, and requirements lines expanded a
   it("the net reads the text as pip expands it too (a URL on an option line only the net reads)", () => {
     process.env.ZQ_NET_OPT = `--trusted-host ${INDEX}`;
     try {
-      expect(contentIndexOptions("${ZQ_NET_OPT}\n").extra).toContain(INDEX);
+      const got = contentIndexOptions("${ZQ_NET_OPT}\n");
+      expect(got.extra.map(readsAs)).toContain(INDEX);
+      // Found in the expanded text only: shown by no text of the value (S4).
+      expect(JSON.stringify(got)).not.toContain("zqcorp");
     } finally {
       delete process.env.ZQ_NET_OPT;
     }

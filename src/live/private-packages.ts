@@ -58,6 +58,7 @@ import {
   UNREADABLE_URL,
 } from "./private-hosts.js";
 import { BOUND_WORDS, childFolders, configTextBound, MAX_CONFIG_BYTES, MAX_CONFIG_CHAIN, MAX_CONFIG_NESTING } from "./config-limits.js";
+import { decide, shownVariables, writtenLabel, type EnvExpanded, type Located } from "./env-text.js";
 import {
   cargoConfigFacts,
   cargoConfigFiles,
@@ -166,7 +167,7 @@ export const PUBLIC_MIRRORS_HINT = "set FOURDA_PUBLIC_MIRRORS to its host if it 
  */
 function settingHint(setting: PrivateSetting): string {
   if (setting.remedy) return `; ${setting.remedy}`;
-  return setting.unread || setting.host || hostOf(setting.url) ? `; ${PUBLIC_MIRRORS_HINT}` : "";
+  return setting.unread || setting.host || setting.written || hostOf(setting.url) ? `; ${PUBLIC_MIRRORS_HINT}` : "";
 }
 
 /** The remedy for a pip setting in a virtual environment outside the folders this server reads (PrivateSetting.remedy). */
@@ -224,6 +225,22 @@ export interface PrivateIndexEntry {
   unread?: string;
   /** On an `unread` entry: the file was not parsed, but its text names a source that is not public. */
   privateSeen?: true;
+  /**
+   * Set when the file wrote the location with a `${NAME}` that was read from this server's environment:
+   * `registry` is then the location AS WRITTEN, and this holds what it reads as here, for the one decision
+   * taken after the file is read (is it on a declared mirror: onDeclaredMirror). Never shown (env-text.ts).
+   */
+  through?: EnvExpanded;
+}
+
+/**
+ * Whether a lockfile or requirements location is on a host FOURDA_PUBLIC_MIRRORS declares a mirror of the
+ * public registry. A location written with a variable is asked as it reads here (`through`), not by the text
+ * as written that `registry` shows: `--index-url ${CORP_INDEX}` on a declared mirror is checked as before.
+ */
+export function onDeclaredMirror(entry: { registry: string; through?: EnvExpanded }, mirrors: ReadonlySet<string>): boolean {
+  const asked = (url: string) => declaredMirror(url.replace(/^[a-z]+\+/i, ""), mirrors);
+  return entry.through ? decide(entry.through, asked) : asked(entry.registry);
 }
 
 /** The entry that stands for a lockfile or manifest that could not be read (PrivateIndexEntry.unread). */
@@ -1451,7 +1468,7 @@ function withoutIniComment(line: string): string {
  * project folder (pip runs there). A file that is not found, could not be read, is a network path (never
  * opened) or a URL (never fetched): the index pip installs from is not known, and `unknown` says why.
  */
-function pipOptionFile(written: string, from: string, dirs: readonly string[], watch: (file: string) => void, fromEnv = false): { file: string; indexes: Array<{ url: string; vars?: string[] }>; extra: Array<{ url: string; vars?: string[] }>; unknown: PrivateSetting | null } {
+function pipOptionFile(written: string, from: string, dirs: readonly string[], watch: (file: string) => void, fromEnv = false): { file: string; indexes: Located[]; extra: Located[]; unknown: PrivateSetting | null } {
   const value = written.trim().replace(/^["']|["']$/g, "");
   // What an answer shows of the file (review 8, B2): a value from the environment never (PIP_CONSTRAINT held a
   // URL with credentials, shown whole in six tools' reasons and the check ledger); one written in pip.ini as a
@@ -1466,8 +1483,8 @@ function pipOptionFile(written: string, from: string, dirs: readonly string[], w
   const network = /^[\\/]{2}/.test(value);
   if (network || /^[a-z][a-z0-9+.-]*:\/\//i.test(value)) return { file: label(value), indexes: [], extra: [], unknown: unknown(value, network ? "is a network path, which this server never opens" : "is a URL, which this server never fetches") };
   const candidates = path.isAbsolute(value) ? [path.resolve(value)] : [...new Set(dirs.map((d) => path.resolve(d, value)))];
-  const indexes: Array<{ url: string; vars?: string[] }> = [];
-  const extra: Array<{ url: string; vars?: string[] }> = [];
+  const indexes: Located[] = [];
+  const extra: Located[] = [];
   let read = 0;
   for (const file of candidates) {
     watch(file);
@@ -1479,9 +1496,8 @@ function pipOptionFile(written: string, from: string, dirs: readonly string[], w
     const inputs = new Set<string>();
     const options = requirementIndexOptions(file, path.dirname(file), inputs);
     for (const f of inputs) watch(f);
-    pushAll(indexes, options.settings.filter((s) => s.option === "--index-url").map((s) => ({ url: s.value, ...(s.vars ? { vars: s.vars } : {}) })));
-    const extraVars = new Map(options.settings.filter((s) => s.vars).map((s) => [s.value, s.vars as string[]]));
-    pushAll(extra, options.extra.map((url) => ({ url, ...(extraVars.has(url) ? { vars: extraVars.get(url) } : {}) })));
+    pushAll(indexes, options.settings.filter((s) => s.option === "--index-url").map((s) => s.value));
+    pushAll(extra, options.extra);
     const first = options.unread[0];
     if (first) return { file: label(file), indexes, extra, unknown: unknown(file, `includes \`${first.include}\`, which was not read (it ${first.why})`) };
   }
@@ -1514,7 +1530,7 @@ const fileKey = (f: string): string => (process.platform === "win32" ? path.reso
 /** The first setting that applies to `dir` (null: only the user's, the system's, the environment's). */
 function settingFor(list: readonly ScopedSetting[], dir: string | null): PrivateSetting | null {
   const hit = list.find((s) => (dir === null ? s.scope === null : within(path.resolve(dir), s.scope)));
-  return hit ? { url: hit.url, from: hit.from, ...(hit.unread ? { unread: true as const } : {}), ...(hit.host !== undefined ? { host: hit.host } : {}), ...(hit.maybe ? { maybe: true as const } : {}), ...(hit.remedy ? { remedy: hit.remedy } : {}) } : null;
+  return hit ? { url: hit.url, from: hit.from, ...(hit.unread ? { unread: true as const } : {}), ...(hit.host !== undefined ? { host: hit.host } : {}), ...(hit.written ? { written: true as const } : {}), ...(hit.maybe ? { maybe: true as const } : {}), ...(hit.remedy ? { remedy: hit.remedy } : {}) } : null;
 }
 
 /** Round 22 (S1): the first setting that applies to `dir`, with the folder of the file that holds it (null: user-level or environment). */
@@ -1862,22 +1878,26 @@ export class PrivatePackageRules {
     this.folderInputs = new Set(dirs.map((d) => path.resolve(d)));
     // A file's text, null when nothing is there. One that is there and could not be read, or is past a
     // size or line bound (config-limits.ts), is recorded: its ecosystem fails closed under `scope`.
-    const read = (file: string, ecosystem: string, scope: string | null): string | null => {
+    // `shown`: how an answer names the file, when it is not by its path (a file reached through a `${NAME}`: S4).
+    const read = (file: string, ecosystem: string, scope: string | null, shown: string = file): string | null => {
       const got = readRuleFile(file, { bytes: MAX_CONFIG_BYTES, words: BOUND_WORDS.size });
-      if (got.state === "unreadable") this.noteUnreadable(ecosystem, file, got.reason, scope);
+      if (got.state === "unreadable") this.noteUnreadable(ecosystem, shown, got.reason, scope);
       if (got.state !== "read") return null;
       const bound = configTextBound(got.text);
-      if (bound) this.noteUnreadable(ecosystem, file, bound, scope);
+      if (bound) this.noteUnreadable(ecosystem, shown, bound, scope);
       return bound ? null : got.text;
     };
 
     // pip. Later files win in pip, but which one wins can depend on a file this server cannot see
     // the same way pip does: any index-url that is not public makes the requirements private.
-    // `env`: the value came from a variable of this server's environment, and is shown by its host only (review 5, the MAJOR).
-    let pipIndex: (PrivateSetting & { env?: true }) | null = null;
-    const extra: Array<PrivateSetting & { env?: true }> = [];
-    const noteIndex = (url: string, from: string, fromEnv = false, remedy?: string) => {
-      if (!pipIndex || !isPublicPypiIndex(url)) pipIndex = { url, from, ...(fromEnv ? { env: true as const } : {}), ...(remedy ? { remedy } : {}) };
+    // `env`: the value IS a variable of this server's environment (PIP_INDEX_URL...), the user's own setting, shown
+    // by its host only (review 5, the MAJOR). A location a FILE wrote with a `${NAME}` is an EnvExpanded: judged as it
+    // reads here, shown as written (audit 2026-12-22, S4).
+    type PipSetting = { url: Located; from: string; env?: true; remedy?: string };
+    let pipIndex: PipSetting | null = null;
+    const extra: PipSetting[] = [];
+    const noteIndex = (url: Located, from: string, fromEnv = false, remedy?: string) => {
+      if (!pipIndex || !decide(url, isPublicPypiIndex)) pipIndex = { url, from, ...(fromEnv ? { env: true as const } : {}), ...(remedy ? { remedy } : {}) };
     };
     /** Constraints and requirements files pip.ini or the environment names: pip reads their index options (review 5, B9). */
     const optionFiles: Array<{ file: string; from: string; env?: true }> = [];
@@ -1903,17 +1923,24 @@ export class PrivatePackageRules {
       const options = guard(PYPI, named ? `the file ${from} names` : `${file}, which ${from} names`, null, () => CONFIG_READERS.pipOptionFile(file, from, dirs, (f) => this.inputs.set(f, fileSignature(f)), named === true));
       if (!options) continue;
       if (options.unknown && !pipUnknown) pipUnknown = options.unknown;
-      // An index written in that file is shown as written; one a `${NAME}` there put in, by its host (review 8, B8).
-      for (const index of options.indexes) noteIndex(index.url, index.vars ? `--index-url in ${options.file} through ${index.vars.join(", ")}, which ${from} names` : `--index-url in ${options.file}, which ${from} names`, index.vars !== undefined);
-      pushAll(extra, options.extra.map((e) => ({ url: e.url, from: `${options.file}, which ${from} names`, ...(e.vars ? { env: true as const } : {}) })));
+      // An index written in that file is shown as written, one with a `${NAME}` in it too, the variable named (S4).
+      const through = (l: Located) => (typeof l === "string" ? "" : ` through ${shownVariables(l.used)}, read from this server's environment`);
+      for (const index of options.indexes) noteIndex(index, `--index-url in ${options.file}${through(index)}, which ${from} names`);
+      pushAll(extra, options.extra.map((e) => ({ url: e, from: `${options.file}${through(e)}, which ${from} names` })));
     }
-    const chosen = pipIndex as (PrivateSetting & { env?: true }) | null;
-    const pipLabel = (s: PrivateSetting & { env?: true }): PrivateSetting => ({
-      ...(s.url === PIP_NO_INDEX_LABEL ? { url: s.url, from: s.env ? `${s.from}, read from this server's environment` : s.from } : s.env ? envSetting(s.url, s.from) : { url: fileLocationLabel(s.url), from: s.from }),
+    const chosen = pipIndex as PipSetting | null;
+    const pipLabel = (s: PipSetting): PrivateSetting => ({
+      ...(typeof s.url !== "string"
+        ? { url: writtenLabel(s.url.written), from: s.from, host: null, written: true as const }
+        : s.url === PIP_NO_INDEX_LABEL
+          ? { url: s.url, from: s.env ? `${s.from}, read from this server's environment` : s.from }
+          : s.env
+            ? envSetting(s.url, s.from)
+            : { url: fileLocationLabel(s.url), from: s.from }),
       ...(s.remedy ? { remedy: s.remedy } : {}),
     });
-    this.pipIndex = chosen && !isPublicPypiIndex(chosen.url) && !isMirror(chosen.url) ? pipLabel(chosen) : pipUnknown;
-    const extraPrivate = extra.filter((e) => !isPublicExtraPypiIndex(e.url) && !isMirror(e.url));
+    this.pipIndex = chosen && !decide(chosen.url, isPublicPypiIndex) && !decide(chosen.url, isMirror) ? pipLabel(chosen) : pipUnknown;
+    const extraPrivate = extra.filter((e) => !decide(e.url, isPublicExtraPypiIndex) && !decide(e.url, isMirror));
     this.pipExtra = [...new Set(extraPrivate.map((e) => pipLabel(e).url))];
     this.pipExtraFrom = extraPrivate.length > 0 ? pipLabel(extraPrivate[0]) : null;
 
@@ -2009,7 +2036,7 @@ export class PrivatePackageRules {
     for (const { scope, from } of npmEnv?.scopes ?? []) addScope(scope, from, null, "npm");
     if (npmEnv?.registry) noteDefault(npmEnv.registry.url, NPMRC_READERS, npmEnv.registry.from, null, npmEnv.registry.from, "environment");
     // npm_config_userconfig / globalconfig naming a variable not set here: which file npm reads is not known.
-    for (const { from, unset } of npmEnv?.unreadPaths ?? []) npmDefaults.push({ url: `a registry the file ${from} names may set`, from: `${from}: the file it names could not be read as a path${unset.length > 0 ? `, and ${unset.join(", ")} ${unset.length === 1 ? "is" : "are"} not set in the environment this server was started in` : ""}`, scope: null, unread: true });
+    for (const { from, unset } of npmEnv?.unreadPaths ?? []) npmDefaults.push({ url: `a registry the file ${from} names may set`, from: `${from}: the file it names could not be read as a path${unset.length > 0 ? `, and ${shownVariables(unset)} ${unset.length === 1 ? "is" : "are"} not set in the environment this server was started in` : ""}`, scope: null, unread: true });
     const seen = new Set<string>();
     const firstRead = (file: string) => {
       const key = fileKey(file);
@@ -2018,18 +2045,21 @@ export class PrivatePackageRules {
       return true;
     };
     /** One npm configuration file through its reader (CONFIG_READERS), guarded; one past a bound fails closed under its folder. */
-    const readNpm = (kind: "npmrc" | "yarnrc" | "yarn1rc" | "bunfig", file: string, scope: string | null): NpmConfigRead | null => {
-      const text = read(file, "npm", scope);
+    const readNpm = (kind: "npmrc" | "yarnrc" | "yarn1rc" | "bunfig", file: string, scope: string | null, shown: string = file): NpmConfigRead | null => {
+      const text = read(file, "npm", scope, shown);
       if (text === null) return null;
-      const rc = guard(NPM, file, null, () => CONFIG_READERS[kind](text, tracked));
-      if (rc?.unread) this.noteUnreadable("npm", file, rc.unread, scope);
+      const rc = guard(NPM, shown, null, () => CONFIG_READERS[kind](text, tracked));
+      if (rc?.unread) this.noteUnreadable("npm", shown, rc.unread, scope);
       return rc?.unread ? null : rc;
     };
     // `.npmrc` files, npm's builtin config and pnpm's rc, and every file one of them names with userconfig=,
     // globalconfig= or prefix= (npm 10.9.2 reads the registry of the file named: review 5, B3), up to
     // MAX_CONFIG_CHAIN files deep. A file past that, or past MAX_FOLLOWED files in all, is not read: npm under
     // it fails closed (it was dropped without a word).
-    const npmrcQueue = npmrcs.map((f) => ({ ...f, depth: 0 }));
+    // `shown`: set for a file whose path came through a `${NAME}` of this server's environment (`userconfig=${X}/npmrc`),
+    // and for every file such a file names: the path holds the variable's value, so an answer names the file by the
+    // setting that names it, as written, and never by its path (audit 2026-12-22, S4).
+    const npmrcQueue: Array<{ file: string; scope: string | null; depth: number; shown?: string }> = npmrcs.map((f) => ({ ...f, depth: 0 }));
     // npm's builtin config: its `prefix=` and `globalconfig=` are where npm looks for the global npmrc, which
     // npmGlobalConfigFiles already read (with every default prefix); followed again here, an unset variable in
     // the Windows installer's `prefix=${APPDATA}\npm` would read as a file nobody can name.
@@ -2039,28 +2069,32 @@ export class PrivatePackageRules {
     const globalNamed = new Set((npmEnv?.globalconfigs ?? []).map((f) => fileKey(path.resolve(f))));
     const npmGlobalElsewhere = new Set(globalNamed.size === 0 ? [] : [...globalNpmrcs, ...builtinNpmrcs].map((f) => fileKey(path.resolve(f))).filter((k) => !globalNamed.has(k)));
     for (let q = 0; q < npmrcQueue.length; q++) {
-      const { file, scope, depth } = npmrcQueue[q];
+      const { file, scope, depth, shown } = npmrcQueue[q];
+      /** The file as an answer names it. */
+      const fileShown = shown ?? file;
       if (q >= MAX_FOLLOWED) {
-        npmDefaults.push({ url: "a registry a configuration file names may set", from: `${file}: ${BOUND_WORDS.chain}`, scope, unread: true });
+        npmDefaults.push({ url: "a registry a configuration file names may set", from: `${fileShown}: ${BOUND_WORDS.chain}`, scope, unread: true });
         break;
       }
       if (!firstRead(file)) continue;
-      const rc = readNpm("npmrc", file, scope);
+      const rc = readNpm("npmrc", file, scope, fileShown);
       if (!rc) continue;
-      for (const s of rc.scopes) addScope(s, file, ruleDir(file, scope), "npm");
+      for (const s of rc.scopes) addScope(s, fileShown, ruleDir(file, scope), "npm");
       const remedy = npmGlobalElsewhere.has(fileKey(file)) ? NPM_GLOBAL_ELSEWHERE_REMEDY : undefined;
-      for (const d of rc.defaults) noteDefaultValues(d.values, d.readers, file, scope, ".npmrc", remedy);
-      noteNet(rc.net, file, scope, "file", remedy);
+      for (const d of rc.defaults) noteDefaultValues(d.values, d.readers, fileShown, scope, ".npmrc", remedy);
+      noteNet(rc.net, fileShown, scope, "file", remedy);
       for (const { key, value } of rc.follow) {
         if (builtinKeys.has(fileKey(file)) && key !== "userconfig") continue;
         if (depth + 1 > MAX_CONFIG_CHAIN) {
-          npmDefaults.push({ url: `a registry the file ${key}= names may set`, from: `${file}: ${key}= ${BOUND_WORDS.chain}`, scope: ruleDir(file, scope), unread: true });
+          npmDefaults.push({ url: `a registry the file ${key}= names may set`, from: `${fileShown}: ${key}= ${BOUND_WORDS.chain}`, scope: ruleDir(file, scope), unread: true });
           continue;
         }
         const named = npmPathSettings(value, tracked);
-        const where = `${file}: ${key}=`;
+        const where = `${fileShown}: ${key}=`;
+        // Through a variable, or named by a file that was: this file's path is never shown either.
+        const followedAs = named.used.length > 0 || shown !== undefined ? `the file that ${where}${writtenLabel(value)} names${named.used.length > 0 ? ` (${shownVariables(named.used)} read from this server's environment)` : ""}` : undefined;
         if (named.paths === null) {
-          npmDefaults.push({ url: `a registry the file ${key}= names may set`, from: `${where} could not be read as a path${named.unset.length > 0 ? `, and ${named.unset.join(", ")} ${named.unset.length === 1 ? "is" : "are"} not set in the environment this server was started in` : ""}`, scope: ruleDir(file, scope), unread: true });
+          npmDefaults.push({ url: `a registry the file ${key}= names may set`, from: `${where} could not be read as a path${named.unset.length > 0 ? `, and ${shownVariables(named.unset)} ${named.unset.length === 1 ? "is" : "are"} not set in the environment this server was started in` : ""}`, scope: ruleDir(file, scope), unread: true });
           continue;
         }
         for (const namedPath of named.paths) {
@@ -2074,7 +2108,7 @@ export class PrivatePackageRules {
           const candidates = path.isAbsolute(target) ? [path.resolve(target)] : [...new Set([path.dirname(file), ...dirs].map((d) => path.resolve(d, target)))];
           for (const c of candidates) {
             this.inputs.set(c, fileSignature(c, true));
-            npmrcQueue.push({ file: c, scope: ruleDir(file, scope), depth: depth + 1 });
+            npmrcQueue.push({ file: c, scope: ruleDir(file, scope), depth: depth + 1, ...(followedAs ? { shown: followedAs } : {}) });
           }
         }
       }
@@ -2368,7 +2402,7 @@ export class PrivatePackageRules {
                 : null;
       if (!setting) continue;
       const scoped = (setting as { scope?: string | null }).scope;
-      return { rule: "registry-wide", dir: typeof scoped === "string" ? path.resolve(scoped) : "environment", host: setting.host ?? hostOf(setting.url) };
+      return { rule: "registry-wide", dir: typeof scoped === "string" ? path.resolve(scoped) : "environment", host: setting.written ? null : (setting.host ?? hostOf(setting.url)) };
     }
     return { rule: "registry-wide", dir: null, host: null };
   }
@@ -2596,9 +2630,14 @@ export class PrivatePackageRules {
     if (failed) return `Your npm registry configuration could not be read (${failed.where}: ${failed.what}), so it may not be the public registry. The npm packages of this project were treated as private: never sent, and not checked, until it can be read.`;
     const registry = dirs.map((d) => this.npmRegistryFor(d)).find(Boolean);
     if (!registry) return null;
-    const host = registry.host ?? hostOf(registry.url) ?? registry.url;
+    // A setting written with a `${NAME}`: as its file writes it, never the host the variable forms (S4).
+    const host = registry.written ? `${registry.url} as written` : (registry.host ?? hostOf(registry.url) ?? registry.url);
     if (registry.unread) return `Your npm registry could not be read (${registry.from}), so it may not be the public registry. The npm packages of this project were treated as private: never sent, and not checked. If it only mirrors registry.npmjs.org, write its URL plainly and set FOURDA_PUBLIC_MIRRORS to its host to check them.`;
-    const remedy = registry.remedy ? ` To have them checked: ${registry.remedy}.` : ` If ${host} only mirrors registry.npmjs.org, set FOURDA_PUBLIC_MIRRORS=${host} to check them.`;
+    const remedy = registry.remedy
+      ? ` To have them checked: ${registry.remedy}.`
+      : registry.written
+        ? " If it only mirrors registry.npmjs.org, set FOURDA_PUBLIC_MIRRORS to its host to check them."
+        : ` If ${host} only mirrors registry.npmjs.org, set FOURDA_PUBLIC_MIRRORS=${host} to check them.`;
     return `Your npm registry ${registry.maybe ? "may be" : "is"} ${host} (${registry.from}), not the public registry. Any package may be published only there, so the npm packages of this project were treated as private: never sent, and not checked.${remedy}`;
   }
 
@@ -2610,7 +2649,7 @@ export class PrivatePackageRules {
   envRegistryNote(): string | null {
     const first = this.envPublic[0];
     if (!first) return null;
-    const vars = [...new Set(this.envPublic.flatMap((e) => e.vars))].slice(0, 3).join(", ");
+    const vars = shownVariables(this.envPublic.flatMap((e) => e.vars));
     return `The npm registry setting in ${first.from} was read as the public registry from ${vars}, as set in this server's environment; an install that runs with another value of ${this.envPublic.length === 1 && first.vars.length === 1 ? "it" : "them"} may use another registry.`;
   }
 

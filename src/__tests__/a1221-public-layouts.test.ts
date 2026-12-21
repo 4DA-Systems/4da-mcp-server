@@ -15,6 +15,7 @@ import * as path from "node:path";
 import { PrivatePackageRules } from "../live/private-packages.js";
 import { requirementIndexOptions } from "../live/lockfile-parsers-pygo.js";
 import { isPublicExtraPypiIndex, isPublicPypiIndex } from "../live/private-hosts.js";
+import { decide } from "../live/env-text.js";
 
 const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1221-public-")));
 afterAll(() => fs.rmSync(scratch, { recursive: true, force: true }));
@@ -108,7 +109,7 @@ describe("review 8: ordinary requirements files", () => {
       fs.mkdirSync(d, { recursive: true });
       fs.writeFileSync(path.join(d, "requirements.txt"), text);
       const o = requirementIndexOptions(path.join(d, "requirements.txt"), d);
-      const priv = (o.index !== null && !isPublicPypiIndex(o.index)) || o.extra.some((e) => !isPublicExtraPypiIndex(e)) || o.unread.length > 0;
+      const priv = (o.index !== null && !decide(o.index, isPublicPypiIndex)) || o.extra.some((e) => !decide(e, isPublicExtraPypiIndex)) || o.unread.length > 0;
       expect(priv).toBe(want === "withheld");
     });
   }

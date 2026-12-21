@@ -18,6 +18,7 @@ import * as path from "node:path";
 import { npmConfigFilePrivate, PrivatePackageRules, type NpmConfigKind } from "../live/private-packages.js";
 import { contentIndexOptions, requirementIndexOptions } from "../live/lockfile-parsers-pygo.js";
 import { isPublicExtraPypiIndex, isPublicPypiIndex } from "../live/private-hosts.js";
+import { decide, type Located } from "../live/env-text.js";
 
 /** mulberry32: a small seeded generator. */
 function rng(seed: number): () => number {
@@ -200,7 +201,8 @@ describe("review 5 random: a private pip index in any accepted spelling, with no
     }
   });
   const URLS = ["https://pypi.zqcorp.dev/simple", "http://127.0.0.1:9/zqidx/simple", "https://zqcorp.jfrog.io/artifactory/api/pypi/pypi/simple"];
-  const privateOptions = (o: { index: string | null; extra: string[]; unread: unknown[] }) => (o.index !== null && !isPublicPypiIndex(o.index)) || o.extra.some((e) => !isPublicExtraPypiIndex(e)) || o.unread.length > 0;
+  // Judged as the product judges a location (env-text.ts decide: one read through a variable, as it reads here).
+  const privateOptions = (o: { index: Located | null; extra: Located[]; unread: unknown[] }) => (o.index !== null && !decide(o.index, isPublicPypiIndex)) || o.extra.some((e) => !decide(e, isPublicExtraPypiIndex)) || o.unread.length > 0;
   it("2,000 seeded cases, read in memory as each file is read: the index the file installs from is not public", () => {
     const r = rng(0x9195eed);
     const misses: string[] = [];

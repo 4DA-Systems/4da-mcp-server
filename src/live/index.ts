@@ -46,6 +46,7 @@ import {
   manifestPrivateSources,
   normName,
   npmLockPrivateSourcesSteps,
+  onDeclaredMirror,
   PrivatePackageRules,
   pythonLocalPackages,
   requirementsWideReason,
@@ -54,7 +55,6 @@ import {
   type PrivateIndexEntry,
   type PrivateKind,
 } from "./private-packages.js";
-import { declaredMirror } from "./private-configs.js";
 import { PrivateAwareFixPathSources } from "./private-fix-sources.js";
 import { guardRefusalReason, nameForms, serverAnswersToken, NOT_REGISTRY_MARK, nonRegistryElsewhere, nonRegistryProjectCount, privateShortIndex, unreadFileElsewhere, registerPrivateNames, rememberedPrivate, rememberedPrivateCount, rememberPrivateName, setNonRegistryNames, shortKey, unregisterPrivateNames, withPrivateContext, guardEpoch } from "./private-guard.js";
 import type {
@@ -1136,13 +1136,13 @@ export class LiveIntelligence {
   private groupFilesWide(r: GroupResolution): { why: string; unreadFile?: string; from?: string } | null {
     const ecosystem = mapEcosystem(r.group.language);
     const mirrors = this.privateRules.publicMirrors;
-    const option = (r.registryWide ?? []).find((w) => !declaredMirror(w.registry.replace(/^[a-z]+\+/i, ""), mirrors));
+    const option = (r.registryWide ?? []).find((w) => !onDeclaredMirror(w, mirrors));
     if (option) return { why: requirementsWideReason(option.file, option.setting, option.registry, option.indexUnknown), from: option.file };
     // A manifest that could not be read matters when no lockfile records where each package comes from.
     const unreadManifest = r.source?.kind === "lockfile" ? [] : (this.manifestPrivate.get(r) ?? []).filter((p) => p.unread !== undefined);
     // A go.work that could not be read: which modules the workspace builds is not known.
     const unreadLocal = (this.localPackages.get(r) ?? []).filter((p) => p.unread !== undefined);
-    const fromLockfile = [...(r.privateIndex ?? []), ...(this.npmLockPrivate.get(r) ?? []), ...unreadManifest, ...unreadLocal].filter((p) => mirrors.size === 0 || !declaredMirror(p.registry.replace(/^[a-z]+\+/i, ""), mirrors));
+    const fromLockfile = [...(r.privateIndex ?? []), ...(this.npmLockPrivate.get(r) ?? []), ...unreadManifest, ...unreadLocal].filter((p) => mirrors.size === 0 || !onDeclaredMirror(p, mirrors));
     if (fromLockfile.length === 0) return null;
     const pinned = new Set((this.manifestPrivate.get(r) ?? []).map((p) => normName(ecosystem, p.name)));
     const why = lockfileRegistryWide(
@@ -1589,7 +1589,7 @@ export class LiveIntelligence {
     // A host FOURDA_PUBLIC_MIRRORS declares a mirror of the public registry serves public packages,
     // whether a lockfile, a requirements file or the configuration names it (R7: one policy).
     const mirrors = this.privateRules.publicMirrors;
-    return mirrors.size === 0 ? all : all.filter((p) => !declaredMirror(p.registry.replace(/^[a-z]+\+/i, ""), mirrors));
+    return mirrors.size === 0 ? all : all.filter((p) => !onDeclaredMirror(p, mirrors));
   }
 
   /** Private names a fix-path lookup was refused for in this process, with why. */

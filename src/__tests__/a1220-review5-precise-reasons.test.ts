@@ -242,11 +242,33 @@ describe("review 5: pip's settings, one by one", () => {
 });
 
 describe("review 5: what an answer shows of a value from the environment", () => {
-  it("a registry that is wholly a variable: the notice names the variable's host, never the variable as a host", () => {
+  // Audit 2026-12-22 (S4) replaced this test's rule. It read "the notice names the variable's host" and expected
+  // "Your npm registry is npm.zqcorp.dev (" and "... which puts it on npm.zqcorp.dev)": the file chooses where the
+  // variable stands, so the host IS the variable's value (`registry=https://${DB_PASSWORD}.x.example/`).
+  it("a registry that is wholly a variable: the notice shows it as written and names the variable, never its host or any of its value", () => {
     write(project, { ".npmrc": "registry=${ZQ_CORP_NPM}\n" });
     const rules = PrivatePackageRules.read([project], envOf({ ZQ_CORP_NPM: "https://npm.zqcorp.dev/zqSECRET/" }));
-    expect(rules.npmRegistryNotice([project])).toMatch(/^Your npm registry is npm\.zqcorp\.dev \(/);
-    expect(rules.npmRegistryNotice([project])).not.toContain("zqSECRET");
-    expect(rules.ecosystemWide("npm", project, false)).toMatch(/^npm installs it from \$\{ZQ_CORP_NPM\} \(.*ZQ_CORP_NPM was read from this server's environment, which puts it on npm\.zqcorp\.dev\)/);
+    expect(rules.npmRegistryNotice([project])).toMatch(/^Your npm registry is \$\{ZQ_CORP_NPM\} as written \(.*ZQ_CORP_NPM was read from this server's environment\), not the public registry\./);
+    expect(rules.npmRegistryNotice([project])).toMatch(/If it only mirrors registry\.npmjs\.org, set FOURDA_PUBLIC_MIRRORS to its host to check them\.$/);
+    expect(rules.npmRegistryNotice([project])).not.toMatch(/zqSECRET|zqcorp/);
+    expect(rules.ecosystemWide("npm", project, false)).toMatch(/^npm installs it from \$\{ZQ_CORP_NPM\} \(.*ZQ_CORP_NPM was read from this server's environment\), not the public registry; set FOURDA_PUBLIC_MIRRORS to its host/);
+    expect(rules.ecosystemWide("npm", project, false)).not.toMatch(/zqSECRET|zqcorp|puts it on/);
+    // The ledger's fields for it: no host.
+    expect(rules.privateRuleKind("npm", "left-pad", [project])).toEqual({ rule: "registry-wide", dir: path.resolve(project), host: null });
+  });
+  it("the variable in the host, the path, the userinfo or the query: as written, credentials off, never the value", () => {
+    for (const [written, shown] of [
+      ["https://${ZQ_V}.zqcorp.dev/", "https://${ZQ_V}.zqcorp.dev"],
+      ["https://npm.zqcorp.dev/${ZQ_V}/acme/", "https://npm.zqcorp.dev/${ZQ_V}/acme"],
+      ["https://user:${ZQ_V}@npm.zqcorp.dev/", "https://npm.zqcorp.dev"],
+      ["https://npm.zqcorp.dev/r/?token=${ZQ_V}", "https://npm.zqcorp.dev/r"],
+    ] as const) {
+      write(project, { ".npmrc": `registry=${written}\n` });
+      const rules = PrivatePackageRules.read([project], envOf({ ZQ_V: "zqSECRET7" }));
+      const texts = [rules.npmRegistryNotice([project]) ?? "", rules.ecosystemWide("npm", project, false) ?? ""];
+      expect([written, texts[0].startsWith(`Your npm registry is ${shown} as written (`), texts[1].startsWith(`npm installs it from ${shown} (`)]).toEqual([written, true, true]);
+      expect([written, texts.some((t) => /zqSECRET7/i.test(t))]).toEqual([written, false]);
+      expect(rules.privateRuleKind("npm", "left-pad", [project]).host).toBeNull();
+    }
   });
 });

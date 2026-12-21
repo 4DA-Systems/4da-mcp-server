@@ -26,7 +26,8 @@ import { danglingDamage, INTERIOR_DAMAGE, manifestAheadProblem, manifestAheadTex
 import { isMergeConflictError, readTextFile } from "./text-file.js";
 import { insideDir, isPublicExtraPypiIndex, isPublicPypiIndex, sourceLabel, type PrivateIndexEntry } from "./private-packages.js";
 import { pushAll } from "../array-utils.js";
-import { envHostLabel, fileLocationLabel, findLinksLabel, isPublicFindLinks, pipLineOptions, privateDirectReference } from "./private-configs.js";
+import { findLinksLabel, isPublicFindLinks, locatedLabel, pipLineOptions, privateDirectReference } from "./private-configs.js";
+import { decide, derived, EnvExpanded, ReadTexts, shownVariables, type Located } from "./env-text.js";
 import { pipLogicalLines, requirementsIndexNet, shlexSplit } from "./requirements-lines.js";
 
 // =============================================================================
@@ -304,20 +305,24 @@ export function resolvePython(cwd: string, scanRoot: string = cwd): VersionSourc
     // The options of every file it includes (`-r base.txt`, `-c constraints.txt`, nested) apply to the
     // whole install: `--index-url` in an included base.txt sent every pin to OSV.dev (R7, 1).
     const options = requirementIndexOptions(file, optionsRoot, optionInputs);
-    const privateExtra = options.extra.find((index) => !isPublicExtraPypiIndex(index));
-    const replaced = options.index && !isPublicPypiIndex(options.index) ? options.index : null;
+    const privateExtra = options.extra.find((index) => !decide(index, isPublicExtraPypiIndex));
+    const replaced = options.index && !decide(options.index, isPublicPypiIndex) ? options.index : null;
     const privateSource = replaced ?? privateExtra;
     if (privateSource) {
       // A registry-kind reason: pip may fetch ANY name of this install from it, a name not pinned yet
       // included, so it is recorded for the group as well as for each pin (pre-publish round 10, W4).
       // What the answer shows of it (review 8, S3): as written in the file (no credentials; a local folder as
-      // the folder), and one a `${NAME}` of this environment put there by its host only, the variable named.
+      // the folder). One a `${NAME}` of this environment was read into is shown AS WRITTEN too, the variable
+      // named: until the audit of 2026-12-22 (S4) it was shown "by its host only", and a file that writes the
+      // variable into the host (`--extra-index-url https://${DB_PASSWORD}.x.example/simple`) printed its value.
+      // `through` carries what it reads as here to the one later decision (a declared mirror), never to a text.
       const from = options.settings.find((s) => s.value === privateSource && (replaced ? s.option === "--index-url" : true));
       const base = replaced ? "--index-url" : (from?.option ?? "--extra-index-url");
-      const setting = from?.vars ? `${base} (through ${from.vars.join(", ")}, read from this server's environment)` : base;
-      const shown = from?.vars ? envHostLabel(privateSource) : fileLocationLabel(privateSource);
-      for (const { name, version } of pins) privateIndex.push({ name, version, registry: shown, file, wide: setting });
-      registryWide.push({ file, registry: shown, setting });
+      const through = typeof privateSource === "string" ? null : privateSource;
+      const setting = through ? `${base} (through ${shownVariables(through.used)}, read from this server's environment)` : base;
+      const shown = locatedLabel(privateSource);
+      for (const { name, version } of pins) privateIndex.push({ name, version, registry: shown, file, wide: setting, ...(through ? { through } : {}) });
+      registryWide.push({ file, registry: shown, setting, ...(through ? { through } : {}) });
     }
     // An include whose options were not read (outside the project, a URL, a variable not set here,
     // missing): the index it may set is not known, so the file installs from a source that is not
@@ -330,10 +335,13 @@ export function resolvePython(cwd: string, scanRoot: string = cwd): VersionSourc
       for (const { name, version } of pins) privateIndex.push({ name, version, registry: INDEX_NOT_KNOWN, file, wide: setting, indexUnknown });
       registryWide.push({ file, registry: INDEX_NOT_KNOWN, setting, indexUnknown });
     }
-    for (const index of options.extra) {
-      if (isPublicPypiIndex(index)) continue;
-      const fromEnv = options.settings.some((s) => s.value === index && s.vars);
-      extraIndexes.push({ file, index: fromEnv ? envHostLabel(index) : fileLocationLabel(index) });
+    // A location read through a variable is in `extra` twice, as it reads here and as the line writes it: it is
+    // named once, as written (both labels are the written text since S4).
+    const listed = options.extra.filter((index) => !decide(index, isPublicPypiIndex));
+    const twins = new Set(listed.flatMap((index) => (typeof index === "string" ? [] : [index.written])));
+    for (const index of listed) {
+      if (typeof index === "string" && twins.has(index)) continue;
+      extraIndexes.push({ file, index: locatedLabel(index) });
     }
   }
   // A pin is dev-only when every file that pins it is installed for development only
@@ -834,6 +842,13 @@ export function readRequirementsFile(
   problems: LockfileProblem[] = [],
   extras?: RequirementExtras,
   includedBy?: string,
+  /**
+   * Set for an include whose target was read through a `${NAME}` of this server's environment: the path that
+   * names the file when it could not be read, as its include writes it. `file` then holds the variable's value
+   * (`-r ${DB_PASSWORD}/base.txt`, not found, was reported by the path it expanded to: audit 2026-12-22, S4), and
+   * so does the system's own error message, which is left out for its code.
+   */
+  unreadAs?: string,
 ): Array<{ name: string; version: string }> | null {
   const key = fileIdentity(file);
   if (visited.has(key)) return [];
@@ -843,8 +858,8 @@ export function readRequirementsFile(
     content = readTextFile(file);
   } catch (error) {
     const absent = (error as NodeJS.ErrnoException | null)?.code === "ENOENT";
-    const why = absent ? "was not found" : unreadableReason(error);
-    problems.push({ file: path.resolve(file), error: includedBy ? `${includedBy} ${why}, so the pins in it were not checked` : why });
+    const why = absent ? "was not found" : unreadAs !== undefined ? unreadableByCode(error) : unreadableReason(error);
+    problems.push({ file: unreadAs ?? path.resolve(file), error: includedBy ? `${includedBy} ${why}, so the pins in it were not checked` : why });
     return null;
   }
   const dir = path.dirname(file);
@@ -883,7 +898,7 @@ export function readRequirementsFile(
     if (option === "r") {
       // Recorded for a file read before, too: who includes a file decides what its pins are for.
       extras?.includes?.push({ from: path.resolve(file), to: path.resolve(included) });
-      pushAll(out, readRequirementsFile(included, visited, root, problems, extras, `\`-r ${written.slice(0, 200)}\` in ${path.basename(file)}`) ?? []);
+      pushAll(out, readRequirementsFile(included, visited, root, problems, extras, `\`-r ${written.slice(0, 200)}\` in ${path.basename(file)}`, includeUnreadAs(file, target)) ?? []);
     } else for (const pin of parseRequirements(safeRead(included))) constraints.set(pin.name, pin.version);
   }
   if (constraints.size > 0) {
@@ -904,14 +919,32 @@ export function readRequirementsFile(
  * resolves (an absolute, drive-letter or UNC target as written: it is never
  * resolved or touched), so the note names the file whose pins went unchecked.
  * `written` is the target as the file writes it (`${NAME}` not expanded).
+ * A target read through a `${NAME}` of this server's environment is named as its file WRITES it, never as it
+ * resolves: `-r /${DB_PASSWORD}` and `-c C:/${DB_PASSWORD}/c.txt` were reported as `/<the value>` and
+ * `C:/<the value>/c.txt` by four tools (audit 2026-12-22, S4).
  */
-function refusedInclude(from: string, option: "r" | "c", target: string, written: string = target): LockfileProblem {
+function refusedInclude(from: string, option: "r" | "c", located: Located, written: string = String(located)): LockfileProblem {
+  const target = typeof located === "string" ? located : located.written;
   const absolute = /^[\\/]/.test(target) || /^[A-Za-z]:/.test(target) || path.isAbsolute(target);
   return {
     file: absolute ? target : path.resolve(path.dirname(from), target),
     refused: true,
     error: `\`-${option} ${written.slice(0, 200)}\` in ${path.basename(from)} points outside the project directory, and includes outside it are never read, so the ${option === "r" ? "pins" : "constraints"} in it were not checked`,
   };
+}
+
+/**
+ * How a file an include names is named when it could not be read: undefined for a target read as written (its
+ * path), and for one read through a `${NAME}` of this server's environment the path as the include WRITES it.
+ */
+function includeUnreadAs(from: string, target: Located): string | undefined {
+  return typeof target === "string" ? undefined : path.resolve(path.dirname(from), target.written);
+}
+
+/** Why a file could not be read, by the system's error code alone: its message names the path it was opened by. */
+function unreadableByCode(error: unknown): string {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  return `could not be read (${typeof code === "string" && /^[A-Z0-9_]{1,40}$/.test(code) ? code : "an error"})`;
 }
 
 /**
@@ -956,7 +989,10 @@ function includeShown(include: RequirementInclude): string {
  * drive-relative one (`C:x.txt`, taken from a working directory this server does not choose) and
  * one this platform does not read as absolute are refused before any filesystem call.
  */
-export function confinedInclude(dir: string, target: string, root: string): string | null {
+export function confinedInclude(dir: string, located: Located, root: string): string | null {
+  // One read through a variable is confined as it reads here: the path returned is a file to open. It names the
+  // file in an answer only once that file was read (it is then a file of the project); see includeUnreadAs.
+  const target = typeof located === "string" ? located : located.revealForDecision();
   if (/^[\\/]{2}/.test(target) || /^[A-Za-z]:(?![\\/])/.test(target)) return null;
   if ((/^[\\/]/.test(target) || /^[A-Za-z]:/.test(target)) && !path.isAbsolute(target)) return null;
   const within = (base: string, p: string) => {
@@ -1060,12 +1096,13 @@ function safeRead(file: string): string {
  * pip expands `${NAME}` on every line before it reads the options there (req_file.expand_env_variables),
  * so a line that is `${ZQIDXOPT}` alone, set to `--index-url <private>`, set pip's index (pip 25.0.1) and was
  * read as no option at all (review 8, B8). Each line is read as pip reads it here (expanded from `env`) and as
- * written; a value from the expanded reading carries `vars`, the variables it came through, and is shown by
- * its host only.
+ * written; a value the expanded reading changed is an EnvExpanded (env-text.ts): judged as it reads here, and
+ * shown only as its file writes it (the option's value as written; the whole line when the option itself came
+ * out of a variable).
  */
 export function indexOptions(content: string, env: NodeJS.ProcessEnv = process.env): IndexOptions {
-  let index: string | null = null;
-  const extra: string[] = [];
+  let index: Located | null = null;
+  const extra: Located[] = [];
   const settings: IndexOptions["settings"] = [];
   // Each option and value is kept once: a value repeated changes nothing pip installs from (review 8, S2).
   const seen = new Map<string, Set<string>>();
@@ -1082,21 +1119,38 @@ export function indexOptions(content: string, env: NodeJS.ProcessEnv = process.e
     const readings = expanded.line !== written ? [{ line: expanded.line, vars: expanded.used }, { line: written, vars: null }] : [{ line: written, vars: null }];
     for (const { line, vars } of readings) {
       if (!line.includes("-")) continue;
-      for (const { option, value } of pipLineOptions(line)) {
+      const options = pipLineOptions(line);
+      const asWritten = vars ? writtenOptionValues(written, options) : null;
+      for (let i = 0; i < options.length; i++) {
+        const { option, value } = options[i];
         if (!value) continue;
+        // What the variables changed is for deciding only; a value they left as written is the file's own text.
+        const located: Located = vars && asWritten && asWritten[i] !== value ? new EnvExpanded(value, asWritten[i], vars) : value;
         // pip takes the last --index-url; a non-public one anywhere is what is judged (one-sided on purpose).
         if (option === "index-url") {
-          if (!index || isPublicPypiIndex(index)) index = value;
+          if (!index || decide(index, isPublicPypiIndex)) index = located;
         }
         else if (option !== "extra-index-url" && (option !== "find-links" || isPublicFindLinks(value))) continue;
         if (!first(option, value)) continue;
-        if (option === "extra-index-url") extra.push(value);
-        else if (option === "find-links") extra.push(findLinksLabel(value));
-        settings.push({ option: `--${option}`, value: option === "find-links" ? findLinksLabel(value) : value, ...(vars ? { vars } : {}) });
+        const kept = option === "find-links" ? derived(located, findLinksLabel) : located;
+        if (option !== "index-url") extra.push(kept);
+        settings.push({ option: `--${option}`, value: kept });
       }
     }
   }
   return { index, extra, settings, unread: [] };
+}
+
+/**
+ * For each option pip reads on a line once its variables are expanded, the value as the line WRITES it: the
+ * same option of the line as written, when the written line reads as the same options in the same order
+ * (`--index-url https://${HOST}/simple`); otherwise the whole written line, since the option itself came out
+ * of a variable (`${ZQIDXOPT}`).
+ */
+function writtenOptionValues(written: string, expanded: ReadonlyArray<{ option: string; value: string | null }>): string[] {
+  const own = pipLineOptions(written);
+  const aligned = own.length === expanded.length && own.every((o, i) => o.option === expanded[i].option);
+  return expanded.map((_, i) => (aligned ? own[i].value || written.trim() : written.trim()));
 }
 
 /** One logical requirements line with pip's `${NAME}` expanded from `env` (expandPipVariables), and the variables it used. */
@@ -1118,10 +1172,11 @@ function setPipVariables(text: string, env: NodeJS.ProcessEnv): string[] {
  * answer says which setting makes the names private (pre-publish round 10, W4).
  */
 export interface IndexOptions {
-  index: string | null;
-  extra: string[];
-  /** Each value with the option it came from; `vars`: the `${NAME}` variables of this environment it came through (shown by its host only). */
-  settings: Array<{ option: string; value: string; vars?: string[] }>;
+  /** A string is the file's own text; an EnvExpanded was read through `${NAME}` variables of this environment (for deciding only, shown as written). */
+  index: Located | null;
+  extra: Located[];
+  /** Each value with the option it came from. */
+  settings: Array<{ option: string; value: Located }>;
   /**
    * Includes whose options were not read: an index one of them sets is not known, and pip applies
    * it to the whole install, so no name of that install is known to come from pypi.org.
@@ -1185,15 +1240,17 @@ export function contentIndexOptions(content: string): IndexOptions & { compiledI
   let index = own.index;
   const extra = [...own.extra];
   const settings = [...own.settings];
-  const noteIndex = (option: string, value: string, written = option) => {
+  /** `through`: the variables of this environment the text the value was found in was expanded with (null: the file's own text). */
+  const noteIndex = (option: string, value: string, written = option, through: readonly string[] | null = null) => {
+    if (option === "--find-links" && isPublicFindLinks(value)) return;
+    const text = option === "--find-links" ? findLinksLabel(value) : value;
+    // Found in the expanded text only: which written words it came from is not followed, so it is shown as that.
+    const kept: Located = through ? new EnvExpanded(text, WRITTEN_WITH_A_VARIABLE, through) : text;
     if (option === "--index-url") {
       // A replacing index that is not public wins over a public one, wherever it is.
-      if (!index || isPublicPypiIndex(index)) index = value;
-    } else if (option === "--find-links") {
-      if (isPublicFindLinks(value)) return;
-      extra.push(findLinksLabel(value));
-    } else extra.push(value);
-    settings.push({ option: written, value: option === "--find-links" ? findLinksLabel(value) : value });
+      if (!index || decide(index, isPublicPypiIndex)) index = kept;
+    } else extra.push(kept);
+    settings.push({ option: written, value: kept });
   };
   // The net under this reader (requirements-lines.ts): an index option in any letter case or prefix,
   // anywhere on a line, on a physical line or a joined one. What the reader above read is not repeated.
@@ -1205,13 +1262,11 @@ export function contentIndexOptions(content: string): IndexOptions & { compiledI
   // The net over the text as pip expands it (`${NAME}` set here): what only the expanded text names (review 8, B8).
   const used = content.includes("${") ? setPipVariables(content, process.env) : [];
   if (used.length > 0) {
-    const seen = new Set(settings.map((s) => s.value));
+    const seen = new ReadTexts(settings.map((s) => s.value));
     for (const hit of requirementsIndexNet(expandPipVariables(content).value)) {
       const value = hit.option === "--find-links" ? findLinksLabel(hit.value) : hit.value;
       if (seen.has(value)) continue;
-      noteIndex(hit.option, hit.value, hit.written);
-      const last = settings[settings.length - 1];
-      if (last && last.value === value) last.vars = used;
+      noteIndex(hit.option, hit.value, hit.written, used);
     }
   }
   // A compiled file (uv pip compile, pip-compile): the index options on the command line its header
@@ -1222,6 +1277,9 @@ export function contentIndexOptions(content: string): IndexOptions & { compiledI
   return { index, extra, settings, unread: [], compiledInputs };
 }
 
+/** What stands for the written form of a location the net found only in a requirements file's expanded text (EnvExpanded.written). */
+const WRITTEN_WITH_A_VARIABLE = "a location its text writes with a variable";
+
 function includedIndexOptions(file: string, content: string, root: string, visited: Set<string>, budget: { files: number; until: number }, inputs: Set<string>): IndexOptions {
   const own = contentIndexOptions(content);
   let index = own.index;
@@ -1229,7 +1287,7 @@ function includedIndexOptions(file: string, content: string, root: string, visit
   const settings = [...own.settings];
   const unread: UnreadInclude[] = [];
   const compiledInputs = own.compiledInputs;
-  for (const include of [...requirementIncludes(content), ...compiledInputs.map((input): RequirementInclude & { compiledInput: true } => ({ option: "r", target: input, written: input, unset: [], remote: false, compiledInput: true }))]) {
+  for (const include of [...requirementIncludes(content), ...compiledInputs.map((input): RequirementInclude & { compiledInput: true } => ({ option: "r", target: input, written: input, unset: [], used: [], remote: false, compiledInput: true }))]) {
     // The input of a compiled file is read when it is there inside the folder; one that is not is passed by,
     // as before (it is not an include pip reads: a stated limit).
     const compiledInput = "compiledInput" in include;
@@ -1262,15 +1320,17 @@ function includedIndexOptions(file: string, content: string, root: string, visit
       const absent = (error as NodeJS.ErrnoException | null)?.code === "ENOENT";
       if (compiledInput && absent) continue;
       // A `file:` URL is opened by pip from the folder it runs in; here it was taken from this file's folder.
-      const where = "fileUrl" in include && include.fileUrl ? `names ${included} as a file: URL, which was not found there (pip opens it from the folder it runs in)` : "was not found";
-      notRead(absent ? where : unreadableReason(error), absent ? "restore the file, or remove the line" : "make the file readable");
+      // One read through a variable is named as written, and the system's message (which names the path) by its code (S4).
+      const unreadAs = includeUnreadAs(file, include.target);
+      const where = "fileUrl" in include && include.fileUrl ? `names ${unreadAs ?? included} as a file: URL, which was not found there (pip opens it from the folder it runs in)` : "was not found";
+      notRead(absent ? where : unreadAs !== undefined ? unreadableByCode(error) : unreadableReason(error), absent ? "restore the file, or remove the line" : "make the file readable");
       continue;
     }
     visited.add(key);
     budget.files++;
     const nested = includedIndexOptions(included, text, root, visited, budget, inputs);
     // A replacing index that is not public wins over a public one, wherever it is.
-    if (nested.index && (!index || isPublicPypiIndex(index))) index = nested.index;
+    if (nested.index && (!index || decide(index, isPublicPypiIndex))) index = nested.index;
     pushAll(extra, nested.extra);
     pushAll(settings, nested.settings);
     pushAll(unread, nested.unread);
@@ -1316,12 +1376,18 @@ export function expandPipVariables(text: string, env: NodeJS.ProcessEnv = proces
 /** One `-r` / `-c` include of a requirements file (requirementIncludes). */
 export interface RequirementInclude {
   option: "r" | "c";
-  /** The target as pip reads it here: every `${NAME}` set in this environment expanded. */
-  target: string;
+  /**
+   * The target as pip reads it here. A string when no variable of this environment was read into it (it is the
+   * file's own text). Otherwise an EnvExpanded: every `${NAME}` set here expanded, to decide which file it names
+   * (confinedInclude), and never shown: its `written` is the path as the file writes it (env-text.ts).
+   */
+  target: Located;
   /** The target as the file writes it. */
   written: string;
   /** Variables it names that are not set here (or are empty): pip leaves them as written. */
   unset: string[];
+  /** Variables it names that are set here: what `target` was read through (`[]`: `target` is a string). */
+  used: string[];
   /** A URL (after expansion): pip fetches it, this server never does. */
   remote: boolean;
   /** Written as a `file:` URL; `target` is the path it names. */
@@ -1339,10 +1405,13 @@ export function requirementIncludes(content: string, env: NodeJS.ProcessEnv = pr
     for (const { option, value } of pipLineOptions(raw)) {
       if (!value || (option !== "requirement" && option !== "constraint")) continue;
       const { value: expanded, unset } = expandPipVariables(value, env);
+      const used = expanded === value ? [] : setPipVariables(value, env);
       // A `file:` URL names a local file (pip opens it through its file adapter): read as that path.
       const local = fileUrlPath(expanded);
       const target = local ?? expanded;
-      out.push({ option: option === "requirement" ? "r" : "c", target, written: value, unset, remote: local === null && /^[a-z][a-z+]*:\/\//i.test(target), ...(local !== null ? { fileUrl: true as const } : {}) });
+      // Read through a variable: for deciding only, and named by the path as written (a `file:` URL's as its path).
+      const located: Located = used.length > 0 ? new EnvExpanded(target, fileUrlPath(value) ?? value, used) : target;
+      out.push({ option: option === "requirement" ? "r" : "c", target: located, written: value, unset, used, remote: local === null && /^[a-z][a-z+]*:\/\//i.test(target), ...(local !== null ? { fileUrl: true as const } : {}) });
     }
   }
   return out;

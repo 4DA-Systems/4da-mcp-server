@@ -18,6 +18,7 @@ import * as path from "node:path";
 
 import { pushAll } from "../array-utils.js";
 import { configTextBound, MAX_CONFIG_CHAIN } from "./config-limits.js";
+import { writtenLabel, type Located } from "./env-text.js";
 import { iniEntries, tomlPaths, tomlStringValue, tomlValueStrings, type TomlPath } from "./registry-spellings.js";
 import { readRuleFile } from "./text-file.js";
 import { wildcardMatch } from "./glob-match.js";
@@ -48,10 +49,17 @@ export interface PrivateSetting {
    */
   unread?: true;
   /**
-   * The host the setting names, when `url` is a label that shows less (a value read from this server's
-   * environment shows its host only, a value with variables in it is shown as written: review 5).
+   * The host the setting names, when `url` is a label that shows less (a variable of this server's
+   * environment that IS the setting shows its host only: review 5). Null for a setting a file wrote with
+   * a `${NAME}` in it (`written`): the host such a variable forms is never shown or stored (env-text.ts).
    */
   host?: string | null;
+  /**
+   * `url` is the setting as its file writes it, a `${NAME}` in it not expanded, and `from` names the
+   * variables: what the variables put there (the host among it) is known to the decision only. The reason
+   * still names FOURDA_PUBLIC_MIRRORS: the user knows the host their variable holds (audit 2026-12-22, S4).
+   */
+  written?: true;
   /**
    * Found by the net under the precise readers (registry-spellings.ts): a registry-like setting in a
    * spelling that not every package manager reads as the registry, taken as one. Answers say the tool
@@ -115,6 +123,22 @@ export function fileLocationLabel(location: string): string {
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) || /^[a-z]+\+[a-z][a-z0-9+.-]*:\/\//i.test(raw)) return sourceLabel(raw);
   if (/^(?:\.{1,2}[\\/]|[\\/~]|[A-Za-z]:[\\/])/.test(raw)) return `the local folder ${raw}`;
   return sourceLabel(raw);
+}
+
+/**
+ * A location a file wrote with a `${NAME}` in it, as an answer may show it: AS WRITTEN (writtenLabel: no
+ * credentials, query or fragment, bounded), a `file:` URL as the local folder it writes. Nothing of what the
+ * variable holds, its host included: the file chooses where the variable stands (audit 2026-12-22, S4).
+ */
+export function writtenLocationLabel(written: string): string {
+  const fileUrl = /^file:([\s\S]*)$/i.exec(written.trim());
+  if (fileUrl) return `the local folder ${writtenLabel(fileUrl[1].replace(/^\/\/(?=\/)/, "")) || "."}`;
+  return writtenLabel(written);
+}
+
+/** A location as an answer may show it: its own text as fileLocationLabel does, one read through a variable as written. */
+export function locatedLabel(location: Located): string {
+  return typeof location === "string" ? fileLocationLabel(location) : writtenLocationLabel(location.written);
 }
 
 /**
@@ -191,13 +215,15 @@ export function homeDirs(env: NodeJS.ProcessEnv): string[] {
 }
 
 /** npmPathSetting, with `~/` taken under every home folder (homeDirs): each is a file npm may read. */
-export function npmPathSettings(value: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): { paths: string[] | null; unset: string[] } {
+export function npmPathSettings(value: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): { paths: string[] | null; unset: string[]; used: string[] } {
   const expanded = npm10Reading(value.trim(), env);
-  if (expanded.value === null) return { paths: null, unset: expanded.unset };
+  if (expanded.value === null) return { paths: null, unset: expanded.unset, used: [] };
   const p = platform === "win32" ? path.win32 : path.posix;
   const homePattern = platform === "win32" ? /^~[/\\]/ : /^~\//;
   const rest = expanded.value.slice(2);
-  return { paths: homePattern.test(expanded.value) ? homeDirs(env).map((home) => p.resolve(home, rest)) : [expanded.value], unset: [] };
+  // `used`: the variables the paths were read through. A caller that read `value` from a FILE names the file each
+  // path leads to by the setting as written, never by the path (env-text.ts; audit 2026-12-22, S4).
+  return { paths: homePattern.test(expanded.value) ? homeDirs(env).map((home) => p.resolve(home, rest)) : [expanded.value], unset: [], used: expanded.used ?? [] };
 }
 
 /**

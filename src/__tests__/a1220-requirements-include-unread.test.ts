@@ -40,6 +40,7 @@ import { clearLiveIntelligence, setLiveIntelligence } from "../live-singleton.js
 import { dispatchTool } from "../tool-dispatch.js";
 import { scanProjectTree, treeResolutionGroups } from "../project-tree.js";
 import { confinedInclude, expandPipVariables, INCLUDE_CLOCK, requirementIncludes, requirementIndexOptions, resolvePython } from "../live/lockfile-parsers-pygo.js";
+import { EnvExpanded } from "../live/env-text.js";
 
 vi.mock("../live/cargo-platform.js", async (importOriginal) => ({ ...(await importOriginal<typeof import("../live/cargo-platform.js")>()), activeCratesForHost: () => null }));
 
@@ -424,12 +425,23 @@ describe("${NAME} in an include is expanded as pip expands it, and the include i
 
   it("each include says how pip reads it: expanded, as written, unset, a URL", () => {
     const env = { ZQ_A: "corp", ZQ_URL: "https://reqs.zqcorp.dev" } as NodeJS.ProcessEnv;
-    expect(requirementIncludes("-r ${ZQ_A}/base.txt\n-c${ZQ_B}/c.txt\n--requirement ${ZQ_URL}/x.txt\n-r https://reqs.zqcorp.dev/y.txt\nzqxpy-core==1.0.0\n", env)).toEqual([
-      { option: "r", target: "corp/base.txt", written: "${ZQ_A}/base.txt", unset: [], remote: false },
-      { option: "c", target: "${ZQ_B}/c.txt", written: "${ZQ_B}/c.txt", unset: ["ZQ_B"], remote: false },
-      { option: "r", target: "https://reqs.zqcorp.dev/x.txt", written: "${ZQ_URL}/x.txt", unset: [], remote: true },
-      { option: "r", target: "https://reqs.zqcorp.dev/y.txt", written: "https://reqs.zqcorp.dev/y.txt", unset: [], remote: true },
+    const includes = requirementIncludes("-r ${ZQ_A}/base.txt\n-c${ZQ_B}/c.txt\n--requirement ${ZQ_URL}/x.txt\n-r https://reqs.zqcorp.dev/y.txt\nzqxpy-core==1.0.0\n", env);
+    // Audit 2026-12-22 (S4): a target read through a variable is an EnvExpanded, for deciding only. Shown (in a
+    // template, in JSON) it is the text as written; what it reads as here is asked for by name.
+    const readsAs = (t: string | EnvExpanded) => (t instanceof EnvExpanded ? t.revealForDecision() : t);
+    expect(includes.map((i) => ({ ...i, target: readsAs(i.target) }))).toEqual([
+      { option: "r", target: "corp/base.txt", written: "${ZQ_A}/base.txt", unset: [], used: ["ZQ_A"], remote: false },
+      { option: "c", target: "${ZQ_B}/c.txt", written: "${ZQ_B}/c.txt", unset: ["ZQ_B"], used: [], remote: false },
+      { option: "r", target: "https://reqs.zqcorp.dev/x.txt", written: "${ZQ_URL}/x.txt", unset: [], used: ["ZQ_URL"], remote: true },
+      { option: "r", target: "https://reqs.zqcorp.dev/y.txt", written: "https://reqs.zqcorp.dev/y.txt", unset: [], used: [], remote: true },
     ]);
+    expect(includes.map((i) => [i.target instanceof EnvExpanded, `${String(i.target)}`])).toEqual([
+      [true, "${ZQ_A}/base.txt"],
+      [false, "${ZQ_B}/c.txt"],
+      [true, "${ZQ_URL}/x.txt"],
+      [false, "https://reqs.zqcorp.dev/y.txt"],
+    ]);
+    expect(JSON.stringify(includes)).not.toMatch(/corp\/base|reqs\.zqcorp\.dev\/x/);
   });
 });
 
