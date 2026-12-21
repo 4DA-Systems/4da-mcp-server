@@ -202,10 +202,19 @@ describe("project-fs.ts: a path whose own text is a share or a device is never t
           out.push(error instanceof PathNotFollowedError ? (error as PathNotFollowedError).code : String(error));
         }
       }
+      // The readers of live/text-file.ts judge the text too (their lstat would open it).
+      try {
+        out.push(readTextFile(p));
+      } catch (error) {
+        out.push((error as Error).message);
+      }
+      out.push(readRuleFile(p));
       return out;
     });
     expect(got.calls).toEqual([]);
-    expect(got.value).toEqual([false, undefined, "ENOTFOLLOWED", "ENOTFOLLOWED"]);
+    expect(got.value.slice(0, 4)).toEqual([false, undefined, "ENOTFOLLOWED", "ENOTFOLLOWED"]);
+    expect(got.value[4]).toMatch(/ is a (?:network path on another machine|Windows device-namespace path)/);
+    expect(got.value[5]).toEqual({ state: "unreadable", reason: expect.stringMatching(/^is a (?:network path on another machine|Windows device-namespace path)/) });
   });
 });
 
