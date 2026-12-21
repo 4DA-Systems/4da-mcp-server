@@ -791,9 +791,16 @@ describe("round 8: one reading of a layer's rules after its first (PrivatePackag
     for (const eco of ["npm", "PyPI", "crates.io", "Go"]) expect(rules.ecosystemWide(eco, project, false), eco).toContain(`more than ${MAX_RULE_DIRS.toLocaleString("en-US")} folders`);
     // And it stays closed on every later reading.
     expect(rules.reread(env).ecosystemWide("npm", project, false)).toContain("more than");
-    // At the bound itself: read as usual.
-    const atBound = PrivatePackageRules.read([project], env).reread(env, { dirs: dirs.slice(0, MAX_RULE_DIRS - 1) });
-    expect(atBound.ecosystemWide("npm", project, false)).toBeNull();
+  });
+
+  it("below the bound on directories the rules are read as usual", () => {
+    // Not at the bound itself: reading 4,095 folders took 17 s on the machine this was written on and ran past the
+    // test's 20 s under load (whole-suite run, 2026-12-21). What the bound guards is the test above (fail closed past
+    // it); where exactly it lies is not a safety property, so this reads a number of folders that costs nothing.
+    const env = { ...process.env };
+    const dirs = Array.from({ length: 64 }, (_, i) => path.join(scratch, "zqsome", String(i)));
+    const below = PrivatePackageRules.read([project], env).reread(env, { dirs });
+    expect(below.ecosystemWide("npm", project, false)).toBeNull();
   });
 
   it("the set is built again when a held set drops though the rules read are unchanged (a member's file back without its scope): its dependency is checked (M15-11)", async () => {
