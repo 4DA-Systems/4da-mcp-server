@@ -5690,8 +5690,8 @@ export const mutations = [
     intent: "a refresh left out for two setters comes back only when both have left run_order: with one gone the row stays unheld, its words naming a step no longer there",
     tests: ["src/__tests__/a1221-plan-p7.test.ts"] },
   { id: "PZ17", area: "plan-p7", file: "src/tools/upgrade-plan-sequence.ts",
-    find: "and what that requires in turn (at most 200 releases). Nothing else is",
-    replace: "and what that requires in turn (at most 80 releases). Nothing else is",
+    find: "require, and so on down (at most 200 releases). Nothing else is",
+    replace: "require, and so on down (at most 80 releases). Nothing else is",
     intent: "run_order_note states the read's bound as it was before P3 (80) while 200 releases are read: the note said so for three rounds",
     tests: ["src/__tests__/a1123-plancmd-run-order-note.test.ts"] },
 ];

@@ -26,6 +26,8 @@ import { npmConfigFile, npmConfigFilePrivate, pipConfigIndexes, pnpmWorkspaceReg
 import { cargoConfigFacts, cargoConfigPrivate, pipfilePrivate, pythonTomlSettings } from "../live/private-configs.js";
 import { requirementsIndexNet } from "../live/requirements-lines.js";
 import { contentIndexOptions } from "../live/lockfile-parsers-pygo.js";
+import { hostOf } from "../live/private-hosts.js";
+import { judgeRegistry, judgingWithin, NPMRC_READERS } from "../live/registry-env.js";
 
 const BUDGET = Number(process.env.FOURDA_COST_BUDGET_MS ?? 1000);
 const MB = 1024 * 1024;
@@ -320,5 +322,52 @@ describe("review 8: the chain bound (8 files deep)", () => {
     expect(got?.url).toMatch(/more than 8 source replacements/);
     // A real vendoring chain (crates-io -> vendored-sources, a copy) is crates.io.
     expect(cargoConfigPrivate([{ file: "c", content: '[source.crates-io]\nreplace-with = "vendored-sources"\n[source.vendored-sources]\ndirectory = "vendor"\n' }], {}).mirror).toBeNull();
+  });
+});
+
+/**
+ * Two bounds on cost whose only failing test, without them, was the megabyte budget above: a wall-clock bound. On a
+ * fast runner the reader finished inside it without the scheme guard and the mutant lived (mutation run
+ * 50786118262, 2026-12-21); the kept judgements have the same kind of test. Neither changes an answer, so each is
+ * tested by the work it saves, counted, which is the same on every machine.
+ */
+describe("bounds on cost, by the work they save (counted, not timed)", () => {
+  it("hostOf constructs no URL for a value with no scheme", () => {
+    const Real = globalThis.URL;
+    let built = 0;
+    class Counting extends Real {
+      constructor(input: string | URL, base?: string | URL) {
+        built++;
+        super(input, base);
+      }
+    }
+    globalThis.URL = Counting as typeof URL;
+    try {
+      for (const value of ["-i", "--index-url", "zq-name", "  spaced value", "", "./relative/path", "zq.dev/simple"]) expect(hostOf(value), value).toBeNull();
+      expect(built).toBe(0);
+      expect(hostOf("https://npm.zqcorp.dev/simple")).toBe("npm.zqcorp.dev");
+      expect(built).toBe(1);
+    } finally {
+      globalThis.URL = Real;
+    }
+  });
+
+  it("one rules read judges a registry value once, and an environment not made for one read every time", () => {
+    let asked = 0;
+    const serves = (url: string): boolean => {
+      asked++;
+      return /registry\.npmjs\.org/.test(url);
+    };
+    const forOneRead = judgingWithin({ ZQ_REG: "https://npm.zqcorp.dev/" } as NodeJS.ProcessEnv);
+    const first = judgeRegistry("${ZQ_REG}", NPMRC_READERS, forOneRead, serves);
+    const once = asked;
+    expect(first.kind).toBe("private");
+    expect(once).toBeGreaterThan(0);
+    expect(judgeRegistry("${ZQ_REG}", NPMRC_READERS, forOneRead, serves)).toBe(first);
+    expect(asked).toBe(once);
+    const plain = { ZQ_REG: "https://npm.zqcorp.dev/" } as NodeJS.ProcessEnv;
+    judgeRegistry("${ZQ_REG}", NPMRC_READERS, plain, serves);
+    judgeRegistry("${ZQ_REG}", NPMRC_READERS, plain, serves);
+    expect(asked).toBe(once * 3);
   });
 });
