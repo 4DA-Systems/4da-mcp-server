@@ -446,7 +446,7 @@ async function runSequence(seed: number, stats: Stats): Promise<string | null> {
     declares(path.join(root, "web", "package.json"));
   // The settings files a successful call has seen present (the rules' inputs): while one is missing, the rules hold what
   // the last reading said (a rule removed from another file is kept too, as documented), so I7 waits.
-  const RULE_INPUTS = KINDS.filter((k) => k !== "lock" && k !== "newSubLock" && k !== "twin");
+  const RULE_INPUTS: readonly Kind[] = KINDS.filter((k) => k !== "lock" && k !== "newSubLock" && k !== "twin");
   const seenPresent = new Set<Kind>();
   const internals = live as unknown as { groupResults: unknown[]; privateRules: { held: Array<{ rules: { held: unknown[] } }> } };
   /** Whether a name must be withheld for the server's own requests now (I1/I2'). */
