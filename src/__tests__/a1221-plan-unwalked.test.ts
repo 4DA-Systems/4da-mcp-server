@@ -34,6 +34,7 @@ import { introducedAdvisories, majorSteps, nearestLockfile, versionSets, walkLoo
 import { combineRuns } from "../tools/upgrade-plan-sequence.js";
 import { recordOverrideCommands, overrideCommandsOf } from "../tools/upgrade-plan-overrides.js";
 import { withOwnLockfileFlag } from "../tools/upgrade-plan-nested-lockfiles.js";
+import { planCallAdvice, totals, type ProjectResult } from "../../bench/plan-exec/lib.mjs";
 import { pnpmDeclareCommand } from "../tools/upgrade-planner-fixpaths.js";
 import type { OsvVulnerability } from "../live/types.js";
 
@@ -504,3 +505,39 @@ describe("every command form the planner writes that sets a version is read as o
     );
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// The plan-exec harness follows the plan's own advice, and says what it left.
+// ---------------------------------------------------------------------------------------------
+
+describe("bench/plan-exec calls the plan again as its rows say, and counts what stayed NOT CHECKED", () => {
+  const plan = (...reasons: string[][]) => ({ vulnerabilityDataAvailable: true, recommendations: reasons.map((r) => ({ reasons: r })) });
+  const TIME = "NOT CHECKED: what `npm install zq-a@2.0.0 --save-exact` brings in below zq-a 2.0.0 was not read in full (the call's time ran out before it was), so whether the releases it holds are affected was NOT CHECKED (call upgrade_planner again: the lookups made so far are kept)";
+  const MINUTE = "NOT CHECKED: what `npm install zq-a@2.0.0 --save-exact` brings in below zq-a 2.0.0 was not read in full (a release could not be read: a registry or OSV.dev lookup failed or was refused by this server's rate limit), so whether the releases it holds are affected was NOT CHECKED (call upgrade_planner again in a minute: the lookups made so far are kept)";
+  it("asks again for a row that says to call again now, a minute later for one that says so, and not for one that waits on the user", () => {
+    // Before (fullPlan, 80b72ed): asked again only while vulnerabilityDataAvailable was false.
+    expect(planCallAdvice(plan([TIME], ["Transitive dependency: zq-b 1.0.0"]))).toEqual({ again: true, wait_ms: 0, not_checked: 1, call_again: 1 });
+    expect(planCallAdvice(plan([MINUTE]))).toEqual({ again: true, wait_ms: 60_000, not_checked: 1, call_again: 1 });
+    for (const waits of [
+      "change pyproject.toml to \">=3.9\" (it is \">=3.8\" now) and call upgrade_planner again; or take the upgrade knowingly",
+      "move the project to Yarn 3.0.0 or later (`yarn set version`), then call upgrade_planner again; this tool names no Yarn 1 command",
+      "NOT CHECKED: what `npm install zq-a@2.0.0` brings in below zq-a 2.0.0 was not read in full: package-lock.json could not be read, so whether the releases it holds are affected was NOT CHECKED (call upgrade_planner again once it reads). The step is left out of run_order",
+      "NOT CHECKED: ... more than 80 releases ... was NOT CHECKED (calling upgrade_planner again does not change that: the limit is the size of what the step brings in, not the call's time)",
+    ])
+      expect(planCallAdvice(plan([waits])).again, waits).toBe(false);
+    expect(planCallAdvice({ vulnerabilityDataAvailable: false, recommendations: [] }).again).toBe(true);
+  });
+  it("sums the calls and the rows left NOT CHECKED over the corpus (reported, never gated)", () => {
+    const project = (id: string, calls: number, left: number): ProjectResult => ({
+      id,
+      order_source: "run_order",
+      counts: { steps: 1, steps_run: 1, steps_failed: 0, steps_refused: 0, steps_without_effect: 0, steps_lowering: 0, steps_lowering_earlier: 0 },
+      advisories: { before: 10, after: 1 },
+      prediction: { vulnerable_copies_before: 1, predicted_remaining: 0, remaining: 0, vulnerable_copies_after: 0 },
+      plan_calls: calls,
+      rows_not_checked_at_end: left,
+    });
+    expect(totals([project("zq-a", 2, 0), project("zq-b", 6, 3)])).toMatchObject({ plan_calls: 8, rows_not_checked_at_end: 3 });
+  });
+});
+

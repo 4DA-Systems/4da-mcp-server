@@ -91,6 +91,13 @@ export interface ProjectResult {
   counts: Record<"steps" | "steps_run" | "steps_failed" | "steps_refused" | "steps_without_effect" | "steps_lowering" | "steps_lowering_earlier", number>;
   advisories: { before: number; after: number };
   prediction: Record<"vulnerable_copies_before" | "predicted_remaining" | "remaining" | "vulnerable_copies_after", number> & { planned_but_remained?: string[]; new_vulnerable_copies?: number };
+  /** upgrade_planner calls the plan took: again while its data is incomplete or a row says to call again (at most 6). */
+  plan_calls?: number;
+  /** Rows that still said NOT CHECKED after the last call (their steps held); reported, never gated. */
+  rows_not_checked_at_end?: number;
+  /** Of those, rows that still said to call upgrade_planner again. */
+  rows_saying_call_again_at_end?: number;
 }
+export function planCallAdvice(plan: unknown): { again: boolean; wait_ms: number; not_checked: number; call_again: number };
 export function totals(projects: ProjectResult[]): Record<string, unknown> & { net_cleared_ratio: number | null; order_sources: Record<string, number>; attributions: Record<string, number> };
 export function gateFindings(t: ReturnType<typeof totals>, thresholds: Record<string, unknown>, projects?: ProjectResult[]): string[];

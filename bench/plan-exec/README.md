@@ -6,6 +6,11 @@ project of a pinned public corpus, the harness:
 1. clones it at its tag (the commit is checked against `corpus.json`);
 2. asks the server for a detailed `vulnerability_scan` and the whole plan
    (`upgrade_planner`, `max_recommendations: 1000`), retried while advisory answers are missing;
+   the plan is also asked again, as its own words say, while a row says to call `upgrade_planner`
+   again (a check that did not finish in the call; a minute later when a row says "in a minute"),
+   at most six calls (`planCallAdvice` in `lib.mjs`). Each project's result records `plan_calls`
+   and `rows_not_checked_at_end` (rows that still said NOT CHECKED, their steps held), and the
+   summary table shows both; neither is gated;
 3. runs the plan's steps top to bottom in a copy, with package-manager scripts disabled;
 4. rescans the copy from a fresh server process.
 
