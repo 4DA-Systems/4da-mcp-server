@@ -12,7 +12,8 @@ import * as path from "node:path";
 import { callMark, LiveIntelligence, type ProjectWalk, WATCH_BOUND } from "../live/index.js";
 import { guardRefusalReason, resetPrivateGuard, withPrivateContext } from "../live/private-guard.js";
 import { clearLiveIntelligence, setLiveIntelligence } from "../live-singleton.js";
-import { scanProjectTree, treeResolutionGroups } from "../project-tree.js";
+import { MAX_PROJECT_DIRS, MAX_REGISTRY_CONFIG_DIRS, scanProjectTree, treeResolutionGroups } from "../project-tree.js";
+import { MAX_RULE_DIRS } from "../live/private-packages.js";
 
 vi.mock("../live/cargo-platform.js", async (importOriginal) => ({ ...(await importOriginal<typeof import("../live/cargo-platform.js")>()), activeCratesForHost: () => null }));
 
@@ -459,6 +460,106 @@ describe("round 9: the watch set, what it does not cover, and what a walk keeps"
       expect(withPrivateContext(other, () => guardRefusalReason("npm", "zq-shared")), "web away: remembered").toContain("found private by a scan in this session");
     } finally {
       other.dispose();
+    }
+  });
+
+  it("the walk's bounds are the watch bound: a walk that lists folders only up to its own bound has passed the watch bound, so the rules are closed, never partly read", () => {
+    expect(MAX_REGISTRY_CONFIG_DIRS).toBe(MAX_RULE_DIRS);
+    expect(MAX_PROJECT_DIRS).toBe(MAX_RULE_DIRS);
+    expect(WATCH_BOUND.folders).toBe(MAX_RULE_DIRS);
+  });
+
+  it("while one settings file is missing, a rule removed from another file is kept (held), saying what it waits for", async () => {
+    npmWorkspace();
+    write(project, { ".npmrc": NPMRC("zqr"), "packages/a/.npmrc": "save-exact=true\n" });
+    const live = server();
+    await call(live);
+    fs.rmSync(path.join(project, "packages", "a", ".npmrc"));
+    touch(path.join(project, "packages", "a"));
+    fs.writeFileSync(path.join(project, ".npmrc"), "save-exact=true\n");
+    touch(path.join(project, ".npmrc"));
+    await call(live);
+    const why = guardRefusalReason("npm", "@zqr/vault");
+    expect(why).toContain("@zqr is mapped to a private registry");
+    expect(why).toContain("is back or the server is restarted");
+    // Back: the fresh reading speaks.
+    create("packages/a/.npmrc", "save-exact=true\n");
+    await call(live);
+    expect(guardRefusalReason("npm", "@zqr/vault")).toBeNull();
+  });
+
+  it("a held rule from .yarnrc.yml while yarn 1's .yarnrc is missing is never said to come from .yarnrc (a path named whole)", async () => {
+    npmWorkspace();
+    write(project, { ".yarnrc": 'registry "https://registry.yarnpkg.com"\n', ".yarnrc.yml": 'npmScopes:\n  zqy:\n    npmRegistryServer: "https://npm.zqcorp.dev"\n' });
+    const live = server();
+    await call(live);
+    expect(guardRefusalReason("npm", "@zqy/vault")).not.toBeNull();
+    fs.rmSync(path.join(project, ".yarnrc"));
+    fs.writeFileSync(path.join(project, ".yarnrc.yml"), "nodeLinker: node-modules\n");
+    touch(path.join(project, ".yarnrc.yml"));
+    touch(project);
+    await call(live);
+    const why = guardRefusalReason("npm", "@zqy/vault") ?? "";
+    expect(why).toContain(".yarnrc.yml");
+    expect(why).toContain(`kept until ${path.join(project, ".yarnrc")}, which is no longer there`);
+    expect(why).not.toContain(`read from ${path.join(project, ".yarnrc")}, which`);
+  });
+
+  it("the user's .npmrc back without the scope it held: the held set goes, and the set is built again (its package is checkable)", async () => {
+    write(project, {
+      "package.json": JSON.stringify({ name: "proj", version: "1.0.0", dependencies: { ms: "2.1.3", "@zqu/x": "1.0.0" } }),
+      "package-lock.json": JSON.stringify(lock([["ms", "2.1.3", "registry.npmjs.org"], ["@zqu/x", "1.0.0", "registry.npmjs.org"]])),
+    });
+    fs.writeFileSync(path.join(home, ".npmrc"), NPMRC("zqu"));
+    const live = server();
+    await call(live);
+    expect(live.getAuditDeps().map((d) => d.name)).not.toContain("@zqu/x");
+    fs.rmSync(path.join(home, ".npmrc"));
+    await call(live);
+    expect(live.getAuditDeps().map((d) => d.name), "held while the file is missing").not.toContain("@zqu/x");
+    fs.writeFileSync(path.join(home, ".npmrc"), "audit=false\n");
+    touch(path.join(home, ".npmrc"));
+    await call(live);
+    expect(live.getAuditDeps().map((d) => d.name), "back without the scope").toContain("@zqu/x");
+  });
+
+  it("a walk that stopped early (its time budget) reports fewer settings folders: those read before are still read", async () => {
+    npmWorkspace();
+    write(project, { "packages/a/.npmrc": NPMRC("zqa") });
+    const full = walkOf(project);
+    let truncated = false;
+    const live = new LiveIntelligence(null);
+    setLiveIntelligence(live);
+    expect(
+      live.readProject(project, () => {
+        const listed = full();
+        return truncated && listed.discovery ? { ...listed, discovery: { ...listed.discovery, registryConfigDirs: [], walkTruncated: true } } : listed;
+      }),
+    ).toBe(true);
+    await call(live);
+    expect(guardRefusalReason("npm", "@zqa/vault")).not.toBeNull();
+    truncated = true;
+    create("notes.md.swp", "x");
+    await call(live);
+    expect(guardRefusalReason("npm", "@zqa/vault")).toContain("@zqa is mapped to a private registry");
+  });
+
+  it("the project's folder away while a setting changed with it: between a call's start and its tool's refresh, the lockfile's private-host name never joins the public set", async () => {
+    write(project, {
+      ".npmrc": NPMRC("zqr"),
+      "package.json": JSON.stringify({ name: "proj", version: "1.0.0", dependencies: { ms: "2.1.3", "zq-billing": "1.0.0" } }),
+      "package-lock.json": JSON.stringify(lock([["ms", "2.1.3", "registry.npmjs.org"], ["zq-billing", "1.0.0", "npm.zqcorp.dev"]])),
+    });
+    const live = server();
+    await call(live);
+    const away = path.join(scratch, "project-away");
+    fs.renameSync(project, away);
+    try {
+      await live.beginCall(callMark());
+      expect(live.getAuditDeps().map((d) => d.name)).not.toContain("zq-billing");
+      expect(guardRefusalReason("npm", "zq-billing")).not.toBeNull();
+    } finally {
+      fs.renameSync(away, project);
     }
   });
 

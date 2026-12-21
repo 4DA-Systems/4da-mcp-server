@@ -2535,15 +2535,6 @@ export class PrivatePackageRules {
     return this.dirs;
   }
 
-  /**
-   * The reason a failure to read the rules gives every name of `ecosystem`, or null. A name withheld only by it is not
-   * remembered for the process: it is withheld anyway while the failure lasts, and remembered it stayed "found private
-   * by a scan in this session" after the rules read again, until a restart (review 17, F3).
-   */
-  failureReason(ecosystem: string): string | null {
-    return this.failureFor(ecosystem);
-  }
-
   /** Why every name is withheld past the bound of folders the layer watches (reread's closeFor), or null. */
   closedReason(): string | null {
     return this.closedFor === null ? null : `this project's private-package rules are not watched in full: ${this.closedFor}; no package is treated as public`;

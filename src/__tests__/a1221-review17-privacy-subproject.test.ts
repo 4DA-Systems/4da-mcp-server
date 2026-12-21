@@ -195,6 +195,22 @@ describe("Before the fix (R17-S, F2): sub-projects away while a FAILED layer's r
     expect(guardRefusalReason("PyPI", "zq-svcnew")).toBeNull();
   });
 
+  it("FAILED from the start; svc stops being a project (its requirements removed, its uv.toml kept) before the fault clears: the folder the failed walk listed is still read, and its index stands", async () => {
+    write(project, { "svc/uv.toml": '[[index]]\nname = "corp"\nurl = "https://pypi.zqcorp.dev/simple"\ndefault = true\n' });
+    const live = new LiveIntelligence(null);
+    setLiveIntelligence(live);
+    faults.on = true;
+    live.readProject(project, walkOf(project));
+    expect(live.initFailure()).not.toBeNull();
+    fs.rmSync(path.join(project, "svc", "requirements.txt"));
+    touch(path.join(project, "svc"));
+    faults.on = false;
+    await call(live);
+    expect(live.initFailure()).toBeNull();
+    expect(live.registryPrivate("PyPI")).toContain("pypi.zqcorp.dev");
+    expect(guardRefusalReason("PyPI", "zq-svcnew")).not.toBeNull();
+  });
+
   it("a group away is kept across every reading while it is away, not only the first (a new project read meanwhile)", async () => {
     const live = new LiveIntelligence(null);
     setLiveIntelligence(live);

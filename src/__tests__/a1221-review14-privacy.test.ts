@@ -510,18 +510,21 @@ describe("rule 2: a private rule, once read, is kept while the file it came from
     const live = server14(false);
     expect(live.privateRegistryRuleCovers("npm", "@zqco/vault")).toBe(true);
     const api = path.join(project, "packages", "api");
-    fs.renameSync(api, `${api}-away`);
+    // Out of the project (moved within it, the walk reads it where it is).
+    const apiAway = path.join(scratch, "api-away");
+    fs.renameSync(api, apiAway);
     try {
       await call(live);
       expect(live.privateRegistryRuleCovers("npm", "@zqco/vault")).toBe(true);
       expect(live.privateRegistryRuleCovers("npm", "left-pad")).toBe(false);
     } finally {
-      fs.renameSync(`${api}-away`, api);
+      fs.renameSync(apiAway, api);
     }
   });
 
-  it("the root back without the .npmrc it was read from: that file is still missing, so its rules stay held", async () => {
-    write(project, { ".npmrc": SCOPE_RULE });
+  it("the root back without the .npmrc it was read from (its .yarnrc.yml back): that file is still missing, so its rules stay held", async () => {
+    // Two settings files missing while the root is away; one comes back.
+    write(project, { ".npmrc": SCOPE_RULE, ".yarnrc.yml": "nodeLinker: node-modules\n" });
     const live = server14(false);
     fs.renameSync(project, `${project}-away`);
     await call(live);
@@ -586,6 +589,7 @@ describe("rule 2: a private rule, once read, is kept while the file it came from
     expect(live.getRegistryNotice()).toBeNull();
     // Nothing held: the rules say what they said, so the stored scan stands (a held set would read as a change).
     expect(live.getVulnerabilities()).not.toBeNull();
+    expect((live as unknown as { privateRules: { held: unknown[] } }).privateRules.held).toEqual([]);
   });
 });
 

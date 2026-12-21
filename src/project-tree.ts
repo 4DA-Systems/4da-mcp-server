@@ -239,8 +239,11 @@ const MAX_LISTED_SKIPS = 50;
  * private wherever they are named (R8, B4).
  */
 const REGISTRY_CONFIG_FILES = new Set([".npmrc", ".yarnrc.yml", "bunfig.toml", "Pipfile", "pnpm-workspace.yaml"]);
-/** At most this many such directories are read for private scopes. */
-const MAX_REGISTRY_CONFIG_DIRS = 500;
+/**
+ * At most this many such directories are read for private scopes: the live layer's watch bound (MAX_RULE_DIRS), so a
+ * walk past it closes the layer's rules (the root is watched besides). It was 500, past which the rest went unread.
+ */
+export const MAX_REGISTRY_CONFIG_DIRS = 4096;
 /**
  * A file that makes its folder a project directory (`discovery.projectDirs`): a manifest of any ecosystem this server
  * reads, or a lockfile (lockfilesIn). A settings file added later to such a folder is read once the folder changes.
@@ -248,7 +251,7 @@ const MAX_REGISTRY_CONFIG_DIRS = 500;
 const PROJECT_MANIFESTS = new Set(["package.json", "pyproject.toml", "Pipfile", "setup.py", "setup.cfg", "Cargo.toml", "go.mod", "go.work"]);
 const isProjectManifest = (name: string) => PROJECT_MANIFESTS.has(name) || /^requirements[\w.-]*\.(txt|in)$/i.test(name);
 /** At most this many project directories are listed (past it the live layer's watch bound has closed its rules). */
-const MAX_PROJECT_DIRS = 4096;
+export const MAX_PROJECT_DIRS = 4096;
 /** Manifests listed in `discovery.unlockedManifests`; the count covers the rest. */
 const MAX_LISTED_UNLOCKED = 25;
 

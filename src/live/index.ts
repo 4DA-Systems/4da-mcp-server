@@ -948,13 +948,14 @@ export class LiveIntelligence {
     // a path, git or a URL joins this project's non-registry list instead (replaced on every rebuild).
     for (const p of this.privateDeps) {
       if (p.why.includes(NOT_REGISTRY_MARK)) nonRegistryEntries.push({ ecosystem: p.ecosystem, name: p.name, why: `${NOT_REGISTRY_MARK}: in ${nonRegistryRoot}, ${p.name}: ${p.why}` });
-      // Not one withheld only because reading the rules failed: withheld anyway while it lasts (review 17, F3).
       // With this project's root when its own lockfile showed the private host: its lockfile gone and its manifest still
       // naming the package, the name is no public package of it (rememberedPrivate; privacy round 9, found by the oracle).
-      // Nor one private only because this project's registry serves any name (its pip index, its npm registry=): that
-      // registry is never applied to another project's request, and remembered it was (a second project's `requests`
-      // stayed withheld everywhere after its pip index was removed; round 9, the oracle on Linux).
-      else if (p.why !== this.privateRules.failureReason(p.ecosystem) && !privateWhy.get(key(p))?.wideOnly) rememberPrivateName(p.ecosystem, p.name, p.why, fromOwnLockfile.has(`${p.ecosystem}\0${p.name}`) ? this.projectRoot : null);
+      // Not one private only because this project's registry serves any name (its pip index, its npm registry=) or
+      // because the rules could not be read (a failure is such a reason, for every name of its ecosystems): that
+      // registry is never applied to another project's request, and remembered, the name stayed withheld everywhere
+      // after the setting was removed or read again (a second project's `requests` after its pip index went: round 9,
+      // the oracle on Linux; `ms` after the rules read again: review 17, F3).
+      else if (!privateWhy.get(key(p))?.wideOnly) rememberPrivateName(p.ecosystem, p.name, p.why, fromOwnLockfile.has(`${p.ecosystem}\0${p.name}`) ? this.projectRoot : null);
     }
     // A name withheld because a lockfile beside it could not be read is withheld in other projects
     // too, with the same file named (check of round 2).
@@ -1004,7 +1005,7 @@ export class LiveIntelligence {
     const refused = new Map<string, string>();
     // Remembered for the process: what this layer's own rules found private. Not a name the guard refused through the
     // server's layer (it judges it live: remembered, it stayed withheld after the server's rule was gone; round 9, found
-    // by the oracle), nor one withheld only because the rules cannot be read (review 17, F3).
+    // by the oracle). (A name of an ecosystem whose rules cannot be read is not here: the set took it out already.)
     const ownFinding = new Set<string>();
     const key = (d: { ecosystem: string; name: string }) => `${d.ecosystem}\0${d.name}`;
     this.runInContext(() => {
@@ -1014,7 +1015,7 @@ export class LiveIntelligence {
         const mine = this.privateReason(d.ecosystem, d.name);
         const why = mine ?? guardRefusalReason(d.ecosystem, d.name);
         if (why) refused.set(key(d), why);
-        if (mine && mine !== this.privateRules.failureReason(d.ecosystem) && mine !== this.closedReason()) ownFinding.add(key(d));
+        if (mine) ownFinding.add(key(d));
       }
     });
     if (refused.size === 0) {
