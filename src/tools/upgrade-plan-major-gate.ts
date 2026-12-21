@@ -52,10 +52,8 @@ interface GateRow {
 export const GATE_TIME_MARGIN = 3;
 
 export interface GateContext<S> {
-  /** The pass, on the steps given, in the order of `order.runOrder`: adds its reasons to their rows and gives back the steps it read clean. */
-  read: (steps: PlanStep[], order?: { runOrder: readonly PlanStep[]; readClean: ReadonlySet<string> }) => Promise<PassResult>;
-  /** A step's key in `readClean` within a run_order (readKeyOf, P5: a refresh after its setter carries them); none: stepKey. */
-  keyOf?: (s: PlanStep, runOrder: readonly PlanStep[]) => string;
+  /** The pass, on the steps given: adds its reasons to their rows and gives back the steps it read clean. */
+  read: (steps: PlanStep[]) => Promise<PassResult>;
   /** run_order built again from the rows as they are now. */
   rebuild: () => Promise<S>;
   /** Whether the call has time left to read (false: what is held is held for the call's time). */
@@ -88,14 +86,13 @@ export async function gateMajorSteps<S extends { run_order: Array<PlanStep & { n
   // Once the gate has held steps for the call's time and built run_order again, what that build brings in is held and taken out as it is.
   let heldForTime = false;
   for (let round = 0; ; round++) {
-    const keyOf = (s: PlanStep) => (ctx.keyOf ? ctx.keyOf(s, sequence.run_order) : stepKey(s));
-    const unread = majorStepsOf(sequence.run_order).filter((s) => !readClean.has(keyOf(s)));
+    const unread = majorStepsOf(sequence.run_order).filter((s) => !readClean.has(stepKey(s)));
     if (unread.length === 0) return sequence;
     // A round starts only when the call can read and has time for it (D3: never time the call does not have).
     const time = ctx.timeLeft?.() !== false && covers(longest.read + longest.build);
     if (round < GATE_MAX_ROUNDS && time) {
       const t = now();
-      const read = await ctx.read(unread, { runOrder: sequence.run_order, readClean });
+      const read = await ctx.read(unread);
       longest.read = Math.max(longest.read, now() - t);
       for (const k of read.readClean) readClean.add(k);
       // The read held rows: run_order is built again, and the next round reads what that brought in.
@@ -103,11 +100,11 @@ export async function gateMajorSteps<S extends { run_order: Array<PlanStep & { n
         sequence = await rebuild();
         continue;
       }
-      if (unread.every((s) => readClean.has(keyOf(s)))) continue;
+      if (unread.every((s) => readClean.has(stepKey(s)))) continue;
     }
     // The rounds are used up, the call's time is, or the read left nothing on a step's rows: the gate holds the rows whose own command is the step.
     const cause: GateCause = !time ? "time" : round < GATE_MAX_ROUNDS ? "unheld" : "rounds";
-    const still = unread.filter((s) => !readClean.has(keyOf(s)));
+    const still = unread.filter((s) => !readClean.has(stepKey(s)));
     const heldRows: GateRow[] = [];
     for (const s of still) {
       const ofStep = rowsOfStep(rows, s);
@@ -128,9 +125,7 @@ export async function gateMajorSteps<S extends { run_order: Array<PlanStep & { n
         sequence.run_order.push(s);
       });
       for (const r of heldRows) if (r.in_run_order === true) r.in_run_order = false;
-      // P6, F2: a step read with one that just left (a refresh read in order after it) is no longer read under its key in what
-      // is left: the loop looks again, and what it finds unread is read, held or taken out in turn (each pass removes a step).
-      continue;
+      return sequence;
     }
     if (cause === "time") heldForTime = true;
     sequence = await rebuild();
@@ -152,7 +147,7 @@ export async function checkMajorSteps<S extends { run_order: Array<PlanStep & { 
 ): Promise<{ sequence: S; readClean: Set<string> }> {
   const now = ctx.now ?? Date.now;
   const t = now();
-  const first = ctx.timeLeft?.() !== false && (ctx.msLeft === undefined || ctx.msLeft() >= GATE_TIME_MARGIN * (ctx.buildMs ?? 0)) ? await ctx.read(majorStepsOf(sequence.run_order), { runOrder: sequence.run_order, readClean: new Set<string>() }) : { changed: false, readClean: new Set<string>() };
+  const first = ctx.timeLeft?.() !== false && (ctx.msLeft === undefined || ctx.msLeft() >= GATE_TIME_MARGIN * (ctx.buildMs ?? 0)) ? await ctx.read(majorStepsOf(sequence.run_order)) : { changed: false, readClean: new Set<string>() };
   const readMs = now() - t;
   let buildMs = ctx.buildMs ?? 0;
   let built = sequence;

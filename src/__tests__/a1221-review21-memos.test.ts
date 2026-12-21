@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
- * Review 21 (of b9536ac), claim 5: the two read-once memos give the same answers as the reads they replace.
- * Real yarn.lock files when they are present on this machine (read only), made-up `zq` lockfiles otherwise. No network.
+ * Review 21 (of b9536ac), claim 5: the two read-once memos give the same answers as the reads they replace. Hermetic (P7):
+ * made-up `zq` lockfiles the test writes itself. The reviewer's comparison over the real formik and yc1 yarn.lock files
+ * (5,015 pairs, no difference) is recorded evidence in its output, not a suite test.
  */
 
 import { describe, expect, it } from "vitest";
@@ -36,32 +37,44 @@ function oldYarnClassicVersions(lockfile: string, name: string): string[] | null
   return [...out];
 }
 
-const REAL = ["C:/4da-wt/audit-1219/r6-impl/p3/formik/yarn.lock", "C:/4da-wt/audit-1219/r6-impl/p3/formik/website/yarn.lock", "C:/4da-wt/audit-1219/r16-plan/fx/yc1/yarn.lock"].filter((f) => fs.existsSync(f));
-
-const SYNTH = [
-  "# yarn lockfile v1",
-  "",
-  'zq-a@^1.0.0, zq-a@^1.2.0:\n  version "1.2.3"\n  resolved "x"',
-  'zq-b@^2.0.0:\n  version "2.0.0"',
-  'zq-b@^1.0.0:\n  resolved "y"',
-  '"@zq/c@^3.0.0":\n  version "3.1.0"',
-  '"zq-aliasname@npm:zq-real@^1.0.0":\n  version "1.0.0"',
-  'zq-d@^1.0.0, zq-d-two@^1.0.0:\n  version "1.0.1"',
-  "",
-].join("\n");
+/**
+ * A made-up yarn.lock of a few hundred entries with the header shapes real files have: several specs on one header,
+ * scoped names (quoted), unquoted and quoted headers, `npm:` aliases, a name that is a prefix of another, an entry that
+ * names no version; written with LF and with CRLF.
+ */
+function synthetic(): string[] {
+  const blocks: string[] = ["# yarn lockfile v1", ""];
+  for (let i = 0; i < 120; i++) {
+    const name = i % 3 === 0 ? `@zq/s${i}` : `zq-p${i}`;
+    const specs = [`${name}@^${1 + (i % 4)}.0.0`, ...(i % 5 === 0 ? [`${name}@~${1 + (i % 4)}.1.0`] : [])];
+    const header = specs.map((x) => (x.startsWith("@") || i % 2 === 0 ? `"${x}"` : x)).join(", ");
+    blocks.push(i % 37 === 0 ? `${header}:\n  resolved "https://zq.invalid/${i}.tgz"` : `${header}:\n  version "${1 + (i % 4)}.${i % 7}.0"\n  resolved "https://zq.invalid/${i}.tgz"`);
+    // A second line of the same name for some.
+    if (i % 4 === 0) blocks.push(`"${name}@^9.0.0":\n  version "9.${i % 3}.0"`);
+  }
+  for (let i = 0; i < 30; i++) {
+    // A name and a longer name it is a prefix of; an alias whose folder name starts like a real name.
+    blocks.push(`zq-pre${i}@^1.0.0:\n  version "1.0.${i}"`, `zq-pre${i}-fix@^1.0.0:\n  version "1.1.${i}"`);
+    if (i % 3 === 0) blocks.push(`"zq-pre${i}-cjs@npm:zq-pre${i}@^1.0.0":\n  version "1.0.${i}"`);
+    if (i % 5 === 0) blocks.push(`"zq-al${i}@npm:zq-p${i}@^1.0.0", zq-al${i}@^2.0.0:\n  version "2.0.0"`);
+  }
+  blocks.push("");
+  const lf = blocks.join("\n");
+  return [lf, lf.replace(/\n/g, "\r\n")];
+}
 
 describe("review 21: yarnClassicIndex + yarnClassicVersions equal the per-row read of 7559e59", () => {
-  it("for every name of every real and made-up yarn.lock, and for absent names", () => {
+  it("for every name of a made-up yarn.lock (LF and CRLF), names that are prefixes of others, and absent names", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "4da-r21m-"));
-    const synth = path.join(dir, "yarn.lock");
-    fs.writeFileSync(synth, SYNTH);
     let compared = 0;
+    let nulls = 0;
     const diffs: string[] = [];
     try {
-      for (const file of [...REAL, synth]) {
-        const content = fs.readFileSync(file, "utf-8");
-        const names = new Set<string>(["zq-absent", "a", "@", "zq-a", "zq-b", "@zq/c", "zq-aliasname", "zq-real", "zq-d", "zq-d-two", "zq-"]);
-        for (const block of content.split(/\r?\n(?=\S)/)) {
+      synthetic().forEach((text, k) => {
+        const file = path.join(dir, `yarn-${k}.lock`);
+        fs.writeFileSync(file, text);
+        const names = new Set<string>(["zq-absent", "a", "@", "zq-", "zq-p", "@zq/s"]);
+        for (const block of text.split(/\r?\n(?=\S)/)) {
           for (const spec of yarnHeaderSpecs(block.split(/\r?\n/, 1)[0] ?? "")) {
             const at = spec.indexOf("@", spec.startsWith("@") ? 1 : 0);
             if (at > 0) {
@@ -70,21 +83,23 @@ describe("review 21: yarnClassicIndex + yarnClassicVersions equal the per-row re
             }
           }
         }
+        names.delete("");
         const index = yarnClassicIndex(file);
-        names.delete(""); // no row names an empty package
         for (const n of names) {
           const a = oldYarnClassicVersions(file, n);
           const b = yarnClassicVersions(index, n);
           compared++;
+          if (a === null) nulls++;
           const norm = (x: string[] | null) => (x === null ? null : [...x].sort());
-          if (JSON.stringify(norm(a)) !== JSON.stringify(norm(b))) diffs.push(`${path.basename(path.dirname(file))} ${n}: old ${JSON.stringify(a)} new ${JSON.stringify(b)}`);
+          if (JSON.stringify(norm(a)) !== JSON.stringify(norm(b))) diffs.push(`${k} ${n}: old ${JSON.stringify(a)} new ${JSON.stringify(b)}`);
         }
-      }
+      });
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
-    console.log(`review21 memo: compared ${compared} (file, name) pairs over ${REAL.length} real yarn.lock files + 1 made-up; differences ${diffs.length}`);
     expect(diffs).toEqual([]);
+    expect(compared).toBeGreaterThan(500);
+    expect(nulls).toBeGreaterThan(20);
   });
 });
 

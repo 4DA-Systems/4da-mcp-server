@@ -25,21 +25,19 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { pushAll } from "../array-utils.js";
 import { readBunLock } from "../live/bun-lockfile.js";
 import { FixPathSources, HELD_UNCLEAN_REASON, releaseBundles, type PackageReleaseFacts, type ReleaseBundles } from "../live/fix-paths.js";
 import { nonRegistrySource, parsePnpmKey, yarnBlockVersion, yarnHeaderSpecs } from "../live/js-lockfile-readers.js";
 import { byDeadline } from "../live/held-dependencies.js";
 import type { LiveIntelligence } from "../live/index.js";
 import { readPackageLock } from "../live/lockfile-parsers.js";
-import { readLockfileParents, type ParentEdge } from "../live/lockfile-parents.js";
+import { readLockfileParents } from "../live/lockfile-parents.js";
 import { InstanceSet } from "../live/lockfile-types.js";
 import { npmRangeAdmits } from "../live/range-satisfies.js";
 import { advisoryAffects, type AdvisoryRanges } from "../live/osv-ranges.js";
 import { compareVersions } from "../live/version-compare.js";
 import { releaseCandidates } from "./upgrade-planner-installs.js";
 import { dropOverrideCommands, overrideCommandsOf } from "./upgrade-plan-overrides.js";
-import { declaredInstalled } from "./upgrade-plan-peers.js";
 
 type Intel = Pick<LiveIntelligence, "getFixPathSources" | "lockfileFor" | "getProjectRoot">;
 
@@ -185,8 +183,6 @@ export interface WalkLookups {
   exists(name: string): Promise<boolean | null>;
   /** What a release `deps` has read ships in its tarball (D6); null when not kept. Sources that read no tarball facts: nothing. */
   bundles(name: string, version: string): ReleaseBundles | null;
-  /** The peer ranges a release declares itself (P5: a parent an earlier step moves, at its new release); null when not read. */
-  peers(name: string, version: string): Promise<Record<string, string> | null>;
 }
 
 /** Sources other than FixPathSources (the tests' worlds) may say what a release ships themselves. */
@@ -201,7 +197,7 @@ const NO_BUNDLES: ReleaseBundles = { bundled: [], shrinkwrap: false };
  * cache for the next call: the walk no longer waits on it.
  */
 export function walkLookups(
-  sources: Pick<FixPathSources, "releaseDependencies" | "releaseFacts" | "packageAdvisories"> & Partial<Pick<FixPathSources, "versionExists" | "peerRanges">> & BundleSource,
+  sources: Pick<FixPathSources, "releaseDependencies" | "releaseFacts" | "packageAdvisories"> & Partial<Pick<FixPathSources, "versionExists">> & BundleSource,
   limit = WALK_CONCURRENCY,
   deadline = Number.POSITIVE_INFINITY,
 ): WalkLookups {
@@ -237,15 +233,12 @@ export function walkLookups(
   const facts = new Map<string, Promise<Facts | null>>();
   const advisories = new Map<string, Promise<AdvisoryRanges[] | null>>();
   const exists = new Map<string, Promise<boolean | null>>();
-  const peers = new Map<string, Promise<Record<string, string> | null>>();
   return {
     deps: (n, v) => memo(deps, `${n}@${v}`, () => sources.releaseDependencies(n, v)),
     facts: (n) => memo(facts, n, () => sources.releaseFacts("npm", n)),
     advisories: (n) => memo(advisories, n, () => sources.packageAdvisories("npm", n)),
     exists: (n) => memo(exists, n, async () => (sources.versionExists ? sources.versionExists("npm", n, "latest") : null)),
     bundles: (n, v) => (sources instanceof FixPathSources ? releaseBundles(sources, n, v) : sources.releaseBundles ? sources.releaseBundles(n, v) : NO_BUNDLES),
-    // A source with no peer reader (a test's world) declares none.
-    peers: (n, v) => memo(peers, `${n}@${v}`, async () => (sources.peerRanges ? ((await sources.peerRanges(n, v))?.peers ?? null) : {})),
   };
 }
 
@@ -390,48 +383,6 @@ function refreshedPackages(run: string): string[] {
   return words.filter((w, i) => !w.startsWith("-") && !/^(?:Infinity|\d+)$/.test(w) && words[i - 1] !== "--depth");
 }
 
-/** The step of `before` (the last one) that sets `pkg` in the lockfile `lockfile`, with its spec; null when none does. */
-function lastSetter(pkg: string, before: readonly PlanStep[], lockfile: string, lockfileOf: (dir: string) => string | null): { step: PlanStep; spec: string } | null {
-  for (let i = before.length - 1; i >= 0; i--) {
-    const set = versionSets(before[i].run).find((v) => v.pkg === pkg);
-    if (set && lockfileOf(before[i].dir) === lockfile) return { step: before[i], spec: set.spec };
-  }
-  return null;
-}
-
-/**
- * For a refresh step of run_order, the major step before it that sets a package it refreshes in the same lockfile, per
- * package (the last such step). P5: `npm update vite` after `npm install "vite@^6.4.6"` refreshes vite within ^6.4.6,
- * which that step's read already walked, not within the "^5.0.13" package.json says before it runs.
- */
-export function settersBefore(s: PlanStep, runOrder: readonly PlanStep[], lockfileOf: (dir: string) => string | null): Map<string, PlanStep> {
-  const out = new Map<string, PlanStep>();
-  if (versionSets(s.run).length > 0) return out;
-  const refreshed = refreshedPackages(s.run);
-  const at = runOrder.findIndex((x) => stepKey(x) === stepKey(s));
-  const lockfile = lockfileOf(s.dir);
-  if (refreshed.length === 0 || at < 0 || lockfile === null) return out;
-  const majors = majorStepsOf(runOrder.slice(0, at));
-  for (const pkg of refreshed) {
-    const set = lastSetter(pkg, majors, lockfile, lockfileOf);
-    if (set) out.set(pkg, set.step);
-  }
-  return out;
-}
-
-/**
- * A step's key in `readClean`. A refresh read after the steps that set what it refreshes (settersBefore) was read
- * against what those steps and every step that sets a version before it in the same lockfile leave: its key names
- * them, so a run_order built again without one of them reads it again (P5).
- */
-export function readKeyOf(s: PlanStep, runOrder: readonly PlanStep[], lockfileOf: (dir: string) => string | null): string {
-  if (settersBefore(s, runOrder, lockfileOf).size === 0) return stepKey(s);
-  const lockfile = lockfileOf(s.dir);
-  const at = runOrder.findIndex((x) => stepKey(x) === stepKey(s));
-  const before = runOrder.slice(0, at).filter((x) => versionSets(x.run).length > 0 && lockfileOf(x.dir) === lockfile);
-  return [stepKey(s), ...before.map(stepKey)].join("\0after\0");
-}
-
 /**
  * Every range the lockfile records for `pkg` (what its dependents, the project and its members ask of it):
  * npm's package-lock.json v2/v3 and Yarn's yarn.lock record them; null for a lockfile that does not
@@ -542,99 +493,6 @@ async function refreshStartsOf(lookups: WalkLookups, lockfile: string, pkg: stri
     if (picks === "unreadable") return { installs: `the range "${r}" of ${pkg} the lockfile records is one this check does not read` };
     if (picks.length === 0) return { installs: `no release of ${pkg} the registry lists matches "${r}", a range the lockfile records for it` };
     for (const v of picks) out.add(v);
-  }
-  return [...out].sort((a, b) => compareVersions(a, b, "npm"));
-}
-
-/** How a refresh of one package resolves its parents' ranges: npm keeps one copy where it can; pnpm and Yarn resolve each range apart. */
-const dedupesRefresh = (lockfile: string) => /^(?:package-lock|npm-shrinkwrap)\.json$/.test(path.basename(lockfile));
-
-/**
- * The releases a refresh of `pkg` that runs after `setter` (an earlier step of run_order that sets `pkg` in the same
- * lockfile, read clean in this call) can install that its read has not walked (P5, the lead's rule):
- * 1. the project's own copy is refreshed within the setter's spec: those releases are the setter's, already read;
- * 2. npm: a parent's range every one of those releases meets needs no copy of its own (npm keeps one); a parent an
- *    earlier step sets is taken at every release that step can install, with that release's own requirement (or peer
- *    range) of `pkg` from the registry;
- * 3. any other parent's range keeps a copy within it: its releases are read, each range on its own;
- * pnpm and Yarn resolve each range apart: every parent's range other than the setter's own spec is read on its own.
- */
-async function orderedRefreshStartsOf(
-  lookups: WalkLookups,
-  lockfile: string,
-  root: string,
-  pkg: string,
-  setter: PlanStep,
-  before: readonly PlanStep[],
-  lockfileOf: (dir: string) => string | null,
-  versions: readonly string[],
-  deadline: number,
-): Promise<string[] | Unread | { installs: string }> {
-  const spec = versionSets(setter.run).find((v) => v.pkg === pkg)!.spec;
-  const factsOf = async (name: string): Promise<Facts | { unread: "time" | "read" }> => {
-    const f = await byDeadline<Facts | null | typeof LATE>(lookups.facts(name), deadline, LATE);
-    return f === LATE ? { unread: "time" } : f === null ? { unread: "read" } : f;
-  };
-  const facts = await factsOf(pkg);
-  if ("unread" in facts) return facts;
-  const own = candidatesFor(spec, facts);
-  if (own === "unreadable") return { installs: `"${spec}", the range the step before it sets ${pkg} to, is one this check does not read` };
-  const ownDir = path.relative(path.dirname(lockfile), path.resolve(root, setter.dir)).replace(/\\/g, "/") || ".";
-  const ranges: string[] = [];
-  const edges: ParentEdge[] = [];
-  for (const v of versions) {
-    const read = readLockfileParents(lockfile, pkg, v);
-    if (!read) return { installs: `the parents of ${pkg} ${v} could not be read from ${path.basename(lockfile)}` };
-    pushAll(edges, read.edges);
-  }
-  // The copy of a parent an earlier step moves: the one that step's directory declares (P6, F1: a copy of the same name nested
-  // under another package keeps its version and its requirement). Where it cannot be told (that directory declares none, or
-  // two copies of that version are parents here), no copy is taken as moved: every one keeps its own range.
-  const movedCopy = (parent: string, dir: string): string | null => {
-    const v = declaredInstalled(lockfile, path.resolve(root, dir), parent);
-    return v !== null && edges.filter((x) => !x.local && x.parent === parent && x.parentVersion === v).length === 1 ? v : null;
-  };
-  {
-    for (const e of edges) {
-      // A bundled copy no refresh moves; the project's own declaration is the setter's spec now.
-      if (e.bundled || (e.local && (e.dir ?? ".") === ownDir)) continue;
-      const setsParent = e.local ? null : lastSetter(e.parent, before, lockfile, lockfileOf);
-      const moved = setsParent && e.parentVersion !== null && movedCopy(e.parent, setsParent.step.dir) === e.parentVersion ? setsParent : null;
-      if (moved) {
-        const pf = await factsOf(e.parent);
-        if ("unread" in pf) return pf;
-        const releases = candidatesFor(moved.spec, pf);
-        if (releases === "unreadable") return { installs: `"${moved.spec}", the range an earlier step sets ${e.parent} to, is one this check does not read` };
-        for (const pv of releases) {
-          const [deps, peers] = await Promise.all([
-            byDeadline<Record<string, string> | null | typeof LATE>(lookups.deps(e.parent, pv), deadline, LATE),
-            byDeadline<Record<string, string> | null | typeof LATE>(lookups.peers(e.parent, pv), deadline, LATE),
-          ]);
-          if (deps === LATE || peers === LATE) return { unread: "time" };
-          if (deps === null || peers === null) return { unread: "read" };
-          const r = deps[pkg] ?? peers[pkg];
-          if (r !== undefined) ranges.push(r);
-        }
-        continue;
-      }
-      if (e.range !== null) ranges.push(e.range);
-      else if (!e.local && e.parentVersion) {
-        const deps = await byDeadline<Record<string, string> | null | typeof LATE>(lookups.deps(e.parent, e.parentVersion), deadline, LATE);
-        if (deps === LATE) return { unread: "time" };
-        if (deps === null) return { unread: "read" };
-        if (deps[pkg] === undefined) return { installs: `${e.parent} ${e.parentVersion} does not declare ${pkg} on the registry` };
-        ranges.push(deps[pkg]);
-      }
-    }
-  }
-  // npm keeps the project's copy for a range every release the setter's spec can install meets; pnpm and Yarn do not.
-  const apart = [...new Set(ranges)].filter((r) => (dedupesRefresh(lockfile) ? !own.every((c) => npmRangeAdmits(r, c) === true) : r !== spec));
-  const out = new Set<string>();
-  for (const r of apart) {
-    const picks = candidatesFor(r, facts);
-    if (picks === "unreadable") return { installs: `the range "${r}" of ${pkg} the lockfile records is one this check does not read` };
-    if (picks.length === 0) return { installs: `no release of ${pkg} the registry lists matches "${r}", a range the lockfile records for it` };
-    for (const x of picks) out.add(x);
   }
   return [...out].sort((a, b) => compareVersions(a, b, "npm"));
 }
@@ -780,23 +638,13 @@ export interface PassResult {
  * one advisory and brought in undici 5.29.0 and @fastify/busboy 2.1.1 through @actions/http-client
  * "^2.2.0", two levels below it, with 18 advisory rows.
  */
-export async function withIntroducedAdvisories(
-  rows: Row[],
-  runOrder: readonly PlanStep[],
-  liveIntel: Intel,
-  deadline: number,
-  order?: { runOrder: readonly PlanStep[]; readClean: ReadonlySet<string> },
-): Promise<PassResult> {
+export async function withIntroducedAdvisories(rows: Row[], runOrder: readonly PlanStep[], liveIntel: Intel, deadline: number): Promise<PassResult> {
   const readClean = new Set<string>();
   const steps = majorStepsOf(runOrder);
   if (steps.length === 0) return { changed: false, readClean };
   const sources = liveIntel.getFixPathSources();
   const root = liveIntel.getProjectRoot() ?? process.cwd();
   const lookups = sources ? walkLookups(sources, WALK_CONCURRENCY, deadline) : null;
-  // The order the steps run in (the whole run_order when the gate reads a few of them), and what it read clean before.
-  const context = order?.runOrder ?? runOrder;
-  const lockfileOf = (dir: string) => nearestLockfile(liveIntel, root, dir);
-  const setters = new Map(steps.map((s) => [s, settersBefore(s, context, lockfileOf)]));
   // A reinstall (`npm install` after an override is written) installs what its rows' own steps in that directory set:
   // the rows run_order is built from, not one already held (its override is no longer written).
   const setBy = (s: PlanStep) =>
@@ -806,15 +654,12 @@ export async function withIntroducedAdvisories(
   // Each lockfile is read once per pass, not once per step (P4, D3: formik's yarn.lock, 0.6 MB, took 6 to 57 ms a read).
   const lockfiles = new Map<string, ReturnType<typeof installedVersions>>();
   const heldIn = (lockfile: string) => (lockfiles.has(lockfile) ? lockfiles.get(lockfile)! : lockfiles.set(lockfile, installedVersions(lockfile)).get(lockfile)!);
-  // P5: a refresh after a step that sets what it refreshes is read once that step's read is known (it is read as the
-  // order leaves the lockfile only when that step is read clean, in this pass or before it).
-  const first = steps.filter((s) => setters.get(s)!.size === 0);
-  const later = steps.filter((s) => setters.get(s)!.size > 0);
+  const reads = await Promise.all(steps.map((s) => readStep(s, lookups, liveIntel, root, deadline, setBy(s), heldIn)));
   let changed = false;
-  const settle = (s: PlanStep, read: StepRead, key: string) => {
-    const texts = reasonsFor(s, read, root);
+  steps.forEach((s, i) => {
+    const texts = reasonsFor(s, reads[i], root);
     if (texts.length === 0) {
-      readClean.add(key);
+      readClean.add(stepKey(s));
       return;
     }
     const ofStep = rowsOfStep(rows, s);
@@ -831,20 +676,7 @@ export async function withIntroducedAdvisories(
         changed = true;
       }
     }
-  };
-  const firstReads = await Promise.all(first.map((s) => readStep(s, lookups, liveIntel, root, deadline, setBy(s), heldIn)));
-  first.forEach((s, i) => settle(s, firstReads[i], stepKey(s)));
-  const cleanBefore = (e: PlanStep) => readClean.has(stepKey(e)) || (order?.readClean.has(stepKey(e)) ?? false);
-  const laterReads = await Promise.all(
-    later.map((s) => {
-      const set = setters.get(s)!;
-      // Point 4: a setter not read clean leaves run_order when it is built again; until then the refresh is read as before.
-      if (![...set.values()].every(cleanBefore)) return readStep(s, lookups, liveIntel, root, deadline, setBy(s), heldIn);
-      const at = context.findIndex((x) => stepKey(x) === stepKey(s));
-      return readStep(s, lookups, liveIntel, root, deadline, setBy(s), heldIn, { setters: set, before: context.slice(0, at), lockfileOf });
-    }),
-  );
-  later.forEach((s, i) => settle(s, laterReads[i], [...setters.get(s)!.values()].every(cleanBefore) ? readKeyOf(s, context, lockfileOf) : stepKey(s)));
+  });
   return { changed, readClean };
 }
 
@@ -857,7 +689,6 @@ async function readStep(
   deadline: number,
   setByRows: Array<{ pkg: string; spec: string }>,
   heldIn: (lockfile: string) => ReturnType<typeof installedVersions>,
-  ordered?: { setters: Map<string, PlanStep>; before: readonly PlanStep[]; lockfileOf: (dir: string) => string | null },
 ): Promise<StepRead> {
   if (lookups === null) return { kind: "off" };
   // No time left: nothing is opened or asked (a read at the deadline still parsed the lockfile, D3).
@@ -878,13 +709,7 @@ async function readStep(
   const outcomes = (
     await Promise.all(
       starts.map(async ({ pkg, spec }): Promise<Outcome[]> => {
-        const setter = ordered?.setters.get(pkg);
-        const at =
-          specs.length > 0 || reinstalled.length > 0
-            ? await startsOf(lookups, pkg, spec, deadline)
-            : setter && ordered
-              ? await orderedRefreshStartsOf(lookups, lockfile, root, pkg, setter, ordered.before, ordered.lockfileOf, [...(held.get(pkg) ?? [])], deadline)
-              : await refreshStartsOf(lookups, lockfile, pkg, deadline, [...(held.get(pkg) ?? [])]);
+        const at = specs.length > 0 || reinstalled.length > 0 ? await startsOf(lookups, pkg, spec, deadline) : await refreshStartsOf(lookups, lockfile, pkg, deadline, [...(held.get(pkg) ?? [])]);
         if (!Array.isArray(at)) return [{ pkg, spec, installs: null, of: [], result: at }];
         // Each release the spec can install is walked as a start of its own: the step is clean only if every one is.
         return Promise.all(at.map(async (v) => ({ pkg, spec, installs: v, of: at, result: await withHeldCopies(await introducedAdvisories(lookups, held, pkg, v, deadline), lookups, held) })));

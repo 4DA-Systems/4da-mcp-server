@@ -28,7 +28,7 @@ import { advisoryRanges, advisoryAffects, isPrereleaseVersion, type AdvisoryRang
 import { npmRangeAdmits } from "../live/range-satisfies.js";
 import { compareVersions } from "../live/version-compare.js";
 import { HELD_UNCLEAN_REASON } from "../live/fix-paths.js";
-import { introducedAdvisories, majorStepsOf, nearestLockfile, readKeyOf, rowsOfStep, stepKey, versionSets, walkLookups, withIntroducedAdvisories, MAX_NODES } from "../tools/upgrade-plan-introduced.js";
+import { introducedAdvisories, majorStepsOf, rowsOfStep, stepKey, versionSets, walkLookups, withIntroducedAdvisories, MAX_NODES } from "../tools/upgrade-plan-introduced.js";
 import { checkMajorSteps, gateMajorSteps } from "../tools/upgrade-plan-major-gate.js";
 import { releaseSpecInstalls } from "../tools/upgrade-planner-installs.js";
 import { buildRunOrder, type SequencedRow, type RunOrderStep } from "../tools/upgrade-plan-sequence.js";
@@ -118,10 +118,8 @@ async function oneCall(rows: SequencedRow[], W: World, root: string, deadline = 
   const first = sequence(rows);
   const intel = intelOf(W, root);
   const reads: string[][] = [];
-  // As the planner wires it (P5): the pass reads in run_order's order, and the gate keys a refresh after its setter with it.
   const out = await checkMajorSteps(rows, first, {
-    read: (steps, order) => (reads.push(steps.map((s) => s.run)), withIntroducedAdvisories(rows, steps, intel, deadline(), order)),
-    keyOf: (s, runOrder) => readKeyOf(s, runOrder, (dir) => nearestLockfile(intel, root, dir)),
+    read: (steps) => (reads.push(steps.map((s) => s.run)), withIntroducedAdvisories(rows, steps, intel, deadline())),
     rebuild: async () => sequence(rows),
   });
   return { first, ...out, reads };
@@ -201,10 +199,9 @@ function rng(seed: number) {
   return { next, int, pick: <T>(xs: readonly T[]) => xs[int(0, xs.length - 1)], chance: (p: number) => next() < p };
 }
 type Outcome = "clean" | "found" | "known" | "fail" | "cannot" | "absent" | "too_large" | "nostart" | "dep-latest-below" | "dep-latest-deprecated" | "dep-latest-prerelease" | "bundles" | "dep-bundles";
-const KINDS = ["direct", "caret", "three-targets", "shared-lever", "lever-overridden", "three-dirs", "pre-held", "pnpm", "yarn", "override", "latest-below", "latest-deprecated", "two-ranges-npm", "two-ranges-pnpm", "refresh-after-set"] as const;
+const KINDS = ["direct", "caret", "three-targets", "shared-lever", "lever-overridden", "three-dirs", "pre-held", "pnpm", "yarn", "override", "latest-below", "latest-deprecated", "two-ranges-npm", "two-ranges-pnpm"] as const;
 /** A refresh step of a plan: the package it names, the ranges its lockfile records for it, the directory of that lockfile. */
-/** `after`: a refresh run_order runs after the step that sets the package (P5): the setter's command and spec, the root's range, a parent's. */
-type Refresh = { pkg: string; ranges: string[]; dir: string; after?: { setter: string; spec: string; parentRanges: string[]; holder: string } };
+type Refresh = { pkg: string; ranges: string[]; dir: string };
 
 function plan(seed: number, root: string) {
   const r = rng(seed);
@@ -266,8 +263,6 @@ function plan(seed: number, root: string) {
   const lock: Record<string, string> = { "zq-bad": "0.9.0", "zq-new": "0.9.0" };
   // Entries of package-lock.json that record what they require (the npm two-range shape's two parents).
   const parents: Record<string, { version: string; dependencies: Record<string, string> }> = {};
-  // What the project's own package.json declares (the lockfile's root entry), for P5's shape.
-  const declares: Record<string, string> = {};
   const pnpmCopies: string[] = [];
   const refreshes = new Map<string, Refresh>();
   const dirs = [".", "packages/a", "packages/b"];
@@ -364,24 +359,6 @@ function plan(seed: number, root: string) {
         rows.push(refreshRow(`${pkg}-gl`, "packages/p", run));
         refreshes.set(`packages/p\0${run}`, { pkg: s, ranges: ["^7.0.0", "~7.5.0"], dir: "packages/p" });
       }
-    } else if (kind === "refresh-after-set") {
-      // P5: zq-rasN 1.0.0, declared "^1.0.0", moved to "^2.0.0" by a row's step; a refresh of it (marked across a major by the
-      // row it serves) runs after that step. The old line's 1.5.0 and the setter's 2.0.0 are clean, dirty or unread at random;
-      // half the time another parent keeps "^1.0.0", so a copy of the old line stays nested under it.
-      const S = `zq-ras${i}`;
-      addVersions(S, ["1.0.0", "1.5.0", "2.0.0"]);
-      W.deps[`${S}@1.0.0`] = {};
-      release(S, "1.5.0");
-      release(S, "2.0.0");
-      lock[S] = "1.0.0";
-      declares[S] = "^1.0.0";
-      const parentRanges = r.chance(0.5) ? ["^1.0.0"] : [];
-      if (parentRanges.length > 0) parents[`zq-rp${i}`] = { version: "1.0.0", dependencies: { [S]: "^1.0.0" } };
-      const setter = directRow(S, "1.0.0", "2.0.0", ".", "^2.0.0");
-      rows.push(setter);
-      const run = `npm update ${S}`;
-      rows.push(refreshRow(`${pkg}-ras`, ".", run));
-      refreshes.set(`.\0${run}`, { pkg: S, ranges: ["^1.0.0", ...parentRanges], dir: ".", after: { setter: setter.commands[0].run, spec: "^2.0.0", parentRanges, holder: `${pkg}-ras` } });
     } else {
       const holder = { package: pkg, ecosystem: "npm", currentVersion: from, targetVersion: to, action: "override_or_replace", reasons: [] as string[] } as SequencedRow;
       recordOverrideCommands(holder, [{ format: "package-lock", dir }], root, pkg, to, null);
@@ -391,7 +368,7 @@ function plan(seed: number, root: string) {
   }
   // The lockfiles: the root's package-lock.json, and packages/p's pnpm-lock.yaml when a pnpm two-range shape needs it.
   const entries = { ...Object.fromEntries(Object.entries(lock).map(([k, v]) => [`node_modules/${k}`, { version: v }])), ...Object.fromEntries(Object.entries(parents).map(([k, v]) => [`node_modules/${k}`, v])) };
-  fs.writeFileSync(path.join(root, "package-lock.json"), JSON.stringify({ lockfileVersion: 3, packages: { "": Object.keys(declares).length > 0 ? { dependencies: declares } : {}, ...entries } }));
+  fs.writeFileSync(path.join(root, "package-lock.json"), JSON.stringify({ lockfileVersion: 3, packages: { "": {}, ...entries } }));
   const pnpmLock = path.join(root, "packages/p/pnpm-lock.yaml");
   if (pnpmCopies.length === 0) fs.rmSync(pnpmLock, { force: true });
   else {
@@ -462,7 +439,7 @@ function oracleClean(W: World, heldBy: Map<string, Set<string>>, pkg: string, sp
 describe("R2, the property with review 18's and review 20's shapes: 3,000 seeded plans", () => {
   it("no final major step unread (A, B); every release each of its specs can install clean (A); rows taken out say why (C); on time the gate holds no row whose own step reads clean (D); no row holds 'call again' on two identical calls (E)", async () => {
     const root = tmpRoot();
-    const stats = { refreshAfterSet: 0, refreshAfterSetInOrder: 0, refreshAfterSetNested: 0, overHeld: 0, violARefresh: { npm: 0, pnpm: 0 }, bundlesHeld: 0, plans: 0, finalMajor: 0, finalRefresh: 0, violB: 0, violA: 0, violC: 0, gateHeldOnTime: 0, gateHeldCleanOnTime: 0, callAgainTwice: 0, oldWords: 0, late: 0, kinds: {} as Record<string, number>, violAByKind: {} as Record<string, number>, examples: [] as string[] };
+    const stats = { violARefresh: { npm: 0, pnpm: 0 }, bundlesHeld: 0, plans: 0, finalMajor: 0, finalRefresh: 0, violB: 0, violA: 0, violC: 0, gateHeldOnTime: 0, gateHeldCleanOnTime: 0, callAgainTwice: 0, oldWords: 0, late: 0, kinds: {} as Record<string, number>, violAByKind: {} as Record<string, number>, examples: [] as string[] };
     try {
       for (let k = 0; k < 3_000; k++) {
         const seed = 0x5eed0000 + k;
@@ -474,33 +451,16 @@ describe("R2, the property with review 18's and review 20's shapes: 3,000 seeded
         const first = sequence(rows);
         const counted0 = new Set(first.counted);
         const { sequence: seq, readClean } = await oneCall(rows, W, root, deadline).then((x) => ({ sequence: x.sequence, readClean: x.readClean }));
-        const finalOrder = (seq.run_order as RunOrderStep[]).map((s) => `${s.dir}\0${s.run}`);
-        // P5's oracle: a refresh run after the step that sets its package installs, of the project's copy, what that step's
-        // spec can install (judged with that step); of a parent's copy, what the parent's range can install when not every
-        // release of the setter's spec meets it (npm keeps one copy otherwise). Run before it, or with no such step, it
-        // installs what every recorded range can install.
-        const inOrder = (refresh: Refresh, s: { dir: string; run: string }) => {
-          if (!refresh.after) return false;
-          const at = finalOrder.indexOf(`${s.dir}\0${s.run}`);
-          const set = finalOrder.indexOf(`${s.dir}\0${refresh.after.setter}`);
-          return set >= 0 && (at < 0 || set < at);
-        };
-        const refreshClean = (refresh: Refresh, s: { dir: string; run: string }) => {
-          if (!inOrder(refresh, s)) return oracleClean(W, heldIn(refresh.dir), refresh.pkg, refresh.ranges);
-          const own = candidatesIn(W, refresh.pkg, refresh.after!.spec);
-          const apart = refresh.after!.parentRanges.filter((pr) => !own.every((c) => npmRangeAdmits(pr, c) === true));
-          return apart.length === 0 || oracleClean(W, heldIn(refresh.dir), refresh.pkg, apart);
-        };
         const cleanOf = (s: { dir: string; run: string }) => {
           const refresh = refreshes.get(`${s.dir}\0${s.run}`);
-          if (refresh) return [refreshClean(refresh, s)];
+          if (refresh) return [oracleClean(W, heldIn(refresh.dir), refresh.pkg, refresh.ranges)];
           return versionSets(s.run).map((v) => oracleClean(W, heldIn("."), v.pkg, v.spec));
         };
         for (const s of seq.run_order as RunOrderStep[]) {
           if (!((s.crosses_major?.length ?? 0) > 0 && /^(?:npm|pnpm|yarn|bun) /.test(s.run))) continue;
           stats.finalMajor++;
           if (refreshes.has(`${s.dir}\0${s.run}`)) stats.finalRefresh++;
-          if (!readClean.has(readKeyOf(s, seq.run_order, (dir) => nearestLockfile(intelOf(W, root), root, dir)))) {
+          if (!readClean.has(stepKey(s))) {
             stats.violB++;
             if (stats.examples.length < 10) stats.examples.push(`B plan ${seed}: ${s.dir} ${s.run}`);
           }
@@ -545,20 +505,6 @@ describe("R2, the property with review 18's and review 20's shapes: 3,000 seeded
           }
         }
         for (const x of rows) if (x.reasons.some((y) => y.includes(OLD_GATE_WORDS))) stats.oldWords++;
-        // P5, F: no row is held for an install the plan's own order prevents (a refresh after its setter, clean in that order).
-        for (const refresh of refreshes.values()) {
-          if (!refresh.after) continue;
-          stats.refreshAfterSet++;
-          const s = { dir: refresh.dir, run: `npm update ${refresh.pkg}` };
-          const holder = rows.find((x) => x.package === refresh.after!.holder)!;
-          if (!inOrder(refresh, s)) continue;
-          stats.refreshAfterSetInOrder++;
-          if (refresh.after.parentRanges.length > 0) stats.refreshAfterSetNested++;
-          if (held(holder) && !late && refreshClean(refresh, s)) {
-            stats.overHeld++;
-            if (stats.examples.length < 10) stats.examples.push(`F plan ${seed}: ${holder.package} ${JSON.stringify(holder.reasons)}`);
-          }
-        }
         for (const x of rows) if (x.reasons.some((y) => / bundles its own copies of zq-inner in its tarball: this check reads the registry, not tarballs/.test(y))) stats.bundlesHeld++;
       }
     } finally {
@@ -570,9 +516,6 @@ describe("R2, the property with review 18's and review 20's shapes: 3,000 seeded
     expect(stats.finalMajor).toBeGreaterThan(1_000);
     expect(stats.finalRefresh).toBeGreaterThan(20);
     expect(stats.bundlesHeld).toBeGreaterThan(300);
-    expect(stats.overHeld).toBe(0);
-    expect(stats.refreshAfterSetInOrder).toBeGreaterThan(100);
-    expect(stats.refreshAfterSetNested).toBeGreaterThan(50);
     for (const k of KINDS) expect(stats.kinds[k] ?? 0, k).toBeGreaterThan(200);
     expect(stats.late).toBeGreaterThan(100);
   }, 900_000);
