@@ -11,6 +11,10 @@
  * never have a stale node_modules.
  */
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { checkInstallState } from "../live/install-state.js";
 import { versionSets } from "../tools/upgrade-plan-introduced.js";
 import { setsAVersion, stepCrossings, type SequencedRow } from "../tools/upgrade-plan-sequence.js";
 import { adv, createHarness, fixedIn, type Harness } from "./helpers/a1119-planner-harness.js";
@@ -69,6 +73,51 @@ describe("stepCrossings: a reinstall crosses a major only for a row that sets a 
     const run = { dir: ".", run: "npm update table" };
     const rows = rowsOf([{ package: "ajv", action: "lockfile_refresh", currentVersion: "7.2.3", targetVersion: "8.18.0", commands: [run] }]);
     expect(stepCrossings({ ...run, fixes: ["npm:ajv"] }, rows)).toEqual([{ package: "ajv", from: "7.2.3", to: "8.18.0" }]);
+  });
+});
+
+describe("review A: a reinstall that resolves package.json again (it asks for more than the lockfile holds)", () => {
+  it("pnpm, Yarn or Bun resolve the requirement again: the step crosses to the requirement's floor when that is another major", () => {
+    for (const run of ["pnpm install", "yarn install", "bun install"]) {
+      const rows = rowsOf([{ package: "semver", currentVersion: "6.3.2", targetVersion: "7.8.6", installFix: run, reinstallResolvesTo: "^7.5.2", commands: [{ dir: ".", run }] }]);
+      expect(stepCrossings({ dir: ".", run, fixes: ["npm:semver"] }, rows), run).toEqual([{ package: "semver", from: "6.3.2", to: "7.5.2" }]);
+    }
+  });
+  it("whatever the row's target: the requirement's floor decides", () => {
+    const rows = rowsOf([{ package: "semver", currentVersion: "6.3.2", targetVersion: "6.3.3", installFix: "pnpm install", reinstallResolvesTo: ">=7.0.0 <8", commands: [{ dir: ".", run: "pnpm install" }] }]);
+    expect(stepCrossings({ dir: ".", run: "pnpm install", fixes: ["npm:semver"] }, rows)).toEqual([{ package: "semver", from: "6.3.2", to: "7.0.0" }]);
+  });
+  it("a requirement ahead within the same major is no crossing (what a refresh inside a major installs is not read)", () => {
+    const rows = rowsOf([{ package: "semver", currentVersion: "6.3.2", targetVersion: "7.8.6", installFix: "pnpm install", reinstallResolvesTo: "^6.4.0", commands: [{ dir: ".", run: "pnpm install" }] }]);
+    expect(stepCrossings({ dir: ".", run: "pnpm install", fixes: ["npm:semver"] }, rows)).toEqual([]);
+  });
+});
+
+describe("review A: install state says when the reinstall resolves package.json again", () => {
+  const project = (lockName: "pnpm-lock.yaml" | "package-lock.json", range: string) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1222-ahead-"));
+    fs.mkdirSync(path.join(dir, ".git"));
+    fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: "app", version: "1.0.0", dependencies: { semver: range } }));
+    fs.writeFileSync(path.join(dir, lockName), "{}");
+    fs.mkdirSync(path.join(dir, "node_modules", "semver"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "node_modules", "semver", "package.json"), JSON.stringify({ name: "semver", version: "6.3.0" }));
+    return dir;
+  };
+  const dep = { name: "semver", version: "6.3.2", ecosystem: "npm", isDev: false, isDirect: true, devScopeKnown: true, target: null, platformActive: true, sourceDirs: [] };
+  it("pnpm: package.json asks for ^7.5.2, the lockfile holds 6.3.2: the drift says the reinstall resolves it again", () => {
+    const dir = project("pnpm-lock.yaml", "^7.5.2");
+    const got = checkInstallState(dir, [dep as never], path.join(dir, "pnpm-lock.yaml"));
+    expect(got.drift).toEqual([expect.objectContaining({ package: "semver", lockfileVersion: "6.3.2", installedVersion: "6.3.0", fix: "pnpm install", resolvesAgainFor: "^7.5.2" })]);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  it("in sync, or npm (npm ci refuses a lockfile package.json has moved past): no such mark", () => {
+    for (const [lock, range] of [["pnpm-lock.yaml", "^6.3.2"], ["package-lock.json", "^7.5.2"]] as const) {
+      const dir = project(lock, range);
+      const got = checkInstallState(dir, [dep as never], path.join(dir, lock));
+      expect(got.drift).toHaveLength(1);
+      expect(got.drift[0].resolvesAgainFor, `${lock} ${range}`).toBeUndefined();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

@@ -49,6 +49,8 @@ export interface CommandRow {
   upgradeInstructions?: Array<{ dir: string; instruction: string }>;
   parentUpgrades?: Array<{ levers: Array<{ commands?: CommandField[] }>; refreshCommands?: CommandField[] }>;
   installFix?: string;
+  /** The requirement package.json writes that the lockfile's version does not meet: the reinstall resolves it again. */
+  reinstallResolvesTo?: string;
   commands?: PlanCommand[];
   action?: string;
   /** True when the row's target crosses a major (an override then forces it past what its parents were written for). */
@@ -505,7 +507,15 @@ export function stepCrossings(step: { dir: string; run: string; fixes: string[] 
     // the installed copy to the lockfile's version, not to a newer major the row names as its target. Marked, the
     // step was read by the major-step check as naming no release, held as NOT CHECKED, and taken out of run_order
     // with every row it served (6.7.2 kept the step and only said "read upgrade_impact" for an upgrade it did not make).
-    if (reinstall && !r.commands.some((c) => c.dir === step.dir && setsAVersion(c.run))) continue;
+    if (reinstall && !r.commands.some((c) => c.dir === step.dir && setsAVersion(c.run))) {
+      // Unless package.json asks for more than the lockfile holds (pnpm, Yarn, Bun then resolve it again; npm ci refuses):
+      // the reinstall then installs within that requirement, across a major when its floor is on another line (review A).
+      const floor = r.reinstallResolvesTo === undefined ? null : /\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/.exec(r.reinstallResolvesTo)?.[0];
+      if (r.currentVersion && floor && !out.some((c) => c.package === r.package && c.from === r.currentVersion) && computeSemverDistance(r.currentVersion, floor)?.label === "major") {
+        out.push({ package: r.package, from: r.currentVersion, to: floor });
+      }
+      continue;
+    }
     if (!r.currentVersion || !r.targetVersion || out.some((c) => c.package === r.package && c.from === r.currentVersion)) continue;
     if (computeSemverDistance(r.currentVersion, r.targetVersion)?.label === "major") out.push({ package: r.package, from: r.currentVersion, to: r.targetVersion });
   }

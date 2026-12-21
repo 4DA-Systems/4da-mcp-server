@@ -14,6 +14,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileSignature, type FileSignature } from "./file-signature.js";
+import { npmRangeAdmits } from "./range-satisfies.js";
 import type { InstallDriftRecord, InstallFixCommand, ResolvedDependency } from "./types.js";
 
 /** Parent directories the lookup may climb for hoisted workspaces. */
@@ -104,7 +105,7 @@ export function readInstalledVersion(dir: string, name: string): string | null {
  * optionalDependencies, peerDependencies), as folder key -> package name: an npm alias (`"cart": "npm:qzx-cart-kit@1.0.2"`)
  * is installed under its key (node_modules/cart), and is the package it names.
  */
-function manifestDirect(dir: string): Map<string, string> {
+function manifestDirect(dir: string, specs?: Map<string, string>): Map<string, string> {
   const out = new Map<string, string>();
   try {
     const pj = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf-8")) as Record<string, unknown>;
@@ -114,6 +115,7 @@ function manifestDirect(dir: string): Map<string, string> {
       for (const [key, spec] of Object.entries(deps as Record<string, unknown>)) {
         const alias = typeof spec === "string" ? /^npm:((?:@[^/@]+\/)?[^@]+)@/.exec(spec) : null;
         if (!out.has(key)) out.set(key, alias ? alias[1] : key);
+        if (specs && !specs.has(key) && typeof spec === "string") specs.set(key, spec);
       }
     }
   } catch {
@@ -170,7 +172,8 @@ export function checkInstallState(
   const drift: InstallDriftRecord[] = [];
   const driftAuditDeps: ResolvedDependency[] = [];
   // Round 19, Q1: every section's names are direct (optional and peer too), each read under its own folder key.
-  const declared = manifestDirect(dir);
+  const specs = new Map<string, string>();
+  const declared = manifestDirect(dir, specs);
   const keysOf = new Map<string, string[]>();
   for (const [key, name] of declared) keysOf.set(name, [...(keysOf.get(name) ?? []), key]);
   const seenKeys = new Set<string>();
@@ -204,6 +207,9 @@ export function checkInstallState(
     const raw = manifest ? readManifestVersion(manifest) : null;
     const installedVersion = raw ? raw.trim().replace(/^v(?=\d)/, "") : null;
     if (installedVersion && installedVersion !== lockVersion.replace(/^v(?=\d)/, "")) {
+      // A requirement the lockfile's version does not meet: pnpm, Yarn and Bun resolve it again on install (npm ci refuses).
+      const spec = specs.get(key);
+      const again = command !== "npm ci" && spec !== undefined && npmRangeAdmits(spec, lockVersion.replace(/^v(?=\d)/, "")) === false;
       drift.push({
         package: dep.name,
         dir,
@@ -211,6 +217,7 @@ export function checkInstallState(
         installedVersion,
         fix: command,
         isDev: dep.isDev,
+        ...(again ? { resolvesAgainFor: spec } : {}),
       });
       driftAuditDeps.push({
         ...dep,

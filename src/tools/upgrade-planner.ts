@@ -245,6 +245,8 @@ interface UpgradeRecommendation {
   installedVersion?: string;
   /** npm: the command that reinstalls from the lockfile, when `installedVersion` is set. */
   installFix?: string;
+  /** The requirement package.json writes that the lockfile's version does not meet: the reinstall resolves it again (review A, 2026-12-22). */
+  reinstallResolvesTo?: string;
   /** No lockfile: the manifest's declared requirement; `currentVersion` is its floor, not an install. */
   declaredRange?: string;
   /** Private packages this transitive step arrives through: never looked up, so its fix path is not checked (upgrade-planner-private.ts). */
@@ -759,11 +761,18 @@ async function executeStandalonePlanner(
     const drifted = dep.ecosystem === "npm" ? driftFor(drift, dep.name, dep.currentVersion) : [];
     let installedVersion: string | undefined;
     let installFix: string | undefined;
+    let reinstallResolvesTo: string | undefined;
     if (drifted.length > 0) {
       installedVersion = [...new Set(drifted.map((r) => r.installedVersion))].join(", ");
       installFix = drifted[0].fix;
       const where = dirsLabel(drifted.map((r) => r.dir), (d) => relativeDir(d, root));
       reasons.push(`node_modules has ${installedVersion}, not the lockfile's ${dep.currentVersion} — run \`${installFix}\` in ${where}`);
+      // package.json asks for more than the lockfile holds: the reinstall resolves it again (review A, 2026-12-22).
+      const again = drifted.find((r) => r.resolvesAgainFor !== undefined);
+      if (again) {
+        reinstallResolvesTo = again.resolvesAgainFor;
+        reasons.push(`package.json asks for "${again.resolvesAgainFor}", which the lockfile's ${dep.currentVersion} does not meet, so \`${installFix}\` resolves it again and installs a release the lockfile does not hold`);
+      }
       for (const installed of new Set(drifted.map((r) => r.installedVersion))) {
         const installedVulns = vulnsByPackage.get(instanceKey("npm", dep.name, installed));
         if (!installedVulns || installedVulns.length === 0) continue;
@@ -858,6 +867,7 @@ async function executeStandalonePlanner(
       platformActive,
       ...(action === "not_built_on_this_host" && vulns ? { appliesWhenBuiltFor: builtFor(vulns) } : {}),
       ...(installedVersion ? { installedVersion, installFix } : {}),
+      ...(reinstallResolvesTo ? { reinstallResolvesTo } : {}),
       ...(dep.declaredRange ? { declaredRange: dep.declaredRange } : {}),
       commands: [],
     };
