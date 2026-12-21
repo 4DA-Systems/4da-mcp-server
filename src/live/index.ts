@@ -119,8 +119,9 @@ export const WATCH_BOUND = { folders: MAX_RULE_DIRS };
 
 /**
  * What a walk reports that decides what the layer reads: each group (its folder and kind), the folders holding a
- * settings file, the manifests no lockfile holds (and how many). A walk that reports the same is read no further: a
- * project folder with no lockfile and no settings (a member added before `npm install`) changes nothing read.
+ * settings file, the manifests no lockfile holds (the listed ones: only those are read). A walk that reports the same is
+ * read no further: a project folder with no lockfile and no settings (a member added before `npm install`) changes
+ * nothing read.
  */
 function walkShape(listed: ReturnType<ProjectWalk>): string {
   const key = (d: string) => path.resolve(d);
@@ -128,7 +129,6 @@ function walkShape(listed: ReturnType<ProjectWalk>): string {
     listed.groups.map((g) => `${g.language}|${key(g.dir)}`).sort(),
     listOf(listed.discovery?.registryConfigDirs).map(key).sort(),
     listOf(listed.discovery?.unlockedManifests).map((m) => m.path).sort(),
-    listed.discovery?.unlockedManifestsCount ?? 0,
   ]);
 }
 

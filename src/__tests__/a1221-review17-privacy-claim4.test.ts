@@ -344,6 +344,12 @@ describe("round 9: the watch set, what it does not cover, and what a walk keeps"
     await call(live);
     await call(live);
     expect(guardRefusalReason("npm", "@zqd/vault")).toContain("@zqd is mapped to a private registry");
+    // A folder that walk finds first: its signature is the one the walk took before it listed it.
+    during = () => create("packages/b/.npmrc", NPMRC("zqb"));
+    create("packages/b/package.json", JSON.stringify({ name: "b", version: "1.0.0" }));
+    await call(live);
+    await call(live);
+    expect(guardRefusalReason("npm", "@zqb/vault")).toContain("@zqb is mapped to a private registry");
   });
 
   it("a deleted settings file's rule stands though another file said the same when it went: the user's pip index deleted while a venv set it, then the venv's removed", async () => {
@@ -364,6 +370,24 @@ describe("round 9: the watch set, what it does not cover, and what a walk keeps"
     await call(live);
     expect(live.registryPrivate("PyPI"), "the user's file is still missing: its index stands").toContain("pypi.zqcorp.dev");
     expect(guardRefusalReason("PyPI", "zqpyname")).not.toBeNull();
+  });
+
+  it("a sub-project away keeps only what its own files gave: the user's pip index, removed while it is away, is not kept by it", async () => {
+    pySubProject();
+    const userPip = process.platform === "win32" ? path.join(home, "AppData", "Roaming", "pip", "pip.ini") : path.join(home, ".config", "pip", "pip.conf");
+    write(path.dirname(userPip), { [path.basename(userPip)]: "[global]\nindex-url = https://pypi.zqcorp.dev/simple\n" });
+    const live = server();
+    await call(live);
+    expect(live.registryPrivate("PyPI")).toContain("pypi.zqcorp.dev");
+    fs.renameSync(path.join(project, "svc"), path.join(scratch, "svc-away"));
+    touch(project);
+    await call(live);
+    fs.writeFileSync(userPip, "[global]\ntimeout = 60\n");
+    touch(userPip);
+    await call(live);
+    expect(live.registryPrivate("PyPI")).toBeNull();
+    expect(guardRefusalReason("PyPI", "zqpyname")).toBeNull();
+    fs.renameSync(path.join(scratch, "svc-away"), path.join(project, "svc"));
   });
 
   it("a name another project's guard refused only through the server's rule is not remembered for the process: public once the server's rule is gone", async () => {
@@ -481,6 +505,10 @@ describe("round 9: the watch set, what it does not cover, and what a walk keeps"
       expect(cross()).toContain("@zqr is mapped to a private registry");
       expect(cross()).toContain("kept while they cannot be");
       expect(withPrivateContext(other, () => guardRefusalReason("npm", "left-pad"))).toBeNull();
+      // Read again while it lasts (another settings file changed): still held.
+      create("packages/a/.npmrc", "save-exact=true\n");
+      await call(live);
+      expect(cross()).toContain("kept while they cannot be");
       // Read again, without the rule: public.
       fs.writeFileSync(path.join(project, ".npmrc"), "save-exact=true\n");
       touch(path.join(project, ".npmrc"));

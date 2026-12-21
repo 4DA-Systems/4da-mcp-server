@@ -2257,12 +2257,10 @@ export class PrivatePackageRules {
         "failure" in more
           ? PrivatePackageRules.failed(dirs, env, memberDirs, more.failure)
           : PrivatePackageRules.failed(dirs, env, memberDirs, new RangeError("bound"), `the private-package rules of more than ${MAX_RULE_DIRS.toLocaleString("en-US")} folders this process has read (restart the server)`);
+      // Every such reading is the layer's FAILED one (a failure) or past the rules' bound, which the watch bound (the same
+      // number over a superset of these folders) passes first: every name is withheld for every project meanwhile.
       failed.lastRead = base;
       failed.closedFor = closedFor;
-      // What the last rules read said by name stands while they cannot be read: another project's request is judged by
-      // it too (rule 3), not only the server's own, which are all withheld anyway (round 9: past the watch bound, the
-      // server's private scope was sent for another project).
-      failed.held = [...base.held, { rules: base, missing: [], unread: true }];
       return failed;
     }
     const fresh = PrivatePackageRules.read(dirs, env, memberDirs);
