@@ -13,8 +13,10 @@
  * touch the lockfile; inject and clear a fault (FAILED); and create what was not there (round 9): a settings file in a
  * project folder that had none, a new member with or without its own rule and with or without the root lockfile
  * rewritten, a new sub-project with its own lockfile and settings, a virtual environment with a pip index in a
- * sub-project, a sub-project away and back (also across a FAILED recovery), and a settings file in a folder that holds no
- * project (the documented limit). Every change moves the changed folder's time to a fixed point, never the clock.
+ * sub-project, a sub-project away and back (also across a FAILED recovery), a sub-project that stops being one (its
+ * manifest removed, its settings kept), and a settings file in a folder that holds no project (the documented limit).
+ * One world in about twelve has the watch bound lowered to one folder (past it from the start). Every change moves the
+ * changed folder's time to a fixed point, never the clock.
  *
  * The model reads the disk, written from the rules, not the code: a rule is in force while its file holds it (whenever it
  * was created, in a place the watch set covers), from the first call that reads the world successfully; while its file
@@ -26,6 +28,7 @@
  *   I5/I7  with no rule's file missing (nothing held), a name no rule in force covers is public, except a name a
  *          lockfile's private host gave (remembered for the process, as documented);
  *   I6     the second project's scan is never refused whole and sends no name withheld for it;
+ *   I8     past the watch bound every name is withheld, for the server's own requests and for the second project's;
  *   and, every third call, dependency_check sends nothing naming a name that must be withheld (a real request path);
  *   and the limit: a settings file created below a folder holding no project is not read on the next call when nothing
  *   else changed.
@@ -35,7 +38,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { callMark, LiveIntelligence, type ProjectWalk } from "../live/index.js";
+import { callMark, LiveIntelligence, type ProjectWalk, WATCH_BOUND } from "../live/index.js";
 import { guardRefusalReason, resetPrivateGuard, withPrivateContext } from "../live/private-guard.js";
 import { clearLiveIntelligence, setLiveIntelligence } from "../live-singleton.js";
 import { dispatchTool } from "../tool-dispatch.js";
@@ -121,6 +124,8 @@ interface World {
   away: string;
   home: string;
   other: string;
+  /** The watch bound lowered to one folder for this world (the review's M15: past the bound, without 4,096 folders). */
+  bounded: boolean;
 }
 
 /** Where each rule lives, its text with the rule, and an ordinary text in its place. */
@@ -300,7 +305,9 @@ type Op =
   | "svcAway"
   | "svcBack"
   | "addVenv"
-  | "addUnwatched";
+  | "addUnwatched"
+  | "svcUnproject"
+  | "svcReproject";
 type Step = { op: Op; kind?: Kind };
 
 interface Stats {
@@ -315,6 +322,8 @@ interface Stats {
   unwatchedChecks: number;
   requestChecks: number;
   ruleless: number;
+  boundedWorlds: number;
+  unprojected: number;
   /** Milliseconds by phase, for the report only (nothing is asserted on them). */
   ms: Record<string, number>;
 }
@@ -354,6 +363,7 @@ async function runSequence(seed: number, stats: Stats): Promise<string | null> {
     away: path.join(dir, "away"),
     home: path.join(dir, "home"),
     other: path.join(dir, "other"),
+    bounded: r() < 0.08,
   };
   const env: Record<string, string | undefined> = {
     HOME: w.home,
@@ -371,7 +381,7 @@ async function runSequence(seed: number, stats: Stats): Promise<string | null> {
   timed(stats, "build", () => build(w));
   const startSnapshot = snapshot(dir);
   const steps: Step[] = [];
-  const log = (s: string) => `seed ${seed} (layout ${layout}, rules ${start.join(",") || "none"}, second ${w.second}): ${s}\n  steps: ${steps.map((s2) => (s2.kind ? `${s2.op}(${s2.kind})` : s2.op)).join(" ")}`;
+  const log = (s: string) => `seed ${seed} (layout ${layout}, rules ${start.join(",") || "none"}, second ${w.second}${w.bounded ? ", bounded" : ""}): ${s}\n  steps: ${steps.map((s2) => (s2.kind ? `${s2.op}(${s2.kind})` : s2.op)).join(" ")}`;
 
   resetPrivateGuard();
   clearLiveIntelligence();
@@ -384,6 +394,12 @@ async function runSequence(seed: number, stats: Stats): Promise<string | null> {
   };
   const live = timed(stats, "layers", () => new LiveIntelligence(null));
   setLiveIntelligence(live);
+  // Every world has more than one watched folder (the root and its late folder): one is past the bound.
+  const bound = WATCH_BOUND.folders;
+  if (w.bounded) {
+    WATCH_BOUND.folders = 1;
+    stats.boundedWorlds++;
+  }
   timed(stats, "layers", () => live.readProject(root, realWalk));
   const other = w.second ? timed(stats, "layers", () => new LiveIntelligence(null)) : null;
   if (other)
@@ -415,9 +431,23 @@ async function runSequence(seed: number, stats: Stats): Promise<string | null> {
     }
     return text.includes(marker(k)) ? "with" : "without";
   };
+  // A project the walk reads: a lockfile, or a manifest that declares dependencies (a package.json no lockfile covers is
+  // an unlocked manifest; one a lockfile covers is there with it).
+  const declares = (file: string) => {
+    try {
+      return Object.keys((JSON.parse(fs.readFileSync(file, "utf8")) as { dependencies?: object }).dependencies ?? {}).length > 0;
+    } catch {
+      return false;
+    }
+  };
   const projectThere = () =>
     [path.join(root, "package-lock.json"), path.join(root, "svc", "requirements.txt"), path.join(root, "web", "package-lock.json"), path.join(root, "requirements.txt")].some((f) => fs.existsSync(f)) ||
-    (layout === "unlocked" && fs.existsSync(path.join(root, "package.json")));
+    declares(path.join(root, "package.json")) ||
+    declares(path.join(root, "web", "package.json"));
+  // The settings files a successful call has seen present (the rules' inputs): while one is missing, the rules hold what
+  // the last reading said (a rule removed from another file is kept too, as documented), so I7 waits.
+  const RULE_INPUTS = KINDS.filter((k) => k !== "lock" && k !== "newSubLock" && k !== "twin");
+  const seenPresent = new Set<Kind>();
   const internals = live as unknown as { groupResults: unknown[]; privateRules: { held: Array<{ rules: { held: unknown[] } }> } };
   /** Whether a name must be withheld for the server's own requests now (I1/I2'). */
   const required = (eco: string, name: string) =>
@@ -440,6 +470,7 @@ async function runSequence(seed: number, stats: Stats): Promise<string | null> {
     if (!failed) {
       for (const k of KINDS) {
         const s = ruleState(k);
+        if (s !== "missing" && RULE_INPUTS.includes(k) && (k !== "unwatched" || unwatchedEver)) seenPresent.add(k);
         if (s === "with") inForce.set(k, true);
         else if (s === "without" || (s === "missing" && NOT_HELD.has(k))) inForce.set(k, false);
         if (inForce.get(k)) everInForce.add(k);
@@ -452,6 +483,11 @@ async function runSequence(seed: number, stats: Stats): Promise<string | null> {
     const answers = timed(stats, "ask", () => withPrivateContext(live, () => new Map(ASKED.map(([eco, n]) => [`${eco}:${n}`, guardRefusalReason(eco, n)]))));
     if (failed) {
       for (const [key, why] of answers) if (why === null) return log(`I3: FAILED, but ${key} is not withheld`);
+    } else if (w.bounded) {
+      // I8: past the watch bound, every name is withheld, for good, as while the project cannot be read: for the server's
+      // own requests, and for the second project's but a package it installs from the public registry (none asked here).
+      for (const [key, why] of answers) if (why === null) return log(`I8: past the watch bound, but ${key} is not withheld`);
+      if (other) for (const [eco, n] of ASKED) if (withPrivateContext(other, () => guardRefusalReason(eco, n)) === null) return log(`I8: past the watch bound, but ${eco}:${n} is not withheld for the second project`);
     } else {
       for (const k of KINDS) {
         if (!inForce.get(k) || k === "unwatched") continue;
@@ -467,7 +503,7 @@ async function runSequence(seed: number, stats: Stats): Promise<string | null> {
         if (answers.get("npm:@zqx/vault") !== null) return log("the documented limit: a settings file created below a folder that holds no project was read on the next call");
       }
       // I7: with no rule's file missing (nothing held), a name no rule in force covers is public.
-      const heldEpisode = KINDS.some((k) => everInForce.has(k) && k !== "unwatched" && ruleState(k) === "missing" && inForce.get(k));
+      const heldEpisode = KINDS.some((k) => everInForce.has(k) && k !== "unwatched" && ruleState(k) === "missing" && inForce.get(k)) || [...seenPresent].some((k) => !fs.existsSync(ruleFile(w, k).file));
       if (!heldEpisode) {
         stats.i7Checks++;
         for (const [eco, n] of ASKED) {
@@ -541,7 +577,7 @@ async function runSequence(seed: number, stats: Stats): Promise<string | null> {
       let step: Step;
       if (roll < 0.28) step = { op: "call" };
       else if (roll < 0.48) step = { op: pick(["delete", "restore", "without", "edit"] as const), kind: pick(KINDS.filter((k) => k !== "unwatched" && (w.start.includes(k) || CREATED_KINDS.includes(k as (typeof CREATED_KINDS)[number])))) };
-      else step = { op: pick(["memberAway", "memberBack", "memberToFile", "fileToMember", "emptyRoot", "differentRoot", "rootBack", "rootEntry", "memberEntry", "touchLock", "fault", "clear", "restoreAll", "addLate", "addMember", "addMemberLock", "addSub", "svcAway", "svcBack", "addVenv", "addUnwatched"] as const) };
+      else step = { op: pick(["memberAway", "memberBack", "memberToFile", "fileToMember", "emptyRoot", "differentRoot", "rootBack", "rootEntry", "memberEntry", "touchLock", "fault", "clear", "restoreAll", "addLate", "addMember", "addMemberLock", "addSub", "svcAway", "svcBack", "addVenv", "addUnwatched", "svcUnproject", "svcReproject"] as const) };
       if (step.kind && !parentThere(step.kind)) continue;
       if (step.kind === "twin" && !w.start.includes("twin")) continue;
       steps.push(step);
@@ -683,11 +719,23 @@ async function runSequence(seed: number, stats: Stats): Promise<string | null> {
         case "addUnwatched":
           if (rootState === "in" && !fs.existsSync(ruleFile(w, "unwatched").file)) {
             const wasDirty = dirtySinceCall && steps.length > 1 && steps[steps.length - 2].op !== "call";
+            const before = unwatchedEver;
             writeFile(ruleFile(w, "unwatched").file, ruleFile(w, "unwatched").with);
             unwatchedEver = true;
-            // Asserted at the next call only if nothing else changed since the last one (else a walk may find it).
-            unwatchedPending = !wasDirty && steps.length >= 2 && steps[steps.length - 2].op === "call";
+            // Asserted at the next call only the first time, and only if nothing else changed since the last call (else a
+            // walk may find it; and once a walk has reported its folder, the folder is watched for good).
+            unwatchedPending = !before && !wasDirty && steps.length >= 2 && steps[steps.length - 2].op === "call";
           }
+          break;
+        case "svcUnproject":
+          // svc stops being a project (its requirements removed): its settings stay where a walk once found them (M01).
+          if (rootState === "in" && svcState === "in" && fs.existsSync(path.join(root, "svc", "requirements.txt"))) {
+            removePath(path.join(root, "svc", "requirements.txt"));
+            stats.unprojected++;
+          }
+          break;
+        case "svcReproject":
+          if (rootState === "in" && svcState === "in" && fs.existsSync(path.join(root, "svc")) && !fs.existsSync(path.join(root, "svc", "requirements.txt"))) writeFile(path.join(root, "svc", "requirements.txt"), "requests==2.32.3\n");
           break;
         case "restoreAll":
           faults.on = false;
@@ -712,6 +760,7 @@ async function runSequence(seed: number, stats: Stats): Promise<string | null> {
     return await call();
   } finally {
     faults.on = false;
+    WATCH_BOUND.folders = bound;
     live.dispose();
     other?.dispose();
     stats.sequences++;
@@ -765,7 +814,7 @@ afterAll(() => {
 
 describe("the privacy oracle: random sequences of file-system states, the guard asked at every call", () => {
   it(`${ONLY_SEED === null ? SEQUENCES : 1} sequences of 8 to 25 steps: every invariant holds at every call`, async () => {
-    const stats: Stats = { sequences: 0, calls: 0, zeroGroupRewalks: 0, failedRetries: 0, heldOfHeld: 0, i4Checks: 0, i7Checks: 0, createdReads: 0, unwatchedChecks: 0, requestChecks: 0, ruleless: 0, ms: {} };
+    const stats: Stats = { sequences: 0, calls: 0, zeroGroupRewalks: 0, failedRetries: 0, heldOfHeld: 0, i4Checks: 0, i7Checks: 0, createdReads: 0, unwatchedChecks: 0, requestChecks: 0, ruleless: 0, boundedWorlds: 0, unprojected: 0, ms: {} };
     const began = performance.now();
     const broken: string[] = [];
     const seeds = ONLY_SEED === null ? Array.from({ length: SEQUENCES }, (_, i) => FIRST_SEED + i) : [ONLY_SEED];

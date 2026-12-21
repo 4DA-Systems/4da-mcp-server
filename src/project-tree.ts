@@ -55,6 +55,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { IgnoreRules } from "./gitignore.js";
+import { fileSignature } from "./live/file-signature.js";
 import { tomlSyntaxProblem } from "./live/lockfile-parsers.js";
 import { goWorkFor, isRequirementsFileName } from "./live/lockfile-parsers-pygo.js";
 import { readTextFile } from "./live/text-file.js";
@@ -328,6 +329,12 @@ export interface TreeDiscovery {
    * or a project added later (LiveIntelligence's watch set; review 17, F1). The first MAX_PROJECT_DIRS.
    */
   projectDirs?: string[];
+  /**
+   * The signature (file-signature.ts) of each of those folders, of the folders holding a settings file, of their parents
+   * and of the root, taken just before the walk listed it: a file created in one after it was listed changes it, so the
+   * live layer sees it on its next call, also in a folder this walk found first.
+   */
+  dirSignatures?: Record<string, string>;
   /** Set when the walk was started in a folder with no manifest and read the nearest project above it (nearestProjectAbove). */
   projectAbove?: { root: string; startedIn: string };
   /** Set when the walk was asked for a workspace member and read the workspace root instead (findWorkspaceRoot). */
@@ -908,7 +915,11 @@ function walkProjectTree(
   };
   // One directory listing per directory: it decides both whether the
   // directory is a project and which children to descend into.
+  // Each folder's signature before it is listed (TreeDiscovery.dirSignatures): the first listing's.
+  const signatures = new Map<string, string>();
   const listing = (dir: string): fs.Dirent[] | null => {
+    const key = path.resolve(dir);
+    if (!signatures.has(key)) signatures.set(key, fileSignature(dir));
     try {
       return fs.readdirSync(dir, { withFileTypes: true });
     } catch {
@@ -1099,6 +1110,18 @@ function walkProjectTree(
   const rootLocks = lockfilesIn(root, rootListing.map((d) => d.name));
   for (const name of rootLocks) if (ignore.ignores(name, false)) gitignoredScanned.push(name);
   walk(root, "", 1, rootListing, rootLocks.length > 0 ? [new LockCover(root, "", rootLocks)] : [], realRoot);
+  const watchedSignatures = (): Record<string, string> => {
+    const top = path.resolve(root);
+    const out: Record<string, string> = {};
+    for (const d of [top, ...projectDirs, ...registryConfigDirs]) {
+      for (let up = path.resolve(d); ; up = path.dirname(up)) {
+        const signature = signatures.get(up);
+        if (signature !== undefined) out[up] = signature;
+        if (up === top || path.dirname(up) === up || !up.startsWith(top)) break;
+      }
+    }
+    return out;
+  };
   return {
     entries,
     discovery: {
@@ -1118,6 +1141,7 @@ function walkProjectTree(
       ...(gitignoredScanned.length > 0 ? { gitignoredScanned } : {}),
       ...(registryConfigDirs.length > 0 ? { registryConfigDirs } : {}),
       ...(projectDirs.length > 0 ? { projectDirs } : {}),
+      dirSignatures: watchedSignatures(),
     },
   };
 }

@@ -278,15 +278,135 @@ describe("round 9: the watch set, what it does not cover, and what a walk keeps"
   });
 
   it("a walk that finds no project (the only sub-project away) keeps the groups read, and still reads a settings folder it reports", async () => {
-    write(project, { "svc/requirements.txt": "requests==2.32.3\n", "lib/package.json": JSON.stringify({ name: "lib", version: "1.0.0" }) });
+    // Nothing else is a project (a manifest with no lockfile would be one: an unlocked manifest is read).
+    write(project, { "svc/requirements.txt": "requests==2.32.3\n", "docs/README.md": "x\n" });
     const live = server();
+    const groups = () => (live as unknown as { groupResults: Array<{ group: { dir: string } }> }).groupResults.map((r) => path.relative(project, r.group.dir));
     fs.renameSync(path.join(project, "svc"), path.join(scratch, "svc-away"));
     touch(project);
     await call(live);
+    // Its lockfile gone, the group's own refresh empties its set (nothing of it is sent); the walk reads no project in
+    // its place (rule 1 of round 8): the group stays the layer's.
+    expect(groups(), "the group read before stands").toEqual(["svc"]);
     create("lib/.npmrc", NPMRC("zql"));
     await call(live);
     expect(guardRefusalReason("npm", "@zql/vault")).toContain("@zql is mapped to a private registry");
+    expect(groups()).toEqual(["svc"]);
     fs.renameSync(path.join(scratch, "svc-away"), path.join(project, "svc"));
+  });
+
+  it("ordinary changes (an editor's file at the root, a member with no settings and no lockfile change, node_modules in a member) walk once each and read nothing again; an unchanged call walks nothing", async () => {
+    npmWorkspace();
+    let walks = 0;
+    const walk = walkOf(project);
+    const live = new LiveIntelligence(null);
+    setLiveIntelligence(live);
+    expect(
+      live.readProject(project, () => {
+        walks++;
+        return walk();
+      }),
+    ).toBe(true);
+    const reads = vi.spyOn(live as unknown as { readListed: () => Promise<boolean> }, "readListed");
+    await call(live);
+    expect([walks, reads.mock.calls.length]).toEqual([1, 0]);
+    for (const [step, change] of [
+      ["editor file", () => create("notes.md.swp", "x")],
+      ["ordinary member", () => create("packages/b/package.json", JSON.stringify({ name: "b", version: "1.0.0" }))],
+      ["node_modules in a member", () => create("packages/a/node_modules/.package-lock.json", "{}")],
+    ] as const) {
+      const w = walks;
+      change();
+      await call(live);
+      expect([step, walks - w, reads.mock.calls.length]).toEqual([step, 1, 0]);
+      await call(live);
+      expect([step, walks - w]).toEqual([step, 1]);
+    }
+    expect(guardRefusalReason("npm", "left-pad")).toBeNull();
+  });
+
+  it("a settings file created while the walk lists the project is read on the next call (the signatures are taken before the walk)", async () => {
+    npmWorkspace();
+    const walk = walkOf(project);
+    let during: (() => void) | null = null;
+    const live = new LiveIntelligence(null);
+    setLiveIntelligence(live);
+    expect(
+      live.readProject(project, () => {
+        const listed = walk();
+        during?.();
+        during = null;
+        return listed;
+      }),
+    ).toBe(true);
+    during = () => create("packages/a/.npmrc", NPMRC("zqd"));
+    create("notes.md.swp", "x");
+    await call(live);
+    await call(live);
+    expect(guardRefusalReason("npm", "@zqd/vault")).toContain("@zqd is mapped to a private registry");
+  });
+
+  it("a deleted settings file's rule stands though another file said the same when it went: the user's pip index deleted while a venv set it, then the venv's removed", async () => {
+    pySubProject();
+    const userPip = process.platform === "win32" ? path.join(home, "AppData", "Roaming", "pip", "pip.ini") : path.join(home, ".config", "pip", "pip.conf");
+    const venvPip = `svc/.venv/${process.platform === "win32" ? "pip.ini" : "pip.conf"}`;
+    const index = "[global]\nindex-url = https://pypi.zqcorp.dev/simple\n";
+    write(path.dirname(userPip), { [path.basename(userPip)]: index });
+    const live = server();
+    await call(live);
+    expect(live.registryPrivate("PyPI")).toContain("pypi.zqcorp.dev");
+    fs.rmSync(userPip);
+    create("svc/.venv/pyvenv.cfg", "home = /usr/bin\n");
+    create(venvPip, index);
+    await call(live);
+    expect(live.registryPrivate("PyPI")).toContain("pypi.zqcorp.dev");
+    create(venvPip, "[global]\ntimeout = 60\n");
+    await call(live);
+    expect(live.registryPrivate("PyPI"), "the user's file is still missing: its index stands").toContain("pypi.zqcorp.dev");
+    expect(guardRefusalReason("PyPI", "zqpyname")).not.toBeNull();
+  });
+
+  it("a name another project's guard refused only through the server's rule is not remembered for the process: public once the server's rule is gone", async () => {
+    npmWorkspace();
+    write(project, { ".npmrc": NPMRC("zqr") });
+    const otherDir = path.join(scratch, "other");
+    write(otherDir, { "requirements.txt": "requests==2.32.3\nzqr==1.0.0\n" });
+    const live = server();
+    const other = new LiveIntelligence(null);
+    try {
+      expect(other.readProject(otherDir, walkOf(otherDir))).toBe(true);
+      // The other project's scan: zqr (PyPI) is the bare name of the server's private npm scope, withheld for it.
+      await other.scanVulnerabilities(otherDir, { forceRefresh: true });
+      expect(withPrivateContext(other, () => guardRefusalReason("npm", "zqr"))).toContain("@zqr");
+      // The server's rule removed: nothing anywhere keeps zqr private.
+      create(".npmrc", "save-exact=true\n");
+      await call(live);
+      // Remembered for the process before (the other layer's scan took it out with the server's reason): withheld here
+      // "found private by a scan in this session" until a restart. A third project's layer sees nothing either.
+      expect(withPrivateContext(live, () => guardRefusalReason("npm", "zqr"))).toBeNull();
+      const thirdDir = path.join(scratch, "third");
+      write(thirdDir, { "requirements.txt": "requests==2.32.3\n" });
+      const third = new LiveIntelligence(null);
+      expect(third.readProject(thirdDir, walkOf(thirdDir))).toBe(true);
+      expect(withPrivateContext(third, () => guardRefusalReason("npm", "zqr"))).toBeNull();
+      third.dispose();
+    } finally {
+      other.dispose();
+    }
+  });
+
+  it("a rule removed from a settings file while a project folder with no settings goes away is not held (the folder is no settings file)", async () => {
+    pySubProject();
+    write(project, { ".npmrc": NPMRC("zqr") });
+    const live = server();
+    await call(live);
+    expect(guardRefusalReason("npm", "@zqr/vault")).toContain("@zqr is mapped to a private registry");
+    fs.renameSync(path.join(project, "svc"), path.join(scratch, "svc-away"));
+    fs.writeFileSync(path.join(project, ".npmrc"), "save-exact=true\n");
+    touch(path.join(project, ".npmrc"));
+    touch(project);
+    await call(live);
+    expect(guardRefusalReason("npm", "@zqr/vault")).toBeNull();
   });
 
   it("a name the project's own lockfile installed from a private host stays withheld after the lockfile is deleted, though the manifest still names it", async () => {
@@ -332,12 +452,60 @@ describe("round 9: the watch set, what it does not cover, and what a walk keeps"
       resetPrivateGuard();
       WATCH_BOUND.folders = 2;
       const live = server();
-      for (const [eco, name] of [["npm", "left-pad"], ["PyPI", "requests"]]) expect(guardRefusalReason(eco, name), name).toContain("folders than this server watches");
+      for (const [eco, name] of [["npm", "left-pad"], ["PyPI", "requests"]]) expect(guardRefusalReason(eco, name), name).toContain("more than this server watches");
       create(".npmrc", "save-exact=true\n");
       await call(live);
-      expect(guardRefusalReason("npm", "left-pad")).toContain("folders than this server watches");
+      expect(guardRefusalReason("npm", "left-pad")).toContain("more than this server watches");
     } finally {
       WATCH_BOUND.folders = bound;
+    }
+  });
+
+  it("while the server's project's settings cannot be read (a file too large to read), another project's request for a scope it mapped before is still withheld, public once read again without it; past the watch bound every name is withheld for every project but its own public packages", async () => {
+    npmWorkspace();
+    write(project, { ".npmrc": NPMRC("zqr") });
+    const otherDir = path.join(scratch, "other");
+    write(otherDir, { "requirements.txt": "requests==2.32.3\n" });
+    const bound = WATCH_BOUND.folders;
+    const live = server();
+    const other = new LiveIntelligence(null);
+    try {
+      expect(other.readProject(otherDir, walkOf(otherDir))).toBe(true);
+      const cross = () => withPrivateContext(other, () => guardRefusalReason("npm", "@zqr/vault"));
+      expect(cross()).toContain("@zqr is mapped to a private registry");
+      // A settings file over the size bound: npm's rules cannot be read.
+      fs.writeFileSync(path.join(project, ".npmrc"), `${"# x\n".repeat(1_100_000)}save-exact=true\n`);
+      touch(path.join(project, ".npmrc"));
+      await call(live);
+      expect(guardRefusalReason("npm", "left-pad")).not.toBeNull();
+      expect(cross()).toContain("@zqr is mapped to a private registry");
+      expect(cross()).toContain("kept while they cannot be");
+      expect(withPrivateContext(other, () => guardRefusalReason("npm", "left-pad"))).toBeNull();
+      // Read again, without the rule: public.
+      fs.writeFileSync(path.join(project, ".npmrc"), "save-exact=true\n");
+      touch(path.join(project, ".npmrc"));
+      await call(live);
+      expect(cross()).toBeNull();
+      // Past the bound (sticky): the last rules read stand for other projects; here they map nothing, so nothing is added.
+      fs.writeFileSync(path.join(project, ".npmrc"), NPMRC("zqr"));
+      touch(path.join(project, ".npmrc"));
+      await call(live);
+      expect(cross()).toContain("@zqr is mapped to a private registry");
+      // Past the bound: as while the project cannot be read, every name is withheld for every project but a package that
+      // project itself installs from the public registry.
+      WATCH_BOUND.folders = 1;
+      create("packages/b/package.json", JSON.stringify({ name: "b", version: "1.0.0" }));
+      await call(live);
+      expect(guardRefusalReason("npm", "left-pad")).toContain("more than this server watches");
+      expect(cross()).toContain("more than this server watches");
+      expect(withPrivateContext(other, () => guardRefusalReason("npm", "left-pad"))).toContain("more than this server watches");
+      expect(withPrivateContext(other, () => guardRefusalReason("PyPI", "requests")), "the other project's own public package").toBeNull();
+      create("notes.md.swp", "x");
+      await call(live);
+      expect(cross()).toContain("more than this server watches");
+    } finally {
+      WATCH_BOUND.folders = bound;
+      other.dispose();
     }
   });
 });

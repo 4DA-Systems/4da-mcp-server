@@ -119,15 +119,16 @@ export const WATCH_BOUND = { folders: MAX_RULE_DIRS };
 
 /**
  * What a walk reports that decides what the layer reads: each group (its folder and kind), the folders holding a
- * settings file, every project folder, the manifests no lockfile holds. A walk that reports the same is read no further.
+ * settings file, the manifests no lockfile holds (and how many). A walk that reports the same is read no further: a
+ * project folder with no lockfile and no settings (a member added before `npm install`) changes nothing read.
  */
 function walkShape(listed: ReturnType<ProjectWalk>): string {
   const key = (d: string) => path.resolve(d);
   return JSON.stringify([
     listed.groups.map((g) => `${g.language}|${key(g.dir)}`).sort(),
     listOf(listed.discovery?.registryConfigDirs).map(key).sort(),
-    listOf(listed.discovery?.projectDirs).map(key).sort(),
     listOf(listed.discovery?.unlockedManifests).map((m) => m.path).sort(),
+    listed.discovery?.unlockedManifestsCount ?? 0,
   ]);
 }
 
@@ -487,7 +488,7 @@ export class LiveIntelligence {
     return listed;
   }
 
-  /** Adds what a walk reported to the watch set, with the signatures seen before it listed (new folders: now). */
+  /** Adds what a walk reported to the watch set, with the signatures seen before it listed them. */
   private watchWalk(started: string, listed: ReturnType<ProjectWalk>, before: ReadonlyMap<string, string>): void {
     const root = path.resolve(projectRootOf(started, listed.discovery));
     const reported = [started, root, ...listed.groups.map((g) => g.dir), ...listOf(listed.discovery?.registryConfigDirs), ...listOf(listed.discovery?.projectDirs)].map((d) => path.resolve(d));
@@ -506,12 +507,13 @@ export class LiveIntelligence {
         full = true;
         break;
       }
-      this.watched.set(d, before.get(d) ?? PROJECT_FOLDER.signature(d));
+      // A folder this walk found first: its signature before the walk listed it (a file created in it since is a change).
+      this.watched.set(d, before.get(d) ?? listed.discovery?.dirSignatures?.[d] ?? PROJECT_FOLDER.signature(d));
     }
     for (const [d, sig] of before) if (this.watched.has(d)) this.watched.set(d, sig);
     // Past the bound: what is not watched is not seen, so the rules fail closed, now and at every later reading, until a
     // restart; never public.
-    if (full) this.privateRules = this.privateRules.reread(process.env, { closeFor: `the private-package rules of a project of more folders than this server watches (${WATCH_BOUND.folders.toLocaleString("en-US")}; restart the server)` });
+    if (full) this.privateRules = this.privateRules.reread(process.env, { closeFor: `the project's folders, more than this server watches (${WATCH_BOUND.folders.toLocaleString("en-US")}; restart the server in a folder with fewer)` });
     this.lastShape = walkShape(listed);
   }
 
@@ -753,6 +755,8 @@ export class LiveIntelligence {
     this.privateRules = this.privateRules.reread(process.env, { dirs: [...new Set([...(projectRoot ? [projectRoot] : []), ...groups.map((g) => g.dir)])], memberDirs: memberConfigDirs });
     // A group read before whose folder is away now is kept, with the registry-wide reason it gave; one whose folder is
     // there but is no group now was changed, and is forgotten (review 17, F2).
+    // The groups read before as they are now (a lockfile refresh may have changed one since that reading), then those away.
+    for (const r of this.groupResults) this.knownGroups.set(path.resolve(r.group.dir), { ecosystem: mapEcosystem(r.group.language), wide: this.groupFilesWide(r)?.why ?? null });
     const present = new Set(groups.map((g) => path.resolve(g.dir)));
     this.awayGroups = new Map([...this.knownGroups].filter(([dir]) => !present.has(dir) && !fs.existsSync(dir)));
     const results: GroupResolution[] = [];
@@ -769,7 +773,7 @@ export class LiveIntelligence {
     // Before the set is built: which packages are the project's own is judged against its root.
     this.projectRoot = projectRoot;
     yield* this.rebuildDependencySetSteps();
-    this.knownGroups = new Map([...[...this.knownGroups].filter(([dir]) => this.awayGroups.has(dir)), ...results.map((r) => [path.resolve(r.group.dir), { ecosystem: mapEcosystem(r.group.language), wide: this.groupRegistryReason(r, false)?.why ?? null }] as const)]);
+    this.knownGroups = new Map([...[...this.knownGroups].filter(([dir]) => this.awayGroups.has(dir)), ...results.map((r) => [path.resolve(r.group.dir), { ecosystem: mapEcosystem(r.group.language), wide: this.groupFilesWide(r)?.why ?? null }] as const)]);
     this.initialized = true;
     // Read: out of FAILED (only an init that finishes gets here).
     this.failure = null;
@@ -989,13 +993,19 @@ export class LiveIntelligence {
     const state = this.keptMatches();
     if (this.nothingRefusedIn?.state === state && this.nothingRefusedIn.server === server) return;
     const refused = new Map<string, string>();
+    // Remembered for the process: what this layer's own rules found private. Not a name the guard refused through the
+    // server's layer (it judges it live: remembered, it stayed withheld after the server's rule was gone; round 9, found
+    // by the oracle), nor one withheld only because the rules cannot be read (review 17, F3).
+    const ownFinding = new Set<string>();
     const key = (d: { ecosystem: string; name: string }) => `${d.ecosystem}\0${d.name}`;
     this.runInContext(() => {
       for (const d of this.auditDeps) {
         if (refused.has(key(d))) continue;
         // This layer's own reading, then the guard's (the very question it asks of the request), so the two cannot disagree.
-        const why = this.privateReason(d.ecosystem, d.name) ?? guardRefusalReason(d.ecosystem, d.name);
+        const mine = this.privateReason(d.ecosystem, d.name);
+        const why = mine ?? guardRefusalReason(d.ecosystem, d.name);
         if (why) refused.set(key(d), why);
+        if (mine && mine !== this.privateRules.failureReason(d.ecosystem) && mine !== this.closedReason()) ownFinding.add(key(d));
       }
     });
     if (refused.size === 0) {
@@ -1007,7 +1017,7 @@ export class LiveIntelligence {
     this.resolvedDeps = this.resolvedDeps.filter((d) => !refused.has(key(d)));
     this.privateAudit = dedupeDependencies([...this.privateAudit, ...out]);
     this.privateDeps = [...this.privateDeps, ...out.map((d) => ({ ecosystem: d.ecosystem, name: d.name, version: d.version, why: refused.get(key(d)) ?? "private", kind: "name" as const }))];
-    for (const d of out) rememberPrivateName(d.ecosystem, d.name, refused.get(key(d)) ?? "private");
+    for (const d of out) if (ownFinding.has(key(d))) rememberPrivateName(d.ecosystem, d.name, refused.get(key(d)) ?? "private");
     this.publicNames = null;
     this.privateSet = null;
     this.privateShorts = null;
@@ -1073,9 +1083,18 @@ export class LiveIntelligence {
    * (a project whose only npm packages are `@acme/*` checked no new name at all: pre-publish round 10, W4).
    */
   private groupRegistryReason(r: GroupResolution, indexRecorded: boolean): { why: string; unreadFile?: string } | null {
-    const ecosystem = mapEcosystem(r.group.language);
-    const config = this.privateRules.ecosystemWide(ecosystem, r.group.dir, indexRecorded);
+    const config = this.privateRules.ecosystemWide(mapEcosystem(r.group.language), r.group.dir, indexRecorded);
     if (config) return { why: config };
+    return this.groupFilesWide(r);
+  }
+
+  /**
+   * groupRegistryReason from the group's own files only (a requirements option, a lockfile all from one private host), not
+   * from a settings file the rules read: those are held by the rules while missing (awayGroups keeps only this; kept with
+   * the user's pip index, it stayed withheld after that index was removed while the group was away: round 9, the oracle).
+   */
+  private groupFilesWide(r: GroupResolution): { why: string; unreadFile?: string } | null {
+    const ecosystem = mapEcosystem(r.group.language);
     const mirrors = this.privateRules.publicMirrors;
     const option = (r.registryWide ?? []).find((w) => !declaredMirror(w.registry.replace(/^[a-z]+\+/i, ""), mirrors));
     if (option) return { why: requirementsWideReason(option.file, option.setting, option.registry, option.indexUnknown) };
@@ -1105,15 +1124,23 @@ export class LiveIntelligence {
    * from a private registry or index. dependency_check asks this before any lookup.
    */
   privateReason(ecosystem: string, name: string): string | null {
-    // FAILED: every name of every ecosystem, with why (init-failure.ts; review 9, F1).
+    // FAILED: every name of every ecosystem, with why (init-failure.ts; review 9, F1). Past the watch bound the same.
     if (this.failure) return this.failure.reason;
-    return this.privateMatch(ecosystem, name)?.why ?? null;
+    return this.closedReason() ?? this.privateMatch(ecosystem, name)?.why ?? null;
+  }
+
+  /**
+   * Why every name is withheld because the project has more folders than the layer watches, or null: as while it cannot
+   * be read (initFailure), for every project's request but a package that project itself installs publicly (serverWhy).
+   */
+  closedReason(): string | null {
+    return this.privateRules.closedReason();
   }
 
   /** privateReason with no ecosystem said: privateMatch tries every ecosystem whichever it is asked first (PrivateNameSource.privateAnywhere). */
   privateAnywhere(name: string): string | null {
     if (this.failure) return this.failure.reason;
-    return this.privateMatch("npm", name)?.why ?? null;
+    return this.closedReason() ?? this.privateMatch("npm", name)?.why ?? null;
   }
 
   /**

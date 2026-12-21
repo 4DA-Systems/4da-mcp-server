@@ -176,4 +176,45 @@ describe("Before the fix (R17-S, F2): sub-projects away while a FAILED layer's r
       }
     });
   }
+
+  it("a group away keeps the reason its own files gave as they were last read, not a setting read elsewhere: an index removed from its requirements before it went is not held", async () => {
+    const live = new LiveIntelligence(null);
+    setLiveIntelligence(live);
+    expect(live.readProject(project, walkOf(project))).toBe(true);
+    await call(live);
+    // svc's requirements lose their private index (its lockfile refresh reads them again), then svc goes away.
+    fs.writeFileSync(path.join(project, "svc", "requirements.txt"), "requests==2.32.3\n");
+    touch(path.join(project, "svc", "requirements.txt"));
+    await call(live);
+    expect(guardRefusalReason("PyPI", "zq-svcnew")).toBeNull();
+    fs.renameSync(path.join(project, "svc"), path.join(scratch, "svc-away"));
+    touch(project);
+    await call(live);
+    expect(live.registryPrivate("PyPI")).toBeNull();
+    expect(guardRefusalReason("PyPI", "zq-svcnew")).toBeNull();
+  });
+
+  it("a group away is kept across every reading while it is away, not only the first (a new project read meanwhile)", async () => {
+    const live = new LiveIntelligence(null);
+    setLiveIntelligence(live);
+    expect(live.readProject(project, walkOf(project))).toBe(true);
+    await call(live);
+    fs.renameSync(path.join(project, "svc"), path.join(scratch, "svc-away"));
+    touch(project);
+    await call(live);
+    expect(guardRefusalReason("PyPI", "zq-svcnew"), "the first reading with svc away").not.toBeNull();
+    // Another reading while svc is still away: a new sub-project.
+    write(project, { "lib/package.json": JSON.stringify({ name: "lib", version: "1.0.0", dependencies: { ms: "2.1.3" } }), "lib/package-lock.json": JSON.stringify(lock([["ms", "2.1.3", "registry.npmjs.org"]], "lib")) });
+    touch(project);
+    await call(live);
+    expect((live as unknown as { groupResults: Array<{ group: { dir: string } }> }).groupResults.map((r) => path.relative(project, r.group.dir))).toContain("lib");
+    expect(guardRefusalReason("PyPI", "zq-svcnew"), "the second reading with svc away").not.toBeNull();
+    expect(live.registryPrivate("PyPI")).toContain("which is no longer there");
+    // Back: read again, and its own reason stands.
+    fs.renameSync(path.join(scratch, "svc-away"), path.join(project, "svc"));
+    touch(project);
+    await call(live);
+    expect(live.registryPrivate("PyPI")).not.toContain("which is no longer there");
+    expect(guardRefusalReason("PyPI", "zq-svcnew")).not.toBeNull();
+  });
 });

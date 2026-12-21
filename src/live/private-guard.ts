@@ -61,6 +61,8 @@ export interface PrivateNameSource {
   answersToken?(): object;
   /** Why every name is withheld because the project could not be read, or null (LiveIntelligence.initFailure). */
   initFailure?(): string | null;
+  /** Why every name is withheld because the project has more folders than the layer watches, or null (closedReason). */
+  closedReason?(): string | null;
 }
 
 /** True when the source's project directory no longer exists. */
@@ -640,8 +642,8 @@ function serverWhy(own: PrivateNameSource, ecosystem: string | null, names: read
   // installing `left‐pad` had it refused through `left-pad` (review 13, F3).
   const raw = names[0];
   const ecosystems = ecosystem ? [ecosystem] : ALL_ECOSYSTEMS;
-  if (server.initFailure?.()) {
-    // FAILED: where the server's project holds a name private is not known. The asking project's own public package is
+  if (server.initFailure?.() || server.closedReason?.()) {
+    // FAILED, or past the watch bound: where the server's project holds a name private is not known. The asking project's own public package is
     // exempt in the ecosystem the request names (none named: in any), so its own dependencies stay checkable.
     if (ecosystem ? own.installsPublicly?.(ecosystem, raw) : ALL_ECOSYSTEMS.some((eco) => own.installsPublicly?.(eco, raw))) return null;
     for (const n of names) {

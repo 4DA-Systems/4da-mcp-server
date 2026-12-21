@@ -2250,17 +2250,19 @@ export class PrivatePackageRules {
     const base = this.lastRead ?? this;
     const dirs = knownDirs(this.dirs, more.dirs);
     const memberDirs = knownDirs(this.memberDirs, more.memberDirs);
-    // Past a bound the layer watches (review 17): closed now and for every later reading.
+    // Past the bound of folders the layer watches (review 17): closed now and for every later reading.
     const closedFor = more.closeFor ?? this.closedFor;
-    if ("failure" in more || closedFor !== null || dirs.length + memberDirs.length > MAX_RULE_DIRS) {
+    if ("failure" in more || dirs.length + memberDirs.length > MAX_RULE_DIRS) {
       const failed =
         "failure" in more
           ? PrivatePackageRules.failed(dirs, env, memberDirs, more.failure)
-          : closedFor !== null
-            ? PrivatePackageRules.failed(dirs, env, memberDirs, new RangeError("bound"), closedFor)
-            : PrivatePackageRules.failed(dirs, env, memberDirs, new RangeError("bound"), `the private-package rules of more than ${MAX_RULE_DIRS.toLocaleString("en-US")} folders this process has read (restart the server)`);
+          : PrivatePackageRules.failed(dirs, env, memberDirs, new RangeError("bound"), `the private-package rules of more than ${MAX_RULE_DIRS.toLocaleString("en-US")} folders this process has read (restart the server)`);
       failed.lastRead = base;
       failed.closedFor = closedFor;
+      // What the last rules read said by name stands while they cannot be read: another project's request is judged by
+      // it too (rule 3), not only the server's own, which are all withheld anyway (round 9: past the watch bound, the
+      // server's private scope was sent for another project).
+      failed.held = [...base.held, { rules: base, missing: [], unread: true }];
       return failed;
     }
     const fresh = PrivatePackageRules.read(dirs, env, memberDirs);
@@ -2269,10 +2271,39 @@ export class PrivatePackageRules {
     // that is gone now stays in force beside it, unless the fresh read says all of it anyway (a deleted file that held no rule).
     // Settings files only: a project folder gone whose settings files were absent gave no rule (its files would be here).
     const missing = [...base.inputs].filter(([p, signature]) => signature !== ABSENT && !base.folderInputs.has(p) && gone(p)).map(([p]) => p);
-    const held = base.held.filter((h) => h.missing.some(gone));
-    if (missing.length > 0 && base.saysMoreThan(fresh)) held.push({ rules: base, missing });
+    // A settings file there that could not be read (or a reader that failed) is as one missing: what the last reading
+    // said stays in force while it lasts.
+    const unread = fresh.failures.length > 0 || fresh.unreadable.length > 0;
+    const held = base.held.filter((h) => h.missing.some(gone) || (h.unread === true && unread));
+    // Held also when the fresh reading says the same from another file: a rule of the missing file stands until it is
+    // back, not only while that other file says it too (round 9, the oracle: the user's pip index deleted while a venv
+    // said the same, then the venv's removed: public).
+    if (missing.length > 0 && (base.saysMoreThan(fresh) || missing.some((m) => base.cites(m)))) held.push({ rules: base, missing });
+    else if (unread && base.saysMoreThan(fresh)) held.push({ rules: base, missing: [], unread: true });
     fresh.held = held;
+    // Past the watch bound: the rules are read (another project's request is judged by them, rule 3), and every name of
+    // every ecosystem is withheld for this project's own: a change where the layer does not look is not seen.
+    if (closedFor !== null) {
+      fresh.closedFor = closedFor;
+      fresh.failures.push({ ecosystems: RULE_ECOSYSTEMS, where: closedFor, what: readerFailureWords(new RangeError("bound")) });
+    }
     return fresh;
+  }
+
+  /** Whether a rule or setting of this reading was read from `file` (a held set is not asked: it holds its own). */
+  private cites(file: string): boolean {
+    // A path named whole (not the start of a longer name), as heldWords reads one.
+    const named = new RegExp(`${file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=$|[\\\\/),:; ])`);
+    const settings = [this.pipIndex, this.pipExtraFrom, this.goProxy, ...this.pythonIndexes, ...this.npmDefaults, ...this.cargoMirrors.values()];
+    const sources = [
+      ...this.npmScopes.values(),
+      ...this.goPatterns.map((g) => g.from),
+      ...settings.flatMap((s) => (s ? [s.from] : [])),
+      ...this.cargoConfigs.filter((c) => c.content).map((c) => c.file),
+      ...this.cargoPatched.values(),
+      ...this.pipfileNames.values(),
+    ];
+    return sources.some((s) => named.test(s));
   }
 
   /** Whether this read has a rule, setting or failure `other` does not. */
@@ -2510,6 +2541,11 @@ export class PrivatePackageRules {
     return this.failureFor(ecosystem);
   }
 
+  /** Why every name is withheld past the bound of folders the layer watches (reread's closeFor), or null. */
+  closedReason(): string | null {
+    return this.closedFor === null ? null : `this project's private-package rules are not watched in full: ${this.closedFor}; no package is treated as public`;
+  }
+
   /** Why a reader that threw makes every name of `ecosystem` private, or null. */
   private failureFor(ecosystem: string): string | null {
     const f = this.failures.find((x) => x.ecosystems.includes(ecosystem));
@@ -2620,6 +2656,8 @@ interface HeldRules {
   readonly rules: PrivatePackageRules;
   /** What the held rules were read from that was gone at the re-read: they stand until every one is back. */
   readonly missing: readonly string[];
+  /** Held because the rules could not be read (a file unreadable, a reader that failed, a bound): while that lasts. */
+  readonly unread?: true;
 }
 
 /**
@@ -2629,6 +2667,7 @@ interface HeldRules {
  * one: its own words say where it came from, and these say what it waits for.
  */
 function heldWords(missing: readonly string[], said: string): { text: string; fromMissing: boolean } {
+  if (missing.length === 0) return { text: "read before this project's settings could not be read: kept while they cannot be", fromMissing: false };
   // A path named whole (not the start of a longer name: `proj` in `proj2\\.npmrc`).
   const names = (m: string) => new RegExp(`${m.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=$|[\\\\/),:; ])`).test(said);
   const own = missing.filter(names).sort((a, b) => b.length - a.length)[0];
