@@ -5689,4 +5689,9 @@ export const mutations = [
     replace: "    for (const d of drops.filter((x) => x.setters.every((k) => !present.has(k)))) {",
     intent: "a refresh left out for two setters comes back only when both have left run_order: with one gone the row stays unheld, its words naming a step no longer there",
     tests: ["src/__tests__/a1221-plan-p7.test.ts"] },
+  { id: "PZ17", area: "plan-p7", file: "src/tools/upgrade-plan-sequence.ts",
+    find: "installs is read below that too (at most 200 releases); otherwise",
+    replace: "installs is read below that too (at most 80 releases); otherwise",
+    intent: "run_order_note states the read's bound as it was before P3 (80) while 200 releases are read: the note said so for three rounds",
+    tests: ["src/__tests__/a1123-plancmd-run-order-note.test.ts"] },
 ];
