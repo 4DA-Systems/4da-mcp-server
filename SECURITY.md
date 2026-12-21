@@ -28,23 +28,34 @@ five business days.
 
 - **It reads your project.** Lockfiles, manifests and source files (for
   `upgrade_impact`'s call-site scan) are read locally. Source code and file
-  paths never leave the machine. It never opens a path on another machine: a
-  network path in any spelling (UNC, `\\?\UNC\`, `\\.\UNC\`, `\\?\GLOBALROOT\`,
-  WebDAV), a Windows device path, or a link in the project whose target is one,
-  named by a tool argument (`project_path`), a task (`pip install -r ...`) or a
-  file of the project; opening one would make Windows sign in to that machine
-  with your credentials. A drive letter mapped to a network share cannot be told
-  from a local drive by its name and is read like one.
+  paths never leave the machine. It opens no path on another machine and no
+  device or pipe that a tool argument (`project_path`), a task (`pip install -r
+  ...`) or a file of the project names, in any spelling (UNC, `\\?\UNC\`,
+  `\\.\UNC\`, `\\?\GLOBALROOT\`, `\??\UNC\`, WebDAV, a Windows device path, this
+  machine's `\\localhost\pipe\...`), and it follows no link whose target is one,
+  wherever the link sits in the project, inside `node_modules`, `.venv`,
+  `vendor`, `.yarn` and the other folders it does not scan included: opening one
+  would make Windows sign in to that machine with your credentials, or block on
+  the pipe. Every file and folder of a project is opened through one judged
+  reader, which judges the path's text and every link on the way first and reads
+  a file through its descriptor only when that says it is a regular file; a test
+  lists every raw filesystem and child-process call of the server and fails on
+  one that is not judged or listed with a reason. A drive letter mapped to a
+  network share cannot be told from a local drive by its name and is read like
+  one.
 - **It runs `cargo tree`** to tell which crates a host actually compiles. It
   runs cargo from a directory the server owns, names the project only through
   `--manifest-path`, and passes `--offline --locked`, so a scanned repository's
-  `.cargo/config.toml` (rustc wrappers, aliases) is never honoured. Before
-  cargo is started, every manifest it would load (the one beside the lockfile,
-  the workspace root, members and path dependencies, `[patch]` and `[replace]`)
-  is read; cargo is not started when one of them names a network path, a device
-  path, an absolute path or a path outside the project, or one through a link
-  that is not followed, and the scan then says it is not platform-filtered, and
-  why.
+  `.cargo/config.toml` (rustc wrappers, aliases) is never honoured. Before cargo
+  is started, every manifest it would load (the one beside the lockfile, every
+  `Cargo.toml` above it whatever spelling its workspace table has, members, each
+  folder a members pattern lists judged before it is listed, path dependencies,
+  `[patch]` and `[replace]`) is read; cargo is not started when one of them
+  names a network path, a device path, an absolute path or a path outside the
+  project, or one through a link that is not followed (a manifest above the
+  repository, which is yours and not the repository's, is refused only for a
+  network or device path), and the scan then says it is not platform-filtered,
+  and why.
 - **Network:** nothing is sent when the server starts or lists its tools; when
   a tool needs it, package names and versions go to OSV.dev and the public
   package registries (npm, crates.io, PyPI, the Go proxy), and `ecosystem_pulse`
