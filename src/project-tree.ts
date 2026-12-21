@@ -246,7 +246,7 @@ const MAX_REGISTRY_CONFIG_DIRS = 500;
  */
 const PROJECT_MANIFESTS = new Set(["package.json", "pyproject.toml", "Pipfile", "setup.py", "setup.cfg", "Cargo.toml", "go.mod", "go.work"]);
 const isProjectManifest = (name: string) => PROJECT_MANIFESTS.has(name) || /^requirements[\w.-]*\.(txt|in)$/i.test(name);
-/** At most this many project directories are listed; past it `projectDirsTruncated` is set. */
+/** At most this many project directories are listed (past it the live layer's watch bound has closed its rules). */
 const MAX_PROJECT_DIRS = 4096;
 /** Manifests listed in `discovery.unlockedManifests`; the count covers the rest. */
 const MAX_LISTED_UNLOCKED = 25;
@@ -325,10 +325,9 @@ export interface TreeDiscovery {
   /**
    * Every directory below the root holding a manifest or a lockfile (a group's directory, a workspace member's, an
    * unlocked manifest's), with a settings file or not, absolute: the places the live layer watches for a settings file
-   * or a project added later (LiveIntelligence's watch set; review 17, F1). `projectDirsTruncated` past MAX_PROJECT_DIRS.
+   * or a project added later (LiveIntelligence's watch set; review 17, F1). The first MAX_PROJECT_DIRS.
    */
   projectDirs?: string[];
-  projectDirsTruncated?: boolean;
   /** Set when the walk was started in a folder with no manifest and read the nearest project above it (nearestProjectAbove). */
   projectAbove?: { root: string; startedIn: string };
   /** Set when the walk was asked for a workspace member and read the workspace root instead (findWorkspaceRoot). */
@@ -890,11 +889,8 @@ function walkProjectTree(
     if (registryConfigDirs.length < MAX_REGISTRY_CONFIG_DIRS && names.some((n) => REGISTRY_CONFIG_FILES.has(n))) registryConfigDirs.push(dir);
   };
   const projectDirs: string[] = [];
-  let projectDirsTruncated = false;
   const noteProjectDir = (dir: string, names: string[], locks: string[]) => {
-    if (locks.length === 0 && !names.some(isProjectManifest)) return;
-    if (projectDirs.length < MAX_PROJECT_DIRS) projectDirs.push(dir);
-    else projectDirsTruncated = true;
+    if (projectDirs.length < MAX_PROJECT_DIRS && (locks.length > 0 || names.some(isProjectManifest))) projectDirs.push(dir);
   };
   const noteSkipped = (lockPath: string, reason: SkipReason) => {
     skippedCount++;
@@ -1122,7 +1118,6 @@ function walkProjectTree(
       ...(gitignoredScanned.length > 0 ? { gitignoredScanned } : {}),
       ...(registryConfigDirs.length > 0 ? { registryConfigDirs } : {}),
       ...(projectDirs.length > 0 ? { projectDirs } : {}),
-      ...(projectDirsTruncated ? { projectDirsTruncated } : {}),
     },
   };
 }

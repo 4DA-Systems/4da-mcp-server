@@ -1,25 +1,34 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
- * Review 15 / privacy round 8: a random state-machine oracle for what the request guard withholds while a project's
- * files come and go. Three review rounds in a row each found one more sequence of file-system states a fix did not
- * cover; this test stops enumerating them by hand.
+ * Privacy rounds 8 and 9: a random state-machine oracle for what the request guard withholds while a project's files
+ * come and go. Review rounds in a row each found one more sequence of file-system states a fix did not cover; this test
+ * stops enumerating them by hand.
  *
- * A world is a real temporary folder: a root of one layout (no group at all, an unlocked manifest, a locked npm
- * project, an npm workspace of two members, a Python sub-project), up to four private rules drawn from eight places,
- * and optionally a second project asked about through its own layer (project_path). Steps change files and folders
- * (delete, restore, restore without the rule, edit, a member folder away and back or replaced by a file, the root
- * replaced by an empty folder, unrelated entries, a touched lockfile), inject and clear a fault (the server's layer
- * FAILED), and make calls. Every change moves the changed folder's time to a fixed point, never the clock, so the
- * stat-only checks see it on any machine.
+ * A world is a real temporary folder: a root of one layout (no group at all, an unlocked manifest, a locked npm project,
+ * an npm workspace of three members, a Python sub-project), up to four private rules drawn from ten places at the start
+ * (root, member, parent and user .npmrc scopes, a .yarnrc.yml scope, a pip index, a Cargo registry, a lockfile's private
+ * host, a sub-project's uv.toml index, a PyPI package of a scope's bare name taken from git), and optionally a second
+ * project asked about through its own layer. Steps change, delete, restore and strip rule files; move a member away and
+ * back or replace it by a file; replace the root by an empty folder or by a DIFFERENT project; add unrelated entries;
+ * touch the lockfile; inject and clear a fault (FAILED); and create what was not there (round 9): a settings file in a
+ * project folder that had none, a new member with or without its own rule and with or without the root lockfile
+ * rewritten, a new sub-project with its own lockfile and settings, a virtual environment with a pip index in a
+ * sub-project, a sub-project away and back (also across a FAILED recovery), and a settings file in a folder that holds no
+ * project (the documented limit). Every change moves the changed folder's time to a fixed point, never the clock.
  *
- * The model is written from the rules, not the code: a rule is in force from the first call that reads it in its file
- * until a call reads its file present without it; while its file is missing it stays in force. At every call:
- *   I1/I2 every name of a rule in force is withheld (for the server's own requests, and for the second project's when
- *         the rule names a package);
- *   I3    while the server's layer is FAILED every name is withheld;
- *   I4    once the world is exactly as at the start (and not FAILED), the withheld set equals the start's;
- *   I5    in a world with no private rule at all, no name is withheld unless FAILED;
- *   I6    the second project's scan is never refused whole and sends no name withheld for it.
+ * The model reads the disk, written from the rules, not the code: a rule is in force while its file holds it (whenever it
+ * was created, in a place the watch set covers), from the first call that reads the world successfully; while its file
+ * is missing it stays in force (held); a call that reads its file present without it ends it. At every call:
+ *   I1/I2' every name of a rule in force is withheld (for the server's own requests, and for the second project's when
+ *          the rule names a package; rule 3 with a second reason for the same name);
+ *   I3     while the server's layer is FAILED every name is withheld;
+ *   I4     once the world is exactly as at the start (nothing held), the withheld set equals the start's;
+ *   I5/I7  with no rule's file missing (nothing held), a name no rule in force covers is public, except a name a
+ *          lockfile's private host gave (remembered for the process, as documented);
+ *   I6     the second project's scan is never refused whole and sends no name withheld for it;
+ *   and, every third call, dependency_check sends nothing naming a name that must be withheld (a real request path);
+ *   and the limit: a settings file created below a folder holding no project is not read on the next call when nothing
+ *   else changed.
  * A failing sequence is reported with its seed and steps, replayable with ORACLE_SEED. ORACLE_SEQUENCES sets the count.
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -29,6 +38,7 @@ import * as path from "node:path";
 import { callMark, LiveIntelligence, type ProjectWalk } from "../live/index.js";
 import { guardRefusalReason, resetPrivateGuard, withPrivateContext } from "../live/private-guard.js";
 import { clearLiveIntelligence, setLiveIntelligence } from "../live-singleton.js";
+import { dispatchTool } from "../tool-dispatch.js";
 import { scanProjectTree, treeResolutionGroups } from "../project-tree.js";
 
 const { faults } = vi.hoisted(() => ({ faults: { on: false } }));
@@ -69,39 +79,54 @@ function rng(seed: number): () => number {
 
 const LAYOUTS = ["none", "unlocked", "locked", "workspace", "python"] as const;
 type Layout = (typeof LAYOUTS)[number];
-const RULE_KINDS = ["root", "member", "parent", "user", "yarn", "pip", "cargo", "lock"] as const;
-type RuleKind = (typeof RULE_KINDS)[number];
-const SCOPES: Partial<Record<RuleKind, string>> = { root: "zqr", member: "zqm", parent: "zqp", user: "zqu", yarn: "zqy" };
+/** Places a rule can be at the start. */
+const START_KINDS = ["root", "member", "parent", "user", "yarn", "pip", "cargo", "lock", "svcuv", "twin"] as const;
+/** Places a rule appears in only by a step (round 9: the walk must find them). */
+const CREATED_KINDS = ["late", "newMember", "newSub", "newSubLock", "venv", "diff", "unwatched"] as const;
+const KINDS = [...START_KINDS, ...CREATED_KINDS] as const;
+type Kind = (typeof KINDS)[number];
+const SCOPES: Partial<Record<Kind, string>> = { root: "zqr", member: "zqm", parent: "zqp", user: "zqu", yarn: "zqy", late: "zql", newMember: "zqn", newSub: "zqw", diff: "zqd", unwatched: "zqx" };
+/**
+ * Rules whose name the server may remember for the process once read: a lockfile's private host; a package the project
+ * itself installs (the twin: a registry-wide setting in force at the same time makes it one of the project's private
+ * packages). Withheld while in force; never required public again.
+ */
+const REMEMBERED: Partial<Record<Kind, [string, string]>> = { lock: ["npm", "zq-lockpriv"], newSubLock: ["npm", "zq-webpriv"], twin: ["npm", "zqr"] };
+/** Not a setting but a dependency the project declares: in force while its manifest declares it, never held after. */
+const NOT_HELD: ReadonlySet<Kind> = new Set<Kind>(["twin"]);
+/** Rules that make every name of an ecosystem private for the server's own requests (registry-wide). */
+const WIDE: Partial<Record<Kind, string>> = { pip: "PyPI", svcuv: "PyPI", venv: "PyPI", cargo: "crates.io" };
 const npmrc = (scope: string) => `@${scope}:registry=https://npm.zqcorp.dev/\n`;
-const lockOf = (privateHost: boolean) =>
+const lockOf = (name: string, deps: Array<[string, string]>) =>
   JSON.stringify({
-    name: "proj",
+    name,
     version: "1.0.0",
     lockfileVersion: 3,
     requires: true,
     packages: {
-      "": { name: "proj", version: "1.0.0", dependencies: { ms: "2.1.3", "zq-lockpriv": "1.0.0" } },
-      "node_modules/ms": { version: "2.1.3", resolved: "https://registry.npmjs.org/ms/-/ms-2.1.3.tgz", integrity: `sha512-${"A".repeat(86)}==` },
-      "node_modules/zq-lockpriv": { version: "1.0.0", resolved: `https://${privateHost ? "npm.zqcorp.dev" : "registry.npmjs.org"}/zq-lockpriv/-/zq-lockpriv-1.0.0.tgz`, integrity: `sha512-${"B".repeat(86)}==` },
+      "": { name, version: "1.0.0", dependencies: Object.fromEntries(deps.map(([n]) => [n, "1.0.0"])) },
+      ...Object.fromEntries(deps.map(([n, host]) => [`node_modules/${n}`, { version: "1.0.0", resolved: `https://${host}/${n}/-/${n}-1.0.0.tgz`, integrity: `sha512-${"A".repeat(86)}==` }])),
     },
   });
 
 interface World {
   seed: number;
   layout: Layout;
-  rules: RuleKind[];
+  start: Kind[];
   second: boolean;
   dir: string;
   root: string;
   member: string;
+  late: string;
   away: string;
   home: string;
   other: string;
 }
 
 /** Where each rule lives, its text with the rule, and an ordinary text in its place. */
-function ruleFile(w: World, kind: RuleKind): { file: string; with: string; without: string } {
+function ruleFile(w: World, kind: Kind): { file: string; with: string; without: string } {
   const pip = process.platform === "win32" ? path.join(w.home, "AppData", "Roaming", "pip", "pip.ini") : path.join(w.home, ".config", "pip", "pip.conf");
+  const index = "[global]\nindex-url = https://pypi.zqcorp.dev/simple\n";
   switch (kind) {
     case "root":
       return { file: path.join(w.root, ".npmrc"), with: npmrc("zqr"), without: "save-exact=true\n" };
@@ -114,16 +139,45 @@ function ruleFile(w: World, kind: RuleKind): { file: string; with: string; witho
     case "yarn":
       return { file: path.join(w.root, ".yarnrc.yml"), with: 'npmScopes:\n  zqy:\n    npmRegistryServer: "https://npm.zqcorp.dev"\n', without: "nodeLinker: node-modules\n" };
     case "pip":
-      return { file: pip, with: "[global]\nindex-url = https://pypi.zqcorp.dev/simple\n", without: "[global]\ntimeout = 60\n" };
+      return { file: pip, with: index, without: "[global]\ntimeout = 60\n" };
     case "cargo":
       return { file: path.join(w.root, ".cargo", "config.toml"), with: '[source.crates-io]\nreplace-with = "corp"\n\n[source.corp]\nregistry = "sparse+https://cargo.zqcorp.dev/index/"\n', without: "[net]\nretry = 2\n" };
     case "lock":
-      return { file: path.join(w.root, "package-lock.json"), with: lockOf(true), without: lockOf(false) };
+      return { file: path.join(w.root, "package-lock.json"), with: lockOf("proj", [["ms", "registry.npmjs.org"], ["zq-lockpriv", "npm.zqcorp.dev"]]), without: lockOf("proj", [["ms", "registry.npmjs.org"], ["zq-lockpriv", "registry.npmjs.org"]]) };
+    case "svcuv":
+      return { file: path.join(w.root, "svc", "uv.toml"), with: '[[index]]\nname = "corp"\nurl = "https://pypi.zqcorp.dev/simple"\ndefault = true\n', without: "native-tls = true\n" };
+    case "twin":
+      return { file: path.join(w.root, "requirements.txt"), with: "zqr @ git+https://git.zqcorp.dev/zqr.git\n", without: "requests==2.32.3\n" };
+    case "late":
+      return { file: path.join(w.late, ".npmrc"), with: npmrc("zql"), without: "save-exact=true\n" };
+    case "newMember":
+      return { file: path.join(w.root, "packages", "zqnew", ".npmrc"), with: npmrc("zqn"), without: "save-exact=true\n" };
+    case "newSub":
+      return { file: path.join(w.root, "web", ".npmrc"), with: npmrc("zqw"), without: "save-exact=true\n" };
+    case "newSubLock":
+      return { file: path.join(w.root, "web", "package-lock.json"), with: lockOf("web", [["ms", "registry.npmjs.org"], ["zq-webpriv", "npm.zqcorp.dev"]]), without: lockOf("web", [["ms", "registry.npmjs.org"], ["zq-webpriv", "registry.npmjs.org"]]) };
+    case "venv":
+      return { file: path.join(w.root, "svc", ".venv", process.platform === "win32" ? "pip.ini" : "pip.conf"), with: index, without: "[global]\ntimeout = 60\n" };
+    case "diff":
+      return { file: path.join(w.root, ".npmrc"), with: npmrc("zqd"), without: "save-exact=true\n" };
+    case "unwatched":
+      return { file: path.join(w.root, "docs", "deep", ".npmrc"), with: npmrc("zqx"), without: "save-exact=true\n" };
   }
 }
 
-/** The names a rule makes private, by context: the server's own requests, and another project's. */
-function namesOf(kind: RuleKind): { own: Array<[string, string]>; cross: Array<[string, string]> } {
+/** What marks a rule in its file: two rules share a file (root and diff: the root's .npmrc, another project's). */
+function marker(kind: Kind): string {
+  if (kind === "yarn") return "  zqy:";
+  const scope = SCOPES[kind];
+  if (scope) return `@${scope}:`;
+  if (kind === "lock") return "npm.zqcorp.dev/zq-lockpriv";
+  if (kind === "newSubLock") return "npm.zqcorp.dev/zq-webpriv";
+  if (kind === "twin") return "zqr @ git+";
+  return "zqcorp";
+}
+
+/** The names a rule makes private: the server's own requests (and another project's, for a rule naming a package). */
+function namesOf(kind: Kind): { own: Array<[string, string]>; cross: Array<[string, string]> } {
   const scope = SCOPES[kind];
   if (scope) {
     const names: Array<[string, string]> = [
@@ -132,18 +186,16 @@ function namesOf(kind: RuleKind): { own: Array<[string, string]>; cross: Array<[
     ];
     return { own: names, cross: names };
   }
-  if (kind === "lock") return { own: [["npm", "zq-lockpriv"]], cross: [["npm", "zq-lockpriv"]] };
-  // A registry-wide setting is the server's project's own business (never applied to another project).
-  if (kind === "pip") return { own: [["PyPI", "zqpyname"]], cross: [] };
-  return { own: [["crates.io", "zqcrate"]], cross: [] };
+  const remembered = REMEMBERED[kind];
+  // The twin is the server's own PyPI package from git (not looked up); for another project rule 3 judges it (I1 rule 3).
+  if (kind === "twin" && remembered) return { own: [remembered], cross: [] };
+  if (remembered) return { own: [remembered], cross: [remembered] };
+  const wide = WIDE[kind];
+  if (wide) return { own: [[wide, wide === "PyPI" ? "zqpyname" : "zqcrate"]], cross: [] };
+  return { own: [], cross: [] };
 }
 
-const ASKED: Array<[string, string]> = [
-  ...RULE_KINDS.flatMap((k) => namesOf(k).own),
-  ["npm", "left-pad"],
-  ["PyPI", "zqplainpy"],
-  ["crates.io", "serde"],
-];
+const ASKED: Array<[string, string]> = [...new Map([...KINDS.flatMap((k) => namesOf(k).own), ["npm", "left-pad"] as [string, string]].map((n) => [n.join(":"), n])).values()];
 
 let ticks = 0;
 /** A folder's (or file's) times moved to a fixed point past any earlier one: never the clock. */
@@ -153,10 +205,12 @@ function touch(p: string): void {
   fs.utimesSync(p, at, at);
 }
 function writeFile(file: string, text: string): void {
+  const created: string[] = [];
+  for (let d = path.dirname(file); !fs.existsSync(d); d = path.dirname(d)) created.push(d);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, text);
   touch(file);
-  touch(path.dirname(file));
+  for (const d of [path.dirname(file), ...created.map((c) => path.dirname(c))]) touch(d);
 }
 function removePath(p: string): void {
   if (!fs.existsSync(p)) return;
@@ -169,37 +223,39 @@ function build(w: World): void {
   fs.mkdirSync(w.root, { recursive: true });
   fs.mkdirSync(w.home, { recursive: true });
   fs.mkdirSync(w.away, { recursive: true });
-  const memberPkg = JSON.stringify({ name: "a", version: "1.0.0" });
+  const pkg = (name: string, deps: Record<string, string> = {}) => JSON.stringify({ name, version: "1.0.0", dependencies: deps });
   switch (w.layout) {
     case "none":
       writeFile(path.join(w.root, "README.md"), "zq\n");
       fs.mkdirSync(w.member, { recursive: true });
       break;
     case "unlocked":
-      writeFile(path.join(w.root, "package.json"), JSON.stringify({ name: "proj", version: "1.0.0", dependencies: { ms: "^2.1.3" } }));
+      writeFile(path.join(w.root, "package.json"), pkg("proj", { ms: "^2.1.3" }));
       fs.mkdirSync(w.member, { recursive: true });
       break;
     case "locked":
-      writeFile(path.join(w.root, "package.json"), JSON.stringify({ name: "proj", version: "1.0.0", dependencies: { ms: "2.1.3", "zq-lockpriv": "1.0.0" } }));
-      writeFile(path.join(w.root, "package-lock.json"), lockOf(false));
+      writeFile(path.join(w.root, "package.json"), pkg("proj", { ms: "1.0.0", "zq-lockpriv": "1.0.0" }));
+      writeFile(path.join(w.root, "package-lock.json"), ruleFile(w, "lock").without);
       fs.mkdirSync(w.member, { recursive: true });
       break;
     case "workspace":
-      writeFile(path.join(w.root, "package.json"), JSON.stringify({ name: "proj", version: "1.0.0", private: true, workspaces: ["packages/*"], dependencies: { ms: "2.1.3", "zq-lockpriv": "1.0.0" } }));
-      writeFile(path.join(w.root, "package-lock.json"), lockOf(false));
-      writeFile(path.join(w.member, "package.json"), memberPkg);
-      writeFile(path.join(w.root, "packages", "b", "package.json"), JSON.stringify({ name: "b", version: "1.0.0" }));
+      writeFile(path.join(w.root, "package.json"), JSON.stringify({ name: "proj", version: "1.0.0", private: true, workspaces: ["packages/*"], dependencies: { ms: "1.0.0", "zq-lockpriv": "1.0.0" } }));
+      writeFile(path.join(w.root, "package-lock.json"), ruleFile(w, "lock").without);
+      writeFile(path.join(w.member, "package.json"), pkg("a"));
+      writeFile(path.join(w.root, "packages", "c", "package.json"), pkg("c"));
+      writeFile(path.join(w.root, "packages", "d", "package.json"), pkg("d"));
       break;
     case "python":
       writeFile(path.join(w.root, "svc", "requirements.txt"), "requests==2.32.3\n");
       fs.mkdirSync(w.member, { recursive: true });
       break;
   }
-  for (const kind of w.rules) {
-    const r = ruleFile(w, kind);
-    writeFile(r.file, r.with);
-  }
-  if (w.second) writeFile(path.join(w.other, "requirements.txt"), `requests==2.32.3\n${w.rules.includes("root") ? "zqr==1.0.0\n" : ""}`);
+  // The place a settings file is added later: a project folder with none (a member, a library).
+  writeFile(path.join(w.late, "package.json"), pkg(path.basename(w.late)));
+  // A folder that holds no project: a settings file created below it is the documented limit (not watched).
+  writeFile(path.join(w.root, "docs", "README.md"), "x\n");
+  for (const kind of w.start) writeFile(ruleFile(w, kind).file, ruleFile(w, kind).with);
+  if (w.second) writeFile(path.join(w.other, "requirements.txt"), `requests==2.32.3\n${w.start.includes("root") ? "zqr==1.0.0\n" : ""}`);
 }
 
 /** Every file and folder of the world, as text: two equal snapshots are the same world. */
@@ -209,7 +265,6 @@ function snapshot(dir: string): string {
     for (const e of fs.readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
       const p = path.join(d, e.name);
       if (e.isDirectory()) {
-        if (e.name === "4da-mcp") continue;
         out.push(`${path.relative(dir, p)}/`);
         walk(p);
       } else out.push(`${path.relative(dir, p)}=${fs.readFileSync(p, "utf8")}`);
@@ -219,9 +274,34 @@ function snapshot(dir: string): string {
   return out.join("\n");
 }
 
-type Step =
-  | { op: "delete" | "restore" | "without" | "edit"; kind: RuleKind }
-  | { op: "memberAway" | "memberBack" | "memberToFile" | "fileToMember" | "emptyRoot" | "rootBack" | "rootEntry" | "memberEntry" | "touchLock" | "fault" | "clear" | "call" | "restoreAll" };
+type Op =
+  | "delete"
+  | "restore"
+  | "without"
+  | "edit"
+  | "memberAway"
+  | "memberBack"
+  | "memberToFile"
+  | "fileToMember"
+  | "emptyRoot"
+  | "differentRoot"
+  | "rootBack"
+  | "rootEntry"
+  | "memberEntry"
+  | "touchLock"
+  | "fault"
+  | "clear"
+  | "call"
+  | "restoreAll"
+  | "addLate"
+  | "addMember"
+  | "addMemberLock"
+  | "addSub"
+  | "svcAway"
+  | "svcBack"
+  | "addVenv"
+  | "addUnwatched";
+type Step = { op: Op; kind?: Kind };
 
 interface Stats {
   sequences: number;
@@ -230,6 +310,10 @@ interface Stats {
   failedRetries: number;
   heldOfHeld: number;
   i4Checks: number;
+  i7Checks: number;
+  createdReads: number;
+  unwatchedChecks: number;
+  requestChecks: number;
   ruleless: number;
   /** Milliseconds by phase, for the report only (nothing is asserted on them). */
   ms: Record<string, number>;
@@ -250,15 +334,27 @@ async function runSequence(seed: number, stats: Stats): Promise<string | null> {
   const dir = path.join(BASE, `s${seed}`);
   fs.rmSync(dir, { recursive: true, force: true });
   const layout = pick(LAYOUTS);
-  const kinds = RULE_KINDS.filter((k) => k !== "lock" || layout === "locked" || layout === "workspace");
+  const startable = START_KINDS.filter((k) => (k !== "lock" || layout === "locked" || layout === "workspace") && (k !== "svcuv" || layout === "python"));
   const count = Math.floor(r() * 5);
-  const rules: RuleKind[] = [];
-  while (rules.length < count) {
-    const k = pick(kinds);
-    if (!rules.includes(k)) rules.push(k);
+  const start: Kind[] = [];
+  while (start.length < count) {
+    const k = pick(startable);
+    if (!start.includes(k)) start.push(k);
   }
   const root = path.join(dir, "parent", "proj");
-  const w: World = { seed, layout, rules, second: r() < 0.5, dir, root, member: path.join(root, layout === "workspace" ? path.join("packages", "a") : "sub"), away: path.join(dir, "away"), home: path.join(dir, "home"), other: path.join(dir, "other") };
+  const w: World = {
+    seed,
+    layout,
+    start,
+    second: r() < 0.5,
+    dir,
+    root,
+    member: path.join(root, layout === "workspace" ? path.join("packages", "a") : "sub"),
+    late: path.join(root, layout === "workspace" ? path.join("packages", "b") : "lib"),
+    away: path.join(dir, "away"),
+    home: path.join(dir, "home"),
+    other: path.join(dir, "other"),
+  };
   const env: Record<string, string | undefined> = {
     HOME: w.home,
     USERPROFILE: w.home,
@@ -273,9 +369,9 @@ async function runSequence(seed: number, stats: Stats): Promise<string | null> {
   };
   for (const [k, v] of Object.entries(env)) process.env[k] = v;
   timed(stats, "build", () => build(w));
-  const start = snapshot(dir);
+  const startSnapshot = snapshot(dir);
   const steps: Step[] = [];
-  const log = (s: string) => `seed ${seed} (layout ${layout}, rules ${rules.join(",") || "none"}, second ${w.second}): ${s}\n  steps: ${steps.map((s2) => ("kind" in s2 ? `${s2.op}(${s2.kind})` : s2.op)).join(" ")}`;
+  const log = (s: string) => `seed ${seed} (layout ${layout}, rules ${start.join(",") || "none"}, second ${w.second}): ${s}\n  steps: ${steps.map((s2) => (s2.kind ? `${s2.op}(${s2.kind})` : s2.op)).join(" ")}`;
 
   resetPrivateGuard();
   clearLiveIntelligence();
@@ -298,22 +394,34 @@ async function runSequence(seed: number, stats: Stats): Promise<string | null> {
       }),
     );
 
-  // The model.
-  const inForce = new Map<RuleKind, boolean>(rules.map((k) => [k, true]));
+  // The model reads the disk: a rule is in force while its file holds it, from the first call that reads it successfully
+  // until a call reads the file present without it; while its file is missing it stays in force (held).
+  const inForce = new Map<Kind, boolean>(KINDS.map((k) => [k, false]));
+  const everInForce = new Set<Kind>();
   let failed = false;
-  let startWithheld: string | null = null;
-  const ruleState = (k: RuleKind): "with" | "without" | "missing" => {
-    const f = ruleFile(w, k);
+  let startAnswers: string | null = null;
+  let dirtySinceCall = false;
+  let unwatchedPending = false;
+  // Once created, the unwatched place may be read by any later walk (another change): its names are judged no further.
+  let unwatchedEver = false;
+  const ruleState = (k: Kind): "with" | "without" | "missing" => {
+    // A pip file is a virtual environment's only beside its pyvenv.cfg (pip reads sys.prefix's file).
+    if (k === "venv" && !fs.existsSync(path.join(root, "svc", ".venv", "pyvenv.cfg"))) return fs.existsSync(ruleFile(w, k).file) ? "without" : "missing";
     let text: string;
     try {
-      text = fs.readFileSync(f.file, "utf8");
+      text = fs.readFileSync(ruleFile(w, k).file, "utf8");
     } catch {
       return "missing";
     }
-    return text.includes("zqcorp") ? "with" : "without";
+    return text.includes(marker(k)) ? "with" : "without";
   };
-  const projectThere = () => layout !== "none" && fs.existsSync(path.join(root, layout === "python" ? "svc" : "package.json"));
+  const projectThere = () =>
+    [path.join(root, "package-lock.json"), path.join(root, "svc", "requirements.txt"), path.join(root, "web", "package-lock.json"), path.join(root, "requirements.txt")].some((f) => fs.existsSync(f)) ||
+    (layout === "unlocked" && fs.existsSync(path.join(root, "package.json")));
   const internals = live as unknown as { groupResults: unknown[]; privateRules: { held: Array<{ rules: { held: unknown[] } }> } };
+  /** Whether a name must be withheld for the server's own requests now (I1/I2'). */
+  const required = (eco: string, name: string) =>
+    KINDS.some((k) => inForce.get(k) && k !== "unwatched" && (namesOf(k).own.some(([e, n]) => e === eco && n === name) || WIDE[k] === eco));
 
   const call = async (): Promise<string | null> => {
     stats.calls++;
@@ -329,33 +437,71 @@ async function runSequence(seed: number, stats: Stats): Promise<string | null> {
     const held = internals.privateRules.held;
     if (held.length >= 2 || held.some((h) => h.rules.held.length > 0)) stats.heldOfHeld++;
     if (failed && !faults.on && projectThere()) failed = false;
-    // The model reads the world as a full call does, when the layer reads it: a FAILED layer read nothing (a rule written
-    // while it was FAILED and deleted before it recovered was never read; seed 2651 on Linux before this was so).
     if (!failed) {
-      for (const k of rules) {
+      for (const k of KINDS) {
         const s = ruleState(k);
         if (s === "with") inForce.set(k, true);
-        else if (s === "without") inForce.set(k, false);
+        else if (s === "without" || (s === "missing" && NOT_HELD.has(k))) inForce.set(k, false);
+        if (inForce.get(k)) everInForce.add(k);
       }
+      // The documented limit: a settings file created below a folder that holds no project is not read until a walk.
+      inForce.set("unwatched", false);
     }
-    const answers = timed(stats, "ask", () => new Map(ASKED.map(([eco, n]) => [`${eco}:${n}`, guardRefusalReason(eco, n)])));
+    // Asked as the server's own requests (its context): another layer's rules (the second project's, refreshed at its own
+    // scan) neither mask the server's nor stand in for them.
+    const answers = timed(stats, "ask", () => withPrivateContext(live, () => new Map(ASKED.map(([eco, n]) => [`${eco}:${n}`, guardRefusalReason(eco, n)]))));
     if (failed) {
       for (const [key, why] of answers) if (why === null) return log(`I3: FAILED, but ${key} is not withheld`);
+    } else {
+      for (const k of KINDS) {
+        if (!inForce.get(k) || k === "unwatched") continue;
+        if (CREATED_KINDS.includes(k as (typeof CREATED_KINDS)[number]) && ruleState(k) === "with") stats.createdReads++;
+        for (const [eco, n] of namesOf(k).own) if (answers.get(`${eco}:${n}`) === null) return log(`I1/I2': rule ${k} in force (${ruleState(k)}), but ${eco}:${n} is not withheld for the server's own requests`);
+        if (other) for (const [eco, n] of namesOf(k).cross) if (withPrivateContext(other, () => guardRefusalReason(eco, n)) === null) return log(`I1/I2': rule ${k} in force (${ruleState(k)}), but ${eco}:${n} is not withheld for the second project`);
+      }
+      // Rule 3 with a second reason (M08): the server maps @zqr AND takes PyPI zqr from git; the second project installs PyPI zqr.
+      if (other && inForce.get("root") && w.start.includes("root") && withPrivateContext(other, () => guardRefusalReason("PyPI", "zqr")) === null) return log("I1 (rule 3): the server's @zqr scope is in force, but PyPI zqr is not withheld for the second project");
+      // The documented limit, pinned: the call right after the file is created (and nothing else changed) does not read it.
+      if (unwatchedPending) {
+        stats.unwatchedChecks++;
+        if (answers.get("npm:@zqx/vault") !== null) return log("the documented limit: a settings file created below a folder that holds no project was read on the next call");
+      }
+      // I7: with no rule's file missing (nothing held), a name no rule in force covers is public.
+      const heldEpisode = KINDS.some((k) => everInForce.has(k) && k !== "unwatched" && ruleState(k) === "missing" && inForce.get(k));
+      if (!heldEpisode) {
+        stats.i7Checks++;
+        for (const [eco, n] of ASKED) {
+          if (required(eco, n)) continue;
+          if (unwatchedEver && namesOf("unwatched").own.some(([e, m]) => e === eco && m === n)) continue;
+          if (KINDS.some((k) => everInForce.has(k) && REMEMBERED[k]?.join(":") === `${eco}:${n}`)) continue;
+          const why = answers.get(`${eco}:${n}`) ?? null;
+          if (why !== null) return log(`I7: no rule in force covers ${eco}:${n} and nothing is missing, but it is withheld: ${why.slice(0, 200)}`);
+        }
+      }
+      // I4: the world as at the start (nothing held): the start's answers.
+      const withheld = [...answers].map(([key, why]) => `${key}=${why === null ? "public" : "withheld"}`).join(" ");
+      if (startAnswers === null) startAnswers = withheld;
+      else if (!heldEpisode && !unwatchedEver && !faults.on && timed(stats, "snapshot", () => snapshot(dir)) === startSnapshot && !KINDS.some((k) => REMEMBERED[k] && everInForce.has(k) && !w.start.includes(k))) {
+        stats.i4Checks++;
+        if (withheld !== startAnswers) return log(`I4: the world is as at the start, but what is withheld differs:\n    start ${startAnswers}\n    now   ${withheld}`);
+      }
+      // I1/I2' on a real request path, every third call: dependency_check sends nothing naming a withheld name.
+      if (stats.calls % 3 === 0) {
+        stats.requestChecks++;
+        const before = sent.length;
+        const items = ASKED.filter(([eco]) => eco !== "crates.io").map(([ecosystem, name]) => ({ ecosystem, package: name, to: "1.0.0" }));
+        await timed(stats, "request", () => dispatchTool("dependency_check", null, { items }));
+        for (const s of sent.slice(before)) {
+          for (const [eco, n] of ASKED) {
+            if (!required(eco, n) || n === "left-pad") continue;
+            const named = new RegExp(`(^|[^\\w@-])${n.replace(/[.*+?^${}()|[\]\\/@]/g, "\\$&")}($|[^\\w-])`).test(s);
+            if (named) return log(`I1/I2' (request path): dependency_check sent ${eco}:${n}, which is withheld: ${s.slice(0, 160)}`);
+          }
+        }
+      }
     }
-    for (const k of rules) {
-      if (!inForce.get(k)) continue;
-      for (const [eco, n] of namesOf(k).own) if (answers.get(`${eco}:${n}`) === null) return log(`I1/I2: rule ${k} in force (${ruleState(k)}), but ${eco}:${n} is not withheld for the server's own requests`);
-      if (other) for (const [eco, n] of namesOf(k).cross) if (withPrivateContext(other, () => guardRefusalReason(eco, n)) === null) return log(`I1/I2: rule ${k} in force (${ruleState(k)}), but ${eco}:${n} is not withheld for the second project`);
-    }
-    if (rules.length === 0 && !failed) {
-      for (const [key, why] of answers) if (why !== null) return log(`I5: no rule in the world, but ${key} is withheld: ${why}`);
-    }
-    const withheld = [...answers].map(([key, why]) => `${key}=${why === null ? "public" : "withheld"}`).join(" ");
-    if (startWithheld === null) startWithheld = withheld;
-    else if (!failed && !faults.on && timed(stats, "snapshot", () => snapshot(dir)) === start) {
-      stats.i4Checks++;
-      if (withheld !== startWithheld) return log(`I4: the world is as at the start, but what is withheld differs:\n    start ${startWithheld}\n    now   ${withheld}`);
-    }
+    unwatchedPending = false;
+    dirtySinceCall = false;
     if (other) {
       const sentBefore = sent.length;
       const t1 = performance.now();
@@ -363,7 +509,7 @@ async function runSequence(seed: number, stats: Stats): Promise<string | null> {
       stats.ms.scan = (stats.ms.scan ?? 0) + performance.now() - t1;
       if (scan.offline) return log(`I6: the second project's scan was refused whole`);
       for (const s of sent.slice(sentBefore)) {
-        for (const name of ["zqr", "zqm", "zqp", "zqu", "zqy", "zq-lockpriv"]) {
+        for (const name of ["zqr", "zqm", "zqp", "zqu", "zqy", "zql", "zqn", "zqw", "zqd", "zq-lockpriv", "zq-webpriv"]) {
           if (s.includes(name) && withPrivateContext(other, () => guardRefusalReason("PyPI", name)) !== null) return log(`I6: the second project's scan sent ${name}, which is withheld for it: ${s.slice(0, 160)}`);
         }
       }
@@ -376,16 +522,31 @@ async function runSequence(seed: number, stats: Stats): Promise<string | null> {
     if (first) return first;
     const length = 8 + Math.floor(r() * 18);
     let memberState: "in" | "away" | "file" = "in";
-    let rootState: "in" | "empty" = "in";
+    let rootState: "in" | "empty" | "different" = "in";
+    let svcState: "in" | "away" = "in";
+    const parentThere = (k: Kind) => {
+      const f = ruleFile(w, k).file;
+      if (rootState !== "in" && f.startsWith(root) && k !== "diff") return false;
+      if (k === "diff") return rootState === "different";
+      if (k === "member" && memberState !== "in") return false;
+      if ((k === "svcuv" || k === "venv") && (svcState !== "in" || !fs.existsSync(path.join(root, "svc")))) return false;
+      if (k === "newMember" && !fs.existsSync(path.join(root, "packages", "zqnew"))) return false;
+      if ((k === "newSub" || k === "newSubLock") && !fs.existsSync(path.join(root, "web"))) return false;
+      if (k === "late" && !fs.existsSync(w.late)) return false;
+      if (k === "unwatched" && !fs.existsSync(path.join(root, "docs"))) return false;
+      return true;
+    };
     for (let i = 0; i < length; i++) {
       const roll = r();
       let step: Step;
-      if (roll < 0.3) step = { op: "call" };
-      else if (roll < 0.5 && rules.length > 0) step = { op: pick(["delete", "restore", "without", "edit"] as const), kind: pick(rules) };
-      else step = { op: pick(["memberAway", "memberBack", "memberToFile", "fileToMember", "emptyRoot", "rootBack", "rootEntry", "memberEntry", "touchLock", "fault", "clear", "restoreAll"] as const) };
-      // A rule's file is changed only where its folder is in place (a member away or a file, the root an empty folder).
-      if ("kind" in step && ((step.kind === "member" && (memberState !== "in" || rootState !== "in")) || (["root", "yarn", "cargo", "lock"].includes(step.kind) && rootState !== "in"))) continue;
+      if (roll < 0.28) step = { op: "call" };
+      else if (roll < 0.48) step = { op: pick(["delete", "restore", "without", "edit"] as const), kind: pick(KINDS.filter((k) => k !== "unwatched" && (w.start.includes(k) || CREATED_KINDS.includes(k as (typeof CREATED_KINDS)[number])))) };
+      else step = { op: pick(["memberAway", "memberBack", "memberToFile", "fileToMember", "emptyRoot", "differentRoot", "rootBack", "rootEntry", "memberEntry", "touchLock", "fault", "clear", "restoreAll", "addLate", "addMember", "addMemberLock", "addSub", "svcAway", "svcBack", "addVenv", "addUnwatched"] as const) };
+      if (step.kind && !parentThere(step.kind)) continue;
+      if (step.kind === "twin" && !w.start.includes("twin")) continue;
       steps.push(step);
+      if (step.op !== "call") dirtySinceCall = true;
+      const k = step.kind;
       switch (step.op) {
         case "call": {
           const broken = await call();
@@ -393,19 +554,17 @@ async function runSequence(seed: number, stats: Stats): Promise<string | null> {
           break;
         }
         case "delete":
-          removePath(ruleFile(w, step.kind).file);
+          if (k) removePath(ruleFile(w, k).file);
           break;
         case "restore":
-          writeFile(ruleFile(w, step.kind).file, ruleFile(w, step.kind).with);
+          if (k) writeFile(ruleFile(w, k).file, ruleFile(w, k).with);
           break;
         case "without":
-          writeFile(ruleFile(w, step.kind).file, ruleFile(w, step.kind).without);
+          if (k) writeFile(ruleFile(w, k).file, ruleFile(w, k).without);
           break;
-        case "edit": {
-          const f = ruleFile(w, step.kind);
-          if (fs.existsSync(f.file)) writeFile(f.file, step.kind === "lock" ? `${fs.readFileSync(f.file, "utf8")}\n` : `${fs.readFileSync(f.file, "utf8")}\n`);
+        case "edit":
+          if (k && fs.existsSync(ruleFile(w, k).file)) writeFile(ruleFile(w, k).file, `${fs.readFileSync(ruleFile(w, k).file, "utf8")}\n`);
           break;
-        }
         case "memberAway":
           if (memberState === "in" && rootState === "in" && fs.existsSync(w.member)) {
             fs.renameSync(w.member, path.join(w.away, "member"));
@@ -437,16 +596,23 @@ async function runSequence(seed: number, stats: Stats): Promise<string | null> {
           }
           break;
         case "emptyRoot":
+        case "differentRoot":
           if (rootState === "in") {
             fs.renameSync(root, path.join(w.away, "root"));
             fs.mkdirSync(root);
+            if (step.op === "differentRoot") {
+              // Another project in its place: its own manifest, lockfile and private scope.
+              writeFile(path.join(root, "package.json"), JSON.stringify({ name: "other-proj", version: "1.0.0", dependencies: { ms: "1.0.0" } }));
+              writeFile(path.join(root, "package-lock.json"), lockOf("other-proj", [["ms", "registry.npmjs.org"]]));
+              writeFile(ruleFile(w, "diff").file, ruleFile(w, "diff").with);
+            }
             touch(root);
             touch(path.dirname(root));
-            rootState = "empty";
+            rootState = step.op === "emptyRoot" ? "empty" : "different";
           }
           break;
         case "rootBack":
-          if (rootState === "empty") {
+          if (rootState !== "in") {
             fs.rmSync(root, { recursive: true, force: true });
             fs.renameSync(path.join(w.away, "root"), root);
             touch(path.dirname(root));
@@ -475,29 +641,67 @@ async function runSequence(seed: number, stats: Stats): Promise<string | null> {
         case "clear":
           faults.on = false;
           break;
-        case "restoreAll": {
+        case "addLate":
+          if (rootState === "in" && fs.existsSync(w.late)) writeFile(ruleFile(w, "late").file, ruleFile(w, "late").with);
+          break;
+        case "addMember":
+        case "addMemberLock":
+          if (rootState === "in" && !fs.existsSync(path.join(root, "packages", "zqnew"))) {
+            writeFile(path.join(root, "packages", "zqnew", "package.json"), JSON.stringify({ name: "zqnew", version: "1.0.0" }));
+            if (r() < 0.7) writeFile(ruleFile(w, "newMember").file, ruleFile(w, "newMember").with);
+            // As `npm install` would: the root lockfile rewritten (the new member linked).
+            if (step.op === "addMemberLock" && fs.existsSync(path.join(root, "package-lock.json"))) writeFile(path.join(root, "package-lock.json"), `${fs.readFileSync(path.join(root, "package-lock.json"), "utf8")}\n`);
+          }
+          break;
+        case "addSub":
+          if (rootState === "in" && !fs.existsSync(path.join(root, "web"))) {
+            writeFile(path.join(root, "web", "package.json"), JSON.stringify({ name: "web", version: "1.0.0", dependencies: { ms: "1.0.0", "zq-webpriv": "1.0.0" } }));
+            writeFile(ruleFile(w, "newSubLock").file, ruleFile(w, "newSubLock").with);
+            writeFile(ruleFile(w, "newSub").file, ruleFile(w, "newSub").with);
+          }
+          break;
+        case "svcAway":
+          if (rootState === "in" && svcState === "in" && fs.existsSync(path.join(root, "svc"))) {
+            fs.renameSync(path.join(root, "svc"), path.join(w.away, "svc"));
+            touch(root);
+            svcState = "away";
+          }
+          break;
+        case "svcBack":
+          if (rootState === "in" && svcState === "away") {
+            fs.renameSync(path.join(w.away, "svc"), path.join(root, "svc"));
+            touch(root);
+            svcState = "in";
+          }
+          break;
+        case "addVenv":
+          if (rootState === "in" && svcState === "in" && fs.existsSync(path.join(root, "svc")) && !fs.existsSync(path.join(root, "svc", ".venv"))) {
+            writeFile(path.join(root, "svc", ".venv", "pyvenv.cfg"), "home = /usr/bin\n");
+            writeFile(ruleFile(w, "venv").file, ruleFile(w, "venv").with);
+          }
+          break;
+        case "addUnwatched":
+          if (rootState === "in" && !fs.existsSync(ruleFile(w, "unwatched").file)) {
+            const wasDirty = dirtySinceCall && steps.length > 1 && steps[steps.length - 2].op !== "call";
+            writeFile(ruleFile(w, "unwatched").file, ruleFile(w, "unwatched").with);
+            unwatchedEver = true;
+            // Asserted at the next call only if nothing else changed since the last one (else a walk may find it).
+            unwatchedPending = !wasDirty && steps.length >= 2 && steps[steps.length - 2].op === "call";
+          }
+          break;
+        case "restoreAll":
           faults.on = false;
-          if (rootState === "empty") {
-            fs.rmSync(root, { recursive: true, force: true });
-            fs.renameSync(path.join(w.away, "root"), root);
-            touch(path.dirname(root));
-            rootState = "in";
-          }
-          if (memberState === "file") fs.rmSync(w.member, { force: true });
-          if (memberState !== "in") {
-            fs.renameSync(path.join(w.away, "member"), w.member);
-            touch(path.dirname(w.member));
-            memberState = "in";
-          }
-          // Back exactly as at the start: the rules' files, the lockfile, no unrelated entries.
           fs.rmSync(dir, { recursive: true, force: true });
           build(w);
           touch(path.dirname(root));
+          memberState = "in";
+          rootState = "in";
+          svcState = "in";
           break;
-        }
       }
+      if (step.op !== "addUnwatched" && step.op !== "call") unwatchedPending = false;
     }
-    // Every sequence ends with the world as at the start and a call (I4).
+    // Every sequence ends with the world as at the start and two calls (I4, I7).
     faults.on = false;
     fs.rmSync(dir, { recursive: true, force: true });
     build(w);
@@ -511,7 +715,7 @@ async function runSequence(seed: number, stats: Stats): Promise<string | null> {
     live.dispose();
     other?.dispose();
     stats.sequences++;
-    if (rules.length === 0) stats.ruleless++;
+    if (start.length === 0) stats.ruleless++;
   }
 }
 
@@ -561,7 +765,7 @@ afterAll(() => {
 
 describe("the privacy oracle: random sequences of file-system states, the guard asked at every call", () => {
   it(`${ONLY_SEED === null ? SEQUENCES : 1} sequences of 8 to 25 steps: every invariant holds at every call`, async () => {
-    const stats: Stats = { sequences: 0, calls: 0, zeroGroupRewalks: 0, failedRetries: 0, heldOfHeld: 0, i4Checks: 0, ruleless: 0, ms: {} };
+    const stats: Stats = { sequences: 0, calls: 0, zeroGroupRewalks: 0, failedRetries: 0, heldOfHeld: 0, i4Checks: 0, i7Checks: 0, createdReads: 0, unwatchedChecks: 0, requestChecks: 0, ruleless: 0, ms: {} };
     const began = performance.now();
     const broken: string[] = [];
     const seeds = ONLY_SEED === null ? Array.from({ length: SEQUENCES }, (_, i) => FIRST_SEED + i) : [ONLY_SEED];
@@ -585,6 +789,10 @@ describe("the privacy oracle: random sequences of file-system states, the guard 
       expect(stats.failedRetries).toBeGreaterThan(0);
       expect(stats.heldOfHeld).toBeGreaterThan(0);
       expect(stats.i4Checks).toBeGreaterThan(0);
+      expect(stats.i7Checks).toBeGreaterThan(0);
+      expect(stats.createdReads).toBeGreaterThan(0);
+      expect(stats.unwatchedChecks).toBeGreaterThan(0);
+      expect(stats.requestChecks).toBeGreaterThan(0);
     }
     // A long run (ORACLE_SEQUENCES) gets a second a sequence; the committed run, ten minutes.
   }, Math.max(600_000, SEQUENCES * 1000));

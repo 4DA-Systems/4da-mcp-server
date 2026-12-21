@@ -114,6 +114,9 @@ const MATCHES_KEPT_CHARS = 8_000_000;
  */
 export const PROJECT_FOLDER = { signature: (dir: string): string => fileSignature(dir) };
 
+/** How many folders a layer watches at most (MAX_RULE_DIRS; a test lowers it to reach past it). */
+export const WATCH_BOUND = { folders: MAX_RULE_DIRS };
+
 /**
  * What a walk reports that decides what the layer reads: each group (its folder and kind), the folders holding a
  * settings file, every project folder, the manifests no lockfile holds. A walk that reports the same is read no further.
@@ -497,18 +500,18 @@ export class LiveIntelligence {
         if (up === root) break;
       }
     }
-    let full = listed.discovery?.projectDirsTruncated === true;
+    let full = false;
     for (const d of dirs) {
-      if (!this.watched.has(d) && this.watched.size >= MAX_RULE_DIRS) {
+      if (!this.watched.has(d) && this.watched.size >= WATCH_BOUND.folders) {
         full = true;
         break;
       }
       this.watched.set(d, before.get(d) ?? PROJECT_FOLDER.signature(d));
     }
     for (const [d, sig] of before) if (this.watched.has(d)) this.watched.set(d, sig);
-    // Past the bound (or a walk that listed project folders only up to its own): what is not watched is not seen, so the
-    // rules fail closed, now and at every later reading, until a restart; never public.
-    if (full) this.privateRules = this.privateRules.reread(process.env, { closeFor: `the private-package rules of a project of more folders than this server watches (${MAX_RULE_DIRS.toLocaleString("en-US")}; restart the server)` });
+    // Past the bound: what is not watched is not seen, so the rules fail closed, now and at every later reading, until a
+    // restart; never public.
+    if (full) this.privateRules = this.privateRules.reread(process.env, { closeFor: `the private-package rules of a project of more folders than this server watches (${WATCH_BOUND.folders.toLocaleString("en-US")}; restart the server)` });
     this.lastShape = walkShape(listed);
   }
 
@@ -935,10 +938,10 @@ export class LiveIntelligence {
     // a path, git or a URL joins this project's non-registry list instead (replaced on every rebuild).
     for (const p of this.privateDeps) {
       if (p.why.includes(NOT_REGISTRY_MARK)) nonRegistryEntries.push({ ecosystem: p.ecosystem, name: p.name, why: `${NOT_REGISTRY_MARK}: in ${nonRegistryRoot}, ${p.name}: ${p.why}` });
-      // Not one withheld only because the rules' whole reading failed (review 17, F3).
+      // Not one withheld only because reading the rules failed: withheld anyway while it lasts (review 17, F3).
       // With this project's root when its own lockfile showed the private host: its lockfile gone and its manifest still
       // naming the package, the name is no public package of it (rememberedPrivate; privacy round 9, found by the oracle).
-      else if (p.why !== this.privateRules.wholeFailureReason(p.ecosystem)) rememberPrivateName(p.ecosystem, p.name, p.why, fromOwnLockfile.has(`${p.ecosystem}\0${p.name}`) ? this.projectRoot : null);
+      else if (p.why !== this.privateRules.failureReason(p.ecosystem)) rememberPrivateName(p.ecosystem, p.name, p.why, fromOwnLockfile.has(`${p.ecosystem}\0${p.name}`) ? this.projectRoot : null);
     }
     // A name withheld because a lockfile beside it could not be read is withheld in other projects
     // too, with the same file named (check of round 2).

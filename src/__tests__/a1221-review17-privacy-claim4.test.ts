@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { callMark, LiveIntelligence, type ProjectWalk } from "../live/index.js";
+import { callMark, LiveIntelligence, type ProjectWalk, WATCH_BOUND } from "../live/index.js";
 import { guardRefusalReason, resetPrivateGuard, withPrivateContext } from "../live/private-guard.js";
 import { clearLiveIntelligence, setLiveIntelligence } from "../live-singleton.js";
 import { scanProjectTree, treeResolutionGroups } from "../project-tree.js";
@@ -319,20 +319,25 @@ describe("round 9: the watch set, what it does not cover, and what a walk keeps"
     expect(stale).toHaveBeenCalledTimes(2);
   });
 
-  it("past the bound on watched folders (a walk that listed project folders only up to its own bound) the rules fail closed, and stay closed", async () => {
+  it("past the bound on watched folders the rules fail closed, and stay closed; at the bound, read as usual", async () => {
     npmWorkspace();
-    const walk = walkOf(project);
-    const live = new LiveIntelligence(null);
-    setLiveIntelligence(live);
-    expect(
-      live.readProject(project, () => {
-        const listed = walk();
-        return { ...listed, discovery: listed.discovery ? { ...listed.discovery, projectDirsTruncated: true } : null };
-      }),
-    ).toBe(true);
-    for (const [eco, name] of [["npm", "left-pad"], ["PyPI", "requests"]]) expect(guardRefusalReason(eco, name), name).toContain("folders than this server watches");
-    create(".npmrc", "save-exact=true\n");
-    await call(live);
-    expect(guardRefusalReason("npm", "left-pad")).toContain("folders than this server watches");
+    const bound = WATCH_BOUND.folders;
+    try {
+      // The workspace's watch set: the root, packages/ and packages/a (three folders).
+      WATCH_BOUND.folders = 3;
+      const atBound = server();
+      expect(guardRefusalReason("npm", "left-pad")).toBeNull();
+      atBound.dispose();
+      clearLiveIntelligence();
+      resetPrivateGuard();
+      WATCH_BOUND.folders = 2;
+      const live = server();
+      for (const [eco, name] of [["npm", "left-pad"], ["PyPI", "requests"]]) expect(guardRefusalReason(eco, name), name).toContain("folders than this server watches");
+      create(".npmrc", "save-exact=true\n");
+      await call(live);
+      expect(guardRefusalReason("npm", "left-pad")).toContain("folders than this server watches");
+    } finally {
+      WATCH_BOUND.folders = bound;
+    }
   });
 });

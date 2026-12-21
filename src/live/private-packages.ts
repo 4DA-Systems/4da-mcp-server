@@ -1687,8 +1687,7 @@ export class PrivatePackageRules {
    * `.yarnrc.yml` of nested brackets threw out of the constructor, LiveIntelligence kept the empty rules it
    * starts with, and dependency_check sent the private name: no reader may fail open again.
    */
-  /** `whole`: the reading as a whole failed (the constructor's net, a failed reading), not one reader. */
-  private readonly failures: Array<{ ecosystems: readonly string[]; where: string; what: string; whole?: true }> = [];
+  private readonly failures: Array<{ ecosystems: readonly string[]; where: string; what: string }> = [];
   /** Set when the read failed as a whole: which files the rules depend on is not known, so every call reads them again (stale). */
   private retry = false;
   /** Every file the rules were read from (present or not), with its signature then. */
@@ -1730,7 +1729,7 @@ export class PrivatePackageRules {
     }
     this.publicMirrors = mirrors;
     if ("failure" in options) {
-      this.failures.push({ ecosystems: RULE_ECOSYSTEMS, where: options.where ?? "this project's registry configuration", what: readerFailureWords(options.failure), whole: true });
+      this.failures.push({ ecosystems: RULE_ECOSYSTEMS, where: options.where ?? "this project's registry configuration", what: readerFailureWords(options.failure) });
       this.retry = true;
       return;
     }
@@ -1740,7 +1739,7 @@ export class PrivatePackageRules {
     try {
       this.readRules(dirs, env, memberDirs, mirrors);
     } catch (error) {
-      this.failures.push({ ecosystems: RULE_ECOSYSTEMS, where: "this project's registry configuration", what: readerFailureWords(error), whole: true });
+      this.failures.push({ ecosystems: RULE_ECOSYSTEMS, where: "this project's registry configuration", what: readerFailureWords(error) });
       this.retry = true;
     }
   }
@@ -2503,13 +2502,12 @@ export class PrivatePackageRules {
   }
 
   /**
-   * The reason a failure of the whole reading gives for `ecosystem`, or null. A name withheld only by it is not
+   * The reason a failure to read the rules gives every name of `ecosystem`, or null. A name withheld only by it is not
    * remembered for the process: it is withheld anyway while the failure lasts, and remembered it stayed "found private
    * by a scan in this session" after the rules read again, until a restart (review 17, F3).
    */
-  wholeFailureReason(ecosystem: string): string | null {
-    const f = this.failures.find((x) => x.ecosystems.includes(ecosystem));
-    return f?.whole ? readerFailureReason(f.where, f.what, ecosystem) : null;
+  failureReason(ecosystem: string): string | null {
+    return this.failureFor(ecosystem);
   }
 
   /** Why a reader that threw makes every name of `ecosystem` private, or null. */
