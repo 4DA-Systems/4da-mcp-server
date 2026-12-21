@@ -26,6 +26,8 @@ import { executeVulnerabilityScan } from "../tools/vulnerability-scan.js";
 import { outputFile } from "../tools/upgrade-plan-py-joint.js";
 import { confinedInclude } from "../live/lockfile-parsers-pygo.js";
 import { IgnoreRules } from "../gitignore.js";
+import { expandWorkspaces } from "../live/js-manifests.js";
+import { cargoWorkspaceDeps } from "../project-manifests.js";
 import { isProjectDir } from "../tools/project-scope.js";
 import { following, installFsSeam, through } from "./helpers/fs-reach-seam.js";
 
@@ -254,6 +256,24 @@ describe("the inventory's other sites: a path from a file's text, or a folder li
     expect(seam.calls).toEqual([]);
     for (const m of said.slice(0, 3)) expect(m).toMatch(/is not read: the link .*evil leads to ".*", a network path on another machine/);
     expect(said.slice(3)).toEqual(["unreadable", `link:${SHARE}`]);
+  });
+
+  it("workspace members (package.json workspaces, Cargo members) are listed without following a link to a share", () => {
+    write("packages/a/package.json", PKG);
+    write("crates/a/Cargo.toml", '[package]\nname = "a"\nversion = "0.1.0"\n[dependencies]\nitoa = "1"\n');
+    if (!link("packages/evil", SHARE, "dir") || !link("vendor", SHARE, "dir") || !link("crates/evil", SHARE, "dir") || !link("crates/b/Cargo.toml", SHARE, "file") || !link("packages/c/package.json", SHARE, "file")) return;
+    const seam = installFsSeam(follows);
+    let js;
+    let cargo;
+    try {
+      js = expandWorkspaces(dir, ["packages/*", "vendor/x", "vendor/*"]);
+      cargo = cargoWorkspaceDeps(dir, '[workspace]\nmembers = ["crates/*", "vendor/*"]\n');
+    } finally {
+      seam.restore();
+    }
+    expect(seam.calls).toEqual([]);
+    expect(js!.dirs.map((d) => d.replace(/\\/g, "/"))).toEqual(["packages/a"]);
+    expect(cargo!.deps).toEqual(["itoa"]);
   });
 
   it("the .gitignore reader does not follow a .gitignore that is a link to a share", () => {

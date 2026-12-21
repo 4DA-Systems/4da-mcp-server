@@ -137,6 +137,15 @@ export function refusedLinkOnPath(p: string, options: ReachOptions & { below?: s
 }
 
 /**
+ * Whether `p` exists, judged first: false, with nothing opened through it, when a link on the way below `root` is
+ * not followed (refusedLinkOnPath, POSIX system files included). For readers that list a workspace's members from a
+ * manifest's patterns: they can reach folders the walk does not judge, and can run before it reaches them.
+ */
+export function existsBelow(p: string, root: string): boolean {
+  return refusedLinkOnPath(p, { below: root, systemFiles: true }) === null && fs.existsSync(p);
+}
+
+/**
  * The words for a refused link, completing "<what> is not read: ": the link and why its target is
  * not opened.
  */

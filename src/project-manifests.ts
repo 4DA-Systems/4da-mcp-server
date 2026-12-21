@@ -26,6 +26,7 @@ import {
   requirementFiles,
   requirementOptions,
 } from "./live/lockfile-parsers-pygo.js";
+import { existsBelow, refusedLinkOnPath } from "./path-links.js";
 import { readTextFile } from "./live/text-file.js";
 import { pushAll } from "./array-utils.js";
 
@@ -271,12 +272,14 @@ function expandMemberGlobUnconfined(root: string, pattern: string): string[] {
   if (!pattern.includes("*")) return [path.join(root, pattern)];
   const star = pattern.indexOf("*");
   const parent = path.join(root, pattern.slice(0, star));
+  // A folder the pattern names through a link to a network path or a device is not listed (audit 2026-12-22).
+  if (refusedLinkOnPath(parent, { below: root, systemFiles: true })) return [];
   try {
     return fs
       .readdirSync(parent, { withFileTypes: true })
       .filter((e) => e.isDirectory())
       .map((e) => path.join(parent, e.name))
-      .filter((dir) => fs.existsSync(path.join(dir, "Cargo.toml")));
+      .filter((dir) => existsBelow(path.join(dir, "Cargo.toml"), root));
   } catch {
     return [];
   }
