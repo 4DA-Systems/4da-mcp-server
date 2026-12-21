@@ -20,7 +20,7 @@
  */
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { constants as fsConstants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -156,8 +156,8 @@ interface Run {
   stderr: string;
   decision: "deny" | "allow" | "advise";
   text: string;
-  /** Each fs call the process made on a path: [call, path]. */
-  calls: Array<[string, string]>;
+  /** Each fs call the process made on a path: [call, path] (and an open's flags). */
+  calls: Array<[string, string, string?]>;
 }
 
 let home: string;
@@ -203,7 +203,7 @@ function run(payload: unknown, env: Record<string, string> = {}): Run {
     ? readFileSync(log, "utf8")
         .split("\n")
         .filter(Boolean)
-        .map((l) => l.split("\t") as [string, string])
+        .map((l) => l.split("\t") as [string, string, string?])
     : [];
   if (!r.stdout) return { status: r.status, stderr: r.stderr ?? "", decision: "allow", text: "", calls };
   const out = (JSON.parse(r.stdout) as { hookSpecificOutput: { permissionDecision?: string; permissionDecisionReason?: string; additionalContext?: string } }).hookSpecificOutput;
@@ -214,6 +214,8 @@ function run(payload: unknown, env: Record<string, string> = {}): Run {
 const refusedCalls = (r: Run) => r.calls.filter(([, p]) => pathNotOpened(p, "win32") !== null);
 /** The calls on `path` (letter case folded), by call. */
 const callsOn = (r: Run, path: string, names?: string[]) => r.calls.filter(([n, p]) => p.toLowerCase() === path.toLowerCase() && (!names || names.includes(n)));
+/** The files a run opened, with the flags each open was given. */
+const readOpens = (r: Run): Array<[string, string]> => r.calls.filter(([n]) => n === "openSync").map(([, path, flags]) => [path, flags ?? ""]);
 /** The JSON-quoted form a denial gives a path. */
 const q = (s: string) => JSON.stringify(s);
 
@@ -352,6 +354,27 @@ describe("S8: a read is bounded by its bytes, whatever size the file reports", (
     expect(r.decision, r.text).toBe("deny");
     expect(r.text).toMatch(/over 8 MB/);
     expect(callsOn(r, big, ["openSync"])).toEqual([]);
+  });
+  it("every file it reads is opened so that the open does not wait (O_NONBLOCK, where the platform has it)", () => {
+    file("requirements.txt", "requests==2.32.3\n-r more.txt\n");
+    file("more.txt", "requests==2.32.3\n");
+    const r = run(bash("pip install -r requirements.txt"));
+    expect(r.decision, r.text).toBe("allow");
+    const opens = readOpens(r);
+    expect(opens.length).toBeGreaterThanOrEqual(2);
+    const nonblock = fsConstants.O_NONBLOCK;
+    if (nonblock !== undefined) expect(opens.filter(([, flags]) => (Number(flags) & nonblock) === 0)).toEqual([]);
+  });
+  // Rule 4: the option scan of a requirements file reads every include first; it keeps to the read budget like the
+  // other readers. The clock is moved a minute ahead as the include is opened: a scan that checks its budget stops
+  // there, one that does not reads to the option line at its end.
+  it("the scan of a requirements file's option lines stops at the read budget", () => {
+    const big = file("big.txt", "requests==2.32.3\n".repeat(5000) + "--extra-index-url https://example.invalid/simple\n");
+    file("requirements.txt", "requests==2.32.3\n-r big.txt\n");
+    const r = run(bash("pip install -r requirements.txt"), { FS_SPY_CLOCK_JUMP: big });
+    expect(r.decision, r.text).toBe("deny");
+    expect(r.text).toContain("reading it did not finish inside the hook's time budget");
+    expect(r.text).not.toContain("--extra-index-url");
   });
   it("a file under the bound is read whole and judged (the bound refuses nothing smaller)", () => {
     file("requirements.txt", "requests==2.32.3\n");

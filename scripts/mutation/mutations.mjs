@@ -6514,4 +6514,9 @@ export const mutations = [
     replace: "    answer(await judgeInWorker(raw, raw.length > MAX_INPUT_CHARS));",
     intent: "the worker path does not end the process after its answer: a handle left open keeps it alive to the 8 s self-limit",
     tests: ["src/__tests__/a1222-hook-paths.test.ts"] },
+  { id: "HO36", area: "audit-1222-hook", file: "plugin/hooks/manifest-edit.mjs",
+    find: "    tick();\n    const line = raw.replace(/(^|\\s)#.*$/, \"\").trim();",
+    replace: "    const line = raw.replace(/(^|\\s)#.*$/, \"\").trim();",
+    intent: "the option scan of a requirements file does not keep to the read budget: 31 includes of 8 MB of requirement lines held the hook 5.2 s on its 2 s budget",
+    tests: ["src/__tests__/a1222-hook-paths.test.ts"] },
 ];

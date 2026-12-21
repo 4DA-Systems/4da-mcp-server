@@ -5,9 +5,13 @@
 // Two lies, for the guards behind the first check: FS_SPY_SIZE="<path>|<bytes>" makes statSync report that
 // file's size as <bytes> (a file that grows past what it reports, as a device or a /proc file does), and
 // FS_SPY_AS_FILE=<path> makes statSync report what is at <path> as a regular file (a FIFO swapped in after the
-// check), so only the check on what was opened (fstat) and the read's own bound stand.
+// check), so only the check on what was opened (fstat) and the read's own bound stand. FS_SPY_CLOCK_JUMP=<path>
+// moves the clock (performance.now) a minute ahead from the moment <path> is opened, so a reading loop that
+// checks its time budget stops right there, and one that does not runs to its end. FS_SPY_LOG also records
+// the flags each openSync is given ("openSync\t<path>\t<flags>").
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
+import { performance } from "node:perf_hooks";
 
 const log = process.env.FS_SPY_LOG;
 const [sizePath, sizeBytes] = (process.env.FS_SPY_SIZE ?? "").split("|");
@@ -28,7 +32,25 @@ const wrap = (name, orig) =>
   };
 const same = (p, q) => q !== "" && String(p).toLowerCase() === q.toLowerCase();
 
-for (const name of ["lstatSync", "readFileSync", "existsSync", "readdirSync", "openSync", "readlinkSync", "accessSync"]) fs[name] = wrap(name, fs[name]);
+const clockJump = process.env.FS_SPY_CLOCK_JUMP ?? "";
+let jumped = false;
+if (clockJump) {
+  const now = performance.now.bind(performance);
+  performance.now = () => now() + (jumped ? 60_000 : 0);
+}
+for (const name of ["lstatSync", "readFileSync", "existsSync", "readdirSync", "readlinkSync", "accessSync"]) fs[name] = wrap(name, fs[name]);
+const realOpen = fs.openSync;
+fs.openSync = function (p, flags, ...rest) {
+  if (log && typeof p !== "number") {
+    try {
+      fs.appendFileSync(log, `openSync\t${String(p)}\t${String(flags)}\n`);
+    } catch {
+      // the log is the test's
+    }
+  }
+  if (same(p, clockJump)) jumped = true;
+  return realOpen.call(this, p, flags, ...rest);
+};
 const realStat = fs.statSync;
 fs.statSync = function (p, ...rest) {
   note("statSync", p);

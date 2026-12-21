@@ -3412,6 +3412,10 @@ const REQUIREMENTS_INERT_OPTIONS = Object.freeze(["--hash", "-e", "--editable", 
 function requirementOptions(text, base, depth = 1, seen = new Set()) {
   const out = new Set();
   for (const raw of requirementsLogicalLines(String(text))) {
+    // Round 43 (rule 4 of the S8 fix): this scan reads every include first, to its depth and file
+    // bounds, and did not tick: 31 includes of 8 MB of requirement lines held the hook 5.2 s on a 2 s
+    // read budget (measured), half of Claude Code's 10 s on a machine twice as slow.
+    tick();
     const line = raw.replace(/(^|\s)#.*$/, "").trim();
     if (!line.startsWith("-")) continue;
     const name = /^(-{1,2}[A-Za-z][\w-]*)/.exec(line)?.[1] ?? line;
