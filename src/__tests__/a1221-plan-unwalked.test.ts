@@ -351,8 +351,14 @@ describe("the walk's result is the one-at-a-time walk's, whatever order the answ
     expect(await walk).toEqual([]);
   });
 
-  it("never more than the bound in flight", async () => {
-    const { w, held } = randomWorld(rng(7));
+  it("never more than the bound in flight, and the bound is reached: a release's requirements are asked for together", async () => {
+    const names = Array.from({ length: 10 }, (_, i) => `zq-w${i}`);
+    const w: World = {
+      deps: { "zq-root@1.0.0": Object.fromEntries(names.map((n) => [n, "^1.0.0"])), ...Object.fromEntries(names.map((n) => [`${n}@1.0.0`, {}])) },
+      versions: Object.fromEntries(names.map((n) => [n, ["1.0.0"]])),
+      advisories: {},
+      fail: new Set(),
+    };
     let running = 0;
     let most = 0;
     const delay = async () => {
@@ -361,9 +367,8 @@ describe("the walk's result is the one-at-a-time walk's, whatever order the answ
       for (let t = 0; t < 3; t++) await new Promise((res) => setImmediate(res));
       running--;
     };
-    const root = Object.keys(w.deps)[0];
-    await introducedAdvisories(walkLookups(sourcesOf(w, delay) as never, 3), held, root.slice(0, root.lastIndexOf("@")), root.slice(root.lastIndexOf("@") + 1), Date.now() + 3_600_000);
-    expect(most).toBeLessThanOrEqual(3);
+    expect(await introducedAdvisories(walkLookups(sourcesOf(w, delay) as never, 3), new Map(), "zq-root", "1.0.0", Date.now() + 3_600_000)).toEqual([]);
+    expect(most).toBe(3);
   });
 });
 
