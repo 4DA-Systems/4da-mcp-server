@@ -742,7 +742,7 @@ function leftOutRefresh(
     if (setter === null || !readCleanStep(setter)) return null;
     setters.add(stepKey(setter));
     words.push(
-      `\`${s.run}\`${where(s)} was read against the lockfile as it is now, where it ${broughtWords(o)}; run after \`${setter.run}\`${where(setter)} it may install none of that, and this check does not read steps in order, so the refresh is left out of run_order and the row is not counted as fixed: run the plan's steps, then call upgrade_planner again (it reads the lockfile as they left it), or run \`${s.run}\` yourself and then vulnerability_scan`,
+      `\`${s.run}\`${where(s)} was read against the lockfile as it is now, where it ${broughtWords(o, o.of.length > 1)}; run after \`${setter.run}\`${where(setter)} it may install none of that, and this check does not read steps in order, so the refresh is left out of run_order and the row is not counted as fixed: run the plan's steps, then call upgrade_planner again (it reads the lockfile as they left it), or run \`${s.run}\` yourself and then vulnerability_scan`,
     );
   }
   return { words: [...new Set(words)], setters: [...setters] };
@@ -857,12 +857,15 @@ function heldCopiesWords(f: Brought): string {
   return named.join("") + (copies.length > 2 ? `; and ${copies.length - 2} more copies of ${f.name} it holds` : "");
 }
 
-/** "installs X v, which brings in releases that advisories affect ...: <names>, N advisories in all" for an outcome that brings in affected releases. */
-function broughtWords(o: Outcome): string {
+/**
+ * "installs X v, which brings in releases that advisories affect ...: <names>, N advisories in all" for an outcome that
+ * brings in affected releases; `several`: the spec can install more than one release, and the words name the one read.
+ */
+function broughtWords(o: Outcome, several: boolean): string {
   const result = o.result as Brought[];
   const ids = new Set(result.flatMap((f) => f.ids));
   const shown = result.slice(0, 4).map((f) => `${f.name} ${f.version} (${f.ids.slice(0, 3).join(", ")}${f.ids.length > 3 ? ` and ${f.ids.length - 3} more` : ""}; required by ${f.by.replace(/@([^@]*)$/, " $1")}${heldCopiesWords(f)})`);
-  const installs = o.of.length > 1 ? `can install ${o.pkg} ${o.of.join(" or ")}; if it installs ${o.pkg} ${o.installs}, that` : `installs ${o.pkg} ${o.installs}, which`;
+  const installs = several ? `can install ${o.pkg} ${o.of.join(" or ")}; if it installs ${o.pkg} ${o.installs}, that` : `installs ${o.pkg} ${o.installs}, which`;
   return `${installs} brings in releases that advisories affect and that this project does not hold now: ${shown.join(", ")}${result.length > 4 ? ` and ${result.length - 4} more` : ""}, ${ids.size} advisor${ids.size === 1 ? "y" : "ies"} in all`;
 }
 
@@ -872,7 +875,7 @@ function specReason(s: PlanStep, at: string, o: Outcome): string[] {
   const several = o.of.length > 1;
   if (Array.isArray(result)) {
     if (result.length === 0) return [];
-    return [`\`${s.run}\`${at} ${broughtWords(o)}, so ${o.pkg} ${o.installs} is NOT a clean fix: confirm a release with dependency_check before pinning it`];
+    return [`\`${s.run}\`${at} ${broughtWords(o, several)}, so ${o.pkg} ${o.installs} is NOT a clean fix: confirm a release with dependency_check before pinning it`];
   }
   const which = several ? `, one of the releases it can install (${o.of.join(", ")}),` : "";
   const below = o.installs === null ? `what \`${s.run}\`${at} brings in was not read` : `what \`${s.run}\`${at} brings in below ${o.pkg} ${o.installs}${which} was not read in full`;

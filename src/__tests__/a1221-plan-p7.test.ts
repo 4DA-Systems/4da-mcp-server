@@ -285,6 +285,8 @@ describe("D3: a held refresh does not take its clean setter out with it", () => 
       expect(out.run_order).toEqual([]);
       expect(esb.commands.map((c) => c.run)).toEqual([MERGED, REFRESH.run]);
       expect(held(esb)).toBe(true);
+      // Held for the refresh in its own words, besides the gate's for the setter.
+      expect(esb.reasons.join(" | ")).toMatch(/`npm update zq-vite` installs zq-vite 5\.4\.21, which brings in .*so zq-vite 5\.4\.21 is NOT a clean fix/);
       expect(esb.in_run_order).toBe(false);
       expect(esb.reasons.some((x) => LEFT_WORDS.test(x))).toBe(false);
       expect(refreshesLeftOutOf(esb)).toBe(0);
