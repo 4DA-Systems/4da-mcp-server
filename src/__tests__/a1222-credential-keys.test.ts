@@ -109,7 +109,8 @@ describe("F1 / F2: ordinary credential lines keep the project's public npm packa
   }
 
   it("the scope those lines are for stays private (GitLab, Azure)", () => {
-    for (const c of [{ name: "gitlab", files: { ".npmrc": GITLAB } }, { name: "azure", files: { ".yarnrc.yml": AZURE } }]) {
+    const scoped: Layout[] = [{ name: "gitlab", files: { ".npmrc": GITLAB } }, { name: "azure", files: { ".yarnrc.yml": AZURE } }];
+    for (const c of scoped) {
       const { rules } = rulesOf(c, n++);
       expect(rules.reasonFor("npm", "@acme/util"), c.name).not.toBeNull();
       expect(rules.reasonFor("npm", "left-pad"), c.name).toBeNull();
