@@ -58,6 +58,7 @@ import {
   UNREADABLE_URL,
 } from "./private-hosts.js";
 import { BOUND_WORDS, childFolders, configTextBound, MAX_CONFIG_BYTES, MAX_CONFIG_CHAIN, MAX_CONFIG_NESTING } from "./config-limits.js";
+import { existsBelow } from "../path-links.js";
 import { decide, shownVariables, writtenLabel, type EnvExpanded, type Located } from "./env-text.js";
 import {
   cargoConfigFacts,
@@ -1343,8 +1344,11 @@ const VENV_NAMES = [".venv", "venv", "env", ".env", "virtualenv", ".virtualenv",
  */
 export function virtualenvConfigFiles(own: readonly string[], above: readonly string[] = []): string[] {
   const out = new Set<string>();
-  // Two file-system calls per folder at most: `pyvenv.cfg` (every virtualenv has one), then `conda-meta`.
-  const isVenv = (dir: string) => fs.existsSync(path.join(dir, "pyvenv.cfg")) || fs.existsSync(path.join(dir, "conda-meta"));
+  // `pyvenv.cfg` (every virtualenv has one), then `conda-meta`, each judged first: a child folder that is a link whose
+  // target is a network path or a device is never looked into (audit 2026-12-22: a folder beside the project linked to
+  // `\\host\share` made the existence check sign in to that host and wait 24 s; the walk judges links only in the
+  // folders it reads, and this scan lists the folders above the project too).
+  const isVenv = (folder: string, dir: string) => existsBelow(path.join(dir, "pyvenv.cfg"), folder) || existsBelow(path.join(dir, "conda-meta"), folder);
   const ownSet = new Set(own.map((d) => path.resolve(d)));
   const temp = tempFolderKeys();
   for (const folder of new Set([...ownSet, ...above.map((d) => path.resolve(d))])) {
@@ -1366,7 +1370,7 @@ export function virtualenvConfigFiles(own: readonly string[], above: readonly st
     const names = childFolders(folder, scanned ? MAX_VENV_CHILDREN : MAX_VENV_CHILDREN_ABOVE).filter((n) => !VENV_NAMES.includes(n));
     for (const name of [...VENV_NAMES, ...names]) {
       const dir = path.join(folder, name);
-      if (isVenv(dir)) found.push(path.join(dir, "pip.ini"), path.join(dir, "pip.conf"));
+      if (isVenv(folder, dir)) found.push(path.join(dir, "pip.ini"), path.join(dir, "pip.conf"));
     }
     for (const f of found) out.add(f);
     if (signature) {
@@ -1714,6 +1718,8 @@ export class PrivatePackageRules {
    * back. A member's folder renamed away and back took its `.npmrc` scope with it for every call in between (review 14, F2).
    */
   private held: readonly HeldRules[] = [];
+  /** How a file reached through a `${NAME}` is named (S4), by the path it was read from: held words name it so too (review A, 2026-12-22). */
+  private readonly shownAs = new Map<string, string>();
   /** A failed reading's: the last rules that were read, which the next reading starts from (reread). */
   private lastRead: PrivatePackageRules | null = null;
   /** Set once more folders of the project hold settings than the rules read: every later reading closes with these words. */
@@ -1881,7 +1887,7 @@ export class PrivatePackageRules {
     // `shown`: how an answer names the file, when it is not by its path (a file reached through a `${NAME}`: S4).
     const read = (file: string, ecosystem: string, scope: string | null, shown: string = file): string | null => {
       const got = readRuleFile(file, { bytes: MAX_CONFIG_BYTES, words: BOUND_WORDS.size });
-      if (got.state === "unreadable") this.noteUnreadable(ecosystem, shown, got.reason, scope);
+      if (got.state === "unreadable") this.noteUnreadable(ecosystem, shown, reasonAs(got.reason, file, shown), scope);
       if (got.state !== "read") return null;
       const bound = configTextBound(got.text);
       if (bound) this.noteUnreadable(ecosystem, shown, bound, scope);
@@ -2108,6 +2114,7 @@ export class PrivatePackageRules {
           const candidates = path.isAbsolute(target) ? [path.resolve(target)] : [...new Set([path.dirname(file), ...dirs].map((d) => path.resolve(d, target)))];
           for (const c of candidates) {
             this.inputs.set(c, fileSignature(c, true));
+            if (followedAs) this.shownAs.set(c, followedAs);
             npmrcQueue.push({ file: c, scope: ruleDir(file, scope), depth: depth + 1, ...(followedAs ? { shown: followedAs } : {}) });
           }
         }
@@ -2352,7 +2359,7 @@ export class PrivatePackageRules {
       if (answer === null) continue;
       let fromMissing = false;
       const worded = word(answer, (said) => {
-        const kept = heldWords(h.missing, said);
+        const kept = heldWords(h.missing.map((m) => h.rules.shownAs.get(m) ?? m), said);
         fromMissing = kept.fromMissing;
         return kept.text;
       });
@@ -2709,6 +2716,20 @@ interface HeldRules {
  * from a file that is still there (the whole last reading is held, review 15, F6) is never said to come from the missing
  * one: its own words say where it came from, and these say what it waits for.
  */
+/**
+ * A reader's reason about `file`, for a file named `shown` (reached through a `${NAME}`: S4): the file's path and every
+ * folder on it, which the variable gave, are said as that file and a folder on its path (review A, 2026-12-22: "the link
+ * <the expanded folder> leads to ..." showed what the variable held). For any other file, the reason as it is.
+ */
+function reasonAs(reason: string, file: string, shown: string): string {
+  if (shown === file) return reason;
+  let out = reason.split(file).join("that file");
+  const folders: string[] = [];
+  for (let d = path.dirname(file); d !== path.dirname(d); d = path.dirname(d)) folders.push(d);
+  for (const d of folders.sort((a, b) => b.length - a.length)) out = out.split(d).join("a folder on its path");
+  return out;
+}
+
 function heldWords(missing: readonly string[], said: string): { text: string; fromMissing: boolean } {
   if (missing.length === 0) return { text: "read before this project's settings could not be read: kept while they cannot be", fromMissing: false };
   // A path named whole (not the start of a longer name: `proj` in `proj2\\.npmrc`).
