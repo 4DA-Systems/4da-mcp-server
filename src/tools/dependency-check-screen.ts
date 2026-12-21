@@ -201,9 +201,9 @@ function badNameResult(r: Requested, problem: string): ItemResult {
  * private package" beside an unparseable package-lock.json and sent the agent to a private registry).
  */
 /** Round 22 (S3): why a withheld name is private (LiveIntelligence.privateRecordScope), or null when it cannot be asked. */
-function privateKind(liveIntel: LiveIntelligence | null, r: Requested): { rule: string; host: string | null } | null {
+function privateKind(liveIntel: LiveIntelligence | null, r: Requested): { rule: string; host: string | null; maybe?: true } | null {
   try {
-    const scope = (liveIntel as { privateRecordScope?: (e: string, n: string) => { rule: string; host: string | null } } | null)?.privateRecordScope;
+    const scope = (liveIntel as { privateRecordScope?: (e: string, n: string) => { rule: string; host: string | null; maybe?: true } } | null)?.privateRecordScope;
     return scope ? scope.call(liveIntel, r.ecosystem, r.package) : null;
   } catch {
     return null;
@@ -213,7 +213,7 @@ function privateKind(liveIntel: LiveIntelligence | null, r: Requested): { rule: 
 /** How an item withheld because the index it would come from is not known starts (privateResult); dependency_check's summary counts these apart. */
 export const INDEX_NOT_KNOWN_START = "NOT CHECKED (private): not checked: the index this project installs";
 
-function privateResult(r: Requested, why: string, unreadFile: string | null, kind: { rule: string; host: string | null } | null = null, indexNotRead = false): ItemResult {
+function privateResult(r: Requested, why: string, unreadFile: string | null, kind: { rule: string; host: string | null; maybe?: true } | null = null, indexNotRead = false): ItemResult {
   if (unreadFile) {
     const kind = unreadFileKind(unreadFile);
     return {
@@ -269,7 +269,14 @@ function privateResult(r: Requested, why: string, unreadFile: string | null, kin
   // S3: a public name withheld only because the project's default registry is not known as public
   // is no private package: the answer says what was not checked, and how to have it checked.
   if (kind?.rule === "registry-wide") {
-    const where = kind.host ? `this project's default registry is ${kind.host}, which 4DA does not know as public (${why})` : `this project installs from a registry 4DA does not know as public (${why})`;
+    // A setting only the net caught (a key this server does not read the way the tools do) is no default registry: it is
+    // said as a setting that names the host (audit 2026-12-22, F3: a nightly index in `[tool.cibuildwheel] environment`
+    // was "this project's default registry", which none of the tools that install the project reads).
+    const where = !kind.host
+      ? `this project installs from a registry 4DA does not know as public (${why})`
+      : kind.maybe
+        ? `a setting of this project that this server does not read the way the package managers do names ${kind.host}, which 4DA does not know as public, and it is taken as a registry the project may install from (${why})`
+        : `this project's default registry is ${kind.host}, which 4DA does not know as public (${why})`;
     // The remedy follows the reason (private-packages.ts settingHint; review 9, F6). Declaring a mirror is advised
     // where the reason itself says the setting may name one, and for any registry with a host whose reason gives
     // no remedy of its own. A location with no host (a find-links folder, uv no-index) has none to declare, and a
@@ -278,7 +285,7 @@ function privateResult(r: Requested, why: string, unreadFile: string | null, kin
     const ownRemedy = why.includes(VENV_ELSEWHERE_REMEDY) || why.includes(NPM_GLOBAL_ELSEWHERE_REMEDY);
     const mirror = why.includes(PUBLIC_MIRRORS_HINT) || (Boolean(kind.host) && !ownRemedy);
     const remedy = mirror
-      ? "if that registry proxies the public one, add its host to FOURDA_PUBLIC_MIRRORS and the package is checked like any other"
+      ? `${kind.maybe ? "if nothing installs from that setting, correct or remove it; " : ""}if that registry proxies the public one, add its host to FOURDA_PUBLIC_MIRRORS and the package is checked like any other`
       : "correct or remove the setting the reason names, then call dependency_check again";
     return {
       ...head(provisional(r)),

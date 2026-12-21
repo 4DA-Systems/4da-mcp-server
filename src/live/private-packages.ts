@@ -2379,7 +2379,7 @@ export class PrivatePackageRules {
    * does not know as public (every name is then private, public ones too), with that folder and host
    * when one is known.
    */
-  privateRuleKind(ecosystem: string, name: string, dirs: string[]): { rule: "listed" | "named" | "registry-wide"; dir: string | null; host: string | null; config?: string } {
+  privateRuleKind(ecosystem: string, name: string, dirs: string[]): { rule: "listed" | "named" | "registry-wide"; dir: string | null; host: string | null; config?: string; maybe?: true } {
     if (this.listedCovers(ecosystem, name)) return { rule: "listed", dir: null, host: null };
     if (ecosystem === "npm" && name.startsWith("@")) {
       const scope = name.slice(0, name.indexOf("/") > 0 ? name.indexOf("/") : undefined).toLowerCase();
@@ -2402,7 +2402,8 @@ export class PrivatePackageRules {
                 : null;
       if (!setting) continue;
       const scoped = (setting as { scope?: string | null }).scope;
-      return { rule: "registry-wide", dir: typeof scoped === "string" ? path.resolve(scoped) : "environment", host: setting.written ? null : (setting.host ?? hostOf(setting.url)) };
+      // `maybe`: a setting only the net caught (audit 2026-12-22, F3): it names a host, and is no default registry.
+      return { rule: "registry-wide", dir: typeof scoped === "string" ? path.resolve(scoped) : "environment", host: setting.written ? null : (setting.host ?? hostOf(setting.url)), ...(setting.maybe ? { maybe: true as const } : {}) };
     }
     return { rule: "registry-wide", dir: null, host: null };
   }

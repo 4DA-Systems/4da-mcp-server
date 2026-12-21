@@ -89,6 +89,19 @@ export function isShellSafeDir(dir: string): boolean {
   return rest.split("/").every((segment) => segment !== "");
 }
 
+/**
+ * Whether a problem's "file" is a URL a requirements file includes (`-c https://.../constraints.txt`), named as a URL
+ * and no directory: its host and path, the port taken off, are a plain path. Such a file is never a directory a
+ * command runs in, and was named "[unsafe directory name, escaped: https\u003A//...]" in coverage.refused_includes
+ * (audit 2026-12-22, F4). A URL with anything else in it stays escaped.
+ */
+export function isPlainUrlFile(file: string): boolean {
+  const m = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/([^/?#]+)(\/[^?#]*)?$/.exec(file);
+  if (!m) return false;
+  const host = m[1].replace(/:\d{1,5}$/, "");
+  return /^[A-Za-z0-9.-]+$/.test(host) && isShellSafeDir(`${host}${m[2] ?? ""}`.replace(/\/+$/, ""));
+}
+
 const hex = (cp: number) => (cp > 0xffff ? `\\U${cp.toString(16).toUpperCase().padStart(8, "0")}` : `\\u${cp.toString(16).toUpperCase().padStart(4, "0")}`);
 
 /**
@@ -242,7 +255,7 @@ export function liveUnsafeDirs(intel: UnsafeDirSources | null | undefined, rootO
   for (const deps of [call(() => intel.getResolvedDeps?.()) ?? [], call(() => intel.getAuditDeps?.()) ?? []]) for (const d of deps) for (const s of d.sourceDirs ?? []) add(s);
   for (const v of call(() => intel.getVulnerabilities?.())?.vulnerabilities ?? []) for (const s of [...(v.sourceDirs ?? []), ...(v.platformInactiveDirs ?? [])]) add(s);
   for (const r of call(() => intel.getInstallDrift?.()) ?? []) add(r.dir);
-  for (const p of call(() => intel.getLockfileProblems?.()) ?? []) add(dirOf(p.file));
+  for (const p of call(() => intel.getLockfileProblems?.()) ?? []) if (!isPlainUrlFile(p.file)) add(dirOf(p.file));
   // Workspace members, go.work and Cargo members are named from manifests the live layer does not
   // list by directory: the project's own directories with unsafe names are read from disk too.
   if (root) for (const d of unsafeDirsOnDisk(root)) add(d, true);
