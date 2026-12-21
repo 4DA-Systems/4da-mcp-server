@@ -42,8 +42,10 @@
  *                          normalises `\\.\` paths up to the prefix, so `\\.\C:\..\UNC\h\s` is
  *                          `\\.\UNC\h\s`).
  *   P7  device root        S S "." | S S "?"  (nothing after)                                   device
- *   P8  NT object path     S "??" S rest                    `\??\UNC\h\s`       device (ntdll passes it
- *                          to the object manager unchanged; Rust's std hands it to CreateFileW as is)
+ *   P8  NT object path     S "??" S rest                    `\??\C:\x`, `\??\UNC\h\s`: as `\\?\` rest (P6):
+ *                          `\??\` is the object directory `\\?\` names (ntdll passes it to the object manager
+ *                          unchanged; Rust's std hands it to CreateFileW as is), so `\??\C:\x` and
+ *                          `\??\Volume{GUID}\x` are local, `\??\UNC\h\s` is h's, anything else a device
  *   P9  DOS device name    a component whose name before its first "." or ":", without trailing
  *                          blanks, is CON PRN AUX NUL COM0-9 COM¹²³ LPT0-9 LPT¹²³ CONIN$ CONOUT$ (any
  *                          case), in P1 to P4 and P6a/P6b: `C:\x\con.txt`, `nul`, `C:com1`     device
@@ -52,7 +54,8 @@
  * it): if either form leaves the machine or names a device, the answer says so.
  *
  * This machine: loopback (`localhost`, `127.0.0.1`, `::1`) and WSL's own file server (`wsl$`,
- * `wsl.localhost`) and the computer's own name stay local, as project_path allowed them before:
+ * `wsl.localhost`) and the computer's own name stay local, as project_path allowed them before, except
+ * their `pipe`, `mailslot` and `ipc$` shares, which are devices (`\\localhost\pipe\x` is `\\.\pipe\x`):
  * `\\localhost\c$\src` is served by this machine's own SMB server over loopback, and nothing leaves
  * the machine (systemDirectoryProblem judges an administrative share as the drive path it shares).
  * `?` and `.` are no hosts: `\\?\` and `\\.\` are the device namespace (P6), which reaches the
@@ -98,6 +101,13 @@ function dosDevice(text: string): PathReach | null {
   return null;
 }
 
+/**
+ * Shares of this machine that are no folder: `\\localhost\pipe\x` is the named pipe `\\.\pipe\x` (reached through
+ * IPC$ over loopback), `mailslot` a mailslot, `ipc$` the pipe share itself. A path stat calls one a regular file of
+ * size 0; the descriptor's fstat does not; a read blocks for ever (audit 2026-12-22, review B, B5).
+ */
+const THIS_MACHINE_DEVICE_SHARES = new Set(["pipe", "mailslot", "ipc$"]);
+
 /** P5 (and P6c): `rest` is what follows the leading separators: `host[\share[\...]]`. */
 function uncReach(rest: string, ownHost: string | undefined): PathReach {
   const components = rest.split(/[\\/]+/);
@@ -108,6 +118,9 @@ function uncReach(rest: string, ownHost: string | undefined): PathReach {
   // A WebDAV form (`localhost@8443`) is no name of this machine: the WebClient signs in to whatever listens there.
   const thisMachine = THIS_MACHINE.has(lower) || own;
   if (!thisMachine || components.slice(1).some(dotsOnly)) return { kind: "network", host };
+  // Windows drops a component's trailing dots and blanks: `\\localhost\pipe.\x` is the pipe share too.
+  const share = (components[1] ?? "").replace(/[. ]+$/, "").toLowerCase();
+  if (THIS_MACHINE_DEVICE_SHARES.has(share)) return { kind: "device", name: components[1] };
   return LOCAL;
 }
 
@@ -125,8 +138,11 @@ function deviceNamespaceReach(rest: string, ownHost: string | undefined): PathRe
 }
 
 function reachOf(text: string, ownHost: string | undefined): PathReach {
-  // P8: an NT object-manager path.
-  if (/^[\\/]\?\?(?:[\\/]|$)/.test(text)) return { kind: "device", name: "\\??\\" };
+  // P8: an NT object-manager path. `\??\` is the DOS device directory `\\?\` names, so `\??\C:\x`, `\??\Volume{GUID}\x`
+  // and `\??\UNC\h\s` are judged as their `\\?\` forms (P6a, P6b, P6c): readlink gives a link made to
+  // `\\?\Volume{GUID}\x` back as `\??\Volume{GUID}\x` (review B, O1: every such link refused a whole project). Any other
+  // `\??\` text is a device, as P6d.
+  if (/^[\\/]\?\?(?:[\\/]|$)/.test(text)) return text.length <= 4 ? { kind: "device", name: "\\??\\" } : deviceNamespaceReach(text.slice(4), ownHost);
   if (isSep(text[0]) && isSep(text[1])) {
     const c = text[2];
     if (c === "." || c === "?") {

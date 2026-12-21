@@ -125,7 +125,9 @@ export function refusedLinkOnPath(p: string, options: ReachOptions & { below?: s
     }
     const reach = pathReach(target, options);
     if (reach.kind !== "local") return { link: next, target, reach };
-    const resolved = path.resolve(path.dirname(next), target);
+    // readlink gives a link to `\\?\Volume{GUID}\x` back as `\??\Volume{GUID}\x` (review B, O1): resolved as the `\\?\`
+    // form it names, so what lies past it is judged on that volume, not under a folder named `??`.
+    const resolved = path.resolve(path.dirname(next), process.platform === "win32" ? target.replace(/^[\\/]\?\?(?=[\\/])/, "\\\\?") : target);
     // `systemFiles` (a reader of a project file): on POSIX a link into /proc, /sys or /dev is not followed either.
     const tree = options.systemFiles && process.platform !== "win32" ? systemTree(resolved) : null;
     if (tree) return { link: next, target, reach: { kind: "device", name: tree } };
@@ -137,12 +139,27 @@ export function refusedLinkOnPath(p: string, options: ReachOptions & { below?: s
 }
 
 /**
- * Whether `p` exists, judged first: false, with nothing opened through it, when a link on the way below `root` is
- * not followed (refusedLinkOnPath, POSIX system files included). For readers that list a workspace's members from a
- * manifest's patterns: they can reach folders the walk does not judge, and can run before it reaches them.
+ * Where a path a reader is about to open leads, by its own text as written and as resolved (pathReach), before any
+ * link on it is looked at: refusedLinkOnPath judges the links ON a path, and lstat's the path's own components, so a
+ * path that is itself `\\host\share\x` (from a file's text, joined to a folder) would be opened by that lstat. Null
+ * for a local path.
+ */
+export function pathTextReach(p: string, options: ReachOptions = {}): PathReach | null {
+  for (const form of [p, path.resolve(p)]) {
+    const reach = pathReach(form, options);
+    if (reach.kind !== "local") return reach;
+  }
+  return null;
+}
+
+/**
+ * Whether `p` exists, judged first: false, with nothing opened through it, when its text leaves the machine or a
+ * link on the way below `root` is not followed (refusedLinkOnPath, POSIX system files included). For readers that
+ * list a workspace's members from a manifest's patterns: they can reach folders the walk does not judge, and can run
+ * before it reaches them.
  */
 export function existsBelow(p: string, root: string): boolean {
-  return refusedLinkOnPath(p, { below: root, systemFiles: true }) === null && fs.existsSync(p);
+  return pathTextReach(p) === null && refusedLinkOnPath(p, { below: root, systemFiles: true }) === null && fs.existsSync(p);
 }
 
 /**

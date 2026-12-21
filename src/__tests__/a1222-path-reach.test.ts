@@ -55,8 +55,8 @@ const GRAMMAR: Array<[string, PathReach["kind"]]> = [
   ["\\\\.\\PhysicalDrive0", "device"], ["\\\\?\\HarddiskVolume1\\x", "device"], ["\\\\.\\CON", "device"], ["\\\\?\\C:", "device"], ["\\\\.\\C:", "device"], ["\\\\?\\Volume{01234567-89ab-cdef-0123-456789abcdef}", "device"],
   ["\\\\?\\UNC", "device"], ["\\\\?\\UNC.\\h\\s", "device"], ["\\\\?\\x", "device"], ["\\\\.", "device"], ["\\\\?", "device"], ["\\\\.\\", "device"],
   ["\\\\.\\C:\\..\\UNC\\h\\s", "device"], ["\\\\?\\C:\\x\\.\\y", "device"], ["\\\\?\\..\\h", "device"],
-  // P8 NT object paths
-  ["\\??\\UNC\\h\\s", "device"], ["/??/C:/x", "device"], ["\\??\\C:\\x", "device"],
+  // P8 NT object paths, judged as their \\?\ forms (review B, O1): a drive or a volume is local, UNC is its host's
+  ["\\??\\UNC\\h\\s", "network"], ["/??/C:/x", "local"], ["\\??\\C:\\x", "local"], ["\\??\\GLOBALROOT\\x", "device"], ["\\??\\pipe\\x", "device"],
   // P9 DOS device names
   ["C:\\x\\con.txt", "device"], ["nul", "device"], ["NUL", "device"], ["C:com1", "device"], ["x\\LPT1.log", "device"], ["aux .txt", "device"], ["conin$", "device"], ["COM\u00b9", "device"],
   ["\\\\?\\C:\\x\\prn", "device"], ["C:\\console\\x", "local"], ["C:\\nullable", "local"], ["C:\\com10", "local"],
@@ -224,8 +224,8 @@ describe("S1 and S2 through the tools", () => {
     }
     expect(seam.calls).toEqual([]);
     expect(readProjectRequirements(h.dir, "req.txt")).toBe("flask==3.0.3\n");
-    // Judged as written too: an NT object path resolves to a rooted local path, and is still said for what it is.
-    expect(readProjectRequirements(h.dir, "\\??\\UNC\\192.0.2.1\\s\\x")).toEqual({ why: "network", words: expect.stringMatching(/is a Windows device-namespace path/) });
+    // Judged as written too: an NT object path resolves to a rooted local path, and is still said for what it is (a share).
+    expect(readProjectRequirements(h.dir, "\\??\\UNC\\192.0.2.1\\s\\x")).toEqual({ why: "network", words: expect.stringMatching(/is a network path on another machine, so it is not opened/) });
     expect(readProjectRequirements(h.dir, "missing.txt")).toEqual({ why: "unreadable" });
   });
 });
@@ -237,7 +237,8 @@ describe("S2/S1: a local path that leads through a link to a share is refused fr
   const target = `${B}${B}${HOST}${B}share${B}proj`;
   beforeAll(() => {
     setPathReachPlatformForTests("win32");
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1222-link-"));
+    // The real path: on macOS the temp folder is under /var, itself a link to /private/var (one more hop per link).
+    dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1222-link-")));
     fs.writeFileSync(path.join(dir, "package.json"), "{}");
     link = path.join(dir, "vendor-shared");
     try {
@@ -308,7 +309,9 @@ describe("S2/S1: a local path that leads through a link to a share is refused fr
   });
 
   it("a chain of more links than MAX_LINK_HOPS is not followed (and is said)", () => {
-    const chain = fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1222-chain-"));
+    // The real path: on macOS os.tmpdir() is under /var, a link to /private/var, and every absolute target here would
+    // pass it once more (CI run 50897882907, macOS: the 30-link chain counted 60 hops and was refused).
+    const chain = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1222-chain-")));
     try {
       fs.mkdirSync(path.join(chain, "end"));
       let made = true;

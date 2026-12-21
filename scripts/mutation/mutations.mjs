@@ -5985,7 +5985,7 @@ export const mutations = [
     intent: "a path with leading blanks (which a caller trims) is judged only as written: relative, local",
     tests: ["src/__tests__/a1222-path-reach.test.ts"] },
   { id: "UN08", area: "audit-1222-net", file: "src/path-reach.ts",
-    find: "if (/^[\\\\/]\\?\\?(?:[\\\\/]|$)/.test(text)) return { kind: \"device\", name: \"\\\\??\\\\\" };",
+    find: "if (/^[\\\\/]\\?\\?(?:[\\\\/]|$)/.test(text)) return text.length <= 4 ? { kind: \"device\", name: \"\\\\??\\\\\" } : deviceNamespaceReach(text.slice(4), ownHost);",
     replace: "",
     intent: "an NT object path (\\??\\UNC\\h\\s) is a rooted local path",
     tests: ["src/__tests__/a1222-path-reach.test.ts"] },
