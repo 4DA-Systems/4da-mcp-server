@@ -1248,7 +1248,7 @@ async function executeStandalonePlanner(
   if (overrides > 0) parts.push(`${overrides} transitive, blocked by a parent that will not move (deprecated, already its latest release, or no release admits a clean version): override the version or replace the parent`);
   if (heldRows.length > 0) {
     parts.push(
-      `${heldRows.length} row${heldRows.length !== 1 ? "s" : ""} held: the fix target is NOT a clean fix (its release exact-pins, narrowly ranges or holds a range whose newest release is affected, or its step brings in an affected release), or the check could not be finished (see each row's reasons: they say which, and whether dependency_check or another call settles it)`,
+      `${heldRows.length} row${heldRows.length !== 1 ? "s" : ""} held: the fix target is NOT a clean fix (its release exact-pins, narrowly ranges or holds a range whose newest release is affected, or its step brings in an affected release), or the check could not be finished (see each row's reasons: they say which, and what settles it: dependency_check, another call, or running the step yourself and then vulnerability_scan)`,
     );
   }
   // Go, crates.io, PyPI: which of those the target's own requirements decided, and how many were not examined (required-targets.ts).

@@ -276,7 +276,7 @@ describe("upgrade_planner: a transitive row's target is judged the same way (pr-
       const blocked = (await executeUpgradePlanner(noDb, { project_path: dir, max_recommendations: 50 }, await liveFor())) as Record<string, any>;
       const stuck = blocked.recommendations.find((s: { package: string; currentVersion: string }) => s.package === "serve-static" && s.currentVersion === "1.13.2");
       expect(stuck).toMatchObject({ targetVersion: null, reasons: expect.arrayContaining([expect.stringMatching(/^NOT CHECKED: 1.16.0 /)]), fixPathChecked: "installed_advisories_only" });
-      expect(blocked.summary).toMatch(/1 row held: the fix target is NOT a clean fix \(its release exact-pins, narrowly ranges or holds a range whose newest release is affected, or its step brings in an affected release\), or the check could not be finished \(see each row's reasons: they say which, and whether dependency_check or another call settles it\)/);
+      expect(blocked.summary).toMatch(/1 row held: the fix target is NOT a clean fix \(its release exact-pins, narrowly ranges or holds a range whose newest release is affected, or its step brings in an affected release\), or the check could not be finished \(see each row's reasons: they say which, and what settles it: dependency_check, another call, or running the step yourself and then vulnerability_scan\)/);
       expect(blocked.summary).not.toMatch(/did not answer in time/);
     } finally {
       delete ADVISORIES["serve-static"];
