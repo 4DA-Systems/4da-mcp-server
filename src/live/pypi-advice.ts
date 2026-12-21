@@ -19,7 +19,6 @@
  * A command is spliced only from plain tokens (audit 6.2.5 C-1); otherwise the words name no command.
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 import {
   compiledIndirect,
@@ -34,6 +33,7 @@ import {
 } from "./lockfile-parsers-pygo.js";
 import { isShellSafeName, isShellSafeVersion } from "./shell-safe.js";
 import { readTextFile } from "./text-file.js";
+import { projectExists } from "../project-fs.js";
 
 /** A relative path of plain segments (`requirements.in`, `requirements/dev.txt`): no `..`, no root, no drive, nothing a shell expands. */
 function isPlainPath(file: string): boolean {
@@ -75,7 +75,7 @@ function presentInput(projectDir: string, compiled: CompiledRequirements): strin
   const input = compiled.input;
   if (!input || !isPlainPath(input)) return null;
   const at = confinedInclude(projectDir, input, projectDir);
-  return at && fs.existsSync(at) ? input : null;
+  return at && projectExists(at) ? input : null;
 }
 
 /** `uv pip compile` / `pip-compile` with the upgrade, when every spliced value is a plain token. */

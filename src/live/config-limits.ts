@@ -14,6 +14,7 @@
  */
 
 import * as fs from "node:fs";
+import { projectOpendirSync } from "../project-fs.js";
 
 /** A registry configuration file larger than this (in characters, about bytes) is not read. */
 export const MAX_CONFIG_BYTES = 4 * 1024 * 1024;
@@ -61,7 +62,7 @@ export function childFolders(folder: string, limit: number): string[] {
   const names: string[] = [];
   let handle: fs.Dir | null = null;
   try {
-    handle = fs.opendirSync(folder);
+    handle = projectOpendirSync(folder);
     for (let e = handle.readSync(), seen = 0; e !== null && names.length < limit && seen < limit * 4; e = handle.readSync(), seen++) {
       if (e.isDirectory() || e.isSymbolicLink()) names.push(e.name);
     }

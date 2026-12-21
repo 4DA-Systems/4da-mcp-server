@@ -25,11 +25,11 @@
  * with no project yet (user-level rules only) is held weakly.
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 import { AsyncLocalStorage } from "node:async_hooks";
 
 import { normName, pep503 } from "./private-packages.js";
+import { projectExists } from "../project-fs.js";
 
 /** What one live layer says is private: why a name is, or null. */
 export interface PrivateNameSource {
@@ -68,7 +68,7 @@ export interface PrivateNameSource {
 /** True when the source's project directory no longer exists. */
 function rootGone(source: PrivateNameSource, root: string | null): boolean {
   const dir = root ?? source.getProjectRoot?.() ?? null;
-  return dir !== null && !fs.existsSync(dir);
+  return dir !== null && !projectExists(dir);
 }
 
 const sources = new Set<WeakRef<PrivateNameSource>>();

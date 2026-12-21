@@ -16,7 +16,6 @@
  * Also the operator of an npm declaration, to write a holder's upgrade the way the project does.
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 import { pushAll } from "../array-utils.js";
 import type { FixPathSources } from "../live/fix-paths.js";
@@ -35,6 +34,7 @@ import type { ResolvedDependency, VulnerabilityEntry, VulnerabilityScanResult } 
 import { isShellSafeDir, unsafeDirWords } from "../live/shell-safe.js";
 import { compareVersions } from "../live/version-compare.js";
 import { overrideCommandsOf, recordOverrideCommands } from "./upgrade-plan-overrides.js";
+import { projectReadFileSync, projectReaddirSync } from "../project-fs.js";
 
 /** "^" or "~" when `dir`/package.json declares `name` with that operator on a plain version, "" for an exact pin; null otherwise. */
 export function declaredNpmOperator(root: string, dir: string, name: string): string | null {
@@ -50,7 +50,7 @@ function readText(file: string): string | null {
   try {
     // Judged first (audit 2026-12-22): a folder or file link to a network path or a device is not followed.
     projectFileStat(file);
-    return fs.readFileSync(file, "utf-8");
+    return projectReadFileSync(file, "utf-8");
   } catch {
     return null;
   }
@@ -79,8 +79,7 @@ function memberDirs(root: string, patterns: string[], exclude: string[], file: s
   const children = (rel: string): string[] => {
     if (++listed > 2_000) return [];
     try {
-      return fs
-        .readdirSync(path.join(root, rel), { withFileTypes: true })
+      return projectReaddirSync(path.join(root, rel), { withFileTypes: true })
         .filter((d) => d.isDirectory() && !d.name.startsWith(".") && d.name !== "node_modules" && d.name !== "target")
         .map((d) => d.name);
     } catch {
@@ -130,7 +129,7 @@ export function uvWorkspaces(projectRoot: string): UvWorkspace[] {
   const candidates = ["."];
   const list = (dir: string) => {
     try {
-      return fs.readdirSync(path.join(projectRoot, dir), { withFileTypes: true }).filter((d) => d.isDirectory() && !d.name.startsWith(".") && d.name !== "node_modules").map((d) => (dir === "." ? d.name : `${dir}/${d.name}`));
+      return projectReaddirSync(path.join(projectRoot, dir), { withFileTypes: true }).filter((d) => d.isDirectory() && !d.name.startsWith(".") && d.name !== "node_modules").map((d) => (dir === "." ? d.name : `${dir}/${d.name}`));
     } catch {
       return [];
     }

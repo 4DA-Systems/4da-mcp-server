@@ -16,7 +16,6 @@
  *   go.sum also lists versions the build never selected.
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 import { emptySource, found, InstanceSet, partialRead, unreadableReason, type LockfileProblem, type UncheckableDependency, type VersionSource } from "./lockfile-types.js";
 import { pdmDevRequirements, pyprojectRequirements, uvOverrideRequirements } from "./pyproject-requirements.js";
@@ -30,6 +29,7 @@ import { refusedLinkOnPath } from "../path-links.js";
 import { findLinksLabel, isPublicFindLinks, locatedLabel, pipLineOptions, privateDirectReference } from "./private-configs.js";
 import { decide, derived, EnvExpanded, ReadTexts, shownVariables, type Located } from "./env-text.js";
 import { pipLogicalLines, requirementsIndexNet, shlexSplit } from "./requirements-lines.js";
+import { projectExists, projectReaddirSync, projectRealpathSync, projectStatSync } from "../project-fs.js";
 
 // =============================================================================
 // Python: every lockfile and requirements file in the directory, merged
@@ -65,14 +65,14 @@ export function isRequirementsFileName(name: string): boolean {
 export function requirementFiles(cwd: string): string[] {
   const out: string[] = [];
   try {
-    for (const name of fs.readdirSync(cwd).sort()) {
+    for (const name of projectReaddirSync(cwd).sort()) {
       if (isRequirementsFileName(name) || includesRequirements(path.join(cwd, name))) out.push(path.join(cwd, name));
     }
   } catch {
     return out;
   }
   try {
-    for (const name of fs.readdirSync(path.join(cwd, "requirements")).sort()) {
+    for (const name of projectReaddirSync(path.join(cwd, "requirements")).sort()) {
       if (/\.txt$/i.test(name) && !isSyntaxTestName(name)) out.push(path.join(cwd, "requirements", name));
     }
   } catch {
@@ -95,7 +95,7 @@ const MAX_SNIFF_BYTES = 256 * 1024;
 function includesRequirements(file: string): boolean {
   if (!/\.txt$/i.test(file) || /requirements[\w.-]*\.txt$/i.test(file) || isSyntaxTestName(path.basename(file))) return false;
   try {
-    const stat = fs.statSync(file);
+    const stat = projectStatSync(file);
     if (!stat.isFile() || stat.size > MAX_SNIFF_BYTES) return false;
     const content = readTextFile(file);
     return /^[ \t]*(?:-r|--requirement)[ \t=]+\S+\.txt[ \t\r]*$/m.test(content) && parseRequirements(content).length > 0;
@@ -183,7 +183,7 @@ export function resolvePython(cwd: string, scanRoot: string = cwd): VersionSourc
   const pyprojectPath = path.join(cwd, "pyproject.toml");
   let pyproject: string | null = null;
   let pyprojectUnread: LockfileProblem | null = null;
-  if (fs.existsSync(pyprojectPath)) {
+  if (projectExists(pyprojectPath)) {
     try {
       pyproject = readTextFile(pyprojectPath);
     } catch (error) {
@@ -193,7 +193,7 @@ export function resolvePython(cwd: string, scanRoot: string = cwd): VersionSourc
 
   // A lockfile here holds a merge conflict: the project has a lockfile, so pyproject.toml's pins are not read in its place.
   let conflictedLock = false;
-  const besides = new Set(PYTHON_TOML_LOCKS.filter((file) => fs.existsSync(path.join(cwd, file))));
+  const besides = new Set(PYTHON_TOML_LOCKS.filter((file) => projectExists(path.join(cwd, file))));
   for (const file of PYTHON_TOML_LOCKS) {
     const lockPath = path.join(cwd, file);
     if (!besides.has(file)) continue;
@@ -229,7 +229,7 @@ export function resolvePython(cwd: string, scanRoot: string = cwd): VersionSourc
   }
 
   const pipfileLock = path.join(cwd, "Pipfile.lock");
-  if (fs.existsSync(pipfileLock)) {
+  if (projectExists(pipfileLock)) {
     try {
       const lockJson = JSON.parse(readTextFile(pipfileLock)) as unknown;
       const read = readPipfileLock(lockJson, pipfileLock);
@@ -243,7 +243,7 @@ export function resolvePython(cwd: string, scanRoot: string = cwd): VersionSourc
       // The Pipfile beside it, against the entries it holds (F1). Not readable is said, never damage.
       const pipfile = path.join(cwd, "Pipfile");
       let ahead: string[] = [];
-      if (fs.existsSync(pipfile) && read.names.size > 0) {
+      if (projectExists(pipfile) && read.names.size > 0) {
         try {
           // Every section the lock holds, custom categories included; a category the lock has no
           // section for was locked without it or added since: not compared, and said.
@@ -418,8 +418,8 @@ const MAX_LOCK_PARENTS = 6;
 function pythonLockAbove(dir: string): boolean {
   let parent = path.dirname(path.resolve(dir));
   for (let level = 0; level < MAX_LOCK_PARENTS; level++) {
-    if (PYTHON_TOML_LOCKS.some((lock) => fs.existsSync(path.join(parent, lock)))) return true;
-    if (fs.existsSync(path.join(parent, ".git")) || path.dirname(parent) === parent) return false;
+    if (PYTHON_TOML_LOCKS.some((lock) => projectExists(path.join(parent, lock)))) return true;
+    if (projectExists(path.join(parent, ".git")) || path.dirname(parent) === parent) return false;
     parent = path.dirname(parent);
   }
   return false;
@@ -1014,12 +1014,12 @@ export function confinedInclude(dir: string, located: Located, root: string): st
   if (refusedLinkOnPath(included, { below: rootDir })) return null;
   let real: string;
   try {
-    real = fs.realpathSync(included);
+    real = projectRealpathSync(included);
   } catch {
     return included; // missing: nothing to escape through; what a failed read means is the caller's to say
   }
   try {
-    return within(fs.realpathSync(rootDir), real) ? included : null;
+    return within(projectRealpathSync(rootDir), real) ? included : null;
   } catch {
     return null;
   }
@@ -1065,7 +1065,7 @@ function optionLines(content: string): string[] {
  */
 function fileIdentity(file: string): string {
   try {
-    const s = fs.statSync(file, { bigint: true });
+    const s = projectStatSync(file, { bigint: true });
     if (s.ino !== 0n) return `${s.dev}:${s.ino}`;
   } catch {
     // Not there: its path.
@@ -1909,7 +1909,7 @@ const GO_SUM_LINE = /^\S+\s+v\d+\.\d+\.\d+\S*\s+h\d+:[A-Za-z0-9+/=]+$/;
 
 export function resolveGo(cwd: string): VersionSource {
   const goModPath = path.join(cwd, "go.mod");
-  if (!fs.existsSync(goModPath)) return emptySource();
+  if (!projectExists(goModPath)) return emptySource();
 
   let mod: ReturnType<typeof parseGoMod>;
   try {
@@ -1934,7 +1934,7 @@ export function resolveGo(cwd: string): VersionSource {
   // go.sum (selectedFromGoSum: the version MVS picked, when its source is built).
   if (!mod.goVersionAtLeast117) {
     const goSumPath = path.join(cwd, "go.sum");
-    if (fs.existsSync(goSumPath)) {
+    if (projectExists(goSumPath)) {
       try {
         const sum = readTextFile(goSumPath);
         for (const [module, version] of selectedFromGoSum(sum)) {
@@ -1996,7 +1996,7 @@ export function goWorkCandidates(moduleDir: string): string[] {
   let dir = path.resolve(moduleDir);
   for (let level = 0; level <= MAX_WORK_PARENTS; level++) {
     out.push(path.join(dir, "go.work"));
-    if (fs.existsSync(path.join(dir, ".git")) || path.dirname(dir) === dir) break;
+    if (projectExists(path.join(dir, ".git")) || path.dirname(dir) === dir) break;
     dir = path.dirname(dir);
   }
   return out;
@@ -2022,7 +2022,7 @@ export interface GoWork {
  * (`unreadable` is then told which file and why: its directives are unknown, not absent).
  */
 export function goWorkFor(moduleDir: string, unreadable?: (file: string, error: unknown) => void): GoWork | null {
-  const file = goWorkCandidates(moduleDir).find((candidate) => fs.existsSync(candidate));
+  const file = goWorkCandidates(moduleDir).find((candidate) => projectExists(candidate));
   if (!file) return null;
   let content: string;
   try {

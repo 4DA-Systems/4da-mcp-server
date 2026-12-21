@@ -18,10 +18,10 @@
  *      so a count of zero files is never mistaken for "not used".
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 import { normalizePypiName } from "../live/upgrade-pypi.js";
 import { goBasePath, goPathMajor } from "../live/upgrade-go.js";
+import { projectExists, projectReadFileSync, projectReaddirSync } from "../project-fs.js";
 
 // ---------------------------------------------------------------- Python
 
@@ -102,17 +102,17 @@ function sitePackagesDirs(root: string): string[] {
   for (const v of VENV_DIRS) {
     const venv = path.join(root, v);
     const win = path.join(venv, "Lib", "site-packages");
-    if (fs.existsSync(win)) out.push(win);
+    if (projectExists(win)) out.push(win);
     const lib = path.join(venv, "lib");
     let entries: string[] = [];
     try {
-      entries = fs.readdirSync(lib);
+      entries = projectReaddirSync(lib);
     } catch {
       continue;
     }
     for (const py of entries) {
       const sp = path.join(lib, py, "site-packages");
-      if (/^python\d/.test(py) && fs.existsSync(sp)) out.push(sp);
+      if (/^python\d/.test(py) && projectExists(sp)) out.push(sp);
     }
   }
   return out;
@@ -141,7 +141,7 @@ function readInstalledNames(root: string, dist: string): PythonImportNames | nul
   for (const sp of sitePackagesDirs(root)) {
     let entries: string[];
     try {
-      entries = fs.readdirSync(sp);
+      entries = projectReaddirSync(sp);
     } catch {
       continue;
     }
@@ -155,7 +155,7 @@ function readInstalledNames(root: string, dist: string): PythonImportNames | nul
         ["RECORD", namesFromRecord],
       ] as const) {
         try {
-          const names = read(fs.readFileSync(path.join(meta, file), "utf8"));
+          const names = read(projectReadFileSync(path.join(meta, file), "utf8"));
           if (names.length > 0) return { names: [...new Set(names)].sort(), source: "installed-metadata", evidence: `${rel}/${file}` };
         } catch {
           // no such file: try the next

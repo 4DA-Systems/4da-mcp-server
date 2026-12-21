@@ -28,7 +28,6 @@
  * A private name is never sent and is reported as "not checked (private)", never as clean.
  */
 
-import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
@@ -113,6 +112,7 @@ import {
 } from "./registry-env.js";
 import { iniEntries, type LineSet, physicalLines, rawRegistryUrls, registryLikeKey, registryNetHits, tomlPaths, tomlStringValue, yamlUnescape, yarn1RcEntries, type IniEntry, type NetCandidate, type TomlPath, type Yarn1Entry } from "./registry-spellings.js";
 import { requirementIndexOptions } from "./lockfile-parsers-pygo.js";
+import { projectExists, projectRealpathSync } from "../project-fs.js";
 
 export { isPublicCratesSource, isPublicExtraPypiIndex, isPublicNpmRegistry, isPublicPypiIndex, sourceLabel } from "./private-hosts.js";
 
@@ -1389,7 +1389,7 @@ function tempFolderKeys(): Set<string> {
   const tmp = os.tmpdir();
   let real = tmp;
   try {
-    real = fs.realpathSync(tmp);
+    real = projectRealpathSync(tmp);
   } catch {
     // Not there: its name as written.
   }
@@ -3413,7 +3413,7 @@ export function manifestPrivateSources(dir: string, ecosystem: string): PrivateI
     if (rootText && !workspaceTable.test(rootText)) {
       for (const ancestor of workspaceSearchDirs(path.resolve(dir))) {
         const file = path.join(ancestor, "Cargo.toml");
-        const got = fs.existsSync(file) ? readRuleFile(file) : null;
+        const got = projectExists(file) ? readRuleFile(file) : null;
         if (got?.state !== "read" || !workspaceTable.test(got.text)) continue;
         let listed: string[] = [];
         try {

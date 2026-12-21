@@ -12,7 +12,6 @@
  * declared with FOURDA_PUBLIC_MIRRORS (hosts), and its packages are checked again.
  */
 
-import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
@@ -37,6 +36,7 @@ import {
   tomlLines,
   tomlStrings,
 } from "./private-hosts.js";
+import { projectReaddirSync } from "../project-fs.js";
 
 /** A registry, index or proxy that is not public, and the file or variable that names it. */
 export interface PrivateSetting {
@@ -917,8 +917,7 @@ export function expandMemberGlob(root: string, pattern: string): string[] {
 
 function listDirs(dir: string): string[] {
   try {
-    return fs
-      .readdirSync(dir, { withFileTypes: true })
+    return projectReaddirSync(dir, { withFileTypes: true })
       .filter((e) => e.isDirectory() && !e.name.startsWith(".") && e.name !== "target" && e.name !== "node_modules")
       .map((e) => e.name);
   } catch {

@@ -11,11 +11,11 @@
  * (rb-js-rails-6.0, php-js-symfony-demo).
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 import { emptySource, found, InstanceSet, partialRead, unreadableReason, type LockfileProblem, type VersionSource } from "./lockfile-types.js";
 import { sourceLabel, type PrivateIndexEntry } from "./private-packages.js";
 import { readTextFile } from "./text-file.js";
+import { projectExists } from "../project-fs.js";
 
 /** The public RubyGems hosts a `GEM` section's `remote:` may name. */
 const PUBLIC_GEM_HOSTS = new Set(["rubygems.org", "index.rubygems.org", "gems.rubygems.org", "api.rubygems.org"]);
@@ -524,8 +524,8 @@ export function gemfileLockDamage(content: string): string | null {
 export function gemLockfile(cwd: string): string | null {
   const gemfileLock = path.join(cwd, "Gemfile.lock");
   const gemsLocked = path.join(cwd, "gems.locked");
-  if (fs.existsSync(gemsLocked) && (fs.existsSync(path.join(cwd, "gems.rb")) || !fs.existsSync(gemfileLock))) return gemsLocked;
-  return fs.existsSync(gemfileLock) ? gemfileLock : null;
+  if (projectExists(gemsLocked) && (projectExists(path.join(cwd, "gems.rb")) || !projectExists(gemfileLock))) return gemsLocked;
+  return projectExists(gemfileLock) ? gemfileLock : null;
 }
 
 export function resolveRuby(cwd: string): VersionSource {
@@ -543,8 +543,8 @@ export function resolveRuby(cwd: string): VersionSource {
   // gems.rb's pair was read: a Gemfile.lock left beside it is not what Bundler installs, and is said.
   const passedOver = path.join(cwd, "Gemfile.lock");
   /** A Gemfile.lock that is a copy of the gems.locked read: read too, so it is never named unread. */
-  const copy = lockPath !== passedOver && fs.existsSync(passedOver) && sameText(passedOver, content);
-  if (lockPath !== passedOver && fs.existsSync(passedOver) && !copy) {
+  const copy = lockPath !== passedOver && projectExists(passedOver) && sameText(passedOver, content);
+  if (lockPath !== passedOver && projectExists(passedOver) && !copy) {
     problems.push({ file: passedOver, conflict: true, error: "gems.locked was read instead: with a gems.rb present Bundler uses gems.rb and gems.locked, so this file is not what gets installed" });
   }
   // The Gemfile beside it, against what the file records (F1): DEPENDENCIES and every spec.
@@ -613,7 +613,7 @@ function sameText(file: string, text: string): boolean {
 
 /** A manifest beside a lockfile: read, absent, or there and not readable (said, never taken for absent). */
 function readManifest(file: string): { state: "read"; text: string } | { state: "absent" } | { state: "unreadable"; reason: string } {
-  if (!fs.existsSync(file)) return { state: "absent" };
+  if (!projectExists(file)) return { state: "absent" };
   try {
     return { state: "read", text: readTextFile(file) };
   } catch (error) {
@@ -623,7 +623,7 @@ function readManifest(file: string): { state: "read"; text: string } | { state: 
 
 export function resolvePhp(cwd: string): VersionSource {
   const lockPath = path.join(cwd, "composer.lock");
-  if (!fs.existsSync(lockPath)) return emptySource();
+  if (!projectExists(lockPath)) return emptySource();
   // Unreadable or not JSON throws here: resolveVersionSource names the file with the reason.
   const lock = JSON.parse(readTextFile(lockPath)) as unknown;
   // Composer writes both lists, empty or not: JSON with neither is some other file.
