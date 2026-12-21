@@ -46,6 +46,7 @@ import * as path from "node:path";
 import { withinCallBudget } from "../call-budget.js";
 import { serverDataDir } from "../db.js";
 import { shutdownSignal } from "../shutdown.js";
+import { cargoPathProblem } from "./cargo-paths.js";
 import { fileSignature } from "./file-signature.js";
 
 /** Rust target triple for the current host, or null for a platform we do not map. */
@@ -287,6 +288,14 @@ function ask(key: string, signature: string, boundMs?: number): void {
   if (boundMs === undefined && Date.now() - gaveUpAt < GIVE_UP_PAUSE_MS) return;
   const waitMs = boundMs ?? withinCallBudget(cargoTreeWaitMs(), CALL_RESERVE_MS);
   if (waitMs <= 0) return;
+  // Audit 2026-12-22, S3: cargo opens every manifest the workspace names on its own (a path dependency on
+  // `//host/share/x` made it connect to that host over SMB). Every path it would open is judged first
+  // (cargo-paths.ts); when one is refused cargo is not started, and the scan says why it is not platform-filtered.
+  const refused = cargoPathProblem(key);
+  if (refused !== null) {
+    cache.set(key, { signature, crates: null, why: `\`cargo tree\` was not run: ${refused}` });
+    return;
+  }
   const done: Promise<void> = runCargoTree(key, waitMs).then(({ out: raw, timedOut, why }) => {
     if (timedOut) gaveUpAt = Date.now();
     // A run for files that have changed since (a newer run started) leaves the memo to that one.
