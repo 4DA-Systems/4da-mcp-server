@@ -349,7 +349,11 @@ npx @4da/mcp-server@6.7.3 --http --port 4840
 ```
 
 The HTTP transport binds to `127.0.0.1` by default and applies a `Host`-header
-DNS rebinding guard to every request. Exposing it beyond this machine requires
+DNS rebinding guard to every request. On that loopback bind it asks for no token
+unless `MCP_AUTH_REQUIRED` is set: any program running on this machine, under any
+user account, can then call every tool (a web page cannot: the `Host` and `Origin`
+checks refuse it). On a machine you share, set `MCP_AUTH_SECRET` and
+`MCP_AUTH_REQUIRED=1`, or use stdio. Exposing it beyond this machine requires
 a shared secret:
 
 ```bash

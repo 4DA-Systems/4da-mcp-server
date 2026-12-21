@@ -47,7 +47,11 @@ five business days.
   it names a private package. An embedding provider you configure receives the
   stored decision and memory text and the search text, never file paths.
   `FOURDA_OFFLINE=true` turns all of it off.
-- **`--http`** binds to `127.0.0.1` with a DNS-rebinding `Host` check. A
+- **`--http`** binds to `127.0.0.1` with a DNS-rebinding `Host` check. On that
+  loopback bind no token is asked for unless `MCP_AUTH_REQUIRED` is set, so any
+  program on this machine, under any user account, can call every tool (a web
+  page cannot: the `Host` and `Origin` checks refuse it); on a shared machine set
+  `MCP_AUTH_SECRET` and `MCP_AUTH_REQUIRED=1`, or use stdio, the default. A
   non-loopback bind is refused unless `MCP_AUTH_SECRET` is set, and every
   request then needs an HMAC-signed bearer token.
 - **Releases** are published from this repository's `release.yml` through npm
