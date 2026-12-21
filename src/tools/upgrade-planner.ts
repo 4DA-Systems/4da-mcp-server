@@ -48,7 +48,7 @@ import { MAX_REQUIRED_TARGETS, REQUIRES_AFFECTED_REASON, REQUIRES_CAP_REASON, RE
 import { unconfirmedTargetNote, withholdUnconfirmedTargets } from "./unconfirmed-targets.js";
 import { dedupeParentCommands } from "./upgrade-planner-dedupe.js";
 import { SHARED_COPY_REASON, withdrawUnrunMoves } from "./upgrade-planner-shared-copy.js";
-import { withIntroducedAdvisories, withIntroducedDependents } from "./upgrade-plan-introduced.js";
+import { nearestLockfile, readKeyOf, withIntroducedAdvisories, withIntroducedDependents } from "./upgrade-plan-introduced.js";
 import { checkMajorSteps, gateMajorSteps } from "./upgrade-plan-major-gate.js";
 import { aimAtNestedMemberLockfiles } from "./upgrade-plan-nested-lockfiles.js";
 import { hasOldYarn, oldYarnLead, unknownYarnNote, withheldOnOldYarn } from "./upgrade-plan-yarn-version.js";
@@ -1126,14 +1126,16 @@ async function executeStandalonePlanner(
   // A major step of run_order is read to the end and found clean, or held (upgrade-plan-introduced.ts); no step of the
   // final run_order that crosses a major is one this call did not read clean, whatever brought it there (P2, R2:
   // upgrade-plan-major-gate.ts).
-  const read = (steps: Parameters<typeof withIntroducedAdvisories>[1]) => withIntroducedAdvisories(limited, steps, liveIntel, introducedDeadline());
+  const read = (steps: Parameters<typeof withIntroducedAdvisories>[1], order?: Parameters<typeof withIntroducedAdvisories>[4]) => withIntroducedAdvisories(limited, steps, liveIntel, introducedDeadline(), order);
+  // A refresh after the step that sets what it refreshes is read in that order, and keyed with it (P5).
+  const keyOf = (s: Parameters<typeof readKeyOf>[0], runOrder: Parameters<typeof readKeyOf>[1]) => readKeyOf(s, runOrder, (dir) => nearestLockfile(liveIntel, root, dir));
   // The gate's own words: held for the call's time when no time is left to read. A round of it starts only when the
   // call has time for it after what the call still does once the gate is done (P4, D3: GATE_AFTER_MS).
   const timeLeft = () => withinCallBudget(INTRODUCED_BUDGET_MS, INTRODUCED_RESERVE_MS) > 0;
   const msLeft = () => remainingCallBudgetMs() - GATE_AFTER_MS;
-  const checked = await checkMajorSteps(limited, sequence, { read, rebuild: sequenceOnce, timeLeft, msLeft, buildMs, changedBefore: withdrawn || introduced });
+  const checked = await checkMajorSteps(limited, sequence, { read, keyOf, rebuild: sequenceOnce, timeLeft, msLeft, buildMs, changedBefore: withdrawn || introduced });
   sequence = checked.sequence;
-  const gate = async (next: Awaited<ReturnType<typeof sequenceOnce>>) => gateMajorSteps(limited, next, checked.readClean, { read, rebuild: sequenceOnce, timeLeft, msLeft, buildMs });
+  const gate = async (next: Awaited<ReturnType<typeof sequenceOnce>>) => gateMajorSteps(limited, next, checked.readClean, { read, keyOf, rebuild: sequenceOnce, timeLeft, msLeft, buildMs });
   const early = decided;
   decided = decidePartial(planKey, limited, watch);
   const rowsNotChecked = decided.notChecked;
