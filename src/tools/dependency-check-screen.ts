@@ -201,9 +201,9 @@ function badNameResult(r: Requested, problem: string): ItemResult {
  * private package" beside an unparseable package-lock.json and sent the agent to a private registry).
  */
 /** Round 22 (S3): why a withheld name is private (LiveIntelligence.privateRecordScope), or null when it cannot be asked. */
-function privateKind(liveIntel: LiveIntelligence | null, r: Requested): { rule: string; host: string | null; maybe?: true } | null {
+function privateKind(liveIntel: LiveIntelligence | null, r: Requested): { rule: string; dir?: string | null; host: string | null; maybe?: true } | null {
   try {
-    const scope = (liveIntel as { privateRecordScope?: (e: string, n: string) => { rule: string; host: string | null; maybe?: true } } | null)?.privateRecordScope;
+    const scope = (liveIntel as { privateRecordScope?: (e: string, n: string) => { rule: string; dir?: string | null; host: string | null; maybe?: true } } | null)?.privateRecordScope;
     return scope ? scope.call(liveIntel, r.ecosystem, r.package) : null;
   } catch {
     return null;
@@ -213,7 +213,7 @@ function privateKind(liveIntel: LiveIntelligence | null, r: Requested): { rule: 
 /** How an item withheld because the index it would come from is not known starts (privateResult); dependency_check's summary counts these apart. */
 export const INDEX_NOT_KNOWN_START = "NOT CHECKED (private): not checked: the index this project installs";
 
-function privateResult(r: Requested, why: string, unreadFile: string | null, kind: { rule: string; host: string | null; maybe?: true } | null = null, indexNotRead = false): ItemResult {
+function privateResult(r: Requested, why: string, unreadFile: string | null, kind: { rule: string; dir?: string | null; host: string | null; maybe?: true } | null = null, indexNotRead = false): ItemResult {
   if (unreadFile) {
     const kind = unreadFileKind(unreadFile);
     return {
