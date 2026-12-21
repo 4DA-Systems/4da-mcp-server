@@ -68,16 +68,26 @@ const leaks = (re: RegExp) => sent.filter((s) => re.test(s));
  * module in the process: node's own `fs` is patched and its ES exports re-synchronised, then restored.
  */
 function withReadErrors<T>(run: () => T): T {
-  const real = fsModule.readFileSync;
+  // The readers open a file and read it through its descriptor (live/text-file.ts readRegularFile, audit 2026-12-22):
+  // the open is where a failing disk is met here, and readFileSync for any reader that still reads by path.
+  const realRead = fsModule.readFileSync;
+  const realOpen = fsModule.openSync;
+  const failing = (file: unknown) => typeof file === "string" && path.basename(file).startsWith("io-error");
+  const eio = () => Object.assign(new Error("EIO: i/o error, read"), { code: "EIO" });
   fsModule.readFileSync = ((file: unknown, ...rest: unknown[]) => {
-    if (typeof file === "string" && path.basename(file).startsWith("io-error")) throw Object.assign(new Error("EIO: i/o error, read"), { code: "EIO" });
-    return (real as (...a: unknown[]) => unknown)(file, ...rest);
+    if (failing(file)) throw eio();
+    return (realRead as (...a: unknown[]) => unknown)(file, ...rest);
   }) as typeof fsModule.readFileSync;
+  fsModule.openSync = ((file: unknown, ...rest: unknown[]) => {
+    if (failing(file)) throw eio();
+    return (realOpen as (...a: unknown[]) => unknown)(file, ...rest);
+  }) as typeof fsModule.openSync;
   syncBuiltinESMExports();
   try {
     return run();
   } finally {
-    fsModule.readFileSync = real;
+    fsModule.readFileSync = realRead;
+    fsModule.openSync = realOpen;
     syncBuiltinESMExports();
   }
 }
@@ -491,7 +501,8 @@ describe("no private-recognition module reads a file except through readRuleFile
     const reader = fs.readFileSync(path.join(src, "live", "text-file.ts"), "utf8");
     // Review 8: a registry configuration file is read under a smaller cap (config-limits.ts), given as `limit`.
     expect(reader).toMatch(/export function readRuleFile\(file: string, limit\?: \{ bytes: number; words: string \}\): RuleFileRead/);
-    expect(reader).toMatch(/decodeText\(fs\.readFileSync\(file\)\)/);
+    // Audit 2026-12-22 (review B, B5): through the descriptor, after its fstat says regular file (readRegularFile).
+    expect(reader).toMatch(/decodeText\(readRegularFile\(file, /);
   });
 
   it("the check itself catches a direct read", () => {

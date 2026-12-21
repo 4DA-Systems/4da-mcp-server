@@ -13,7 +13,8 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { refusedLinkOnPath, refusedLinkWords } from "../path-links.js";
+import { pathTextReach, refusedLinkOnPath, refusedLinkWords } from "../path-links.js";
+import { notOpenedWords } from "../path-reach.js";
 import { maxLockfileBytes, tooLargeText } from "./bounded-read.js";
 
 /** Bytes sampled to recognise UTF-16 that carries no byte-order mark. */
@@ -104,7 +105,10 @@ export function isMergeConflictError(error: unknown): error is MergeConflictErro
  * whose message names the file and why it is not read.
  */
 export function projectFileStat(file: string): fs.Stats {
-  // Every folder on the way first (lately seen folders are not looked at again): a folder link to a network path is
+  // The path's own text first: a path that is itself a share would be opened by the lstat below.
+  const reach = pathTextReach(file);
+  if (reach) throw new Error(`${file} ${notOpenedWords(reach)}`);
+  // Every folder on the way (lately seen folders are not looked at again): a folder link to a network path is
   // followed by an lstat of anything below it.
   const folder = refusedLinkOnPath(path.dirname(file), { systemFiles: true });
   if (folder) throw new Error(`${file} is not read: ${refusedLinkWords(folder)}`);
@@ -120,6 +124,64 @@ export function projectFileStat(file: string): fs.Stats {
   return stat;
 }
 
+/** How a project file is opened: read only, and where the platform has them, without blocking (a FIFO) and without taking a terminal. */
+const OPEN_READ = fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0) | (fs.constants.O_NOCTTY ?? 0);
+
+/** Thrown for a path that is there and is no regular file, judged on what was opened. */
+export class NotRegularFileError extends Error {
+  readonly code = "ENOTREGULAR";
+  constructor(readonly file: string) {
+    super(`${file} is not a regular file (a pipe, a socket or a device), so it is not read`);
+    this.name = "NotRegularFileError";
+  }
+}
+
+/** Thrown when more bytes are there than the reader's cap (the file grew past it after its size was read). Its message is the cap's words, as before. */
+export class FileTooLargeError extends Error {
+  constructor(
+    readonly file: string,
+    readonly size: number,
+  ) {
+    super(`${file} ${tooLargeText(size)}`);
+  }
+}
+
+/**
+ * A project file's bytes, read through its descriptor after the descriptor's own fstat says it is a regular file
+ * (the guard hook's readRegularFile does the same). A path's stat can say "regular file, 0 bytes" for what is not one:
+ * `\\localhost\pipe\x` (a named pipe of this machine) did, its descriptor's fstat did not, and a read of it blocked the
+ * whole server for good (audit 2026-12-22, review B, B5). Throws as an open does (ENOENT, EACCES, ...), EISDIR for a
+ * folder (as readFileSync did), NotRegularFileError for anything else that is not a regular file, and the size cap's
+ * words when more than `max` bytes are there. The caller judges links first (projectFileStat, project-fs.ts).
+ */
+export function readRegularFile(file: string, max = Number.POSITIVE_INFINITY, head?: number): Buffer {
+  const fd = fs.openSync(file, OPEN_READ);
+  try {
+    const st = fs.fstatSync(fd);
+    if (st.isDirectory()) throw Object.assign(new Error(`EISDIR: illegal operation on a directory, read '${file}'`), { code: "EISDIR", errno: -21, syscall: "read", path: file });
+    if (!st.isFile()) throw new NotRegularFileError(file);
+    const parts: Buffer[] = [];
+    let total = 0;
+    // `head`: only the first bytes are wanted (a lockfile's header), however many are there.
+    const limit = head ?? max + 1;
+    let chunk = Math.max(Math.min(st.size + 1, limit), 1);
+    for (;;) {
+      const want = Math.min(chunk, limit - total);
+      if (want <= 0) break;
+      const buffer = Buffer.allocUnsafe(want);
+      const n = fs.readSync(fd, buffer, 0, want, null);
+      if (n === 0) break;
+      parts.push(n === want ? buffer : buffer.subarray(0, n));
+      total += n;
+      chunk = 64 * 1024;
+    }
+    if (total > max) throw new FileTooLargeError(file, total);
+    return Buffer.concat(parts, total);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 /**
  * `fs.readFileSync(file, "utf-8")` for a lockfile or manifest: throws as it
  * does when the file cannot be read, throws for a file over the size cap
@@ -131,7 +193,7 @@ export function projectFileStat(file: string): fs.Stats {
 export function readTextFile(file: string): string {
   const size = projectFileStat(file).size;
   if (size > maxLockfileBytes()) throw new Error(`${file} ${tooLargeText(size)}`);
-  const text = decodeText(fs.readFileSync(file));
+  const text = decodeText(readRegularFile(file, maxLockfileBytes()));
   if (hasMergeConflict(text)) throw new MergeConflictError(file);
   return text;
 }
@@ -164,6 +226,8 @@ export function readRuleFile(file: string, limit?: { bytes: number; words: strin
   try {
     // A link is followed only when its target, as its text says, is on this machine (audit 2026-12-22): one to a network
     // path or a device is a file that is there and is not read, so the names it could make private are private.
+    const reach = pathTextReach(file);
+    if (reach) return { state: "unreadable", reason: notOpenedWords(reach)! };
     const folder = refusedLinkOnPath(path.dirname(file), { systemFiles: true });
     if (folder) return { state: "unreadable", reason: `is not read: ${refusedLinkWords(folder)}` };
     const own = fs.lstatSync(file);
@@ -181,10 +245,15 @@ export function readRuleFile(file: string, limit?: { bytes: number; words: strin
   if (size > maxLockfileBytes()) return { state: "unreadable", reason: tooLargeText(size) };
   let text: string;
   try {
-    text = decodeText(fs.readFileSync(file));
+    text = decodeText(readRegularFile(file, Math.min(limit?.bytes ?? Number.POSITIVE_INFINITY, maxLockfileBytes())));
   } catch (error) {
     // Gone between the stat and the read: absent now, and its signature says so at the next call.
-    return errorCode(error) === "ENOENT" ? { state: "absent" } : { state: "unreadable", reason: `could not be read (${errorCode(error)})` };
+    if (errorCode(error) === "ENOENT") return { state: "absent" };
+    // A path stat said "regular file"; what was opened is not one (a named pipe of this machine): there, not read.
+    if (error instanceof NotRegularFileError) return { state: "unreadable", reason: "is not a regular file (a pipe, a socket or a device), so it is not read" };
+    // Grown past the cap between the stat and the read.
+    if (error instanceof FileTooLargeError) return { state: "unreadable", reason: limit && error.size > limit.bytes ? limit.words : tooLargeText(error.size) };
+    return { state: "unreadable", reason: `could not be read (${errorCode(error)})` };
   }
   if (text.includes("\0")) return { state: "unreadable", reason: "is not text this server can decode (it holds NUL characters)" };
   return { state: "read", text };

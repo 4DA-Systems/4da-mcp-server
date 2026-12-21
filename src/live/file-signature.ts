@@ -12,7 +12,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { refusedLinkOnPath } from "../path-links.js";
+import { pathTextReach, refusedLinkOnPath } from "../path-links.js";
 
 export type FileSignature = string;
 
@@ -30,6 +30,8 @@ export function fileSignature(filePath: string, withChange = false): FileSignatu
   try {
     // A link is followed only when its target, as its text says, is on this machine (audit 2026-12-22, path-links.ts):
     // a link to a network path is signed by its target text, so a change of target is still seen, and nothing is opened.
+    // The path's own text first: one that is itself a share would be opened by the lstat below.
+    if (pathTextReach(filePath)) return `link:${filePath}`;
     const folder = refusedLinkOnPath(path.dirname(filePath));
     if (folder) return `link:${folder.target}`;
     const own = fs.lstatSync(filePath);
