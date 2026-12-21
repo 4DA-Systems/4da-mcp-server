@@ -160,9 +160,10 @@ describe("Before the fix (R17-S, F2): sub-projects away while a FAILED layer's r
       await call(live);
       const duringAway = { failed: live.initFailure(), ...asked() };
       // The retry found the project (the root): FAILED no more. Read before the fault, the away sub-projects' names stay
-      // withheld meanwhile: remembered, and svc's private index held (awayGroups); never read, they could not be known.
+      // withheld meanwhile: remembered, and svc's private index held (awayGroups). Never read (FAILED from the start),
+      // their ecosystems are withheld until they are back: what they install from where is not known.
       expect(duringAway.failed).toBeNull();
-      if (!startFailed) for (const k of ["weblock", "svcpin", "svcnew"]) expect(duringAway[k as keyof typeof duringAway], k).not.toBeNull();
+      for (const k of ["weblock", "svcpin", "svcnew"]) expect(duringAway[k as keyof typeof duringAway], k).not.toBeNull();
       back();
       const after: Array<Record<string, string | null>> = [];
       for (let i = 0; i < 3; i++) {

@@ -276,8 +276,8 @@ export class LiveIntelligence {
    * requirements `--index-url`, a lockfile all from one private host). A group whose folder is away at a later reading
    * is kept (awayGroups), so a new name of its ecosystem stays withheld until the folder is back (review 17, F2).
    */
-  private knownGroups = new Map<string, { ecosystem: string; wide: string | null }>();
-  private awayGroups = new Map<string, { ecosystem: string; wide: string | null }>();
+  private knownGroups = new Map<string, { ecosystem: string; wide: string | null; unread?: true }>();
+  private awayGroups = new Map<string, { ecosystem: string; wide: string | null; unread?: true }>();
   /**
    * Bumped by every resolution that starts: an init run in steps (initFromProjectTreeYielding)
    * stops at its next pause once another one has started, so it never writes over a newer set.
@@ -515,6 +515,9 @@ export class LiveIntelligence {
     // restart; never public.
     if (full) this.privateRules = this.privateRules.reread(process.env, { closeFor: `the project's folders, more than this server watches (${WATCH_BOUND.folders.toLocaleString("en-US")}; restart the server in a folder with fewer)` });
     this.lastShape = walkShape(listed);
+    // A group a walk listed that no reading has read yet (the reading failed): if its folder goes away before one does,
+    // what it installs from where is not known, so its ecosystem is withheld until it is back (awayWide), never public.
+    for (const g of listed.groups) if (!this.knownGroups.has(path.resolve(g.dir))) this.knownGroups.set(path.resolve(g.dir), { ecosystem: mapEcosystem(g.language), wide: null, unread: true });
   }
 
   /**
@@ -773,7 +776,7 @@ export class LiveIntelligence {
     // Before the set is built: which packages are the project's own is judged against its root.
     this.projectRoot = projectRoot;
     yield* this.rebuildDependencySetSteps();
-    this.knownGroups = new Map([...[...this.knownGroups].filter(([dir]) => this.awayGroups.has(dir)), ...results.map((r) => [path.resolve(r.group.dir), { ecosystem: mapEcosystem(r.group.language), wide: this.groupFilesWide(r)?.why ?? null }] as const)]);
+    this.knownGroups = new Map([...[...this.knownGroups].filter(([dir]) => this.awayGroups.has(dir)), ...results.map((r): [string, { ecosystem: string; wide: string | null; unread?: true }] => [path.resolve(r.group.dir), { ecosystem: mapEcosystem(r.group.language), wide: this.groupFilesWide(r)?.why ?? null }])]);
     this.initialized = true;
     // Read: out of FAILED (only an init that finishes gets here).
     this.failure = null;
@@ -1466,7 +1469,9 @@ export class LiveIntelligence {
   /** The registry-wide reason a group whose folder is away gave for `ecosystem`, kept until it is back (awayGroups). */
   private awayWide(ecosystem: string): string | null {
     for (const [dir, g] of this.awayGroups) {
-      if (g.ecosystem === ecosystem && g.wide) return `${g.wide} (read from ${dir}, which is no longer there: kept until it is back or the server is restarted)`;
+      if (g.ecosystem !== ecosystem) continue;
+      if (g.unread) return `the project in ${dir} was found but not read before its folder went away: what it installs from where is not known, so no ${ecosystem} package is treated as public until it is back or the server is restarted`;
+      if (g.wide) return `${g.wide} (read from ${dir}, which is no longer there: kept until it is back or the server is restarted)`;
     }
     return null;
   }
