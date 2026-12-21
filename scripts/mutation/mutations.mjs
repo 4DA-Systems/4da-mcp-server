@@ -6339,4 +6339,9 @@ export const mutations = [
     replace: "",
     intent: "package.json's requirement is not read: a reinstall that resolves it again is never said",
     tests: ["src/__tests__/a1222-reinstall-step.test.ts"] },
+  { id: "NW04", area: "audit-1222", file: "src/tools/dependency-check-screen.ts",
+    find: "    const outside = kind.dir === \"environment\";",
+    replace: "    const outside = kind.dir === \"never\";",
+    intent: "a registry setting in the user's own configuration is called the project's default registry (review A)",
+    tests: ["src/__tests__/a1222-net-hit-words.test.ts"] },
 ];

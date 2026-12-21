@@ -67,4 +67,13 @@ describe("dependency_check's words for each", () => {
     expect(r.reason).toContain("this project's default registry is pypi.corp.example, which 4DA does not know as public");
     expect(r.reason).not.toContain("if nothing installs from that setting");
   });
+
+  it("a setting outside the project (dir \"environment\": the user's own configuration or the server's environment) is not called the project's", async () => {
+    const plain = await screen({ rule: "registry-wide", dir: "environment", host: "npm.zqcorp.example" }, "npm installs it from https://npm.zqcorp.example/ (~/.npmrc), not the public registry");
+    expect(plain.reason).toContain("a setting outside this project (the user's own configuration or this server's environment) makes npm.zqcorp.example its default registry");
+    expect(plain.reason).not.toContain("this project's default registry");
+    const net = await screen({ rule: "registry-wide", dir: "environment", host: "npm.zqcorp.example", maybe: true }, "npm may install it from https://npm.zqcorp.example/ (~/.npmrc: `REGISTRY`, a registry setting this server does not read the way every package manager does)");
+    expect(net.reason).toContain("a setting outside this project (the user's own configuration or this server's environment) that this server does not read the way the package managers do names npm.zqcorp.example");
+    expect(net.reason).not.toContain("a setting of this project");
+  });
 });

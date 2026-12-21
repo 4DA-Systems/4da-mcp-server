@@ -272,11 +272,15 @@ function privateResult(r: Requested, why: string, unreadFile: string | null, kin
     // A setting only the net caught (a key this server does not read the way the tools do) is no default registry: it is
     // said as a setting that names the host (audit 2026-12-22, F3: a nightly index in `[tool.cibuildwheel] environment`
     // was "this project's default registry", which none of the tools that install the project reads).
+    // A setting outside the project (the user's own configuration, this server's environment) is not called the project's (review A, 2026-12-22).
+    const outside = kind.dir === "environment";
     const where = !kind.host
       ? `this project installs from a registry 4DA does not know as public (${why})`
       : kind.maybe
-        ? `a setting of this project that this server does not read the way the package managers do names ${kind.host}, which 4DA does not know as public, and it is taken as a registry the project may install from (${why})`
-        : `this project's default registry is ${kind.host}, which 4DA does not know as public (${why})`;
+        ? `a setting ${outside ? "outside this project (the user's own configuration or this server's environment)" : "of this project"} that this server does not read the way the package managers do names ${kind.host}, which 4DA does not know as public, and it is taken as a registry the project may install from (${why})`
+        : outside
+          ? `a setting outside this project (the user's own configuration or this server's environment) makes ${kind.host} its default registry, which 4DA does not know as public (${why})`
+          : `this project's default registry is ${kind.host}, which 4DA does not know as public (${why})`;
     // The remedy follows the reason (private-packages.ts settingHint; review 9, F6). Declaring a mirror is advised
     // where the reason itself says the setting may name one, and for any registry with a host whose reason gives
     // no remedy of its own. A location with no host (a find-links folder, uv no-index) has none to declare, and a
