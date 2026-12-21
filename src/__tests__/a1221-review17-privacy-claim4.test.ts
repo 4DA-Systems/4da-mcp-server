@@ -390,6 +390,53 @@ describe("round 9: the watch set, what it does not cover, and what a walk keeps"
     fs.renameSync(path.join(scratch, "svc-away"), path.join(project, "svc"));
   });
 
+  it("a sub-project's own registry setting stays in force while its file is there, also once the folder is no project or is away: svc/uv.toml's index", async () => {
+    pySubProject();
+    write(project, { "svc/uv.toml": '[[index]]\nname = "corp"\nurl = "https://pypi.zqcorp.dev/simple"\ndefault = true\n' });
+    const live = server();
+    await call(live);
+    expect(live.registryPrivate("PyPI")).toContain("pypi.zqcorp.dev");
+    // svc no longer holds a project: its uv.toml is there, and is read.
+    fs.rmSync(path.join(project, "svc", "requirements.txt"));
+    touch(path.join(project, "svc"));
+    await call(live);
+    expect(live.registryPrivate("PyPI"), "no project in svc, its uv.toml there").toContain("pypi.zqcorp.dev");
+    // Away with its uv.toml: held.
+    fs.renameSync(path.join(project, "svc"), path.join(scratch, "svc-away"));
+    touch(project);
+    await call(live);
+    expect(live.registryPrivate("PyPI"), "svc away").toContain("pypi.zqcorp.dev");
+    expect(guardRefusalReason("PyPI", "zqpyname")).not.toBeNull();
+    // Back without the index: public.
+    fs.renameSync(path.join(scratch, "svc-away"), path.join(project, "svc"));
+    fs.writeFileSync(path.join(project, "svc", "uv.toml"), "native-tls = true\n");
+    touch(path.join(project, "svc", "uv.toml"));
+    touch(project);
+    await call(live);
+    expect(live.registryPrivate("PyPI")).toBeNull();
+  });
+
+  it("a name private only because the project's registry serves any name is not remembered for the process: public everywhere once that setting is gone", async () => {
+    pySubProject();
+    const userPip = process.platform === "win32" ? path.join(home, "AppData", "Roaming", "pip", "pip.ini") : path.join(home, ".config", "pip", "pip.conf");
+    write(path.dirname(userPip), { [path.basename(userPip)]: "[global]\nindex-url = https://pypi.zqcorp.dev/simple\n" });
+    const live = server();
+    await call(live);
+    expect(live.getPrivateDependencies().map((d) => d.name)).toContain("requests");
+    expect(guardRefusalReason("PyPI", "requests")).not.toBeNull();
+    fs.writeFileSync(userPip, "[global]\ntimeout = 60\n");
+    touch(userPip);
+    await call(live);
+    expect(guardRefusalReason("PyPI", "requests")).toBeNull();
+    // Nor for another project, nor under another ecosystem's spelling.
+    const otherDir = path.join(scratch, "other");
+    write(otherDir, { "package.json": JSON.stringify({ name: "o", version: "1.0.0" }) });
+    const other = new LiveIntelligence(null);
+    expect(other.readProject(otherDir, walkOf(otherDir))).toBe(true);
+    expect(withPrivateContext(other, () => guardRefusalReason("npm", "requests"))).toBeNull();
+    other.dispose();
+  });
+
   it("a name another project's guard refused only through the server's rule is not remembered for the process: public once the server's rule is gone", async () => {
     npmWorkspace();
     write(project, { ".npmrc": NPMRC("zqr") });

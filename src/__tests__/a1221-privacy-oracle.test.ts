@@ -448,6 +448,19 @@ async function runSequence(seed: number, stats: Stats): Promise<string | null> {
   // the last reading said (a rule removed from another file is kept too, as documented), so I7 waits.
   const RULE_INPUTS: readonly Kind[] = KINDS.filter((k) => k !== "lock" && k !== "newSubLock" && k !== "twin");
   const seenPresent = new Set<Kind>();
+  // Sub-projects a walk listed while the layer could not read them (FAILED), not read by a successful call since: if one
+  // is gone when the layer reads the project again, its ecosystem is withheld until it is back or a restart (documented).
+  const SUBS: Array<[string, string, string]> = [
+    [path.join(root, "svc"), "requirements.txt", "PyPI"],
+    [path.join(root, "web"), "package-lock.json", "npm"],
+  ];
+  const subThere = ([d, lock]: [string, string, string]) => fs.existsSync(path.join(d, lock));
+  const readOk = new Set<string>();
+  const unreadKnown = new Set<string>();
+  const noteListedUnread = () => {
+    for (const sub of SUBS) if (subThere(sub) && !readOk.has(sub[0])) unreadKnown.add(sub[0]);
+  };
+  const unreadAway = (eco: string) => SUBS.some(([d, , e]) => e === eco && unreadKnown.has(d) && !fs.existsSync(d));
   const internals = live as unknown as { groupResults: unknown[]; privateRules: { held: Array<{ rules: { held: unknown[] } }> } };
   /** Whether a name must be withheld for the server's own requests now (I1/I2'). */
   const required = (eco: string, name: string) =>
@@ -467,6 +480,13 @@ async function runSequence(seed: number, stats: Stats): Promise<string | null> {
     const held = internals.privateRules.held;
     if (held.length >= 2 || held.some((h) => h.rules.held.length > 0)) stats.heldOfHeld++;
     if (failed && !faults.on && projectThere()) failed = false;
+    if (failed) noteListedUnread();
+    else
+      for (const sub of SUBS)
+        if (subThere(sub)) {
+          readOk.add(sub[0]);
+          unreadKnown.delete(sub[0]);
+        }
     if (!failed) {
       for (const k of KINDS) {
         const s = ruleState(k);
@@ -507,7 +527,7 @@ async function runSequence(seed: number, stats: Stats): Promise<string | null> {
       if (!heldEpisode) {
         stats.i7Checks++;
         for (const [eco, n] of ASKED) {
-          if (required(eco, n)) continue;
+          if (required(eco, n) || unreadAway(eco)) continue;
           if (unwatchedEver && namesOf("unwatched").own.some(([e, m]) => e === eco && m === n)) continue;
           if (KINDS.some((k) => everInForce.has(k) && REMEMBERED[k]?.join(":") === `${eco}:${n}`)) continue;
           const why = answers.get(`${eco}:${n}`) ?? null;
@@ -517,7 +537,7 @@ async function runSequence(seed: number, stats: Stats): Promise<string | null> {
       // I4: the world as at the start (nothing held): the start's answers.
       const withheld = [...answers].map(([key, why]) => `${key}=${why === null ? "public" : "withheld"}`).join(" ");
       if (startAnswers === null) startAnswers = withheld;
-      else if (!heldEpisode && !unwatchedEver && !faults.on && timed(stats, "snapshot", () => snapshot(dir)) === startSnapshot && !KINDS.some((k) => REMEMBERED[k] && everInForce.has(k) && !w.start.includes(k))) {
+      else if (!heldEpisode && !unwatchedEver && !faults.on && !unreadAway("npm") && !unreadAway("PyPI") && timed(stats, "snapshot", () => snapshot(dir)) === startSnapshot && !KINDS.some((k) => REMEMBERED[k] && everInForce.has(k) && !w.start.includes(k))) {
         stats.i4Checks++;
         if (withheld !== startAnswers) return log(`I4: the world is as at the start, but what is withheld differs:\n    start ${startAnswers}\n    now   ${withheld}`);
       }
@@ -669,6 +689,7 @@ async function runSequence(seed: number, stats: Stats): Promise<string | null> {
         case "fault":
           if (!faults.on && live.initFailure() === null) {
             faults.on = true;
+            noteListedUnread();
             live.readProject(root, realWalk);
             if (live.initFailure() === null) return log("harness: the injected fault did not leave the layer FAILED");
             failed = true;

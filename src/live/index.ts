@@ -278,6 +278,8 @@ export class LiveIntelligence {
    */
   private knownGroups = new Map<string, { ecosystem: string; wide: string | null; unread?: true }>();
   private awayGroups = new Map<string, { ecosystem: string; wide: string | null; unread?: true }>();
+  /** knownDirsWide's answers for one reading of the rules. */
+  private dirsWide: { rules: PrivatePackageRules; byEcosystem: Map<string, string | null> } | null = null;
   /**
    * Bumped by every resolution that starts: an init run in steps (initFromProjectTreeYielding)
    * stops at its next pause once another one has started, so it never writes over a newer set.
@@ -896,12 +898,13 @@ export class LiveIntelligence {
       yield;
     }
     const key = (dep: { ecosystem: string; name: string; version: string | null }) => `${dep.ecosystem}\0${dep.name}\0${dep.version ?? ""}`;
-    const privateWhy = new Map<string, { why: string; kind: PrivateKind; unreadable_file?: string }>();
+    const privateWhy = new Map<string, { why: string; kind: PrivateKind; unreadable_file?: string; wideOnly?: true }>();
     // The names a group's own lockfile installs from a private host: this project found them private itself (below).
     const fromOwnLockfile = new Set<string>();
     const isPublic = (r: GroupResolution, dep: ResolvedDependency) => {
       const found = this.privateReasonIn(r, dep.ecosystem, dep.name, dep.version);
-      if (found && !privateWhy.has(key(dep))) privateWhy.set(key(dep), found);
+      // A name private only by a registry-wide setting and private by name in another group: the name decides.
+      if (found && (!privateWhy.has(key(dep)) || (privateWhy.get(key(dep))?.wideOnly && !found.wideOnly))) privateWhy.set(key(dep), found);
       if (found && r.source?.kind === "lockfile" && this.lockPrivateIndex(r, dep.ecosystem).has(normName(dep.ecosystem, dep.name))) fromOwnLockfile.add(`${dep.ecosystem}\0${dep.name}`);
       return !found;
     };
@@ -948,7 +951,10 @@ export class LiveIntelligence {
       // Not one withheld only because reading the rules failed: withheld anyway while it lasts (review 17, F3).
       // With this project's root when its own lockfile showed the private host: its lockfile gone and its manifest still
       // naming the package, the name is no public package of it (rememberedPrivate; privacy round 9, found by the oracle).
-      else if (p.why !== this.privateRules.failureReason(p.ecosystem)) rememberPrivateName(p.ecosystem, p.name, p.why, fromOwnLockfile.has(`${p.ecosystem}\0${p.name}`) ? this.projectRoot : null);
+      // Nor one private only because this project's registry serves any name (its pip index, its npm registry=): that
+      // registry is never applied to another project's request, and remembered it was (a second project's `requests`
+      // stayed withheld everywhere after its pip index was removed; round 9, the oracle on Linux).
+      else if (p.why !== this.privateRules.failureReason(p.ecosystem) && !privateWhy.get(key(p))?.wideOnly) rememberPrivateName(p.ecosystem, p.name, p.why, fromOwnLockfile.has(`${p.ecosystem}\0${p.name}`) ? this.projectRoot : null);
     }
     // A name withheld because a lockfile beside it could not be read is withheld in other projects
     // too, with the same file named (check of round 2).
@@ -1056,7 +1062,7 @@ export class LiveIntelligence {
    * Why a dependency of this group is private, and the kind of reason, or null: its lockfile's
    * source, then a source that serves any name, then the name rules.
    */
-  private privateReasonIn(r: GroupResolution, ecosystem: string, name: string, version: string | null): { why: string; kind: PrivateKind; unreadable_file?: string } | null {
+  private privateReasonIn(r: GroupResolution, ecosystem: string, name: string, version: string | null): { why: string; kind: PrivateKind; unreadable_file?: string; wideOnly?: true } | null {
     const fromLock = this.lockPrivateIndex(r, ecosystem)
       .get(normName(ecosystem, name))
       // A local entry a manifest names (no version) says nothing about a registry copy a lockfile
@@ -1071,7 +1077,7 @@ export class LiveIntelligence {
     if (fromLock) return { why: lockEntryReason(fromLock), kind: wide && !fromLock.local ? "registry" : "name" };
     if (wide) {
       const unread = this.groupUnread.get(r);
-      return unread ? { why: wide, kind: "registry", unreadable_file: unread } : { why: wide, kind: "registry" };
+      return unread ? { why: wide, kind: "registry", unreadable_file: unread, wideOnly: true } : { why: wide, kind: "registry", wideOnly: true };
     }
     const byName = this.privateRules.reasonFor(ecosystem, name);
     return byName ? { why: byName, kind: "name" } : null;
@@ -1463,7 +1469,25 @@ export class LiveIntelligence {
    */
   registryPrivate(ecosystem: string): string | null {
     if (this.failure) return this.failure.reason;
-    return this.privateRules.ecosystemWide(ecosystem, this.projectRoot, false) ?? this.registryWide.get(ecosystem) ?? this.awayWide(ecosystem);
+    return this.privateRules.ecosystemWide(ecosystem, this.projectRoot, false) ?? this.registryWide.get(ecosystem) ?? this.awayWide(ecosystem) ?? this.knownDirsWide(ecosystem);
+  }
+
+  /**
+   * A registry-wide setting read for a folder that is no group now (away, or no longer holding a project): it stays in
+   * force while its file is there, and is held while the file is missing (a walk never makes the layer know less). Asked
+   * for the server's own lookups only, as every registry-wide reason; kept per reading of the rules.
+   */
+  private knownDirsWide(ecosystem: string): string | null {
+    if (this.dirsWide?.rules !== this.privateRules) this.dirsWide = { rules: this.privateRules, byEcosystem: new Map() };
+    const kept = this.dirsWide.byEcosystem.get(ecosystem);
+    if (kept !== undefined) return kept;
+    let why: string | null = null;
+    for (const d of this.privateRules.knownDirs()) {
+      why = this.privateRules.ecosystemWide(ecosystem, d, false);
+      if (why) break;
+    }
+    this.dirsWide.byEcosystem.set(ecosystem, why);
+    return why;
   }
 
   /** The registry-wide reason a group whose folder is away gave for `ecosystem`, kept until it is back (awayGroups). */

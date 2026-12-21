@@ -2530,6 +2530,11 @@ export class PrivatePackageRules {
     }
   }
 
+  /** Every directory a reading of this layer has been given (its root and its groups', once known): every reread keeps them. */
+  knownDirs(): readonly string[] {
+    return this.dirs;
+  }
+
   /**
    * The reason a failure to read the rules gives every name of `ecosystem`, or null. A name withheld only by it is not
    * remembered for the process: it is withheld anyway while the failure lasts, and remembered it stayed "found private
