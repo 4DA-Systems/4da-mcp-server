@@ -178,6 +178,21 @@ describe("review 8: bounds on the rest", () => {
     expect(got?.unread).toBeDefined();
   });
 
+  it("pnpm-workspace.yaml: a registry's field nested past the bound makes the file unread; nested inside it, the file is read (the nesting bound, by what it answers)", () => {
+    // The staircase test above passes without the bound wherever the stack is deep enough: on the CI runner (Linux) the
+    // reader walked 2,600 levels without overflowing, and the mutant that removes the bound survived every test again
+    // (mutation run 50762859615, 2026-12-21). What the bound ANSWERS does not depend on the machine: a URL-keyed registry
+    // may carry fields of its own, read as a map; nested deeper than the bound that map is not read, and the reader
+    // fails closed; without the bound it is read as any other field, and the file counts as read.
+    const stair = (levels: number) => Array.from({ length: levels }, (_, i) => `${" ".repeat(4 + i)}k${i}:`).join("\n");
+    const file = (levels: number) => `registries:\n  "@zqs": https://npm.zqcorp.dev/\n  "https://npm.zqdeep.dev/":\n${stair(levels)}\n`;
+    const shallow = pnpmWorkspaceRegistries(file(5));
+    expect(shallow.unread).toBeUndefined();
+    expect(shallow.scopes).toEqual(["@zqs"]);
+    const deep = pnpmWorkspaceRegistries(file(40));
+    expect(deep.unread).toEqual({ url: "https://npm.zqcorp.dev/" });
+  });
+
   it("a `.yarnrc.yml` line `a: [}` is read, and does not loop for ever (6.7.2 never returned)", () => {
     expect(npmConfigFile("yarnrc", "a: [}\n", {}).unread).toBeNull();
     expect(npmConfigFile("yarnrc", "npmRegistryServer: [}, https://npm.zqcorp.dev/]\n", {}).defaults[0]?.values).toEqual([null]);
