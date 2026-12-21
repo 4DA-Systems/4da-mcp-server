@@ -18,7 +18,7 @@
  * - READABLE: every link sits inside a folder the start-up walk does not judge (it does not list inside folders it
  *   excludes by name: node_modules, .venv, venv, vendor, .yarn, target, .cargo, .git, .bundle), so the project reads
  *   and the readers that open fixed names there run: node_modules/<each dep>, node_modules/@scope, node_modules/.pnpm,
- *   .venv/Lib, venv/lib, vendor/*, vendor/modules.txt, .yarn/releases, .yarn/cache, target/debug, .cargo/registry,
+ *   .venv/Lib, venv/Lib/site-packages, venv/lib/python3.12/site-packages, vendor/*, vendor/modules.txt, .yarn/releases, .yarn/cache, target/debug, .cargo/registry,
  *   .git/info, a Cargo members glob, three ancestor workspaces (dotted, quoted, package.workspace), go.work `use`,
  *   pnpm `link:` / `file:`, Yarn `portal:`, npm `file:`, uv workspace members, a Poetry path dependency,
  *   requirements `-r` / `-c` / `-e`, Ruby's vendor/bundle, Composer's vendor.
@@ -235,8 +235,9 @@ const READABLE: Record<string, { files: Record<string, string>; links: Array<[st
       ...(process.platform === "win32" ? [] : ([[".venv/lib", SHARE, "dir"]] as Array<[string, string, "dir"]>)),
       [".venv/pip.ini", SHARE, "file"],
       [".venv/Scripts", SHARE, "dir"],
-      ["venv/lib", SHARE, "dir"],
-      ...(process.platform === "win32" ? [] : ([["venv/Lib", SHARE, "dir"]] as Array<[string, string, "dir"]>)),
+      // venv: the folders are real and site-packages itself is the link (Windows and POSIX layouts).
+      ["venv/Lib/site-packages", SHARE, "dir"],
+      ["venv/lib/python3.12/site-packages", SHARE, "dir"],
     ],
   },
   npm: {
