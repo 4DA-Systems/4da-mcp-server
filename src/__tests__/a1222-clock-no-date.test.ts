@@ -49,7 +49,8 @@ describe("an answer with no Date header this server reads is no reading of the t
   const W = Date.parse("2026-12-22T00:00:00Z");
 
   it("no header, an empty one, a form HTTP does not send, a date that does not exist: none is a reading", () => {
-    for (const h of [{}, { date: "" }, { date: "2026-12-22T00:00:00Z" }, { date: "Tuesday, 22-Dec-26 00:00:00 GMT" }, { date: "Tue, 31 Feb 2026 00:00:00 GMT" }, { date: "1798243200" }]) {
+    const none: Array<Record<string, string>> = [{}, { date: "" }, { date: "2026-12-22T00:00:00Z" }, { date: "Tuesday, 22-Dec-26 00:00:00 GMT" }, { date: "Tue, 31 Feb 2026 00:00:00 GMT" }, { date: "1798243200" }];
+    for (const h of none) {
       noteServerClock("registry.npmjs.org", headers(h), W, 1000);
       expect(clockReadingHosts(W, 1000).size, JSON.stringify(h)).toBe(0);
       expect(hostClockSkew(W, 1000), JSON.stringify(h)).toBeNull();
