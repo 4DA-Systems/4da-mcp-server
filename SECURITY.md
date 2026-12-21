@@ -28,11 +28,23 @@ five business days.
 
 - **It reads your project.** Lockfiles, manifests and source files (for
   `upgrade_impact`'s call-site scan) are read locally. Source code and file
-  paths never leave the machine.
+  paths never leave the machine. It never opens a path on another machine: a
+  network path in any spelling (UNC, `\\?\UNC\`, `\\.\UNC\`, `\\?\GLOBALROOT\`,
+  WebDAV), a Windows device path, or a link in the project whose target is one,
+  named by a tool argument (`project_path`), a task (`pip install -r ...`) or a
+  file of the project; opening one would make Windows sign in to that machine
+  with your credentials. A drive letter mapped to a network share cannot be told
+  from a local drive by its name and is read like one.
 - **It runs `cargo tree`** to tell which crates a host actually compiles. It
   runs cargo from a directory the server owns, names the project only through
   `--manifest-path`, and passes `--offline --locked`, so a scanned repository's
-  `.cargo/config.toml` (rustc wrappers, aliases) is never honoured.
+  `.cargo/config.toml` (rustc wrappers, aliases) is never honoured. Before
+  cargo is started, every manifest it would load (the one beside the lockfile,
+  the workspace root, members and path dependencies, `[patch]` and `[replace]`)
+  is read; cargo is not started when one of them names a network path, a device
+  path, an absolute path or a path outside the project, or one through a link
+  that is not followed, and the scan then says it is not platform-filtered, and
+  why.
 - **Network:** nothing is sent when the server starts or lists its tools; when
   a tool needs it, package names and versions go to OSV.dev and the public
   package registries (npm, crates.io, PyPI, the Go proxy), and `ecosystem_pulse`
