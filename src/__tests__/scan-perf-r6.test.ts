@@ -117,7 +117,8 @@ let priorOffline: string | undefined;
 beforeEach(() => {
   priorOffline = process.env.FOURDA_OFFLINE;
   delete process.env.FOURDA_OFFLINE;
-  dir = fs.mkdtempSync(path.join(os.tmpdir(), "4da-r6-perf-"));
+  // The real path, so the opens counted by path are the ones made (on macOS os.tmpdir() is under /var, a link).
+  dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "4da-r6-perf-")));
   ADVISORIES = {};
   NPM = {};
   REQUESTS = [];

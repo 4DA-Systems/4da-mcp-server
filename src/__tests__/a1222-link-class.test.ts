@@ -68,7 +68,8 @@ beforeAll(() => setPathReachPlatformForTests("win32"));
 afterAll(() => setPathReachPlatformForTests(null));
 beforeEach(() => {
   h = createHarness();
-  scratch = fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1222-class-"));
+  // The real path: on macOS os.tmpdir() is under /var, itself a link to /private/var (the a1222 CI failure on macOS).
+  scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1222-class-")));
   const home = path.join(scratch, "home");
   fs.mkdirSync(home, { recursive: true });
   setEnv("FOURDA_MCP_HOME", path.join(home, "4da-mcp"));
