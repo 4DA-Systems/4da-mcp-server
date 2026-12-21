@@ -10,7 +10,6 @@
  * the only plan that covers every project, the same facts decide whether it is stale.
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 import { futureTimestamp, type FourDADatabase } from "../db.js";
 import { NEWEST_TESTED_APP, OLDEST_SUPPORTED_APP, SUPPORTED_PLAN_FORMATS } from "../app-compat.js";
@@ -20,6 +19,7 @@ import { isMaintenanceNotice } from "../live/maintenance.js";
 import { inEcosystemForm } from "../live/version-compare.js";
 import { scopeAppPlanSteps, type AppPlanRead, type AppPlanSnapshot, type AppPlanStepView } from "./app-plan.js";
 import { isWithin, normalizeProjectPath } from "./project-scope.js";
+import { projectReaddirSync, projectStatSync } from "../project-fs.js";
 
 export type AppPlanCheckStatus = "agrees" | "differs" | "not_comparable" | "no_plan" | "unverified";
 
@@ -166,7 +166,7 @@ function planProjects(db: FourDADatabase, steps: AppPlanStepView[]): string[] {
 function lockfileChangedSince(dir: string, sinceMs: number): { file: string; mtimeMs: number } | null {
   let names: string[];
   try {
-    names = fs.readdirSync(dir);
+    names = projectReaddirSync(dir);
   } catch {
     return null;
   }
@@ -174,7 +174,7 @@ function lockfileChangedSince(dir: string, sinceMs: number): { file: string; mti
   for (const name of names) {
     if (!LOCKFILE_NAMES.has(name)) continue;
     try {
-      const mtimeMs = fs.statSync(path.join(dir, name)).mtimeMs;
+      const mtimeMs = projectStatSync(path.join(dir, name)).mtimeMs;
       if (mtimeMs > sinceMs && (!newest || mtimeMs > newest.mtimeMs)) newest = { file: path.join(dir, name), mtimeMs };
     } catch {
       // Gone between the listing and the stat.
@@ -248,7 +248,7 @@ export function serverPlanFacts(
     if (source.kind !== "lockfile") continue;
     let mtimeMs = source.mtimeMs;
     try {
-      mtimeMs = fs.statSync(source.path).mtimeMs;
+      mtimeMs = projectStatSync(source.path).mtimeMs;
     } catch {
       // Gone since it was read: the time it had then stands.
     }

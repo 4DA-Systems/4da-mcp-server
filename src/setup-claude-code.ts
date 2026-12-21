@@ -18,7 +18,7 @@
  * starts is the `mcpServers` of `<installPath>/.claude-plugin/plugin.json`.
  */
 
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { projectExists, projectPathRefusal, projectReadFileSync, projectStatSync } from "./project-fs.js";
 import path from "node:path";
 
 import { NPX_OPTIONS, PACKAGE } from "./usage.js";
@@ -100,10 +100,13 @@ export function printable(text: string, max = 240): string {
 type JsonRead = { ok: true; value: unknown } | { ok: false; reason: string } | { ok: true; value: undefined; missing: true };
 
 function readJson(file: string): JsonRead {
-  if (!existsSync(file)) return { ok: true, value: undefined, missing: true };
+  // `.mcp.json` is the project's (audit 2026-12-22): a link of it to a share is named, never followed.
+  const refused = projectPathRefusal(file);
+  if (refused) return { ok: false, reason: `it is not read: ${refused}` };
+  if (!projectExists(file)) return { ok: true, value: undefined, missing: true };
   try {
-    if (statSync(file).size > MAX_CONFIG_BYTES) return { ok: false, reason: `it is over ${MAX_CONFIG_BYTES / (1024 * 1024)} MB` };
-    return { ok: true, value: JSON.parse(readFileSync(file, "utf-8").replace(/^﻿/, "")) };
+    if (projectStatSync(file).size > MAX_CONFIG_BYTES) return { ok: false, reason: `it is over ${MAX_CONFIG_BYTES / (1024 * 1024)} MB` };
+    return { ok: true, value: JSON.parse(projectReadFileSync(file, "utf-8").replace(/^﻿/, "")) };
   } catch (error) {
     return { ok: false, reason: errorText(error) };
   }

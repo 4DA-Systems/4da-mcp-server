@@ -30,7 +30,6 @@
  */
 
 import { checkGoModulePath, goPathNotCheckedText } from "../live/go-path.js";
-import * as fs from "node:fs";
 import * as path from "node:path";
 import type { FourDADatabase } from "../db.js";
 import type { LiveIntelligence } from "../live/index.js";
@@ -77,6 +76,7 @@ import { githubMode, isOfflineMode, type GithubMode } from "../env-flags.js";
 import { recordedCallHosts, withinCallBudget } from "../call-budget.js";
 import { heldAffectedRows, heldImpactText, judgeTargetHeld, type HeldContext, type HeldImpact } from "./upgrade-impact-held.js";
 import { escapeUnsafeDirs, liveUnsafeDirs } from "../live/shell-safe.js";
+import { projectReadFileSync } from "../project-fs.js";
 
 export interface UpgradeImpactParams {
   package: string;
@@ -376,7 +376,7 @@ export function goModules(pkg: string, installed: InstalledDep[], toVersion: str
 function goRequirementKind(dir: string | null, module: string): "direct" | "indirect" | null {
   if (!dir) return null;
   try {
-    const mod = parseGoMod(fs.readFileSync(path.join(dir, "go.mod"), "utf8"));
+    const mod = parseGoMod(projectReadFileSync(path.join(dir, "go.mod"), "utf8"));
     const req = mod.rawRequires.find((r) => r.module === module);
     return req ? (req.indirect ? "indirect" : "direct") : null;
   } catch {

@@ -8,10 +8,10 @@
  * depends on under its earlier name (react-query, go-redis/redis/v7).
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 import type { InstalledDep } from "./upgrade-impact.js";
 import type { UpgradeEcosystem } from "../live/upgrade-sources.js";
+import { projectExists, projectReadFileSync, projectReaddirSync } from "../project-fs.js";
 
 const MAX_MANIFESTS = 60;
 
@@ -22,7 +22,7 @@ function cargoManifests(dirs: string[]): string[] {
     let cur = path.resolve(d);
     for (let i = 0; i < 4; i++) {
       const f = path.join(cur, "Cargo.toml");
-      if (fs.existsSync(f)) seen.add(f);
+      if (projectExists(f)) seen.add(f);
       const up = path.dirname(cur);
       if (up === cur) break;
       cur = up;
@@ -34,7 +34,7 @@ function cargoManifests(dirs: string[]): string[] {
 
 function read(file: string): string {
   try {
-    return fs.readFileSync(file, "utf8");
+    return projectReadFileSync(file, "utf8");
   } catch {
     return "";
   }
@@ -117,14 +117,14 @@ export function declaredInManifests(root: string | null, name: string): Array<{ 
   const out: Array<{ file: string; line: string }> = [];
   const dirs = [root];
   try {
-    for (const d of fs.readdirSync(root, { withFileTypes: true })) if (d.isDirectory() && !d.name.startsWith(".") && d.name !== "node_modules") dirs.push(path.join(root, d.name));
+    for (const d of projectReaddirSync(root, { withFileTypes: true })) if (d.isDirectory() && !d.name.startsWith(".") && d.name !== "node_modules") dirs.push(path.join(root, d.name));
   } catch {
     return [];
   }
   for (const dir of dirs.slice(0, 40)) {
     let names: string[] = [];
     try {
-      names = fs.readdirSync(dir).filter((f) => MANIFEST_FILES.test(f));
+      names = projectReaddirSync(dir).filter((f) => MANIFEST_FILES.test(f));
     } catch {
       continue;
     }

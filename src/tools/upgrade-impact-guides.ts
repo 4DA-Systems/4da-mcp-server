@@ -6,12 +6,12 @@
  * through sanitizeThirdParty.
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 import { classifyEntry } from "../live/changelog-classify.js";
 import { guideOrder, guideRank, lineRelation, parseGuideSections, textRelation, versionLines, type DocSection, type UpgradeSpan } from "../live/upgrade-guides.js";
 import { sanitizeThirdParty } from "../untrusted-text.js";
 import { distinctiveName, relevantSymbols } from "./upgrade-impact-report.js";
+import { projectReadFile, projectStat } from "../project-fs.js";
 
 export interface GuideDoc {
   origin: "archive" | "repository";
@@ -131,9 +131,9 @@ export async function projectNamesUsed(root: string | null, files: ReadonlyArray
       try {
         const abs = path.resolve(base, f.path);
         if (abs !== base && !abs.startsWith(base + path.sep)) return;
-        const stat = await fs.promises.stat(abs);
+        const stat = await projectStat(abs);
         if (!stat.isFile() || stat.size > 1024 * 1024) return;
-        namesUsedIn(await fs.promises.readFile(abs, "utf8"), names);
+        namesUsedIn(await projectReadFile(abs, "utf8"), names);
       } catch {
         // an unreadable file adds no names
       }

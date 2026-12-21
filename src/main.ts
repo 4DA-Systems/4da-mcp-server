@@ -44,7 +44,7 @@ import { FourDAServer, ownHandler } from "./mcp-server.js";
 import { parseCliArgs } from "./cli-args.js";
 import { installProcessGuards } from "./process-guards.js";
 import { warnUnreadableEnvFlags } from "./env-flags.js";
-import { readFileSync, statSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -79,6 +79,7 @@ import { configureProxy } from "./proxy.js";
 import { shutdown } from "./shutdown.js";
 import { closeServerCacheDb } from "./live/cache.js";
 import { lockfileCandidates } from "./live/lockfile-parsers.js";
+import { projectStatSync } from "./project-fs.js";
 import { mapEcosystem } from "./live/version-resolver.js";
 import { callBudgetMs, secondsText, settleWithin } from "./call-budget.js";
 import { ledgerWritesSettled, startLedger } from "./check-ledger.js";
@@ -259,7 +260,7 @@ function lockfileBytes(groups: ReturnType<typeof treeResolutionGroups>): number 
   let bytes = 0;
   for (const file of new Set(groups.flatMap((g) => lockfileCandidates(g.dir, mapEcosystem(g.language))))) {
     try {
-      bytes += statSync(file).size;
+      bytes += projectStatSync(file).size;
     } catch {
       // Not there.
     }

@@ -18,7 +18,6 @@
  * when a signature moves. Stat calls only: no timers, no watchers.
  */
 
-import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { oversize, tooLargeText } from "./bounded-read.js";
@@ -42,6 +41,7 @@ import type { InstallDriftRecord, ResolutionSourceRecord, ResolvedDependency } f
 import type { LockfileProblem, UncheckableDependency, UnpinnedRequirements, VersionSource } from "./lockfile-types.js";
 import type { PrivateIndexEntry } from "./private-packages.js";
 import type { InitStep } from "./init-failure.js";
+import { projectExists, projectStatSync } from "../project-fs.js";
 
 /** The inputs of one resolution, kept so the same resolution can be re-run. */
 export interface ResolutionGroup {
@@ -126,7 +126,7 @@ function workspaceMemberDirs(dir: string, workspaces: string[]): string[] {
   let patterns = workspaces;
   try {
     const yaml = path.join(dir, "pnpm-workspace.yaml");
-    if (fs.existsSync(yaml)) patterns = [...patterns, ...pnpmYamlList(readTextFile(yaml), "packages")];
+    if (projectExists(yaml)) patterns = [...patterns, ...pnpmYamlList(readTextFile(yaml), "packages")];
   } catch {
     // unreadable: the patterns package.json gives
   }
@@ -241,7 +241,7 @@ function nonRegistryDirect(dir: string, read: VersionSource, watched: Set<string
     const yamlFile = path.join(dir, "pnpm-workspace.yaml");
     let yaml: string | null = null;
     try {
-      if (fs.existsSync(yamlFile)) {
+      if (projectExists(yamlFile)) {
         watched.add(yamlFile);
         yaml = readTextFile(yamlFile);
       }
@@ -339,7 +339,7 @@ function enclosingNpmWorkspace(dir: string, watched: Set<string>): string | null
   for (const ancestor of workspaceSearchDirs(path.resolve(dir))) {
     const manifest = path.join(ancestor, "package.json");
     const yaml = path.join(ancestor, "pnpm-workspace.yaml");
-    const hasYaml = fs.existsSync(yaml);
+    const hasYaml = projectExists(yaml);
     const declared = readManifestDeclarations(manifest);
     if (!hasYaml && (!declared || declared.workspaces.length === 0)) continue;
     watched.add(manifest);
@@ -545,7 +545,7 @@ const MANIFEST_FIELDS = ["name", "dependencies", "devDependencies", "optionalDep
  */
 function inputDigest(file: string, groupDir: string): string {
   try {
-    const st = fs.statSync(file);
+    const st = projectStatSync(file);
     if (st.isDirectory()) return `dir:${requirementFiles(groupDir).join("|")}`;
   } catch {
     return "absent";
@@ -589,8 +589,8 @@ function pyprojectUnpinned(dir: string, uncheckable: UncheckableDependency[]): U
   }
   let parent = path.dirname(path.resolve(dir));
   for (let level = 0; level < MAX_LOCK_PARENTS; level++) {
-    if (["uv.lock", "poetry.lock", "pdm.lock"].some((lock) => fs.existsSync(path.join(parent, lock)))) return [];
-    if (fs.existsSync(path.join(parent, ".git")) || path.dirname(parent) === parent) break;
+    if (["uv.lock", "poetry.lock", "pdm.lock"].some((lock) => projectExists(path.join(parent, lock)))) return [];
+    if (projectExists(path.join(parent, ".git")) || path.dirname(parent) === parent) break;
     parent = path.dirname(parent);
   }
   const elsewhere = new Set(uncheckable.map((u) => u.name));

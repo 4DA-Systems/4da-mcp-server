@@ -48,10 +48,10 @@
  *   continuing on rules it could not apply.
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 import { projectFileStat } from "./live/text-file.js";
 import { walkBudgetMs } from "./walk-budget.js";
+import { projectReadFileSync } from "./project-fs.js";
 
 /** A .gitignore larger than this is not read (the largest in the wild are a few hundred KB). */
 export const MAX_IGNORE_FILE_BYTES = 1_048_576;
@@ -312,7 +312,7 @@ export class IgnoreRules {
         this.add(base, { names: new Map(), rules: [], count: 0, reincludeAll: true });
         return;
       }
-      content = fs.readFileSync(file, "utf-8");
+      content = projectReadFileSync(file, "utf-8");
     } catch {
       return; // no such file
     }

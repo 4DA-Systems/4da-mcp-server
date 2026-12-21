@@ -63,6 +63,7 @@ import { readTextFile } from "./live/text-file.js";
 import { parsePyprojectDependencies, tomlTable } from "./project-manifests.js";
 import { scanCurrentProject, type ProjectScanResult } from "./project-scanner.js";
 import { startWalkBudget, walkBudgetNote } from "./walk-budget.js";
+import { projectExists, projectReaddirSync, projectRealpathNative, projectStatSync } from "./project-fs.js";
 
 const LOCK_MARKERS = [
   "package-lock.json",
@@ -157,7 +158,7 @@ const FIXTURE_DIRS = new Set([
 /** Whether a path is a directory (following links), false when it cannot be stat'ed. */
 function isDirectoryPath(p: string): boolean {
   try {
-    return fs.statSync(p).isDirectory();
+    return projectStatSync(p).isDirectory();
   } catch {
     return false;
   }
@@ -169,7 +170,7 @@ const MAX_SETUP_BYTES = 256 * 1024;
 /** Whether a setup.py or setup.cfg declares runtime dependencies of its own (`install_requires`). */
 function declaresInstallRequires(file: string): boolean {
   try {
-    const stat = fs.statSync(file);
+    const stat = projectStatSync(file);
     return stat.isFile() && stat.size <= MAX_SETUP_BYTES && /\binstall_requires\b/.test(readTextFile(file));
   } catch {
     return false;
@@ -374,7 +375,7 @@ export { isRequirementsFileName };
 export function lockfilesIn(dir: string, listing?: string[]): string[] {
   let names: string[];
   try {
-    names = listing ?? fs.readdirSync(dir);
+    names = listing ?? projectReaddirSync(dir);
   } catch {
     return [];
   }
@@ -383,7 +384,7 @@ export function lockfilesIn(dir: string, listing?: string[]): string[] {
   // A `requirements` link whose target is a network path or a device is not listed (audit 2026-12-22, S6).
   if (names.includes("requirements") && !refusedLinkOnPath(path.join(dir, "requirements"), { below: dir })) {
     try {
-      for (const n of fs.readdirSync(path.join(dir, "requirements"))) if (/\.txt$/i.test(n) && !/^syntax_test_/i.test(n)) found.push(`requirements/${n}`);
+      for (const n of projectReaddirSync(path.join(dir, "requirements"))) if (/\.txt$/i.test(n) && !/^syntax_test_/i.test(n)) found.push(`requirements/${n}`);
     } catch {
       // a file named "requirements"
     }
@@ -669,13 +670,13 @@ const samePath = (a: string, b: string) => (caselessPaths ? a.toLowerCase() === 
  * repository root itself.
  */
 export function workspaceSearchDirs(dir: string): string[] {
-  if (fs.existsSync(path.join(dir, ".git"))) return [];
+  if (projectExists(path.join(dir, ".git"))) return [];
   const above: string[] = [];
   for (let at = dir, level = 0; level < MAX_REPOSITORY_PARENTS; level++) {
     const parent = path.dirname(at);
     if (parent === at) break;
     above.push(parent);
-    if (fs.existsSync(path.join(parent, ".git"))) return above;
+    if (projectExists(path.join(parent, ".git"))) return above;
     at = parent;
   }
   const home = path.resolve(os.homedir());
@@ -719,7 +720,7 @@ export function findWorkspaceRoot(dir: string): { redirect: WorkspaceRedirect } 
   const start = path.resolve(dir);
   let names: string[];
   try {
-    names = fs.readdirSync(start);
+    names = projectReaddirSync(start);
   } catch {
     return null;
   }
@@ -746,7 +747,7 @@ export function findWorkspaceRoot(dir: string): { redirect: WorkspaceRedirect } 
       const lockfile = ["uv.lock", "poetry.lock", "pdm.lock"].find((n) => locks.includes(n));
       if (lockfile) candidates.push({ lockfile, member: () => cover.coversPythonProject(project) });
     }
-    if (wantsGo && fs.existsSync(path.join(ancestor, "go.work"))) {
+    if (wantsGo && projectExists(path.join(ancestor, "go.work"))) {
       candidates.push({ lockfile: "go.work", member: () => work !== null && samePath(path.resolve(work.file), path.join(ancestor, "go.work")) });
     }
     for (const { lockfile, member } of candidates) {
@@ -782,7 +783,7 @@ const PROJECT_FILES = ["package.json", "Cargo.toml", "pyproject.toml", "requirem
 function holdsProject(dir: string): boolean {
   let names: string[];
   try {
-    names = fs.readdirSync(dir);
+    names = projectReaddirSync(dir);
   } catch {
     return false;
   }
@@ -796,7 +797,7 @@ const MAX_CLIMB = 3;
 function foreignProject(dir: string): boolean {
   let names: string[];
   try {
-    names = fs.readdirSync(dir);
+    names = projectReaddirSync(dir);
   } catch {
     return false;
   }
@@ -816,7 +817,7 @@ function projectBelow(dir: string): boolean {
     for (const d of queue) {
       let entries: fs.Dirent[];
       try {
-        entries = fs.readdirSync(d, { withFileTypes: true });
+        entries = projectReaddirSync(d, { withFileTypes: true });
       } catch {
         continue;
       }
@@ -850,7 +851,7 @@ export function nearestProjectAbove(dir: string): string | null {
   // b-nogit: a parent outside any repository became the project).
   const above = workspaceSearchDirs(start);
   const repoRoot = above[above.length - 1];
-  if (!repoRoot || !fs.existsSync(path.join(repoRoot, ".git"))) return null;
+  if (!repoRoot || !projectExists(path.join(repoRoot, ".git"))) return null;
   for (const ancestor of above.slice(0, MAX_CLIMB)) {
     if (holdsProject(ancestor)) return ancestor;
     if (foreignProject(ancestor)) return null;
@@ -893,7 +894,7 @@ export function refusedLinkAmong(dir: string, children: readonly fs.Dirent[]): R
 function judgeLinksIn(dir: string): void {
   let children: fs.Dirent[];
   try {
-    children = fs.readdirSync(dir, { withFileTypes: true });
+    children = projectReaddirSync(dir, { withFileTypes: true });
   } catch {
     return;
   }
@@ -981,7 +982,7 @@ function walkProjectTree(
     const key = path.resolve(dir);
     if (options.signFolders && !signatures.has(key)) signatures.set(key, fileSignature(dir));
     try {
-      return fs.readdirSync(dir, { withFileTypes: true });
+      return projectReaddirSync(dir, { withFileTypes: true });
     } catch {
       return null;
     }
@@ -1054,7 +1055,7 @@ function walkProjectTree(
   const realKey = (p: string) => (process.platform === "win32" || process.platform === "darwin" ? p.toLowerCase() : p);
   const realOf = (p: string): string | null => {
     try {
-      return fs.realpathSync.native(p);
+      return projectRealpathNative(p);
     } catch {
       return null;
     }

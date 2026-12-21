@@ -17,7 +17,6 @@
  * snippet") only (K3); nothing of it is offered, repeated or looked up. What the grammar consumed is consumed by
  * OCCURRENCE (D4): the same word elsewhere in the task is read by the other readers as before.
  */
-import * as fs from "node:fs";
 import * as path from "node:path";
 import type { CheckEcosystem } from "../live/release-metadata.js";
 import { pushAll } from "../array-utils.js";
@@ -28,6 +27,7 @@ import { checkableSpec } from "./briefing-names.js";
 import { credentialShape, looksLikeSecret } from "./briefing-task-screen.js";
 import { pep508, readSnippets, type SnippetRead } from "./briefing-snippets.js";
 import { readingStopped } from "../call-budget.js";
+import { projectReadFileSync, projectRealpathNative, projectStatSync } from "../project-fs.js";
 export { pep508 };
 
 export interface InstallCommand {
@@ -506,7 +506,7 @@ export function requirementsPairs(root: string, files: readonly string[], read: 
  * Read `f`, a requirements file the task names (`pip install -r f`) or one such a file includes, for requirementsPairs:
  * only inside `root`, only a regular file, and at most 256 KB.
  *
- * Audit 2026-12-22, S1: the containment check ran after `fs.realpathSync.native(path.resolve(root, f))`, so a task
+ * Audit 2026-12-22, S1: the containment check ran after `projectRealpathNative(path.resolve(root, f))`, so a task
  * holding `pip install -r \\host\share\req.txt` (also `//host/share/...`, `\\.\UNC\host\...`) made Windows connect to
  * that host over SMB and sign in with the user's credentials before the file was refused (24 s with no answer).
  * Now, before any filesystem call: the text as written and as resolved is judged by pathReach (a network or device
@@ -527,13 +527,13 @@ export function readProjectRequirements(root: string, f: string): RequirementsRe
   const link = refusedLinkOnPath(target, { below: root });
   if (link) return { why: "network", words: `${shown} is not read: ${refusedLinkWords(link)}` };
   try {
-    const realRoot = fs.realpathSync.native(root);
-    const real = fs.realpathSync.native(target);
+    const realRoot = projectRealpathNative(root);
+    const real = projectRealpathNative(target);
     const inside = real === realRoot || real.startsWith(realRoot.endsWith(path.sep) ? realRoot : realRoot + path.sep);
     if (!inside) return { why: "outside" };
-    const stat = fs.statSync(real);
+    const stat = projectStatSync(real);
     if (!stat.isFile() || stat.size > 262_144) return { why: "unreadable" };
-    return fs.readFileSync(real, "utf8");
+    return projectReadFileSync(real, "utf8");
   } catch {
     return { why: "unreadable" };
   }

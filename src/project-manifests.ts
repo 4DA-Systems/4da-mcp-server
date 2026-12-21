@@ -14,7 +14,6 @@
  * - go.mod `// indirect` requirements are transitive, not direct.
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 import {
   compiledIndirect,
@@ -29,6 +28,7 @@ import {
 import { existsBelow, refusedLinkOnPath } from "./path-links.js";
 import { readTextFile } from "./live/text-file.js";
 import { pushAll } from "./array-utils.js";
+import { projectReaddirSync } from "./project-fs.js";
 
 /** The body of a TOML table (`[name]`) up to the next table header, or null. */
 export function tomlTable(content: string, name: string): string | null {
@@ -275,8 +275,7 @@ function expandMemberGlobUnconfined(root: string, pattern: string): string[] {
   // A folder the pattern names through a link to a network path or a device is not listed (audit 2026-12-22).
   if (refusedLinkOnPath(parent, { below: root, systemFiles: true })) return [];
   try {
-    return fs
-      .readdirSync(parent, { withFileTypes: true })
+    return projectReaddirSync(parent, { withFileTypes: true })
       .filter((e) => e.isDirectory())
       .map((e) => path.join(parent, e.name))
       .filter((dir) => existsBelow(path.join(dir, "Cargo.toml"), root));

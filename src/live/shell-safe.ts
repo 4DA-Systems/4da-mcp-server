@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import * as fs from "node:fs";
+import { projectReaddirSync } from "../project-fs.js";
 
 /**
  * Which values may be spliced into a command an agent is told to run.
@@ -286,7 +287,7 @@ function unsafeDirsOnDisk(root: string): string[] {
       if (Date.now() > deadline || seen > 20_000) return out;
       let entries: fs.Dirent[];
       try {
-        entries = fs.readdirSync(rel === "" ? root : `${root}/${rel}`, { withFileTypes: true });
+        entries = projectReaddirSync(rel === "" ? root : `${root}/${rel}`, { withFileTypes: true });
       } catch {
         continue;
       }

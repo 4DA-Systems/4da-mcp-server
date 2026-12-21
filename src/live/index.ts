@@ -10,7 +10,6 @@
  * index, FOURDA_PRIVATE_PACKAGES). Set FOURDA_OFFLINE=true to disable all network calls.
  */
 
-import * as fs from "node:fs";
 import { fileSignature } from "./file-signature.js";
 import * as path from "node:path";
 import type { SqliteDatabase } from "../sqlite-driver.js";
@@ -69,6 +68,7 @@ import type {
 } from "./types.js";
 import { isOfflineMode } from "../env-flags.js";
 import { errorKind, initFailureReason, noProjectReason, type InitStep } from "./init-failure.js";
+import { projectExists } from "../project-fs.js";
 
 /**
  * How a project is listed again when a failed init is retried (LiveIntelligence.retryInit): its resolution groups
@@ -793,7 +793,7 @@ export class LiveIntelligence {
     // forgotten (review 17, F2). The groups read before as they are now (a lockfile refresh may have changed one since).
     for (const r of this.groupResults) this.knownGroups.set(groupKey(r.group), { dir: path.resolve(r.group.dir), ecosystem: mapEcosystem(r.group.language), ...groupWideFrom(this.groupFilesWide(r)) });
     const present = new Set(groups.map(groupKey));
-    this.awayGroups = new Map([...this.knownGroups].filter(([key, g]) => !present.has(key) && (!fs.existsSync(g.dir) || (g.from !== undefined && !fs.existsSync(g.from)))));
+    this.awayGroups = new Map([...this.knownGroups].filter(([key, g]) => !present.has(key) && (!projectExists(g.dir) || (g.from !== undefined && !projectExists(g.from)))));
     const results: GroupResolution[] = [];
     const onStep = (step: InitStep) => {
       this.initStep = step;
@@ -1526,7 +1526,7 @@ export class LiveIntelligence {
     for (const g of this.awayGroups.values()) {
       if (g.ecosystem !== ecosystem) continue;
       if (g.unread) return `the project in ${g.dir} was found but not read before its folder went away: what it installs from where is not known, so no ${ecosystem} package is treated as public until it is back or the server is restarted`;
-      const gone = fs.existsSync(g.dir) && g.from !== undefined ? g.from : g.dir;
+      const gone = projectExists(g.dir) && g.from !== undefined ? g.from : g.dir;
       if (g.wide) return `${g.wide} (read from ${gone}, which is no longer there: kept until it is back or the server is restarted)`;
     }
     return null;
@@ -1634,7 +1634,7 @@ export class LiveIntelligence {
    * (refreshIfLockfilesChanged). Its rules have the held set (PrivatePackageRules.reread).
    */
   private folderAway(): boolean {
-    return this.projectRoot !== null && !fs.existsSync(this.projectRoot);
+    return this.projectRoot !== null && !projectExists(this.projectRoot);
   }
 
   /** rebuildDependencySet; when it throws, FAILED (failClosed). */

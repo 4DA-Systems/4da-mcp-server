@@ -10,7 +10,6 @@
  * for every project.
  */
 
-import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { FourDADatabase } from "../db.js";
@@ -20,6 +19,7 @@ import { projectFileStat } from "../live/text-file.js";
 import { refusedLinkOnPath, refusedLinkWords } from "../path-links.js";
 import { pathReach } from "../path-reach.js";
 import { nearestProjectAbove, scanProjectTree, treeResolutionGroups } from "../project-tree.js";
+import { projectRealpathNative, projectStatSync } from "../project-fs.js";
 
 /** Files that make a directory a project (manifests and lockfiles of the supported ecosystems). */
 const PROJECT_MARKERS = [
@@ -190,7 +190,7 @@ function sameDirectoryForms(dir: string, platform: NodeJS.Platform, live: boolea
   if (live) {
     for (const d of [...forms]) {
       try {
-        add(fs.realpathSync.native(d));
+        add(projectRealpathNative(d));
       } catch {
         // Not there, or not readable: the spellings above still stand.
       }
@@ -274,7 +274,7 @@ export function resolveProjectScope(projectPath: string | undefined): ProjectSco
     if (linked) return { kind: "error", error: `project_path ${linked}` };
     let isDir = false;
     try {
-      isDir = fs.statSync(abs).isDirectory();
+      isDir = projectStatSync(abs).isDirectory();
     } catch {
       isDir = false;
     }

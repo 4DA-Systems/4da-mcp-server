@@ -6,7 +6,6 @@
  * Hacker News (Algolia API) when the tool is called, never at start-up.
  */
 
-import * as fs from "node:fs";
 import type { FourDADatabase } from "../db.js";
 import { LiveIntelligence } from "../live/index.js";
 import { scanCurrentProject } from "../project-scanner.js";
@@ -15,6 +14,7 @@ import { COMMON_WORDS } from "./briefing-task-scope.js";
 import { isWithin, normalizeProjectPath, systemDirectoryProblem } from "./project-scope.js";
 import { HEADLINE_MAX, quoteThirdParty } from "../untrusted-text.js";
 import { isOfflineMode } from "../env-flags.js";
+import { projectExists } from "../project-fs.js";
 
 export interface EcosystemPulseParams {
   min_points?: number;
@@ -183,7 +183,7 @@ class PrivateElsewhere {
     const key = normalizeProjectPath(dir);
     if (this.layers.has(key)) return this.layers.get(key) ?? null;
     let live: LiveIntelligence | null = null;
-    if (this.layers.size < MAX_OTHER_PROJECTS && fs.existsSync(dir) && !systemDirectoryProblem(dir)) {
+    if (this.layers.size < MAX_OTHER_PROJECTS && projectExists(dir) && !systemDirectoryProblem(dir)) {
       try {
         live = new LiveIntelligence(null);
         // Never throws: a project that cannot be read is FAILED and calls every term private (review 9, F1).
