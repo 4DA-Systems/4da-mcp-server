@@ -20,7 +20,7 @@
  */
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { constants as fsConstants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { constants as fsConstants, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -164,7 +164,9 @@ let home: string;
 let project: string;
 let scratch: string;
 beforeEach(() => {
-  scratch = mkdtempSync(join(tmpdir(), "a1222-hook-paths-"));
+  // The real path: on macOS the temp folder is under /var, a link to /private/var, which the hook walks through (its opens
+  // and the spy then see /private/var/...; CI macOS, run 50897882907).
+  scratch = realpathSync(mkdtempSync(join(tmpdir(), "a1222-hook-paths-")));
   home = join(scratch, "home");
   project = join(scratch, "proj");
   mkdirSync(home, { recursive: true });
