@@ -36,7 +36,7 @@ importers:
         version: 2.5.0
       hono:
         specifier: '>=4.13.17 <5'
-        version: 4.13.24
+        version: 4.13.27
       jsonc-parser:
         specifier: ^3.3.1
         version: 3.3.1
@@ -849,8 +849,8 @@ packages:
     resolution: {integrity: sha512-iZyKG96/JwPz1N55vj2Ie2vXbhu440zfUfJvSwEqEbeLluk7NnapfGqa7LH0mOsnDxTF85Mx8/dyR6HfqcbmbQ==}
     engines: {node: '>=20'}
 
-  hono@4.13.24:
-    resolution: {integrity: sha512-p981GJXImXdtToFBi2P9SiopUeDDqGiFYj/J29F0bNw9QiiTS/pyU5MwA2VhJCOdg0BD9rCamVrxVSv23PxPeg==}
+  hono@4.13.27:
+    resolution: {integrity: sha512-5C6wX4P3eIpQpE7bLNu5ED904q9OrKPP4DkXBlu/PAW20332ttTi/bbZF9j5PC60g7jkSxe6BOzkB6XLciq2mQ==}
     engines: {node: '>=16.9.0'}
 
   hookified@1.15.1:
@@ -1343,9 +1343,9 @@ snapshots:
       '@eslint/core': 1.2.1
       levn: 0.4.1
 
-  '@hono/node-server@2.1.6(hono@4.13.24)':
+  '@hono/node-server@2.1.6(hono@4.13.27)':
     dependencies:
-      hono: 4.13.24
+      hono: 4.13.27
 
   '@humanfs/core@0.19.2':
     dependencies:
@@ -1388,9 +1388,9 @@ snapshots:
 
   '@modelcontextprotocol/node@2.1.2(@modelcontextprotocol/server@2.5.0)':
     dependencies:
-      '@hono/node-server': 2.1.6(hono@4.13.24)
+      '@hono/node-server': 2.1.6(hono@4.13.27)
       '@modelcontextprotocol/server': 2.5.0
-      hono: 4.13.24
+      hono: 4.13.27
 
   '@modelcontextprotocol/server@2.5.0':
     dependencies:
@@ -1858,7 +1858,7 @@ snapshots:
     dependencies:
       hookified: 1.15.1
 
-  hono@4.13.24: {}
+  hono@4.13.27: {}
 
   hookified@1.15.1: {}
 
