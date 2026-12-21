@@ -78,7 +78,7 @@ describe("review 5: the surviving mutants", () => {
 
   it("X12: .yarnrc.yml is read with Yarn's current expansion (nested defaults), and the answer names the registry", () => {
     write(project, { ".yarnrc.yml": 'npmRegistryServer: "${ZQ_A:-${ZQ_B:-https://npm.zqcorp.dev/}}"\n' });
-    const why = new PrivatePackageRules([project], envOf()).ecosystemWide("npm", project, false);
+    const why = PrivatePackageRules.read([project], envOf()).ecosystemWide("npm", project, false);
     expect(why).toMatch(/^npm installs it from https:\/\/npm\.zqcorp\.dev \(/);
   });
 });
@@ -126,27 +126,27 @@ describe("review 5: requirements includes as pip names them", () => {
 describe("review 5: a variable not set here is named; one set to the public registry is said", () => {
   it("${X?} with X unset: npm is private, and the reason names X", () => {
     write(project, { ".npmrc": "registry=${ZQ_UNSET_REG?}\n" });
-    const why = new PrivatePackageRules([project], envOf()).ecosystemWide("npm", project, false);
+    const why = PrivatePackageRules.read([project], envOf()).ecosystemWide("npm", project, false);
     expect(why).toMatch(/ZQ_UNSET_REG is not set in the environment this server was started in/);
   });
 
   it("pnpm's ${X:-default} with X unset: npm is private (npm reads no URL there), and the reason names X", () => {
     write(project, { ".npmrc": "registry=${ZQ_UNSET_REG:-https://registry.npmjs.org/}\n" });
-    const why = new PrivatePackageRules([project], envOf()).ecosystemWide("npm", project, false);
+    const why = PrivatePackageRules.read([project], envOf()).ecosystemWide("npm", project, false);
     expect(why).toMatch(/ZQ_UNSET_REG is not set in the environment this server was started in/);
   });
 
   it("a variable set here to the public registry: public, and the note says it was read from this server's environment", () => {
     write(project, { ".npmrc": "registry=${ZQ_PUB_REG}\n" });
-    const rules = new PrivatePackageRules([project], envOf({ ZQ_PUB_REG: "https://registry.npmjs.org/" }));
+    const rules = PrivatePackageRules.read([project], envOf({ ZQ_PUB_REG: "https://registry.npmjs.org/" }));
     expect(rules.ecosystemWide("npm", project, false)).toBeNull();
     expect(rules.envRegistryNote()).toBe(`The npm registry setting in ${path.join(project, ".npmrc")} was read as the public registry from ZQ_PUB_REG, as set in this server's environment; an install that runs with another value of it may use another registry.`);
-    expect(new PrivatePackageRules([project], envOf({ ZQ_PUB_REG: "https://registry.npmjs.org/" })).fingerprint()).toBe(rules.fingerprint());
+    expect(PrivatePackageRules.read([project], envOf({ ZQ_PUB_REG: "https://registry.npmjs.org/" })).fingerprint()).toBe(rules.fingerprint());
   });
 
   it("a registry written plainly says nothing about the environment", () => {
     write(project, { ".npmrc": "registry=https://registry.npmjs.org/\n" });
-    expect(new PrivatePackageRules([project], envOf()).envRegistryNote()).toBeNull();
+    expect(PrivatePackageRules.read([project], envOf()).envRegistryNote()).toBeNull();
   });
 });
 
@@ -154,33 +154,33 @@ describe("review 5, B3: files an .npmrc names are read, a network path never", (
   it("userconfig= in the project's .npmrc, relative to the project", () => {
     write(scratch, { "corp/npmrc": "registry=https://npm.zqcorp.dev/\n" });
     write(project, { ".npmrc": "userconfig=../corp/npmrc\n" });
-    expect(new PrivatePackageRules([project], envOf()).ecosystemWide("npm", project, false)).toContain(path.join(scratch, "corp", "npmrc"));
+    expect(PrivatePackageRules.read([project], envOf()).ecosystemWide("npm", project, false)).toContain(path.join(scratch, "corp", "npmrc"));
   });
 
   it("a chain: userconfig= in a file userconfig= names", () => {
     write(scratch, { "corp/a": "userconfig=../corp/b\n", "corp/b": "registry=https://npm.zqcorp.dev/\n" });
     write(project, { ".npmrc": "userconfig=../corp/a\n" });
-    expect(new PrivatePackageRules([project], envOf()).ecosystemWide("npm", project, false)).toContain("npm.zqcorp.dev");
+    expect(PrivatePackageRules.read([project], envOf()).ecosystemWide("npm", project, false)).toContain("npm.zqcorp.dev");
   });
 
   it("prefix= in the user's .npmrc: <prefix>/etc/npmrc", () => {
     write(scratch, { "pfx/etc/npmrc": "registry=https://npm.zqcorp.dev/\n" });
     write(home, { ".npmrc": `prefix=${path.join(scratch, "pfx")}\n` });
-    expect(new PrivatePackageRules([project], envOf()).ecosystemWide("npm", project, false)).toContain(path.join(scratch, "pfx", "etc", "npmrc"));
+    expect(PrivatePackageRules.read([project], envOf()).ecosystemWide("npm", project, false)).toContain(path.join(scratch, "pfx", "etc", "npmrc"));
   });
 
   it("userconfig= naming a network path: never opened, and npm is private with a reason that says so", () => {
     // ini reads `\\` as one backslash, so this line names the network path \\127.0.0.1\zqshare\npmrc to npm.
     // The host is this machine: were the path ever opened (a mutant of the check), no name would leave it.
     write(project, { ".npmrc": "userconfig=\\\\\\\\127.0.0.1\\\\zqshare\\\\npmrc\n" });
-    expect(new PrivatePackageRules([project], envOf()).ecosystemWide("npm", project, false)).toMatch(/names a network path, which this server never opens/);
+    expect(PrivatePackageRules.read([project], envOf()).ecosystemWide("npm", project, false)).toMatch(/names a network path, which this server never opens/);
     write(project, { ".npmrc": "userconfig=//127.0.0.1/zqshare/npmrc\n" });
-    expect(new PrivatePackageRules([project], envOf()).ecosystemWide("npm", project, false)).toMatch(/names a network path, which this server never opens/);
+    expect(PrivatePackageRules.read([project], envOf()).ecosystemWide("npm", project, false)).toMatch(/names a network path, which this server never opens/);
   });
 
   it("a file an .npmrc names is watched: created later, the rules are stale", () => {
     write(project, { ".npmrc": "userconfig=../corp/late\n" });
-    const rules = new PrivatePackageRules([project], envOf());
+    const rules = PrivatePackageRules.read([project], envOf());
     expect(rules.ecosystemWide("npm", project, false)).toBeNull();
     write(scratch, { "corp/late": "registry=https://npm.zqcorp.dev/\n" });
     expect(rules.stale(envOf())).toBe(true);

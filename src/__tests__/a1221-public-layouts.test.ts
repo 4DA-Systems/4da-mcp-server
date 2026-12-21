@@ -83,7 +83,7 @@ describe("review 8: the 38 ordinary public setups stay public", () => {
         }
       }
       const env = { HOME: home, USERPROFILE: home, APPDATA: path.join(home, "AppData", "Roaming"), LOCALAPPDATA: path.join(home, "AppData", "Local"), CARGO_HOME: path.join(home, ".cargo"), XDG_CONFIG_DIRS: path.join(home, "none"), ProgramData: path.join(home, "pd"), GOENV: "off", ...(c.env ?? {}) };
-      expect(new PrivatePackageRules([dir], env).ecosystemWide(c.eco, dir, false)).toBeNull();
+      expect(PrivatePackageRules.read([dir], env).ecosystemWide(c.eco, dir, false)).toBeNull();
     });
   }
 });

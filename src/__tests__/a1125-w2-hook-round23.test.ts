@@ -254,7 +254,7 @@ describe("W2: a rule in the user's own config file is environment, even with the
       writeFileSync(join(project, "package.json"), '{"name":"app"}');
       writeFileSync(join(home, ".npmrc"), "@homeco:registry=https://npm.homeco.internal/\n");
       const env = { HOME: home, USERPROFILE: home, CARGO_HOME: join(home, ".cargo"), GOENV: "off", PIP_CONFIG_FILE: join(home, "none.conf") };
-      const rules = new PrivatePackageRules([project], env);
+      const rules = PrivatePackageRules.read([project], env);
       expect(rules.privateRuleKind("npm", "@homeco/x", [project])).toMatchObject({ rule: "named", dir: "environment", config: "npm" });
     } finally {
       rmSync(home, { recursive: true, force: true });
@@ -298,7 +298,7 @@ describe("W3: a named rule releases only a command of a manager that reads its c
       writeFileSync(join(root, "package.json"), '{"name":"r"}');
       writeFileSync(join(root, "bunfig.toml"), '[install.scopes]\nbunco = "https://npm.bunco.internal/"\n');
       writeFileSync(join(root, ".npmrc"), "@npmco:registry=https://npm.npmco.internal/\n");
-      const rules = new PrivatePackageRules([root], env);
+      const rules = PrivatePackageRules.read([root], env);
       expect(rules.privateRuleKind("npm", "@bunco/x", [root])).toMatchObject({ rule: "named", config: "bun" });
       expect(rules.privateRuleKind("npm", "@npmco/x", [root])).toMatchObject({ rule: "named", config: "npm" });
       const [line] = ledgerEntries([{ ecosystem: "npm", package: "@bunco/x", to: "1.0.0", verdict: "unknown", not_checked: "private" }], new Date(), () => true, () => ({ rule: "named", dir: root, host: null, config: "bun" }));

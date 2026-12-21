@@ -202,7 +202,7 @@ function rulesFor(files: Record<string, string>, home: Record<string, string> = 
     }
   }
   const env = { HOME: homeDir, USERPROFILE: homeDir, APPDATA: path.join(homeDir, "AppData", "Roaming"), LOCALAPPDATA: path.join(homeDir, "AppData", "Local"), XDG_CONFIG_DIRS: path.join(base, "none"), ProgramData: path.join(base, "pd"), CARGO_HOME: path.join(homeDir, ".cargo"), GOENV: "off", UV_NO_CONFIG: "1" };
-  return { rules: new PrivatePackageRules([dir], env), dir, homeDir };
+  return { rules: PrivatePackageRules.read([dir], env), dir, homeDir };
 }
 
 describe("review 8: the size bound (4 MB)", () => {

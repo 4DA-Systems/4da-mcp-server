@@ -39,7 +39,7 @@ const wide = (eco: string, files: Record<string, string>): string | null => {
   }
   fs.mkdirSync(home, { recursive: true });
   const env = { HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home, XDG_CONFIG_DIRS: path.join(base, "none"), ProgramData: path.join(base, "pd"), CARGO_HOME: path.join(home, ".cargo"), GOENV: "off", UV_NO_CONFIG: "1" };
-  return new PrivatePackageRules([dir], env).ecosystemWide(eco, dir, false);
+  return PrivatePackageRules.read([dir], env).ecosystemWide(eco, dir, false);
 };
 
 describe("the TOML path reader", () => {

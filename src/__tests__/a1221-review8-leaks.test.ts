@@ -58,7 +58,7 @@ function layout(files: Record<string, string>, homeFiles: Record<string, string>
   return { dir, env };
 }
 
-const wide = (eco: string, l: { dir: string; env: NodeJS.ProcessEnv }) => new PrivatePackageRules([l.dir], l.env).ecosystemWide(eco, l.dir, false);
+const wide = (eco: string, l: { dir: string; env: NodeJS.ProcessEnv }) => PrivatePackageRules.read([l.dir], l.env).ecosystemWide(eco, l.dir, false);
 
 describe("review 8: .yarnrc.yml and bunfig.toml keys the tools decode (Yarn 4.9.1, Bun 1.3.14 install from the private registry)", () => {
   it("a double-quoted YAML key with an escape (`\"npm\\u0052egistryServer\"`) is npmRegistryServer to Yarn", () => {

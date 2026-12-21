@@ -115,10 +115,10 @@ describe("review 8, B7: each reader that throws leaves its ecosystems private, n
       write(ctx.home, layout.home ?? {});
       const env = { ...baseEnv(ctx), ...(layout.env?.(ctx) ?? {}) };
       // The same layout with no reader thrown is public for every ecosystem (the control).
-      const control = new PrivatePackageRules([ctx.project], env);
+      const control = PrivatePackageRules.read([ctx.project], env);
       for (const eco of ECOSYSTEMS) expect(control.ecosystemWide(eco, ctx.project, false), `control ${eco}`).toBeNull();
       vi.spyOn(CONFIG_READERS, key).mockImplementation(thrower);
-      const rules = new PrivatePackageRules([ctx.project], env);
+      const rules = PrivatePackageRules.read([ctx.project], env);
       for (const eco of ECOSYSTEMS) {
         const why = rules.ecosystemWide(eco, ctx.project, false);
         if (!READER_ECOSYSTEMS[key].includes(eco)) {
@@ -145,7 +145,7 @@ describe("review 8, B7: each reader that throws leaves its ecosystems private, n
 
   it("a query that throws answers private (a Cargo merge that throws after the rules were read)", () => {
     write(ctx.project, { ".cargo/config.toml": "[net]\nretry = 2\n" });
-    const rules = new PrivatePackageRules([ctx.project], baseEnv(ctx));
+    const rules = PrivatePackageRules.read([ctx.project], baseEnv(ctx));
     vi.spyOn(CONFIG_READERS, "cargoMerge").mockImplementation(thrower);
     const why = rules.ecosystemWide("crates.io", ctx.project, false);
     expect(why).toMatch(/a Cargo configuration that could not be read/);
@@ -154,7 +154,7 @@ describe("review 8, B7: each reader that throws leaves its ecosystems private, n
 
   it("a query whose own reading throws answers private (ecosystemWide), and a name rule that throws makes the name private (reasonFor)", () => {
     write(ctx.project, { ".npmrc": "registry=https://registry.npmjs.org/\n" });
-    const rules = new PrivatePackageRules([ctx.project], baseEnv(ctx));
+    const rules = PrivatePackageRules.read([ctx.project], baseEnv(ctx));
     // The reading of this rule set's own settings (round 7: npmRegistryFor also asks the held sets, which never throw into it).
     vi.spyOn(rules as unknown as { npmRegistryForOwn: () => null }, "npmRegistryForOwn").mockImplementation(thrower);
     expect(rules.ecosystemWide("npm", ctx.project, false)).toMatch(/could not be read: this project's registry configuration, its reader stopped with RangeError/);
@@ -166,13 +166,14 @@ describe("review 8, B7: each reader that throws leaves its ecosystems private, n
 
   it("the constructor's whole read throwing (past every guard) withholds every ecosystem, and reads again at every call", () => {
     vi.spyOn(PrivatePackageRules.prototype as unknown as { readRules: () => void }, "readRules").mockImplementation(thrower);
-    const rules = new PrivatePackageRules([ctx.project], baseEnv(ctx));
+    const rules = PrivatePackageRules.read([ctx.project], baseEnv(ctx));
     for (const eco of ECOSYSTEMS) expect(rules.ecosystemWide(eco, ctx.project, false)).toMatch(/could not be read: this project's registry configuration, its reader stopped with RangeError/);
     expect(rules.stale()).toBe(true);
   });
 
   it("the whole read failing (PrivatePackageRules.failed) withholds every ecosystem and is read again at every call", () => {
-    const rules = PrivatePackageRules.failed([ctx.project], baseEnv(ctx), [], new TypeError(MESSAGE));
+    // A failed reading, through the one reading after the first (round 8: PrivatePackageRules.failed is private to reread).
+    const rules = PrivatePackageRules.read([], baseEnv(ctx)).reread(baseEnv(ctx), { dirs: [ctx.project], failure: new TypeError(MESSAGE) });
     for (const eco of ECOSYSTEMS) expect(rules.ecosystemWide(eco, ctx.project, false)).toMatch(/could not be read: this project's registry configuration, its reader stopped with TypeError/);
     expect(rules.stale()).toBe(true);
     expect(rules.empty).toBe(false);
@@ -186,7 +187,7 @@ describe("review 8, B7: each reader that throws leaves its ecosystems private, n
       throw Object.assign(new Error(MESSAGE), { name: `Weird ${MESSAGE}` });
     });
     write(ctx.project, { ".npmrc": "x=1\n" });
-    const why = new PrivatePackageRules([ctx.project], baseEnv(ctx)).ecosystemWide("npm", ctx.project, false) ?? "";
+    const why = PrivatePackageRules.read([ctx.project], baseEnv(ctx)).ecosystemWide("npm", ctx.project, false) ?? "";
     expect(why).toContain("its reader stopped with an error");
     expect(why).not.toContain(MESSAGE);
   });

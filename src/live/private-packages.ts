@@ -1698,6 +1698,8 @@ export class PrivatePackageRules {
    * back. A member's folder renamed away and back took its `.npmrc` scope with it for every call in between (review 14, F2).
    */
   private held: readonly HeldRules[] = [];
+  /** A failed reading's: the last rules that were read, which the next reading starts from (reread). */
+  private lastRead: PrivatePackageRules | null = null;
   private envKey = "";
   /** Every variable read while the rules were read (a registry setting's `${NAME}` among them): stale() compares them too. */
   private consulted: string[] = [];
@@ -1709,11 +1711,11 @@ export class PrivatePackageRules {
    * private registry and no lockfile records (blind audit round 4). A member's file can only add
    * private names.
    */
-  constructor(
+  private constructor(
     private readonly dirs: string[],
     private readonly env: NodeJS.ProcessEnv = process.env,
     private readonly memberDirs: string[] = [],
-    options: { failure?: unknown } = {},
+    options: { failure?: unknown; where?: string } = {},
   ) {
     let mirrors = new Set<string>();
     try {
@@ -1723,7 +1725,7 @@ export class PrivatePackageRules {
     }
     this.publicMirrors = mirrors;
     if ("failure" in options) {
-      this.failures.push({ ecosystems: RULE_ECOSYSTEMS, where: "this project's registry configuration", what: readerFailureWords(options.failure) });
+      this.failures.push({ ecosystems: RULE_ECOSYSTEMS, where: options.where ?? "this project's registry configuration", what: readerFailureWords(options.failure) });
       this.retry = true;
       return;
     }
@@ -1738,12 +1740,16 @@ export class PrivatePackageRules {
     }
   }
 
-  /** A rule set for a read that failed as a whole: every ecosystem private until a later read succeeds (LiveIntelligence uses it when building the rules throws anyway). */
-  static failed(dirs: string[], env: NodeJS.ProcessEnv, memberDirs: string[], failure: unknown): PrivatePackageRules {
-    return new PrivatePackageRules(dirs, env, memberDirs, { failure });
+  /** A rule set for a read that failed as a whole: every ecosystem private until a later read succeeds (reread, read). */
+  private static failed(dirs: string[], env: NodeJS.ProcessEnv, memberDirs: string[], failure: unknown, where?: string): PrivatePackageRules {
+    return new PrivatePackageRules(dirs, env, memberDirs, { failure, ...(where ? { where } : {}) });
   }
 
-  /** The rules, read; never throws (PrivatePackageRules.failed when even the constructor's own net did not hold). */
+  /**
+   * The rules read from nothing: a layer's first reading (LiveIntelligence's constructor), or a one-off reading. Never
+   * throws (failed when even the constructor's own net did not hold). Every later reading of a layer's rules is
+   * reread(), which starts from these.
+   */
   static read(dirs: string[], env: NodeJS.ProcessEnv = process.env, memberDirs: string[] = []): PrivatePackageRules {
     try {
       return new PrivatePackageRules(dirs, env, memberDirs);
@@ -2223,15 +2229,37 @@ export class PrivatePackageRules {
     ];
   }
 
-  /** The same rules read again (after stale()). */
-  reread(env: NodeJS.ProcessEnv = process.env): PrivatePackageRules {
-    const fresh = PrivatePackageRules.read(this.dirs, env, this.memberDirs);
+  /**
+   * THE reading of a layer's rules after its first, whatever asks for it: a changed file (refreshPrivateRules), any walk
+   * of the project (a read, a retry, a re-walk of a layer with no group: `more` gives the walk's directories), a failure
+   * (`more.failure`). It starts from the rules the layer has. Its directories are every directory and member directory
+   * any earlier reading of this layer was given (a failed reading's too) and the walk's: one once known is read again
+   * when it is back, never forgotten (a member folder away while the project was walked again was never read again;
+   * review 15, F1, F2). What the last rules read said that the fresh reading does not stays in force, as a held set, while
+   * a file or folder it was read from is missing (review 14, F2). Past MAX_RULE_DIRS directories the reading fails
+   * closed: every name withheld, never public. Nothing else builds rules for a layer that has some (a test reads the
+   * source for it).
+   */
+  reread(env: NodeJS.ProcessEnv = process.env, more: { dirs?: readonly string[]; memberDirs?: readonly string[]; failure?: unknown } = {}): PrivatePackageRules {
+    // A failed reading has no rules of its own: the next one starts from the last that was read.
+    const base = this.lastRead ?? this;
+    const dirs = knownDirs(this.dirs, more.dirs);
+    const memberDirs = knownDirs(this.memberDirs, more.memberDirs);
+    if ("failure" in more || dirs.length + memberDirs.length > MAX_RULE_DIRS) {
+      const failed =
+        "failure" in more
+          ? PrivatePackageRules.failed(dirs, env, memberDirs, more.failure)
+          : PrivatePackageRules.failed(dirs, env, memberDirs, new RangeError("bound"), `the private-package rules of more than ${MAX_RULE_DIRS.toLocaleString("en-US")} folders this process has read (restart the server)`);
+      failed.lastRead = base;
+      return failed;
+    }
+    const fresh = PrivatePackageRules.read(dirs, env, memberDirs);
     const gone = (p: string) => fileSignature(p) === ABSENT;
-    // Everything that exists is read again (additions and edits count); what this read had from a file or folder that is
-    // gone now stays in force beside it, unless the fresh read says all of it anyway (a deleted file that held no rule).
-    const missing = [...this.inputs].filter(([p, signature]) => signature !== ABSENT && gone(p)).map(([p]) => p);
-    const held = this.held.filter((h) => h.missing.some(gone));
-    if (missing.length > 0 && this.saysMoreThan(fresh)) held.push({ rules: this, missing });
+    // Everything that exists is read again (additions and edits count); what the last reading had from a file or folder
+    // that is gone now stays in force beside it, unless the fresh read says all of it anyway (a deleted file that held no rule).
+    const missing = [...base.inputs].filter(([p, signature]) => signature !== ABSENT && gone(p)).map(([p]) => p);
+    const held = base.held.filter((h) => h.missing.some(gone));
+    if (missing.length > 0 && base.saysMoreThan(fresh)) held.push({ rules: base, missing });
     fresh.held = held;
     return fresh;
   }
@@ -2243,12 +2271,22 @@ export class PrivatePackageRules {
   }
 
   /** The first answer a held set gives (`ask` reads its own rules only), worded with where it was read and why it stands. */
-  private fromHeld<T>(ask: (rules: PrivatePackageRules) => T | null, word: (answer: T, kept: string) => T): T | null {
+  private fromHeld<T>(ask: (rules: PrivatePackageRules) => T | null, word: (answer: T, kept: (said: string) => string) => T): T | null {
+    // The held set whose missing file the answer came from words it best; else the oldest that answers.
+    let first: T | null = null;
     for (const h of this.held) {
       const answer = ask(h.rules);
-      if (answer !== null) return word(answer, heldWords(h.missing));
+      if (answer === null) continue;
+      let fromMissing = false;
+      const worded = word(answer, (said) => {
+        const kept = heldWords(h.missing, said);
+        fromMissing = kept.fromMissing;
+        return kept.text;
+      });
+      if (fromMissing) return worded;
+      first ??= worded;
     }
-    return null;
+    return first;
   }
 
   /**
@@ -2330,7 +2368,7 @@ export class PrivatePackageRules {
 
   /** Why this name is private, or null when nothing says it is. Never throws: a rule that cannot be applied makes the name private. */
   reasonFor(ecosystem: string, name: string): string | null {
-    return this.reasonForOwn(ecosystem, name) ?? this.fromHeld((r) => r.reasonForOwn(ecosystem, name), (why, kept) => `${why} (${kept})`);
+    return this.reasonForOwn(ecosystem, name) ?? this.fromHeld((r) => r.reasonForOwn(ecosystem, name), (why, kept) => `${why} (${kept(why)})`);
   }
 
   private reasonForOwn(ecosystem: string, name: string): string | null {
@@ -2437,7 +2475,7 @@ export class PrivatePackageRules {
   }
 
   ecosystemWide(ecosystem: string, dir: string | null, indexRecorded: boolean): string | null {
-    return this.ecosystemWideOwn(ecosystem, dir, indexRecorded) ?? this.fromHeld((r) => r.ecosystemWideOwn(ecosystem, dir, indexRecorded), (why, kept) => `${why} (${kept})`);
+    return this.ecosystemWideOwn(ecosystem, dir, indexRecorded) ?? this.fromHeld((r) => r.ecosystemWideOwn(ecosystem, dir, indexRecorded), (why, kept) => `${why} (${kept(why)})`);
   }
 
   private ecosystemWideOwn(ecosystem: string, dir: string | null, indexRecorded: boolean): string | null {
@@ -2528,7 +2566,7 @@ export class PrivatePackageRules {
   /** Which file maps `scope` (`@acme`) to a private registry, or null. */
   privateScopeFile(scope: string): string | null {
     const key = scope.toLowerCase();
-    return this.npmScopes.get(key) ?? this.fromHeld((r) => r.npmScopes.get(key) ?? null, (file, kept) => `${file} (${kept})`);
+    return this.npmScopes.get(key) ?? this.fromHeld((r) => r.npmScopes.get(key) ?? null, (file, kept) => `${file} (${kept(file)})`);
   }
 
   /**
@@ -2540,6 +2578,23 @@ export class PrivatePackageRules {
   }
 }
 
+/** How many directories and member directories one layer's rules may have been given in all (reread's union). */
+export const MAX_RULE_DIRS = 4_096;
+
+/** `known` and then every directory of `added` not in it yet, each once, resolved. */
+function knownDirs(known: readonly string[], added: readonly string[] | undefined): string[] {
+  const out = [...known];
+  const seen = new Set(out.map((d) => path.resolve(d)));
+  for (const d of added ?? []) {
+    const key = path.resolve(d);
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(d);
+    }
+  }
+  return out;
+}
+
 /** Rules an earlier read had from a file or folder that is gone (PrivatePackageRules.reread). */
 interface HeldRules {
   readonly rules: PrivatePackageRules;
@@ -2547,14 +2602,24 @@ interface HeldRules {
   readonly missing: readonly string[];
 }
 
-/** Why a held rule still stands, in its reason: a user who removed the setting for good knows what to do. */
-function heldWords(missing: readonly string[]): string {
-  return `read from ${missing[0]}${missing.length > 1 ? ` (and ${missing.length - 1} more)` : ""}, which is no longer there: kept until it is back or the server is restarted`;
+/**
+ * Why a held rule still stands, in its reason: a user who removed the setting for good knows what to do. `said` is the
+ * rule's own words, which name the file it came from: when that file is one that went missing, it is named so; a rule
+ * from a file that is still there (the whole last reading is held, review 15, F6) is never said to come from the missing
+ * one: its own words say where it came from, and these say what it waits for.
+ */
+function heldWords(missing: readonly string[], said: string): { text: string; fromMissing: boolean } {
+  // A path named whole (not the start of a longer name: `proj` in `proj2\\.npmrc`).
+  const names = (m: string) => new RegExp(`${m.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=$|[\\\\/),:; ])`).test(said);
+  const own = missing.filter(names).sort((a, b) => b.length - a.length)[0];
+  if (own) return { text: `read from ${own}, which is no longer there: kept until it is back or the server is restarted`, fromMissing: true };
+  const others = missing.length > 1 ? ` (and ${missing.length - 1} more)` : "";
+  return { text: `kept until ${missing[0]}${others}, which is no longer there, is back or the server is restarted: it was read while that was there`, fromMissing: false };
 }
 
 /** A held registry setting, its `from` saying why it still stands. */
-function heldSetting(setting: PrivateSetting, kept: string): PrivateSetting {
-  return { ...setting, from: `${setting.from}; ${kept}` };
+function heldSetting(setting: PrivateSetting, kept: (said: string) => string): PrivateSetting {
+  return { ...setting, from: `${setting.from}; ${kept(setting.from)}` };
 }
 
 /**

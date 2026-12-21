@@ -16,7 +16,7 @@
  * - parseYamlLines' `below()` (new in 70b8731) rescans the lines under each key: lines indented one more
  *   each time make it cubic (2,000 lines, 2 MB: 25 ms in 6.7.2, 5.4 s now; 4,000 lines, 8 MB: 59 s).
  * - parseFlow recurses once per bracket: `a: [[[[...` (20 KB) throws RangeError out of PrivatePackageRules.
- *   LiveIntelligence then keeps the rules it had (at start: `new PrivatePackageRules([])`, which reads no
+ *   LiveIntelligence then keeps the rules it had (at start: `PrivatePackageRules.read([])`, which reads no
  *   project file), and dependency_check sent `zq-newlib` to api.osv.dev and registry.npmjs.org although the
  *   project's `.npmrc` sets a private registry (offline recorder run, r8-priv/out/repro-crash.txt: 5
  *   attempted requests). Also in 6.7.2.
@@ -68,7 +68,7 @@ describe("review 8: a configuration file a reader cannot follow never turns the 
     fs.writeFileSync(path.join(dir, ".yarnrc.yml"), `a: ${"[".repeat(20_000)}\n`);
     let wide: string | null = null;
     expect(() => {
-      wide = new PrivatePackageRules([dir], { HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home }).ecosystemWide("npm", dir, false);
+      wide = PrivatePackageRules.read([dir], { HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home }).ecosystemWide("npm", dir, false);
     }).not.toThrow();
     expect(wide).not.toBeNull();
   });

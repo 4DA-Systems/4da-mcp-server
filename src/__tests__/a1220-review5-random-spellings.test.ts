@@ -148,7 +148,7 @@ describe("review 5 random: a private npm registry in any accepted spelling, with
         const file = path.join(dir, FILE[kind]);
         fs.writeFileSync(file, GENERATORS[kind](r, pick(r, PRIVATE_URLS)));
         const env = { HOME: home, USERPROFILE: home, APPDATA: path.join(home, "a"), LOCALAPPDATA: path.join(home, "l"), PREFIX: path.join(home, "p"), GOENV: "off", CARGO_HOME: path.join(home, "c"), XDG_CONFIG_DIRS: path.join(home, "x"), ProgramData: path.join(home, "pd"), UV_NO_CONFIG: "1" };
-        const why = new PrivatePackageRules([dir], env).ecosystemWide("npm", dir, false);
+        const why = PrivatePackageRules.read([dir], env).ecosystemWide("npm", dir, false);
         expect(why, fs.readFileSync(file, "utf8")).toContain(file);
       }
     });

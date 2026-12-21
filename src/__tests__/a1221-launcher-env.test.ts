@@ -143,7 +143,7 @@ describe("review 8, S6: every common launcher's environment", () => {
   for (const [launcher, fixture] of Object.entries(LAUNCHERS)) {
     it(`${launcher}: a plain public npm + PyPI project stays public`, () => {
       const { dir, env } = setup(fixture);
-      const rules = new PrivatePackageRules([dir], env);
+      const rules = PrivatePackageRules.read([dir], env);
       expect(rules.ecosystemWide("npm", dir, false), "npm").toBeNull();
       expect(rules.ecosystemWide("PyPI", dir, false), "PyPI").toBeNull();
       expect(rules.reasonFor("npm", "ms")).toBeNull();
@@ -152,7 +152,7 @@ describe("review 8, S6: every common launcher's environment", () => {
     });
     it(`${launcher}: a private registry in the project's .npmrc makes npm private`, () => {
       const { dir, env } = setup(fixture, { ".npmrc": "registry=https://npm.zqcorp.dev/\n" });
-      expect(new PrivatePackageRules([dir], env).ecosystemWide("npm", dir, false)).toMatch(/npm\.zqcorp\.dev/);
+      expect(PrivatePackageRules.read([dir], env).ecosystemWide("npm", dir, false)).toMatch(/npm\.zqcorp\.dev/);
     });
     it(`${launcher}: a private registry in npm's own global npmrc makes npm private, whatever the launcher exported as npm_config_globalconfig`, () => {
       const { dir, env, at } = setup(fixture);
@@ -164,17 +164,17 @@ describe("review 8, S6: every common launcher's environment", () => {
         env.PREFIX = at("<home>/npm-prefix");
         write(at("<home>/npm-prefix/etc/npmrc"), "registry=https://npm.zqcorp.dev/\n");
       }
-      expect(new PrivatePackageRules([dir], env).ecosystemWide("npm", dir, false)).toMatch(/npm\.zqcorp\.dev/);
+      expect(PrivatePackageRules.read([dir], env).ecosystemWide("npm", dir, false)).toMatch(/npm\.zqcorp\.dev/);
     });
     it(`${launcher}: a private index in the user's pip.ini makes PyPI private`, () => {
       const { dir, env, at } = setup(fixture);
       write(at("<appdata>/pip/pip.ini"), "[global]\nindex-url = https://pypi.zqcorp.dev/simple\n");
-      expect(new PrivatePackageRules([dir], env).ecosystemWide("PyPI", dir, false)).toMatch(/pypi\.zqcorp\.dev/);
+      expect(PrivatePackageRules.read([dir], env).ecosystemWide("PyPI", dir, false)).toMatch(/pypi\.zqcorp\.dev/);
     });
   }
   it("poetry run's virtualenv (VIRTUAL_ENV) with a private pip.ini: PyPI private", () => {
     const { dir, env, at } = setup(LAUNCHERS["poetry run"], { ".venv/pyvenv.cfg": "home = /usr/bin\n" });
     write(at("<proj>/.venv/pip.ini"), "[global]\nindex-url = https://pypi.zqcorp.dev/simple\n");
-    expect(new PrivatePackageRules([dir], env).ecosystemWide("PyPI", dir, false)).toMatch(/pypi\.zqcorp\.dev/);
+    expect(PrivatePackageRules.read([dir], env).ecosystemWide("PyPI", dir, false)).toMatch(/pypi\.zqcorp\.dev/);
   });
 });

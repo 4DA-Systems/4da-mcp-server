@@ -33,6 +33,19 @@ export function errorKind(error: unknown): string {
 /** Every reason a FAILED layer gives starts so (a test and the answers find it by this). */
 export const INIT_FAILED_START = "this project could not be read";
 
+/**
+ * The reason once a retry found no manifest or lockfile where the project was (its folder moved or removed, or an empty
+ * one in its place): the layer stays FAILED and reads that folder again on every call, which finds nothing until the
+ * project is back. Telling the user to report it sent someone whose project had moved to the maintainers (review 15, F5).
+ */
+export function noProjectReason(step: InitStep, kind: string, folder: string): string {
+  return (
+    `${INIT_FAILED_START}: ${step} stopped with ${kind}, and when it was read again no manifest or lockfile was found in ${folder}. ` +
+    "Until it can be read, no package of any ecosystem is treated as public: nothing about any of them is sent and nothing is checked. " +
+    `The server reads ${folder} again on every call. If the project was moved or removed, restart the server in the project's folder`
+  );
+}
+
 /** Why every name is withheld while the layer is FAILED: the step and the kind of error, and what happens next. */
 export function initFailureReason(step: InitStep, kind: string): string {
   return (

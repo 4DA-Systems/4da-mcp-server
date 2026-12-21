@@ -235,7 +235,7 @@ function rulesFor(c: Ctx, where: Where, text: string, extraEnv: Record<string, s
   write(file, text);
   for (const [rel, content] of Object.entries(where.setup?.(c) ?? {})) write(path.join(c.scratch, rel), content);
   const env = { ...baseEnv(c), ...(where.env?.(c) ?? {}), ...extraEnv };
-  return { rules: new PrivatePackageRules([c.project], env), file };
+  return { rules: PrivatePackageRules.read([c.project], env), file };
 }
 
 beforeAll(() => setEnv("FOURDA_OFFLINE", undefined));
@@ -307,10 +307,10 @@ describe("review 5 matrix: every npm registry file and spelling, private and pub
   for (const variable of VARIABLES) {
     it(`${variable} in the server's environment: private when it names a private registry, public otherwise`, () => {
       const c = freshCtx(true);
-      const why = new PrivatePackageRules([c.project], { ...baseEnv(c), [variable]: PRIVATE }).ecosystemWide("npm", c.project, false);
+      const why = PrivatePackageRules.read([c.project], { ...baseEnv(c), [variable]: PRIVATE }).ecosystemWide("npm", c.project, false);
       expect(why).toContain(variable);
       expect(why).toContain("npm.zqcorp.dev");
-      expect(new PrivatePackageRules([c.project], { ...baseEnv(c), [variable]: PUBLIC }).ecosystemWide("npm", c.project, false)).toBeNull();
+      expect(PrivatePackageRules.read([c.project], { ...baseEnv(c), [variable]: PUBLIC }).ecosystemWide("npm", c.project, false)).toBeNull();
     });
   }
 });

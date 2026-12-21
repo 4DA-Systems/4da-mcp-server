@@ -68,7 +68,7 @@ import type {
   LiveIntelligenceStatus,
 } from "./types.js";
 import { isOfflineMode } from "../env-flags.js";
-import { errorKind, initFailureReason, type InitStep } from "./init-failure.js";
+import { errorKind, initFailureReason, noProjectReason, type InitStep } from "./init-failure.js";
 
 /**
  * How a project is listed again when a failed init is retried (LiveIntelligence.retryInit): its resolution groups
@@ -227,7 +227,7 @@ export class LiveIntelligence {
    * or FAILED (this is set): reading the project threw. While FAILED every name of every ecosystem is withheld
    * with this reason and the dependency set is empty; nothing but an init that finishes clears it (review 9, F1).
    */
-  private failure: { reason: string; at: number } | null = null;
+  private failure: { reason: string; at: number; step: InitStep; kind: string } | null = null;
   /** The step reading the project is at now, named when it throws (failClosed). */
   private initStep: InitStep = "walking the project tree";
   /** What retryInit reads while FAILED: the folder the init started in and how its groups are listed again. */
@@ -375,8 +375,9 @@ export class LiveIntelligence {
    */
   private failClosed(root: string | null, groups: ReadonlyArray<{ dir: string }>, memberDirs: string[], error: unknown): void {
     const dirs = [...new Set([...(root ? [root] : []), ...(this.projectRoot ? [this.projectRoot] : []), ...groups.map((g) => g.dir), ...this.groupResults.map((r) => r.group.dir)])];
-    this.privateRules = PrivatePackageRules.failed(dirs, process.env, memberDirs, error);
-    this.failure = { reason: initFailureReason(this.initStep, errorKind(error)), at: callMark() };
+    // Through the one reading (PrivatePackageRules.reread): a failure keeps every directory known and the last rules read.
+    this.privateRules = this.privateRules.reread(process.env, { dirs, memberDirs, failure: error });
+    this.failure = { reason: initFailureReason(this.initStep, errorKind(error)), at: callMark(), step: this.initStep, kind: errorKind(error) };
     this.initialized = false;
     if (root) this.projectRoot = root;
     this.groupResults = [];
@@ -466,7 +467,11 @@ export class LiveIntelligence {
   async readProjectYielding(started: string, walk: ProjectWalk, retry = false): Promise<boolean> {
     const listed = this.listProject(started, walk);
     if (!listed) return false;
-    if (retry && !foundProject(listed)) return false;
+    if (retry && !foundProject(listed)) {
+      // FAILED still; the reason now says the project was not found there, and what to do (review 15, F5).
+      if (this.failure) this.failure = { ...this.failure, reason: noProjectReason(this.failure.step, this.failure.kind, started) };
+      return false;
+    }
     try {
       // True only when the init finished, which leaves FAILED (applyGroupsSteps).
       return await this.initFromProjectTreeYielding(started, listed.groups, listed.discovery, walk);
@@ -635,8 +640,10 @@ export class LiveIntelligence {
 
   /** applyGroups as steps (runSteps / runStepsYielding, pre-publish round 10, W11); true when done. */
   private *applyGroupsSteps(groups: ResolutionGroup[], projectRoot: string | null, memberConfigDirs: string[]): Steps<true> {
-    // The rules never throw (PrivatePackageRules.read): a reader that fails makes its ecosystems private (review 8, B7).
-    this.privateRules = PrivatePackageRules.read([...new Set([...(projectRoot ? [projectRoot] : []), ...groups.map((g) => g.dir)])], process.env, memberConfigDirs);
+    // The rules never throw: a reader that fails makes its ecosystems private (review 8, B7). Read through the one reading
+    // (PrivatePackageRules.reread): every directory an earlier walk gave stays an input, and what the last rules said is
+    // held while its source is missing. Built from nothing here, a re-walk forgot both (review 15, F1, F2).
+    this.privateRules = this.privateRules.reread(process.env, { dirs: [...new Set([...(projectRoot ? [projectRoot] : []), ...groups.map((g) => g.dir)])], memberDirs: memberConfigDirs });
     const results: GroupResolution[] = [];
     const onStep = (step: InitStep) => {
       this.initStep = step;

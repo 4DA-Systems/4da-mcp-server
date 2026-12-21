@@ -15,6 +15,7 @@ import { callMark, LiveIntelligence, PROJECT_FOLDER, type ProjectWalk } from "..
 import { guardRefusalReason, nameForms, privateNameInText, refusePrivateRequest, resetPrivateGuard, withPrivateContext } from "../live/private-guard.js";
 import { clearLiveIntelligence, setLiveIntelligence } from "../live-singleton.js";
 import { dispatchTool } from "../tool-dispatch.js";
+import { initFailureReason, noProjectReason } from "../live/init-failure.js";
 import { scanProjectTree, treeResolutionGroups } from "../project-tree.js";
 
 const { faults } = vi.hoisted(() => ({ faults: { on: false } }));
@@ -130,7 +131,7 @@ afterEach(() => {
 });
 
 const SCOPE_RULE = "@zqco:registry=https://npm.zqcorp.dev/\n";
-const HELD = /which is no longer there: kept until it is back or the server is restarted/;
+const HELD = /which is no longer there(: kept until it is back|, is back) or the server is restarted/;
 /**
  * A folder's modification time moved to a fixed point no earlier write can have: a file created in it within the same
  * timestamp tick as the folder's last stat (Linux keeps coarse times) is then seen by the stat-only checks, whatever the
@@ -215,19 +216,20 @@ describe("rule 1: a layer leaves FAILED only when a retry reads a project (revie
     svc.dispose();
   });
 
-  it("FAILED, the folder replaced by an empty one for three calls: closed throughout, same reason, a walk each call; restored: the real project read, with every rule", async () => {
+  it("FAILED, the folder replaced by an empty one for three calls: closed throughout, the reason saying no project was found there, a walk each call; restored: the real project read, with every rule", async () => {
     write(project, { ".npmrc": SCOPE_RULE });
     let walks = 0;
     const walk = walkOf(project);
     const live = server14(true, project, () => (walks++, walk()));
-    const reason = live.initFailure();
     const svc = layer14(other14());
     faults.on = false;
     walks = 0;
     await emptied(async () => {
       for (let i = 0; i < 3; i++) {
         await call(live);
-        expect(live.initFailure(), `call ${i}`).toBe(reason);
+        // Round 8 (review 15, F5): the reason says the retry found no project there, names the folder, and what to do.
+        const reason = live.initFailure();
+        expect(reason, `call ${i}`).toBe(noProjectReason("reading a lockfile", "TypeError", project));
         for (const name of ["zq-billing", "ms", "@zqco/vault", "left-pad"]) expect(guardRefusalReason("npm", name), `call ${i}: ${name}`).toBe(reason);
         expect(withPrivateContext(svc, () => guardRefusalReason("npm", "zq-billing")), `call ${i}`).toMatch(/^the project this server was started for/);
         expect(withPrivateContext(svc, () => guardRefusalReason("PyPI", "requests")), `call ${i}: other's own package`).toBeNull();
@@ -242,17 +244,32 @@ describe("rule 1: a layer leaves FAILED only when a retry reads a project (revie
     svc.dispose();
   });
 
-  it("FAILED, and the project's manifests removed for good: it stays FAILED, with the reason it failed for, on every call", async () => {
+  it("FAILED, and the project's manifests removed for good: it stays FAILED on every call, its reason saying no project was found there and to restart the server in the project's folder", async () => {
     const live = server14(true);
-    const reason = live.initFailure();
+    expect(live.initFailure()).toBe(initFailureReason("reading a lockfile", "TypeError"));
     faults.on = false;
     fs.rmSync(path.join(project, "package.json"));
     fs.rmSync(path.join(project, "package-lock.json"));
+    const reason = noProjectReason("reading a lockfile", "TypeError", project);
+    expect(reason).toContain(`no manifest or lockfile was found in ${project}`);
+    expect(reason).toContain("If the project was moved or removed, restart the server in the project's folder");
+    expect(reason).not.toContain("maintainers");
     for (let i = 0; i < 3; i++) {
       await call(live);
       expect(live.initFailure(), `call ${i}`).toBe(reason);
       expect(guardRefusalReason("npm", "zq-billing"), `call ${i}`).toBe(reason);
     }
+    // In the answers of three tools.
+    for (const [tool, args] of [
+      ["dependency_check", { items: [{ ecosystem: "npm", package: "ms", to: "2.1.3" }] }],
+      ["vulnerability_scan", {}],
+      ["what_should_i_know", { task: "bump ms", packages: [{ name: "ms", ecosystem: "npm", public: true, version: "2.1.3" }] }],
+    ] as const) {
+      const text = JSON.stringify(await dispatchTool(tool, null, args));
+      expect(text, tool).toContain("no manifest or lockfile was found in");
+      expect(text, tool).toContain("restart the server in the project's folder");
+    }
+    expect(zqSent()).toEqual([]);
   });
 
   it("FAILED, then a walk that finds only a Python manifest with no lockfile (in a subfolder): that is a project, and the retry reads it", async () => {

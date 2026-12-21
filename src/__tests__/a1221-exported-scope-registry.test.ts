@@ -93,7 +93,7 @@ describe("npm's settings from the environment", () => {
 
 describe("a server started through pnpm keeps checking a public project", () => {
   it("with pnpm's variables the project's npm registry is public, and only @jsr names are private", () => {
-    const rules = new PrivatePackageRules([project], envWith(PNPM_SCRIPT_ENV));
+    const rules = PrivatePackageRules.read([project], envWith(PNPM_SCRIPT_ENV));
     expect(rules.npmRegistryFor(project)).toBeNull();
     expect(rules.ecosystemWide("npm", project, false)).toBeNull();
     expect(rules.reasonFor("npm", "ms")).toBeNull();
@@ -103,7 +103,7 @@ describe("a server started through pnpm keeps checking a public project", () => 
   });
 
   it("an exported private scope keeps that scope's names private and nothing else", () => {
-    const rules = new PrivatePackageRules([project], envWith({ ...PNPM_SCRIPT_ENV, npm_config__zq_corp_registry: "https://npm.zqcorp.dev/" }));
+    const rules = PrivatePackageRules.read([project], envWith({ ...PNPM_SCRIPT_ENV, npm_config__zq_corp_registry: "https://npm.zqcorp.dev/" }));
     expect(rules.npmRegistryFor(project)).toBeNull();
     for (const name of ["@zq-corp/vault", "@zq_corp/vault", "@zq.corp/vault"]) expect(rules.reasonFor("npm", name), name).toMatch(/npm_config__zq_corp_registry/);
     expect(rules.reasonFor("npm", "ms")).toBeNull();
@@ -111,13 +111,13 @@ describe("a server started through pnpm keeps checking a public project", () => 
   });
 
   it("control: a private DEFAULT registry in the environment still makes every npm name private", () => {
-    const rules = new PrivatePackageRules([project], envWith({ npm_config_registry: "https://npm.zqcorp.dev/" }));
+    const rules = PrivatePackageRules.read([project], envWith({ npm_config_registry: "https://npm.zqcorp.dev/" }));
     expect(rules.npmRegistryFor(project)).not.toBeNull();
     expect(rules.ecosystemWide("npm", project, false)).toMatch(/npm\.zqcorp\.dev/);
   });
 
   it("control: a registry-like variable the readers do not know is still caught by the net", () => {
-    const rules = new PrivatePackageRules([project], envWith({ pnpm_config_registry: "https://npm.zqcorp.dev/" }));
+    const rules = PrivatePackageRules.read([project], envWith({ pnpm_config_registry: "https://npm.zqcorp.dev/" }));
     expect(rules.npmRegistryFor(project)).not.toBeNull();
   });
 });

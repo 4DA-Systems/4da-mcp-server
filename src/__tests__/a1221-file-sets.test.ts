@@ -53,7 +53,7 @@ function layout(files: Record<string, string>, opts: { home?: Record<string, str
   const env: NodeJS.ProcessEnv = { HOME: home, USERPROFILE: profile, APPDATA: path.join(base, "appdata"), LOCALAPPDATA: path.join(base, "localappdata"), XDG_CONFIG_DIRS: path.join(base, "none"), ProgramData: path.join(base, "pd"), GOENV: "off", UV_NO_CONFIG: "1", ...(opts.env ?? {}) };
   return { dir, home, profile, env };
 }
-const wide = (eco: string, l: Layout) => new PrivatePackageRules([l.dir], l.env).ecosystemWide(eco, l.dir, false);
+const wide = (eco: string, l: Layout) => PrivatePackageRules.read([l.dir], l.env).ecosystemWide(eco, l.dir, false);
 
 describe("pip reads the pip.ini of every virtual environment of the project, activated or not (B1)", () => {
   for (const [name, files] of [
@@ -212,7 +212,7 @@ describe("Yarn's variables in every spelling Yarn 4 reads, and YARN_RC_FILENAME 
   });
   it("YARN_NPM.SCOPES naming a private scope: that scope is private", () => {
     const l = layout({});
-    const rules = new PrivatePackageRules([l.dir], { ...l.env, "YARN_NPM.SCOPES": `{"zqcorp": {"npmRegistryServer": "${PRIVATE}"}}` });
+    const rules = PrivatePackageRules.read([l.dir], { ...l.env, "YARN_NPM.SCOPES": `{"zqcorp": {"npmRegistryServer": "${PRIVATE}"}}` });
     expect(rules.reasonFor("npm", "@zqcorp/ui")).toContain("YARN_NPM.SCOPES");
   });
   it("a publish registry in any spelling is not where dependencies come from (public)", () => {

@@ -239,7 +239,7 @@ describe("a lockfile saved with a byte-order mark or as UTF-16 names the same pr
 });
 
 describe("a configuration file saved with a byte-order mark or as UTF-16 sets the same rules", () => {
-  const rulesFor = (dir: string) => new PrivatePackageRules([dir], process.env);
+  const rulesFor = (dir: string) => PrivatePackageRules.read([dir], process.env);
   for (const encoding of ["utf8-bom", "utf16le-bom", "utf16be-bom"] as const) {
     it(`${encoding}: .npmrc, .yarnrc.yml, bunfig.toml, pnpm-workspace.yaml`, () => {
       const cases: Array<[string, string, string]> = [
@@ -361,7 +361,7 @@ describe("a rule file that is there and cannot be read fails closed for its ecos
     // UTF-16 with no mark and too short to recognise: every second character decodes to NUL.
     write(dir, ".npmrc", Buffer.from("@z:registry=https://npm.zqacme.example/\n", "utf16le").subarray(0, 6));
     expect(readRuleFile(path.join(dir, ".npmrc")).state).toBe("unreadable");
-    const rules = new PrivatePackageRules([dir], process.env);
+    const rules = PrivatePackageRules.read([dir], process.env);
     expect(rules.ecosystemWide("npm", dir, false)).toMatch(/\.npmrc is not text/);
     expect(rules.ecosystemWide("PyPI", dir, false)).toBeNull();
   });
@@ -385,7 +385,7 @@ describe("a rule file that is there and cannot be read fails closed for its ecos
       const b = path.join(root, "b");
       fs.mkdirSync(b, { recursive: true });
       write(a, file, big);
-      const rules = new PrivatePackageRules([a, b], process.env);
+      const rules = PrivatePackageRules.read([a, b], process.env);
       const why = rules.ecosystemWide(ecosystem, a, false);
       expect(why, file).toContain(path.join(a, file));
       expect(why, file).toMatch(/over the .* this server reads/);
@@ -398,7 +398,7 @@ describe("a rule file that is there and cannot be read fails closed for its ecos
     const pip = path.join(dir, "pip.conf");
     fs.writeFileSync(pip, big);
     setEnv("PIP_CONFIG_FILE", pip);
-    const withPip = new PrivatePackageRules([dir], process.env);
+    const withPip = PrivatePackageRules.read([dir], process.env);
     expect(withPip.ecosystemWide("PyPI", dir, false)).toContain(pip);
     // A lockfile that records each package's index needs no configuration to show a package public.
     expect(withPip.ecosystemWide("PyPI", dir, true)).toBeNull();
@@ -407,7 +407,7 @@ describe("a rule file that is there and cannot be read fails closed for its ecos
     const goEnv = path.join(dir, "go-env");
     fs.writeFileSync(goEnv, big);
     setEnv("GOENV", goEnv);
-    const withGo = new PrivatePackageRules([dir], process.env);
+    const withGo = PrivatePackageRules.read([dir], process.env);
     expect(withGo.ecosystemWide("Go", dir, false)).toContain(goEnv);
     expect(withGo.ecosystemWide("npm", dir, false)).toBeNull();
   });
@@ -416,7 +416,7 @@ describe("a rule file that is there and cannot be read fails closed for its ecos
     setEnv("FOURDA_MAX_LOCKFILE_BYTES", "4096");
     const dir = fs.mkdtempSync(path.join(scratch, "stale-"));
     write(dir, ".npmrc", "# padding\n".repeat(600));
-    const rules = new PrivatePackageRules([dir], process.env);
+    const rules = PrivatePackageRules.read([dir], process.env);
     expect(rules.ecosystemWide("npm", dir, false)).not.toBeNull();
     write(dir, ".npmrc", "@zqacme:registry=https://npm.zqacme.example/\n");
     expect(rules.stale()).toBe(true);

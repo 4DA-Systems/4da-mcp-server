@@ -285,7 +285,7 @@ describe("L1: a default registry written as a variable is never dropped", () => 
 
   it("a change to a variable a registry setting names makes the rules stale", () => {
     writeFiles(project, { ".npmrc": "registry=${ZQ_NPM_REGISTRY}\n" });
-    const rules = new PrivatePackageRules([project], process.env);
+    const rules = PrivatePackageRules.read([project], process.env);
     expect(rules.stale()).toBe(false);
     setEnv("ZQ_NPM_REGISTRY", PUBLIC);
     expect(rules.stale()).toBe(true);

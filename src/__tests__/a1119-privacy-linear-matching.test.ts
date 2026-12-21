@@ -35,7 +35,7 @@ const lockDir = (file: string, content: string): string => {
 };
 const names = (dir: string) => npmLockPrivateSources(dir, new Set()).map((p) => (p.unread ? `UNREAD ${path.basename(p.file)}` : p.name));
 /** The rules of an empty project under an environment that reads no user configuration. */
-const rulesWith = (env: Record<string, string>) => new PrivatePackageRules([], { GOENV: "off", PIP_CONFIG_FILE: "os.devnull", UV_NO_CONFIG: "1", HOME: scratch, USERPROFILE: scratch, NPM_CONFIG_USERCONFIG: path.join(scratch, "none"), NPM_CONFIG_GLOBALCONFIG: path.join(scratch, "none"), ...env });
+const rulesWith = (env: Record<string, string>) => PrivatePackageRules.read([], { GOENV: "off", PIP_CONFIG_FILE: "os.devnull", UV_NO_CONFIG: "1", HOME: scratch, USERPROFILE: scratch, NPM_CONFIG_USERCONFIG: path.join(scratch, "none"), NPM_CONFIG_GLOBALCONFIG: path.join(scratch, "none"), ...env });
 
 const SIZE = 1_000_000;
 const PRIVATE_ENTRY = '"zq-a@^1.0.0":\n  version "1.0.0"\n  resolved "https://npm.zqacme.example/zq-a/-/zq-a-1.0.0.tgz#x"\n';

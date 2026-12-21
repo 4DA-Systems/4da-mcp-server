@@ -174,22 +174,22 @@ describe("Q3: a private record applies in its own project; a listed name everywh
       "pyproject [[tool.uv.index]] default = true on %s: PyPI is not private",
       (url) => {
         writeFileSync(join(dir, "pyproject.toml"), `[project]\nname = "p"\nversion = "0.1.0"\ndependencies = ["requests==2.19.0"]\n\n[[tool.uv.index]]\nname = "m"\nurl = "${url}"\ndefault = true\n`);
-        const rules = new PrivatePackageRules([dir], env);
+        const rules = PrivatePackageRules.read([dir], env);
         expect(rules.registryConfigured("PyPI", dir)).toBe(false);
       },
     );
     it("an index the server does not know stays private", () => {
       writeFileSync(join(dir, "pyproject.toml"), `[project]\nname = "p"\nversion = "0.1.0"\n\n[[tool.uv.index]]\nname = "m"\nurl = "https://pypi.acme.example.org/simple"\ndefault = true\n`);
-      expect(new PrivatePackageRules([dir], env).registryConfigured("PyPI", dir)).toBe(true);
+      expect(PrivatePackageRules.read([dir], env).registryConfigured("PyPI", dir)).toBe(true);
     });
     it.each(["sparse+https://mirrors.ustc.edu.cn/crates.io-index/", "sparse+https://rsproxy.cn/index/", "https://mirrors.tuna.tsinghua.edu.cn/git/crates.io-index.git"])("Cargo replace-with %s: crates.io is not private", (url) => {
       mkdirSync(join(dir, ".cargo"), { recursive: true });
       writeFileSync(join(dir, ".cargo", "config.toml"), `[source.crates-io]\nreplace-with = "m"\n\n[source.m]\nregistry = "${url}"\n`);
       writeFileSync(join(dir, "Cargo.toml"), '[package]\nname = "p"\nversion = "0.1.0"\n');
-      expect(new PrivatePackageRules([dir], env).registryConfigured("crates.io", dir)).toBe(false);
+      expect(PrivatePackageRules.read([dir], env).registryConfigured("crates.io", dir)).toBe(false);
     });
     it.each(["https://goproxy.cn", "https://goproxy.io,direct", "https://mirrors.aliyun.com/goproxy/"])("GOPROXY=%s: Go is not private", (proxy) => {
-      expect(new PrivatePackageRules([dir], { ...env, GOPROXY: proxy }).registryConfigured("Go", dir)).toBe(false);
+      expect(PrivatePackageRules.read([dir], { ...env, GOPROXY: proxy }).registryConfigured("Go", dir)).toBe(false);
     });
   });
 });

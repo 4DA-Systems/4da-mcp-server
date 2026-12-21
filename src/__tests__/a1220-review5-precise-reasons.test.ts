@@ -48,9 +48,9 @@ const PUB = "https://registry.npmjs.org/";
 const IDX = "https://pypi.zqcorp.dev/simple";
 const npmWhy = (files: Record<string, string>, extra: Record<string, string> = {}) => {
   write(project, files);
-  return new PrivatePackageRules([project], envOf(extra)).ecosystemWide("npm", project, false);
+  return PrivatePackageRules.read([project], envOf(extra)).ecosystemWide("npm", project, false);
 };
-const pypiWhy = (extra: Record<string, string> = {}) => new PrivatePackageRules([project], envOf(extra)).ecosystemWide("PyPI", project, false);
+const pypiWhy = (extra: Record<string, string> = {}) => PrivatePackageRules.read([project], envOf(extra)).ecosystemWide("PyPI", project, false);
 const precise = (file: string) => `npm installs it from https://npm.zqcorp.dev (${path.join(project, file)})`;
 
 beforeEach(() => {
@@ -112,7 +112,7 @@ describe("review 5: the net answers where no precise reader does, and says it ma
     expect(npmWhy({ ".npmrc": `[zq]\nregistry=${P}\n` })).toBe(
       `npm may install it from https://npm.zqcorp.dev (${path.join(project, ".npmrc")}: \`registry\` under [zq], a registry setting this server does not read the way every package manager does, so it is taken as the registry; correct or remove it if nothing should install from it), not the public registry; set FOURDA_PUBLIC_MIRRORS to its host if it only mirrors the public registry`,
     );
-    const notice = new PrivatePackageRules([project], envOf()).npmRegistryNotice([project]);
+    const notice = PrivatePackageRules.read([project], envOf()).npmRegistryNotice([project]);
     expect(notice).toMatch(/^Your npm registry may be npm\.zqcorp\.dev \(/);
   });
 
@@ -145,7 +145,7 @@ describe("review 5: shapes the readers must not take as public", () => {
   it("a value that is not one string (a list, a map): the registry is not known, never public", () => {
     expect(npmWhy({ ".yarnrc.yml": "npmRegistryServer: [zq-a, zq-b]\n" })).toMatch(/its registry setting is not one plain value/);
     write(project, { ".yarnrc.yml": "npmScopes:\n  zq:\n    npmRegistryServer: [zq-a]\n" });
-    expect(new PrivatePackageRules([project], envOf()).reasonFor("npm", "@zq/core")).toContain(".yarnrc.yml");
+    expect(PrivatePackageRules.read([project], envOf()).reasonFor("npm", "@zq/core")).toContain(".yarnrc.yml");
   });
 
   it("a reading that is no plain URL is never public: escapes, userinfo, control characters", () => {
@@ -244,7 +244,7 @@ describe("review 5: pip's settings, one by one", () => {
 describe("review 5: what an answer shows of a value from the environment", () => {
   it("a registry that is wholly a variable: the notice names the variable's host, never the variable as a host", () => {
     write(project, { ".npmrc": "registry=${ZQ_CORP_NPM}\n" });
-    const rules = new PrivatePackageRules([project], envOf({ ZQ_CORP_NPM: "https://npm.zqcorp.dev/zqSECRET/" }));
+    const rules = PrivatePackageRules.read([project], envOf({ ZQ_CORP_NPM: "https://npm.zqcorp.dev/zqSECRET/" }));
     expect(rules.npmRegistryNotice([project])).toMatch(/^Your npm registry is npm\.zqcorp\.dev \(/);
     expect(rules.npmRegistryNotice([project])).not.toContain("zqSECRET");
     expect(rules.ecosystemWide("npm", project, false)).toMatch(/^npm installs it from \$\{ZQ_CORP_NPM\} \(.*ZQ_CORP_NPM was read from this server's environment, which puts it on npm\.zqcorp\.dev\)/);

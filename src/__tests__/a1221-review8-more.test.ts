@@ -74,7 +74,7 @@ describe("review 8: a server started by `pnpm run` (pnpm 10.34.6 exports its OWN
       npm_config_registry: "https://registry.npmjs.org/",
       npm_config_user_agent: "pnpm/10.34.6 npm/? node/v22.16.0 win32 x64",
     };
-    expect(new PrivatePackageRules([dir], env).ecosystemWide("npm", dir, false)).not.toBeNull();
+    expect(PrivatePackageRules.read([dir], env).ecosystemWide("npm", dir, false)).not.toBeNull();
   });
 });
 
@@ -86,7 +86,7 @@ describe("review 8: YARN_RC_FILENAME naming a file in a sub-folder", () => {
     fs.mkdirSync(home, { recursive: true });
     fs.writeFileSync(path.join(dir, "cfg", "yarnrc.yml"), 'npmRegistryServer: "https://npm.zqcorp.dev/"\n');
     const env = { HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home, YARN_RC_FILENAME: "cfg/yarnrc.yml" };
-    expect(new PrivatePackageRules([dir], env).ecosystemWide("npm", dir, false)).not.toBeNull();
+    expect(PrivatePackageRules.read([dir], env).ecosystemWide("npm", dir, false)).not.toBeNull();
   });
 });
 
@@ -110,7 +110,7 @@ describe("review 8: a local find-links folder from the environment is named as o
     const home = path.join(scratch, "fl", "home");
     fs.mkdirSync(dir, { recursive: true });
     fs.mkdirSync(home, { recursive: true });
-    const reason = new PrivatePackageRules([dir], { HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home, PIP_FIND_LINKS: path.join(home, "wheels") }).ecosystemWide("PyPI", dir, false);
+    const reason = PrivatePackageRules.read([dir], { HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home, PIP_FIND_LINKS: path.join(home, "wheels") }).ecosystemWide("PyPI", dir, false);
     expect(reason).not.toBeNull();
     expect(reason).not.toMatch(/install it from  \(/);
   });
