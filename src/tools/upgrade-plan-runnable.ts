@@ -597,21 +597,47 @@ function lineOf(v: string): string | null {
 }
 
 /** Every version a Yarn classic yarn.lock holds of `name` (alias entries left out); null for a Berry lockfile or one that cannot be read. */
-function yarnClassicVersions(lockfile: string, name: string): string[] | null {
+/**
+ * A Yarn classic yarn.lock read once (P4, D3: read again for every row, it took 140 to 470 ms of formik's last
+ * half second, call after call, until the call ran out of its time): per package name its versions, null where
+ * an entry names none; and every header spec that is an `npm:` alias. Null for a Berry lockfile or one that
+ * does not read.
+ */
+export interface YarnClassicIndex {
+  versions: Map<string, Set<string> | null>;
+  aliasSpecs: string[];
+}
+export function yarnClassicIndex(lockfile: string): YarnClassicIndex | null {
   const content = readText(lockfile);
   if (content === null || /^__metadata:/m.test(content)) return null;
-  const out = new Set<string>();
+  const versions = new Map<string, Set<string> | null>();
+  const aliasSpecs: string[] = [];
   for (const block of content.split(/\r?\n(?=\S)/)) {
     const first = block.split(/\r?\n/, 1)[0] ?? "";
     if (first.startsWith("#") || !first.trimEnd().endsWith(":")) continue;
     const specs = yarnHeaderSpecs(first);
-    if (specs.some((s) => s.startsWith(`${name}@npm:`) || /@npm:/.test(s.slice(name.length + 1)))) return null;
-    if (!specs.some((s) => s.startsWith(`${name}@`))) continue;
+    for (const spec of specs) if (spec.includes("@npm:")) aliasSpecs.push(spec);
+    const names = new Set(specs.flatMap((spec) => {
+      const at = spec.indexOf("@", spec.startsWith("@") ? 1 : 0);
+      return at > 0 ? [spec.slice(0, at)] : [];
+    }));
+    if (names.size === 0) continue;
     const v = yarnBlockVersion(block);
-    if (!v) return null;
-    out.add(v);
+    for (const n of names) {
+      if (versions.get(n) === null) continue;
+      if (!v) versions.set(n, null);
+      else versions.set(n, (versions.get(n) ?? new Set<string>()).add(v));
+    }
   }
-  return [...out];
+  return { versions, aliasSpecs };
+}
+
+/** Every version a Yarn classic lockfile holds of `name`; null where the lockfile aliases it, or an entry of it names no version. */
+export function yarnClassicVersions(index: YarnClassicIndex | null, name: string): string[] | null {
+  if (index === null) return null;
+  if (index.aliasSpecs.some((s) => s.startsWith(`${name}@npm:`) || /@npm:/.test(s.slice(name.length + 1)))) return null;
+  const held = index.versions.get(name);
+  return held === null ? null : [...(held ?? [])];
 }
 
 const YARN_DELETE = /^delete every yarn\.lock entry that resolves to /;
@@ -650,6 +676,9 @@ function resolutionRelease(r: RunnableRow, rows: RunnableRow[], line: string | n
 }
 
 export function withYarnClassicResolutions(rows: Array<RunnableRow & { action: string }>, projectRoot: string): void {
+  // Each yarn.lock is read once for all the rows.
+  const indexes = new Map<string, YarnClassicIndex | null>();
+  const indexOf = (lockfile: string) => (indexes.has(lockfile) ? indexes.get(lockfile)! : indexes.set(lockfile, yarnClassicIndex(lockfile)).get(lockfile)!);
   for (const r of rows) {
     if (r.ecosystem !== "npm" || !r.currentVersion || !r.targetVersion) continue;
     if (r.action !== "lockfile_refresh" && r.action !== "upgrade_direct" && r.action !== "upgrade_parent") continue;
@@ -663,7 +692,7 @@ export function withYarnClassicResolutions(rows: Array<RunnableRow & { action: s
     const line = lineOf(r.targetVersion);
     const pin = resolutionRelease(r, rows, line);
     const ok = dirs.every((d) => {
-      const held = yarnClassicVersions(path.join(path.resolve(projectRoot, d), "yarn.lock"), r.package);
+      const held = yarnClassicVersions(indexOf(path.join(path.resolve(projectRoot, d), "yarn.lock")), r.package);
       return held !== null && held.length > 0 && line !== null && held.every((v) => lineOf(v) === line && compareVersions(v, pin, "npm") <= 0);
     });
     if (!ok) continue;

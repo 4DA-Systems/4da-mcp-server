@@ -258,6 +258,13 @@ const INSTALLS_BUDGET_MS = 8_000;
 const FIX_PATH_BUDGET_MS = 25_000;
 /** Time the direct targets may spend on their own advisories when one is raised for a transitive. */
 const RECONCILE_BUDGET_MS = 5_000;
+/**
+ * What the plan still does after the last of these stages, kept back from each of them (it was 500 ms): the
+ * synchronous passes over the rows, run_order's builds, the checks of its major steps and the answer. Measured
+ * 2026-12-21 (P4, D3): 0.12 to 0.31 s on uptime-kuma and formik on a quiet machine, up to 0.7 s on a loaded one,
+ * where 500 ms left formik and uptime-kuma calls past the call's 20 s ("did not finish ... verified nothing").
+ */
+export const PLAN_TAIL_RESERVE_MS = 1_500;
 const CONCURRENCY = 12;
 /** Blocking parents whose releases are looked up, per step. */
 const MAX_PARENTS = 5;
@@ -2615,7 +2622,7 @@ function judgeRaisedHolds(own: FixPathStep, release: string, check: HeldCheck | 
  * to raise, or that they were not examined. One advisory lookup for all of them, at most
  * MAX_REQUIRED_TARGETS per call (required-targets.ts), within the call's budget.
  */
-export async function judgeDirectRequirements(steps: FixPathStep[], liveIntel: Intel, budgetMs = withinCallBudget(HELD_BUDGET_MS, 500)): Promise<void> {
+export async function judgeDirectRequirements(steps: FixPathStep[], liveIntel: Intel, budgetMs = withinCallBudget(HELD_BUDGET_MS, PLAN_TAIL_RESERVE_MS)): Promise<void> {
   const sources = liveIntel.getFixPathSources();
   const query = liveIntel.queryAdvisories?.bind(liveIntel);
   if (!sources || !query || !liveIntel.getReleaseSources) return;
@@ -2646,21 +2653,21 @@ export async function judgeDirectRequirements(steps: FixPathStep[], liveIntel: I
 /** At most this many raised releases' held checks run at once (pre-publish round 10, W16). */
 const RAISED_HOLDS_CONCURRENCY = 4;
 
-export async function reconcileDirectTargets(steps: FixPathStep[], inputs: FixPathInput[], liveIntel: Intel, budgetMs = withinCallBudget(RECONCILE_BUDGET_MS, 500)): Promise<void> {
+export async function reconcileDirectTargets(steps: FixPathStep[], inputs: FixPathInput[], liveIntel: Intel, budgetMs = withinCallBudget(RECONCILE_BUDGET_MS, PLAN_TAIL_RESERVE_MS)): Promise<void> {
   await reconcileTargets(steps, inputs, liveIntel, budgetMs);
   // The releases are final here: an npm lever release is judged by what it holds, and a Cargo
   // upgrade whose target lacks a feature the manifest enables is not a command alone.
-  await withLeverHolds(steps, liveIntel, Date.now() + withinCallBudget(HELD_BUDGET_MS, 500));
+  await withLeverHolds(steps, liveIntel, Date.now() + withinCallBudget(HELD_BUDGET_MS, PLAN_TAIL_RESERVE_MS));
   await withCargoFeatures(steps, liveIntel);
   // A range command installs the release its package manager picks: that release is checked as the
   // target was, or the command names the target exactly (upgrade-planner-installs.ts).
-  await withInstalledReleases(steps, liveIntel, Date.now() + withinCallBudget(INSTALLS_BUDGET_MS, 500));
+  await withInstalledReleases(steps, liveIntel, Date.now() + withinCallBudget(INSTALLS_BUDGET_MS, PLAN_TAIL_RESERVE_MS));
   // Packages released together at one version are not split across majors (upgrade-planner-lockstep.ts).
   withLockstepFamilies(steps, liveIntel);
   // A direct upgrade moves only the project's own copy: copies other packages keep are said (upgrade-planner-shared-copy.ts).
   // Beside it, the own peer ranges of every release a step installs, which run_order's peer rule reads
   // (upgrade-plan-peers.ts): read at the same time, so a first call on a cold cache waits for neither twice.
-  const deadline = Date.now() + withinCallBudget(HELD_BUDGET_MS, 2000);
+  const deadline = Date.now() + withinCallBudget(HELD_BUDGET_MS, Math.max(2000, PLAN_TAIL_RESERVE_MS));
   await Promise.all([withSharedCopies(steps, inputs, liveIntel, deadline), readTargetPeers(steps, liveIntel.getFixPathSources(), deadline)]);
 }
 

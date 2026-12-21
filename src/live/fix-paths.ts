@@ -198,9 +198,33 @@ interface NpmAbbreviatedDoc {
       optionalDependencies?: Record<string, string>;
       peerDependencies?: Record<string, string>;
       peerDependenciesMeta?: Record<string, { optional?: boolean } | undefined>;
+      bundleDependencies?: unknown;
+      bundledDependencies?: unknown;
+      _hasShrinkwrap?: unknown;
     }
   >;
   "dist-tags"?: { latest?: string };
+}
+
+/** What an npm release ships inside its tarball instead of resolving it from the registry (releaseBundles). */
+export interface ReleaseBundles {
+  /** The dependencies it bundles (`bundleDependencies`, `bundledDependencies`; `true`: all of them). */
+  bundled: string[];
+  /** Whether it ships its own lockfile (`_hasShrinkwrap`: an npm-shrinkwrap.json the install follows). */
+  shrinkwrap: boolean;
+}
+
+/** Per sources instance, what releaseDependencies kept of each release it read (P4, D6); releaseBundles reads it. */
+const BUNDLES = new WeakMap<object, Map<string, ReleaseBundles>>();
+
+/**
+ * npm: what release `name@version` ships inside its tarball, which no registry lookup reads (`tap` 15 bundles its
+ * own ws, browserslist and more; `npm` 8 bundles all of its dependencies). Only what `sources.releaseDependencies`
+ * kept from the same document for the same release: it asks nothing itself, so a name refused there (a private
+ * package) is never asked here either. Null when releaseDependencies has not read that release.
+ */
+export function releaseBundles(sources: FixPathSources, name: string, version: string): ReleaseBundles | null {
+  return BUNDLES.get(sources)?.get(`${name}@${version}`) ?? null;
 }
 
 /** How long, and how many, npm documents are kept in memory between the lookups of one plan. */
@@ -480,13 +504,22 @@ export class FixPathSources {
    * name -> range), from the same cached document and record as parentRequirements; null when unread.
    */
   async releaseDependencies(name: string, version: string): Promise<Record<string, string> | null> {
-    const key = `fixpath:v${CACHE_VERSION}:npm-version-deps:${name}@${version}`;
-    const hit = this.cached<Record<string, string>>(key);
-    if (hit) return hit;
+    const key = `fixpath:v${CACHE_VERSION}:npm-release-deps:${name}@${version}`;
+    const kept = (bundles: ReleaseBundles) => (BUNDLES.get(this) ?? BUNDLES.set(this, new Map()).get(this)!).set(`${name}@${version}`, bundles);
+    const hit = this.cached<{ deps: Record<string, string>; bundles: ReleaseBundles }>(key);
+    if (hit) {
+      kept(hit.bundles);
+      return hit.deps;
+    }
     const release = (await this.npmDocument(name))?.versions?.[version];
     if (!release) return null;
     const deps = { ...release.optionalDependencies, ...release.dependencies };
-    this.store(key, deps, "npm", VERSION_DEPS_TTL);
+    // Kept with the dependencies, from the same document (P4, D6): read by releaseBundles, which asks nothing itself.
+    const declared = release.bundleDependencies ?? release.bundledDependencies;
+    const bundled = declared === true ? Object.keys(release.dependencies ?? {}) : Array.isArray(declared) ? declared.filter((n): n is string => typeof n === "string") : [];
+    const bundles = { bundled, shrinkwrap: release._hasShrinkwrap === true };
+    this.store(key, { deps, bundles }, "npm", VERSION_DEPS_TTL);
+    kept(bundles);
     return deps;
   }
 

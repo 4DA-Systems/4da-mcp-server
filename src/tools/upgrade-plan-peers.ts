@@ -17,6 +17,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { callMemo } from "../call-budget.js";
 import { parsePnpmKey } from "../live/js-lockfile-readers.js";
 import { lockfileParentIndex } from "../live/lockfile-parents.js";
 import { requirementAdmits } from "../live/refresh-rule.js";
@@ -191,17 +192,22 @@ export function clearTargetPeers(): void {
  * pnpm `importers`, yarn.lock through its declared range.
  */
 export function declaredInstalled(lockfile: string, projectDir: string, name: string): string | null {
-  let content: string;
-  try {
-    content = fs.readFileSync(lockfile, "utf-8");
-  } catch {
-    return null;
-  }
+  // Read once per tool call, not once per name (P4, D3: the lockstep check asked for each of uptime-kuma's ~100
+  // declared names and parsed its package-lock.json each time, 0.5 to 1 s of the call's last 2.5 s, call after call).
+  const content = callMemo(`declared-installed-text:${lockfile}`, () => {
+    try {
+      return fs.readFileSync(lockfile, "utf-8");
+    } catch {
+      return null;
+    }
+  });
+  if (content === null) return null;
   const rel = path.relative(path.dirname(lockfile), projectDir).split(path.sep).join("/");
   const base = path.basename(lockfile);
   if (base === "package-lock.json" || base === "npm-shrinkwrap.json") {
     try {
-      const lock = JSON.parse(content) as { packages?: Record<string, { version?: string; dependencies?: Record<string, string>; devDependencies?: Record<string, string>; optionalDependencies?: Record<string, string> }> };
+      type Lock = { packages?: Record<string, { version?: string; dependencies?: Record<string, string>; devDependencies?: Record<string, string>; optionalDependencies?: Record<string, string> }> };
+      const lock = callMemo(`declared-installed-json:${lockfile}`, () => JSON.parse(content) as Lock);
       const own = lock.packages?.[rel];
       if (!own || ![own.dependencies, own.devDependencies, own.optionalDependencies].some((s) => typeof s?.[name] === "string")) return null;
       return lock.packages?.[`${rel ? `${rel}/` : ""}node_modules/${name}`]?.version ?? lock.packages?.[`node_modules/${name}`]?.version ?? null;

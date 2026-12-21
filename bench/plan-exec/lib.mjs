@@ -856,9 +856,46 @@ export function planCallAdvice(plan) {
   };
 }
 
+/**
+ * Whether an answer is the product's own words for a whole call that ran out of its time: an error whose text
+ * says it "did not finish within" its budget and to "make the same call again" (call_budget_exceeded).
+ */
+export function wholeCallTimedOut(r) {
+  const j = r?.json;
+  return r?.isError === true && j?.call_budget_exceeded === true && /\bdid not finish within\b[\s\S]*\bmake the same call again\b/.test(String(j.error ?? ""));
+}
+
+/** At most this many upgrade_planner calls per project. */
+export const PLAN_CALLS_MAX = 6;
+
+/**
+ * The whole plan, called again as the product itself advises, at most PLAN_CALLS_MAX calls: while its vulnerability
+ * data is incomplete, while a row says to call upgrade_planner again (after a minute when a row says so), and after
+ * a whole call that ran out of its time (P4, D4: its answer says to make the same call again; counted in
+ * `timedOut`). The last allowed call timing out throws, as does any other error. `call` makes one call; `wait`
+ * waits (injected by the tests).
+ */
+export async function planAsAdvised(call, wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))) {
+  let advice = null;
+  let timedOut = 0;
+  for (let attempt = 1; ; attempt++) {
+    if (advice?.wait_ms) await wait(advice.wait_ms);
+    const r = await call();
+    if (wholeCallTimedOut(r)) {
+      timedOut++;
+      if (attempt >= PLAN_CALLS_MAX) throw new Error(`upgrade_planner's last allowed call (${attempt} of ${PLAN_CALLS_MAX}) ran out of its time: ${String(r.text ?? "").slice(0, 300)}`);
+      advice = null;
+      continue;
+    }
+    if (r.isError || !r.json) throw new Error(`upgrade_planner failed: ${String(r.text ?? "").slice(-600)}`);
+    advice = planCallAdvice(r.json);
+    if (!advice.again || attempt >= PLAN_CALLS_MAX) return { r, calls: attempt, timedOut, notChecked: advice.not_checked, callAgain: advice.call_again };
+  }
+}
+
 /** Totals over per-project results (run.mjs writes one per project). */
 export function totals(projects) {
-  const t = { projects: projects.length, errored: 0, steps: 0, steps_run: 0, steps_failed: 0, steps_refused: 0, steps_without_effect: 0, steps_lowering: 0, steps_lowering_earlier: 0, advisories_before: 0, advisories_after: 0, vulnerable_copies_before: 0, predicted_remaining: 0, remaining: 0, vulnerable_copies_after: 0, planned_but_remained: 0, new_vulnerable_copies: 0, plan_calls: 0, rows_not_checked_at_end: 0, order_sources: {}, attributions: {} };
+  const t = { projects: projects.length, errored: 0, steps: 0, steps_run: 0, steps_failed: 0, steps_refused: 0, steps_without_effect: 0, steps_lowering: 0, steps_lowering_earlier: 0, advisories_before: 0, advisories_after: 0, vulnerable_copies_before: 0, predicted_remaining: 0, remaining: 0, vulnerable_copies_after: 0, planned_but_remained: 0, new_vulnerable_copies: 0, plan_calls: 0, plan_calls_timed_out: 0, rows_not_checked_at_end: 0, order_sources: {}, attributions: {} };
   for (const p of projects) {
     if (p.error) {
       t.errored++;
@@ -876,6 +913,7 @@ export function totals(projects) {
     // How many upgrade_planner calls the plan took (the product's own advice to call again is followed), and the
     // rows that still said NOT CHECKED at the end (their steps held): reported, never gated.
     t.plan_calls += p.plan_calls ?? 0;
+    t.plan_calls_timed_out += p.plan_calls_timed_out ?? 0;
     t.rows_not_checked_at_end += p.rows_not_checked_at_end ?? 0;
   }
   t.net_cleared_ratio = t.advisories_before > 0 ? Math.trunc(((t.advisories_before - t.advisories_after) / t.advisories_before) * 10_000) / 10_000 : null;

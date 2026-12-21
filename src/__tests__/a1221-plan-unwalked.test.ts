@@ -281,18 +281,23 @@ async function sequentialWalk(w: World, held: Map<string, Set<string>>, pkg: str
       if (!facts) return (await src.versionExists("npm", name).catch(() => null)) === false ? "absent" : "unknown";
       if (!listed) return "unknown";
       const { versions, latest } = facts as { versions: string[]; latest: string };
-      let pick: string | undefined;
-      if (range === "latest") pick = latest;
+      let picks: string[];
+      if (range === "latest") picks = latest ? [latest] : [];
       else {
         if (versions.some((x) => npmRangeAdmits(range, x) === null)) return "cannot";
-        // npm's pick (P3): `latest` when the range admits it, else the highest it admits (npm's own prerelease rule).
-        const admitted = versions.filter((x) => npmRangeAdmits(range, x) === true);
-        pick = admitted.includes(latest) ? latest : admitted.sort((a, b) => compareVersions(b, a, "npm"))[0];
+        // P4, D2: every release the range can install: `latest` when it admits it (an any-version range, a prerelease
+        // `latest` too), and the highest it admits (npm's own prerelease rule); low to high.
+        const admitted = versions.filter((x) => npmRangeAdmits(range, x) === true).sort((a, b) => compareVersions(b, a, "npm"));
+        const can = new Set<string>();
+        if (latest && versions.includes(latest) && (admitted.includes(latest) || range.trim() === "*")) can.add(latest);
+        if (admitted.length > 0) can.add(admitted[0]);
+        picks = [...can].sort((a, b) => compareVersions(a, b, "npm"));
       }
-      if (!pick) continue;
-      const ids = [...new Set(listed.filter((a) => !a.maintenance && advisoryAffects(a, pick!, "npm")).map((a) => a.id))].sort();
-      if (ids.length > 0 && !found.some((f) => f.name === name && f.version === pick)) found.push({ name, version: pick, ids, by: key });
-      queue.push([name, pick]);
+      for (const pick of picks) {
+        const ids = [...new Set(listed.filter((a) => !a.maintenance && advisoryAffects(a, pick, "npm")).map((a) => a.id))].sort();
+        if (ids.length > 0 && !found.some((f) => f.name === name && f.version === pick)) found.push({ name, version: pick, ids, by: key });
+        queue.push([name, pick]);
+      }
     }
   }
   return found;
@@ -580,8 +585,6 @@ describe("bench/plan-exec calls the plan again as its rows say, and counts what 
     const s1 = { dir: ".", run: "npm install zq-a@2.0.0 --save-exact" };
     expect(planCallAdvice(plan([gateReason(s1, "time")]))).toEqual({ again: true, wait_ms: 0, not_checked: 1, call_again: 1 });
     for (const cause of ["rounds", "unheld"] as const) expect(planCallAdvice(plan([gateReason(s1, cause)])), cause).toEqual({ again: false, wait_ms: 0, not_checked: 1, call_again: 0 });
-    // P3 addendum A: what a step brings in that the project already has asks nothing, and is not NOT CHECKED.
-    expect(planCallAdvice(plan(["`npm install zq-tw@2.2.0 --save-exact` installs zq-tw 2.2.0, which brings in zq-glob 7.2.3, which GHSA-c6wh-w8c3-cv3g affects as it affects the zq-glob 7.1.6 this project holds now: the step does not add an advisory this project does not have, and does not clear that one"]))).toEqual({ again: false, wait_ms: 0, not_checked: 0, call_again: 0 });
     // Addendum B: a parent's requirement that could not be read is "in a minute"; one not established, for good.
     expect(planCallAdvice(plan(["NOT CHECKED: what `pnpm update zq-ex --no-save` brings in was not read: which release the refresh of zq-ex installs was not established (zq-par 1.0.0 does not declare zq-ex on the registry), so whether the releases it holds are affected was NOT CHECKED (calling upgrade_planner again does not change that; to take the step, run it yourself and then run vulnerability_scan). The step is left out of run_order"])).again).toBe(false);
   });

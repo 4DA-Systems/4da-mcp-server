@@ -230,16 +230,27 @@ describe("R3: what is read is what the spec installs (F3)", () => {
     }
   });
 
-  it("a refresh: every range recorded must admit the release (two that admit none: not established); Yarn's recorded ranges are read too", async () => {
+  it("a refresh: each range recorded is read at every release it can install (P4: never one release across them; a range no release meets: not established); Yarn's recorded ranges are read too", async () => {
     const W: World = { deps: { "zq-su@3.35.1": {}, "zq-su@3.34.2": {} }, versions: { "zq-su": ["3.34.2", "3.35.0", "3.35.1"] }, advisories: {} };
-    const two = JSON.stringify({ lockfileVersion: 3, packages: { "": {}, "node_modules/zq-tw": { version: "3.4.18", dependencies: { "zq-su": "^3.35.0" } }, "node_modules/zq-ot": { version: "1.0.0", dependencies: { "zq-su": "~3.34.0" } }, "node_modules/zq-su": { version: "3.34.2" } } });
-    const f = project("package-lock.json", two);
+    const lockOf = (b: string) => JSON.stringify({ lockfileVersion: 3, packages: { "": {}, "node_modules/zq-tw": { version: "3.4.18", dependencies: { "zq-su": "^3.35.0" } }, "node_modules/zq-ot": { version: "1.0.0", dependencies: { "zq-su": b } }, "node_modules/zq-su": { version: "3.34.2" } } });
+    // Before (7559e59): "no one release of zq-su meets every range the lockfile records for it (^3.35.0, ~3.34.0)", held for good.
+    const f = project("package-lock.json", lockOf("~3.34.0"));
     try {
+      const asked: string[] = [];
       const r = npmRow("zq-gl", "10.5.0", "npm update zq-su");
-      await withIntroducedAdvisories([r], [step(".", "npm update zq-su", "zq-gl", "10.5.0", "11.1.0")], f.intel(W), FAR());
-      expect(r.reasons[0]).toMatch(/which release the refresh of zq-su installs was not established \(no one release of zq-su meets every range the lockfile records for it \(\^3\.35\.0, ~3\.34\.0\)\)/);
+      const out = await withIntroducedAdvisories([r], [step(".", "npm update zq-su", "zq-gl", "10.5.0", "11.1.0")], f.intel(W, asked), FAR());
+      expect(asked.filter((a) => a.startsWith("deps:zq-su@")).sort()).toEqual(["deps:zq-su@3.34.2", "deps:zq-su@3.35.1"]);
+      expect(out.readClean.size).toBe(1);
     } finally {
       f.done();
+    }
+    const g = project("package-lock.json", lockOf("^4.0.0"));
+    try {
+      const r = npmRow("zq-gl", "10.5.0", "npm update zq-su");
+      await withIntroducedAdvisories([r], [step(".", "npm update zq-su", "zq-gl", "10.5.0", "11.1.0")], g.intel(W), FAR());
+      expect(r.reasons[0]).toMatch(/which release the refresh of zq-su installs was not established \(no release of zq-su the registry lists matches "\^4\.0\.0", a range the lockfile records for it\)/);
+    } finally {
+      g.done();
     }
     const y = project("yarn.lock", '# yarn lockfile v1\n\n\nzq-su@^3.35.0:\n  version "3.35.0"\n\nzq-gl@^10.3.10:\n  version "10.5.0"\n');
     try {
@@ -313,13 +324,14 @@ describe("R4: a requirement the walk cannot follow is never 'nothing below it' (
       f.done();
     }
   });
-  it("a range whose `latest` is below its highest release: npm, pnpm and Yarn classic install `latest`, Yarn Berry the highest not deprecated (P3, measured)", async () => {
+  it("a range whose `latest` is below its highest release: both are read for every package manager (P4, D2; npm, pnpm and Yarn classic install `latest`, Yarn Berry the highest)", async () => {
     // Before the fix (7947c7e): pnpm's and Yarn's were "not established ... npm would install 2.0.0 and pnpm can install 2.1.0" (permanent).
+    // Before P4 (7559e59): npm's, pnpm's and Yarn classic's read clean from 2.0.0 alone; Yarn Berry's held for 2.1.0.
     const W: World = { deps: { "zq-pn@2.0.0": {}, "zq-pn@2.1.0": { "zq-bad": "^1.0.0" }, "zq-bad@1.0.0": {} }, versions: { "zq-pn": ["1.0.0", "2.0.0", "2.1.0"], "zq-bad": ["1.0.0"] }, advisories: { "zq-bad": [adv("GHSA-zq11-aaaa-bbbb", "zq-bad", "2.0.0")] } };
     for (const [lockName, body, run, clean] of [
-      ["package-lock.json", lockV3({ "zq-pn": "1.0.0" }), 'npm install "zq-pn@^2.0.0"', true],
-      ["pnpm-lock.yaml", "lockfileVersion: '9.0'\n\npackages:\n\n  zq-pn@1.0.0:\n    resolution: {integrity: x}\n", 'pnpm up "zq-pn@^2.0.0"', true],
-      ["yarn.lock", '# yarn lockfile v1\n\n\nzq-pn@^1.0.0:\n  version "1.0.0"\n', 'yarn upgrade "zq-pn@^2.0.0"', true],
+      ["package-lock.json", lockV3({ "zq-pn": "1.0.0" }), 'npm install "zq-pn@^2.0.0"', false],
+      ["pnpm-lock.yaml", "lockfileVersion: '9.0'\n\npackages:\n\n  zq-pn@1.0.0:\n    resolution: {integrity: x}\n", 'pnpm up "zq-pn@^2.0.0"', false],
+      ["yarn.lock", '# yarn lockfile v1\n\n\nzq-pn@^1.0.0:\n  version "1.0.0"\n', 'yarn upgrade "zq-pn@^2.0.0"', false],
       ["yarn.lock", '__metadata:\n  version: 8\n\n"zq-pn@npm:^1.0.0":\n  version: 1.0.0\n  resolution: "zq-pn@npm:1.0.0"\n', 'yarn up "zq-pn@^2.0.0"', false],
     ] as const) {
       const f = project(lockName, body);
@@ -329,7 +341,7 @@ describe("R4: a requirement the walk cannot follow is never 'nothing below it' (
         const r = npmRow("zq-pn", "1.0.0", run);
         const out = await withIntroducedAdvisories([r], [step(".", run, "zq-pn", "1.0.0", "2.0.0")], intel as never, FAR());
         expect(out.readClean.size === 1, run).toBe(clean);
-        if (!clean) expect(r.reasons[0], run).toMatch(/installs zq-pn 2\.1\.0, which brings in .*zq-bad 1\.0\.0/);
+        if (!clean) expect(r.reasons, run).toEqual([expect.stringMatching(/can install zq-pn 2\.0\.0 or 2\.1\.0; if it installs zq-pn 2\.1\.0, that brings in .*zq-bad 1\.0\.0/)]);
       } finally {
         f.done();
       }
@@ -343,7 +355,7 @@ describe("R4: a requirement the walk cannot follow is never 'nothing below it' (
       const git = npmRow("zq-top", "1.0.0", run);
       await withIntroducedAdvisories([git], [step(".", run, "zq-top", "1.0.0", "2.0.0")], f.intel(top("zq-g", "github:zq/zq-g#v1", { versions: { "zq-top": ["1.0.0", "2.0.0"] } })), FAR());
       expect(git.reasons).toEqual([
-        'NOT CHECKED: what `npm install zq-top@2.0.0 --save-exact` brings in below zq-top 2.0.0 was not read in full: zq-top 2.0.0 requires zq-g from "github:zq/zq-g#v1", which this check does not read (not a registry release, a range or tag it cannot judge, or a range whose release this check cannot tell for the project\'s package manager), so whether the releases it holds are affected was NOT CHECKED (calling upgrade_planner again does not change that; to take the step, run it yourself and then run vulnerability_scan). The step is left out of run_order',
+        'NOT CHECKED: what `npm install zq-top@2.0.0 --save-exact` brings in below zq-top 2.0.0 was not read in full: zq-top 2.0.0 requires zq-g from "github:zq/zq-g#v1", which this check does not read (not a registry release, or a range or tag it cannot judge), so whether the releases it holds are affected was NOT CHECKED (calling upgrade_planner again does not change that; to take the step, run it yourself and then run vulnerability_scan). The step is left out of run_order',
       ]);
       const gone = npmRow("zq-top", "1.0.0", run);
       await withIntroducedAdvisories([gone], [step(".", run, "zq-top", "1.0.0", "2.0.0")], f.intel(top("zq-gone", "^1.0.0", { absent: new Set(["zq-gone"]) })), FAR());
@@ -496,13 +508,21 @@ describe("the review's mutants that survived (RM05, RM06, RM07, RM10, RM12, RM20
     expect(await introducedAdvisories(lookups, new Map(), "zq-top", "2.0.0", FAR())).toEqual([]);
     expect(await introducedAdvisories(lookups, new Map(), "zq-top", "2.0.0", Date.now() - 1)).toEqual({ unread: "time" });
   });
-  it("RM07: a prerelease is never the release a requirement installs here", async () => {
-    // "1.0.0-rc.2 || ^0.9.0" admits 1.0.0-rc.2, the newest: the walk takes 0.9.5.
+  it("RM07, P4: a prerelease the range names is one of the releases it can install (Yarn Berry takes the highest admitted); `latest` is read too", async () => {
+    // "1.0.0-rc.2 || ^0.9.0" admits 1.0.0-rc.2, the newest, and `latest` 0.9.5. Before P4 (7559e59): 0.9.5 only.
     const W: World = { deps: { "zq-top@2.0.0": { "zq-p": "1.0.0-rc.2 || ^0.9.0" }, "zq-p@0.9.5": {}, "zq-p@1.0.0-rc.2": {} }, versions: { "zq-p": ["0.9.5", "1.0.0-rc.2"] }, advisories: { "zq-p": [adv("GHSA-zq07-aaaa-bbbb", "zq-p", "1.0.0")] } };
     const asked: string[] = [];
     const got = await introducedAdvisories(walkLookups(sourcesOf(W, asked) as never), new Map(), "zq-top", "2.0.0", FAR());
-    expect(got).toEqual([{ name: "zq-p", version: "0.9.5", ids: ["GHSA-zq07-aaaa-bbbb"], by: "zq-top@2.0.0" }]);
-    expect(asked).not.toContain("deps:zq-p@1.0.0-rc.2");
+    expect(got).toEqual([
+      { name: "zq-p", version: "0.9.5", ids: ["GHSA-zq07-aaaa-bbbb"], by: "zq-top@2.0.0" },
+      { name: "zq-p", version: "1.0.0-rc.2", ids: ["GHSA-zq07-aaaa-bbbb"], by: "zq-top@2.0.0" },
+    ]);
+    expect(asked).toContain("deps:zq-p@1.0.0-rc.2");
+    // A prerelease the range does not name is never a candidate (npm's own range check).
+    const W2: World = { ...W, deps: { "zq-top@2.0.0": { "zq-p": "^0.9.0" }, "zq-p@0.9.5": {} }, versions: { "zq-p": ["0.9.5", "0.9.6-rc.1"] } };
+    const asked2: string[] = [];
+    await introducedAdvisories(walkLookups(sourcesOf(W2, asked2) as never), new Map(), "zq-top", "2.0.0", FAR());
+    expect(asked2).not.toContain("deps:zq-p@0.9.6-rc.1");
   });
   it("RM05: a maintenance notice is not an advisory here", async () => {
     const W: World = { deps: { "zq-top@2.0.0": { "zq-m": "^1.0.0" }, "zq-m@1.0.0": {} }, versions: { "zq-m": ["1.0.0"] }, advisories: { "zq-m": [adv("GHSA-zq08-aaaa-bbbb", "zq-m", "2.0.0", true)] } };

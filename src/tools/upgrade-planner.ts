@@ -60,7 +60,7 @@ import { vulnerabilityCoverage } from "../live/scan-coverage.js";
 import { uncheckedOfferNote, vetOfferedReleases } from "../live/offered-release.js";
 import { registryQuote } from "../untrusted-text.js";
 import type { ResolvedDependency, VulnerabilityCoverage, VulnerabilityEntry, VulnerabilityScanResult } from "../live/types.js";
-import { scanUnfinishedText, withinCallBudget } from "../call-budget.js";
+import { remainingCallBudgetMs, scanUnfinishedText, withinCallBudget } from "../call-budget.js";
 import { attachCommands, sequencePlan, STAYS_LISTED_START, type PlanCommand, type RunOrderStep } from "./upgrade-plan-sequence.js";
 
 /** A row whose step runs while an advisory with no published fix still affects its target (sequencePlan writes the reason). */
@@ -326,6 +326,12 @@ const SEQUENCE_BUDGET_MS = 3_000;
  */
 const INTRODUCED_BUDGET_MS = 15_000;
 const INTRODUCED_RESERVE_MS = 2_000 + SEQUENCE_BUDGET_MS;
+/**
+ * What the call still does after the gate on run_order's major steps (P4, D3): the release-age holds, the
+ * answer and its JSON. Measured 2026-12-21 on formik (247 rows, a 300 KB answer): 60 to 70 ms from the gate's
+ * end to the answer leaving the server; kept at several times that for a loaded machine.
+ */
+const GATE_AFTER_MS = 500;
 /** How the reason starts for a row whose target clears none of its advisories. */
 const NOT_A_FIX_START = `${NO_COMMAND_REASON_START}: it is NOT a fix, `;
 /** How the reason starts for a row whose target could not be checked against its advisories in this call. */
@@ -1108,7 +1114,9 @@ async function executeStandalonePlanner(
       ...(decided.why ? { incomplete: { rows: decided.notChecked, why: partialWhyWords(decided.why) } } : {}),
       budgetMs: withinCallBudget(SEQUENCE_BUDGET_MS, 500),
     });
+  const built = Date.now();
   let sequence = await sequenceOnce();
+  const buildMs = Date.now() - built;
   // A row cleared of other holders only because another row's step moves them counts on that step
   // being in run_order; when it is not, the row is judged again and run_order built again (lane p1, C3).
   // An unscoped resolution a major step of run_order in the same lockfile may meet (upgrade-plan-introduced.ts).
@@ -1119,11 +1127,13 @@ async function executeStandalonePlanner(
   // final run_order that crosses a major is one this call did not read clean, whatever brought it there (P2, R2:
   // upgrade-plan-major-gate.ts).
   const read = (steps: Parameters<typeof withIntroducedAdvisories>[1]) => withIntroducedAdvisories(limited, steps, liveIntel, introducedDeadline());
-  // The gate's own words: held for the call's time when no time is left to read.
+  // The gate's own words: held for the call's time when no time is left to read. A round of it starts only when the
+  // call has time for it after what the call still does once the gate is done (P4, D3: GATE_AFTER_MS).
   const timeLeft = () => withinCallBudget(INTRODUCED_BUDGET_MS, INTRODUCED_RESERVE_MS) > 0;
-  const checked = await checkMajorSteps(limited, sequence, { read, rebuild: sequenceOnce, timeLeft, changedBefore: withdrawn || introduced });
+  const msLeft = () => remainingCallBudgetMs() - GATE_AFTER_MS;
+  const checked = await checkMajorSteps(limited, sequence, { read, rebuild: sequenceOnce, timeLeft, msLeft, buildMs, changedBefore: withdrawn || introduced });
   sequence = checked.sequence;
-  const gate = async (built: Awaited<ReturnType<typeof sequenceOnce>>) => gateMajorSteps(limited, built, checked.readClean, { read, rebuild: sequenceOnce, timeLeft });
+  const gate = async (next: Awaited<ReturnType<typeof sequenceOnce>>) => gateMajorSteps(limited, next, checked.readClean, { read, rebuild: sequenceOnce, timeLeft, msLeft, buildMs });
   const early = decided;
   decided = decidePartial(planKey, limited, watch);
   const rowsNotChecked = decided.notChecked;

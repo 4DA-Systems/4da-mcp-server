@@ -15,8 +15,7 @@
  *   says which release installs;
  * - otherwise, or when that release cannot be established: the command names the target exactly
  *   (the form written for an exactly pinned dependency), and the row says why.
- * npm's pick is dependency_check's (npmPick). Yarn and pnpm can install the highest release a range
- * admits, so where that is not npm's pick the release is not established for them.
+ * npm's pick is dependency_check's (npmPick); pnpm's and Yarn Berry's are their own (Resolver).
  */
 
 import { listConfirmed } from "../live/batch-confirm.js";
@@ -183,50 +182,77 @@ const WHY: Record<NpmWhy, (spec: string) => string> = {
 };
 
 /**
- * Which resolver picks the release a range installs. Measured 2026-12-21 on ranges whose `latest` dist-tag is
- * below their highest release (accepts ">=1.3.0": latest 1.3.9, highest 2.0.0; @types/node-fetch "*": latest
- * 2.6.13, highest 3.0.3 deprecated): npm, pnpm 10.34.6 (review 18) and Yarn classic 1.22.22 install `latest`
- * ("npm"); Yarn Berry 4.12.0 installs the highest release that is not deprecated, 2.0.0 and 3.0.2 ("berry").
- * Bun was not measured ("unmeasured"): a release is named only where the two picks agree.
+ * Which package manager's pick the plan's "installs X, not Y" words name. Measured 2026-12-21 on ranges whose
+ * `latest` dist-tag is below their highest release (accepts ">=1.3.0": latest 1.3.9, highest 2.0.0;
+ * @types/node-fetch "*": latest 2.6.13, highest 3.0.3 deprecated) and, by review 20, on a deprecated `latest`
+ * (q "*": latest 1.5.1, deprecated): npm installs `latest` unless it is deprecated, else the highest that is not
+ * ("npm"); pnpm 10.34.6 installs `latest` also when it is deprecated ("pnpm"); Yarn classic 1.22.22 too, and else
+ * the highest release, deprecated or not (P4, measured on review 20's 31 requirements: q "*" 1.5.1,
+ * @types/node-fetch "^3.0.0" 3.0.3 where npm installs 3.0.2; "classic"); Yarn Berry 4.12.0 installs the highest
+ * release that is not deprecated ("berry"). What a major step brings in is read from every release a range can
+ * install (releaseCandidates), whichever the package manager picks.
  */
-export type Resolver = "npm" | "berry" | "unmeasured";
+export type Resolver = "npm" | "pnpm" | "classic" | "berry";
 
-/** The resolver of a step's tool: Yarn's by the lockfile it writes (`__metadata` is Berry's). */
-export function resolverOf(tool: "npm" | "pnpm" | "yarn" | "bun", yarnBerry = false): Resolver {
-  return tool === "yarn" ? (yarnBerry ? "berry" : "npm") : tool === "bun" ? "unmeasured" : "npm";
+/** The resolver of a command's tool: Yarn's by the lockfile it writes (`__metadata` is Berry's). */
+export function resolverOf(tool: "npm" | "pnpm" | "yarn", yarnBerry = false): Resolver {
+  return tool === "yarn" ? (yarnBerry ? "berry" : "classic") : tool;
 }
 
 type Facts = Pick<PackageReleaseFacts, "versions"> & Partial<PackageReleaseFacts>;
 
+/** The releases of a package the registry marks deprecated (withdrawn, or under a notice on a whole line). */
+const deprecatedOf = (facts: Facts) => new Set([...(facts.withdrawn ?? []), ...Object.keys(facts.lineNotices ?? {})]);
+const highestOf = (vs: readonly string[]) => vs.reduce((m, v) => (compareVersions(v, m, "npm") > 0 ? v : m));
+
 /**
  * The release `resolver` installs among `admitted` (releases of the package a range admits): npm's pick
- * (`latest` when admitted and not deprecated, else the highest not deprecated, else the highest), or Yarn
- * Berry's (the highest not deprecated, else the highest). One pick for the start of a major step, for what
- * it brings in below it, and for the plan's "installs X, not Y" words (P3, F3: below the start the walk read
- * the highest release).
+ * (`latest` when admitted and not deprecated, else the highest not deprecated, else the highest), pnpm's
+ * (`latest` when admitted, deprecated or not, else npm's), Yarn classic's (`latest` when admitted, else the highest),
+ * or Yarn Berry's (the highest not deprecated, else the highest). For the plan's "installs X, not Y" words only.
  */
-export function chooseRelease(resolver: Resolver, spec: string, facts: Facts, admitted: string[]): { version: string; why: string } | { unknown: string } {
-  const deprecated = new Set([...(facts.withdrawn ?? []), ...Object.keys(facts.lineNotices ?? {})]);
-  const npm = npmPick({ latest: facts.latest ?? null, releases: Object.fromEntries(admitted.map((v) => [v, { deprecated: deprecated.has(v) ? "deprecated" : null }])) }, admitted)!;
+export function chooseRelease(resolver: Resolver, spec: string, facts: Facts, admitted: string[]): { version: string; why: string } {
+  const deprecated = deprecatedOf(facts);
+  const latest = facts.latest ?? null;
+  if ((resolver === "pnpm" || resolver === "classic") && latest !== null && admitted.includes(latest) && deprecated.has(latest)) return { version: latest, why: `${WHY.latest(spec)} (${resolver === "pnpm" ? "pnpm" : "Yarn classic"} installs it although it is deprecated)` };
+  if (resolver === "classic" && (latest === null || !admitted.includes(latest))) return { version: highestOf(admitted), why: `it is the highest release "${spec}" admits (Yarn classic takes it, deprecated or not)` };
+  const npm = npmPick({ latest, releases: Object.fromEntries(admitted.map((v) => [v, { deprecated: deprecated.has(v) ? "deprecated" : null }])) }, admitted)!;
+  if (resolver !== "berry") return { version: npm.version, why: WHY[npm.why](spec) };
   const live = admitted.filter((v) => !deprecated.has(v));
-  const highest = (live.length > 0 ? live : admitted).reduce((m, v) => (compareVersions(v, m, "npm") > 0 ? v : m));
-  if (resolver === "npm") return { version: npm.version, why: WHY[npm.why](spec) };
-  const berry = { version: highest, why: live.length > 0 ? WHY.not_deprecated(spec) : WHY.highest(spec) };
-  if (resolver === "berry" || npm.version === highest) return berry;
-  return { unknown: `npm would install ${npm.version} for it and the highest release it admits that is not deprecated is ${highest}; which of them Bun installs was not measured for this check` };
+  return { version: highestOf(live.length > 0 ? live : admitted), why: live.length > 0 ? WHY.not_deprecated(spec) : WHY.highest(spec) };
 }
 
 /**
- * The release `spec` installs for `name` now, as `resolver` picks it, from the registry's release list. One
- * resolution for the plan's "installs X, not Y" words and for what upgrade-plan-introduced.ts reads at and
- * below a major step (P2, R3: it read the floor of a range).
+ * The release `spec` installs for `name` now, as `resolver` picks it, from the registry's release list: the
+ * plan's "installs X, not Y" words.
  */
 export function releaseSpecInstalls(resolver: Resolver, name: string, spec: string, facts: Facts): { version: string; why: string; admitted: string[] } | { unknown: string } {
   const every = [...new Set([...facts.versions, ...(facts.withdrawn ?? [])])];
   const admitted = every.filter((v) => npmRangeAdmits(spec, v) === true);
   if (admitted.length === 0) return { unknown: `no release of ${name} the registry lists matches "${spec}"` };
-  const pick = chooseRelease(resolver, spec, facts, admitted);
-  return "unknown" in pick ? pick : { ...pick, admitted };
+  return { ...chooseRelease(resolver, spec, facts, admitted), admitted };
+}
+
+/**
+ * Every release `spec` can install (P4, D2): the `latest` dist-tag's release when the range admits it (deprecated,
+ * a prerelease, or not; an any-version range, "*", "x" or "", admits a prerelease `latest` too), the highest
+ * release it admits that is not deprecated, and the highest it admits; distinct, low to high. One release for an
+ * exact pin; none when it admits none. Review 20 measured 31 real requirements with lockfile-only installs: pnpm
+ * installs a deprecated `latest` (q "*": pnpm 1.5.1, npm 2.0.3), npm and pnpm a prerelease `latest` for "*"
+ * (file-system-cache 3.0.0-alpha.8), Yarn Berry the highest not deprecated: one pick modelled per package manager
+ * missed some. What a major step brings in is read from all of them (upgrade-plan-introduced.ts).
+ */
+export function releaseCandidates(spec: string, facts: Facts): string[] {
+  const every = [...new Set([...facts.versions, ...(facts.withdrawn ?? [])])];
+  const admitted = every.filter((v) => npmRangeAdmits(spec, v) === true);
+  const deprecated = deprecatedOf(facts);
+  const out = new Set<string>();
+  const latest = facts.latest ?? null;
+  if (latest !== null && every.includes(latest) && (admitted.includes(latest) || /^(?:\*|x|X|)$/.test(spec.trim()))) out.add(latest);
+  const live = admitted.filter((v) => !deprecated.has(v));
+  if (live.length > 0) out.add(highestOf(live));
+  if (admitted.length > 0) out.add(highestOf(admitted));
+  return [...out].sort((a, b) => compareVersions(a, b, "npm"));
 }
 
 /** The release a range command installs (installedRelease, for one command): null for a command that names no range. */
@@ -253,7 +279,7 @@ function installedRelease(cmd: RangeCommand, facts: Facts, ecosystem: OsvEcosyst
     if ("unknown" in classic || "unknown" in berry || classic.version === berry.version) return classic;
     return { unknown: `Yarn classic installs ${classic.version} for it and Yarn Berry ${berry.version}, and which Yarn this project uses was not read here` };
   }
-  return releaseSpecInstalls(cmd.tool === "yarn" ? resolverOf("yarn", cmd.yarn === "berry") : "npm", cmd.name, cmd.spec, facts);
+  return releaseSpecInstalls(resolverOf(cmd.tool, cmd.yarn === "berry"), cmd.name, cmd.spec, facts);
 }
 
 const sameCopy = (held: HeldDependency[], d: HeldDependency) => held.some((x) => x.name === d.name && x.version === d.version);

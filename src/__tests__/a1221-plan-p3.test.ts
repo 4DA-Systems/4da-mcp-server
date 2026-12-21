@@ -13,6 +13,11 @@
  * - F4: a merged step was read clean when one spec was (R18M20 lived); checkMajorSteps could ignore
  *   `changedBefore` (R18M05 lived).
  * - F5: pnpm (and Yarn) were said to install the highest release a range admits: "not established" for ever.
+ *
+ * Round P4 (review 20) changed what this file expects: addendum A ("new exposure only") is withdrawn (D1: a step that
+ * brings in an affected release the lockfile does not hold is held again, as in 6.6.0), and what a step brings in is
+ * read from every release a range can install, not one pick per package manager (D2). The property below reads its
+ * oracle the same way and has review 20's shapes; a1221-plan-p4.test.ts holds the rest.
  */
 
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -39,7 +44,15 @@ interface World {
   advisories: Record<string, AdvisoryRanges[]>;
   fail?: Set<string>;
   absent?: Set<string>;
+  /** The `latest` dist-tag where it is not the highest release that is not a prerelease (P4). */
+  latest?: Record<string, string>;
+  /** Releases marked deprecated (a notice the withdrawal rule keeps: still listed). */
+  deprecated?: Record<string, string[]>;
+  /** Releases that bundle their own copies in their tarball (P4, D6). */
+  bundles?: Record<string, string[]>;
 }
+/** The `latest` dist-tag of a package in a fake world: as set, else its highest release that is not a prerelease. */
+const latestIn = (w: World, n: string): string | undefined => w.latest?.[n] ?? [...(w.versions[n] ?? [])].sort((a, b) => compareVersions(a, b, "npm")).filter((v) => !isPrereleaseVersion(v, "npm")).pop();
 function sourcesOf(w: World, asked: string[] = []) {
   const answer = async <T>(key: string, value: T | undefined): Promise<T | null> => {
     asked.push(key);
@@ -50,10 +63,11 @@ function sourcesOf(w: World, asked: string[] = []) {
     releaseDependencies: (n: string, v: string) => answer(`deps:${n}@${v}`, w.deps[`${n}@${v}`]),
     releaseFacts: async (_e: string, n: string) => {
       const versions = await answer(`facts:${n}`, w.versions[n]);
-      return versions ? ({ versions, latest: [...versions].sort((a, b) => compareVersions(a, b, "npm")).filter((v) => !isPrereleaseVersion(v, "npm")).pop() ?? null } as never) : null;
+      return versions ? ({ versions, latest: latestIn(w, n) ?? null, lineNotices: Object.fromEntries((w.deprecated?.[n] ?? []).map((v) => [v, "deprecated"])) } as never) : null;
     },
     packageAdvisories: (_e: string, n: string) => answer(`advisories:${n}`, w.advisories[n] ?? []),
     versionExists: (_e: string, n: string, v: string) => answer(`exists:${n}`, v !== "latest" ? undefined : w.absent?.has(n) ? false : w.versions[n] ? true : undefined),
+    releaseBundles: (n: string, v: string) => ({ bundled: w.bundles?.[`${n}@${v}`] ?? [], shrinkwrap: false }),
   };
 }
 const lockV3 = (pkgs: Record<string, string>) => JSON.stringify({ lockfileVersion: 3, packages: { "": {}, ...Object.fromEntries(Object.entries(pkgs).map(([k, v]) => [`node_modules/${k}`, { version: v }])) } });
@@ -85,7 +99,7 @@ function leverRow(pkg: string, from: string, to: string, lever: string, leverFro
 
 function tmpRoot() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "4da-r18-"));
-  for (const d of [".", "packages/a", "packages/b"]) {
+  for (const d of [".", "packages/a", "packages/b", "packages/p"]) {
     fs.mkdirSync(path.join(root, d), { recursive: true });
     fs.writeFileSync(path.join(root, d, "package.json"), JSON.stringify({ name: d === "." ? "zq-root" : `zq-${path.basename(d)}` }));
   }
@@ -93,7 +107,9 @@ function tmpRoot() {
 }
 const intelOf = (W: World, root: string) => ({
   getFixPathSources: () => sourcesOf(W) as never,
-  lockfileFor: (dir: string) => (path.resolve(dir) === path.resolve(root) ? path.join(root, "package-lock.json") : null),
+  // The root's package-lock.json; packages/p's own pnpm-lock.yaml where a plan wrote one (P4's two-range shape).
+  lockfileFor: (dir: string) =>
+    path.resolve(dir) === path.resolve(root) ? path.join(root, "package-lock.json") : path.resolve(dir) === path.resolve(root, "packages/p") && fs.existsSync(path.join(root, "packages/p/pnpm-lock.yaml")) ? path.join(root, "packages/p/pnpm-lock.yaml") : null,
   getProjectRoot: () => root,
 });
 
@@ -182,13 +198,21 @@ function rng(seed: number) {
   const int = (lo: number, hi: number) => lo + Math.floor(next() * (hi - lo + 1));
   return { next, int, pick: <T>(xs: readonly T[]) => xs[int(0, xs.length - 1)], chance: (p: number) => next() < p };
 }
-type Outcome = "clean" | "found" | "known" | "fail" | "cannot" | "absent" | "too_large" | "nostart";
+type Outcome = "clean" | "found" | "known" | "fail" | "cannot" | "absent" | "too_large" | "nostart" | "dep-latest-below" | "dep-latest-deprecated" | "dep-latest-prerelease" | "bundles" | "dep-bundles";
+const KINDS = ["direct", "caret", "three-targets", "shared-lever", "lever-overridden", "three-dirs", "pre-held", "pnpm", "yarn", "override", "latest-below", "latest-deprecated", "two-ranges-npm", "two-ranges-pnpm"] as const;
+/** A refresh step of a plan: the package it names, the ranges its lockfile records for it, the directory of that lockfile. */
+type Refresh = { pkg: string; ranges: string[]; dir: string };
 
 function plan(seed: number, root: string) {
   const r = rng(seed);
-  const W: World = { deps: {}, versions: {}, advisories: { "zq-bad": [adv("GHSA-zq99-aaaa-bbbb", "zq-bad", "2.0.0")] }, fail: new Set(["facts:zq-down"]), absent: new Set(["zq-gone"]) };
-  // zq-bad 1.0.0 is affected by GHSA-zq99, which the zq-bad 0.9.0 every plan's lockfile holds has too: bringing it in adds
-  // nothing new ("known", P3 addendum A). zq-new 1.0.0's GHSA-zq98 does not affect the zq-new 0.9.0 held: new exposure ("found").
+  const W: World = { deps: {}, versions: {}, advisories: { "zq-bad": [adv("GHSA-zq99-aaaa-bbbb", "zq-bad", "2.0.0")] }, fail: new Set(["facts:zq-down"]), absent: new Set(["zq-gone"]), latest: {}, deprecated: {}, bundles: {} };
+  // P4, D6: zq-bnd 1.0.0 bundles its own copy of zq-inner in its tarball: what it holds is not on the registry.
+  W.versions["zq-bnd"] = ["1.0.0"];
+  W.deps["zq-bnd@1.0.0"] = { "zq-inner": "^1.0.0" };
+  W.bundles!["zq-bnd@1.0.0"] = ["zq-inner"];
+  // zq-bad 1.0.0 is affected by GHSA-zq99, which the zq-bad 0.9.0 every plan's lockfile holds has too: bringing it in is
+  // still bringing in an affected release the lockfile does not hold ("known": held since P4, D1, as in 6.6.0).
+  // zq-new 1.0.0's GHSA-zq98 does not affect the zq-new 0.9.0 held ("found").
   W.versions["zq-bad"] = ["0.9.0", "1.0.0"];
   W.deps["zq-bad@1.0.0"] = {};
   W.deps["zq-bad@0.9.0"] = {};
@@ -196,6 +220,14 @@ function plan(seed: number, root: string) {
   W.deps["zq-new@1.0.0"] = {};
   W.advisories["zq-new"] = [advIn("GHSA-zq98-aaaa-bbbb", "zq-new", "1.0.0", "2.0.0")];
   W.versions["zq-down"] = ["1.0.0"];
+  // P4, D2: requirements whose `latest` is not the release npm's one pick reads. zq-dlb "^1.0.0": latest 1.0.0, 1.5.0
+  // above it (Yarn Berry installs it); zq-dld "^1.0.0": latest 1.2.0 deprecated (pnpm installs it, npm 1.1.0); zq-dlp
+  // "*": latest 2.0.0-alpha.1 (npm and pnpm install it). The release only another package manager installs brings in zq-new 1.0.0.
+  const dirtyDeps = { "zq-new": "^1.0.0" };
+  Object.assign(W.versions, { "zq-dlb": ["1.0.0", "1.5.0"], "zq-dld": ["1.0.0", "1.1.0", "1.2.0"], "zq-dlp": ["1.0.0", "2.0.0-alpha.1"] });
+  Object.assign(W.latest!, { "zq-dlb": "1.0.0", "zq-dld": "1.2.0", "zq-dlp": "2.0.0-alpha.1" });
+  W.deprecated!["zq-dld"] = ["1.2.0"];
+  Object.assign(W.deps, { "zq-dlb@1.0.0": {}, "zq-dlb@1.5.0": dirtyDeps, "zq-dld@1.0.0": {}, "zq-dld@1.1.0": {}, "zq-dld@1.2.0": dirtyDeps, "zq-dlp@1.0.0": {}, "zq-dlp@2.0.0-alpha.1": dirtyDeps });
   const wide = Array.from({ length: MAX_NODES + 1 }, (_, i) => `zq-w${i}`);
   for (const x of wide) {
     W.versions[x] = ["1.0.0"];
@@ -203,9 +235,25 @@ function plan(seed: number, root: string) {
   }
   const release = (pkg: string, v: string) => {
     if (W.deps[`${pkg}@${v}`] !== undefined) return;
-    const o: Outcome = r.pick(["clean", "clean", "clean", "found", "known", "fail", "cannot", "absent", "too_large", "nostart"]);
-    W.deps[`${pkg}@${v}`] =
-      o === "found" ? { "zq-new": "^1.0.0" } : o === "known" ? { "zq-bad": "^1.0.0" } : o === "fail" ? { "zq-down": "^1.0.0" } : o === "cannot" ? { "zq-g": "github:zq/zq-g#v1" } : o === "absent" ? { "zq-gone": "^1.0.0" } : o === "too_large" ? Object.fromEntries(wide.map((x) => [x, "^1.0.0"])) : {};
+    const o: Outcome = r.pick(["clean", "clean", "clean", "found", "known", "fail", "cannot", "absent", "too_large", "nostart", "dep-latest-below", "dep-latest-deprecated", "dep-latest-prerelease", "bundles", "dep-bundles"]);
+    const deps: Record<Outcome, Record<string, string>> = {
+      clean: {},
+      nostart: {},
+      found: { "zq-new": "^1.0.0" },
+      known: { "zq-bad": "^1.0.0" },
+      fail: { "zq-down": "^1.0.0" },
+      cannot: { "zq-g": "github:zq/zq-g#v1" },
+      absent: { "zq-gone": "^1.0.0" },
+      too_large: Object.fromEntries(wide.map((x) => [x, "^1.0.0"])),
+      "dep-latest-below": { "zq-dlb": "^1.0.0" },
+      "dep-latest-deprecated": { "zq-dld": "^1.0.0" },
+      "dep-latest-prerelease": { "zq-dlp": "*" },
+      bundles: {},
+      "dep-bundles": { "zq-bnd": "^1.0.0" },
+    };
+    W.deps[`${pkg}@${v}`] = deps[o];
+    // The release itself bundles a copy (P4, D6).
+    if (o === "bundles") W.bundles![`${pkg}@${v}`] = ["zq-inner"];
     if (o === "nostart") delete W.deps[`${pkg}@${v}`];
   };
   const addVersions = (pkg: string, vs: string[]) => {
@@ -213,11 +261,17 @@ function plan(seed: number, root: string) {
   };
   const rows: SequencedRow[] = [];
   const lock: Record<string, string> = { "zq-bad": "0.9.0", "zq-new": "0.9.0" };
+  // Entries of package-lock.json that record what they require (the npm two-range shape's two parents).
+  const parents: Record<string, { version: string; dependencies: Record<string, string> }> = {};
+  const pnpmCopies: string[] = [];
+  const refreshes = new Map<string, Refresh>();
   const dirs = [".", "packages/a", "packages/b"];
   const kinds = new Set<string>();
+  const refreshRow = (pkg: string, dir: string, run: string) =>
+    ({ package: pkg, ecosystem: "npm", currentVersion: "1.0.0", targetVersion: "2.0.0", action: "lockfile_refresh", reasons: [], commands: [{ dir, run }] }) as unknown as SequencedRow;
   for (let i = 0, n = r.int(1, 6); i < n; i++) {
     const pkg = `zq-p${i}`;
-    const kind = r.pick(["direct", "caret", "three-targets", "shared-lever", "lever-overridden", "three-dirs", "pre-held", "pnpm", "yarn", "override"]);
+    const kind = r.pick(KINDS);
     kinds.add(kind);
     const dir = r.pick(dirs);
     const from = r.pick(["1.2.0", "0.15.12", "1.0.0"]);
@@ -227,11 +281,17 @@ function plan(seed: number, root: string) {
     release(pkg, to);
     lock[pkg] = from;
     if (kind === "direct") rows.push(directRow(pkg, from, to, dir));
-    else if (kind === "caret") {
-      // `^` installs the newest of the line: a higher release is published too.
+    else if (kind === "caret" || kind === "latest-below" || kind === "latest-deprecated") {
+      // `^` can install the newest of the line: a higher release is published too. latest-below: `latest` is the
+      // target, below it; latest-deprecated: `latest` is the higher one, and deprecated.
       const top = to.replace(/\.0$/, ".7");
       addVersions(pkg, [top]);
       release(pkg, top);
+      if (kind === "latest-below") W.latest![pkg] = to;
+      if (kind === "latest-deprecated") {
+        W.latest![pkg] = top;
+        W.deprecated![pkg] = [top];
+      }
       rows.push(directRow(pkg, from, to, dir, `^${to}`));
     } else if (kind === "pnpm" || kind === "yarn") rows.push(directRow(pkg, from, to, dir, to, kind));
     else if (kind === "three-targets") {
@@ -278,6 +338,27 @@ function plan(seed: number, root: string) {
       addVersions(pkg, [from.replace(/\.\d+$/, ".1"), to.replace(/\.0$/, ".3")]);
       release(pkg, to.replace(/\.0$/, ".3"));
       rows.push(a, b);
+    } else if (kind === "two-ranges-npm" || kind === "two-ranges-pnpm") {
+      // Review 20, F1: one copy 7.5.4 that two parents (npm) or two members (pnpm) ask for with "^7.0.0" and "~7.5.0";
+      // a refresh of it is marked crossing a major through the row it serves. pnpm resolves each range on its own.
+      const s = `zq-s${i}`;
+      addVersions(s, ["7.5.4", "7.5.9", "7.8.6"]);
+      W.deps[`${s}@7.5.4`] = {};
+      release(s, "7.5.9");
+      release(s, "7.8.6");
+      if (kind === "two-ranges-npm") {
+        lock[s] = "7.5.4";
+        parents[`zq-pa${i}`] = { version: "1.0.0", dependencies: { [s]: "^7.0.0" } };
+        parents[`zq-pb${i}`] = { version: "1.0.0", dependencies: { [s]: "~7.5.0" } };
+        const run = `npm update ${s}`;
+        rows.push(refreshRow(`${pkg}-gl`, ".", run));
+        refreshes.set(`.\0${run}`, { pkg: s, ranges: ["^7.0.0", "~7.5.0"], dir: "." });
+      } else {
+        pnpmCopies.push(s);
+        const run = `pnpm update -r ${s} --depth Infinity --no-save`;
+        rows.push(refreshRow(`${pkg}-gl`, "packages/p", run));
+        refreshes.set(`packages/p\0${run}`, { pkg: s, ranges: ["^7.0.0", "~7.5.0"], dir: "packages/p" });
+      }
     } else {
       const holder = { package: pkg, ecosystem: "npm", currentVersion: from, targetVersion: to, action: "override_or_replace", reasons: [] as string[] } as SequencedRow;
       recordOverrideCommands(holder, [{ format: "package-lock", dir }], root, pkg, to, null);
@@ -285,24 +366,44 @@ function plan(seed: number, root: string) {
       rows.push(holder);
     }
   }
-  return { W, rows, lock, kinds, late: r.chance(0.06) };
+  // The lockfiles: the root's package-lock.json, and packages/p's pnpm-lock.yaml when a pnpm two-range shape needs it.
+  const entries = { ...Object.fromEntries(Object.entries(lock).map(([k, v]) => [`node_modules/${k}`, { version: v }])), ...Object.fromEntries(Object.entries(parents).map(([k, v]) => [`node_modules/${k}`, v])) };
+  fs.writeFileSync(path.join(root, "package-lock.json"), JSON.stringify({ lockfileVersion: 3, packages: { "": {}, ...entries } }));
+  const pnpmLock = path.join(root, "packages/p/pnpm-lock.yaml");
+  if (pnpmCopies.length === 0) fs.rmSync(pnpmLock, { force: true });
+  else {
+    const member = (spec: string) => ["    dependencies:", ...pnpmCopies.flatMap((s) => [`      ${s}:`, `        specifier: ${spec}`, "        version: 7.5.4"])];
+    const text = ["lockfileVersion: '9.0'", "", "importers:", "", "  .: {}", "", "  m1:", ...member("^7.0.0"), "", "  m2:", ...member("~7.5.0"), "", "packages:", ""];
+    for (const s of pnpmCopies) text.push(`  ${s}@7.5.4:`, "    resolution: {integrity: sha512-zq}", "");
+    text.push("snapshots:", "");
+    for (const s of pnpmCopies) text.push(`  ${s}@7.5.4: {}`, "");
+    fs.writeFileSync(pnpmLock, text.join("\n"));
+  }
+  const heldIn = (dir: string) => new Map(dir === "packages/p" ? pnpmCopies.map((s) => [s, new Set(["7.5.4"])]) : Object.entries(lock).map(([n, v]) => [n, new Set([v])]));
+  return { W, rows, lock, kinds, refreshes, heldIn, late: r.chance(0.06) };
 }
 
-/** npm's pick in the fake world: `latest` (the highest release that is not a prerelease) when the range admits it, else the highest it admits. */
-function npmPickOf(W: World, pkg: string, range: string): string | undefined {
-  const versions = W.versions[pkg] ?? [];
-  const admitted = versions.filter((v) => npmRangeAdmits(range, v) === true).sort((a, b) => compareVersions(b, a, "npm"));
-  const latest = versions.filter((v) => !isPrereleaseVersion(v, "npm")).sort((a, b) => compareVersions(b, a, "npm"))[0];
-  return latest !== undefined && admitted.includes(latest) ? latest : admitted[0];
+/**
+ * Every release a requirement can install in the fake world (P4, D2, written from the fake world, not by the
+ * product's function): `latest` when the range admits it (an any-version range, a prerelease `latest` too), the
+ * highest release it admits that is not deprecated, the highest it admits.
+ */
+function candidatesIn(W: World, pkg: string, range: string): string[] {
+  const admitted = (W.versions[pkg] ?? []).filter((v) => npmRangeAdmits(range, v) === true).sort((a, b) => compareVersions(b, a, "npm"));
+  const latest = latestIn(W, pkg);
+  const deprecated = new Set(W.deprecated?.[pkg] ?? []);
+  const out = new Set<string>();
+  if (latest !== undefined && (admitted.includes(latest) || range.trim() === "*")) out.add(latest);
+  const live = admitted.filter((v) => !deprecated.has(v));
+  if (live.length > 0) out.add(live[0]);
+  if (admitted.length > 0) out.add(admitted[0]);
+  return [...out];
 }
 
-/** Independent oracle: the walk from what `spec` installs, one request at a time, npm's pick at every level. */
-function oracleClean(W: World, heldBy: Map<string, Set<string>>, pkg: string, spec: string): boolean {
-  if (!W.versions[pkg]) return false;
-  const start = npmPickOf(W, pkg, spec);
-  if (!start) return false;
+/** Independent oracle: from one release, one request at a time, every release each requirement not held can install; clean when none is affected. */
+function oracleFrom(W: World, heldBy: Map<string, Set<string>>, pkg: string, version: string): boolean {
   const seen = new Set<string>();
-  const queue: Array<[string, string]> = [[pkg, start]];
+  const queue: Array<[string, string]> = [[pkg, version]];
   while (queue.length > 0) {
     const [n, v] = queue.shift()!;
     if (seen.has(`${n}@${v}`)) continue;
@@ -310,50 +411,65 @@ function oracleClean(W: World, heldBy: Map<string, Set<string>>, pkg: string, sp
     seen.add(`${n}@${v}`);
     const deps = W.deps[`${n}@${v}`];
     if (!deps) return false;
+    // A release that bundles its own copies: what it holds is not read (D6).
+    if ((W.bundles?.[`${n}@${v}`] ?? []).length > 0) return false;
     for (const [d, range] of Object.entries(deps)) {
       if ([...(heldBy.get(d) ?? [])].some((x) => npmRangeAdmits(range, x) === true)) continue;
       if (/^github:/.test(range) || !W.versions[d] || W.fail?.has(`facts:${d}`)) return false;
-      const pick = npmPickOf(W, d, range);
-      if (!pick) continue;
-      // New exposure only (decided from the generated ids, not by the product's function): an advisory of the
-      // release brought in that no copy of the package the lockfile holds has now.
-      const heldIds = new Set([...(heldBy.get(d) ?? [])].flatMap((h) => (W.advisories[d] ?? []).filter((a) => advisoryAffects(a, h, "npm")).map((a) => a.id)));
-      if ((W.advisories[d] ?? []).some((a) => advisoryAffects(a, pick, "npm") && !heldIds.has(a.id))) return false;
-      queue.push([d, pick]);
+      for (const pick of candidatesIn(W, d, range)) {
+        // The 6.6.0 rule (P4, D1): any affected release the lockfile does not hold, whatever other copies carry.
+        if ((W.advisories[d] ?? []).some((a) => advisoryAffects(a, pick, "npm"))) return false;
+        queue.push([d, pick]);
+      }
     }
   }
   return true;
 }
 
-describe("R2, the property with review 18's shapes: 3,000 seeded plans", () => {
-  it("no final major step unread (A, B); rows taken out say why (C); on time the gate holds no row whose own step reads clean (D); no row holds 'call again' on two identical calls (E)", async () => {
+/** Whether every release `spec` (or each recorded range of a refresh) can install reads clean. */
+function oracleClean(W: World, heldBy: Map<string, Set<string>>, pkg: string, specs: string | string[]): boolean {
+  if (!W.versions[pkg]) return false;
+  for (const spec of typeof specs === "string" ? [specs] : specs) {
+    const starts = candidatesIn(W, pkg, spec);
+    if (starts.length === 0 || !starts.every((v) => oracleFrom(W, heldBy, pkg, v))) return false;
+  }
+  return true;
+}
+
+describe("R2, the property with review 18's and review 20's shapes: 3,000 seeded plans", () => {
+  it("no final major step unread (A, B); every release each of its specs can install clean (A); rows taken out say why (C); on time the gate holds no row whose own step reads clean (D); no row holds 'call again' on two identical calls (E)", async () => {
     const root = tmpRoot();
-    const stats = { plans: 0, finalMajor: 0, violB: 0, violA: 0, violC: 0, gateHeldOnTime: 0, gateHeldCleanOnTime: 0, callAgainTwice: 0, oldWords: 0, heldForKnown: 0, late: 0, kinds: {} as Record<string, number>, examples: [] as string[] };
+    const stats = { violARefresh: { npm: 0, pnpm: 0 }, bundlesHeld: 0, plans: 0, finalMajor: 0, finalRefresh: 0, violB: 0, violA: 0, violC: 0, gateHeldOnTime: 0, gateHeldCleanOnTime: 0, callAgainTwice: 0, oldWords: 0, late: 0, kinds: {} as Record<string, number>, violAByKind: {} as Record<string, number>, examples: [] as string[] };
     try {
       for (let k = 0; k < 3_000; k++) {
         const seed = 0x5eed0000 + k;
-        const { W, rows, lock, kinds, late } = plan(seed, root);
+        const { W, rows, kinds, refreshes, heldIn, late } = plan(seed, root);
         if (late) stats.late++;
         for (const x of kinds) stats.kinds[x] = (stats.kinds[x] ?? 0) + 1;
         stats.plans++;
-        fs.writeFileSync(path.join(root, "package-lock.json"), lockV3(lock));
         const deadline = () => (late ? Date.now() - 1 : Date.now() + 3_600_000);
         const first = sequence(rows);
         const counted0 = new Set(first.counted);
         const { sequence: seq, readClean } = await oneCall(rows, W, root, deadline).then((x) => ({ sequence: x.sequence, readClean: x.readClean }));
-        const heldBy = new Map(Object.entries(lock).map(([n, v]) => [n, new Set([v])]));
+        const cleanOf = (s: { dir: string; run: string }) => {
+          const refresh = refreshes.get(`${s.dir}\0${s.run}`);
+          if (refresh) return [oracleClean(W, heldIn(refresh.dir), refresh.pkg, refresh.ranges)];
+          return versionSets(s.run).map((v) => oracleClean(W, heldIn("."), v.pkg, v.spec));
+        };
         for (const s of seq.run_order as RunOrderStep[]) {
           if (!((s.crosses_major?.length ?? 0) > 0 && /^(?:npm|pnpm|yarn|bun) /.test(s.run))) continue;
           stats.finalMajor++;
+          if (refreshes.has(`${s.dir}\0${s.run}`)) stats.finalRefresh++;
           if (!readClean.has(stepKey(s))) {
             stats.violB++;
             if (stats.examples.length < 10) stats.examples.push(`B plan ${seed}: ${s.dir} ${s.run}`);
           }
-          for (const v of versionSets(s.run))
-            if (!oracleClean(W, heldBy, v.pkg, v.spec)) {
-              stats.violA++;
-              if (stats.examples.length < 10) stats.examples.push(`A plan ${seed}: ${s.run} ${v.pkg}`);
-            }
+          if (cleanOf(s).some((c) => !c)) {
+            stats.violA++;
+            if (refreshes.has(`${s.dir}\0${s.run}`)) stats.violARefresh[s.dir === "." ? "npm" : "pnpm"]++;
+            for (const x of kinds) stats.violAByKind[x] = (stats.violAByKind[x] ?? 0) + 1;
+            if (stats.examples.length < 10) stats.examples.push(`A plan ${seed} [${[...kinds].join(",")}]: ${s.dir} ${s.run}`);
+          }
         }
         // C: a row the first build counted, whose command no final step runs, says why (held).
         const finalRuns = new Set((seq.run_order as RunOrderStep[]).map((s) => `${s.dir}\0${s.run}`));
@@ -371,7 +487,7 @@ describe("R2, the property with review 18's shapes: 3,000 seeded plans", () => {
           const byGate = (y: string) => y.includes(OLD_GATE_WORDS) || (y.startsWith("NOT CHECKED: what `") && /brings in was not read(?:: run_order was built again| to the end in this call|: the call's time ran out before it was,)/.test(y));
           for (const g of rows.filter((x) => x.reasons.some(byGate))) {
             stats.gateHeldOnTime++;
-            if (g.commands.every((c) => versionSets(c.run).every((v) => oracleClean(W, heldBy, v.pkg, v.spec)))) {
+            if (g.commands.every((c) => cleanOf(c).every(Boolean))) {
               stats.gateHeldCleanOnTime++;
               if (stats.examples.length < 10) stats.examples.push(`D plan ${seed}: ${g.package} ${JSON.stringify(g.reasons)}`);
             }
@@ -389,24 +505,20 @@ describe("R2, the property with review 18's shapes: 3,000 seeded plans", () => {
           }
         }
         for (const x of rows) if (x.reasons.some((y) => y.includes(OLD_GATE_WORDS))) stats.oldWords++;
-        // F (addendum A): a row held for what its step brings in is one whose step brings in an advisory the project does not have.
-        for (const x of rows)
-          if (x.reasons.some((y) => /which brings in releases that advisories affect/.test(y)))
-            if (x.commands.every((c) => versionSets(c.run).every((v) => oracleClean(W, heldBy, v.pkg, v.spec)))) {
-              stats.heldForKnown++;
-              if (stats.examples.length < 10) stats.examples.push(`F plan ${seed}: ${x.package} ${JSON.stringify(x.reasons)}`);
-            }
+        for (const x of rows) if (x.reasons.some((y) => / bundles its own copies of zq-inner in its tarball: this check reads the registry, not tarballs/.test(y))) stats.bundlesHeld++;
       }
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
     if (process.env.PLAN_P3_OUT) fs.writeFileSync(process.env.PLAN_P3_OUT, JSON.stringify(stats, null, 1));
     expect(stats.examples, stats.examples.join("\n")).toEqual([]);
-    expect({ violA: stats.violA, violB: stats.violB, violC: stats.violC, gateHeldCleanOnTime: stats.gateHeldCleanOnTime, callAgainTwice: stats.callAgainTwice, oldWords: stats.oldWords, heldForKnown: stats.heldForKnown }).toEqual({ violA: 0, violB: 0, violC: 0, gateHeldCleanOnTime: 0, callAgainTwice: 0, oldWords: 0, heldForKnown: 0 });
+    expect({ violA: stats.violA, violB: stats.violB, violC: stats.violC, gateHeldCleanOnTime: stats.gateHeldCleanOnTime, callAgainTwice: stats.callAgainTwice, oldWords: stats.oldWords }).toEqual({ violA: 0, violB: 0, violC: 0, gateHeldCleanOnTime: 0, callAgainTwice: 0, oldWords: 0 });
     expect(stats.finalMajor).toBeGreaterThan(1_000);
-    for (const k of ["direct", "caret", "three-targets", "shared-lever", "lever-overridden", "three-dirs", "pre-held", "pnpm", "yarn", "override"]) expect(stats.kinds[k] ?? 0, k).toBeGreaterThan(300);
+    expect(stats.finalRefresh).toBeGreaterThan(20);
+    expect(stats.bundlesHeld).toBeGreaterThan(300);
+    for (const k of KINDS) expect(stats.kinds[k] ?? 0, k).toBeGreaterThan(200);
     expect(stats.late).toBeGreaterThan(100);
-  }, 600_000);
+  }, 900_000);
 });
 
 describe("R18-H: what the authors' tests let through (surviving mutants R18M05, R18M20)", () => {
@@ -499,7 +611,7 @@ describe("F2, F3: below the start the walk reads what npm installs", () => {
     expect(asked).toContain("deps:zq-dep@1.0.1");
   });
 
-  it("F3: a range whose `latest` is below its highest release: the walk reads `latest`, as npm installs it (one pick with the start)", async () => {
+  it("F3, P4: a range whose `latest` is below its highest release: the walk reads both (npm installs `latest`, Yarn Berry the highest)", async () => {
     const asked: string[] = [];
     const world: Record<string, Pkg> = {
       "zq-top": { versions: ["2.0.0"], latest: "2.0.0", deps: { "2.0.0": { "zq-tag": "^1.0.0" } } },
@@ -508,11 +620,11 @@ describe("F2, F3: below the start the walk reads what npm installs", () => {
     };
     // The start of the step resolves as npm does (releaseSpecInstalls prefers `latest`)...
     expect(releaseSpecInstalls("npm", "zq-tag", "^1.0.0", world["zq-tag"] as never)).toMatchObject({ version: "1.2.0" });
-    // ...and below the start the walk takes the same pick, and finds 1.2.0 affected.
+    // ...and below the start the walk reads every release the range can install (P4, D2): 1.2.0 affected, 1.3.0 read too.
     const out = await introducedAdvisories(walkLookups(wsources(world, asked)), new Map(), "zq-top", "2.0.0", FAR());
     expect(out).toEqual([{ name: "zq-tag", version: "1.2.0", ids: ["GHSA-zq03-aaaa-bbbb"], by: "zq-top@2.0.0" }]);
     expect(asked).toContain("deps:zq-tag@1.2.0");
-    expect(asked).not.toContain("deps:zq-tag@1.3.0");
+    expect(asked).toContain("deps:zq-tag@1.3.0");
   });
 });
 
@@ -543,7 +655,7 @@ describe("F4: the lines the review's mutants found untested, and the reinstall a
     }
   });
 
-  it("R18M15: a refresh is read at npm's pick of what the recorded ranges admit: `latest` when below the highest", async () => {
+  it("R18M15, P4: a refresh is read at every release a recorded range can install: `latest` and the highest above it", async () => {
     const root = tmpRoot();
     try {
       fs.writeFileSync(path.join(root, "package-lock.json"), JSON.stringify({ lockfileVersion: 3, packages: { "": {}, "node_modules/zq-tw": { version: "1.0.0", dependencies: { "zq-su": "^3.0.0" } }, "node_modules/zq-su": { version: "3.0.0" } } }));
@@ -555,7 +667,7 @@ describe("F4: the lines the review's mutants found untested, and the reinstall a
       const r = { package: "zq-gl", ecosystem: "npm", currentVersion: "1.0.0", reasons: [] as string[], commands: [{ dir: ".", run: "npm update zq-su" }] };
       await withIntroducedAdvisories([r], [{ dir: ".", run: "npm update zq-su", crosses_major: [{ package: "zq-gl", from: "1.0.0", to: "2.0.0" }] }], intel as never, Date.now() + 3_600_000);
       expect(asked).toContain("deps:zq-su@3.1.0");
-      expect(asked).not.toContain("deps:zq-su@3.2.0");
+      expect(asked).toContain("deps:zq-su@3.2.0");
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
@@ -593,14 +705,18 @@ describe("F4: the lines the review's mutants found untested, and the reinstall a
   });
 });
 
-describe("F5: one pick per resolver, as measured (npm, pnpm and Yarn classic: `latest`; Yarn Berry: the highest not deprecated; Bun: not measured)", () => {
+describe("F5, P4: the words' pick per package manager, as measured (npm: `latest` unless deprecated; pnpm and Yarn classic: `latest` also when deprecated; Yarn Berry: the highest not deprecated)", () => {
   const facts = { versions: ["1.0.0", "1.3.9", "2.0.0", "3.0.2"], withdrawn: ["3.0.3"], latest: "1.3.9" } as never;
   it("a range that admits `latest` and releases above it", () => {
     expect(releaseSpecInstalls("npm", "zq-acc", ">=1.3.0", facts)).toMatchObject({ version: "1.3.9" });
     expect(releaseSpecInstalls("berry", "zq-acc", ">=1.3.0", facts)).toMatchObject({ version: "3.0.2" });
-    expect(releaseSpecInstalls("unmeasured", "zq-acc", ">=1.3.0", facts)).toEqual({ unknown: "npm would install 1.3.9 for it and the highest release it admits that is not deprecated is 3.0.2; which of them Bun installs was not measured for this check" });
-    // Where the two agree, Bun's is named too; a deprecated release only when nothing else is admitted.
-    expect(releaseSpecInstalls("unmeasured", "zq-acc", "^2.0.0", facts)).toMatchObject({ version: "2.0.0" });
+    expect(releaseSpecInstalls("pnpm", "zq-acc", ">=1.3.0", facts)).toMatchObject({ version: "1.3.9" });
+    // Review 20 and P4 (q "*", measured): a deprecated `latest`: npm 2.0.3, pnpm 1.5.1, Yarn classic 1.5.1, Yarn Berry 2.0.3.
+    const q = { versions: ["1.0.0", "1.5.1", "2.0.3"], latest: "1.5.1", lineNotices: { "1.5.1": "deprecated" } } as never;
+    expect(["npm", "pnpm", "classic", "berry"].map((r) => (releaseSpecInstalls(r as "npm", "zq-q", "*", q) as { version: string }).version)).toEqual(["2.0.3", "1.5.1", "1.5.1", "2.0.3"]);
+    // P4 (@types/node-fetch "^3.0.0", measured): `latest` 2.6.13 not admitted, 3.0.3 deprecated: npm, pnpm and Berry 3.0.2, Yarn classic 3.0.3.
+    const nf = { versions: ["2.6.13", "3.0.0", "3.0.2", "3.0.3"], latest: "2.6.13", lineNotices: { "3.0.3": "deprecated" } } as never;
+    expect(["npm", "pnpm", "classic", "berry"].map((r) => (releaseSpecInstalls(r as "npm", "zq-nf", "^3.0.0", nf) as { version: string }).version)).toEqual(["3.0.2", "3.0.2", "3.0.3", "3.0.2"]);
     expect(releaseSpecInstalls("npm", "zq-acc", "3.0.3", facts)).toMatchObject({ version: "3.0.3" });
     expect(releaseSpecInstalls("berry", "zq-acc", "3.0.3", facts)).toMatchObject({ version: "3.0.3" });
   });
@@ -633,27 +749,27 @@ describe("the gate's words and whom it holds (P3)", () => {
     expect(held(b)).toBe(true);
     expect(held(a)).toBe(false);
   });
-  it("with no time left, a step past the rounds is held for the call's time, and says to call again", async () => {
+  it("with no time left the gate reads nothing: the step is held for the call's time at once, run_order is built once more, and what that brings in is held and taken out (P4, D3)", async () => {
+    // Before P4 (7559e59): with no time left the gate still read and built run_order again, round after round, up to 12 times.
     let i = 0;
+    let reads = 0;
     const rows = Array.from({ length: 20 }, (_, k) => rowOf(`zq-r${k + 1}`, `npm install zq-r${k + 1}@2.0.0 --save-exact`));
     const next = () => (i++, { run_order: [stepOf(`npm install zq-r${i}@2.0.0 --save-exact`, `zq-r${i}`)] });
-    const read = async (steps: Array<{ run: string }>) => {
-      for (const st of steps) for (const r of rows) if (r.commands[0].run === st.run) r.reasons.push("NOT CHECKED: what x brings in below x 2.0.0 was not read in full (the call's time ran out before it was), so whether the releases it holds are affected was NOT CHECKED (call upgrade_planner again: the lookups made so far are kept)");
-      return { changed: true, readClean: new Set<string>() };
-    };
-    await gateMajorSteps(rows, next(), new Set(), { read, rebuild: async () => next(), timeLeft: () => false });
-    expect(rows[12].reasons[0]).toMatch(/^NOT CHECKED: what `npm install zq-r13@2\.0\.0 --save-exact` brings in was not read: the call's time ran out before it was, .*\(call upgrade_planner again: the lookups made so far are kept\)/);
+    const out = await gateMajorSteps(rows, next(), new Set(), { read: async () => (reads++, { changed: true, readClean: new Set<string>() }), rebuild: async () => next(), timeLeft: () => false });
+    expect(reads).toBe(0);
+    expect(i).toBe(2);
+    expect(out.run_order).toEqual([]);
+    for (const k of [0, 1]) expect(rows[k].reasons[0]).toMatch(new RegExp(`^NOT CHECKED: what \`npm install zq-r${k + 1}@2\\.0\\.0 --save-exact\` brings in was not read: the call's time ran out before it was, .*\\(call upgrade_planner again: the lookups made so far are kept\\)`));
+    expect(rows.slice(2).every((r) => r.reasons.length === 0)).toBe(true);
   });
-  it("resolverOf: npm, pnpm and Yarn classic share npm's pick; a Berry lockfile, Berry's; Bun is not measured", async () => {
+  it("resolverOf: npm, pnpm and Yarn classic each their own pick (P4, measured); a Berry lockfile, Berry's", async () => {
     const { resolverOf } = await import("../tools/upgrade-planner-installs.js");
-    expect([resolverOf("npm"), resolverOf("pnpm"), resolverOf("yarn"), resolverOf("yarn", true), resolverOf("bun")]).toEqual(["npm", "npm", "npm", "berry", "unmeasured"]);
+    expect([resolverOf("npm"), resolverOf("pnpm"), resolverOf("yarn"), resolverOf("yarn", true)]).toEqual(["npm", "pnpm", "classic", "berry"]);
   });
-  it("below the start, a release Bun's pick cannot be told for (latest below the highest) is not read: cannot, said", async () => {
-    const W: World = { deps: { "zq-top@2.0.0": { "zq-tag": "^1.0.0" }, "zq-tag@1.2.0": {}, "zq-tag@1.3.0": {} }, versions: { "zq-tag": ["1.2.0", "1.3.0"] }, advisories: {} };
-    const src = sourcesOf(W);
-    const lookups = walkLookups({ ...src, releaseFacts: async (e: string, n: string) => (n === "zq-tag" ? { versions: ["1.2.0", "1.3.0"], latest: "1.2.0" } : src.releaseFacts(e, n)) } as never);
-    expect(await introducedAdvisories(lookups, new Map(), "zq-top", "2.0.0", Date.now() + 3_600_000, MAX_NODES, "unmeasured")).toEqual({ cannot: { name: "zq-tag", spec: "^1.0.0", by: "zq-top@2.0.0" } });
-    expect(await introducedAdvisories(lookups, new Map(), "zq-top", "2.0.0", Date.now() + 3_600_000, MAX_NODES, "npm")).toEqual([]);
+  it("P4, D2: below the start a requirement whose `latest` is below its highest is read at both, for every package manager (Bun's pick no longer 'cannot')", async () => {
+    // Before the fix (7559e59): Bun's step said "cannot" (not measured); npm's, pnpm's and Yarn classic's read 1.2.0 only.
+    const W: World = { deps: { "zq-top@2.0.0": { "zq-tag": "^1.0.0" }, "zq-tag@1.2.0": {}, "zq-tag@1.3.0": { "zq-new": "^1.0.0" }, "zq-new@1.0.0": {} }, versions: { "zq-tag": ["1.2.0", "1.3.0"], "zq-new": ["1.0.0"] }, advisories: { "zq-new": [advIn("GHSA-zq98-aaaa-bbbb", "zq-new", "1.0.0", "2.0.0")] }, latest: { "zq-tag": "1.2.0" } };
+    expect(await introducedAdvisories(walkLookups(sourcesOf(W) as never), new Map(), "zq-top", "2.0.0", Date.now() + 3_600_000)).toEqual([{ name: "zq-new", version: "1.0.0", ids: ["GHSA-zq98-aaaa-bbbb"], by: "zq-tag@1.3.0" }]);
   });
   it("the dependents pass reads a reinstall after an override from what its rows set (it made a resolution beside it a hand edit)", async () => {
     const root = tmpRoot();
@@ -676,70 +792,6 @@ describe("the gate's words and whom it holds (P3)", () => {
   });
 });
 
-describe("addendum A: a step counts against itself only the advisories it brings in that the project does not have", () => {
-  const advOf = (id: string, name: string, introduced: string, fixed: string, aliases: string[] = []): AdvisoryRanges =>
-    advisoryRanges({ id, aliases, affected: [{ package: { name, ecosystem: "npm" }, ranges: [{ type: "SEMVER", events: [{ introduced }, { fixed }] }] }] } as unknown as OsvVulnerability, name, "npm")!;
-  const readOne = async (lock: Record<string, string>, W: World, run: string, pkg: string, from: string, to: string, dir = ".") => {
-    const root = tmpRoot();
-    try {
-      fs.writeFileSync(path.join(root, "package-lock.json"), lockV3(lock));
-      const r = { package: pkg, ecosystem: "npm", currentVersion: from, reasons: [] as string[], commands: [{ dir, run }] };
-      const out = await withIntroducedAdvisories([r], [{ dir, run, crosses_major: [{ package: pkg, from, to }] }], intelOf(W, root), Date.now() + 3_600_000);
-      return { r, clean: out.readClean.size === 1 };
-    } finally {
-      fs.rmSync(root, { recursive: true, force: true });
-    }
-  };
-  it("formik's shape: glob 7.2.3 comes in with the GHSA-c6wh-w8c3-cv3g the glob 7.1.6 held already has: the step stays, and says so", async () => {
-    // Before the fix (7947c7e): held, "brings in glob 7.2.3 (GHSA-c6wh-w8c3-cv3g; required by purgecss 4.1.3)".
-    const W: World = {
-      deps: { "zq-tw@2.2.0": { "zq-purge": "^4.0.0" }, "zq-purge@4.1.3": { "zq-glob": "^7.1.7" }, "zq-glob@7.2.3": {} },
-      versions: { "zq-tw": ["1.9.6", "2.2.0"], "zq-purge": ["4.1.3"], "zq-glob": ["7.1.6", "7.2.3"] },
-      advisories: { "zq-glob": [advOf("GHSA-c6wh-w8c3-cv3g", "zq-glob", "0", "9.0.0")] },
-    };
-    const { r, clean } = await readOne({ "zq-tw": "1.9.6", "zq-other/node_modules/zq-glob": "7.1.6" }, W, "npm install zq-tw@2.2.0 --save-exact", "zq-tw", "1.9.6", "2.2.0");
-    expect(clean).toBe(true);
-    expect(held(r)).toBe(false);
-    expect(r.reasons).toEqual([
-      "`npm install zq-tw@2.2.0 --save-exact` installs zq-tw 2.2.0, which brings in zq-glob 7.2.3, which GHSA-c6wh-w8c3-cv3g affects as it affects the zq-glob 7.1.6 this project holds now: the step does not add an advisory this project does not have, and does not clear that one",
-    ]);
-  });
-  it("fastapi-frontend's shape: esbuild 0.21.5 with the GHSA-67mh-4wv8-2f99 the esbuild 0.19.8 held has: the step stays", async () => {
-    const W: World = {
-      deps: { "zq-vite@5.4.21": { "zq-esbuild": "^0.21.3" }, "zq-esbuild@0.21.5": {} },
-      versions: { "zq-vite": ["4.5.0", "5.4.21"], "zq-esbuild": ["0.19.8", "0.21.5"] },
-      advisories: { "zq-esbuild": [advOf("GHSA-67mh-4wv8-2f99", "zq-esbuild", "0", "0.25.0")] },
-    };
-    const { r, clean } = await readOne({ "zq-vite": "4.5.0", "zq-esbuild": "0.19.8" }, W, "npm install zq-vite@5.4.21 --save-exact", "zq-vite", "4.5.0", "5.4.21");
-    expect(clean).toBe(true);
-    expect(r.reasons[0]).toMatch(/which brings in zq-esbuild 0\.21\.5, which GHSA-67mh-4wv8-2f99 affects as it affects the zq-esbuild 0\.19\.8 this project holds now/);
-  });
-  it("cinny-desktop's shape: undici's advisories are new to the project: still held; an alias of a held advisory counts as the same", async () => {
-    const W: World = {
-      deps: { "zq-gh@6.0.0": { "zq-und": "^5.25.4" }, "zq-und@5.29.0": {} },
-      versions: { "zq-gh": ["5.1.1", "6.0.0"], "zq-und": ["5.29.0"] },
-      advisories: { "zq-und": [advOf("GHSA-2m5v-pch6-74hx", "zq-und", "0", "6.0.0")] },
-    };
-    const cinny = await readOne({ "zq-gh": "5.1.1" }, W, "npm install zq-gh@6.0.0 --save-exact", "zq-gh", "5.1.1", "6.0.0");
-    expect(cinny.clean).toBe(false);
-    expect(cinny.r.reasons[0]).toMatch(/which brings in releases that advisories affect and that this project does not hold now: zq-und 5\.29\.0 \(GHSA-2m5v-pch6-74hx; required by zq-gh 6\.0\.0\).*NOT a clean fix/);
-    // The held copy is affected by GHSA-zq50 (alias CVE-2026-0001); the release brought in by the CVE record: the same issue.
-    const W2: World = {
-      deps: { "zq-gh@6.0.0": { "zq-und": "^5.25.4" }, "zq-und@5.29.0": {} },
-      versions: { "zq-gh": ["5.1.1", "6.0.0"], "zq-und": ["4.0.0", "5.29.0"] },
-      advisories: { "zq-und": [advOf("GHSA-zq50-aaaa-bbbb", "zq-und", "0", "5.0.0", ["CVE-2026-0001"]), advOf("CVE-2026-0001", "zq-und", "5.0.0", "6.0.0", ["GHSA-zq50-aaaa-bbbb"])] },
-    };
-    const alias = await readOne({ "zq-gh": "5.1.1", "zq-x/node_modules/zq-und": "4.0.0" }, W2, "npm install zq-gh@6.0.0 --save-exact", "zq-gh", "5.1.1", "6.0.0");
-    expect(alias.clean).toBe(true);
-    expect(alias.r.reasons[0]).toMatch(/which brings in zq-und 5\.29\.0, which CVE-2026-0001 affects as it affects the zq-und 4\.0\.0 this project holds now/);
-    // One known advisory and one new one: held, naming the new one only.
-    const W3: World = { ...W2, advisories: { "zq-und": [advOf("GHSA-zq50-aaaa-bbbb", "zq-und", "0", "6.0.0"), advOf("GHSA-zq51-aaaa-bbbb", "zq-und", "5.0.0", "6.0.0")] } };
-    const mixed = await readOne({ "zq-gh": "5.1.1", "zq-x/node_modules/zq-und": "4.0.0" }, W3, "npm install zq-gh@6.0.0 --save-exact", "zq-gh", "5.1.1", "6.0.0");
-    expect(mixed.clean).toBe(false);
-    expect(mixed.r.reasons[0]).toMatch(/zq-und 5\.29\.0 \(GHSA-zq51-aaaa-bbbb; required by zq-gh 6\.0\.0\), 1 advisory in all/);
-  });
-});
-
 describe("addendum B: a refresh where the lockfile records no ranges (pnpm) is read from its installed parents' own ranges", () => {
   it("npm v1 (no `packages`): the parents' recorded requirements and the project's own range of a direct dependency", async () => {
     const root = tmpRoot();
@@ -747,17 +799,18 @@ describe("addendum B: a refresh where the lockfile records no ranges (pnpm) is r
       fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "zq-root", dependencies: { "zq-ex": "~4.18.0", "zq-par": "1.0.0" } }));
       fs.writeFileSync(path.join(root, "package-lock.json"), JSON.stringify({ lockfileVersion: 1, dependencies: { "zq-ex": { version: "4.18.0" }, "zq-par": { version: "1.0.0", requires: { "zq-ex": "<4.18.3 || >=5.0.0" } } } }));
       const asked: string[] = [];
-      // The parent alone admits 5.0.0, which is `latest`: only with the project's "~4.18.0" is it 4.18.2.
+      // P4, D2: each range read on its own (never one pick across them): the parent's admits `latest` 5.0.0, the project's
+      // "~4.18.0" installs 4.18.3. Before (7559e59): one pick of what every range admits together, 4.18.2.
       const W: World = { deps: { "zq-ex@4.18.2": {}, "zq-ex@5.0.0": {} }, versions: { "zq-ex": ["4.17.0", "4.18.0", "4.18.2", "4.18.3", "4.21.2", "5.0.0"] }, advisories: {} };
       const r = { package: "zq-qs", ecosystem: "npm", currentVersion: "6.0.0", reasons: [] as string[], commands: [{ dir: ".", run: "npm update zq-ex" }] };
       await withIntroducedAdvisories([r], [{ dir: ".", run: "npm update zq-ex", crosses_major: [{ package: "zq-qs", from: "6.0.0", to: "7.0.0" }] }], { ...intelOf(W, root), getFixPathSources: () => sourcesOf(W, asked) as never }, Date.now() + 3_600_000);
-      expect(asked.filter((a) => a.startsWith("deps:zq-ex@"))).toEqual(["deps:zq-ex@4.18.2"]);
+      expect(asked.filter((a) => a.startsWith("deps:zq-ex@")).sort()).toEqual(["deps:zq-ex@4.18.3", "deps:zq-ex@5.0.0"]);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
 
-  it("h3's shape: `pnpm update zq-ex --no-save`: the importer's range and a parent release's own requirement, then npm's pick", async () => {
+  it("h3's shape: `pnpm update zq-ex --no-save`: the importer's range and a parent release's own requirement, each read at every release it can install (P4)", async () => {
     // Before the fix (7947c7e): "pnpm-lock.yaml records no range of zq-ex this check reads" (held for good).
     const root = tmpRoot();
     try {
@@ -767,14 +820,14 @@ describe("addendum B: a refresh where the lockfile records no ranges (pnpm) is r
         "lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    dependencies:\n      zq-ex:\n        specifier: ~4.18.0\n        version: 4.18.0\n      zq-par:\n        specifier: 1.0.0\n        version: 1.0.0\n\npackages:\n\n  zq-ex@4.18.0:\n    resolution: {integrity: sha512-x}\n\n  zq-par@1.0.0:\n    resolution: {integrity: sha512-y}\n\nsnapshots:\n\n  zq-ex@4.18.0: {}\n\n  zq-par@1.0.0:\n    dependencies:\n      zq-ex: 4.18.0\n",
       );
       const asked: string[] = [];
-      // The importer asks "~4.18.0" (4.18.x), the parent "<4.18.3 || >=5.0.0": only together do they make 4.18.2.
+      // The importer asks "~4.18.0" (4.18.x: 4.18.3), the parent "<4.18.3 || >=5.0.0" (`latest` 5.0.0): pnpm resolves each.
       const W: World = { deps: { "zq-par@1.0.0": { "zq-ex": "<4.18.3 || >=5.0.0" }, "zq-ex@4.18.2": {}, "zq-ex@4.18.3": {}, "zq-ex@5.0.0": {} }, versions: { "zq-ex": ["4.17.0", "4.18.0", "4.18.2", "4.18.3", "4.21.2", "5.0.0"], "zq-par": ["1.0.0"] }, advisories: {} };
       const intel = { getFixPathSources: () => sourcesOf(W, asked) as never, lockfileFor: (dir: string) => (path.resolve(dir) === path.resolve(root) ? path.join(root, "pnpm-lock.yaml") : null), getProjectRoot: () => root };
       const r = { package: "zq-qs", ecosystem: "npm", currentVersion: "6.0.0", reasons: [] as string[], commands: [{ dir: ".", run: "pnpm update zq-ex --no-save" }] };
       const out = await withIntroducedAdvisories([r], [{ dir: ".", run: "pnpm update zq-ex --no-save", crosses_major: [{ package: "zq-qs", from: "6.0.0", to: "7.0.0" }] }], intel, Date.now() + 3_600_000);
-      // The parent's own requirement read from the registry, and the release every range admits: 4.18.2.
+      // The parent's own requirement read from the registry, and every release each range can install: 4.18.3 and 5.0.0.
       expect(asked).toContain("deps:zq-par@1.0.0");
-      expect(asked.filter((a) => a.startsWith("deps:zq-ex@"))).toEqual(["deps:zq-ex@4.18.2"]);
+      expect(asked.filter((a) => a.startsWith("deps:zq-ex@")).sort()).toEqual(["deps:zq-ex@4.18.3", "deps:zq-ex@5.0.0"]);
       expect(out.readClean.size).toBe(1);
       expect(r.reasons).toEqual([]);
       // A parent whose release does not declare it on the registry: not established, said.
