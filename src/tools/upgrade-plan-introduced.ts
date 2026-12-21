@@ -25,19 +25,21 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { pushAll } from "../array-utils.js";
 import { readBunLock } from "../live/bun-lockfile.js";
 import { FixPathSources, HELD_UNCLEAN_REASON, releaseBundles, type PackageReleaseFacts, type ReleaseBundles } from "../live/fix-paths.js";
 import { nonRegistrySource, parsePnpmKey, yarnBlockVersion, yarnHeaderSpecs } from "../live/js-lockfile-readers.js";
 import { byDeadline } from "../live/held-dependencies.js";
 import type { LiveIntelligence } from "../live/index.js";
 import { readPackageLock } from "../live/lockfile-parsers.js";
-import { readLockfileParents } from "../live/lockfile-parents.js";
+import { readLockfileParents, type ParentEdge } from "../live/lockfile-parents.js";
 import { InstanceSet } from "../live/lockfile-types.js";
 import { npmRangeAdmits } from "../live/range-satisfies.js";
 import { advisoryAffects, type AdvisoryRanges } from "../live/osv-ranges.js";
 import { compareVersions } from "../live/version-compare.js";
 import { releaseCandidates } from "./upgrade-planner-installs.js";
 import { dropOverrideCommands, overrideCommandsOf } from "./upgrade-plan-overrides.js";
+import { declaredInstalled } from "./upgrade-plan-peers.js";
 
 type Intel = Pick<LiveIntelligence, "getFixPathSources" | "lockfileFor" | "getProjectRoot">;
 
@@ -579,13 +581,25 @@ async function orderedRefreshStartsOf(
   if (own === "unreadable") return { installs: `"${spec}", the range the step before it sets ${pkg} to, is one this check does not read` };
   const ownDir = path.relative(path.dirname(lockfile), path.resolve(root, setter.dir)).replace(/\\/g, "/") || ".";
   const ranges: string[] = [];
+  const edges: ParentEdge[] = [];
   for (const v of versions) {
     const read = readLockfileParents(lockfile, pkg, v);
     if (!read) return { installs: `the parents of ${pkg} ${v} could not be read from ${path.basename(lockfile)}` };
-    for (const e of read.edges) {
+    pushAll(edges, read.edges);
+  }
+  // The copy of a parent an earlier step moves: the one that step's directory declares (P6, F1: a copy of the same name nested
+  // under another package keeps its version and its requirement). Where it cannot be told (that directory declares none, or
+  // two copies of that version are parents here), no copy is taken as moved: every one keeps its own range.
+  const movedCopy = (parent: string, dir: string): string | null => {
+    const v = declaredInstalled(lockfile, path.resolve(root, dir), parent);
+    return v !== null && edges.filter((x) => !x.local && x.parent === parent && x.parentVersion === v).length === 1 ? v : null;
+  };
+  {
+    for (const e of edges) {
       // A bundled copy no refresh moves; the project's own declaration is the setter's spec now.
       if (e.bundled || (e.local && (e.dir ?? ".") === ownDir)) continue;
-      const moved = e.local ? null : lastSetter(e.parent, before, lockfile, lockfileOf);
+      const setsParent = e.local ? null : lastSetter(e.parent, before, lockfile, lockfileOf);
+      const moved = setsParent && e.parentVersion !== null && movedCopy(e.parent, setsParent.step.dir) === e.parentVersion ? setsParent : null;
       if (moved) {
         const pf = await factsOf(e.parent);
         if ("unread" in pf) return pf;

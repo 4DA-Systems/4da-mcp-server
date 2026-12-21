@@ -128,7 +128,9 @@ export async function gateMajorSteps<S extends { run_order: Array<PlanStep & { n
         sequence.run_order.push(s);
       });
       for (const r of heldRows) if (r.in_run_order === true) r.in_run_order = false;
-      return sequence;
+      // P6, F2: a step read with one that just left (a refresh read in order after it) is no longer read under its key in what
+      // is left: the loop looks again, and what it finds unread is read, held or taken out in turn (each pass removes a step).
+      continue;
     }
     if (cause === "time") heldForTime = true;
     sequence = await rebuild();
