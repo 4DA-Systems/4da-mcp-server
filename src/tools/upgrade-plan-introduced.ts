@@ -38,6 +38,7 @@ import { advisoryAffects, type AdvisoryRanges } from "../live/osv-ranges.js";
 import { compareVersions } from "../live/version-compare.js";
 import { releaseCandidates } from "./upgrade-planner-installs.js";
 import { dropOverrideCommands, overrideCommandsOf } from "./upgrade-plan-overrides.js";
+import { leaveOut, stepKey } from "./upgrade-plan-left-out.js";
 
 type Intel = Pick<LiveIntelligence, "getFixPathSources" | "lockfileFor" | "getProjectRoot">;
 
@@ -87,7 +88,7 @@ export interface PlanStep {
 }
 
 /** A step's key in `readClean`: its directory and its command. */
-export const stepKey = (s: { dir: string; run: string }): string => `${s.dir}\0${s.run}`;
+export { stepKey };
 
 // Written alone, or chained to its install (a Yarn classic resolution is one step with its `yarn install`).
 const UNSCOPED = /^npm pkg set "(?:resolutions|overrides|pnpm\.overrides)\.([^"=]+)=([^"]+)"(?: && (?:npm|pnpm|yarn|bun) install)?$/;
@@ -638,7 +639,13 @@ export interface PassResult {
  * one advisory and brought in undici 5.29.0 and @fastify/busboy 2.1.1 through @actions/http-client
  * "^2.2.0", two levels below it, with 18 advisory rows.
  */
-export async function withIntroducedAdvisories(rows: Row[], runOrder: readonly PlanStep[], liveIntel: Intel, deadline: number): Promise<PassResult> {
+export async function withIntroducedAdvisories(
+  rows: Row[],
+  runOrder: readonly PlanStep[],
+  liveIntel: Intel,
+  deadline: number,
+  order?: { runOrder: readonly PlanStep[]; readClean: ReadonlySet<string> },
+): Promise<PassResult> {
   const readClean = new Set<string>();
   const steps = majorStepsOf(runOrder);
   if (steps.length === 0) return { changed: false, readClean };
@@ -656,13 +663,28 @@ export async function withIntroducedAdvisories(rows: Row[], runOrder: readonly P
   const heldIn = (lockfile: string) => (lockfiles.has(lockfile) ? lockfiles.get(lockfile)! : lockfiles.set(lockfile, installedVersions(lockfile)).get(lockfile)!);
   const reads = await Promise.all(steps.map((s) => readStep(s, lookups, liveIntel, root, deadline, setBy(s), heldIn)));
   let changed = false;
-  steps.forEach((s, i) => {
-    const texts = reasonsFor(s, reads[i], root);
+  // The order the steps run in (the whole run_order when the final check reads a few of them), and what it read clean before.
+  const context = order?.runOrder ?? runOrder;
+  const lockfileOf = (dir: string) => nearestLockfile(liveIntel, root, dir);
+  const settle = (s: PlanStep, read: StepRead) => {
+    const texts = reasonsFor(s, read, root);
     if (texts.length === 0) {
       readClean.add(stepKey(s));
       return;
     }
     const ofStep = rowsOfStep(rows, s);
+    // P7, D3: a refresh a row is held for, of a package an earlier step of run_order sets in the same lockfile and this call
+    // read clean, leaves the row (and run_order) alone; the row keeps its other commands and is not counted as fixed.
+    const left = leftOutRefresh(s, read, context, lockfileOf, (e) => readClean.has(stepKey(e)) || (order?.readClean.has(stepKey(e)) ?? false));
+    if (left !== null) {
+      for (const r of ofStep) {
+        // Only a row with another command left, and not held for something else.
+        if (!commandsOf(r).some((c) => !(c.dir === s.dir && c.run === s.run))) continue;
+        if (r.reasons.some((x) => HELD_UNCLEAN_REASON.test(x))) continue;
+        leaveOut(r, s.dir, s.run, left.setters, texts.map((t) => t.text), left.words);
+        changed = true;
+      }
+    }
     // What a spec brings in goes on the rows whose own command is the step (a row that needs a lower release of the
     // package keeps its own, and run_order built again names that release, which the gate reads); of a merged step
     // or of a reinstall that sets nothing itself (the `npm install` several overrides share), on the rows that set
@@ -670,14 +692,60 @@ export async function withIntroducedAdvisories(rows: Row[], runOrder: readonly P
     const own = versionSets(s.run).length > 0 ? ofStep.filter((r) => commandsOf(r).some((c) => c.dir === s.dir && c.run === s.run)) : [];
     for (const { text, pkg } of texts) {
       const ofSpec = pkg === null ? [] : own.length > 0 ? own : ofStep.filter((r) => commandsOf(r).some((c) => c.dir === s.dir && versionSets(c.run).some((v) => v.pkg === pkg)));
-      for (const r of ofSpec.length > 0 ? ofSpec : ofStep) {
+      // A row the refresh just left (D3) is not held for it; the step's rows that still name it are, in its place.
+      const named = (r: Row) => commandsOf(r).some((c) => c.dir === s.dir && c.run === s.run);
+      const chosen = (ofSpec.length > 0 ? ofSpec : ofStep).filter((r) => left === null || named(r));
+      for (const r of chosen.length > 0 || left === null ? chosen : ofStep.filter(named)) {
         if (r.reasons.includes(text)) continue;
         r.reasons.push(text);
         changed = true;
       }
     }
+  };
+  // A refresh is settled after the steps that may set what it refreshes, whose reads D3 asks about.
+  const isRefresh = (s: PlanStep) => versionSets(s.run).length === 0 && refreshedPackages(s.run).length > 0;
+  steps.forEach((s, i) => {
+    if (!isRefresh(s)) settle(s, reads[i]);
+  });
+  steps.forEach((s, i) => {
+    if (isRefresh(s)) settle(s, reads[i]);
   });
   return { changed, readClean };
+}
+
+/**
+ * D3 (the lead's rule, P7): a refresh step held for what it brings in when read against the lockfile as it is now, where for
+ * each package it refreshes that brings in an affected release an earlier step of `context` sets that package in the same
+ * lockfile and was read clean in this call. Null otherwise: a refresh not read to the end (the call's time, a failed lookup,
+ * any NOT CHECKED) is held as before. The words say what the refresh brings in, read that way, and why it is left out.
+ */
+function leftOutRefresh(
+  s: PlanStep,
+  read: StepRead,
+  context: readonly PlanStep[],
+  lockfileOf: (dir: string) => string | null,
+  readCleanStep: (e: PlanStep) => boolean,
+): { words: string[]; setters: string[] } | null {
+  if (versionSets(s.run).length > 0 || refreshedPackages(s.run).length === 0 || read.kind !== "specs") return null;
+  const dirty = read.outcomes.filter((o) => !Array.isArray(o.result) || o.result.length > 0);
+  if (dirty.length === 0 || dirty.some((o) => !Array.isArray(o.result))) return null;
+  const at = context.findIndex((x) => stepKey(x) === stepKey(s));
+  const lockfile = lockfileOf(s.dir);
+  if (at < 0 || lockfile === null) return null;
+  const before = context.slice(0, at);
+  const words: string[] = [];
+  const setters = new Set<string>();
+  const where = (x: PlanStep) => (x.dir === "." ? "" : ` in ${x.dir}`);
+  for (const o of dirty) {
+    let setter: PlanStep | null = null;
+    for (let i = before.length - 1; i >= 0 && setter === null; i--) if (versionSets(before[i].run).some((v) => v.pkg === o.pkg) && lockfileOf(before[i].dir) === lockfile) setter = before[i];
+    if (setter === null || !readCleanStep(setter)) return null;
+    setters.add(stepKey(setter));
+    words.push(
+      `\`${s.run}\`${where(s)} was read against the lockfile as it is now, where it ${broughtWords(o)}; run after \`${setter.run}\`${where(setter)} it may install none of that, and this check does not read steps in order, so the refresh is left out of run_order and the row is not counted as fixed: run the plan's steps, then call upgrade_planner again (it reads the lockfile as they left it), or run \`${s.run}\` yourself and then vulnerability_scan`,
+    );
+  }
+  return { words: [...new Set(words)], setters: [...setters] };
 }
 
 /** Reads one major step: its lockfile, then from every spec it sets every release that spec can install, each walked. */
@@ -789,18 +857,22 @@ function heldCopiesWords(f: Brought): string {
   return named.join("") + (copies.length > 2 ? `; and ${copies.length - 2} more copies of ${f.name} it holds` : "");
 }
 
+/** "installs X v, which brings in releases that advisories affect ...: <names>, N advisories in all" for an outcome that brings in affected releases. */
+function broughtWords(o: Outcome): string {
+  const result = o.result as Brought[];
+  const ids = new Set(result.flatMap((f) => f.ids));
+  const shown = result.slice(0, 4).map((f) => `${f.name} ${f.version} (${f.ids.slice(0, 3).join(", ")}${f.ids.length > 3 ? ` and ${f.ids.length - 3} more` : ""}; required by ${f.by.replace(/@([^@]*)$/, " $1")}${heldCopiesWords(f)})`);
+  const installs = o.of.length > 1 ? `can install ${o.pkg} ${o.of.join(" or ")}; if it installs ${o.pkg} ${o.installs}, that` : `installs ${o.pkg} ${o.installs}, which`;
+  return `${installs} brings in releases that advisories affect and that this project does not hold now: ${shown.join(", ")}${result.length > 4 ? ` and ${result.length - 4} more` : ""}, ${ids.size} advisor${ids.size === 1 ? "y" : "ies"} in all`;
+}
+
 function specReason(s: PlanStep, at: string, o: Outcome): string[] {
   const { result } = o;
   // Where the spec can install more than one release, the words name the one this outcome read (D2).
   const several = o.of.length > 1;
   if (Array.isArray(result)) {
     if (result.length === 0) return [];
-    const ids = new Set(result.flatMap((f) => f.ids));
-    const shown = result.slice(0, 4).map((f) => `${f.name} ${f.version} (${f.ids.slice(0, 3).join(", ")}${f.ids.length > 3 ? ` and ${f.ids.length - 3} more` : ""}; required by ${f.by.replace(/@([^@]*)$/, " $1")}${heldCopiesWords(f)})`);
-    const installs = several ? `can install ${o.pkg} ${o.of.join(" or ")}; if it installs ${o.pkg} ${o.installs}, that` : `installs ${o.pkg} ${o.installs}, which`;
-    return [
-      `\`${s.run}\`${at} ${installs} brings in releases that advisories affect and that this project does not hold now: ${shown.join(", ")}${result.length > 4 ? ` and ${result.length - 4} more` : ""}, ${ids.size} advisor${ids.size === 1 ? "y" : "ies"} in all, so ${o.pkg} ${o.installs} is NOT a clean fix: confirm a release with dependency_check before pinning it`,
-    ];
+    return [`\`${s.run}\`${at} ${broughtWords(o)}, so ${o.pkg} ${o.installs} is NOT a clean fix: confirm a release with dependency_check before pinning it`];
   }
   const which = several ? `, one of the releases it can install (${o.of.join(", ")}),` : "";
   const below = o.installs === null ? `what \`${s.run}\`${at} brings in was not read` : `what \`${s.run}\`${at} brings in below ${o.pkg} ${o.installs}${which} was not read in full`;

@@ -49,6 +49,7 @@ import { unconfirmedTargetNote, withholdUnconfirmedTargets } from "./unconfirmed
 import { dedupeParentCommands } from "./upgrade-planner-dedupe.js";
 import { SHARED_COPY_REASON, withdrawUnrunMoves } from "./upgrade-planner-shared-copy.js";
 import { withIntroducedAdvisories, withIntroducedDependents } from "./upgrade-plan-introduced.js";
+import { refreshesLeftOutOf, reopenLeftOutRefreshes } from "./upgrade-plan-left-out.js";
 import { checkMajorSteps, gateMajorSteps } from "./upgrade-plan-major-gate.js";
 import { aimAtNestedMemberLockfiles } from "./upgrade-plan-nested-lockfiles.js";
 import { hasOldYarn, oldYarnLead, unknownYarnNote, withheldOnOldYarn } from "./upgrade-plan-yarn-version.js";
@@ -1078,7 +1079,7 @@ async function executeStandalonePlanner(
   const notAFix = (r: (typeof limited)[number]) => r.reasons.some((x) => x.startsWith(NOT_A_FIX_START) || x.startsWith(NOT_ESTABLISHED_START));
   const heldRows = limited.filter(heldUnclean);
   // Not counted as fixed: a target that is not a clean fix, or a step in a directory whose name is not safe in a command.
-  const notCounted = (r: (typeof limited)[number]) => heldUnclean(r) || notAFix(r) || hasUnsafeDir(r) || hasCargoPrecondition(r) || hasCargoKeptParent(r) || hasSelfRequiringTarget(r) || staysListedAfterRun(r) || hasOldYarn(r);
+  const notCounted = (r: (typeof limited)[number]) => heldUnclean(r) || refreshesLeftOutOf(r) > 0 || notAFix(r) || hasUnsafeDir(r) || hasCargoPrecondition(r) || hasCargoKeptParent(r) || hasSelfRequiringTarget(r) || staysListedAfterRun(r) || hasOldYarn(r);
   const unsafeRows = limited.filter(hasUnsafeDir);
   const withheldTotal = unsafeRows.reduce((n, r) => n + withheldStepsOf(r), 0);
   // The rows shown as one script safe to run top to bottom (upgrade-plan-sequence.ts).
@@ -1108,6 +1109,7 @@ async function executeStandalonePlanner(
       peers: { root, lockfileFor: (dir) => liveIntel.lockfileFor(dir, "npm"), isDirect: (name, version) => declaredNpm.has(`${name}\0${version}`) },
       declaredOperator: (dir, name) => declaredNpmOperator(root, dir, name),
       withheldSteps: withheldStepsOf,
+      leftOutRefreshes: refreshesLeftOutOf,
       cargoDependsOn: cargoDependencyReader(root),
       extraSteps: yankedCargo.map((y) => ({ fix: `crates.io:${y.package}`, commands: y.commands!.map((c) => ({ dir: c.dir, run: c.command })) })),
       settleCargo: cargoRunOrderSettler(root, cargoBook),
@@ -1126,14 +1128,16 @@ async function executeStandalonePlanner(
   // A major step of run_order is read to the end and found clean, or held (upgrade-plan-introduced.ts); no step of the
   // final run_order that crosses a major is one this call did not read clean, whatever brought it there (P2, R2:
   // upgrade-plan-major-gate.ts).
-  const read = (steps: Parameters<typeof withIntroducedAdvisories>[1]) => withIntroducedAdvisories(limited, steps, liveIntel, introducedDeadline());
+  const read = (steps: Parameters<typeof withIntroducedAdvisories>[1], order?: Parameters<typeof withIntroducedAdvisories>[4]) => withIntroducedAdvisories(limited, steps, liveIntel, introducedDeadline(), order);
+  // P7, D3: a row whose refresh was left out for a step that later leaves run_order is held again.
+  const revisit = (runOrder: Parameters<typeof reopenLeftOutRefreshes>[1]) => reopenLeftOutRefreshes(limited, runOrder);
   // The gate's own words: held for the call's time when no time is left to read. A round of it starts only when the
   // call has time for it after what the call still does once the gate is done (P4, D3: GATE_AFTER_MS).
   const timeLeft = () => withinCallBudget(INTRODUCED_BUDGET_MS, INTRODUCED_RESERVE_MS) > 0;
   const msLeft = () => remainingCallBudgetMs() - GATE_AFTER_MS;
-  const checked = await checkMajorSteps(limited, sequence, { read, rebuild: sequenceOnce, timeLeft, msLeft, buildMs, changedBefore: withdrawn || introduced });
+  const checked = await checkMajorSteps(limited, sequence, { read, revisit, rebuild: sequenceOnce, timeLeft, msLeft, buildMs, changedBefore: withdrawn || introduced });
   sequence = checked.sequence;
-  const gate = async (next: Awaited<ReturnType<typeof sequenceOnce>>) => gateMajorSteps(limited, next, checked.readClean, { read, rebuild: sequenceOnce, timeLeft, msLeft, buildMs });
+  const gate = async (next: Awaited<ReturnType<typeof sequenceOnce>>) => gateMajorSteps(limited, next, checked.readClean, { read, revisit, rebuild: sequenceOnce, timeLeft, msLeft, buildMs });
   const early = decided;
   decided = decidePartial(planKey, limited, watch);
   const rowsNotChecked = decided.notChecked;
@@ -1211,6 +1215,13 @@ async function executeStandalonePlanner(
   if (keptParents > 0) {
     parts.push(
       `${keptParents} transitive whose parent upgrade leaves the old parent copy in Cargo.lock: other crates still require it, so the copy under it stays (${keptParents === 1 ? "its reasons say" : "their reasons say"} which; not counted as fixed, not in run_order)`,
+    );
+  }
+  // A row whose refresh was left out (P7, D3): its other steps run, and it is counted apart from every "fixed" count.
+  const leftOutRows = limited.filter((r) => refreshesLeftOutOf(r) > 0).length;
+  if (leftOutRows > 0) {
+    parts.push(
+      `${leftOutRows} row${leftOutRows === 1 ? "" : "s"} whose refresh was left out of run_order: read against the lockfile as it is, it brings in an affected release, and run after an earlier step of run_order it may not (${leftOutRows === 1 ? "its reasons say" : "their reasons say"} which; not counted as fixed; ${leftOutRows === 1 ? "its" : "their"} other steps are in run_order)`,
     );
   }
   // A step that runs and leaves the copy listed: counted apart from every "fixed" count (audit 2026-12-11, C3).

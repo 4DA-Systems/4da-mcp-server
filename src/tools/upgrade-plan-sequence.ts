@@ -319,6 +319,11 @@ export interface RunOrderOptions {
    */
   withheldSteps?: (row: SequencedRow) => number;
   /**
+   * Refresh commands taken off a row because they were read against the lockfile as it is, not as an earlier step
+   * leaves it (upgrade-plan-introduced.ts, P7 D3): its other steps still run; the row is not counted as fixed.
+   */
+  leftOutRefreshes?: (row: SequencedRow) => number;
+  /**
    * The npm-family lockfile (absolute path) that holds the project at a step's directory; null when
    * none. Commands of one row on different lockfiles are not ordered against each other, and an
    * override or resolution runs before the version-setting steps on its own lockfile.
@@ -456,7 +461,7 @@ export function buildRunOrder(opts: RunOrderOptions): RunOrder {
     });
   const note = runOrderNote(opts, runnable, peerBlocked, steps, graph.notes, relockHeld);
   const stepped = new Set(steps.flatMap((s) => s.fixes));
-  const moved = runnable.filter((r) => !peerBlocked.has(r) && (opts.withheldSteps?.(r) ?? 0) === 0 && stepped.has(keyOf(r)));
+  const moved = runnable.filter((r) => !peerBlocked.has(r) && (opts.withheldSteps?.(r) ?? 0) === 0 && (opts.leftOutRefreshes?.(r) ?? 0) === 0 && stepped.has(keyOf(r)));
   // A target an advisory with no fix still affects: the step stays (it clears the others), the row is not counted (audit 2026-12-11, C3).
   const counted = moved.filter((r) => !staysListed(r));
   return { run_order: steps, run_order_note: note, peerBlocked, counted, stillListed: moved.filter(staysListed) };
@@ -1101,6 +1106,8 @@ export interface SequenceContext {
   declaredOperator?: RunOrderOptions["declaredOperator"];
   /** RunOrderOptions.withheldSteps. */
   withheldSteps?: RunOrderOptions["withheldSteps"];
+  /** RunOrderOptions.leftOutRefreshes. */
+  leftOutRefreshes?: RunOrderOptions["leftOutRefreshes"];
   /** RunOrderOptions.cargoDependsOn. */
   cargoDependsOn?: RunOrderOptions["cargoDependsOn"];
   /** RunOrderOptions.extraSteps. */
@@ -1207,7 +1214,7 @@ export async function sequencePlan(rows: SequencedRow[], ctx: SequenceContext): 
   // packages/benchmarks: its `npm update tachometer` changes the root package-lock.json), so its steps are ordered
   // with that lockfile's (fix round a1201, R3B).
   const jsLockfileOf = peers ? (dir: string) => peers.lockfileFor(path.resolve(peers.root, dir)) ?? npmLockfileOf(path.resolve(peers.root, dir), peers.root) : undefined;
-  const result = buildRunOrder({ rows, totalRows: ctx.totalRows, heldUnclean: ctx.heldUnclean, goRequires, goJoint, ...(py ?? {}), peerConflict: peers ? peerConflictReader(peers) : undefined, declaredOperator: ctx.declaredOperator, withheldSteps: ctx.withheldSteps, cargoDependsOn: ctx.cargoDependsOn, extraSteps: ctx.extraSteps, settleCargo: ctx.settleCargo, jsLockfileOf, incomplete: ctx.incomplete });
+  const result = buildRunOrder({ rows, totalRows: ctx.totalRows, heldUnclean: ctx.heldUnclean, goRequires, goJoint, ...(py ?? {}), peerConflict: peers ? peerConflictReader(peers) : undefined, declaredOperator: ctx.declaredOperator, withheldSteps: ctx.withheldSteps, leftOutRefreshes: ctx.leftOutRefreshes, cargoDependsOn: ctx.cargoDependsOn, extraSteps: ctx.extraSteps, settleCargo: ctx.settleCargo, jsLockfileOf, incomplete: ctx.incomplete });
   for (const [row, why] of result.peerBlocked) if (!row.reasons.includes(why)) row.reasons.push(why);
   // Said on every row, so a pass that no longer counts a row takes the mark back (the planner sequences twice
   // when a row is judged again).
@@ -1280,6 +1287,11 @@ function runOrderNote(opts: RunOrderOptions, runnable: SequencedRow[], peerBlock
   if (lingering.length > 0) {
     const one = lingering.length === 1;
     parts.push(`${lingering.length} row${one ? "" : "s"} these steps move ${one ? "is" : "are"} not counted as fixed, because ${one ? "its target is" : "their targets are"} still affected by an advisory no release fixes (${named(lingering)}; remainsAffectedBy on the row): the step clears the other advisories and the copy stays listed`);
+  }
+  const leftOut = ran.filter((r) => (opts.leftOutRefreshes?.(r) ?? 0) > 0);
+  if (leftOut.length > 0) {
+    const one = leftOut.length === 1;
+    parts.push(`${leftOut.length} row${one ? "" : "s"} here ${one ? "is" : "are"} not counted as fixed: a refresh ${one ? "it names was" : "they name were"} left out, read against the lockfile as it is rather than as the steps before ${one ? "it" : "them"} leave it (${named(leftOut)}; ${one ? "its reasons say" : "their reasons say"} which, and what to do after the run)`);
   }
   const inScript = new Set(runnable);
   const withheld = (r: SequencedRow) => opts.withheldSteps?.(r) ?? 0;

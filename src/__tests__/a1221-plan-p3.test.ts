@@ -18,6 +18,10 @@
  * brings in an affected release the lockfile does not hold is held again, as in 6.6.0), and what a step brings in is
  * read from every release a range can install, not one pick per package manager (D2). The property below reads its
  * oracle the same way and has review 20's shapes; a1221-plan-p4.test.ts holds the rest.
+ *
+ * Round P7: the property has fastapi-frontend's shape (a row that sets a package and then refreshes it): the refresh is
+ * read against the lockfile as it is (D1), and beside a setter read clean it leaves the row (D3); P5's and P6's
+ * ordered-read shapes are gone with the ordered read.
  */
 
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -33,6 +37,7 @@ import { checkMajorSteps, gateMajorSteps } from "../tools/upgrade-plan-major-gat
 import { releaseSpecInstalls } from "../tools/upgrade-planner-installs.js";
 import { buildRunOrder, type SequencedRow, type RunOrderStep } from "../tools/upgrade-plan-sequence.js";
 import { overrideCommandsOf, recordOverrideCommands } from "../tools/upgrade-plan-overrides.js";
+import { refreshesLeftOutOf } from "../tools/upgrade-plan-left-out.js";
 import type { OsvVulnerability } from "../live/types.js";
 
 const adv = (id: string, name: string, fixed: string): AdvisoryRanges =>
@@ -72,7 +77,7 @@ function sourcesOf(w: World, asked: string[] = []) {
 }
 const lockV3 = (pkgs: Record<string, string>) => JSON.stringify({ lockfileVersion: 3, packages: { "": {}, ...Object.fromEntries(Object.entries(pkgs).map(([k, v]) => [`node_modules/${k}`, { version: v }])) } });
 const held = (r: { reasons: string[] }) => r.reasons.some((x) => HELD_UNCLEAN_REASON.test(x));
-const sequence = (rows: SequencedRow[]) => buildRunOrder({ rows, totalRows: rows.length, heldUnclean: held });
+const sequence = (rows: SequencedRow[]) => buildRunOrder({ rows, totalRows: rows.length, heldUnclean: held, leftOutRefreshes: refreshesLeftOutOf });
 /** The gate's words before the fix (7947c7e): they must never appear now. */
 const OLD_GATE_WORDS = "was not read in this call (the step came into run_order after";
 /** A reason that asks for another call now (planCallAdvice's reading), other than a lookup that failed ("in a minute"). */
@@ -199,7 +204,7 @@ function rng(seed: number) {
   return { next, int, pick: <T>(xs: readonly T[]) => xs[int(0, xs.length - 1)], chance: (p: number) => next() < p };
 }
 type Outcome = "clean" | "found" | "known" | "fail" | "cannot" | "absent" | "too_large" | "nostart" | "dep-latest-below" | "dep-latest-deprecated" | "dep-latest-prerelease" | "bundles" | "dep-bundles";
-const KINDS = ["direct", "caret", "three-targets", "shared-lever", "lever-overridden", "three-dirs", "pre-held", "pnpm", "yarn", "override", "latest-below", "latest-deprecated", "two-ranges-npm", "two-ranges-pnpm"] as const;
+const KINDS = ["direct", "caret", "three-targets", "shared-lever", "lever-overridden", "three-dirs", "pre-held", "pnpm", "yarn", "override", "latest-below", "latest-deprecated", "two-ranges-npm", "two-ranges-pnpm", "refresh-after-set"] as const;
 /** A refresh step of a plan: the package it names, the ranges its lockfile records for it, the directory of that lockfile. */
 type Refresh = { pkg: string; ranges: string[]; dir: string };
 
@@ -359,6 +364,34 @@ function plan(seed: number, root: string) {
         rows.push(refreshRow(`${pkg}-gl`, "packages/p", run));
         refreshes.set(`packages/p\0${run}`, { pkg: s, ranges: ["^7.0.0", "~7.5.0"], dir: "packages/p" });
       }
+    } else if (kind === "refresh-after-set") {
+      // P7: fastapi-frontend's shape. A row sets zq-r and then refreshes it; the lockfile records "^1.0.0" for zq-r under
+      // a parent, which can install 1.4.0. The refresh is read against that range (D1); beside its setter read clean it
+      // leaves the row (D3). Sometimes the refresh is also another row's only command: held when it brings in an affected release.
+      const s = `zq-r${i}`;
+      addVersions(s, ["1.0.0", "1.4.0", "2.1.0"]);
+      lock[s] = "1.0.0";
+      W.deps[`${s}@1.0.0`] = {};
+      release(s, "1.4.0");
+      release(s, "2.1.0");
+      parents[`zq-ra${i}`] = { version: "1.0.0", dependencies: { [s]: "^1.0.0" } };
+      const set = `npm install "${s}@^2.1.0"`;
+      const refresh = `npm update ${s}`;
+      rows.push({
+        package: `${pkg}-rs`,
+        ecosystem: "npm",
+        currentVersion: "0.15.12",
+        targetVersion: "0.25.0",
+        action: "upgrade_parent",
+        reasons: [],
+        commands: [
+          { dir: ".", run: set },
+          { dir: ".", run: refresh },
+        ],
+        parentUpgrades: [{ parent: s, levers: [{ name: s, version: "1.0.0", to: "2.1.0", commands: [{ dir: ".", command: set }] }], refreshCommands: [{ dir: ".", command: refresh }] }],
+      } as SequencedRow);
+      if (r.chance(0.3)) rows.push(refreshRow(`${pkg}-ro`, ".", refresh));
+      refreshes.set(`.\0${refresh}`, { pkg: s, ranges: ["^1.0.0"], dir: "." });
     } else {
       const holder = { package: pkg, ecosystem: "npm", currentVersion: from, targetVersion: to, action: "override_or_replace", reasons: [] as string[] } as SequencedRow;
       recordOverrideCommands(holder, [{ format: "package-lock", dir }], root, pkg, to, null);
@@ -439,7 +472,7 @@ function oracleClean(W: World, heldBy: Map<string, Set<string>>, pkg: string, sp
 describe("R2, the property with review 18's and review 20's shapes: 3,000 seeded plans", () => {
   it("no final major step unread (A, B); every release each of its specs can install clean (A); rows taken out say why (C); on time the gate holds no row whose own step reads clean (D); no row holds 'call again' on two identical calls (E)", async () => {
     const root = tmpRoot();
-    const stats = { violARefresh: { npm: 0, pnpm: 0 }, bundlesHeld: 0, plans: 0, finalMajor: 0, finalRefresh: 0, violB: 0, violA: 0, violC: 0, gateHeldOnTime: 0, gateHeldCleanOnTime: 0, callAgainTwice: 0, oldWords: 0, late: 0, kinds: {} as Record<string, number>, violAByKind: {} as Record<string, number>, examples: [] as string[] };
+    const stats = { d3Rows: 0, d3Shapes: 0, d3ShapesSetterCleanRefreshDirty: 0, d3Eligible: {} as Record<string, number>, violF: 0, refreshesFinal: 0, refreshesHeldOrLeft: 0, violARefresh: { npm: 0, pnpm: 0 }, bundlesHeld: 0, plans: 0, finalMajor: 0, finalRefresh: 0, violB: 0, violA: 0, violC: 0, gateHeldOnTime: 0, gateHeldCleanOnTime: 0, callAgainTwice: 0, oldWords: 0, late: 0, kinds: {} as Record<string, number>, violAByKind: {} as Record<string, number>, examples: [] as string[] };
     try {
       for (let k = 0; k < 3_000; k++) {
         const seed = 0x5eed0000 + k;
@@ -471,6 +504,30 @@ describe("R2, the property with review 18's and review 20's shapes: 3,000 seeded
             if (stats.examples.length < 10) stats.examples.push(`A plan ${seed} [${[...kinds].join(",")}]: ${s.dir} ${s.run}`);
           }
         }
+        // F (P7, D3): a row whose refresh was left out keeps its setter: in the final run_order, read clean in this call,
+        // clean by the oracle; the refresh is off the row and the row is not counted.
+        const finalKeys = new Set((seq.run_order as RunOrderStep[]).map(stepKey));
+        const counted = new Set(sequence(rows).counted);
+        for (const row of rows.filter((x) => refreshesLeftOutOf(x) > 0)) {
+          stats.d3Rows++;
+          const setter = row.commands.find((c) => versionSets(c.run).length > 0 && refreshes.has(`${c.dir}\0npm update ${versionSets(c.run)[0].pkg}`));
+          const ok = setter !== undefined && finalKeys.has(stepKey(setter)) && readClean.has(stepKey(setter)) && cleanOf(setter).every(Boolean) && !row.commands.some((c) => refreshes.has(`${c.dir}\0${c.run}`)) && !counted.has(row) && !held(row);
+          if (!ok) {
+            stats.violF++;
+            if (stats.examples.length < 10) stats.examples.push(`F plan ${seed}: ${row.package} ${row.commands.map((c) => c.run).join(";")} ${JSON.stringify(row.reasons)}`);
+          }
+        }
+        for (const row of rows.filter((x) => /-rs$/.test(x.package))) {
+          stats.d3Shapes++;
+          const [set, refresh] = [`npm install "${row.package.replace(/^zq-p(\d+)-rs$/, "zq-r$1")}@^2.1.0"`, `npm update ${row.package.replace(/^zq-p(\d+)-rs$/, "zq-r$1")}`];
+          if (!late && cleanOf({ dir: ".", run: set }).every(Boolean) && !cleanOf({ dir: ".", run: refresh }).every(Boolean)) {
+            stats.d3ShapesSetterCleanRefreshDirty++;
+            const how = refreshesLeftOutOf(row) > 0 ? "leftOut" : row.reasons.some((y) => /^NOT CHECKED: what `npm update/.test(y)) ? "heldNotChecked" : held(row) ? "heldOther" : "neither";
+            stats.d3Eligible[how] = (stats.d3Eligible[how] ?? 0) + 1;
+          }
+        }
+        for (const [k] of refreshes) if (finalKeys.has(k)) stats.refreshesFinal++;
+        else stats.refreshesHeldOrLeft++;
         // C: a row the first build counted, whose command no final step runs, says why (held).
         const finalRuns = new Set((seq.run_order as RunOrderStep[]).map((s) => `${s.dir}\0${s.run}`));
         const finalSets = (seq.run_order as RunOrderStep[]).flatMap((s) => versionSets(s.run).map((v) => `${s.dir}\0${v.pkg}`));
@@ -512,7 +569,8 @@ describe("R2, the property with review 18's and review 20's shapes: 3,000 seeded
     }
     if (process.env.PLAN_P3_OUT) fs.writeFileSync(process.env.PLAN_P3_OUT, JSON.stringify(stats, null, 1));
     expect(stats.examples, stats.examples.join("\n")).toEqual([]);
-    expect({ violA: stats.violA, violB: stats.violB, violC: stats.violC, gateHeldCleanOnTime: stats.gateHeldCleanOnTime, callAgainTwice: stats.callAgainTwice, oldWords: stats.oldWords }).toEqual({ violA: 0, violB: 0, violC: 0, gateHeldCleanOnTime: 0, callAgainTwice: 0, oldWords: 0 });
+    expect({ violA: stats.violA, violB: stats.violB, violC: stats.violC, violF: stats.violF, gateHeldCleanOnTime: stats.gateHeldCleanOnTime, callAgainTwice: stats.callAgainTwice, oldWords: stats.oldWords }).toEqual({ violA: 0, violB: 0, violC: 0, violF: 0, gateHeldCleanOnTime: 0, callAgainTwice: 0, oldWords: 0 });
+    expect(stats.d3Rows).toBeGreaterThan(30);
     expect(stats.finalMajor).toBeGreaterThan(1_000);
     expect(stats.finalRefresh).toBeGreaterThan(20);
     expect(stats.bundlesHeld).toBeGreaterThan(300);

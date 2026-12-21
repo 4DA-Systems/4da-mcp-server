@@ -52,8 +52,10 @@ interface GateRow {
 export const GATE_TIME_MARGIN = 3;
 
 export interface GateContext<S> {
-  /** The pass, on the steps given: adds its reasons to their rows and gives back the steps it read clean. */
-  read: (steps: PlanStep[]) => Promise<PassResult>;
+  /** The pass, on the steps given, within run_order's order (D3 asks which step comes first): adds its reasons to their rows and gives back the steps it read clean. */
+  read: (steps: PlanStep[], order?: { runOrder: readonly PlanStep[]; readClean: ReadonlySet<string> }) => Promise<PassResult>;
+  /** P7, D3: rows whose refresh was left out for a step no longer in this run_order are judged again; true when a row changed. */
+  revisit?: (runOrder: readonly PlanStep[]) => boolean;
   /** run_order built again from the rows as they are now. */
   rebuild: () => Promise<S>;
   /** Whether the call has time left to read (false: what is held is held for the call's time). */
@@ -85,14 +87,27 @@ export async function gateMajorSteps<S extends { run_order: Array<PlanStep & { n
   };
   // Once the gate has held steps for the call's time and built run_order again, what that build brings in is held and taken out as it is.
   let heldForTime = false;
+  // P7, D3: a row whose refresh was left out for a step this run_order no longer has is held again (ctx.revisit). run_order
+  // is built again when the call has time for a build; without, the row only leaves the count, its other steps staying
+  // as the steps of a row the gate holds do. True when run_order was built again.
+  const reopened = async (): Promise<boolean> => {
+    if (!ctx.revisit?.(sequence.run_order)) return false;
+    if (covers(longest.build)) {
+      sequence = await rebuild();
+      return true;
+    }
+    for (const r of rows) if (r.in_run_order === true && r.reasons.some((x) => HELD_UNCLEAN_REASON.test(x))) r.in_run_order = false;
+    return false;
+  };
   for (let round = 0; ; round++) {
+    if (await reopened()) continue;
     const unread = majorStepsOf(sequence.run_order).filter((s) => !readClean.has(stepKey(s)));
     if (unread.length === 0) return sequence;
     // A round starts only when the call can read and has time for it (D3: never time the call does not have).
     const time = ctx.timeLeft?.() !== false && covers(longest.read + longest.build);
     if (round < GATE_MAX_ROUNDS && time) {
       const t = now();
-      const read = await ctx.read(unread);
+      const read = await ctx.read(unread, { runOrder: sequence.run_order, readClean });
       longest.read = Math.max(longest.read, now() - t);
       for (const k of read.readClean) readClean.add(k);
       // The read held rows: run_order is built again, and the next round reads what that brought in.
@@ -125,6 +140,8 @@ export async function gateMajorSteps<S extends { run_order: Array<PlanStep & { n
         sequence.run_order.push(s);
       });
       for (const r of heldRows) if (r.in_run_order === true) r.in_run_order = false;
+      // D3: a step taken out here may be one a row's left-out refresh relied on.
+      if (await reopened()) continue;
       return sequence;
     }
     if (cause === "time") heldForTime = true;
@@ -147,7 +164,7 @@ export async function checkMajorSteps<S extends { run_order: Array<PlanStep & { 
 ): Promise<{ sequence: S; readClean: Set<string> }> {
   const now = ctx.now ?? Date.now;
   const t = now();
-  const first = ctx.timeLeft?.() !== false && (ctx.msLeft === undefined || ctx.msLeft() >= GATE_TIME_MARGIN * (ctx.buildMs ?? 0)) ? await ctx.read(majorStepsOf(sequence.run_order)) : { changed: false, readClean: new Set<string>() };
+  const first = ctx.timeLeft?.() !== false && (ctx.msLeft === undefined || ctx.msLeft() >= GATE_TIME_MARGIN * (ctx.buildMs ?? 0)) ? await ctx.read(majorStepsOf(sequence.run_order), { runOrder: sequence.run_order, readClean: new Set<string>() }) : { changed: false, readClean: new Set<string>() };
   const readMs = now() - t;
   let buildMs = ctx.buildMs ?? 0;
   let built = sequence;
