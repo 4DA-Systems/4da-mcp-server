@@ -271,11 +271,11 @@
  * or names a device (pathNotOpened: a UNC path in any spelling, this machine's own names and the
  * WebDAV forms included, a path of the device namespace other than one on a drive or a volume, an NT
  * object path, and a reserved device name in any folder), whether the path comes from the call, from
- * a project file's text or from a link, and on Windows it looks at each part of a path from the root
- * down and judges a link's target by its text before it follows it, at most MAX_LINK_HOPS links
- * (gatedPath); off Windows a path's text refuses nothing, and a path in the system's own trees of
- * devices and kernel files, as written or where its links lead, is not opened [test:
- * a1222-hook-paths]. P7: it reads a file only when it is a regular file, which it checks before the
+ * a project file's text or from a link, and it looks at each part of a path from the root down and
+ * judges a link's target by its text before it follows it, at most MAX_LINK_HOPS links (gatedPath);
+ * off Windows the text it refuses is a path in the system's own trees of devices and kernel files
+ * and, on macOS, one in the automounter's folders of other computers, as written or where a link
+ * leads [test: a1222-hook-paths]. P7: it reads a file only when it is a regular file, which it checks before the
  * open and again on what it opened, with an open that does not wait, and it reads the file's bytes up
  * to the bound whatever size the file reports (readRegularFile), so no read waits on a device, a pipe
  * or a socket; a file it does not open or read in these ways is not read, and an examined call that
@@ -393,10 +393,10 @@
  * beside unknown (readLedger) [test: a1125-w2-hook-ledger-unknown, a1125-w2-hook-round20,
  * a1125-w2-hook-round23]. L6 (paths): what a path's text does not show is not judged: a drive letter
  * the user mapped to a network share, a folder the user's system mounts from another computer when it
- * is opened (an automount folder), a file a synchronisation client fetches when it is opened, and the
- * user's own settings the hook reads without the P7 gate (its data folder, the plugin's own folder and
- * the folders of the search path it looks a program up in) are read as local, and a read there may
- * wait on that computer [test: a1222-hook-paths].
+ * is opened (an automount folder other than macOS's own), a file a synchronisation client fetches
+ * when it is opened, and the user's own settings the hook reads without the P7 gate (its data folder,
+ * the plugin's own folder and the folders of the search path it looks a program up in) are read as
+ * local, and a read there may wait on that computer [test: a1222-hook-paths].
  *
  * NOTES ON HOW IT READS
  *
@@ -408,8 +408,7 @@
  * (Round 43, S7 and S8 of the 2026-12-22 audit.) Every file-system call of the hook, by the function
  * that makes it, where its path comes from, and what stands in front of it (P7):
  * - gatedPath: lstatSync and readlinkSync on each part of the path it is given, from the root down,
- *   and on each link's target once its text passed pathNotOpened (Windows); realpathSync.native on it
- *   off Windows, after its text was checked against the system's trees.
+ *   and on each link's target once its text passed pathNotOpened (Windows) or posixNotOpened.
  * - readRegularFile: statSync, openSync, fstatSync, readSync and closeSync on the path gatedPath gave
  *   back (a path from a call, a project file or a link), or, with its gate off, on the user's own
  *   settings: the ledger files of the data folder (ledgerSnapshot) and the plugin's plugin.json.
@@ -1523,20 +1522,21 @@ const LINK_STATE = new Map();
 /**
  * Round 43 (S7): the path a file-system call may be given for the absolute path `full`, as
  * `{ path }`, or `{ notOpened, at, via }` when the hook does not open it: `full` itself refused by
- * pathNotOpened (`at` = full), or, on Windows, a link on its way whose target is (`via` = the link,
- * `at` = its target), a link the hook cannot read or place, or more than MAX_LINK_HOPS links.
- * Each part of the path is looked at with lstat, which does not follow the part it is given, from
- * the root down, and a link's target is read (readlink) and judged as text before the walk goes on
- * from it, so no call reaches a network path or a device through a link: Windows follows a link to
- * \\host\share as it opens a UNC path. The path given back holds no link, so the calls made on it
- * follow none. Off Windows the text refuses nothing (pathNotOpened), and a path in the system's
- * own trees (POSIX_SYSTEM_TREES), as written or where its links lead, is not opened
- * (posixGatedPath); what else a link leads to is the regular-file check's (readRegularFile).
+ * its text (`at` = full), or a link on its way whose target is (`via` = the link, `at` = its
+ * target), a link the hook cannot read or place, a part it cannot look at, or more than
+ * MAX_LINK_HOPS links. Each part of the path is looked at with lstat, which does not follow the part
+ * it is given, from the root down, and a link's target is read (readlink) and judged as text before
+ * the walk goes on from it, so no call reaches through a link what its text would refuse: Windows
+ * follows a link to \\host\share as it opens a UNC path, and realpath, which follows every link
+ * it meets, mounts what a link to an automount folder names. The path given back holds no link, so
+ * the calls made on it follow none. The text test is pathNotOpened on Windows and posixNotOpened
+ * elsewhere; what a link leads to that the text does not show (a device, a FIFO) is the
+ * regular-file check's (readRegularFile).
  */
 function gatedPath(full) {
-  const kind = pathNotOpened(full);
+  const judge = (p) => pathNotOpened(p) ?? posixNotOpened(p);
+  const kind = judge(full);
   if (kind) return { notOpened: kind, at: full, via: null };
-  if (process.platform !== "win32") return posixGatedPath(full);
   let path = full;
   let hops = 0;
   for (;;) {
@@ -1545,7 +1545,7 @@ function gatedPath(full) {
     let at = root;
     let moved = false;
     for (let i = 0; i < parts.length && !moved; i++) {
-      at = /[\\/]$/.test(at) ? `${at}${parts[i]}` : `${at}\\${parts[i]}`;
+      at = join(at, parts[i]);
       let target = LINK_STATE.get(at);
       if (target === undefined) {
         try {
@@ -1562,10 +1562,10 @@ function gatedPath(full) {
       if (target === null) return { path };
       if (target === "") continue;
       if (++hops > MAX_LINK_HOPS) return { notOpened: "links", at: full, via: at };
-      const linked = pathNotOpened(target) ?? (/^[A-Za-z]:(?![\\/])/.test(target) ? "place" : null);
+      const linked = judge(target) ?? (process.platform === "win32" && /^[A-Za-z]:(?![\\/])/.test(target) ? "place" : null);
       if (linked) return { notOpened: linked, at: target, via: at };
       path = resolve(dirname(at), target, ...parts.slice(i + 1));
-      const after = pathNotOpened(path);
+      const after = judge(path);
       if (after) return { notOpened: after, at: path, via: at };
       moved = true;
     }
@@ -1581,20 +1581,17 @@ function gatedPath(full) {
  * anything (the hook quotes the first line it does not read); /dev's devices block or never end.
  */
 const POSIX_SYSTEM_TREES = ["/proc", "/sys", "/dev"];
-/** Round 43: the system tree an absolute POSIX path lies in, or null. */
-const posixSystemTree = (p) => POSIX_SYSTEM_TREES.find((t) => p === t || p.startsWith(`${t}/`)) ?? null;
-/** Round 43: gatedPath off Windows: a path in a system tree, as written or once its links are resolved (realpath, which opens nothing), is not opened. */
-function posixGatedPath(full) {
-  if (posixSystemTree(full)) return { notOpened: "system", at: full, via: null };
-  let real;
-  try {
-    real = realpathSync.native(full);
-  } catch {
-    // Not there (or not reachable): the caller's own stat says so.
-    return { path: full };
-  }
-  if (posixSystemTree(real)) return { notOpened: "system", at: real, via: full };
-  return { path: full };
+/**
+ * Round 43: off Windows, what an absolute path's text names that the hook does not open: "system"
+ * for a path in POSIX_SYSTEM_TREES, and on macOS "automount" for a path under /net or /Network,
+ * which macOS's automounter (on by default there) mounts from the computer the next part names as
+ * soon as it is looked at, a stat included; null otherwise, and on Windows (pathNotOpened's).
+ */
+function posixNotOpened(p, platform = process.platform) {
+  if (platform === "win32" || typeof p !== "string") return null;
+  if (POSIX_SYSTEM_TREES.some((t) => p === t || p.startsWith(`${t}/`))) return "system";
+  if (platform === "darwin" && /^\/(?:net|Network)(?:\/|$)/.test(p)) return "automount";
+  return null;
 }
 
 /** Round 43: the words after a file's name for a path gatedPath did not open ("... that <these words>"). */
@@ -1603,6 +1600,7 @@ function notOpenedWords(gated) {
     network: "a network path, which the hook does not open: Windows would sign in to the computer it names",
     device: "a device path, not a file on a local drive, which the hook does not open",
     system: "a file of the system's own (/proc, /sys or /dev), not a project's, which the hook does not open",
+    automount: "a folder the automounter mounts from another computer, which the hook does not open: looking at it mounts a share of the computer it names",
   };
   // A link is named by its own name (the part of the path that is the link), its target in full.
   const link = gated.via === null ? "" : callData(basename(gated.via));

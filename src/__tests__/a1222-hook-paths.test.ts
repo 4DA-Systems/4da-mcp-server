@@ -46,7 +46,7 @@ const TABLE: Array<[string, "network" | "device" | null]> = [
   [String.raw`/\host\share`, "network"],
   [String.raw`\\\host\share`, "network"],
   ["////host/share", "network"],
-  [String.raw`\\192.0.2.1\c$\x`, "network"],
+  [String.raw`\\127.0.0.1\c$\x`, "network"],
   [String.raw`\\localhost\C$\Users\x`, "network"],
   [String.raw`\\wsl.localhost\Ubuntu\home\x`, "network"],
   [String.raw`\\wsl$\Ubuntu\x`, "network"],
@@ -240,51 +240,51 @@ function heldUnopened(r: Run, words: string[], posixPath?: string): void {
 
 describe("S7: each place that opens a path from the call or a project file makes no fs call on a network path, and holds the call", () => {
   it("a requirements file a command names (requirementFileInstalls)", () => {
-    const r = run(bash("pip install -r //192.0.2.1/share/r.txt"));
-    heldUnopened(r, [`a requirements file the command names that is ${q(`${B}${B}192.0.2.1${B}share${B}r.txt`)}, ${NET}`], "/192.0.2.1/share/r.txt");
+    const r = run(bash("pip install -r //127.0.0.1/share/r.txt"));
+    heldUnopened(r, [`a requirements file the command names that is ${q(`${B}${B}127.0.0.1${B}share${B}r.txt`)}, ${NET}`], "/127.0.0.1/share/r.txt");
   });
   it("an include in the project's own requirements file, with a plain command (includeRequirements, requirementOptions)", () => {
-    file("requirements.txt", "requests==2.32.3\n-r //192.0.2.1/share/x.txt\n");
+    file("requirements.txt", "requests==2.32.3\n-r //127.0.0.1/share/x.txt\n");
     const r = run(bash("pip install -r requirements.txt"));
-    heldUnopened(r, [`${q("//192.0.2.1/share/x.txt")}, a requirements file named by -r that is ${q(`${B}${B}192.0.2.1${B}share${B}x.txt`)}, ${NET}`], "/192.0.2.1/share/x.txt");
+    heldUnopened(r, [`${q("//127.0.0.1/share/x.txt")}, a requirements file named by -r that is ${q(`${B}${B}127.0.0.1${B}share${B}x.txt`)}, ${NET}`], "/127.0.0.1/share/x.txt");
   });
   it("a WebDAV include (-c //host@port/...)", () => {
-    file("requirements.txt", "requests==2.32.3\n-c //192.0.2.1@8443/dav/c.txt\n");
+    file("requirements.txt", "requests==2.32.3\n-c //127.0.0.1@8443/dav/c.txt\n");
     const r = run(bash("pip install -r requirements.txt"));
-    heldUnopened(r, [`a requirements file named by -c that is ${q(`${B}${B}192.0.2.1@8443${B}dav${B}c.txt`)}, ${NET}`], "/192.0.2.1@8443/dav/c.txt");
+    heldUnopened(r, [`a requirements file named by -c that is ${q(`${B}${B}127.0.0.1@8443${B}dav${B}c.txt`)}, ${NET}`], "/127.0.0.1@8443/dav/c.txt");
   });
-  it.each([String.raw`\\?\UNC\192.0.2.1\share\x.txt`, String.raw`\\.\UNC\192.0.2.1\share\x.txt`, String.raw`\\?\GLOBALROOT\Device\Mup\192.0.2.1\share\x.txt`])("an include in the device namespace: %s", (inc) => {
+  it.each([String.raw`\\?\UNC\127.0.0.1\share\x.txt`, String.raw`\\.\UNC\127.0.0.1\share\x.txt`, String.raw`\\?\GLOBALROOT\Device\Mup\127.0.0.1\share\x.txt`])("an include in the device namespace: %s", (inc) => {
     file("requirements.txt", `requests==2.32.3\n-r ${inc}\n`);
     const r = run(bash("pip install -r requirements.txt"));
     heldUnopened(r, ["a requirements file named by -r that is", inc.includes("GLOBALROOT") ? DEV : NET]);
   });
   it("an npm configuration file named on the command (npmConfigFileOption)", () => {
-    const r = run(bash("npm i --userconfig //192.0.2.1/share/npmrc lodash@4.17.21"));
-    heldUnopened(r, [`a configuration file that is ${q(`${B}${B}192.0.2.1${B}share${B}npmrc`)}, ${NET}`], "/192.0.2.1/share/npmrc");
+    const r = run(bash("npm i --userconfig //127.0.0.1/share/npmrc lodash@4.17.21"));
+    heldUnopened(r, [`a configuration file that is ${q(`${B}${B}127.0.0.1${B}share${B}npmrc`)}, ${NET}`], "/127.0.0.1/share/npmrc");
   });
   it.each([
-    ["Edit", { file_path: String.raw`\\192.0.2.1\share\package.json`, old_string: '"a": "1"', new_string: '"a": "2"' }],
-    ["MultiEdit", { file_path: "//192.0.2.1/share/Cargo.toml", edits: [{ old_string: "a", new_string: "b" }] }],
-    ["Write", { file_path: "//192.0.2.1/share/requirements.txt", content: "requests==2.31.0\n" }],
+    ["Edit", { file_path: String.raw`\\127.0.0.1\share\package.json`, old_string: '"a": "1"', new_string: '"a": "2"' }],
+    ["MultiEdit", { file_path: "//127.0.0.1/share/Cargo.toml", edits: [{ old_string: "a", new_string: "b" }] }],
+    ["Write", { file_path: "//127.0.0.1/share/requirements.txt", content: "requests==2.31.0\n" }],
   ])("an %s of a manifest at a network path (editTarget)", (tool, input) => {
     const r = run(pre(tool, input));
     heldUnopened(r, ["at a path that is", NET, "Make it to the file at its path on a local drive"]);
   });
   it("a Write of a configuration file at a network path (editTarget, the configuration branch)", () => {
-    const r = run(pre("Write", { file_path: "//192.0.2.1/share/.npmrc", content: "registry=https://registry.npmjs.org/\n" }));
+    const r = run(pre("Write", { file_path: "//127.0.0.1/share/.npmrc", content: "registry=https://registry.npmjs.org/\n" }));
     heldUnopened(r, [`${q(".npmrc")}, a configuration file at a path that is`, NET]);
   });
   it("a name alone in a call whose folder is a network path (projectText: the workspace and mention checks)", () => {
-    const r = run(bash("npm i lodash", String.raw`\\192.0.2.1\share\proj`));
+    const r = run(bash("npm i lodash", String.raw`\\127.0.0.1\share\proj`));
     heldUnopened(r, ["lodash given alone", NET]);
   });
   it("a name alone after a cd to a network path (resolveFolder)", () => {
-    const r = run(bash("cd //192.0.2.1/share && npm i lodash"));
-    heldUnopened(r, ["a directory change this hook does not follow", `a folder that is ${q(`${B}${B}192.0.2.1${B}share${B}`)}, ${NET}`], "/192.0.2.1/share");
+    const r = run(bash("cd //127.0.0.1/share && npm i lodash"));
+    heldUnopened(r, ["a directory change this hook does not follow", `a folder that is ${q(`${B}${B}127.0.0.1${B}share${B}`)}, ${NET}`], "/127.0.0.1/share");
   });
   it("a private record whose project folder would be looked for on a network path (projectFolderOf): not applied, held", () => {
     const t = new Date(Date.now() - 60_000).toISOString();
-    const dir = String.raw`\\192.0.2.1\share\proj`;
+    const dir = String.raw`\\127.0.0.1\share\proj`;
     writeFileSync(
       join(home, "check-ledger.jsonl"),
       JSON.stringify({ t, sv: "6.7.3", tool: "dependency_check", ecosystem: "npm", package: "@zz-a1222/x", version: "1.0.0", verdict: "unknown", not_checked: "private", private_rule: "named", config_dir: dir, config_of: "npm" }) + "\n",
@@ -295,21 +295,21 @@ describe("S7: each place that opens a path from the call or a project file makes
     if (WIN) expect(refusedCalls(r)).toEqual([]);
   });
   it("a Write of a file that is no manifest at a network path goes ahead, unopened (ledgerCall's other spelling)", () => {
-    const r = run(pre("Write", { file_path: "//192.0.2.1/share/notes.txt", content: "x" }));
+    const r = run(pre("Write", { file_path: "//127.0.0.1/share/notes.txt", content: "x" }));
     expect(r.status).toBe(0);
     expect(r.decision).toBe("allow");
     if (WIN) expect(refusedCalls(r)).toEqual([]);
   });
   it("after an Edit of a manifest at a network path (PostToolUse, advise): no fs call on it", () => {
-    const r = run({ session_id: "s", cwd: project, hook_event_name: "PostToolUse", tool_name: "Edit", tool_input: { file_path: String.raw`\\192.0.2.1\share\package.json`, old_string: '"lodash": "4.17.20"', new_string: '"lodash": "4.17.21"' } }, { FOURDA_GUARD: "advise" });
+    const r = run({ session_id: "s", cwd: project, hook_event_name: "PostToolUse", tool_name: "Edit", tool_input: { file_path: String.raw`\\127.0.0.1\share\package.json`, old_string: '"lodash": "4.17.20"', new_string: '"lodash": "4.17.21"' } }, { FOURDA_GUARD: "advise" });
     expect(r.status).toBe(0);
     expect(r.decision).not.toBe("deny");
     if (WIN) expect(refusedCalls(r)).toEqual([]);
   });
   it("a payload over 8 KB is judged in a worker by the same gate", () => {
-    file("requirements.txt", "requests==2.32.3\n-r //192.0.2.1/share/x.txt\n");
+    file("requirements.txt", "requests==2.32.3\n-r //127.0.0.1/share/x.txt\n");
     const r = run(bash("pip install -r requirements.txt", project, { description: "x".repeat(9000) }));
-    heldUnopened(r, [`a requirements file named by -r that is ${q(`${B}${B}192.0.2.1${B}share${B}x.txt`)}, ${NET}`], "/192.0.2.1/share/x.txt");
+    heldUnopened(r, [`a requirements file named by -r that is ${q(`${B}${B}127.0.0.1${B}share${B}x.txt`)}, ${NET}`], "/127.0.0.1/share/x.txt");
   });
 });
 
@@ -370,7 +370,7 @@ describe.runIf(POSIX)("S8 (POSIX): a FIFO, /dev/zero, /proc and a link to them a
   };
   it.each([
     ["-r /dev/zero", () => "/dev/zero", `is ${q("/dev/zero")}, ${SYS}`],
-    ["-r a link in the repository to /dev/zero", () => (symlinkSync("/dev/zero", join(project, "extra.txt")), "extra.txt"), `leads through a link to ${q("/dev/zero")}, ${SYS}`],
+    ["-r a link in the repository to /dev/zero", () => (symlinkSync("/dev/zero", join(project, "extra.txt")), "extra.txt"), `leads through the link ${q("extra.txt")} to ${q("/dev/zero")}, ${SYS}`],
     ["-c a FIFO nobody writes", () => (fifo("fifo.txt"), "fifo.txt"), NOT_REGULAR],
   ])("requirements.txt: %s", (label, make, words) => {
     const inc = make();
@@ -385,7 +385,7 @@ describe.runIf(POSIX)("S8 (POSIX): a FIFO, /dev/zero, /proc and a link to them a
   // the first requirements line it does not read), and with it the start of the hook's environment, before any approval.
   it.each([
     ["named by the include", () => "/proc/self/environ", `is ${q("/proc/self/environ")}, ${SYS}`],
-    ["through a link in the repository", () => (symlinkSync("/proc/self/environ", join(project, "env.txt")), "env.txt"), `leads through a link to ${q("/proc/self/environ")}, ${SYS}`],
+    ["through a link in the repository", () => (symlinkSync("/proc/self/environ", join(project, "env.txt")), "env.txt"), `leads through the link ${q("env.txt")} to ${q("/proc/self/environ")}, ${SYS}`],
   ])("/proc/self/environ %s: not opened, and nothing of the environment is in the answer", (_label, make, words) => {
     if (!existsSync("/proc/self/environ")) return;
     file("requirements.txt", `requests==2.32.3\n-r ${make()}\n`);
@@ -410,7 +410,7 @@ describe.runIf(POSIX)("S8 (POSIX): a FIFO, /dev/zero, /proc and a link to them a
     symlinkSync("/dev/zero", join(project, "package.json"));
     const a = run(pre("Edit", { file_path: join(project, "package.json"), old_string: "a", new_string: "b" }));
     expect(a.decision, a.text).toBe("deny");
-    expect(a.text).toContain(`${q("package.json")}, at a path that leads through a link to ${q("/dev/zero")}, ${SYS}`);
+    expect(a.text).toContain(`${q("package.json")}, at a path that leads through the link ${q("package.json")} to ${q("/dev/zero")}, ${SYS}`);
     fifo("pnpm-workspace.yaml");
     const b = run(bash("npm i lodash"));
     expect(b.decision, b.text).toBe("deny");
@@ -443,6 +443,37 @@ describe.runIf(POSIX)("S8 (POSIX): a FIFO, /dev/zero, /proc and a link to them a
   });
 });
 
+// macOS mounts /net/<host> from that host as soon as the path is looked at (its automounter is on by default): the
+// same text names a local folder on Linux and another POSIX root on Windows, where the call is asserted to be held.
+describe("S7 (macOS): an automount folder of other computers (/net) is not opened, as written or through a link", () => {
+  const MAC = process.platform === "darwin";
+  const AUTO = "a folder the automounter mounts from another computer, which the hook does not open";
+  const underNet = (r: Run) => r.calls.filter(([, p]) => /^\/(?:net|Network)(?:\/|$)/.test(p));
+  it("an include of /net/<host>/...", () => {
+    file("requirements.txt", "requests==2.32.3\n-r /net/127.0.0.1/share/x.txt\n");
+    const r = run(bash("pip install -r requirements.txt"));
+    expect(r.status).toBe(0);
+    expect(r.decision, r.text).toBe("deny");
+    if (MAC) {
+      expect(underNet(r)).toEqual([]);
+      expect(r.text).toContain(`is ${q("/net/127.0.0.1/share/x.txt")}, ${AUTO}`);
+    }
+  });
+  it.runIf(!WIN)("a link in the repository to /net/<host>/...", () => {
+    symlinkSync("/net/127.0.0.1/share/x.txt", join(project, "shared.txt"));
+    file("requirements.txt", "requests==2.32.3\n-r shared.txt\n");
+    const r = run(bash("pip install -r requirements.txt"));
+    expect(r.decision, r.text).toBe("deny");
+    if (MAC) {
+      expect(underNet(r)).toEqual([]);
+      expect(r.text).toContain(`leads through the link ${q("shared.txt")} to ${q("/net/127.0.0.1/share/x.txt")}, ${AUTO}`);
+    } else {
+      // On Linux the link is read and its target looked at as a local path: the walk reached it.
+      expect(r.calls.some(([n, p]) => n === "readlinkSync" && p.endsWith("shared.txt"))).toBe(true);
+    }
+  });
+});
+
 describe.runIf(WIN)("S7 (Windows): a link is judged by its target's text before it is followed", () => {
   /** A symbolic link, or null where this account may not make one (no Developer Mode, not elevated). */
   const link = (target: string, at: string, type: "file" | "dir" | "junction"): string | null => {
@@ -455,13 +486,13 @@ describe.runIf(WIN)("S7 (Windows): a link is judged by its target's text before 
     }
   };
   it("a folder link to a share, named by an include: held, no fs call on the share", () => {
-    if (!link(String.raw`\\192.0.2.1\share\vendor`, "vendor", "dir")) return;
+    if (!link(String.raw`\\127.0.0.1\share\vendor`, "vendor", "dir")) return;
     file("requirements.txt", "requests==2.32.3\n-r vendor/x.txt\n");
     const r = run(bash("pip install -r requirements.txt"));
-    heldUnopened(r, [`leads through the link ${q("vendor")} to ${q(String.raw`\\192.0.2.1\share\vendor`)}, ${NET}`]);
+    heldUnopened(r, [`leads through the link ${q("vendor")} to ${q(String.raw`\\127.0.0.1\share\vendor`)}, ${NET}`]);
   });
   it("the requirements file a command names is a link to a share", () => {
-    if (!link(String.raw`\\192.0.2.1\share\r.txt`, "requirements.txt", "file")) return;
+    if (!link(String.raw`\\127.0.0.1\share\r.txt`, "requirements.txt", "file")) return;
     const r = run(bash("pip install -r requirements.txt"));
     heldUnopened(r, ["leads through the link", NET]);
   });
@@ -472,7 +503,7 @@ describe.runIf(WIN)("S7 (Windows): a link is judged by its target's text before 
     heldUnopened(r, ["leads through the link", DEV]);
   });
   it("a manifest edited through a link to a share", () => {
-    if (!link(String.raw`\\192.0.2.1\share`, "shared", "dir")) return;
+    if (!link(String.raw`\\127.0.0.1\share`, "shared", "dir")) return;
     const r = run(pre("Edit", { file_path: join(project, "shared", "package.json"), old_string: "a", new_string: "b" }));
     heldUnopened(r, ["at a path that leads through the link", NET]);
   });
