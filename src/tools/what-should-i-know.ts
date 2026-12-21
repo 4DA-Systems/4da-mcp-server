@@ -165,8 +165,7 @@ import {
   type WisdomRecallMode,
 } from "./briefing-wisdom.js";
 import { maxOf, pushAll } from "../array-utils.js";
-import { STAYS_REVIEW, RAW_SOURCE, unreadCommandLines, readingText, requirementsPairs, strictEvidence, unreadableReason } from "./briefing-command-check.js";
-import * as fs from "node:fs";
+import { STAYS_REVIEW, RAW_SOURCE, unreadCommandLines, readingText, readProjectRequirements, requirementsPairs, strictEvidence, unreadableReason } from "./briefing-command-check.js";
 
 // ============================================================================
 // Types
@@ -581,31 +580,19 @@ async function executeBriefing(
   // V2: `pip install -r <file>` names that file's packages: they are task packages (a finding on one is about this
   // task), and strict pairs. Only a file inside the project is read.
   const root = liveIntel?.getProjectRoot?.() ?? null;
-  const fromRequirements = root
-    ? requirementsPairs(root, evidence.requirementFiles, (f) => {
-        // Round 12, R5: read only when the REAL path (symlinks and junctions resolved, the file's and each parent's)
-        // is inside the project's real root.
-        try {
-          const realRoot = fs.realpathSync.native(root);
-          const real = fs.realpathSync.native(path.resolve(root, f));
-          const inside = real === realRoot || real.startsWith(realRoot.endsWith(path.sep) ? realRoot : realRoot + path.sep);
-          if (!inside) return { why: "outside" };
-          if (fs.statSync(real).size > 262_144) return { why: "unreadable" };
-          return fs.readFileSync(real, "utf8");
-        } catch {
-          return { why: "unreadable" };
-        }
-      })
-    : [];
+  // Round 12, R5: read only when the REAL path is inside the project's real root; audit 2026-12-22, S1: a network or
+  // device path, or a link to one, is refused from its text before anything is opened (readProjectRequirements).
+  const fromRequirements = root ? requirementsPairs(root, evidence.requirementFiles, (f) => readProjectRequirements(root, f)) : [];
   // Round 11, #72: a line of the file it cannot read (or a direct reference) makes the file not read whole. Round 12b:
   // a file not read whole offers none of its entries (as a snippet not read whole: round 7c, F4).
-  const requirementsRead = fromRequirements as { notWhole?: boolean; outside?: boolean; unreadable?: boolean; capped?: boolean };
+  const requirementsRead = fromRequirements as { notWhole?: boolean; outside?: boolean; unreadable?: boolean; capped?: boolean; network?: string[] };
   const fileEntries = requirementsRead.notWhole ? [] : fromRequirements;
   pushAll(evidence.pairs, fileEntries);
   if (requirementsRead.notWhole) evidence.unreadable.push({ text: "", ecosystem: "PyPI", operands: [], manager: "a manifest", verb: "", unreadable: "a line of a requirements file it cannot read" });
   // Round 12, R5: a file outside the project, or one that could not be read, is said and holds review_needed.
   if (requirementsRead.outside) evidence.unreadable.push({ text: "", ecosystem: "PyPI", operands: [], manager: "a manifest", verb: "", unreadable: "a requirements file outside the project is not read" });
   if (requirementsRead.capped) evidence.unreadable.push({ text: "", ecosystem: "PyPI", operands: [], manager: "a manifest", verb: "", unreadable: "the requirements files it names are more than this briefing reads (8)" });
+  for (const words of requirementsRead.network ?? []) evidence.unreadable.push({ text: "", ecosystem: "PyPI", operands: [], manager: "a manifest", verb: "", unreadable: words });
   if (requirementsRead.unreadable) evidence.unreadable.push({ text: "", ecosystem: "PyPI", operands: [], manager: "a manifest", verb: "", unreadable: "the requirements file it names could not be read" });
   const depsText = fileEntries.length > 0 ? `${task}\n${fileEntries.map((p) => p.name).join(" ")}` : task;
   // ── 0. The vulnerability scan — awaited, bounded, never assumed ───────

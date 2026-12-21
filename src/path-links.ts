@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Links (symbolic links and junctions) on the way to a path, judged by their target TEXT before
+ * any of them is followed.
+ *
+ * A repository can hold a link whose target is `\\host\share\x`. Following it (a stat, a realpath,
+ * a directory listing, a read through it) makes Windows connect to that host over SMB and sign in
+ * with the user's credentials: the start-up walk resolved such a link with realpathSync.native and
+ * listed its target (audit 2026-12-22, S6). Here each component below a starting folder is
+ * lstat'ed (which never follows the component itself), a link's target is read with readlink and
+ * judged by pathReach (path-reach.ts), and only a local target is followed, hop by hop. Nothing is
+ * opened through a refused link.
+ */
+
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { pathReach, type PathReach } from "./path-reach.js";
+
+/** A link on the way that is not followed: its target leaves this machine or names a device (`reach`), or it cannot be judged (`reach` null, `why` says which). */
+export interface RefusedLink {
+  /** The link's own path. */
+  link: string;
+  /** Its target as readlink gives it ("" when it could not be read). */
+  target: string;
+  reach: PathReach | null;
+  /** Set when `reach` is null: the link could not be read, or it is one link more than MAX_LINK_HOPS. */
+  why?: "unreadable" | "too_many_links";
+}
+
+/** Links followed on one path before the path is refused (Linux stops at 40, Windows at 63). */
+export const MAX_LINK_HOPS = 40;
+
+type ReachOptions = { platform?: NodeJS.Platform; env?: NodeJS.ProcessEnv };
+
+/** `p` is `base` or below it (lexically, case-insensitively on Windows and macOS). */
+function lexicallyWithin(base: string, p: string): boolean {
+  const rel = path.relative(base, p);
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+/** The components of an absolute path after its root: `C:\a\b` is `C:\` and [a, b]. */
+function split(abs: string): { root: string; parts: string[] } {
+  const root = path.parse(abs).root;
+  return { root, parts: abs.slice(root.length).split(/[\\/]+/).filter(Boolean) };
+}
+
+/**
+ * The first link on the way to `p` that is not followed, or null when every link on the way has a
+ * local target (or there is none). Components at or above `below` are not looked at: they are the
+ * folders the caller already stands in (a project's root, the user's own folders above it). Each
+ * component below is lstat'ed; a link's target is read (readlink) and judged by pathReach, and only
+ * a local one is followed to judge what lies past it. A component that is not there ends the walk
+ * (nothing is followed through it). Opens nothing through a refused link.
+ */
+export function refusedLinkOnPath(p: string, options: ReachOptions & { below?: string } = {}): RefusedLink | null {
+  const abs = path.resolve(p);
+  let current: string;
+  let rest: string[];
+  if (options.below !== undefined && lexicallyWithin(path.resolve(options.below), abs)) {
+    current = path.resolve(options.below);
+    rest = path.relative(current, abs).split(/[\\/]+/).filter(Boolean);
+  } else {
+    ({ root: current, parts: rest } = split(abs));
+  }
+  let hops = 0;
+  while (rest.length > 0) {
+    const next = path.join(current, rest.shift()!);
+    let stat: fs.Stats | undefined;
+    try {
+      stat = fs.lstatSync(next, { throwIfNoEntry: false });
+    } catch {
+      return null; // Not readable: nothing is followed through it here, and the caller's own call fails the same way.
+    }
+    if (!stat) return null;
+    if (!stat.isSymbolicLink()) {
+      current = next;
+      continue;
+    }
+    if (++hops > MAX_LINK_HOPS) return { link: next, target: "", reach: null, why: "too_many_links" };
+    let target: string;
+    try {
+      target = fs.readlinkSync(next);
+    } catch {
+      return { link: next, target: "", reach: null, why: "unreadable" };
+    }
+    const reach = pathReach(target, options);
+    if (reach.kind !== "local") return { link: next, target, reach };
+    const resolved = path.resolve(path.dirname(next), target);
+    const after = split(resolved);
+    current = after.root;
+    rest = [...after.parts, ...rest];
+  }
+  return null;
+}
+
+/**
+ * The words for a refused link, completing "<what> is not read: ": the link and why its target is
+ * not opened.
+ */
+export function refusedLinkWords(refused: RefusedLink): string {
+  if (refused.reach === null) {
+    return refused.why === "too_many_links"
+      ? `the link ${refused.link} leads through more than ${MAX_LINK_HOPS} links, so it is not followed`
+      : `the link ${refused.link} could not be read, so it is not followed`;
+  }
+  const why =
+    refused.reach.kind === "network"
+      ? "a network path on another machine: following it would sign in to that machine with your Windows credentials"
+      : "a Windows device-namespace path (it can name a device, a pipe or another machine)";
+  return `the link ${refused.link} leads to "${refused.target}", ${why}, so it is not followed`;
+}

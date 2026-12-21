@@ -16,6 +16,8 @@ import * as path from "node:path";
 import type { FourDADatabase } from "../db.js";
 import { getServerCacheDb } from "../live/cache.js";
 import { LiveIntelligence } from "../live/index.js";
+import { refusedLinkOnPath, refusedLinkWords } from "../path-links.js";
+import { pathReach } from "../path-reach.js";
 import { nearestProjectAbove, scanProjectTree, treeResolutionGroups } from "../project-tree.js";
 
 /** Files that make a directory a project (manifests and lockfiles of the supported ecosystems). */
@@ -89,24 +91,37 @@ const POSIX_SYSTEM_TREES = ["/proc", "/sys", "/dev", "/boot", "/run", "/System"]
  * everything below it; the roots of Program Files, ProgramData and Users; on POSIX the system's
  * own directories by exact path and the kernel/system trees whole.
  */
-/** UNC "hosts" that are this machine: loopback, the long-path and device prefixes, and WSL's own file server. */
-const LOCAL_UNC_HOST = /^(?:localhost|127\.0\.0\.1|::1|\[::1\]|\?|\.|wsl\$|wsl\.localhost)$/i;
-
 /**
- * Why `dir` is not opened, when it is a Windows network path to another machine (two leading
- * separators, then a host name and a share); null otherwise. Judged from the text alone, before
- * the filesystem is touched: opening such a path makes Windows sign in to that host with the
- * user's credentials, and `project_path` is an argument an agent can be talked into passing.
+ * Why `dir` is not opened, when it is a Windows path to another machine or into the device
+ * namespace (path-reach.ts: every UNC spelling, `\\.\UNC\`, `\\?\GLOBALROOT\...`, WebDAV, NT object
+ * paths); null otherwise. Judged from the text alone, before the filesystem is touched: opening
+ * such a path makes Windows sign in to that host with the user's credentials, and `project_path`
+ * is an argument an agent can be talked into passing. `\\.\UNC\h\s`, `//./UNC/h/s`,
+ * `\\?\GLOBALROOT\Device\Mup\h\s`, `\\?\\UNC\h` and `\\?\UNC\\h` passed the earlier check, which took
+ * `?` and `.` for local hosts, and were stat'ed: an SMB connection before the refusal (audit
+ * 2026-12-22, S2).
  */
 export function networkPathProblem(dir: string, options: { platform?: NodeJS.Platform; env?: NodeJS.ProcessEnv } = {}): string | null {
-  if ((options.platform ?? process.platform) !== "win32") return null;
-  const text = dir.trim().replace(/^[\\/]{2}\?[\\/]UNC[\\/]/i, "//");
-  const unc = /^[\\/]{2}([^\\/]+)(?:[\\/]|$)/.exec(text);
-  if (!unc) return null;
-  const host = unc[1];
-  const own = (options.env ?? process.env).COMPUTERNAME;
-  if (LOCAL_UNC_HOST.test(host) || (own && host.toLowerCase() === own.toLowerCase())) return null;
-  return `"${dir}" is a network path on another machine, not a local project, so it is not opened: reading it would sign in to that machine with your Windows credentials. Map the share to a drive letter (or copy the project to this machine) and pass that path as project_path.`;
+  const reach = pathReach(dir, options);
+  if (reach.kind === "network") {
+    return `"${dir}" is a network path on another machine, not a local project, so it is not opened: reading it would sign in to that machine with your Windows credentials. Map the share to a drive letter (or copy the project to this machine) and pass that path as project_path.`;
+  }
+  if (reach.kind === "device") {
+    return `"${dir}" is a Windows device-namespace path (it can name a device, a pipe or another machine), not a local project, so it is not opened. Pass project_path with the absolute path of your project's root (or set FOURDA_PROJECT_DIR for the server).`;
+  }
+  return null;
+}
+
+/**
+ * Why `dir` is not opened when the path itself is local but leads through a link (a symbolic
+ * link or junction, such as one a cloned repository holds) whose target is a network path or a
+ * device (path-links.ts); null otherwise. Each component is lstat'ed and each link's target judged
+ * from its text before it is followed.
+ */
+export function linkedPathProblem(dir: string, options: { platform?: NodeJS.Platform; env?: NodeJS.ProcessEnv } = {}): string | null {
+  const refused = refusedLinkOnPath(dir, options);
+  if (!refused) return null;
+  return `"${dir}" is not opened: ${refusedLinkWords(refused)}. Pass project_path with the absolute path of your project's root on this machine.`;
 }
 
 export function systemDirectoryProblem(dir: string, options: { platform?: NodeJS.Platform; env?: NodeJS.ProcessEnv } = {}): string | null {
@@ -252,6 +267,9 @@ export function resolveProjectScope(projectPath: string | undefined): ProjectSco
     const network = networkPathProblem(given);
     if (network) return { kind: "error", error: `project_path ${network}` };
     const abs = path.resolve(given);
+    // A local path that leads through a link to another machine: refused before the stat follows it.
+    const linked = linkedPathProblem(abs);
+    if (linked) return { kind: "error", error: `project_path ${linked}` };
     let isDir = false;
     try {
       isDir = fs.statSync(abs).isDirectory();

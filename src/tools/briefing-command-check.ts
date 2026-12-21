@@ -17,9 +17,12 @@
  * snippet") only (K3); nothing of it is offered, repeated or looked up. What the grammar consumed is consumed by
  * OCCURRENCE (D4): the same word elsewhere in the task is read by the other readers as before.
  */
+import * as fs from "node:fs";
 import * as path from "node:path";
 import type { CheckEcosystem } from "../live/release-metadata.js";
 import { pushAll } from "../array-utils.js";
+import { refusedLinkOnPath, refusedLinkWords } from "../path-links.js";
+import { notOpenedWords, pathReach } from "../path-reach.js";
 import { canonicalCommands, MANAGER_NAMES, wordsOf, type CanonicalCommand } from "./briefing-canonical.js";
 import { checkableSpec } from "./briefing-names.js";
 import { credentialShape, looksLikeSecret } from "./briefing-task-screen.js";
@@ -439,8 +442,11 @@ export function scanCommands(task: string): InstallCommand[] {
   return canonicalCommands(readingText(task)).map(asInstallCommand);
 }
 
-/** What reading a requirements file gave: its text, or why it was not read. */
-export type RequirementsRead = string | null | { why: "outside" | "unreadable" };
+/**
+ * What reading a requirements file gave: its text, or why it was not read. `network`: its path, or a link on the way
+ * to it, leaves this machine or names a device (path-reach.ts), and `words` say which; nothing was opened.
+ */
+export type RequirementsRead = string | null | { why: "outside" | "unreadable" } | { why: "network"; words: string };
 
 /**
  * The packages of a requirements file the task installs with `-r` (V2), with the spec each line writes, as the
@@ -452,8 +458,8 @@ export type RequirementsRead = string | null | { why: "outside" | "unreadable" }
  * (`name @ url`), or a word of a credential's shape (the task screen's own test, round 12, R4) makes the file not
  * read whole; such a word is never offered, repeated or looked up.
  */
-export function requirementsPairs(root: string, files: readonly string[], read: (path: string) => RequirementsRead): StrictPair[] & { notWhole?: boolean; outside?: boolean; unreadable?: boolean; capped?: boolean } {
-  const out: StrictPair[] & { notWhole?: boolean; outside?: boolean; unreadable?: boolean; capped?: boolean } = [];
+export function requirementsPairs(root: string, files: readonly string[], read: (path: string) => RequirementsRead): StrictPair[] & { notWhole?: boolean; outside?: boolean; unreadable?: boolean; capped?: boolean; network?: string[] } {
+  const out: StrictPair[] & { notWhole?: boolean; outside?: boolean; unreadable?: boolean; capped?: boolean; network?: string[] } = [];
   const queue = [...files];
   const done = new Set<string>();
   while (queue.length > 0 && done.size < 8) {
@@ -462,7 +468,8 @@ export function requirementsPairs(root: string, files: readonly string[], read: 
     done.add(f);
     const got = read(f);
     if (got === null || typeof got !== "string") {
-      if (got !== null && got.why === "outside") out.outside = true;
+      if (got !== null && got.why === "network") (out.network ??= []).push(got.words);
+      else if (got !== null && got.why === "outside") out.outside = true;
       else out.unreadable = true;
       continue;
     }
@@ -493,6 +500,42 @@ export function requirementsPairs(root: string, files: readonly string[], read: 
   // Round 13 (#112): files left when the cap is reached are said (the caller holds review_needed).
   if (queue.some((f) => !done.has(f))) out.capped = true;
   return out;
+}
+
+/**
+ * Read `f`, a requirements file the task names (`pip install -r f`) or one such a file includes, for requirementsPairs:
+ * only inside `root`, only a regular file, and at most 256 KB.
+ *
+ * Audit 2026-12-22, S1: the containment check ran after `fs.realpathSync.native(path.resolve(root, f))`, so a task
+ * holding `pip install -r \\host\share\req.txt` (also `//host/share/...`, `\\.\UNC\host\...`) made Windows connect to
+ * that host over SMB and sign in with the user's credentials before the file was refused (24 s with no answer).
+ * Now, before any filesystem call: the text as written and as resolved is judged by pathReach (a network or device
+ * path is not opened, and said so); a path lexically outside the project is refused; each link below the root on the
+ * way to the file is judged by its target text (path-links.ts). Only then is the real path (links followed) checked
+ * to be inside the project's real root (round 12, R5), and read.
+ */
+export function readProjectRequirements(root: string, f: string): RequirementsRead {
+  const shown = `a requirements file the task names, "${f.slice(0, 200)}",`;
+  const target = path.resolve(root, f);
+  for (const text of [f, target]) {
+    const words = notOpenedWords(pathReach(text));
+    if (words) return { why: "network", words: `${shown} ${words}` };
+  }
+  const rel = path.relative(path.resolve(root), target);
+  if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) return { why: "outside" };
+  const link = refusedLinkOnPath(target, { below: root });
+  if (link) return { why: "network", words: `${shown} is not read: ${refusedLinkWords(link)}` };
+  try {
+    const realRoot = fs.realpathSync.native(root);
+    const real = fs.realpathSync.native(target);
+    const inside = real === realRoot || real.startsWith(realRoot.endsWith(path.sep) ? realRoot : realRoot + path.sep);
+    if (!inside) return { why: "outside" };
+    const stat = fs.statSync(real);
+    if (!stat.isFile() || stat.size > 262_144) return { why: "unreadable" };
+    return fs.readFileSync(real, "utf8");
+  } catch {
+    return { why: "unreadable" };
+  }
 }
 
 /**
