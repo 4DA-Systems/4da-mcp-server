@@ -24,22 +24,31 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { readBunLock } from "../live/bun-lockfile.js";
-import type { FixPathSources, PackageReleaseFacts } from "../live/fix-paths.js";
+import { HELD_UNCLEAN_REASON, type FixPathSources, type PackageReleaseFacts } from "../live/fix-paths.js";
 import { nonRegistrySource, parsePnpmKey, yarnBlockVersion, yarnHeaderSpecs } from "../live/js-lockfile-readers.js";
 import { byDeadline } from "../live/held-dependencies.js";
 import type { LiveIntelligence } from "../live/index.js";
 import { readPackageLock } from "../live/lockfile-parsers.js";
+import { readLockfileParents } from "../live/lockfile-parents.js";
 import { InstanceSet } from "../live/lockfile-types.js";
 import { npmRangeAdmits } from "../live/range-satisfies.js";
-import { advisoryAffects, isPrereleaseVersion, type AdvisoryRanges } from "../live/osv-ranges.js";
-import { compareVersions } from "../live/version-compare.js";
-import { releaseSpecInstalls } from "./upgrade-planner-installs.js";
+import { advisoryAffects, type AdvisoryRanges } from "../live/osv-ranges.js";
+import { chooseRelease, releaseSpecInstalls, resolverOf, type Resolver } from "./upgrade-planner-installs.js";
 import { dropOverrideCommands, overrideCommandsOf } from "./upgrade-plan-overrides.js";
 
 type Intel = Pick<LiveIntelligence, "getFixPathSources" | "lockfileFor" | "getProjectRoot">;
 
-/** Releases read per spec of a major step (the release it installs and what that brings in). */
-export const MAX_NODES = 80;
+/**
+ * Releases read per spec of a major step (the release it installs and what that brings in). It was 80. Measured
+ * 2026-12-21 (real registries, cold, 12 in flight; addendum C), the whole walk reads: @vitejs/plugin-legacy 6.0.2
+ * in uptime-kuma 123 releases (7.9 s, 367 lookups), webpack-dev-server 6.0.0 118 (8.5 s), node-sass 7.0.2 104
+ * (7.8 s; it brings in 2 affected releases), jest 29.7.0 75, vite 6.4.6 58 to 64 (53 of them @esbuild/* and
+ * @rollup/rollup-* platform packages), webpack 5.114.1 48, next 15.5.31 47. 200 reads them all, the largest with
+ * 1.6 times its size to spare, at about 3 lookups a release: about 13 s cold for 200, inside a pass's 15 s; one
+ * walk of 200 uses two thirds of a minute's OSV.dev lists (300), and a lookup the rate limit refuses is "call again
+ * in a minute", never for good.
+ */
+export const MAX_NODES = 200;
 
 /**
  * Registry and OSV.dev requests one pass keeps in flight at once, over all its walks. The walk awaited one
@@ -120,11 +129,21 @@ export function versionSets(run: string): Array<{ pkg: string; version: string; 
   return [...run.matchAll(SET_OVERRIDE)].map((m) => ({ pkg: overrideName(m[1], m[2]), version: m[3].replace(/^[=^~]/, ""), spec: m[3].replace(/^=/, "") }));
 }
 
-/** The npm-family tool whose resolver installs a step's specs (Bun's override steps: resolved as pnpm's are). */
-function toolOf(run: string): "npm" | "pnpm" | "yarn" {
+/** The npm-family tool whose resolver installs a step's specs (an override chained to its install: that install's tool). */
+function toolOf(run: string): "npm" | "pnpm" | "yarn" | "bun" {
   const chained = / && (npm|pnpm|yarn|bun) install$/.exec(run)?.[1];
   const tool = chained ?? run.split(" ")[0];
-  return tool === "yarn" ? "yarn" : tool === "pnpm" || tool === "bun" ? "pnpm" : "npm";
+  return tool === "yarn" || tool === "pnpm" || tool === "bun" ? tool : "npm";
+}
+
+/** Whether a yarn.lock is Yarn Berry's (it opens with `__metadata`). */
+function isBerryLock(lockfile: string): boolean {
+  if (path.basename(lockfile) !== "yarn.lock") return false;
+  try {
+    return /^__metadata:/m.test(fs.readFileSync(lockfile, "utf-8").slice(0, 4096));
+  } catch {
+    return false;
+  }
 }
 
 /** The steps this check reads: exactly the npm-family steps of run_order the sequence marks as crossing a major (R1). */
@@ -256,18 +275,20 @@ const fromElsewhere = (range: string) => nonRegistrySource(range, range) !== nul
  * dist-tag other than latest, a form range-satisfies does not read). Undefined for a readable range no
  * published release meets (the install would fail: nothing comes in).
  */
-function releaseFor(range: string, facts: Facts): string | "unreadable" | undefined {
-  if (range.trim() === "latest") return facts.latest && facts.versions.includes(facts.latest) ? facts.latest : "unreadable";
-  const judged = facts.versions.filter((x) => npmRangeAdmits("*", x) !== null).map((x) => [x, npmRangeAdmits(range, x)] as const);
-  if (judged.some(([, a]) => a === null)) return "unreadable";
-  return judged
-    .filter(([x, a]) => a === true && !isPrereleaseVersion(x, "npm"))
-    .map(([x]) => x)
-    .sort((a, b) => compareVersions(b, a, "npm"))[0];
+function releaseFor(range: string, facts: Facts, resolver: Resolver): string | "unreadable" | undefined {
+  const every = [...new Set([...facts.versions, ...(facts.withdrawn ?? [])])];
+  if (range.trim() === "latest") return facts.latest && every.includes(facts.latest) ? facts.latest : "unreadable";
+  if (every.some((x) => npmRangeAdmits("*", x) !== null && npmRangeAdmits(range, x) === null)) return "unreadable";
+  // What the resolver installs (releaseSpecInstalls, the start's own pick): an exact pin as written, a deprecated or
+  // a prerelease one included; a prerelease only where the range names one on that version (npm's rule).
+  const pick = releaseSpecInstalls(resolver, "", range, facts);
+  if (!("unknown" in pick)) return pick.version;
+  // No release the range admits: the install would fail, nothing comes in. A pick not established (Bun): not read.
+  return every.some((x) => npmRangeAdmits(range, x) === true) ? "unreadable" : undefined;
 }
 
 /** Every requirement what `pkg@version` brings in declares (name -> who requires it, with which range), breadth first; "unknown" when not read in full. */
-async function closureOf(lookups: WalkLookups, pkg: string, version: string, deadline: number): Promise<Map<string, Array<{ by: string; range: string }>> | "unknown"> {
+async function closureOf(lookups: WalkLookups, pkg: string, version: string, deadline: number, resolver: Resolver = "npm"): Promise<Map<string, Array<{ by: string; range: string }>> | "unknown"> {
   const reqs = new Map<string, Array<{ by: string; range: string }>>();
   const seen = new Set<string>();
   const queue: Array<[string, string]> = [[pkg, version]];
@@ -288,7 +309,7 @@ async function closureOf(lookups: WalkLookups, pkg: string, version: string, dea
       if (fromElsewhere(q.range)) return "unknown";
       const facts = await byDeadline(lookups.facts(q.name), deadline, null);
       if (!facts) return "unknown";
-      const pick = releaseFor(q.range, facts);
+      const pick = releaseFor(q.range, facts, resolver);
       if (pick === "unreadable") return "unknown";
       if (pick) {
         void lookups.deps(q.name, pick);
@@ -359,6 +380,9 @@ function installedVersions(lockfile: string): Map<string, Set<string>> | Unsuppo
   return out.size === 0 && text.trim() !== "" ? null : out;
 }
 
+/** A reinstall: npm, pnpm, Yarn or Bun installing what the manifest and lockfile say now. */
+const REINSTALL = /^(?:npm (?:install|ci)|pnpm install|yarn(?: install)?|bun install)(?: --workspaces=false)?$/;
+
 /** The packages a refresh step names: `npm update a b`, `pnpm update -r a --depth Infinity`, `yarn up -R a`, `yarn upgrade a`. */
 function refreshedPackages(run: string): string[] {
   const m = /^(?:npm update|pnpm update|yarn up|yarn upgrade)((?: \S+)+)$/.exec(run);
@@ -412,15 +436,63 @@ function rangesFor(lockfile: string, pkg: string): string[] | null {
 }
 
 /** The release a refresh installs of `pkg`: npm's pick among the releases every range the lockfile records for it admits; why not, when none or several. */
-async function refreshStartOf(lookups: WalkLookups, lockfile: string, pkg: string, deadline: number): Promise<string | Unread | { installs: string }> {
-  const ranges = rangesFor(lockfile, pkg);
-  if (ranges === null || ranges.length === 0) return { installs: `${path.basename(lockfile)} records no range of ${pkg} this check reads` };
+/**
+ * The ranges the installed parents of `pkg` declare, where the lockfile records versions but not ranges
+ * (pnpm, npm v1, Bun): each parent release's own requirement of it, read from the registry (the requirement
+ * the fix paths read), and the manifest's own range where it is a direct dependency (P3, addendum B: h3's
+ * `pnpm update express --no-save` was held for good, "pnpm-lock.yaml records no range of express").
+ */
+async function parentRanges(lookups: WalkLookups, lockfile: string, pkg: string, versions: readonly string[], deadline: number): Promise<string[] | Unread | { installs: string }> {
+  const out: string[] = [];
+  for (const v of versions) {
+    const read = readLockfileParents(lockfile, pkg, v);
+    if (!read) return { installs: `the parents of ${pkg} ${v} could not be read from ${path.basename(lockfile)}` };
+    for (const e of read.edges) {
+      if (e.range) out.push(e.range);
+      else if (!e.local && e.parentVersion) {
+        const deps = await byDeadline<Record<string, string> | null | typeof LATE>(lookups.deps(e.parent, e.parentVersion), deadline, LATE);
+        if (deps === LATE) return { unread: "time" };
+        if (deps === null) return { unread: "read" };
+        const r = deps[pkg];
+        if (r === undefined) return { installs: `${e.parent} ${e.parentVersion} does not declare ${pkg} on the registry` };
+        out.push(r);
+      }
+    }
+  }
+  // The project's own range where it declares the package itself (an npm v1 or Bun lockfile records no edge for it).
+  const declared = declaredRange(path.dirname(lockfile), pkg);
+  if (declared !== null) out.push(declared);
+  return out;
+}
+
+/** The range the manifest in `dir` declares for `pkg` (dependencies, devDependencies, optionalDependencies); null when it declares none. */
+function declaredRange(dir: string, pkg: string): string | null {
+  try {
+    const manifest = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf-8")) as Record<string, Record<string, unknown> | undefined>;
+    for (const section of ["dependencies", "devDependencies", "optionalDependencies"]) {
+      const r = manifest[section]?.[pkg];
+      if (typeof r === "string") return r;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+async function refreshStartOf(lookups: WalkLookups, resolver: Resolver, lockfile: string, pkg: string, deadline: number, versions: readonly string[] = []): Promise<string | Unread | { installs: string }> {
+  const recorded = rangesFor(lockfile, pkg);
+  const fromParents = recorded === null ? await parentRanges(lookups, lockfile, pkg, versions, deadline) : recorded;
+  if (!Array.isArray(fromParents)) return fromParents;
+  const ranges = fromParents;
+  if (ranges.length === 0) return { installs: `${path.basename(lockfile)} records no range of ${pkg} this check reads, and no installed parent of it was found` };
   const facts = await byDeadline<Facts | null | typeof LATE>(lookups.facts(pkg), deadline, LATE);
   if (facts === LATE) return { unread: "time" };
   if (!facts) return { unread: "read" };
-  const admitted = facts.versions.filter((v) => !isPrereleaseVersion(v, "npm") && ranges.every((r) => npmRangeAdmits(r, v) === true));
+  const every = [...new Set([...facts.versions, ...(facts.withdrawn ?? [])])];
+  const admitted = every.filter((v) => ranges.every((r) => npmRangeAdmits(r, v) === true));
   if (admitted.length === 0) return { installs: `no one release of ${pkg} meets every range the lockfile records for it (${[...new Set(ranges)].join(", ")})` };
-  return facts.latest && admitted.includes(facts.latest) ? facts.latest : admitted.sort((a, b) => compareVersions(b, a, "npm"))[0];
+  const pick = chooseRelease(resolver, [...new Set(ranges)].join(" "), facts, admitted);
+  return "unknown" in pick ? { installs: pick.unknown } : pick.version;
 }
 
 /** A release a step brings in that an advisory affects, and who requires it. */
@@ -444,7 +516,15 @@ export interface Introduced {
  * `found`, in the same order, the same `by`, and "too_large" at the same size, whichever answer
  * arrives first (a1221-plan-unwalked.test.ts, the property against the one-at-a-time walk).
  */
-export async function introducedAdvisories(lookups: WalkLookups, held: Map<string, Set<string>>, pkg: string, version: string, deadline: number, maxNodes = MAX_NODES): Promise<Introduced[] | Unread | "too_large"> {
+export async function introducedAdvisories(
+  lookups: WalkLookups,
+  held: Map<string, Set<string>>,
+  pkg: string,
+  version: string,
+  deadline: number,
+  maxNodes = MAX_NODES,
+  resolver: Resolver = "npm",
+): Promise<Introduced[] | Unread | "too_large"> {
   const found: Introduced[] = [];
   const seen = new Set<string>();
   const queue: Array<[string, string]> = [[pkg, version]];
@@ -494,7 +574,7 @@ export async function introducedAdvisories(lookups: WalkLookups, held: Map<strin
         return there === false ? { absent: { name: q.name, by: key } } : lost(false);
       }
       if (!listed) return lost(false);
-      const pick = releaseFor(q.range, facts);
+      const pick = releaseFor(q.range, facts, resolver);
       if (pick === "unreadable") return { cannot: { name: q.as, spec: deps[q.as], by: key } };
       if (!pick) continue;
       const ids = [...new Set(listed.filter((a) => !a.maintenance && advisoryAffects(a, pick, "npm")).map((a) => a.id))].sort();
@@ -510,14 +590,58 @@ export async function introducedAdvisories(lookups: WalkLookups, held: Map<strin
 export const BRINGS_AFFECTED_REASON = /^`[^`]+`(?: in \S+)? installs \S+ \S+, which brings in /;
 
 /** What reading one major step came to. */
+/**
+ * A release a step brings in whose advisories this project already has on that package: a copy of it the
+ * lockfile holds now is affected by each of them (by id, or an alias of it). Not new exposure: the step
+ * stays, and its rows say so (P3, addendum A: formik's `yarn upgrade tailwindcss@2.2.0` brings in glob
+ * 7.2.3, which GHSA-c6wh-w8c3-cv3g affects as it affects the glob 7.1.6 the lockfile holds; it was held).
+ * The plan-exec harness counts an advisory as introduced by the same rule (bench/plan-exec/lib.mjs
+ * advisoryDelta: no copy of that package carried it, by id or alias, before the run).
+ */
+interface Known {
+  name: string;
+  version: string;
+  ids: string[];
+  /** The copies the lockfile holds now that those advisories affect. */
+  on: string[];
+}
+
+/** Each advisory id of `listed` (and every alias) to one key per issue: OSV names one issue by several ids. */
+function issueKeys(listed: readonly AdvisoryRanges[]): (id: string) => string {
+  const parent = new Map<string, string>();
+  const find = (x: string): string => {
+    let r = x;
+    while (parent.has(r) && parent.get(r) !== r) r = parent.get(r)!;
+    return r;
+  };
+  for (const a of listed) for (const alias of a.aliases ?? []) {
+    const [x, y] = [find(a.id), find(alias)];
+    if (x !== y) parent.set(y, x);
+  }
+  return find;
+}
+
+/** Which advisories of a brought-in release are new to the project (no copy of the package it holds now has them), and which it has. */
+function exposure(f: Introduced, listed: readonly AdvisoryRanges[], heldVersions: readonly string[]): { fresh: string[]; known: string[]; on: string[] } {
+  const key = issueKeys(listed);
+  const has = new Set<string>();
+  const on: string[] = [];
+  for (const v of heldVersions) {
+    const hit = listed.filter((a) => !a.maintenance && advisoryAffects(a, v, "npm"));
+    if (hit.length > 0) on.push(v);
+    for (const a of hit) has.add(key(a.id));
+  }
+  return { fresh: f.ids.filter((id) => !has.has(key(id))), known: f.ids.filter((id) => has.has(key(id))), on };
+}
+
 type StepRead =
-  | { kind: "clean" }
+  | { kind: "clean"; known?: Array<{ pkg: string; installs: string; known: Known[] }> }
   | { kind: "off" }
   | { kind: "none" }
   | { kind: "unreadable"; lockfile: string }
   | { kind: "unsupported"; lockfile: string; what: string }
   | { kind: "nospec" }
-  | { kind: "specs"; outcomes: Array<{ pkg: string; spec: string; installs: string | null; result: Introduced[] | Unread | "too_large" | { installs: string } }> };
+  | { kind: "specs"; outcomes: Array<{ pkg: string; spec: string; installs: string | null; result: Introduced[] | Unread | "too_large" | { installs: string }; known?: Known[] }> };
 
 /** What the pass gives back: whether a row changed, and the steps it read to the end and found clean (stepKey). */
 export interface PassResult {
@@ -540,22 +664,34 @@ export async function withIntroducedAdvisories(rows: Row[], runOrder: readonly P
   const sources = liveIntel.getFixPathSources();
   const root = liveIntel.getProjectRoot() ?? process.cwd();
   const lookups = sources ? walkLookups(sources, WALK_CONCURRENCY, deadline) : null;
-  const reads = await Promise.all(steps.map((s) => readStep(s, lookups, liveIntel, root, deadline)));
+  // A reinstall (`npm install` after an override is written) installs what its rows' own steps in that directory set:
+  // the rows run_order is built from, not one already held (its override is no longer written).
+  const setBy = (s: PlanStep) =>
+    rowsOfStep(rows, s)
+      .filter((r) => !r.reasons.some((x) => HELD_UNCLEAN_REASON.test(x)))
+      .flatMap((r) => commandsOf(r).filter((c) => c.dir === s.dir).flatMap((c) => versionSets(c.run)));
+  const reads = await Promise.all(steps.map((s) => readStep(s, lookups, liveIntel, root, deadline, setBy(s))));
   let changed = false;
   steps.forEach((s, i) => {
     const texts = reasonsFor(s, reads[i], root);
+    const ofStep = rowsOfStep(rows, s);
+    // What a spec brings in goes on the rows whose own command is the step (a row that needs a lower release of the
+    // package keeps its own, and run_order built again names that release, which the gate reads); of a merged step
+    // or of a reinstall that sets nothing itself (the `npm install` several overrides share), on the rows that set
+    // that package. The step's own reasons (its lockfile, lookups off) go on all its rows.
+    const own = versionSets(s.run).length > 0 ? ofStep.filter((r) => commandsOf(r).some((c) => c.dir === s.dir && c.run === s.run)) : [];
+    const rowsFor = (pkg: string | null) => {
+      const ofSpec = pkg === null ? [] : own.length > 0 ? own : ofStep.filter((r) => commandsOf(r).some((c) => c.dir === s.dir && versionSets(c.run).some((v) => v.pkg === pkg)));
+      return ofSpec.length > 0 ? ofSpec : ofStep;
+    };
+    // What a step brings in that the project already has: said on its rows, never holding them (not a change that holds).
+    for (const { text, pkg } of knownNotes(s, reads[i])) for (const r of rowsFor(pkg)) if (!r.reasons.includes(text)) r.reasons.push(text);
     if (texts.length === 0) {
       readClean.add(stepKey(s));
       return;
     }
-    const ofStep = rowsOfStep(rows, s);
-    // What a spec brings in holds the rows whose own command is the step (a row that needs a lower release of the
-    // package keeps its own, and run_order built again names that release, which the gate reads); of a merged
-    // step, the rows that set that package. The step's own reasons (its lockfile, lookups off) hold all its rows.
-    const exact = ofStep.filter((r) => commandsOf(r).some((c) => c.dir === s.dir && c.run === s.run));
     for (const { text, pkg } of texts) {
-      const ofSpec = pkg === null ? [] : exact.length > 0 ? exact : ofStep.filter((r) => commandsOf(r).some((c) => c.dir === s.dir && versionSets(c.run).some((v) => v.pkg === pkg)));
-      for (const r of ofSpec.length > 0 ? ofSpec : ofStep) {
+      for (const r of rowsFor(pkg)) {
         if (r.reasons.includes(text)) continue;
         r.reasons.push(text);
         changed = true;
@@ -566,7 +702,7 @@ export async function withIntroducedAdvisories(rows: Row[], runOrder: readonly P
 }
 
 /** Reads one major step: its lockfile, then from every spec it sets the release that spec installs, walked. */
-async function readStep(s: PlanStep, lookups: WalkLookups | null, liveIntel: Intel, root: string, deadline: number): Promise<StepRead> {
+async function readStep(s: PlanStep, lookups: WalkLookups | null, liveIntel: Intel, root: string, deadline: number, setByRows: Array<{ pkg: string; spec: string }> = []): Promise<StepRead> {
   if (lookups === null) return { kind: "off" };
   const lockfile = nearestLockfile(liveIntel, root, s.dir) ?? bunBinaryLockfile(root, s.dir);
   if (lockfile === null) return { kind: "none" };
@@ -576,21 +712,43 @@ async function readStep(s: PlanStep, lookups: WalkLookups | null, liveIntel: Int
   const specs = versionSets(s.run);
   // A refresh names no release: it installs, of each package it names, what every range the lockfile records for it admits.
   const refreshed = specs.length === 0 ? refreshedPackages(s.run) : [];
-  if (specs.length === 0 && refreshed.length === 0) return { kind: "nospec" };
-  const tool = toolOf(s.run);
-  const starts = specs.length > 0 ? specs : refreshed.map((pkg) => ({ pkg, spec: "" }));
+  // A reinstall names nothing: it installs what the step's rows set in that directory (P3: the `npm install`, `pnpm
+  // install` or `bun install` after an override was held as naming no release, and its override row with it).
+  const reinstalled = specs.length === 0 && refreshed.length === 0 && REINSTALL.test(s.run) ? [...new Map(setByRows.map((v) => [`${v.pkg}@${v.spec}`, v])).values()] : [];
+  if (specs.length === 0 && refreshed.length === 0 && reinstalled.length === 0) return { kind: "nospec" };
+  const resolver = resolverOf(toolOf(s.run), isBerryLock(lockfile));
+  const starts = specs.length > 0 ? specs : reinstalled.length > 0 ? reinstalled : refreshed.map((pkg) => ({ pkg, spec: "" }));
   const outcomes = await Promise.all(
     starts.map(async ({ pkg, spec }) => {
-      const start = specs.length > 0 ? await startOf(lookups, tool, pkg, spec, deadline) : await refreshStartOf(lookups, lockfile, pkg, deadline);
+      const start = specs.length > 0 || reinstalled.length > 0 ? await startOf(lookups, resolver, pkg, spec, deadline) : await refreshStartOf(lookups, resolver, lockfile, pkg, deadline, [...(held.get(pkg) ?? [])]);
       if (typeof start !== "string") return { pkg, spec, installs: null, result: start };
-      return { pkg, spec, installs: start, result: await introducedAdvisories(lookups, held, pkg, start, deadline) };
+      return { pkg, spec, installs: start, result: await introducedAdvisories(lookups, held, pkg, start, deadline, MAX_NODES, resolver) };
     }),
   );
-  return outcomes.every((o) => Array.isArray(o.result) && o.result.length === 0) ? { kind: "clean" } : { kind: "specs", outcomes };
+  // What each start brings in counts against the step only for advisories the project does not have on that package now (A).
+  type Outcome = Extract<StepRead, { kind: "specs" }>["outcomes"][number];
+  const split: Outcome[] = await Promise.all(
+    outcomes.map(async (o): Promise<Outcome> => {
+      if (!Array.isArray(o.result) || o.result.length === 0) return o;
+      const fresh: Introduced[] = [];
+      const known: Known[] = [];
+      for (const f of o.result) {
+        const e = exposure(f, (await lookups.advisories(f.name)) ?? [], [...(held.get(f.name) ?? [])]);
+        if (e.fresh.length > 0) fresh.push({ ...f, ids: e.fresh });
+        else known.push({ name: f.name, version: f.version, ids: e.known, on: e.on });
+      }
+      return { ...o, result: fresh, ...(known.length > 0 ? { known } : {}) };
+    }),
+  );
+  if (split.every((o) => Array.isArray(o.result) && o.result.length === 0)) {
+    const known = split.flatMap((o) => (o.known && o.installs ? [{ pkg: o.pkg, installs: o.installs, known: o.known }] : []));
+    return { kind: "clean", ...(known.length > 0 ? { known } : {}) };
+  }
+  return { kind: "specs", outcomes: split };
 }
 
 /** The release `spec` installs now (R3: releaseSpecInstalls, the plan's own resolution), or why it is not known. */
-async function startOf(lookups: WalkLookups, tool: "npm" | "pnpm" | "yarn", pkg: string, spec: string, deadline: number): Promise<string | Unread | { installs: string }> {
+async function startOf(lookups: WalkLookups, resolver: Resolver, pkg: string, spec: string, deadline: number): Promise<string | Unread | { installs: string }> {
   const facts = await byDeadline<Facts | null | typeof LATE>(lookups.facts(pkg), deadline, LATE);
   if (facts === LATE) return { unread: "time" };
   if (!facts) {
@@ -598,7 +756,7 @@ async function startOf(lookups: WalkLookups, tool: "npm" | "pnpm" | "yarn", pkg:
     if (there === LATE) return { unread: "time" };
     return there === false ? { absent: { name: pkg, by: "the step" } } : { unread: "read" };
   }
-  const pick = releaseSpecInstalls(tool, pkg, spec, facts);
+  const pick = releaseSpecInstalls(resolver, pkg, spec, facts);
   return "unknown" in pick ? { installs: pick.unknown } : pick.version;
 }
 
@@ -629,6 +787,16 @@ function reasonsFor(s: PlanStep, read: StepRead, root: string): Array<{ text: st
   }
 }
 
+/** The words for releases a step brings in whose advisories the project already has (A): they hold nothing. */
+function knownNotes(s: PlanStep, read: StepRead): Array<{ text: string; pkg: string }> {
+  const at = s.dir === "." ? "" : ` in ${s.dir}`;
+  const groups = read.kind === "clean" ? (read.known ?? []) : read.kind === "specs" ? read.outcomes.flatMap((o) => (o.known && o.installs ? [{ pkg: o.pkg, installs: o.installs, known: o.known }] : [])) : [];
+  return groups.map(({ pkg, installs, known }) => {
+    const shown = known.slice(0, 4).map((k) => `${k.name} ${k.version}, which ${k.ids.slice(0, 3).join(", ")}${k.ids.length > 3 ? ` and ${k.ids.length - 3} more` : ""} affect${k.ids.length === 1 ? "s" : ""} as ${k.ids.length === 1 ? "it affects" : "they affect"} the ${k.name} ${k.on.join(", ")} this project holds now`);
+    return { pkg, text: `\`${s.run}\`${at} installs ${pkg} ${installs}, which brings in ${shown.join("; ")}${known.length > 4 ? `; and ${known.length - 4} more such releases` : ""}: the step does not add an advisory this project does not have, and does not clear ${known.length === 1 && known[0].ids.length === 1 ? "that one" : "those"}` };
+  });
+}
+
 function specReason(s: PlanStep, at: string, o: Extract<StepRead, { kind: "specs" }>["outcomes"][number]): string[] {
   const { result } = o;
   if (Array.isArray(result)) {
@@ -647,7 +815,7 @@ function specReason(s: PlanStep, at: string, o: Extract<StepRead, { kind: "specs
   if ("installs" in result)
     return [`${head}: which release ${o.spec === "" ? "the refresh" : `"${o.spec}"`} of ${o.pkg} installs was not established (${result.installs}), so whether the releases it holds are affected was NOT CHECKED (${PERMANENT}). ${tail}`];
   if ("cannot" in result)
-    return [`${head}: ${result.cannot.by.replace(/@([^@]*)$/, " $1")} requires ${result.cannot.name} from "${result.cannot.spec}", which this check does not read (not a registry release, or a range or tag it cannot judge), so whether the releases it holds are affected was NOT CHECKED (${PERMANENT}). ${tail}`];
+    return [`${head}: ${result.cannot.by.replace(/@([^@]*)$/, " $1")} requires ${result.cannot.name} from "${result.cannot.spec}", which this check does not read (not a registry release, a range or tag it cannot judge, or a range whose release this check cannot tell for the project's package manager), so whether the releases it holds are affected was NOT CHECKED (${PERMANENT}). ${tail}`];
   if ("absent" in result)
     return [`${head}: ${result.absent.by === "the step" ? "the step names" : `${result.absent.by.replace(/@([^@]*)$/, " $1")} requires`} ${result.absent.name}, and the registry has no package ${result.absent.name}, so whether the releases it holds are affected was NOT CHECKED (${PERMANENT}). ${tail}`];
   return result.unread === "time"
@@ -669,6 +837,11 @@ export async function withIntroducedDependents(rows: Row[], runOrder: readonly P
   const steps = majorStepsOf(runOrder);
   if (steps.length === 0) return false;
   const lookups = walkLookups(sources, WALK_CONCURRENCY, deadline);
+  // What a step sets: its specs; a reinstall's, what its rows set in that directory (as withIntroducedAdvisories reads it).
+  const setsOf = (s: PlanStep) => {
+    const own = versionSets(s.run);
+    return own.length > 0 || !REINSTALL.test(s.run) ? own : rowsOfStep(rows, s).flatMap((r) => commandsOf(r).filter((c) => c.dir === s.dir).flatMap((c) => versionSets(c.run)));
+  };
   const closures = new Map<string, Promise<Awaited<ReturnType<typeof closureOf>>>>();
   // What a step brings in: from every spec it sets, the release that spec installs (unknown when any is not established).
   const closure = (s: PlanStep) => {
@@ -678,12 +851,14 @@ export async function withIntroducedDependents(rows: Row[], runOrder: readonly P
         k,
         (async () => {
           const merged = new Map<string, Array<{ by: string; range: string }>>();
-          const specs = versionSets(s.run);
+          const specs = setsOf(s);
           if (specs.length === 0) return "unknown" as const;
           for (const { pkg, spec } of specs) {
-            const start = await startOf(lookups, toolOf(s.run), pkg, spec, deadline);
+            const lockfile = lockOf(s.dir);
+            const resolver = resolverOf(toolOf(s.run), lockfile !== null && isBerryLock(lockfile));
+            const start = await startOf(lookups, resolver, pkg, spec, deadline);
             if (typeof start !== "string") return "unknown" as const;
-            const reqs = await closureOf(lookups, pkg, start, deadline);
+            const reqs = await closureOf(lookups, pkg, start, deadline, resolver);
             if (reqs === "unknown") return reqs;
             for (const [name, list] of reqs) merged.set(name, [...(merged.get(name) ?? []), ...list]);
           }
@@ -700,7 +875,7 @@ export async function withIntroducedDependents(rows: Row[], runOrder: readonly P
       if (!m || m[1].includes(".")) continue;
       const [, name, pin] = m;
       const lockfile = lockOf(c.dir);
-      const meets = steps.filter((s) => lockfile !== null && lockOf(s.dir) === lockfile && !versionSets(s.run).some((v) => v.pkg === name));
+      const meets = steps.filter((s) => lockfile !== null && lockOf(s.dir) === lockfile && !setsOf(s).some((v) => v.pkg === name));
       let hit: { s: PlanStep; why: string } | null = null;
       for (const s of meets) {
         const reqs = await closure(s);

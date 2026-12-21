@@ -195,17 +195,17 @@ describe("a direct upgrade whose range installs a newer release", () => {
 });
 
 describe("a Yarn project whose range npm and Yarn may resolve differently", () => {
-  it("names the target exactly: which release Yarn installs is not established", async () => {
+  it("Yarn classic installs the `latest` tag as npm does (P3, measured on Yarn 1.22.22): the range stays, and says which release it installs", async () => {
     h.ADVISORIES = { tar: [adv("GHSA-r6q2-hw4h-h46w", "tar", fixedIn("7.5.21"))] };
-    // "latest" is 7.5.22 while 7.5.23 is published: npm takes the tag, Yarn can take the highest.
+    // "latest" is 7.5.22 while 7.5.23 is published: npm and Yarn classic take the tag (until P3 this said Yarn could take the highest).
     h.NPM = { tar: { latest: "7.5.22", versions: { "6.1.15": {}, "7.5.21": {}, "7.5.22": {}, "7.5.23": {} } } };
     h.write("package.json", JSON.stringify({ name: "x", version: "1.0.0", dependencies: { tar: "~6.1.11" } }));
     h.write("yarn.lock", '# yarn lockfile v1\n\n\ntar@~6.1.11:\n  version "6.1.15"\n  resolved "https://registry.yarnpkg.com/tar/-/tar-6.1.15.tgz"\n  integrity sha512-AAAA\n');
     const { step } = await h.plan();
     const row = step("tar");
-    expect(row.upgradeCommands).toEqual([{ dir: ".", command: "yarn upgrade tar@7.5.21" }]);
+    expect(row.upgradeCommands).toEqual([{ dir: ".", command: 'yarn upgrade "tar@~7.5.21"', installs: "7.5.22" }]);
     expect(reasonsOf(row)).toContain(
-      '`yarn upgrade tar@7.5.21`, not `yarn upgrade "tar@~7.5.21"`: which release "~7.5.21" installs was not established (npm would install 7.5.22 for it and Yarn can install 7.5.23, the highest release it admits); the exact form installs 7.5.21, the release this plan checked',
+      '`yarn upgrade "tar@~7.5.21"` installs tar 7.5.22, not 7.5.21: it is the "latest" dist-tag, which "~7.5.21" admits; 7.5.22 was checked as 7.5.21 was: no advisory of tar affects it, and it holds no affected dependency 7.5.21 does not',
     );
   });
 });
@@ -237,7 +237,7 @@ describe("pnpm's declaration of a package a parent takes as a peer", () => {
     await reconcileDirectTargets([row], [], await h.live());
     expect(row.parentUpgrades![0].refreshCommands).toEqual([{ dir: ".", command: "pnpm add -D vite@6.4.5" }]);
     expect(reasonsOf(row)).toContain("then declare it, `pnpm add -D vite@6.4.5`");
-    expect(reasonsOf(row)).toContain('`pnpm add -D vite@6.4.5`, not `pnpm add -D "vite@^6.4.5"`: pnpm installs vite 6.4.7 for "^6.4.5" (it is the highest release "^6.4.5" admits), and GHSA-93m4-6634-74q7 affects 6.4.7, not 6.4.5');
+    expect(reasonsOf(row)).toContain('`pnpm add -D vite@6.4.5`, not `pnpm add -D "vite@^6.4.5"`: pnpm installs vite 6.4.7 for "^6.4.5" (it is the "latest" dist-tag, which "^6.4.5" admits), and GHSA-93m4-6634-74q7 affects 6.4.7, not 6.4.5');
   });
 });
 

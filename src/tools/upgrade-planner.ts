@@ -1119,9 +1119,11 @@ async function executeStandalonePlanner(
   // final run_order that crosses a major is one this call did not read clean, whatever brought it there (P2, R2:
   // upgrade-plan-major-gate.ts).
   const read = (steps: Parameters<typeof withIntroducedAdvisories>[1]) => withIntroducedAdvisories(limited, steps, liveIntel, introducedDeadline());
-  const checked = await checkMajorSteps(limited, sequence, { read, rebuild: sequenceOnce, changedBefore: withdrawn || introduced });
+  // The gate's own words: held for the call's time when no time is left to read.
+  const timeLeft = () => withinCallBudget(INTRODUCED_BUDGET_MS, INTRODUCED_RESERVE_MS) > 0;
+  const checked = await checkMajorSteps(limited, sequence, { read, rebuild: sequenceOnce, timeLeft, changedBefore: withdrawn || introduced });
   sequence = checked.sequence;
-  const gate = async (built: Awaited<ReturnType<typeof sequenceOnce>>) => gateMajorSteps(limited, built, checked.readClean, { read, rebuild: sequenceOnce });
+  const gate = async (built: Awaited<ReturnType<typeof sequenceOnce>>) => gateMajorSteps(limited, built, checked.readClean, { read, rebuild: sequenceOnce, timeLeft });
   const early = decided;
   decided = decidePartial(planKey, limited, watch);
   const rowsNotChecked = decided.notChecked;

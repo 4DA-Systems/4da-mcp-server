@@ -125,7 +125,8 @@ describe("R1: the steps read are the sequence's own crosses_major steps (F1, F2)
       const W: World = {
         deps: { "zq-ntlm@1.3.1": { "zq-ax": "^1.2.0" }, "zq-ax@1.22.0": { "zq-fd": "^4.0.6" }, "zq-fd@4.0.6": {} },
         versions: { "zq-ntlm": ["1.3.0", "1.3.1"], "zq-ax": ["0.21.4", "1.22.0"], "zq-fd": ["4.0.0", "4.0.6"] },
-        advisories: { "zq-fd": [adv("GHSA-zq01-aaaa-bbbb", "zq-fd", "5.0.0")] },
+        // Introduced in 4.0.1: the zq-fd 4.0.0 the lockfile holds is not affected, so 4.0.6 brings in an advisory the project does not have (P3, A).
+        advisories: { "zq-fd": [advisoryRanges({ id: "GHSA-zq01-aaaa-bbbb", aliases: [], affected: [{ package: { name: "zq-fd", ecosystem: "npm" }, ranges: [{ type: "SEMVER", events: [{ introduced: "4.0.1" }, { fixed: "5.0.0" }] }] }] } as unknown as OsvVulnerability, "zq-fd", "npm")!] },
       };
       const rows = [leverRow("zq-ax", "0.21.4", "0.34.0", "zq-ntlm", "1.3.0", "1.3.1")];
       const built = sequence(rows).run_order;
@@ -220,7 +221,7 @@ describe("R3: what is read is what the spec installs (F3)", () => {
       try {
         const r2 = npmRow("zq-gl", "10.5.0", "npm update zq-su");
         await withIntroducedAdvisories([r2], [step(".", "npm update zq-su", "zq-gl", "10.5.0", "11.1.0")], none.intel(W), FAR());
-        expect(r2.reasons[0]).toMatch(/^NOT CHECKED: what `npm update zq-su` brings in was not read: which release the refresh of zq-su installs was not established \(package-lock\.json records no range of zq-su this check reads\), .*calling upgrade_planner again does not change that/);
+        expect(r2.reasons[0]).toMatch(/^NOT CHECKED: what `npm update zq-su` brings in was not read: which release the refresh of zq-su installs was not established \(package-lock\.json records no range of zq-su this check reads, and no installed parent of it was found\), .*calling upgrade_planner again does not change that/);
       } finally {
         none.done();
       }
@@ -312,21 +313,26 @@ describe("R4: a requirement the walk cannot follow is never 'nothing below it' (
       f.done();
     }
   });
-  it("pnpm and Yarn: a range whose newest release is not npm's pick (the latest tag below it) is not established: held, permanent", async () => {
-    const f = project("pnpm-lock.yaml", "lockfileVersion: '9.0'\n\npackages:\n\n  zq-pn@1.0.0:\n    resolution: {integrity: x}\n");
-    try {
-      // latest is 2.0.0 (the newest that is not a prerelease, in this fake), and 2.1.0 is deprecated-free and higher: a fake where they differ.
-      const W: World = { deps: { "zq-pn@2.0.0": {}, "zq-pn@2.1.0": {} }, versions: { "zq-pn": ["1.0.0", "2.0.0", "2.1.0"] }, advisories: {} };
-      const src = sourcesOf(W);
-      const intel = { ...f.intel(W), getFixPathSources: () => ({ ...src, releaseFacts: async () => ({ versions: ["1.0.0", "2.0.0", "2.1.0"], latest: "2.0.0" }) }) as never };
-      for (const [run, readClean] of [['pnpm up "zq-pn@^2.0.0"', false], ['npm install "zq-pn@^2.0.0"', true]] as const) {
+  it("a range whose `latest` is below its highest release: npm, pnpm and Yarn classic install `latest`, Yarn Berry the highest not deprecated (P3, measured)", async () => {
+    // Before the fix (7947c7e): pnpm's and Yarn's were "not established ... npm would install 2.0.0 and pnpm can install 2.1.0" (permanent).
+    const W: World = { deps: { "zq-pn@2.0.0": {}, "zq-pn@2.1.0": { "zq-bad": "^1.0.0" }, "zq-bad@1.0.0": {} }, versions: { "zq-pn": ["1.0.0", "2.0.0", "2.1.0"], "zq-bad": ["1.0.0"] }, advisories: { "zq-bad": [adv("GHSA-zq11-aaaa-bbbb", "zq-bad", "2.0.0")] } };
+    for (const [lockName, body, run, clean] of [
+      ["package-lock.json", lockV3({ "zq-pn": "1.0.0" }), 'npm install "zq-pn@^2.0.0"', true],
+      ["pnpm-lock.yaml", "lockfileVersion: '9.0'\n\npackages:\n\n  zq-pn@1.0.0:\n    resolution: {integrity: x}\n", 'pnpm up "zq-pn@^2.0.0"', true],
+      ["yarn.lock", '# yarn lockfile v1\n\n\nzq-pn@^1.0.0:\n  version "1.0.0"\n', 'yarn upgrade "zq-pn@^2.0.0"', true],
+      ["yarn.lock", '__metadata:\n  version: 8\n\n"zq-pn@npm:^1.0.0":\n  version: 1.0.0\n  resolution: "zq-pn@npm:1.0.0"\n', 'yarn up "zq-pn@^2.0.0"', false],
+    ] as const) {
+      const f = project(lockName, body);
+      try {
+        const src = sourcesOf(W);
+        const intel = { ...f.intel(W), getFixPathSources: () => ({ ...src, releaseFacts: async (e: string, n: string) => (n === "zq-pn" ? { versions: ["1.0.0", "2.0.0", "2.1.0"], latest: "2.0.0" } : src.releaseFacts(e, n)) }) as never };
         const r = npmRow("zq-pn", "1.0.0", run);
         const out = await withIntroducedAdvisories([r], [step(".", run, "zq-pn", "1.0.0", "2.0.0")], intel as never, FAR());
-        expect(out.readClean.size === 1, run).toBe(readClean);
-        if (!readClean) expect(r.reasons[0]).toMatch(/which release "\^2\.0\.0" of zq-pn installs was not established \(npm would install 2\.0\.0 for it and pnpm can install 2\.1\.0, the highest release it admits\)/);
+        expect(out.readClean.size === 1, run).toBe(clean);
+        if (!clean) expect(r.reasons[0], run).toMatch(/installs zq-pn 2\.1\.0, which brings in .*zq-bad 1\.0\.0/);
+      } finally {
+        f.done();
       }
-    } finally {
-      f.done();
     }
   });
 
@@ -337,7 +343,7 @@ describe("R4: a requirement the walk cannot follow is never 'nothing below it' (
       const git = npmRow("zq-top", "1.0.0", run);
       await withIntroducedAdvisories([git], [step(".", run, "zq-top", "1.0.0", "2.0.0")], f.intel(top("zq-g", "github:zq/zq-g#v1", { versions: { "zq-top": ["1.0.0", "2.0.0"] } })), FAR());
       expect(git.reasons).toEqual([
-        'NOT CHECKED: what `npm install zq-top@2.0.0 --save-exact` brings in below zq-top 2.0.0 was not read in full: zq-top 2.0.0 requires zq-g from "github:zq/zq-g#v1", which this check does not read (not a registry release, or a range or tag it cannot judge), so whether the releases it holds are affected was NOT CHECKED (calling upgrade_planner again does not change that; to take the step, run it yourself and then run vulnerability_scan). The step is left out of run_order',
+        'NOT CHECKED: what `npm install zq-top@2.0.0 --save-exact` brings in below zq-top 2.0.0 was not read in full: zq-top 2.0.0 requires zq-g from "github:zq/zq-g#v1", which this check does not read (not a registry release, a range or tag it cannot judge, or a range whose release this check cannot tell for the project\'s package manager), so whether the releases it holds are affected was NOT CHECKED (calling upgrade_planner again does not change that; to take the step, run it yourself and then run vulnerability_scan). The step is left out of run_order',
       ]);
       const gone = npmRow("zq-top", "1.0.0", run);
       await withIntroducedAdvisories([gone], [step(".", run, "zq-top", "1.0.0", "2.0.0")], f.intel(top("zq-gone", "^1.0.0", { absent: new Set(["zq-gone"]) })), FAR());
@@ -413,7 +419,7 @@ describe("R5: lockfiles read as they are, and true words for the ones this check
 });
 
 describe("R6: the size limit and the deadline", () => {
-  it("F6: exactly 80 releases, one required twice, are read in full: not 'more than 80'; 81 are", async () => {
+  it("F6: exactly MAX_NODES releases (200 since P3), one required twice, are read in full; one more is too large", async () => {
     const tree = (n: number) => {
       const names = Array.from({ length: n - 1 }, (_, i) => `zq-c${i + 1}`);
       const W: World = { deps: { "zq-root@1.0.0": Object.fromEntries(names.map((x) => [x, "^1.0.0"])) }, versions: {}, advisories: {} };
@@ -423,9 +429,9 @@ describe("R6: the size limit and the deadline", () => {
       }
       return W;
     };
-    expect(MAX_NODES).toBe(80);
-    expect(await introducedAdvisories(walkLookups(sourcesOf(tree(80)) as never), new Map(), "zq-root", "1.0.0", FAR())).toEqual([]);
-    expect(await introducedAdvisories(walkLookups(sourcesOf(tree(81)) as never), new Map(), "zq-root", "1.0.0", FAR())).toBe("too_large");
+    expect(MAX_NODES).toBe(200);
+    expect(await introducedAdvisories(walkLookups(sourcesOf(tree(MAX_NODES)) as never), new Map(), "zq-root", "1.0.0", FAR())).toEqual([]);
+    expect(await introducedAdvisories(walkLookups(sourcesOf(tree(MAX_NODES + 1)) as never), new Map(), "zq-root", "1.0.0", FAR())).toBe("too_large");
   });
 
   describe("on an injected clock", () => {
@@ -523,7 +529,7 @@ describe("the review's mutants that survived (RM05, RM06, RM07, RM10, RM12, RM20
       const major = npmRow("zq-gh", "5.1.1", "npm install zq-gh@6.0.0 --save-exact");
       const never = { ...f.intel(W), getFixPathSources: () => sourcesOf(W, [], (k) => (k === "deps:zq-gh@6.0.0" ? new Promise<void>(() => undefined) : Promise.resolve())) as never };
       expect(await withIntroducedDependents([r, major], [step(".", major.commands[0].run, "zq-gh", "5.1.1", "6.0.0")], never as never, Date.now() + 30)).toBe(true);
-      expect(r.reasons.find((x) => INTRODUCED_REASON.test(x))).toMatch(/was not established \(more than 80 releases, the call's time ran out, or one could not be read\)/);
+      expect(r.reasons.find((x) => INTRODUCED_REASON.test(x))).toMatch(/was not established \(more than 200 releases, the call's time ran out, or one could not be read\)/);
     } finally {
       f.done();
     }
@@ -544,8 +550,8 @@ describe("R2: no npm-family crosses_major step of the final run_order is outside
       rebuild: async () => (built++, { run_order: [] }),
     });
     expect(out.run_order).toEqual([]);
-    expect(r.reasons).toEqual([gateReason(s1)]);
-    expect(HELD_UNCLEAN_REASON.test(gateReason(s1))).toBe(true);
+    expect(r.reasons).toEqual([gateReason(s1, "unheld")]);
+    for (const cause of ["unheld", "rounds", "time"] as const) expect(HELD_UNCLEAN_REASON.test(gateReason(s1, cause))).toBe(true);
     expect(built).toBe(1);
   });
   it("a step read clean in the gate stays; a step with no row to hold leaves run_order itself", async () => {
@@ -555,16 +561,32 @@ describe("R2: no npm-family crosses_major step of the final run_order is outside
     const stripped = await gateMajorSteps([], { run_order: [{ ...s1 }, other] }, new Set(), { read: async () => ({ changed: false, readClean: new Set() }), rebuild: async () => ({ run_order: [] }) });
     expect(stripped.run_order.map((s) => `${s.n} ${s.run}`)).toEqual([`1 ${other.run}`]);
   });
-  it("bounded: a rebuild that always brings in another unread major step stops after GATE_MAX_ROUNDS rounds, with none left", async () => {
+  it("bounded: a read that always holds a step and a build that always brings in another stop reading after GATE_MAX_ROUNDS rounds; the rest are held, saying so", async () => {
     let i = 0;
+    let reads = 0;
     const next = () => {
       i++;
       return { run_order: [{ n: 1, dir: ".", run: `npm install zq-r${i}@2.0.0 --save-exact`, crosses_major: [{ package: `zq-r${i}`, from: "1.0.0", to: "2.0.0" }], fixes: [`npm:zq-r${i}`] }] };
     };
-    const rows = Array.from({ length: 50 }, (_, k) => ({ package: `zq-r${k + 1}`, ecosystem: "npm", currentVersion: "1.0.0", reasons: [] as string[], commands: [{ dir: ".", run: `npm install zq-r${k + 1}@2.0.0 --save-exact` }] }));
-    const out = await gateMajorSteps(rows, next(), new Set(), { read: async () => ({ changed: false, readClean: new Set() }), rebuild: async () => next() });
+    const rows = Array.from({ length: 30 }, (_, k) => ({ package: `zq-r${k + 1}`, ecosystem: "npm", currentVersion: "1.0.0", reasons: [] as string[], commands: [{ dir: ".", run: `npm install zq-r${k + 1}@2.0.0 --save-exact` }] }));
+    // The read finds each step NOT a clean fix and holds its row: run_order built again names the next.
+    const read = async (steps: PlanStep[]) => {
+      reads++;
+      for (const st of steps) for (const r of rows) if (r.commands[0].run === st.run) r.reasons.push(`zq is NOT a clean fix: confirm a release with dependency_check before pinning it`);
+      return { changed: true, readClean: new Set<string>() };
+    };
+    // A gate that does not stop would build run_order without end: the test fails instead of hanging.
+    const rebuild = async () => {
+      if (i > rows.length + 5) throw new Error("the gate does not stop");
+      return next();
+    };
+    const out = await gateMajorSteps(rows, next(), new Set(), { read, rebuild });
     expect(out.run_order).toEqual([]);
-    expect(i).toBe(GATE_MAX_ROUNDS);
+    expect(reads).toBe(GATE_MAX_ROUNDS);
+    // Rows the reads held say what the read found; the next ones are held for the rounds, never "call again".
+    expect(rows[GATE_MAX_ROUNDS - 1].reasons).toEqual(["zq is NOT a clean fix: confirm a release with dependency_check before pinning it"]);
+    expect(rows[GATE_MAX_ROUNDS].reasons[0]).toMatch(/^NOT CHECKED: what `npm install zq-r13@2\.0\.0 --save-exact` brings in was not read: run_order was built again 12 times in this call as the steps above it were held, and this step came in after the last read, .*\(calling upgrade_planner again does not change that/);
+    expect(rows[29].reasons[0]).toMatch(/run_order was built again 12 times/);
   });
 });
 

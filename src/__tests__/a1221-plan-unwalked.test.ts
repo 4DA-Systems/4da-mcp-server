@@ -26,7 +26,7 @@ import { describe, expect, it } from "vitest";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { advisoryRanges, advisoryAffects, isPrereleaseVersion, type AdvisoryRanges } from "../live/osv-ranges.js";
+import { advisoryRanges, advisoryAffects, type AdvisoryRanges } from "../live/osv-ranges.js";
 import { npmRangeAdmits } from "../live/range-satisfies.js";
 import { compareVersions } from "../live/version-compare.js";
 import { HELD_UNCLEAN_REASON, npmDirectCommand, directFix, pnpmCopyOverride } from "../live/fix-paths.js";
@@ -285,7 +285,9 @@ async function sequentialWalk(w: World, held: Map<string, Set<string>>, pkg: str
       if (range === "latest") pick = latest;
       else {
         if (versions.some((x) => npmRangeAdmits(range, x) === null)) return "cannot";
-        pick = versions.filter((x) => !isPrereleaseVersion(x, "npm") && npmRangeAdmits(range, x) === true).sort((a, b) => compareVersions(b, a, "npm"))[0];
+        // npm's pick (P3): `latest` when the range admits it, else the highest it admits (npm's own prerelease rule).
+        const admitted = versions.filter((x) => npmRangeAdmits(range, x) === true);
+        pick = admitted.includes(latest) ? latest : admitted.sort((a, b) => compareVersions(b, a, "npm"))[0];
       }
       if (!pick) continue;
       const ids = [...new Set(listed.filter((a) => !a.maintenance && advisoryAffects(a, pick!, "npm")).map((a) => a.id))].sort();
@@ -574,7 +576,14 @@ describe("bench/plan-exec calls the plan again as its rows say, and counts what 
       "NOT CHECKED: what `npm install` brings in was not read: the command names no release and no package this check reads (a reinstall), so what it installs is not established here, and ",
     ])
       expect(planCallAdvice(plan([head + permanent])), head).toEqual({ again: false, wait_ms: 0, not_checked: 1, call_again: 0 });
-    expect(planCallAdvice(plan([gateReason({ dir: ".", run: "npm install zq-a@2.0.0 --save-exact" })]))).toEqual({ again: true, wait_ms: 0, not_checked: 1, call_again: 1 });
+    // P3: the gate's words, each true for its cause: only the call's time asks for another call.
+    const s1 = { dir: ".", run: "npm install zq-a@2.0.0 --save-exact" };
+    expect(planCallAdvice(plan([gateReason(s1, "time")]))).toEqual({ again: true, wait_ms: 0, not_checked: 1, call_again: 1 });
+    for (const cause of ["rounds", "unheld"] as const) expect(planCallAdvice(plan([gateReason(s1, cause)])), cause).toEqual({ again: false, wait_ms: 0, not_checked: 1, call_again: 0 });
+    // P3 addendum A: what a step brings in that the project already has asks nothing, and is not NOT CHECKED.
+    expect(planCallAdvice(plan(["`npm install zq-tw@2.2.0 --save-exact` installs zq-tw 2.2.0, which brings in zq-glob 7.2.3, which GHSA-c6wh-w8c3-cv3g affects as it affects the zq-glob 7.1.6 this project holds now: the step does not add an advisory this project does not have, and does not clear that one"]))).toEqual({ again: false, wait_ms: 0, not_checked: 0, call_again: 0 });
+    // Addendum B: a parent's requirement that could not be read is "in a minute"; one not established, for good.
+    expect(planCallAdvice(plan(["NOT CHECKED: what `pnpm update zq-ex --no-save` brings in was not read: which release the refresh of zq-ex installs was not established (zq-par 1.0.0 does not declare zq-ex on the registry), so whether the releases it holds are affected was NOT CHECKED (calling upgrade_planner again does not change that; to take the step, run it yourself and then run vulnerability_scan). The step is left out of run_order"])).again).toBe(false);
   });
   it("sums the calls and the rows left NOT CHECKED over the corpus (reported, never gated)", () => {
     const project = (id: string, calls: number, left: number): ProjectResult => ({
