@@ -898,3 +898,44 @@ describe("round 8: what each reading keeps", () => {
     fs.renameSync(path.join(scratch, "svc-away"), svc);
   });
 });
+
+describe("round 8: the answers review 15's surviving mutants change", () => {
+  it("M15-01: a layer with no group reads its rules again at a call's start, before any tool's own refresh: a member's scope restored is withheld at once", async () => {
+    fs.rmSync(path.join(project, "package.json"));
+    fs.rmSync(path.join(project, "package-lock.json"));
+    write(project, { "member/.npmrc": "save-exact=true\n" });
+    const live = server(false);
+    expect(vault()).toBeNull();
+    fs.writeFileSync(path.join(project, "member", ".npmrc"), SCOPE_RULE);
+    touch(path.join(project, "member"));
+    // Only the call's start (no refreshIfLockfilesChanged): what any request of that call is judged by.
+    await live.beginCall(callMark());
+    expect(vault()).toContain("@zqco is mapped to a private registry");
+  });
+
+  it("M15-03: every spelling of the name is asked of the server's reasons: a purl given as the name, for another project, is withheld by the server's scope", () => {
+    write(project, { ".npmrc": SCOPE_RULE });
+    server(false);
+    const other = path.join(scratch, "other");
+    write(other, { "requirements.txt": "requests==2.32.3\n" });
+    const svc = layer(other);
+    expect(withPrivateContext(svc, () => guardRefusalReason("npm", "pkg:npm/%40zqco/vault@1.0.0"))).toMatch(/^the project this server was started for/);
+    svc.dispose();
+  });
+
+  it("M15-04's line removed: an npm package the server takes from git is among its reasons, read exactly (not from the scan's private set), and withholds another project's PyPI package of that name (rule 3's cost)", () => {
+    const deps: Array<[string, string, string]> = [["ms", "2.1.3", "registry.npmjs.org"]];
+    const base = lock(deps);
+    (base.packages as Record<string, unknown>)["node_modules/zqgitnpm"] = { version: "1.0.0", resolved: "git+ssh://git@github.com/zqcorp/zqgitnpm.git#abc" };
+    (base.packages[""] as { dependencies: Record<string, string> }).dependencies.zqgitnpm = "github:zqcorp/zqgitnpm";
+    write(project, { "package.json": JSON.stringify({ name: "project", version: "1.0.0", dependencies: { ms: "2.1.3", zqgitnpm: "github:zqcorp/zqgitnpm" } }), "package-lock.json": JSON.stringify(base) });
+    const live = server(false);
+    expect(live.privateMatches("npm", "zqgitnpm").length).toBeGreaterThan(0);
+    const other = path.join(scratch, "other");
+    write(other, { "requirements.txt": "zqgitnpm==1.0.0\n" });
+    const svc = layer(other);
+    expect(svc.installsPublicly("PyPI", "zqgitnpm")).toBe(true);
+    expect(withPrivateContext(svc, () => guardRefusalReason("PyPI", "zqgitnpm"))).toMatch(/^the project this server was started for/);
+    svc.dispose();
+  });
+});

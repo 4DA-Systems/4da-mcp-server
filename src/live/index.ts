@@ -1019,14 +1019,17 @@ export class LiveIntelligence {
    * Every reason this project's own reading has for the name, under every ecosystem, each with the ecosystem it holds
    * the name private in (PrivateNameSource.privateMatches): its rules and lockfiles for every form of the name, the bare
    * name of a private scope, the short name of a private package. Not the names remembered for the process, nor what
-   * other projects take from elsewhere: the guard reads those itself. The server's layer, read state (serverWhy).
+   * other projects take from elsewhere: the guard reads those itself. Nor the scan's private set (privateSetReason): a
+   * name it adds by a registry-wide reason is remembered for the process, which the guard judges by the same rule, and
+   * one taken from git, a path or a URL is read here exactly (review 15: M15-04 could change no answer). The server's
+   * layer, read state (serverWhy).
    */
   privateMatches(ecosystem: string, name: string): Array<{ ecosystem: string; why: string }> {
     const forms = nameForms(name);
     const out: Array<{ ecosystem: string; why: string }> = [];
     for (const eco of [ecosystem, ...ALL_PRIVATE_ECOSYSTEMS.filter((e) => e !== ecosystem)]) {
       for (const form of forms) {
-        const why = this.privateReasonExact(eco, form) ?? this.privateSetReason(eco, form);
+        const why = this.privateReasonExact(eco, form);
         if (why) out.push({ ecosystem: eco, why });
       }
     }
