@@ -2252,15 +2252,17 @@ export class PrivatePackageRules {
     const memberDirs = knownDirs(this.memberDirs, more.memberDirs);
     // Past the bound of folders the layer watches (review 17): closed now and for every later reading.
     const closedFor = more.closeFor ?? this.closedFor;
-    if ("failure" in more || dirs.length + memberDirs.length > MAX_RULE_DIRS) {
-      const failed =
-        "failure" in more
-          ? PrivatePackageRules.failed(dirs, env, memberDirs, more.failure)
-          : PrivatePackageRules.failed(dirs, env, memberDirs, new RangeError("bound"), `the private-package rules of more than ${MAX_RULE_DIRS.toLocaleString("en-US")} folders this process has read (restart the server)`);
+    // Distinct folders: a package folder that is also a workspace member is one folder (audit 2026-12-22, S5: 4,000
+    // package folders, each in both lists, read as 8,000, and a project 6.7.2 checked was closed).
+    const past = new Set([...dirs, ...memberDirs].map((d) => path.resolve(d))).size > RULE_FOLDERS.bound;
+    if ("failure" in more || past) {
+      const failed = "failure" in more ? PrivatePackageRules.failed(dirs, env, memberDirs, more.failure) : PrivatePackageRules.failed(dirs, env, memberDirs, new RangeError("bound"), "the private-package rules");
       // Every such reading is the layer's FAILED one (a failure) or past the rules' bound, which the watch bound (the same
       // number over a superset of these folders) passes first: every name is withheld for every project meanwhile.
       failed.lastRead = base;
-      failed.closedFor = closedFor;
+      // Past the bound the reason is the bound's own (S5: it said a reader "stopped with RangeError", to correct a file
+      // and to restart the server; no file was wrong, nothing threw, and a fresh process was closed on its first call).
+      failed.closedFor = closedFor ?? (past ? ruleBoundReason() : null);
       return failed;
     }
     const fresh = PrivatePackageRules.read(dirs, env, memberDirs);
@@ -2627,8 +2629,16 @@ export class PrivatePackageRules {
   }
 }
 
-/** How many directories and member directories one layer's rules may have been given in all (reread's union). */
+/** How many distinct directories and member directories one layer's rules may have been given in all (reread's union). */
 export const MAX_RULE_DIRS = 4_096;
+/** The bound in force (MAX_RULE_DIRS; a test lowers it to reach past it with a few folders, as SETTINGS_FOLDERS). */
+export const RULE_FOLDERS = { bound: MAX_RULE_DIRS };
+
+/** Why every name is withheld past MAX_RULE_DIRS: the bound, said as one (no file is wrong, and nothing threw). */
+export function ruleBoundReason(): string {
+  const bound = RULE_FOLDERS.bound.toLocaleString("en-US");
+  return `this project has more than ${bound} package folders and workspace members (counted since this server started), more than this server reads for private-package rules; a rule in one it did not read could make any package private, so no package is treated as public (start the server in a part of the project with fewer, such as a workspace member or a sub-project)`;
+}
 
 /** `known` and then every directory of `added` not in it yet, each once, resolved. */
 function knownDirs(known: readonly string[], added: readonly string[] | undefined): string[] {

@@ -803,7 +803,7 @@ describe("round 8: one reading of a layer's rules after its first (PrivatePackag
     const env = { ...process.env };
     const dirs = Array.from({ length: MAX_RULE_DIRS + 1 }, (_, i) => path.join(scratch, "zqmany", String(i)));
     const rules = PrivatePackageRules.read([project], env).reread(env, { dirs });
-    for (const eco of ["npm", "PyPI", "crates.io", "Go"]) expect(rules.ecosystemWide(eco, project, false), eco).toContain(`more than ${MAX_RULE_DIRS.toLocaleString("en-US")} folders`);
+    for (const eco of ["npm", "PyPI", "crates.io", "Go"]) expect(rules.ecosystemWide(eco, project, false), eco).toContain(`more than ${MAX_RULE_DIRS.toLocaleString("en-US")} package folders and workspace members`);
     // And it stays closed on every later reading.
     expect(rules.reread(env).ecosystemWide("npm", project, false)).toContain("more than");
   });
