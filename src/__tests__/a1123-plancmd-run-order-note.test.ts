@@ -29,7 +29,7 @@ describe("run_order_note", () => {
       /^run_order is 1 step for 1 of the 1 row shown, to run from the first step to the last, each in the directory it names; the order is planned so that no step lowers a version that is installed or that an earlier step sets, but this tool did not execute it\. .*run vulnerability_scan again after the last step\. Order: /,
     );
     expect(out.run_order_note).toContain(
-      ". An upgraded package's own dependencies are checked one level down, and on npm their exact pins two levels down; what an npm step to a new major version installs is read below that too (at most 200 releases); otherwise a range at that level, anything deeper and a copy bundled inside a package are not, so run vulnerability_scan again after running it.",
+      ". What a step installs is checked only in part: for npm packages, a fix target and a lever's release are checked for the dependencies they hold one level down and for those dependencies' exact pins two levels down; for crates.io, PyPI and Go, a direct upgrade is checked for what it requires; an npm, pnpm, Yarn or Bun step to a new major version is read for what its command installs and what that requires in turn (at most 200 releases). Nothing else is: not what a refresh inside a major installs (a Poetry refresh's direct requirements excepted), not a crates.io, PyPI or Go parent upgrade, nothing deeper, and not what the package manager's resolver picks besides, so run vulnerability_scan again after running it.",
     );
     expect(out.run_order_note).not.toContain("\n");
     // The number is the read's own bound. The note said 80 for three planner rounds after the bound became 200

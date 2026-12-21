@@ -60,7 +60,7 @@ describe("a target that pins an affected copy two levels down", () => {
     expect(row.targetVersion).toBeNull();
     expect(row.commands ?? []).toEqual([]);
     expect(result.run_order.map((s: { run: string }) => s.run).join("\n")).not.toContain("0.97.3");
-    expect(result.summary).toMatch(/1 fix target NOT a clean fix/);
+    expect(result.summary).toMatch(/1 row held: the fix target is NOT a clean fix/);
     expect(result.summary).not.toMatch(/upgradable directly/);
   });
 

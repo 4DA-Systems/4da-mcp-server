@@ -1277,9 +1277,10 @@ function runOrderNote(opts: RunOrderOptions, runnable: SequencedRow[], peerBlock
       `${one ? "Step" : "Steps"} ${andList(majors.map((s) => String(s.n)))} cross${one ? "es" : ""} a major version (crosses_major on the step): read upgrade_impact for ${one ? "it" : "each"} before running the script; the order is kept, since later steps can depend on ${one ? "it" : "them"}`,
     );
   }
-  // The order is checked, and each upgraded release's first-level dependencies; nothing deeper.
+  // What is checked below a step, said as it is (review 21's last read, 2026-12-21: the sentence had claimed one
+  // level for every upgraded package, where a crates.io, PyPI or Go parent upgrade and what a refresh installs get none).
   // held-second-level.ts: an npm target's dependencies' exact pins are judged; nothing deeper is.
-  if (steps > 0) parts.push("An upgraded package's own dependencies are checked one level down, and on npm their exact pins two levels down; what an npm step to a new major version installs is read below that too (at most 200 releases); otherwise a range at that level, anything deeper and a copy bundled inside a package are not, so run vulnerability_scan again after running it");
+  if (steps > 0) parts.push("What a step installs is checked only in part: for npm packages, a fix target and a lever's release are checked for the dependencies they hold one level down and for those dependencies' exact pins two levels down; for crates.io, PyPI and Go, a direct upgrade is checked for what it requires; an npm, pnpm, Yarn or Bun step to a new major version is read for what its command installs and what that requires in turn (at most 200 releases). Nothing else is: not what a refresh inside a major installs (a Poetry refresh's direct requirements excepted), not a crates.io, PyPI or Go parent upgrade, nothing deeper, and not what the package manager's resolver picks besides, so run vulnerability_scan again after running it");
   if (opts.totalRows > shown) parts.push(`it covers only the rows shown, not the other ${opts.totalRows - shown} (raise max_recommendations for them)`);
   const forced = ran.filter((r) => overrideCommandsOf(r).length > 0);
   if (forced.length > 0) parts.push(`${forced.length} of them force a version with an override or resolution written by \`npm pkg set\` (${named(forced)}): it applies to every copy its key names, so re-scan after running`);
@@ -1316,7 +1317,7 @@ function runOrderNote(opts: RunOrderOptions, runnable: SequencedRow[], peerBlock
     ["have their steps in a directory whose name is not safe to put in a command (handled by hand; their reasons name it, escaped)", unsafe],
     ["name no command for their fix (their reasons say why)", rows.filter((r) => eligible(r) && !isHandEdit(r) && r.action !== "override_or_replace")],
     ["name no confirmed target (NOT CHECKED; their reasons say why)", rows.filter((r) => r.action === "upgrade_direct" && r.targetVersion === null && !opts.heldUnclean(r))],
-    ["have a target that is NOT a clean fix (it holds an affected dependency; see their reasons)", rows.filter((r) => FIX_ACTIONS.has(r.action) && opts.heldUnclean(r))],
+    ["are held (a target that is NOT a clean fix, because it holds or brings in an affected release, or a check that could not be finished; their reasons say which and what to do)", rows.filter((r) => FIX_ACTIONS.has(r.action) && opts.heldUnclean(r))],
     ["are not counted as fixed by their commands (override_or_replace, upgrade_parent_unverified: check their reasons first)", rows.filter((r) => (r.action === "override_or_replace" && !inScript.has(r) && !hand.includes(r)) || r.action === "upgrade_parent_unverified")],
     ["apply where the code is built, not on this host (not_built_on_this_host)", rows.filter((r) => r.action === "not_built_on_this_host")],
     [

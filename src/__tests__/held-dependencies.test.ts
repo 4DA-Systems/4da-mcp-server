@@ -276,7 +276,7 @@ describe("upgrade_planner: a transitive row's target is judged the same way (pr-
       const blocked = (await executeUpgradePlanner(noDb, { project_path: dir, max_recommendations: 50 }, await liveFor())) as Record<string, any>;
       const stuck = blocked.recommendations.find((s: { package: string; currentVersion: string }) => s.package === "serve-static" && s.currentVersion === "1.13.2");
       expect(stuck).toMatchObject({ targetVersion: null, reasons: expect.arrayContaining([expect.stringMatching(/^NOT CHECKED: 1.16.0 /)]), fixPathChecked: "installed_advisories_only" });
-      expect(blocked.summary).toMatch(/1 fix target NOT a clean fix: the release exact-pins, narrowly ranges or holds a range whose newest release is affected/);
+      expect(blocked.summary).toMatch(/1 row held: the fix target is NOT a clean fix \(its release exact-pins, narrowly ranges or holds a range whose newest release is affected, or its step brings in an affected release\), or the check could not be finished \(see each row's reasons: they say which, and whether dependency_check or another call settles it\)/);
       expect(blocked.summary).not.toMatch(/did not answer in time/);
     } finally {
       delete ADVISORIES["serve-static"];
@@ -290,7 +290,7 @@ describe("upgrade_planner: 6.2.6 second review (I1, I2)", () => {
     NPM.express.versions["4.22.3"] = { dependencies: { qs: "6.13.0", "path-to-regexp": "0.1.13", cookie: "0.7.1" } };
     const result = (await executeUpgradePlanner(noDb, { project_path: dir, package: "express" }, await liveFor())) as Record<string, any>;
     expect(result.recommendations.find((s: { package: string }) => s.package === "express")).toMatchObject({ targetVersion: null, reasons: expect.arrayContaining([expect.stringMatching(/^NOT CHECKED: 4.20.0 /)]), fixPathChecked: "installed_advisories_only" });
-    expect(result.summary).toMatch(/1 fix target NOT a clean fix/);
+    expect(result.summary).toMatch(/1 row held: the fix target is NOT a clean fix/);
     expect(result.summary).not.toMatch(/upgradable directly/);
   });
 
