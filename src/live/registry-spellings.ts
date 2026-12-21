@@ -572,8 +572,23 @@ export function yamlUnescape(text: string): string {
  * `zq.registry`, `REGISTRY`, `--registry`, `npmRegistryServer`, `npmPublishRegistry` are; a nerf-darted
  * credential (`//registry.npmjs.org/:_authToken`) and `replace-registry-host` are not. A key that holds a
  * variable (`${KEY}`) may expand to one, and is.
+ *
+ * A key that starts with a URL (`//host/path/:field`, `https://host/path`) names the registry a setting is
+ * FOR, never one to install from: only its field after the last `:` past the URL can name a setting, and a
+ * URL with no field names none (audit 2026-12-22, F1/F2). Until then the variable rule above read GitLab's
+ * documented credential line `//${CI_SERVER_HOST}/api/v4/projects/${CI_PROJECT_ID}/packages/npm/:_authToken=...`
+ * as a registry setting, and the last-segment rule read Yarn's `npmRegistries` key for an Azure Artifacts
+ * or JFrog feed (`//pkgs.dev.azure.com/acme/_packaging/feed/npm/registry`) as one: either withheld every npm
+ * package of the project as "a registry setting this server does not read" (a public repository: 953
+ * dependencies scanned by 6.7.2, none by the candidate). npm, pnpm, Yarn and Bun read both as credentials.
  */
 export function registryLikeKey(key: string): boolean {
+  const url = /^(?:[A-Za-z][A-Za-z0-9+.-]*:)?\/\//.exec(key);
+  if (url) {
+    const colon = key.lastIndexOf(":");
+    if (colon < url[0].length || key.slice(colon + 1).includes("/")) return false;
+    return registryLikeKey(key.slice(colon + 1));
+  }
   if (key.includes("${")) return true;
   // No `registry` anywhere in it: its last segment cannot end with one.
   if (!/registry/i.test(key)) return false;
