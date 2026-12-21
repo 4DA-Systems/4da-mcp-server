@@ -390,6 +390,8 @@ describe("R15-D: rule 2 edges", () => {
     const allBack = [vault(), guardRefusalReason("npm", "@zqb/thing")];
     expect(both[0]).toMatch(HELD);
     expect(both[1]).toMatch(HELD);
+    // Worded by the held set whose missing file the rule came from (round 8), not the older one that also answers.
+    expect(both[1]).toContain(`read from ${rootRc}, which is no longer there`);
     expect(oneBack[0]).not.toMatch(HELD);
     expect(oneBack[1]).toMatch(HELD);
     expect(allBack[0]).not.toBeNull();
@@ -818,5 +820,81 @@ describe("round 8: one reading of a layer's rules after its first (PrivatePackag
     await call(live);
     // The set is built again (the held set dropped): the name the scope no longer covers is in it, to be checked.
     expect(names()).toEqual(["@zqm/x", "ms"]);
+  });
+});
+
+describe("round 8: what each reading keeps", () => {
+  it("Before the fix: a FIRST reading that failed after the walk listed a member's folder but before any rule was read: a member away during the retry was never read once back", async () => {
+    write(project, { "member/.npmrc": SCOPE_RULE, "member/package.json": JSON.stringify({ name: "member", version: "1.0.0" }) });
+    let broken = true;
+    const walk = walkOf(project);
+    const live = new LiveIntelligence(null);
+    setLiveIntelligence(live);
+    // The walk works and lists the member's folder; listing the Python manifests then throws (not a list), before any
+    // rule is read. The failed reading keeps the member's folder among its directories.
+    expect(
+      live.readProject(project, () => {
+        const listed = walk();
+        if (broken && listed.discovery) return { ...listed, discovery: { ...listed.discovery, unlockedManifests: 5 as unknown as [] } };
+        return listed;
+      }),
+    ).toBe(false);
+    expect(live.initFailure()).not.toBeNull();
+    broken = false;
+    const m = path.join(project, "member");
+    fs.renameSync(m, path.join(scratch, "member-away"));
+    touch(project);
+    await call(live);
+    expect(live.initFailure()).toBeNull();
+    fs.renameSync(path.join(scratch, "member-away"), m);
+    touch(project);
+    await call(live);
+    expect(vault()).toContain("@zqco is mapped to a private registry");
+  });
+
+  it("a Rust sub-project's Cargo [patch] (read only from its own folder): away while a FAILED layer is read again, read once back", async () => {
+    write(project, {
+      "rs/Cargo.toml": '[package]\nname = "rs"\nversion = "0.1.0"\nedition = "2021"\n',
+      "rs/Cargo.lock": 'version = 3\n\n[[package]]\nname = "rs"\nversion = "0.1.0"\n',
+      "rs/.cargo/config.toml": '[patch.crates-io]\nzqpatched = { git = "https://git.zqcorp.dev/zqpatched.git" }\n',
+    });
+    const live = server(true);
+    expect(guardRefusalReason("crates.io", "zqpatched")).not.toBeNull();
+    faults.on = false;
+    const rs = path.join(project, "rs");
+    fs.renameSync(rs, path.join(scratch, "rs-away"));
+    touch(project);
+    await call(live);
+    expect(live.initFailure()).toBeNull();
+    fs.renameSync(path.join(scratch, "rs-away"), rs);
+    touch(project);
+    await call(live);
+    await call(live);
+    expect(guardRefusalReason("crates.io", "zqpatched")).toContain("patches it");
+  });
+
+  it("a held rule from a folder whose name starts with a missing folder's name is not said to come from it", async () => {
+    write(project, {
+      "svc/package.json": JSON.stringify({ name: "svc", version: "1.0.0", dependencies: { ms: "2.1.3" } }),
+      "svc/package-lock.json": JSON.stringify(lock([["ms", "2.1.3", "registry.npmjs.org"]], "svc")),
+      "svc/.npmrc": "@zqs:registry=https://npm.zqcorp.dev/\n",
+      "svc2/package.json": JSON.stringify({ name: "svc2", version: "1.0.0", dependencies: { ms: "2.1.3" } }),
+      "svc2/package-lock.json": JSON.stringify(lock([["ms", "2.1.3", "registry.npmjs.org"]], "svc2")),
+      "svc2/.npmrc": "@zqb:registry=https://npm.zqcorp.dev/\n",
+    });
+    const live = server(false);
+    const svc = path.join(project, "svc");
+    fs.renameSync(svc, path.join(scratch, "svc-away"));
+    touch(project);
+    await call(live);
+    // svc2's rule removed while svc is missing (F6: held), worded by what it waits for, never "read from" svc.
+    fs.writeFileSync(path.join(project, "svc2", ".npmrc"), "save-exact=true\n");
+    touch(path.join(project, "svc2"));
+    await call(live);
+    const why = guardRefusalReason("npm", "@zqb/x") ?? "";
+    expect(why).toContain(`@zqb is mapped to a private registry in ${path.join(project, "svc2", ".npmrc")}`);
+    expect(why).not.toContain(`read from ${svc},`);
+    expect(why).toMatch(HELD);
+    fs.renameSync(path.join(scratch, "svc-away"), svc);
   });
 });
