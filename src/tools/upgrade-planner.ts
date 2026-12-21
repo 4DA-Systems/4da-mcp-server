@@ -49,6 +49,7 @@ import { unconfirmedTargetNote, withholdUnconfirmedTargets } from "./unconfirmed
 import { dedupeParentCommands } from "./upgrade-planner-dedupe.js";
 import { SHARED_COPY_REASON, withdrawUnrunMoves } from "./upgrade-planner-shared-copy.js";
 import { withIntroducedAdvisories, withIntroducedDependents } from "./upgrade-plan-introduced.js";
+import { checkMajorSteps, gateMajorSteps } from "./upgrade-plan-major-gate.js";
 import { aimAtNestedMemberLockfiles } from "./upgrade-plan-nested-lockfiles.js";
 import { hasOldYarn, oldYarnLead, unknownYarnNote, withheldOnOldYarn } from "./upgrade-plan-yarn-version.js";
 import { judgeOldLockfiles, oldLockfilesLead, oldLockfilesOf, refusedWhy, withheldOnOldLockfiles } from "./upgrade-plan-old-lockfiles.js";
@@ -1114,15 +1115,20 @@ async function executeStandalonePlanner(
   const withdrawn = await withdrawUnrunMoves(limited, liveIntel, sequence.run_order, Date.now() + withinCallBudget(SEQUENCE_BUDGET_MS, 2000));
   const introducedDeadline = () => Date.now() + withinCallBudget(INTRODUCED_BUDGET_MS, INTRODUCED_RESERVE_MS);
   const introduced = await withIntroducedDependents(limited, sequence.run_order, liveIntel, introducedDeadline());
-  // A major step of run_order that brings in releases advisories affect is not a clean fix (upgrade-plan-introduced.ts).
-  const brings = await withIntroducedAdvisories(limited, sequence.run_order, liveIntel, introducedDeadline());
+  // A major step of run_order is read to the end and found clean, or held (upgrade-plan-introduced.ts); no step of the
+  // final run_order that crosses a major is one this call did not read clean, whatever brought it there (P2, R2:
+  // upgrade-plan-major-gate.ts).
+  const read = (steps: Parameters<typeof withIntroducedAdvisories>[1]) => withIntroducedAdvisories(limited, steps, liveIntel, introducedDeadline());
+  const checked = await checkMajorSteps(limited, sequence, { read, rebuild: sequenceOnce, changedBefore: withdrawn || introduced });
+  sequence = checked.sequence;
+  const gate = async (built: Awaited<ReturnType<typeof sequenceOnce>>) => gateMajorSteps(limited, built, checked.readClean, { read, rebuild: sequenceOnce });
   const early = decided;
   decided = decidePartial(planKey, limited, watch);
   const rowsNotChecked = decided.notChecked;
   const partial = decided.why !== null;
-  // Built again when a pass changed a row, or when the call ran short of time between the two looks (the
-  // stages above are each held to the call's budget): run_order then says it is not safe to run.
-  if (withdrawn || introduced || brings || decided.why !== early.why) sequence = await sequenceOnce();
+  // Built again when the call ran short of time between the two looks (the stages above are each held to the
+  // call's budget): run_order then says it is not safe to run; the gate looks at what is built.
+  if (decided.why !== early.why) sequence = await gate(await sequenceOnce());
   // A fix row partly by hand says so on the row, not only in run_order_note (upgrade-planner-hand-edits.ts).
   sayHandEdits(limited);
   // A direct upgrade after which other packages keep an affected copy of the package fixes only the project's own (upgrade-planner-shared-copy.ts).

@@ -179,10 +179,25 @@ const WHY: Record<NpmWhy, (spec: string) => string> = {
   highest: (spec) => `it is the highest release "${spec}" admits (every one of them is deprecated)`,
 };
 
+/**
+ * The release `spec` installs for `name` now, as `tool` resolves it (npm's pick; pnpm and Yarn take the
+ * highest release a range admits, established only where that is npm's pick), from the registry's
+ * release list. One resolution for the plan's "installs X, not Y" words and for what
+ * upgrade-plan-introduced.ts reads below a major step (P2, R3: it read the floor of a range).
+ */
+export function releaseSpecInstalls(
+  tool: "npm" | "pnpm" | "yarn",
+  name: string,
+  spec: string,
+  facts: Pick<PackageReleaseFacts, "versions"> & Partial<PackageReleaseFacts>,
+): { version: string; why: string; admitted: string[] } | { unknown: string } {
+  return installedRelease({ tool, name, spec, target: spec.replace(/^[=^~]/, ""), exact: "" }, facts, "npm");
+}
+
 /** The release the command's tool installs for its range, from the registry's release list. */
 function installedRelease(
   cmd: RangeCommand,
-  facts: PackageReleaseFacts,
+  facts: Pick<PackageReleaseFacts, "versions"> & Partial<PackageReleaseFacts>,
   ecosystem: OsvEcosystem,
 ): { version: string; why: string; admitted: string[] } | { unknown: string } {
   const cmp = (a: string, b: string) => compareVersions(a, b, ecosystem);
@@ -195,11 +210,11 @@ function installedRelease(
     return { version: highestOf(admitted), why: `it is the newest release "${cmd.spec}" admits, which a resolve takes`, admitted };
   }
   // npm's own candidates: every published release, the deprecated ones included (npmPick passes over them).
-  const every = [...new Set([...facts.versions, ...facts.withdrawn])];
+  const every = [...new Set([...facts.versions, ...(facts.withdrawn ?? [])])];
   const admitted = every.filter((v) => npmRangeAdmits(cmd.spec, v) === true);
   if (admitted.length === 0) return { unknown: `no release of ${cmd.name} the registry lists matches "${cmd.spec}"` };
-  const deprecated = new Set([...facts.withdrawn, ...Object.keys(facts.lineNotices ?? {})]);
-  const pick = npmPick({ latest: facts.latest, releases: Object.fromEntries(every.map((v) => [v, { deprecated: deprecated.has(v) ? "deprecated" : null }])) }, admitted)!;
+  const deprecated = new Set([...(facts.withdrawn ?? []), ...Object.keys(facts.lineNotices ?? {})]);
+  const pick = npmPick({ latest: facts.latest ?? null, releases: Object.fromEntries(every.map((v) => [v, { deprecated: deprecated.has(v) ? "deprecated" : null }])) }, admitted)!;
   if (cmd.tool === "npm") return { version: pick.version, why: WHY[pick.why](cmd.spec), admitted };
   const highest = highestOf(admitted);
   if (pick.version === highest) return { version: highest, why: `it is the highest release "${cmd.spec}" admits`, admitted };
