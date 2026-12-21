@@ -507,9 +507,12 @@ describe("round 9: the watch set, what it does not cover, and what a walk keeps"
     create("notes.md.swp", "x");
     await call(live);
     const after = walks;
+    const rules = (live as unknown as { privateRules: object }).privateRules;
     const stats = vi.spyOn(PROJECT_FOLDER, "signature");
     for (let i = 0; i < 5; i++) await call(live);
     expect(walks).toBe(after);
+    // Nor are the rules read again: a rule file signed with its change time is taken again the same way.
+    expect((live as unknown as { privateRules: object }).privateRules).toBe(rules);
     expect(stats).toHaveBeenCalledTimes(5 * (live as unknown as { watched: Map<string, string> }).watched.size);
     stats.mockRestore();
   });
