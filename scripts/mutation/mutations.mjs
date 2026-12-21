@@ -5684,4 +5684,9 @@ export const mutations = [
     replace: "export const PLAN_TAIL_RESERVE_MS = 500;",
     intent: "the fix-path stages keep 0.5 s for the plan's tail again (review 21, R21M19)",
     tests: ["src/__tests__/a1221-plan-p7.test.ts"] },
+  { id: "PZ16", area: "plan-p7", file: "src/tools/upgrade-plan-left-out.ts",
+    find: "    for (const d of drops.filter((x) => x.setters.some((k) => !present.has(k)))) {",
+    replace: "    for (const d of drops.filter((x) => x.setters.every((k) => !present.has(k)))) {",
+    intent: "a refresh left out for two setters comes back only when both have left run_order: with one gone the row stays unheld, its words naming a step no longer there",
+    tests: ["src/__tests__/a1221-plan-p7.test.ts"] },
 ];

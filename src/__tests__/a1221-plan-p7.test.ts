@@ -264,6 +264,51 @@ describe("D3: a held refresh does not take its clean setter out with it", () => 
     }
   });
 
+  it("a refresh of two packages, each left out for its own setter: when one setter leaves run_order and the other stays, the row is held again for the refresh", async () => {
+    // zq-a and zq-b: each recorded "^1.0.0" installs 1.5.0, which brings in the affected zq-esb 0.21.5; each 2.0.0 is clean.
+    const W: World = {
+      ...FASTAPI,
+      deps: { ...FASTAPI.deps, "zq-a@1.0.0": {}, "zq-a@1.5.0": { "zq-esb": "^0.21.3" }, "zq-a@2.0.0": {}, "zq-b@1.0.0": {}, "zq-b@1.5.0": { "zq-esb": "^0.21.3" }, "zq-b@2.0.0": {} },
+      versions: { ...FASTAPI.versions, "zq-a": ["1.0.0", "1.5.0", "2.0.0"], "zq-b": ["1.0.0", "1.5.0", "2.0.0"] },
+    };
+    const lock = {
+      lockfileVersion: 3,
+      packages: { "": { name: "zq-root", dependencies: { "zq-a": "^1.0.0", "zq-b": "^1.0.0" } }, "node_modules/zq-a": { version: "1.0.0" }, "node_modules/zq-b": { version: "1.0.0" } },
+    };
+    const SET_A = step('npm install "zq-a@^2.0.0"', "zq-a", "1.0.0", "2.0.0");
+    const SET_B = step('npm install "zq-b@^2.0.0"', "zq-b", "1.0.0", "2.0.0");
+    const BOTH = step("npm update zq-a zq-b", "zq-esb", "0.19.8", "0.25.0");
+    const root = project(lock);
+    try {
+      const esb = esbRow([SET_A.run, SET_B.run, BOTH.run]) as unknown as SequencedRow;
+      const intel = intelOf(W, root);
+      const said = () => esb.reasons.filter((x) => x.startsWith("`npm update zq-a zq-b` was read against the lockfile as it is now"));
+      // The first round leaves the refresh out for both setters; the build after it keeps zq-a's setter and has lost zq-b's.
+      let afterLeftOut: { commands: string[]; said: number; held: boolean } | null = null;
+      const out = await gateMajorSteps([esb], { run_order: [{ ...SET_A, n: 1 }, { ...SET_B, n: 2 }, { ...BOTH, n: 3 }] }, new Set<string>(), {
+        read: (steps, order) => withIntroducedAdvisories([esb], steps, intel, Date.now() + 3_600_000, order),
+        revisit: (runOrder) => reopenLeftOutRefreshes([esb], runOrder),
+        rebuild: async () => {
+          afterLeftOut ??= { commands: esb.commands.map((c) => c.run), said: said().length, held: held(esb) };
+          return { run_order: held(esb) ? [] : [{ ...SET_A, n: 1 }] };
+        },
+      });
+      // D3 left the refresh out for both setters, one sentence per package.
+      expect(afterLeftOut).toEqual({ commands: [SET_A.run, SET_B.run], said: 2, held: false });
+      // zq-b's setter left run_order while zq-a's stayed: the refresh is back where it was, held, and the D3 words are gone.
+      expect(esb.commands.map((c) => c.run)).toEqual([SET_A.run, SET_B.run, BOTH.run]);
+      expect((esb as unknown as ReturnType<typeof esbRow>).parentUpgrades[0].levers.flatMap((l) => l.commands.map((c) => c.command))).toEqual([SET_A.run, SET_B.run, BOTH.run]);
+      expect(held(esb)).toBe(true);
+      expect(said()).toEqual([]);
+      expect(esb.reasons.join(" | ")).toMatch(/`npm update zq-a zq-b` installs zq-a 1\.5\.0, which brings in .*zq-esb 0\.21\.5.*so zq-a 1\.5\.0 is NOT a clean fix/);
+      expect(esb.reasons.join(" | ")).toMatch(/`npm update zq-a zq-b` installs zq-b 1\.5\.0, which brings in .*zq-esb 0\.21\.5.*so zq-b 1\.5\.0 is NOT a clean fix/);
+      expect(refreshesLeftOutOf(esb)).toBe(0);
+      expect(out.run_order).toEqual([]);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("the setter taken out for the call's time with no time left for a build: the row is held again without a build, and leaves the count", async () => {
     const root = project();
     try {
