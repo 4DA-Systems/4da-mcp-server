@@ -9,10 +9,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { callMark, LiveIntelligence, type ProjectWalk, WATCH_BOUND } from "../live/index.js";
+import { callMark, LiveIntelligence, PROJECT_FOLDER, type ProjectWalk, WATCH_BOUND } from "../live/index.js";
 import { guardRefusalReason, resetPrivateGuard, withPrivateContext } from "../live/private-guard.js";
 import { clearLiveIntelligence, setLiveIntelligence } from "../live-singleton.js";
-import { MAX_PROJECT_DIRS, MAX_REGISTRY_CONFIG_DIRS, scanProjectTree, treeResolutionGroups } from "../project-tree.js";
+import { MAX_PROJECT_DIRS, MAX_REGISTRY_CONFIG_DIRS, scanProjectTree, SETTINGS_FOLDERS, treeResolutionGroups } from "../project-tree.js";
 import { MAX_RULE_DIRS } from "../live/private-packages.js";
 
 vi.mock("../live/cargo-platform.js", async (importOriginal) => ({ ...(await importOriginal<typeof import("../live/cargo-platform.js")>()), activeCratesForHost: () => null }));
@@ -464,10 +464,97 @@ describe("round 9: the watch set, what it does not cover, and what a walk keeps"
     }
   });
 
-  it("the walk's bounds are the watch bound: a walk that lists folders only up to its own bound has passed the watch bound, so the rules are closed, never partly read", () => {
+  it("Before the fix (review 19, F2): packages/a gains an .npmrc and its folder's time is set back (an archive's stored time, touch -r): the change time sees it on the next call", async () => {
+    npmWorkspace();
+    const a = path.join(project, "packages", "a");
+    touch(a); // a whole second, which utimes sets back exactly
+    const live = server();
+    await call(live);
+    const was = fs.statSync(a);
+    fs.writeFileSync(path.join(a, ".npmrc"), NPMRC("zqa"));
+    fs.utimesSync(a, was.atime, was.mtime);
+    expect(fs.statSync(a).mtimeMs).toBe(was.mtimeMs);
+    await call(live);
+    expect(guardRefusalReason("npm", "@zqa/vault")).toContain("@zqa is mapped to a private registry");
+  });
+
+  it("a rule file rewritten at the same size with its time set back is read again (its change time); five unchanged calls after a walk walk nothing", async () => {
+    npmWorkspace();
+    write(project, { ".npmrc": NPMRC("zqo") });
+    let walks = 0;
+    const walk = walkOf(project);
+    const live = new LiveIntelligence(null);
+    setLiveIntelligence(live);
+    expect(
+      live.readProject(project, () => {
+        walks++;
+        return walk();
+      }),
+    ).toBe(true);
+    await call(live);
+    expect(guardRefusalReason("npm", "@zqo/vault")).not.toBeNull();
+    const rc = path.join(project, ".npmrc");
+    touch(rc);
+    await call(live);
+    const was = fs.statSync(rc);
+    fs.writeFileSync(rc, NPMRC("zqp")); // the same length
+    fs.utimesSync(rc, was.atime, was.mtime);
+    expect([fs.statSync(rc).size, fs.statSync(rc).mtimeMs, fs.statSync(rc).ino]).toEqual([was.size, was.mtimeMs, was.ino]);
+    await call(live);
+    expect(guardRefusalReason("npm", "@zqp/vault")).toContain("@zqp is mapped to a private registry");
+    expect(guardRefusalReason("npm", "@zqo/vault")).toBeNull();
+    // A walk (an entry at the root), then five unchanged calls: no walk, one stat per watched folder each.
+    create("notes.md.swp", "x");
+    await call(live);
+    const after = walks;
+    const stats = vi.spyOn(PROJECT_FOLDER, "signature");
+    for (let i = 0; i < 5; i++) await call(live);
+    expect(walks).toBe(after);
+    expect(stats).toHaveBeenCalledTimes(5 * (live as unknown as { watched: Map<string, string> }).watched.size);
+    stats.mockRestore();
+  });
+
+  it("a settings file another one names (globalconfig=) rewritten at the same size with its time set back is read again", async () => {
+    npmWorkspace();
+    write(project, { ".npmrc": "globalconfig=extra.npmrc\n", "extra.npmrc": NPMRC("zqg") });
+    const extra = path.join(project, "extra.npmrc");
+    touch(extra);
+    const live = server();
+    await call(live);
+    expect(guardRefusalReason("npm", "@zqg/vault")).not.toBeNull();
+    const was = fs.statSync(extra);
+    fs.writeFileSync(extra, NPMRC("zqh"));
+    fs.utimesSync(extra, was.atime, was.mtime);
+    expect([fs.statSync(extra).size, fs.statSync(extra).mtimeMs]).toEqual([was.size, was.mtimeMs]);
+    await call(live);
+    expect(guardRefusalReason("npm", "@zqh/vault")).toContain("@zqh is mapped to a private registry");
+  });
+
+  it("past the cap the parents of project folders come first: a new member beside members that are not watched is still seen", async () => {
+    write(project, {
+      "package.json": JSON.stringify({ name: "proj", version: "1.0.0", private: true, workspaces: ["packages/*"], dependencies: { ms: "2.1.3" } }),
+      "package-lock.json": JSON.stringify(lock([["ms", "2.1.3", "registry.npmjs.org"]], { "packages/a": { name: "a", version: "1.0.0" }, "packages/b": { name: "b", version: "1.0.0" } })),
+      "packages/a/package.json": JSON.stringify({ name: "a", version: "1.0.0" }),
+      "packages/b/package.json": JSON.stringify({ name: "b", version: "1.0.0" }),
+    });
+    const bound = WATCH_BOUND.folders;
+    try {
+      WATCH_BOUND.folders = 2;
+      const live = server();
+      const watched = [...(live as unknown as { watched: Map<string, string> }).watched.keys()].map((d) => path.relative(project, d) || ".").sort();
+      expect(watched).toEqual([".", "packages"]);
+      create("packages/c/.npmrc", NPMRC("zqc"));
+      await call(live);
+      expect(guardRefusalReason("npm", "@zqc/vault")).toContain("@zqc is mapped to a private registry");
+    } finally {
+      WATCH_BOUND.folders = bound;
+    }
+  });
+
+  it("the bounds: the walk lists as many settings folders as the rules read (past it the layer closes); the watch cap for other folders is below the walk's listing of project folders", () => {
     expect(MAX_REGISTRY_CONFIG_DIRS).toBe(MAX_RULE_DIRS);
-    expect(MAX_PROJECT_DIRS).toBe(MAX_RULE_DIRS);
-    expect(WATCH_BOUND.folders).toBe(MAX_RULE_DIRS);
+    expect(SETTINGS_FOLDERS.bound).toBe(MAX_RULE_DIRS);
+    expect(WATCH_BOUND.folders).toBeLessThanOrEqual(MAX_PROJECT_DIRS);
   });
 
   it("the server's own walk signs each folder before it lists it (main.ts projectTreeFor); other walks do not pay for it", () => {
@@ -647,34 +734,74 @@ describe("round 9: the watch set, what it does not cover, and what a walk keeps"
     expect(stale).toHaveBeenCalledTimes(2);
   });
 
-  it("past the bound on watched folders the rules fail closed, and stay closed; at the bound, read as usual", async () => {
-    npmWorkspace();
+  it("past the watch cap nothing is withheld; folders holding settings and their parents are watched whatever their place in the walk's order; a settings file added to a project folder past the cap is read at the next walk", async () => {
+    write(project, {
+      "package.json": JSON.stringify({ name: "proj", version: "1.0.0", private: true, workspaces: ["packages/*"], dependencies: { ms: "2.1.3" } }),
+      "package-lock.json": JSON.stringify(lock([["ms", "2.1.3", "registry.npmjs.org"]], { "packages/a": { name: "a", version: "1.0.0" }, "packages/zz": { name: "zz", version: "1.0.0" } })),
+      "packages/a/package.json": JSON.stringify({ name: "a", version: "1.0.0" }),
+      "packages/zz/package.json": JSON.stringify({ name: "zz", version: "1.0.0" }),
+      "packages/zz/.npmrc": "save-exact=true\n",
+      "tools/x/package.json": JSON.stringify({ name: "x", version: "1.0.0" }),
+    });
     const bound = WATCH_BOUND.folders;
     try {
-      // The workspace's watch set: the root, packages/ and packages/a (three folders).
-      WATCH_BOUND.folders = 3;
-      const atBound = server();
-      expect(guardRefusalReason("npm", "left-pad")).toBeNull();
-      atBound.dispose();
-      clearLiveIntelligence();
-      resetPrivateGuard();
-      WATCH_BOUND.folders = 2;
+      WATCH_BOUND.folders = 1;
       const live = server();
-      for (const [eco, name] of [["npm", "left-pad"], ["PyPI", "requests"]]) expect(guardRefusalReason(eco, name), name).toContain("more than this server watches");
-      create(".npmrc", "save-exact=true\n");
+      const watched = [...(live as unknown as { watched: Map<string, string> }).watched.keys()].map((d) => path.relative(project, d) || ".").sort();
+      // The root, the settings folder last in the walk's order (packages/zz) and its parent: nothing else (the cap is 1).
+      expect(watched).toEqual([".", "packages", path.join("packages", "zz")].sort());
+      for (const [eco, name] of [["npm", "left-pad"], ["npm", "ms"], ["PyPI", "requests"]]) expect(guardRefusalReason(eco, name), name).toBeNull();
+      // A scope added in the settings folder: read on the next call.
+      create("packages/zz/.npmrc", NPMRC("zqz"));
       await call(live);
-      expect(guardRefusalReason("npm", "left-pad")).toContain("more than this server watches");
+      expect(guardRefusalReason("npm", "@zqz/vault")).toContain("@zqz is mapped to a private registry");
+      // One added to an unwatched project folder: not read on the next call (the documented limit); read at the next walk.
+      create("tools/x/.npmrc", NPMRC("zqt"));
+      await call(live);
+      expect(guardRefusalReason("npm", "@zqt/vault")).toBeNull();
+      create("notes.md.swp", "x");
+      await call(live);
+      expect(guardRefusalReason("npm", "@zqt/vault")).toContain("@zqt is mapped to a private registry");
+      expect(guardRefusalReason("npm", "left-pad")).toBeNull();
     } finally {
       WATCH_BOUND.folders = bound;
     }
   });
 
-  it("while the server's project's settings cannot be read (a file too large to read), another project's request for a scope it mapped before is still withheld, public once read again without it; past the watch bound every name is withheld for every project but its own public packages", async () => {
+  it("past the rules' bound of settings folders every name is withheld, with words that say so, for good; at the bound, read as usual", async () => {
+    npmWorkspace();
+    write(project, { "packages/a/.npmrc": "save-exact=true\n", "packages/b/package.json": JSON.stringify({ name: "b", version: "1.0.0" }), "packages/b/.npmrc": "fund=false\n" });
+    const bound = SETTINGS_FOLDERS.bound;
+    try {
+      SETTINGS_FOLDERS.bound = 2;
+      const atBound = server();
+      expect(guardRefusalReason("npm", "left-pad")).toBeNull();
+      atBound.dispose();
+      clearLiveIntelligence();
+      resetPrivateGuard();
+      SETTINGS_FOLDERS.bound = 1;
+      const live = server();
+      for (const [eco, name] of [["npm", "left-pad"], ["npm", "ms"], ["PyPI", "requests"]]) {
+        const why = guardRefusalReason(eco, name) ?? "";
+        expect(why, name).toContain("more than 1 folders of this project hold registry or index settings");
+        expect(why, name).toContain("this server reads 1, so");
+      }
+      for (const eco of ["npm", "PyPI", "crates.io", "Go"]) expect(live.registryPrivate(eco), eco).toContain("hold registry or index settings");
+      SETTINGS_FOLDERS.bound = bound;
+      create("notes.md.swp", "x");
+      await call(live);
+      expect(guardRefusalReason("npm", "left-pad"), "until a restart").toContain("hold registry or index settings");
+    } finally {
+      SETTINGS_FOLDERS.bound = bound;
+    }
+  });
+
+  it("while the server's project's settings cannot be read (a file too large to read), another project's request for a scope it mapped before is still withheld, public once read again without it; past the rules' bound of settings folders every name is withheld for every project but its own public packages", async () => {
     npmWorkspace();
     write(project, { ".npmrc": NPMRC("zqr") });
     const otherDir = path.join(scratch, "other");
     write(otherDir, { "requirements.txt": "requests==2.32.3\n" });
-    const bound = WATCH_BOUND.folders;
+    const bound = SETTINGS_FOLDERS.bound;
     const live = server();
     const other = new LiveIntelligence(null);
     try {
@@ -703,20 +830,20 @@ describe("round 9: the watch set, what it does not cover, and what a walk keeps"
       touch(path.join(project, ".npmrc"));
       await call(live);
       expect(cross()).toContain("@zqr is mapped to a private registry");
-      // Past the bound: as while the project cannot be read, every name is withheld for every project but a package that
-      // project itself installs from the public registry.
-      WATCH_BOUND.folders = 1;
+      // Past the rules' bound of settings folders: as while the project cannot be read, every name is withheld for every
+      // project but a package that project itself installs from the public registry.
+      SETTINGS_FOLDERS.bound = 0;
       create("packages/b/package.json", JSON.stringify({ name: "b", version: "1.0.0" }));
       await call(live);
-      expect(guardRefusalReason("npm", "left-pad")).toContain("more than this server watches");
-      expect(cross()).toContain("more than this server watches");
-      expect(withPrivateContext(other, () => guardRefusalReason("npm", "left-pad"))).toContain("more than this server watches");
+      expect(guardRefusalReason("npm", "left-pad")).toContain("hold registry or index settings");
+      expect(cross()).toContain("hold registry or index settings");
+      expect(withPrivateContext(other, () => guardRefusalReason("npm", "left-pad"))).toContain("hold registry or index settings");
       expect(withPrivateContext(other, () => guardRefusalReason("PyPI", "requests")), "the other project's own public package").toBeNull();
       create("notes.md.swp", "x");
       await call(live);
-      expect(cross()).toContain("more than this server watches");
+      expect(cross()).toContain("hold registry or index settings");
     } finally {
-      WATCH_BOUND.folders = bound;
+      SETTINGS_FOLDERS.bound = bound;
       other.dispose();
     }
   });

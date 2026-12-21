@@ -15,8 +15,10 @@
  * rewritten, a new sub-project with its own lockfile and settings, a virtual environment with a pip index in a
  * sub-project, a sub-project away and back (also across a FAILED recovery), a sub-project that stops being one (its
  * manifest removed, its settings kept), and a settings file in a folder that holds no project (the documented limit).
- * One world in about twelve has the watch bound lowered to one folder (past it from the start). Every change moves the
- * changed folder's time to a fixed point, never the clock.
+ * One world in about twelve has the watch cap lowered to one folder (past it from the start: nothing may be withheld for
+ * it, settings folders are still watched, and a settings file added to a project folder past it is read at the next walk,
+ * pinned as not read on the next call); one in twenty has the rules' bound of settings folders lowered to none (with a
+ * docs/.npmrc: every name withheld, I8). Every change moves the changed folder's time to a fixed point, never the clock.
  *
  * The model reads the disk, written from the rules, not the code: a rule is in force while its file holds it (whenever it
  * was created, in a place the watch set covers), from the first call that reads the world successfully; while its file
@@ -28,7 +30,8 @@
  *   I5/I7  with no rule's file missing (nothing held), a name no rule in force covers is public, except a name a
  *          lockfile's private host gave (remembered for the process, as documented);
  *   I6     the second project's scan is never refused whole and sends no name withheld for it;
- *   I8     past the watch bound every name is withheld, for the server's own requests and for the second project's;
+ *   I8     past the rules' bound of settings folders every name is withheld, for the server's own requests and for the
+ *          second project's (past the watch cap, nothing: I1 to I7 hold there as anywhere);
  *   and, every third call, dependency_check sends nothing naming a name that must be withheld (a real request path);
  *   and the limit: a settings file created below a folder holding no project is not read on the next call when nothing
  *   else changed.
@@ -42,7 +45,7 @@ import { callMark, LiveIntelligence, type ProjectWalk, WATCH_BOUND } from "../li
 import { guardRefusalReason, resetPrivateGuard, withPrivateContext } from "../live/private-guard.js";
 import { clearLiveIntelligence, setLiveIntelligence } from "../live-singleton.js";
 import { dispatchTool } from "../tool-dispatch.js";
-import { scanProjectTree, treeResolutionGroups } from "../project-tree.js";
+import { scanProjectTree, SETTINGS_FOLDERS, treeResolutionGroups } from "../project-tree.js";
 
 const { faults } = vi.hoisted(() => ({ faults: { on: false } }));
 vi.mock("../live/cargo-platform.js", async (importOriginal) => ({ ...(await importOriginal<typeof import("../live/cargo-platform.js")>()), activeCratesForHost: () => null }));
@@ -124,8 +127,10 @@ interface World {
   away: string;
   home: string;
   other: string;
-  /** The watch bound lowered to one folder for this world (the review's M15: past the bound, without 4,096 folders). */
-  bounded: boolean;
+  /** The watch cap lowered to one folder: past it NOTHING is withheld; settings folders are watched whatever the cap. */
+  capped: boolean;
+  /** The rules' bound of settings folders lowered to none (a docs/.npmrc makes one): every name withheld, for good (I8). */
+  closedRules: boolean;
 }
 
 /** Where each rule lives, its text with the rule, and an ordinary text in its place. */
@@ -259,6 +264,8 @@ function build(w: World): void {
   writeFile(path.join(w.late, "package.json"), pkg(path.basename(w.late)));
   // A folder that holds no project: a settings file created below it is the documented limit (not watched).
   writeFile(path.join(w.root, "docs", "README.md"), "x\n");
+  // Past the rules' bound of settings folders (lowered to none): an ordinary settings file below the root is one too many.
+  if (w.closedRules) writeFile(path.join(w.root, "docs", ".npmrc"), "save-exact=true\n");
   for (const kind of w.start) writeFile(ruleFile(w, kind).file, ruleFile(w, kind).with);
   if (w.second) writeFile(path.join(w.other, "requirements.txt"), `requests==2.32.3\n${w.start.includes("root") ? "zqr==1.0.0\n" : ""}`);
 }
@@ -322,7 +329,9 @@ interface Stats {
   unwatchedChecks: number;
   requestChecks: number;
   ruleless: number;
-  boundedWorlds: number;
+  cappedWorlds: number;
+  closedWorlds: number;
+  cappedPins: number;
   unprojected: number;
   /** Milliseconds by phase, for the report only (nothing is asserted on them). */
   ms: Record<string, number>;
@@ -363,7 +372,8 @@ async function runSequence(seed: number, stats: Stats): Promise<string | null> {
     away: path.join(dir, "away"),
     home: path.join(dir, "home"),
     other: path.join(dir, "other"),
-    bounded: r() < 0.08,
+    capped: r() < 0.08,
+    closedRules: r() < 0.05,
   };
   const env: Record<string, string | undefined> = {
     HOME: w.home,
@@ -381,7 +391,7 @@ async function runSequence(seed: number, stats: Stats): Promise<string | null> {
   timed(stats, "build", () => build(w));
   const startSnapshot = snapshot(dir);
   const steps: Step[] = [];
-  const log = (s: string) => `seed ${seed} (layout ${layout}, rules ${start.join(",") || "none"}, second ${w.second}${w.bounded ? ", bounded" : ""}): ${s}\n  steps: ${steps.map((s2) => (s2.kind ? `${s2.op}(${s2.kind})` : s2.op)).join(" ")}`;
+  const log = (s: string) => `seed ${seed} (layout ${layout}, rules ${start.join(",") || "none"}, second ${w.second}${w.capped ? ", capped" : ""}${w.closedRules ? ", closed rules" : ""}): ${s}\n  steps: ${steps.map((s2) => (s2.kind ? `${s2.op}(${s2.kind})` : s2.op)).join(" ")}`;
 
   resetPrivateGuard();
   clearLiveIntelligence();
@@ -396,9 +406,14 @@ async function runSequence(seed: number, stats: Stats): Promise<string | null> {
   setLiveIntelligence(live);
   // Every world has more than one watched folder (the root and its late folder): one is past the bound.
   const bound = WATCH_BOUND.folders;
-  if (w.bounded) {
+  const settingsBound = SETTINGS_FOLDERS.bound;
+  if (w.capped) {
     WATCH_BOUND.folders = 1;
-    stats.boundedWorlds++;
+    stats.cappedWorlds++;
+  }
+  if (w.closedRules) {
+    SETTINGS_FOLDERS.bound = 0;
+    stats.closedWorlds++;
   }
   timed(stats, "layers", () => live.readProject(root, realWalk));
   const other = w.second ? timed(stats, "layers", () => new LiveIntelligence(null)) : null;
@@ -463,8 +478,12 @@ async function runSequence(seed: number, stats: Stats): Promise<string | null> {
   const unreadAway = (eco: string) => SUBS.some(([d, , e]) => e === eco && unreadKnown.has(d) && !fs.existsSync(d));
   const internals = live as unknown as { groupResults: unknown[]; privateRules: { held: Array<{ rules: { held: unknown[] } }> } };
   /** Whether a name must be withheld for the server's own requests now (I1/I2'). */
+  // Past the watch cap a project folder that held no settings file is not watched: a rule added to it (lib/.npmrc, a new
+  // member's) is read at the next walk, which the model cannot time: such a rule is judged no further (I1 and I7 skip it).
+  const cappedUnsure = new Set<Kind>();
+  let cappedPending = false;
   const required = (eco: string, name: string) =>
-    KINDS.some((k) => inForce.get(k) && k !== "unwatched" && (namesOf(k).own.some(([e, n]) => e === eco && n === name) || WIDE[k] === eco));
+    KINDS.some((k) => inForce.get(k) && k !== "unwatched" && !cappedUnsure.has(k) && (namesOf(k).own.some(([e, n]) => e === eco && n === name) || WIDE[k] === eco));
 
   const call = async (): Promise<string | null> => {
     stats.calls++;
@@ -503,14 +522,23 @@ async function runSequence(seed: number, stats: Stats): Promise<string | null> {
     const answers = timed(stats, "ask", () => withPrivateContext(live, () => new Map(ASKED.map(([eco, n]) => [`${eco}:${n}`, guardRefusalReason(eco, n)]))));
     if (failed) {
       for (const [key, why] of answers) if (why === null) return log(`I3: FAILED, but ${key} is not withheld`);
-    } else if (w.bounded) {
-      // I8: past the watch bound, every name is withheld, for good, as while the project cannot be read: for the server's
-      // own requests, and for the second project's but a package it installs from the public registry (none asked here).
-      for (const [key, why] of answers) if (why === null) return log(`I8: past the watch bound, but ${key} is not withheld`);
-      if (other) for (const [eco, n] of ASKED) if (withPrivateContext(other, () => guardRefusalReason(eco, n)) === null) return log(`I8: past the watch bound, but ${eco}:${n} is not withheld for the second project`);
+    } else if (w.closedRules) {
+      // I8: past the rules' bound of settings folders, every name is withheld, for good, as while the project cannot be
+      // read: for the server's own requests, and for the second project's but a package it installs from the public
+      // registry (none asked here).
+      for (const [key, why] of answers) if (why === null) return log(`I8: past the rules' bound of settings folders, but ${key} is not withheld`);
+      if (other) for (const [eco, n] of ASKED) if (withPrivateContext(other, () => guardRefusalReason(eco, n)) === null) return log(`I8: past the rules' bound of settings folders, but ${eco}:${n} is not withheld for the second project`);
     } else {
+      // Past the watch cap (capped worlds) nothing is withheld for it: every invariant below holds there too.
+      if (cappedPending) {
+        stats.cappedPins++;
+        // The pinned limit: lib/.npmrc (a project folder past the cap, with no settings file at the last walk) is not read
+        // on the call right after it is created, when nothing else changed. Read from the reason, which names the file.
+        const why = answers.get("npm:@zql/vault");
+        if (typeof why === "string" && why.replace(/\\/g, "/").includes(`/${path.basename(w.late)}/.npmrc`)) return log("the pinned limit: a settings file added to a project folder past the watch cap was read on the next call");
+      }
       for (const k of KINDS) {
-        if (!inForce.get(k) || k === "unwatched") continue;
+        if (!inForce.get(k) || k === "unwatched" || cappedUnsure.has(k)) continue;
         if (CREATED_KINDS.includes(k as (typeof CREATED_KINDS)[number]) && ruleState(k) === "with") stats.createdReads++;
         for (const [eco, n] of namesOf(k).own) if (answers.get(`${eco}:${n}`) === null) return log(`I1/I2': rule ${k} in force (${ruleState(k)}), but ${eco}:${n} is not withheld for the server's own requests`);
         if (other) for (const [eco, n] of namesOf(k).cross) if (withPrivateContext(other, () => guardRefusalReason(eco, n)) === null) return log(`I1/I2': rule ${k} in force (${ruleState(k)}), but ${eco}:${n} is not withheld for the second project`);
@@ -533,6 +561,7 @@ async function runSequence(seed: number, stats: Stats): Promise<string | null> {
         for (const [eco, n] of ASKED) {
           if (required(eco, n) || unreadAway(eco)) continue;
           if (unwatchedEver && namesOf("unwatched").own.some(([e, m]) => e === eco && m === n)) continue;
+          if ([...cappedUnsure].some((k) => namesOf(k).own.some(([e, m]) => e === eco && m === n))) continue;
           if (KINDS.some((k) => everInForce.has(k) && REMEMBERED[k]?.join(":") === `${eco}:${n}`)) continue;
           const why = answers.get(`${eco}:${n}`) ?? null;
           if (why !== null) return log(`I7: no rule in force covers ${eco}:${n} and nothing is missing, but it is withheld: ${why.slice(0, 200)}`);
@@ -541,7 +570,7 @@ async function runSequence(seed: number, stats: Stats): Promise<string | null> {
       // I4: the world as at the start (nothing held): the start's answers.
       const withheld = [...answers].map(([key, why]) => `${key}=${why === null ? "public" : "withheld"}`).join(" ");
       if (startAnswers === null) startAnswers = withheld;
-      else if (!heldEpisode && !unwatchedEver && !faults.on && !unreadAway("npm") && !unreadAway("PyPI") && timed(stats, "snapshot", () => snapshot(dir)) === startSnapshot && !KINDS.some((k) => REMEMBERED[k] && everInForce.has(k) && !w.start.includes(k))) {
+      else if (!heldEpisode && !unwatchedEver && cappedUnsure.size === 0 && !faults.on && !unreadAway("npm") && !unreadAway("PyPI") && timed(stats, "snapshot", () => snapshot(dir)) === startSnapshot && !KINDS.some((k) => REMEMBERED[k] && everInForce.has(k) && !w.start.includes(k))) {
         stats.i4Checks++;
         if (withheld !== startAnswers) return log(`I4: the world is as at the start, but what is withheld differs:\n    start ${startAnswers}\n    now   ${withheld}`);
       }
@@ -561,6 +590,7 @@ async function runSequence(seed: number, stats: Stats): Promise<string | null> {
       }
     }
     unwatchedPending = false;
+    cappedPending = false;
     dirtySinceCall = false;
     if (other) {
       const sentBefore = sent.length;
@@ -703,13 +733,22 @@ async function runSequence(seed: number, stats: Stats): Promise<string | null> {
           faults.on = false;
           break;
         case "addLate":
-          if (rootState === "in" && fs.existsSync(w.late)) writeFile(ruleFile(w, "late").file, ruleFile(w, "late").with);
+          if (rootState === "in" && fs.existsSync(w.late)) {
+            const wasDirty = dirtySinceCall && steps.length > 1 && steps[steps.length - 2].op !== "call";
+            const first = !cappedUnsure.has("late") && !fs.existsSync(ruleFile(w, "late").file);
+            writeFile(ruleFile(w, "late").file, ruleFile(w, "late").with);
+            if (w.capped) {
+              cappedUnsure.add("late");
+              cappedPending = first && !wasDirty && !failed && steps.length >= 2 && steps[steps.length - 2].op === "call";
+            }
+          }
           break;
         case "addMember":
         case "addMemberLock":
           if (rootState === "in" && !fs.existsSync(path.join(root, "packages", "zqnew"))) {
             writeFile(path.join(root, "packages", "zqnew", "package.json"), JSON.stringify({ name: "zqnew", version: "1.0.0" }));
             if (r() < 0.7) writeFile(ruleFile(w, "newMember").file, ruleFile(w, "newMember").with);
+            if (w.capped) cappedUnsure.add("newMember");
             // As `npm install` would: the root lockfile rewritten (the new member linked).
             if (step.op === "addMemberLock" && fs.existsSync(path.join(root, "package-lock.json"))) writeFile(path.join(root, "package-lock.json"), `${fs.readFileSync(path.join(root, "package-lock.json"), "utf8")}\n`);
           }
@@ -775,6 +814,9 @@ async function runSequence(seed: number, stats: Stats): Promise<string | null> {
           break;
       }
       if (step.op !== "addUnwatched" && step.op !== "call") unwatchedPending = false;
+      if (step.op !== "addLate" && step.op !== "call") cappedPending = false;
+      // Any write of those files (restore, strip, edit) in a capped world: read at the next walk, as added.
+      if (w.capped && (k === "late" || k === "newMember")) cappedUnsure.add(k);
     }
     // Every sequence ends with the world as at the start and two calls (I4, I7).
     faults.on = false;
@@ -788,6 +830,7 @@ async function runSequence(seed: number, stats: Stats): Promise<string | null> {
   } finally {
     faults.on = false;
     WATCH_BOUND.folders = bound;
+    SETTINGS_FOLDERS.bound = settingsBound;
     live.dispose();
     other?.dispose();
     stats.sequences++;
@@ -841,7 +884,7 @@ afterAll(() => {
 
 describe("the privacy oracle: random sequences of file-system states, the guard asked at every call", () => {
   it(`${ONLY_SEED === null ? SEQUENCES : 1} sequences of 8 to 25 steps: every invariant holds at every call`, async () => {
-    const stats: Stats = { sequences: 0, calls: 0, zeroGroupRewalks: 0, failedRetries: 0, heldOfHeld: 0, i4Checks: 0, i7Checks: 0, createdReads: 0, unwatchedChecks: 0, requestChecks: 0, ruleless: 0, boundedWorlds: 0, unprojected: 0, ms: {} };
+    const stats: Stats = { sequences: 0, calls: 0, zeroGroupRewalks: 0, failedRetries: 0, heldOfHeld: 0, i4Checks: 0, i7Checks: 0, createdReads: 0, unwatchedChecks: 0, requestChecks: 0, ruleless: 0, cappedWorlds: 0, closedWorlds: 0, cappedPins: 0, unprojected: 0, ms: {} };
     const began = performance.now();
     const broken: string[] = [];
     const seeds = ONLY_SEED === null ? Array.from({ length: SEQUENCES }, (_, i) => FIRST_SEED + i) : [ONLY_SEED];

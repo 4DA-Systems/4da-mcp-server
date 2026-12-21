@@ -34,7 +34,7 @@ import { groupIsStale, resolveGroup, resolveGroupSteps, unlockedPythonGroups, wi
 import { runSteps, runStepsYielding, STEP_MASK, type Steps } from "./yield-point.js";
 import { mapEcosystem } from "./version-resolver.js";
 import { normalizePythonName } from "./lockfile-parsers-pygo.js";
-import { withMergeConflicts, type TreeDiscovery } from "../project-tree.js";
+import { SETTINGS_FOLDERS, withMergeConflicts, type TreeDiscovery } from "../project-tree.js";
 import { applyInstanceDevScope } from "./dev-scope.js";
 import { isDevOnlyCopy } from "./severity-scope.js";
 import type { LockfileProblem, UncheckableDependency, UnpinnedRequirements } from "./lockfile-types.js";
@@ -46,7 +46,6 @@ import {
   manifestPrivateSources,
   normName,
   npmLockPrivateSourcesSteps,
-  MAX_RULE_DIRS,
   PrivatePackageRules,
   pythonLocalPackages,
   requirementsWideReason,
@@ -114,8 +113,12 @@ const MATCHES_KEPT_CHARS = 8_000_000;
  */
 export const PROJECT_FOLDER = { signature: (dir: string): string => fileSignature(dir) };
 
-/** How many folders a layer watches at most (MAX_RULE_DIRS; a test lowers it to reach past it). */
-export const WATCH_BOUND = { folders: MAX_RULE_DIRS };
+/**
+ * How many folders a layer watches at most, besides the start folder, the root, every folder holding a settings file and
+ * each of their parents, which are always watched (one stat call each per call: past it, a project folder is not watched,
+ * and a settings file added to it is read at the next walk: nothing is withheld for it). A test lowers it.
+ */
+export const WATCH_BOUND = { folders: 1024 };
 
 /**
  * What a walk reports that decides what the layer reads: each group (its folder and kind), the folders holding a
@@ -135,6 +138,25 @@ function walkShape(listed: ReturnType<ProjectWalk>): string {
 /** A walk's list, or none: what the walk reports is read, never trusted to be well formed (a step after it judges that). */
 function listOf<T>(list: readonly T[] | undefined): readonly T[] {
   return Array.isArray(list) ? list : [];
+}
+
+/** A group read before (LiveIntelligence.knownGroups): its folder, ecosystem, the registry-wide reason its own files gave and the file it came from. */
+interface KnownGroup {
+  dir: string;
+  ecosystem: string;
+  wide: string | null;
+  from?: string;
+  unread?: true;
+}
+
+/** A group's identity across readings: its folder and its kind (a folder may hold one of each ecosystem). */
+function groupKey(g: { dir: string; language: string }): string {
+  return `${path.resolve(g.dir)}\0${g.language}`;
+}
+
+/** The registry-wide reason and its file, as a known group keeps them. */
+function groupWideFrom(found: { why: string; from?: string } | null): { wide: string | null; from?: string } {
+  return found ? { wide: found.why, ...(found.from ? { from: path.resolve(found.from) } : {}) } : { wide: null };
 }
 
 /** Whether a walk found anything to read: a locked group, or a Python manifest with no lockfile (unlockedPythonGroups). */
@@ -276,8 +298,8 @@ export class LiveIntelligence {
    * requirements `--index-url`, a lockfile all from one private host). A group whose folder is away at a later reading
    * is kept (awayGroups), so a new name of its ecosystem stays withheld until the folder is back (review 17, F2).
    */
-  private knownGroups = new Map<string, { ecosystem: string; wide: string | null; unread?: true }>();
-  private awayGroups = new Map<string, { ecosystem: string; wide: string | null; unread?: true }>();
+  private knownGroups = new Map<string, KnownGroup>();
+  private awayGroups = new Map<string, KnownGroup>();
   /** knownDirsWide's answers for one reading of the rules. */
   private dirsWide: { rules: PrivatePackageRules; byEcosystem: Map<string, string | null> } | null = null;
   /**
@@ -493,33 +515,40 @@ export class LiveIntelligence {
   /** Adds what a walk reported to the watch set, with the signatures seen before it listed them. */
   private watchWalk(started: string, listed: ReturnType<ProjectWalk>, before: ReadonlyMap<string, string>): void {
     const root = path.resolve(projectRootOf(started, listed.discovery));
-    const reported = [started, root, ...listed.groups.map((g) => g.dir), ...listOf(listed.discovery?.registryConfigDirs), ...listOf(listed.discovery?.projectDirs)].map((d) => path.resolve(d));
-    const dirs = new Set<string>();
-    for (const d of reported) {
-      dirs.add(d);
-      // Each parent up to the root: a folder created beside a project folder (a new member, a new sub-project) changes it.
+    // Each parent up to the root, nearest last: a folder created beside one (a new member, a new sub-project) changes it.
+    const parents = (d: string): string[] => {
+      const out: string[] = [];
       for (let up = path.dirname(d); insideDir(root, up) && up !== d; up = path.dirname(up)) {
-        dirs.add(up);
+        out.unshift(up);
         if (up === root) break;
       }
-    }
-    let full = false;
-    for (const d of dirs) {
-      if (!this.watched.has(d) && this.watched.size >= WATCH_BOUND.folders) {
-        full = true;
-        break;
-      }
+      return out;
+    };
+    const sign = (d: string) => before.get(d) ?? listed.discovery?.dirSignatures?.[d] ?? PROJECT_FOLDER.signature(d);
+    // Always watched: the start folder, the root, every folder holding a settings file and each of its parents.
+    const settings = listOf(listed.discovery?.registryConfigDirs).map((d) => path.resolve(d));
+    for (const d of [path.resolve(started), root, ...settings.flatMap((s) => [...parents(s), s])]) this.watched.set(d, sign(d));
+    // Then, up to WATCH_BOUND in all, in this order: the parents of project folders (where a new member or sub-project
+    // appears), the groups' folders, the other project folders, each in the walk's order. A folder past it is not watched
+    // (review 19, F1: a monorepo of 1,400 members with examples was closed whole, though nothing in it was private).
+    const projects = listOf(listed.discovery?.projectDirs).map((d) => path.resolve(d));
+    for (const d of [...projects.flatMap(parents), ...listed.groups.map((g) => path.resolve(g.dir)), ...projects]) {
+      if (this.watched.has(d)) continue;
+      if (this.watched.size >= WATCH_BOUND.folders) break;
       // A folder this walk found first: its signature before the walk listed it (a file created in it since is a change).
-      this.watched.set(d, before.get(d) ?? listed.discovery?.dirSignatures?.[d] ?? PROJECT_FOLDER.signature(d));
+      this.watched.set(d, sign(d));
     }
     for (const [d, sig] of before) if (this.watched.has(d)) this.watched.set(d, sig);
-    // Past the bound: what is not watched is not seen, so the rules fail closed, now and at every later reading, until a
-    // restart; never public.
-    if (full) this.privateRules = this.privateRules.reread(process.env, { closeFor: `the project's folders, more than this server watches (${WATCH_BOUND.folders.toLocaleString("en-US")}; restart the server in a folder with fewer)` });
+    // More folders hold a settings file than the rules read: one not read could make any name private, so every name is
+    // withheld, now and at every later reading, until a restart.
+    if (listed.discovery?.registryConfigDirsTruncated) {
+      const bound = SETTINGS_FOLDERS.bound.toLocaleString("en-US");
+      this.privateRules = this.privateRules.reread(process.env, { closeFor: `more than ${bound} folders of this project hold registry or index settings (.npmrc, .yarnrc.yml, bunfig.toml, Pipfile, pnpm-workspace.yaml); this server reads ${bound}, so a package one of the others makes private could not be told apart: no package is treated as public (start the server in a folder with fewer, then restart it)` });
+    }
     this.lastShape = walkShape(listed);
     // A group a walk listed that no reading has read yet (the reading failed): if its folder goes away before one does,
     // what it installs from where is not known, so its ecosystem is withheld until it is back (awayWide), never public.
-    for (const g of listed.groups) if (!this.knownGroups.has(path.resolve(g.dir))) this.knownGroups.set(path.resolve(g.dir), { ecosystem: mapEcosystem(g.language), wide: null, unread: true });
+    for (const g of listed.groups) if (!this.knownGroups.has(groupKey(g))) this.knownGroups.set(groupKey(g), { dir: path.resolve(g.dir), ecosystem: mapEcosystem(g.language), wide: null, unread: true });
   }
 
   /**
@@ -758,12 +787,13 @@ export class LiveIntelligence {
     // (PrivatePackageRules.reread): every directory an earlier walk gave stays an input, and what the last rules said is
     // held while its source is missing. Built from nothing here, a re-walk forgot both (review 15, F1, F2).
     this.privateRules = this.privateRules.reread(process.env, { dirs: [...new Set([...(projectRoot ? [projectRoot] : []), ...groups.map((g) => g.dir)])], memberDirs: memberConfigDirs });
-    // A group read before whose folder is away now is kept, with the registry-wide reason it gave; one whose folder is
-    // there but is no group now was changed, and is forgotten (review 17, F2).
-    // The groups read before as they are now (a lockfile refresh may have changed one since that reading), then those away.
-    for (const r of this.groupResults) this.knownGroups.set(path.resolve(r.group.dir), { ecosystem: mapEcosystem(r.group.language), wide: this.groupFilesWide(r)?.why ?? null });
-    const present = new Set(groups.map((g) => path.resolve(g.dir)));
-    this.awayGroups = new Map([...this.knownGroups].filter(([dir]) => !present.has(dir) && !fs.existsSync(dir)));
+    // A group read before that is no group now is kept, with the registry-wide reason its own files gave, while its folder
+    // is away or the file that reason came from is missing (a requirements file deleted, or the folder now another
+    // ecosystem's project: review 19, F4); one whose folder and file are there but is no group now was changed, and is
+    // forgotten (review 17, F2). The groups read before as they are now (a lockfile refresh may have changed one since).
+    for (const r of this.groupResults) this.knownGroups.set(groupKey(r.group), { dir: path.resolve(r.group.dir), ecosystem: mapEcosystem(r.group.language), ...groupWideFrom(this.groupFilesWide(r)) });
+    const present = new Set(groups.map(groupKey));
+    this.awayGroups = new Map([...this.knownGroups].filter(([key, g]) => !present.has(key) && (!fs.existsSync(g.dir) || (g.from !== undefined && !fs.existsSync(g.from)))));
     const results: GroupResolution[] = [];
     const onStep = (step: InitStep) => {
       this.initStep = step;
@@ -778,7 +808,7 @@ export class LiveIntelligence {
     // Before the set is built: which packages are the project's own is judged against its root.
     this.projectRoot = projectRoot;
     yield* this.rebuildDependencySetSteps();
-    this.knownGroups = new Map([...[...this.knownGroups].filter(([dir]) => this.awayGroups.has(dir)), ...results.map((r): [string, { ecosystem: string; wide: string | null; unread?: true }] => [path.resolve(r.group.dir), { ecosystem: mapEcosystem(r.group.language), wide: this.groupFilesWide(r)?.why ?? null }])]);
+    this.knownGroups = new Map([...[...this.knownGroups].filter(([key]) => this.awayGroups.has(key)), ...results.map((r): [string, KnownGroup] => [groupKey(r.group), { dir: path.resolve(r.group.dir), ecosystem: mapEcosystem(r.group.language), ...groupWideFrom(this.groupFilesWide(r)) }])]);
     this.initialized = true;
     // Read: out of FAILED (only an init that finishes gets here).
     this.failure = null;
@@ -1103,11 +1133,11 @@ export class LiveIntelligence {
    * from a settings file the rules read: those are held by the rules while missing (awayGroups keeps only this; kept with
    * the user's pip index, it stayed withheld after that index was removed while the group was away: round 9, the oracle).
    */
-  private groupFilesWide(r: GroupResolution): { why: string; unreadFile?: string } | null {
+  private groupFilesWide(r: GroupResolution): { why: string; unreadFile?: string; from?: string } | null {
     const ecosystem = mapEcosystem(r.group.language);
     const mirrors = this.privateRules.publicMirrors;
     const option = (r.registryWide ?? []).find((w) => !declaredMirror(w.registry.replace(/^[a-z]+\+/i, ""), mirrors));
-    if (option) return { why: requirementsWideReason(option.file, option.setting, option.registry, option.indexUnknown) };
+    if (option) return { why: requirementsWideReason(option.file, option.setting, option.registry, option.indexUnknown), from: option.file };
     // A manifest that could not be read matters when no lockfile records where each package comes from.
     const unreadManifest = r.source?.kind === "lockfile" ? [] : (this.manifestPrivate.get(r) ?? []).filter((p) => p.unread !== undefined);
     // A go.work that could not be read: which modules the workspace builds is not known.
@@ -1125,7 +1155,7 @@ export class LiveIntelligence {
     // whose text names a source that is not public makes the names private, not merely unread.
     const unread = fromLockfile.find((p) => p.unread !== undefined);
     const seen = fromLockfile.some((p) => p.privateSeen);
-    return why === null ? null : unread && !seen ? { why, unreadFile: unread.file } : { why };
+    return why === null ? null : unread && !seen ? { why, unreadFile: unread.file, from: fromLockfile[0].file } : { why, from: fromLockfile[0].file };
   }
 
   /**
@@ -1493,10 +1523,11 @@ export class LiveIntelligence {
 
   /** The registry-wide reason a group whose folder is away gave for `ecosystem`, kept until it is back (awayGroups). */
   private awayWide(ecosystem: string): string | null {
-    for (const [dir, g] of this.awayGroups) {
+    for (const g of this.awayGroups.values()) {
       if (g.ecosystem !== ecosystem) continue;
-      if (g.unread) return `the project in ${dir} was found but not read before its folder went away: what it installs from where is not known, so no ${ecosystem} package is treated as public until it is back or the server is restarted`;
-      if (g.wide) return `${g.wide} (read from ${dir}, which is no longer there: kept until it is back or the server is restarted)`;
+      if (g.unread) return `the project in ${g.dir} was found but not read before its folder went away: what it installs from where is not known, so no ${ecosystem} package is treated as public until it is back or the server is restarted`;
+      const gone = fs.existsSync(g.dir) && g.from !== undefined ? g.from : g.dir;
+      if (g.wide) return `${g.wide} (read from ${gone}, which is no longer there: kept until it is back or the server is restarted)`;
     }
     return null;
   }

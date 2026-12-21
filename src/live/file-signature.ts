@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
  * A cheap identity for a file at one moment, so the live layer can notice a
- * change with stat calls alone: "absent", or mtime + size + inode.
+ * change with stat calls alone: "absent", or mtime + size + inode, and for a
+ * folder (and, when asked, a file) the change time too.
  *
  * The inode matters for node_modules. npm packs every tarball file with one
  * fixed mtime, and pnpm swaps a package version by re-pointing a link at a
@@ -16,10 +17,18 @@ export type FileSignature = string;
 
 export const ABSENT: FileSignature = "absent";
 
-export function fileSignature(filePath: string): FileSignature {
+/**
+ * `withChange`: the change time as well, for a file whose rewrite must be seen even when its size stays and its
+ * modification time is set back (a private-package rule file). A folder always has it: an entry added and the
+ * folder's time then set back (an archive extracted with stored times, `touch -r`) left mtime, size and inode as they
+ * were, and the new entry was never seen (review 19, F2). The same stat call; reading or listing a folder or a file
+ * leaves its change time (Windows NTFS and Linux, Node 22 to 26: measured). Files in general keep the three: pnpm's
+ * store files gain a change time with every hard link another project makes.
+ */
+export function fileSignature(filePath: string, withChange = false): FileSignature {
   try {
     const s = fs.statSync(filePath);
-    return `${s.mtimeMs}:${s.size}:${s.ino}`;
+    return withChange || s.isDirectory() ? `${s.mtimeMs}:${s.size}:${s.ino}:${s.ctimeMs}` : `${s.mtimeMs}:${s.size}:${s.ino}`;
   } catch {
     return ABSENT;
   }
@@ -42,8 +51,8 @@ export function signatureMtime(signature: FileSignature | undefined): number | n
  */
 const absentDirs = new WeakMap<Map<string, FileSignature>, Map<string, FileSignature>>();
 
-/** Signatures for a set of paths, taken now. */
-export function signatureMap(paths: Iterable<string>): Map<string, FileSignature> {
+/** Signatures for a set of paths, taken now; `withChange`: the files' change time too (fileSignature). */
+export function signatureMap(paths: Iterable<string>, withChange = false): Map<string, FileSignature> {
   const list = [...paths];
   const dirs = new Map<string, FileSignature>();
   for (const p of list) {
@@ -51,7 +60,7 @@ export function signatureMap(paths: Iterable<string>): Map<string, FileSignature
     if (!dirs.has(dir)) dirs.set(dir, fileSignature(dir));
   }
   const out = new Map<string, FileSignature>();
-  for (const p of list) out.set(p, fileSignature(p));
+  for (const p of list) out.set(p, fileSignature(p, withChange));
   absentDirs.set(out, dirs);
   return out;
 }
@@ -72,7 +81,8 @@ export function anySignatureChanged(snapshot: Map<string, FileSignature>): boole
   };
   for (const [p, recorded] of snapshot) {
     if (recorded === ABSENT && unchangedDir(path.dirname(p))) continue;
-    if (fileSignature(p) !== recorded) return true;
+    // Taken again as it was recorded: with the change time when the recording has it (four parts).
+    if (fileSignature(p, recorded.split(":").length === 4) !== recorded) return true;
   }
   return false;
 }

@@ -211,6 +211,47 @@ describe("Before the fix (R17-S, F2): sub-projects away while a FAILED layer's r
     expect(guardRefusalReason("PyPI", "zq-svcnew")).not.toBeNull();
   });
 
+  it("Before the fix (review 19, F4): svc's requirements.txt deleted while the folder stays: its index option was forgotten and a new PyPI name was sent; now held until the file is back, then read again", async () => {
+    const live = new LiveIntelligence(null);
+    setLiveIntelligence(live);
+    expect(live.readProject(project, walkOf(project))).toBe(true);
+    await call(live);
+    const req = path.join(project, "svc", "requirements.txt");
+    const text = fs.readFileSync(req, "utf8");
+    fs.rmSync(req);
+    touch(path.join(project, "svc"));
+    await call(live);
+    expect(guardRefusalReason("PyPI", "zq-svcnew")).not.toBeNull();
+    expect(live.registryPrivate("PyPI")).toContain(`read from ${req}, which is no longer there: kept until it is back or the server is restarted`);
+    // Back: read again from the file.
+    fs.writeFileSync(req, text);
+    touch(req);
+    touch(path.join(project, "svc"));
+    await call(live);
+    expect(live.registryPrivate("PyPI")).not.toContain("which is no longer there");
+    expect(guardRefusalReason("PyPI", "zq-svcnew")).not.toBeNull();
+    // Back without the option: public.
+    fs.writeFileSync(req, "requests==2.32.3\n");
+    touch(req);
+    await call(live);
+    expect(guardRefusalReason("PyPI", "zq-svcnew")).toBeNull();
+  });
+
+  it("svc now another ecosystem's project (its requirements gone, an npm lockfile there): the old PyPI index option is held, the new npm project read", async () => {
+    const live = new LiveIntelligence(null);
+    setLiveIntelligence(live);
+    expect(live.readProject(project, walkOf(project))).toBe(true);
+    await call(live);
+    fs.rmSync(path.join(project, "svc", "requirements.txt"));
+    write(project, { "svc/package.json": JSON.stringify({ name: "svc", version: "1.0.0", dependencies: { "is-number": "7.0.0" } }), "svc/package-lock.json": JSON.stringify(lock([["is-number", "7.0.0", "registry.npmjs.org"]], "svc")) });
+    touch(path.join(project, "svc"));
+    await call(live);
+    expect(guardRefusalReason("PyPI", "zq-svcnew")).not.toBeNull();
+    expect(live.registryPrivate("PyPI")).toContain("which is no longer there: kept until it is back or the server is restarted");
+    expect(live.getAuditDeps().map((d) => d.name)).toContain("is-number");
+    expect(guardRefusalReason("npm", "is-number")).toBeNull();
+  });
+
   it("a group away is kept across every reading while it is away, not only the first (a new project read meanwhile)", async () => {
     const live = new LiveIntelligence(null);
     setLiveIntelligence(live);

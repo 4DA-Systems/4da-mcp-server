@@ -1700,7 +1700,7 @@ export class PrivatePackageRules {
   private held: readonly HeldRules[] = [];
   /** A failed reading's: the last rules that were read, which the next reading starts from (reread). */
   private lastRead: PrivatePackageRules | null = null;
-  /** Set once the layer is past a bound (its watched folders): every later reading fails closed with these words. */
+  /** Set once more folders of the project hold settings than the rules read: every later reading closes with these words. */
   private closedFor: string | null = null;
   /** The folders among the inputs (watched for new environments): a folder gone is no settings file gone. */
   private folderInputs: ReadonlySet<string> = new Set();
@@ -1858,7 +1858,7 @@ export class PrivatePackageRules {
     const cargoFiles = guard(CARGO, "Cargo's configuration files", [] as string[], () => cargoConfigFiles(dirs, env, ancestorsOf)).map((file) => ({ file, scope: cargoGlobal.has(file) ? null : path.dirname(path.dirname(file)) }));
     // Signatures first: a write that lands while a file is read still reads as a change. The scanned
     // folders themselves too: a virtual environment created in one later is read then.
-    this.inputs = signatureMap([...[...npmrcs, ...yarnrcs, ...yarn1rcs, ...bunfigs, ...pnpmWorkspaces, ...uvFiles, ...pyprojects, ...pipfiles, ...cargoFiles].map((f) => f.file), ...(goFile ? [goFile] : []), ...pipFiles, ...dirs.map((d) => path.resolve(d))]);
+    this.inputs = signatureMap([...[...npmrcs, ...yarnrcs, ...yarn1rcs, ...bunfigs, ...pnpmWorkspaces, ...uvFiles, ...pyprojects, ...pipfiles, ...cargoFiles].map((f) => f.file), ...(goFile ? [goFile] : []), ...pipFiles, ...dirs.map((d) => path.resolve(d))], true);
     this.folderInputs = new Set(dirs.map((d) => path.resolve(d)));
     // A file's text, null when nothing is there. One that is there and could not be read, or is past a
     // size or line bound (config-limits.ts), is recorded: its ecosystem fails closed under `scope`.
@@ -2073,7 +2073,7 @@ export class PrivatePackageRules {
           // npm takes a relative path from the folder it runs in: each project folder, and the file's own.
           const candidates = path.isAbsolute(target) ? [path.resolve(target)] : [...new Set([path.dirname(file), ...dirs].map((d) => path.resolve(d, target)))];
           for (const c of candidates) {
-            this.inputs.set(c, fileSignature(c));
+            this.inputs.set(c, fileSignature(c, true));
             npmrcQueue.push({ file: c, scope: ruleDir(file, scope), depth: depth + 1 });
           }
         }
@@ -2279,12 +2279,9 @@ export class PrivatePackageRules {
     if (missing.length > 0 && (base.saysMoreThan(fresh) || missing.some((m) => base.cites(m)))) held.push({ rules: base, missing });
     else if (unread && base.saysMoreThan(fresh)) held.push({ rules: base, missing: [], unread: true });
     fresh.held = held;
-    // Past the watch bound: the rules are read (another project's request is judged by them, rule 3), and every name of
-    // every ecosystem is withheld for this project's own: a change where the layer does not look is not seen.
-    if (closedFor !== null) {
-      fresh.closedFor = closedFor;
-      fresh.failures.push({ ecosystems: RULE_ECOSYSTEMS, where: closedFor, what: readerFailureWords(new RangeError("bound")) });
-    }
+    // Past the bound of settings folders (more hold a setting than the rules read): every name of every ecosystem is
+    // withheld, for every project's request but its own public packages, until a restart (LiveIntelligence closedReason).
+    if (closedFor !== null) fresh.closedFor = closedFor;
     return fresh;
   }
 
@@ -2537,11 +2534,13 @@ export class PrivatePackageRules {
 
   /** Why every name is withheld past the bound of folders the layer watches (reread's closeFor), or null. */
   closedReason(): string | null {
-    return this.closedFor === null ? null : `this project's private-package rules are not watched in full: ${this.closedFor}; no package is treated as public`;
+    return this.closedFor;
   }
 
   /** Why a reader that threw makes every name of `ecosystem` private, or null. */
   private failureFor(ecosystem: string): string | null {
+    // Closed past the rules' bound of settings folders: its own words, for every ecosystem.
+    if (this.closedFor !== null) return this.closedFor;
     const f = this.failures.find((x) => x.ecosystems.includes(ecosystem));
     return f ? readerFailureReason(f.where, f.what, ecosystem) : null;
   }

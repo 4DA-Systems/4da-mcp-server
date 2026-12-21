@@ -240,10 +240,13 @@ const MAX_LISTED_SKIPS = 50;
  */
 const REGISTRY_CONFIG_FILES = new Set([".npmrc", ".yarnrc.yml", "bunfig.toml", "Pipfile", "pnpm-workspace.yaml"]);
 /**
- * At most this many such directories are read for private scopes: the live layer's watch bound (MAX_RULE_DIRS), so a
- * walk past it closes the layer's rules (the root is watched besides). It was 500, past which the rest went unread.
+ * At most this many such directories are read for private scopes: the private-package rules' bound (MAX_RULE_DIRS).
+ * Past it `registryConfigDirsTruncated` is set and the live layer withholds every name (one could be private by a
+ * folder not read). It was 500, past which the rest went unread, silently.
  */
 export const MAX_REGISTRY_CONFIG_DIRS = 4096;
+/** The bound in force (MAX_REGISTRY_CONFIG_DIRS; a test lowers it to reach past it with a few folders). */
+export const SETTINGS_FOLDERS = { bound: MAX_REGISTRY_CONFIG_DIRS };
 /**
  * A file that makes its folder a project directory (`discovery.projectDirs`): a manifest of any ecosystem this server
  * reads, or a lockfile (lockfilesIn). A settings file added later to such a folder is read once the folder changes.
@@ -326,6 +329,8 @@ export interface TreeDiscovery {
    * or not (live/private-packages.ts; blind audit round 4).
    */
   registryConfigDirs?: string[];
+  /** Set when more folders hold such a settings file than are listed (SETTINGS_FOLDERS.bound): the rest go unread. */
+  registryConfigDirsTruncated?: boolean;
   /**
    * Every directory below the root holding a manifest or a lockfile (a group's directory, a workspace member's, an
    * unlocked manifest's), with a settings file or not, absolute: the places the live layer watches for a settings file
@@ -895,8 +900,11 @@ function walkProjectTree(
   let unlockedCount = 0;
   const gitignoredScanned: string[] = [];
   const registryConfigDirs: string[] = [];
+  let registryConfigDirsTruncated = false;
   const noteRegistryConfig = (dir: string, names: string[]) => {
-    if (registryConfigDirs.length < MAX_REGISTRY_CONFIG_DIRS && names.some((n) => REGISTRY_CONFIG_FILES.has(n))) registryConfigDirs.push(dir);
+    if (!names.some((n) => REGISTRY_CONFIG_FILES.has(n))) return;
+    if (registryConfigDirs.length < SETTINGS_FOLDERS.bound) registryConfigDirs.push(dir);
+    else registryConfigDirsTruncated = true;
   };
   const projectDirs: string[] = [];
   const noteProjectDir = (dir: string, names: string[], locks: string[]) => {
@@ -1144,6 +1152,7 @@ function walkProjectTree(
       ...(unlockedCount > 0 ? { unlockedManifests: unlocked, unlockedManifestsCount: unlockedCount } : {}),
       ...(gitignoredScanned.length > 0 ? { gitignoredScanned } : {}),
       ...(registryConfigDirs.length > 0 ? { registryConfigDirs } : {}),
+      ...(registryConfigDirsTruncated ? { registryConfigDirsTruncated } : {}),
       ...(projectDirs.length > 0 ? { projectDirs } : {}),
       ...(options.signFolders ? { dirSignatures: watchedSignatures() } : {}),
     },
