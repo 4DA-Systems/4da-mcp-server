@@ -586,5 +586,6 @@ describe("the privacy oracle: random sequences of file-system states, the guard 
       expect(stats.heldOfHeld).toBeGreaterThan(0);
       expect(stats.i4Checks).toBeGreaterThan(0);
     }
-  }, 600_000);
+    // A long run (ORACLE_SEQUENCES) gets a second a sequence; the committed run, ten minutes.
+  }, Math.max(600_000, SEQUENCES * 1000));
 });
