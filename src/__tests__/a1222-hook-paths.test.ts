@@ -153,6 +153,7 @@ describe("pathNotOpened: the grammar, as Windows would open the path", () => {
 
 interface Run {
   status: number | null;
+  stderr: string;
   decision: "deny" | "allow" | "advise";
   text: string;
   /** Each fs call the process made on a path: [call, path]. */
@@ -203,9 +204,9 @@ function run(payload: unknown, env: Record<string, string> = {}): Run {
         .filter(Boolean)
         .map((l) => l.split("\t") as [string, string])
     : [];
-  if (!r.stdout) return { status: r.status, decision: "allow", text: "", calls };
+  if (!r.stdout) return { status: r.status, stderr: r.stderr ?? "", decision: "allow", text: "", calls };
   const out = (JSON.parse(r.stdout) as { hookSpecificOutput: { permissionDecision?: string; permissionDecisionReason?: string; additionalContext?: string } }).hookSpecificOutput;
-  return { status: r.status, decision: out.permissionDecision === "deny" ? "deny" : "advise", text: out.permissionDecisionReason ?? out.additionalContext ?? "", calls };
+  return { status: r.status, stderr: r.stderr ?? "", decision: out.permissionDecision === "deny" ? "deny" : "advise", text: out.permissionDecisionReason ?? out.additionalContext ?? "", calls };
 }
 
 /** The calls a run made on a path Windows would open as a network path or a device. */
@@ -478,5 +479,39 @@ describe.runIf(WIN)("S7 (Windows): a link is judged by its target's text before 
     expect(run(bash("pip install -r l.txt")).decision).toBe("allow");
     file("real/r.txt", "requests==2.31.0\n");
     expect(run(bash("pip install -r l.txt")).decision).toBe("deny");
+  });
+});
+
+describe("the hook never outlives its answer", () => {
+  const RAW_HOLD = "the hook could not finish reading this command";
+  it("a worker that does not finish: the wall clock's answer is written, the worker is stopped and the process ends, with status 0", () => {
+    const r = run(bash("npm i lodash@4.17.21", project, { description: "x".repeat(9000) }), { FOURDA_HOOK_FAULT: "worker-spin" });
+    expect(r.status).toBe(0);
+    expect(r.decision).toBe("deny");
+    expect(r.text).toContain(RAW_HOLD);
+  });
+  // A handle left open (a timer here) kept a process alive after its answer, until the 8 s self-limit ended it: it
+  // ends with its answer, inline and in a worker, and the self-limit never runs (it says so on stderr when it does).
+  it.each([
+    ["inline", {}],
+    ["in a worker", { description: "x".repeat(9000) }],
+  ])("%s: the process ends once its answer is written, whatever is still pending", (_label, extra) => {
+    const held = run(bash("npm i lodash@4.17.20", project, extra), { FOURDA_HOOK_FAULT: "keep-alive" });
+    expect(held.status).toBe(0);
+    expect(held.decision).toBe("deny");
+    expect(held.text).toContain("lodash");
+    expect(held.stderr).not.toContain("@@self-limit@@");
+    const none = run(bash("ls -la", project, extra), { FOURDA_HOOK_FAULT: "keep-alive" });
+    expect(none.status).toBe(0);
+    expect(none.decision).toBe("allow");
+    expect(none.stderr).not.toContain("@@self-limit@@");
+  });
+  it("an inline call ends once it has answered, and one with nothing to say ends with no answer", () => {
+    const a = run(bash("npm i lodash@4.17.20"));
+    expect(a.status).toBe(0);
+    expect(a.decision).toBe("deny");
+    const b = run(bash("ls -la"));
+    expect(b.status).toBe(0);
+    expect(b.decision).toBe("allow");
   });
 });

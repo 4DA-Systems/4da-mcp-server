@@ -12094,18 +12094,39 @@ function installAdvice(input, env) {
 /** The payload as it arrives on stdin (rawHold decides on it when anything goes wrong). */
 let stdinText = "";
 let answered = false;
-/** Writes the hook's one answer, once. */
-function answer(out) {
-  if (answered) return;
+/** Writes the hook's one answer, once; `then` runs once it is written (at once when there is none, or it was written already). */
+function answer(out, then = null) {
+  if (answered || !out) {
+    answered = true;
+    then?.();
+    return;
+  }
   answered = true;
-  if (out) process.stdout.write(out);
+  process.stdout.write(out, () => then?.());
 }
+/**
+ * Round 43 (S8): the process ends once its answer is written, on every path, whatever else is still
+ * pending. Claude Code waits for the process, not for the answer: at its 10 s timeout it kills the
+ * hook and, the hook being a non-blocking failure, runs the call unguarded. The reviewer's worker
+ * probe saw the denial out at 5 s and the process alive at 15 s: its worker was blocked in a read of
+ * a pipe, and neither worker.terminate() nor process.exit() ends a process whose worker is blocked
+ * in a system call (both wait for the thread; measured: alive at 8 s either way). So the guarantee
+ * is that no read can block (readRegularFile: no network path, device or FIFO is opened, the open
+ * does not block, the read is bounded), the worker's own deadline (judgeInWorker, WALL_LIMIT_MS)
+ * answers on time and terminate() stops a worker that is still running JavaScript, and this exit
+ * ends the process after the answer whatever handle is left.
+ */
+const endProcess = () => process.exit(0);
 
 async function main() {
   mainStartedAt = performance.now();
+  // Test only: a handle that would keep the process alive after its answer (endProcess ends it).
+  if (FAULT === "keep-alive") setInterval(() => {}, 60_000);
   // stdin never closed: after SELF_LIMIT_MS the hook answers from what has arrived (rawHold: held
   // when that text already shows a tool it judges and a manager word, manifest or ledger name).
   setTimeout(() => {
+    // Test only: says that this limit, not the answer, ended a process a handle kept alive.
+    if (FAULT === "keep-alive") process.stderr.write("@@self-limit@@\n");
     // The text that has arrived: judged as any other when it parses (its stream was left open after
     // it), else rawHold's (a payload cut short is held where a ledger exists).
     let out;
@@ -12119,16 +12140,15 @@ async function main() {
     } catch {
       out = rawHold(stdinText);
     }
-    answer(out);
-    process.exit(0);
+    answer(out, endProcess);
   }, SELF_LIMIT_MS).unref();
   process.stdin.setEncoding("utf8");
   for await (const chunk of process.stdin) {
     stdinText += chunk;
     // Past what the hook will even parse: judged from the first part's text alone.
     if (stdinText.length > MAX_PARSE_CHARS) {
-      answer(oversized(stdinText.slice(0, 64 * 1024)));
-      process.exit(0);
+      answer(oversized(stdinText.slice(0, 64 * 1024)), endProcess);
+      return;
     }
   }
   fault("stdin");
@@ -12138,7 +12158,7 @@ async function main() {
   // check, D1). The worker is given the raw text and parses it itself (a value nested thousands deep
   // could not be cloned to it: tenth independent check, S45).
   if (raw.length > WORKER_ABOVE_CHARS) {
-    answer(await judgeInWorker(raw, raw.length > MAX_INPUT_CHARS));
+    answer(await judgeInWorker(raw, raw.length > MAX_INPUT_CHARS), endProcess);
     return;
   }
   let input;
@@ -12147,10 +12167,10 @@ async function main() {
     input = JSON.parse(raw);
   } catch {
     // Not JSON (or the parse failed): rawHold decides on the text.
-    answer(rawHold(raw));
+    answer(rawHold(raw), endProcess);
     return;
   }
-  answer(respond(input));
+  answer(respond(input), endProcess);
 }
 
 /** Payloads over this are judged in a worker under WALL_LIMIT_MS; smaller ones inline (a worker costs about 40 ms to start). */
@@ -12319,6 +12339,8 @@ if (!isMainThread && workerData && typeof workerData === "object" && typeof work
   let out = "";
   try {
     fault("worker");
+    // Test only: a worker that never finishes, so the wall clock answers and the process must still end.
+    while (FAULT === "worker-spin") ticks++;
     let input = null;
     try {
       fault("parse");
@@ -12337,10 +12359,7 @@ if (!isMainThread && workerData && typeof workerData === "object" && typeof work
 
 if (isMainThread && basename(process.argv[1] ?? "") === "manifest-edit.mjs") {
   // Everything that can go wrong ends in rawHold: a throw, a rejected promise, an uncaught error.
-  const fallBack = () => {
-    answer(rawHold(stdinText));
-    process.exit(0);
-  };
+  const fallBack = () => answer(rawHold(stdinText), endProcess);
   process.on("uncaughtException", fallBack);
   process.on("unhandledRejection", fallBack);
   main().catch(fallBack);
