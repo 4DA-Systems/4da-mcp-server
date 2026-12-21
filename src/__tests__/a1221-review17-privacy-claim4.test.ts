@@ -437,6 +437,31 @@ describe("round 9: the watch set, what it does not cover, and what a walk keeps"
     other.dispose();
   });
 
+  it("a name a sub-project's lockfile installs from a private host is remembered, though another group holds it only under a registry that serves any name: withheld for another project while that sub-project is away", async () => {
+    write(project, {
+      ".npmrc": "registry=https://npm.zqcorp.dev/\n",
+      "package.json": JSON.stringify({ name: "proj", version: "1.0.0", dependencies: { "zq-shared": "1.0.0" } }),
+      "package-lock.json": JSON.stringify(lock([["zq-shared", "1.0.0", "registry.npmjs.org"]])),
+      "web/package.json": JSON.stringify({ name: "web", version: "1.0.0", dependencies: { "zq-shared": "1.0.0" } }),
+      "web/package-lock.json": JSON.stringify(lock([["zq-shared", "1.0.0", "npm.zqcorp.dev"]], {}, "web")),
+    });
+    const live = server();
+    await call(live);
+    const otherDir = path.join(scratch, "other");
+    write(otherDir, { "requirements.txt": "requests==2.32.3\n" });
+    const other = new LiveIntelligence(null);
+    try {
+      expect(other.readProject(otherDir, walkOf(otherDir))).toBe(true);
+      expect(withPrivateContext(other, () => guardRefusalReason("npm", "zq-shared"))).not.toBeNull();
+      fs.renameSync(path.join(project, "web"), path.join(scratch, "web-away"));
+      touch(project);
+      await call(live);
+      expect(withPrivateContext(other, () => guardRefusalReason("npm", "zq-shared")), "web away: remembered").toContain("found private by a scan in this session");
+    } finally {
+      other.dispose();
+    }
+  });
+
   it("a name another project's guard refused only through the server's rule is not remembered for the process: public once the server's rule is gone", async () => {
     npmWorkspace();
     write(project, { ".npmrc": NPMRC("zqr") });
