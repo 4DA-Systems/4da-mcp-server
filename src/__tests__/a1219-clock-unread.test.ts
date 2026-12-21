@@ -163,10 +163,10 @@ describe("a clock no registry answer could check is a state of its own (host-clo
 
   it("it is said as what it is: not checked, why, and what to do (never \"set the clock\", and no amount)", () => {
     expect(clockSkewWords(UNVERIFIED, "2026-12-19T00:00:00.000Z")).toBe(
-      "this host's clock (2026-12-19T00:00:00.000Z) could not be checked against the registries' time: this server holds no answer of theirs to read it from (what it used came from its local cache), and registry.npmjs.org and api.osv.dev did not answer when asked for it",
+      "this host's clock (2026-12-19T00:00:00.000Z) could not be checked against the registries' time: this server holds no answer of theirs to read it from (what it used came from its local cache, or carried no Date header it reads), and registry.npmjs.org and api.osv.dev gave no time when asked for it",
     );
-    expect(clockRemedyWords(UNVERIFIED)).toBe("Ask again when the registries can be reached");
-    expect(clockRemedyClause(UNVERIFIED)).toBe("ask again when the registries can be reached");
+    expect(clockRemedyWords(UNVERIFIED)).toBe("Ask again when the registries answer with their time");
+    expect(clockRemedyClause(UNVERIFIED)).toBe("ask again when the registries answer with their time");
     expect(clockOffByDays(UNVERIFIED)).toEqual({});
     // A clock that is off keeps its words.
     const ahead: HostClockSkew = { direction: "ahead", ms: 10 * DAY, host: "pypi.org" };
@@ -442,7 +442,7 @@ describe("dependency_check answered from the cache: the age is judged only on a 
       expect(r.age.effect).toBe("unknown");
       expect(r.age.value).toEqual({ published_at: expect.any(String), host_clock: "unverified" });
       expect(r.age.evidence).toMatch(
-        /^This host's clock \(\S+\) could not be checked against the registries' time: this server holds no answer of theirs to read it from \(what it used came from its local cache\), and registry\.npmjs\.org and api\.osv\.dev did not answer when asked for it, so the age of 3\.\d\.0 \(published \S+\) was not judged: on a clock that is ahead, a release that looks past the 3-day hold may still be inside it\. Ask again when the registries can be reached\.$/,
+        /^This host's clock \(\S+\) could not be checked against the registries' time: this server holds no answer of theirs to read it from \(what it used came from its local cache, or carried no Date header it reads\), and registry\.npmjs\.org and api\.osv\.dev gave no time when asked for it, so the age of 3\.\d\.0 \(published \S+\) was not judged: on a clock that is ahead, a release that looks past the 3-day hold may still be inside it\. Ask again when the registries answer with their time\.$/,
       );
       expect(r.reason).toContain("could not be checked against the registries' time");
       expect(JSON.stringify(r)).not.toMatch(/Set the host's clock|set the host's clock|host_clock_off_by_days/);
@@ -466,7 +466,7 @@ describe("dependency_check answered from the cache: the age is judged only on a 
     expect(second.range_check).toMatchObject({ host_clock: "unverified" });
     expect(second.range_check!.too_new).toBeUndefined();
     expect((second.range_check!.age_unread as string[]).length).toBeGreaterThan(0);
-    expect(second.range_check!.too_new_note).toMatch(/could not be checked against the registries' time.*was not checked \(a release that looks past the hold on this clock may still be inside it\): ask again when the registries can be reached before writing/);
+    expect(second.range_check!.too_new_note).toMatch(/could not be checked against the registries' time.*was not checked \(a release that looks past the hold on this clock may still be inside it\): ask again when the registries answer with their time before writing/);
     expect(JSON.stringify(second.range_check)).not.toMatch(/set the host's clock/i);
   });
 
@@ -504,7 +504,7 @@ describe("what else reads an age off the host's clock says a clock that was not 
       const s = releaseAgeSignal({ ecosystem: "npm", package: "fixture-recent", to: "3.1.0" }, { version: "3.1.0", publishedAt: iso(days) } as unknown as ReleaseRecord, noAdvisories, NOW, undefined, UNVERIFIED, null);
       expect(s.effect, String(days)).toBe("unknown");
       expect(s.value).toEqual({ published_at: iso(days), host_clock: "unverified" });
-      expect(s.evidence).toMatch(/Ask again when the registries can be reached\.$/);
+      expect(s.evidence).toMatch(/Ask again when the registries answer with their time\.$/);
     }
   });
 
@@ -521,7 +521,7 @@ describe("what else reads an age off the host's clock says a clock that was not 
     });
     expect(npm.value).toMatchObject({ age_days: null, host_clock: "unverified" });
     expect(npm.evidence).toContain("its age was not judged: this host's clock (2026-12-19T00:00:00.000Z) could not be checked against the registries' time");
-    expect(npm.evidence).toMatch(/Ask again when the registries can be reached\.$/);
+    expect(npm.evidence).toMatch(/Ask again when the registries answer with their time\.$/);
     expect(npm.evidence).not.toContain("Set the host's clock");
     const pypi = pypiNameCheckSignal({
       package: "numpi",
@@ -533,7 +533,7 @@ describe("what else reads an age off the host's clock says a clock that was not 
     expect(pypi.effect).toBe("review");
     expect(pypi.value).toMatchObject({ age_days: null, host_clock: "unverified" });
     expect(pypi.evidence).toContain("Its age was not judged: this host's clock (2026-12-19T00:00:00.000Z) could not be checked against the registries' time");
-    expect(pypi.evidence).toContain("Ask again when the registries can be reached.");
+    expect(pypi.evidence).toContain("Ask again when the registries answer with their time.");
     expect(pypi.evidence).not.toContain("Set the host's clock");
   });
 
@@ -552,8 +552,8 @@ describe("what else reads an age off the host's clock says a clock that was not 
       expect(h).toMatchObject({ held: null, clears_at: null, host_clock: "unverified" });
       expect(h).not.toHaveProperty("host_clock_off_by_days");
       expect(h!.text).toContain(
-        "but this host's clock (2026-12-19 00:00 UTC) could not be checked against the registries' time: this server holds no answer of theirs to read it from (what it used came from its local cache), and registry.npmjs.org and api.osv.dev did not answer when asked for it: " +
-          "whether cross-spawn 7.1.2 is younger than the gate is NOT CHECKED (pnpm reads this host's clock too, and what it does under a wrong clock was not measured). Ask again when the registries can be reached; if the command is refused meanwhile",
+        "but this host's clock (2026-12-19 00:00 UTC) could not be checked against the registries' time: this server holds no answer of theirs to read it from (what it used came from its local cache, or carried no Date header it reads), and registry.npmjs.org and api.osv.dev gave no time when asked for it: " +
+          "whether cross-spawn 7.1.2 is younger than the gate is NOT CHECKED (pnpm reads this host's clock too, and what it does under a wrong clock was not measured). Ask again when the registries answer with their time; if the command is refused meanwhile",
       );
       const releases = Object.fromEntries(Object.entries(times(-10.6)).map(([v, publishedAt]) => [v, { publishedAt }]));
       const p = (projectReleaseAgeHold as (...args: unknown[]) => ReleaseAgeHold | null)(dir, "npm", "cross-spawn", "7.1.2", releases, NOW.getTime(), UNVERIFIED);
@@ -590,7 +590,7 @@ describe("what else reads an age off the host's clock says a clock that was not 
       await withReleaseAgeHolds([unverified], dir, read, Date.now() + 10_000);
       expect(unverified.upgradeCommands![0].release_age).toMatchObject({ held: null, host_clock: "unverified" });
       expect(releaseAgeSentence({ steps: new Map([[1, unverified.upgradeCommands![0].release_age!]]) })).toBe(
-        "1 run_order step (1) runs under this project's release-age gate, and this host's clock could not be checked against the registries' time (release_age on the step says why), so no release's age was judged: whether the gate holds it back is NOT CHECKED. Call again when the registries can be reached",
+        "1 run_order step (1) runs under this project's release-age gate, and this host's clock could not be checked against the registries' time (release_age on the step says why), so no release's age was judged: whether the gate holds it back is NOT CHECKED. Call again when the registries answer with their time",
       );
     });
 

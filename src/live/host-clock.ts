@@ -312,19 +312,19 @@ export function clockSpanWords(ms: number): string {
 /** "this host's clock (2026-12-24T00:00:00.000Z) is about 10 days ahead of the time the registries' own answers carried (their Date header; api.osv.dev last)": a skew, as a clause of an answer. `now` is the host's time as the answer writes it. */
 export function clockSkewWords(clock: HostClockSkew, now: string): string {
   if (clock.direction === "unverified") {
-    return `this host's clock (${now}) could not be checked against the registries' time: this server holds no answer of theirs to read it from (what it used came from its local cache), and ${clock.host} did not answer when asked for it`;
+    return `this host's clock (${now}) could not be checked against the registries' time: this server holds no answer of theirs to read it from (what it used came from its local cache, or carried no Date header it reads), and ${clock.host} gave no time when asked for it`;
   }
   return `this host's clock (${now}) is about ${clockSpanWords(clock.ms)} ${clock.direction === "ahead" ? "ahead of" : "behind"} the time the registries' own answers carried (their Date header; ${clock.host} last)`;
 }
 
-/** "Set the host's clock and ask again", or for a clock that could not be checked, "Ask again when the registries can be reached": what to do about `clock`, as an answer says it. */
+/** "Set the host's clock and ask again", or for a clock that could not be checked, "Ask again when the registries answer with their time": what to do about `clock`, as an answer says it. */
 export function clockRemedyWords(clock: HostClockSkew | null | undefined): string {
-  return clock?.direction === "unverified" ? "Ask again when the registries can be reached" : "Set the host's clock and ask again";
+  return clock?.direction === "unverified" ? "Ask again when the registries answer with their time" : "Set the host's clock and ask again";
 }
 
 /** The same, inside a sentence. */
 export function clockRemedyClause(clock: HostClockSkew | null | undefined): string {
-  return clock?.direction === "unverified" ? "ask again when the registries can be reached" : "set the host's clock and ask again";
+  return clock?.direction === "unverified" ? "ask again when the registries answer with their time" : "set the host's clock and ask again";
 }
 
 /**
