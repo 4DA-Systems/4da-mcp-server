@@ -16,6 +16,7 @@ import * as path from "node:path";
 import type { FourDADatabase } from "../db.js";
 import { getServerCacheDb } from "../live/cache.js";
 import { LiveIntelligence } from "../live/index.js";
+import { projectFileStat } from "../live/text-file.js";
 import { refusedLinkOnPath, refusedLinkWords } from "../path-links.js";
 import { pathReach } from "../path-reach.js";
 import { nearestProjectAbove, scanProjectTree, treeResolutionGroups } from "../project-tree.js";
@@ -49,9 +50,10 @@ export function serverProjectDir(): string {
 
 /** True when `dir` holds a manifest or lockfile of a supported ecosystem. */
 export function isProjectDir(dir: string): boolean {
+  // A marker that is a link to a network path or a device is not followed (projectFileStat; audit 2026-12-22).
   return PROJECT_MARKERS.some((m) => {
     try {
-      return fs.statSync(path.join(dir, m)).isFile();
+      return projectFileStat(path.join(dir, m)).isFile();
     } catch {
       return false;
     }

@@ -56,6 +56,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { IgnoreRules } from "./gitignore.js";
 import { fileSignature } from "./live/file-signature.js";
+import { refusedLinkOnPath, type RefusedLink } from "./path-links.js";
 import { tomlSyntaxProblem } from "./live/lockfile-parsers.js";
 import { goWorkFor, isRequirementsFileName } from "./live/lockfile-parsers-pygo.js";
 import { readTextFile } from "./live/text-file.js";
@@ -379,7 +380,8 @@ export function lockfilesIn(dir: string, listing?: string[]): string[] {
   }
   const found = names.filter((n) => LOCK_MARKERS.includes(n) || isRequirementsFileName(n));
   // pip-compile-multi and similar keep the pins in a requirements/ folder (superset: requirements/base.txt).
-  if (names.includes("requirements")) {
+  // A `requirements` link whose target is a network path or a device is not listed (audit 2026-12-22, S6).
+  if (names.includes("requirements") && !refusedLinkOnPath(path.join(dir, "requirements"), { below: dir })) {
     try {
       for (const n of fs.readdirSync(path.join(dir, "requirements"))) if (/\.txt$/i.test(n) && !/^syntax_test_/i.test(n)) found.push(`requirements/${n}`);
     } catch {
@@ -856,11 +858,57 @@ export function nearestProjectAbove(dir: string): string | null {
   return null;
 }
 
+/**
+ * Thrown by the walk when a folder it reads holds a link (a junction or symbolic link) whose target, as its text says,
+ * is a network path on another machine or a Windows device path (path-reach.ts), or a link that cannot be judged.
+ * The live layer is then FAILED (init-failure.ts words the reason): nothing of the project is read, every name is
+ * withheld and every tool answers NOT CHECKED.
+ *
+ * Audit 2026-12-22, S6: a repository holding `vendor-shared -> \\host\share\x` made the start-up walk resolve the link
+ * (realpathSync.native) and list its target, so Windows connected to that host over SMB and signed in with the user's
+ * credentials (vulnerability_scan then timed out after 24.3 s). Why the whole project and not the link alone: a link is
+ * followed by every call on a path through it, an lstat included, and more than a hundred readers open fixed file names
+ * in the project's folders (and through workspace globs) without the walk; skipping the link would leave all of them to
+ * follow it. Only folders the walk reads are judged: links inside an excluded or ignored folder (node_modules) are listed
+ * by name and never followed.
+ */
+export class LinkNotFollowedError extends Error {
+  constructor(readonly refused: RefusedLink) {
+    super("a link whose target is a network path or a device was not followed");
+    this.name = "LinkNotFollowed";
+  }
+}
+
+/** The first link among `children` (a listing of `dir`) that is not followed (path-links.ts), or null. Reads only the links' own targets. */
+export function refusedLinkAmong(dir: string, children: readonly fs.Dirent[]): RefusedLink | null {
+  for (const child of children) {
+    if (!child.isSymbolicLink()) continue;
+    const refused = refusedLinkOnPath(path.join(dir, child.name), { below: dir });
+    if (refused) return refused;
+  }
+  return null;
+}
+
+/** Throws LinkNotFollowedError when `dir` holds a link that is not followed; a folder that cannot be listed holds none it would read. */
+function judgeLinksIn(dir: string): void {
+  let children: fs.Dirent[];
+  try {
+    children = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  const refused = refusedLinkAmong(dir, children);
+  if (refused) throw new LinkNotFollowedError(refused);
+}
+
 export function scanProjectTree(
   root: string,
   limits: { maxDepth: number; maxProjects: number; maxExcludedDirs?: number } = { maxDepth: MAX_DEPTH, maxProjects: MAX_PROJECTS },
   options: { includeFixtures?: boolean; signFolders?: boolean } = {},
 ): { entries: ProjectTreeEntry[]; discovery: TreeDiscovery } {
+  // Before any file of the project or of a folder above it (up to the repository's root, which the search for a
+  // workspace reads) is opened: their links are judged by their targets' text (audit 2026-12-22, S6).
+  for (const dir of [root, ...workspaceSearchDirs(path.resolve(root))]) judgeLinksIn(dir);
   const above = nearestProjectAbove(root);
   if (above) {
     const inner = scanProjectTree(above, limits, options);
@@ -1051,7 +1099,8 @@ function walkProjectTree(
       }
       let real = path.join(dirReal, child.name);
       if (link) {
-        // A junction or symbolic link. One to a file is read as that file (lockfilesIn); one that leads nowhere holds nothing.
+        // A junction or symbolic link, judged with its folder's listing (refusedLinkAmong): its target is local.
+        // One to a file is read as that file (lockfilesIn); one that leads nowhere holds nothing.
         const target = realOf(sub);
         if (target === null || !isDirectoryPath(target)) continue;
         if (!inRoot(target)) {
@@ -1079,6 +1128,9 @@ function walkProjectTree(
         noteSkipped(`${childRel}/`, "unreadable");
         continue;
       }
+      // Its own links, before any file in it is opened (its .gitignore, manifests, lockfiles): S6.
+      const refusedHere = refusedLinkAmong(sub, grandchildren);
+      if (refusedHere) throw new LinkNotFollowedError(refusedHere);
       walked.add(realKey(real));
       if (!options.includeFixtures && FIXTURE_DIRS.has(child.name.toLowerCase())) {
         const before = fixtures.count;

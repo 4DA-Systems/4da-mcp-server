@@ -38,6 +38,23 @@ function lexicallyWithin(base: string, p: string): boolean {
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 }
 
+/**
+ * Folders lately seen to be no link (lstat), by path, with when that stops holding: a path read in the same moment
+ * through the same folders does not lstat them again (a scan reads thousands of files in a few hundred folders).
+ * Only a folder becoming a link within PLAIN_FOLDER_MS of being seen as none is missed, which takes a process of this
+ * machine, not a repository's content.
+ */
+const plainFolders = new Map<string, number>();
+const PLAIN_FOLDER_MS = 2_000;
+const MAX_PLAIN_FOLDERS = 20_000;
+const caseless = process.platform === "win32" || process.platform === "darwin";
+const folderKey = (p: string): string => (caseless ? p.toLowerCase() : p);
+
+/** Tests only: forget every folder seen as no link. */
+export function _forgetPlainFoldersForTests(): void {
+  plainFolders.clear();
+}
+
 /** The components of an absolute path after its root: `C:\a\b` is `C:\` and [a, b]. */
 function split(abs: string): { root: string; parts: string[] } {
   const root = path.parse(abs).root;
@@ -63,8 +80,14 @@ export function refusedLinkOnPath(p: string, options: ReachOptions & { below?: s
     ({ root: current, parts: rest } = split(abs));
   }
   let hops = 0;
+  const now = Date.now();
   while (rest.length > 0) {
     const next = path.join(current, rest.shift()!);
+    // A folder that was lately seen to be no link (only folders are remembered: a file link is always looked at).
+    if ((plainFolders.get(folderKey(next)) ?? 0) > now) {
+      current = next;
+      continue;
+    }
     let stat: fs.Stats | undefined;
     try {
       stat = fs.lstatSync(next, { throwIfNoEntry: false });
@@ -73,6 +96,10 @@ export function refusedLinkOnPath(p: string, options: ReachOptions & { below?: s
     }
     if (!stat) return null;
     if (!stat.isSymbolicLink()) {
+      if (stat.isDirectory()) {
+        if (plainFolders.size >= MAX_PLAIN_FOLDERS) plainFolders.clear();
+        plainFolders.set(folderKey(next), now + PLAIN_FOLDER_MS);
+      }
       current = next;
       continue;
     }

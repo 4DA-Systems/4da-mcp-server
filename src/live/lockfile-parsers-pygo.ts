@@ -26,6 +26,7 @@ import { danglingDamage, INTERIOR_DAMAGE, manifestAheadProblem, manifestAheadTex
 import { isMergeConflictError, readTextFile } from "./text-file.js";
 import { insideDir, isPublicExtraPypiIndex, isPublicPypiIndex, sourceLabel, type PrivateIndexEntry } from "./private-packages.js";
 import { pushAll } from "../array-utils.js";
+import { refusedLinkOnPath } from "../path-links.js";
 import { findLinksLabel, isPublicFindLinks, locatedLabel, pipLineOptions, privateDirectReference } from "./private-configs.js";
 import { decide, derived, EnvExpanded, ReadTexts, shownVariables, type Located } from "./env-text.js";
 import { pipLogicalLines, requirementsIndexNet, shlexSplit } from "./requirements-lines.js";
@@ -1009,6 +1010,8 @@ export function confinedInclude(dir: string, located: Located, root: string): st
   const rootDir = path.resolve(root);
   const included = path.resolve(dir, target);
   if (!within(rootDir, included)) return null;
+  // Audit 2026-12-22 (S6's class): a link on the way whose target is a network path or a device is not followed by the realpath.
+  if (refusedLinkOnPath(included, { below: rootDir })) return null;
   let real: string;
   try {
     real = fs.realpathSync(included);

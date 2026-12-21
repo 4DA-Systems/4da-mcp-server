@@ -48,6 +48,17 @@ export function noProjectReason(step: InitStep, kind: string, folder: string): s
 
 /** Why every name is withheld while the layer is FAILED: the step and the kind of error, and what happens next. */
 export function initFailureReason(step: InitStep, kind: string): string {
+  // Audit 2026-12-22, S6: the walk stopped at a link it does not follow (project-tree.ts, LinkNotFollowedError). Not
+  // an error to report: the project holds it, and it is said as what it is.
+  if (kind === "LinkNotFollowed") {
+    return (
+      `${INIT_FAILED_START}: a folder of it (or one above it, up to the repository's root) holds a link (a junction or symbolic link) ` +
+      "whose target is a network path on another machine or a Windows device path, or a link that could not be read. Following it " +
+      "would make Windows connect to that machine and sign in with your Windows credentials, so it is not followed and the project is " +
+      "not read: no package of any ecosystem is treated as public, nothing about any of them is sent and nothing is checked. Remove " +
+      "the link (or point it at a folder on this machine); the server reads the project again on every call"
+    );
+  }
   return (
     `${INIT_FAILED_START}: ${step} stopped with ${kind}. Until it can be read, no package of any ecosystem is treated as public: ` +
     "nothing about any of them is sent and nothing is checked. The server reads the project again on every call; if this persists, " +

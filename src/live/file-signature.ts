@@ -12,6 +12,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { refusedLinkOnPath } from "../path-links.js";
 
 export type FileSignature = string;
 
@@ -27,7 +28,16 @@ export const ABSENT: FileSignature = "absent";
  */
 export function fileSignature(filePath: string, withChange = false): FileSignature {
   try {
-    const s = fs.statSync(filePath);
+    // A link is followed only when its target, as its text says, is on this machine (audit 2026-12-22, path-links.ts):
+    // a link to a network path is signed by its target text, so a change of target is still seen, and nothing is opened.
+    const folder = refusedLinkOnPath(path.dirname(filePath));
+    if (folder) return `link:${folder.target}`;
+    const own = fs.lstatSync(filePath);
+    if (own.isSymbolicLink()) {
+      const refused = refusedLinkOnPath(filePath, { below: path.dirname(filePath) });
+      if (refused) return `link:${refused.target}`;
+    }
+    const s = own.isSymbolicLink() ? fs.statSync(filePath) : own;
     return withChange || s.isDirectory() ? `${s.mtimeMs}:${s.size}:${s.ino}:${s.ctimeMs}` : `${s.mtimeMs}:${s.size}:${s.ino}`;
   } catch {
     return ABSENT;
