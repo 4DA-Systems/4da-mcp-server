@@ -385,6 +385,9 @@ const READABLE: Record<string, { files: Record<string, string>; links: Array<[st
   r1: { files: { "Cargo.toml": `workspace.members = ["sub", "${NET}"]\n`, "sub/Cargo.toml": crate("s1"), "sub/Cargo.lock": cargoLock("s1"), "sub/src/main.rs": "fn main() {}\n" }, links: [] },
   r2: { files: { "Cargo.toml": `["workspace"]\nmembers = ["sub", "${NET}"]\n`, "sub/Cargo.toml": crate("s2"), "sub/Cargo.lock": cargoLock("s2"), "sub/src/main.rs": "fn main() {}\n" }, links: [] },
   r3: { files: { "Cargo.toml": `[package]\nname = "top"\nversion = "0.1.0"\nedition = "2021"\nworkspace = "${NET}"\n`, "sub/Cargo.toml": crate("s3"), "sub/Cargo.lock": cargoLock("s3"), "sub/src/main.rs": "fn main() {}\n" }, links: [] },
+  // Review C, C1: manifests with no hostile path, but a path dependency in vendor/ whose src is a link to a share: cargo
+  // follows it when it infers the package's targets (src/lib.rs, src/main.rs, src/bin), so it is not started either.
+  r4: { files: { "Cargo.toml": crate("r4", "[dependencies.foo]\npath = \"vendor/foo\"\n"), "Cargo.lock": cargoLock("r4"), "src/main.rs": "fn main() {}\n", "vendor/foo/Cargo.toml": crate("foo") }, links: [["vendor/foo/src", SHARE, "dir"]] },
   go: {
     files: {
       "go.mod": "module example.com/app\n\ngo 1.22\n\nrequire github.com/pkg/errors v0.9.0\n",
@@ -561,6 +564,7 @@ describe("the class: no tool follows a link to a share or a pipe, wherever a rea
     expect(whys.filter((w) => w.includes(`(\`members\` in ../Cargo.toml) ${net}`))).toHaveLength(2);
     expect(whys.filter((w) => w.includes(`(\`workspace\` in ../Cargo.toml) ${net}`))).toHaveLength(1);
     expect(whys.filter((w) => /"vendor\/\*\/\*" \(`members` in Cargo\.toml\) is not given to cargo: the link .*evil leads to "\\\\192\.0\.2\.1/.test(w))).toHaveLength(1);
+    expect(whys.filter((w) => /: vendor\/foo\/Cargo\.toml is a package whose folder cargo searches .*the link .*src leads to "\\\\192\.0\.2\.1/.test(w))).toHaveLength(1);
   }, 240_000);
 
   it("FAILING: the folders themselves are links; every tool says NOT CHECKED and nothing follows one", async () => {

@@ -22,13 +22,14 @@
  *  - names, as `path`, `workspace`, `members` or `default-members`, an absolute path, one that resolves outside the
  *    project (the repository: the nearest folder above holding `.git`, else the lockfile's folder), or one that leads
  *    through a link that is not followed (path-links.ts);
- *  - cannot be read, or is not TOML this reader reads; or when more than MAX_CARGO_MANIFESTS manifests would be read.
+ *  - cannot be read, or is not TOML this reader reads; or when more than MAX_CARGO_MANIFESTS manifests would be read;
+ *  - is a package whose folder holds a link that is not followed where cargo itself looks (packageLinkProblem).
  * The scan then says what it says when cargo is absent (not platform-filtered), with this reason.
  */
 
 import type { Dirent } from "node:fs";
 import * as path from "node:path";
-import { refusedLinkOnPath, refusedLinkWords } from "../path-links.js";
+import { refusedLinkOnPath, refusedLinkWords, type RefusedLink } from "../path-links.js";
 import { projectLstatSync, projectPathRefusal, projectReaddirSync } from "../project-fs.js";
 import { notOpenedWords, pathReach, type PathReach } from "../path-reach.js";
 import { hasWildcard, wildcardMatch } from "./glob-match.js";
@@ -335,6 +336,47 @@ function memberDirs(base: string, pattern: string): { dirs: string[] } | { probl
   return { dirs };
 }
 
+/** The folders of a package cargo lists to find its targets: a folder entry of one is a target when it holds `main.rs`. */
+const TARGET_FOLDERS = ["src/bin", "examples", "tests", "benches"];
+
+/**
+ * The first link that is not followed where cargo itself looks inside a package it loads, or null. cargo does not
+ * only open the manifests (cargoPathProblem): for every package it loads it infers the targets, the build script and
+ * the readme by fixed names, `src/lib.rs`, `src/main.rs`, the listings of `src/bin`, `examples`, `tests` and
+ * `benches` with each folder entry's `main.rs`, `build.rs` and `README.md` / `README.txt` / `README`. A path
+ * dependency in a folder the start-up walk does not judge (`vendor/foo`, excluded by name) whose `src` was a link to
+ * a share passed every manifest rule, and cargo, started on the first vulnerability_scan, followed the link: Windows
+ * connected to that host (audit 2026-12-22, review C, C1: 203.0.113.202:445 SYN_SENT from PID 4; src, examples,
+ * README.md and build.rs alike; in 6.7.2 too). Every link in the package's folder, in `src` and in the four target
+ * folders is judged, and the `main.rs` of each folder entry of those; only a link to a network path or a device (or
+ * one that cannot be read) is refused, so an ordinary package, links to local folders included, is given to cargo.
+ */
+function packageLinkProblem(pkg: string): RefusedLink | null {
+  const listed = (dir: string): Dirent[] => {
+    try {
+      return projectReaddirSync(dir, { withFileTypes: true });
+    } catch {
+      return []; // Not there (or refused on the way, which the caller's own judging of the folder reports): cargo lists nothing there either.
+    }
+  };
+  for (const rel of ["", "src", ...TARGET_FOLDERS]) {
+    // A link on the way to one of these folders is among the listing before it (the package's own, then src's).
+    const dir = path.join(pkg, rel);
+    for (const child of listed(dir)) {
+      const at = path.join(dir, child.name);
+      if (child.isSymbolicLink()) {
+        const refused = refusedLinkOnPath(at, { below: dir });
+        if (refused) return refused;
+      }
+      if (TARGET_FOLDERS.includes(rel) && (child.isDirectory() || child.isSymbolicLink())) {
+        const main = refusedLinkOnPath(path.join(at, "main.rs"), { below: dir });
+        if (main) return main;
+      }
+    }
+  }
+  return null;
+}
+
 /**
  * Why cargo is not started for the workspace whose Cargo.lock is in `dir`, or null when every path it would open on
  * its own was judged and is local, inside the project and reached through no refused link. The sentence completes
@@ -394,6 +436,11 @@ export function cargoPathProblem(dir: string): string | null {
           enqueue(path.join(d, "Cargo.toml"), true);
         }
       } else enqueue(path.join(resolved, "Cargo.toml"), true);
+    }
+    // After the manifest's own paths, so a refused path it names is reported as that path.
+    if (inside && strings.some((s) => s.table === "package")) {
+      const link = packageLinkProblem(base);
+      if (link) return `${name} is a package whose folder cargo searches (its sources, examples, tests, benches, build script and readme), so it is not given to cargo: ${refusedLinkWords(link)}`;
     }
   }
   return null;
