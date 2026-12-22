@@ -13,7 +13,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { pathTextReach, refusedLinkOnPath, refusedLinkWords } from "../path-links.js";
+import { POSIX_SYSTEM_FILE_TREES, pathTextReach, refusedLinkOnPath, refusedLinkWords, type RefusedLink } from "../path-links.js";
 import { notOpenedWords } from "../path-reach.js";
 import { maxLockfileBytes, tooLargeText } from "./bounded-read.js";
 
@@ -224,19 +224,21 @@ const errorCode = (error: unknown): string => {
 export function readRuleFile(file: string, limit?: { bytes: number; words: string }): RuleFileRead {
   // `PIP_CONFIG_FILE=nul` (and npm's, uv's, Go's, Yarn's): how a configuration file is switched off on Windows. It is
   // empty, not unreadable; read as a device it withheld every name of its ecosystem (over-blocking matrix C27, build D).
-  if (isWindowsNullDevice(file)) return { state: "absent" };
+  const nul = windowsNullSpelling(file);
+  if (nul === "device") return { state: "absent" };
   let size: number;
   try {
+    if (nul === "name") return nulNamedRuleFile(file);
     // A link is followed only when its target, as its text says, is on this machine (audit 2026-12-22): one to a network
     // path or a device is a file that is there and is not read, so the names it could make private are private.
     const reach = pathTextReach(file);
     if (reach) return { state: "unreadable", reason: notOpenedWords(reach)! };
     const folder = refusedLinkOnPath(path.dirname(file), { systemFiles: true });
-    if (folder) return { state: "unreadable", reason: `is not read: ${refusedLinkWords(folder)}` };
+    if (folder) return systemLinkToNoFile(folder, file) ? { state: "absent" } : { state: "unreadable", reason: `is not read: ${refusedLinkWords(folder)}` };
     const own = fs.lstatSync(file);
     if (own.isSymbolicLink()) {
       const refused = refusedLinkOnPath(file, { below: path.dirname(file), systemFiles: true });
-      if (refused) return { state: "unreadable", reason: `is not read: ${refusedLinkWords(refused)}` };
+      if (refused) return systemLinkToNoFile(refused, file) ? { state: "absent" } : { state: "unreadable", reason: `is not read: ${refusedLinkWords(refused)}` };
     }
     const stat = own.isSymbolicLink() ? fs.statSync(file) : own;
     if (!stat.isFile()) return { state: "absent" };
@@ -263,18 +265,57 @@ export function readRuleFile(file: string, limit?: { bytes: number; words: strin
 }
 
 /**
- * Whether `file` is the Windows null device as a setting names one: `nul` (any case, a colon after it), resolved
- * against a local folder (`C:\work\nul`, as a reader joins a relative name to the project), or `\\.\nul`. Only under
- * the Windows grammar (pathTextReach), and never in a folder that leaves the machine or is itself a device
- * (`\\localhost\pipe\nul` is a pipe named nul): nothing is opened either way.
+ * Whether a refused link on the way to the rule file `file` led into a POSIX system tree (/dev, /proc, /sys) and what is
+ * there is no regular file: `ln -s /dev/null ~/.npmrc` is how a dotfile is switched off on Linux and macOS, and it is
+ * read as /dev/null named directly is, absent (review D, D2: as unreadable, every name of its ecosystem was withheld).
+ * A regular file there (`/proc/self/environ`, a file under /sys) stays unreadable. stat opens nothing; off Windows only,
+ * where refusedLinkOnPath gives such a refusal.
  */
-export function isWindowsNullDevice(file: string): boolean {
+function systemLinkToNoFile(refused: RefusedLink, file: string): boolean {
+  const name = refused.reach?.kind === "device" ? refused.reach.name : "";
+  if (process.platform === "win32" || !POSIX_SYSTEM_FILE_TREES.includes(name)) return false;
+  try {
+    return !fs.statSync(file, { throwIfNoEntry: false })?.isFile();
+  } catch (error) {
+    // Nothing there (a folder link to /dev/null: ENOTDIR) reads as absent; any other error stays unreadable.
+    return NO_FILE.has(errorCode(error));
+  }
+}
+
+/**
+ * How a setting names the Windows null device, by its text alone, under the Windows grammar (pathTextReach):
+ * "device" for `\\.\nul` and `\\?\nul`, which every tool opens as the device; "name" for the name `nul` (any case,
+ * a colon after it) at the end of a path in a local folder (`nul`, `C:\work\nul`, `\\?\C:\work\nul`); null otherwise,
+ * and for a folder that leaves the machine or is itself a device (`\\localhost\pipe\nul` is a pipe named nul).
+ * A "name" is not always the device: Node opens every absolute path in its `\\?\` form, where DOS device names are not
+ * mapped, so npm, pnpm and Yarn open a file named nul there when one is (made through `\\?\`), and Python's open the
+ * device (review D, D4: such a file holding rules was read as absent). nulNamedRuleFile looks.
+ */
+export function windowsNullSpelling(file: string): "device" | "name" | null {
   const text = file.trim();
-  if (pathTextReach(text)?.kind !== "device") return false;
-  if (/^[\\/]{2}\.[\\/]nul$/i.test(text)) return true;
+  if (pathTextReach(text)?.kind !== "device") return null;
+  if (/^[\\/]{2}[.?][\\/]nul$/i.test(text)) return "device";
   const at = Math.max(text.lastIndexOf("\\"), text.lastIndexOf("/"));
   const folder = text.slice(0, at + 1);
-  return /^nul\s*:?$/i.test(text.slice(at + 1)) && (folder === "" || pathTextReach(`${folder}x`) === null);
+  return /^nul\s*:?$/i.test(text.slice(at + 1)) && (folder === "" || pathTextReach(`${folder}x`) === null) ? "name" : null;
+}
+
+/**
+ * A rule file a setting names `nul` in a local folder (windowsNullSpelling "name"): absent when nothing is at the path
+ * as Node opens it (then every tool reads nothing: Node finds no file, the others the device); anything there is not
+ * read, so the names it could make private are private (review D, D4). The folder's links are judged first, as for
+ * every rule file; the one call after them is an lstat, which follows no link and opens nothing.
+ */
+function nulNamedRuleFile(file: string): RuleFileRead {
+  const plain = path.resolve(file.trim()).replace(/^\\\\[?.]\\(?=[A-Za-z]:)/, "");
+  const folder = refusedLinkOnPath(path.dirname(plain), { systemFiles: true });
+  if (folder) return { state: "unreadable", reason: `is not read: ${refusedLinkWords(folder)}` };
+  try {
+    fs.lstatSync(path.toNamespacedPath(plain));
+  } catch (error) {
+    return NO_FILE.has(errorCode(error)) ? { state: "absent" } : { state: "unreadable", reason: `could not be read (${errorCode(error)})` };
+  }
+  return { state: "unreadable", reason: "is a file named nul (Git Bash's `> nul` leaves one behind), which Node's tools (npm, pnpm, Yarn) open as that file and others as the Windows null device, so it is not read: delete it, or name another file" };
 }
 
 /** Manifests read in this process, by path, with the stat signature they were read at. */

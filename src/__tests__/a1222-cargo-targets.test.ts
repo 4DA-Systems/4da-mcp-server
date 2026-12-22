@@ -176,3 +176,38 @@ describe("C1: an ordinary package, with links to local folders, is still given t
     expect(cargoPlatformStatus(dir)).toEqual({ filtered: true });
   });
 });
+
+describe("review D, D1: the manifests cargo opens above a path dependency, and a package under the old [project] table (in 6.7.2 too)", () => {
+  // cargo 1.97 still loads `[project]` as a package, and a path dependency that is no member of a workspace and inherits a
+  // field (`version.workspace = true`) makes cargo look for its workspace from its own folder up: it opens every Cargo.toml
+  // between it and the root. Each layout made cargo connect to the share (netstat, review D: 198.51.100.205 to .217).
+  const ROOT_PKG = PKG("app", '\n[dependencies]\nfoo = { path = "vendor/foo" }\n');
+  it("a package under [project] whose src is a link to a share", () => {
+    write("Cargo.toml", ROOT_PKG);
+    write("vendor/foo/Cargo.toml", '[project]\nname = "foo"\nversion = "0.1.0"\nedition = "2021"\n');
+    if (!link("vendor/foo/src", SHARE, "dir")) return;
+    expect(cargoPathProblem(dir)).toMatch(/vendor\/foo\/Cargo\.toml is a package whose folder cargo searches .*the link .*src leads to "\\\\203\.0\.113\.77/);
+  });
+  it("the manifest above an inheriting path dependency is a file link to a share", () => {
+    write("Cargo.toml", ROOT_PKG);
+    write("vendor/foo/Cargo.toml", '[package]\nname = "foo"\nversion.workspace = true\nedition = "2021"\n');
+    write("vendor/foo/src/lib.rs", "");
+    if (!link("vendor/Cargo.toml", `\\\\${HOST}\\share\\Cargo.toml`, "file")) return;
+    expect(cargoPathProblem(dir)).toMatch(/vendor\/Cargo\.toml/);
+    expect(cargoPathProblem(dir)).toMatch(/203\.0\.113\.77/);
+  });
+  it("the manifest above an inheriting path dependency names a share in [workspace.dependencies]", () => {
+    write("Cargo.toml", ROOT_PKG);
+    write("vendor/Cargo.toml", `[workspace]\nmembers = []\n\n[workspace.package]\nversion = "0.1.0"\n\n[workspace.dependencies]\nbar = { path = "//${HOST}/share/bar" }\n`);
+    write("vendor/foo/Cargo.toml", '[package]\nname = "foo"\nversion.workspace = true\nedition = "2021"\n\n[dependencies]\nbar.workspace = true\n');
+    write("vendor/foo/src/lib.rs", "");
+    expect(cargoPathProblem(dir)).toMatch(/\(`path` in vendor\/Cargo\.toml\).*network path/);
+  });
+  it("an ordinary manifest above a path dependency is read and passes", () => {
+    write("Cargo.toml", ROOT_PKG);
+    write("vendor/Cargo.toml", '[workspace]\nmembers = []\n\n[workspace.package]\nversion = "0.1.0"\n');
+    write("vendor/foo/Cargo.toml", '[package]\nname = "foo"\nversion.workspace = true\nedition = "2021"\n');
+    write("vendor/foo/src/lib.rs", "");
+    expect(cargoPathProblem(dir)).toBeNull();
+  });
+});

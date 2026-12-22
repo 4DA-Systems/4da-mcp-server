@@ -95,7 +95,10 @@ const TABLE: Array<[string, "network" | "device" | null]> = [
   [String.raw`C:\proj\NUL`, "device"],
   [String.raw`C:\proj\nul.txt`, "device"],
   [String.raw`C:\proj\com1.json`, "device"],
-  [String.raw`C:\proj\COM0`, "device"],
+  // com0 and lpt0 are ordinary names on Windows (review D, D5).
+  [String.raw`C:\proj\COM0`, null],
+  [String.raw`C:\proj\lpt0.json`, null],
+  [String.raw`C:\com0\package.json`, null],
   [String.raw`C:\proj\LPT9`, "device"],
   ["C:\\proj\\COM\u00b9", "device"],
   ["C:\\proj\\lpt\u00b3.txt", "device"],
@@ -545,6 +548,15 @@ describe.runIf(POSIX)("S7 (POSIX): each gated place makes no fs call on a system
     const r = run(bash("npm i @zz-a1222/x@1.0.0", dir));
     expect(r.status).toBe(0);
     expect(r.decision, r.text).toBe("deny");
+    expect(onSystem(r)).toEqual([]);
+  });
+  it("a name alone in a call whose folder is under /dev (projectText: the workspace and mention checks): held, never looked at", () => {
+    // HO26 survived on Linux (2026-12-22): the only test of projectText's gate used a \\host\share folder, which is a
+    // plain name off Windows.
+    const r = run(bash("npm i lodash", "/dev/a1222-proj"));
+    expect(r.status).toBe(0);
+    expect(r.decision, r.text).toBe("deny");
+    expect(r.text).toContain("lodash given alone");
     expect(onSystem(r)).toEqual([]);
   });
   it("a Write of a file that is no manifest under /dev goes ahead, its folder never resolved (ledgerCall)", () => {

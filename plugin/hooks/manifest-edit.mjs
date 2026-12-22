@@ -1425,7 +1425,8 @@ let callChangesDir = false;
 // all the same, so no read of them blocks.
 
 /** Round 43 (G9): the device names Windows opens as a device in any folder, with or without an extension. */
-const WINDOWS_DEVICE_NAMES = /^(?:con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3]|conin\$|conout\$)$/i;
+// COM and LPT from 1: Windows opens com0 and lpt0 as ordinary files and folders (review D, D5).
+const WINDOWS_DEVICE_NAMES = /^(?:con|prn|aux|nul|com[1-9\u00b9\u00b2\u00b3]|lpt[1-9\u00b9\u00b2\u00b3]|conin\$|conout\$)$/i;
 /** Round 43 (G6b): a volume's GUID name. */
 const VOLUME_GUID = /^volume\{[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}$/i;
 

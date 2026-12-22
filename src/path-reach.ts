@@ -80,8 +80,12 @@ const LOCAL: PathReach = { kind: "local" };
 /** UNC hosts that are this machine (P5): loopback and WSL's own file server. COMPUTERNAME is added by the caller. */
 const THIS_MACHINE = new Set(["localhost", "127.0.0.1", "::1", "[::1]", "wsl$", "wsl.localhost"]);
 
-/** P9: the legacy DOS device names. */
-const DOS_DEVICE = /^(?:con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3]|conin\$|conout\$)$/i;
+/**
+ * P9: the legacy DOS device names. COM and LPT from 1 (and the superscript digits): Windows opens `com0` and `lpt0` as
+ * ordinary files and folders (measured on Windows 10: `echo > com0.json` writes a file, `com1.json` is the device), and a
+ * project in a folder named `com0` was refused whole (review D, D5).
+ */
+const DOS_DEVICE = /^(?:con|prn|aux|nul|com[1-9\u00b9\u00b2\u00b3]|lpt[1-9\u00b9\u00b2\u00b3]|conin\$|conout\$)$/i;
 
 /** P6b: a volume's GUID name. */
 const VOLUME_GUID = /^volume\{[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}$/i;

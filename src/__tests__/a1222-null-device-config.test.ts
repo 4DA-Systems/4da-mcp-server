@@ -15,7 +15,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { setPathReachPlatformForTests } from "../path-reach.js";
 import { PrivatePackageRules } from "../live/private-packages.js";
-import { isWindowsNullDevice, readRuleFile } from "../live/text-file.js";
+import { readRuleFile, windowsNullSpelling } from "../live/text-file.js";
 import { installFsSeam } from "./helpers/fs-reach-seam.js";
 
 const saved = new Map<string, string | undefined>();
@@ -28,14 +28,28 @@ afterEach(() => {
   for (const [key, value] of saved) setEnv(key, value);
   saved.clear();
 });
+/** The folders above `dir`, its root included. */
+const ancestors = (dir: string): string[] => {
+  const out: string[] = [];
+  for (let at = path.dirname(dir); ; at = path.dirname(at)) {
+    out.push(at);
+    if (at === path.dirname(at)) return out;
+  }
+};
 
 describe("the Windows null device as a setting names it", () => {
   beforeAll(() => setPathReachPlatformForTests("win32"));
   afterAll(() => setPathReachPlatformForTests(null));
 
-  it.each(["nul", "NUL", "Nul", "nul:", "NUL :", "C:\\work\\nul", "C:/work/NUL", "D:\\a b\\nul", "\\\\.\\nul", "//./NUL", "  nul  "])("%s is the null device", (text) => {
-    expect(isWindowsNullDevice(text)).toBe(true);
+  it.each(["\\\\.\\nul", "//./NUL", "\\\\?\\NUL", "//?/nul"])("%s is the null device itself", (text) => {
+    expect(windowsNullSpelling(text)).toBe("device");
   });
+  it.each(["nul", "NUL", "Nul", "nul:", "NUL :", "C:\\work\\nul", "C:/work/NUL", "D:\\a b\\nul", "  nul  ", "\\\\?\\C:\\work\\nul", "\\\\.\\C:\\work\\nul", "//?/C:/work/nul"])(
+    "%s names nul in a local folder (the device for Python, a file of that name for Node when one is there)",
+    (text) => {
+      expect(windowsNullSpelling(text)).toBe("name");
+    },
+  );
 
   it.each([
     ["a pipe named nul", "\\\\localhost\\pipe\\nul"],
@@ -48,18 +62,57 @@ describe("the Windows null device as a setting names it", () => {
     ["a folder named nul", "C:\\work\\nul\\x"],
     ["an ordinary file", "C:\\work\\pip.ini"],
   ])("%s (%s) is not", (_label, text) => {
-    expect(isWindowsNullDevice(text)).toBe(false);
+    expect(windowsNullSpelling(text)).toBeNull();
   });
 
-  it("a rule file that is the null device is absent, and nothing is opened", () => {
+  it("the null device itself is absent, and nothing is opened", () => {
     const seam = installFsSeam(() => true);
     try {
-      expect(readRuleFile("C:\\work\\nul")).toEqual({ state: "absent" });
-      expect(readRuleFile("nul")).toEqual({ state: "absent" });
+      expect(readRuleFile("\\\\.\\nul")).toEqual({ state: "absent" });
+      expect(readRuleFile("//?/NUL")).toEqual({ state: "absent" });
     } finally {
       seam.restore();
     }
     expect(seam.calls).toEqual([]);
+  });
+
+  it("nul named in a folder where nothing is: absent", () => {
+    expect(readRuleFile("C:\\a1222-no-such-folder\\nul")).toEqual({ state: "absent" });
+    expect(readRuleFile("nul")).toEqual({ state: "absent" });
+  });
+
+  it("nul below a folder link to a share is not read, and nothing past the link is looked at", () => {
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1222-nullink-")));
+    try {
+      try {
+        fs.symlinkSync("\\\\192.0.2.61\\share", path.join(dir, "cfg"), "dir");
+      } catch {
+        return; // No symbolic-link right on this account: the link walk is held in a1222-link-walk.
+      }
+      const got = readRuleFile(path.join(dir, "cfg", "nul"));
+      expect(got).toMatchObject({ state: "unreadable" });
+      expect(got.state === "unreadable" ? got.reason : "").toContain("192.0.2.61");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a file named nul that is there is not read, whatever the spelling (review D, D4: Node opens it as that file)", () => {
+    // Made as Windows needs it made (through \\?\), and named as a setting would name it. Off Windows a file named nul
+    // is made directly: the grammar is Windows' all the same, so the same spellings reach the same look.
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1222-nulfile-")));
+    try {
+      const at = path.join(dir, "nul");
+      fs.writeFileSync(process.platform === "win32" ? `\\\\?\\${at}` : at, "[global]\nindex-url = https://pypi.zq-private.example/simple\n");
+      const spellings = process.platform === "win32" ? [at, `\\\\?\\${at}`, `\\\\.\\${at}`, `//?/${at.replace(/\\/g, "/")}`, `${dir}\\NUL`] : [at];
+      for (const s of spellings) {
+        const got = readRuleFile(s);
+        expect(got, s).toMatchObject({ state: "unreadable" });
+        expect(got.state === "unreadable" ? got.reason : "", s).toContain("a file named nul");
+      }
+    } finally {
+      fs.rmSync(process.platform === "win32" ? `\\\\?\\${dir}` : dir, { recursive: true, force: true });
+    }
   });
 
   it("a pipe named nul and a share are still not read, and say why", () => {
@@ -72,8 +125,8 @@ describe("under the POSIX grammar `nul` is an ordinary name", () => {
   beforeAll(() => setPathReachPlatformForTests("linux"));
   afterAll(() => setPathReachPlatformForTests(null));
   it("nul is not taken for the null device", () => {
-    expect(isWindowsNullDevice("nul")).toBe(false);
-    expect(isWindowsNullDevice("/home/u/nul")).toBe(false);
+    expect(windowsNullSpelling("nul")).toBeNull();
+    expect(windowsNullSpelling("/home/u/nul")).toBeNull();
   });
 });
 
@@ -88,15 +141,37 @@ describe.runIf(process.platform === "win32")("C27: a configuration switched off 
   ])("%s=nul: %s names are not withheld", (key, ecosystem) => {
     const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1222-nul-")));
     try {
+      // A home of its own: Git Bash's `> nul` leaves a real file named nul behind (this machine's home folder has one),
+      // which Yarn, a Node tool, opens as the file `YARN_RC_FILENAME=nul` names; the server does not read it.
+      setEnv("HOME", dir);
+      setEnv("USERPROFILE", dir);
       setEnv(key, "nul");
       const rules = PrivatePackageRules.read([dir], process.env);
-      expect(rules.ecosystemWide(ecosystem, dir, false)).toBeNull();
+      // Yarn looks for the file YARN_RC_FILENAME names in every folder from the project up: a stray nul above the temp
+      // folder (in the home folder, here) is opened by Yarn, so there the ecosystem is withheld (the test below).
+      const strayAbove = key === "YARN_RC_FILENAME" && ancestors(dir).some((a) => fs.existsSync(`\\\\?\\${path.join(a, "nul")}`));
+      if (strayAbove) expect(rules.ecosystemWide(ecosystem, dir, false)).not.toBeNull();
+      else expect(rules.ecosystemWide(ecosystem, dir, false)).toBeNull();
       // The leak direction holds: the same setting naming a pipe called nul withholds the ecosystem.
       setEnv(key, "\\\\localhost\\pipe\\nul");
       const piped = PrivatePackageRules.read([dir], process.env);
       expect(piped.ecosystemWide(ecosystem, dir, false)).not.toBeNull();
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it("YARN_RC_FILENAME=nul where a stray file named nul is (Git Bash's `> nul` makes one): npm names are withheld", () => {
+    // Yarn opens that file as its settings (review D, D4); it is not read here, so what it could make private is.
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1222-nul-stray-")));
+    try {
+      setEnv("HOME", dir);
+      setEnv("USERPROFILE", dir);
+      fs.writeFileSync(`\\\\?\\${dir}\\nul`, "npmRegistryServer: https://npm.zq-private.example\n");
+      setEnv("YARN_RC_FILENAME", "nul");
+      const rules = PrivatePackageRules.read([dir], process.env);
+      expect(rules.ecosystemWide("npm", dir, false)).not.toBeNull();
+    } finally {
+      fs.rmSync(`\\\\?\\${dir}`, { recursive: true, force: true });
     }
   });
 });
@@ -134,5 +209,47 @@ describe("pip's own switch is the null device's path as Python spells it, not th
   });
   it("unset: the private index is read", () => {
     expect(rulesUnder("")).not.toBeNull();
+  });
+});
+
+describe.runIf(process.platform !== "win32")("a configuration file linked to /dev/null is absent, as /dev/null named directly is (Linux and macOS)", () => {
+  // Review D, D2: `ln -s /dev/null ~/.npmrc` is how a dotfile is switched off. The link into /dev was refused (a link into a
+  // system tree is not followed), so the file counted as unreadable and every name of its ecosystem was withheld; 6.7.2
+  // read it as empty. What a link into /dev, /proc or /sys leads to that is no regular file is absent now; a regular file
+  // there (/proc/self/environ) is still not read.
+  let home: string;
+  beforeAll(() => {
+    home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1222-devnull-")));
+  });
+  afterAll(() => fs.rmSync(home, { recursive: true, force: true }));
+  it("a file link to /dev/null, and a folder link to it", () => {
+    fs.symlinkSync("/dev/null", path.join(home, "linked.npmrc"));
+    expect(readRuleFile(path.join(home, "linked.npmrc"))).toEqual({ state: "absent" });
+    fs.symlinkSync("/dev/null", path.join(home, "cfgdir"));
+    expect(readRuleFile(path.join(home, "cfgdir", "pip.conf"))).toEqual({ state: "absent" });
+  });
+  it.runIf(fs.existsSync("/proc/self/environ"))("a link to a regular file under /proc stays unreadable", () => {
+    fs.symlinkSync("/proc/self/environ", path.join(home, "env.npmrc"));
+    expect(readRuleFile(path.join(home, "env.npmrc"))).toMatchObject({ state: "unreadable" });
+  });
+  it.each([
+    [".npmrc", "npm"],
+    [".config/pip/pip.conf", "PyPI"],
+    [".pip/pip.conf", "PyPI"],
+    [".config/uv/uv.toml", "PyPI"],
+  ])("~/%s linked to /dev/null: %s names are not withheld", (rel, ecosystem) => {
+    const h = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1222-devnull-home-")));
+    try {
+      const at = path.join(h, rel);
+      fs.mkdirSync(path.dirname(at), { recursive: true });
+      fs.symlinkSync("/dev/null", at);
+      const project = path.join(h, "proj");
+      fs.mkdirSync(project);
+      fs.writeFileSync(path.join(project, "requirements.txt"), "requests==2.32.3\n");
+      const env = { HOME: h, XDG_CONFIG_HOME: path.join(h, ".config"), GOENV: "off" };
+      expect(PrivatePackageRules.read([project], env).ecosystemWide(ecosystem, project, false)).toBeNull();
+    } finally {
+      fs.rmSync(h, { recursive: true, force: true });
+    }
   });
 });

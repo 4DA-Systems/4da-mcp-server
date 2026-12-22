@@ -413,6 +413,10 @@ export function cargoPathProblem(dir: string): string | null {
     const strings = tomlStringValues(text);
     if (!strings) return `${name} is not TOML this server reads for the paths cargo opens, so they are not known`;
     const base = path.dirname(manifest);
+    // A package cargo loads looks for its workspace from its own folder up, to inherit `workspace = true` fields: a path
+    // dependency that is no member opens every Cargo.toml between it and the root (review D, D1: `vendor/Cargo.toml` as a
+    // link to a share, or naming one in `[workspace.dependencies]`, was opened unjudged). Each one inside is judged.
+    if (inside) for (const above of manifestsAbove(base)) if (within(root, above)) enqueue(above, true);
     for (const { table, key, value } of strings) {
       const said = `"${value.slice(0, 200)}" (\`${key}\` in ${name})`;
       const pathKey = PATH_KEYS.has(key) && !TARGET_TABLES.test(table) && !/(?:^|\.)metadata(?:\.|$)/.test(table);
@@ -438,7 +442,8 @@ export function cargoPathProblem(dir: string): string | null {
       } else enqueue(path.join(resolved, "Cargo.toml"), true);
     }
     // After the manifest's own paths, so a refused path it names is reported as that path.
-    if (inside && strings.some((s) => s.table === "package")) {
+    // `[project]` is the table's old name, which cargo still loads as a package (review D, D1).
+    if (inside && strings.some((s) => s.table === "package" || s.table === "project")) {
       const link = packageLinkProblem(base);
       if (link) return `${name} is a package whose folder cargo searches (its sources, examples, tests, benches, build script and readme), so it is not given to cargo: ${refusedLinkWords(link)}`;
     }

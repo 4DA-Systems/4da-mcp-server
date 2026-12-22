@@ -60,6 +60,8 @@ const GRAMMAR: Array<[string, PathReach["kind"]]> = [
   // P9 DOS device names
   ["C:\\x\\con.txt", "device"], ["nul", "device"], ["NUL", "device"], ["C:com1", "device"], ["x\\LPT1.log", "device"], ["aux .txt", "device"], ["conin$", "device"], ["COM\u00b9", "device"],
   ["\\\\?\\C:\\x\\prn", "device"], ["C:\\console\\x", "local"], ["C:\\nullable", "local"], ["C:\\com10", "local"],
+  // com0 and lpt0 are ordinary names on Windows (review D, D5): a project in a folder named com0 is read.
+  ["C:\\com0\\package.json", "local"], ["C:\\x\\LPT0", "local"], ["com0.json", "local"], ["C:\\x\\com9", "device"],
   // POSIX paths as Windows reads them
   ["/home/me/app", "local"], ["/proc/self/environ", "local"],
 ];

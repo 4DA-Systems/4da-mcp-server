@@ -49,13 +49,16 @@ five business days.
   `.cargo/config.toml` (rustc wrappers, aliases) is never honoured. Before cargo
   is started, every manifest it would load (the one beside the lockfile, every
   `Cargo.toml` above it whatever spelling its workspace table has, members, each
-  folder a members pattern lists judged before it is listed, path dependencies,
-  `[patch]` and `[replace]`) is read; cargo is not started when one of them
+  folder a members pattern lists judged before it is listed, path dependencies
+  and every `Cargo.toml` between each of them and the project's root, which
+  cargo opens to find the workspace a dependency inherits from, `[patch]` and
+  `[replace]`) is read; cargo is not started when one of them
   names a network path, a device path, an absolute path or a path outside the
   project, or one through a link that is not followed (a manifest above the
   repository, which is yours and not the repository's, is refused only for a
-  network or device path), or when a package holds a link to a network path or a
-  device where cargo itself looks (`src`, `src/bin`, `examples`, `tests`,
+  network or device path), or when a package (under `[package]` or its old
+  name `[project]`) holds a link to a network path or a device where cargo
+  itself looks (`src`, `src/bin`, `examples`, `tests`,
   `benches`, `build.rs`, the readme), and the scan then says it is not
   platform-filtered, and why.
 - **Network:** nothing is sent when the server starts or lists its tools; when

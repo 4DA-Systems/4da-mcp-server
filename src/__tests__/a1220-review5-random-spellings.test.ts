@@ -152,7 +152,10 @@ describe("review 5 random: a private npm registry in any accepted spelling, with
         const why = PrivatePackageRules.read([dir], env).ecosystemWide("npm", dir, false);
         expect(why, fs.readFileSync(file, "utf8")).toContain(file);
       }
-    });
+      // Each read scans the folders beside the project for a virtualenv, and each case adds one beside the next: the
+      // cost grows with the square of the cases. Every look is judged first since 6.7.3 (a link to a share is not
+      // followed), which put this test at 12 s on Windows and past 20 s under a loaded machine's whole suite.
+    }, 60_000);
   });
 });
 

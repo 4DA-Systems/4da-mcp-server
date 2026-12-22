@@ -159,7 +159,19 @@ export function pathTextReach(p: string, options: ReachOptions = {}): PathReach 
  * before it reaches them.
  */
 export function existsBelow(p: string, root: string): boolean {
-  return pathTextReach(p) === null && refusedLinkOnPath(p, { below: root, systemFiles: true }) === null && fs.existsSync(p);
+  if (pathTextReach(p) !== null || refusedLinkOnPath(path.dirname(p), { below: root, systemFiles: true }) !== null) return false;
+  // The folder is judged; the name itself is looked at once, without following it. A name that is not there (the usual
+  // answer: the venv scan asks it of every folder beside the project) or that is no link costs this one call, where
+  // judging it whole and then asking existsSync cost three (audit 2026-12-22: the rules read took 52 ms, 29 before).
+  let own: fs.Stats | undefined;
+  try {
+    own = fs.lstatSync(p, { throwIfNoEntry: false });
+  } catch {
+    return false;
+  }
+  if (!own) return false;
+  if (!own.isSymbolicLink()) return true;
+  return refusedLinkOnPath(p, { below: root, systemFiles: true }) === null && fs.existsSync(p);
 }
 
 /**
