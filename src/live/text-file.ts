@@ -13,7 +13,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { POSIX_SYSTEM_FILE_TREES, pathTextReach, refusedLinkOnPath, refusedLinkWords, type RefusedLink } from "../path-links.js";
+import { pathTextReach, refusedLinkOnPath, refusedLinkWords, type RefusedLink } from "../path-links.js";
 import { notOpenedWords } from "../path-reach.js";
 import { maxLockfileBytes, tooLargeText } from "./bounded-read.js";
 
@@ -269,11 +269,13 @@ export function readRuleFile(file: string, limit?: { bytes: number; words: strin
  * there is no regular file: `ln -s /dev/null ~/.npmrc` is how a dotfile is switched off on Linux and macOS, and it is
  * read as /dev/null named directly is, absent (review D, D2: as unreadable, every name of its ecosystem was withheld).
  * A regular file there (`/proc/self/environ`, a file under /sys) stays unreadable. stat opens nothing; off Windows only,
- * where refusedLinkOnPath gives such a refusal.
+ * where refusedLinkOnPath gives such a refusal. Only /dev: a link into /proc or /sys is never how a dotfile is switched
+ * off, and /proc/self is the reading process's own view, so `~/.npmrc -> /proc/self/cwd/.npmrc.local` is the project's
+ * file for npm run there and nothing for this server started elsewhere, which then read it as absent (review E, E2).
  */
 function systemLinkToNoFile(refused: RefusedLink, file: string): boolean {
   const name = refused.reach?.kind === "device" ? refused.reach.name : "";
-  if (process.platform === "win32" || !POSIX_SYSTEM_FILE_TREES.includes(name)) return false;
+  if (process.platform === "win32" || name !== "/dev") return false;
   try {
     return !fs.statSync(file, { throwIfNoEntry: false })?.isFile();
   } catch (error) {
@@ -304,17 +306,29 @@ export function windowsNullSpelling(file: string): "device" | "name" | null {
  * A rule file a setting names `nul` in a local folder (windowsNullSpelling "name"): absent when nothing is at the path
  * as Node opens it (then every tool reads nothing: Node finds no file, the others the device); anything there is not
  * read, so the names it could make private are private (review D, D4). The folder's links are judged first, as for
- * every rule file; the one call after them is an lstat, which follows no link and opens nothing.
+ * every rule file; the one call after them is an lstat, which follows no link and opens nothing. The name is looked
+ * for as the setting gives it and trimmed: Windows drops only trailing ASCII blanks, and not under `\\?\`, so
+ * `nul<U+00A0>` and `\\?\C:\d\nul ` are files every tool reads, which the trimmed name alone read as absent
+ * (review E, E1: pip read the rules in `nul<U+00A0>`, and the server sent the name).
  */
 function nulNamedRuleFile(file: string): RuleFileRead {
-  const plain = path.resolve(file.trim()).replace(/^\\\\[?.]\\(?=[A-Za-z]:)/, "");
-  const folder = refusedLinkOnPath(path.dirname(plain), { systemFiles: true });
-  if (folder) return { state: "unreadable", reason: `is not read: ${refusedLinkWords(folder)}` };
-  try {
-    fs.lstatSync(path.toNamespacedPath(plain));
-  } catch (error) {
-    return NO_FILE.has(errorCode(error)) ? { state: "absent" } : { state: "unreadable", reason: `could not be read (${errorCode(error)})` };
+  for (const text of new Set([file, file.trim()])) {
+    const plain = path.resolve(text).replace(/^\\\\[?.]\\(?=[A-Za-z]:)/, "");
+    const folder = refusedLinkOnPath(path.dirname(plain), { systemFiles: true });
+    if (folder) return { state: "unreadable", reason: `is not read: ${refusedLinkWords(folder)}` };
+    try {
+      fs.lstatSync(path.toNamespacedPath(plain));
+    } catch (error) {
+      if (NO_FILE.has(errorCode(error))) continue;
+      return { state: "unreadable", reason: `could not be read (${errorCode(error)})` };
+    }
+    return nulFileThere();
   }
+  return { state: "absent" };
+}
+
+/** A file named nul (or nul and blanks) is at the path a setting names: it is not read. */
+function nulFileThere(): RuleFileRead {
   return { state: "unreadable", reason: "is a file named nul (Git Bash's `> nul` leaves one behind), which Node's tools (npm, pnpm, Yarn) open as that file and others as the Windows null device, so it is not read: delete it, or name another file" };
 }
 

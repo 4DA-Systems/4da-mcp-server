@@ -142,6 +142,69 @@ describe("C1: a link to a share where cargo looks inside a package stops cargo b
   });
 });
 
+describe("review E, E3: the workspace cargo takes above the lockfile when no `.git` is there, or the lockfile is in a submodule (in 6.7.2 too)", () => {
+  // cargo does not stop at `.git`: started on app/Cargo.toml it takes the nearest manifest above with a [workspace] as the
+  // root and loads every member, so a member in vendor/ whose src is a link to a share was followed (review E: 192.0.2.71
+  // to .78, SYN_SENT on 445 from PID 4). That manifest was taken as the user's and read for its spellings only.
+  const layout = (top: string, appGit: "file" | "none") => {
+    fs.rmSync(path.join(dir, ".git"), { recursive: true });
+    fs.rmSync(path.join(dir, "Cargo.lock"));
+    write("Cargo.toml", top);
+    write("app/Cargo.toml", PKG("app"));
+    write("app/Cargo.lock", LOCK);
+    write("app/src/main.rs", "fn main() {}\n");
+    if (appGit === "file") write("app/.git", "gitdir: ../.git/modules/app\n");
+    write("vendor/evil/Cargo.toml", PKG("evil"));
+    return link("vendor/evil/src", SHARE, "dir");
+  };
+  const WS = '[workspace]\nmembers = ["app", "vendor/evil"]\n';
+  for (const appGit of ["file", "none"] as const) {
+    it(`a member in vendor/ whose src is a link to a share (app's .git: ${appGit})`, () => {
+      if (!layout(WS, appGit)) {
+        expect(canLink).toBe(false);
+        return;
+      }
+      expect(cargoPathProblem(path.join(dir, "app"))).toMatch(/^\.\.\/vendor\/evil\/Cargo\.toml is a package whose folder cargo searches .*203\.0\.113\.77/);
+    });
+  }
+  it("the workspace table spelled with an escape (cargo's TOML reads it as [workspace])", () => {
+    if (!layout('["\\u0077orkspace"]\nmembers = ["app", "vendor/evil"]\n', "file")) {
+      expect(canLink).toBe(false);
+      return;
+    }
+    expect(cargoPathProblem(path.join(dir, "app"))).toMatch(/vendor\/evil\/Cargo\.toml is a package whose folder cargo searches/);
+  });
+  it("end to end: cargo is not started and nothing reaches the share", async () => {
+    if (!layout(WS, "file")) {
+      expect(canLink).toBe(false);
+      return;
+    }
+    const app = path.join(dir, "app");
+    const seam = installFsSeam((p) => p.includes(HOST));
+    let crates;
+    try {
+      crates = await resolveActiveCratesForHost(app, 10_000);
+    } finally {
+      seam.restore();
+    }
+    expect(seam.calls).toEqual([]);
+    expect(crates).toBeNull();
+    expect(_lastCargoChildForTests()).toBeNull();
+  });
+  it("an ordinary workspace above a submodule is read and passes", () => {
+    fs.rmSync(path.join(dir, ".git"), { recursive: true });
+    fs.rmSync(path.join(dir, "Cargo.lock"));
+    write("Cargo.toml", '[workspace]\nmembers = ["app", "vendor/ok"]\n');
+    write("app/Cargo.toml", PKG("app"));
+    write("app/Cargo.lock", LOCK);
+    write("app/src/main.rs", "fn main() {}\n");
+    write("app/.git", "gitdir: ../.git/modules/app\n");
+    write("vendor/ok/Cargo.toml", PKG("ok"));
+    write("vendor/ok/src/lib.rs", "\n");
+    expect(cargoPathProblem(path.join(dir, "app"))).toBeNull();
+  });
+});
+
 describe("C1: an ordinary package, with links to local folders, is still given to cargo", () => {
   it("vendored crates with src, examples, tests, benches, build.rs and a readme, and no links", () => {
     write("Cargo.toml", PKG("app", `[dependencies]\nfoo = { path = "vendor/foo" }\n`));

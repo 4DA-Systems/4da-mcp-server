@@ -115,6 +115,26 @@ describe("the Windows null device as a setting names it", () => {
     }
   });
 
+  it.runIf(process.platform === "win32")("a file named nul and a blank Windows does not drop is not read: pip opens it (review E, E1)", () => {
+    // Windows drops only trailing ASCII blanks, and none under \\?\: `nul<U+00A0>`, `nul<U+3000>` and `\\?\...\nul ` are
+    // files Python, Go, Rust and Node open. JavaScript's trim() dropped the blank, the name without it was looked for,
+    // nothing was there, and the rules pip read were absent to the server, which sent the names.
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1222-nulblank-")));
+    try {
+      for (const blank of ["\u00a0", "\u3000", "\ufeff", " "]) {
+        const at = path.join(dir, `nul${blank}`);
+        fs.writeFileSync(`\\\\?\\${at}`, "[global]\nindex-url = https://pypi.zq-private.example/simple\n");
+        const spellings = blank === " " ? [`\\\\?\\${at}`, at] : [at, `\\\\?\\${at}`, at.replace(/\\/g, "/")];
+        for (const s of spellings) expect(readRuleFile(s), JSON.stringify(s)).toMatchObject({ state: "unreadable" });
+        fs.rmSync(`\\\\?\\${at}`);
+        // Nothing there: absent again, as every tool reads nothing.
+        for (const s of spellings) expect(readRuleFile(s), JSON.stringify(s)).toEqual({ state: "absent" });
+      }
+    } finally {
+      fs.rmSync(`\\\\?\\${dir}`, { recursive: true, force: true });
+    }
+  });
+
   it("a pipe named nul and a share are still not read, and say why", () => {
     expect(readRuleFile("\\\\localhost\\pipe\\nul")).toMatchObject({ state: "unreadable" });
     expect(readRuleFile("\\\\192.0.2.1\\share\\nul")).toMatchObject({ state: "unreadable" });
@@ -215,8 +235,8 @@ describe("pip's own switch is the null device's path as Python spells it, not th
 describe.runIf(process.platform !== "win32")("a configuration file linked to /dev/null is absent, as /dev/null named directly is (Linux and macOS)", () => {
   // Review D, D2: `ln -s /dev/null ~/.npmrc` is how a dotfile is switched off. The link into /dev was refused (a link into a
   // system tree is not followed), so the file counted as unreadable and every name of its ecosystem was withheld; 6.7.2
-  // read it as empty. What a link into /dev, /proc or /sys leads to that is no regular file is absent now; a regular file
-  // there (/proc/self/environ) is still not read.
+  // read it as empty. What a link into /dev leads to that is no regular file is absent now; a regular file there, and
+  // anything through a link into /proc or /sys (review E, E2), is still not read.
   let home: string;
   beforeAll(() => {
     home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1222-devnull-")));
@@ -227,6 +247,14 @@ describe.runIf(process.platform !== "win32")("a configuration file linked to /de
     expect(readRuleFile(path.join(home, "linked.npmrc"))).toEqual({ state: "absent" });
     fs.symlinkSync("/dev/null", path.join(home, "cfgdir"));
     expect(readRuleFile(path.join(home, "cfgdir", "pip.conf"))).toEqual({ state: "absent" });
+  });
+  it.runIf(fs.existsSync("/proc/self/cwd"))("a link into /proc/self is not read: it is each reader's own view, and npm run in the project reads the project's file (review E, E2)", () => {
+    // ~/.npmrc -> /proc/self/cwd/.npmrc.local is the project's .npmrc.local for npm started in the project; for this server
+    // started elsewhere nothing is there, which was read as absent.
+    fs.symlinkSync("/proc/self/cwd/a1222-e2-not-here.npmrc", path.join(home, "self.npmrc"));
+    expect(readRuleFile(path.join(home, "self.npmrc"))).toMatchObject({ state: "unreadable" });
+    fs.symlinkSync("/proc/self/cwd/a1222-e2-not-here", path.join(home, "selfdir"));
+    expect(readRuleFile(path.join(home, "selfdir", "pip.conf"))).toMatchObject({ state: "unreadable" });
   });
   it.runIf(fs.existsSync("/proc/self/environ"))("a link to a regular file under /proc stays unreadable", () => {
     fs.symlinkSync("/proc/self/environ", path.join(home, "env.npmrc"));

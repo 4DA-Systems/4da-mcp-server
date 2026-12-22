@@ -151,11 +151,19 @@ describe("S3: cargo is not started for a manifest that would make it open a path
     expect(problem).toMatch(/^"crates\/\*" \(`members` in Cargo\.toml\) is not given to cargo: the link .*evil leads to ".*198\.51\.100\.22.*", a network path on another machine/);
   });
 
+  it(`a workspace of exactly ${MAX_CARGO_MANIFESTS} manifests is given to cargo: folders above them with no Cargo.toml are not counted (review E, E4)`, () => {
+    // zed (248 members) was refused at a usual clone depth: every Cargo.toml path looked for above the lockfile and above
+    // each member counted toward the bound, most of them not there.
+    write("Cargo.toml", `[workspace]\nmembers = ["c/*/*"]\n`);
+    for (let i = 0; i < MAX_CARGO_MANIFESTS - 1; i++) write(`c/g${i % 7}/m${i}/Cargo.toml`, PKG(`m${i}`));
+    expect(cargoPathProblem(dir)).toBeNull();
+  }, 120_000);
+
   it(`a workspace of more than ${MAX_CARGO_MANIFESTS} manifests is not given to cargo`, () => {
     // One pattern past the bound, and (each pattern under it) members whose path dependencies take the count past it.
     write("Cargo.toml", `[workspace]\nmembers = ["c/*"]\n`);
     for (let i = 0; i <= MAX_CARGO_MANIFESTS; i++) write(`c/m${i}/Cargo.toml`, PKG(`m${i}`));
-    expect(cargoPathProblem(dir)).toMatch(/matches more than 256 folders/);
+    expect(cargoPathProblem(dir)).toMatch(new RegExp(`matches more than ${MAX_CARGO_MANIFESTS} folders`));
     fs.rmSync(path.join(dir, "c"), { recursive: true });
     const half = Math.ceil(MAX_CARGO_MANIFESTS / 2) + 1;
     for (let i = 0; i < half; i++) {
@@ -163,7 +171,7 @@ describe("S3: cargo is not started for a manifest that would make it open a path
       write(`d/d${i}/Cargo.toml`, PKG(`d${i}`));
     }
     expect(cargoPathProblem(dir)).toBe(`this workspace would load more than ${MAX_CARGO_MANIFESTS} Cargo manifests, more than this server judges before starting cargo`);
-  });
+  }, 120_000);
 
   it("a workspace root above the manifest (the one cargo looks for) is judged too", () => {
     fs.rmSync(path.join(dir, "Cargo.lock"));

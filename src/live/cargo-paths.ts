@@ -20,8 +20,9 @@
  *  - holds ANY string that, as a path or a `file:` URL, leaves this machine or names a device (path-reach.ts),
  *    whatever its key (a key cargo opens in a later version is covered too);
  *  - names, as `path`, `workspace`, `members` or `default-members`, an absolute path, one that resolves outside the
- *    project (the repository: the nearest folder above holding `.git`, else the lockfile's folder), or one that leads
- *    through a link that is not followed (path-links.ts);
+ *    project (the repository: the nearest folder above holding `.git`, else the lockfile's folder, widened to the
+ *    highest folder above whose Cargo.toml may declare a workspace: judgedRootOf), or one that leads through a link that
+ *    is not followed (path-links.ts);
  *  - cannot be read, or is not TOML this reader reads; or when more than MAX_CARGO_MANIFESTS manifests would be read;
  *  - is a package whose folder holds a link that is not followed where cargo itself looks (packageLinkProblem).
  * The scan then says what it says when cargo is absent (not platform-filtered), with this reason.
@@ -35,8 +36,13 @@ import { notOpenedWords, pathReach, type PathReach } from "../path-reach.js";
 import { hasWildcard, wildcardMatch } from "./glob-match.js";
 import { readManifestText } from "./text-file.js";
 
-/** Manifests read before cargo is started; a workspace that would load more is not given to cargo. */
-export const MAX_CARGO_MANIFESTS = 256;
+/**
+ * Manifests read before cargo is started; a workspace that would load more is not given to cargo. Counted as manifests
+ * read, not as paths looked for: the paths of the folders above, most of them with no Cargo.toml, were counted, so zed
+ * (248 members, 256 manifests) was refused at a usual clone depth (audit 2026-12-22, review E, E4). 1024 leaves room
+ * for workspaces four times zed's size; review E measured about 1.7 ms a manifest judged (415 ms for zed).
+ */
+export const MAX_CARGO_MANIFESTS = 1024;
 
 /** One string of a TOML text: the key it is the value of (the last part of a dotted key) and the table it is in. */
 export interface TomlString {
@@ -268,6 +274,41 @@ const within = (root: string, p: string): boolean => {
 /** Absolute in either platform's grammar, or drive-relative (`C:x`, taken from a working directory cargo chooses). */
 const absoluteAnywhere = (value: string): boolean => path.win32.isAbsolute(value) || path.posix.isAbsolute(value) || /^[A-Za-z]:/.test(value);
 
+/**
+ * True when a manifest's text holds the word `workspace` as any key, table or string (escapes decoded), or is not TOML
+ * this reader reads: cargo may take it as the workspace's root, or follow it to one. Read loosely, since a manifest
+ * counted wrongly only widens what is judged.
+ */
+function mayDeclareWorkspace(text: string): boolean {
+  const toks = tokens(text);
+  return toks === null || toks.some((tok) => (tok.t === "str" || tok.t === "bare") && tok.v === "workspace");
+}
+
+/**
+ * The folder whose manifests and paths are judged as the project's: the repository (projectRootOf), widened to the
+ * highest folder above it whose Cargo.toml may declare a workspace. cargo does not stop at `.git`: it takes the
+ * nearest manifest above with a `[workspace]` that does not exclude the package as the root, and loads every member.
+ * In a folder with no `.git` above it (an archive, a copy) or a submodule (whose `.git` is a file), such a manifest
+ * was taken as yours and read for its spellings only, so a member in `vendor/` whose `src` was a link to a share
+ * was never searched, and cargo, started on the first vulnerability_scan, followed it (audit 2026-12-22, review E, E3:
+ * 192.0.2.71 to .78, SYN_SENT on 445 from PID 4; in 6.7.2 too). A manifest that cannot be read is passed over here and
+ * reported by cargoPathProblem, which reads every one above.
+ */
+function judgedRootOf(start: string): string {
+  let root = projectRootOf(start);
+  for (const above of manifestsAbove(start)) {
+    if (within(root, above)) continue;
+    let text: string;
+    try {
+      text = readManifestText(above);
+    } catch {
+      continue;
+    }
+    if (mayDeclareWorkspace(text)) root = path.dirname(above);
+  }
+  return root;
+}
+
 /** The repository the workspace is in: the nearest folder at or above `dir` holding `.git`; `dir` when none. */
 function projectRootOf(dir: string): string {
   for (let at = dir, level = 0; level < 64; level++) {
@@ -385,7 +426,7 @@ function packageLinkProblem(pkg: string): RefusedLink | null {
  */
 export function cargoPathProblem(dir: string): string | null {
   const start = path.resolve(dir);
-  const root = projectRootOf(start);
+  const root = judgedRootOf(start);
   const shown = (p: string) => (path.relative(start, p) || ".").replace(/\\/g, "/");
   const queue: Array<{ manifest: string; inside: boolean }> = [];
   const seen = new Set<string>();
@@ -397,8 +438,8 @@ export function cargoPathProblem(dir: string): string | null {
   };
   enqueue(path.join(start, "Cargo.toml"), true);
   for (const above of manifestsAbove(start)) enqueue(above, within(root, above));
+  let read = 0;
   while (queue.length > 0) {
-    if (seen.size > MAX_CARGO_MANIFESTS) return `this workspace would load more than ${MAX_CARGO_MANIFESTS} Cargo manifests, more than this server judges before starting cargo`;
     const { manifest, inside } = queue.shift()!;
     const name = shown(manifest);
     let text: string;
@@ -410,6 +451,7 @@ export function cargoPathProblem(dir: string): string | null {
       if (code === "ENOENT" || code === "ENOTDIR") continue;
       return `${name} could not be read (${error instanceof Error ? error.message.slice(0, 300) : "an error"}), so the paths cargo would open from it are not known`;
     }
+    if (++read > MAX_CARGO_MANIFESTS) return `this workspace would load more than ${MAX_CARGO_MANIFESTS} Cargo manifests, more than this server judges before starting cargo`;
     const strings = tomlStringValues(text);
     if (!strings) return `${name} is not TOML this server reads for the paths cargo opens, so they are not known`;
     const base = path.dirname(manifest);

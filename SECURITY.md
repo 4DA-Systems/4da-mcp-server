@@ -72,12 +72,15 @@ five business days.
   `[replace]`) is read; cargo is not started when one of them
   names a network path, a device path, an absolute path or a path outside the
   project, or one through a link that is not followed (a manifest above the
-  repository, which is yours and not the repository's, is refused only for a
-  network or device path), or when a package (under `[package]` or its old
+  repository that declares no workspace, which is yours and not the
+  repository's, is refused only for a network or device path; one that may
+  declare a workspace is judged as the project's root, members included,
+  since cargo takes it as the root when no `.git` is between, as in an
+  archive or a submodule), or when a package (under `[package]` or its old
   name `[project]`) holds a link to a network path or a device where cargo
   itself looks (`src`, `src/bin`, `examples`, `tests`,
-  `benches`, `build.rs`, the readme), and the scan then says it is not
-  platform-filtered, and why.
+  `benches`, `build.rs`, the readme), or when it would load more than 1024
+  manifests, and the scan then says it is not platform-filtered, and why.
 - **Network:** nothing is sent when the server starts or lists its tools; when
   a tool needs it, package names and versions go to OSV.dev and the public
   package registries (npm, crates.io, PyPI, the Go proxy), and `ecosystem_pulse`
