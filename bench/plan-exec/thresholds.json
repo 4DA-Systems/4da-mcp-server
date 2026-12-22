@@ -77,9 +77,9 @@
       "max_lowering_steps": 0
     },
     "crewai": {
-      "min_net_cleared_ratio": 0.38,
+      "min_net_cleared_ratio": 0.37,
       "max_failed_steps": 0,
-      "why": "BELOW 6.6.0 BY DESIGN: 2026-12-09, published 6.6.0 measured 399 -> 137 (0.6566); runs 48215017144 and 48217454385 measure 399 -> 243 (0.391), 0 failed, 0 lowered. 6.7.0 leaves four pins out of the one `uv lock` (litellm, mem0ai, langchain-community, opentelemetry-api) because another locked package excludes the target (embedchain requires mem0ai<0.2.0). uv does find a solution for them, by moving the direct dependency crewai-tools 0.17.0 -> 0.76.0 and dropping 40 packages (1,527 changed lines of uv.lock for the mem0ai pin alone, reproduced locally with uv 0.6.8): a result the row's command does not announce, so it stays the reader's decision. Earlier: 6.5.1 measured 372 -> 93 (0.75) with 1 failed step and 1 lowering.",
+      "why": "2026-12-22: 0.38 -> 0.37 as the advisory data moved, not the planner: published 6.7.2 (run 50947231434) and this release's candidate (run 50947225510), run side by side on the same data, both measure 403 -> 250 (0.3796), 0 failed; three hours earlier the candidate measured 402 -> 247 (0.3856, run 50898052463). BELOW 6.6.0 BY DESIGN: 2026-12-09, published 6.6.0 measured 399 -> 137 (0.6566); runs 48215017144 and 48217454385 measure 399 -> 243 (0.391), 0 failed, 0 lowered. 6.7.0 leaves four pins out of the one `uv lock` (litellm, mem0ai, langchain-community, opentelemetry-api) because another locked package excludes the target (embedchain requires mem0ai<0.2.0). uv does find a solution for them, by moving the direct dependency crewai-tools 0.17.0 -> 0.76.0 and dropping 40 packages (1,527 changed lines of uv.lock for the mem0ai pin alone, reproduced locally with uv 0.6.8): a result the row's command does not announce, so it stays the reader's decision. Earlier: 6.5.1 measured 372 -> 93 (0.75) with 1 failed step and 1 lowering.",
       "max_lowering_steps": 0
     },
     "gh-cli": {
