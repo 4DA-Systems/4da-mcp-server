@@ -349,7 +349,9 @@ describe("an include whose options were not read: the file's names are private, 
       expect(answers.dependency_health.body.summary).toContain(why);
       expect(answers.upgrade_planner.body.summary).toMatch(/^NOT CHECKED \(private\): 1 dependency is private \(zqxpy-core\)/);
       expect(answers.upgrade_impact.raw).toMatch(/not_checked\\":\\"private/);
-    });
+      // The 512-file chain (the reader's own cap) takes 11 to 13 s alone on Windows, and went past 20 s once under a loaded
+      // machine's whole suite (2026-12-22): every include is read through the judged reader since 6.7.3.
+    }, 60_000);
   }
 
   it("what_should_i_know withholds a PyPI name the task adds", async () => {
