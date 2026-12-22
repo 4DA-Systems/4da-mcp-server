@@ -115,23 +115,26 @@ describe("the Windows null device as a setting names it", () => {
     }
   });
 
-  it.runIf(process.platform === "win32")("a file named nul and a blank Windows does not drop is not read: pip opens it (review E, E1)", () => {
+  it("a file named nul and a blank Windows does not drop is not read: pip opens it (review E, E1)", () => {
     // Windows drops only trailing ASCII blanks, and none under \\?\: `nul<U+00A0>`, `nul<U+3000>` and `\\?\...\nul ` are
     // files Python, Go, Rust and Node open. JavaScript's trim() dropped the blank, the name without it was looked for,
-    // nothing was there, and the rules pip read were absent to the server, which sent the names.
+    // nothing was there, and the rules pip read were absent to the server, which sent the names. Made through \\?\ on
+    // Windows and directly elsewhere (the grammar is Windows' all the same), so the rule is held on every platform.
+    const win = process.platform === "win32";
     const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1222-nulblank-")));
+    const raw = (p: string) => (win ? `\\\\?\\${p}` : p);
     try {
       for (const blank of ["\u00a0", "\u3000", "\ufeff", " "]) {
         const at = path.join(dir, `nul${blank}`);
-        fs.writeFileSync(`\\\\?\\${at}`, "[global]\nindex-url = https://pypi.zq-private.example/simple\n");
-        const spellings = blank === " " ? [`\\\\?\\${at}`, at] : [at, `\\\\?\\${at}`, at.replace(/\\/g, "/")];
+        fs.writeFileSync(raw(at), "[global]\nindex-url = https://pypi.zq-private.example/simple\n");
+        const spellings = !win ? [at] : blank === " " ? [raw(at), at] : [at, raw(at), at.replace(/\\/g, "/")];
         for (const s of spellings) expect(readRuleFile(s), JSON.stringify(s)).toMatchObject({ state: "unreadable" });
-        fs.rmSync(`\\\\?\\${at}`);
+        fs.rmSync(raw(at));
         // Nothing there: absent again, as every tool reads nothing.
         for (const s of spellings) expect(readRuleFile(s), JSON.stringify(s)).toEqual({ state: "absent" });
       }
     } finally {
-      fs.rmSync(`\\\\?\\${dir}`, { recursive: true, force: true });
+      fs.rmSync(raw(dir), { recursive: true, force: true });
     }
   });
 
