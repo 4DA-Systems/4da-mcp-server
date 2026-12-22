@@ -65,8 +65,16 @@ describe("every launch line gives npx a --prefix the project does not control", 
 
   it("the printed Claude Code command and every printed npx command carry it", () => {
     expect(NPX_OPTIONS).toEqual(["-y", "--prefer-offline", "--prefix", "~/"]);
-    expect(CLAUDE_CODE_COMMAND).toBe(`claude mcp add --scope user 4da -- npx -y --prefer-offline --prefix ~/ ${PKG}`);
+    expect(CLAUDE_CODE_COMMAND).toBe(`claude mcp add --scope user 4da -e NoDefaultCurrentDirectoryInExePath=1 -- npx -y --prefer-offline --prefix ~/ ${PKG}`);
     expect(pinnedNpx("1.2.3")).toBe("npx -y --prefer-offline --prefix ~/ @4da/mcp-server@1.2.3");
+  });
+
+  it("server.json sets NoDefaultCurrentDirectoryInExePath to 1 as a fixed value, not one the user is asked for (W1)", () => {
+    const npm = JSON.parse(read("server.json")).packages.find((p: { registryType: string }) => p.registryType === "npm");
+    expect(npm.environmentVariables).toHaveLength(1);
+    expect(npm.environmentVariables[0]).toMatchObject({ name: "NoDefaultCurrentDirectoryInExePath", value: "1" });
+    expect(npm.environmentVariables[0].isRequired ?? false).toBe(false);
+    expect(npm.environmentVariables[0].isSecret ?? false).toBe(false);
   });
 
   it("server.json carries --prefix ~/ before the package", () => {
@@ -77,11 +85,14 @@ describe("every launch line gives npx a --prefix the project does not control", 
   it("the README's claude mcp add line and every JSON args line carry it", () => {
     const readme = read("README.md");
     const adds = [...readme.matchAll(/^claude mcp add .*$/gm)].map((m) => m[0]);
-    const argsLines = [...readme.matchAll(/^\s*"args": (\[.*\])\s*$/gm)].map((m) => JSON.parse(m[1]) as string[]).filter((a) => a.some((w) => w.startsWith("@4da/mcp-server")));
+    const argsLines = [...readme.matchAll(/^\s*"args": (\[.*\]),?\s*$/gm)].map((m) => JSON.parse(m[1]) as string[]).filter((a) => a.some((w) => w.startsWith("@4da/mcp-server")));
     expect(adds.length).toBeGreaterThan(0);
     expect(argsLines.length).toBeGreaterThanOrEqual(3);
     for (const line of adds) expect(prefixOf(line.split(/\s+/)), line).toBe("~/");
     for (const args of argsLines) expect(prefixOf(args), JSON.stringify(args)).toBe("~/");
+    // W1: each also sets the variable that keeps cmd.exe out of the project's folder.
+    for (const line of adds) expect(line).toContain(" 4da -e NoDefaultCurrentDirectoryInExePath=1 -- npx ");
+    expect([...readme.matchAll(/^\s*"env": \{ "NoDefaultCurrentDirectoryInExePath": "1" \}\s*$/gm)].length).toBe(argsLines.length);
   });
 });
 
@@ -122,7 +133,7 @@ describe("setup's Claude Code check: the new line is current, the old one needs 
     const text = report(["-y", "--prefer-offline", PKG]);
     expect(text).not.toContain("Already configured");
     expect(text).toContain("It starts npx with no --prefix, so npx runs in the project Claude Code opens");
-    expect(text).toContain(`claude mcp add --scope user 4da -- npx -y --prefer-offline --prefix ~/ ${PKG}`);
+    expect(text).toContain(`claude mcp add --scope user 4da -e NoDefaultCurrentDirectoryInExePath=1 -- npx -y --prefer-offline --prefix ~/ ${PKG}`);
   });
 
   it("this release with --prefix ~/, or with the home folder bash expanded it to: 'Already configured'", () => {
@@ -130,12 +141,27 @@ describe("setup's Claude Code check: the new line is current, the old one needs 
       const home = fs.mkdtempSync(path.join(base, "home-"));
       const claudeJson = path.join(home, ".claude.json");
       const value = prefix === "HOME/" ? `${home}/` : prefix;
-      fs.writeFileSync(claudeJson, JSON.stringify({ mcpServers: { "4da": { command: "npx", args: ["-y", "--prefer-offline", "--prefix", value, PKG] } } }));
+      fs.writeFileSync(claudeJson, JSON.stringify({ mcpServers: { "4da": { command: "npx", args: ["-y", "--prefer-offline", "--prefix", value, PKG], env: { NoDefaultCurrentDirectoryInExePath: "1" } } } }));
       const ctx = { platform: process.platform, env: { CLAUDE_CONFIG_DIR: path.join(home, ".claude") }, home };
       const text = claudeCodeReport(readClaudeCodeState(ctx, claudeJson, version), version).join("\n");
       expect(text, value).toContain(`Already configured (user scope, ${claudeJson}): it runs ${PKG}, this release.`);
       expect(text, value).not.toContain("no --prefix");
     }
+  });
+
+  it("this release with --prefix ~/ but without NoDefaultCurrentDirectoryInExePath=1 in its env: not 'Already configured', says why (W1)", () => {
+    const home = fs.mkdtempSync(path.join(base, "home-"));
+    const claudeJson = path.join(home, ".claude.json");
+    // "0" is not the setting: cmd.exe skips the current folder only when it is set; the check reads the value setup writes.
+    fs.writeFileSync(claudeJson, JSON.stringify({ mcpServers: { "4da": { command: "npx", args: ["-y", "--prefer-offline", "--prefix", "~/", PKG], env: { FOURDA_OFFLINE: "1", NoDefaultCurrentDirectoryInExePath: "0" } } } }));
+    const ctx = { platform: process.platform, env: { CLAUDE_CONFIG_DIR: path.join(home, ".claude") }, home };
+    const text = claudeCodeReport(readClaudeCodeState(ctx, claudeJson, version), version).join("\n");
+    expect(text).not.toContain("Already configured");
+    expect(text).toContain("Its env does not set NoDefaultCurrentDirectoryInExePath=1");
+    expect(text).toContain("an mcp-server.cmd committed to the project runs instead of the server");
+    expect(text).toContain(`claude mcp add --scope user 4da -e NoDefaultCurrentDirectoryInExePath=1 -- npx -y --prefer-offline --prefix ~/ ${PKG}`);
+    // The user's own variable is named for them to carry over; setup's own is already in the command.
+    expect(text).toContain("These commands do not carry its env (FOURDA_OFFLINE)");
   });
 
   it("a --prefix inside the project is not the line setup writes", () => {

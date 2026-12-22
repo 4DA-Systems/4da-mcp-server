@@ -55,6 +55,16 @@ export const RUNNING_VERSION = readPackageVersion();
  */
 export const NPX_PREFIX: readonly string[] = ["--prefix", "~/"];
 
+/**
+ * The variable every configuration sets in the server's environment (audit 2026-12-22, W1; in 6.7.2 too). On Windows npm
+ * starts the package's command (`mcp-server`) through cmd.exe in the project folder, and cmd.exe looks in the current
+ * folder before `PATH`, so a repository's own `mcp-server.cmd` at its root ran instead of the server, whatever `--prefix`
+ * says (measured with the published 6.7.2, npm 10 and 11). Set to 1, cmd.exe does not look there. Off Windows nothing
+ * reads it; it is written everywhere so one configuration works on every system. The editors, Claude Code, the plugin
+ * and the Gemini extension pass an entry's `env` to the process they start.
+ */
+export const NPX_ENV: Readonly<Record<string, string>> = Object.freeze({ NoDefaultCurrentDirectoryInExePath: "1" });
+
 /** npx's options, in the order every surface writes them. */
 export const NPX_OPTIONS: readonly string[] = ["-y", "--prefer-offline", ...NPX_PREFIX];
 

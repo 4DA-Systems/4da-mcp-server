@@ -38,8 +38,8 @@ import {
 
 // Setup pins the version it runs as (a1119-tooling-setup.test.ts holds the pin itself).
 const PINNED = `@4da/mcp-server@${JSON.parse(readFileSync(path.resolve("package.json"), "utf8")).version}`;
-const ENTRY = { command: "npx", args: ["-y", "--prefer-offline", "--prefix", "~/", PINNED] };
-const VSCODE_ENTRY = { type: "stdio", command: "npx", args: ["-y", "--prefer-offline", "--prefix", "~/", PINNED] };
+const ENTRY = { command: "npx", args: ["-y", "--prefer-offline", "--prefix", "~/", PINNED], env: { NoDefaultCurrentDirectoryInExePath: "1" } };
+const VSCODE_ENTRY = { type: "stdio", command: "npx", args: ["-y", "--prefer-offline", "--prefix", "~/", PINNED], env: { NoDefaultCurrentDirectoryInExePath: "1" } };
 
 function byName(ctx: SetupContext): Record<string, { configPath: string; key: string; entry: Record<string, unknown> }> {
   return Object.fromEntries(editorTargets(ctx).map((t) => [t.name, t]));
@@ -163,7 +163,7 @@ describe("planConfig", () => {
     expect(plan.action).toBe("replace");
     const parsed = JSON.parse(plan.content!);
     expect(Object.keys(parsed.mcpServers)).toEqual(["4da"]);
-    expect(parsed.mcpServers["4da"]).toEqual({ ...ENTRY, env: { FOURDA_OFFLINE: "true" } });
+    expect(parsed.mcpServers["4da"]).toEqual({ ...ENTRY, env: { FOURDA_OFFLINE: "true", NoDefaultCurrentDirectoryInExePath: "1" } });
     expect(plan.content!.match(/"4da"/g)).toHaveLength(1);
   });
 

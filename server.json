@@ -33,7 +33,14 @@
       ],
       "transport": {
         "type": "stdio"
-      }
+      },
+      "environmentVariables": [
+        {
+          "name": "NoDefaultCurrentDirectoryInExePath",
+          "description": "Set to 1 so that on Windows cmd.exe does not look in the project's folder for the server's command (a mcp-server.cmd committed there would run instead). Nothing reads it elsewhere.",
+          "value": "1"
+        }
+      ]
     }
   ]
 }

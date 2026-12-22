@@ -32,7 +32,7 @@ const VERSION = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")
 const PINNED = `@4da/mcp-server@${VERSION}`;
 /** npx's own options before the pinned package (setup.ts NPX_OPTIONS). */
 const NPX = ["-y", "--prefer-offline", "--prefix", "~/"];
-const ENTRY = { command: "npx", args: [...NPX, PINNED] };
+const ENTRY = { command: "npx", args: [...NPX, PINNED], env: { NoDefaultCurrentDirectoryInExePath: "1" } };
 const VSCODE_ENTRY = { type: "stdio", ...ENTRY };
 
 /** Entries a user wrote by hand, each a different way of running the server. */
@@ -53,7 +53,7 @@ describe("the command setup writes", () => {
         expect(target.entry.args, target.name).toEqual([...NPX, PINNED]);
       }
     }
-    expect(CLAUDE_CODE_COMMAND).toBe(`claude mcp add --scope user 4da -- npx -y --prefer-offline --prefix ~/ ${PINNED}`);
+    expect(CLAUDE_CODE_COMMAND).toBe(`claude mcp add --scope user 4da -e NoDefaultCurrentDirectoryInExePath=1 -- npx -y --prefer-offline --prefix ~/ ${PINNED}`);
   });
 
   it("pins whatever version it is given, and writes nothing when the version is unknown", () => {
@@ -88,7 +88,8 @@ describe("planConfig: an existing 4da entry", () => {
     const replaced = planConfig(existing, "mcpServers", ENTRY, { update: true });
     expect(replaced.action).toBe("replace");
     expect(replaced.previous).toEqual(theirs);
-    expect(JSON.parse(replaced.content!).mcpServers["4da"]).toEqual({ ...ENTRY, env: { FOURDA_OFFLINE: "1" }, disabled: false });
+    // Setup's own variable is added inside the user's env, which keeps theirs (W1, audit 2026-12-22).
+    expect(JSON.parse(replaced.content!).mcpServers["4da"]).toEqual({ ...ENTRY, env: { FOURDA_OFFLINE: "1", NoDefaultCurrentDirectoryInExePath: "1" }, disabled: false });
   });
 
   it("keeps the comment and the pin beside it in a JSONC entry", () => {
@@ -113,10 +114,28 @@ describe("planConfig: an existing 4da entry", () => {
     expect(replaced.content).toContain('"FOURDA_OFFLINE": "1"');
   });
 
-  it("an entry that already is what setup writes is unchanged, with or without update", () => {
-    const existing = JSON.stringify({ servers: { "4da": { ...VSCODE_ENTRY, env: { A: "1" } } } }, null, 2);
+  it("an entry that already is what setup writes is unchanged, with or without update, whatever else its env holds", () => {
+    const existing = JSON.stringify({ servers: { "4da": { ...VSCODE_ENTRY, env: { A: "1", NoDefaultCurrentDirectoryInExePath: "1" } } } }, null, 2);
     expect(planConfig(existing, "servers", VSCODE_ENTRY)).toEqual({ action: "unchanged" });
     expect(planConfig(existing, "servers", VSCODE_ENTRY, { update: true })).toEqual({ action: "unchanged" });
+  });
+
+  it("an entry with setup's command but not its env variable is kept, and --update adds the variable beside the user's (W1)", () => {
+    const { env: _owned, ...command } = VSCODE_ENTRY;
+    for (const env of [undefined, { A: "1" }, { A: "1", NoDefaultCurrentDirectoryInExePath: "0" }]) {
+      const existing = JSON.stringify({ servers: { "4da": { ...command, ...(env ? { env } : {}) } } }, null, 2);
+      expect(planConfig(existing, "servers", VSCODE_ENTRY).action, JSON.stringify(env)).toBe("keep");
+      const replaced = planConfig(existing, "servers", VSCODE_ENTRY, { update: true });
+      expect(replaced.action).toBe("replace");
+      expect(JSON.parse(replaced.content!).servers["4da"]).toEqual({ ...command, env: { ...(env ?? {}), NoDefaultCurrentDirectoryInExePath: "1" } });
+    }
+  });
+
+  it("an env that is no object is refused on --update, never replaced", () => {
+    const { env: _owned, ...command } = VSCODE_ENTRY;
+    const existing = JSON.stringify({ servers: { "4da": { ...command, env: "A=1" } } }, null, 2);
+    expect(planConfig(existing, "servers", VSCODE_ENTRY).action).toBe("keep");
+    expect(planConfig(existing, "servers", VSCODE_ENTRY, { update: true })).toEqual({ action: "refuse", reason: 'its "servers"."4da".env is not an object' });
   });
 });
 
@@ -217,7 +236,7 @@ describe("runSetup against a temp home", () => {
     expect(result.written).toEqual([cursor, vscode]);
     expect(JSON.parse(readFileSync(cursor, "utf8"))).toEqual({ mcpServers: { "4da": ENTRY } });
     expect(JSON.parse(readFileSync(vscode, "utf8"))).toEqual({ servers: { "4da": VSCODE_ENTRY } });
-    expect(output()).toContain(`claude mcp add --scope user 4da -- npx -y --prefer-offline --prefix ~/ ${PINNED}`);
+    expect(output()).toContain(`claude mcp add --scope user 4da -e NoDefaultCurrentDirectoryInExePath=1 -- npx -y --prefer-offline --prefix ~/ ${PINNED}`);
     expect(output()).toContain(`npx -y --prefer-offline --prefix ~/ ${PINNED} --doctor`);
     // No command in the output is left without its version.
     expect(output()).not.toMatch(/@4da\/mcp-server(?!@\d)/);
@@ -279,7 +298,7 @@ describe("runSetup against a temp home", () => {
     expect(output()).toContain(`now: npx -y --prefer-offline --prefix ~/ ${PINNED}`);
     expect(output()).toContain(`Backup:  ${cursor}.bak`);
     expect(JSON.parse(readFileSync(cursor, "utf8"))).toEqual({
-      mcpServers: { "4da": { ...ENTRY, env: { FOURDA_OFFLINE: "1" }, disabled: true }, github: { command: "gh-mcp" } },
+      mcpServers: { "4da": { ...ENTRY, env: { FOURDA_OFFLINE: "1", NoDefaultCurrentDirectoryInExePath: "1" }, disabled: true }, github: { command: "gh-mcp" } },
     });
     expect(readFileSync(`${cursor}.bak`, "utf8")).toBe(original);
   });
@@ -598,7 +617,7 @@ describe.skipIf(!existsSync(serverEntry) || !existsSync(setupEntry))("the built 
     const replaced = run(serverEntry, ["--setup", "--update"]);
     expect(replaced.status).toBe(0);
     expect(replaced.stdout).toContain("Replacing the 4da entry");
-    expect(JSON.parse(readFileSync(config, "utf8")).mcpServers["4da"]).toEqual({ ...ENTRY, env: { A: "1" } });
+    expect(JSON.parse(readFileSync(config, "utf8")).mcpServers["4da"]).toEqual({ ...ENTRY, env: { A: "1", NoDefaultCurrentDirectoryInExePath: "1" } });
 
     writeFileSync(config, "{ not json");
     const refused = run(serverEntry, ["--setup"]);

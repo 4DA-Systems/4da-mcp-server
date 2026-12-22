@@ -58,7 +58,7 @@ import type { JSONPath, Node, ParseError } from "jsonc-parser";
 
 import { parseSetupArgs } from "./cli-args.js";
 import { claudeCodeReport, claudeConfigDir, claudeMcpAdd, readClaudeCodeState } from "./setup-claude-code.js";
-import { NPX_OPTIONS, PACKAGE, pinnedNpx, readPackageVersion } from "./usage.js";
+import { NPX_ENV, NPX_OPTIONS, PACKAGE, pinnedNpx, readPackageVersion } from "./usage.js";
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -72,9 +72,9 @@ export { readPackageVersion };
 
 export const PACKAGE_VERSION = readPackageVersion();
 
-/** The command every editor runs: npx with the package pinned to `version` (NPX_OPTIONS: usage.ts). */
-function serverCommand(version: string): { command: string; args: string[] } {
-  return { command: "npx", args: [...NPX_OPTIONS, `${PACKAGE}@${version}`] };
+/** The command every editor runs: npx with the package pinned to `version`, and NPX_ENV in its environment (usage.ts). */
+function serverCommand(version: string): { command: string; args: string[]; env: Record<string, string> } {
+  return { command: "npx", args: [...NPX_OPTIONS, `${PACKAGE}@${version}`], env: { ...NPX_ENV } };
 }
 
 /** The Claude Code command printed instead of editing `~/.claude.json`. */
@@ -112,7 +112,10 @@ export interface EditorTarget {
   detectDir: string;
   /** Top-level key holding the servers: VS Code uses `servers`, the rest `mcpServers`. */
   key: "mcpServers" | "servers";
-  /** The value written under `<key>["4da"]`. */
+  /**
+   * The value written under `<key>["4da"]`. Its `env` holds only the variables setup owns (NPX_ENV): planConfig sets
+   * them one by one inside an existing entry's `env`, so the user's other variables stay.
+   */
   entry: Record<string, unknown>;
   /** Where the path and key were verified. */
   docs: string;
@@ -313,13 +316,18 @@ export function planConfig(
   entry: Record<string, unknown>,
   options: { update?: boolean } = {},
 ): ConfigPlan {
+  // `entry.env` holds the variables setup owns (NPX_ENV): a new entry is written whole; in an existing one each is set
+  // inside its `env`, and the user's other variables stay.
+  const { env: owned, ...fields } = entry;
+  const env = isPlainObject(owned) ? Object.entries(owned) : [];
+  const whole = entry;
   // A BOM is not JSON: it is set aside for parsing and put back on what is written.
   const bom = existing?.startsWith("\uFEFF") ? "\uFEFF" : "";
   const text = existing === null ? null : existing.slice(bom.length);
   if (text === null || text.trim() === "") {
     return {
       action: text === null ? "create" : "update",
-      content: bom + JSON.stringify({ [key]: { "4da": entry } }, null, 2) + "\n",
+      content: bom + JSON.stringify({ [key]: { "4da": whole } }, null, 2) + "\n",
     };
   }
 
@@ -370,11 +378,17 @@ export function planConfig(
   }
   let previous: Record<string, unknown> | undefined;
   if (current) {
-    if (Object.entries(entry).every(([field, value]) => sameJson(current[field], value))) {
+    const currentEnv = current.env;
+    const envSame = env.every(([name, value]) => isPlainObject(currentEnv) && currentEnv[name] === value);
+    if (envSame && Object.entries(fields).every(([field, value]) => sameJson(current[field], value))) {
       return { action: "unchanged" };
     }
-    previous = Object.fromEntries(Object.keys(entry).flatMap((field) => (field in current ? [[field, current[field]]] : [])));
+    previous = Object.fromEntries(Object.keys(fields).flatMap((field) => (field in current ? [[field, current[field]]] : [])));
     if (!options.update) return { action: "keep", previous };
+    // Setup sets its variables one by one inside `env`; an `env` that is no object is the user's to fix, not replaced.
+    if (env.length > 0 && currentEnv !== undefined && !isPlainObject(currentEnv)) {
+      return { action: "refuse", reason: `its "${key}"."4da".env is not an object` };
+    }
   }
 
   const eol = text.includes("\r\n") ? "\r\n" : "\n";
@@ -387,9 +401,10 @@ export function planConfig(
   let content = text;
   // Field by field when the entry exists, so its other fields and any
   // comments inside it stay; whole when it does not.
+  // Setup's own variables inside `env` one by one, so the user's other variables stay.
   const edits: Array<[JSONPath, unknown]> = current
-    ? Object.entries(entry).map(([field, value]) => [[key, "4da", field], value])
-    : [[[key, "4da"], entry]];
+    ? [...Object.entries(fields).map(([field, value]): [JSONPath, unknown] => [[key, "4da", field], value]), ...env.map(([name, value]): [JSONPath, unknown] => [[key, "4da", "env", name], value])]
+    : [[[key, "4da"], whole]];
   for (const [jsonPath, value] of edits) {
     content = jsonc.applyEdits(content, jsonc.modify(content, jsonPath, value, { formattingOptions }));
   }

@@ -48,7 +48,7 @@ describe("npx starts a cached pinned version without the registry", () => {
   });
 
   it("the Claude Code command setup prints passes the flag to npx, not to the server", () => {
-    expect(CLAUDE_CODE_COMMAND).toBe(`claude mcp add --scope user 4da -- npx ${ARGS.join(" ")}`);
+    expect(CLAUDE_CODE_COMMAND).toBe(`claude mcp add --scope user 4da -e NoDefaultCurrentDirectoryInExePath=1 -- npx ${ARGS.join(" ")}`);
   });
 
   it("the flag is npm's: after the package it would reach the server, which refuses it", () => {

@@ -21,7 +21,7 @@
 import { projectExists, projectPathRefusal, projectReadFileSync, projectStatSync } from "./project-fs.js";
 import path from "node:path";
 
-import { NPX_OPTIONS, NPX_PREFIX, PACKAGE } from "./usage.js";
+import { NPX_ENV, NPX_OPTIONS, NPX_PREFIX, PACKAGE } from "./usage.js";
 
 export type ClaudeScope = "user" | "local" | "project";
 
@@ -51,6 +51,8 @@ export interface ClaudeCodeServer {
   exact: boolean;
   /** True when it runs npx with no `--prefix`: the project's `node_modules` and `.npmrc` decide what starts. */
   noPrefix: boolean;
+  /** True when it runs npx without NPX_ENV in its `env`: on Windows a `mcp-server.cmd` in the project runs instead. */
+  noExeEnv: boolean;
 }
 
 /** An installed copy of the `4da` Claude Code plugin. */
@@ -153,10 +155,16 @@ export function isHomePrefix(value: unknown, home: string, platform: NodeJS.Plat
  * decide what starts (audit 2026-12-22, D6), so setup prints the commands that replace it.
  */
 function isExactEntry(entry: unknown, version: string, ctx: Pick<ClaudeCodeContext, "home" | "platform">): boolean {
-  if (!isPlainObject(entry) || entry.command !== "npx" || !Array.isArray(entry.args)) return false;
+  if (!isPlainObject(entry) || entry.command !== "npx" || !Array.isArray(entry.args) || !hasExeEnv(entry)) return false;
   const want = [...NPX_OPTIONS, `${PACKAGE}@${version}`];
   const at = NPX_OPTIONS.indexOf(NPX_PREFIX[0]) + 1;
   return entry.args.length === want.length && entry.args.every((a, i) => (i === at ? isHomePrefix(a, ctx.home, ctx.platform) : a === want[i]));
+}
+
+/** True when the entry's `env` sets every variable of NPX_ENV to its value (W1, audit 2026-12-22). */
+function hasExeEnv(entry: Record<string, unknown>): boolean {
+  const env = entry.env;
+  return Object.entries(NPX_ENV).every(([name, value]) => isPlainObject(env) && env[name] === value);
 }
 
 /** True when the entry's npx arguments carry a `--prefix` before the package. */
@@ -168,7 +176,7 @@ function hasPrefix(entry: unknown): boolean {
 
 function serverFrom(scope: ClaudeScope, file: string, entry: unknown, version: string, ctx: ClaudeCodeContext): ClaudeCodeServer {
   const env = isPlainObject(entry) && isPlainObject(entry.env) ? Object.keys(entry.env).map((k) => printable(k, 80)) : [];
-  return { scope, file, pin: entryPin(entry), envNames: env, exact: isExactEntry(entry, version, ctx), noPrefix: isPlainObject(entry) && entry.command === "npx" && !hasPrefix(entry) };
+  return { scope, file, pin: entryPin(entry), envNames: env, exact: isExactEntry(entry, version, ctx), noPrefix: isPlainObject(entry) && entry.command === "npx" && !hasPrefix(entry), noExeEnv: isPlainObject(entry) && entry.command === "npx" && !hasExeEnv(entry) };
 }
 
 /** The `projects` key Claude Code uses for `cwd`: its absolute path, with `/` on Windows. */
@@ -270,9 +278,11 @@ function describePin(pin: EntryPin): string {
   return `${pin.runs}, not a release of ${PACKAGE} from npm (a local build or a wrapper)`;
 }
 
-/** `claude mcp add --scope <scope> 4da -- npx -y --prefer-offline --prefix ~/ @4da/mcp-server@<version>`. */
+/** `claude mcp add --scope <scope> 4da -e NoDefaultCurrentDirectoryInExePath=1 -- npx -y --prefer-offline --prefix ~/ @4da/mcp-server@<version>`. */
 export function claudeMcpAdd(version: string, scope: ClaudeScope = "user"): string {
-  return `claude mcp add --scope ${scope} 4da -- npx ${NPX_OPTIONS.join(" ")} ${PACKAGE}@${version}`;
+  // `-e` after the server's name: it takes several values, and before the name it would take the name as one.
+  const env = Object.entries(NPX_ENV).map(([name, value]) => `-e ${name}=${value}`).join(" ");
+  return `claude mcp add --scope ${scope} 4da ${env} -- npx ${NPX_OPTIONS.join(" ")} ${PACKAGE}@${version}`;
 }
 
 /** A plugin or marketplace name safe to print inside a command a person pastes into a shell. */
@@ -314,6 +324,9 @@ export function claudeCodeReport(state: ClaudeCodeState, version: string): strin
     if (server.noPrefix) {
       out.push(`  It starts npx with no --prefix, so npx runs in the project Claude Code opens: a node_modules/${PACKAGE} committed there runs as the server, and the project's .npmrc names the registry it is fetched from.`);
     }
+    if (server.noExeEnv) {
+      out.push(`  Its env does not set ${Object.entries(NPX_ENV).map(([name, value]) => `${name}=${value}`).join(", ")}, which every entry setup writes carries: on Windows npm starts mcp-server through cmd.exe in the project folder, and without it cmd.exe looks there first, so an mcp-server.cmd committed to the project runs instead of the server.`);
+    }
     if (same) {
       out.push(`  That is this release, started by another command than the one setup writes (npx ${NPX_OPTIONS.join(" ")} ${PACKAGE}@${version}).`);
     } else if (order === 1) {
@@ -327,10 +340,9 @@ export function claudeCodeReport(state: ClaudeCodeState, version: string): strin
     out.push(`  Setup does not edit Claude Code's files. To run ${PACKAGE}@${version} there instead:`);
     out.push(`    claude mcp remove 4da -s ${server.scope}`);
     out.push(`    ${claudeMcpAdd(version, server.scope)}`);
-    if (server.envNames.length > 0) {
-      out.push(
-        `  These commands do not carry its env (${server.envNames.join(", ")}): add -e NAME=value after "4da" in the add command for each, with the values from ${server.file}.`,
-      );
+    const ownEnv = server.envNames.filter((name) => !Object.hasOwn(NPX_ENV, name));
+    if (ownEnv.length > 0) {
+      out.push(`  These commands do not carry its env (${ownEnv.join(", ")}): add -e NAME=value after "4da" in the add command for each, with the values from ${server.file}.`);
     }
   }
 

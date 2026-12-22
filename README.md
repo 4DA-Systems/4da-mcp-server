@@ -30,14 +30,14 @@ Requires Node.js 22.13 or later; below it the server stops at once with one line
 The server uses Node's built-in `node:sqlite`, so installing it runs no install script and downloads no native module, and it works with npm 12's default of blocking install scripts. `npx --prefix ~/ @4da/mcp-server@6.7.3 --doctor` checks the Node.js version and the SQLite driver.
 
 ```bash
-claude mcp add --scope user 4da -- npx -y --prefer-offline --prefix ~/ @4da/mcp-server@6.7.3
+claude mcp add --scope user 4da -e NoDefaultCurrentDirectoryInExePath=1 -- npx -y --prefer-offline --prefix ~/ @4da/mcp-server@6.7.3
 ```
 
 The line works as it is in bash, zsh, PowerShell and cmd, and every JSON entry below works as it is on Windows, macOS and Linux: `~/` is your home folder, whether the shell expands it or npm does (npm reads `~/` at the start of a folder option as the home folder).
 
 Run it once in a terminal before you add it to a client: `npx -y --prefix ~/ @4da/mcp-server@6.7.3 --version`. The first run downloads the package (about 6 seconds on a quiet connection, 17 to 40 on a busy machine), and a client gives a server a fixed time to start (Claude Code 30 seconds, Codex CLI 10). A client that ends that first download part-way can leave npx with a half-unpacked copy, and then every later start fails at once, `--doctor` included, with `Cannot find module` or `Directory import ... is not supported` naming a path under `_npx`, or `'mcp-server' is not recognized`: the server never runs, so it cannot say so itself. To recover, remove that copy and start again: `npm cache npx ls` and `npm cache npx rm <key>` on npm 11 and later, or delete the `_npx` folder inside the folder `npm config get cache` prints (npx fetches what it needs again).
 
-Every command and config on this page pins the version, and so do the plugin, the Gemini extension and the entry `--setup` writes, so what runs changes only when you change it. Each configuration starts the server with `npx -y --prefer-offline --prefix <folder>`: with `--prefer-offline` a cached copy of the pinned version starts without asking the registry first, which matters behind a slow or dead proxy. `--prefix` is your home folder (`~/`) in the lines on this page, in what `--setup` writes and in the Gemini extension, and the plugin's own folder in the plugin. Without it, npx runs in the folder the client opens, which is your project, and npm looks there first: a project that commits `node_modules/@4da/mcp-server` at the pinned version gets its own copy run as the server, and a `registry=` in the project's `.npmrc` is asked for the package. With it, the server still serves the project the client opened (npx starts it there), and npm still reads your own `~/.npmrc` and `npm_config_*` variables; a registry mirror set only in a project's `.npmrc` is no longer used to fetch the server, so set it in `~/.npmrc` instead. The `--prefix` folder must exist: npm stops with `ENOENT` on one that does not. On Windows npm starts the server's command (`mcp-server`) through cmd.exe in the project folder, and cmd.exe looks in the current folder before `PATH`, so a project with an `mcp-server.cmd` at its root has that file run instead, whatever the prefix. The plugin and the Gemini extension set `NoDefaultCurrentDirectoryInExePath=1` in the server's environment, which stops that; for the other configurations on Windows, add `"env": { "NoDefaultCurrentDirectoryInExePath": "1" }` to the entry (or `-e NoDefaultCurrentDirectoryInExePath=1` after `4da` in `claude mcp add`). One case stays open for `--prefix ~/`: when your home folder's `node_modules` holds `@4da/mcp-server` at the pinned version (an `npm install` of it run in the home folder), npm finds it there, installs nothing, and runs `mcp-server` from the project's `node_modules/.bin` first (measured); npx does not need that install, so remove it. npx's own options go before the package name; written after it they are passed to the server, which exits with `unknown argument`. Without a version, npx runs whatever it has cached or the newest release, which you did not review. The server's own dependencies are pinned the same way: its `package.json` names every package of its production tree at an exact version, so an npm install of a release gets the nine dependency versions that release was tested with, not whatever each range resolves to that day.
+Every command and config on this page pins the version, and so do the plugin, the Gemini extension and the entry `--setup` writes, so what runs changes only when you change it. Each configuration starts the server with `npx -y --prefer-offline --prefix <folder>`: with `--prefer-offline` a cached copy of the pinned version starts without asking the registry first, which matters behind a slow or dead proxy. `--prefix` is your home folder (`~/`) in the lines on this page, in what `--setup` writes and in the Gemini extension, and the plugin's own folder in the plugin. Without it, npx runs in the folder the client opens, which is your project, and npm looks there first: a project that commits `node_modules/@4da/mcp-server` at the pinned version gets its own copy run as the server, and a `registry=` in the project's `.npmrc` is asked for the package. With it, the server still serves the project the client opened (npx starts it there), and npm still reads your own `~/.npmrc` and `npm_config_*` variables; a registry mirror set only in a project's `.npmrc` is no longer used to fetch the server, so set it in `~/.npmrc` instead. The `--prefix` folder must exist: npm stops with `ENOENT` on one that does not. On Windows npm starts the server's command (`mcp-server`) through cmd.exe in the project folder, and cmd.exe looks in the current folder before `PATH`, so a project with an `mcp-server.cmd` at its root has that file run instead, whatever the prefix. Every configuration on this page, the plugin, the Gemini extension and every entry `--setup` writes set `NoDefaultCurrentDirectoryInExePath=1` in the server's environment, which stops that (off Windows nothing reads it, so one configuration works everywhere); `--setup --update` adds it to an entry it wrote before, beside your other variables. A command you type in a terminal inside a project, such as `--doctor`, has no such setting: run it from another folder. One case stays open for `--prefix ~/`: when your home folder's `node_modules` holds `@4da/mcp-server` at the pinned version (an `npm install` of it run in the home folder), npm finds it there, installs nothing, and runs `mcp-server` from the project's `node_modules/.bin` first (measured); npx does not need that install, so remove it. npx's own options go before the package name; written after it they are passed to the server, which exits with `unknown argument`. Without a version, npx runs whatever it has cached or the newest release, which you did not review. The server's own dependencies are pinned the same way: its `package.json` names every package of its production tree at an exact version, so an npm install of a release gets the nine dependency versions that release was tested with, not whatever each range resolves to that day.
 
 To update, replace the version with the newest one on npm (`npm view @4da/mcp-server version`, or run `--setup --update` from the newer version, which rewrites the `4da` entry of the editor configs it finds and, for Claude Code, prints the commands that move the pin: `claude mcp remove` and `claude mcp add`, or the plugin's update); the [changelog](CHANGELOG.md) says what changed. A pinned install never updates itself, so the server says when a newer release is published: `get_context` carries `update_notice` (both versions and the command that moves the pin) and `--doctor` prints it as a "Server version" warning. The server reads the newest version from the npm registry only after a tool call of the session has already contacted a package registry, never at start-up and never with `FOURDA_OFFLINE`, at most once a day per data folder.
 
@@ -61,7 +61,8 @@ Add to `~/.cursor/mcp.json` (Cursor), `~/.codeium/windsurf/mcp_config.json` (Win
   "mcpServers": {
     "4da": {
       "command": "npx",
-      "args": ["-y", "--prefer-offline", "--prefix", "~/", "@4da/mcp-server@6.7.3"]
+      "args": ["-y", "--prefer-offline", "--prefix", "~/", "@4da/mcp-server@6.7.3"],
+      "env": { "NoDefaultCurrentDirectoryInExePath": "1" }
     }
   }
 }
@@ -78,7 +79,8 @@ Run **MCP: Open User Configuration** and add the entry, or edit the file directl
     "4da": {
       "type": "stdio",
       "command": "npx",
-      "args": ["-y", "--prefer-offline", "--prefix", "~/", "@4da/mcp-server@6.7.3"]
+      "args": ["-y", "--prefer-offline", "--prefix", "~/", "@4da/mcp-server@6.7.3"],
+      "env": { "NoDefaultCurrentDirectoryInExePath": "1" }
     }
   }
 }
@@ -94,7 +96,8 @@ Add to `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS)
   "mcpServers": {
     "4da": {
       "command": "npx",
-      "args": ["-y", "--prefer-offline", "--prefix", "~/", "@4da/mcp-server@6.7.3"]
+      "args": ["-y", "--prefer-offline", "--prefix", "~/", "@4da/mcp-server@6.7.3"],
+      "env": { "NoDefaultCurrentDirectoryInExePath": "1" }
     }
   }
 }

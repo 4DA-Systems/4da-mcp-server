@@ -20,9 +20,12 @@ the registry the server was fetched from (measured on 6.7.2 and 6.7.3; fixed in
 has that exposure: add `"--prefix", "~/"` before the package, or run
 `--setup --update`. On Windows npm starts the server's command through cmd.exe
 in the project folder, and cmd.exe runs an `mcp-server.cmd` at the project's
-root before anything on `PATH`, whatever the prefix: the plugin and the Gemini
-extension set `NoDefaultCurrentDirectoryInExePath=1`, which stops it; add it to
-the `env` of any other configuration on Windows.
+root before anything on `PATH`, whatever the prefix. Every configuration this
+repository gives (the plugin, the Gemini extension, `--setup`, the README and
+`server.json`) sets `NoDefaultCurrentDirectoryInExePath=1` in the server's
+environment, which stops it (fixed in 6.7.3, in 6.7.2 too); add it to the `env`
+of a configuration you wrote by hand, or run `--setup --update`. Run a command
+you type yourself, such as `--doctor`, from a folder outside the project.
 
 ## Reporting a vulnerability
 

@@ -16,7 +16,7 @@ import { claudeCodeReport, entryPin, readClaudeCodeState } from "../setup-claude
 const VERSION = JSON.parse(readFileSync(path.resolve("package.json"), "utf8")).version as string;
 const PKG = "@4da/mcp-server";
 const OLD = "6.4.0";
-const exactEntry = { type: "stdio", command: "npx", args: ["-y", "--prefer-offline", "--prefix", "~/", `${PKG}@${VERSION}`], env: {} };
+const exactEntry = { type: "stdio", command: "npx", args: ["-y", "--prefer-offline", "--prefix", "~/", `${PKG}@${VERSION}`], env: { NoDefaultCurrentDirectoryInExePath: "1" } };
 
 let home: string;
 let cwd: string;
@@ -82,7 +82,7 @@ describe("Claude Code: what runs, and the commands that move it", () => {
     expect(output()).toContain(`it runs ${PKG}@${OLD}`);
     expect(output()).toContain(`(user scope, ${file})`);
     expect(output()).toContain("    claude mcp remove 4da -s user");
-    expect(output()).toContain(`    claude mcp add --scope user 4da -- npx -y --prefer-offline --prefix ~/ ${PKG}@${VERSION}`);
+    expect(output()).toContain(`    claude mcp add --scope user 4da -e NoDefaultCurrentDirectoryInExePath=1 -- npx -y --prefer-offline --prefix ~/ ${PKG}@${VERSION}`);
     expect(output()).not.toContain("Nothing was written: every editor config found already has a 4da entry");
     expect(result.exitCode).toBe(0);
   });
@@ -147,9 +147,9 @@ describe("Claude Code: what runs, and the commands that move it", () => {
     writeFileSync(path.join(cwd, ".mcp.json"), JSON.stringify({ mcpServers: { "4da": { command: "npx", args: ["-y", `${PKG}@6.3.0`] } } }));
     runSetup({}, ctx, log);
     expect(output()).toContain("claude mcp remove 4da -s local");
-    expect(output()).toContain(`claude mcp add --scope local 4da -- npx -y --prefer-offline --prefix ~/ ${PKG}@${VERSION}`);
+    expect(output()).toContain(`claude mcp add --scope local 4da -e NoDefaultCurrentDirectoryInExePath=1 -- npx -y --prefer-offline --prefix ~/ ${PKG}@${VERSION}`);
     expect(output()).toContain("claude mcp remove 4da -s project");
-    expect(output()).toContain(`claude mcp add --scope project 4da -- npx -y --prefer-offline --prefix ~/ ${PKG}@${VERSION}`);
+    expect(output()).toContain(`claude mcp add --scope project 4da -e NoDefaultCurrentDirectoryInExePath=1 -- npx -y --prefer-offline --prefix ~/ ${PKG}@${VERSION}`);
   });
 
   it("an unreadable ~/.claude.json: says what is not known, never 'Already configured', never a bare add as if nothing were there", () => {
