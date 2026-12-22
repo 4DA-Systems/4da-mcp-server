@@ -54,8 +54,10 @@ five business days.
   names a network path, a device path, an absolute path or a path outside the
   project, or one through a link that is not followed (a manifest above the
   repository, which is yours and not the repository's, is refused only for a
-  network or device path), and the scan then says it is not platform-filtered,
-  and why.
+  network or device path), or when a package holds a link to a network path or a
+  device where cargo itself looks (`src`, `src/bin`, `examples`, `tests`,
+  `benches`, `build.rs`, the readme), and the scan then says it is not
+  platform-filtered, and why.
 - **Network:** nothing is sent when the server starts or lists its tools; when
   a tool needs it, package names and versions go to OSV.dev and the public
   package registries (npm, crates.io, PyPI, the Go proxy), and `ecosystem_pulse`
