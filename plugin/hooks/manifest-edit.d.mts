@@ -121,6 +121,8 @@ export function callData(text: unknown): string;
 export function windowsPath(path: string, base?: string | null): string | null;
 /** Round 43 (S7): what Windows would reach if it opened `path`, from its text alone (null off Windows, and for a path on a local drive). */
 export function pathNotOpened(path: string, platform?: string): "network" | "device" | null;
+/** Off Windows, what an absolute path's text names that the hook does not open: /proc, /sys and /dev; on macOS /net and /Network in any letter case. */
+export function posixNotOpened(path: string, platform?: string): "system" | "automount" | null;
 /** Round 43 (S7): the most links the hook follows in one path (THE CONTRACT, P7). */
 export const MAX_LINK_HOPS: number;
 /** Round 23 (W4): whether a command's text names the data folder or ledger as a path segment. */

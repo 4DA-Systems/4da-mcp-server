@@ -1585,12 +1585,14 @@ const POSIX_SYSTEM_TREES = ["/proc", "/sys", "/dev"];
  * Round 43: off Windows, what an absolute path's text names that the hook does not open: "system"
  * for a path in POSIX_SYSTEM_TREES, and on macOS "automount" for a path under /net or /Network,
  * which macOS's automounter (on by default there) mounts from the computer the next part names as
- * soon as it is looked at, a stat included; null otherwise, and on Windows (pathNotOpened's).
+ * soon as it is looked at, a stat included; null otherwise, and on Windows (pathNotOpened's). On macOS in any
+ * letter case: its file system ignores case by default, so /NET/<host> is the same folder (a device under /DEV is
+ * held by the regular-file check).
  */
-function posixNotOpened(p, platform = process.platform) {
+export function posixNotOpened(p, platform = process.platform) {
   if (platform === "win32" || typeof p !== "string") return null;
   if (POSIX_SYSTEM_TREES.some((t) => p === t || p.startsWith(`${t}/`))) return "system";
-  if (platform === "darwin" && /^\/(?:net|Network)(?:\/|$)/.test(p)) return "automount";
+  if (platform === "darwin" && /^\/(?:net|network)(?:\/|$)/i.test(p)) return "automount";
   return null;
 }
 

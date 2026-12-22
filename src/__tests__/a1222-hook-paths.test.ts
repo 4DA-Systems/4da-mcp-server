@@ -27,7 +27,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { pathNotOpened } from "../../plugin/hooks/manifest-edit.mjs";
+import { pathNotOpened, posixNotOpened } from "../../plugin/hooks/manifest-edit.mjs";
 // The hook's PATH lookups see a stub for each manager and runner word, whatever the machine (Windows).
 import "./helpers/a1125-manager-stubs.js";
 
@@ -497,6 +497,83 @@ describe("S7 (macOS): an automount folder of other computers (/net) is not opene
       // On Linux the link is read and its target looked at as a local path: the walk reached it.
       expect(r.calls.some(([n, p]) => n === "readlinkSync" && p.endsWith("shared.txt"))).toBe(true);
     }
+  });
+});
+
+// The mutation check runs on Linux (2026-12-22: six of the hook's mutants survived there, each held only by a test
+// that needs Windows or macOS): what the gate does off Windows is held here on Linux and macOS alike, and its macOS
+// text test on every platform.
+describe("posixNotOpened: the POSIX text test, as each platform reads the path", () => {
+  it.each([
+    ["/dev/zero", "linux", "system"],
+    ["/dev", "darwin", "system"],
+    ["/proc/self/environ", "linux", "system"],
+    ["/sys/kernel/x", "linux", "system"],
+    ["/devices/x", "linux", null],
+    ["/home/u/dev/x", "linux", null],
+    ["/net/127.0.0.1/share/x.txt", "darwin", "automount"],
+    ["/Network/Servers/127.0.0.1/x", "darwin", "automount"],
+    ["/net", "darwin", "automount"],
+    // macOS's file system ignores letter case by default: /NET/<host> is the automount folder too.
+    ["/NET/127.0.0.1/share/x.txt", "darwin", "automount"],
+    ["/network/servers/x", "darwin", "automount"],
+    ["/Net", "darwin", "automount"],
+    ["/netx/127.0.0.1", "darwin", null],
+    ["/net/127.0.0.1/share/x.txt", "linux", null],
+    ["/dev/zero", "win32", null],
+  ] as const)("%s on %s: %s", (p, platform, kind) => {
+    expect(posixNotOpened(p, platform)).toBe(kind);
+  });
+});
+
+describe.runIf(POSIX)("S7 (POSIX): each gated place makes no fs call on a system path, and links are bounded", () => {
+  const onSystem = (r: Run) => r.calls.filter(([, p]) => /^\/(?:dev|proc|sys)(?:\/|$)/.test(p));
+  it("a cd to /dev before a name alone (resolveFolder): held, the folder never looked at", () => {
+    const r = run(bash("cd /dev && npm i lodash"));
+    expect(r.status).toBe(0);
+    expect(r.decision, r.text).toBe("deny");
+    expect(r.text).toContain(`a folder that is ${q("/dev")}, ${SYS}`);
+    expect(onSystem(r)).toEqual([]);
+  });
+  it("a private record whose project folder would be looked for under /dev (projectFolderOf): held, never looked at", () => {
+    const t = new Date(Date.now() - 60_000).toISOString();
+    const dir = "/dev/a1222-proj";
+    writeFileSync(
+      join(home, "check-ledger.jsonl"),
+      JSON.stringify({ t, sv: "6.7.3", tool: "dependency_check", ecosystem: "npm", package: "@zz-a1222/x", version: "1.0.0", verdict: "unknown", not_checked: "private", private_rule: "named", config_dir: dir, config_of: "npm" }) + "\n",
+    );
+    const r = run(bash("npm i @zz-a1222/x@1.0.0", dir));
+    expect(r.status).toBe(0);
+    expect(r.decision, r.text).toBe("deny");
+    expect(onSystem(r)).toEqual([]);
+  });
+  it("a Write of a file that is no manifest under /dev goes ahead, its folder never resolved (ledgerCall)", () => {
+    const r = run(pre("Write", { file_path: "/dev/a1222/notes.txt", content: "x" }));
+    expect(r.status).toBe(0);
+    expect(r.decision).toBe("allow");
+    expect(onSystem(r)).toEqual([]);
+  });
+  it("a folder link to /dev is judged by its own target, and named by it", () => {
+    symlinkSync("/dev", join(project, "sysdir"));
+    file("requirements.txt", "requests==2.32.3\n-r sysdir/zero\n");
+    const r = run(bash("pip install -r requirements.txt"));
+    expect(r.decision, r.text).toBe("deny");
+    expect(r.text).toContain(`leads through the link ${q("sysdir")} to ${q("/dev")}, ${SYS}`);
+    expect(onSystem(r)).toEqual([]);
+  });
+  it("more links than the hook follows: held (a chain of 34)", () => {
+    file("r0.txt", "requests==2.32.3\n");
+    let prev = "r0.txt";
+    for (let i = 1; i <= 34; i++) {
+      symlinkSync(prev, join(project, `r${i}.txt`));
+      prev = `r${i}.txt`;
+    }
+    const r = run(bash(`pip install -r ${prev}`));
+    expect(r.decision, r.text).toBe("deny");
+    expect(r.text).toContain("links, which the hook does not follow");
+    // The same chain one link shorter than the bound is followed and read.
+    const short = run(bash("pip install -r r32.txt"));
+    expect(short.decision, short.text).toBe("allow");
   });
 });
 
