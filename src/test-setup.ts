@@ -32,7 +32,8 @@ if (!existsSync(emptyNpmrc)) writeFileSync(emptyNpmrc, "");
 process.env.NPM_CONFIG_USERCONFIG = emptyNpmrc;
 process.env.GOENV = "off";
 for (const key of ["GOPRIVATE", "GONOPROXY", "GONOSUMDB", "FOURDA_PRIVATE_PACKAGES", "npm_config_userconfig", "PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL"]) delete process.env[key];
-process.env.PIP_CONFIG_FILE = "os.devnull";
+// pip's switch that loads no configuration file: the null device as Python names it (pipConfigFiles).
+process.env.PIP_CONFIG_FILE = process.platform === "win32" ? "nul" : "/dev/null";
 // The same for the rest of what the rules read (R7): npm's global npmrc, uv's user and system
 // uv.toml (UV_NO_CONFIG, uv's own switch), GOPROXY, the uv, npm and yarn variables and
 // FOURDA_PUBLIC_MIRRORS. Tests that exercise them pass their own environment. CARGO_HOME is left

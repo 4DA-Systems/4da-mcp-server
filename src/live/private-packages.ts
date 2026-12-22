@@ -1295,8 +1295,11 @@ const ECOSYSTEM_PREFIXES: Record<string, string> = { npm: "npm", "crates.io": "c
  * pip would not can only make more names private.
  */
 export function pipConfigFiles(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): string[] {
-  // pip's own switch: PIP_CONFIG_FILE=os.devnull loads no configuration file at all.
-  if (env.PIP_CONFIG_FILE === "os.devnull") return [];
+  // pip's own switch: PIP_CONFIG_FILE set to os.devnull, the null device as Python names it ("nul" on Windows,
+  // "/dev/null" elsewhere), loads no configuration file at all. Exactly that text: pip compares the two as strings.
+  // Up to 6.7.3 the words "os.devnull" themselves were taken for it, under which pip loads every file (pip 25.0.1):
+  // a private index in the user's pip.conf let the project's PyPI names reach OSV.dev and pypi.org (audit 2026-12-22).
+  if (env.PIP_CONFIG_FILE === (platform === "win32" ? "nul" : "/dev/null")) return [];
   const win = platform === "win32";
   const p = win ? path.win32 : path.posix;
   const both = (dir: string) => (win ? [p.join(dir, "pip.ini"), p.join(dir, "pip.conf")] : [p.join(dir, "pip.conf"), p.join(dir, "pip.ini")]);

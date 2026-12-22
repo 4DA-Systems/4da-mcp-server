@@ -100,3 +100,39 @@ describe.runIf(process.platform === "win32")("C27: a configuration switched off 
     }
   });
 });
+
+describe("pip's own switch is the null device's path as Python spells it, not the words os.devnull", () => {
+  // Audit 2026-12-22: PIP_CONFIG_FILE=os.devnull (the words, as pip's documentation writes the switch) was taken for
+  // pip's switch and no pip configuration was read; pip compares PIP_CONFIG_FILE with Python's os.devnull ("nul" on
+  // Windows, "/dev/null" elsewhere) as a string, so under the words it loads every file (pip 25.0.1: `pip config list`
+  // still shows the user's index-url). A private index in the user's pip.conf then let the project's PyPI names reach
+  // OSV.dev and pypi.org (in 6.7.2 too).
+  const devnull = process.platform === "win32" ? "nul" : "/dev/null";
+  const rulesUnder = (pipConfigFile: string) => {
+    const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1222-pipnull-")));
+    try {
+      const empty = path.join(home, "empty-npmrc");
+      fs.writeFileSync(empty, "");
+      for (const dir of [path.join(home, ".config", "pip"), path.join(home, "pip")]) {
+        fs.mkdirSync(dir, { recursive: true });
+        for (const f of ["pip.conf", "pip.ini"]) fs.writeFileSync(path.join(dir, f), "[global]\nindex-url = https://pypi.zq-a1222.invalid/simple\n");
+      }
+      const project = path.join(home, "proj");
+      fs.mkdirSync(project);
+      fs.writeFileSync(path.join(project, "requirements.txt"), "zq-a1222-internal==1.0.0\n");
+      const env = { HOME: home, USERPROFILE: home, APPDATA: path.join(home, "AppData"), GOENV: "off", UV_NO_CONFIG: "1", NPM_CONFIG_USERCONFIG: empty, NPM_CONFIG_GLOBALCONFIG: empty, PIP_CONFIG_FILE: pipConfigFile };
+      return PrivatePackageRules.read([project], env).ecosystemWide("PyPI", project, false);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  };
+  it("the words os.devnull: the user's private index is read, and the project's PyPI names stay private", () => {
+    expect(rulesUnder("os.devnull")).toMatch(/pypi\.zq-a1222\.invalid|index/);
+  });
+  it("the null device's path as Python spells it on this platform: pip loads no file, and neither does the server", () => {
+    expect(rulesUnder(devnull)).toBeNull();
+  });
+  it("unset: the private index is read", () => {
+    expect(rulesUnder("")).not.toBeNull();
+  });
+});
