@@ -222,6 +222,9 @@ const errorCode = (error: unknown): string => {
  * registry configuration file (config-limits.ts), checked before the file is read, with its own words.
  */
 export function readRuleFile(file: string, limit?: { bytes: number; words: string }): RuleFileRead {
+  // `PIP_CONFIG_FILE=nul` (and npm's, uv's, Go's, Yarn's): how a configuration file is switched off on Windows. It is
+  // empty, not unreadable; read as a device it withheld every name of its ecosystem (over-blocking matrix C27, build D).
+  if (isWindowsNullDevice(file)) return { state: "absent" };
   let size: number;
   try {
     // A link is followed only when its target, as its text says, is on this machine (audit 2026-12-22): one to a network
@@ -257,6 +260,21 @@ export function readRuleFile(file: string, limit?: { bytes: number; words: strin
   }
   if (text.includes("\0")) return { state: "unreadable", reason: "is not text this server can decode (it holds NUL characters)" };
   return { state: "read", text };
+}
+
+/**
+ * Whether `file` is the Windows null device as a setting names one: `nul` (any case, a colon after it), resolved
+ * against a local folder (`C:\work\nul`, as a reader joins a relative name to the project), or `\\.\nul`. Only under
+ * the Windows grammar (pathTextReach), and never in a folder that leaves the machine or is itself a device
+ * (`\\localhost\pipe\nul` is a pipe named nul): nothing is opened either way.
+ */
+export function isWindowsNullDevice(file: string): boolean {
+  const text = file.trim();
+  if (pathTextReach(text)?.kind !== "device") return false;
+  if (/^[\\/]{2}\.[\\/]nul$/i.test(text)) return true;
+  const at = Math.max(text.lastIndexOf("\\"), text.lastIndexOf("/"));
+  const folder = text.slice(0, at + 1);
+  return /^nul\s*:?$/i.test(text.slice(at + 1)) && (folder === "" || pathTextReach(`${folder}x`) === null);
 }
 
 /** Manifests read in this process, by path, with the stat signature they were read at. */
