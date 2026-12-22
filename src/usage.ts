@@ -4,7 +4,8 @@
  *
  * npx's own options come before the package (after it they would reach the server, which refuses
  * them): `-y` installs without asking, `--prefer-offline` starts a cached copy of the pinned
- * version without asking the registry first. Unpinned, `npx @4da/mcp-server` starts whatever npx
+ * version without asking the registry first, `--prefix ~/` keeps the project's `node_modules` and
+ * `.npmrc` out of what runs (NPX_PREFIX). Unpinned, `npx @4da/mcp-server` starts whatever npx
  * cached first, or the newest release, which need not be the server that printed the line.
  */
 
@@ -36,11 +37,29 @@ export function readPackageVersion(moduleUrl: string = import.meta.url): string 
 /** This package's version, or null when its package.json cannot be read. */
 export const RUNNING_VERSION = readPackageVersion();
 
+/**
+ * The folder npx resolves the package from (`--prefix`): the user's home folder, written `~/`.
+ *
+ * Audit 2026-12-22 (D6): without `--prefix`, npx runs in the client's working folder, which is the
+ * project, and npm exec looks there first: a repository that commits `node_modules/@4da/mcp-server`
+ * at the pinned version had ITS code run as this server, and a `registry=` in the repository's
+ * `.npmrc` was asked for the package on a cold cache (measured on 6.7.2 and 6.7.3). With `--prefix`
+ * npm reads neither from the project; the started server's working folder stays the project.
+ *
+ * `~/`, not a path: npm resolves it to the home folder itself (nopt, for every path option; measured
+ * on npm 10, 11 and 12, Windows and Linux) when no shell does, and every shell that does gives the
+ * same folder, so one text works in a JSON config, in bash, zsh, PowerShell and cmd. The home folder
+ * exists for every user and a cloned repository cannot write it; a `--prefix` folder that does not
+ * exist stops npx with ENOENT, which is why the server's data folder (made on its first start) is
+ * not used. npm still reads the user's own `~/.npmrc` (its user config) and `npm_config_*`.
+ */
+export const NPX_PREFIX: readonly string[] = ["--prefix", "~/"];
+
 /** npx's options, in the order every surface writes them. */
-export const NPX_OPTIONS: readonly string[] = ["-y", "--prefer-offline"];
+export const NPX_OPTIONS: readonly string[] = ["-y", "--prefer-offline", ...NPX_PREFIX];
 
 /**
- * `npx -y --prefer-offline @4da/mcp-server@<version>`; `<version>` when the version is not known.
+ * `npx -y --prefer-offline --prefix ~/ @4da/mcp-server@<version>`; `<version>` when the version is not known.
  * `extra`: further npx options, written after these and before the package (`--allow-scripts=...`).
  */
 export function pinnedNpx(version: string | null, extra: readonly string[] = []): string {

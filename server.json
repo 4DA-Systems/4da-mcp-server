@@ -21,6 +21,14 @@
         {
           "type": "positional",
           "value": "--prefer-offline"
+        },
+        {
+          "type": "positional",
+          "value": "--prefix"
+        },
+        {
+          "type": "positional",
+          "value": "~/"
         }
       ],
       "transport": {

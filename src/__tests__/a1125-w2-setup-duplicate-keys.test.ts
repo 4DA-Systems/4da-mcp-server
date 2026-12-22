@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { editorTargets, planConfig, runSetup, type SetupContext } from "../setup.js";
 
 const VERSION = JSON.parse(readFileSync(path.resolve("package.json"), "utf8")).version as string;
-const ENTRY = { command: "npx", args: ["-y", "--prefer-offline", `@4da/mcp-server@${VERSION}`] };
+const ENTRY = { command: "npx", args: ["-y", "--prefer-offline", "--prefix", "~/", `@4da/mcp-server@${VERSION}`] };
 
 describe("planConfig refuses a key written twice anywhere", () => {
   const cases: Array<[string, string, string]> = [

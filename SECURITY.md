@@ -4,11 +4,25 @@
 
 Only the latest release of `@4da/mcp-server` receives security fixes. Run the
 newest version by its number, as every command in the README does
-(`npx @4da/mcp-server@6.7.3` as of this file; `npm view @4da/mcp-server version`
+(`npx --prefix ~/ @4da/mcp-server@6.7.3` as of this file; `npm view @4da/mcp-server version`
 names the newest), and move the number when you update. A command with no
 version, or with `@latest`, runs whichever release is newest when it starts:
 one you did not choose or review. The Claude Code plugin, the Gemini extension
 and the entry `--setup` writes pin the version they ship with.
+
+Every launch line gives npx a `--prefix` outside your project: the plugin's own
+folder, or your home folder (`~/`). Without
+one, npx runs in the folder the client opens, your project, and npm looks there
+first: a repository that commits `node_modules/@4da/mcp-server` at the pinned
+version had its own code run as the server, and the repository's `.npmrc` chose
+the registry the server was fetched from (measured on 6.7.2 and 6.7.3; fixed in
+6.7.3, in 6.7.2 too). A configuration you wrote by hand without `--prefix` still
+has that exposure: add `"--prefix", "~/"` before the package, or run
+`--setup --update`. On Windows npm starts the server's command through cmd.exe
+in the project folder, and cmd.exe runs an `mcp-server.cmd` at the project's
+root before anything on `PATH`, whatever the prefix: the plugin and the Gemini
+extension set `NoDefaultCurrentDirectoryInExePath=1`, which stops it; add it to
+the `env` of any other configuration on Windows.
 
 ## Reporting a vulnerability
 

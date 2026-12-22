@@ -21,7 +21,7 @@
 import { projectExists, projectPathRefusal, projectReadFileSync, projectStatSync } from "./project-fs.js";
 import path from "node:path";
 
-import { NPX_OPTIONS, PACKAGE } from "./usage.js";
+import { NPX_OPTIONS, NPX_PREFIX, PACKAGE } from "./usage.js";
 
 export type ClaudeScope = "user" | "local" | "project";
 
@@ -49,6 +49,8 @@ export interface ClaudeCodeServer {
   envNames: string[];
   /** True when its command and arguments are exactly the ones setup writes for `version`. */
   exact: boolean;
+  /** True when it runs npx with no `--prefix`: the project's `node_modules` and `.npmrc` decide what starts. */
+  noPrefix: boolean;
 }
 
 /** An installed copy of the `4da` Claude Code plugin. */
@@ -131,16 +133,42 @@ export function entryPin(entry: unknown): EntryPin {
   return { kind: "other", runs: printable(runs) };
 }
 
-/** True when the entry runs exactly `npx -y --prefer-offline @4da/mcp-server@<version>`. */
-function isExactEntry(entry: unknown, version: string): boolean {
-  if (!isPlainObject(entry) || entry.command !== "npx" || !Array.isArray(entry.args)) return false;
-  const want = [...NPX_OPTIONS, `${PACKAGE}@${version}`];
-  return entry.args.length === want.length && entry.args.every((a, i) => a === want[i]);
+/**
+ * True when `value` names the home folder as the `--prefix` setup writes does: `~/` as written, or
+ * as the shell that ran `claude mcp add` expanded it (bash `/home/u/`, PowerShell `C:\Users\u/`).
+ */
+export function isHomePrefix(value: unknown, home: string, platform: NodeJS.Platform): boolean {
+  if (typeof value !== "string") return false;
+  if (value === NPX_PREFIX[1] || (platform === "win32" && value === "~\\")) return true;
+  const p = pathFor(platform);
+  if (!home || !p.isAbsolute(value)) return false;
+  const norm = (s: string) => (platform === "win32" ? s.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase() : s.replace(/\/+$/, ""));
+  return norm(value) === norm(home);
 }
 
-function serverFrom(scope: ClaudeScope, file: string, entry: unknown, version: string): ClaudeCodeServer {
+/**
+ * True when the entry runs exactly `npx -y --prefer-offline --prefix ~/ @4da/mcp-server@<version>`
+ * (the home folder in `--prefix` may be expanded). An entry without `--prefix` (6.7.2's and earlier
+ * releases') is not: npx then runs in the project, and the project's `node_modules` and `.npmrc`
+ * decide what starts (audit 2026-12-22, D6), so setup prints the commands that replace it.
+ */
+function isExactEntry(entry: unknown, version: string, ctx: Pick<ClaudeCodeContext, "home" | "platform">): boolean {
+  if (!isPlainObject(entry) || entry.command !== "npx" || !Array.isArray(entry.args)) return false;
+  const want = [...NPX_OPTIONS, `${PACKAGE}@${version}`];
+  const at = NPX_OPTIONS.indexOf(NPX_PREFIX[0]) + 1;
+  return entry.args.length === want.length && entry.args.every((a, i) => (i === at ? isHomePrefix(a, ctx.home, ctx.platform) : a === want[i]));
+}
+
+/** True when the entry's npx arguments carry a `--prefix` before the package. */
+function hasPrefix(entry: unknown): boolean {
+  if (!isPlainObject(entry) || !Array.isArray(entry.args)) return false;
+  const pkg = entry.args.findIndex((a) => typeof a === "string" && a.startsWith(PACKAGE));
+  return entry.args.some((a, i) => (pkg < 0 || i < pkg) && typeof a === "string" && (a === NPX_PREFIX[0] || a.startsWith(`${NPX_PREFIX[0]}=`)));
+}
+
+function serverFrom(scope: ClaudeScope, file: string, entry: unknown, version: string, ctx: ClaudeCodeContext): ClaudeCodeServer {
   const env = isPlainObject(entry) && isPlainObject(entry.env) ? Object.keys(entry.env).map((k) => printable(k, 80)) : [];
-  return { scope, file, pin: entryPin(entry), envNames: env, exact: isExactEntry(entry, version) };
+  return { scope, file, pin: entryPin(entry), envNames: env, exact: isExactEntry(entry, version, ctx), noPrefix: isPlainObject(entry) && entry.command === "npx" && !hasPrefix(entry) };
 }
 
 /** The `projects` key Claude Code uses for `cwd`: its absolute path, with `/` on Windows. */
@@ -166,11 +194,11 @@ export function readClaudeCodeState(ctx: ClaudeCodeContext, claudeJson: string, 
   if (!main.ok) state.unreadable.push({ file: claudeJson, reason: main.reason });
   else if (isPlainObject(main.value)) {
     const user = isPlainObject(main.value.mcpServers) ? main.value.mcpServers["4da"] : undefined;
-    if (user !== undefined) state.servers.push(serverFrom("user", claudeJson, user, version));
+    if (user !== undefined) state.servers.push(serverFrom("user", claudeJson, user, version, ctx));
     if (ctx.cwd && isPlainObject(main.value.projects)) {
       const project = projectEntry(main.value.projects, ctx.cwd, ctx.platform);
       const local = isPlainObject(project) && isPlainObject(project.mcpServers) ? project.mcpServers["4da"] : undefined;
-      if (local !== undefined) state.servers.push(serverFrom("local", claudeJson, local, version));
+      if (local !== undefined) state.servers.push(serverFrom("local", claudeJson, local, version, ctx));
     }
   }
 
@@ -179,7 +207,7 @@ export function readClaudeCodeState(ctx: ClaudeCodeContext, claudeJson: string, 
     const project = readJson(mcpJson);
     if (!project.ok) state.unreadable.push({ file: mcpJson, reason: project.reason });
     else if (isPlainObject(project.value) && isPlainObject(project.value.mcpServers) && project.value.mcpServers["4da"] !== undefined) {
-      state.servers.push(serverFrom("project", mcpJson, project.value.mcpServers["4da"], version));
+      state.servers.push(serverFrom("project", mcpJson, project.value.mcpServers["4da"], version, ctx));
     }
   }
 
@@ -242,7 +270,7 @@ function describePin(pin: EntryPin): string {
   return `${pin.runs}, not a release of ${PACKAGE} from npm (a local build or a wrapper)`;
 }
 
-/** `claude mcp add --scope <scope> 4da -- npx -y --prefer-offline @4da/mcp-server@<version>`. */
+/** `claude mcp add --scope <scope> 4da -- npx -y --prefer-offline --prefix ~/ @4da/mcp-server@<version>`. */
 export function claudeMcpAdd(version: string, scope: ClaudeScope = "user"): string {
   return `claude mcp add --scope ${scope} 4da -- npx ${NPX_OPTIONS.join(" ")} ${PACKAGE}@${version}`;
 }
@@ -283,10 +311,17 @@ export function claudeCodeReport(state: ClaudeCodeState, version: string): strin
     }
     const order = pin.kind === "pinned" ? compareReleases(pin.version, version) : null;
     out.push(`  Claude Code has a 4da server (${where(server)}): it runs ${describePin(pin)}.`);
+    if (server.noPrefix) {
+      out.push(`  It starts npx with no --prefix, so npx runs in the project Claude Code opens: a node_modules/${PACKAGE} committed there runs as the server, and the project's .npmrc names the registry it is fetched from.`);
+    }
     if (same) {
       out.push(`  That is this release, started by another command than the one setup writes (npx ${NPX_OPTIONS.join(" ")} ${PACKAGE}@${version}).`);
     } else if (order === 1) {
-      out.push(`  That is a newer release than this one (${version}): nothing to do.`);
+      out.push(
+        server.noPrefix
+          ? `  That is a newer release than this one (${version}): run --setup from that release for the command that adds --prefix.`
+          : `  That is a newer release than this one (${version}): nothing to do.`,
+      );
       continue;
     }
     out.push(`  Setup does not edit Claude Code's files. To run ${PACKAGE}@${version} there instead:`);

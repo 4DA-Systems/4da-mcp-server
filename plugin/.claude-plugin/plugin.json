@@ -22,8 +22,13 @@
       "args": [
         "-y",
         "--prefer-offline",
+        "--prefix",
+        "${CLAUDE_PLUGIN_ROOT}",
         "@4da/mcp-server@6.7.3"
-      ]
+      ],
+      "env": {
+        "NoDefaultCurrentDirectoryInExePath": "1"
+      }
     }
   }
 }

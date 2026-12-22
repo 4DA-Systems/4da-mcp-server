@@ -93,8 +93,8 @@ describe("manifest versions", () => {
     ["SECURITY.md", 0],
   ])("every install and run command in %s pins it", (file, moreThan) => {
     // A command (`npx ...`, `claude mcp add ... -- npx ...`) or a config's `args` entry, with npx's
-    // own `-y` / `--prefer-offline` before the package or not.
-    const uses = [...text(file).matchAll(/(?:npx (?:(?:-y|--prefer-offline) )*|"args": \["(?:(?:-y|--prefer-offline)", ")*)@4da\/mcp-server(@[^\s"`]+)?/g)];
+    // own `-y` / `--prefer-offline` / `--prefix ~/` before the package or not.
+    const uses = [...text(file).matchAll(/(?:npx (?:(?:-y|--prefer-offline|--prefix ~\/) )*|"args": \["(?:(?:-y|--prefer-offline|--prefix|~\/)", ")*)@4da\/mcp-server(@[^\s"`]+)?/g)];
     expect(uses.length).toBeGreaterThan(moreThan);
     for (const use of uses) expect(use[1], use[0]).toBe(`@${version}`);
   });
@@ -171,8 +171,9 @@ describe("manifest versions", () => {
     });
 
     it("keeps npx's own options, and their place before the package, in the manifests that run it", () => {
-      for (const file of ["plugin/.claude-plugin/plugin.json", "gemini-extension.json"]) {
-        expect(JSON.parse(after[file]).mcpServers["4da"].args, file).toEqual(["-y", "--prefer-offline", `${PACKAGE}@${next}`]);
+      const own = { "plugin/.claude-plugin/plugin.json": "${CLAUDE_PLUGIN_ROOT}", "gemini-extension.json": "~/" };
+      for (const [file, folder] of Object.entries(own)) {
+        expect(JSON.parse(after[file]).mcpServers["4da"].args, file).toEqual(["-y", "--prefer-offline", "--prefix", folder, `${PACKAGE}@${next}`]);
       }
     });
 

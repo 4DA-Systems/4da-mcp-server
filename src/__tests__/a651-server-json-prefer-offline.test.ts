@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
  * The MCP Registry entry (server.json) tells a client to start the server as every other surface
- * does: `npx -y --prefer-offline @4da/mcp-server@<version>`. A client that builds its command from
+ * does: `npx -y --prefer-offline --prefix ~/ @4da/mcp-server@<version>`. A client that builds its command from
  * the registry put nothing before the package (6.5.0 had no runtimeHint or runtimeArguments), so
  * an offline start waited on the registry for about 72 s, past the 30-60 s editors allow (measured
  * on 6.4.0; a1123-guard-install-surfaces.test.ts). The registry's schema (2025-12-11) writes a
@@ -43,16 +43,21 @@ describe("server.json starts the server as the other install surfaces do", () =>
     expect(npm!.runtimeArguments).toEqual([
       { type: "positional", value: "-y" },
       { type: "positional", value: "--prefer-offline" },
+      // The home folder, as npm itself resolves `~/` (audit 2026-12-22, D6): a registry entry
+      // cannot name a per-machine folder, and without --prefix npx runs in the project.
+      { type: "positional", value: "--prefix" },
+      { type: "positional", value: "~/" },
     ]);
     // After the package the flag would reach the server, which refuses it.
     expect(npm!.packageArguments ?? []).toEqual([]);
   });
 
-  it("is the command the plugin and the Gemini extension run", () => {
+  it("is the command the plugin and the Gemini extension run, but for the plugin's own folder in --prefix", () => {
     const command = ["npx", ...npm!.runtimeArguments!.map((a) => a.value), `${npm!.identifier}@${npm!.version}`];
-    for (const file of ["plugin/.claude-plugin/plugin.json", "gemini-extension.json"]) {
+    const own = { "plugin/.claude-plugin/plugin.json": "${CLAUDE_PLUGIN_ROOT}", "gemini-extension.json": "~/" };
+    for (const [file, folder] of Object.entries(own)) {
       const entry = read(file).mcpServers["4da"] as { command: string; args: string[] };
-      expect([entry.command, ...entry.args], file).toEqual(command);
+      expect([entry.command, ...entry.args], file).toEqual(command.map((a) => (a === "~/" ? folder : a)));
     }
   });
 

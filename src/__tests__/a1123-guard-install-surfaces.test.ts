@@ -21,12 +21,20 @@ import { CLAUDE_CODE_COMMAND, PACKAGE_VERSION, editorTargets } from "../setup.js
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const read = (file: string) => JSON.parse(readFileSync(join(root, file), "utf8"));
 const version = read("package.json").version as string;
-const ARGS = ["-y", "--prefer-offline", `@4da/mcp-server@${version}`];
+const ARGS = ["-y", "--prefer-offline", "--prefix", "~/", `@4da/mcp-server@${version}`];
 
 describe("npx starts a cached pinned version without the registry", () => {
-  it("the Claude Code plugin and the Gemini CLI extension run npx -y --prefer-offline <pinned>", () => {
-    for (const file of ["plugin/.claude-plugin/plugin.json", "gemini-extension.json"]) {
-      expect(read(file).mcpServers["4da"], file).toEqual({ command: "npx", args: ARGS });
+  it("the Claude Code plugin and the Gemini CLI extension run npx -y --prefer-offline --prefix <a folder outside the project> <pinned>", () => {
+    // Audit 2026-12-22, D6: the plugin's --prefix is its own folder (Claude Code substitutes the
+    // variable in args), the extension's the home folder (its own folder holds this package's
+    // package.json, which npm takes for an installed copy); both stop cmd.exe looking in the project.
+    const own = { "plugin/.claude-plugin/plugin.json": "${CLAUDE_PLUGIN_ROOT}", "gemini-extension.json": "~/" };
+    for (const [file, folder] of Object.entries(own)) {
+      expect(read(file).mcpServers["4da"], file).toEqual({
+        command: "npx",
+        args: ARGS.map((a) => (a === "~/" ? folder : a)),
+        env: { NoDefaultCurrentDirectoryInExePath: "1" },
+      });
     }
   });
 

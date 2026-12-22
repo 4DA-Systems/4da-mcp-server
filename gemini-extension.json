@@ -8,8 +8,13 @@
       "args": [
         "-y",
         "--prefer-offline",
+        "--prefix",
+        "~/",
         "@4da/mcp-server@6.7.3"
-      ]
+      ],
+      "env": {
+        "NoDefaultCurrentDirectoryInExePath": "1"
+      }
     }
   }
 }
