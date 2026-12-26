@@ -14,12 +14,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { recordVerdicts } from "../check-ledger.js";
+import { LEDGER_FILE, recordVerdicts, type LedgerEntry } from "../check-ledger.js";
 import type { FourDADatabase } from "../db.js";
 import { LiveIntelligence } from "../live/index.js";
 import { scanProjectTree, treeResolutionGroups } from "../project-tree.js";
 import { MAX_LOCKED_JUDGED, runDependencyCheck } from "../tools/dependency-check.js";
-import { emptyNet, onlineForTests, stubNet, type Net } from "./helpers/a1119-check-net.js";
+import { advisory, emptyNet, onlineForTests, stubNet, type Net } from "./helpers/a1119-check-net.js";
 import Database from "./helpers/sqlite-database.js";
 
 const noDb = null as unknown as FourDADatabase;
@@ -103,7 +103,8 @@ describe("a partial crates.io requirement and the releases the project's lockfil
     const locked = releases(MAX_LOCKED_JUDGED + 1);
     registry(locked);
     const { results, summary } = await ask(locked, ["serde", "1"]);
-    expect(results[0]).toMatchObject({ package: "serde", to: "1", verdict: "unknown", not_checked: "input" });
+    expect(results[0]).toMatchObject({ package: "serde", to: "1", verdict: "unknown" });
+    expect(results[0].not_checked).toBeUndefined();
     expect(results[0].reason).toContain(`hold ${MAX_LOCKED_JUDGED + 1} releases of serde inside ^1`);
     expect(results[0].reason).toContain(`more than ${MAX_LOCKED_JUDGED} are not judged in one answer`);
     expect(results[0].reason).toContain('Ask for one release exactly ("=<version>")');
@@ -116,8 +117,8 @@ describe("a partial crates.io requirement and the releases the project's lockfil
     const locked = releases(MAX_LOCKED_JUDGED + 1);
     registry(locked);
     const { results } = await ask(locked, ["serde", "1.0"]);
-    expect(results[0]).toMatchObject({ verdict: "unknown", not_checked: "input" });
-    expect(results[0].reason).toContain("inside ^1.0");
+    expect(results[0]).toMatchObject({ verdict: "unknown" });
+    expect(results[0].reason).toContain('inside ^1.0, which Cargo reads "1.0" as');
   });
 
   it("an exact release is still answered, and so are the call's other items, in their places", async () => {
@@ -136,13 +137,86 @@ describe("a partial crates.io requirement and the releases the project's lockfil
     registry(locked.slice(0, 10));
     const started = Date.now();
     const { results, bytes } = await ask(locked, ["serde", "1"]);
-    expect(results[0]).toMatchObject({ verdict: "unknown", not_checked: "input" });
+    expect(results[0]).toMatchObject({ verdict: "unknown" });
     expect(results[0].reason).toContain("hold 30,000 releases of serde");
     expect(bytes).toBeLessThan(4000);
     expect(named("serde")).toEqual([]);
     // 13 s before the bound; the scan of the lockfile itself is most of what is left.
     expect(Date.now() - started).toBeLessThan(10_000);
   }, 60_000);
+});
+
+// The hook's fourth review (2026-12-27, R4 F2, in 6.7.2 too): only the bare forms had their locked releases judged.
+// `"1"` answered avoid for the release the project's Cargo.lock holds, and `"^1"`, the same requirement to Cargo,
+// answered proceed without a word about it; the guard hook then let `tokio = "^1"` through, and it got round the bound.
+describe("every crates.io requirement that is a range, and the releases the lockfiles hold inside it", () => {
+  /** An advisory that affects one release alone. */
+  const only = (version: string) => {
+    const a = advisory("GHSA-zq-locked", "crates.io", "serde", version, { severity: "HIGH" });
+    a.affected = [{ package: { ecosystem: "crates.io", name: "serde" }, versions: [version], ranges: [{ type: "SEMVER", events: [{ introduced: version }, { last_affected: version }] }] }] as typeof a.affected;
+    return a;
+  };
+  const LOCKED = ["1.0.200"];
+  const set = () => {
+    registry(["1.0.150", "1.0.200", "1.0.210"]);
+    net.osv = [only("1.0.200")];
+  };
+
+  it.each(["1", "1.0", "^1", "^1.0", "~1.0", ">=1.0, <2", "1.*", ">=1.0.150"])("%j is held by the locked release it admits, and names it", async (to) => {
+    set();
+    const { results } = await ask(LOCKED, ["serde", to]);
+    expect(results[0].verdict).toBe("avoid");
+    expect(results[0].reason).toContain("1.0.200 in your Cargo.lock is affected by GHSA-zq-locked");
+    // The bare forms are caret ranges to Cargo; a requirement written as a range is read as it is written.
+    const bareForm = /^\d+(?:\.\d+)?$/.test(to);
+    expect(results[0].reason).toContain(bareForm ? `Cargo reads a bare "${to}" as ^${to}, a caret range` : `Cargo keeps a release your Cargo.lock already holds when "${to}" admits it`);
+    expect(results[0].resolution?.judged.map((j) => (j as { version: string }).version).sort()).toEqual(["1.0.200", "1.0.9000"]);
+  });
+
+  it("a bare version is held by another release of its caret range that the lock holds", async () => {
+    set();
+    const { results } = await ask(LOCKED, ["serde", "1.0.150"]);
+    expect(results[0].verdict).toBe("avoid");
+    expect(results[0].reason).toContain("Your Cargo.lock holds another release that ^1.0.150 admits, and Cargo keeps a locked release: 1.0.200 is affected by GHSA-zq-locked (avoid)");
+    expect(results[0].resolution?.judged.map((j) => (j as { version: string }).version)).toEqual(["1.0.150", "1.0.9000", "1.0.200"]);
+  });
+
+  it("what the lock does not hold inside the requirement changes nothing", async () => {
+    set();
+    // =1.0.210 is one release; ^1.0.210 and 1.0.210 do not admit the locked 1.0.200.
+    const { results } = await ask(LOCKED, ["serde", "=1.0.210"], ["serde", "^1.0.210"], ["serde", "1.0.210"]);
+    expect(results.map((r) => r.verdict)).toEqual(["proceed", "proceed", "proceed"]);
+    expect(results[1].reason).not.toContain("Cargo.lock already holds");
+  });
+
+  it("with nothing locked inside it, a requirement written as a range is answered as it always was", async () => {
+    registry(["1.0.150"]);
+    const { results } = await ask([], ["serde", "^1"]);
+    expect(results[0].verdict).toBe("proceed");
+    expect(results[0].resolution).toBeUndefined();
+    expect(results[0].reason).not.toContain("Cargo keeps a release");
+  });
+
+  it.each(["^1", "~1.0", ">=1.0, <2", "1.0.100"])("%j is bounded as the bare form is", async (to) => {
+    const locked = releases(MAX_LOCKED_JUDGED + 2);
+    registry(locked);
+    const { results } = await ask(locked, ["serde", to]);
+    expect(results[0].verdict).toBe("unknown");
+    expect(results[0].reason).toContain("are not judged in one answer");
+    expect(named("serde")).toEqual([]);
+  });
+
+  it("the answer past the bound is on the check ledger, with its reason (R4 F3: it was not, and the hook's denial named the same call)", async () => {
+    const locked = releases(MAX_LOCKED_JUDGED + 1);
+    registry(locked);
+    await ask(locked, ["serde", "1"]);
+    await recordVerdicts([]);
+    const lines = readFileSync(join(home, LEDGER_FILE), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as LedgerEntry);
+    // A requirement that was not resolved is recorded as the version itself, with no `requested` (the hook reads it so).
+    expect(lines.at(-1)).toMatchObject({ package: "serde", verdict: "unknown", version: "1" });
+    expect(lines.at(-1)!.requested).toBeUndefined();
+    expect(lines.at(-1)!.reason).toContain("more than 32 are not judged in one answer");
+  });
 });
 
 describe("the bound itself", () => {

@@ -72,7 +72,7 @@ import { parseTarget, rangeAdmits } from "./dependency-check-versions.js";
 import { lengthProblem } from "../tool-args.js";
 import { UNTRUSTED_TEXT_FIELDS, quoteThirdParty } from "../untrusted-text.js";
 import { shapeDependencyCheck, type DependencyCheckFormat } from "./dependency-check-concise.js";
-import { cargoBareVersion, cargoPartialBare, mergeCargoBare, mergeCargoPartial, mergeNpmPicks, type NpmWhy } from "./dependency-check-resolution.js";
+import { addLockedReleases, cargoBareVersion, cargoPartialBare, mergeCargoBare, mergeCargoPartial, mergeNpmPicks, type NpmWhy } from "./dependency-check-resolution.js";
 import { ECOSYSTEMS, head, provisional, type ItemResult, type Requested } from "./dependency-check-items.js";
 import { isNameFinding } from "./dependency-check-reason.js";
 import { unreadFileKind } from "../live/private-packages.js";
@@ -306,9 +306,11 @@ function lockedPastBoundResult(r: Requested, held: number, req: string): ItemRes
   return {
     ...head(provisional(r)),
     verdict: "unknown",
-    reason: `NOT CHECKED: this project's Cargo.lock files hold ${held.toLocaleString("en-US")} releases of ${r.package} inside ${req}, which Cargo reads "${r.raw}" as. Cargo keeps a locked release that the requirement admits, so each of them would have to be judged, and more than ${MAX_LOCKED_JUDGED} are not judged in one answer. Nothing was looked up for it. Ask for one release exactly ("=<version>"), or for a requirement that admits fewer of them. This is not a clean result.`,
+    reason: `NOT CHECKED: this project's Cargo.lock files hold ${held.toLocaleString("en-US")} releases of ${r.package} inside ${req}${cargoPartialBare(r.raw) === null && cargoBareVersion(r.raw) === null ? "" : `, which Cargo reads "${r.raw}" as`}. Cargo keeps a locked release that the requirement admits, so each of them would have to be judged, and more than ${MAX_LOCKED_JUDGED} are not judged in one answer. Nothing was looked up for it. Ask for one release exactly ("=<version>"), or for a requirement that admits fewer of them. This is not a clean result.`,
     signals: [],
-    not_checked: "input",
+    // No `not_checked` word: "input" keeps an item off the check ledger (it is for an item refused as written, which
+    // may hold a secret), and with no line there the guard hook's denial named this same call as the way through,
+    // which it never is (R4 F3). An unknown line is recorded with this reason, and the denial quotes it.
   };
 }
 
@@ -372,10 +374,17 @@ async function checkDependencies(
   const plan = asked.map((r) => {
     const bare = r.ecosystem === "crates.io" && r.target.kind === "exact" ? cargoBareVersion(r.raw) : null;
     // The caret check keeps the raw `to`, so what it finds is kept under the item as asked (r7 facts).
-    if (bare) return { bare, partial: null, pastBound: 0, asked: r, checks: [r, { ...r, target: { kind: "range" as const, range: `^${bare}` } }] };
-    // "1.6" / "1": a caret range too; each release in it this project's Cargo.lock holds is kept
-    // by Cargo, so it is judged exactly beside the range (pre-publish round 10, W10).
-    const partial = r.ecosystem === "crates.io" && r.target.kind === "range" ? cargoPartialBare(r.raw) : null;
+    if (bare) {
+      // And the other releases of ^X.Y.Z that the project's lockfiles hold: one of those is what Cargo keeps (R4 F2).
+      const others = lockedCrateVersions(liveIntel, r.package, `^${bare}`).filter((version) => version !== bare);
+      if (others.length > MAX_LOCKED_JUDGED) return { bare: null, partial: `^${bare}`, pastBound: others.length, asked: r, checks: [] as Requested[] };
+      return { bare, partial: null, pastBound: 0, asked: r, checks: [r, { ...r, target: { kind: "range" as const, range: `^${bare}` } }, ...others.map((version) => ({ ...r, target: { kind: "exact" as const, version } }))] };
+    }
+    // Every other crates.io requirement is a range to Cargo: "1.6" / "1" (a caret range written bare) and "^1", "~1.2",
+    // ">=1, <2" as they are written. Each release in it that this project's Cargo.lock holds is kept by Cargo, so it is
+    // judged exactly beside the range (pre-publish round 10, W10, for the bare form; R4 F2 of 2026-12-27 for the rest:
+    // `"1"` said avoid for a locked release that `"^1"` passed without a word).
+    const partial = r.ecosystem === "crates.io" && r.target.kind === "range" ? (cargoPartialBare(r.raw) ?? r.target.range.trim()) : null;
     if (partial) {
       const locked = lockedCrateVersions(liveIntel, r.package, partial);
       // More than one answer judges (MAX_LOCKED_JUDGED): no check is made for the item at all, the range's included.
@@ -404,7 +413,8 @@ async function checkDependencies(
     const rest = results.slice(next + 1, next + p.checks.length);
     next += p.checks.length;
     if (p.partial) merged.push(mergeCargoPartial(one, rest, p.checks[0].raw, p.partial) as ItemResult);
-    else merged.push(p.bare && two ? (mergeCargoBare(one, two, p.checks[0].raw, p.bare) as ItemResult) : one);
+    else if (p.bare && two) merged.push(addLockedReleases(mergeCargoBare(one, two, p.checks[0].raw, p.bare), results.slice(next - p.checks.length + 2, next), `^${p.bare}`) as ItemResult);
+    else merged.push(one);
   }
   // The refused items in their places.
   let k = 0;

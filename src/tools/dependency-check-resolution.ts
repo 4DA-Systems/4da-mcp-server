@@ -155,6 +155,32 @@ export function mergeCargoBare(exact: MergeItem, caret: MergeItem, raw: string, 
   };
 }
 
+/**
+ * A bare crates.io version's answer (mergeCargoBare) with the OTHER releases of its caret range that the project's
+ * lockfiles hold, each judged exactly: where the lock holds one of those, that is the release Cargo keeps, not the
+ * one written and not the newest (R4 F2, the same gap for `tokio = "1.40.0"` over a locked 1.45.0).
+ */
+export function addLockedReleases(item: MergeItem, locked: MergeItem[], req: string): MergeItem {
+  if (locked.length === 0) return item;
+  let verdict = item.verdict;
+  const said: string[] = [];
+  const judged: Resolution["judged"] = [...(item.resolution?.judged ?? [])];
+  for (const l of locked) {
+    const unjudged = l.not_checked || judgedNothing(l);
+    const v: Verdict = unjudged ? "unknown" : l.verdict;
+    verdict = worseVerdict(verdict, v);
+    const ids = advisoriesOf(l);
+    said.push(unjudged ? `${l.to} could not be checked: ${l.reason}` : ids.length > 0 ? `${l.to} is affected by ${ids.join(", ")} (${l.verdict})` : `${l.to}: ${l.verdict}`);
+    judged.push({ version: l.to, installed_when: `your Cargo.lock holds ${l.to}`, verdict: v, advisories: ids, signals: l.signals });
+  }
+  return {
+    ...item,
+    verdict,
+    reason: `${item.reason} | Your Cargo.lock holds ${locked.length === 1 ? "another release" : "other releases"} that ${req} admits, and Cargo keeps a locked release: ${said.join("; ")}. The worse verdict stands.`,
+    resolution: { reads_as: item.resolution?.reads_as ?? req, judged },
+  };
+}
+
 function cargoReading(raw: string, req: string, version: string, fresh: string | null): string {
   const installs = fresh && fresh !== version ? `; a fresh resolve installs ${fresh}` : "";
   return `Cargo requirement ${req}: Cargo.toml reads a bare "${raw}" as ${req}. A Cargo.lock that already holds ${version} keeps it${installs}. Both were judged and the worse verdict stands; "=${version}" requires exactly ${version}`;
@@ -231,7 +257,15 @@ export function cargoPartialBare(raw: string): string | null {
  */
 export function mergeCargoPartial(range: MergeItem, locked: MergeItem[], raw: string, req: string): MergeItem {
   if (range.not_checked && locked.length === 0) return range;
-  const head = `Cargo reads a bare "${raw}" as ${req}, a caret range: a Cargo.lock that already holds a release in it keeps that release, and a fresh resolve (no Cargo.lock entry, or cargo update) installs ${range.to}.`;
+  // A requirement written as a range (`^1`, `~1.2`, `>=1, <2`) is read as it is written, and keeps a locked release
+  // exactly as the bare form does (review of 2026-12-27, R4 F2: `"1"` answered avoid for the release the project's
+  // Cargo.lock holds, and `"^1"`, the same requirement to Cargo, answered proceed without a word about it).
+  const written = cargoPartialBare(raw) === null;
+  // With nothing locked inside it, a requirement written as a range is answered as it always was.
+  if (written && locked.length === 0) return range;
+  const head = written
+    ? `Cargo keeps a release your Cargo.lock already holds when "${raw}" admits it, and a fresh resolve (no Cargo.lock entry, or cargo update) installs ${range.to}.`
+    : `Cargo reads a bare "${raw}" as ${req}, a caret range: a Cargo.lock that already holds a release in it keeps that release, and a fresh resolve (no Cargo.lock entry, or cargo update) installs ${range.to}.`;
   if (locked.length === 0) {
     const rc = range.range_check;
     const note =
