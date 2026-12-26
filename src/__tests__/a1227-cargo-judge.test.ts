@@ -221,6 +221,53 @@ describe("N4: a link in a folder a members pattern lists, whose name does not ma
   });
 });
 
+describe("rules of the earlier rounds that N4 now reaches first for a link to a share, each still needed for another layout", () => {
+  // Since N4 a link in a listed folder is judged where the folder is listed, so the layouts the earlier tests used for
+  // these rules no longer reach them: mutants CP06, CP07 and NC16 survived on them (and CP11 since the walk from every
+  // manifest inside the root reads the manifests above it). Each rule is held here by the layout it is still alone on.
+  it("a member that is a LINK to a folder on this machine is read through it, as cargo follows it (CP06)", () => {
+    write("Cargo.toml", `[workspace]\nmembers = ["crates/*"]\nresolver = "2"\n`);
+    write("elsewhere/m/Cargo.toml", NAMES_A_SHARE("m"));
+    fs.mkdirSync(path.join(dir, "crates"));
+    if (!link("crates/linked", path.join(dir, "elsewhere", "m"), "dir")) {
+      expect(canLink).toBe(false);
+      return;
+    }
+    expect(cargoPathProblem(dir)).toBe(SHARE_WORDS("crates/linked/Cargo.toml"));
+  });
+
+  it("a part written out after a wildcard, itself a link to a share (CP07)", () => {
+    write("Cargo.toml", `[workspace]\nmembers = ["crates/*/sub"]\nresolver = "2"\n`);
+    fs.mkdirSync(path.join(dir, "crates", "a"), { recursive: true });
+    if (!link("crates/a/sub", SHARE, "dir")) {
+      expect(canLink).toBe(false);
+      return;
+    }
+    expect(cargoPathProblem(dir)).toMatch(/^"crates\/\*\/sub" \(`members` in Cargo\.toml\) is not given to cargo: the link .*sub leads to "\\\\192\.0\.2\.91\\share\\?", a network path on another machine/);
+  });
+
+  it("a folder that is listed after a wildcard and a written-out part, itself a link to a share, is judged before it is listed (NC16)", () => {
+    write("Cargo.toml", `[workspace]\nmembers = ["vendor/*/evil/*"]\nresolver = "2"\n`);
+    fs.mkdirSync(path.join(dir, "vendor", "a"), { recursive: true });
+    if (!link("vendor/a/evil", SHARE, "dir")) {
+      expect(canLink).toBe(false);
+      return;
+    }
+    expect(cargoPathProblem(dir)).toMatch(/^"vendor\/\*\/evil\/\*" \(`members` in Cargo\.toml\) is not given to cargo: the link .*evil leads to "\\\\192\.0\.2\.91\\share\\?", a network path on another machine/);
+  });
+
+  it("a manifest above the repository, which cargo reads on its way up, is read for what it names (CP11)", () => {
+    fs.rmSync(path.join(dir, ".git"), { recursive: true });
+    fs.mkdirSync(path.join(dir, "repo", ".git"), { recursive: true });
+    write("repo/Cargo.toml", PKG("app"));
+    write("repo/Cargo.lock", LOCK());
+    write("repo/src/main.rs", "fn main() {}\n");
+    // The user's own stray manifest above the clone: no workspace, so nothing below it is judged as its member.
+    write("Cargo.toml", PKG("stray", `[package.metadata.zq]\nhome = "//${HOST}/share/x"\n`));
+    expect(cargoPathProblem(path.join(dir, "repo"))).toMatch(/^"\/\/192\.0\.2\.91\/share\/x" \(`home` in \.\.\/Cargo\.toml\) is a network path on another machine, so cargo is not given it/);
+  });
+});
+
 describe("N5: a workspace in a folder whose own path holds a wildcard character", () => {
   it.each([["w[o]rk"], ["w[a-z]rk"]])("%s: cargo globs the folder's path with the member's, so the members are not known", (folder) => {
     write(`${folder}/Cargo.toml`, `[workspace]\nmembers = ["app", "m"]\nresolver = "2"\n`);

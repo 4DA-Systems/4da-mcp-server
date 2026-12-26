@@ -209,8 +209,11 @@ const DATA = "the server's own data folder (FOURDA_MCP_HOME, else under the user
 const DB = "the database the user's environment names (FOURDA_DB_PATH), the desktop app's own in its data folder, or a file beside it: never a project, an argument or task text";
 const STDERR = "a write to file descriptor 2 (stderr): no path at all";
 const SETUP = "the editor configuration files `--setup` reads and writes in the user's home (or CLAUDE_CONFIG_DIR / APPDATA): the user's own, never a project's";
-const CARGO = "cargo is started only after cargoPathProblem read and judged every manifest it would load (cargo-paths.ts, every ancestor too); the class test counts any start on its hostile project";
+const CARGO =
+  "cargo is started only where the platform filter is on (cargoTreeOff: off on Windows unless FOURDA_CARGO_TREE=on), only after cargoPathProblem read and judged every manifest it would load (cargo-paths.ts, every ancestor too), and by the absolute path findCargo took from a folder a repository does not own; the class test counts any start on its hostile project";
 const CARGO_CWD = "cargo's working folder: a scratch folder this server makes in its own data folder (cargoTreeInvocation)";
+const CARGO_PATH =
+  "a folder of the user's own PATH, taken only when it is absolute, on this machine by its text (pathReach), holds no node_modules part and is not at or below the workspace's repository (findCargo): the user's environment names it, never a project";
 const CORPUS = "the conformance corpus folder a test passes in: no tool and no product path calls it";
 const SQLITE = "loads node:sqlite (a built-in module by its literal name), which opens only the databases above";
 
@@ -254,8 +257,10 @@ const ALLOWED: Array<[string, string]> = [
   ["src/index.ts (module): writeSync(2, `${line}\\n`)", STDERR],
   ["src/live/cache.ts getServerCacheDb: fs.mkdirSync(path.dirname(file), { recursive: true })", DATA],
   ["src/live/cargo-platform.ts runCargoTree: fs.mkdirSync(cwd, { recursive: true })", CARGO_CWD],
+  ["src/live/cargo-platform.ts findCargo: fs.statSync(file)", CARGO_PATH],
+  ["src/live/cargo-platform.ts findCargo: fs.accessSync(file, fs.constants.X_OK)", CARGO_PATH],
   [
-    'src/live/cargo-platform.ts runCargoTree: spawn(cargoCommand.file, [...cargoCommand.prefix, ...args], { cwd, env: { ...process.env, CARGO_TARGET_DIR: targetDir }, stdio: ["ignore", "pipe", "ignore"], wi',
+    'src/live/cargo-platform.ts runCargoTree: spawn(found ? found.file : cargoCommand!.file, [...(cargoCommand?.prefix ?? []), ...args], { cwd, env: childEnv, stdio: ["ignore", "pipe", "ignore"], windowsHid',
     CARGO,
   ],
   ["src/live/file-signature.ts fileSignature: fs.lstatSync(filePath)", JUDGED],

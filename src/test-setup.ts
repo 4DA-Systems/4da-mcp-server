@@ -38,6 +38,10 @@ process.env.PIP_CONFIG_FILE = process.platform === "win32" ? "nul" : "/dev/null"
 // uv.toml (UV_NO_CONFIG, uv's own switch), GOPROXY, the uv, npm and yarn variables and
 // FOURDA_PUBLIC_MIRRORS. Tests that exercise them pass their own environment. CARGO_HOME is left
 // alone: the cargo-platform suites run `cargo tree --offline` against the crates CI fetched into it.
+// The Cargo platform filter is off on Windows unless turned on (cargo-platform.ts cargoTreeOff): on for the suite, on
+// every platform, so its cargo stand-ins and the real `cargo tree` runs answer the same everywhere. The tests of the
+// switch itself set and unset it.
+process.env.FOURDA_CARGO_TREE = "on";
 process.env.NPM_CONFIG_GLOBALCONFIG = emptyNpmrc;
 process.env.UV_NO_CONFIG = "1";
 for (const key of Object.keys(process.env)) {

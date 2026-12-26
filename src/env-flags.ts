@@ -26,6 +26,8 @@ export const BOOLEAN_ENV_FLAGS = {
   MCP_AUTH_REQUIRED: { unrecognised: true, meaning: "authentication is required" },
   /** upgrade_impact and GitHub: on sends GITHUB_TOKEN, off never contacts GitHub; unset reads it anonymously (githubMode). */
   FOURDA_GITHUB_CHANGELOG: { unrecognised: false, meaning: "GitHub is never contacted" },
+  /** The Cargo platform filter: whether `cargo tree` is started; unset is the platform's default (cargoTreeMode). */
+  FOURDA_CARGO_TREE: { unrecognised: false, meaning: "cargo is not started" },
 } as const;
 
 export type BooleanEnvFlag = keyof typeof BOOLEAN_ENV_FLAGS;
@@ -80,6 +82,20 @@ export function githubMode(env: NodeJS.ProcessEnv = process.env): GithubMode {
   const raw = env.FOURDA_GITHUB_CHANGELOG;
   if (raw === undefined || raw.trim() === "") return "anonymous";
   return envFlag("FOURDA_GITHUB_CHANGELOG", env) ? "token" : "off";
+}
+
+/**
+ * Whether the Cargo platform filter may start `cargo tree` (FOURDA_CARGO_TREE):
+ * - "default" (unset or empty): the platform decides (live/cargo-platform.ts: off on Windows, on elsewhere);
+ * - "on" (1/true/yes/on): cargo is started for a workspace whose paths were judged;
+ * - "off" (0/false/no/off, or any value that is neither): cargo is never started.
+ */
+export type CargoTreeMode = "default" | "on" | "off";
+
+export function cargoTreeMode(env: NodeJS.ProcessEnv = process.env): CargoTreeMode {
+  const raw = env.FOURDA_CARGO_TREE;
+  if (raw === undefined || raw.trim() === "") return "default";
+  return envFlag("FOURDA_CARGO_TREE", env) ? "on" : "off";
 }
 
 /** Says, at startup, which boolean variables hold a value that is not read as written. */
