@@ -140,3 +140,31 @@ describe("a composer.json that is there and cannot be read", () => {
     expect(withheld[0][1]).toContain("repo.zq-private.example");
   });
 });
+
+describe("only Packagist's own notification address makes an entry Packagist's", () => {
+  // A private Composer repository may publish a notification address of its own (`notify-batch` in its packages.json:
+  // Private Packagist's is on repo.packagist.com, a Satis or Repman server names its own host), and Composer copies it
+  // into the lock. Such an entry is that repository's, whatever code host its files are on: an address on a host that
+  // is no public one makes the entry private as any of its URLs does, and one on a public code host is still not
+  // Packagist's. The last had no test until the mutant that takes any notification address for Packagist's survived
+  // (2026-12-27).
+  const SATIS = [{ type: "composer", url: "https://repo.zq-private.example" }];
+  const entry = (notify: unknown) => ({ ...FROM_MIRROR, name: "zq/with-notify", "notification-url": notify });
+  it.each([
+    ["Private Packagist's own host", "https://repo.packagist.com/zq-org/downloads/"],
+    ["the private repository's host", "https://repo.zq-private.example/downloads/"],
+    ["a host that only starts with Packagist's name", "https://packagist.org.zq-private.example/downloads/"],
+    ["Packagist's name in the path", "https://repo.zq-private.example/packagist.org/downloads/"],
+    ["Packagist's name before an @", "https://packagist.org@repo.zq-private.example/downloads/"],
+    ["an address on a public code host, which is not Packagist", "https://api.github.com/repos/zq-org/notify/downloads"],
+    ["an address on github.com", "https://github.com/zq-org/notify/downloads"],
+    ["a relative address, as a repository's packages.json may write it", "/downloads/"],
+    ["an address that is no text", 7],
+  ])("%s: the entry is the declared repository's, and Packagist's own beside it is not", (_name, notify) => {
+    expect(names(privateOf(SATIS, NO_MIRRORS, [entry(notify), FROM_PACKAGIST]))).toEqual(["zq/with-notify"]);
+  });
+
+  it.each([["https://packagist.org/downloads/"], ["https://repo.packagist.org/downloads/"], ["https://PACKAGIST.org/downloads/"]])("%s is Packagist's", (notify) => {
+    expect(names(privateOf(SATIS, NO_MIRRORS, [entry(notify)]))).toEqual([]);
+  });
+});
