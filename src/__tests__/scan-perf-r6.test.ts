@@ -224,9 +224,12 @@ describe("the event loop is given back during long cached work", () => {
   it("concurrent workers that are due share one turn, and a timer runs between turns", async () => {
     let fired = 0;
     const timer = setInterval(() => fired++, 0);
-    const busyUntil = Date.now() + 200;
+    // A fixed amount of work, not a stretch of the clock: 4 workers x 40 spins of 2 ms is 320 ms of work, and a slice
+    // is due every 15 ms, so the loop gets some 14 turns or more however slowly the work runs. Counted against the
+    // clock ("busy for 200 ms"), a runner that gave this process two turns in those 200 ms failed the test with
+    // nothing wrong (CI's macOS leg on 3005fe8, 2026-12-27: 2 timers fired where more than 4 were expected).
     const worker = async () => {
-      while (Date.now() < busyUntil) {
+      for (let i = 0; i < 40; i++) {
         const spin = performance.now() + 2;
         while (performance.now() < spin);
         await yieldIfDue();
