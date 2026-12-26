@@ -56,12 +56,17 @@ function lexicallyWithin(base: string, p: string): boolean {
  * through the same folders does not lstat them again (a scan reads thousands of files in a few hundred folders).
  * Only a folder becoming a link within PLAIN_FOLDER_MS of being seen as none is missed, which takes a process of this
  * machine, not a repository's content.
+ *
+ * Keyed by the path exactly as it is written. The key was lower-cased on Windows and macOS, and JavaScript's lower case
+ * is not the file system's: `vendor/k` and `vendor/\u212a` (KELVIN SIGN) are two names on NTFS and one key here, so a
+ * plain folder vouched, for two seconds, for a LINK beside it whose name folds to the same text, and the link to a share
+ * was followed by this server itself (review of 2026-12-27, N3; netstat: SYN_SENT to :445 from PID 4, no cargo started;
+ * in 6.7.2 too). Two spellings of one folder now cost one lstat each, and nothing vouches for a name it did not see.
  */
 const plainFolders = new Map<string, number>();
 const PLAIN_FOLDER_MS = 2_000;
 const MAX_PLAIN_FOLDERS = 20_000;
-const caseless = process.platform === "win32" || process.platform === "darwin";
-const folderKey = (p: string): string => (caseless ? p.toLowerCase() : p);
+const folderKey = (p: string): string => p;
 
 /** Tests only: forget every folder seen as no link. */
 export function _forgetPlainFoldersForTests(): void {

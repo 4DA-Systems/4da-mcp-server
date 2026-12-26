@@ -177,6 +177,11 @@ export function setPathReachPlatformForTests(platform: NodeJS.Platform | null): 
   platformForTests = platform;
 }
 
+/** The platform whose path grammar pathReach judges by: the host's, or the one a test set. */
+export function pathReachPlatform(): NodeJS.Platform {
+  return platformForTests ?? process.platform;
+}
+
 /**
  * windowsPathReach on Windows (this computer's name from `env`, default the server's environment);
  * local everywhere else, where two leading slashes name a local path.

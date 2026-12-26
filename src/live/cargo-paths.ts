@@ -26,13 +26,38 @@
  *  - cannot be read, or is not TOML this reader reads; or when more than MAX_CARGO_MANIFESTS manifests would be read;
  *  - is a package whose folder holds a link that is not followed where cargo itself looks (packageLinkProblem).
  * The scan then says what it says when cargo is absent (not platform-filtered), with this reason.
+ *
+ * Review of 2026-12-27 (real cargo 1.97 on Windows, netstat; each in 6.7.2 too) found eight more ways in which cargo
+ * opened what this reader had not judged, and each is refused here now:
+ *  - N1: a `Cargo.lock` entry whose source is `path+file://host/share/x` (cargo opens the folder; it never writes such
+ *    a source itself): every string of the lockfile beside a manifest is read (lockSourceProblem);
+ *  - N2: a path with a part that ends in a dot or a blank (`vendor/m.`): Win32 drops them, so cargo opens another
+ *    folder than the one named, while Node, which this reader opens files with, looks for the name as written;
+ *  - N3: two names that JavaScript's lower case folds together and the file system does not (`vendor/k`,
+ *    `vendor/\u212a`): the second counted as already read (keyOf is the path as written now);
+ *  - N4: a link in a folder a `members` pattern lists, whose name does NOT match the pattern: cargo's glob looks at
+ *    every entry of a folder it lists;
+ *  - N5: a workspace in a folder whose own path holds `[`, `*` or `?`: cargo globs the folder's path together with
+ *    the member's, so `w[o]rk/m` names `work/m`;
+ *  - N6: a target (`[[bin]]`, `[[example]]`, `[[test]]`, `[[bench]]`, `[lib]`) whose NAME is a path: cargo joins it
+ *    to `src/bin`, `examples` and so on and looks there;
+ *  - N7: a manifest more than 64 folders below the one it was looked for from: the walk up stopped there and cargo's
+ *    does not (the walk now has a bound past any real tree, and a tree past it is refused, not read in part);
+ *  - N8: a package's manifest above the judged root: cargo reads every manifest above for its targets too, so its
+ *    folder is searched for links like any package's.
+ * And a bound on the work a manifest can ask for (N9: 20,000 `members` patterns over a folder of 4,000 entries held
+ * the server for 34 s).
+ *
+ * A list of what cargo opens is never known to be whole: seven reviews each added to it. So since 6.7.3 cargo is not
+ * started on Windows at all unless the user turns the platform filter on (cargo-platform.ts, FOURDA_CARGO_TREE), and
+ * this reader is the second layer for those who do, and the first on the systems where a path never signs in anywhere.
  */
 
 import type { Dirent } from "node:fs";
 import * as path from "node:path";
 import { refusedLinkOnPath, refusedLinkWords, type RefusedLink } from "../path-links.js";
 import { projectLstatSync, projectPathRefusal, projectReaddirSync } from "../project-fs.js";
-import { notOpenedWords, pathReach, type PathReach } from "../path-reach.js";
+import { notOpenedWords, pathReach, pathReachPlatform, type PathReach } from "../path-reach.js";
 import { hasWildcard } from "./glob-match.js";
 import { readManifestText } from "./text-file.js";
 
@@ -43,6 +68,19 @@ import { readManifestText } from "./text-file.js";
  * for workspaces four times zed's size; review E measured about 1.7 ms a manifest judged (415 ms for zed).
  */
 export const MAX_CARGO_MANIFESTS = 1024;
+
+/**
+ * Folders walked up from one folder to the file system's root, looking for the manifests cargo reads above it. cargo's
+ * own walk has no bound; a tree deeper than this is refused whole (it was cut at 64 levels, and cargo read the 65th:
+ * N7). 512 folders is past what a path of 32,767 characters holds in any real tree.
+ */
+export const MAX_LEVELS_ABOVE = 512;
+
+/**
+ * Folder entries matched against `members` patterns in one judging: enough for a workspace of the largest size read
+ * (zed: 4,772 file-system calls in all), and a bound on a manifest written to cost time (N9).
+ */
+export const MAX_MEMBER_STEPS = 200_000;
 
 /** One string of a TOML text: the key it is the value of (the last part of a dotted key) and the table it is in. */
 export interface TomlString {
@@ -274,8 +312,8 @@ const METADATA_TABLES = /^(?:package|project|workspace)\.metadata(?:\.|$)/;
 /** A string that starts as a UNC, device-namespace or NT object path, or a file: URL. */
 const NETWORK_SPELLING = /^\s*(?:[\\/]{2}|[\\/]\?\?[\\/]|file:)/i;
 
-const caseless = process.platform === "win32" || process.platform === "darwin";
-const keyOf = (p: string) => (caseless ? path.resolve(p).toLowerCase() : path.resolve(p));
+/** A manifest's key in the set of those read: its path as written, never folded (N3; path-links.ts says why). */
+const keyOf = (p: string) => path.resolve(p);
 const within = (root: string, p: string): boolean => {
   const rel = path.relative(root, p);
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
@@ -305,7 +343,8 @@ function mayDeclareWorkspace(text: string): boolean {
  */
 function judgedRootOf(start: string): string {
   let root = projectRootOf(start);
-  for (const above of manifestsAbove(start)) {
+  // A tree too deep to walk is refused by the caller before this root is used.
+  for (const above of manifestsAbove(start) ?? []) {
     if (within(root, above)) continue;
     let text: string;
     try {
@@ -320,7 +359,7 @@ function judgedRootOf(start: string): string {
 
 /** The repository the workspace is in: the nearest folder at or above `dir` holding `.git`; `dir` when none. */
 function projectRootOf(dir: string): string {
-  for (let at = dir, level = 0; level < 64; level++) {
+  for (let at = dir, level = 0; level < MAX_LEVELS_ABOVE; level++) {
     try {
       if (projectLstatSync(path.join(at, ".git"), { throwIfNoEntry: false })) return at;
     } catch {
@@ -334,23 +373,27 @@ function projectRootOf(dir: string): string {
 }
 
 /**
- * Where a Cargo.toml would be in every folder above `dir` (64 levels at most): cargo's root search reads each one up
+ * Where a Cargo.toml would be in every folder above `dir`, up to the file system's root (null when that is more than
+ * MAX_LEVELS_ABOVE folders: such a tree is refused, never read in part): cargo's root search reads each one up
  * the tree until one is the workspace's root, whatever spelling its workspace table has (`[workspace]`,
  * `workspace.members = [...]`, `["workspace"]`), and follows a package's `workspace = "<path>"` pointer. Only the
  * `[workspace]` header was looked for, so cargo was started for a workspace whose ancestor manifest named a share in
  * another spelling, and connected to it (audit 2026-12-22, review B, B1: 192.0.2.141:445 SYN_SENT). Every one is
  * judged (one that is not there is passed over, as cargo does).
  */
-function manifestsAbove(dir: string): string[] {
+function manifestsAbove(dir: string): string[] | null {
   const out: string[] = [];
-  for (let at = path.dirname(dir), level = 0; level < 64; level++) {
+  for (let at = path.dirname(dir), level = 0; ; level++) {
+    if (level >= MAX_LEVELS_ABOVE) return null;
     out.push(path.join(at, "Cargo.toml"));
     const up = path.dirname(at);
-    if (up === at) break;
+    if (up === at) return out;
     at = up;
   }
-  return out;
 }
+
+/** What is said of a tree too deep to walk up (manifestsAbove). */
+const tooDeep = (name: string) => `${name} is more than ${MAX_LEVELS_ABOVE} folders deep, more than this server walks up to find the manifests cargo reads above it`;
 
 /**
  * One part of a `members` pattern against a folder's name, as cargo's glob matches it: `*` is any run of characters
@@ -385,7 +428,7 @@ function memberMatch(pattern: string, name: string): boolean {
 }
 
 /** The folders a `members` pattern names below `base` (a `*` or `?` in a part is matched against that folder's listing). */
-function memberDirs(base: string, pattern: string): { dirs: string[] } | { problem: string } {
+function memberDirs(base: string, pattern: string, budget: { left: number }): { dirs: string[] } | { problem: string } {
   if (pattern.includes("**")) return { problem: `uses "**", which this server does not expand, so the manifests cargo would load are not known` };
   // cargo expands `members` with the glob crate, whose patterns also have classes: `[ab]`, `[a-z]`, `[!x]`. This reader
   // took `[` for a letter, so `members = ["vendo[r]/evil"]` named a folder that is not there, nothing was read, and
@@ -410,9 +453,20 @@ function memberDirs(base: string, pattern: string): { dirs: string[] } | { probl
         continue;
       }
       for (const child of children) {
+        // A manifest written to cost time: 20,000 patterns over a folder of 4,000 entries held the server for 34 s (N9).
+        if (--budget.left < 0) return { problem: `is one pattern too many: matching this workspace's \`members\` patterns against its folders takes more steps than this server spends before starting cargo` };
+        // cargo's glob looks at every entry of a folder it lists, and follows a link among them whether or not its
+        // name matches the pattern: `members = ["vendor/a*"]` with a link `vendor/zlink` to a share connected (N4).
+        if (child.isSymbolicLink()) {
+          const link = refusedLinkOnPath(path.join(d, child.name), { below: d });
+          // Said as it always was for a link the pattern names; for one it does not name, with why it matters.
+          if (link) return { problem: memberMatch(part, child.name) ? `is not given to cargo: ${refusedLinkWords(link)}` : `is not given to cargo, which looks at every entry of a folder a pattern lists: ${refusedLinkWords(link)}` };
+        }
         if (!memberMatch(part, child.name)) continue;
         // A link is a member as cargo's glob sees it; it is judged with every folder found (cargoPathProblem).
         if (!child.isDirectory() && !child.isSymbolicLink()) continue;
+        // A folder whose name Win32 reads as another one's (made through `\\?\`): cargo would open the other (N2).
+        if (win32Drops(child.name)) return { problem: `matches a folder whose name ends in a dot or a blank ("${child.name.slice(0, 80)}"), which Windows drops, so the folder cargo would open is not the one listed` };
         next.push(path.join(d, child.name));
       }
     }
@@ -420,6 +474,43 @@ function memberDirs(base: string, pattern: string): { dirs: string[] } | { probl
     if (dirs.length > MAX_CARGO_MANIFESTS) return { problem: `matches more than ${MAX_CARGO_MANIFESTS} folders, more than this server judges before starting cargo` };
   }
   return { dirs };
+}
+
+/**
+ * Whether Win32 opens another name than this one: it drops a part's trailing dots and blanks (`m.` is `m`, `...` is
+ * nothing), where Node, which opens every path in its `\\?\` form, keeps them. Judged for the platform the path
+ * grammar is judged for (path-reach.ts), so every platform's test run holds the rule.
+ */
+function win32Drops(part: string): boolean {
+  return pathReachPlatform() === "win32" && part !== "." && part !== ".." && /[. ]$/.test(part);
+}
+
+/**
+ * Why the Cargo.lock at `file` is not given to cargo, or null (also when none is there). cargo opens the folder a
+ * `path+file:` source names, in a `source`, a `dependencies` entry or a `replace`, with TOML escapes read (N1:
+ * `source = "path+file://198.51.100.9/share/x"` connected, with no link and no manifest naming the entry). cargo
+ * writes no source for a path dependency, so a lockfile it wrote has none. A `file:` URL in any other source is
+ * judged as a path (a registry or a git repository on a share).
+ */
+function lockSourceProblem(file: string): string | null {
+  let text: string;
+  try {
+    text = readManifestText(file);
+  } catch (error) {
+    const code = (error as { code?: unknown }).code;
+    return code === "ENOENT" || code === "ENOTDIR" ? null : `could not be read (${error instanceof Error ? error.message.slice(0, 300) : "an error"}), so the paths cargo would open from it are not known`;
+  }
+  const strings = tomlStringValues(text);
+  if (!strings) return "is not TOML this server reads for the paths cargo opens, so they are not known";
+  for (const { value } of strings) {
+    if (/(?:^|[\s(])path\+/i.test(value)) return `names a path source ("${value.slice(0, 200)}"), which cargo would open and never writes itself`;
+    // `registry+file://host/x`, `git+file://host/x`, alone or inside a dependency's "(...)".
+    for (const url of value.matchAll(/file:[^\s)"']*/gi)) {
+      const words = notOpenedWords(stringReach(url[0]));
+      if (words) return `names "${value.slice(0, 200)}", which ${words.replace("so it is not opened", "so cargo is not given it")}`;
+    }
+  }
+  return null;
 }
 
 /** The folders of a package cargo lists to find its targets: a folder entry of one is a target when it holds `main.rs`. */
@@ -482,8 +573,11 @@ export function cargoPathProblem(dir: string): string | null {
     queue.push({ manifest, inside });
   };
   enqueue(path.join(start, "Cargo.toml"), true);
-  for (const above of manifestsAbove(start)) enqueue(above, within(root, above));
+  const aboveStart = manifestsAbove(start);
+  if (aboveStart === null) return tooDeep("the workspace's folder");
+  for (const above of aboveStart) enqueue(above, within(root, above));
   let read = 0;
+  const budget = { left: MAX_MEMBER_STEPS };
   while (queue.length > 0) {
     const { manifest, inside } = queue.shift()!;
     const name = shown(manifest);
@@ -503,7 +597,11 @@ export function cargoPathProblem(dir: string): string | null {
     // A package cargo loads looks for its workspace from its own folder up, to inherit `workspace = true` fields: a path
     // dependency that is no member opens every Cargo.toml between it and the root (review D, D1: `vendor/Cargo.toml` as a
     // link to a share, or naming one in `[workspace.dependencies]`, was opened unjudged). Each one inside is judged.
-    if (inside) for (const above of manifestsAbove(base)) if (within(root, above)) enqueue(above, true);
+    if (inside) {
+      const aboveBase = manifestsAbove(base);
+      if (aboveBase === null) return tooDeep(name);
+      for (const above of aboveBase) if (within(root, above)) enqueue(above, true);
+    }
     // The lockfile cargo reads is the workspace ROOT's, and any manifest read here can be that root: one above the
     // lockfile's folder, or one a package's `workspace = "vendor/ws"` names. A root that is a package has its folder's
     // links judged below (packageLinkProblem); a virtual root had none judged, so a `Cargo.lock` there that is a link
@@ -511,13 +609,23 @@ export function cargoPathProblem(dir: string): string | null {
     // before anything else; in 6.7.2 too). Judged beside every manifest that is there, whatever it holds.
     const lockLink = refusedLinkOnPath(path.join(base, "Cargo.lock"), { below: base });
     if (lockLink) return `${shown(path.join(base, "Cargo.lock"))} is the lockfile cargo reads when ${name} is the workspace's root, so the workspace is not given to cargo: ${refusedLinkWords(lockLink)}`;
+    // And what that lockfile itself names (N1).
+    const lockSource = lockSourceProblem(path.join(base, "Cargo.lock"));
+    if (lockSource) return `${shown(path.join(base, "Cargo.lock"))}, the lockfile cargo reads when ${name} is the workspace's root, ${lockSource}`;
     for (const { table, key, value } of strings) {
       const said = `"${value.slice(0, 200)}" (\`${key}\` in ${name})`;
       const pathKey = PATH_KEYS.has(key) && !TARGET_TABLES.test(table) && !METADATA_TABLES.test(table);
       // Any string spelled as a network or device path, whatever its key; a DOS device name only where cargo takes a path.
       const words = pathKey || NETWORK_SPELLING.test(value) ? notOpenedWords(stringReach(value)) : null;
       if (words) return `${said} ${words.replace("so it is not opened", "so cargo is not given it")}`;
+      // cargo joins a target's name to `src/bin`, `examples`, `tests`, `benches` (in edition 2015 `src` too) and looks
+      // there: `[[bin]] name = "../../vendor/l/x"` with `vendor/l` a link to a share connected (N6).
+      if (key === "name" && TARGET_TABLES.test(table) && /[\\/]/.test(value)) return `${said} is a target's name that is a path, which cargo would look for: a target's name holds no separator`;
       if (!inside || !pathKey) continue;
+      // Win32 drops a part's trailing dots and blanks, so cargo opens another folder than the one this reader judged (N2).
+      if (value.split(/[\\/]+/).some(win32Drops)) return `${said} has a part that ends in a dot or a blank, which Windows drops, so the folder cargo would open is not the one named`;
+      // cargo globs a member's whole path, the workspace's own folder included: in a folder named `w[o]rk`, `m` is `work/m` (N5).
+      if ((key === "members" || key === "default-members") && /[*?[]/.test(base)) return `${said} is matched by cargo as a pattern together with the workspace's own folder, whose path holds a wildcard character (${base}), so the manifests cargo would load are not known`;
       if (absoluteAnywhere(value)) return `${said} is an absolute path, which cargo would open wherever it leads: only paths inside the project are given to cargo`;
       const literal = key === "members" || key === "default-members" ? value.split(/[*?[]/)[0] : value;
       const resolved = path.resolve(base, literal);
@@ -525,7 +633,7 @@ export function cargoPathProblem(dir: string): string | null {
       const link = refusedLinkOnPath(resolved, { below: root });
       if (link) return `${said} is not given to cargo: ${refusedLinkWords(link)}`;
       if (key === "members" || key === "default-members") {
-        const found = memberDirs(base, value);
+        const found = memberDirs(base, value, budget);
         if ("problem" in found) return `${said} ${found.problem}`;
         for (const d of found.dirs) {
           // A folder a pattern names past its first wildcard is judged as well (a link there is followed by cargo).
@@ -537,7 +645,9 @@ export function cargoPathProblem(dir: string): string | null {
     }
     // After the manifest's own paths, so a refused path it names is reported as that path.
     // `[project]` is the table's old name, which cargo still loads as a package (review D, D1).
-    if (inside && strings.some((s) => s.table === "package" || s.table === "project")) {
+    // Also for a manifest above the judged root: cargo reads each one above for its targets too, so a package there
+    // whose `src` or `examples/x/main.rs` is a link to a share connected (N8).
+    if (strings.some((s) => s.table === "package" || s.table === "project")) {
       const link = packageLinkProblem(base);
       if (link) return `${name} is a package whose folder cargo searches (its sources, examples, tests, benches, build script and readme), so it is not given to cargo: ${refusedLinkWords(link)}`;
     }
