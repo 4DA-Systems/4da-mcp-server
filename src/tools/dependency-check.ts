@@ -292,6 +292,26 @@ function refusedResult(v: Refused): ItemResult {
   return result;
 }
 
+/**
+ * The most releases of one crate inside one caret range that a project's lockfiles may hold for the range to be
+ * judged in one answer. Each is a whole check, named in the answer and counted on its ledger line, and how many
+ * there are is the lockfiles' to say: a Cargo.lock written to hold 30,000 releases of serde took 13 s, kept the
+ * server from answering anything for 6.4 s, and came back as 4.5 MB of answer (measured 2026-12-27; 6.7.2 the same
+ * with 3,000: 440 KB). Past the bound the item is not checked, and its reason says how to ask.
+ */
+export const MAX_LOCKED_JUDGED = 32;
+
+/** A partial crates.io requirement with more locked releases inside it than one answer judges: not checked, nothing looked up. */
+function lockedPastBoundResult(r: Requested, held: number, req: string): ItemResult {
+  return {
+    ...head(provisional(r)),
+    verdict: "unknown",
+    reason: `NOT CHECKED: this project's Cargo.lock files hold ${held.toLocaleString("en-US")} releases of ${r.package} inside ${req}, which Cargo reads "${r.raw}" as. Cargo keeps a locked release that the requirement admits, so each of them would have to be judged, and more than ${MAX_LOCKED_JUDGED} are not judged in one answer. Nothing was looked up for it. Ask for one release exactly ("=<version>"), or for a requirement that admits fewer of them. This is not a clean result.`,
+    signals: [],
+    not_checked: "input",
+  };
+}
+
 /** An item whose check failed outright (it never reads as clean). */
 function failedResult(r: Requested, error: unknown): ItemResult {
   return {
@@ -352,12 +372,17 @@ async function checkDependencies(
   const plan = asked.map((r) => {
     const bare = r.ecosystem === "crates.io" && r.target.kind === "exact" ? cargoBareVersion(r.raw) : null;
     // The caret check keeps the raw `to`, so what it finds is kept under the item as asked (r7 facts).
-    if (bare) return { bare, partial: null, checks: [r, { ...r, target: { kind: "range" as const, range: `^${bare}` } }] };
+    if (bare) return { bare, partial: null, pastBound: 0, asked: r, checks: [r, { ...r, target: { kind: "range" as const, range: `^${bare}` } }] };
     // "1.6" / "1": a caret range too; each release in it this project's Cargo.lock holds is kept
     // by Cargo, so it is judged exactly beside the range (pre-publish round 10, W10).
     const partial = r.ecosystem === "crates.io" && r.target.kind === "range" ? cargoPartialBare(r.raw) : null;
-    if (partial) return { bare: null, partial, checks: [r, ...lockedCrateVersions(liveIntel, r.package, partial).map((version) => ({ ...r, target: { kind: "exact" as const, version } }))] };
-    return { bare: null, partial: null, checks: [r] };
+    if (partial) {
+      const locked = lockedCrateVersions(liveIntel, r.package, partial);
+      // More than one answer judges (MAX_LOCKED_JUDGED): no check is made for the item at all, the range's included.
+      if (locked.length > MAX_LOCKED_JUDGED) return { bare: null, partial, pastBound: locked.length, asked: r, checks: [] as Requested[] };
+      return { bare: null, partial, pastBound: 0, asked: r, checks: [r, ...locked.map((version) => ({ ...r, target: { kind: "exact" as const, version } }))] };
+    }
+    return { bare: null, partial: null, pastBound: 0, asked: r, checks: [r] };
   });
   const flat = plan.flatMap((p) => p.checks);
   const first = await checkPass(flat, liveIntel, opts);
@@ -371,6 +396,10 @@ async function checkDependencies(
   const merged: ItemResult[] = [];
   let next = 0;
   for (const p of plan) {
+    if (p.partial && p.pastBound > 0) {
+      merged.push(lockedPastBoundResult(p.asked, p.pastBound, p.partial));
+      continue;
+    }
     const [one, two] = [results[next], results[next + 1]];
     const rest = results.slice(next + 1, next + p.checks.length);
     next += p.checks.length;
