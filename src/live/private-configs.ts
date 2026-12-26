@@ -1096,10 +1096,13 @@ export function cargoConfigPrivate(files: Array<{ file: string; content: string;
   const registries = new Map<string, string>();
   const patched: Array<{ name: string; registry: string; file: string }> = [];
   let fallback: PrivateSetting | null = null;
+  /** The first file with an `include`: what the files it names set is not known. */
+  let included: PrivateSetting | null = null;
   for (const { file, content, facts: known } of files) {
     const facts = known ?? cargoConfigFacts(content);
     if (facts.unread) fallback ??= { url: "a Cargo configuration that could not be read", from: `${file} ${facts.unread}`, unread: true };
-    if (facts.includes) fallback ??= { url: "the Cargo configuration files an `include` names, which this server does not read", from: `${file}: \`include\` (cargo merges the files it names and this server does not read them, so what they set is not known and crates.io is not known to be used; write what they set into this file in place of the \`include\` to have crates checked)`, unread: true };
+    if (facts.includes) included ??= { url: "the Cargo configuration files an `include` names, which this server does not read", from: `${file}: \`include\` (cargo merges the files it names and this server does not read them, so what they set is not known and crates.io is not known to be used; write what they set into this file in place of the \`include\` to have crates checked)`, unread: true };
+    if (facts.includes) fallback ??= included;
     for (const [name, s] of facts.sources) {
       const entry = sources.get(name);
       if (!entry) sources.set(name, { ...s, file });
@@ -1155,5 +1158,11 @@ export function cargoConfigPrivate(files: Array<{ file: string; content: string;
   if (!mirror && own && !isPublicCratesSource(/^[a-z]+\+/i.test(own) ? own : `registry+${own}`) && !isPublicCratesSource(own) && !/index\.crates\.io|github\.com\/rust-lang\/crates\.io-index/i.test(own)) mirror = { url: sourceLabel(own), from };
   // Still replaced after MAX_CONFIG_CHAIN hops (a loop of copies, or a long chain): where it ends is not known.
   if (!mirror && target && hop >= MAX_CONFIG_CHAIN) mirror = { url: `the source "${target}", at the end of more than ${MAX_CONFIG_CHAIN} source replacements, which this server does not follow`, from, unread: true };
+  // An `include` can add to what the files read here say: a `replace-with` on a source that has none here, an index for
+  // crates.io itself, a `[patch]`. Beside one, only an outcome that is already not public stands. "crates.io" was
+  // covered (the fallback below); a public mirror was not: `[source.crates-io] replace-with = "mirror"` with the
+  // mirror's address in this file and its own `replace-with = "acme"` in an included one read as the public mirror,
+  // and every crate name was sent (the lead's check of F11, 2026-12-27).
+  if (included && mirror && !mirror.unread && !mirror.maybe && declaredMirror(mirror.url, publicMirrors)) return { mirror: included, patched };
   return { mirror: mirror ?? fallback, patched };
 }
