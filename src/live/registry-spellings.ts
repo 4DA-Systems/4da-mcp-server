@@ -626,8 +626,11 @@ export function registryLikeKey(key: string): boolean {
   if (!/registry/i.test(key)) return false;
   const last = key.replace(/^-+/, "").split(/[:.]/).pop() ?? "";
   // A publish target (`npmPublishRegistry`, YARN_NPM_PUBLISH_REGISTRY) is where the project's own package
-  // goes, not where its dependencies come from.
-  return /registry(?:[-_]?server)?$/i.test(last) && !/publish/i.test(last);
+  // goes, not where its dependencies come from. Yarn's `npmAuditRegistry` is where `yarn npm audit` asks, and
+  // npm 6's `metrics-registry` where it sent its own metrics: with either set, Yarn 3.8, 4.5 and 4.19, npm 6.14 and
+  // 10.9 and pnpm 9.15 installed from the public registry, and every npm package of such a project was withheld
+  // (conformance check of 2026-12-27; 6.7.2 checked them).
+  return /registry(?:[-_]?server)?$/i.test(last) && !/publish|^(?:npmAudit|metrics[-_]?)registry$/i.test(last);
 }
 
 /** Where a URL token of the net ends: a space, a quote, `<`, `>`, a comma or a closing bracket. */
@@ -648,7 +651,8 @@ function mentionsRegistry(line: string): boolean {
     last = t.at + t.url.length;
   }
   rest += line.slice(last);
-  return /registry/i.test(withoutPublishWords(rest));
+  // Nor the two keys no package is installed from (registryLikeKey).
+  return /registry/i.test(withoutPublishWords(rest.replace(/\bnpmAuditRegistry\b|^\s*metrics[-_]registry(?=\s*=)/gi, "")));
 }
 
 /** A set of line numbers, as the raw net asks it: whether one is in it. */

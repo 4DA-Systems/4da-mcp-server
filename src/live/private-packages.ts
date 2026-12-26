@@ -110,9 +110,13 @@ import {
   scopeRegistryPublic,
   shownRegistry,
   unreadRegistryWords,
+  writtenRegistryLabel,
   YARNRC_READERS,
+  yarnLegacyReading,
+  yarnReading,
 } from "./registry-env.js";
 import { iniEntries, type LineSet, physicalLines, rawRegistryUrls, registryLikeKey, registryNetHits, tomlPaths, tomlStringValue, yamlUnescape, yarn1RcEntries, type IniEntry, type NetCandidate, type TomlPath, type Yarn1Entry } from "./registry-spellings.js";
+import { envFileVariables } from "./yarn-env-files.js";
 import { requirementIndexOptions } from "./lockfile-parsers-pygo.js";
 import { projectExists, projectRealpathSync } from "../project-fs.js";
 
@@ -379,6 +383,8 @@ function yamlLeaves(map: YamlMap, prefix: string[] = [], out: Array<{ path: stri
  */
 function yarnrcRead(content: string, env: NodeJS.ProcessEnv): { scopes: string[]; server: { values: Array<string | null> } | null; net: NetCandidate[]; unplaced: LineSet; unread: string | null } {
   const { map, skipped, unread } = parseYamlLines(content);
+  const alias = unread === null ? scopesAnchor(map.npmScopes) : null;
+  if (alias) return { scopes: [], server: null, net: [], unplaced: new Set(), unread: alias };
   const server = "npmRegistryServer" in map ? { values: [typeof map.npmRegistryServer === "string" ? map.npmRegistryServer : null] } : null;
   const scopesRead = map.npmScopes !== undefined && typeof map.npmScopes === "object" && !Array.isArray(map.npmScopes);
   const handledPath = (p: string[]) => (p.length === 1 && p[0] === "npmRegistryServer") || (scopesRead && p.length === 3 && p[0] === "npmScopes" && p[2] === "npmRegistryServer");
@@ -387,6 +393,43 @@ function yarnrcRead(content: string, env: NodeJS.ProcessEnv): { scopes: string[]
     .map((l) => ({ setting: `\`${l.path.join(".")}\``, values: [typeof l.value === "string" ? l.value : null], readers: YARNRC_READERS }));
   return { scopes: yarnrcScopesOf(map, env), server, net, unplaced: new Set(skipped), unread };
 }
+
+/**
+ * Why `npmScopes` was not read whole for an anchor or an alias this reader does not follow, or null: an alias in place
+ * of the whole map, or an anchor on a scope of a flow map (`{zqone: &corp {...}, zqcorp: *corp}`: the reader stops at
+ * the anchored value's own brace, and every scope after it was lost without a word). An alias as one scope's value is
+ * known to be that scope's (yarnrcScopesOf). Yarn 3, 4.5 and 4.19 follow all three (conformance check of 2026-12-27).
+ */
+function scopesAnchor(scopes: YamlValue | undefined): string | null {
+  const values = typeof scopes === "string" ? [scopes] : scopes && !Array.isArray(scopes) ? Object.values(scopes).filter((v) => typeof v === "string" && v.startsWith("&")) : [];
+  return values.some((v) => typeof v === "string" && /^[&*]/.test(v)) ? "has a YAML anchor or alias under `npmScopes` that this server does not follow, so which scopes it maps to a private registry is not known; write each scope's `npmRegistryServer` out" : null;
+}
+
+/** Whether a registry setting of a `.yarnrc.yml` is written with a variable (a token beside it is not one). */
+const yarnrcExpandsRegistry = (content: string): boolean =>
+  content.includes("${") && yamlLeaves(parseYamlSubset(content)).some((l) => typeof l.value === "string" && l.value.includes("${") && registryLikeKey(l.path[l.path.length - 1]));
+
+/**
+ * The files a `.yarnrc.yml`'s `injectEnvironmentFiles` names, as written; undefined when it has no such setting, null
+ * when the value is in a form not followed. (The YAML reader above keeps no block sequence, so the key is read with the
+ * reader pnpm-workspace.yaml is read with.) A plain value is split at its commas, as Yarn splits one.
+ */
+export function yarnInjectedFiles(content: string): string[] | null | undefined {
+  const lines = content.split(/\r?\n/).map((l) => stripComment(l).trimEnd());
+  let found: string[] | null | undefined;
+  for (let i = 0; i < lines.length; i++) {
+    if (!lines[i].includes("injectEnvironmentFiles") || /^\s/.test(lines[i])) continue;
+    const top = yamlKeyValue(lines[i]);
+    if (top?.key !== "injectEnvironmentFiles") continue;
+    const value = yamlNodeValue(lines, i, nodeEnd(lines, i, lines.length, 0, top.value), top.value);
+    if (typeof value === "string") found = yarnFileList(value);
+    else found = Array.isArray(value) && value.every((v) => typeof v === "string") ? value : null;
+  }
+  return found;
+}
+
+/** A list of files written as one value (`.env.a,.env.b`: YARN_INJECT_ENVIRONMENT_FILES, or the setting as a plain value). */
+const yarnFileList = (value: string): string[] => value.split(",").map((f) => f.trim()).filter(Boolean);
 
 /** The net's candidates of a bunfig.toml: every registry-like key path the precise reader did not read. */
 function bunfigNet(read: BunfigRegistries): NetCandidate[] {
@@ -798,6 +841,8 @@ function yarnrcScopesOf(map: YamlMap, env: NodeJS.ProcessEnv): string[] {
   if (!scopes || typeof scopes !== "object" || Array.isArray(scopes)) return [];
   const out: string[] = [];
   for (const [scope, conf] of Object.entries(scopes)) {
+    // `acme: *corp`: the alias is not followed, so the scope's registry is not known, and it is not taken for the public one.
+    if (typeof conf === "string" && conf.startsWith("*")) out.push(scopeName(scope));
     if (!conf || typeof conf !== "object" || Array.isArray(conf) || !("npmRegistryServer" in conf)) continue;
     const server = conf.npmRegistryServer;
     if (typeof server !== "string" || (server && !scopeRegistryPublic(server, YARNRC_READERS, env))) out.push(scopeName(scope));
@@ -1554,6 +1599,9 @@ function within(dir: string, scope: string | null): boolean {
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 }
 
+/** `env` with `vars` laid over it: a variable of `vars` is read there first; the variables it LISTS are `env`'s own (Yarn takes no YARN_ setting from an environment file). */
+const overlaid = (env: NodeJS.ProcessEnv, vars: ReadonlyMap<string, string>): NodeJS.ProcessEnv => new Proxy(env, { get: (target, key) => (typeof key === "string" && vars.has(key) ? vars.get(key) : Reflect.get(target, key)) });
+
 /** A file path compared as the file system does (Windows: case-insensitive). */
 const fileKey = (f: string): string => (process.platform === "win32" ? path.resolve(f).toLowerCase() : path.resolve(f));
 
@@ -2146,10 +2194,14 @@ export class PrivatePackageRules {
         }
       }
     }
+    /** Every `.yarnrc.yml` that was read, with its text: read again below with the variables Yarn 4's environment files set. */
+    const yarnTexts: Array<{ file: string; scope: string | null; text: string }> = [];
     for (const { file, scope } of yarnrcs) {
       if (!firstRead(file)) continue;
       const rc = readNpm("yarnrc", file, scope);
       if (!rc) continue;
+      const text = read(file, "npm", scope);
+      if (text !== null) yarnTexts.push({ file, scope, text });
       for (const s of rc.scopes) addScope(s, file, ruleDir(file, scope), "yarn");
       for (const d of rc.defaults) noteDefaultValues(d.values, d.readers, file, scope, path.basename(file));
       noteNet(rc.net, file, scope, "file");
@@ -2166,6 +2218,82 @@ export class PrivatePackageRules {
     for (const { scope, from } of yarnEnv?.scopes ?? []) addScope(scope, from, null, "yarn");
     // YARN_NPM_REGISTRY_SERVER (Yarn 2+, every spelling Yarn reads) and YARN_REGISTRY (Yarn 1, review 5, B1): read as both read them.
     for (const r of yarnEnv?.registries ?? []) noteDefault(r.url, [...YARNRC_READERS, ...NPMRC_READERS], r.from, null, r.from, "environment");
+    // Yarn 4's environment files (yarn-env-files.ts): `.env.yarn` in the folder Yarn is run in, or the files
+    // `injectEnvironmentFiles` names in place of it, laid over the environment before a `${NAME}` is expanded. A
+    // setting is read again with each file's variables and with all of them, and either reading private is private.
+    const yarnEnvExpands = (yarnEnv?.keys ?? []).some((key) => tracked[key]?.includes("${"));
+    for (const dir of new Set([...dirs, ...memberDirs].map((d) => path.resolve(d)))) {
+      const chain = yarnTexts.filter((rc) => within(dir, rc.scope));
+      const expanding = chain.filter((rc) => yarnrcExpandsRegistry(rc.text));
+      if (expanding.length === 0 && !yarnEnvExpands) continue;
+      // What Yarn installs from a workspace's folder, it installs for the project whose yarn.lock is there or above.
+      const scope = ancestorsOf(dir).find((d) => projectExists(path.join(d, "yarn.lock"))) ?? dir;
+      const unknown = (why: string) => npmDefaults.push({ url: "a registry a Yarn environment file may set", from: why, scope, unread: true });
+      const wanted: Array<{ file: string; optional: boolean }> = [];
+      const want = (names: readonly string[], base: string, from: string) => {
+        for (const name of names) {
+          const at = name.replace(/\?$/, "");
+          // Yarn stops on a variable there (4.5.3, 4.19.0); a network path is never opened (npm's userconfig= above).
+          if (at.includes("${") || /^[\\/]{2}/.test(at)) unknown(`${from}: \`injectEnvironmentFiles\` names a file this server does not open, so the variables it sets are not known`);
+          else wanted.push({ file: path.resolve(base, at), optional: at !== name });
+        }
+      };
+      let named = false;
+      for (const rc of chain) {
+        const files = yarnInjectedFiles(rc.text);
+        if (files === undefined) continue;
+        named = true;
+        if (files === null) unknown(`${rc.file}: \`injectEnvironmentFiles\` is in a form this server does not read; write it as a plain list of files`);
+        else want(files, path.dirname(rc.file), rc.file);
+      }
+      for (const key of Object.keys(env)) {
+        if (yarnSettingName(key) !== "injectEnvironmentFiles" || !env[key]?.trim()) continue;
+        named = true;
+        want(yarnFileList(env[key]), dir, key);
+      }
+      if (!named) want([".env.yarn?"], dir, ".env.yarn");
+      if (wanted.length > MAX_CONFIG_CHAIN) unknown(`${chain[0]?.file ?? "Yarn's settings"}: \`injectEnvironmentFiles\` names more than ${MAX_CONFIG_CHAIN} files, which this server does not read`);
+      const all = new Map<string, string>();
+      const overlays: Array<{ vars: ReadonlyMap<string, string>; from: string }> = [];
+      for (const { file, optional } of wanted.slice(0, MAX_CONFIG_CHAIN)) {
+        this.inputs.set(file, fileSignature(file, true));
+        const text = read(file, "npm", scope);
+        if (text === null) {
+          if (!optional) unknown(`${file}: \`injectEnvironmentFiles\` names it and it could not be read, so the variables it sets are not known`);
+          continue;
+        }
+        const set = envFileVariables(text);
+        const own = new Map<string, string>();
+        for (const [name, value] of set ?? []) {
+          // Yarn expands a value from the environment and what the files set before it.
+          const over = overlaid(tracked, all);
+          const read = yarnReading(value, over).value ?? yarnLegacyReading(value, over).value;
+          if (read === null) unknown(`${file}: the value of ${shownVariables([name])} names a variable that is not set in the environment this server was started in`);
+          else for (const vars of [own, all]) vars.set(name, read);
+        }
+        if (set === null) unknown(`${file}: a line of it could not be read, so the variables it sets are not known`);
+        overlays.push({ vars: own, from: file });
+      }
+      if (overlays.length > 1) overlays.push({ vars: all, from: overlays.map((o) => o.from).join(" and ") });
+      for (const { vars, from: envFile } of overlays) {
+        const over = judgingWithin(overlaid(tracked, vars));
+        const settings: Array<{ file: string; scope: string | null; read: Pick<NpmConfigRead, "scopes" | "defaults" | "net"> | null }> = expanding.map((rc) => ({ ...rc, read: guard(NPM, rc.file, null, () => CONFIG_READERS.yarnrc(rc.text, over)) }));
+        if (yarnEnvExpands) {
+          const again = guard(NPM, "Yarn's settings in this server's environment (YARN_*)", null, () => CONFIG_READERS.yarnEnv(over));
+          for (const r of again?.registries ?? []) settings.push({ file: r.from, scope: null, read: { scopes: [], defaults: [{ values: [r.url], readers: YARNRC_READERS }], net: [] } });
+        }
+        for (const { file, scope: of, read: rc } of settings) {
+          for (const s of rc?.scopes ?? []) addScope(s, file, ruleDir(file, of), "yarn");
+          const hits = [...(rc?.defaults ?? []).map((d) => defaultVerdict(d.values, d.readers, over, servesPublic)), ...registryNetHits(rc?.net ?? [], over, servesPublic)];
+          // As written: nothing of what the file put there is shown (env-text.ts, S4).
+          for (const hit of hits) {
+            if (hit === null || hit === "no-value") continue;
+            if (hit.judged.kind === "private") npmDefaults.push({ url: writtenRegistryLabel(hit.raw), from: `${file}, read with the variables ${envFile} sets`, scope, host: null, written: true });
+            else unknown(`${file}, read with the variables ${envFile} sets: ${unreadRegistryWords(hit.judged.unset)}`);
+          }
+        }
+      }
+    }
     // BUN_CONFIG_REGISTRY: Bun's default registry (Bun 1.3.14 installed from it; review 5, B4).
     const bunKeys = Object.keys(env).filter((key) => /^bun_config_registry$/i.test(key));
     for (const key of bunKeys) {
