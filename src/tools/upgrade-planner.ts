@@ -67,6 +67,7 @@ import { attachCommands, sequencePlan, STAYS_LISTED_START, type PlanCommand, typ
 /** A row whose step runs while an advisory with no published fix still affects its target (sequencePlan writes the reason). */
 const staysListedAfterRun = (r: { reasons: string[] }) => r.reasons.some((x) => x.startsWith(STAYS_LISTED_START));
 import { AFTER_RUN, protocolOf } from "./upgrade-plan-protocol.js";
+import { DEFAULT_PLAN_ROWS, MAX_PLAN_ROWS, moreRowsHint, planRowLimit } from "./plan-row-limit.js";
 import { addYankedToPlan, yankedInstalledBlock, type YankedBlock } from "./yanked-advice.js";
 import { withGoVendorSteps } from "./upgrade-planner-pygo.js";
 import { CargoMoveBook, cargoDependencyReader, cargoRunOrderSettler, hasCargoKeptParent, hasCargoPrecondition, withCargoKeptCopies, withCargoStepPreconditions, withYankedCargoChecks } from "./upgrade-planner-cargo-steps.js";
@@ -383,7 +384,7 @@ export const upgradePlannerTool = {
       },
       max_recommendations: {
         type: "number",
-        description: "Max recommendations to return. Default: 20",
+        description: `Max recommendations to return, at most ${MAX_PLAN_ROWS}. Default: ${DEFAULT_PLAN_ROWS}`,
       },
       risk_threshold: {
         type: "string",
@@ -980,8 +981,8 @@ async function executeStandalonePlanner(
   const order = planOrder(dirsOf);
   filtered.sort(order);
 
-  const maxRecs = params.max_recommendations ?? 20;
-  const limited = filtered.slice(0, maxRecs);
+  const rowLimit = planRowLimit(params.max_recommendations);
+  const limited = filtered.slice(0, rowLimit);
   // Verify the fix path of every vulnerable step the plan returns: a target
   // no advisory affects, and whether a lockfile refresh already reaches it.
   const verifiedInputs = limited.filter((r) => fixPathInputs.has(r)).map((r) => ({ step: r, ...fixPathInputs.get(r)! }));
@@ -1101,7 +1102,7 @@ async function executeStandalonePlanner(
   // Rows whose check did not finish in this call; the plan is partial when time ran out on them (C5). A first look
   // for run_order's first build: the decision is made after the passes that read its major steps (below), whose
   // rows can say NOT CHECKED for time (P1, 2026-12-21: they were not counted, and the summary did not say INCOMPLETE).
-  const planKey = JSON.stringify([root, includeDev, only ?? null, threshold, maxRecs]);
+  const planKey = JSON.stringify([root, includeDev, only ?? null, threshold, rowLimit]);
   let decided = decidePartial(planKey, limited, watch, false);
   const yanked = await yankedPending;
   // A yanked crate's --precise goes through the same Cargo checks as the rows' (a1201 lane cargo), and its
@@ -1199,7 +1200,7 @@ async function executeStandalonePlanner(
   parts.push(
     filtered.length > limited.length
       ? // The counts that follow describe the rows shown, not the whole plan (audit 6.2.5 D-6: 6 waiting shown vs 43 real).
-        `Showing ${limited.length} of ${filtered.length} recommendations (raise max_recommendations for the rest); the counts below are for the ${limited.length} shown`
+        `Showing ${limited.length} of ${filtered.length} recommendations (${moreRowsHint(limited.length, filtered.length)}); the counts below are for the ${limited.length} shown`
       : `${limited.length} recommendation${limited.length !== 1 ? "s" : ""}`,
   );
   // What a developer must know before running run_order, said before the counts (fix round a1201, L1 and C6).

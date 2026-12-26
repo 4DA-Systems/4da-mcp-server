@@ -213,7 +213,20 @@ describe("for every project, upgrade_planner returns the app's stored plan, labe
     const result = (await executeUpgradePlanner(db, {}, null)) as AppPlanResult;
     expect(result.steps).toHaveLength(20);
     expect(result.totalSteps).toBe(25);
-    expect(result.summary).toContain("25 in the full plan (raise max_recommendations for the rest)");
+    expect(result.summary).toContain("25 in the full plan (raise max_recommendations for the rest, up to 200)");
+  });
+
+  it("returns at most 200 steps, whatever number is asked for, and says how to reach the others", async () => {
+    const env = envelope() as { steps: unknown[] };
+    const many = { ...env, steps: Array.from({ length: 230 }, (_, i) => ({ ...(env.steps[0] as object), item_id: `upgrade-plan:npm:pkg${i}`, package: `pkg${i}` })) };
+    const db = dbWith("most-steps", JSON.stringify(many));
+    const result = (await executeUpgradePlanner(db, { max_recommendations: 1_000_000 }, null)) as AppPlanResult;
+    expect(result.steps).toHaveLength(200);
+    expect(result.summary).toContain("230 in the full plan (200 is the most one answer shows; for the rest, `package` plans one package");
+    // Narrowed to one package, every step kept is shown: no larger number would add one.
+    const one = (await executeUpgradePlanner(db, { package: "pkg229" }, null)) as AppPlanResult;
+    expect(one.steps).toHaveLength(1);
+    expect(one.summary).toContain("230 in the full plan.");
   });
 
   it("package narrows the app's plan to that package, as it does the standalone plan", async () => {

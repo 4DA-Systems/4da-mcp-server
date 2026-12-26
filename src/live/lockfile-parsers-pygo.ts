@@ -1509,13 +1509,31 @@ function viaSource(entry: string): string | null {
  * False for a pin an input names, and for one with no annotation (its reason is unknown).
  */
 export function compiledIndirect(compiled: CompiledRequirements, name: string): boolean {
-  const entries = (compiled.via.get(normalizePythonName(name)) ?? []).filter((e) => !/^-c\s/.test(e));
-  return entries.length > 0 && entries.every(viaIsPackage);
+  return viaRead(compiled, name).indirect;
+}
+
+/** What one pin's `# via` entries say, worked out once per compiled file and name: a pin can carry as many entries as the file has lines. */
+const viaReads = new WeakMap<CompiledRequirements, Map<string, { indirect: boolean; requiredBy: readonly string[] }>>();
+function viaRead(compiled: CompiledRequirements, name: string): { indirect: boolean; requiredBy: readonly string[] } {
+  const key = normalizePythonName(name);
+  let reads = viaReads.get(compiled);
+  if (!reads) viaReads.set(compiled, (reads = new Map()));
+  let read = reads.get(key);
+  if (!read) {
+    const all = compiled.via.get(key) ?? [];
+    const entries = all.filter((e) => !/^-c\s/.test(e));
+    read = {
+      indirect: entries.length > 0 && entries.every(viaIsPackage),
+      requiredBy: all.filter(viaIsPackage).map((e) => normalizePythonName(e.replace(/\[.*$/, ""))),
+    };
+    reads.set(key, read);
+  }
+  return read;
 }
 
 /** The packages a compiled pin is `# via` (those that require it), PEP 503 normalised. */
-export function compiledRequiredBy(compiled: CompiledRequirements, name: string): string[] {
-  return (compiled.via.get(normalizePythonName(name)) ?? []).filter(viaIsPackage).map((e) => normalizePythonName(e.replace(/\[.*$/, "")));
+export function compiledRequiredBy(compiled: CompiledRequirements, name: string): readonly string[] {
+  return viaRead(compiled, name).requiredBy;
 }
 
 /**
@@ -1532,7 +1550,10 @@ function viaAnnotations(lines: string[]): Map<string, string[]> {
   let listing = false;
   const add = (entry: string) => {
     const e = entry.trim();
-    if (current && e) out.set(current, [...(out.get(current) ?? []), e]);
+    if (!current || !e) return;
+    const entries = out.get(current);
+    if (entries) entries.push(e);
+    else out.set(current, [e]);
   };
   for (const raw of lines) {
     if (raw.length > MAX_REQUIREMENT_LINE) continue;

@@ -17,6 +17,7 @@
 
 import * as path from "node:path";
 import { pushAll } from "../array-utils.js";
+import { callMemo } from "../call-budget.js";
 import { normalizePythonName } from "./lockfile-parsers-pygo.js";
 import { pythonSpecAdmits } from "./pygo-parents.js";
 import { escapedNameLabel, isPlainName, isShellSafeName, isShellSafeVersion } from "./shell-safe.js";
@@ -67,13 +68,14 @@ function entriesOf(text: string, name: string, where: string, plain = true): UvR
 
 /** What the project at `projectDir` requires of `name`, from its uv.lock; null when that cannot be read. */
 function uvRequirements(projectDir: string, name: string): UvRequirement[] | null {
-  let content: string;
-  try {
-    content = readTextFile(path.join(projectDir, "uv.lock"));
-  } catch {
-    return null;
-  }
-  const root = rootBlock(content);
+  // Read once per tool call: every direct row of a plan asks what the project requires of its package.
+  const root = callMemo(`uv-root-block:${projectDir}`, () => {
+    try {
+      return rootBlock(readTextFile(path.join(projectDir, "uv.lock")));
+    } catch {
+      return null;
+    }
+  });
   if (!root) return null;
   const out: UvRequirement[] = [];
   const dist = subTable(root, "package.metadata");

@@ -27,6 +27,7 @@
 import type { FourDADatabase } from "../db.js";
 import { NEWEST_TESTED_APP, SUPPORTED_PLAN_FORMATS } from "../app-compat.js";
 import type { AllProjectsPlanCheck, AppPlanCheck } from "./app-plan-check.js";
+import { moreRowsHint, planRowLimit } from "./plan-row-limit.js";
 import { isWithin } from "./project-scope.js";
 
 /** The snapshot schemas this reader understands (Rust `PLAN_SCHEMA_VERSION`; the supported range in app-compat.ts). */
@@ -357,7 +358,7 @@ export function formatAppPlan(
   }
   // The same default as the standalone plan (20). All 53 steps of a real plan
   // came to ~11k tokens, past the size Claude Code warns about (2026-10-03).
-  const selected = steps.slice(0, params.max_recommendations ?? 20);
+  const selected = steps.slice(0, planRowLimit(params.max_recommendations));
 
   const count = (m: AppPlanStep["mechanism"]) => selected.filter((s) => s.mechanism === m).length;
   const majors = selected.filter((s) => s.lines.some((l) => l.upgrade_type === "major")).length;
@@ -381,7 +382,8 @@ export function formatAppPlan(
   if (count("no_fix") > 0) parts.push(`${count("no_fix")} with no fix published`);
   if (majors > 0) parts.push(`${majors} cross a major version`);
   if (selected.length < snapshot.steps.length) {
-    parts.push(`${snapshot.steps.length} in the full plan (raise max_recommendations for the rest)`);
+    // The hint is about the steps the filters kept: the ones they left out are not reached by a larger number.
+    parts.push(`${snapshot.steps.length} in the full plan${selected.length < steps.length ? ` (${moreRowsHint(selected.length, steps.length)})` : ""}`);
   }
   const reasons = check.staleReasons.length > 0 ? check.staleReasons : [`past its freshness horizon (${snapshot.expiresAt})`];
   const staleness = stale

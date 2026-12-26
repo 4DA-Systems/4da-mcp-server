@@ -42,8 +42,8 @@ import { yieldIfDue } from "./yield-point.js";
 import { lockfileFormatOf, lockfileParentIndex, prepareLockfileParents, type LockfileFormat, type ParentEdge } from "./lockfile-parents.js";
 import { cargoHoldWords, cargoPreciseCheck, cargoSmallestResolving, cargoStepCommand, weakDefaultDependencies, workspaceDependencyReq } from "./cargo-precise.js";
 import { cargoWorkspaceManifests } from "./private-configs.js";
-import { compiledRequirements, confinedInclude, parseGoMod, requirementOptions } from "./lockfile-parsers-pygo.js";
-import { requirementFiles } from "./lockfile-parsers-pygo.js";
+import { parseGoMod } from "./lockfile-parsers-pygo.js";
+import { editName, pinFilesOf, RequirementsRead } from "./requirements-read.js";
 import { pyprojectDirectFix } from "./pypi-direct.js";
 import { projectOverride } from "./overrides.js";
 import { yarnWorkspaceMember } from "./yarn-workspace.js";
@@ -2026,20 +2026,21 @@ export function goReplaceFix(goMod: string, name: string, target: string): Direc
 
 /** The edit of the requirements line that pins the package with `==` at `installed` (markers, extras kept). */
 export function pypiDirectInstruction(requirements: string, file: string, name: string, installed: string, target: string): string | null {
-  const lines = requirements.split("\n");
+  return pypiPinInstruction(new RequirementsRead(requirements), file, name, installed, target);
+}
+
+/** pypiDirectInstruction for a file already read: only the lines that pin the name are looked at. */
+function pypiPinInstruction(read: RequirementsRead, file: string, name: string, installed: string, target: string): string | null {
   // Compiled output (pip-compile, and `uv pip compile`, whose header the old check missed, or any
   // file with `# via` annotations) is regenerated from its input: a hand edit is reverted, and an
   // indirect pin conflicts with its parent (audit 6.2.5 A-4). pypi-advice.ts words the re-compile.
-  if (compiledRequirements(requirements)) return null;
-  const norm = (s: string) => s.toLowerCase().replace(/[_.]/g, "-");
-  const want = norm(name);
-  for (const [i, raw] of lines.entries()) {
-    const line = raw.trim();
+  if (read.compiled()) return null;
+  const { lines, at: pinnedOn } = read.linesWithPins();
+  for (const i of pinnedOn.get(editName(name)) ?? []) {
+    const line = lines[i].trim();
     const at = line.indexOf("==");
-    if (at < 0) continue;
     const head = line.slice(0, at);
     const rest = line.slice(at + 2);
-    if (norm((head.split("[")[0] ?? head).trim()) !== want) continue;
     const endAt = rest.search(/[;\\#\s]/);
     const end = endAt < 0 ? rest.length : endAt;
     const version = rest.slice(0, end);
@@ -2150,23 +2151,11 @@ export function directFix(projectDir: string, ecosystem: string, name: string, i
     }
     case "PyPI": {
       // A pin in a file included with `-r` is declared too, and edited there (audit 7g).
-      const files = ["requirements.txt", "requirements-dev.txt", "requirements/base.txt"];
       // Every requirements file the scan reads declares its pins (requirements-test.txt,
       // requirements/docs.txt): the edit is named in the file that holds the pin.
-      for (const file of requirementFiles(projectDir)) {
-        const rel = path.relative(projectDir, file).replace(/\\/g, "/");
-        if (!files.includes(rel)) files.push(rel);
-      }
-      for (let i = 0; i < files.length && i < 32; i++) {
-        const body = read(files[i]);
-        if (body === null) continue;
-        const instruction = pypiDirectInstruction(body, files[i], name, installed, target);
+      for (const { file, read: requirements } of pinFilesOf(projectDir, "utf8")) {
+        const instruction = pypiPinInstruction(requirements, file, name, installed, target);
         if (instruction) return { instruction };
-        for (const { option, target: inc } of requirementOptions(body)) {
-          const included = option === "r" ? confinedInclude(path.dirname(path.join(projectDir, files[i])), inc, projectDir) : null;
-          const rel = included ? path.relative(projectDir, included).replace(/\\/g, "/") : null;
-          if (rel && !files.includes(rel)) files.push(rel);
-        }
       }
       return pyprojectDirectFix(projectDir, name, installed, target);
     }

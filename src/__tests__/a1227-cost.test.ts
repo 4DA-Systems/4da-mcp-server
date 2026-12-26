@@ -1,0 +1,283 @@
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Audit 2026-12-27, D1 and D2: what one call costs is not the project's to decide.
+ *
+ * D1: for every vulnerable Python pin the requirements files of its folder were listed, opened and parsed again:
+ * a scan of 30,000 vulnerable pins took 345 s, 330 s of it in one turn (6.7.2 too). D2: `max_recommendations` had no
+ * maximum: 1,000,000 over 30,000 vulnerable packages gave an answer of 14.76 MB. Nothing here looks at the clock:
+ * opens, parses, splits and pauses are counted, and an answer is measured in bytes.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { createRequire, syncBuiltinESMExports } from "node:module";
+import Database from "./helpers/sqlite-database.js";
+
+/** Calls of the two requirements readers, by the text they were given; `on` only while a tool call runs. */
+const parses = vi.hoisted(() => ({ requirements: 0, compiled: 0 }));
+vi.mock("../live/lockfile-parsers-pygo.js", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../live/lockfile-parsers-pygo.js")>();
+  return {
+    ...real,
+    parseRequirements: (text: string) => (parses.requirements++, real.parseRequirements(text)),
+    compiledRequirements: (text: string) => (parses.compiled++, real.compiledRequirements(text)),
+  };
+});
+
+const { runWithCallBudget } = await import("../call-budget.js");
+const { LiveIntelligence } = await import("../live/index.js");
+const { compiledIndirect, compiledRequiredBy, compiledRequirements } = await import("../live/lockfile-parsers-pygo.js");
+const { lockedVersions, pythonLockParents } = await import("../live/pygo-parents.js");
+const { pinFilesOf } = await import("../live/requirements-read.js");
+const { finishSteps, mapSteps, runSteps } = await import("../live/yield-point.js");
+const { MAX_PLAN_ROWS, moreRowsHint, planRowLimit } = await import("../tools/plan-row-limit.js");
+const { executeUpgradePlanner, upgradePlannerTool } = await import("../tools/upgrade-planner.js");
+const { executeVulnerabilityScan } = await import("../tools/vulnerability-scan.js");
+const { formatScanResult, formatScanResultSteps } = await import("../tools/vulnerability-scan-format.js");
+import type { VulnerabilityScanResult } from "../live/types.js";
+
+// Opens and folder listings, counted on node's own fs (a project file is read through its descriptor).
+const nodeFs = createRequire(import.meta.url)("node:fs") as typeof import("node:fs");
+const real = { openSync: nodeFs.openSync, readdirSync: nodeFs.readdirSync, realpathSync: nodeFs.realpathSync };
+const touched = { opens: new Map<string, number>(), lists: new Map<string, number>(), realpaths: 0 };
+const bump = (map: Map<string, number>, key: unknown) => map.set(path.basename(String(key)), (map.get(path.basename(String(key))) ?? 0) + 1);
+
+let dir: string;
+let priorOffline: string | undefined;
+
+beforeEach(() => {
+  priorOffline = process.env.FOURDA_OFFLINE;
+  delete process.env.FOURDA_OFFLINE;
+  dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1227-cost-")));
+  nodeFs.openSync = ((f: unknown, ...rest: unknown[]) => (bump(touched.opens, f), (real.openSync as (...a: unknown[]) => number)(f, ...rest))) as typeof nodeFs.openSync;
+  nodeFs.readdirSync = ((f: unknown, ...rest: unknown[]) => (bump(touched.lists, f), (real.readdirSync as (...a: unknown[]) => unknown)(f, ...rest))) as typeof nodeFs.readdirSync;
+  nodeFs.realpathSync = Object.assign((f: string) => (touched.realpaths++, real.realpathSync(f)), { native: real.realpathSync.native }) as typeof nodeFs.realpathSync;
+  syncBuiltinESMExports();
+  // OSV.dev has one HIGH advisory, fixed in 9.0.0, for every package asked about; no registry has any of them.
+  const advisory = (ecosystem: string, name: string) => ({
+    id: `GHSA-${name.slice(-4)}-zqzq-zqzq`,
+    aliases: [],
+    modified: "2026-06-01T00:00:00Z",
+    summary: `made-up advisory for ${name}`,
+    database_specific: { severity: "HIGH" },
+    affected: [{ package: { ecosystem, name }, ranges: [{ type: "ECOSYSTEM", events: [{ introduced: "0" }, { fixed: "9.0.0" }] }] }],
+  });
+  const known = new Map<string, unknown>();
+  vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
+    const url = String(input);
+    const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+    type Q = { package: { ecosystem: string; name: string }; version?: string };
+    const of = (q: Q) => {
+      if (q.version === "9.0.0") return [];
+      const a = advisory(q.package.ecosystem, q.package.name);
+      known.set(a.id, a);
+      return [a];
+    };
+    if (url.endsWith("/v1/querybatch")) return json({ results: (JSON.parse(String(init?.body)) as { queries: Q[] }).queries.map((q) => ({ vulns: of(q).map((a) => ({ id: a.id, modified: a.modified })) })) });
+    if (url.endsWith("/v1/query")) return json({ vulns: of(JSON.parse(String(init?.body)) as Q) });
+    const id = /\/v1\/vulns\/([^/]+)$/.exec(url)?.[1];
+    return id && known.has(id) ? json(known.get(id)) : json({}, 404);
+  });
+});
+
+afterEach(() => {
+  Object.assign(nodeFs, real);
+  syncBuiltinESMExports();
+  vi.unstubAllGlobals();
+  if (priorOffline === undefined) delete process.env.FOURDA_OFFLINE;
+  else process.env.FOURDA_OFFLINE = priorOffline;
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+const write = (file: string, text: string) => {
+  fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+  fs.writeFileSync(path.join(dir, file), text);
+};
+const name = (i: number) => `zq-cost-${String(i).padStart(4, "0")}`;
+const pins = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => `${name(from + i)}==1.0.0`).join("\n");
+
+async function live() {
+  const li = new LiveIntelligence(new Database(":memory:"));
+  const { scanProjectTree, treeResolutionGroups } = await import("../project-tree.js");
+  const { entries, discovery } = scanProjectTree(dir);
+  li.initFromProjectTree(dir, treeResolutionGroups(entries), discovery);
+  return li;
+}
+
+/** A tool call as the dispatcher runs one, and what it opened, listed and parsed. */
+async function counted<T>(work: () => Promise<T>) {
+  touched.opens.clear();
+  touched.lists.clear();
+  touched.realpaths = 0;
+  parses.requirements = parses.compiled = 0;
+  const answer = await runWithCallBudget(Date.now(), work);
+  return { answer: answer as Record<string, any>, cost: { opens: Object.fromEntries(touched.opens), listed: touched.lists.get(path.basename(dir)) ?? 0, realpaths: touched.realpaths, ...parses } };
+}
+
+describe("D1: a requirements file is read and parsed once per call, however many of its pins are vulnerable", () => {
+  /** Half the pins in requirements.txt, half in a file it includes. */
+  async function scanOf(n: number) {
+    write("requirements.txt", `-r pins/base.txt\n${pins(0, n / 2)}\n`);
+    write("pins/base.txt", `${pins(n / 2, n)}\n`);
+    const li = await live();
+    return counted(() => executeVulnerabilityScan(null as never, {}, li));
+  }
+
+  it("a scan with 60 vulnerable pins opens, lists, resolves and parses exactly as much as one with 6", async () => {
+    const few = await scanOf(6);
+    const many = await scanOf(60);
+    expect(few.answer.total_vulnerable_packages).toBe(6);
+    expect(many.answer.total_vulnerable_packages).toBe(60);
+    // Every one of them was worded from the file that pins it.
+    const lines = (many.answer.recommendations as string[]).filter((l) => /requirements\.txt pins every requirement exactly|pins\/base\.txt pins every requirement exactly/.test(l));
+    expect(lines.length).toBe((many.answer.recommendations as string[]).filter((l) => l.startsWith("Upgrade zq-cost-")).length);
+    expect(lines.length).toBeGreaterThan(20);
+    expect(many.cost).toEqual(few.cost);
+    expect(many.cost.opens["base.txt"]).toBeGreaterThan(0);
+  });
+
+  it("a plan of a compiled file reads it as often for 60 vulnerable pins as for 6", async () => {
+    const planOf = async (n: number) => {
+      write("requirements.in", `${name(0)}\n`);
+      write("requirements.txt", `# This file was autogenerated by uv via the following command:\n#    uv pip compile requirements.in -o requirements.txt\n${Array.from({ length: n }, (_, i) => `${name(i)}==1.0.0\n    # via ${i === 0 ? "-r requirements.in" : name(0)}`).join("\n")}\n`);
+      const li = await live();
+      return counted(() => executeUpgradePlanner(null as never, { max_recommendations: 100 }, li) as Promise<unknown>);
+    };
+    const few = await planOf(6);
+    const many = await planOf(60);
+    expect(many.answer.recommendations).toHaveLength(60);
+    expect(JSON.stringify(many.answer)).toContain("--upgrade-package");
+    expect(many.cost).toEqual(few.cost);
+  });
+
+  it("a file is read again by the next call", async () => {
+    write("requirements.txt", "zq-cost-a==1.0.0\n");
+    const at = (version: string) => runWithCallBudget(Date.now(), async () => pinFilesOf(dir).map((f) => f.read.pinsAt("zq-cost-a", version)));
+    expect(await at("1.0.0")).toEqual([true]);
+    write("requirements.txt", "zq-cost-a==2.0.0\n");
+    expect(await at("1.0.0")).toEqual([false]);
+    expect(await at("2.0.0")).toEqual([true]);
+  });
+
+  it("one file included on many lines is resolved on disk once, and at most 32 files are read", async () => {
+    write("pins/base.txt", "zq-cost-a==1.0.0\n");
+    const walk = (n: number) => {
+      write("requirements.txt", Array.from({ length: n }, () => "-r pins/base.txt").join("\n"));
+      return counted(async () => pinFilesOf(dir).map((f) => f.file));
+    };
+    const few = await walk(2);
+    const many = await walk(200);
+    expect(many.answer).toEqual(["requirements.txt", "pins/base.txt"]);
+    expect(many.cost.realpaths).toBe(few.cost.realpaths);
+    for (let i = 0; i < 40; i++) write(`pins/p${i}.txt`, `zq-cost-${i}==1.0.0\n`);
+    write("requirements.txt", Array.from({ length: 40 }, (_, i) => `-r pins/p${i}.txt`).join("\n"));
+    // Two of the 32 names looked for (requirements-dev.txt, requirements/base.txt) are not there.
+    expect((await runWithCallBudget(Date.now(), async () => pinFilesOf(dir))).length).toBe(30);
+  });
+
+  it("the `# via` entries of one pin are worked out once, however many there are and however often they are asked for", () => {
+    const compiled = compiledRequirements(`zq-cost-a==1.0.0\n    # via\n${Array.from({ length: 500 }, (_, i) => `    #   ${name(i)}`).join("\n")}\n`)!;
+    expect(compiled.via.get("zq-cost-a")).toHaveLength(500);
+    expect(compiledIndirect(compiled, "zq-cost-a")).toBe(true);
+    const by = compiledRequiredBy(compiled, "ZQ_cost.a");
+    expect(by.slice(0, 2)).toEqual([name(0), name(1)]);
+    expect(compiledRequiredBy(compiled, "zq-cost-a")).toBe(by);
+  });
+});
+
+describe("D1: a poetry.lock or uv.lock is split into its packages once per call", () => {
+  const poetry = (n: number) => `${Array.from({ length: n }, (_, i) => `[[package]]\nname = "${name(i)}"\nversion = "1.0.0"\n${i === 0 ? `\n[package.dependencies]\n${Array.from({ length: n - 1 }, (_, k) => `${name(k + 1)} = ">=1.0"`).join("\n")}\n` : ""}`).join("\n")}\n[metadata]\npython-versions = "^3.9"\n`;
+  const uv = (n: number) => `version = 1\nrequires-python = ">=3.9"\n\n${Array.from({ length: n }, (_, i) => `[[package]]\nname = "${name(i)}"\nversion = "1.0.0"\nsource = { registry = "https://pypi.org/simple" }\n${i === 0 ? `dependencies = [\n${Array.from({ length: n - 1 }, (_, k) => `    { name = "${name(k + 1)}" },`).join("\n")}\n]\n` : ""}`).join("\n")}`;
+
+  it.each([["poetry.lock", poetry, ">=1.0"], ["uv.lock", uv, null]] as const)("%s: the parents, versions and dependencies of 60 packages split it as often as those of 6", async (file, text, spec) => {
+    const splits = async (n: number) => {
+      write(file, text(n));
+      const lock = path.join(dir, file);
+      const split = String.prototype.split;
+      let count = 0;
+      String.prototype.split = function (this: string, ...args: unknown[]) {
+        if (args[0] instanceof RegExp && args[0].source.includes("package")) count++;
+        return (split as (...a: unknown[]) => string[]).apply(this, args);
+      } as typeof split;
+      try {
+        await runWithCallBudget(Date.now(), async () => {
+          for (let i = 1; i < n; i++) {
+            expect(pythonLockParents(lock, name(i), "1.0.0")!.edges).toEqual([{ parent: name(0), parentVersion: "1.0.0", specs: spec === null ? null : [spec] }]);
+            expect(lockedVersions(lock, name(i))).toEqual(["1.0.0"]);
+          }
+        });
+      } finally {
+        String.prototype.split = split;
+      }
+      return count;
+    };
+    const few = await splits(6);
+    expect(few).toBeGreaterThan(0);
+    expect(await splits(60)).toBe(few);
+  });
+});
+
+describe("D1: wording the findings gives the event loop back", () => {
+  const result = (n: number) =>
+    ({
+      scannedAt: "2026-12-27T00:00:00.000Z", projectPath: dir, ecosystemsScanned: ["PyPI"], totalScanned: n, totalVulnerable: n, platformInactiveVulnerable: 0,
+      bySeverity: { critical: 0, high: n, medium: 0, low: 0, unknown: 0 }, cleanCount: 0, scanDurationMs: 1, cached: false, offline: false,
+      vulnerabilities: Array.from({ length: n }, (_, i) => ({
+        package: name(i), currentVersion: "1.0.0", ecosystem: "PyPI", isDev: false, isDirect: true, devScopeKnown: false, vulnId: `GHSA-${i}`, aliases: [], severity: "high", cvssScore: null,
+        summary: "x", fixedVersion: "9.0.0", published: null, references: [], target: null, platformActive: true, sourceDirs: [dir],
+      })),
+    }) as unknown as VulnerabilityScanResult;
+  const ctx = { resolution: null, reResolvedThisCall: false, drift: [], includeDev: true };
+
+  it("there is a pause point per finding for its row and one for its recommendation, and the answer is the same", async () => {
+    write("requirements.txt", `${pins(0, 50)}\n`);
+    const pauses = (n: number) => {
+      const steps = formatScanResultSteps(result(n), undefined, ctx);
+      let count = 0;
+      while (!steps.next().done) count++;
+      return count;
+    };
+    expect(pauses(50) - pauses(10)).toBe(2 * 40);
+    expect(await finishSteps(formatScanResultSteps(result(50), undefined, ctx))).toEqual(formatScanResult(result(50), undefined, ctx));
+  });
+
+  it("mapSteps maps in order and pauses after every item", () => {
+    const steps = mapSteps([1, 2, 3], (x) => x * 2);
+    let count = 0;
+    while (!steps.next().done) count++;
+    expect(count).toBe(3);
+    expect(runSteps(mapSteps([1, 2, 3], (x) => x * 2))).toEqual([2, 4, 6]);
+  });
+});
+
+describe("D2: one plan shows at most 200 rows, whatever number is asked for", () => {
+  it("max_recommendations as a number of rows", () => {
+    expect(MAX_PLAN_ROWS).toBe(200);
+    expect([undefined, 0, 1, 20.9, 200, 201, 1_000_000, Infinity, -1, -1_000_000, NaN].map(planRowLimit)).toEqual([20, 0, 1, 20, 200, 200, 200, 200, 20, 20, 20]);
+    expect(upgradePlannerTool.inputSchema.properties.max_recommendations.description).toContain("at most 200");
+  });
+
+  it("the way to the other rows is one that works", () => {
+    expect(moreRowsHint(20, 150)).toBe("raise max_recommendations for the rest, up to 200");
+    expect(moreRowsHint(20, 500)).toMatch(/^raise max_recommendations for more, up to 200; past that, `package` plans one package/);
+    expect(moreRowsHint(200, 500)).toMatch(/^200 is the most one answer shows; for the rest, `package` plans one package/);
+    expect(moreRowsHint(200, 500)).not.toMatch(/raise/);
+  });
+
+  it("1,000,000 asked for over 260 vulnerable packages: 200 rows, said, and `package` reaches one it left out", async () => {
+    const dependencies = Object.fromEntries(Array.from({ length: 260 }, (_, i) => [name(i), "^1.0.0"]));
+    write("package.json", JSON.stringify({ name: "zq-app", dependencies }));
+    write("package-lock.json", JSON.stringify({ name: "zq-app", lockfileVersion: 3, packages: { "": { name: "zq-app", dependencies }, ...Object.fromEntries(Object.keys(dependencies).map((n) => [`node_modules/${n}`, { version: "1.0.0" }])) } }));
+    const li = await live();
+    const plan = (await counted(() => executeUpgradePlanner(null as never, { max_recommendations: 1_000_000 }, li) as Promise<unknown>)).answer;
+    expect(plan.recommendations).toHaveLength(200);
+    expect(plan.summary).toContain("Showing 200 of 260 recommendations (200 is the most one answer shows; for the rest, `package` plans one package");
+    expect(plan.run_order_note).not.toContain("raise max_recommendations");
+    expect(Buffer.byteLength(JSON.stringify(plan))).toBeLessThan(400_000);
+    const shown = new Set((plan.recommendations as Array<{ package: string }>).map((r) => r.package));
+    const left = Object.keys(dependencies).find((n) => !shown.has(n))!;
+    const one = (await counted(() => executeUpgradePlanner(null as never, { package: left }, li) as Promise<unknown>)).answer;
+    expect((one.recommendations as Array<{ package: string }>).map((r) => r.package)).toEqual([left]);
+  });
+});

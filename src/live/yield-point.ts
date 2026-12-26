@@ -46,6 +46,16 @@ export type Steps<T> = Generator<void | Promise<void>, T, void>;
 /** How many lines or entries a loop handles between two pause points (a power of two, for `& STEP_MASK`). */
 export const STEP_MASK = 2047;
 
+/** `items.map(fn)` with a pause point after every item: for a list as long as the project, and work per item. */
+export function* mapSteps<A, B>(items: readonly A[], fn: (item: A) => B): Steps<B[]> {
+  const out: B[] = [];
+  for (const item of items) {
+    out.push(fn(item));
+    yield;
+  }
+  return out;
+}
+
 /** Run `steps` to completion now, never pausing (a yielded promise is not waited for). */
 export function runSteps<T>(steps: Steps<T>): T {
   for (;;) {
@@ -88,4 +98,9 @@ export async function runStepsYielding<T, S>(steps: Steps<T>, current: () => boo
       }
     }
   }
+}
+
+/** Run `steps` to their end, giving the event loop a turn whenever a slice is due: for work nothing can supersede. */
+export function finishSteps<T>(steps: Steps<T>): Promise<T> {
+  return runStepsYielding<T, never>(steps, () => true, undefined as never);
 }

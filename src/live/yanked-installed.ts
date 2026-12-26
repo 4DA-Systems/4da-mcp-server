@@ -26,6 +26,7 @@
 import type { FixPathSources } from "./fix-paths.js";
 import type { OsvEcosystem, ResolvedDependency } from "./types.js";
 import { compareVersions } from "./version-compare.js";
+import { yieldIfDue } from "./yield-point.js";
 
 /** The ecosystems whose yanks are read. */
 export const YANK_ECOSYSTEMS: readonly OsvEcosystem[] = ["crates.io", "PyPI"];
@@ -89,6 +90,8 @@ export async function checkInstalledYanks(deps: ResolvedDependency[], sources: F
   const facts = new Map<string, { withdrawn: string[]; withdrawnQuote: Record<string, string> }>();
   const uncached: Array<{ key: string; ecosystem: OsvEcosystem; name: string }> = [];
   for (const [key, n] of names) {
+    const turn = yieldIfDue();
+    if (turn) await turn;
     const hit = typeof sources.cachedWithdrawals === "function" ? sources.cachedWithdrawals(n.ecosystem, n.name) : undefined;
     if (hit) facts.set(key, hit);
     else uncached.push({ key, ...n });
