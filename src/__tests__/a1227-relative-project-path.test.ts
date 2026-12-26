@@ -15,7 +15,9 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { LiveIntelligence } from "../live/index.js";
 import { resolveAgainstProject, resolveProjectScope } from "../tools/project-scope.js";
-import { executeVulnerabilityScan } from "../tools/vulnerability-scan.js";
+import { upgradePlannerTool } from "../tools/upgrade-planner.js";
+import { executeVulnerabilityScan, vulnerabilityScanTool } from "../tools/vulnerability-scan.js";
+import { whatShouldIKnowTool } from "../tools/what-should-i-know.js";
 
 let project: string;
 let saved: Record<string, string | undefined>;
@@ -89,5 +91,20 @@ describe("with no FOURDA_PROJECT_DIR the project is the folder the server runs i
   it("an unfilled template in the variable is ignored, as the server ignores it", () => {
     process.env.FOURDA_PROJECT_DIR = "${workspaceFolder}";
     expect(resolveAgainstProject("src")).toBe(path.resolve(process.cwd(), "src"));
+  });
+});
+
+// Review of 2026-12-27, MINOR 9: vulnerability_scan's schema said "Default: current working directory", which under
+// the launcher is the launcher's own folder. What a relative path is taken from is in the README (the tool list has
+// a size budget, schema-registry.test.ts, and a relative path now names what a reader expects it to).
+describe("what the tools say about project_path", () => {
+  it.each([
+    ["vulnerability_scan", vulnerabilityScanTool],
+    ["upgrade_planner", upgradePlannerTool],
+    ["what_should_i_know", whatShouldIKnowTool],
+  ] as const)("%s: the default is the server's project, not the folder the process runs in", (_name, tool) => {
+    const text = (tool.inputSchema.properties as Record<string, { description?: string }>).project_path.description ?? "";
+    expect(text).toContain("Default: the project the server was started in");
+    expect(text).not.toMatch(/working directory/i);
   });
 });

@@ -17,16 +17,18 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { BOOLEAN_ENV_FLAGS, cargoTreeMode, flagWarning } from "../env-flags.js";
 import {
-  CARGO_TREE_OFF_ON_WINDOWS,
   _lastCargoChildForTests,
   _resetCargoPlatformCache,
   _setCargoCommandForTests,
   _setCargoTreeHostForTests,
+  CARGO_TREE_OFF_ON_WINDOWS,
+  cargoChildEnv,
   cargoPlatformRecheckDue,
   cargoPlatformStatus,
   cargoTreeOff,
   findCargo,
   hostTriple,
+  pathVariableNames,
   platformFilterReport,
   resolveActiveCratesForHost,
 } from "../live/cargo-platform.js";
@@ -224,9 +226,15 @@ describe("which cargo is started (B3)", () => {
     expect(got).toHaveProperty("file", path.join(tools, "good", NAME));
   });
 
-  it("the variable is found under the name Windows sets it with", () => {
+  it.runIf(process.platform === "win32")("on Windows the variable is found under the name it was set with", () => {
     program(tools, `good/${NAME}`);
     expect(findCargo(dir, { ...home(), Path: path.join(tools, "good") })).toHaveProperty("file", path.join(tools, "good", NAME));
+  });
+
+  it.runIf(process.platform !== "win32")("off Windows a variable named Path is not PATH, and does not hide it (review of 2026-12-27, MINOR 8)", () => {
+    program(tools, `good/${NAME}`);
+    expect(findCargo(dir, { ...home(), Path: "/nonexistent", PATH: path.join(tools, "good") })).toHaveProperty("file", path.join(tools, "good", NAME));
+    expect(findCargo(dir, { ...home(), Path: path.join(tools, "good") })).toEqual({ why: "cargo could not be started (is it installed and on PATH?)" });
   });
 
   it("a home folder kept in git is the user's own: cargo below it is taken for a project with no repository of its own", () => {
@@ -266,5 +274,43 @@ describe("which cargo is started (B3)", () => {
     }
     expect(fs.existsSync(path.join(tools, "hostile.txt"))).toBe(false);
     expect(fs.readFileSync(seen, "utf8")).toBe([path.join(tools, "good"), "/usr/bin", "/bin"].join(D));
+  });
+});
+
+// Review of 2026-12-27, MINOR 8: the name was folded on every system, so on Linux `Path=/nonexistent` beside a good
+// PATH read as "cargo could not be started". The rule is a function of the platform, so it is tested on every host
+// (the mutation job runs on Linux; a rule keyed on the host's platform could not be killed there: NC04).
+describe("the variable programs are looked up on", () => {
+  it("Windows reads PATH in any case, under the name it was set with", () => {
+    expect(pathVariableNames({ Path: "a" }, "win32")).toEqual(["Path"]);
+    expect(pathVariableNames({ PATH: "a", Path: "b", OTHER: "c" }, "win32")).toEqual(["PATH", "Path"]);
+    expect(pathVariableNames({ OTHER: "c" }, "win32")).toEqual([]);
+  });
+
+  it.each(["linux", "darwin"] as const)("on %s only PATH is PATH", (platform) => {
+    expect(pathVariableNames({ Path: "a" }, platform)).toEqual([]);
+    expect(pathVariableNames({ Path: "a", PATH: "b" }, platform)).toEqual(["PATH"]);
+    expect(pathVariableNames({ PATH: "" }, platform)).toEqual(["PATH"]);
+  });
+
+  it("with no platform given it is the host's", () => {
+    expect(pathVariableNames({ Path: "a" })).toEqual(pathVariableNames({ Path: "a" }, process.platform));
+  });
+});
+
+describe("the environment cargo is started with", () => {
+  it("on Windows one PATH is left, whatever the name it was set with: the folders cargo was taken from", () => {
+    expect(cargoChildEnv({ Path: "C:\\proj\\node_modules\\.bin", KEEP: "1" }, "T", "C:\\good", "win32")).toEqual({ KEEP: "1", CARGO_TARGET_DIR: "T", PATH: "C:\\good" });
+    expect(cargoChildEnv({ PATH: "C:\\a", path: "C:\\b" }, "T", "C:\\good", "win32")).toEqual({ CARGO_TARGET_DIR: "T", PATH: "C:\\good" });
+  });
+
+  it("off Windows PATH is replaced and a variable named Path is left alone", () => {
+    expect(cargoChildEnv({ PATH: "/proj/node_modules/.bin", Path: "kept" }, "T", "/good", "linux")).toEqual({ Path: "kept", CARGO_TARGET_DIR: "T", PATH: "/good" });
+    expect(cargoChildEnv({}, "T", "/good", "darwin")).toEqual({ CARGO_TARGET_DIR: "T", PATH: "/good" });
+  });
+
+  it("a test's stand-in keeps the PATH it was given; the target folder is set either way", () => {
+    expect(cargoChildEnv({ PATH: "/x" }, "T", null, "linux")).toEqual({ PATH: "/x", CARGO_TARGET_DIR: "T" });
+    expect(cargoChildEnv({ CARGO_TARGET_DIR: "theirs" }, "T", "/good", "linux")).toHaveProperty("CARGO_TARGET_DIR", "T");
   });
 });

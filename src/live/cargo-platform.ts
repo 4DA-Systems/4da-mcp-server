@@ -181,13 +181,34 @@ export function cargoTreeOff(env: NodeJS.ProcessEnv = process.env): string | nul
  * repository; the child's own PATH is those folders, so what cargo starts by name (rustc) comes from them too.
  * On Windows only `cargo.exe` is taken (rustup installs it; a `.cmd` cannot be started without a shell).
  */
+/**
+ * The names under which `env` holds the variable programs are looked up on. Windows reads `PATH` in any case, and
+ * Node gives it under the name it was set with (`Path`); every other system reads `PATH` as written, and a variable
+ * named `Path` there is another variable (review of 2026-12-27, MINOR 8: folded on every system, `Path=/nonexistent`
+ * beside a good `PATH` read as "cargo could not be started" on Linux).
+ */
+export function pathVariableNames(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): string[] {
+  return platform === "win32" ? Object.keys(env).filter((key) => key.toUpperCase() === "PATH") : env.PATH !== undefined ? ["PATH"] : [];
+}
+
+/**
+ * The environment cargo is started with: the server's own, its target folder, and one `PATH`, the folders cargo
+ * itself was taken from (`searchPath`; null: a test's stand-in, whose PATH is left as it is).
+ */
+export function cargoChildEnv(base: NodeJS.ProcessEnv, targetDir: string, searchPath: string | null, platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {
+  const childEnv: NodeJS.ProcessEnv = { ...base, CARGO_TARGET_DIR: targetDir };
+  if (searchPath === null) return childEnv;
+  for (const name of pathVariableNames(childEnv, platform)) delete childEnv[name];
+  childEnv.PATH = searchPath;
+  return childEnv;
+}
+
 export function findCargo(dir: string, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): { file: string; searchPath: string } | { why: string } {
   const p = platform === "win32" ? path.win32 : path.posix;
   const top = repositoryTop(dir, p, (platform === "win32" ? env.USERPROFILE : env.HOME)?.trim() || os.homedir());
   const kept: string[] = [];
   let refused: string | null = null;
-  // Windows reads the variable in any case; Node gives it under the name it was set with.
-  const raw = Object.entries(env).find(([key]) => key.toUpperCase() === "PATH")?.[1] ?? "";
+  const raw = env[pathVariableNames(env, platform)[0] ?? "PATH"] ?? "";
   for (const entry of raw.split(p.delimiter)) {
     const folder = entry.trim().replace(/^"(.*)"$/, "$1");
     if (!folder) continue;
@@ -423,12 +444,7 @@ function runCargoTree(dir: string, waitMs: number): Promise<{ out: string | null
         resolve({ out: null, timedOut: false, why: found.why });
         return;
       }
-      const childEnv: NodeJS.ProcessEnv = { ...process.env, CARGO_TARGET_DIR: targetDir };
-      if (found) {
-        // One PATH, whatever case the variable was set in: the folders cargo itself was taken from.
-        for (const name of Object.keys(childEnv)) if (name.toUpperCase() === "PATH") delete childEnv[name];
-        childEnv.PATH = found.searchPath;
-      }
+      const childEnv = cargoChildEnv(process.env, targetDir, found ? found.searchPath : null);
       fs.mkdirSync(cwd, { recursive: true });
       child = spawn(found ? found.file : cargoCommand!.file, [...(cargoCommand?.prefix ?? []), ...args], {
         cwd,
