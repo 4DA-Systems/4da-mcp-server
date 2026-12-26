@@ -2178,6 +2178,8 @@ const TOML_LONG_NUMBER = new Error("a number too long to convert");
  * tick could stop, and Claude Code ran the edit unguarded at its 10 s.
  */
 const MAX_NUMBER_DIGITS = 4300;
+/** `4300` as `4,300` (toLocaleString loads the locale data: 15 ms at the start of every call). */
+const thousands = (n) => String(n).replace(/(?<=\d)(?=(?:\d{3})+$)/g, ",");
 const TOML_NUMBER = /0(?:x[0-9A-Fa-f](?:_?[0-9A-Fa-f])*|b[01](?:_?[01])*|o[0-7](?:_?[0-7])*)|[+-]?(?:0|[1-9](?:_?[0-9])*)((?:\.[0-9](?:_?[0-9])*)?(?:[eE][+-]?[0-9](?:_?[0-9])*)?)/y;
 const TOML_TIME = "([01][0-9]|2[0-3]):([0-5][0-9]):([0-5][0-9])(?:\\.([0-9]{1,6})[0-9]*)?";
 const TOML_LOCALTIME = new RegExp(TOML_TIME, "y");
@@ -5524,7 +5526,7 @@ function manifestSyntaxError(file, text) {
  */
 const TOML_DIFFERS = "TOML in a form this hook's reader reads differently from a TOML parser";
 /** Round 44 (F2): what manifestSyntaxError gives for a TOML text with a whole number past MAX_NUMBER_DIGITS. */
-const TOML_NUMBER_TOO_LONG = `TOML with a whole number of more than ${MAX_NUMBER_DIGITS.toLocaleString("en-US")} digits, which this hook does not convert`;
+const TOML_NUMBER_TOO_LONG = `TOML with a whole number of more than ${thousands(MAX_NUMBER_DIGITS)} digits, which this hook does not convert`;
 function tomlValid(text, bom = true) {
   return tomlCheck(text, bom) === null;
 }
@@ -5621,7 +5623,7 @@ function wholeFileChangesOf(file, before, after) {
   if (file === "package.json") {
     // Round 44 (F2): before any reader of the two texts. A file before the edit nested that deep declared nothing.
     if (jsonTooDeep(after)) {
-      refuse(`a package.json nested more than ${MAX_JSON_NESTING.toLocaleString("en-US")} levels deep`, "No dependency_check verdict releases this edit. No package manager needs a package.json nested that deep: take the nested value out (the user can make that edit), and the versions an edit sets are then judged as in any other edit.");
+      refuse(`a package.json nested more than ${thousands(MAX_JSON_NESTING)} levels deep`, "No dependency_check verdict releases this edit. No package manager needs a package.json nested that deep: take the nested value out (the user can make that edit), and the versions an edit sets are then judged as in any other edit.");
       return [];
     }
     if (typeof before === "string" && jsonTooDeep(before)) before = "";
