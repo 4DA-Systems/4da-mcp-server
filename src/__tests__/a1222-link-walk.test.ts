@@ -235,7 +235,12 @@ describe("S6: the readers of a project file never follow a file link to a networ
     const words = new RegExp(`is not read: the link .*package-lock\\.json leads to "${target}", a system file outside the project \\(in ${tree}: a device, a pipe or a process's own data\\), so it is not followed`);
     expect(() => readTextFile(lock)).toThrow(words);
     expect(() => readManifestText(lock)).toThrow(words);
-    expect(readRuleFile(lock)).toEqual({ state: "unreadable", reason: expect.stringMatching(/a system file outside the project/) });
+    // As a rule file: a link into /dev that leads to no regular file is read as /dev/null named directly is, absent
+    // (`ln -s /dev/null ~/.npmrc` is how a dotfile is switched off: review D, D2, text-file.ts systemLinkToNoFile);
+    // nothing is opened either way. A file under /proc or /sys stays unreadable. This row expected "unreadable" for
+    // /dev/zero too, from before D2, and failed on Linux from 36c99d4 on: it runs on no Windows host, and no Linux run
+    // of this file followed that commit until 2026-12-27.
+    expect(readRuleFile(lock)).toEqual(tree === "/dev" ? { state: "absent" } : { state: "unreadable", reason: expect.stringMatching(/a system file outside the project/) });
     // A folder link into the same tree is not followed by a reader either.
     fs.symlinkSync(tree, path.join(dir, "sys-link"));
     expect(() => readTextFile(path.join(dir, "sys-link", "x.json"))).toThrow(/a system file outside the project/);
