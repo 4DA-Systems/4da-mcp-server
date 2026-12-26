@@ -77,7 +77,10 @@ five business days.
   reader, which judges the path's text and every link on the way first and reads
   a file through its descriptor only when that says it is a regular file; a test
   lists every raw filesystem and child-process call of the server and fails on
-  one that is not judged or listed with a reason. A drive letter mapped to a
+  one that is not judged or listed with a reason. The judging and the opening
+  are two steps: a link that a program already running on your machine replaces
+  between them is followed, and such a program can open the path itself. A
+  drive letter mapped to a
   network share cannot be told from a local drive by its name and is read like
   one.
 - **It runs `cargo tree`** to tell which crates a host actually compiles; on
