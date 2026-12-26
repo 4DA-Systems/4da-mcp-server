@@ -295,6 +295,15 @@ describe("the other numbers the docs state", () => {
     expect(section).toContain("(at most three deep)");
     expect(hookConst("LEDGER_WINDOW_MS")).toBe(24 * 60 * 60 * 1000);
     expect(section).toContain("The hook reads the answers of the last 24 hours");
+    // Review of 2026-12-27 (F3, F5, F7; pinned by a1227-hook-range-window) and F6, which is documented.
+    expect(hookConst("LATEST_WINDOW_MS")).toBe(60 * 60 * 1000);
+    expect(section).toContain("An `avoid` or `wait` holds for all of them. A `proceed` or `review` for `latest`, which a name alone needs, or for a range, bounded or not, counts for one hour");
+    expect(section).toContain("So does one for an exact PyPI version");
+    expect(section).toContain("A `proceed` or `review` for one release clears no range");
+    for (const words of [section, text("SECURITY.md").replace(/\s+/g, " ").replace(/\*\*/g, "")]) {
+      expect(words).toContain("that repository's `node_modules/.bin` first, and a `node` there runs in the hook's place");
+      expect(words).toContain("start Claude Code from a plain shell");
+    }
   });
 });
 

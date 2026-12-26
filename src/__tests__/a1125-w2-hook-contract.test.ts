@@ -188,9 +188,11 @@ describe("P3: the windows", () => {
 describe("P3: which answers count", () => {
   const at = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
   const put = (lines: Array<Record<string, string>>) => writeFileSync(join(s.home, "check-ledger.jsonl"), lines.map((l) => JSON.stringify({ sv: "6.7.3", ...l })).join("\n") + "\n");
-  it("an inclusive upper bound with lower bounds only: the release it names counts, where no answer counts for the range itself", () => {
+  it("an inclusive upper bound with lower bounds only: an avoid for the release it names holds the range, a proceed for it clears nothing", () => {
     put([{ t: at(5), ecosystem: "npm", package: "lodash", version: "4.17.21", verdict: "proceed" }]);
-    expect(run("npm install 'lodash@>=4.17.0 <=4.17.21'").decision).toBe("allow");
+    expect(run("npm install 'lodash@>=4.17.0 <=4.17.21'").decision).toBe("deny");
+    put([{ t: at(5), ecosystem: "npm", package: "lodash", version: "4.17.21", verdict: "avoid" }]);
+    expect(run("npm install 'lodash@>=4.17.0 <=4.17.21'").text).toContain("dependency_check answered avoid");
     put([
       { t: at(5), ecosystem: "npm", package: "lodash", version: "4.17.21", verdict: "proceed" },
       { t: at(4), ecosystem: "npm", package: "lodash", version: "4.17.21", requested: ">=4.17.0 <=4.17.21", verdict: "avoid" },

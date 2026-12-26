@@ -93,12 +93,16 @@
  * a1125-w2-hook-round37, a1125-w2-hook-round40]. P3: an answer counts
  * for a reading when it was recorded for that reading; besides, a latest answer counts for the
  * release it records, an avoid or wait answer for a release also counts for a Cargo bare version of
- * it (which Cargo reads as a range that a lockfile holding the release keeps), and where no answer
- * counts for a range, the answer for the release its inclusive upper bound names counts when its
- * other bounds are lower bounds (judge) [test: a1125-w2-hook-round22, a1125-w2-hook-round20,
- * a651-hook-ranges, a1125-w2-hook-contract]. P3: an answer counts for LEDGER_WINDOW_MS (24 hours)
- * after it was recorded, and for the reading latest or a range for LATEST_WINDOW_MS (1 hour) [test:
- * a1125-w2-hook-round20, a1125-w2-hook-contract]. P3: a proceed or review answer, and a private
+ * it (which Cargo reads as a range that a lockfile holding the release keeps), and where no proceed
+ * or review answer counts for a range, an avoid or wait answer for the release its inclusive upper
+ * bound names holds it when its other bounds are lower bounds, while a proceed or review answer for
+ * a release clears no range (judge) [test: a1125-w2-hook-round22, a1125-w2-hook-round20,
+ * a651-hook-ranges, a1125-w2-hook-contract, a1227-hook-range-window]. P3: an answer counts for
+ * LEDGER_WINDOW_MS (24 hours) after it was recorded, except that a proceed or review answer for the
+ * reading latest, for a range or for an exact PyPI release counts for LATEST_WINDOW_MS (1 hour),
+ * and where the newest of the answers for a reading is such a one past its hour, the call is denied
+ * and no line older than that answer lets it through [test: a1125-w2-hook-round20,
+ * a1125-w2-hook-contract, a1227-hook-range-window]. P3: a proceed or review answer, and a private
  * record, count only from a ledger line whose server version is at least MIN_VERDICT_SERVER,
  * compared numerically on its release numbers (a pre-release of that version meets it), while an
  * avoid or wait answer counts from any line; when a line was set aside for this, the denial says
@@ -779,8 +783,9 @@
  * The 4DA guard: a Claude Code plugin hook (PreToolUse on Edit, MultiEdit, Write, NotebookEdit,
  * Bash and PowerShell; PostToolUse for advice) that stops a dependency version from being written
  * or installed before `dependency_check` has judged it, against the check ledger the server writes
- * in its data folder (src/check-ledger.ts), entries of the last 24 hours only (1 hour for a verdict
- * for `latest` or for a range, LATEST_WINDOW_MS). Each entry counts only for the reading the server judged: an exact
+ * in its data folder (src/check-ledger.ts), entries of the last 24 hours only (1 hour for a proceed or
+ * review for `latest`, for a range or for an exact PyPI release, LATEST_WINDOW_MS; an avoid or wait
+ * keeps the 24). Each entry counts only for the reading the server judged: an exact
  * version only by an answer for that one release (no `requested`, or `latest` for that release), a
  * range only by an answer whose `requested` is that range; a crates.io bare `1.2.3` is the caret
  * range ^1.2.3 (needs the answer for `1.2.3`, which the server records as the caret reading), only
@@ -792,6 +797,15 @@
  * always exits 0.
  *
  * WHAT GOES AHEAD
+ *
+ * (Round 44.) What the review of 2026-12-27 found. F3: the hour for a range (H1) dropped the holds with
+ * the passes, and an older proceed for the ceiling's release, or a private record, then released a
+ * range that dependency_check had answered `avoid` or `wait` for; now only a pass expires early, and one
+ * past its hour is asked for again whatever older lines say (judge). F5: a pass for the release a range's
+ * inclusive ceiling names no longer clears the range: npm 10.9.2 and pnpm 10.34.6 took 1.9.9, the release
+ * the latest tag names, for `<=2.0.0`, and passed over a deprecated 2.0.0. F7: a pass for an exact PyPI
+ * release counts for an hour, since a publish token can add a file to a release that exists; the server
+ * keeps PyPI's release list for up to an hour, so about two hours remain in all.
  *
  * (Round 41.) What review-hook36 found. F1: pyproject.toml's [project] dynamic is read as a list of
  * field names (PY_DYNAMIC_FREE_FIELDS; `dynamic = ["version"]` goes ahead), and a build backend
@@ -1212,7 +1226,8 @@ const LEDGER_WINDOW_MS = 24 * 60 * 60 * 1000;
  * Round 20 (Q2): a verdict for `latest` (what a name alone asks for) is honoured for 1 hour, not 24:
  * a release published after it was recorded is not what it judged. So is the verdict for any other
  * constraint, bounded or not (cloud review 2026-12-22, H1): `^1.0.0` admits 1.0.3 the day it is
- * published. An exact version keeps the 24 hours.
+ * published. Round 44: so is a pass for an exact PyPI release (a file can be added to it); any other
+ * exact version keeps the 24 hours, and so does every avoid and wait (F3, F7).
  */
 const LATEST_WINDOW_MS = 60 * 60 * 1000;
 /** The clock the ledger was read at (readLedger). */
@@ -11047,12 +11062,12 @@ function byPackage(ledger) {
 }
 
 /**
- * The release a range's inclusive ceiling names, the one a fresh resolve picks from it when it is
- * published (a lockfile that already holds a release in the range keeps that one): `<=V` with only
+ * The release a range's inclusive ceiling names, whose avoid or wait holds the range (round 44, F5: its
+ * proceed no longer clears it, since a resolve need not pick it): `<=V` with only
  * lower bounds (`>=`, `>`) beside it, npm's `A - V`, PEP 440's `<=V` clause with only lower bounds;
  * null for any other range (`<V`, `^1.2`, `~=1.4`, a union with `||`, a partial V, and any `!=`,
  * which can exclude the ceiling itself: `<=2.0.0,!=2.0.0` picks a release below it; re-check of
- * 0d30b40, S3), whose pick this hook cannot know.
+ * 0d30b40, S3).
  */
 function rangeCeiling(eco, spec) {
   const s = String(spec).trim();
@@ -11237,10 +11252,12 @@ function judge(index, c) {
   // answer just as `latest` does. Recorded for `*` or `>=1.0.0` (what the denial asks the agent to check for those
   // specs), an answer counted for 24 hours where the same question spelled `latest` counted for one; and 23 hours
   // after a proceed for `^1.0.0`, `npm install left-pad@^1.0.0` went ahead and took a release published since.
-  const fresh = (e) => constraint === null || Date.parse(e.t) >= ledgerReadAt - LATEST_WINDOW_MS;
-  const matching = forPackage.filter((e) => !isWithheld(e) && (exactVersion ? e.vk === want && exactEntry(e) : e.ak === constraint));
-  const answers = matching.filter(fresh);
-  const stale = matching.length > answers.length ? matching.at(-1) : null;
+  // Round 44 (F3): only a pass expires early. H1 dropped every range answer after the hour, the holds with them, and an
+  // older line (a proceed for the ceiling's release, a private record) then let the held range through.
+  // Round 44 (F7): and a pass for an exact PyPI release: a publish token can add a file to a release that exists.
+  const expired = (e) => (constraint !== null || eco === "PyPI") && PASSES.has(e.verdict) && e.at < ledgerReadAt - LATEST_WINDOW_MS;
+  const answers = forPackage.filter((e) => !isWithheld(e) && (exactVersion ? e.vk === want && exactEntry(e) : e.ak === constraint));
+  // The newest answer for this reading, whatever it says and however old: what a private record is measured against.
   const last = answers.at(-1);
   // The last decisive answer decides, whatever unknown answers came after it: an avoid or wait
   // holds until a later proceed or review (re-check of 0d30b40, S2: avoid, unknown, private went ahead).
@@ -11255,14 +11272,19 @@ function judge(index, c) {
   }
   const decisive = pool.at(-1);
   if (decisive && HOLDS.has(decisive.verdict)) return { deny: decisive };
-  if (decisive && PASSES.has(decisive.verdict)) return "allow";
-  // A range with no answer of its own: the verdict for the release its inclusive ceiling names.
+  // Round 44 (F3): the newest decisive answer is a pass past its hour: the call is held and to be checked again. No
+  // line older than it decides below: not the ceiling's (compared by its place in the ledger), not a private record.
+  const stale = decisive && expired(decisive) ? decisive : null;
+  if (decisive && !stale) return "allow";
+  // A range with no pass of its own that counts: an avoid or wait for the release its inclusive ceiling names holds it.
+  // Round 44 (F5): a proceed or review for that release clears no range: npm and pnpm install the release the latest
+  // tag names when it fits, and pass over a deprecated ceiling (measured on a local registry: 1.9.9 for <=2.0.0).
   const top = exactVersion ? null : rangeCeiling(eco, c.spec);
   if (top) {
     const k = versionKey(eco, top);
-    const atTop = forPackage.filter((e) => !isWithheld(e) && e.vk === k && exactEntry(e) && e.verdict !== "unknown").at(-1);
+    const from = stale ? forPackage.indexOf(stale) + 1 : 0;
+    const atTop = forPackage.slice(from).filter((e) => !isWithheld(e) && e.vk === k && exactEntry(e) && e.verdict !== "unknown").at(-1);
     if (atTop && HOLDS.has(atTop.verdict)) return { deny: atTop };
-    if (atTop && PASSES.has(atTop.verdict)) return "allow";
   }
   const withheld = forPackage.filter(isWithheld).at(-1);
   if (withheld && (!last || forPackage.indexOf(withheld) > forPackage.indexOf(last))) {
@@ -11273,7 +11295,7 @@ function judge(index, c) {
     }
     return isUnreadable(withheld) ? { unreadable: withheld } : { localSource: withheld };
   }
-  return { check: last ?? null, ...(stale && !last ? { stale } : {}) };
+  return { check: last && last.verdict === "unknown" ? last : null, ...(stale ? { stale } : {}) };
 }
 
 /** Server text repeated in a denial: one line, capped. */
@@ -11402,7 +11424,7 @@ function denialFor(introduced, ledger, dir, what) {
     );
   }
   for (const { c, last, stale } of unchecked.slice(0, 10)) {
-    if (stale) lines.push(`- ${quotedChange(c)}: the verdict for ${stale.ak.toLowerCase() === LATEST ? "latest" : "this range"} is older than 1 hour (it was ${stale.verdict} at ${when(stale)}): a release published since is not what it judged, so check it again.`);
+    if (stale) lines.push(`- ${quotedChange(c)}: the verdict for ${exactReading(c.ecosystem, c.spec) ? "this release" : stale.ak.toLowerCase() === LATEST ? "latest" : "this range"} is older than 1 hour (it was ${stale.verdict} at ${when(stale)}): ${exactReading(c.ecosystem, c.spec) ? "a file added to a PyPI release" : "a release published"} since is not what it judged, so check it again.`);
     if (last) lines.push(`- ${quotedChange(c)}: the last dependency_check answer was unknown at ${when(last)}, recorded reason ${last.reason ? quoted(serverText(last.reason, 240), 260) : "(none)"}.`);
   }
   // The names are the agent's to judge before anything is sent: the hook has no registry and no
@@ -11416,8 +11438,8 @@ function denialFor(introduced, ledger, dir, what) {
     const items = unchecked.filter(printable).slice(0, MAX_CALL_ITEMS).map(({ c }) => callItem(c.ecosystem, c.name, c.spec, c.from));
     const tooLong = unchecked.length - unchecked.filter(printable).length;
     if (tooLong > 0) lines.push(`- ${tooLong === 1 ? "A name" : `${tooLong} names`} too long to repeat: check ${tooLong === 1 ? "it" : "them"} with dependency_check yourself, with the name and version exactly as the ${what} writes them.`);
-    // A version named above (an unknown answer) is not named again here: the call covers it.
-    const fresh = unchecked.filter(({ last }) => !last);
+    // A version named above (an unknown answer, or a pass past its hour) is not named again here: the call covers it.
+    const fresh = unchecked.filter(({ last, stale }) => !last && !stale);
     const named =
       fresh.length === 0
         ? "Each version above"
@@ -11425,7 +11447,7 @@ function denialFor(introduced, ledger, dir, what) {
     const batches = unchecked.length > MAX_CALL_ITEMS ? ` (the first ${MAX_CALL_ITEMS}; this ${what} names ${unchecked.length}, so call again for the rest)` : "";
     const one = unchecked.length === 1;
     lines.push(
-      `- ${named}: ${fresh.length === 0 ? "no proceed or review verdict" : "no dependency_check verdict"} in the last 24 hours. If ${one ? "it is the package" : "they are the packages"} you mean to add, call the 4da MCP tool dependency_check ${items.length > 0 ? JSON.stringify({ items }) : "for each of them"}${batches}, and this ${what} will pass once that call answers proceed or review.`,
+      `- ${named}: ${fresh.length === 0 ? "no proceed or review verdict" : "no dependency_check verdict"} ${unchecked.some(({ stale }) => stale) ? "that still counts" : "in the last 24 hours"}. If ${one ? "it is the package" : "they are the packages"} you mean to add, call the 4da MCP tool dependency_check ${items.length > 0 ? JSON.stringify({ items }) : "for each of them"}${batches}, and this ${what} will pass once that call answers proceed or review.`,
     );
     // Only for a name the ledger holds a set-aside line for (a name with no line at all gets the usual call).
     if (olderServer !== null && unchecked.some(({ c }) => olderServerNames.has(`${String(c.ecosystem).toLowerCase()}\0${String(c.name).toLowerCase()}`))) {
