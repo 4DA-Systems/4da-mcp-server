@@ -272,7 +272,7 @@ function hookRun(scratch, files, file, payloadOf, ledger = LEDGER) {
   const project = join(root, "project");
   mkdirSync(home, { recursive: true });
   const t = new Date(Date.now() - 60_000).toISOString();
-  writeFileSync(join(home, "check-ledger.jsonl"), ledger.map((e) => JSON.stringify({ t, sv: "6.7.2", ...e })).join("\n") + "\n");
+  writeFileSync(join(home, "check-ledger.jsonl"), ledger.map((e) => JSON.stringify({ t, sv: "6.7.3", ...e })).join("\n") + "\n");
   writeTree(project, files);
   const env = { ...process.env, FOURDA_MCP_HOME: home };
   delete env.FOURDA_GUARD;

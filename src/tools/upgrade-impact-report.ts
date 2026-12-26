@@ -439,6 +439,13 @@ export interface SummaryInput {
   /** missing = no changelog file; no_entries = a file with no section for these releases; partial = some of them. */
   changelog: "missing" | "no_entries" | "partial" | "complete";
   advisoriesFixed: number | null;
+  /**
+   * The package's advisories that still affect the target (advisories_remaining), one per
+   * vulnerability; null or 0 when none, or unknown. Said in the sentence that counts the fixed ones:
+   * "2 advisories fixed" alone read as a clean target for lodash 4.17.21, which two still affect
+   * (audit 2026-12-20, F-UI-2).
+   */
+  advisoriesRemaining?: number | null;
   /** Versions as the ecosystem writes them (`v1.2.3`, `3.0rc1`); `from`/`to` are their semver reading. */
   fromLabel?: string;
   toLabel?: string;
@@ -516,8 +523,10 @@ export function summarize(input: SummaryInput): string {
   if (input.rawDocuments && input.rawDocuments.length > 0) breaking += `; notes not read into entries for some releases, so their text is returned raw in raw_documents: ${input.rawDocuments.join(", ")}`;
   if (input.githubProblem) breaking += `; GitHub could not be read: ${input.githubProblem}`;
   const related = input.related && input.related.length > 0 ? `; ${input.related.join("; ")}` : "";
+  const remaining = input.advisoriesRemaining ?? 0;
+  const remain = remaining > 0 ? `, ${remaining} still ${remaining === 1 ? "affects" : "affect"} ${input.toLabel ?? input.to} (advisories_remaining)` : "";
   const advisories =
-    input.advisoriesFixed === null ? "advisories unknown (OSV unreachable)" : `${input.advisoriesFixed} ${input.advisoriesFixed === 1 ? "advisory" : "advisories"} fixed`;
+    input.advisoriesFixed === null ? "advisories unknown (OSV unreachable)" : `${input.advisoriesFixed} ${input.advisoriesFixed === 1 ? "advisory" : "advisories"} fixed${remain}`;
   const path = input.pathChange
     ? `, module path changes to ${input.pathChange.to} (${input.pathChange.files} ${input.pathChange.files === 1 ? "file imports" : "files import"} ${input.pathChange.from})`
     : "";

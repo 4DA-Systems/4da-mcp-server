@@ -34,13 +34,17 @@ const TWO_PART = /^(\d+)\.(\d+)$/;
 /** Parse a version for precedence comparison, or null when it is not readable semver. */
 /** Parsed versions, kept bounded (see version-compare.ts parsePep440); results are frozen. */
 const MEMO = new Map<string, Readonly<SemverPrecedence> | null>();
-const MEMO_MAX = 20_000;
+// 60,000: review 10's flood (23,001 releases beside thousands of advisory versions) passed 20,000, and a
+// cache emptied when full and smaller than what one ruling reads misses on every read (R10-5).
+const MEMO_MAX = 60_000;
 
 export function parseSemverPrecedence(version: string): SemverPrecedence | null {
   const hit = MEMO.get(version);
   if (hit !== undefined) return hit as SemverPrecedence | null;
   const parsed = parseUncached(version);
-  if (MEMO.size >= MEMO_MAX) MEMO.delete(MEMO.keys().next().value!);
+  // Emptied when full, never one entry at a time: deleting the oldest key of a Map on every insert past
+  // the bound is quadratic (review 7: 20,000 young releases took 3 s of this function alone).
+  if (MEMO.size >= MEMO_MAX) MEMO.clear();
   const frozen = parsed ? deepFreeze(parsed) : null;
   MEMO.set(version, frozen);
   return frozen;

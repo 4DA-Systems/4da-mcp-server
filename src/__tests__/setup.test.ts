@@ -25,21 +25,23 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { claudeMcpAdd } from "../setup-claude-code.js";
 import {
-  CLAUDE_CODE_COMMAND,
   claudeCodeConfigPath,
   editorTargets,
   isEntryPoint,
+  launcherPath,
   planConfig,
   runSetup,
   writeConfigAtomic,
   type SetupContext,
 } from "../setup.js";
 
-// Setup pins the version it runs as (a1119-tooling-setup.test.ts holds the pin itself).
-const PINNED = `@4da/mcp-server@${JSON.parse(readFileSync(path.resolve("package.json"), "utf8")).version}`;
-const ENTRY = { command: "npx", args: ["-y", "--prefer-offline", PINNED] };
-const VSCODE_ENTRY = { type: "stdio", command: "npx", args: ["-y", "--prefer-offline", PINNED] };
+// Setup's entry starts the launcher in the data folder (a1119-tooling-setup.test.ts holds its path, a1227-launcher-setup.test.ts the file).
+const entryFor = (ctx: SetupContext) => ({ command: "node", args: [launcherPath(ctx)], env: { NoDefaultCurrentDirectoryInExePath: "1" } });
+const LINUX: SetupContext = { platform: "linux", env: {}, home: "/home/u" };
+const ENTRY = entryFor(LINUX);
+const VSCODE_ENTRY = { type: "stdio", ...ENTRY };
 
 function byName(ctx: SetupContext): Record<string, { configPath: string; key: string; entry: Record<string, unknown> }> {
   return Object.fromEntries(editorTargets(ctx).map((t) => [t.name, t]));
@@ -158,12 +160,12 @@ describe("planConfig", () => {
     const existing = JSON.stringify({
       mcpServers: { "4da": { command: "node", args: ["/old/dist/index.js"], env: { FOURDA_OFFLINE: "true" } } },
     });
-    expect(planConfig(existing, "mcpServers", ENTRY)).toEqual({ action: "keep", previous: { command: "node", args: ["/old/dist/index.js"] } });
+    expect(planConfig(existing, "mcpServers", ENTRY)).toMatchObject({ action: "keep", previous: { command: "node", args: ["/old/dist/index.js"] } });
     const plan = planConfig(existing, "mcpServers", ENTRY, { update: true });
     expect(plan.action).toBe("replace");
     const parsed = JSON.parse(plan.content!);
     expect(Object.keys(parsed.mcpServers)).toEqual(["4da"]);
-    expect(parsed.mcpServers["4da"]).toEqual({ ...ENTRY, env: { FOURDA_OFFLINE: "true" } });
+    expect(parsed.mcpServers["4da"]).toEqual({ ...ENTRY, env: { FOURDA_OFFLINE: "true", NoDefaultCurrentDirectoryInExePath: "1" } });
     expect(plan.content!.match(/"4da"/g)).toHaveLength(1);
   });
 
@@ -241,14 +243,14 @@ describe("runSetup against a temp home", () => {
 
   const target = (name: string) => editorTargets(ctx).find((t) => t.name === name)!;
 
-  /** Every file under the temp home with its bytes, to prove what was or was not touched. */
+  /** Every file under the temp home with its bytes, to prove what was or was not touched (the launcher, setup's own file, aside). */
   function snapshot(): Record<string, string> {
     const out: Record<string, string> = {};
     const walk = (dir: string) => {
       for (const name of readdirSync(dir)) {
         const full = path.join(dir, name);
         if (statSync(full).isDirectory()) walk(full);
-        else out[path.relative(home, full)] = readFileSync(full, "latin1");
+        else if (full !== launcherPath(ctx)) out[path.relative(home, full)] = readFileSync(full, "latin1");
       }
     };
     walk(home);
@@ -268,7 +270,7 @@ describe("runSetup against a temp home", () => {
   it("detects nothing in an empty home and prints the manual config", () => {
     runSetup(false, ctx, log);
     expect(output()).toContain("No supported editors detected.");
-    expect(output()).toContain(CLAUDE_CODE_COMMAND);
+    expect(output()).toContain(claudeMcpAdd(launcherPath(ctx), process.platform)!);
     expect(snapshot()).toEqual({});
   });
 
@@ -288,7 +290,7 @@ describe("runSetup against a temp home", () => {
     expect(output()).toContain(`Would create: ${target("Windsurf").configPath}`);
     expect(output()).toContain('"servers": {');
     expect(output()).toContain('"type": "stdio"');
-    expect(output()).toContain(CLAUDE_CODE_COMMAND);
+    expect(output()).toContain(claudeMcpAdd(launcherPath(ctx), process.platform)!);
   });
 
   it("writes every detected editor, backs up what existed, and leaves no temp files", () => {
@@ -302,16 +304,16 @@ describe("runSetup against a temp home", () => {
 
     runSetup(false, ctx, log);
 
-    expect(JSON.parse(readFileSync(cursor, "utf-8")).mcpServers).toEqual({ other: { command: "x" }, "4da": ENTRY });
+    expect(JSON.parse(readFileSync(cursor, "utf-8")).mcpServers).toEqual({ other: { command: "x" }, "4da": entryFor(ctx) });
     expect(readFileSync(`${cursor}.bak`, "utf-8")).toContain('"other"');
     const vscodeText = readFileSync(vscode, "utf-8");
     expect(vscodeText).toContain("// keep me");
     expect(vscodeText).toContain('"type": "stdio"');
     expect(JSON.parse(readFileSync(claudeDesktop, "utf-8"))).toEqual({
-      mcpServers: { "4da": ENTRY },
+      mcpServers: { "4da": entryFor(ctx) },
       preferences: { sidebarMode: "chat" },
     });
-    expect(JSON.parse(readFileSync(windsurf, "utf-8"))).toEqual({ mcpServers: { "4da": ENTRY } });
+    expect(JSON.parse(readFileSync(windsurf, "utf-8"))).toEqual({ mcpServers: { "4da": entryFor(ctx) } });
     expect(existsSync(`${windsurf}.bak`)).toBe(false);
     expect(Object.keys(snapshot()).filter((f) => f.endsWith(".tmp"))).toEqual([]);
     expect(output()).toContain(`Written: ${cursor}`);
@@ -342,7 +344,7 @@ describe("runSetup against a temp home", () => {
     expect(output()).toContain("does not parse");
     expect(output()).toContain('"type": "stdio"'); // the snippet to add by hand
     // The other editor is still configured.
-    expect(JSON.parse(readFileSync(cursor, "utf-8")).mcpServers["4da"]).toEqual(ENTRY);
+    expect(JSON.parse(readFileSync(cursor, "utf-8")).mcpServers["4da"]).toEqual(entryFor(ctx));
   });
 
   it("never edits ~/.claude.json: prints the command, or says it is already there", () => {
@@ -353,13 +355,13 @@ describe("runSetup against a temp home", () => {
     runSetup(false, ctx, log);
     expect(readFileSync(claudeJson, "utf-8")).toBe(original);
     expect(output()).toContain("Found: Claude Code");
-    expect(output()).toContain(CLAUDE_CODE_COMMAND);
+    expect(output()).toContain(claudeMcpAdd(launcherPath(ctx), process.platform)!);
 
     lines = [];
-    writeFileSync(claudeJson, JSON.stringify({ mcpServers: { "4da": ENTRY } }));
+    writeFileSync(claudeJson, JSON.stringify({ mcpServers: { "4da": entryFor(ctx) } }));
     runSetup(false, ctx, log);
     expect(output()).toContain("Already configured (user scope");
-    expect(output()).not.toContain(CLAUDE_CODE_COMMAND);
+    expect(output()).not.toContain(claudeMcpAdd(launcherPath(ctx), process.platform)!);
   });
 });
 

@@ -15,11 +15,12 @@
  * "^5.1.0" and the project declares webpack 4; the row was counted as fixed.
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
+import { callMemo } from "../call-budget.js";
 import { parsePnpmKey } from "../live/js-lockfile-readers.js";
 import { lockfileParentIndex } from "../live/lockfile-parents.js";
 import { requirementAdmits } from "../live/refresh-rule.js";
+import { projectReadFileSync } from "../project-fs.js";
 
 export interface PeerHolder {
   holder: string;
@@ -108,7 +109,7 @@ function berryPeers(content: string): PeerIndex {
 export function lockfilePeers(lockfile: string): PeerIndex {
   let content: string;
   try {
-    content = fs.readFileSync(lockfile, "utf-8");
+    content = projectReadFileSync(lockfile, "utf-8");
   } catch {
     return new Map();
   }
@@ -191,17 +192,22 @@ export function clearTargetPeers(): void {
  * pnpm `importers`, yarn.lock through its declared range.
  */
 export function declaredInstalled(lockfile: string, projectDir: string, name: string): string | null {
-  let content: string;
-  try {
-    content = fs.readFileSync(lockfile, "utf-8");
-  } catch {
-    return null;
-  }
+  // Read once per tool call, not once per name (P4, D3: the lockstep check asked for each of uptime-kuma's ~100
+  // declared names and parsed its package-lock.json each time, 0.5 to 1 s of the call's last 2.5 s, call after call).
+  const content = callMemo(`declared-installed-text:${lockfile}`, () => {
+    try {
+      return projectReadFileSync(lockfile, "utf-8");
+    } catch {
+      return null;
+    }
+  });
+  if (content === null) return null;
   const rel = path.relative(path.dirname(lockfile), projectDir).split(path.sep).join("/");
   const base = path.basename(lockfile);
   if (base === "package-lock.json" || base === "npm-shrinkwrap.json") {
     try {
-      const lock = JSON.parse(content) as { packages?: Record<string, { version?: string; dependencies?: Record<string, string>; devDependencies?: Record<string, string>; optionalDependencies?: Record<string, string> }> };
+      type Lock = { packages?: Record<string, { version?: string; dependencies?: Record<string, string>; devDependencies?: Record<string, string>; optionalDependencies?: Record<string, string> }> };
+      const lock = callMemo(`declared-installed-json:${lockfile}`, () => JSON.parse(content) as Lock);
       const own = lock.packages?.[rel];
       if (!own || ![own.dependencies, own.devDependencies, own.optionalDependencies].some((s) => typeof s?.[name] === "string")) return null;
       return lock.packages?.[`${rel ? `${rel}/` : ""}node_modules/${name}`]?.version ?? lock.packages?.[`node_modules/${name}`]?.version ?? null;
@@ -242,8 +248,10 @@ export function declaredInstalled(lockfile: string, projectDir: string, name: st
   if (base === "yarn.lock") {
     let spec: unknown;
     try {
-      const pkg = JSON.parse(fs.readFileSync(path.join(projectDir, "package.json"), "utf-8")) as Record<string, Record<string, unknown> | undefined>;
-      spec = pkg.dependencies?.[name] ?? pkg.devDependencies?.[name] ?? pkg.optionalDependencies?.[name];
+      const pkg = JSON.parse(projectReadFileSync(path.join(projectDir, "package.json"), "utf-8")) as Record<string, Record<string, unknown> | undefined>;
+      // Own keys only: a package named `constructor` read Object's constructor from the first section (review 9).
+      const own = (section: Record<string, unknown> | undefined) => (section && Object.hasOwn(section, name) ? section[name] : undefined);
+      spec = own(pkg.dependencies) ?? own(pkg.devDependencies) ?? own(pkg.optionalDependencies);
     } catch {
       return null;
     }
@@ -258,7 +266,7 @@ function npmHoisted(lockfile: string, projectDir: string, name: string): string 
   const base = path.basename(lockfile);
   if (base !== "package-lock.json" && base !== "npm-shrinkwrap.json") return null;
   try {
-    const lock = JSON.parse(fs.readFileSync(lockfile, "utf-8")) as { packages?: Record<string, { version?: string }> };
+    const lock = JSON.parse(projectReadFileSync(lockfile, "utf-8")) as { packages?: Record<string, { version?: string }> };
     const rel = path.relative(path.dirname(lockfile), projectDir).split(path.sep).join("/");
     return lock.packages?.[`${rel ? `${rel}/` : ""}node_modules/${name}`]?.version ?? lock.packages?.[`node_modules/${name}`]?.version ?? null;
   } catch {

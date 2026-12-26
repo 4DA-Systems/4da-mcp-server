@@ -4,6 +4,7 @@
  * lockfile-parsers-pygo.ts and js-lockfile-readers.ts.
  */
 
+import type { EnvExpanded } from "./env-text.js";
 import type { PrivateIndexEntry } from "./private-packages.js";
 
 /** One installed copy of a package. `dev` is undefined when the lockfile does not say. */
@@ -63,8 +64,18 @@ export interface VersionSource {
   /**
    * PyPI: requirements files whose `--index-url`, extra index or find-links location is not public,
    * with the option: pip may fetch any name of that install from it (pre-publish round 10, W4).
+   * `indexUnknown`: set instead when an include of the file was not read, so the index is not known
+   * (the whole reason; `setting` is then the include). `through`: set when the file wrote the location with a
+   * `${NAME}` read from this server's environment; `registry` is then the location as written, and this holds
+   * what it reads as here for the declared-mirror decision only (PrivateIndexEntry.through).
    */
-  registryWide?: Array<{ file: string; registry: string; setting: string }>;
+  registryWide?: Array<{ file: string; registry: string; setting: string; indexUnknown?: string; through?: EnvExpanded }>;
+  /**
+   * PyPI: the include files read (or looked for, inside the folder this server reads) for their
+   * index options, beyond `source` and `extraSources`: a change to any of them changes which names
+   * are private, so the resolution watches them (resolveGroupSteps).
+   */
+  inputs?: string[];
   /**
    * PyPI: every file read records the index each package came from (uv.lock, poetry.lock,
    * Pipfile.lock), so the configured indexes need not be judged for them. Not set when a pdm.lock
@@ -233,7 +244,7 @@ export function found(
   instances: InstanceSet | PackageInstance[],
   source: string,
   kind: SourceKind,
-  extra: Pick<VersionSource, "extraSources" | "ranges" | "direct" | "uncheckable" | "aliases" | "unpinned" | "problems" | "privateIndex" | "extraIndexes" | "registryWide" | "indexRecorded" | "declared" | "scopeGraded"> = {},
+  extra: Pick<VersionSource, "extraSources" | "ranges" | "direct" | "uncheckable" | "aliases" | "unpinned" | "problems" | "privateIndex" | "extraIndexes" | "registryWide" | "inputs" | "indexRecorded" | "declared" | "scopeGraded"> = {},
 ): VersionSource {
   return {
     versions,

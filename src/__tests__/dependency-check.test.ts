@@ -26,8 +26,8 @@ const fixture = (file: string) => JSON.parse(readFileSync(join(fixtureDir, file)
 const noDb = null as unknown as FourDADatabase;
 const NOW = new Date("2026-04-10T00:00:00Z");
 
-/** OSV advisories by `name@version`. */
-type OsvFixture = Record<string, Array<{ id: string; severity: string; summary: string }>>;
+/** OSV advisories by `name@version`; `fixed`: the record also carries a range fixed there (else it only enumerates versions). */
+type OsvFixture = Record<string, Array<{ id: string; severity: string; summary: string; fixed?: string }>>;
 
 interface Router {
   npm: Record<string, unknown>;
@@ -77,18 +77,27 @@ function route(url: string, init?: RequestInit): Response {
   // this list confirms it (pre-publish audit 2026-11-25, C-1), as api.osv.dev always serves it.
   if (u.hostname === "api.osv.dev" && u.pathname === "/v1/query") {
     const { package: pkg } = JSON.parse(String(init?.body)) as { package: { name: string; ecosystem: string } };
-    const byId = new Map<string, { id: string; summary: string; severity: string; versions: string[] }>();
+    const byId = new Map<string, { id: string; summary: string; severity: string; versions: string[]; fixed?: string }>();
     for (const [key, list] of Object.entries(router.osv)) {
       const at = key.lastIndexOf("@");
       if (key.slice(0, at) !== pkg.name) continue;
       for (const v of list) {
-        const entry = byId.get(v.id) ?? { id: v.id, summary: v.summary, severity: v.severity, versions: [] };
+        const entry = byId.get(v.id) ?? { id: v.id, summary: v.summary, severity: v.severity, versions: [], ...(v.fixed ? { fixed: v.fixed } : {}) };
         entry.versions.push(key.slice(at + 1));
         byId.set(v.id, entry);
       }
     }
     return json({
-      vulns: [...byId.values()].map((v) => ({ id: v.id, summary: v.summary, database_specific: { severity: v.severity }, affected: [{ package: { name: pkg.name, ecosystem: pkg.ecosystem }, versions: v.versions }] })),
+      vulns: [...byId.values()].map((v) => ({
+        id: v.id,
+        // Every OSV record carries the time it was published; here the fixtures' clock, after every
+        // release they list, so a record names its fix (hold v3.1: one published more than 7 days
+        // before the release names nothing).
+        published: NOW.toISOString(),
+        summary: v.summary,
+        database_specific: { severity: v.severity },
+        affected: [{ package: { name: pkg.name, ecosystem: pkg.ecosystem }, versions: v.versions, ...(v.fixed ? { ranges: [{ type: "SEMVER", events: [{ introduced: "0" }, { fixed: v.fixed }] }] } : {}) }],
+      })),
     });
   }
   if (u.hostname === "api.osv.dev" && u.pathname.startsWith("/v1/vulns/")) {
@@ -191,14 +200,31 @@ describe("dependency_check verdicts (fixtures)", () => {
     expect(out.results[0].reason).toContain("release_age");
   });
 
-  it("(d) a 1-day-old release that fixes an advisory affecting `from` -> proceed, with the security reason", async () => {
+  it("(d) a 1-day-old release the record names as the fix of `from`, beside a settled clean release that was withdrawn -> wait (v3)", async () => {
+    // Up to v3 this answered proceed, "a security fix is not held back". 1.0.3, past the hold and clear of the
+    // advisory, is deprecated ("Critical bug in 1.0.3, use 1.0.1"): a withdrawn release is withdrawn by whoever
+    // holds the publish token, so it stays in the hold's pool and holds 1.0.2 back (review 6, R6-6); it is
+    // never named. The let-through itself is in a1220-hold-v3.test.ts and a1220-security-fix-settled.test.ts.
+    router.osv["steady-lib@1.0.1"] = [{ id: "GHSA-fix0-0001-aaaa", severity: "HIGH", summary: "Prototype pollution", fixed: "1.0.2" }];
+    const out = await check([{ ecosystem: "npm", package: "steady-lib", from: "1.0.1", to: "1.0.2" }]);
+    const r = out.results[0];
+    expect(r.verdict).toBe("wait");
+    expect(r.reason).toContain("names it as the fixed release for 1.0.1, but another release of steady-lib");
+    expect(r.reason).toContain("it was withdrawn (deprecated, yanked, unpublished or retracted), which whoever publishes 1.0.2 can do");
+    expect(r.reason).not.toMatch(/security fix is not held back/);
+    expect(signal(r, "advisories")!.value).toMatchObject({ affecting_to: [], fixed_by_this_change: ["GHSA-fix0-0001-aaaa"] });
+  });
+
+  it("(d') the same advisory with no fixed release on record (it only lists 1.0.1): 1.0.2 is only outside it -> wait, saying so", async () => {
+    // Up to the hold's declared-fix rule (2026-12-20) this answered proceed as a security fix: 1.0.2 is
+    // not in the list, which is true of every release published after the record was written.
     router.osv["steady-lib@1.0.1"] = [{ id: "GHSA-fix0-0001-aaaa", severity: "HIGH", summary: "Prototype pollution" }];
     const out = await check([{ ecosystem: "npm", package: "steady-lib", from: "1.0.1", to: "1.0.2" }]);
     const r = out.results[0];
-    expect(r.verdict).toBe("proceed");
-    expect(r.reason).toContain("GHSA-fix0-0001-aaaa");
-    expect(r.reason).toMatch(/security fix/);
+    expect(r.verdict).toBe("wait");
     expect(signal(r, "advisories")!.value).toMatchObject({ affecting_to: [], fixed_by_this_change: ["GHSA-fix0-0001-aaaa"] });
+    expect(r.reason).toContain("GHSA-fix0-0001-aaaa affects 1.0.1 and not 1.0.2, but its record names no fixed release for 1.0.1");
+    expect(r.reason).not.toMatch(/security fix is not held back/);
   });
 
   it("(e) a deprecated target -> avoid", async () => {

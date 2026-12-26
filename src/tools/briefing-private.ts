@@ -24,7 +24,24 @@ export interface PrivateTaskPackage {
   why: string;
   /** Set when it is withheld only because this lockfile or manifest could not be read (PrivateDependency.unreadable_file). */
   unreadable_file?: string;
+  /**
+   * Set when it is withheld because the index this project installs it from was not read (a requirements
+   * include that was not read, an index value that is no URL): nobody knows it to be private, and there is
+   * no private registry to ask (audit 2026-12-20). The reason (`why`) says what has the index read.
+   */
+  index_not_read?: true;
 }
+
+/** Marks the entries whose reason is an index nobody read (LiveIntelligence.indexNotRead), once every entry is in. */
+export function markIndexNotRead(found: PrivateTaskPackage[], indexNotRead: ((why: string) => boolean) | undefined): void {
+  if (!indexNotRead) return;
+  for (const p of found) if (!p.unreadable_file && indexNotRead(p.why)) p.index_not_read = true;
+}
+
+/** The briefing's action when every private entry left to act on is one whose index was not read. */
+export const INDEX_NOT_READ_ACTION = "Have that index read (the reason says how), then ask again: until it is read, where these packages come from is not known and this server sends none of their names.";
+/** Added to the private action when the task also touches a package whose index was not read. */
+export const INDEX_NOT_READ_ALSO = " For the ones whose index is not known, have that index read (the reason says how), then ask again.";
 
 export interface PrivateLookup {
   getPrivateAuditDeps?(): ResolvedDependency[];
@@ -136,12 +153,14 @@ export function privateAdvisoryText(found: PrivateTaskPackage[]): string {
   const label = (p: PrivateTaskPackage) => `${p.package}${p.installed.length ? ` ${p.installed.join("/")}` : ""}`;
   const unread = found.filter((p) => p.unreadable_file);
   const notRegistry = (p: PrivateTaskPackage) => p.why.includes(NOT_REGISTRY_MARK) || p.why.includes(UNREAD_CATALOG_MARK) || p.why.includes(AMBIGUOUS_SPEC_MARK);
-  const local = found.filter((p) => !p.unreadable_file && notRegistry(p));
+  // An index nobody read: not "a private package" (it may be a public one), and no private registry to ask.
+  const unknownIndex = found.filter((p) => !p.unreadable_file && p.index_not_read);
+  const local = found.filter((p) => !p.unreadable_file && !p.index_not_read && notRegistry(p));
   // Round 7, C9a: a dependency the project has that the caller marked private was still read by the project's own
   // scan: never "nothing about it was looked up" for it.
   const scanned = (p: PrivateTaskPackage) => /^marked private by the caller: not looked up for the task/.test(p.why);
-  const yours = found.filter((p) => !p.unreadable_file && scanned(p));
-  const priv = found.filter((p) => !p.unreadable_file && !notRegistry(p) && !scanned(p));
+  const yours = found.filter((p) => !p.unreadable_file && !p.index_not_read && scanned(p));
+  const priv = found.filter((p) => !p.unreadable_file && !p.index_not_read && !notRegistry(p) && !scanned(p));
   const parts: string[] = [];
   if (yours.length > 0) {
     const one = yours.length === 1;
@@ -154,6 +173,13 @@ export function privateAdvisoryText(found: PrivateTaskPackage[]): string {
     const files = [...new Set(unread.map((p) => p.unreadable_file!))].join(", ");
     parts.push(
       `NOT CHECKED (unreadable lockfile): the task touches ${unread.map(label).join(", ")}, and ${files} could not be read, so where ${one ? "it is" : "they are"} installed from is not known: nothing about ${one ? "it" : "them"} was looked up (no advisories, no releases, no breaking changes), so this briefing says nothing about ${one ? "it" : "them"}`,
+    );
+  }
+  if (unknownIndex.length > 0) {
+    const one = unknownIndex.length === 1;
+    const whys = [...new Set(unknownIndex.map((p) => p.why))].join("; ");
+    parts.push(
+      `NOT CHECKED (the index is not known): the task touches ${unknownIndex.map(label).join(", ")}, and the index this project installs ${one ? "it" : "them"} from is not known (${whys}): nothing about ${one ? "it" : "them"} was looked up (no advisories, no releases, no breaking changes), so this briefing says nothing about ${one ? "it" : "them"}`,
     );
   }
   if (priv.length > 0) {

@@ -150,31 +150,32 @@ describe("V3: a releasing answer counts only from a server at least MIN_VERDICT_
   const P = { ecosystem: "npm", package: "vite", version: "8.4.0", verdict: "review" };
   it("the constant, and what this server writes", () => {
     // 6.7.2: before it an item with an unverified remainder could answer review, which the hook lets through.
-    expect(hook.MIN_VERDICT_SERVER).toBe("6.7.2");
+    // 6.7.3: 6.7.2 could write a proceed for a release inside the hold (a clock ahead with no reading; a Go release dated by its commit).
+    expect(hook.MIN_VERDICT_SERVER).toBe("6.7.3");
     expect(VERDICT_RULES_VERSION).toBe(hook.MIN_VERDICT_SERVER);
     expect(compareVersions(LEDGER_SERVER_VERSION, hook.MIN_VERDICT_SERVER)).toBeGreaterThanOrEqual(0);
     const [line] = ledgerEntries([{ ecosystem: "npm", package: "vite", to: "8.4.0", verdict: "proceed" }]);
     expect(line.sv).toBe(LEDGER_SERVER_VERSION);
   });
-  it.each([[{}], [{ sv: "6.5.1" }], [{ sv: "6.5.99" }], [{ sv: "6.6.0" }], [{ sv: "6.7.0" }], [{ sv: "6.7.1" }], [{ sv: "6.7.1+build.1" }], [{ sv: "x" }], [{ sv: 7 }]])("a review line with %j is no verdict, and the denial says so once", (extra) => {
+  it.each([[{}], [{ sv: "6.5.1" }], [{ sv: "6.5.99" }], [{ sv: "6.6.0" }], [{ sv: "6.7.0" }], [{ sv: "6.7.1" }], [{ sv: "6.7.1+build.1" }], [{ sv: "6.7.2" }], [{ sv: "6.7.2+build.1" }], [{ sv: "x" }], [{ sv: 7 }]])("a review line with %j is no verdict, and the denial says so once", (extra) => {
     lines([{ ...P, ...extra }]);
     const r = run("npm i vite@8.4.0");
     expect(r.decision).toBe("deny");
     expect(r.text.match(/The 4da server that recorded/g)).toHaveLength(1);
     expect(r.text).toContain("and check again");
   });
-  it.each(["6.7.2", "6.7.2-rc.1", "6.7.3", "6.10.0", "7.0.0"])("sv %s counts (compared numerically)", (sv) => {
+  it.each(["6.7.3", "6.7.3-rc.1", "6.7.4", "6.10.0", "7.0.0"])("sv %s counts (compared numerically)", (sv) => {
     lines([{ ...P, sv }]);
     expect(run("npm i vite@8.4.0").decision).toBe("allow");
   });
   it("an avoid or wait counts from any line; a private record from an old server applies nowhere", () => {
     lines([{ ...P, verdict: "wait", reason: "too new" }]);
     expect(run("npm i vite@8.4.0").text).toContain("answered wait");
-    lines([{ ...P, sv: "6.7.2" }, { ...P, verdict: "avoid", reason: "old avoid", t: at(0.5) }]);
+    lines([{ ...P, sv: "6.7.3" }, { ...P, verdict: "avoid", reason: "old avoid", t: at(0.5) }]);
     expect(run("npm i vite@8.4.0").text).toContain("answered avoid");
     lines([{ ecosystem: "npm", package: "@acme/x", version: "latest", verdict: "unknown", not_checked: "private", private_rule: "listed" }]);
     expect(run("npm i @acme/x@1.0.0").decision).toBe("deny");
-    lines([{ ecosystem: "npm", package: "@acme/x", version: "latest", verdict: "unknown", not_checked: "private", private_rule: "listed", sv: "6.7.2" }]);
+    lines([{ ecosystem: "npm", package: "@acme/x", version: "latest", verdict: "unknown", not_checked: "private", private_rule: "listed", sv: "6.7.3" }]);
     expect(run("npm i @acme/x@1.0.0").decision).toBe("allow");
   });
 });
@@ -253,7 +254,7 @@ describe("W2: a rule in the user's own config file is environment, even with the
       writeFileSync(join(project, "package.json"), '{"name":"app"}');
       writeFileSync(join(home, ".npmrc"), "@homeco:registry=https://npm.homeco.internal/\n");
       const env = { HOME: home, USERPROFILE: home, CARGO_HOME: join(home, ".cargo"), GOENV: "off", PIP_CONFIG_FILE: join(home, "none.conf") };
-      const rules = new PrivatePackageRules([project], env);
+      const rules = PrivatePackageRules.read([project], env);
       expect(rules.privateRuleKind("npm", "@homeco/x", [project])).toMatchObject({ rule: "named", dir: "environment", config: "npm" });
     } finally {
       rmSync(home, { recursive: true, force: true });
@@ -262,7 +263,7 @@ describe("W2: a rule in the user's own config file is environment, even with the
 });
 
 describe("W3: a named rule releases only a command of a manager that reads its configuration", () => {
-  const named = (config_of: string) => ({ ecosystem: "npm", package: "@seamco/utils", version: "latest", verdict: "unknown", not_checked: "private", private_rule: "named", config_dir: s.project, config_of, sv: "6.7.2" });
+  const named = (config_of: string) => ({ ecosystem: "npm", package: "@seamco/utils", version: "latest", verdict: "unknown", not_checked: "private", private_rule: "named", config_dir: s.project, config_of, sv: "6.7.3" });
   beforeEach(() => s.file("package.json", '{"name":"r"}'));
   it.each([
     ["bun", "bun add @seamco/utils@9.9.9", "allow"],
@@ -297,7 +298,7 @@ describe("W3: a named rule releases only a command of a manager that reads its c
       writeFileSync(join(root, "package.json"), '{"name":"r"}');
       writeFileSync(join(root, "bunfig.toml"), '[install.scopes]\nbunco = "https://npm.bunco.internal/"\n');
       writeFileSync(join(root, ".npmrc"), "@npmco:registry=https://npm.npmco.internal/\n");
-      const rules = new PrivatePackageRules([root], env);
+      const rules = PrivatePackageRules.read([root], env);
       expect(rules.privateRuleKind("npm", "@bunco/x", [root])).toMatchObject({ rule: "named", config: "bun" });
       expect(rules.privateRuleKind("npm", "@npmco/x", [root])).toMatchObject({ rule: "named", config: "npm" });
       const [line] = ledgerEntries([{ ecosystem: "npm", package: "@bunco/x", to: "1.0.0", verdict: "unknown", not_checked: "private" }], new Date(), () => true, () => ({ rule: "named", dir: root, host: null, config: "bun" }));

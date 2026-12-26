@@ -480,8 +480,13 @@ describe("R7: what stays public, and the helpers' edges", () => {
       "a.txt": "-r b.txt\n",
       "b.txt": "-r a.txt\n",
     });
-    // The outside file is refused (a coverage problem, never read), so its index applies to nothing.
-    expect(live.privateReason("PyPI", "requests")).toBeNull();
+    // The outside file is refused (a coverage problem, never read). Until 2026-12-20 its index then
+    // applied to nothing and requests was sent; pip applies it to the whole install, so the index
+    // this file installs from is not known: private, the include named, the index never read
+    // (a1220-requirements-include-unread.test.ts). The a.txt <-> b.txt loop still ends.
+    const why = live.privateReason("PyPI", "requests") ?? "";
+    expect(why).toMatch(/requirements\.txt includes `-r \.\.\/outside\.txt`, which was not read: it points outside the folder this server reads/);
+    expect(why).not.toMatch(/zq\.internal/);
     expect(live.getLockfileProblems().some((p) => p.refused)).toBe(true);
   });
 

@@ -1,6 +1,7 @@
 [
  {
   "id": "GHSA-2wp2-chmh-r934",
+  "published": "2022-05-13T01:19:23Z",
   "summary": "golang.org/x/net/html NULL Pointer Dereference vulnerability",
   "database_specific": {
    "severity": "HIGH"
@@ -30,6 +31,7 @@
  },
  {
   "id": "GHSA-2wrh-6pvc-2jm9",
+  "published": "2023-08-02T21:30:20Z",
   "summary": "Improper rendering of text nodes in golang.org/x/net/html",
   "database_specific": {
    "severity": "MODERATE"
@@ -59,6 +61,7 @@
  },
  {
   "id": "GHSA-39qc-96h7-956f",
+  "published": "2022-05-24T16:53:19Z",
   "summary": "golang.org/x/net/http vulnerable to a reset flood",
   "database_specific": {
    "severity": "HIGH"
@@ -88,6 +91,7 @@
  },
  {
   "id": "GHSA-4374-p667-p6c8",
+  "published": "2023-10-11T20:35:43Z",
   "summary": "HTTP/2 rapid reset can cause excessive work in net/http",
   "database_specific": {
    "severity": "HIGH"
@@ -117,6 +121,7 @@
  },
  {
   "id": "GHSA-4r78-hx75-jjj2",
+  "published": "2022-05-13T01:19:29Z",
   "summary": "golang.org/x/net/html has Improper Restriction of Operations within the Bounds of a Memory Buffer",
   "database_specific": {
    "severity": "HIGH"
@@ -146,6 +151,7 @@
  },
  {
   "id": "GHSA-4v7x-pqxf-cx7m",
+  "published": "2024-04-04T21:30:32Z",
   "summary": "net/http, x/net/http2: close connections when receiving too many headers",
   "database_specific": {
    "severity": "MODERATE"
@@ -235,6 +241,7 @@
  },
  {
   "id": "GHSA-5cv4-jp36-h3mw",
+  "published": "2026-05-26T13:30:17Z",
   "summary": "Go Net HTML parser is vulnerable to denial of service",
   "database_specific": {
    "severity": "MODERATE"
@@ -264,6 +271,7 @@
  },
  {
   "id": "GHSA-5p4h-3377-7w67",
+  "published": "2022-05-13T01:19:22Z",
   "summary": "golang.org/x/net/html NULL Pointer Dereference vulnerability",
   "database_specific": {
    "severity": "HIGH"
@@ -293,6 +301,7 @@
  },
  {
   "id": "GHSA-69cg-p879-7622",
+  "published": "2022-09-07T00:01:51Z",
   "summary": "golang.org/x/net/http2 Denial of Service vulnerability",
   "database_specific": {
    "severity": "HIGH"
@@ -342,6 +351,7 @@
  },
  {
   "id": "GHSA-83g2-8m93-v3w7",
+  "published": "2022-05-24T19:03:21Z",
   "summary": "golang.org/x/net/html Infinite Loop vulnerability",
   "database_specific": {
    "severity": "HIGH"
@@ -371,6 +381,7 @@
  },
  {
   "id": "GHSA-fcf9-6fv2-fc5v",
+  "published": "2022-05-13T01:19:23Z",
   "summary": "golang.org/x/net/html has Improper Restriction of Operations within the Bounds of a Memory Buffer",
   "database_specific": {
    "severity": "HIGH"
@@ -400,6 +411,7 @@
  },
  {
   "id": "GHSA-fxg5-wq6x-vr4w",
+  "published": "2023-01-14T00:30:23Z",
   "summary": "golang.org/x/net/http2/h2c vulnerable to request smuggling attack",
   "database_specific": {
    "severity": "HIGH"
@@ -429,6 +441,7 @@
  },
  {
   "id": "GHSA-h86h-8ppg-mxmh",
+  "published": "2022-05-24T19:03:29Z",
   "summary": "golang.org/x/net/http/httpguts vulnerable to Uncontrolled Recursion",
   "database_specific": {
    "severity": "MODERATE"
@@ -458,6 +471,7 @@
  },
  {
   "id": "GHSA-hgr8-6h9x-f7q9",
+  "published": "2022-05-24T16:53:17Z",
   "summary": "golang.org/x/net/http vulnerable to ping floods",
   "database_specific": {
    "severity": "HIGH"
@@ -487,6 +501,7 @@
  },
  {
   "id": "GHSA-mv93-wvcp-7m7r",
+  "published": "2022-05-13T01:26:08Z",
   "summary": "golang.org/x/net/html Improper Validation of Array Index vulnerability",
   "database_specific": {
    "severity": "HIGH"
@@ -516,6 +531,7 @@
  },
  {
   "id": "GHSA-qppj-fm5r-hxr3",
+  "published": "2023-10-10T21:28:24Z",
   "summary": "HTTP/2 Stream Cancellation Attack",
   "database_specific": {
    "severity": "MODERATE"
@@ -545,6 +561,7 @@
  },
  {
   "id": "GHSA-qxp5-gwg8-xv66",
+  "published": "2025-03-12T22:06:40Z",
   "summary": "HTTP Proxy bypass using IPv6 Zone IDs in golang.org/x/net",
   "database_specific": {
    "severity": "MODERATE"
@@ -574,6 +591,7 @@
  },
  {
   "id": "GHSA-vfw5-hrgq-h5wf",
+  "published": "2023-09-25T17:33:10Z",
   "summary": "x/net/html Vulnerable to DoS During HTML Parsing",
   "database_specific": {
    "severity": "HIGH"
@@ -603,6 +621,7 @@
  },
  {
   "id": "GHSA-vvgc-356p-c3xw",
+  "published": "2025-04-16T19:22:51Z",
   "summary": "golang.org/x/net vulnerable to Cross-site Scripting",
   "database_specific": {
    "severity": "MODERATE"
@@ -632,6 +651,7 @@
  },
  {
   "id": "GHSA-vvpx-j8f3-3w6h",
+  "published": "2023-02-17T14:00:02Z",
   "summary": "golang.org/x/net vulnerable to Uncontrolled Resource Consumption",
   "database_specific": {
    "severity": "HIGH"
@@ -661,6 +681,7 @@
  },
  {
   "id": "GHSA-xrjj-mj9h-534m",
+  "published": "2022-12-08T21:30:19Z",
   "summary": "golang.org/x/net/http2 vulnerable to possible excessive memory growth",
   "database_specific": {
    "severity": "MODERATE"
@@ -710,6 +731,7 @@
  },
  {
   "id": "GO-2020-0014",
+  "published": "2021-04-14T20:04:52Z",
   "summary": "Infinite loop due to improper handling of \"select\" tags in golang.org/x/net/html",
   "affected": [
    {
@@ -736,6 +758,7 @@
  },
  {
   "id": "GO-2021-0078",
+  "published": "2021-04-14T20:04:52Z",
   "summary": "Panic when parsing malformed HTML in golang.org/x/net/html",
   "affected": [
    {
@@ -762,6 +785,7 @@
  },
  {
   "id": "GO-2021-0238",
+  "published": "2022-02-17T17:33:43Z",
   "summary": "Infinite loop when parsing inputs in golang.org/x/net/html",
   "affected": [
    {
@@ -788,6 +812,7 @@
  },
  {
   "id": "GO-2022-0192",
+  "published": "2022-07-01T20:11:34Z",
   "summary": "Incorrect parsing of nested templates in golang.org/x/net/html",
   "affected": [
    {
@@ -814,6 +839,7 @@
  },
  {
   "id": "GO-2022-0193",
+  "published": "2022-07-06T18:14:54Z",
   "summary": "Panic on unconsidered isindex and template combination in golang.org/x/net/html",
   "affected": [
    {
@@ -840,6 +866,7 @@
  },
  {
   "id": "GO-2022-0197",
+  "published": "2022-07-01T20:15:19Z",
   "summary": "Panic when parsing certain inputs in golang.org/x/net/html",
   "affected": [
    {
@@ -866,6 +893,7 @@
  },
  {
   "id": "GO-2022-0236",
+  "published": "2022-07-15T23:04:18Z",
   "summary": "Panic due to large headers in net/http and golang.org/x/net/http/httpguts",
   "affected": [
    {
@@ -918,6 +946,7 @@
  },
  {
   "id": "GO-2022-0288",
+  "published": "2022-07-15T23:08:33Z",
   "summary": "Unbounded memory growth in net/http and golang.org/x/net/http2",
   "affected": [
    {
@@ -970,6 +999,7 @@
  },
  {
   "id": "GO-2022-0536",
+  "published": "2022-08-01T22:20:53Z",
   "summary": "Reset flood in net/http and golang.org/x/net/http",
   "affected": [
    {
@@ -1022,6 +1052,7 @@
  },
  {
   "id": "GO-2022-0969",
+  "published": "2022-09-12T20:23:06Z",
   "summary": "Denial of service in net/http and golang.org/x/net/http2",
   "affected": [
    {
@@ -1074,6 +1105,7 @@
  },
  {
   "id": "GO-2022-1144",
+  "published": "2022-12-08T19:01:21Z",
   "summary": "Excessive memory growth in net/http and golang.org/x/net/http2",
   "affected": [
    {
@@ -1126,6 +1158,7 @@
  },
  {
   "id": "GO-2023-1495",
+  "published": "2023-01-13T22:39:40Z",
   "summary": "Request smuggling due to improper request handling in golang.org/x/net/http2/h2c",
   "affected": [
    {
@@ -1152,6 +1185,7 @@
  },
  {
   "id": "GO-2023-1571",
+  "published": "2023-02-16T22:31:36Z",
   "summary": "Denial of service via crafted HTTP/2 stream in net/http and golang.org/x/net",
   "affected": [
    {
@@ -1204,6 +1238,7 @@
  },
  {
   "id": "GO-2023-1988",
+  "published": "2023-08-02T15:06:27Z",
   "summary": "Improper rendering of text nodes in golang.org/x/net/html",
   "affected": [
    {
@@ -1230,6 +1265,7 @@
  },
  {
   "id": "GO-2023-2102",
+  "published": "2023-10-11T16:49:53Z",
   "summary": "HTTP/2 rapid reset can cause excessive work in net/http",
   "affected": [
    {
@@ -1282,6 +1318,7 @@
  },
  {
   "id": "GO-2024-2687",
+  "published": "2024-04-03T21:12:01Z",
   "summary": "HTTP/2 CONTINUATION flood in net/http",
   "affected": [
    {
@@ -1334,6 +1371,7 @@
  },
  {
   "id": "GO-2024-3333",
+  "published": "2024-12-18T20:22:06Z",
   "summary": "Non-linear parsing of case-insensitive content in golang.org/x/net/html",
   "affected": [
    {
@@ -1360,6 +1398,7 @@
  },
  {
   "id": "GO-2025-3503",
+  "published": "2025-03-12T18:17:07Z",
   "summary": "HTTP Proxy bypass using IPv6 Zone IDs in golang.org/x/net",
   "affected": [
    {
@@ -1412,6 +1451,7 @@
  },
  {
   "id": "GO-2025-3595",
+  "published": "2025-04-16T16:54:55Z",
   "summary": "Incorrect Neutralization of Input During Web Page Generation in x/net in golang.org/x/net",
   "affected": [
    {
@@ -1438,6 +1478,7 @@
  },
  {
   "id": "GO-2026-4440",
+  "published": "2026-02-05T17:23:14Z",
   "summary": "Quadratic parsing complexity in golang.org/x/net/html",
   "affected": [
    {
@@ -1464,6 +1505,7 @@
  },
  {
   "id": "GO-2026-4441",
+  "published": "2026-02-05T17:23:17Z",
   "summary": "Infinite parsing loop in golang.org/x/net",
   "affected": [
    {
@@ -1490,6 +1532,7 @@
  },
  {
   "id": "GO-2026-4559",
+  "published": "2026-02-26T18:24:17Z",
   "summary": "Sending certain HTTP/2 frames can cause a server to panic in golang.org/x/net",
   "affected": [
    {
@@ -1516,6 +1559,7 @@
  },
  {
   "id": "GO-2026-4918",
+  "published": "2026-05-07T19:21:40Z",
   "summary": "Infinite loop in HTTP/2 transport when given bad SETTINGS_MAX_FRAME_SIZE in net/http/internal/http2 in golang.org/x/net",
   "affected": [
    {
@@ -1568,6 +1612,7 @@
  },
  {
   "id": "GO-2026-5025",
+  "published": "2026-05-22T02:46:43Z",
   "summary": "Invoking incorrect handling of namespaced elements in foreign content in golang.org/x/net/html",
   "affected": [
    {
@@ -1594,6 +1639,7 @@
  },
  {
   "id": "GO-2026-5026",
+  "published": "2026-05-22T02:46:43Z",
   "summary": "Invoking failure to reject ASCII-only Punycode-encoded labels in golang.org/x/net/idna",
   "affected": [
    {
@@ -1652,6 +1698,7 @@
  },
  {
   "id": "GO-2026-5027",
+  "published": "2026-05-22T02:46:43Z",
   "summary": "Invoking incorrect handling of HTML elements in foreign content in golang.org/x/net/html",
   "affected": [
    {
@@ -1678,6 +1725,7 @@
  },
  {
   "id": "GO-2026-5028",
+  "published": "2026-05-22T02:46:43Z",
   "summary": "Invoking denial of service when parsing arbitrary HTML in golang.org/x/net/html",
   "affected": [
    {
@@ -1704,6 +1752,7 @@
  },
  {
   "id": "GO-2026-5029",
+  "published": "2026-05-22T02:46:43Z",
   "summary": "Invoking incorrect handling of character references in DOCTYPE nodes in golang.org/x/net/html",
   "affected": [
    {
@@ -1730,6 +1779,7 @@
  },
  {
   "id": "GO-2026-5030",
+  "published": "2026-05-22T02:46:43Z",
   "summary": "Invoking duplicate attributes can cause XSS in golang.org/x/net/html",
   "affected": [
    {
@@ -1756,6 +1806,7 @@
  },
  {
   "id": "GO-2026-5942",
+  "published": "2026-07-14T17:29:16Z",
   "summary": "Parsing an invalid SVCB or HTTPS RR can panic in golang.org/x/net/dns/dnsmessage",
   "affected": [
    {
@@ -1808,6 +1859,7 @@
  },
  {
   "id": "GO-2026-6603",
+  "published": "2026-10-08T22:31:09Z",
   "summary": "HTTP/2 server memory exhaustion due to Trailer headers in net/http",
   "affected": [
    {
@@ -1874,6 +1926,7 @@
  },
  {
   "id": "GO-2026-6610",
+  "published": "2026-10-08T22:31:09Z",
   "summary": "HTTP/2 transport accepts malformed framing-related headers in net/http",
   "affected": [
    {
@@ -1940,6 +1993,7 @@
  },
  {
   "id": "GO-2026-6611",
+  "published": "2026-10-08T22:31:09Z",
   "summary": "Excessive CPU consumption from repeated initial window changes in net/http",
   "affected": [
    {
@@ -2006,6 +2060,7 @@
  },
  {
   "id": "GO-2026-6612",
+  "published": "2026-10-08T22:31:09Z",
   "summary": "Double flow control refund on HTTP/2 server streams in net/http",
   "affected": [
    {
@@ -2072,6 +2127,7 @@
  },
  {
   "id": "GO-2026-6617",
+  "published": "2026-10-08T22:31:09Z",
   "summary": "HTTP/2 server crash due to HPACK encoder race in net/http",
   "affected": [
    {

@@ -4,8 +4,12 @@
  * (`GET pypi.org/pypi/<name>/json`): every release with its upload time and
  * whether it is yanked.
  *
- * - A release's publish time is its EARLIEST file upload (later wheels for
- *   new platforms do not make it newer).
+ * - A release's publish time is its EARLIEST file upload; the upload time of
+ *   its NEWEST file is kept beside it when later (`newestFileAt`). A publish
+ *   token can add a file to a release published long ago, pip prefers a new
+ *   wheel over the sdist, and the release-age hold dates the release by it
+ *   (review 6, R6-5: 232 of 2,467 releases of 18 popular packages gained a
+ *   file more than 3 days after their first; markupsafe 1.1.1 706 days after).
  * - A release is yanked when every one of its files is (PEP 592); pip then
  *   skips it unless pinned with `==`.
  * - A release with no files cannot be installed and is left out.
@@ -55,17 +59,36 @@ interface PyPIFile {
 }
 
 /**
- * The Python versions a release supports: the `requires_python` of its files as one PEP 440
- * specifier set (every file's, when they differ), null when no file declares one. One that is not
- * a short specifier of version characters and operators is kept as unreadable, never printed.
+ * The Python versions a release supports: those ANY of its files (not yanked; every file when all
+ * are) can be installed on, as pip picks among them. A file that declares no `requires_python`
+ * installs on any Python (the release then supports any: null). A file whose requirement does not
+ * read as a short specifier of version characters and operators counts neither for nor against the
+ * others; when no file's does, the requirement is kept as unreadable, never printed. One readable
+ * requirement is `requiresPython`; several are each in `requiresPythonAny` (and joined with " or " in
+ * `requiresPython` for the words).
+ *
+ * Up to review 7 every file's requirement was joined into one set, as if pip had to satisfy all of
+ * them: a file requiring ">=3.99" (or one that does not read), added to a release years old with a
+ * publish token, took that release out of the release-age hold's pool for any project that declares
+ * its Python, though pip installs its old files there as before (R7-1c). Adding a file now only ever
+ * adds Pythons a release supports.
  */
 export function releaseRequiresPython(files: PyPIFile[]): ReleasePythonFacts {
-  const declared = [...new Set(files.map((f) => (typeof f.requires_python === "string" ? f.requires_python.replace(/\s+/g, "") : "")).filter((s) => s !== ""))];
-  if (declared.length === 0) return { requiresPython: null };
-  const spec = declared.join(",");
-  if (spec.length > 200 || !/^[0-9A-Za-z.,*!<>=~]+$/.test(spec) || !readsAsPythonSpec(spec)) return { requiresPython: null, requiresPythonUnreadable: true };
-  return { requiresPython: spec };
+  const live = files.filter((f) => f.yanked !== true);
+  const pool = live.length > 0 ? live : files;
+  const declared = pool.map((f) => (typeof f.requires_python === "string" ? f.requires_python.replace(/\s+/g, "") : ""));
+  if (declared.length === 0 || declared.some((spec) => spec === "")) return { requiresPython: null };
+  const readable = [...new Set(declared.filter((spec) => spec.length <= 200 && /^[0-9A-Za-z.,*!<>=~]+$/.test(spec) && readsAsPythonSpec(spec)))];
+  if (readable.length === 0) return { requiresPython: null, requiresPythonUnreadable: true };
+  if (readable.length === 1) return { requiresPython: readable[0] };
+  return { requiresPython: readable.join(" or "), requiresPythonAny: readable };
 }
+
+/**
+ * Files of one release uploaded this close to its first are one upload (an sdist, then its wheels,
+ * minutes apart): a later file counts as added to the release only past this (review 7, R7-1d).
+ */
+export const FILE_ADDED_AFTER_MS = 10 * 60_000;
 
 interface PyPIProject {
   /** `version` and `requires_dist` are those of the project's latest release. */
@@ -130,14 +153,24 @@ export function projectPypiProject(name: string, doc: PyPIProject): PackageRelea
   for (const [version, rawFiles] of Object.entries(doc.releases ?? {})) {
     const files = Array.isArray(rawFiles) ? rawFiles : [];
     if (files.length === 0 || !parsePep440(version)) continue;
-    const times = files.map((f) => f.upload_time_iso_8601).filter((t): t is string => typeof t === "string").sort();
-    const publishedAt = times[0] ?? null;
+    const read = files.map((f) => f.upload_time_iso_8601);
+    const times = read.filter((t): t is string => typeof t === "string" && Number.isFinite(Date.parse(t))).sort((a, b) => Date.parse(a) - Date.parse(b));
+    // A file whose upload time does not read could have been added today: the release is not dated at
+    // all (its age unknown, never settled, never named, never let through), rather than dated by the
+    // files that do read (review 10, R10M39).
+    const undated = times.length < read.length;
+    const publishedAt = undated ? null : (times[0] ?? null);
+    const newest = times[times.length - 1];
+    // A file uploaded more than 10 minutes after the first was added to the release (FILE_ADDED_AFTER_MS).
+    const added = newest !== undefined && publishedAt !== null && Date.parse(newest) - Date.parse(publishedAt) > FILE_ADDED_AFTER_MS;
     if (publishedAt && (!createdAt || publishedAt < createdAt)) createdAt = publishedAt;
     const yanked = files.every((f) => f.yanked === true);
     const reason = yanked ? files.find((f) => f.yanked_reason)?.yanked_reason ?? null : null;
     releases[version] = {
       version,
       publishedAt,
+      ...(added ? { newestFileAt: newest } : {}),
+      ...(undated ? { fileTimeUnread: true as const, ...(newest !== undefined ? { newestReadFileAt: newest } : {}) } : {}),
       trust: 0,
       trustEvidence: PYPI_NOT_APPLICABLE,
       installScripts: null,
@@ -159,8 +192,10 @@ export class PypiReleasesReader implements ReleaseMetadataSource {
 
   async getReleases(name: string): Promise<RegistryLookup<PackageReleaseIndex>> {
     const normalized = normalizePypiName(name);
-    // v2: each release carries its Python requirement; an index cached without it is not read.
-    const key = `pypi-releases:v2:${normalized}`;
+    // v2: each release carries its Python requirement; v3: its newest file's upload time; v4: a file added
+    // more than 10 minutes after the first, and any file's Python requirement; v5: a file whose upload time does
+    // not read leaves its release undated, and says so. An index cached without them is not read.
+    const key = `pypi-releases:v5:${normalized}`;
     const hit = this.cache.get<PackageReleaseIndex>(key);
     if (hit) return { status: "ok", data: hit };
     // V5: a not-found answer is cached like any other, for a short time (npm-packument.ts NOT_FOUND_TTL_SECONDS).

@@ -235,7 +235,9 @@ export class CratesVersionsReader implements ReleaseMetadataSource {
     const key = `crates-versions:v2:${name}`;
     const cached = this.cache.get<{ index: PackageReleaseIndex; complete: boolean }>(key);
     if (cached && (cached.complete || pagesSatisfy(Object.keys(cached.index.releases), wanted))) {
-      return { status: "ok", data: cached.index };
+      // A list read in part says so, whatever call read it (review 6, R6-3: the release-age hold's
+      // ruling is not shown on it, so no answer depends on what an earlier call cached).
+      return { status: "ok", data: cached.complete ? withoutPartial(cached.index) : { ...cached.index, partial: true } };
     }
 
     const releases: Record<string, ReleaseRecord> = {};
@@ -308,7 +310,8 @@ export class CratesVersionsReader implements ReleaseMetadataSource {
 
     const index: PackageReleaseIndex = { ecosystem: "crates.io", name: canonical ?? name, createdAt: null, releases };
     this.cache.set(key, { index, complete: query === null }, "crates", VERSIONS_TTL);
-    return { status: "ok", data: index };
+    // Paging stopped with pages left (or at MAX_PAGES): not every published release was read.
+    return { status: "ok", data: query === null ? index : { ...index, partial: true } };
   }
 
   async getCreatedAt(name: string): Promise<RegistryLookup<string | null>> {
@@ -448,12 +451,24 @@ export class CratesVersionsReader implements ReleaseMetadataSource {
   }
 }
 
+/** A cached index without the mark of a list read in part (an index cached before the mark existed has none). */
+function withoutPartial(index: PackageReleaseIndex): PackageReleaseIndex {
+  if (index.partial === undefined) return index;
+  const { partial: _partial, ...whole } = index;
+  return whole;
+}
+
+/** A date and a time of day, as crates.io writes `created_at` ("2026-12-25T11:43:28.435935Z", "...+00:00"). */
+const TIMESTAMP = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/;
+
 function toRecord(v: CratesVersion): ReleaseRecord {
   const tp = v.trustpub_data;
   const who = v.published_by?.login ? ` (published by crates.io user "${v.published_by.login}")` : "";
   return {
     version: v.num,
-    publishedAt: v.created_at ?? null,
+    // A publish time is a timestamp crates.io writes as text. Anything else is no publish time: `created_at: 2020` (a
+    // number) read as the first day of 2020, and a release with no date answered proceed (cloud review 2026-12-22, H7).
+    publishedAt: typeof v.created_at === "string" && TIMESTAMP.test(v.created_at) ? v.created_at : null,
     trust: tp ? 2 : 0,
     trustEvidence: tp
       ? `trusted publisher (${[tp.provider, tp.repository].filter(Boolean).join(" ") || "OIDC"})`

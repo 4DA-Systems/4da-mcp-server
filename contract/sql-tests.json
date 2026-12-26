@@ -11,6 +11,7 @@
     "src/__tests__/a1214-memory-input-bounds.test.ts",
     "src/__tests__/a1214-memory-limit-clamp.test.ts",
     "src/__tests__/a1214-stored-supersede-ring.test.ts",
+    "src/__tests__/a1220-decisions-unread.test.ts",
     "src/__tests__/agent-memory-semantic.test.ts",
     "src/__tests__/app-db-writes.test.ts",
     "src/__tests__/audit-defect-regressions.test.ts",

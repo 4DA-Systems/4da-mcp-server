@@ -18,6 +18,7 @@ import { parseSemverPrecedence } from "./semver-precedence.js";
 import { isDeclaredNotice, isMaintenanceRecord } from "./maintenance.js";
 import { isMalwareRecord } from "./malware.js";
 import { pushAll } from "../array-utils.js";
+import { thirdPartyTimestamp } from "../untrusted-text.js";
 
 /**
  * One affected span: [introduced, fixed), or [introduced, lastAffected]
@@ -61,10 +62,23 @@ export interface AdvisoryRanges {
    * entries cached before 6.3.
    */
   declaredNotice?: boolean;
+  /**
+   * dependency_check's view (dependency-check-lookups.ts verdictView): a record that declares an
+   * informational class and carries a `fixed` event, read as an advisory there. The hold's words do
+   * not call the release it names a security fix (review 14, H1).
+   */
+  informational?: true;
   /** A malicious-package record (malware.ts isMalwareRecord). */
   malware?: boolean;
   /** The record's `aliases`: the same issue's ids elsewhere (GHSA, PYSEC, CVE). Absent on entries cached by earlier versions. */
   aliases?: string[];
+  /**
+   * When the record was published (OSV's `published`, kept only when it reads as a date). The
+   * release-age hold lets a young release through as the fix a record names only when the record was
+   * published at most 7 days before it (dependency-check-hold.ts L1, review 7): a record with none
+   * names nothing. Absent on entries cached by earlier versions.
+   */
+  published?: string;
 }
 
 type RangeEvent = { kind: "introduced" | "fixed" | "last_affected"; value: string };
@@ -238,6 +252,7 @@ export function advisoryRanges(vuln: OsvVulnerability, packageName: string, ecos
     ...(isDeclaredNotice(vuln, packageName, ecosystem) ? { declaredNotice: true } : {}),
     ...(malware ? { malware: true } : {}),
     ...(vuln.aliases && vuln.aliases.length > 0 ? { aliases: [...vuln.aliases] } : {}),
+    ...(thirdPartyTimestamp(vuln.published) ? { published: thirdPartyTimestamp(vuln.published) } : {}),
   };
 }
 
@@ -299,11 +314,7 @@ export function advisoryReading(advisory: AdvisoryRanges, version: string, ecosy
   // Every bound in `firm` and `presumed` was read, so a comparison below is never the "0 for
   // unreadable" of compareVersions. A version the ecosystem cannot order is inside any span that
   // names no fix, as before.
-  const inside = (s: AffectedSpan) =>
-    comparable
-      ? compareToLowerBound(version, s.introduced, ecosystem) >= 0 &&
-        (s.fixed !== null ? compareVersions(version, s.fixed, ecosystem) < 0 : s.lastAffected === null || compareVersions(version, s.lastAffected, ecosystem) <= 0)
-      : s.fixed === null;
+  const inside = (s: AffectedSpan) => (comparable ? spanContains(s, version, ecosystem) : s.fixed === null);
   if (index.firm.some(inside)) return "affected";
   if (index.presumed.some(inside)) return "presumed";
   return index.undecidable ? "undecided" : "clear";
@@ -330,6 +341,87 @@ export function advisoryKnownToAffect(advisory: AdvisoryRanges, version: string,
 }
 
 /**
+ * Whether the advisory's record DECLARES `target` clear of it: `target` lies in a gap the record
+ * opens with a `fixed` event. The record's readable ranges (an `introduced` event opens them, every
+ * bound read) and its enumerated versions are read as one: of the places below `target` where the
+ * affected releases they hold end, the nearest must be a `fixed` event of a readable range (which
+ * opens at or below `target`, so `target` is never below where the record's ranges open). A property
+ * of the record and `target` alone, never
+ * of the release it is compared with (review 6, W1: tokio RUSTSEC-2025-0023 has one
+ * introduced/fixed pair per long-term line, 0.2.5..1.38.2 and 1.39.0..1.42.1; the young 1.38.2 is
+ * the fix it names, and 1.39.x, in the next pair, is affected by a record that declares 1.38.2 clear.
+ * Read per affected release, as up to 6.7.3's candidate did, 1.39.x read "nothing declared").
+ *
+ * Declares nothing: `target` below where every readable range opens (a record written when a
+ * package's first release was 1.1.0 says nothing of a 1.0.5 published later, and whoever holds a
+ * publish token can publish a low version number); the nearest end below it a `last_affected`
+ * bound, an enumerated version or a presumed range (a fix with no `introduced`): an advisory with
+ * no fix on record covers no release published after it was written, so every new release reads
+ * "clear" of it, which is what a stolen publish token produces; a record with a range that could not
+ * be read (it could end anywhere); and a record that `target` is not clear of.
+ */
+export function recordDeclaresClear(advisory: AdvisoryRanges, target: string, ecosystem: string): boolean {
+  if (!isComparable(target, ecosystem) || advisoryReading(advisory, target, ecosystem) !== "clear") return false;
+  // A range of the record that was not read could end anywhere, at or past `target` included.
+  if (advisory.spans.some((s) => s.unread !== undefined || !boundsReadable(s, ecosystem))) return false;
+  const index = readIndex(advisory, ecosystem);
+  const cmp = (a: string, b: string) => compareVersions(a, b, ecosystem);
+  // The nearest end below `target`: a `fixed` event ends the affected releases just below it, a
+  // `last_affected` bound or an enumerated version at it, so at one version the second is nearer.
+  let nearest: { at: string; fixed: boolean } | null = null;
+  const consider = (at: string, fixed: boolean) => {
+    if (nearest === null) nearest = { at, fixed };
+    else {
+      const d = cmp(at, nearest.at);
+      if (d > 0 || (d === 0 && !fixed)) nearest = { at, fixed };
+    }
+  };
+  for (const s of [...index.firm, ...index.presumed]) {
+    if (compareToLowerBound(target, s.introduced, ecosystem) < 0) continue;
+    // `target` is clear of the record, so a range opened at or below it ends at or below it.
+    if (s.fixed !== null) consider(s.fixed, !s.presumed);
+    else if (s.lastAffected !== null) consider(s.lastAffected, false);
+  }
+  for (const v of index.all) if (cmp(v, target) < 0) consider(v, false);
+  const end = nearest as { at: string; fixed: boolean } | null;
+  return end !== null && end.fixed;
+}
+
+/**
+ * The record's readable ranges (an `introduced` event opens them, every bound read) closed by a
+ * `fixed` event equal to `version` in the ecosystem's order: the release-age hold's named fix
+ * (dependency-check-hold.ts L1). Equal, not "at or above": a release above the named fix is never one.
+ */
+export function rangesFixedAt(advisory: AdvisoryRanges, version: string, ecosystem: string): AffectedSpan[] {
+  if (!isComparable(version, ecosystem)) return [];
+  return readIndex(advisory, ecosystem).firm.filter((s) => s.fixed !== null && compareVersions(s.fixed, version, ecosystem) === 0);
+}
+
+/** The record's readable ranges: an `introduced` event opens them, and every bound was read. */
+export function readableRanges(advisory: AdvisoryRanges, ecosystem: string): readonly AffectedSpan[] {
+  return readIndex(advisory, ecosystem).firm;
+}
+
+/** The record's readable ranges that hold `version`. */
+export function readableRangesHolding(advisory: AdvisoryRanges, version: string, ecosystem: string): AffectedSpan[] {
+  if (!isComparable(version, ecosystem)) return [];
+  return readIndex(advisory, ecosystem).firm.filter((s) => spanContains(s, version, ecosystem));
+}
+
+/** Whether a readable range holds `version` (advisoryReading's own test). */
+export function rangeHolds(s: AffectedSpan, version: string, ecosystem: string): boolean {
+  return isComparable(version, ecosystem) && spanContains(s, version, ecosystem);
+}
+
+/** A span whose bounds were read contains a comparable version (advisoryReading's own test). */
+function spanContains(s: AffectedSpan, version: string, ecosystem: string): boolean {
+  return (
+    compareToLowerBound(version, s.introduced, ecosystem) >= 0 &&
+    (s.fixed !== null ? compareVersions(version, s.fixed, ecosystem) < 0 : s.lastAffected === null || compareVersions(version, s.lastAffected, ecosystem) <= 0)
+  );
+}
+
+/**
  * The leading release numbers with trailing zeros dropped ("v1.2.0rc1" -> "1.2"): two versions equal
  * in any ecosystem's order share it. Null for a form that may not (an epoch "1!2.0", no digits).
  */
@@ -340,7 +432,8 @@ export function releaseKey(version: string): string | null {
   const hit = RELEASE_KEYS.get(version);
   if (hit !== undefined) return hit;
   const key = releaseKeyOf(version);
-  if (RELEASE_KEYS.size >= 20_000) RELEASE_KEYS.delete(RELEASE_KEYS.keys().next().value!);
+  // Emptied when full (semver-precedence.ts MEMO says why).
+  if (RELEASE_KEYS.size >= 20_000) RELEASE_KEYS.clear();
   RELEASE_KEYS.set(version, key);
   return key;
 }

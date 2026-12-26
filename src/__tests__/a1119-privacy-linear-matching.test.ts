@@ -13,7 +13,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { goPrivateMatch, npmLockPrivateSources, parseYamlSubset, pnpmWorkspaceRegistries, PrivatePackageRules, yarnrcPrivateScopes } from "../live/private-packages.js";
+import { goPrivateMatch, npmConfigFilePrivate, npmLockPrivateSources, parseYamlLines, parseYamlSubset, pnpmWorkspaceRegistries, PrivatePackageRules, yarnrcPrivateScopes } from "../live/private-packages.js";
+import { BOUND_WORDS, MAX_CONFIG_LINE } from "../live/config-limits.js";
 import { yarnrcRegistry } from "../live/private-configs.js";
 
 let scratch: string;
@@ -34,7 +35,7 @@ const lockDir = (file: string, content: string): string => {
 };
 const names = (dir: string) => npmLockPrivateSources(dir, new Set()).map((p) => (p.unread ? `UNREAD ${path.basename(p.file)}` : p.name));
 /** The rules of an empty project under an environment that reads no user configuration. */
-const rulesWith = (env: Record<string, string>) => new PrivatePackageRules([], { GOENV: "off", PIP_CONFIG_FILE: "os.devnull", UV_NO_CONFIG: "1", HOME: scratch, USERPROFILE: scratch, NPM_CONFIG_USERCONFIG: path.join(scratch, "none"), NPM_CONFIG_GLOBALCONFIG: path.join(scratch, "none"), ...env });
+const rulesWith = (env: Record<string, string>) => PrivatePackageRules.read([], { GOENV: "off", PIP_CONFIG_FILE: process.platform === "win32" ? "nul" : "/dev/null", UV_NO_CONFIG: "1", HOME: scratch, USERPROFILE: scratch, NPM_CONFIG_USERCONFIG: path.join(scratch, "none"), NPM_CONFIG_GLOBALCONFIG: path.join(scratch, "none"), ...env });
 
 const SIZE = 1_000_000;
 const PRIVATE_ENTRY = '"zq-a@^1.0.0":\n  version "1.0.0"\n  resolved "https://npm.zqacme.example/zq-a/-/zq-a-1.0.0.tgz#x"\n';
@@ -82,11 +83,15 @@ describe("yarn.lock and pnpm-lock.yaml are read line by line, each line once", (
 });
 
 describe("the YAML configuration readers walk a long line once", () => {
-  const indentRun = `importers:\n${" ".repeat(SIZE)}x\n`;
-  const spacedKey = `a${" ".repeat(SIZE)}b\n`;
+  // Review 8: a registry configuration file with a line longer than MAX_CONFIG_LINE (256 KB) is not read at
+  // all (it fails closed, below); the line-walking assertions use the longest line that is still read.
+  const LINE = MAX_CONFIG_LINE - 16;
+  const indentRun = `importers:\n${" ".repeat(LINE)}x\n`;
+  const spacedKey = `a${" ".repeat(LINE)}b\n`;
 
-  it(".yarnrc.yml: a megabyte of indentation before a word, and inside a key", () => {
-    expect(parseYamlSubset(indentRun)).toEqual({ importers: {} });
+  it(".yarnrc.yml: a quarter megabyte of indentation before a word, and inside a key", () => {
+    // Review 5: a value on the line under its key is that key's scalar, as js-yaml reads it (it was an empty map).
+    expect(parseYamlSubset(indentRun)).toEqual({ importers: "x" });
     expect(parseYamlSubset(spacedKey)).toEqual({});
     expect(yarnrcPrivateScopes(`${indentRun}npmScopes:\n  zqacme:\n    npmRegistryServer: "https://npm.zqacme.example/"\n`)).toEqual(["@zqacme"]);
     expect(yarnrcRegistry(`npmRegistryServer: x${" ".repeat(SIZE)}y\n`)).toBe(`x${" ".repeat(SIZE)}y`);
@@ -95,8 +100,15 @@ describe("the YAML configuration readers walk a long line once", () => {
 
   it("pnpm-workspace.yaml: the same lines, and the settings after them are still read", () => {
     expect(pnpmWorkspaceRegistries(indentRun)).toEqual({ scopes: [], registry: null });
-    expect(pnpmWorkspaceRegistries(`registries:\n${" ".repeat(SIZE)}x\n`).unread).toBeDefined();
+    expect(pnpmWorkspaceRegistries(`registries:\n${" ".repeat(LINE)}x\n`).unread).toBeDefined();
     expect(pnpmWorkspaceRegistries(`${spacedKey}registries:\n  "@zqacme": https://npm.zqacme.example/\n`)).toEqual({ scopes: ["@zqacme"], registry: null });
+  });
+
+  it("review 8: a megabyte-long line is past the line bound: the file is not read, and npm under it is not public", () => {
+    const over = `importers:\n${" ".repeat(SIZE)}x\n`;
+    expect(parseYamlLines(over).unread).toBe(BOUND_WORDS.line);
+    expect(npmConfigFilePrivate("yarnrc", over, {})).toBe(true);
+    expect(pnpmWorkspaceRegistries(over)).toEqual({ scopes: [], registry: null, unread: { url: null }, bound: BOUND_WORDS.line });
   });
 
   it("the key readers answer as before on ordinary lines", () => {

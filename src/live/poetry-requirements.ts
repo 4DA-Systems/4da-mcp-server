@@ -11,9 +11,10 @@
  * - `{ git = ... }`, `{ url = ... }` and `{ path = ... }` are direct references (`name @ <location>`):
  *   not registry releases, and a local path is the project's own code.
  * - `python` is the project's Python, not a package.
- * The lines are read with the TOML helpers pyprojectManifestPrivate reads them with, so every name
- * pinned here is one the private-source rules (`source = "<private index>"`) also judged. A dotted
- * table (`[tool.poetry.dependencies.requests]`) is neither's, and is not read as a pin.
+ * Every name pinned here is one the private-source rules (pyprojectManifestPrivate, `source = "<private
+ * index>"`) also judge: those rules read every TOML spelling, this reader the one-line entries and dotted
+ * keys (`name.version = "1"`, read as `name`). A dotted table (`[tool.poetry.dependencies.requests]`) is not
+ * read as a pin here.
  */
 
 import { inlineKey, tomlHeader, tomlKeyValue, tomlLines, tomlString } from "./private-hosts.js";
@@ -31,8 +32,19 @@ export interface PoetryRequirement {
   dev: boolean;
 }
 
+/**
+ * A bare dotted key (`name.version = "1"`, `name.source = "acme"`): the inline table of `name` written over
+ * lines, as TOML reads it. A quoted key keeps its dots (`"zope.interface" = "^5"`) and is no such key.
+ */
+const dottedKey = (line: string): { name: string; field: string } | null => {
+  const m = /^([A-Za-z0-9_-]+)\s*\.\s*([A-Za-z0-9_-]+)\s*=/.exec(line);
+  return m ? { name: m[1], field: m[2] } : null;
+};
+
 export function poetryRequirements(content: string): PoetryRequirement[] {
   const out: PoetryRequirement[] = [];
+  // Dependencies written as dotted keys, each with its fields put back into one inline table.
+  const dotted = new Map<string, { name: string; dev: boolean; fields: string[] }>();
   let table = "";
   for (const line of tomlLines(content)) {
     const header = tomlHeader(line);
@@ -42,9 +54,22 @@ export function poetryRequirements(content: string): PoetryRequirement[] {
     }
     if (!POETRY_TABLE.test(table)) continue;
     const kv = tomlKeyValue(line);
-    if (!kv || !NAME.test(kv.key) || kv.key.toLowerCase() === "python") continue;
+    if (!kv) continue;
+    // `name.version = "1.0.0"` was read as a package called `name.version`, pinned: with `name.source` naming a
+    // private source, the private name with `-version` after it was asked of pypi.org and OSV.dev (cloud review
+    // 2026-12-22, F7). The dependency is `name`, and its fields say what its inline table would.
+    const bare = dottedKey(line);
+    if (bare) {
+      if (bare.name.toLowerCase() === "python") continue;
+      const entry = dotted.get(`${table}\0${bare.name}`) ?? { name: bare.name, dev: table !== "tool.poetry.dependencies", fields: [] };
+      dotted.set(`${table}\0${bare.name}`, entry);
+      entry.fields.push(`${bare.field} = ${kv.value}`);
+      continue;
+    }
+    if (!NAME.test(kv.key) || kv.key.toLowerCase() === "python") continue;
     out.push({ text: requirementText(kv.key, kv.value), dev: table !== "tool.poetry.dependencies" });
   }
+  for (const entry of dotted.values()) out.push({ text: requirementText(entry.name, `{ ${entry.fields.join(", ")} }`), dev: entry.dev });
   return out;
 }
 
@@ -80,7 +105,8 @@ export function poetryLockedNames(content: string): string[] {
     }
     if (!POETRY_TABLE.test(table)) continue;
     const kv = tomlKeyValue(line);
-    if (!kv || !NAME.test(kv.key) || kv.key.toLowerCase() === "python") continue;
+    // A dotted key is not compared (as a dotted table is not): it is no package named `name.field` (F7).
+    if (!kv || dottedKey(line) || !NAME.test(kv.key) || kv.key.toLowerCase() === "python") continue;
     if (kv.value.startsWith("{")) {
       if (inlineTableKeys(kv.value).every((key) => UNRESTRICTED_KEYS.has(key))) out.push(kv.key);
     } else if (tomlString(kv.value) !== null) out.push(kv.key);

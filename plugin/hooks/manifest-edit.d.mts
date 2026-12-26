@@ -95,6 +95,9 @@ export const LATEST_WINDOW_MS: number;
 export const READ_BUDGET_MS: number;
 export const WALL_LIMIT_MS: number;
 export const WORKER_ABOVE_CHARS: number;
+/** Round 44 (F2): the most digits of a whole number converted, and the deepest package.json read. */
+export const MAX_NUMBER_DIGITS: number;
+export const MAX_JSON_NESTING: number;
 export const SELF_LIMIT_MS: number;
 export const MAX_INPUT_CHARS: number;
 export const MAX_PARSE_CHARS: number;
@@ -119,6 +122,12 @@ export const BUILDS_COMMAND: RegExp;
 export function callData(text: unknown): string;
 /** Round 23 (V2): a path as Claude Code opens it, or null. */
 export function windowsPath(path: string, base?: string | null): string | null;
+/** Round 43 (S7): what Windows would reach if it opened `path`, from its text alone (null off Windows, and for a path on a local drive). */
+export function pathNotOpened(path: string, platform?: string): "network" | "device" | null;
+/** Off Windows, what an absolute path's text names that the hook does not open: /proc, /sys and /dev; on macOS /net and /Network in any letter case. */
+export function posixNotOpened(path: string, platform?: string): "system" | "automount" | null;
+/** Round 43 (S7): the most links the hook follows in one path (THE CONTRACT, P7). */
+export const MAX_LINK_HOPS: number;
 /** Round 23 (W4): whether a command's text names the data folder or ledger as a path segment. */
 export function namesDataSegment(text: string, env: NodeJS.ProcessEnv): boolean;
 /** Round 24 (Y1): the dependency value forms that name no registry release, with the managers that define each. */

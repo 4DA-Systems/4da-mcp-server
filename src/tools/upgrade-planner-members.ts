@@ -14,11 +14,11 @@
  * holds there and on the row of the copy the manifest brings back. A member whose folder is gone is said.
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 import { npmDeclared } from "../live/fix-paths.js";
 import { npmRangeAdmits } from "../live/range-satisfies.js";
 import { relativeDir } from "./vulnerability-scan-format.js";
+import { projectExists, projectReadFileSync, projectStatSync } from "../project-fs.js";
 
 /** How the reason a mismatched member writes starts. */
 export const MEMBER_MISMATCH_REASON = /^\S+ declares \S+ ".*", which does not admit the \S+ package-lock\.json holds for it there/;
@@ -45,10 +45,10 @@ const LOCKS = new Map<string, { mtime: number; lock: PackageLock | null }>();
 
 function readLock(lockfile: string): PackageLock | null {
   try {
-    const mtime = fs.statSync(lockfile).mtimeMs;
+    const mtime = projectStatSync(lockfile).mtimeMs;
     const cached = LOCKS.get(lockfile);
     if (cached && cached.mtime === mtime) return cached.lock;
-    const lock = JSON.parse(fs.readFileSync(lockfile, "utf-8")) as PackageLock;
+    const lock = JSON.parse(projectReadFileSync(lockfile, "utf-8")) as PackageLock;
     LOCKS.set(lockfile, { mtime, lock });
     return lock;
   } catch {
@@ -60,7 +60,7 @@ function readLock(lockfile: string): PackageLock | null {
 export function npmLockfileOf(dir: string, root: string): string | null {
   for (let d = path.resolve(dir); ; d = path.dirname(d)) {
     const f = path.join(d, "package-lock.json");
-    if (fs.existsSync(f)) return f;
+    if (projectExists(f)) return f;
     if (path.relative(root, d) === "" || path.relative(root, d).startsWith("..") || path.dirname(d) === d) return null;
   }
 }
@@ -78,12 +78,14 @@ function members(lockfile: string, name: string): Member[] {
     const dir = path.join(base, key);
     const json = (() => {
       try {
-        return fs.readFileSync(path.join(dir, "package.json"), "utf-8");
+        return projectReadFileSync(path.join(dir, "package.json"), "utf-8");
       } catch {
         return null;
       }
     })();
-    const lockedSpec = entry.dependencies?.[name] ?? entry.devDependencies?.[name] ?? entry.optionalDependencies?.[name] ?? null;
+    // Own keys only: a package named `constructor` read Object's constructor as a locked spec (review 9).
+    const own = (section: Record<string, string> | undefined) => (section && Object.hasOwn(section, name) ? section[name] : undefined);
+    const lockedSpec = own(entry.dependencies) ?? own(entry.devDependencies) ?? own(entry.optionalDependencies) ?? null;
     const spec = json === null ? null : npmDeclared(json, name);
     if (spec === null && lockedSpec === null) continue;
     const held = pkgs[`${key}/node_modules/${name}`]?.version ?? pkgs[`node_modules/${name}`]?.version ?? null;

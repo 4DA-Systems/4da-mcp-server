@@ -33,7 +33,7 @@ function put(root: string, file: string, text: string) {
   writeFileSync(join(root, file), text);
 }
 
-/** A repository that passes gates 1 to 6, with the real gate scripts and the given mutant list. */
+/** A repository that passes the other gates, with the real gate scripts and the given mutant list. */
 function fixture(list: object[]): string {
   const root = mkdtempSync(join(tmpdir(), "a1119-mutants-gate-"));
   roots.push(root);
@@ -49,7 +49,8 @@ function fixture(list: object[]): string {
   put(root, "README.md", "fixture\n");
   put(root, "server.json", "{}\n");
   put(root, "plugin/.claude-plugin/plugin.json", "{}\n");
-  put(root, "package.json", `${JSON.stringify({ name: "fixture", packageManager: "pnpm@10.0.0" })}\n`);
+  put(root, "plugin/launch.mjs", `${SPDX}const COMMAND = "npx @4da/mcp-server@1.0.0";\n`);
+  put(root, "package.json", `${JSON.stringify({ name: "fixture", version: "1.0.0", packageManager: "pnpm@10.0.0" })}\n`);
   put(root, "pnpm-workspace.yaml", 'overrides:\n  example: "1.0.0"\n');
   put(
     root,
@@ -114,6 +115,14 @@ describe("the repository gate checks the mutant list", () => {
     expect(r.out).toMatch(/check-repo: OK \(.*1 mutants that apply\)/);
     expect(r.status).toBe(0);
     expect(snapshot(root)).toEqual(before);
+  });
+
+  it("fails when the launcher starts another version than package.json's (gate 10)", () => {
+    const root = fixture([MUTANT]);
+    put(root, "plugin/launch.mjs", `${SPDX}const COMMAND = "npx @4da/mcp-server@0.9.0";\n`);
+    const r = gate(root);
+    expect(r.status).toBe(1);
+    expect(r.out).toContain("plugin/launch.mjs: it starts @4da/mcp-server@0.9.0, and package.json is 1.0.0");
   });
 
   it("fails, naming the mutant, when a change rewrote its target text", () => {

@@ -37,7 +37,6 @@ import { escapeModulePath } from "./go-registry.js";
 import { goBasePath, goPathMajor, goVersionMajor } from "./upgrade-go.js";
 import { advisoryRanges, advisoryAffects, cleanReleases, installableFix, isGoPseudoVersion, isListedVersion, remainsText, isPrereleaseVersion, smallestCleanVersion, type AdvisoryRanges, type CleanTarget } from "./osv-ranges.js";
 import { computeSemverDistance } from "./semver-utils.js";
-import * as fs from "node:fs";
 import * as path from "node:path";
 import { yieldIfDue } from "./yield-point.js";
 import { lockfileFormatOf, lockfileParentIndex, prepareLockfileParents, type LockfileFormat, type ParentEdge } from "./lockfile-parents.js";
@@ -61,6 +60,7 @@ import { confirmTargets } from "./batch-confirm.js";
 import { isOsvAdvisoryId, osvAdvisoryId, quoteThirdParty, registryQuote } from "../untrusted-text.js";
 import type { OsvEcosystem, OsvVulnerability } from "./types.js";
 import { osvCacheKey } from "./osv-scanner.js";
+import { projectExists, projectReadFileSync } from "../project-fs.js";
 
 const TIMEOUT_MS = 15_000;
 const ADVISORY_TTL = 6 * 3600;
@@ -68,6 +68,15 @@ const VERSIONS_TTL = 6 * 3600;
 /** A published version's manifest never changes. */
 const VERSION_DEPS_TTL = 30 * 86_400;
 const MAX_OSV_PAGES = 10;
+
+/**
+ * `table[key]` only when the table itself holds the key. A table keyed by a package name read from a registry or a
+ * cache (JSON, so with a prototype) answers for a package named `constructor` or `toString` with Object.prototype's
+ * member otherwise: a function where a requirement list was expected (review 9, the class of F1).
+ */
+function own<T>(table: Record<string, T> | null | undefined, key: string): T | undefined {
+  return table && Object.hasOwn(table, key) ? table[key] : undefined;
+}
 
 /**
  * Bump when the shape of anything this module caches changes (10: npm facts carry `heldSpecs`, audit 6.2.5 D-4;
@@ -79,9 +88,18 @@ const MAX_OSV_PAGES = 10;
  * 17: `heldSpecs` carry wide ranges and npm aliases too, so a v16 entry would read mocha 10.6.0 as holding nothing: round 10, W13).
  */
 const CACHE_VERSION = 17;
+
+/**
+ * A package's advisory list in the cache, named in one place for every reader (review 10, R10M38: the
+ * fetch-time reader kept its own copy of the key). `-2`: a list cached without each record's
+ * `published` (before hold v3.1) would name no fix at all, so it is not read.
+ */
+const advisoryListKey = (ecosystem: string, name: string): string => `fixpath:v${CACHE_VERSION}-2:osv-package:${ecosystem}:${name}`;
 /** How long a crate's yanked releases are kept for the scan's yank check (a1201, N1). */
 const YANKS_TTL = 6 * 3600;
 const crateYanksKey = (name: string) => `fixpath:v${CACHE_VERSION}:crate-yanks:${name}`;
+// A package's advisory list is keyed `v<CACHE_VERSION>-2`: "-2", each advisory keeps its record's `published` time
+// (osv-ranges.ts AdvisoryRanges.published), which the release-age hold reads; a list cached without it is not read.
 /** How long "the registry does not serve this version" is believed: it may be published later. */
 const ABSENT_TTL = 3600;
 
@@ -180,9 +198,33 @@ interface NpmAbbreviatedDoc {
       optionalDependencies?: Record<string, string>;
       peerDependencies?: Record<string, string>;
       peerDependenciesMeta?: Record<string, { optional?: boolean } | undefined>;
+      bundleDependencies?: unknown;
+      bundledDependencies?: unknown;
+      _hasShrinkwrap?: unknown;
     }
   >;
   "dist-tags"?: { latest?: string };
+}
+
+/** What an npm release ships inside its tarball instead of resolving it from the registry (releaseBundles). */
+export interface ReleaseBundles {
+  /** The dependencies it bundles (`bundleDependencies`, `bundledDependencies`; `true`: all of them). */
+  bundled: string[];
+  /** Whether it ships its own lockfile (`_hasShrinkwrap`: an npm-shrinkwrap.json the install follows). */
+  shrinkwrap: boolean;
+}
+
+/** Per sources instance, what releaseDependencies kept of each release it read (P4, D6); releaseBundles reads it. */
+const BUNDLES = new WeakMap<object, Map<string, ReleaseBundles>>();
+
+/**
+ * npm: what release `name@version` ships inside its tarball, which no registry lookup reads (`tap` 15 bundles its
+ * own ws, browserslist and more; `npm` 8 bundles all of its dependencies). Only what `sources.releaseDependencies`
+ * kept from the same document for the same release: it asks nothing itself, so a name refused there (a private
+ * package) is never asked here either. Null when releaseDependencies has not read that release.
+ */
+export function releaseBundles(sources: FixPathSources, name: string, version: string): ReleaseBundles | null {
+  return BUNDLES.get(sources)?.get(`${name}@${version}`) ?? null;
 }
 
 /** How long, and how many, npm documents are kept in memory between the lookups of one plan. */
@@ -305,7 +347,7 @@ export class FixPathSources {
 
   /** Local state only, no lookup: the list is asked for again by the next `packageAdvisories` for it. */
   readonly refreshAdvisoriesOnNextRead = (ecosystem: OsvEcosystem, name: string): void => {
-    this.refreshDue.add(`fixpath:v${CACHE_VERSION}:osv-package:${ecosystem}:${name}`);
+    this.refreshDue.add(advisoryListKey(ecosystem, name));
   };
 
   /**
@@ -315,14 +357,14 @@ export class FixPathSources {
    * An arrow member, as every lookup here is (the private-guard test holds prototype lookups).
    */
   readonly advisoryFetchedAt = (releases: ReadonlyArray<{ ecosystem: OsvEcosystem; name: string; version: string }>): Array<{ answer: string | null; list: string | null }> => {
-    const listKey = (r: { ecosystem: OsvEcosystem; name: string }) => `fixpath:v${CACHE_VERSION}:osv-package:${r.ecosystem}:${r.name}`;
+    const listKey = (r: { ecosystem: OsvEcosystem; name: string }) => advisoryListKey(r.ecosystem, r.name);
     const rows = this.cache.getStaleMany<unknown>([...new Set(releases.flatMap((r) => [osvCacheKey(r), listKey(r)]))]);
     return releases.map((r) => ({ answer: rows.get(osvCacheKey(r))?.fetchedAt ?? null, list: rows.get(listKey(r))?.fetchedAt ?? null }));
   };
 
   /** Every non-withdrawn OSV advisory for a package, as ranges; null when OSV could not be read. */
   async packageAdvisories(ecosystem: OsvEcosystem, name: string): Promise<AdvisoryRanges[] | null> {
-    const key = `fixpath:v${CACHE_VERSION}:osv-package:${ecosystem}:${name}`;
+    const key = advisoryListKey(ecosystem, name);
     const due = this.refreshDue.delete(key);
     const hit = this.cached<AdvisoryRanges[]>(key);
     if (hit && !due) return hit;
@@ -399,8 +441,8 @@ export class FixPathSources {
   async parentRequirements(ecosystem: OsvEcosystem, parent: string, parentVersion: string, dep: string): Promise<string[] | null> {
     if (ecosystem === "crates.io") {
       const sparse = await this.cratesSparse(parent);
-      const deps = sparse?.reqs[parentVersion];
-      return deps ? (deps[dep] ?? []).map((d) => d.req) : null;
+      const deps = own(sparse?.reqs, parentVersion);
+      return deps ? (own(deps, dep) ?? []).map((d) => d.req) : null;
     }
     if (ecosystem !== "npm") return null;
     const key = `fixpath:v${CACHE_VERSION}:npm-version-deps:${parent}@${parentVersion}`;
@@ -414,7 +456,8 @@ export class FixPathSources {
       deps = { ...release.optionalDependencies, ...release.dependencies };
       this.store(key, deps, "npm", VERSION_DEPS_TTL);
     }
-    return typeof deps[dep] === "string" ? [deps[dep]] : [];
+    const req = own(deps, dep);
+    return typeof req === "string" ? [req] : [];
   }
 
   /**
@@ -432,7 +475,7 @@ export class FixPathSources {
     if (ecosystem === "crates.io") {
       const sparse = await this.cratesSparse(parent);
       if (!sparse) return null;
-      return Object.fromEntries(Object.entries(sparse.reqs).map(([v, deps]) => [v, { reqs: (deps[dep] ?? []).map((d) => d.req), peer: false }]));
+      return Object.fromEntries(Object.entries(sparse.reqs).map(([v, deps]) => [v, { reqs: (own(deps, dep) ?? []).map((d) => d.req), peer: false }]));
     }
     if (ecosystem !== "npm") return null;
     // "-peers": entries written before `alsoPeer` existed never answer for it.
@@ -443,8 +486,8 @@ export class FixPathSources {
     if (!doc) return null;
     const out: RequirementHistory = {};
     for (const [version, m] of Object.entries(doc.versions ?? {})) {
-      const req = m?.dependencies?.[dep] ?? m?.optionalDependencies?.[dep];
-      const peer = m?.peerDependencies?.[dep];
+      const req = own(m?.dependencies, dep) ?? own(m?.optionalDependencies, dep);
+      const peer = own(m?.peerDependencies, dep);
       out[version] =
         typeof req === "string"
           ? { reqs: [req], peer: false, ...(typeof peer === "string" ? { alsoPeer: true as const } : {}) }
@@ -461,13 +504,22 @@ export class FixPathSources {
    * name -> range), from the same cached document and record as parentRequirements; null when unread.
    */
   async releaseDependencies(name: string, version: string): Promise<Record<string, string> | null> {
-    const key = `fixpath:v${CACHE_VERSION}:npm-version-deps:${name}@${version}`;
-    const hit = this.cached<Record<string, string>>(key);
-    if (hit) return hit;
+    const key = `fixpath:v${CACHE_VERSION}:npm-release-deps:${name}@${version}`;
+    const kept = (bundles: ReleaseBundles) => (BUNDLES.get(this) ?? BUNDLES.set(this, new Map()).get(this)!).set(`${name}@${version}`, bundles);
+    const hit = this.cached<{ deps: Record<string, string>; bundles: ReleaseBundles }>(key);
+    if (hit) {
+      kept(hit.bundles);
+      return hit.deps;
+    }
     const release = (await this.npmDocument(name))?.versions?.[version];
     if (!release) return null;
     const deps = { ...release.optionalDependencies, ...release.dependencies };
-    this.store(key, deps, "npm", VERSION_DEPS_TTL);
+    // Kept with the dependencies, from the same document (P4, D6): read by releaseBundles, which asks nothing itself.
+    const declared = release.bundleDependencies ?? release.bundledDependencies;
+    const bundled = declared === true ? Object.keys(release.dependencies ?? {}) : Array.isArray(declared) ? declared.filter((n): n is string => typeof n === "string") : [];
+    const bundles = { bundled, shrinkwrap: release._hasShrinkwrap === true };
+    this.store(key, { deps, bundles }, "npm", VERSION_DEPS_TTL);
+    kept(bundles);
     return deps;
   }
 
@@ -669,7 +721,10 @@ export class FixPathSources {
           if (byDefault.length > 0) out.defaultDeps![entry.vers] = byDefault;
           const weak = [...weakDefaultDependencies(entry)].filter((d) => optional.has(d)).map((d) => optional.get(d)!);
           if (weak.length > 0) out.weakDeps![entry.vers] = weak;
-          const reqs: Record<string, CrateDepReq[]> = {};
+          // Keyed by crate name, with no prototype: a crate named `constructor` is a name like any other. On a plain
+          // object `reqs[crate] ??= []` found Object.prototype's member, the push threw, and the release's whole
+          // index line was dropped as malformed (review 9, the class of F1).
+          const reqs: Record<string, CrateDepReq[]> = Object.create(null) as Record<string, CrateDepReq[]>;
           for (const d of entry.deps ?? []) {
             if (d.kind === "dev") continue;
             const crate = d.package ?? d.name;
@@ -1651,17 +1706,17 @@ const MAX_LOCKFILE_ASCENT = 6;
 function npmManager(dir: string): NpmManager | null {
   let here = path.resolve(dir);
   for (let i = 0; i <= MAX_LOCKFILE_ASCENT; i++) {
-    if (fs.existsSync(path.join(here, "yarn.lock"))) {
+    if (projectExists(path.join(here, "yarn.lock"))) {
       let berry = false;
       try {
-        berry = fs.readFileSync(path.join(here, "yarn.lock"), "utf-8").split("\n").slice(0, 12).some((l) => l.startsWith("__metadata:"));
+        berry = projectReadFileSync(path.join(here, "yarn.lock"), "utf-8").split("\n").slice(0, 12).some((l) => l.startsWith("__metadata:"));
       } catch {
         berry = false;
       }
       return berry ? "yarn-berry" : "yarn1";
     }
-    if (fs.existsSync(path.join(here, "pnpm-lock.yaml"))) return "pnpm";
-    if (fs.existsSync(path.join(here, "package-lock.json"))) return "npm";
+    if (projectExists(path.join(here, "pnpm-lock.yaml"))) return "pnpm";
+    if (projectExists(path.join(here, "package-lock.json"))) return "npm";
     const up = path.dirname(here);
     if (up === here) break;
     here = up;
@@ -1671,7 +1726,7 @@ function npmManager(dir: string): NpmManager | null {
 
 function readText(file: string): string | null {
   try {
-    return fs.readFileSync(file, "utf-8");
+    return projectReadFileSync(file, "utf-8");
   } catch {
     return null;
   }
@@ -1868,10 +1923,16 @@ const MAX_MEMBERS_NAMED = 4;
 function cargoWorkspaceFix(rootDir: string, rootManifest: string, crate: string, installed: string, target: string): DirectFix | null {
   if (!/^\s*\[workspace\]\s*(?:#.*)?$/m.test(rootManifest)) return null;
   const holding: Array<{ dir: string; req: string; admitsTarget: boolean }> = [];
-  for (const file of cargoWorkspaceManifests(rootDir, rootManifest)) {
+  let memberManifests: string[];
+  try {
+    memberManifests = cargoWorkspaceManifests(rootDir, rootManifest);
+  } catch {
+    return null; // The members were not listed (private-configs.ts WorkspaceMembersNotRead): no command is named for them.
+  }
+  for (const file of memberManifests) {
     let text: string;
     try {
-      text = fs.readFileSync(file, "utf-8");
+      text = projectReadFileSync(file, "utf-8");
     } catch {
       return null;
     }
@@ -2043,7 +2104,7 @@ export function directFix(projectDir: string, ecosystem: string, name: string, i
       const manager = npmManager(projectDir);
       if (!manager) return null;
       // A yarn workspace member: yarnMemberFix (yarn's up / upgrade do not act on one member alone).
-      if ((manager === "yarn1" || manager === "yarn-berry") && !fs.existsSync(path.join(projectDir, "yarn.lock"))) return yarnMemberFix(projectDir, manager, name, installed, target);
+      if ((manager === "yarn1" || manager === "yarn-berry") && !projectExists(path.join(projectDir, "yarn.lock"))) return yarnMemberFix(projectDir, manager, name, installed, target);
       const json = read("package.json");
       const declared = json === null ? null : npmDeclared(json, name);
       if (declared === null || npmRangeAdmits(declared, installed) !== true) return null;
@@ -2190,7 +2251,7 @@ export function manualRefreshSteps(format: "yarn" | "bun", name: string): string
 
 /** Whether a pnpm lockfile sits at a workspace root (`pnpm-workspace.yaml` beside it). */
 function isPnpmWorkspaceRoot(lockfile: string): boolean {
-  return fs.existsSync(path.join(path.dirname(lockfile), "pnpm-workspace.yaml"));
+  return projectExists(path.join(path.dirname(lockfile), "pnpm-workspace.yaml"));
 }
 
 /** The refresh command for the project whose lockfile is `lockfile`; null when no command is named for it. */
@@ -2229,7 +2290,7 @@ export function pnpmKeptBy(lockfile: string, name: string, installed: string): s
   // recursive refresh (vue core's json5 -> minimist, upgrade-planner-shared-copy.ts keepsLocked).
   let head = "";
   try {
-    head = fs.readFileSync(lockfile, "utf-8").slice(0, 200);
+    head = projectReadFileSync(lockfile, "utf-8").slice(0, 200);
   } catch {
     return [];
   }
@@ -2248,7 +2309,7 @@ export function pnpmKeptBy(lockfile: string, name: string, installed: string): s
 function pnpmImporterDeclares(lockfile: string, name: string): boolean {
   let content: string;
   try {
-    content = fs.readFileSync(lockfile, "utf-8");
+    content = projectReadFileSync(lockfile, "utf-8");
   } catch {
     return false;
   }
@@ -2279,8 +2340,8 @@ export function pnpmCopyOverride(lockfile: string, name: string, installed: stri
   if (!isShellSafeName(name, "npm") || !isShellSafeVersion(installed) || !isShellSafeVersion(target)) return null;
   const dir = path.dirname(lockfile);
   try {
-    if (/^overrides:/m.test(fs.readFileSync(path.join(dir, "pnpm-workspace.yaml"), "utf-8"))) return null;
-    const pkg = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf-8")) as { pnpm?: { overrides?: Record<string, unknown> } };
+    if (/^overrides:/m.test(projectReadFileSync(path.join(dir, "pnpm-workspace.yaml"), "utf-8"))) return null;
+    const pkg = JSON.parse(projectReadFileSync(path.join(dir, "package.json"), "utf-8")) as { pnpm?: { overrides?: Record<string, unknown> } };
     if (pkg.pnpm !== undefined && (typeof pkg.pnpm !== "object" || pkg.pnpm === null)) return null;
     if (pkg.pnpm?.overrides !== undefined && (typeof pkg.pnpm.overrides !== "object" || pkg.pnpm.overrides === null || `${name}@${installed}` in pkg.pnpm.overrides)) return null;
   } catch {
@@ -2398,7 +2459,7 @@ export async function refreshVerdict(
   if (isCargo && refreshFixes) {
     let content: string;
     try {
-      content = fs.readFileSync(lockfile, "utf-8");
+      content = projectReadFileSync(lockfile, "utf-8");
     } catch {
       return null;
     }

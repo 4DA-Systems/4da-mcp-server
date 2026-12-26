@@ -13,9 +13,10 @@
  * Edit, MultiEdit and Write calls) and judges them against the check ledger that the 4da server
  * writes in its data folder (dataDir) [test: a1123-guard-hook, a1125-w2-hook-contract]. It is a
  * guard-rail against an agent's mistakes and shortcuts, not a sandbox (L4) [test:
- * a1125-w2-hook-contract]. It opens no network connection and loads no module outside Node's own,
- * and it exits with status 0 whatever it answers [test: a1125-w2-hook-contract,
- * a651-hook-pathological-inputs]. FOURDA_GUARD is read trimmed and without regard to letter case:
+ * a1125-w2-hook-contract]. It opens no network connection and no path that leaves the machine or
+ * names a device (P7), loads no module outside Node's own, and exits with status 0 whatever it
+ * answers, ending its process once its answer is written [test: a1125-w2-hook-contract,
+ * a651-hook-pathological-inputs, a1222-hook-paths]. FOURDA_GUARD is read trimmed and without regard to letter case:
  * set to off it answers nothing; set to advise it denies nothing and advises after an Edit or
  * MultiEdit of a manifest that changes a dependency entry instead (a Write is not advised: the file
  * before it is gone); with any other value, or none, it is in the blocking mode that the promises
@@ -49,12 +50,14 @@
  * file on disk at the path as Claude Code opens it (on Windows a Git Bash drive path such as /c/x
  * read as C:/x, windowsPath) with the edit applied; when the hook cannot tell for certain which file
  * on disk the call opens (a drive-relative path such as C:x, on any drive, or a path it cannot
- * place) or cannot read that file (not found, a folder, unreadable, or over MAX_MANIFEST_BYTES) the
- * edit is denied as not read (editTarget), and only when the file was read and the edit's old text
- * does not occur in it exactly as the edit needs (once, or anywhere with replace_all), as written or
- * with typographic quotes read as straight ones in the old text and the file, is the edit read from
- * its own old and new text [test: a1125-w2-hook-round23, a1125-w2-hook-round7,
- * a1125-w2-hook-round16, a1125-w2-hook-round39]. P2: a Write is read from the content it writes,
+ * place) or cannot read that file (not found, a folder or another file that is not a regular file,
+ * a path it does not open (P7), unreadable, or over MAX_MANIFEST_BYTES) the
+ * edit is denied as not read (editTarget), and so is one the hook cannot apply to the file it read
+ * as Claude Code's edit tool applies it: the old text not in it, or in it more than once without
+ * replace_all, occurrences not overlapping, line ends read as LF and curly quotes matched as straight
+ * ones (editPlan), since the tool refuses such an edit before it calls the hook, so that what the
+ * hook read is then not what the tool changes [test: a1125-w2-hook-round23, a1125-w2-hook-round7,
+ * a1125-w2-hook-round16, a1125-w2-hook-round39, a1222-hook-paths, a1227-hook-edit-model]. P2: a Write is read from the content it writes,
  * compared with the file it replaces, which is read at its path as an edit's file is, one that
  * certainly does not exist being empty, and a Write at a path whose file the hook cannot tell for
  * certain or cannot read is denied as not read, whatever file it is, manifest or configuration
@@ -91,12 +94,16 @@
  * a1125-w2-hook-round37, a1125-w2-hook-round40]. P3: an answer counts
  * for a reading when it was recorded for that reading; besides, a latest answer counts for the
  * release it records, an avoid or wait answer for a release also counts for a Cargo bare version of
- * it (which Cargo reads as a range that a lockfile holding the release keeps), and where no answer
- * counts for a range, the answer for the release its inclusive upper bound names counts when its
- * other bounds are lower bounds (judge) [test: a1125-w2-hook-round22, a1125-w2-hook-round20,
- * a651-hook-ranges, a1125-w2-hook-contract]. P3: an answer counts for LEDGER_WINDOW_MS (24 hours)
- * after it was recorded, and for the reading latest for LATEST_WINDOW_MS (1 hour) [test:
- * a1125-w2-hook-round20, a1125-w2-hook-contract]. P3: a proceed or review answer, and a private
+ * it (which Cargo reads as a range that a lockfile holding the release keeps), and where no proceed
+ * or review answer counts for a range, an avoid or wait answer for the release its inclusive upper
+ * bound names holds it when its other bounds are lower bounds, while a proceed or review answer for
+ * a release clears no range (judge) [test: a1125-w2-hook-round22, a1125-w2-hook-round20,
+ * a651-hook-ranges, a1125-w2-hook-contract, a1227-hook-range-window]. P3: an answer counts for
+ * LEDGER_WINDOW_MS (24 hours) after it was recorded, except that a proceed or review answer for the
+ * reading latest, for a range or for an exact PyPI release counts for LATEST_WINDOW_MS (1 hour),
+ * and where the newest of the answers for a reading is such a one past its hour, the call is denied
+ * and no line older than that answer lets it through [test: a1125-w2-hook-round20,
+ * a1125-w2-hook-contract, a1227-hook-range-window]. P3: a proceed or review answer, and a private
  * record, count only from a ledger line whose server version is at least MIN_VERDICT_SERVER,
  * compared numerically on its release numbers (a pre-release of that version meets it), while an
  * avoid or wait answer counts from any line; when a line was set aside for this, the denial says
@@ -161,8 +168,10 @@
  * wraps one (for example a Yarn alias or patch of a registry release), is the project's own when it
  * is one of the forms on the OWN_SOURCE_FORMS list or the like forms of the other manifest kinds,
  * and is otherwise denied as not read, a value that is not a string in a dependency position
- * included [test: a1125-w2-hook-round24, a1125-w2-hook-round25, a1125-w2-hook-forms,
- * a1125-w2-hook-round38]. P3: in a
+ * included, and an override that takes the version declared for another package is judged at each
+ * version the same file declares for that package, and denied as not read when the file declares
+ * none (overrideReference) [test: a1125-w2-hook-round24, a1125-w2-hook-round25, a1125-w2-hook-forms,
+ * a1125-w2-hook-round38, a1227-hook-override-references]. P3: in a
  * manifest whose kind is on the PROMISED_MANIFESTS list, each setting a resolver reads that is no
  * dependency value (for example every key under the poetry, uv, pdm, hatch, flit and setuptools
  * tables of pyproject.toml, the pnpm key and patchedDependencies of package.json, and the keys of a
@@ -245,8 +254,9 @@
  * (ledgerCall), whether or not a ledger has been started [test: a1125-w2-hook-ledger-writes,
  * a1125-w2-hook-ledger-spellings, a1125-w2-hook-round23, a1125-w2-hook-round37]. P5 (the
  * failure rule): in the blocking mode, where a ledger has been started, a call the hook cannot
- * finish reading (READ_BUDGET_MS of reading, and WALL_LIMIT_MS of wall clock for a payload over
- * WORKER_ABOVE_CHARS characters), a call on which it meets an error of its own, and a payload it
+ * finish reading (READ_BUDGET_MS of reading, and WALL_LIMIT_MS of wall clock for an Edit, MultiEdit
+ * or Write of a manifest or a configuration file, a command that may install (mayInstall) and a payload
+ * over WORKER_ABOVE_CHARS characters), a call on which it meets an error of its own, and a payload it
  * cannot parse or read whole (MAX_INPUT_CHARS, MAX_PARSE_CHARS) are denied when the call is a Bash
  * or PowerShell call or an edit whose path names a manifest or the ledger or cannot be read; a
  * payload of at most MAX_INPUT_CHARS characters that does not parse is denied whatever its tool
@@ -256,13 +266,34 @@
  * not named, or is an edit of a manifest or of a path not read; a parsed payload over
  * MAX_INPUT_CHARS is denied only when it may install (a command naming an install, or an edit of a
  * manifest); an empty payload gets no answer; and other calls get no answer (rawHold) [test:
- * a651-hook-pathological-inputs, a1125-w2-hook-time, a1125-w2-hook-round12, a1125-w2-hook-round13].
+ * a651-hook-pathological-inputs, a1125-w2-hook-time, a1125-w2-hook-round12, a1125-w2-hook-round13,
+ * a1227-hook-wall-clock].
  * P5 (bounds): a command line over MAX_ACCOUNT_CHARS characters, a manifest over MAX_MANIFEST_BYTES
- * bytes and a ledger file over MAX_LEDGER_BYTES bytes are not read, and an examined call that meets
- * one is denied as not read [test: a1125-w2-hook-contract, a651-hook-pathological-inputs].
+ * bytes, a TOML manifest with a whole number of more than MAX_NUMBER_DIGITS digits, a JSON manifest
+ * nested more than MAX_JSON_NESTING levels and a ledger file over MAX_LEDGER_BYTES bytes, the bytes counted as they are read whatever
+ * size the file reports, are not read, and an examined call that meets one is denied as not read
+ * [test: a1125-w2-hook-contract, a651-hook-pathological-inputs, a1222-hook-paths,
+ * a1227-hook-wall-clock].
  *
  * P6 (advice): a PostToolUse answer carries no permission decision, whatever the call [test:
  * a1125-w2-hook-contract].
+ *
+ * P7 (what it opens): the hook opens no path that, as Windows opens it, reaches another computer
+ * or names a device (pathNotOpened: a UNC path in any spelling, this machine's own names and the
+ * WebDAV forms included, a path of the device namespace other than one on a drive or a volume, an NT
+ * object path, and a reserved device name in any folder), whether the path comes from the call, from
+ * a project file's text or from a link, and it looks at each part of a path from the root down and
+ * judges a link's target by its text before it follows it, at most MAX_LINK_HOPS links (gatedPath);
+ * off Windows the text it refuses is a path in the system's own trees of devices and kernel files
+ * and, on macOS, one in the automounter's folders of other computers, as written or where a link
+ * leads [test: a1222-hook-paths]. P7: it reads a file only when it is a regular file, which it checks before the
+ * open and again on what it opened, with an open that does not wait, and it reads the file's bytes up
+ * to the bound whatever size the file reports (readRegularFile), so no read waits on a device, a pipe
+ * or a socket; a file it does not open or read in these ways is not read, and an examined call that
+ * needs it is denied as not read, the denial naming the path and why (P2, P3, L3) [test:
+ * a1222-hook-paths]. P7: its process ends once its answer is written, on every path, a worker's
+ * included, and no read it makes can wait on another computer or on a device, so the hook does not
+ * outlive its answer [test: a1222-hook-paths].
  *
  * BEST EFFORT
  *
@@ -371,12 +402,45 @@
  * server version the hook knows to share its rules (P3), and a ledger line the hook cannot read, or
  * one that parses but is no verdict object, is no verdict and makes the verdicts it may stand
  * beside unknown (readLedger) [test: a1125-w2-hook-ledger-unknown, a1125-w2-hook-round20,
- * a1125-w2-hook-round23].
+ * a1125-w2-hook-round23]. L6 (paths): what a path's text does not show is not judged: a drive letter
+ * the user mapped to a network share, a folder the user's system mounts from another computer when it
+ * is opened (an automount folder other than macOS's own), a file a synchronisation client fetches
+ * when it is opened, and the user's own settings the hook reads without the P7 gate (its data folder,
+ * the plugin's own folder and the folders of the search path it looks a program up in) are read as
+ * local, and a read there may wait on that computer [test: a1222-hook-paths].
  *
  * NOTES ON HOW IT READS
  *
  * (Not part of the contract: behaviour that may change. Each note is pinned by the tests of the
  * round it names, and README "The guard hook" describes it for users.)
+ *
+ * WHAT IT OPENS, AND WHERE EACH PATH COMES FROM (round 43)
+ *
+ * (Round 43, S7 and S8 of the 2026-12-22 audit.) Every file-system call of the hook, by the function
+ * that makes it, where its path comes from, and what stands in front of it (P7):
+ * - gatedPath: lstatSync and readlinkSync on each part of the path it is given, from the root down,
+ *   and on each link's target once its text passed pathNotOpened (Windows) or posixNotOpened.
+ * - readRegularFile: statSync, openSync, fstatSync, readSync and closeSync on the path gatedPath gave
+ *   back (a path from a call, a project file or a link), or, with its gate off, on the user's own
+ *   settings: the ledger files of the data folder (ledgerSnapshot) and the plugin's launch.mjs.
+ * - Through readRegularFile, gated: editTarget (an edit's path, from the call), manifestRead and
+ *   readManifest (a requirements or constraints file a command names, the files its include and
+ *   constraint lines name, from a project file's text: requirementFileInstalls, requirementOptions,
+ *   includeRequirements; a configuration file a command names: npmConfigFileOption; an edited
+ *   manifest after the edit: postToolUse), and projectText (the project files at the call's folder,
+ *   or at the folder a directory change or option names, and above it).
+ * - Gated, no read: resolveFolder (statSync of a folder a command changes to or names), projectFolderOf
+ *   (existsSync of the manifest that marks a project, at the call's folder and above it), ledgerCall
+ *   (realpathSync.native of an edit's folder, for another spelling of the data folder; a path gatedPath
+ *   refuses keeps the text check, which reads a local share's spellings, LOCAL_SHARE).
+ * - Not gated, the user's own settings: cmdProgram (statSync of each folder of the search path, joined
+ *   with a program word from the command that holds no separator: the shell walks the same folders),
+ *   ledgerStarted, readLedger, readLedgerExists, fileIdentity and ledgerFolderMarks (existsSync,
+ *   readdirSync, statSync, realpathSync.native on the data folder, FOURDA_MCP_HOME or the default under
+ *   the user's home). None of these reads a file but through readRegularFile.
+ * A path the gate refuses is not read: a call that needs it is denied as not read with the path and
+ * why (P2 for an edit's file, P3 for a configuration file or a private record's folder, L3 for a
+ * command's files and folders), and one that does not need it goes ahead as before (P1).
  *
  * COMMANDS AND REQUIREMENTS FILES: WHAT THE HOOK DOES, BEST EFFORT (round 36)
  *
@@ -726,8 +790,9 @@
  * The 4DA guard: a Claude Code plugin hook (PreToolUse on Edit, MultiEdit, Write, NotebookEdit,
  * Bash and PowerShell; PostToolUse for advice) that stops a dependency version from being written
  * or installed before `dependency_check` has judged it, against the check ledger the server writes
- * in its data folder (src/check-ledger.ts), entries of the last 24 hours only (1 hour for a verdict
- * for `latest`, LATEST_WINDOW_MS). Each entry counts only for the reading the server judged: an exact
+ * in its data folder (src/check-ledger.ts), entries of the last 24 hours only (1 hour for a proceed or
+ * review for `latest`, for a range or for an exact PyPI release, LATEST_WINDOW_MS; an avoid or wait
+ * keeps the 24). Each entry counts only for the reading the server judged: an exact
  * version only by an answer for that one release (no `requested`, or `latest` for that release), a
  * range only by an answer whose `requested` is that range; a crates.io bare `1.2.3` is the caret
  * range ^1.2.3 (needs the answer for `1.2.3`, which the server records as the caret reading), only
@@ -739,6 +804,28 @@
  * always exits 0.
  *
  * WHAT GOES AHEAD
+ *
+ * (Round 44.) What the review of 2026-12-27 found. F1 (and F8): an edit's occurrences were counted with
+ * overlap, so an edit of `1.1` in `1.1.1` read as one the tool refuses, was judged by its own old and new
+ * text, which name no dependency, and went ahead (the real tool wrote 4.17.1); so did an edit of a UTF-16
+ * file. The edit is now applied as the tool applies it (editPlan: checked against Claude Code 2.1.358 on
+ * generated texts, which also showed that a `replace_all` meets both kinds of line end of a mixed file,
+ * and that a deletion takes the line end after it), and one that does not apply is held. The snippet
+ * reading (versionChanges on an edit's own text) is left only in the advice after an edit
+ * (postToolUse), which denies nothing. F2: a small Edit was judged inline, where nothing can stop one
+ * long conversion, and a Cargo.toml on disk with an integer of 7.9 MB held the hook past Claude Code's 10 s;
+ * a whole number past MAX_NUMBER_DIGITS and a package.json nested past MAX_JSON_NESTING are now refused before
+ * they are converted or parsed, and each edit of a manifest or a configuration file, and each command that
+ * may install, is judged in the worker, where the wall clock answers whatever a reader does
+ * (underWallClock). F4: `"overrides": {"b": "$a"}` was read as b's own declared version, judged where it is
+ * declared; npm and pnpm install b at a's version, which nothing had judged (overrideReference). F3: the hour for a range (H1) dropped the holds with
+ * the passes, and an older proceed for the ceiling's release, or a private record, then released a
+ * range that dependency_check had answered `avoid` or `wait` for; now only a pass expires early, and one
+ * past its hour is asked for again whatever older lines say (judge). F5: a pass for the release a range's
+ * inclusive ceiling names no longer clears the range: npm 10.9.2 and pnpm 10.34.6 took 1.9.9, the release
+ * the latest tag names, for `<=2.0.0`, and passed over a deprecated 2.0.0. F7: a pass for an exact PyPI
+ * release counts for an hour, since a publish token can add a file to a release that exists; the server
+ * keeps PyPI's release list for up to an hour, so about two hours remain in all.
  *
  * (Round 41.) What review-hook36 found. F1: pyproject.toml's [project] dynamic is read as a list of
  * field names (PY_DYNAMIC_FREE_FIELDS; `dynamic = ["version"]` goes ahead), and a build backend
@@ -915,7 +1002,7 @@
  * (namesDataSegment) is the ledger guard's. Cost: a data folder whose base name is an ordinary word
  * (for example "master") holds a command naming that word on its own (`git checkout master`); the
  * denial says that the data folder's name is what matched. A server version written as a
- * pre-release of MIN_VERDICT_SERVER (6.7.2-rc.1) meets it: release candidates carry the release's rules.
+ * pre-release of MIN_VERDICT_SERVER (6.7.3-rc.1) meets it: release candidates carry the release's rules.
  *
  * A command goes ahead when no line of it holds a package manager's word (npm, pnpm, Yarn, Bun,
  * pip or `python -m pip` with any module spelling after it, uv, Poetry, Cargo, Go) followed later on
@@ -1092,7 +1179,7 @@
  *   separator on every platform), or the install's one directory option.
  * - An edit it cannot read: a NotebookEdit whose path names a manifest ("change it with Edit or
  *   Write"), a pnpm-workspace.yaml line that is not plain ("rewrite as plain `name: version` lines"), a TOML text that tomllib's reading refuses or the hook's reader reads differently (round 38), anything past a bound.
- * - Past the time budget (2 s of reading; a payload over 8 KB also under a 5 s wall clock), or when
+ * - Past the time budget (2 s of reading; an edit of a manifest or a configuration file, a command that may install and a payload over 8 KB also under a 5 s wall clock), or when
  *   anything goes wrong (an error of its own, a worker that stops, a payload that does not parse, a
  *   payload over 8 MB that is not JSON, or one over 64 MB, neither of which is read whole),
  *   where a ledger exists and the guard blocks: every Bash and PowerShell call ("the hook could not
@@ -1128,9 +1215,9 @@
  * ^1"): a bare version given to cargo install is that release, which is why it is read as `=1.0.0`.
  */
 
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readlinkSync, readSync, realpathSync, statSync } from "node:fs";
 import { homedir, hostname } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, parse, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
 
@@ -1156,9 +1243,11 @@ const SELF_LIMIT_MS = 8000;
 /** How long a dependency_check verdict counts. */
 const LEDGER_WINDOW_MS = 24 * 60 * 60 * 1000;
 /**
- * Round 20 (Q2): a verdict for `latest` (what a name alone and every unbounded spec ask for) is
- * honoured for 1 hour, not 24: a release published after it was recorded is not what it judged.
- * Exact versions and bounded ranges keep the 24 hours.
+ * Round 20 (Q2): a verdict for `latest` (what a name alone asks for) is honoured for 1 hour, not 24:
+ * a release published after it was recorded is not what it judged. So is the verdict for any other
+ * constraint, bounded or not (cloud review 2026-12-22, H1): `^1.0.0` admits 1.0.3 the day it is
+ * published. Round 44: so is a pass for an exact PyPI release (a file can be added to it); any other
+ * exact version keeps the 24 hours, and so does every avoid and wait (F3, F7).
  */
 const LATEST_WINDOW_MS = 60 * 60 * 1000;
 /** The clock the ledger was read at (readLedger). */
@@ -1353,19 +1442,309 @@ let manifestFolder = null;
 /** S2: whether the command changes its folder (cd, pushd, Set-Location, a directory option), so a relative file it names is not where the hook looks. */
 let callChangesDir = false;
 
-function readManifest(path) {
-  try {
-    const full = windowsPath(path);
-    // Z3: a path the hook cannot place (another drive's current folder, another POSIX root) is not read.
-    if (full === null) return null;
-    path = full;
-    // One past the bound is not read, and an edit of it is held (refuse), never judged as if empty.
-    if (statSync(path).size > MAX_MANIFEST_BYTES) return refuse(`the manifest on disk is over ${MAX_MANIFEST_BYTES / 1024 / 1024} MB`);
-    return readFileSync(path, "utf8");
-  } catch {
-    return null;
+// =============================================================================
+// Opening a path (round 43: S7 and S8 of the 2026-12-22 audit)
+// =============================================================================
+//
+// Every path the hook opens that comes from the call (an edit's path, the call's folder, a file or
+// folder a command names), from a project file's text (an include, an option's value) or from a
+// link passes one gate before anything touches it: its text, as Windows would open it
+// (pathNotOpened), then on Windows each link on its way, judged by its target's text before it is
+// followed (gatedPath); and a file is read only when it is a regular file, by its bytes up to the
+// bound, whatever size it reports (readRegularFile). Before round 43, opening \\host\share\x made
+// Windows connect to that host and sign in with the user's credentials before the user approved
+// the call (a host that did not answer held the hook 24 s, past Claude Code's 10 s, which then runs
+// the call unguarded), and reading a device or a pipe (\\.\pipe\wkssvc, /dev/zero, a FIFO) blocked
+// for ever or ran out of memory. The paths the gate does not cover are the user's own settings: the
+// data folder (FOURDA_MCP_HOME, or the default under the user's home), the PATH folders cmdProgram
+// looks a program up in, and the plugin's own launch.mjs; they are read through readRegularFile
+// all the same, so no read of them blocks.
+
+/** Round 43 (G9): the device names Windows opens as a device in any folder, with or without an extension. */
+// COM and LPT from 1: Windows opens com0 and lpt0 as ordinary files and folders (review D, D5).
+const WINDOWS_DEVICE_NAMES = /^(?:con|prn|aux|nul|com[1-9\u00b9\u00b2\u00b3]|lpt[1-9\u00b9\u00b2\u00b3]|conin\$|conout\$)$/i;
+/** Round 43 (G6b): a volume's GUID name. */
+const VOLUME_GUID = /^volume\{[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}$/i;
+
+/**
+ * Round 43 (S7): what Windows would reach if it opened `path`, from the text alone, before anything
+ * touches it: "network" (another computer: Windows connects to it, over SMB or WebDAV, and signs in
+ * with the user's credentials before any answer), "device" (a device, a pipe or another object of
+ * the Windows device namespace, which also reaches the network redirector; a read of it may block
+ * for ever), or null (a path on a local drive, or one whose text does not say: a drive letter the
+ * user mapped to a share is the user's own choice of server, not a host a call or a repository
+ * names). Off Windows (`platform`) it is null for every text: two leading slashes name a local path
+ * there, and what a POSIX path names is gatedPath's and readRegularFile's to find.
+ *
+ * The grammar (Microsoft, "File path formats on Windows systems" and "Naming Files, Paths, and
+ * Namespaces"; ntdll's RtlDetermineDosPathNameType_U). S is "\" or "/", which Windows reads alike;
+ * two leading separators of any kind (`\\`, `//`, `\/`, `/\`) start a UNC or a device path. The
+ * productions G1 to G9 are the server's P1 to P9 (src/path-reach.ts, windowsPathReach), so one table
+ * of cases holds both copies (a1222-hook-paths.test.ts):
+ *   G1 drive absolute  X: S rest                     `C:\x`                    null
+ *   G2 drive relative  X: rest                       `C:x`                     null
+ *   G3 rooted          S rest (no second S)          `\x`                      null
+ *   G4 relative        rest                          `x\y`                     null
+ *   G5 UNC             S S host [S share [S rest]]   `\\h\s`, `//h/s`, `\/h`, `\\\h\s`, WebDAV's
+ *                      `\\h@SSL\x`, `\\h@8443\dav`, `\\h@SSL@443\DavWWWRoot`        network
+ *   G6 local device    S S (. or ?) S rest           `\\.\x`, `\\?\x`, `//?/x`; rest after any more
+ *                      separators (`\\?\\UNC\h` reaches `\??\\UNC\h`):
+ *                      G6a X: S rest                 `\\?\C:\x`, `\\.\C:\x`                     null
+ *                      G6b Volume{GUID} S rest       `\\?\Volume{...}\x`                         null
+ *                      G6c UNC S host ...            `\\?\UNC\h\s`, `\\.\UNC\h\s`              network
+ *                      G6d anything else             `\\.\pipe\x`, `\\?\GLOBALROOT\Device\Mup\h\s`,
+ *                          `\\.\C:` (the volume), `\\.\PhysicalDrive0`, `\\.\CONIN$`           device
+ *                      a part of only dots and blanks after the prefix: device (Windows normalises
+ *                      a `\\.\` path up to its prefix: `\\.\C:\..\UNC\h\s` is `\\.\UNC\h\s`)
+ *   G7 device root     S S (. or ?) and nothing after                                       device
+ *   G8 NT object path  S ?? S rest                   `\??\UNC\h\s`, `\??\pipe\x` (passed to the
+ *                      object manager as it is)                                           device
+ *   G9 DOS device name a part, in G1 to G4 and G6a/G6b, whose name before its first `.` or `:`,
+ *                      without trailing blanks, is CON PRN AUX NUL COM0-9 COM¹²³ LPT0-9 LPT¹²³ CONIN$
+ *                      CONOUT$ in any letter case: `C:\x\nul.txt`, `con`, `C:com1`       device
+ * The text is judged as given and with its leading and trailing blanks taken off; either form that
+ * leaves the machine or names a device decides.
+ * One difference from the server's copy, on purpose: every UNC host is a network path here, this
+ * machine's own names included (`localhost`, `127.0.0.1`, `::1`, `wsl$`, `wsl.localhost`, the
+ * computer's name), which the server reads as local for a project_path it has always accepted. The
+ * hook runs before every edit and command under a 10 s limit, a `\\wsl$\<name>` path starts that WSL
+ * distribution, and no call needs a share of this machine where its drive path serves.
+ */
+export function pathNotOpened(path, platform = process.platform) {
+  if (platform !== "win32" || typeof path !== "string") return null;
+  for (const form of new Set([path, path.trim()])) {
+    const kind = windowsReach(form);
+    if (kind) return kind;
+  }
+  return null;
+}
+/** Round 43: pathNotOpened's grammar for one form of the text. */
+function windowsReach(text) {
+  // G8: an NT object path.
+  if (/^[\\/]\?\?(?:[\\/]|$)/.test(text)) return "device";
+  if (/^[\\/]{2}/.test(text)) {
+    if (text[2] === "." || text[2] === "?") {
+      // G7, G6 (`\\.x` and `\\?x` are servers named `.x` and `?x`: G5).
+      if (text.length === 3) return "device";
+      if (text[3] === "\\" || text[3] === "/") return deviceNamespaceReach(text.slice(4));
+    }
+    return "network";
+  }
+  return dosDeviceName(text) ? "device" : null;
+}
+/** Round 43 (G6): what follows `\\.\` or `\\?\`. */
+function deviceNamespaceReach(rest) {
+  const text = rest.replace(/^[\\/]+/, "");
+  const parts = text.split(/[\\/]+/);
+  const first = parts[0];
+  const more = text.length > first.length;
+  if (parts.some((part) => /^[. ]*\.[. ]*$/.test(part))) return "device";
+  if (more && (/^[A-Za-z]:$/.test(first) || VOLUME_GUID.test(first))) return dosDeviceName(text.slice(first.length)) ? "device" : null;
+  if (more && first.toUpperCase() === "UNC") return "network";
+  return "device";
+}
+/** Round 43 (G9): whether a part of `text` (a drive letter at its start set aside) is a DOS device name. */
+function dosDeviceName(text) {
+  for (const part of text.replace(/^[A-Za-z]:/, "").split(/[\\/]+/)) {
+    if (WINDOWS_DEVICE_NAMES.test(part.split(/[.:]/)[0].replace(/ +$/, ""))) return true;
+  }
+  return false;
+}
+
+/** Round 43: the most links the hook follows in one path (Windows' own limit is 63). */
+const MAX_LINK_HOPS = 32;
+/** Round 43: per call, what lstat said of each path the link walk visited: a link's target text, "" for none, null when nothing is there. */
+const LINK_STATE = new Map();
+
+/**
+ * Round 43 (S7): the path a file-system call may be given for the absolute path `full`, as
+ * `{ path }`, or `{ notOpened, at, via }` when the hook does not open it: `full` itself refused by
+ * its text (`at` = full), or a link on its way whose target is (`via` = the link, `at` = its
+ * target), a link the hook cannot read or place, a part it cannot look at, or more than
+ * MAX_LINK_HOPS links. Each part of the path is looked at with lstat, which does not follow the part
+ * it is given, from the root down, and a link's target is read (readlink) and judged as text before
+ * the walk goes on from it, so no call reaches through a link what its text would refuse: Windows
+ * follows a link to \\host\share as it opens a UNC path, and realpath, which follows every link
+ * it meets, mounts what a link to an automount folder names. The path given back holds no link, so
+ * the calls made on it follow none. The text test is pathNotOpened on Windows and posixNotOpened
+ * elsewhere; what a link leads to that the text does not show (a device, a FIFO) is the
+ * regular-file check's (readRegularFile).
+ */
+function gatedPath(full) {
+  const judge = (p) => pathNotOpened(p) ?? posixNotOpened(p);
+  const kind = judge(full);
+  if (kind) return { notOpened: kind, at: full, via: null };
+  let path = full;
+  let hops = 0;
+  for (;;) {
+    const root = parse(path).root;
+    const parts = path.slice(root.length).split(/[\\/]+/).filter(Boolean);
+    let at = root;
+    let moved = false;
+    for (let i = 0; i < parts.length && !moved; i++) {
+      at = join(at, parts[i]);
+      let target = LINK_STATE.get(at);
+      if (target === undefined) {
+        try {
+          const st = lstatSync(at);
+          target = st.isSymbolicLink() ? readlinkSync(at) : "";
+        } catch (error) {
+          // Nothing there: no call on this path goes further (the caller's own stat says ENOENT).
+          if (error?.code === "ENOENT" || error?.code === "ENOTDIR") target = null;
+          // A part it cannot look at may be a link it cannot judge: not opened.
+          else return { notOpened: "unchecked", at, via: null };
+        }
+        LINK_STATE.set(at, target);
+      }
+      if (target === null) return { path };
+      if (target === "") continue;
+      if (++hops > MAX_LINK_HOPS) return { notOpened: "links", at: full, via: at };
+      const linked = judge(target) ?? (process.platform === "win32" && /^[A-Za-z]:(?![\\/])/.test(target) ? "place" : null);
+      if (linked) return { notOpened: linked, at: target, via: at };
+      path = resolve(dirname(at), target, ...parts.slice(i + 1));
+      const after = judge(path);
+      if (after) return { notOpened: after, at: path, via: at };
+      moved = true;
+    }
+    if (!moved) return { path };
   }
 }
+
+/**
+ * Round 43: the POSIX trees of the system's own files (the server's POSIX_SYSTEM_FILE_TREES,
+ * src/path-links.ts). Their files are no project's: /proc/self/environ is a regular file that
+ * reports size 0, and a requirements include of it put the start of the hook's environment (Claude
+ * Code's, with whatever keys it holds) in a denial, read by the model before the user approved
+ * anything (the hook quotes the first line it does not read); /dev's devices block or never end.
+ */
+const POSIX_SYSTEM_TREES = ["/proc", "/sys", "/dev"];
+/**
+ * Round 43: off Windows, what an absolute path's text names that the hook does not open: "system"
+ * for a path in POSIX_SYSTEM_TREES, and on macOS "automount" for a path under /net or /Network,
+ * which macOS's automounter (on by default there) mounts from the computer the next part names as
+ * soon as it is looked at, a stat included; null otherwise, and on Windows (pathNotOpened's). On macOS in any
+ * letter case: its file system ignores case by default, so /NET/<host> is the same folder (a device under /DEV is
+ * held by the regular-file check).
+ */
+export function posixNotOpened(p, platform = process.platform) {
+  if (platform === "win32" || typeof p !== "string") return null;
+  if (POSIX_SYSTEM_TREES.some((t) => p === t || p.startsWith(`${t}/`))) return "system";
+  if (platform === "darwin" && /^\/(?:net|network)(?:\/|$)/i.test(p)) return "automount";
+  return null;
+}
+
+/** Round 43: the words after a file's name for a path gatedPath did not open ("... that <these words>"). */
+function notOpenedWords(gated) {
+  const what = {
+    network: "a network path, which the hook does not open: Windows would sign in to the computer it names",
+    device: "a device path, not a file on a local drive, which the hook does not open",
+    system: "a file of the system's own (/proc, /sys or /dev), not a project's, which the hook does not open",
+    automount: "a folder the automounter mounts from another computer, which the hook does not open: looking at it mounts a share of the computer it names",
+  };
+  // A link is named by its own name (the part of the path that is the link), its target in full.
+  const link = gated.via === null ? "" : callData(basename(gated.via));
+  if (gated.notOpened === "links") return `leads through more than ${MAX_LINK_HOPS} links, which the hook does not follow (the last is ${link})`;
+  if (gated.notOpened === "unchecked") return `lies under ${callData(gated.at)}, which the hook could not check for a link, so it does not open it`;
+  if (gated.via === null) return `is ${callData(gated.at)}, ${what[gated.notOpened]}`;
+  if (gated.notOpened === "place") return `leads through the link ${link} to ${callData(gated.at)}, a drive-relative path the hook cannot place, which it does not open`;
+  return `leads through the link ${link} to ${callData(gated.at)}, ${what[gated.notOpened]}`;
+}
+
+/** Round 43 (S8): how a file is opened for reading: read only, and where the platform has them, without blocking and without taking a terminal. */
+const OPEN_READ = fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0) | (fsConstants.O_NOCTTY ?? 0);
+/** Round 43: the words for a file that is there and is not a regular file. */
+const NOT_REGULAR = "is not a regular file (a folder, a device, a pipe or a socket), which the hook does not read";
+
+/**
+ * Round 43 (S8): a regular file's text, read by its bytes up to `max` bytes, whatever size the file
+ * reports (a device and /proc's files report 0): `{ text }`; `{ absent: true }` when nothing is
+ * there (ENOENT, ENOTDIR: `code` says which); `{ over: true }` past `max`; or `{ notRead }`, the words after the file's
+ * name that say why it was not read: a path the gate does not open (gatedPath, unless `gate` is
+ * false: the user's own data folder and the plugin's file), a folder, a device, a FIFO, a socket, or
+ * an error. The type is checked before the file is opened (stat) and again on what was opened
+ * (fstat), and the open itself does not block (O_NONBLOCK where the platform has it; a regular file
+ * that would block a read, such as /proc/kmsg, answers EAGAIN, not read): a pipe or a device is
+ * never read, so no read can hold the hook past its answer.
+ */
+function readRegularFile(full, max, gate = true) {
+  let path = full;
+  if (gate) {
+    const gated = gatedPath(full);
+    if (gated.notOpened) return { notRead: notOpenedWords(gated) };
+    path = gated.path;
+  }
+  const absent = (error) => error?.code === "ENOENT" || error?.code === "ENOTDIR";
+  let st;
+  try {
+    st = statSync(path);
+  } catch (error) {
+    return absent(error) ? { absent: true, code: error.code } : { notRead: "could not be read" };
+  }
+  if (!st.isFile()) return { notRead: NOT_REGULAR };
+  if (st.size > max) return { over: true };
+  let fd;
+  try {
+    fd = openSync(path, OPEN_READ);
+  } catch (error) {
+    return absent(error) ? { absent: true, code: error.code } : { notRead: "could not be read" };
+  }
+  try {
+    if (!fstatSync(fd).isFile()) return { notRead: NOT_REGULAR };
+    const parts = [];
+    let total = 0;
+    let chunk = Math.min(max + 1, Math.max(st.size + 1, 4096));
+    for (;;) {
+      const want = Math.min(chunk, max + 1 - total);
+      if (want <= 0) break;
+      const buffer = Buffer.allocUnsafe(want);
+      const n = readSync(fd, buffer, 0, want, null);
+      if (n === 0) break;
+      parts.push(n === want ? buffer : buffer.subarray(0, n));
+      total += n;
+      chunk = 64 * 1024;
+    }
+    if (total > max) return { over: true };
+    return { text: Buffer.concat(parts, total).toString("utf8") };
+  } catch {
+    return { notRead: "could not be read" };
+  } finally {
+    try {
+      closeSync(fd);
+    } catch {
+      // closed already
+    }
+  }
+}
+
+/**
+ * A manifest's text from disk as `{ text }`, `{ absent }` or `{ notRead }` (readRegularFile); a path
+ * windowsPath cannot place (another drive's current folder, another POSIX root, Z3) is `{ notRead:
+ * null }`, and one past MAX_MANIFEST_BYTES is refused (held, never judged as if empty).
+ */
+function manifestRead(path) {
+  let full;
+  try {
+    full = windowsPath(path);
+  } catch {
+    return { notRead: null };
+  }
+  if (full === null) return { notRead: null };
+  const got = readRegularFile(full, MAX_MANIFEST_BYTES);
+  if (got.over) {
+    refuse(`the manifest on disk is over ${MAX_MANIFEST_BYTES / 1024 / 1024} MB`);
+    return { notRead: `is over ${MAX_MANIFEST_BYTES / 1024 / 1024} MB` };
+  }
+  return got;
+}
+/** A manifest's text from disk, or null when it is missing, not opened, unreadable or far larger than a manifest (manifestRead). */
+function readManifest(path) {
+  const got = manifestRead(path);
+  return typeof got.text === "string" ? got.text : null;
+}
+/** Round 43: whether a manifestRead without text says why (a path not opened, not a regular file, over the bound), not only that it failed. */
+const readWhy = (got) => typeof got?.notRead === "string" && got.notRead !== "could not be read";
+/** Round 43: the words after "a file ... that" for a manifestRead that gave no text: why, or "the hook could not read" as before. */
+const readWords = (got) => (readWhy(got) ? got.notRead : "the hook could not read");
 
 /**
  * Round 39 (A2): the file an examined edit opens (a manifest or a configuration file), as
@@ -1378,6 +1757,7 @@ function readManifest(path) {
  * against an empty file before (review-hook34 F5: `Q:.npmrc` dropped a registry key unjudged).
  */
 function editTarget(path) {
+  targetNotOpened = null;
   const p = String(path);
   if (/^[A-Za-z]:(?![\\/])/.test(p)) return null;
   let full;
@@ -1387,23 +1767,28 @@ function editTarget(path) {
     return null;
   }
   if (full === null) return null;
-  let stat;
-  try {
-    stat = statSync(full);
-  } catch (error) {
-    return error && typeof error === "object" && error.code === "ENOENT" ? { text: "", absent: true } : null;
-  }
-  if (!stat.isFile()) return null;
-  if (stat.size > MAX_MANIFEST_BYTES) return refuse(`the manifest on disk is over ${MAX_MANIFEST_BYTES / 1024 / 1024} MB`);
-  try {
-    return { text: readFileSync(full, "utf8") };
-  } catch {
-    return null;
-  }
+  // Round 43: read as every file is (readRegularFile): a path that is not opened (a network path, a
+  // device, a link to one) or not a regular file is not read; nothing there is the empty file.
+  const got = readRegularFile(full, MAX_MANIFEST_BYTES);
+  // Only ENOENT is nothing there: ENOTDIR (a part of the path is a file) is a path it cannot place.
+  if (got.absent) return got.code === "ENOENT" ? { text: "", absent: true } : null;
+  if (got.over) return refuse(`the manifest on disk is over ${MAX_MANIFEST_BYTES / 1024 / 1024} MB`);
+  if (typeof got.text === "string") return { text: got.text };
+  if (readWhy(got) && got.notRead !== NOT_REGULAR) targetNotOpened = got.notRead;
+  return null;
 }
+/** Round 43: why the last editTarget that gave null did not open the file (notOpenedWords), or null when it was not a path the gate refused. */
+let targetNotOpened = null;
 /** Round 39 (A2): the part and the remedy of a denial for an edit whose file editTarget could not read. */
 function targetNotRead(path) {
   const name = String(path).split(/[\\/]/).pop();
+  // Round 43: a path the hook does not open (a network path, a device, a link to one) is named with why.
+  if (targetNotOpened !== null) {
+    return [
+      `${callData(name)}, at a path that ${targetNotOpened}, so the versions this edit writes were not judged`,
+      `No dependency_check verdict releases this edit. Make it to the file at its path on a local drive (not through a network path, a device or a link to one), which the hook reads; the versions the edit sets are then judged as in any other edit. ${CALL_DATA_LINE}`,
+    ];
+  }
   return [
     `${callData(name)}, which the hook could not read at that path to judge the versions this edit writes`,
     `No dependency_check verdict releases this edit. Use the file's full path (on Windows its Windows path, C:\\...\\ and the file name ${callData(name)}; a drive-relative path such as C:name is not read), which the hook reads; the versions the edit sets are then judged as in any other edit. ${CALL_DATA_LINE}`,
@@ -1784,6 +2169,17 @@ class TomlLeaf {
   }
 }
 const TOML_BAD = new Error("not TOML");
+/** Round 44 (F2): thrown for a whole number of more than MAX_NUMBER_DIGITS digits, before it is converted. */
+const TOML_LONG_NUMBER = new Error("a number too long to convert");
+/**
+ * Round 44 (F2): the most digits of a whole number the hook converts: Python's own default limit
+ * (int() refuses more, so tomllib does). BigInt and the text of a BigInt cost more than linearly in the
+ * digits: one integer of 7.9 MB in a Cargo.toml held the hook 20 to 60 s, inside a single call that no
+ * tick could stop, and Claude Code ran the edit unguarded at its 10 s.
+ */
+const MAX_NUMBER_DIGITS = 4300;
+/** `4300` as `4,300` (toLocaleString loads the locale data: 15 ms at the start of every call). */
+const thousands = (n) => String(n).replace(/(?<=\d)(?=(?:\d{3})+$)/g, ",");
 const TOML_NUMBER = /0(?:x[0-9A-Fa-f](?:_?[0-9A-Fa-f])*|b[01](?:_?[01])*|o[0-7](?:_?[0-7])*)|[+-]?(?:0|[1-9](?:_?[0-9])*)((?:\.[0-9](?:_?[0-9])*)?(?:[eE][+-]?[0-9](?:_?[0-9])*)?)/y;
 const TOML_TIME = "([01][0-9]|2[0-3]):([0-5][0-9]):([0-5][0-9])(?:\\.([0-9]{1,6})[0-9]*)?";
 const TOML_LOCALTIME = new RegExp(TOML_TIME, "y");
@@ -1792,7 +2188,7 @@ function tomlDocument(text, bom = false) {
   try {
     return tomlDocumentOf(String(text), bom);
   } catch (error) {
-    if (error === TOML_BAD) return null;
+    if (error === TOML_BAD || error === TOML_LONG_NUMBER) return null;
     throw error;
   }
 }
@@ -2060,6 +2456,7 @@ function tomlDocumentOf(text, bom) {
       }
       const neg = t.startsWith("-");
       const body = t.replace(/^[+-]/, "");
+      if (body.length > MAX_NUMBER_DIGITS) throw TOML_LONG_NUMBER;
       const n = BigInt(body);
       return [end, new TomlLeaf("int", String(neg ? -n : n))];
     }
@@ -2275,15 +2672,23 @@ function tomlTreesEqual(x, y) {
 }
 /**
  * Round 38 (B1): how the hook reads a whole TOML text: "invalid" when tomllib's reading refuses it,
- * "differs" when the hook's own assignment reader gives another tree than that reading (the text
- * is then held as one the hook reads differently from a TOML parser), else null.
+ * "long" when it holds a whole number the hook does not convert (MAX_NUMBER_DIGITS), "differs" when
+ * the hook's own assignment reader gives another tree than that reading (the text is then held as one
+ * the hook reads differently from a TOML parser), else null.
  */
 function tomlCheck(text, bom = false) {
   // Round 39: the last few answers kept (wholeFileChanges asks for the file an edit makes twice).
   const hit = TOML_CHECKED.find((c) => c.bom === bom && c.text === text);
   if (hit) return hit.why;
-  const doc = tomlDocument(text, bom);
-  const why = !doc ? "invalid" : quietly(() => (tomlTreesEqual(tomlAssignmentTree(tomlAssignments(String(text), [])), doc) ? null : "differs"));
+  let doc = null;
+  let refused = "invalid";
+  try {
+    doc = tomlDocumentOf(String(text), bom);
+  } catch (error) {
+    if (error === TOML_LONG_NUMBER) refused = "long";
+    else if (error !== TOML_BAD) throw error;
+  }
+  const why = !doc ? refused : quietly(() => (tomlTreesEqual(tomlAssignmentTree(tomlAssignments(String(text), [])), doc) ? null : "differs"));
   TOML_CHECKED.unshift({ text, bom, why });
   TOML_CHECKED.length = Math.min(TOML_CHECKED.length, 4);
   return why;
@@ -3038,20 +3443,29 @@ function includeRequirements(out, inc, base, depth, seen) {
   const path = resolve(base, inc.file);
   if (seen.has(path.toLowerCase())) return null;
   seen.add(path.toLowerCase());
-  const text = readManifest(path);
-  if (text === null) return refuse(`${callData(inc.file)}, a requirements file named by ${inc.kind} that the hook could not read`, "No dependency_check verdict releases this: the file it names must be readable (a path relative to the file that names it), so that the versions in it are judged.");
+  // Round 43: one the hook does not open (a network path, a device, a link to one) or that is no regular file says so.
+  const got = manifestRead(path);
+  const text = typeof got.text === "string" ? got.text : null;
+  if (text === null) return refuse(`${callData(inc.file)}, a requirements file named by ${inc.kind} that ${readWords(got)}`, "No dependency_check verdict releases this: the file it names must be readable (a path relative to the file that names it), so that the versions in it are judged.");
   // Round 34 (B2): an included file is read as strictly as the file that names it.
   const badText = requirementsTextBad(text);
   if (badText) return refuse(`${callData(inc.file)}: ${badText}`);
-  for (const line of requirementsLogicalLines(text)) {
-    tick();
-    const nested = requirementsInclude(line);
-    if (nested) {
-      includeRequirements(out, nested, dirname(path), depth + 1, seen);
-      continue;
+  const outerDisk = diskFile;
+  diskFile = inc.file;
+  try {
+    for (const line of requirementsLogicalLines(text)) {
+      tick();
+      const nested = requirementsInclude(line);
+      if (nested) {
+        includeRequirements(out, nested, dirname(path), depth + 1, seen);
+        diskFile = inc.file;
+        continue;
+      }
+      const r = requirementLine(line);
+      if (r) put(out, r.name, `${inc.kind}:${inc.file}`, r.spec);
     }
-    const r = requirementLine(line);
-    if (r) put(out, r.name, `${inc.kind}:${inc.file}`, r.spec);
+  } finally {
+    diskFile = outerDisk;
   }
   return null;
 }
@@ -3064,6 +3478,10 @@ const REQUIREMENTS_INERT_OPTIONS = Object.freeze(["--hash", "-e", "--editable", 
 function requirementOptions(text, base, depth = 1, seen = new Set()) {
   const out = new Set();
   for (const raw of requirementsLogicalLines(String(text))) {
+    // Round 43 (rule 4 of the S8 fix): this scan reads every include first, to its depth and file
+    // bounds, and did not tick: 31 includes of 8 MB of requirement lines held the hook 5.2 s on a 2 s
+    // read budget (measured), half of Claude Code's 10 s on a machine twice as slow.
+    tick();
     const line = raw.replace(/(^|\s)#.*$/, "").trim();
     if (!line.startsWith("-")) continue;
     const name = /^(-{1,2}[A-Za-z][\w-]*)/.exec(line)?.[1] ?? line;
@@ -3095,20 +3513,25 @@ function requirementFileInstalls(file, base) {
 function requirementFileInstallsOf(file, base) {
   if (base === null || callChangesDir) return { installs: [], bad: `${callData(file)}, a requirements file the command names in a folder the hook cannot follow` };
   const path = resolve(base, windowsPath(file, base) ?? file);
-  const text = readManifest(path);
-  if (text === null) return { installs: [], bad: `${callData(file)}, a requirements file the command names that the hook could not read` };
+  const got = manifestRead(path);
+  const text = typeof got.text === "string" ? got.text : null;
+  if (text === null) return { installs: [], bad: `${callData(file)}, a requirements file the command names that ${readWords(got)}` };
   // Round 34 (B2): read strictly (coding, line ends).
   const badText = requirementsTextBad(text);
   if (badText) return { installs: [], bad: `${callData(file)}: ${badText}` };
   const options = [...requirementOptions(text, dirname(path))];
-  if (options.length > 0) return { installs: [], bad: `${callData(options[0])} in ${callData(file)}, an option line that changes where or which releases pip resolves` };
+  // Round 44 (S10): the option's name only: its value is the file's text (an index URL can carry a token).
+  if (options.length > 0) return { installs: [], bad: `${callData(options[0].split(/[\s=]/)[0])} (its value not repeated) in ${callData(file)}, an option line that changes where or which releases pip resolves` };
   const saved = manifestFolder;
   manifestFolder = dirname(path);
+  const outerDisk = diskFile;
+  diskFile = file;
   try {
     const map = declaredVersions("requirements.txt", text, () => null, -1, true);
     return { installs: [...map].flatMap(([key, specs]) => specs.map((spec) => ({ ecosystem: "PyPI", name: keyName(key), spec }))), bad: null };
   } finally {
     manifestFolder = saved;
+    diskFile = outerDisk;
   }
 }
 /** S2: the files a pip or uv pip command names with -r / -c / --overrides (and `uv pip sync`'s operands). */
@@ -3170,6 +3593,11 @@ function requirementsTextBad(text) {
   if (/\r(?!\n)|[\v\f\x1c\x1d\x1e\x85\u2028\u2029]/.test(t)) return "a requirements file with a line end other than LF or CRLF (pip and uv end a line there, this hook does not)";
   return null;
 }
+/**
+ * Round 44 (S10): the requirements file whose lines are being judged when they are read from disk (an included file, a
+ * file a command names), or null for the call's own text. A denial never repeats a line read from disk.
+ */
+let diskFile = null;
 function requirementLine(line) {
   const text = line.replace(/(^|\s)#.*$/, "").trim();
   if (text.length > MAX_LINE_CHARS) return refuse(`a requirements line over ${MAX_LINE_CHARS} characters`);
@@ -3184,7 +3612,14 @@ function requirementLine(line) {
   }
   // Round 24 (Y1 b): a line that is no requirement and none of the project's own source forms
   // (OWN_REQUIREMENT_FORM: a path, a local archive, git or file:) is held as not read.
-  const notRead = () => refuse(`${callData(text)}, a requirements line this hook does not read: write the registry version (name==1.2.3)`);
+  // Round 44 (S10): a line read from disk (an included file, a file a command names) is never repeated: its text is
+  // the file's, not the call's, and an include can name any file this account reads (`-r ../../.env`).
+  const notRead = () =>
+    refuse(
+      diskFile === null
+        ? `${callData(text)}, a requirements line this hook does not read: write the registry version (name==1.2.3)`
+        : `a line of ${callData(diskFile)} that this hook does not read (its text is not repeated: the line is read from disk, not written by this call): write the registry version (name==1.2.3)`,
+    );
   const m = /^([A-Za-z0-9][A-Za-z0-9._-]{0,99})(?![A-Za-z0-9._-])\s*(?:\[[^\]\n]{0,200}\])?\s*\(?\s*/.exec(text);
   if (!m || OWN_REQUIREMENT_FORM.test(text)) return OWN_REQUIREMENT_FORM.test(text) ? null : notRead();
   const rest = text.slice(m[0].length);
@@ -3402,7 +3837,10 @@ function pnpmWorkspaceVersions(text, out) {
     } else {
       // Round 15 (H2): the positive form (a version or range, latest or what bounds nothing, a tag).
       // J4: a config dependency is `version+integrity`: the version is what pnpm installs.
-      const d = npmDeclared(name ?? key, top === "configDependencies" ? value.replace(/\+.*$/, "") : value);
+      // Round 44 (F4): an override `b: $a` takes the version package.json declares for a, another file: the
+      // reference stays its spec, which holds an edit that brings it (unresolvedReference).
+      const ref = top === "overrides" && name !== null ? overrideReference(name, value) : null;
+      const d = ref !== null ? { name, spec: value.trim() } : npmDeclared(name ?? key, top === "configDependencies" ? value.replace(/\+.*$/, "") : value);
       // Round 40 (F3 a): an override that maps the name to the project's own source (SAME_FILE_MAPPINGS).
       if (!d && top === "overrides" && name !== null && !value.trim().startsWith("$")) ownMaps.set(name, `${ownMaps.get(name) ?? ""}|overrides/${key}=${value.trim()}`);
       if (!d) continue;
@@ -3612,6 +4050,8 @@ function npmWholeDependencies(text) {
     }
   }
   const ownMaps = new Map();
+  /** Round 44 (F4): the specs this file declares for a package, in each dependency section that does. */
+  const declaredFor = (name) => new Set(NPM_PLAIN_SECTIONS.filter((s) => isObject(doc[s]) && Object.hasOwn(doc[s], name) && typeof doc[s][name] === "string").map((s) => doc[s][name]));
   const overrides = (obj, section, parent, depth) => {
     for (const [key, value] of Object.entries(obj)) {
       const name = key === "." ? parent : overrideTarget(key);
@@ -3622,13 +4062,21 @@ function npmWholeDependencies(text) {
         continue;
       }
       if (typeof value === "string") {
-        const d = npmDeclared(name, value);
         // Under a parent, behind a selector or parent path, or an alias: judged, but no declaration of the name (NARROW).
-        if (d) out.push({ name: d.name, section: depth > 0 || name !== key || d.name !== name ? `${section}${NARROW}${key}` : section, spec: d.spec, decl: declOf(value, d) });
-        // Round 40 (F3 a): a mapping of the name to the project's own source (no registry release):
-        // part of the declaration of every entry of that name in this file (SAME_FILE_MAPPINGS).
-        // (`$name` refers to the version the project declares for the name: no source of its own.)
-        else if (!value.trim().startsWith("$")) ownMaps.set(name, `${ownMaps.get(name) ?? ""}|${section}/${key}=${value.trim()}`);
+        const place = (installed) => (depth > 0 || name !== key || installed !== name ? `${section}${NARROW}${key}` : section);
+        // Round 44 (F4): `"b": "$a"` installs b at each version this file declares for a. One it declares none
+        // for keeps the reference as its spec, which holds an edit that brings it (unresolvedReference).
+        const ref = overrideReference(name, value);
+        const specs = ref === null ? new Set([value]) : declaredFor(ref);
+        if (specs.size === 0) out.push({ name, section: place(name), spec: value.trim(), decl: "" });
+        for (const spec of specs) {
+          const d = npmDeclared(name, spec);
+          if (d) out.push({ name: d.name, section: place(d.name), spec: d.spec, decl: declOf(value, d) });
+          // Round 40 (F3 a): a mapping of the name to the project's own source (no registry release):
+          // part of the declaration of every entry of that name in this file (SAME_FILE_MAPPINGS).
+          // (`"a": "$a"` refers to the version the project declares for a: no source of its own.)
+          else if (!spec.trim().startsWith("$")) ownMaps.set(name, `${ownMaps.get(name) ?? ""}|${section}/${key}=${ref === null ? "" : `${value.trim()}=`}${spec.trim()}`);
+        }
       } else if (isObject(value) && depth < 32) overrides(value, `${section}/${key}`, name, depth + 1);
       // F10: an override value that is neither a string nor an object is not read.
       else if (!isObject(value)) refuse(`${callData(key)}: an override value of a type the managers do not take, which this hook does not read`);
@@ -3698,6 +4146,24 @@ function npmWholeDependencies(text) {
 }
 
 /**
+ * Round 44 (F4): the package whose declared version an override of `name` takes, for a value `$a` that
+ * names another package than `name`, or null. npm 10.9.2 and pnpm 10.34.6 install b at the version
+ * the root package.json declares for a (measured on a local registry: npm looks in devDependencies,
+ * optionalDependencies, dependencies and peerDependencies, pnpm in optionalDependencies, dependencies and
+ * devDependencies, so a name in two of them is judged at both). `"a": "$a"` is a's own version, judged
+ * where it is declared.
+ */
+function overrideReference(name, value) {
+  const m = /^\$([@\w./-]+)$/.exec(value.trim());
+  return m && m[1] !== name ? m[1] : null;
+}
+/** Round 44 (F4): the first change an edit makes to an override that names a package whose version the hook could not read (its spec is still `$a`), refused; else nothing. */
+function unresolvedReference(file, changes) {
+  const c = changes.find((x) => typeof x.to === "string" && x.to.startsWith("$"));
+  if (c) refuse(`${callData(c.name)}: ${callData(c.to)}, an override that takes the version declared for another package, and ${file} declares none for it that this hook reads`, "No dependency_check verdict releases this edit: write the version itself in the override, which is then judged as any other.");
+}
+
+/**
  * What a package.json dependency value installs, as { name, spec }, or null: a registry version or
  * range as it is, the `latest` tag (dependency_check reads it), and an npm alias
  * (`"npm:minimist@1.2.6"`) as the package and version it names. Other tags, git, file and URL
@@ -3747,7 +4213,7 @@ const OWN_SOURCE_FORMS = Object.freeze([
   ["./, ../, /, ~/, C:\\", "npm, pnpm, Yarn, Bun: a path"],
   ["*.tgz, *.tar.gz, *.tar", "npm, pnpm, Yarn, Bun: a local tarball"],
   ["http(s)://", "every manager: a URL, under the one URL rule (urlDependency)"],
-  ["$<name>", "npm overrides: the version the project declares for that name"],
+  ["$<name>", "npm and pnpm overrides, of <name> itself: the version the project declares for it (for another name: that version, judged, overrideReference)"],
   ["-", "pnpm overrides: removes the package"],
 ]);
 const NPM_OTHER_FORM = /^(?:file:|link:|workspace:|portal:|catalog:|git[+:]|github:|gitlab:|bitbucket:|gist:|\.{0,2}[\\/]|~[\\/]|[A-Za-z]:[\\/])|\.(?:tgz|tar\.gz|tar)$|^[\w.-]+\/[\w.-]+(?:#.*)?$/i;
@@ -3763,7 +4229,6 @@ function npmDeclared(name, value) {
   // A dist-tag other than latest: held, "name the version" (the edit path marks it a tag).
   if (isDistTag(v)) return { name, spec: v };
   // Anything else that is no other form (`<*`, `>*`: they match nothing) is held as not read.
-  // (`$name` in an override is the version the project declares for that name, judged where it is declared)
   // J3: a tarball URL in a manifest is the project's own only on a host private by shape.
   // M2: the one URL rule (urlDependency).
   if (/^https?:\/\//i.test(v)) return urlDependency(name, v, "npm");
@@ -3790,8 +4255,9 @@ function npmDeclared(name, value) {
     }
     return notRead();
   }
-  // `$name` in an override is the version the project declares for that name, judged where it is declared.
-  if (/^\$[@\w./-]+$/.test(v)) return null;
+  // `"a": "$a"` in an override is the version the project declares for a, judged where it is declared.
+  // Round 44 (F4): `$a` for another name is read by its callers (overrideReference); here it is not read.
+  if (/^\$[@\w./-]+$/.test(v) && overrideReference(name, v) === null) return null;
   // Y1 b: the forms that name no registry release (OWN_SOURCE_FORMS) are the project's own; anything else is held.
   // `-` in a pnpm override removes the package: no release.
   if (v === "-" || NPM_OTHER_FORM.test(v)) return null;
@@ -5029,7 +5495,7 @@ function manifestSyntaxError(file, text) {
     // Round 38 (B1): tomllib's reading, and the hook's own reader agreeing with it leaf by leaf; a byte
     // order mark only in a Cargo.toml (cargo reads one, tomllib does not).
     const why = tomlCheck(text, file === "Cargo.toml");
-    return why === null ? null : why === "differs" ? TOML_DIFFERS : "TOML";
+    return why === null ? null : why === "differs" ? TOML_DIFFERS : why === "long" ? TOML_NUMBER_TOO_LONG : "TOML";
   }
   if (file === "go.mod") {
     let block = false;
@@ -5059,6 +5525,8 @@ function manifestSyntaxError(file, text) {
  * byte order mark first is read away (Cargo, and the configuration files' reader, which drops it).
  */
 const TOML_DIFFERS = "TOML in a form this hook's reader reads differently from a TOML parser";
+/** Round 44 (F2): what manifestSyntaxError gives for a TOML text with a whole number past MAX_NUMBER_DIGITS. */
+const TOML_NUMBER_TOO_LONG = `TOML with a whole number of more than ${thousands(MAX_NUMBER_DIGITS)} digits, which this hook does not convert`;
 function tomlValid(text, bom = true) {
   return tomlCheck(text, bom) === null;
 }
@@ -5129,11 +5597,37 @@ function wholeFileChanges(file, before, after) {
   if (after !== before && unreadPart === null) {
     const invalid = manifestSyntaxError(file, after);
     if (invalid === TOML_DIFFERS) refuse(`the file this edit makes is ${TOML_DIFFERS}`, `No dependency_check verdict releases this edit. Write ${file} in plain TOML (one key = value per line, tables as [headers], no dotted key that a quoted part with a dot in it could split): the versions it sets are then judged as in any other edit.`);
+    else if (invalid === TOML_NUMBER_TOO_LONG) refuse(`the file this edit makes is ${TOML_NUMBER_TOO_LONG}`, `No dependency_check verdict releases this edit. No reader of ${file} takes a number that long: shorten it or take it out (the user can make that edit), and the versions an edit sets are then judged as in any other edit.`);
     else if (invalid) refuse(`the file this edit makes is not valid ${invalid}: fix the syntax`, `No dependency_check verdict releases this edit. Write ${file} as valid ${invalid} (for package.json: double quotes, no comments or trailing commas): the versions it sets are then judged as in any other edit.`);
   }
   return out;
 }
+/** Round 44 (F2): the deepest package.json read (JSON.parse of 3.9 million nested arrays, and the hook's own scans of them, took 10 to 16 s). */
+const MAX_JSON_NESTING = 1000;
+/** Whether a JSON text nests deeper than MAX_JSON_NESTING, in one linear pass that skips strings and stops at the bound. */
+function jsonTooDeep(text) {
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    if ((i & 1023) === 0) tick();
+    const ch = text[i];
+    if (ch === '"') {
+      i++;
+      while (i < text.length && text[i] !== '"') i += text[i] === "\\" ? 2 : 1;
+    } else if (ch === "[" || ch === "{") {
+      if (++depth > MAX_JSON_NESTING) return true;
+    } else if (ch === "]" || ch === "}") depth--;
+  }
+  return false;
+}
 function wholeFileChangesOf(file, before, after) {
+  if (file === "package.json") {
+    // Round 44 (F2): before any reader of the two texts. A file before the edit nested that deep declared nothing.
+    if (jsonTooDeep(after)) {
+      refuse(`a package.json nested more than ${thousands(MAX_JSON_NESTING)} levels deep`, "No dependency_check verdict releases this edit. No package manager needs a package.json nested that deep: take the nested value out (the user can make that edit), and the versions an edit sets are then judged as in any other edit.");
+      return [];
+    }
+    if (typeof before === "string" && jsonTooDeep(before)) before = "";
+  }
   // Round 25b: a TOML file with a carriage return alone as a line end: the hook's line reading and the manager's may differ.
   if ((file === "Cargo.toml" || file === "pyproject.toml") && /\r(?!\n)/.test(after) && after !== before) refuse(`a ${file} with a carriage return alone as a line end, which this hook does not read`);
   if (file === "go.mod") {
@@ -5265,6 +5759,7 @@ function wholeFileChangesOf(file, before, after) {
   const old = versionsOf(tomlBefore(file, before, after));
   const now = versionsOf(after);
   const changes = diffVersions(old, now, specKey(file));
+  if (file === "package.json" || file === "pnpm-workspace.yaml") unresolvedReference(file, changes);
   return [...changes, ...shadowedDeclarations(file, old, now, changes, file === "package.json" ? peersMadeRequired(before, after) : new Set())];
 }
 /**
@@ -5979,45 +6474,113 @@ function manifestKind(filePath) {
 // Before the edit: the file as it will be
 // =============================================================================
 
+/** Round 44 (F1): curly single and double quotes read as straight ones, the four characters Claude Code's edit tool folds (one character each, so places keep). */
+const foldQuotes = (text) => text.replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"');
+/** `text` with each straight `quote` made curly as that tool writes it: opening at the start and after a blank, a bracket or a dash, an apostrophe between letters closing. */
+function curlQuotes(text, quote, open, close) {
+  const chars = [...text];
+  const letter = (c) => c !== undefined && /\p{L}/u.test(c);
+  return chars
+    .map((c, i) => {
+      if (c !== quote) return c;
+      if (quote === "'" && letter(chars[i - 1]) && letter(chars[i + 1])) return close;
+      return i === 0 || /[ \t\n\r([{\u2014\u2013]/.test(chars[i - 1]) ? open : close;
+    })
+    .join("");
+}
 /**
- * `text` after one Edit, as Claude Code applies it, or null when it would refuse the edit: the old
- * text missing, or (without `replace_all`) found more than once. An empty old text creates a file.
+ * Round 44 (F1): what one Edit replaces in `text` (LF line ends) and with what, as Claude Code's edit
+ * tool does it (2.1.358, compared with the real tool on generated texts), or null when the tool would
+ * refuse the edit: the old text not there, or (without `replace_all`) there more than once, its
+ * occurrences counted from the END of the one before (`1.1` occurs once in `1.1.1`; counted from the
+ * next character it occurred twice, the edit read as refused, and 4.17.1 was written unjudged).
+ * - Old text that is not there as written is looked for with curly quotes read as straight ones; the
+ *   first place found is the text replaced, and the new text's quotes are then written curly as there.
+ * - An edit that deletes takes the line end after the old text with it, where one follows it anywhere.
+ * An empty old text writes a file that is empty or blank.
  */
-function applyEdit(text, oldString, newString, replaceAll) {
+function editPlan(text, e) {
+  const { old_string: oldString, new_string: newString } = e;
   if (typeof oldString !== "string" || typeof newString !== "string") return null;
-  if (oldString === "") return text === "" ? newString : null;
-  const first = text.indexOf(oldString);
-  if (first < 0) return null;
-  if (replaceAll === true) return text.split(oldString).join(newString);
-  if (text.indexOf(oldString, first + 1) >= 0) return null;
-  return text.slice(0, first) + newString + text.slice(first + oldString.length);
+  if (oldString === "") return text.trim() === "" ? { whole: newString } : null;
+  let old = oldString;
+  let added = newString;
+  let first = text.indexOf(old);
+  if (first < 0) {
+    first = foldQuotes(text).indexOf(foldQuotes(oldString));
+    if (first < 0) return null;
+    old = text.slice(first, first + oldString.length);
+    if (/[\u201c\u201d]/.test(old)) added = curlQuotes(added, '"', "\u201c", "\u201d");
+    if (/[\u2018\u2019]/.test(old)) added = curlQuotes(added, "'", "\u2018", "\u2019");
+    first = text.indexOf(old);
+  }
+  const all = e.replace_all === true;
+  if (!all && text.indexOf(old, first + old.length) >= 0) return null;
+  if (added === "" && !old.endsWith("\n") && text.includes(`${old}\n`)) old += "\n";
+  return { old, added, all };
+}
+/** `text` with an editPlan carried out. */
+function planned(text, plan) {
+  if (plan.whole !== undefined) return plan.whole;
+  if (plan.all) return text.split(plan.old).join(plan.added);
+  const at = text.indexOf(plan.old);
+  return text.slice(0, at) + plan.added + text.slice(at + plan.old.length);
+}
+/** `text` after one Edit, or null when the tool would refuse it (editPlan). */
+function applyEdit(text, oldString, newString, replaceAll) {
+  const plan = editPlan(text, { old_string: oldString, new_string: newString, replace_all: replaceAll });
+  return plan === null ? null : planned(text, plan);
 }
 
 /**
- * The length `text` would have after edit `e`, counted without building it: the old text's
- * occurrences, found by a plain indexOf loop that stops once the result is past
- * MAX_MANIFEST_BYTES (so the count itself stays cheap). An edit that would not apply counts as
- * `text`'s own length.
+ * The length `text` would have once an editPlan is carried out, counted without building it: the old
+ * text's occurrences, found by a plain indexOf loop that stops once the result is past
+ * MAX_MANIFEST_BYTES (so the count itself stays cheap).
  */
-function projectedSize(text, e) {
-  if (typeof e.old_string !== "string" || typeof e.new_string !== "string" || e.old_string === "") return text.length;
-  const grow = e.new_string.length - e.old_string.length;
-  if (e.replace_all !== true) return text.length + Math.max(grow, 0);
+function projectedSize(text, plan) {
+  if (plan.whole !== undefined) return plan.whole.length;
+  const grow = plan.added.length - plan.old.length;
+  if (!plan.all) return text.length + Math.max(grow, 0);
   let size = text.length;
-  for (let at = text.indexOf(e.old_string); at >= 0; at = text.indexOf(e.old_string, at + e.old_string.length)) {
+  for (let at = text.indexOf(plan.old); at >= 0; at = text.indexOf(plan.old, at + plan.old.length)) {
     size += grow;
     if (size > MAX_MANIFEST_BYTES) return size;
   }
   return size;
 }
 
-/** The edits of an Edit or MultiEdit payload, or null when it holds none in a shape this reads. */
-/** Y2: typographic single and double quotes read as straight ones. */
-function foldQuotes(text) {
-  return typeof text === "string" ? text.replace(/[\u2018\u2019\u201a\u201b\u2032]/g, "'").replace(/[\u201c\u201d\u201e\u201f\u2033]/g, '"') : text;
+/** Round 44 (F1): the remedy of a denial for an edit the hook could not follow (editedFile). */
+const NOT_FOLLOWED_EDIT_REMEDY =
+  "No dependency_check verdict releases this edit. Read the file again and make the edit so that its old text is found exactly once (or, with replace_all, at least once), or write the whole file with the Write tool: what it sets is then judged as in any other edit. A file that is not UTF-8 text is not read: write it whole, as UTF-8.";
+/**
+ * Round 44 (F1): the file an Edit or MultiEdit changes, before and after it, as { before, after }, each
+ * with CRLF line ends read as LF, as the edit tool reads the file it changes; or null once the call is
+ * refused (held). The tool refuses an edit it cannot apply before it calls the hook, so one that
+ * does not apply here means that the hook's picture of the file is not the tool's: it is held, never
+ * judged by its own old and new text (which named no dependency in `1.1` -> `4.17`, and in an edit of
+ * a UTF-16 package.json).
+ */
+function editedFile(disk, edits, path) {
+  // Each edit scans the file: decided before any is applied (a 4 MB file with 8,000 edits took 21 s,
+  // past Claude Code's hook timeout, and the call went ahead; round 3 of the hook review).
+  const size = disk.length + edits.reduce((n, e) => n + e.new_string.length, 0);
+  if (edits.length * Math.max(size, 1) > MAX_EDIT_WORK) return refuse(`${edits.length} edits to a file of ${Math.round(size / 1024)} KB, more work than the hook takes on`);
+  const before = disk.replace(/\r\n/g, "\n");
+  let text = before;
+  for (const e of edits) {
+    if (overBudget()) return null;
+    const plan = editPlan(text, e);
+    if (plan === null) return refuse(`an edit of ${callData(manifestBaseName(path))} the guard could not follow: the file as the hook reads it does not hold the edit's old text exactly once`, NOT_FOLLOWED_EDIT_REMEDY);
+    // The manifest this edit makes, sized before it is built: one `replace_all` whose old text
+    // occurs thousands of times made hundreds of MB (12,000 hits took 10.7 s, 20,000 ran out of
+    // memory; round 4 of the hook review).
+    if (projectedSize(text, plan) > MAX_MANIFEST_BYTES) return refuse(`an edit that would make the manifest over ${MAX_MANIFEST_BYTES / 1024 / 1024} MB`);
+    text = planned(text, plan);
+  }
+  return { before, after: text };
 }
-const foldEdit = (e) => ({ ...e, old_string: foldQuotes(e.old_string), new_string: foldQuotes(e.new_string) });
 
+/** The edits of an Edit or MultiEdit payload, or null when it holds none in a shape this reads. */
 function editsOf(toolName, toolInput) {
   // Round 37 (item 5): an edit whose old or new text is not a string, a MultiEdit whose `edits` is not
   // an array, and a step that is not an object, is no edit this hook reads (null: denied as not read).
@@ -6030,8 +6593,7 @@ function editsOf(toolName, toolInput) {
 /**
  * The dependency versions an Edit, MultiEdit or Write of a manifest introduces. The file on disk
  * still holds its old text (PreToolUse), so the new text is built from it the way the tool will
- * write it, and the two whole files are compared. When it cannot be built (the old text is not
- * there, so the tool will refuse the edit), the edit's own snippets are compared instead.
+ * write it, and the two whole files are compared. When it cannot be built, the edit is held (editedFile).
  */
 function introducedByEdit(kind, toolName, toolInput, path) {
   manifestFolder = (() => {
@@ -6054,38 +6616,8 @@ function introducedByEdit(kind, toolName, toolInput, path) {
   // Round 23 (V2): an Edit or MultiEdit is judged from the file it changes; a file the hook cannot
   // read at the path the edit names (not found, unreadable, over the bound) holds the edit.
   if (disk === null) return refuse(...targetNotRead(path)) ?? [];
-  // Each edit scans the file: decided before any is applied (a 4 MB file with 8,000 edits took 21 s,
-  // past Claude Code's hook timeout, and the call went ahead; round 3 of the hook review).
-  const size = (disk ?? "").length + edits.reduce((n, e) => n + (typeof e.new_string === "string" ? e.new_string.length : 0), 0);
-  if (edits.length * Math.max(size, 1) > MAX_EDIT_WORK) return refuse(`${edits.length} edits to a file of ${Math.round(size / 1024)} KB, more work than the hook takes on`) ?? [];
-  // Claude Code matches an edit against the file with its line endings read as "\n".
-  // Round 24 (Y2): Claude Code's Edit may match typographic quotes as straight ones: where the old
-  // text does not occur as written, the file and the edits are tried with quotes folded to straight.
-  const lf = disk === null ? null : disk.replace(/\r\n/g, "\n");
-  const tries = disk === null ? [["", edits]] : [[disk, edits], [lf, edits], [foldQuotes(disk), edits.map(foldEdit)], [foldQuotes(lf), edits.map(foldEdit)]];
-  for (const [base, list] of tries) {
-    let text = base;
-    for (const e of list) {
-      if (overBudget()) return [];
-      // The manifest this edit makes, sized before it is built: one `replace_all` whose old text
-      // occurs thousands of times made hundreds of MB (12,000 hits took 10.7 s, 20,000 ran out of
-      // memory; round 4 of the hook review).
-      if (text !== null && projectedSize(text, e) > MAX_MANIFEST_BYTES) return refuse(`an edit that would make the manifest over ${MAX_MANIFEST_BYTES / 1024 / 1024} MB`) ?? [];
-      text = text === null ? null : applyEdit(text, e.old_string, e.new_string, e.replace_all);
-    }
-    if (text !== null) return wholeFileChanges(kind, base, text);
-  }
-  const changes = [];
-  for (const e of edits) {
-    try {
-      for (const c of versionChanges(kind, e.old_string ?? "", e.new_string ?? "", () => null)) changes.push(c);
-    } catch (error) {
-      // Past the time budget the whole read stops (preToolUse holds the call).
-      if (error === TOO_SLOW) throw error;
-      // Otherwise this edit is not one the hook can read; the others still count.
-    }
-  }
-  return changes;
+  const edited = editedFile(disk, edits, path);
+  return edited === null ? [] : wholeFileChanges(kind, edited.before, edited.after);
 }
 
 // =============================================================================
@@ -6592,10 +7124,11 @@ function npmConfigFileOption(program, args) {
     const file = m[2] ?? args[i + 1];
     const held = (why) => ({ reason: `the option ${m[1]} (${why})`, token: m[1] });
     if (typeof file !== "string" || !file || callChangesDir) return held("a configuration file the hook cannot follow");
-    const text = readManifest(resolve(callCwd ?? ".", file));
+    const got = manifestRead(resolve(callCwd ?? ".", file));
+    const text = typeof got.text === "string" ? got.text : null;
     const config = CONFIG_FILES.find((c) => c.name === ".npmrc");
     const keys = text === null ? null : configKeys(config, text);
-    if (keys === null) return held(`${callData(file)}, a configuration file the hook could not read`);
+    if (keys === null) return held(readWhy(got) ? `${callData(file)}, a configuration file that ${got.notRead}` : `${callData(file)}, a configuration file the hook could not read`);
     const bad = [...keys.keys()].find((k) => !configInert(config, k));
     if (bad !== undefined) return held(`${callData(file)}, a configuration file that sets ${callData(bad)}`);
   }
@@ -8389,12 +8922,20 @@ function resolveFolder(base, arg, dialect = "bash") {
   let path = dialect === "powershell" && process.platform !== "win32" ? arg.replace(/\\/g, "/") : arg;
   const full = windowsPath(path, base);
   if (full === null) return null;
+  // Round 43 (S7): a folder on a network path, a device or a link to one is not opened: not named.
+  const gated = gatedPath(full);
+  if (gated.notOpened) {
+    folderNotOpened ??= `${callData(arg)}, a folder that ${notOpenedWords(gated)}`;
+    return null;
+  }
   try {
-    return statSync(full).isDirectory() ? full : null;
+    return statSync(gated.path).isDirectory() ? full : null;
   } catch {
     return null;
   }
 }
+/** Round 43: the first folder of this call that resolveFolder did not open, with why (the hold for a name alone says it), or null. */
+let folderNotOpened = null;
 
 /** L1 a: the commands that change the shell's folder; source and `.` run a script that may. */
 const DIRECTORY_CHANGES = new Set(["cd", "chdir", "pushd", "popd", "set-location", "sl", "push-location", "pop-location", "source", "."]);
@@ -9191,11 +9732,10 @@ const projectTexts = new Map();
 /** A project file's text (read once per call), null when there is none, or { unreadable }. */
 function projectText(path) {
   if (!projectTexts.has(path)) {
-    try {
-      projectTexts.set(path, statSync(path).size > MAX_MANIFEST_BYTES ? { unreadable: `over ${MAX_MANIFEST_BYTES / 1024 / 1024} MB` } : readFileSync(path, "utf8"));
-    } catch (error) {
-      projectTexts.set(path, error?.code === "ENOENT" || error?.code === "ENOTDIR" ? null : { unreadable: "could not be read" });
-    }
+    // Round 43: read as every file is (readRegularFile): one the hook does not open (the call's folder
+    // on a network path, a link to one, a device) or that is no regular file is unreadable, and says why.
+    const got = readRegularFile(path, MAX_MANIFEST_BYTES);
+    projectTexts.set(path, typeof got.text === "string" ? got.text : got.absent ? null : { unreadable: got.over ? `over ${MAX_MANIFEST_BYTES / 1024 / 1024} MB` : got.notRead });
   }
   return projectTexts.get(path);
 }
@@ -9207,6 +9747,8 @@ function mentionText(path, text) {
   return mentionTexts.get(path);
 }
 function packageMentionText(text) {
+  // Round 44 (F2): one nested past the bound is searched as it is written (JSON.parse took 1.7 s of each such file).
+  if (jsonTooDeep(text)) return text;
   let parsed = null;
   try {
     parsed = JSON.parse(text.replace(/^﻿/, ""));
@@ -9308,7 +9850,8 @@ function declaredHeld(key, alone, ranged = []) {
   const held = (name, cause) => notReadAt(`${name} ${how(name)}, and ${cause}: ${verb(name)} (\`${name}${rule.pin}<version>\`)`, writtenAs(name), form);
   const name = bare[0];
   // (a) the folder.
-  const NOT_FOLLOWED = "a directory change this hook does not follow";
+  // Round 43: a folder the hook did not open (a network path, a device, a link to one) says so.
+  const NOT_FOLLOWED = folderNotOpened === null ? "a directory change this hook does not follow" : `a directory change this hook does not follow (${folderNotOpened})`;
   if (accountDir === null || accountWords.slice(0, start).some((w) => PREFIX_FOLDER.test(w))) return held(name, NOT_FOLLOWED);
   let folder = accountDir;
   // M1 (i): a wrapper around this command carries a directory option.
@@ -9704,7 +10247,7 @@ const NAMED_OPTIONS = {
 const NAMED_TABLES = Object.fromEntries(Object.entries(NAMED_OPTIONS).map(([k, rows]) => [k, optionTable(rows.map((r) => r[0]).join(" "))]));
 export { NAMED_OPTIONS };
 // THE CONTRACT's constants (a1125-w2-hook-contract.test.ts asserts each exists and is exported).
-export { PROMISED_MANIFESTS, GO_INERT_DIRECTIVES, RUNNER_FETCH_FORMS, PATH_NO_PACKAGE, SUBCOMMAND_PATHS, NO_PACKAGE_SUBCOMMANDS, ACCOUNT_TABLES, CREDENTIAL_KEYS, JS_MANAGERS, PNPM_INERT_KEYS, RUNNER_OPTIONS, MANAGER_GLOBAL_OPTIONS, CONFIG_SOURCE_OPTIONS, INDEX_TABLE_KEYS, NPM_OPTIONS, INERT_SETTING, MANAGERS, VERBS, MANIFESTS, MANIFEST_NAME_RULES, UNREAD_MANIFESTS, DATA_SPECS, SINK_SPECS, ADVICE_VERBS, LEDGER_WINDOW_MS, LATEST_WINDOW_MS, READ_BUDGET_MS, WALL_LIMIT_MS, WORKER_ABOVE_CHARS, SELF_LIMIT_MS, MAX_INPUT_CHARS, MAX_PARSE_CHARS, MAX_ACCOUNT_CHARS, MAX_MANIFEST_BYTES, MAX_LEDGER_BYTES, PROJECT_DEPTH, MIN_VERDICT_SERVER, OWN_SOURCE_FORMS, PATH_LAUNCHERS, REQUIREMENTS_DEPTH, REQUIREMENTS_FILES, CONFIG_WRITE_VERBS, INERT_CONFIG_KEYS, FETCH_VERBS, INERT_MANIFEST_KEYS, REQUIREMENTS_INERT_OPTIONS, CARGO_ENTRY_KEYS, CONFIG_FILES, CONFIG_INERT_KEYS, CALL_PIECE_MAX, CMD_SPECIAL, CONFIG_READERS, BUILDS_COMMAND, PY_RESOLVER_TOOLS, PY_INERT_TOOLS, PY_INERT_TOOL_RUN_KEYS, PY_PROJECT_KEYS, PY_BUILD_SYSTEM_KEYS, PY_DYNAMIC_FREE_FIELDS, MEMBER_FOLDER_KEYS, CARGO_TOP_KEYS, NPM_INSTALL_SCRIPTS, PACKAGE_EXTENSION_KEYS, NPM_WORKSPACES_KEYS, PROTOTYPE_KEYS, JS_READ_CONFIGS, SAME_FILE_MAPPINGS, GO_MAPPING_DIRECTIVES, INERT_MEMBER_KEYS, SHADOW_SECTIONS, MAPPING_SECTIONS, manifestKind, callData, windowsPath, namesDataSegment };
+export { MAX_NUMBER_DIGITS, MAX_JSON_NESTING, PROMISED_MANIFESTS, GO_INERT_DIRECTIVES, RUNNER_FETCH_FORMS, PATH_NO_PACKAGE, SUBCOMMAND_PATHS, NO_PACKAGE_SUBCOMMANDS, ACCOUNT_TABLES, CREDENTIAL_KEYS, JS_MANAGERS, PNPM_INERT_KEYS, RUNNER_OPTIONS, MANAGER_GLOBAL_OPTIONS, CONFIG_SOURCE_OPTIONS, INDEX_TABLE_KEYS, NPM_OPTIONS, INERT_SETTING, MANAGERS, VERBS, MANIFESTS, MANIFEST_NAME_RULES, UNREAD_MANIFESTS, DATA_SPECS, SINK_SPECS, ADVICE_VERBS, LEDGER_WINDOW_MS, LATEST_WINDOW_MS, READ_BUDGET_MS, WALL_LIMIT_MS, WORKER_ABOVE_CHARS, SELF_LIMIT_MS, MAX_INPUT_CHARS, MAX_PARSE_CHARS, MAX_ACCOUNT_CHARS, MAX_MANIFEST_BYTES, MAX_LEDGER_BYTES, PROJECT_DEPTH, MIN_VERDICT_SERVER, OWN_SOURCE_FORMS, PATH_LAUNCHERS, REQUIREMENTS_DEPTH, REQUIREMENTS_FILES, CONFIG_WRITE_VERBS, INERT_CONFIG_KEYS, FETCH_VERBS, INERT_MANIFEST_KEYS, REQUIREMENTS_INERT_OPTIONS, CARGO_ENTRY_KEYS, CONFIG_FILES, CONFIG_INERT_KEYS, CALL_PIECE_MAX, CMD_SPECIAL, CONFIG_READERS, BUILDS_COMMAND, PY_RESOLVER_TOOLS, PY_INERT_TOOLS, PY_INERT_TOOL_RUN_KEYS, PY_PROJECT_KEYS, PY_BUILD_SYSTEM_KEYS, PY_DYNAMIC_FREE_FIELDS, MEMBER_FOLDER_KEYS, CARGO_TOP_KEYS, NPM_INSTALL_SCRIPTS, PACKAGE_EXTENSION_KEYS, NPM_WORKSPACES_KEYS, PROTOTYPE_KEYS, JS_READ_CONFIGS, SAME_FILE_MAPPINGS, GO_MAPPING_DIRECTIVES, INERT_MEMBER_KEYS, SHADOW_SECTIONS, MAPPING_SECTIONS, manifestKind, callData, windowsPath, namesDataSegment, MAX_LINK_HOPS };
 
 /** Where the manager's own arguments start in `words` (after the program, or after `-m pip`). */
 function managerStart(key, words) {
@@ -10430,10 +10973,14 @@ function ledgerSnapshot(dir) {
       if (Number(before[i].split(":")[0]) > MAX_LEDGER_BYTES) return OVER_BOUND;
       try {
         fault("ledger-unreadable");
-        return readFileSync(path, "utf8");
-      } catch (error) {
+        // Round 43 (S8): read only as a regular file, by its bytes up to the bound (a FIFO or a device
+        // in its place is unreadable, never read); the data folder is the user's own, so not gated.
+        const got = readRegularFile(path, MAX_LEDGER_BYTES, false);
+        if (typeof got.text === "string") return got.text;
         // Gone between the stat and the read (a rotation): the stats differ and the snapshot is taken again.
-        return error?.code === "ENOENT" ? null : UNREADABLE;
+        return got.absent && got.code === "ENOENT" ? null : got.over ? OVER_BOUND : UNREADABLE;
+      } catch {
+        return UNREADABLE;
       }
     });
     const after = paths.map(fileIdentity);
@@ -10446,15 +10993,30 @@ function ledgerSnapshot(dir) {
  * Round 23 (V3): the first server version whose verdict rules this hook relies on. A proceed or
  * review answer, and a private record, count only from a ledger line whose `sv` is at least this
  * (compared numerically); an avoid or wait counts from any line (stricter is always safe).
- * It is 6.7.2 (6.6.0 until then): before 6.7.2 an item with an unverified remainder could answer
- * review, which this hook lets through; from 6.7.2 such an item answers unknown.
+ * It is 6.7.3. It was 6.7.2 (6.6.0 until then): before 6.7.2 an item with an unverified remainder
+ * could answer review, which this hook lets through. 6.7.2 itself could write a proceed for a
+ * release inside the 3-day hold in these cases (audits 2026-12-19 and 12-20): on a host whose clock
+ * runs ahead, from a server process that answered from its cache and so held nothing to check the
+ * clock against; for a Go release dated by its commit time, which its author writes (two real
+ * releases answered proceed 1.9 days after they appeared); for any young release that fixes an
+ * advisory affecting `from`, also when a release past the hold carries the same fix (webpack 5.0.0
+ * to 5.114.1, 1.6 days old); with no `from`, for a young release whose own line had only affected
+ * releases past the hold while a clean settled one stood on a line below it; for any new release
+ * of a package whose settled releases carry an advisory with no fix on record, which read as a
+ * fix for not being listed; for a young release whose settled neighbours had been deprecated or
+ * yanked; for npm's `latest` when the tag named a young release below the highest one; and for a
+ * PyPI release given a new file. From 6.7.3 one rule decides the hold: a young release is let
+ * through only as the release an advisory record names as fixed (the changelog's known limits say
+ * what remains).
  */
-const MIN_VERDICT_SERVER = "6.7.2";
-/** V3: the server version the plugin beside this hook pins (.claude-plugin/plugin.json), or null. */
+const MIN_VERDICT_SERVER = "6.7.3";
+/** V3: the server version the plugin beside this hook starts (the pin in launch.mjs), or null. */
 const PINNED_SERVER = (() => {
   try {
     const here = import.meta.dirname;
-    const m = /@4da\/mcp-server@(\d+\.\d+\.\d+)/.exec(readFileSync(join(here, "..", ".claude-plugin", "plugin.json"), "utf8").slice(0, 65536));
+    // Round 43: the plugin's own file, read as a regular file by its bytes (readRegularFile, not gated: not from a call).
+    const text = readRegularFile(join(here, "..", "launch.mjs"), 1024 * 1024, false).text;
+    const m = typeof text === "string" ? /@4da\/mcp-server@(\d+\.\d+\.\d+)/.exec(text.slice(0, 65536)) : null;
     return m ? m[1] : null;
   } catch {
     return null;
@@ -10462,7 +11024,7 @@ const PINNED_SERVER = (() => {
 })();
 /** Numeric comparison of dotted versions; null when `v` is not one. */
 function versionAtLeast(v, floor) {
-  // Round 25 (W5 g): a pre-release and build metadata (`6.7.2+build.1`) are ignored when comparing.
+  // Round 25 (W5 g): a pre-release and build metadata (`6.7.3+build.1`) are ignored when comparing.
   if (typeof v !== "string" || !/^\d+(?:\.\d+){0,3}(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(v)) return null;
   const a = v.split(/[-+]/)[0].split(".").map(Number);
   const b = floor.split(".").map(Number);
@@ -10639,12 +11201,12 @@ function byPackage(ledger) {
 }
 
 /**
- * The release a range's inclusive ceiling names, the one a fresh resolve picks from it when it is
- * published (a lockfile that already holds a release in the range keeps that one): `<=V` with only
+ * The release a range's inclusive ceiling names, whose avoid or wait holds the range (round 44, F5: its
+ * proceed no longer clears it, since a resolve need not pick it): `<=V` with only
  * lower bounds (`>=`, `>`) beside it, npm's `A - V`, PEP 440's `<=V` clause with only lower bounds;
  * null for any other range (`<V`, `^1.2`, `~=1.4`, a union with `||`, a partial V, and any `!=`,
  * which can exclude the ceiling itself: `<=2.0.0,!=2.0.0` picks a release below it; re-check of
- * 0d30b40, S3), whose pick this hook cannot know.
+ * 0d30b40, S3).
  */
 function rangeCeiling(eco, spec) {
   const s = String(spec).trim();
@@ -10693,8 +11255,16 @@ let callMoved = false;
 function projectFolderOf(dir, eco) {
   const names = PROJECT_MANIFESTS[eco] ?? [];
   let d = dir;
+  // Round 43 (S7): a folder the hook does not open (gatedPath) cannot be shown to be the project's: none.
+  let closed = false;
+  const exists = (path) => {
+    const gated = gatedPath(path);
+    if (gated.notOpened) closed = true;
+    return !closed && existsSync(gated.path);
+  };
   for (let level = 0; level <= PROJECT_DEPTH; level++) {
-    if (names.some((n) => existsSync(join(d, n)))) return d;
+    if (names.some((n) => exists(join(d, n)))) return d;
+    if (closed) return null;
     const up = dirname(d);
     if (up === d) break;
     d = up;
@@ -10817,10 +11387,16 @@ function judge(index, c) {
   // names the same single release), a range only by an entry whose `requested` is that range.
   // (A `latest` answer judged exactly the one release it records, so it counts for that release.)
   const exactEntry = (e) => typeof e.requested !== "string" || e.ak.toLowerCase() === LATEST || (exactReading(eco, e.requested) !== null && versionKey(eco, exactReading(eco, e.requested)) === e.vk);
-  const fresh = (e) => constraint !== LATEST || Date.parse(e.t) >= ledgerReadAt - LATEST_WINDOW_MS;
-  const matching = forPackage.filter((e) => !isWithheld(e) && (exactVersion ? e.vk === want && exactEntry(e) : e.ak === constraint));
-  const answers = matching.filter(fresh);
-  const stale = matching.length > answers.length ? matching.at(-1) : null;
+  // Every constraint, not only `latest` (cloud review 2026-12-22, H1): a range admits a release published after its
+  // answer just as `latest` does. Recorded for `*` or `>=1.0.0` (what the denial asks the agent to check for those
+  // specs), an answer counted for 24 hours where the same question spelled `latest` counted for one; and 23 hours
+  // after a proceed for `^1.0.0`, `npm install left-pad@^1.0.0` went ahead and took a release published since.
+  // Round 44 (F3): only a pass expires early. H1 dropped every range answer after the hour, the holds with them, and an
+  // older line (a proceed for the ceiling's release, a private record) then let the held range through.
+  // Round 44 (F7): and a pass for an exact PyPI release: a publish token can add a file to a release that exists.
+  const expired = (e) => (constraint !== null || eco === "PyPI") && PASSES.has(e.verdict) && e.at < ledgerReadAt - LATEST_WINDOW_MS;
+  const answers = forPackage.filter((e) => !isWithheld(e) && (exactVersion ? e.vk === want && exactEntry(e) : e.ak === constraint));
+  // The newest answer for this reading, whatever it says and however old: what a private record is measured against.
   const last = answers.at(-1);
   // The last decisive answer decides, whatever unknown answers came after it: an avoid or wait
   // holds until a later proceed or review (re-check of 0d30b40, S2: avoid, unknown, private went ahead).
@@ -10835,14 +11411,19 @@ function judge(index, c) {
   }
   const decisive = pool.at(-1);
   if (decisive && HOLDS.has(decisive.verdict)) return { deny: decisive };
-  if (decisive && PASSES.has(decisive.verdict)) return "allow";
-  // A range with no answer of its own: the verdict for the release its inclusive ceiling names.
+  // Round 44 (F3): the newest decisive answer is a pass past its hour: the call is held and to be checked again. No
+  // line older than it decides below: not the ceiling's (compared by its place in the ledger), not a private record.
+  const stale = decisive && expired(decisive) ? decisive : null;
+  if (decisive && !stale) return "allow";
+  // A range with no pass of its own that counts: an avoid or wait for the release its inclusive ceiling names holds it.
+  // Round 44 (F5): a proceed or review for that release clears no range: npm and pnpm install the release the latest
+  // tag names when it fits, and pass over a deprecated ceiling (measured on a local registry: 1.9.9 for <=2.0.0).
   const top = exactVersion ? null : rangeCeiling(eco, c.spec);
   if (top) {
     const k = versionKey(eco, top);
-    const atTop = forPackage.filter((e) => !isWithheld(e) && e.vk === k && exactEntry(e) && e.verdict !== "unknown").at(-1);
+    const from = stale ? forPackage.indexOf(stale) + 1 : 0;
+    const atTop = forPackage.slice(from).filter((e) => !isWithheld(e) && e.vk === k && exactEntry(e) && e.verdict !== "unknown").at(-1);
     if (atTop && HOLDS.has(atTop.verdict)) return { deny: atTop };
-    if (atTop && PASSES.has(atTop.verdict)) return "allow";
   }
   const withheld = forPackage.filter(isWithheld).at(-1);
   if (withheld && (!last || forPackage.indexOf(withheld) > forPackage.indexOf(last))) {
@@ -10853,7 +11434,7 @@ function judge(index, c) {
     }
     return isUnreadable(withheld) ? { unreadable: withheld } : { localSource: withheld };
   }
-  return { check: last ?? null, ...(stale && !last ? { stale } : {}) };
+  return { check: last && last.verdict === "unknown" ? last : null, ...(stale ? { stale } : {}) };
 }
 
 /** Server text repeated in a denial: one line, capped. */
@@ -10982,7 +11563,7 @@ function denialFor(introduced, ledger, dir, what) {
     );
   }
   for (const { c, last, stale } of unchecked.slice(0, 10)) {
-    if (stale) lines.push(`- ${quotedChange(c)}: the verdict for latest is older than 1 hour (it was ${stale.verdict} at ${when(stale)}): a release published since is not what it judged, so check it again.`);
+    if (stale) lines.push(`- ${quotedChange(c)}: the verdict for ${exactReading(c.ecosystem, c.spec) ? "this release" : stale.ak.toLowerCase() === LATEST ? "latest" : "this range"} is older than 1 hour (it was ${stale.verdict} at ${when(stale)}): ${exactReading(c.ecosystem, c.spec) ? "a file added to a PyPI release" : "a release published"} since is not what it judged, so check it again.`);
     if (last) lines.push(`- ${quotedChange(c)}: the last dependency_check answer was unknown at ${when(last)}, recorded reason ${last.reason ? quoted(serverText(last.reason, 240), 260) : "(none)"}.`);
   }
   // The names are the agent's to judge before anything is sent: the hook has no registry and no
@@ -10996,8 +11577,8 @@ function denialFor(introduced, ledger, dir, what) {
     const items = unchecked.filter(printable).slice(0, MAX_CALL_ITEMS).map(({ c }) => callItem(c.ecosystem, c.name, c.spec, c.from));
     const tooLong = unchecked.length - unchecked.filter(printable).length;
     if (tooLong > 0) lines.push(`- ${tooLong === 1 ? "A name" : `${tooLong} names`} too long to repeat: check ${tooLong === 1 ? "it" : "them"} with dependency_check yourself, with the name and version exactly as the ${what} writes them.`);
-    // A version named above (an unknown answer) is not named again here: the call covers it.
-    const fresh = unchecked.filter(({ last }) => !last);
+    // A version named above (an unknown answer, or a pass past its hour) is not named again here: the call covers it.
+    const fresh = unchecked.filter(({ last, stale }) => !last && !stale);
     const named =
       fresh.length === 0
         ? "Each version above"
@@ -11005,7 +11586,7 @@ function denialFor(introduced, ledger, dir, what) {
     const batches = unchecked.length > MAX_CALL_ITEMS ? ` (the first ${MAX_CALL_ITEMS}; this ${what} names ${unchecked.length}, so call again for the rest)` : "";
     const one = unchecked.length === 1;
     lines.push(
-      `- ${named}: ${fresh.length === 0 ? "no proceed or review verdict" : "no dependency_check verdict"} in the last 24 hours. If ${one ? "it is the package" : "they are the packages"} you mean to add, call the 4da MCP tool dependency_check ${items.length > 0 ? JSON.stringify({ items }) : "for each of them"}${batches}, and this ${what} will pass once that call answers proceed or review.`,
+      `- ${named}: ${fresh.length === 0 ? "no proceed or review verdict" : "no dependency_check verdict"} ${unchecked.some(({ stale }) => stale) ? "that still counts" : "in the last 24 hours"}. If ${one ? "it is the package" : "they are the packages"} you mean to add, call the 4da MCP tool dependency_check ${items.length > 0 ? JSON.stringify({ items }) : "for each of them"}${batches}, and this ${what} will pass once that call answers proceed or review.`,
     );
     // Only for a name the ledger holds a set-aside line for (a name with no line at all gets the usual call).
     if (olderServer !== null && unchecked.some(({ c }) => olderServerNames.has(`${String(c.ecosystem).toLowerCase()}\0${String(c.name).toLowerCase()}`))) {
@@ -11232,8 +11813,10 @@ function ledgerCall(input, env) {
   // Another spelling of the folder (an 8.3 name, a junction): the file's folder, resolved.
   try {
     const cwd = typeof input.cwd === "string" && input.cwd ? input.cwd : process.cwd();
-    const folder = realpathSync.native(dirname(resolve(cwd, path)));
-    if (inFolder(folder)) return "edit";
+    // Round 43 (S7): a folder on a network path, a device or a link to one is not opened (gatedPath):
+    // such a path is judged by its text above, which reads a local share's spellings (LOCAL_SHARE).
+    const gated = gatedPath(dirname(resolve(cwd, path)));
+    if (!gated.notOpened && inFolder(realpathSync.native(gated.path))) return "edit";
   } catch {
     // The folder does not exist: not the data folder.
   }
@@ -11303,19 +11886,12 @@ function introducedBy(input) {
     else if (disk !== null) {
       // Round 37 (item 5): an edit not read in its shape makes the file not read (after stays null).
       const edits = editsOf(toolName, toolInput);
-      // Round 41 (F3 a): matched as a manifest edit is, the file as written first and then with its
-      // line ends read as "\n" (Claude Code matches an edit that way), and compared with that text.
-      for (const base of edits ? new Set([disk, disk.replace(/\r\n/g, "\n")]) : []) {
-        let text = base;
-        for (const e of edits) text = text === null ? null : (applyEdit(text, e.old_string, e.new_string, e.replace_all) ?? applyEdit(foldQuotes(text), foldQuotes(e.old_string), foldQuotes(e.new_string), e.replace_all));
-        if (text !== null) {
-          before = base;
-          after = text;
-          break;
-        }
-      }
+      // Round 41 (F3 a), 44 (F1): applied as a manifest edit is (editedFile, which refuses one it cannot follow).
+      const edited = edits ? editedFile(disk, edits, toolInput.file_path) : null;
+      if (edited !== null) ({ before, after } = edited);
     }
-    if (after === null) refuse(`${callData(manifestBaseName(toolInput.file_path))}, a configuration file the hook could not read at that path with this edit applied`, CONFIG_REMEDY);
+    // Round 43: a path the hook does not open (a network path, a device, a link to one) says so.
+    if (after === null) refuse(target === null && targetNotOpened !== null ? `${callData(manifestBaseName(toolInput.file_path))}, a configuration file at a path that ${targetNotOpened}` : `${callData(manifestBaseName(toolInput.file_path))}, a configuration file the hook could not read at that path with this edit applied`, CONFIG_REMEDY);
     else configFileChange(config, before, after);
     return { what: "edit", changes: [] };
   }
@@ -11373,6 +11949,8 @@ function judgeCall(input, env, now) {
   const cwd = resolve(typeof input?.cwd === "string" && input.cwd !== "" ? input.cwd : process.cwd());
   callCwd = cwd;
   REQ_FILE_CACHE.clear();
+  LINK_STATE.clear();
+  folderNotOpened = null;
   const file = typeof input?.tool_input?.file_path === "string" ? input.tool_input.file_path : null;
   callFolder = file && input.tool_name !== "Bash" && input.tool_name !== "PowerShell" ? dirname(windowsPath(file, cwd) ?? resolve(cwd, file)) : cwd;
   callManagers = (input?.tool_name === "Bash" || input?.tool_name === "PowerShell") && typeof input?.tool_input?.command === "string" ? commandManagers(input.tool_input.command, input.tool_name === "PowerShell" ? "powershell" : "bash") : null;
@@ -11676,6 +12254,9 @@ function postToolUse(input) {
  */
 export function respond(input, env = process.env, now = Date.now(), readBudgetMs = READ_BUDGET_MS) {
   fault("respond");
+  // Round 43: what the link walk saw is kept for one call only (a file may change between calls in one process).
+  LINK_STATE.clear();
+  folderNotOpened = null;
   if (!input || typeof input !== "object") return "";
   const mode = guardMode(env.FOURDA_GUARD);
   if (mode === "off") return "";
@@ -11753,24 +12334,50 @@ function installAdvice(input, env) {
 /** The payload as it arrives on stdin (rawHold decides on it when anything goes wrong). */
 let stdinText = "";
 let answered = false;
-/** Writes the hook's one answer, once. */
-function answer(out) {
-  if (answered) return;
+/** Writes the hook's one answer, once; `then` runs once it is written (at once when there is none, or it was written already). */
+function answer(out, then = null) {
+  if (answered || !out) {
+    answered = true;
+    then?.();
+    return;
+  }
   answered = true;
-  if (out) process.stdout.write(out);
+  process.stdout.write(out, () => then?.());
 }
+/**
+ * Round 43 (S8): the process ends once its answer is written, on every path, whatever else is still
+ * pending. Claude Code waits for the process, not for the answer: at its 10 s timeout it kills the
+ * hook and, the hook being a non-blocking failure, runs the call unguarded. The reviewer's worker
+ * probe saw the denial out at 5 s and the process alive at 15 s: its worker was blocked in a read of
+ * a pipe, and neither worker.terminate() nor process.exit() ends a process whose worker is blocked
+ * in a system call (both wait for the thread; measured: alive at 8 s either way). So the guarantee
+ * is that no read can block (readRegularFile: no network path, device or FIFO is opened, the open
+ * does not block, the read is bounded), the worker's own deadline (judgeInWorker, WALL_LIMIT_MS)
+ * answers on time and terminate() stops a worker that is still running JavaScript, and this exit
+ * ends the process after the answer whatever handle is left.
+ */
+const endProcess = () => process.exit(0);
 
 async function main() {
   mainStartedAt = performance.now();
+  // Test only: a handle that would keep the process alive after its answer (endProcess ends it).
+  if (FAULT === "keep-alive") setInterval(() => {}, 60_000);
   // stdin never closed: after SELF_LIMIT_MS the hook answers from what has arrived (rawHold: held
   // when that text already shows a tool it judges and a manager word, manifest or ledger name).
   setTimeout(() => {
+    // Test only: says that this limit, not the answer, ended a process a handle kept alive.
+    if (FAULT === "keep-alive") process.stderr.write("@@self-limit@@\n");
     // The text that has arrived: judged as any other when it parses (its stream was left open after
     // it), else rawHold's (a payload cut short is held where a ledger exists).
     let out;
     try {
       const raw = stdinText.charCodeAt(0) === 0xfeff ? stdinText.slice(1) : stdinText;
       const input = JSON.parse(raw);
+      // Round 44 (F2): under the wall clock as any other such call, with what is left of Claude Code's 10 s.
+      if (raw.length > WORKER_ABOVE_CHARS || underWallClock(input)) {
+        judgeInWorker(raw, raw.length > MAX_INPUT_CHARS, 1500).then((o) => answer(o, endProcess));
+        return;
+      }
       // Round 14 (R9, S71): read from now, with 1.5 s of budget (the answer lands before Claude
       // Code's 10 s), not from the hook's start 8 s ago, which held every call as too slow.
       mainStartedAt = performance.now() - (READ_BUDGET_MS + 500 - 1500);
@@ -11778,16 +12385,15 @@ async function main() {
     } catch {
       out = rawHold(stdinText);
     }
-    answer(out);
-    process.exit(0);
+    answer(out, endProcess);
   }, SELF_LIMIT_MS).unref();
   process.stdin.setEncoding("utf8");
   for await (const chunk of process.stdin) {
     stdinText += chunk;
     // Past what the hook will even parse: judged from the first part's text alone.
     if (stdinText.length > MAX_PARSE_CHARS) {
-      answer(oversized(stdinText.slice(0, 64 * 1024)));
-      process.exit(0);
+      answer(oversized(stdinText.slice(0, 64 * 1024)), endProcess);
+      return;
     }
   }
   fault("stdin");
@@ -11797,7 +12403,7 @@ async function main() {
   // check, D1). The worker is given the raw text and parses it itself (a value nested thousands deep
   // could not be cloned to it: tenth independent check, S45).
   if (raw.length > WORKER_ABOVE_CHARS) {
-    answer(await judgeInWorker(raw, raw.length > MAX_INPUT_CHARS));
+    answer(await judgeInWorker(raw, raw.length > MAX_INPUT_CHARS), endProcess);
     return;
   }
   let input;
@@ -11806,19 +12412,36 @@ async function main() {
     input = JSON.parse(raw);
   } catch {
     // Not JSON (or the parse failed): rawHold decides on the text.
-    answer(rawHold(raw));
+    answer(rawHold(raw), endProcess);
     return;
   }
-  answer(respond(input));
+  // Round 44 (F2): a small edit of a manifest reads the file on disk, up to 8 MB of a repository's own text.
+  if (underWallClock(input)) {
+    answer(await judgeInWorker(raw, false), endProcess);
+    return;
+  }
+  answer(respond(input), endProcess);
 }
 
-/** Payloads over this are judged in a worker under WALL_LIMIT_MS; smaller ones inline (a worker costs about 40 ms to start). */
+/**
+ * Round 44 (F2): whether a call is judged in the worker whatever its size: an Edit, MultiEdit or Write of
+ * a manifest or a configuration file, and a command that may install (mayInstall: it reads the
+ * project's files too). Inline, the read budget is checked only where a reader ticks, and one long call
+ * inside a reader runs past Claude Code's 10 s, after which the tool call goes ahead unguarded. Any other
+ * call opens no project file and is judged inline.
+ */
+function underWallClock(input) {
+  if (input?.hook_event_name !== "PreToolUse" || guardMode(process.env.FOURDA_GUARD) !== "block" || !input.tool_input || typeof input.tool_input !== "object") return false;
+  return ["Edit", "MultiEdit", "Write", "Bash", "PowerShell"].includes(input.tool_name) && mayInstall(input);
+}
+
+/** Payloads over this are judged in a worker under WALL_LIMIT_MS whatever they are; smaller ones when underWallClock says so. */
 const WORKER_ABOVE_CHARS = 8 * 1024;
 /** From the hook's start: past it, a call a worker has not judged is held (Claude Code's own limit is 10 s). */
 const WALL_LIMIT_MS = 5000;
 
-/** The answer for a payload judged in a worker; past WALL_LIMIT_MS, or on a worker's error or exit without an answer, rawHold's. */
-function judgeInWorker(raw, oversize) {
+/** The answer for a payload judged in a worker; past `limit` ms (what is left of WALL_LIMIT_MS from the hook's start), or on a worker's error or exit without an answer, rawHold's. */
+function judgeInWorker(raw, oversize, limit = WALL_LIMIT_MS - (performance.now() - (mainStartedAt ?? performance.now()))) {
   return new Promise((done) => {
     let settled = false;
     let worker = null;
@@ -11829,8 +12452,7 @@ function judgeInWorker(raw, oversize) {
       worker?.terminate().catch(() => {});
       done(out);
     };
-    const left = WALL_LIMIT_MS - (performance.now() - (mainStartedAt ?? performance.now()));
-    const timer = setTimeout(() => settle(rawHold(raw)), Math.max(250, left));
+    const timer = setTimeout(() => settle(rawHold(raw)), Math.max(250, limit));
     try {
       fault("worker-start");
       worker = new Worker(new URL(import.meta.url), { workerData: { fourdaRaw: raw, oversize } });
@@ -11978,6 +12600,8 @@ if (!isMainThread && workerData && typeof workerData === "object" && typeof work
   let out = "";
   try {
     fault("worker");
+    // Test only: a worker that never finishes, so the wall clock answers and the process must still end.
+    while (FAULT === "worker-spin") ticks++;
     let input = null;
     try {
       fault("parse");
@@ -11996,10 +12620,7 @@ if (!isMainThread && workerData && typeof workerData === "object" && typeof work
 
 if (isMainThread && basename(process.argv[1] ?? "") === "manifest-edit.mjs") {
   // Everything that can go wrong ends in rawHold: a throw, a rejected promise, an uncaught error.
-  const fallBack = () => {
-    answer(rawHold(stdinText));
-    process.exit(0);
-  };
+  const fallBack = () => answer(rawHold(stdinText), endProcess);
   process.on("uncaughtException", fallBack);
   process.on("unhandledRejection", fallBack);
   main().catch(fallBack);

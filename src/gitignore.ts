@@ -48,9 +48,10 @@
  *   continuing on rules it could not apply.
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
+import { projectFileStat } from "./live/text-file.js";
 import { walkBudgetMs } from "./walk-budget.js";
+import { projectReadFileSync } from "./project-fs.js";
 
 /** A .gitignore larger than this is not read (the largest in the wild are a few hundred KB). */
 export const MAX_IGNORE_FILE_BYTES = 1_048_576;
@@ -305,12 +306,13 @@ export class IgnoreRules {
   private read(file: string, base: string): void {
     let content: string;
     try {
-      // A file over the cap is not read at all: its rules are unknown, so nothing below it is skipped.
-      if (fs.statSync(file).size > MAX_IGNORE_FILE_BYTES) {
+      // A file over the cap is not read at all: its rules are unknown, so nothing below it is skipped. A link to a network
+      // path or a device, a FIFO or a device is not read either (projectFileStat; audit 2026-12-22): no rules from it.
+      if (projectFileStat(file).size > MAX_IGNORE_FILE_BYTES) {
         this.add(base, { names: new Map(), rules: [], count: 0, reincludeAll: true });
         return;
       }
-      content = fs.readFileSync(file, "utf-8");
+      content = projectReadFileSync(file, "utf-8");
     } catch {
       return; // no such file
     }

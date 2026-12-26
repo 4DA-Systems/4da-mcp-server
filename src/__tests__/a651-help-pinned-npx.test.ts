@@ -20,7 +20,7 @@ import { pinnedNpx, serverUsage } from "../usage.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const version = (JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { version: string }).version;
-const PINNED = `npx -y --prefer-offline @4da/mcp-server@${version}`;
+const PINNED = `npx -y --prefer-offline --prefix ~/ @4da/mcp-server@${version}`;
 /** An npx line that names this package with no version after it. */
 const UNPINNED = /npx\s+(?:-\S+\s+)*@4da\/mcp-server(?!@)/;
 
@@ -28,13 +28,13 @@ describe("the commands this server prints are pinned", () => {
   it("serverUsage pins every npx line to the given version", () => {
     const text = serverUsage("9.8.7");
     expect(text).not.toMatch(UNPINNED);
-    expect(text).toContain("npx -y --prefer-offline @4da/mcp-server@9.8.7 --doctor");
-    expect(text).toContain("npx -y --prefer-offline @4da/mcp-server@9.8.7 --setup");
+    expect(text).toContain("npx -y --prefer-offline --prefix ~/ @4da/mcp-server@9.8.7 --doctor");
+    expect(text).toContain("npx -y --prefer-offline --prefix ~/ @4da/mcp-server@9.8.7 --setup");
     expect(text).toMatch(/FOURDA_OFFLINE\s+Set to 1 \/ true to disable all network calls \(OSV\.dev, the\s+package registries, Hacker News\)/);
   });
 
   it("pinnedNpx is the command setup writes, as one line", () => {
-    expect(pinnedNpx("1.2.3")).toBe("npx -y --prefer-offline @4da/mcp-server@1.2.3");
+    expect(pinnedNpx("1.2.3")).toBe("npx -y --prefer-offline --prefix ~/ @4da/mcp-server@1.2.3");
   });
 
   it("the damaged-database message names the pinned --doctor command", () => {

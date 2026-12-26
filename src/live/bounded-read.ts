@@ -19,7 +19,7 @@
  * FOURDA_MAX_LOCKFILE_BYTES overrides the default (tests).
  */
 
-import * as fs from "node:fs";
+import { projectStatSync } from "../project-fs.js";
 
 const DEFAULT_MAX_LOCKFILE_BYTES = 64 * 1024 * 1024;
 
@@ -41,7 +41,7 @@ export function tooLargeText(bytes: number): string {
 /** The file's size when it is over the cap; null when it is within it or cannot be stat'ed. */
 export function oversize(file: string): number | null {
   try {
-    const { size } = fs.statSync(file);
+    const { size } = projectStatSync(file);
     return size > maxLockfileBytes() ? size : null;
   } catch {
     return null;

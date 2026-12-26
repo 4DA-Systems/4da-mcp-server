@@ -10,13 +10,15 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { runSetup, type SetupContext } from "../setup.js";
-import { claudeCodeReport, entryPin, readClaudeCodeState } from "../setup-claude-code.js";
+import { launcherPath, runSetup, type SetupContext } from "../setup.js";
+import { claudeCodeReport, claudeMcpAdd, entryPin, readClaudeCodeState } from "../setup-claude-code.js";
 
 const VERSION = JSON.parse(readFileSync(path.resolve("package.json"), "utf8")).version as string;
 const PKG = "@4da/mcp-server";
 const OLD = "6.4.0";
-const exactEntry = { type: "stdio", command: "npx", args: ["-y", "--prefer-offline", `${PKG}@${VERSION}`], env: {} };
+/** The entry the printed command makes: the launcher's path with `/`, as Claude Code stores what it is given. */
+const exactEntry = () => ({ type: "stdio", command: "node", args: [launcherPath(ctx).replace(/\\/g, "/")], env: { NoDefaultCurrentDirectoryInExePath: "1" } });
+const add = (scope?: "user" | "local") => claudeMcpAdd(launcherPath(ctx), process.platform, scope)!;
 
 let home: string;
 let cwd: string;
@@ -25,14 +27,14 @@ let lines: string[];
 const log = (line: string) => lines.push(line);
 const output = () => lines.join("\n");
 
-/** Every file under the temp home with its bytes. */
+/** Every file under the temp home with its bytes, setup's own launcher aside. */
 function snapshot(): Record<string, string> {
   const out: Record<string, string> = {};
   const walk = (dir: string) => {
     for (const name of readdirSync(dir)) {
       const full = path.join(dir, name);
       if (statSync(full).isDirectory()) walk(full);
-      else out[path.relative(home, full)] = readFileSync(full, "latin1");
+      else if (full !== launcherPath(ctx)) out[path.relative(home, full)] = readFileSync(full, "latin1");
     }
   };
   walk(home);
@@ -50,7 +52,7 @@ function plugin(pin: string | null, options: { scope?: string; id?: string; mani
   const installPath = path.join(home, ".claude", "plugins", "cache", "4da", "4da", pin ?? "x");
   mkdirSync(path.join(installPath, ".claude-plugin"), { recursive: true });
   if (options.manifest !== null) {
-    const manifest = options.manifest ?? JSON.stringify({ name: "4da", mcpServers: { "4da": { command: "npx", args: ["-y", "--prefer-offline", `${PKG}@${pin}`] } } });
+    const manifest = options.manifest ?? JSON.stringify({ name: "4da", mcpServers: { "4da": { command: "npx", args: ["-y", "--prefer-offline", "--prefix", "~/", `${PKG}@${pin}`] } } });
     writeFileSync(path.join(installPath, ".claude-plugin", "plugin.json"), manifest);
   }
   const record = { scope: options.scope ?? "user", installPath, version: pin ?? "x", installedAt: "2026-11-01T00:00:00.000Z" };
@@ -82,15 +84,15 @@ describe("Claude Code: what runs, and the commands that move it", () => {
     expect(output()).toContain(`it runs ${PKG}@${OLD}`);
     expect(output()).toContain(`(user scope, ${file})`);
     expect(output()).toContain("    claude mcp remove 4da -s user");
-    expect(output()).toContain(`    claude mcp add --scope user 4da -- npx -y --prefer-offline ${PKG}@${VERSION}`);
-    expect(output()).not.toContain("Nothing was written: every editor config found already has a 4da entry");
+    expect(output()).toContain(`    ${add()}`);
+    expect(output()).not.toContain("No editor config was written: each one found already has a 4da entry");
     expect(result.exitCode).toBe(0);
   });
 
   it("the same release, the same command: says so, with the version, and prints no command", () => {
-    claudeJson({ mcpServers: { "4da": exactEntry } });
+    claudeJson({ mcpServers: { "4da": exactEntry() } });
     runSetup({ update: true }, ctx, log);
-    expect(output()).toContain(`Already configured (user scope, ${path.join(home, ".claude.json")}): it runs ${PKG}@${VERSION}, this release.`);
+    expect(output()).toContain(`Already configured (user scope, ${path.join(home, ".claude.json")}): it runs ${PKG}@${VERSION}, this release, through ${launcherPath(ctx)}.`);
     expect(output()).not.toMatch(/^ +claude mcp add /m);
     expect(output()).not.toContain("claude mcp remove");
   });
@@ -106,7 +108,7 @@ describe("Claude Code: what runs, and the commands that move it", () => {
   it("a tag (latest) is not a pin", () => {
     expect(entryPin({ command: "npx", args: ["-y", `${PKG}@latest`] })).toEqual({ kind: "unpinned", spec: `${PKG}@latest` });
     expect(entryPin({ command: "npx", args: ["-y", `${PKG}@^6.5.0`] }).kind).toBe("unpinned");
-    expect(entryPin({ command: "npx", args: ["-y", "--prefer-offline", `${PKG}@6.5.1`] })).toEqual({ kind: "pinned", version: "6.5.1" });
+    expect(entryPin({ command: "npx", args: ["-y", "--prefer-offline", "--prefix", "~/", `${PKG}@6.5.1`] })).toEqual({ kind: "pinned", version: "6.5.1" });
     expect(entryPin({ command: "node", args: ["/dev/4da-mcp-server/dist/index.js"] })).toEqual({ kind: "other", runs: "node /dev/4da-mcp-server/dist/index.js" });
   });
 
@@ -127,7 +129,7 @@ describe("Claude Code: what runs, and the commands that move it", () => {
   });
 
   it("a newer release than this one: nothing to do, no command that moves it back", () => {
-    claudeJson({ mcpServers: { "4da": { command: "npx", args: ["-y", "--prefer-offline", `${PKG}@999.0.0`] } } });
+    claudeJson({ mcpServers: { "4da": { command: "npx", args: ["-y", "--prefer-offline", "--prefix", "~/", `${PKG}@999.0.0`] } } });
     runSetup({}, ctx, log);
     expect(output()).toContain("newer release than this one");
     expect(output()).not.toContain("claude mcp remove");
@@ -147,9 +149,11 @@ describe("Claude Code: what runs, and the commands that move it", () => {
     writeFileSync(path.join(cwd, ".mcp.json"), JSON.stringify({ mcpServers: { "4da": { command: "npx", args: ["-y", `${PKG}@6.3.0`] } } }));
     runSetup({}, ctx, log);
     expect(output()).toContain("claude mcp remove 4da -s local");
-    expect(output()).toContain(`claude mcp add --scope local 4da -- npx -y --prefer-offline ${PKG}@${VERSION}`);
+    expect(output()).toContain(`    ${add("local")}`);
     expect(output()).toContain("claude mcp remove 4da -s project");
-    expect(output()).toContain(`claude mcp add --scope project 4da -- npx -y --prefer-offline ${PKG}@${VERSION}`);
+    // The project's .mcp.json is shared, and the launcher is a file of this machine: the command adds it for the user.
+    expect(output()).not.toContain("add --scope project");
+    expect(output()).toContain(`    ${add("user")}\n  (user scope: the project's .mcp.json is shared`);
   });
 
   it("an unreadable ~/.claude.json: says what is not known, never 'Already configured', never a bare add as if nothing were there", () => {
@@ -233,7 +237,7 @@ describe("Claude Code plugin: the plugin provides the server, and updates it", (
 
   it("plugin and a ~/.claude.json entry both: both reported, keep one", () => {
     plugin(OLD);
-    claudeJson({ mcpServers: { "4da": exactEntry } });
+    claudeJson({ mcpServers: { "4da": exactEntry() } });
     runSetup({}, ctx, log);
     expect(output()).toContain("keep one of them");
   });
@@ -252,8 +256,9 @@ describe("Claude Code plugin: the plugin provides the server, and updates it", (
     mkdirSync(path.join(installPath, ".claude-plugin"), { recursive: true });
     writeFileSync(path.join(installPath, ".claude-plugin", "plugin.json"), JSON.stringify({ mcpServers: { "4da": { command: "npx", args: ["-y", `${PKG}@${OLD}`] } } }));
     writeFileSync(path.join(configDir, "plugins", "installed_plugins.json"), JSON.stringify({ version: 2, plugins: { "4da@4da": [{ scope: "user", installPath }] } }));
-    const state = readClaudeCodeState({ ...ctx, env: { CLAUDE_CONFIG_DIR: configDir } }, path.join(configDir, ".claude.json"), VERSION);
+    const launcher = { file: launcherPath(ctx), version: VERSION };
+    const state = readClaudeCodeState({ ...ctx, env: { CLAUDE_CONFIG_DIR: configDir } }, path.join(configDir, ".claude.json"), launcher);
     expect(state.plugins.map((p) => p.pin)).toEqual([{ kind: "pinned", version: OLD }]);
-    expect(claudeCodeReport(state, VERSION).join("\n")).toContain("claude plugin update 4da@4da");
+    expect(claudeCodeReport(state, VERSION, launcher, process.platform).join("\n")).toContain("claude plugin update 4da@4da");
   });
 });

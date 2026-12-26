@@ -18,6 +18,7 @@ import { detectNewPackages } from "../tools/briefing-new-packages.js";
 import { executeWhatShouldIKnow, type BriefingLiveIntel } from "../tools/what-should-i-know.js";
 import { executeDependencyCheck } from "../tools/dependency-check.js";
 import { waitingWords, nearMissHint } from "./helpers/a1127-task-packages.js";
+import { DECISIONS_TABLE_SQL } from "./helpers/briefing-stub.js";
 
 /** The dependency_check call an agent makes for the unverified words (fourth blind check: the answer itself holds no arguments). */
 const follow = (r: unknown) => ({
@@ -156,6 +157,8 @@ function stub() {
 
 function createDb(): FourDADatabase {
   const raw = new Database(":memory:");
+  // A database whose decisions can be read, with none recorded (helpers/briefing-stub.ts).
+  raw.exec(DECISIONS_TABLE_SQL);
   const instance = Object.create(FourDADatabase.prototype) as FourDADatabase;
   (instance as any).db = raw;
   return instance;

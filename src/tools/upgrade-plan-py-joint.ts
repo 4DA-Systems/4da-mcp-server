@@ -18,6 +18,7 @@
  */
 
 import * as path from "node:path";
+import { leavesMachine } from "../path-reach.js";
 import { compiledRequiredBy, compiledRequirements, normalizePythonName } from "../live/lockfile-parsers-pygo.js";
 import { isPrereleaseVersion } from "../live/osv-ranges.js";
 import type { ReleaseMetadataSource } from "../live/release-metadata.js";
@@ -396,10 +397,20 @@ export function compileInputs(root: string, dir: string, head: string): { exclud
   };
 }
 
-/** The file a compile head writes (`--output-file out` / `-o out`), inside the project. */
-function outputFile(root: string, dir: string, head: string): string | null {
+/**
+ * The file a compile head writes (`--output-file out` / `-o out`), inside the project; null when it names none, or
+ * one this server does not open. The head is text of a file in the project: `-o \\host\share\x` was resolved and
+ * read, which made Windows connect to that host over SMB and sign in with the user's credentials (audit 2026-12-22,
+ * the inventory of S1's class). A network or device path, and a path outside the project, are judged from the text,
+ * before anything is opened.
+ */
+export function outputFile(root: string, dir: string, head: string): string | null {
   const out = /(?:--output-file|-o) (\S+)$/.exec(head)?.[1];
-  return out ? path.resolve(root, dir, out) : null;
+  // The text as written is judged too: on Windows the resolved path below implies it, elsewhere it is what pip reads.
+  if (!out || leavesMachine(out)) return null;
+  const file = path.resolve(root, dir, out);
+  const rel = path.relative(path.resolve(root), file);
+  return rel === "" || rel.startsWith("..") || path.isAbsolute(rel) || leavesMachine(file) ? null : file;
 }
 
 interface LockGraph {

@@ -89,21 +89,39 @@ async function adviseYanked(scanner: LiveIntelligence, root: string, yanked: Yan
     const quote = exact?.signals.find((s) => s.id === "yanked_or_deprecated")?.quoted_from_registry ?? y.quote ?? undefined;
     return { y, rc, line, quote };
   });
-  // A target inside the hold: its own check says when it clears it.
+  // A target inside the hold: its own check says whether it is held, and when it clears the hold.
+  // Not every young target is: one that fixes an advisory affecting the yanked copy, where no
+  // settled release does, is not held back (dependency-check-signals.ts releaseAgeSignal). The row
+  // said "dependency_check on it says wait" for each, with no time and no command where that check
+  // answers proceed (independent review, 2026-12-20).
   const young = targets.filter((t) => t.rc?.smallest_safe_upgrade && (t.rc.too_new ?? []).includes(t.rc.smallest_safe_upgrade));
   const second = young.length > 0 ? await askDependencyCheck(scanner, young.map((t) => ({ ecosystem: t.y.ecosystem, package: t.y.name, from: t.y.version, to: pin(t.y.ecosystem, t.rc!.smallest_safe_upgrade!) }))) : null;
   const rows = targets.map((t): YankedRow => {
     const k = young.indexOf(t);
-    const clears = k >= 0 ? holdClearsAt(second?.results[k]) : null;
-    return rowOf(t.y, root, t.rc, t.line ? t.line.reason : null, t.quote, k >= 0, clears);
+    const direct = k >= 0 ? second?.results[k] : undefined;
+    return rowOf(t.y, root, t.rc, t.line ? t.line.reason : null, t.quote, k >= 0 ? youngTarget(direct) : null);
   });
   // Past the cap: named, with no target worked out in this call.
-  for (const y of yanked.slice(MAX_ADVISED)) rows.push(rowOf(y, root, undefined, null, y.quote ?? undefined, false, null, `not worked out in this call (${MAX_ADVISED} are per call): check it with dependency_check, {from: "${y.version}", to: "${lineOf(y.ecosystem as CheckEcosystem, y.version) ?? y.version}"}`));
+  for (const y of yanked.slice(MAX_ADVISED)) rows.push(rowOf(y, root, undefined, null, y.quote ?? undefined, null, `not worked out in this call (${MAX_ADVISED} are per call): check it with dependency_check, {from: "${y.version}", to: "${lineOf(y.ecosystem as CheckEcosystem, y.version) ?? y.version}"}`));
   return rows;
 }
 
 /** The fields of dependency_check's range check this advice reads. */
 type AdvisedRange = { smallest_safe_upgrade?: string | null; too_new?: string[]; age_unread?: string[]; too_new_note?: string; newest_safe_outside_range?: string | null; range?: string };
+
+/**
+ * What dependency_check said of a target inside the hold, checked on its own from the yanked copy:
+ * `held` with the time it clears the hold, `let_through` with why (the hold was waived, or a
+ * security fix is not held back), or `unanswered` (that check gave no answer in this call).
+ */
+type YoungTarget = { is: "held"; clears: string | null } | { is: "let_through"; why: string } | { is: "unanswered" };
+
+function youngTarget(direct: Detailed["results"][number] | undefined): YoungTarget {
+  const age = direct?.signals.find((s) => s.id === "release_age") as { effect?: string; evidence?: string } | undefined;
+  if (!direct || !age) return { is: "unanswered" };
+  if (age.effect === "proceed") return { is: "let_through", why: String(age.evidence ?? "").slice(0, 400) };
+  return { is: "held", clears: holdClearsAt(direct) };
+}
 
 function rowOf(
   y: YankedCopy,
@@ -111,8 +129,7 @@ function rowOf(
   rc: AdvisedRange | undefined,
   lineReason: string | null,
   quote: string | undefined,
-  held: boolean,
-  clears: string | null,
+  young: YoungTarget | null,
   unworked?: string,
 ): YankedRow {
   const target = rc?.smallest_safe_upgrade ?? null;
@@ -136,13 +153,23 @@ function rowOf(
     return { ...base, move_to: null, move_to_note: `No release above ${y.version} on its line (${rc.range ?? "its line"}) is clear of known advisories and not withdrawn, so none is named.${outside}` };
   }
   const why = `${target} is the smallest release above ${y.version} on its line (${rc.range ?? "its line"}) with no known advisory that the registry has not withdrawn (dependency_check's rule)`;
-  if (held) {
+  if (young?.is === "held") {
+    const { clears } = young;
     const when = clears ? `; it clears the 3-day release hold at ${clears}` : "";
     return {
       ...base,
       move_to: target,
-      move_to_note: `${why}. It was published under 3 days ago, inside the release hold, and no settled release can take its place${when}: dependency_check on it says wait until then. Move to it then, or now knowingly if the yank blocks your build.`,
+      move_to_note: `${why}. It was published (or, on PyPI, given a new file) under 3 days ago, inside the release hold, and no settled release can take its place${when}: dependency_check on it says wait until then. Move to it then, or now knowingly if the yank blocks your build.`,
       ...(clears ? { hold_clears_at: clears } : {}),
+    };
+  }
+  // Inside the hold, and its own check did not answer in this call: named, with no command, until it is checked.
+  if (young?.is === "unanswered") {
+    return {
+      ...base,
+      move_to: target,
+      move_to_note: `${why}. It was published (or, on PyPI, given a new file) under 3 days ago, inside the release hold, and whether dependency_check holds it back was NOT CHECKED in this call, so no command is named for it: check ${target} with dependency_check ({from: "${y.version}"}) before moving to it.`,
+      age_not_checked: true,
     };
   }
   // Its age was not judged (its publish date was not read, or this host's clock is doubted:
@@ -157,7 +184,9 @@ function rowOf(
   }
   const commands = y.ecosystem === "crates.io" ? dirs.filter(isShellSafeDir).map((dir) => ({ dir, command: `cargo update -p ${y.name}@${y.version} --precise ${target}` })) : [];
   const how = y.ecosystem === "crates.io" ? "" : ` Write ${y.name}==${target} where the project pins it, or refresh the lockfile so it resolves ${target}.`;
-  return { ...base, move_to: target, move_to_note: `${why}.${how}`, ...(commands.length > 0 ? { commands } : {}) };
+  // Inside the hold and not held back: said, with dependency_check's own sentence, so its age is not passed over.
+  const letThrough = young?.is === "let_through" ? ` It is inside the 3-day release hold, and dependency_check does not hold it back: ${young.why}` : "";
+  return { ...base, move_to: target, move_to_note: `${why}.${letThrough}${how}`, ...(commands.length > 0 ? { commands } : {}) };
 }
 
 /** release_age's `hold_clears_at` of an exact check, when it said wait. */

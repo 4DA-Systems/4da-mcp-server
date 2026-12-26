@@ -68,16 +68,26 @@ const leaks = (re: RegExp) => sent.filter((s) => re.test(s));
  * module in the process: node's own `fs` is patched and its ES exports re-synchronised, then restored.
  */
 function withReadErrors<T>(run: () => T): T {
-  const real = fsModule.readFileSync;
+  // The readers open a file and read it through its descriptor (live/text-file.ts readRegularFile, audit 2026-12-22):
+  // the open is where a failing disk is met here, and readFileSync for any reader that still reads by path.
+  const realRead = fsModule.readFileSync;
+  const realOpen = fsModule.openSync;
+  const failing = (file: unknown) => typeof file === "string" && path.basename(file).startsWith("io-error");
+  const eio = () => Object.assign(new Error("EIO: i/o error, read"), { code: "EIO" });
   fsModule.readFileSync = ((file: unknown, ...rest: unknown[]) => {
-    if (typeof file === "string" && path.basename(file).startsWith("io-error")) throw Object.assign(new Error("EIO: i/o error, read"), { code: "EIO" });
-    return (real as (...a: unknown[]) => unknown)(file, ...rest);
+    if (failing(file)) throw eio();
+    return (realRead as (...a: unknown[]) => unknown)(file, ...rest);
   }) as typeof fsModule.readFileSync;
+  fsModule.openSync = ((file: unknown, ...rest: unknown[]) => {
+    if (failing(file)) throw eio();
+    return (realOpen as (...a: unknown[]) => unknown)(file, ...rest);
+  }) as typeof fsModule.openSync;
   syncBuiltinESMExports();
   try {
     return run();
   } finally {
-    fsModule.readFileSync = real;
+    fsModule.readFileSync = realRead;
+    fsModule.openSync = realOpen;
     syncBuiltinESMExports();
   }
 }
@@ -239,7 +249,7 @@ describe("a lockfile saved with a byte-order mark or as UTF-16 names the same pr
 });
 
 describe("a configuration file saved with a byte-order mark or as UTF-16 sets the same rules", () => {
-  const rulesFor = (dir: string) => new PrivatePackageRules([dir], process.env);
+  const rulesFor = (dir: string) => PrivatePackageRules.read([dir], process.env);
   for (const encoding of ["utf8-bom", "utf16le-bom", "utf16be-bom"] as const) {
     it(`${encoding}: .npmrc, .yarnrc.yml, bunfig.toml, pnpm-workspace.yaml`, () => {
       const cases: Array<[string, string, string]> = [
@@ -361,7 +371,7 @@ describe("a rule file that is there and cannot be read fails closed for its ecos
     // UTF-16 with no mark and too short to recognise: every second character decodes to NUL.
     write(dir, ".npmrc", Buffer.from("@z:registry=https://npm.zqacme.example/\n", "utf16le").subarray(0, 6));
     expect(readRuleFile(path.join(dir, ".npmrc")).state).toBe("unreadable");
-    const rules = new PrivatePackageRules([dir], process.env);
+    const rules = PrivatePackageRules.read([dir], process.env);
     expect(rules.ecosystemWide("npm", dir, false)).toMatch(/\.npmrc is not text/);
     expect(rules.ecosystemWide("PyPI", dir, false)).toBeNull();
   });
@@ -385,7 +395,7 @@ describe("a rule file that is there and cannot be read fails closed for its ecos
       const b = path.join(root, "b");
       fs.mkdirSync(b, { recursive: true });
       write(a, file, big);
-      const rules = new PrivatePackageRules([a, b], process.env);
+      const rules = PrivatePackageRules.read([a, b], process.env);
       const why = rules.ecosystemWide(ecosystem, a, false);
       expect(why, file).toContain(path.join(a, file));
       expect(why, file).toMatch(/over the .* this server reads/);
@@ -398,7 +408,7 @@ describe("a rule file that is there and cannot be read fails closed for its ecos
     const pip = path.join(dir, "pip.conf");
     fs.writeFileSync(pip, big);
     setEnv("PIP_CONFIG_FILE", pip);
-    const withPip = new PrivatePackageRules([dir], process.env);
+    const withPip = PrivatePackageRules.read([dir], process.env);
     expect(withPip.ecosystemWide("PyPI", dir, false)).toContain(pip);
     // A lockfile that records each package's index needs no configuration to show a package public.
     expect(withPip.ecosystemWide("PyPI", dir, true)).toBeNull();
@@ -407,7 +417,7 @@ describe("a rule file that is there and cannot be read fails closed for its ecos
     const goEnv = path.join(dir, "go-env");
     fs.writeFileSync(goEnv, big);
     setEnv("GOENV", goEnv);
-    const withGo = new PrivatePackageRules([dir], process.env);
+    const withGo = PrivatePackageRules.read([dir], process.env);
     expect(withGo.ecosystemWide("Go", dir, false)).toContain(goEnv);
     expect(withGo.ecosystemWide("npm", dir, false)).toBeNull();
   });
@@ -416,7 +426,7 @@ describe("a rule file that is there and cannot be read fails closed for its ecos
     setEnv("FOURDA_MAX_LOCKFILE_BYTES", "4096");
     const dir = fs.mkdtempSync(path.join(scratch, "stale-"));
     write(dir, ".npmrc", "# padding\n".repeat(600));
-    const rules = new PrivatePackageRules([dir], process.env);
+    const rules = PrivatePackageRules.read([dir], process.env);
     expect(rules.ecosystemWide("npm", dir, false)).not.toBeNull();
     write(dir, ".npmrc", "@zqacme:registry=https://npm.zqacme.example/\n");
     expect(rules.stale()).toBe(true);
@@ -489,8 +499,10 @@ describe("no private-recognition module reads a file except through readRuleFile
   it("the ones that read rule files import the one reader, which decodes and never answers empty for a file it could not read", () => {
     for (const name of ["private-packages.ts"]) expect(fs.readFileSync(path.join(src, "live", name), "utf8")).toMatch(/import \{[^}]*\breadRuleFile\b[^}]*\} from "\.\/text-file\.js";/);
     const reader = fs.readFileSync(path.join(src, "live", "text-file.ts"), "utf8");
-    expect(reader).toMatch(/export function readRuleFile\(file: string\): RuleFileRead/);
-    expect(reader).toMatch(/decodeText\(fs\.readFileSync\(file\)\)/);
+    // Review 8: a registry configuration file is read under a smaller cap (config-limits.ts), given as `limit`.
+    expect(reader).toMatch(/export function readRuleFile\(file: string, limit\?: \{ bytes: number; words: string \}\): RuleFileRead/);
+    // Audit 2026-12-22 (review B, B5): through the descriptor, after its fstat says regular file (readRegularFile).
+    expect(reader).toMatch(/decodeText\(readRegularFile\(file, /);
   });
 
   it("the check itself catches a direct read", () => {

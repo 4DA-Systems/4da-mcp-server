@@ -16,10 +16,10 @@
  * `Router::route` or `res.json()` is symbol matching's job.
  */
 
-import { promises as fs } from "node:fs";
 import path from "node:path";
 
 import type { ReportSection } from "./upgrade-impact-report.js";
+import { projectReadFile, projectStat } from "../project-fs.js";
 
 /** Punctuation that makes a fragment syntax rather than a name. */
 const SYNTAX_CHARS = /[/:*{}?$%@#<>]/g;
@@ -132,9 +132,9 @@ export async function flagOldSyntax(
     if (literals.length >= MAX_LITERALS) break;
     const abs = path.resolve(root, file.path);
     try {
-      const stat = await fs.stat(abs);
+      const stat = await projectStat(abs);
       if (stat.size > MAX_FILE_BYTES) continue;
-      for (const lit of stringLiterals(await fs.readFile(abs, "utf8"))) {
+      for (const lit of stringLiterals(await projectReadFile(abs, "utf8"))) {
         // Routes and patterns have no whitespace; code and prose inside strings do (a test
         // fixture in 4DA's watcher.rs holding Rust source matched `/*many` on the first live run).
         if (lit.text.length <= 200 && !/\s|\\[nrt]/.test(lit.text)) literals.push({ file: file.path, ...lit });

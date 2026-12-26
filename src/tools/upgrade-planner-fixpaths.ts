@@ -26,7 +26,6 @@
  * unverified answer and says so in `fixPathChecked`.
  */
 
-import * as fs from "node:fs";
 import { isOfflineMode } from "../env-flags.js";
 import * as path from "node:path";
 import type { LiveIntelligence } from "../live/index.js";
@@ -90,6 +89,7 @@ import { carryOverrideCommands, recordOverrideCommands } from "./upgrade-plan-ov
 import { readTargetPeers } from "./upgrade-plan-peers.js";
 import { withLockstepFamilies } from "./upgrade-planner-lockstep.js";
 import { withMemberMismatches } from "./upgrade-planner-members.js";
+import { projectExists, projectReadFileSync } from "../project-fs.js";
 
 /** One dependency the project declares that moves a blocking parent. */
 export interface ParentLever {
@@ -258,6 +258,16 @@ const INSTALLS_BUDGET_MS = 8_000;
 const FIX_PATH_BUDGET_MS = 25_000;
 /** Time the direct targets may spend on their own advisories when one is raised for a transitive. */
 const RECONCILE_BUDGET_MS = 5_000;
+/**
+ * What the plan still does after the last of these stages, kept back from each of them (it was 500 ms): the
+ * synchronous passes over the rows, run_order's builds, the checks of its major steps and the answer. Measured
+ * 2026-12-21 (P4, D3): 0.12 to 0.31 s on uptime-kuma and formik on a quiet machine, up to 0.7 s on a loaded one,
+ * where 500 ms left formik and uptime-kuma calls past the call's 20 s ("did not finish ... verified nothing").
+ */
+export const PLAN_TAIL_RESERVE_MS = 1_500;
+
+/** What a fix-path stage may spend of `ms`: the call's time left, less PLAN_TAIL_RESERVE_MS kept for the plan's tail. */
+export const tailBudget = (ms: number): number => withinCallBudget(ms, PLAN_TAIL_RESERVE_MS);
 const CONCURRENCY = 12;
 /** Blocking parents whose releases are looked up, per step. */
 const MAX_PARENTS = 5;
@@ -729,7 +739,7 @@ function declaredFixes(
 
 function readGoMod(dir: string): string | null {
   try {
-    return fs.readFileSync(path.join(dir, "go.mod"), "utf-8");
+    return projectReadFileSync(path.join(dir, "go.mod"), "utf-8");
   } catch {
     return null;
   }
@@ -846,7 +856,7 @@ async function withTransitiveCopies(input: FixPathInput, sources: FixPathSources
 function yarnClassicEntriesAt(lockfile: string, name: string, version: string): string[][] {
   let content: string;
   try {
-    content = fs.readFileSync(lockfile, "utf-8");
+    content = projectReadFileSync(lockfile, "utf-8");
   } catch {
     return [];
   }
@@ -1498,12 +1508,18 @@ const REFRESH_LABEL = " (a lockfile refresh: the declared range already admits i
 /** The manifest section of `dir`/package.json that declares `name`, or null. */
 function declaredSection(dir: string, name: string): "dependencies" | "devDependencies" | "optionalDependencies" | null {
   try {
-    const pkg = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf-8")) as Record<string, Record<string, unknown> | undefined>;
+    const pkg = JSON.parse(projectReadFileSync(path.join(dir, "package.json"), "utf-8")) as Record<string, Record<string, unknown> | undefined>;
     for (const s of ["dependencies", "devDependencies", "optionalDependencies"] as const) if (typeof pkg[s]?.[name] === "string") return s;
   } catch {
     return null;
   }
   return null;
+}
+
+/** The `pnpm add` that declares `pkg` at `^floor` in `section` (upgrade-plan-introduced.ts reads its form). */
+export function pnpmDeclareCommand(section: string, pkg: string, floor: string): string {
+  const flag = section === "devDependencies" ? "-D " : section === "optionalDependencies" ? "-O " : "";
+  return `pnpm add ${flag}"${pkg}@^${floor}"`;
 }
 
 /**
@@ -1536,8 +1552,7 @@ function pnpmPeerDeclare(
   for (const dir of [...new Set(dirs)]) {
     const section = declaredSection(dir, holder);
     if (section === null) continue;
-    const flag = section === "devDependencies" ? "-D " : section === "optionalDependencies" ? "-O " : "";
-    out.push({ dir: relativeDir(dir, root), command: `pnpm add ${flag}"${pkg}@^${floor}"` });
+    out.push({ dir: relativeDir(dir, root), command: pnpmDeclareCommand(section, pkg, floor) });
   }
   return out;
 }
@@ -2487,7 +2502,7 @@ function parentsReader(ctx: MoveContext, lockfile: string): ((name: string, vers
  */
 function holdersKeepOld(lockfile: string): boolean {
   const format = lockfileParentIndex(lockfile)?.format;
-  return format === "yarn" || format === "yarn-berry" || (format === "pnpm" && fs.existsSync(path.join(path.dirname(lockfile), "pnpm-workspace.yaml")));
+  return format === "yarn" || format === "yarn-berry" || (format === "pnpm" && projectExists(path.join(path.dirname(lockfile), "pnpm-workspace.yaml")));
 }
 
 /** A requirement that admits only `version` itself ("2.0.0-rc.1", "=1.2.3"): no upgrade of the copy satisfies it. */
@@ -2610,7 +2625,7 @@ function judgeRaisedHolds(own: FixPathStep, release: string, check: HeldCheck | 
  * to raise, or that they were not examined. One advisory lookup for all of them, at most
  * MAX_REQUIRED_TARGETS per call (required-targets.ts), within the call's budget.
  */
-export async function judgeDirectRequirements(steps: FixPathStep[], liveIntel: Intel, budgetMs = withinCallBudget(HELD_BUDGET_MS, 500)): Promise<void> {
+export async function judgeDirectRequirements(steps: FixPathStep[], liveIntel: Intel, budgetMs = tailBudget(HELD_BUDGET_MS)): Promise<void> {
   const sources = liveIntel.getFixPathSources();
   const query = liveIntel.queryAdvisories?.bind(liveIntel);
   if (!sources || !query || !liveIntel.getReleaseSources) return;
@@ -2641,21 +2656,21 @@ export async function judgeDirectRequirements(steps: FixPathStep[], liveIntel: I
 /** At most this many raised releases' held checks run at once (pre-publish round 10, W16). */
 const RAISED_HOLDS_CONCURRENCY = 4;
 
-export async function reconcileDirectTargets(steps: FixPathStep[], inputs: FixPathInput[], liveIntel: Intel, budgetMs = withinCallBudget(RECONCILE_BUDGET_MS, 500)): Promise<void> {
+export async function reconcileDirectTargets(steps: FixPathStep[], inputs: FixPathInput[], liveIntel: Intel, budgetMs = tailBudget(RECONCILE_BUDGET_MS)): Promise<void> {
   await reconcileTargets(steps, inputs, liveIntel, budgetMs);
   // The releases are final here: an npm lever release is judged by what it holds, and a Cargo
   // upgrade whose target lacks a feature the manifest enables is not a command alone.
-  await withLeverHolds(steps, liveIntel, Date.now() + withinCallBudget(HELD_BUDGET_MS, 500));
+  await withLeverHolds(steps, liveIntel, Date.now() + tailBudget(HELD_BUDGET_MS));
   await withCargoFeatures(steps, liveIntel);
   // A range command installs the release its package manager picks: that release is checked as the
   // target was, or the command names the target exactly (upgrade-planner-installs.ts).
-  await withInstalledReleases(steps, liveIntel, Date.now() + withinCallBudget(INSTALLS_BUDGET_MS, 500));
+  await withInstalledReleases(steps, liveIntel, Date.now() + tailBudget(INSTALLS_BUDGET_MS));
   // Packages released together at one version are not split across majors (upgrade-planner-lockstep.ts).
   withLockstepFamilies(steps, liveIntel);
   // A direct upgrade moves only the project's own copy: copies other packages keep are said (upgrade-planner-shared-copy.ts).
   // Beside it, the own peer ranges of every release a step installs, which run_order's peer rule reads
   // (upgrade-plan-peers.ts): read at the same time, so a first call on a cold cache waits for neither twice.
-  const deadline = Date.now() + withinCallBudget(HELD_BUDGET_MS, 2000);
+  const deadline = Date.now() + withinCallBudget(HELD_BUDGET_MS, Math.max(2000, PLAN_TAIL_RESERVE_MS));
   await Promise.all([withSharedCopies(steps, inputs, liveIntel, deadline), readTargetPeers(steps, liveIntel.getFixPathSources(), deadline)]);
 }
 

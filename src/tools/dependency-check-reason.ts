@@ -7,6 +7,8 @@
 import { andList } from "../live/held-dependencies.js";
 import type { Verdict } from "./dependency-check-signals.js";
 import { compareIn, type RangeCheck } from "./dependency-check-versions.js";
+import { holdRuling, standInPlace, type HoldRelease, type HoldRuling } from "./dependency-check-hold.js";
+import { beyondOfferDistance } from "./dependency-check-held.js";
 import type { ListGap, Resolved } from "./dependency-check-items.js";
 
 /**
@@ -17,14 +19,21 @@ import type { ListGap, Resolved } from "./dependency-check-items.js";
  * `against`: a finding against `to` is in the reason although the verdict is unknown (the rest of
  * the check could not run): the releases to write instead are worded as they are under a review,
  * never as "OSV.dev lists no advisory against" a release whose advisories the reason names.
+ * `nameFinding`: the finding is against the package's NAME (a near-miss of a popular package). No
+ * release of it is the one to write instead: `{npm, expres, "0.x"}` answered review, "Did you mean
+ * express? Write expres only if the user confirms", and then "Safe in 0.x: smallest 0.0.1, newest
+ * 0.0.5" (and under a range that resolved elsewhere, "Pin exactly ..."), under a summary that says to
+ * write a safe version the item names (audit 2026-12-19). A release of a misspelled name that has
+ * no advisory is still the misspelled name: none is named, and the reason says so.
  */
-export function withAlternatives(reason: string, item: Resolved, verdict: Verdict, against = false): string {
+export function withAlternatives(reason: string, item: Resolved, verdict: Verdict, against = false, nameFinding = false): string {
   const unsafe = verdict === "avoid" || verdict === "review" || against;
   const confirmed = verdict === "proceed" || verdict === "wait";
   if (item.listGap) return `${reason} | ${confirmed ? listGapConfirmedText(item, item.listGap) : listGapText(item.package, item.listGap)}`;
   if (item.batchUnread) return `${reason} | ${confirmed ? batchUnreadConfirmedText(item.package) : batchUnreadText(item.package, item.batchUnread)}`;
   const rc = item.rangeCheck;
   if (!rc) return reason;
+  if (nameFinding) return `${reason} | ${NAME_FINDING_NAMES_NONE}`;
   const where = rc.basis === "requested" ? `in ${rc.range}` : `on ${item.to}'s line (${rc.range})`;
   // The registry's own words about a withheld release are data in their own field, never here.
   const quoted = rc.quoted_from_registry ? " The registry's message is in range_check.quoted_from_registry." : "";
@@ -92,11 +101,23 @@ export function withAlternatives(reason: string, item: Resolved, verdict: Verdic
   // Round 8 (B2): the verdict is on what the constraint installs; a safe release in it is written as an exact pin.
   const pin = item.from ? (rc.smallest_safe_upgrade ?? null) : rc.newest_safe_in_range;
   // A release whose age was not judged on this host's clock is not the one to pin: the note beside it says to ask again first.
-  const pinIt = item.resolvesRange && verdict !== "proceed" && pin && pin !== item.to && !clockUnread(rc, pin)
+  // Nor is one inside the release-age hold, kept as a pick only because no settled release can take
+  // its place: `{from 1.0.3, to "1.x"}` said "Pin exactly 1.0.4" (1.7 days old) while a check of
+  // 1.0.4 answers wait (audit 2026-12-20). The note beside it says it is inside the hold.
+  const young = pin !== null && pin !== undefined && (rc.too_new ?? []).includes(pin);
+  const pinIt = item.resolvesRange && verdict !== "proceed" && pin && pin !== item.to && !clockUnread(rc, pin) && !young
     ? ` Pin exactly ${pin}; the range as written resolves to ${item.to} (${verdict}).`
     : "";
   return `${reason} | ${safe}${pinIt}`;
 }
+
+/** Whether an answer's finding is against the package's name (name_check review or avoid): no release of it is named to write. */
+export function isNameFinding(signals: ReadonlyArray<{ id: string; effect: string }> | undefined): boolean {
+  return (signals ?? []).some((s) => s.id === "name_check" && (s.effect === "review" || s.effect === "avoid"));
+}
+
+/** What stands in place of the safe releases when the finding is against the name (withAlternatives). */
+export const NAME_FINDING_NAMES_NONE = "No release is named to write instead: the finding is the name, and a release of it with no advisory is still that name.";
 
 /** A release whose age was not judged because of this host's clock (dependency-check-clock.ts). */
 function clockUnread(rc: RangeCheck, version: string): boolean {
@@ -111,7 +132,19 @@ function clockUnread(rc: RangeCheck, version: string): boolean {
 export function outsideRangeText(rc: RangeCheck): string {
   const outside = rc.newest_safe_outside_range;
   const withheld = rc.outside_age_unread ? ` ${rc.outside_age_unread.note}.` : "";
-  return `${outside ? ` Newest safe release outside it: ${outside}.` : ""}${withheld}`;
+  // A young one (no settled one outside the range: dependency-check-versions.ts noteYoungOutside) is said to be inside the hold.
+  // Inside the hold: published, or (PyPI) given a new file, under 3 days ago; `too_new_note` says which.
+  const young = outside && (rc.too_new ?? []).includes(outside) ? " (inside the 3-day release hold: check it with dependency_check before writing it)" : "";
+  return `${outside ? ` Newest safe release outside it: ${outside}${young}.` : ""}${withheld}`;
+}
+
+/**
+ * Whether a release a range check names may be named to write: not inside the release-age hold
+ * (`too_new`) and not of an age that was not judged (`age_unread`: a doubted host clock, or a Go
+ * release with no date read). One rule for "Settled release to write instead" and "pin X exactly".
+ */
+export function writableName(rc: RangeCheck, version: string): boolean {
+  return !(rc.too_new ?? []).includes(version) && !(rc.age_unread ?? []).includes(version);
 }
 
 /**
@@ -121,16 +154,91 @@ export function outsideRangeText(rc: RangeCheck): string {
  */
 export function settledRelease(item: Resolved, rc: RangeCheck): string | null {
   const newest = rc.newest_safe_in_range;
-  if (newest === null || newest === item.to || (rc.too_new ?? []).includes(newest) || (rc.age_unread ?? []).includes(newest)) return null;
+  if (newest === null || newest === item.to || !writableName(rc, newest)) return null;
   return !item.from || compareIn(item.ecosystem, newest, item.from) > 0 ? newest : null;
 }
 
-export function holdLineText(item: Resolved, rc: RangeCheck): string {
+/**
+ * The release-age hold's ruling on `to` (dependency-check-hold.ts holdRuling), from the facts the
+ * range check found beside its picks (Resolved.holdFacts). Facts built for another release, or not
+ * built at all, are not shown: the hold stands.
+ *
+ * What only `now` decides is read here: a neighbour too far back to be named in `to`'s place (the
+ * alternative's distance limits, dependency-check-held.ts beyondOfferDistance; the installed release
+ * is never too far back to keep), and a PyPI neighbour whose first file is past the hold while a file
+ * added to it is inside the hold (of an age not known: it holds `to` back and is never named; review
+ * 7, R7-1: read as inside the hold, it no longer held `to` back, so a token holder's added file
+ * emptied the neighbourhood).
+ *
+ * A PyPI `to` that gained a file more than 10 minutes after its first is never the named fix, whatever
+ * the age of its first file (review 7, R7-1d: a wheel added to the maintainer's day-old fix rode its
+ * let-through); it waits until that file is 3 days old.
+ */
+export function holdRulingOf(item: Resolved, now: Date): HoldRuling {
+  const facts = item.holdFacts;
+  const rc = item.rangeCheck;
+  const built = Boolean(facts) && facts!.judged === item.to;
+  const fileAdded = built && facts!.judgedNewestFileAt !== null;
+  const firstPast = (r: HoldRelease) => {
+    const first = r.publishedAt ? Date.parse(r.publishedAt) : Number.NaN;
+    return Number.isFinite(first) && now.getTime() - first >= HOLD_DAYS * DAY_MS;
+  };
+  return holdRuling({
+    releases: (facts?.releases ?? []).map((r) => {
+      const dated = r.settled === "no" && r.newestFileAt !== undefined && firstPast(r) ? { ...r, settled: "unknown" as const, settledUnknown: "file_added" as const } : r;
+      return dated.version !== item.from && beyondOfferDistance(item.ecosystem, item.to, dated.version, dated.publishedAt ?? null, now) ? { ...dated, farBack: true } : dated;
+    }),
+    lineEstablished: facts?.lineEstablished ?? false,
+    line: facts?.line ?? null,
+    from: Boolean(item.from),
+    aboveFrom: Boolean(item.from) && compareIn(item.ecosystem, item.to, item.from!) > 0,
+    namedFix: built ? facts!.namedFix : [],
+    namedInformational: built ? facts!.namedInformational : [],
+    namedStale: built ? facts!.namedStale : [],
+    leftOut: built ? facts!.leftOut : { prerelease: 0 },
+    // P: on PyPI an upload token can add a file to any release, so nothing inside the hold is let through (review 10, R10-1).
+    filesAddable: item.ecosystem === "PyPI",
+    twin: built ? facts!.twin : null,
+    fileAdded,
+    listIncomplete: Boolean(item.listGap || item.batchUnread),
+    factsBuilt: built,
+    releasesPartial: built && facts!.releasesPartial,
+    preferred: rc ? settledRelease(item, rc) : null,
+    namedFixBelow: built ? facts!.namedFixBelow : null,
+    fixedForFrom: built ? facts!.fixedForFrom : {},
+  });
+}
+
+const HOLD_DAYS = 3;
+const DAY_MS = 86_400_000;
+
+/**
+ * A `wait` on an exact version or `latest`: the settled release to write instead, or why none is
+ * named. The range check's own settled pick on `to`'s line first (the rule a constraint's picks
+ * follow); else the release the hold's ruling found standing in, and where it is (review 4, F6: a
+ * settled release on another line held `to` back, and the reason said "none is named to write
+ * instead"); `from` itself when that is the one, said as the installed release to keep.
+ */
+export function holdLineText(item: Resolved, rc: RangeCheck, ruling?: HoldRuling | null): string {
   const where = `on ${item.to}'s line (${rc.range})`;
   const settled = settledRelease(item, rc);
   const above = item.from ? ` above ${item.from}` : "";
-  if (settled !== null) {
-    return `Settled release to write instead: ${settled}, the newest ${where} past the 3-day hold with no known advisory (safe.newest), or wait until ${item.to} clears the hold.`;
+  // Named only where the hold's ruling names it (dependency-check-hold.ts: settled, not withdrawn,
+  // nothing unknown, within the alternative's distance limits): the range check's own settled pick
+  // when it is that release (review 6, W3: a release six years and a major back was named).
+  if (ruling?.ground === "stand_in") {
+    const s = ruling.standIn;
+    const noWorse = `past the 3-day hold with no advisory or affected dependency that ${item.to} is known to be free of`;
+    if (s.version === settled) {
+      return `Settled release to write instead: ${settled}, the newest ${where} past the 3-day hold with no known advisory (safe.newest), or wait until ${item.to} clears the hold.`;
+    }
+    if (s.version === item.from) return `${s.version}, the installed release, is ${noWorse}: keep it, or wait until ${item.to} clears the hold.`;
+    return `Settled release to write instead: ${s.version}, ${standInPlace(s, item.to, ruling.line)}, ${noWorse}, or wait until ${item.to} clears the hold.`;
+  }
+  // Some hold `to` back and none can be named (release_age says which and why), or nothing was shown.
+  if (ruling?.ground === "maybe") return `None of the releases that hold ${item.to} back can be named to write instead (release_age says why): wait until ${item.to} clears the hold.`;
+  if (ruling?.ground === "not_shown" || settled !== null) {
+    return `None is named to write instead of ${item.to}: whether a release past the 3-day hold can take its place was not shown. Wait until ${item.to} clears the hold.`;
   }
   // The newest safe release there is one whose age was not judged: "none is past the hold" was not shown.
   if (rc.newest_safe_in_range !== null && clockUnread(rc, rc.newest_safe_in_range)) {

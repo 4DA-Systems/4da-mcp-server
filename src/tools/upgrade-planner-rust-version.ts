@@ -24,10 +24,10 @@
  * checked.
  */
 
-import { existsSync, readFileSync, statSync } from "node:fs";
 import * as path from "node:path";
 import type { LiveIntelligence } from "../live/index.js";
 import { yieldIfDue } from "../live/yield-point.js";
+import { projectExists, projectReadFileSync, projectStatSync } from "../project-fs.js";
 
 /** One release a step installs that needs a newer Rust than the manifest declares. */
 export interface RustVersionNeed {
@@ -135,8 +135,8 @@ export function rustVersionFields(text: string): ManifestFields {
 
 function readManifest(file: string): string | null {
   try {
-    if (!existsSync(file) || statSync(file).size > 4 * 1024 * 1024) return null;
-    return readFileSync(file, "utf8");
+    if (!projectExists(file) || projectStatSync(file).size > 4 * 1024 * 1024) return null;
+    return projectReadFileSync(file, "utf8");
   } catch {
     return null;
   }

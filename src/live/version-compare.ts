@@ -43,13 +43,16 @@ const PEP440 =
  * a pure function of its string; the result is frozen so no caller can change a shared one.
  */
 const PEP440_MEMO = new Map<string, Readonly<Pep440> | null>();
-const MEMO_MAX = 20_000;
+// 60,000: review 10's flood (23,001 releases beside thousands of advisory versions) passed 20,000, and a
+// cache emptied when full and smaller than what one ruling reads misses on every read (R10-5).
+const MEMO_MAX = 60_000;
 
 export function parsePep440(version: string): Pep440 | null {
   const hit = PEP440_MEMO.get(version);
   if (hit !== undefined) return hit as Pep440 | null;
   const parsed = parsePep440Uncached(version);
-  if (PEP440_MEMO.size >= MEMO_MAX) PEP440_MEMO.delete(PEP440_MEMO.keys().next().value!);
+  // Emptied when full (semver-precedence.ts MEMO says why).
+  if (PEP440_MEMO.size >= MEMO_MAX) PEP440_MEMO.clear();
   const frozen = parsed ? Object.freeze({ ...parsed, release: Object.freeze(parsed.release) as number[], local: Object.freeze(parsed.local) as Array<number | string>, pre: parsed.pre ? (Object.freeze(parsed.pre) as [number, number]) : null }) : null;
   PEP440_MEMO.set(version, frozen);
   return frozen as Pep440 | null;

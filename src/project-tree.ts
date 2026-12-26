@@ -55,12 +55,16 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { IgnoreRules } from "./gitignore.js";
+import { fileSignature } from "./live/file-signature.js";
+import { refusedLinkOnPath, type RefusedLink } from "./path-links.js";
 import { tomlSyntaxProblem } from "./live/lockfile-parsers.js";
 import { goWorkFor, isRequirementsFileName } from "./live/lockfile-parsers-pygo.js";
 import { readTextFile } from "./live/text-file.js";
+import { tomlDependencyEntries } from "./live/registry-spellings.js";
 import { parsePyprojectDependencies, tomlTable } from "./project-manifests.js";
 import { scanCurrentProject, type ProjectScanResult } from "./project-scanner.js";
 import { startWalkBudget, walkBudgetNote } from "./walk-budget.js";
+import { projectExists, projectReaddirSync, projectRealpathNative, projectStatSync } from "./project-fs.js";
 
 const LOCK_MARKERS = [
   "package-lock.json",
@@ -155,7 +159,7 @@ const FIXTURE_DIRS = new Set([
 /** Whether a path is a directory (following links), false when it cannot be stat'ed. */
 function isDirectoryPath(p: string): boolean {
   try {
-    return fs.statSync(p).isDirectory();
+    return projectStatSync(p).isDirectory();
   } catch {
     return false;
   }
@@ -167,7 +171,7 @@ const MAX_SETUP_BYTES = 256 * 1024;
 /** Whether a setup.py or setup.cfg declares runtime dependencies of its own (`install_requires`). */
 function declaresInstallRequires(file: string): boolean {
   try {
-    const stat = fs.statSync(file);
+    const stat = projectStatSync(file);
     return stat.isFile() && stat.size <= MAX_SETUP_BYTES && /\binstall_requires\b/.test(readTextFile(file));
   } catch {
     return false;
@@ -238,8 +242,22 @@ const MAX_LISTED_SKIPS = 50;
  * private wherever they are named (R8, B4).
  */
 const REGISTRY_CONFIG_FILES = new Set([".npmrc", ".yarnrc.yml", "bunfig.toml", "Pipfile", "pnpm-workspace.yaml"]);
-/** At most this many such directories are read for private scopes. */
-const MAX_REGISTRY_CONFIG_DIRS = 500;
+/**
+ * At most this many such directories are read for private scopes: the private-package rules' bound (MAX_RULE_DIRS).
+ * Past it `registryConfigDirsTruncated` is set and the live layer withholds every name (one could be private by a
+ * folder not read). It was 500, past which the rest went unread, silently.
+ */
+export const MAX_REGISTRY_CONFIG_DIRS = 4096;
+/** The bound in force (MAX_REGISTRY_CONFIG_DIRS; a test lowers it to reach past it with a few folders). */
+export const SETTINGS_FOLDERS = { bound: MAX_REGISTRY_CONFIG_DIRS };
+/**
+ * A file that makes its folder a project directory (`discovery.projectDirs`): a manifest of any ecosystem this server
+ * reads, or a lockfile (lockfilesIn). A settings file added later to such a folder is read once the folder changes.
+ */
+const PROJECT_MANIFESTS = new Set(["package.json", "pyproject.toml", "Pipfile", "setup.py", "setup.cfg", "Cargo.toml", "go.mod", "go.work"]);
+const isProjectManifest = (name: string) => PROJECT_MANIFESTS.has(name) || /^requirements[\w.-]*\.(txt|in)$/i.test(name);
+/** At most this many project directories are listed (past it the live layer's watch bound has closed its rules). */
+export const MAX_PROJECT_DIRS = 4096;
 /** Manifests listed in `discovery.unlockedManifests`; the count covers the rest. */
 const MAX_LISTED_UNLOCKED = 25;
 
@@ -314,6 +332,20 @@ export interface TreeDiscovery {
    * or not (live/private-packages.ts; blind audit round 4).
    */
   registryConfigDirs?: string[];
+  /** Set when more folders hold such a settings file than are listed (SETTINGS_FOLDERS.bound): the rest go unread. */
+  registryConfigDirsTruncated?: boolean;
+  /**
+   * Every directory below the root holding a manifest or a lockfile (a group's directory, a workspace member's, an
+   * unlocked manifest's), with a settings file or not, absolute: the places the live layer watches for a settings file
+   * or a project added later (LiveIntelligence's watch set; review 17, F1). The first MAX_PROJECT_DIRS.
+   */
+  projectDirs?: string[];
+  /**
+   * The signature (file-signature.ts) of each of those folders, of the folders holding a settings file, of their parents
+   * and of the root, taken just before the walk listed it: a file created in one after it was listed changes it, so the
+   * live layer sees it on its next call, also in a folder this walk found first.
+   */
+  dirSignatures?: Record<string, string>;
   /** Set when the walk was started in a folder with no manifest and read the nearest project above it (nearestProjectAbove). */
   projectAbove?: { root: string; startedIn: string };
   /** Set when the walk was asked for a workspace member and read the workspace root instead (findWorkspaceRoot). */
@@ -344,15 +376,16 @@ export { isRequirementsFileName };
 export function lockfilesIn(dir: string, listing?: string[]): string[] {
   let names: string[];
   try {
-    names = listing ?? fs.readdirSync(dir);
+    names = listing ?? projectReaddirSync(dir);
   } catch {
     return [];
   }
   const found = names.filter((n) => LOCK_MARKERS.includes(n) || isRequirementsFileName(n));
   // pip-compile-multi and similar keep the pins in a requirements/ folder (superset: requirements/base.txt).
-  if (names.includes("requirements")) {
+  // A `requirements` link whose target is a network path or a device is not listed (audit 2026-12-22, S6).
+  if (names.includes("requirements") && !refusedLinkOnPath(path.join(dir, "requirements"), { below: dir })) {
     try {
-      for (const n of fs.readdirSync(path.join(dir, "requirements"))) if (/\.txt$/i.test(n) && !/^syntax_test_/i.test(n)) found.push(`requirements/${n}`);
+      for (const n of projectReaddirSync(path.join(dir, "requirements"))) if (/\.txt$/i.test(n) && !/^syntax_test_/i.test(n)) found.push(`requirements/${n}`);
     } catch {
       // a file named "requirements"
     }
@@ -586,6 +619,8 @@ function unlockedManifestsIn(dir: string, rel: string, names: string[], covers: 
       else if (/(?:^|\.)(?:dev-|build-)?dependencies$/.test(table) && /^\s*[A-Za-z_][\w-]*\s*[=.]/.test(line)) count++;
       else if (table === "package") crate ??= /^\s*name\s*=\s*"([^"]*)"/.exec(line)?.[1] ?? null;
     }
+    // Dependencies in a spelling the lines above do not count (`[dependencies.<name>]`, `[dev_dependencies]`): F15.
+    if (!broken && count === 0) count = tomlDependencyEntries(content, "cargo");
     if (!broken && count > 0 && !(crate && covers.some((c) => c.coversCrate(crate as string)))) out.push({ name: "Cargo.toml", ecosystem: "crates.io", dependencies: count });
   }
   if (names.includes("pyproject.toml")) {
@@ -597,7 +632,8 @@ function unlockedManifestsIn(dir: string, rel: string, names: string[], covers: 
         return out;
       }
       const declared = parsePyprojectDependencies(content);
-      const count = declared.deps.length + declared.devDeps.length;
+      // Or dependencies in a spelling that reader does not name (`[tool.poetry.dependencies.<name>]`): F15.
+      const count = declared.deps.length + declared.devDeps.length || tomlDependencyEntries(content, "pyproject");
       const project = /^name\s*=\s*["']([^"']+)["']/m.exec(tomlTable(content, "project") ?? tomlTable(content, "tool.poetry") ?? "")?.[1] ?? null;
       if (count > 0 && !(project && covers.some((c) => c.coversPythonProject(project)))) out.push({ name: "pyproject.toml", ecosystem: "PyPI", dependencies: count });
     } catch {
@@ -638,13 +674,13 @@ const samePath = (a: string, b: string) => (caselessPaths ? a.toLowerCase() === 
  * repository root itself.
  */
 export function workspaceSearchDirs(dir: string): string[] {
-  if (fs.existsSync(path.join(dir, ".git"))) return [];
+  if (projectExists(path.join(dir, ".git"))) return [];
   const above: string[] = [];
   for (let at = dir, level = 0; level < MAX_REPOSITORY_PARENTS; level++) {
     const parent = path.dirname(at);
     if (parent === at) break;
     above.push(parent);
-    if (fs.existsSync(path.join(parent, ".git"))) return above;
+    if (projectExists(path.join(parent, ".git"))) return above;
     at = parent;
   }
   const home = path.resolve(os.homedir());
@@ -688,7 +724,7 @@ export function findWorkspaceRoot(dir: string): { redirect: WorkspaceRedirect } 
   const start = path.resolve(dir);
   let names: string[];
   try {
-    names = fs.readdirSync(start);
+    names = projectReaddirSync(start);
   } catch {
     return null;
   }
@@ -715,7 +751,7 @@ export function findWorkspaceRoot(dir: string): { redirect: WorkspaceRedirect } 
       const lockfile = ["uv.lock", "poetry.lock", "pdm.lock"].find((n) => locks.includes(n));
       if (lockfile) candidates.push({ lockfile, member: () => cover.coversPythonProject(project) });
     }
-    if (wantsGo && fs.existsSync(path.join(ancestor, "go.work"))) {
+    if (wantsGo && projectExists(path.join(ancestor, "go.work"))) {
       candidates.push({ lockfile: "go.work", member: () => work !== null && samePath(path.resolve(work.file), path.join(ancestor, "go.work")) });
     }
     for (const { lockfile, member } of candidates) {
@@ -751,7 +787,7 @@ const PROJECT_FILES = ["package.json", "Cargo.toml", "pyproject.toml", "requirem
 function holdsProject(dir: string): boolean {
   let names: string[];
   try {
-    names = fs.readdirSync(dir);
+    names = projectReaddirSync(dir);
   } catch {
     return false;
   }
@@ -765,7 +801,7 @@ const MAX_CLIMB = 3;
 function foreignProject(dir: string): boolean {
   let names: string[];
   try {
-    names = fs.readdirSync(dir);
+    names = projectReaddirSync(dir);
   } catch {
     return false;
   }
@@ -785,7 +821,7 @@ function projectBelow(dir: string): boolean {
     for (const d of queue) {
       let entries: fs.Dirent[];
       try {
-        entries = fs.readdirSync(d, { withFileTypes: true });
+        entries = projectReaddirSync(d, { withFileTypes: true });
       } catch {
         continue;
       }
@@ -819,7 +855,7 @@ export function nearestProjectAbove(dir: string): string | null {
   // b-nogit: a parent outside any repository became the project).
   const above = workspaceSearchDirs(start);
   const repoRoot = above[above.length - 1];
-  if (!repoRoot || !fs.existsSync(path.join(repoRoot, ".git"))) return null;
+  if (!repoRoot || !projectExists(path.join(repoRoot, ".git"))) return null;
   for (const ancestor of above.slice(0, MAX_CLIMB)) {
     if (holdsProject(ancestor)) return ancestor;
     if (foreignProject(ancestor)) return null;
@@ -827,11 +863,57 @@ export function nearestProjectAbove(dir: string): string | null {
   return null;
 }
 
+/**
+ * Thrown by the walk when a folder it reads holds a link (a junction or symbolic link) whose target, as its text says,
+ * is a network path on another machine or a Windows device path (path-reach.ts), or a link that cannot be judged.
+ * The live layer is then FAILED (init-failure.ts words the reason): nothing of the project is read, every name is
+ * withheld and every tool answers NOT CHECKED.
+ *
+ * Audit 2026-12-22, S6: a repository holding `vendor-shared -> \\host\share\x` made the start-up walk resolve the link
+ * (realpathSync.native) and list its target, so Windows connected to that host over SMB and signed in with the user's
+ * credentials (vulnerability_scan then timed out after 24.3 s). Why the whole project and not the link alone: a link is
+ * followed by every call on a path through it, an lstat included, and more than a hundred readers open fixed file names
+ * in the project's folders (and through workspace globs) without the walk; skipping the link would leave all of them to
+ * follow it. Only folders the walk reads are judged: links inside an excluded or ignored folder (node_modules) are listed
+ * by name and never followed.
+ */
+export class LinkNotFollowedError extends Error {
+  constructor(readonly refused: RefusedLink) {
+    super("a link whose target is a network path or a device was not followed");
+    this.name = "LinkNotFollowed";
+  }
+}
+
+/** The first link among `children` (a listing of `dir`) that is not followed (path-links.ts), or null. Reads only the links' own targets. */
+export function refusedLinkAmong(dir: string, children: readonly fs.Dirent[]): RefusedLink | null {
+  for (const child of children) {
+    if (!child.isSymbolicLink()) continue;
+    const refused = refusedLinkOnPath(path.join(dir, child.name), { below: dir });
+    if (refused) return refused;
+  }
+  return null;
+}
+
+/** Throws LinkNotFollowedError when `dir` holds a link that is not followed; a folder that cannot be listed holds none it would read. */
+function judgeLinksIn(dir: string): void {
+  let children: fs.Dirent[];
+  try {
+    children = projectReaddirSync(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  const refused = refusedLinkAmong(dir, children);
+  if (refused) throw new LinkNotFollowedError(refused);
+}
+
 export function scanProjectTree(
   root: string,
   limits: { maxDepth: number; maxProjects: number; maxExcludedDirs?: number } = { maxDepth: MAX_DEPTH, maxProjects: MAX_PROJECTS },
-  options: { includeFixtures?: boolean } = {},
+  options: { includeFixtures?: boolean; signFolders?: boolean } = {},
 ): { entries: ProjectTreeEntry[]; discovery: TreeDiscovery } {
+  // Before any file of the project or of a folder above it (up to the repository's root, which the search for a
+  // workspace reads) is opened: their links are judged by their targets' text (audit 2026-12-22, S6).
+  for (const dir of [root, ...workspaceSearchDirs(path.resolve(root))]) judgeLinksIn(dir);
   const above = nearestProjectAbove(root);
   if (above) {
     const inner = scanProjectTree(above, limits, options);
@@ -849,7 +931,7 @@ export function scanProjectTree(
 function walkProjectTree(
   root: string,
   limits: { maxDepth: number; maxProjects: number; maxExcludedDirs?: number },
-  options: { includeFixtures?: boolean },
+  options: { includeFixtures?: boolean; signFolders?: boolean },
 ): { entries: ProjectTreeEntry[]; discovery: TreeDiscovery } {
   const entries: ProjectTreeEntry[] = [{ dir: root, scan: scanCurrentProject(root) }];
   const ignore = new IgnoreRules(root);
@@ -871,8 +953,15 @@ function walkProjectTree(
   let unlockedCount = 0;
   const gitignoredScanned: string[] = [];
   const registryConfigDirs: string[] = [];
+  let registryConfigDirsTruncated = false;
   const noteRegistryConfig = (dir: string, names: string[]) => {
-    if (registryConfigDirs.length < MAX_REGISTRY_CONFIG_DIRS && names.some((n) => REGISTRY_CONFIG_FILES.has(n))) registryConfigDirs.push(dir);
+    if (!names.some((n) => REGISTRY_CONFIG_FILES.has(n))) return;
+    if (registryConfigDirs.length < SETTINGS_FOLDERS.bound) registryConfigDirs.push(dir);
+    else registryConfigDirsTruncated = true;
+  };
+  const projectDirs: string[] = [];
+  const noteProjectDir = (dir: string, names: string[], locks: string[]) => {
+    if (projectDirs.length < MAX_PROJECT_DIRS && (locks.length > 0 || names.some(isProjectManifest))) projectDirs.push(dir);
   };
   const noteSkipped = (lockPath: string, reason: SkipReason) => {
     skippedCount++;
@@ -890,9 +979,14 @@ function walkProjectTree(
   };
   // One directory listing per directory: it decides both whether the
   // directory is a project and which children to descend into.
+  // Each folder's signature before it is listed (TreeDiscovery.dirSignatures), for the live layer's walk only
+  // (`signFolders`): one stat call per folder listed, 2,200 on a tree of 2,000 folders.
+  const signatures = new Map<string, string>();
   const listing = (dir: string): fs.Dirent[] | null => {
+    const key = path.resolve(dir);
+    if (options.signFolders && !signatures.has(key)) signatures.set(key, fileSignature(dir));
     try {
-      return fs.readdirSync(dir, { withFileTypes: true });
+      return projectReaddirSync(dir, { withFileTypes: true });
     } catch {
       return null;
     }
@@ -965,7 +1059,7 @@ function walkProjectTree(
   const realKey = (p: string) => (process.platform === "win32" || process.platform === "darwin" ? p.toLowerCase() : p);
   const realOf = (p: string): string | null => {
     try {
-      return fs.realpathSync.native(p);
+      return projectRealpathNative(p);
     } catch {
       return null;
     }
@@ -1010,7 +1104,8 @@ function walkProjectTree(
       }
       let real = path.join(dirReal, child.name);
       if (link) {
-        // A junction or symbolic link. One to a file is read as that file (lockfilesIn); one that leads nowhere holds nothing.
+        // A junction or symbolic link, judged with its folder's listing (refusedLinkAmong): its target is local.
+        // One to a file is read as that file (lockfilesIn); one that leads nowhere holds nothing.
         const target = realOf(sub);
         if (target === null || !isDirectoryPath(target)) continue;
         if (!inRoot(target)) {
@@ -1038,6 +1133,9 @@ function walkProjectTree(
         noteSkipped(`${childRel}/`, "unreadable");
         continue;
       }
+      // Its own links, before any file in it is opened (its .gitignore, manifests, lockfiles): S6.
+      const refusedHere = refusedLinkAmong(sub, grandchildren);
+      if (refusedHere) throw new LinkNotFollowedError(refusedHere);
       walked.add(realKey(real));
       if (!options.includeFixtures && FIXTURE_DIRS.has(child.name.toLowerCase())) {
         const before = fixtures.count;
@@ -1054,6 +1152,7 @@ function walkProjectTree(
       noteRegistryConfig(sub, names);
       // Every lockfile, .gitignore-listed or not: it is what is installed.
       const locks = lockfilesIn(sub, names);
+      noteProjectDir(sub, names, locks);
       const here = locks.length > 0 ? [...covers, new LockCover(sub, childRel, locks)] : covers;
       if (locks.length > 0) {
         const reason = depth > limits.maxDepth ? "depth" : entries.length >= limits.maxProjects ? "project_limit" : null;
@@ -1080,6 +1179,18 @@ function walkProjectTree(
   const rootLocks = lockfilesIn(root, rootListing.map((d) => d.name));
   for (const name of rootLocks) if (ignore.ignores(name, false)) gitignoredScanned.push(name);
   walk(root, "", 1, rootListing, rootLocks.length > 0 ? [new LockCover(root, "", rootLocks)] : [], realRoot);
+  const watchedSignatures = (): Record<string, string> => {
+    const top = path.resolve(root);
+    const out: Record<string, string> = {};
+    for (const d of [top, ...projectDirs, ...registryConfigDirs]) {
+      for (let up = path.resolve(d); ; up = path.dirname(up)) {
+        const signature = signatures.get(up);
+        if (signature !== undefined) out[up] = signature;
+        if (up === top || path.dirname(up) === up || !up.startsWith(top)) break;
+      }
+    }
+    return out;
+  };
   return {
     entries,
     discovery: {
@@ -1098,6 +1209,9 @@ function walkProjectTree(
       ...(unlockedCount > 0 ? { unlockedManifests: unlocked, unlockedManifestsCount: unlockedCount } : {}),
       ...(gitignoredScanned.length > 0 ? { gitignoredScanned } : {}),
       ...(registryConfigDirs.length > 0 ? { registryConfigDirs } : {}),
+      ...(registryConfigDirsTruncated ? { registryConfigDirsTruncated } : {}),
+      ...(projectDirs.length > 0 ? { projectDirs } : {}),
+      ...(options.signFolders ? { dirSignatures: watchedSignatures() } : {}),
     },
   };
 }
@@ -1347,6 +1461,17 @@ export function treeResolutionGroups(entries: ProjectTreeEntry[]): Array<{
       const pinned = language === "python" && pins;
       if (!byLanguage[language] && (pinned || locks.some((lock) => present.includes(lock)))) {
         byLanguage[language] = { deps: [], devDeps: [] };
+      }
+    }
+    // A manifest whose every dependency is in a spelling the scanner does not name is a project too: with no group,
+    // the registry, index, git or path each dependency names was never read, and asked about by name it was sent
+    // to the public registry (cloud review 2026-12-22, F15).
+    for (const [language, manifest, kind] of [["rust", "Cargo.toml", "cargo"], ["python", "pyproject.toml", "pyproject"]] as const) {
+      if (byLanguage[language]) continue;
+      try {
+        if (projectExists(path.join(dir, manifest)) && tomlDependencyEntries(readTextFile(path.join(dir, manifest)), kind) > 0) byLanguage[language] = { deps: [], devDeps: [] };
+      } catch {
+        // Not readable: nothing can be said about it here.
       }
     }
     return Object.entries(byLanguage).map(([language, { deps, devDeps }]) => ({

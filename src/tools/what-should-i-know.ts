@@ -119,7 +119,7 @@ import { CREDENTIAL_REFUSAL } from "../argument-screen.js";
 import { checkAndRecord, type DependencyCheckParams } from "./dependency-check.js";
 import type { CheckEcosystem } from "../live/release-metadata.js";
 import { ADVISORY_SUMMARY_MAX, quoteThirdParty } from "../untrusted-text.js";
-import { privateAdvisoryText, privateAnywhere, privateTaskPackages, type PrivateTaskPackage } from "./briefing-private.js";
+import { INDEX_NOT_READ_ACTION, INDEX_NOT_READ_ALSO, markIndexNotRead, privateAdvisoryText, privateAnywhere, privateTaskPackages, type PrivateTaskPackage } from "./briefing-private.js";
 import type { FourDADatabase } from "../db.js";
 import type { LiveIntelligence } from "../live/index.js";
 import type { VulnerabilityScanResult } from "../live/types.js";
@@ -137,7 +137,7 @@ import { adviceFor, NO_SCAN_ADVICE, scanAdvice } from "./scan-advice.js";
 import { getLiveIntelligence } from "../live-singleton.js";
 import { createRelevanceScorer } from "./recall.js";
 import { getEmbeddingConfig } from "../embeddings.js";
-import { executeCheckDecisionAlignment, taskNamedAlternatives } from "./decision-enforcement.js";
+import { CONFLICTS_LISTED, DECISION_CONFLICTS_CUT_NOTE, decisionsNotCheckedLine, executeCheckDecisionAlignment, taskNamedAlternatives } from "./decision-enforcement.js";
 import {
   advisoriesFor,
   caretLine,
@@ -165,8 +165,7 @@ import {
   type WisdomRecallMode,
 } from "./briefing-wisdom.js";
 import { maxOf, pushAll } from "../array-utils.js";
-import { STAYS_REVIEW, RAW_SOURCE, unreadCommandLines, readingText, requirementsPairs, strictEvidence, unreadableReason } from "./briefing-command-check.js";
-import * as fs from "node:fs";
+import { STAYS_REVIEW, RAW_SOURCE, unreadCommandLines, readingText, readProjectRequirements, requirementsPairs, strictEvidence, unreadableReason } from "./briefing-command-check.js";
 
 // ============================================================================
 // Types
@@ -311,6 +310,8 @@ export interface WhatShouldIKnowResult {
   decision_windows: DecisionWindow[];
   relevant_wisdom: WisdomEntry[];
   decision_conflicts: Array<{ technology: string; decision_id: number; reason: string }>;
+  /** Set when more recorded decisions reject what the task touches than decision_conflicts lists (review 5). */
+  decision_conflicts_note?: string;
   related_reading: ReturnType<typeof judgedReadingFor>;
   delegation_assessment: {
     level: DelegationLevel;
@@ -370,9 +371,11 @@ export type BriefingLiveIntel = Pick<LiveIntelligence, "ensureVulnerabilities" |
       | "getReleaseSources"
       | "getPrivateAuditDeps"
       | "getPrivateDependencies"
+      | "indexNotRead"
       | "privateReason"
       | "lookupPrivateReason"
       | "getLockfileProblems"
+      | "initFailure"
     >
   >;
 
@@ -577,31 +580,19 @@ async function executeBriefing(
   // V2: `pip install -r <file>` names that file's packages: they are task packages (a finding on one is about this
   // task), and strict pairs. Only a file inside the project is read.
   const root = liveIntel?.getProjectRoot?.() ?? null;
-  const fromRequirements = root
-    ? requirementsPairs(root, evidence.requirementFiles, (f) => {
-        // Round 12, R5: read only when the REAL path (symlinks and junctions resolved, the file's and each parent's)
-        // is inside the project's real root.
-        try {
-          const realRoot = fs.realpathSync.native(root);
-          const real = fs.realpathSync.native(path.resolve(root, f));
-          const inside = real === realRoot || real.startsWith(realRoot.endsWith(path.sep) ? realRoot : realRoot + path.sep);
-          if (!inside) return { why: "outside" };
-          if (fs.statSync(real).size > 262_144) return { why: "unreadable" };
-          return fs.readFileSync(real, "utf8");
-        } catch {
-          return { why: "unreadable" };
-        }
-      })
-    : [];
+  // Round 12, R5: read only when the REAL path is inside the project's real root; audit 2026-12-22, S1: a network or
+  // device path, or a link to one, is refused from its text before anything is opened (readProjectRequirements).
+  const fromRequirements = root ? requirementsPairs(root, evidence.requirementFiles, (f) => readProjectRequirements(root, f)) : [];
   // Round 11, #72: a line of the file it cannot read (or a direct reference) makes the file not read whole. Round 12b:
   // a file not read whole offers none of its entries (as a snippet not read whole: round 7c, F4).
-  const requirementsRead = fromRequirements as { notWhole?: boolean; outside?: boolean; unreadable?: boolean; capped?: boolean };
+  const requirementsRead = fromRequirements as { notWhole?: boolean; outside?: boolean; unreadable?: boolean; capped?: boolean; network?: string[] };
   const fileEntries = requirementsRead.notWhole ? [] : fromRequirements;
   pushAll(evidence.pairs, fileEntries);
   if (requirementsRead.notWhole) evidence.unreadable.push({ text: "", ecosystem: "PyPI", operands: [], manager: "a manifest", verb: "", unreadable: "a line of a requirements file it cannot read" });
   // Round 12, R5: a file outside the project, or one that could not be read, is said and holds review_needed.
   if (requirementsRead.outside) evidence.unreadable.push({ text: "", ecosystem: "PyPI", operands: [], manager: "a manifest", verb: "", unreadable: "a requirements file outside the project is not read" });
   if (requirementsRead.capped) evidence.unreadable.push({ text: "", ecosystem: "PyPI", operands: [], manager: "a manifest", verb: "", unreadable: "the requirements files it names are more than this briefing reads (8)" });
+  for (const words of requirementsRead.network ?? []) evidence.unreadable.push({ text: "", ecosystem: "PyPI", operands: [], manager: "a manifest", verb: "", unreadable: words });
   if (requirementsRead.unreadable) evidence.unreadable.push({ text: "", ecosystem: "PyPI", operands: [], manager: "a manifest", verb: "", unreadable: "the requirements file it names could not be read" });
   const depsText = fileEntries.length > 0 ? `${task}\n${fileEntries.map((p) => p.name).join(" ")}` : task;
   // ── 0. The vulnerability scan — awaited, bounded, never assumed ───────
@@ -1097,16 +1088,23 @@ async function executeBriefing(
   // One row per task package (the per-advisory detail is in task_dependencies;
   // listing every advisory twice doubled the briefing).
   const advisories: Advisory[] = [];
+  // Every private entry is in by here: the ones whose index nobody read are worded apart (never "a private
+  // package", never "your private registry's own tooling": audit 2026-12-20).
+  markIndexNotRead(privateTask, liveIntel?.indexNotRead ? (why) => liveIntel.indexNotRead?.(why) ?? false : undefined);
   if (privateTask.length > 0) {
+    const notLookedUpByName = (p: PrivateTaskPackage) => p.why.includes(NOT_REGISTRY_MARK) || p.why.includes(UNREAD_CATALOG_MARK) || p.why.includes(AMBIGUOUS_SPEC_MARK);
+    const privateOnes = privateTask.filter((p) => !p.unreadable_file && !p.index_not_read && !notLookedUpByName(p));
     advisories.push({
       title: privateAdvisoryText(privateTask),
       signal_type: "security_alert",
       priority: "medium",
       action: privateTask.every((p) => p.unreadable_file)
         ? "Repair or regenerate the lockfile that could not be read (reinstall), then ask again: until it is read, where these packages come from is not known and this server sends none of their names."
-        : privateTask.every((p) => p.unreadable_file || p.why.includes(NOT_REGISTRY_MARK) || p.why.includes(UNREAD_CATALOG_MARK) || p.why.includes(AMBIGUOUS_SPEC_MARK))
+        : privateTask.every((p) => p.unreadable_file || notLookedUpByName(p))
           ? "Review where these come from (a path, git, a URL, a workspace, an alias, or a catalog that could not be read: fix it), or ask about the registry package they install: this server does not look them up by these names."
-          : "Check it with your private registry's own tooling before changing its version: this server never sends a private name anywhere.",
+          : privateOnes.length === 0
+            ? INDEX_NOT_READ_ACTION
+            : "Check it with your private registry's own tooling before changing its version: this server never sends a private name anywhere." + (privateTask.some((p) => p.index_not_read) ? INDEX_NOT_READ_ALSO : ""),
       url: null,
       scope: "task",
       version_confirmed: false,
@@ -1220,7 +1218,8 @@ async function executeBriefing(
     ...waiting.map((w) => w.word),
     ...packages.map((p) => p.name),
   ].filter((n) => !notPackageKeys.has(forbiddenKey(n)));
-  const decisionConflicts = db ? await decisionConflictsFor(db, decisionNames, task, (name) => notPackageKeys.has(forbiddenKey(name))) : [];
+  const decisionRead = db ? await decisionConflictsFor(db, decisionNames, task, (name) => notPackageKeys.has(forbiddenKey(name))) : { conflicts: [], unread: null, cut: false };
+  const decisionConflicts = decisionRead.conflicts;
 
   // ── 4. Judge-accepted reading about the task's packages ───────────────
   const relatedReading = db ? judgedReadingFor(db, packages) : [];
@@ -1312,6 +1311,15 @@ async function executeBriefing(
     const maliciousInCommands = [...new Set(evidence.commands.filter((c) => !c.canonical).flatMap((c) => c.words.filter((w) => knownMalwareOnly(w, c.ecosystem))))];
     if (maliciousInCommands.length > 0 && assessed.level !== "human_only")
       raiseToHuman(`${maliciousInCommands.join(", ")} ${maliciousInCommands.length === 1 ? "is a name" : "are names"} that is malware in every release (this server's bundled list), written in a command of the task this briefing could not read whole: a human decides.`);
+    // Audit 2026-12-20, F-MEM-3: the recorded decisions could not be read, so no conflict with them is known either
+    // way: never safe_to_delegate, and said whatever else holds the level.
+    if (decisionRead.unread !== null) {
+      const said = decisionsNotCheckedLine(decisionRead.unread);
+      if (assessed.level === "safe_to_delegate") {
+        assessed.level = "review_needed";
+        assessed.reason = said;
+      } else assessed.reason = `${assessed.reason} ${said}`;
+    }
     // Round 6b, item 1: refused entries are the caller's arguments, not words of the task; the level is no more
     // reassuring than review_needed while one is refused.
     if (tooMany) {
@@ -1426,6 +1434,7 @@ async function executeBriefing(
       decision_windows: decisionWindows,
       relevant_wisdom: relevantWisdom,
       decision_conflicts: decisionConflicts,
+      ...(decisionRead.cut ? { decision_conflicts_note: DECISION_CONFLICTS_CUT_NOTE } : {}),
       related_reading: relatedReading,
       delegation_assessment: delegation,
       scan_status: scanStatus,
@@ -1691,6 +1700,10 @@ function projectAdvisories(scan: VulnerabilityScanResult, touched: Touched): Adv
  */
 export async function decisionConflictsFor(db: FourDADatabase, names: string[], task?: string, dismissed?: (name: string) => boolean) {
   const out: Array<{ technology: string; decision_id: number; reason: string }> = [];
+  // Audit 2026-12-20, F-MEM-3: what could not be read. Decisions that could not be read are no "no conflict".
+  let unread: string | null = null;
+  // Review 5: more decisions reject a name than one answer lists (CONFLICTS_LISTED); the briefing lists as many, and says so.
+  let cut = false;
   const seen = new Set<string>();
   for (const name of names) {
     const key = name.toLowerCase();
@@ -1699,18 +1712,24 @@ export async function decisionConflictsFor(db: FourDADatabase, names: string[], 
     try {
       // Ranked on this machine: a task's package names are task text, never sent for embedding (C1).
       const result = await executeCheckDecisionAlignment(db, { technology: name }, { lexicalOnly: true });
+      unread ??= result.not_checked ?? null;
+      if (result.conflicts_total !== undefined) cut = true;
       for (const c of result.conflicts) out.push({ technology: name, decision_id: c.decision_id, reason: c.reason });
-    } catch {
-      // No decisions table: nothing to conflict with.
+    } catch (error) {
+      unread ??= error instanceof Error ? error.message : String(error);
     }
   }
   if (task) {
-    for (const named of taskNamedAlternatives(db, task, dismissed)) {
+    const alternatives = taskNamedAlternatives(db, task, dismissed);
+    unread ??= alternatives.unread ?? null;
+    if (alternatives.total !== undefined) cut = true;
+    for (const named of alternatives) {
       // One decision is said once for one rejected alternative, whichever of the two readings found it (R10).
       if (!out.some((c) => c.decision_id === named.decision_id && (c.technology.toLowerCase() === named.technology.toLowerCase() || c.reason === named.reason))) out.push(named);
     }
   }
-  return out;
+  if (out.length > CONFLICTS_LISTED) cut = true;
+  return { conflicts: out.slice(0, CONFLICTS_LISTED), unread, cut };
 }
 
 /** "lodahs (avoid)", "expres (review: did you mean express?)", "left-pad (proceed)". */
@@ -1897,11 +1916,19 @@ function lockfilesNotRead(liveIntel: BriefingLiveIntel | null): { notes: string[
   const gaps = [...mergeConflicts, ...unreadable, ...partial, ...refused];
   const unreadableLocks = unreadable.filter((p) => isLockfileName(p.file));
   const reasonOf = (p: (typeof gaps)[number]) => (mergeConflicts.includes(p) ? "merge_conflict" : unreadable.includes(p) ? "unreadable" : partial.includes(p) ? "partial" : "refused") as "merge_conflict" | "unreadable" | "partial" | "refused";
+  // The project could not be read at all (the layer is FAILED): said first, with why (review 9, F1).
+  let failed: string | null = null;
+  try {
+    failed = liveIntel?.initFailure?.() ?? null;
+  } catch {
+    failed = null;
+  }
   return {
     // The walk first: what it never reached can hold any of the task's packages.
     // Round 20b: a lockfile that could not be read is said by SCAN_LOCKFILE_UNREADABLE whatever the failure (EISDIR,
     // EACCES, EPERM, ENOENT after discovery, a decode error), with its path and the error; other files keep their notes.
     notes: [
+      ...(failed ? [`NOT CHECKED: ${failed}.`] : []),
       ...(walk ? [walk] : []),
       ...(unreadableLocks.length > 0 ? [lockfileUnreadableNote(unreadableLocks.map((p) => `${show(p.file)} (${String(p.error).replace(/^could not be read \((.*)\)$/s, "$1")})`))] : []),
       ...lockfileProblemNotes(gaps.filter((p) => !unreadableLocks.includes(p)), show),
@@ -1964,7 +1991,9 @@ function assessDelegation(input: {
   const runningDrift = advisories.filter((a) => a.scope === "project" && a.title.includes("the installed"));
 
   if (decisionConflicts.length > 0) {
-    return { level: "human_only", reason: `The task touches ${decisionConflicts.map((c) => c.technology).join(", ")}, which a recorded decision rejected. A human decides whether to revisit it.` };
+    // Each name once: three decisions that reject Kafka said "Kafka, Kafka, Kafka".
+    const touched = [...new Map(decisionConflicts.map((c) => [c.technology.toLowerCase(), c.technology])).values()];
+    return { level: "human_only", reason: `The task touches ${touched.join(", ")}, which a recorded decision rejected. A human decides whether to revisit it.` };
   }
   // A package the task adds whose NAME is the problem: malware, or a near-miss nobody installs
   // that is brand new or runs install scripts. Nothing about the project's scan changes that.
@@ -2001,7 +2030,9 @@ function assessDelegation(input: {
   const privateReasons = (input.privateTask ?? []).map((p) =>
     p.unreadable_file
       ? `${p.package} was not checked: ${p.unreadable_file} could not be read, so where it is installed from is not known (${p.why})`
-      : /^marked private by the caller: not looked up for the task/.test(p.why)
+      : p.index_not_read
+        ? `${p.package} was not checked: the index this project installs it from is not known (${p.why})`
+        : /^marked private by the caller: not looked up for the task/.test(p.why)
         ? `you marked ${p.package} private: it was not looked up for the task (this project's own scan still read it with the installed dependencies); confirm what the task changes in it with your private registry`
         : `${p.package} is private (${p.why}) and was not checked: confirm its version and advisories with your private registry`,
   );

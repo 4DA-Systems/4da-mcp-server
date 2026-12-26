@@ -57,6 +57,11 @@ export interface ReleasePythonFacts {
   requiresPython?: string | null;
   /** The release declares one that does not read as a specifier. */
   requiresPythonUnreadable?: true;
+  /**
+   * PyPI: its files declare different requirements, each readable; the release supports a Python any
+   * of them admits (pip installs the file that fits). `requiresPython` then joins them with " or ".
+   */
+  requiresPythonAny?: string[];
 }
 
 export type PythonSupport =
@@ -146,6 +151,22 @@ function comparePython(a: string, b: string): number {
 /** Whether `release` supports every Python the project declares. */
 export function releasePythonSupport(project: ProjectPython, release: ReleasePythonFacts | undefined): PythonSupport {
   if (!release || release.requiresPython === undefined) return { status: "unread", why: "the Python versions it supports were not read from PyPI" };
+  // Files with different requirements: the release supports what any of them does (review 7, R7-1c).
+  if (release.requiresPythonAny && release.requiresPythonAny.length > 1) {
+    // The first file that supports every Python declared, uncapped, settles it: the rest are not read.
+    const each: PythonSupport[] = [];
+    for (const spec of release.requiresPythonAny) {
+      const s = releasePythonSupport(project, { requiresPython: spec });
+      if (s.status === "supported" && !s.capped) return s;
+      each.push(s);
+    }
+    const missing = (s: PythonSupport) => (s.status === "unsupported" ? s.missing.length : Number.MAX_SAFE_INTEGER);
+    return (
+      each.find((s) => s.status === "supported") ??
+      [...each].filter((s) => s.status === "unsupported").sort((a, b) => missing(a) - missing(b))[0] ??
+      each[0]
+    );
+  }
   if (release.requiresPythonUnreadable) return { status: "unread", why: "the Python requirement PyPI lists for it does not read as a version specifier" };
   if (release.requiresPython === null) return { status: "supported" };
   const answers = project.covers.map((p) => [p, pythonSpecAdmits(release.requiresPython!, p)] as const);

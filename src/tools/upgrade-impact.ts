@@ -30,7 +30,6 @@
  */
 
 import { checkGoModulePath, goPathNotCheckedText } from "../live/go-path.js";
-import * as fs from "node:fs";
 import * as path from "node:path";
 import type { FourDADatabase } from "../db.js";
 import type { LiveIntelligence } from "../live/index.js";
@@ -70,13 +69,14 @@ import { resolveRelated, shapeRelated } from "./upgrade-impact-related.js";
 import { pythonImportNames, type PythonImportNames } from "./upgrade-impact-imports.js";
 import { featuresMissing, projectCargoFeatures, targetCargoFeatures } from "./upgrade-impact-features.js";
 import { flagOldSyntax } from "./upgrade-impact-literals.js";
-import { countFixedAdvisories } from "./upgrade-impact-advisories.js";
+import { countFixedAdvisories, countRemainingAdvisories } from "./upgrade-impact-advisories.js";
 import { distinctiveName, majorsCrossed, relevantSymbols, semverish, shapeChangelog, summarize, upgradeType, type ReportSection, type ResponseFormat } from "./upgrade-impact-report.js";
 import { quoteThirdParty, thirdPartyUrl, UNTRUSTED_TEXT_FIELDS } from "../untrusted-text.js";
 import { githubMode, isOfflineMode, type GithubMode } from "../env-flags.js";
 import { recordedCallHosts, withinCallBudget } from "../call-budget.js";
 import { heldAffectedRows, heldImpactText, judgeTargetHeld, type HeldContext, type HeldImpact } from "./upgrade-impact-held.js";
 import { escapeUnsafeDirs, liveUnsafeDirs } from "../live/shell-safe.js";
+import { projectReadFileSync } from "../project-fs.js";
 
 export interface UpgradeImpactParams {
   package: string;
@@ -376,7 +376,7 @@ export function goModules(pkg: string, installed: InstalledDep[], toVersion: str
 function goRequirementKind(dir: string | null, module: string): "direct" | "indirect" | null {
   if (!dir) return null;
   try {
-    const mod = parseGoMod(fs.readFileSync(path.join(dir, "go.mod"), "utf8"));
+    const mod = parseGoMod(projectReadFileSync(path.join(dir, "go.mod"), "utf8"));
     const req = mod.rawRequires.find((r) => r.module === module);
     return req ? (req.indirect ? "indirect" : "direct") : null;
   } catch {
@@ -484,7 +484,10 @@ export async function analyzeUpgradeImpact(
     }
   }
   if (!pathChange && (order(from, to) ?? 0) >= 0) {
-    // Already on the newest stable release is an answer, not a failed call.
+    // Already on the newest stable release is an answer, not a failed call. It is about newer releases
+    // only, and says so: request 2.88.2 (deprecated, with advisories no release fixes) and ip 2.0.1
+    // were answered "nothing to upgrade" and nothing else, which reads as "nothing wrong" (audit
+    // 2026-12-20, F-UI-1). Nothing more is looked up for it: the tools that answer that are named.
     if (!wanted) {
       return {
         package: index.name,
@@ -494,7 +497,7 @@ export async function analyzeUpgradeImpact(
         up_to_date: true,
         newest_stable: to,
         ...(go ? await newerGoMajor(ctx.net, fromName) : {}),
-        summary: `${index.name} ${from} is already at or past the newest stable release (${to}); nothing to upgrade.`,
+        summary: `${index.name} ${from} is already at or past the newest stable release (${to}); nothing to upgrade. This is about newer releases only: it says nothing about advisories on ${from}, or a deprecation of it, which were not looked up here; vulnerability_scan, or dependency_check on ${index.name} ${from}, answers that.`,
       };
     }
     // A downgrade is refused, and what is known against the target is said with it (r7: it was
@@ -650,6 +653,8 @@ export async function analyzeUpgradeImpact(
   const advisoriesFixed = advFrom && advTo ? advFrom.filter((id) => !advTo.includes(id)) : null;
   // One vulnerability listed under a GO- and a GHSA- id is one advisory fixed (upgrade-impact-advisories.ts).
   const advisoriesFixedCount = advisoriesFixed ? await countFixedAdvisories(ctx.net, eco, fromIndex?.name ?? index.name, from, advisoriesFixed) : null;
+  // Those the target keeps, counted alike, for the summary's sentence (F-UI-2).
+  const advisoriesRemainingCount = advTo && advTo.length > 0 ? await countRemainingAdvisories(ctx.net, eco, index.name, to, advTo) : 0;
 
   const guides = span ? shapeGuides(resolved.guides, { span, symbols: symbolsAll, projectNames, format, pkg: index.name }) : [];
   const earlier = removedAt.length > 0 && changelog.sections ? deprecationsBefore(changelog.sections, from, order, symbolsAll, projectNames, range.sections.flatMap((s) => s.entries.filter((e) => removesUnnamedDeprecations(e.text)).map((e) => ({ version: s.version, text: quoteThirdParty(e.text) || e.text }))).slice(0, 3), index.name) : null;
@@ -805,6 +810,7 @@ export async function analyzeUpgradeImpact(
       related: [...(copies && copies.length > 1 && !fromChoice ? [`${copies.length} versions are installed; from_version ${from} is the copy locked nearest the project root (see installed_copies)`] : []), ...(fromChoice ? [`from_version ${from} is the oldest copy older than ${to} (another copy is already at or past it): see from_version_note`] : []), ...(go?.choiceNote ? [`the from-version is the copy the code imports (${fromName}); ${pkg} ${go.otherModules?.filter((o) => o.module === pkg).map((o) => `${o.version} is only ${o.requirement === "indirect" ? "an indirect requirement" : "a requirement"} of ${o.go_mod}`).join(", ")}: see module_path_change.which_module`] : []), ...(resolved.pointsElsewhere ? [resolved.pointsElsewhere] : []), ...(leftBehind.length > 0 ? [`${leftBehind.map((l) => l.name).join(", ")} (same repository, a direct dependency) ${leftBehind.length === 1 ? "has" : "have"} no version on the ${lineLabel(to)} line in the registry: see same_repository_left_behind`] : []), ...(earlier ? [`${earlier.entries.length} deprecation${earlier.entries.length === 1 ? "" : "s"} announced before ${from} name${earlier.entries.length === 1 ? "s" : ""} code your code imports from ${index.name}, and a later entry says deprecated code was removed: see deprecations_removed`] : []), ...(related?.clauses ?? [])],
       githubProblem,
       advisoriesFixed: advisoriesFixedCount,
+      advisoriesRemaining: advisoriesRemainingCount,
       pathChange: pathChange ? { from: fromName, to: targetName, files: yourCode.total_files } : null,
       held: heldNote,
     })}${featureNote ? ` ${featureNote}` : ""}`,
@@ -959,20 +965,24 @@ export async function executeUpgradeImpact(
   params: UpgradeImpactParams,
   liveIntel: LiveIntelligence | null,
 ): Promise<Record<string, unknown>> {
+  // Re-resolved first: which names are private follows the files too (an index added to a requirements
+  // file or to a file it includes). The private check ran on the set read before, so the first
+  // upgrade_impact after such an edit judged the name by the old files (audit 2026-12-20).
+  const ready = liveIntel?.isInitialized() ?? false;
+  if (ready) liveIntel?.refreshIfLockfilesChanged();
   // A private package's name is never sent to a registry (live/private-packages.ts).
   if (liveIntel && typeof params?.package === "string") {
     const ecosystems: string[] = params.ecosystem ? [params.ecosystem] : ["npm", "crates.io", "PyPI", "Go"];
     // A named ecosystem is a lookup there: its private registry or proxy makes any name private (R8). A guessed one is not.
     const why = ecosystems.map((e) => ((params.ecosystem && liveIntel.lookupPrivateReason) || liveIntel.privateReason).call(liveIntel, e, params.package.trim())).find(Boolean);
     if (why) {
-      return {
-        error: `NOT CHECKED (private): ${params.package} is a private package (${why}), so its name is not sent to a public registry and its changelog was not read. Read its release notes from your private registry.`,
-        not_checked: "private",
-      };
+      // An index nobody read (a requirements include not read): no private registry to read it from (audit 2026-12-20).
+      const error = liveIntel.indexNotRead?.(why)
+        ? `NOT CHECKED (private): the index this project installs ${params.package} from is not known (${why}), so its name is not sent to a public registry and its changelog was not read. Once that index can be read (the reason says how), ask again.`
+        : `NOT CHECKED (private): ${params.package} is a private package (${why}), so its name is not sent to a public registry and its changelog was not read. Read its release notes from your private registry.`;
+      return { error, not_checked: "private" };
     }
   }
-  const ready = liveIntel?.isInitialized() ?? false;
-  if (ready) liveIntel?.refreshIfLockfilesChanged();
   const installed: InstalledDep[] = ready && liveIntel ? [...liveIntel.getResolvedDeps(), ...liveIntel.getAuditDeps()] : [];
   const root = (ready ? liveIntel?.getProjectRoot() : null) ?? process.cwd();
   // What the target holds is judged with the planner's sources and the shared, private-aware

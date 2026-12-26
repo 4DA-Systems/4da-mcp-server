@@ -11,11 +11,11 @@
  * per tool call.
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 import { callMemo } from "../call-budget.js";
 import { expandWorkspaces, MAX_MEMBER_MANIFESTS, readManifestDeclarations, type ManifestDeclarations } from "./js-manifests.js";
 import { lockfileParentIndex, type ParentEdge } from "./lockfile-parents.js";
+import { projectExists } from "../project-fs.js";
 
 export interface YarnWorkspace {
   /** The project itself (".") and each member, relative to the workspace root with "/"; null where package.json could not be read. */
@@ -76,7 +76,7 @@ const MAX_ASCENT = 6;
 export function yarnWorkspaceMember(dir: string): ManifestDeclarations | null {
   let here = path.dirname(path.resolve(dir));
   for (let i = 0; i < MAX_ASCENT; i++) {
-    if (fs.existsSync(path.join(here, "yarn.lock"))) {
+    if (projectExists(path.join(here, "yarn.lock"))) {
       const rel = path.relative(here, path.resolve(dir)).replace(/\\/g, "/");
       return yarnWorkspace(here)?.manifests.find((m) => m.dir !== "." && m.dir === rel)?.manifest ?? null;
     }

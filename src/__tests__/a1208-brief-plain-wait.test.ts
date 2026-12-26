@@ -14,6 +14,7 @@ import { clearNpmDownloadsMemo } from "../live/npm-downloads.js";
 import type { ResolvedDependency, VulnerabilityScanResult } from "../live/types.js";
 import { executeDependencyCheck } from "../tools/dependency-check.js";
 import { executeWhatShouldIKnow, type BriefingLiveIntel } from "../tools/what-should-i-know.js";
+import { DECISIONS_TABLE_SQL } from "./helpers/briefing-stub.js";
 
 const NOW = new Date();
 const DAY = 86_400_000;
@@ -91,7 +92,10 @@ function dep(name: string, version: string, ecosystem: ResolvedDependency["ecosy
 
 function briefingDb(): FourDADatabase {
   const instance = Object.create(FourDADatabase.prototype) as FourDADatabase;
-  (instance as unknown as { db: unknown }).db = new Database(":memory:");
+  const raw = new Database(":memory:");
+  // A database whose decisions can be read, with none recorded (helpers/briefing-stub.ts).
+  raw.exec(DECISIONS_TABLE_SQL);
+  (instance as unknown as { db: unknown }).db = raw;
   return instance;
 }
 

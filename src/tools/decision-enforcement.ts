@@ -24,7 +24,7 @@ import {
   hybridDecisionRecall,
   POSSIBLE_CONFLICT_THRESHOLD,
 } from "./decision-recall.js";
-import { maxOf } from "../array-utils.js";
+import { maxOf, pushAll } from "../array-utils.js";
 import { supersedeRings, type SupersedeRing } from "./decision-rings.js";
 import { ALTERNATIVE_MAX, DECISION_TEXT_MAX, LIST_ENTRIES_MAX, RowCuts, SUBJECT_MAX } from "./memory-input-bounds.js";
 
@@ -90,6 +90,10 @@ interface AlignmentResult {
   semantic_note?: string;
   /** Decisions that mention the technology and supersede each other, so that none of them is in force. */
   not_in_force?: SupersedeRing[];
+  /** Set when the recorded decisions could not be read: what could not be read, and why. The answer is then NOT CHECKED. */
+  not_checked?: string;
+  /** Set when more active decisions reject what is asked than `conflicts` lists (CONFLICTS_LISTED): how many do. */
+  conflicts_total?: number;
 }
 
 // ============================================================================
@@ -122,15 +126,21 @@ export const checkDecisionAlignmentTool = {
 // Helpers
 // ============================================================================
 
-/** Load active decisions (unranked); ranking/retrieval is layered on top. */
+const DECISION_COLUMNS = `id, decision_type, subject, decision, rationale,
+              alternatives_rejected, context_tags, confidence,
+              status, superseded_by, created_at, updated_at`;
+
+/**
+ * Load active decisions (unranked); ranking/retrieval is layered on top. The 500 most recently
+ * updated: the window for what is shown as related. A conflict is never looked for only here
+ * (rejectingDecisions).
+ */
 function loadActiveDecisions(
   rawDb: ReturnType<FourDADatabase["getRawDb"]>,
 ): DecisionRow[] {
   return rawDb
     .prepare(
-      `SELECT id, decision_type, subject, decision, rationale,
-              alternatives_rejected, context_tags, confidence,
-              status, superseded_by, created_at, updated_at
+      `SELECT ${DECISION_COLUMNS}
        FROM developer_decisions
        WHERE status = 'active'
        ORDER BY updated_at DESC
@@ -139,12 +149,118 @@ function loadActiveDecisions(
     .all() as DecisionRow[];
 }
 
-function parseAlts(row: DecisionRow): string[] {
-  try {
-    return JSON.parse(row.alternatives_rejected || "[]") as string[];
-  } catch {
-    return [];
+/**
+ * Decisions listed as conflicts in one answer: the most recently updated ones that reject what is
+ * asked. Every rejecting decision is still counted (`conflicts_total`), and one is enough for the
+ * verdict. Reading every active decision for the conflict (5c3bb32) left the list with no bound:
+ * 50,000 active decisions with 5,000 rejecting Kafka answered 1.6 MB, and the briefing 2 MB (review 5).
+ */
+export const CONFLICTS_LISTED = 50;
+/** What a briefing says when more recorded decisions reject what the task touches than it lists. */
+export const DECISION_CONFLICTS_CUT_NOTE = `More recorded decisions reject what the task touches than are listed here (at most ${CONFLICTS_LISTED}, the most recently updated first): check_decision_alignment on a name gives its count (conflicts_total).`;
+
+/** Active decisions read per page by the scan of every rejected alternative. */
+const REJECTION_SCAN_PAGE = 1000;
+/** Decisions read whole per statement once the scan found them. */
+const ROWS_BY_ID = 500;
+
+/**
+ * Every active decision with a rejected alternative `rejects` accepts, whatever its age or rank,
+ * most recently updated first. A conflict came only from the 50 best-ranked of the 500 most recently
+ * updated active decisions: a decision that rejected Go stopped conflicting once 500 newer decisions
+ * were recorded (f14-win500.mjs), and one that rejected Redis once 50 decisions that use Redis
+ * outranked it ("No conflicts found. Proceed with Redis.", r-mem-win50.mjs; audit 2026-12-20,
+ * F-MEM-4/5). Every active decision's alternatives are read, a page at a time; only the matches are
+ * read whole.
+ */
+function rejectingDecisions(rawDb: ReturnType<FourDADatabase["getRawDb"]>, rejects: (alternative: string) => boolean): DecisionRow[] {
+  const page = rawDb.prepare(`SELECT id, alternatives_rejected FROM developer_decisions WHERE status = 'active' AND id > ? ORDER BY id LIMIT ${REJECTION_SCAN_PAGE}`);
+  const ids: number[] = [];
+  for (let after = Number.MIN_SAFE_INTEGER; ; ) {
+    const rows = page.all(after) as Array<{ id: number; alternatives_rejected: string | null }>;
+    for (const row of rows) if (parseAlts(row).some((alt) => rejects(alt))) ids.push(row.id);
+    if (rows.length < REJECTION_SCAN_PAGE) break;
+    after = rows[rows.length - 1].id;
   }
+  const out: DecisionRow[] = [];
+  for (let i = 0; i < ids.length; i += ROWS_BY_ID) {
+    const chunk = ids.slice(i, i + ROWS_BY_ID);
+    pushAll(out, rawDb.prepare(`SELECT ${DECISION_COLUMNS} FROM developer_decisions WHERE id IN (${chunk.map(() => "?").join(", ")})`).all(...chunk) as DecisionRow[]);
+  }
+  return out.sort((a, b) => (a.updated_at === b.updated_at ? b.id - a.id : a.updated_at < b.updated_at ? 1 : -1));
+}
+
+/** The active decisions (the window shown as related, and every one that rejects what is asked), or what could not be read and why. */
+type ActiveDecisions = { rows: DecisionRow[]; rejecting: DecisionRow[]; unread: null } | { rows: null; rejecting: null; unread: string };
+
+/**
+ * The active decisions, and every active decision that rejects what `rejects` accepts
+ * (rejectingDecisions). A read that fails (the desktop app's database without developer_decisions,
+ * or without a column this check reads) is said, never taken as "no decisions": the check answered
+ * "Proceed" over it, and what_should_i_know safe_to_delegate (audit 2026-12-20, F-MEM-3).
+ */
+function readActiveDecisions(db: FourDADatabase, rejects: (alternative: string) => boolean): ActiveDecisions {
+  try {
+    const rawDb = db.getRawDb();
+    return { rows: loadActiveDecisions(rawDb), rejecting: rejectingDecisions(rawDb, rejects), unread: null };
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    return { rows: null, rejecting: null, unread: `${db.isReadOnly ? "the desktop app's" : "this server's"} recorded decisions (developer_decisions) could not be read (${detail})` };
+  }
+}
+
+/** What a briefing says when the recorded decisions could not be read (what_should_i_know; F-MEM-3). */
+export const decisionsNotCheckedLine = (unread: string): string =>
+  `NOT CHECKED: ${unread}, so this briefing cannot say whether the task goes against a recorded decision.`;
+
+/**
+ * The answer when the recorded decisions could not be read: NOT CHECKED, never aligned and never
+ * "proceed", in the words this check uses for a technology it cannot judge (withRings).
+ */
+function decisionsNotChecked(db: FourDADatabase, technology: string, unread: string): AlignmentResult {
+  // Where a decision recorded now went (db.writerFor): the app's table, or with none the server's own store.
+  const app = !db.isReadOnly
+    ? ""
+    : db.hasTable("developer_decisions")
+      ? " This version of the 4DA app's database lacks what this check reads: update the app."
+      : " This version of the 4DA app's database has no table for decisions: one recorded through this server is kept in the server's own store, which this check does not read.";
+  return {
+    aligned: false,
+    technology,
+    relevant_decisions: [],
+    conflicts: [],
+    possible_conflicts: [],
+    confidence: 0,
+    recommendation: `NOT CHECKED: ${unread}, so this check cannot say whether '${technology}' was decided against. This is not a go-ahead: ask the developer before relying on it.${app}`,
+    recall_mode: "ranked_lexical",
+    not_checked: unread,
+  };
+}
+
+/**
+ * The rejected alternatives a row holds, as names. This server and the app write a JSON array of
+ * strings; a store edited by hand or written by something else can hold anything, and one row whose
+ * value was JSON that is no array (`null`, `"Redis"`, `{}`, `42`) threw in every reader's `.some`,
+ * so every alignment check answered NOT CHECKED and a real conflict in another row was never said
+ * (review 5, 2026-12-20; up to 6.7.2 only when that row ranked in the first 50). An array gives its
+ * strings, a JSON string is one name, text that is no JSON is the names it lists (comma-separated:
+ * a rejected alternative is honoured however it was written), and anything else holds none.
+ */
+function parseAlts(row: { alternatives_rejected: string | null }): string[] {
+  const raw = row.alternatives_rejected;
+  if (raw === null || raw === undefined || String(raw).trim() === "") return [];
+  let value: unknown;
+  try {
+    value = JSON.parse(String(raw));
+  } catch {
+    return String(raw)
+      .split(",")
+      .map((name) => name.trim())
+      .filter((name) => name !== "");
+  }
+  if (Array.isArray(value)) return value.filter((alt): alt is string => typeof alt === "string");
+  if (typeof value === "string") return value.trim() === "" ? [] : [value];
+  return [];
 }
 
 /**
@@ -216,24 +332,27 @@ export function taskNamedAlternatives(
   db: FourDADatabase,
   task: string,
   dismissed: (name: string) => boolean = () => false,
-): Array<{ technology: string; decision_id: number; reason: string }> {
-  let rows: DecisionRow[];
-  try {
-    rows = loadActiveDecisions(db.getRawDb());
-  } catch {
-    // No decisions table: nothing to conflict with.
-    return [];
-  }
+): Array<{ technology: string; decision_id: number; reason: string }> & { unread?: string; total?: number } {
   const text = taskText(task);
+  const named = (alt: string) => !dismissed(alt) && taskNamesTechnology(text, alt, termAliases);
+  // Every active decision whatever its age, not the 500 most recently updated (F-MEM-4).
+  const read = readActiveDecisions(db, named);
+  // Decisions that could not be read: nothing found, and the caller is told why (F-MEM-3).
+  if (read.rows === null) return Object.assign([], { unread: read.unread });
   const out: Array<{ technology: string; decision_id: number; reason: string }> = [];
-  for (const row of rows) {
+  // The most recently updated first (rejectingDecisions); past CONFLICTS_LISTED they are counted, not listed.
+  let total = 0;
+  for (const row of read.rejecting) {
+    const said = new Set<string>();
     for (const alt of parseAlts(row)) {
-      if (typeof alt !== "string" || dismissed(alt) || !taskNamesTechnology(text, alt, termAliases)) continue;
-      if (out.some((c) => c.decision_id === row.id && c.technology.toLowerCase() === alt.toLowerCase())) continue;
-      out.push({ technology: alt, decision_id: row.id, reason: rejectedReason(alt, row) });
+      if (dismissed(alt) || !taskNamesTechnology(text, alt, termAliases)) continue;
+      if (said.has(alt.toLowerCase())) continue;
+      said.add(alt.toLowerCase());
+      total++;
+      if (out.length < CONFLICTS_LISTED) out.push({ technology: alt, decision_id: row.id, reason: rejectedReason(alt, row) });
     }
   }
-  return out;
+  return total > out.length ? Object.assign(out, { total }) : out;
 }
 
 /** Build a human-readable recommendation string. */
@@ -421,22 +540,30 @@ export function executeCheckDecisionAlignment(
 ): AlignmentResult | Promise<AlignmentResult> {
   const rawDb = db.getRawDb();
 
-  let candidates: DecisionRow[];
-  try {
-    candidates = loadActiveDecisions(rawDb);
-  } catch {
-    // developer_decisions table may not exist yet — safe default.
-    return {
-      aligned: true,
-      technology: params.technology,
-      relevant_decisions: [],
-      conflicts: [],
-      possible_conflicts: [],
-      confidence: 0.5,
-      recommendation: `No decision history available. The developer_decisions table may not exist yet. Proceed with ${params.technology}.`,
-      recall_mode: "ranked_lexical",
-    };
-  }
+  const { technology, pattern } = params;
+  const read = readActiveDecisions(db, (alt) => rejectsAsked(alt, technology) || (pattern ? rejectsAsked(alt, pattern) : false));
+  if (read.rows === null) return decisionsNotChecked(db, technology, read.unread);
+  const candidates = read.rows;
+  // A decision that rejects what is asked is classified whatever its age or rank; the ranked window
+  // decides only what else is shown as related (F-MEM-4/5).
+  // Past CONFLICTS_LISTED of them, the most recently updated are the ones listed: a row of the ranked
+  // window that rejects it and is not one of those is counted in conflicts_total, not listed (review 5).
+  const listed = read.rejecting.slice(0, CONFLICTS_LISTED);
+  const unlisted = read.rejecting.length > listed.length ? new Set(read.rejecting.slice(CONFLICTS_LISTED).map((row) => row.id)) : null;
+  const withRejecting = (rows: DecisionRow[]): DecisionRow[] => {
+    const kept = unlisted ? rows.filter((row) => !unlisted.has(row.id)) : rows;
+    const seen = new Set(kept.map((row) => row.id));
+    const more = listed.filter((row) => !seen.has(row.id));
+    return more.length > 0 ? [...kept, ...more] : kept;
+  };
+  const withTotal = (result: AlignmentResult): AlignmentResult =>
+    unlisted
+      ? {
+          ...result,
+          conflicts_total: read.rejecting.length,
+          recommendation: `${result.recommendation} ${read.rejecting.length} active decisions reject it; the ${result.conflicts.length} most recently updated are listed (conflicts_total).`,
+        }
+      : result;
 
   const query = [params.technology, params.pattern].filter(Boolean).join(" ");
   // lexicalOnly: what_should_i_know's decision-conflict check, which sends no task text for embedding (C1).
@@ -452,14 +579,14 @@ export function executeCheckDecisionAlignment(
 
   // No provider -> synchronous lexical retrieval (classic behaviour).
   if (!config) {
-    const rows = withParts(rankDecisionsLexical(candidates, query, 50));
-    return withRings(assembleAlignment(params, rows, new Map(), "ranked_lexical"), rawDb, params);
+    const rows = withRejecting(withParts(rankDecisionsLexical(candidates, query, 50)));
+    return withRings(withTotal(assembleAlignment(params, rows, new Map(), "ranked_lexical")), rawDb, params);
   }
 
   // Provider configured -> hybrid retrieval (returns a Promise; dispatch awaits).
   return hybridDecisionRecall(db, query, candidates, 50, config).then(
     ({ ranked, semanticById, recall_mode, semantic_note }) => ({
-      ...withRings(assembleAlignment(params, withParts(ranked), semanticById, recall_mode), rawDb, params),
+      ...withRings(withTotal(assembleAlignment(params, withRejecting(withParts(ranked)), semanticById, recall_mode)), rawDb, params),
       ...(semantic_note ? { semantic_note } : {}),
     }),
   );

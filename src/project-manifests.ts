@@ -14,7 +14,6 @@
  * - go.mod `// indirect` requirements are transitive, not direct.
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 import {
   compiledIndirect,
@@ -26,8 +25,10 @@ import {
   requirementFiles,
   requirementOptions,
 } from "./live/lockfile-parsers-pygo.js";
+import { existsBelow, refusedLinkOnPath } from "./path-links.js";
 import { readTextFile } from "./live/text-file.js";
 import { pushAll } from "./array-utils.js";
+import { projectReaddirSync } from "./project-fs.js";
 
 /** The body of a TOML table (`[name]`) up to the next table header, or null. */
 export function tomlTable(content: string, name: string): string | null {
@@ -233,9 +234,13 @@ export function cargoWorkspaceDeps(root: string, content: string): { deps: strin
   const devDeps = new Set<string>();
   const memberNames = new Set<string>();
 
-  const members = [...tomlArray(workspace, "members").matchAll(/["']([^"']+)["']/g)].map((m) => m[1]);
+  // At most MAX_WORKSPACE_MEMBER_PATTERNS patterns, each folder listed once for all of them: a manifest may hold any
+  // number, and 20,000 of them cost this reader 6 s of the start-up walk (review of 2026-12-27, N9). What this
+  // reader gives is which names are direct dependencies; the names past the bound are still read from the lockfile.
+  const members = [...tomlArray(workspace, "members").matchAll(/["']([^"']+)["']/g)].map((m) => m[1]).slice(0, MAX_WORKSPACE_MEMBER_PATTERNS);
+  const listed = new Map<string, string[]>();
   for (const pattern of members) {
-    for (const dir of expandMemberGlob(root, pattern)) {
+    for (const dir of expandMemberGlob(root, pattern, listed)) {
       let manifest: string;
       try {
         manifest = readTextFile(path.join(dir, "Cargo.toml"));
@@ -259,24 +264,37 @@ export function cargoWorkspaceDeps(root: string, content: string): { deps: strin
   return { deps: runtime, devDeps: strip(devDeps).filter((d) => !runtime.includes(d)) };
 }
 
-/** Member directories for one `members` entry: a path, or a path whose last segment is `*`. */
-function expandMemberGlob(root: string, pattern: string): string[] {
+/** `members` patterns of one Cargo workspace root this reader expands (zed, the largest read here, has 248 members). */
+export const MAX_WORKSPACE_MEMBER_PATTERNS = 1024;
+
+/** Member directories for one `members` entry: a path, or a path whose last segment is `*`. `listed`: the folders already listed for this root. */
+function expandMemberGlob(root: string, pattern: string, listed: Map<string, string[]> = new Map()): string[] {
   // `members = ["../outside/*"]` was followed out of the project: manifests outside it were read
   // and their dependency names sent to the registries (audit 6.2.5 C-4). Members must resolve inside.
   const inside = (dir: string) => confinedInclude(root, path.relative(root, dir), root) !== null;
-  return expandMemberGlobUnconfined(root, pattern).filter(inside);
+  return expandMemberGlobUnconfined(root, pattern, listed).filter(inside);
 }
 
-function expandMemberGlobUnconfined(root: string, pattern: string): string[] {
+function expandMemberGlobUnconfined(root: string, pattern: string, listed: Map<string, string[]>): string[] {
   if (!pattern.includes("*")) return [path.join(root, pattern)];
   const star = pattern.indexOf("*");
   const parent = path.join(root, pattern.slice(0, star));
+  const kept = listed.get(parent);
+  if (kept) return kept;
+  const found = listMemberFolders(root, parent);
+  listed.set(parent, found);
+  return found;
+}
+
+/** The folders of `parent` that hold a Cargo.toml (none when it is not there, or is reached through a link that is not followed). */
+function listMemberFolders(root: string, parent: string): string[] {
+  // A folder the pattern names through a link to a network path or a device is not listed (audit 2026-12-22).
+  if (refusedLinkOnPath(parent, { below: root, systemFiles: true })) return [];
   try {
-    return fs
-      .readdirSync(parent, { withFileTypes: true })
+    return projectReaddirSync(parent, { withFileTypes: true })
       .filter((e) => e.isDirectory())
       .map((e) => path.join(parent, e.name))
-      .filter((dir) => fs.existsSync(path.join(dir, "Cargo.toml")));
+      .filter((dir) => existsBelow(path.join(dir, "Cargo.toml"), root));
   } catch {
     return [];
   }

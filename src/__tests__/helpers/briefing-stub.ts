@@ -103,8 +103,33 @@ export const advisory = (id: string, name: string, severity: string, affected: {
     ],
   }) as unknown as OsvVulnerability;
 
+/**
+ * The decisions table as a database this server reads has it (db.ts), with no decision recorded.
+ * A database without it is one whose recorded decisions cannot be read, which a briefing says and
+ * never answers safe_to_delegate over (audit 2026-12-20, F-MEM-3): a bare in-memory database is
+ * no stand-in for "no decisions".
+ */
+export const DECISIONS_TABLE_SQL = `
+  CREATE TABLE IF NOT EXISTS developer_decisions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    decision_type TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    decision TEXT NOT NULL,
+    rationale TEXT,
+    alternatives_rejected TEXT DEFAULT '[]',
+    context_tags TEXT DEFAULT '[]',
+    confidence REAL NOT NULL DEFAULT 0.8,
+    status TEXT NOT NULL DEFAULT 'active',
+    superseded_by INTEGER,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    embedding BLOB,
+    embedding_model TEXT
+  );`;
+
 export function memoryDb(): FourDADatabase {
   const raw = new Database(":memory:");
+  raw.exec(DECISIONS_TABLE_SQL);
   const instance = Object.create(FourDADatabase.prototype) as FourDADatabase;
   (instance as any).db = raw;
   return instance;

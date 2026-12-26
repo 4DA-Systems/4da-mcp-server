@@ -12,33 +12,120 @@
  * declared with FOURDA_PUBLIC_MIRRORS (hosts), and its packages are checked again.
  */
 
-import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
 import { pushAll } from "../array-utils.js";
+import { configTextBound, MAX_CONFIG_CHAIN } from "./config-limits.js";
+import { writtenLabel, type Located } from "./env-text.js";
+import { iniEntries, tomlPaths, tomlStringValue, tomlValueStrings, type TomlPath } from "./registry-spellings.js";
+import { readRuleFile } from "./text-file.js";
 import { wildcardMatch } from "./glob-match.js";
+import { existsBelow, refusedLinkOnPath } from "../path-links.js";
+import { pipOptionWords, stripPipComment } from "./requirements-lines.js";
+import { npm10Reading, NPMRC_READERS, scopeRegistryPublic, YARNRC_READERS } from "./registry-env.js";
 import {
   hostOf,
-  inlineBool,
-  inlineKey,
   isPublicCratesSource,
   isPublicExtraPypiIndex,
   isPublicGoProxy,
-  isPublicNpmRegistry,
   isPublicPypiIndex,
   sourceLabel,
   tomlHeader,
   tomlKeyValue,
   tomlLines,
-  tomlString,
   tomlStrings,
 } from "./private-hosts.js";
+import { projectReaddirSync } from "../project-fs.js";
 
 /** A registry, index or proxy that is not public, and the file or variable that names it. */
 export interface PrivateSetting {
   url: string;
   from: string;
+  /**
+   * The setting is there and could not be read as a URL (a variable not set where this server
+   * runs, a malformed value): `url` is then a label, never a host, and the setting fails closed
+   * (audit 2026-12-20, L1).
+   */
+  unread?: true;
+  /**
+   * The host the setting names, when `url` is a label that shows less (a variable of this server's
+   * environment that IS the setting shows its host only: review 5). Null for a setting a file wrote with
+   * a `${NAME}` in it (`written`): the host such a variable forms is never shown or stored (env-text.ts).
+   */
+  host?: string | null;
+  /**
+   * `url` is the setting as its file writes it, a `${NAME}` in it not expanded, and `from` names the
+   * variables: what the variables put there (the host among it) is known to the decision only. The reason
+   * still names FOURDA_PUBLIC_MIRRORS: the user knows the host their variable holds (audit 2026-12-22, S4).
+   */
+  written?: true;
+  /**
+   * Found by the net under the precise readers (registry-spellings.ts): a registry-like setting in a
+   * spelling that not every package manager reads as the registry, taken as one. Answers say the tool
+   * MAY install from it.
+   */
+  maybe?: true;
+  /**
+   * What to do about it, when declaring a mirror (FOURDA_PUBLIC_MIRRORS) is not the fitting remedy: a setting in
+   * a virtual environment outside the project, npm's own global file read under another manager (review 9, F6).
+   */
+  remedy?: string;
+}
+
+// ---------------------------------------------------------------------------------------------
+// What an answer shows of a location: ONE place (review 8, B2)
+// ---------------------------------------------------------------------------------------------
+
+/** A local path or a `file:` URL: what an answer says in place of a location from the environment that has no host. */
+const LOCAL_FROM_ENV = "a local folder or file";
+
+/**
+ * A value from a variable of this server's environment, as an answer may show it: its host only, the
+ * variable named (review 5, the MAJOR). A value with no host is never shown: a local folder or file is
+ * said as that (PIP_FIND_LINKS=<folder> answered "pip may install it from  (...)" with an empty place:
+ * review 8), anything else as "a value that is no URL". Every value read from the environment goes
+ * through this (PIP_CONSTRAINT and PIP_REQUIREMENT too: review 8, B2 showed them whole, userinfo included).
+ */
+export function envSetting(url: string, variable: string, setting?: string): PrivateSetting {
+  const raw = url.trim();
+  const host = /^file:/i.test(raw) ? null : hostOf(raw.replace(/^[a-z]+\+/i, ""));
+  const shown = host ? host : /^file:/i.test(raw) || /^(?:\.{1,2}[\\/]|[\\/~]|[A-Za-z]:[\\/])/.test(raw) ? LOCAL_FROM_ENV : "a value that is no URL";
+  return { url: shown, from: `${setting ? `${setting}, ` : ""}${variable}, read from this server's environment`, host: host || null };
+}
+
+// envHostLabel ("a location a variable of this server's environment put into a file, shown by its scheme and host")
+// was removed by the audit of 2026-12-22 (S4): the file chooses where the variable stands, so that host can be the
+// variable's value. Such a location is an EnvExpanded (env-text.ts), shown as written (writtenLocationLabel).
+
+/**
+ * A location written in a file, as an answer may show it: a URL as sourceLabel shows it (no credentials,
+ * query or fragment), a local path or `file:` URL as the local folder it names, as written (`--find-links
+ * ./wheelhouse` was shown as file:///wheelhouse: review 8).
+ */
+export function fileLocationLabel(location: string): string {
+  const raw = location.trim();
+  const fileUrl = /^file:(.*)$/i.exec(raw);
+  if (fileUrl) return `the local folder ${fileUrl[1].replace(/^\/\/(?=\/)/, "") || "."}`;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) || /^[a-z]+\+[a-z][a-z0-9+.-]*:\/\//i.test(raw)) return sourceLabel(raw);
+  if (/^(?:\.{1,2}[\\/]|[\\/~]|[A-Za-z]:[\\/])/.test(raw)) return `the local folder ${raw}`;
+  return sourceLabel(raw);
+}
+
+/**
+ * A location a file wrote with a `${NAME}` in it, as an answer may show it: AS WRITTEN (writtenLabel: no
+ * credentials, query or fragment, bounded), a `file:` URL as the local folder it writes. Nothing of what the
+ * variable holds, its host included: the file chooses where the variable stands (audit 2026-12-22, S4).
+ */
+export function writtenLocationLabel(written: string): string {
+  const fileUrl = /^file:([\s\S]*)$/i.exec(written.trim());
+  if (fileUrl) return `the local folder ${writtenLabel(fileUrl[1].replace(/^\/\/(?=\/)/, "")) || "."}`;
+  return writtenLabel(written);
+}
+
+/** A location as an answer may show it: its own text as fileLocationLabel does, one read through a variable as written. */
+export function locatedLabel(location: Located): string {
+  return typeof location === "string" ? fileLocationLabel(location) : writtenLocationLabel(location.written);
 }
 
 /**
@@ -82,7 +169,12 @@ export const declaredMirror = (url: string, mirrors: ReadonlySet<string>): boole
 /** Environment variables whose names match, any case (npm and yarn read theirs case-insensitively). */
 function envMatching(env: NodeJS.ProcessEnv, re: RegExp): Array<[string, string]> {
   const out: Array<[string, string]> = [];
-  for (const [key, value] of Object.entries(env)) if (value !== undefined && re.test(key)) out.push([key, value]);
+  // Only the matching variables are read: the rules record each variable they read (PrivatePackageRules.consulted).
+  for (const key of Object.keys(env)) {
+    if (!re.test(key)) continue;
+    const value = env[key];
+    if (value !== undefined) out.push([key, value]);
+  }
   return out;
 }
 
@@ -91,60 +183,205 @@ function envMatching(env: NodeJS.ProcessEnv, re: RegExp): Array<[string, string]
 // ---------------------------------------------------------------------------------------------
 
 /**
+ * A path-type npm setting as npm reads it (@npmcli/config parse-field.js): `${NAME}` expanded from the
+ * environment, then a leading `~/` (Windows: `~\` too) under the home folder. Null when a variable in
+ * it is not set here: which file npm reads is then not known (audit 2026-12-20, L1).
+ */
+export function npmPathSetting(value: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): { path: string | null; unset: string[] } {
+  const got = npmPathSettings(value, env, platform);
+  return { path: got.paths?.[0] ?? null, unset: got.unset };
+}
+
+/**
+ * Every home folder a package manager may read: HOME and USERPROFILE, both when they differ (on Windows
+ * Yarn 1 and 4, pnpm and cargo read USERPROFILE, npm reads HOME: review 8, B6), else os.homedir().
+ */
+export function homeDirs(env: NodeJS.ProcessEnv): string[] {
+  const set = [env.HOME, env.USERPROFILE].map((h) => h?.trim() ?? "").filter((h) => h !== "");
+  return set.length > 0 ? [...new Set(set)] : [os.homedir()].filter(Boolean);
+}
+
+/** npmPathSetting, with `~/` taken under every home folder (homeDirs): each is a file npm may read. */
+export function npmPathSettings(value: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): { paths: string[] | null; unset: string[]; used: string[] } {
+  const expanded = npm10Reading(value.trim(), env);
+  if (expanded.value === null) return { paths: null, unset: expanded.unset, used: [] };
+  const p = platform === "win32" ? path.win32 : path.posix;
+  const homePattern = platform === "win32" ? /^~[/\\]/ : /^~\//;
+  const rest = expanded.value.slice(2);
+  // `used`: the variables the paths were read through. A caller that read `value` from a FILE names the file each
+  // path leads to by the setting as written, never by the path (env-text.ts; audit 2026-12-22, S4).
+  return { paths: homePattern.test(expanded.value) ? homeDirs(env).map((home) => p.resolve(home, rest)) : [expanded.value], unset: [], used: expanded.used ?? [] };
+}
+
+/**
  * npm's settings from the environment, as npm reads them: `npm_config_<key>` in any case, `_` in a
  * key read as `-`. `npm_config_@acme:registry=https://npm.acme.dev/` maps the scope (R7, 5).
+ * `registry` is the value as written, judged by the caller (judgeRegistry), as every other default
+ * registry is; a scope's value is judged here, every reading npm, pnpm and Bun make of it (L1). A path
+ * setting (`userconfig`, `globalconfig`, `prefix`) is expanded as npm does (npmPathSetting); one with a
+ * variable that is not set here is in `unreadPaths`, and the caller fails closed.
  */
 export function npmEnvConfig(env: NodeJS.ProcessEnv): {
   userconfig: string | null;
   globalconfig: string | null;
   prefix: string | null;
+  /** Every file each path setting may name (`~/` under every home), and npm_config_npm_globalconfig. */
+  userconfigs: string[];
+  globalconfigs: string[];
+  prefixes: string[];
   registry: PrivateSetting | null;
   scopes: Array<{ scope: string; from: string }>;
+  unreadPaths: Array<{ from: string; unset: string[] }>;
+  /** The variables read here as a setting (the net over the environment leaves exactly these to this reader). */
+  keys: string[];
 } {
-  let userconfig: string | null = null;
-  let globalconfig: string | null = null;
-  let prefix: string | null = null;
+  const userconfigs: string[] = [];
+  const globalconfigs: string[] = [];
+  const prefixes: string[] = [];
   let registry: PrivateSetting | null = null;
   const scopes: Array<{ scope: string; from: string }> = [];
+  const unreadPaths: Array<{ from: string; unset: string[] }> = [];
+  const keys: string[] = [];
+  const pathsOf = (key: string, value: string): string[] => {
+    const got = npmPathSettings(value, env);
+    if (got.paths === null) unreadPaths.push({ from: key, unset: got.unset });
+    return got.paths ?? [];
+  };
   for (const [key, value] of envMatching(env, /^npm_config_/i)) {
     const raw = key.slice("npm_config_".length);
     const name = raw.toLowerCase();
     const dashed = name.replace(/(?!^)_/g, "-");
     if (!value.trim()) continue;
-    if (dashed === "userconfig") userconfig = value.trim();
-    else if (dashed === "globalconfig") globalconfig = value.trim();
-    else if (dashed === "prefix") prefix = value.trim();
+    if (dashed === "userconfig") pushAll(userconfigs, pathsOf(key, value));
+    // pnpm exports its OWN rc as npm_config_globalconfig and npm's global file as npm_config_npm_globalconfig:
+    // both are read, and neither stands for npm's default global file (review 8, B3).
+    else if (dashed === "globalconfig" || dashed === "npm-globalconfig") pushAll(globalconfigs, pathsOf(key, value));
+    else if (dashed === "prefix") pushAll(prefixes, pathsOf(key, value));
     else if (dashed === "registry") {
-      if (!isPublicNpmRegistry(value)) registry = { url: value.trim(), from: key };
+      registry = { url: value.trim(), from: key };
+      keys.push(key);
     } else {
       const m = /^(@[^:]+):registry$/.exec(name);
-      if (m && !isPublicNpmRegistry(value)) {
+      if (m) keys.push(key);
+      if (m && !scopeRegistryPublic(value, NPMRC_READERS, env)) {
         for (const scope of new Set([m[1], m[1].replace(/_/g, "-")])) scopes.push({ scope, from: key });
+      }
+      // What npm and pnpm hand to every script they run (lifecycle-scripts' and pnpm's own export of
+      // their settings): each character of a key that is no letter or digit written `_`, so
+      // `@jsr:registry` arrives as `npm_config__jsr_registry`. pnpm 10 has that setting by default
+      // (JSR's npm registry), so every server started by a pnpm package script (`pnpm run`, `pnpm test`)
+      // carries it (pnpm 10.34.6's `exec` and `dlx` do not export it: review 8). It is a SCOPE's registry, never the default one: the first version of the
+      // net read it as the default and every npm package of every project was NOT CHECKED (1,452
+      // tests failed under `pnpm test`, 2026-12-21). The scope's own `-`, `.` and `_` all arrive as `_`.
+      const exported = npmExportedScope(name);
+      if (exported) keys.push(key);
+      if (exported && !scopeRegistryPublic(value, NPMRC_READERS, env)) {
+        for (const scope of exported) scopes.push({ scope, from: key });
       }
     }
   }
-  if (!prefix && env.PREFIX?.trim()) prefix = env.PREFIX.trim();
-  return { userconfig, globalconfig, prefix, registry, scopes };
+  // npm takes PREFIX as it is (@npmcli/config loadGlobalPrefix): no variable, no `~`.
+  if (env.PREFIX?.trim()) prefixes.push(env.PREFIX.trim());
+  return { userconfig: userconfigs[0] ?? null, globalconfig: globalconfigs[0] ?? null, prefix: prefixes[0] ?? null, userconfigs, globalconfigs, prefixes, registry, scopes, unreadPaths, keys };
 }
 
 /**
- * npm's global configuration file: `npm_config_globalconfig`, else `<prefix>/etc/npmrc`, the prefix
- * being `npm_config_prefix` / PREFIX, else every default npm uses on this platform (Windows: the
- * `%APPDATA%\npm` an installed npm sets, and node's own directory; elsewhere node's parent).
+ * The scopes a variable name that npm or pnpm EXPORTED for a scope's registry can stand for, or null
+ * for any other name: `_jsr_registry` (after `npm_config_`) is `@jsr`; `_my_org_registry` is
+ * `@my_org`, `@my-org` or `@my.org`, since each of those characters is exported as `_`. Past four
+ * such characters only the three uniform spellings are named.
+ */
+export function npmExportedScope(name: string): string[] | null {
+  const m = /^_([a-z0-9](?:[a-z0-9_]*[a-z0-9])?)_registry$/.exec(name.toLowerCase());
+  if (!m) return null;
+  const parts = m[1].split("_");
+  if (parts.some((part) => part === "")) return [`@${m[1]}`];
+  if (parts.length === 1) return [`@${parts[0]}`];
+  const seps = ["_", "-", "."];
+  if (parts.length > 5) return seps.map((sep) => `@${parts.join(sep)}`);
+  let spellings = [parts[0]];
+  for (const part of parts.slice(1)) spellings = spellings.flatMap((head) => seps.map((sep) => `${head}${sep}${part}`));
+  return spellings.map((scope) => `@${scope}`);
+}
+
+/**
+ * The global prefixes npm may use on this platform when none is set: Windows, the `%APPDATA%\npm` an
+ * installed npm sets and node's own folder; elsewhere node's parent folder, and for a Homebrew node
+ * (`<brew>/Cellar/node/<version>/bin/node`) the Homebrew prefix.
+ */
+function npmDefaultPrefixes(env: NodeJS.ProcessEnv, platform: NodeJS.Platform, execPath: string): string[] {
+  const p = platform === "win32" ? path.win32 : path.posix;
+  if (platform === "win32") return [...(env.APPDATA ? [p.join(env.APPDATA, "npm")] : []), p.dirname(execPath)];
+  const brew = /^(.*)[/\\]Cellar[/\\]node(?:@[^/\\]+)?[/\\][^/\\]+[/\\]bin[/\\][^/\\]+$/.exec(execPath)?.[1];
+  return [p.dirname(p.dirname(execPath)), ...(brew ? [brew] : [])];
+}
+
+/**
+ * npm's builtin configuration files (`<npm>/npmrc`, beside npm's package.json), for every npm that may run
+ * the install: the one shipped with this node (Windows `<node dir>\node_modules\npm`; POSIX
+ * `<prefix>/lib/node_modules/npm`, nvm, fnm, Volta and distribution packages alike; Homebrew
+ * `<cellar>/libexec/lib/node_modules/npm` and `<brew>/lib/node_modules/npm`; Debian's
+ * `/usr/share/nodejs/npm`), one installed into a global prefix (`npm i -g npm`), and the npm that started
+ * this server (`npm_execpath`, `NPM_CLI_JS`). The Node.js installer for Windows writes
+ * `prefix=${APPDATA}\npm` there; Homebrew and distribution packages write their prefix, which moves the global
+ * npmrc. npm 10.9.2 reads its registry= and its prefix=; neither was read (review 8, B4).
+ */
+export function npmBuiltinConfigFiles(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform, execPath = process.execPath): string[] {
+  const p = platform === "win32" ? path.win32 : path.posix;
+  const npmDirs: string[] = [];
+  const nodeDir = p.dirname(execPath);
+  if (platform === "win32") npmDirs.push(p.join(nodeDir, "node_modules", "npm"));
+  else npmDirs.push(p.join(p.dirname(nodeDir), "lib", "node_modules", "npm"), p.join(p.dirname(nodeDir), "libexec", "lib", "node_modules", "npm"));
+  if (platform === "linux") npmDirs.push("/usr/share/nodejs/npm");
+  for (const prefix of npmDefaultPrefixes(env, platform, execPath)) npmDirs.push(platform === "win32" ? p.join(prefix, "node_modules", "npm") : p.join(prefix, "lib", "node_modules", "npm"));
+  // The npm that runs this server's package script or npx: `<npm>/bin/npm-cli.js`.
+  for (const cli of [env.npm_execpath, env.NPM_CLI_JS]) {
+    if (cli && /[/\\]bin[/\\]np[mx]-cli\.js$/i.test(cli)) npmDirs.push(p.dirname(p.dirname(cli)));
+  }
+  return [...new Set(npmDirs.map((d) => p.join(d, "npmrc")))];
+}
+
+/**
+ * npm's global configuration files, every one npm may read: `npm_config_globalconfig` and
+ * `npm_config_npm_globalconfig` (pnpm sets the first to its OWN rc, so it is never the only one: review 8,
+ * B3), `<prefix>/etc/npmrc` for `npm_config_prefix` / PREFIX, for the `prefix=` or `globalconfig=` of npm's
+ * builtin config (npmBuiltinConfigFiles, read here; review 8, B4), and for every default prefix npm uses
+ * on this platform. Reading a file npm would not read can only add a private setting.
  */
 export function npmGlobalConfigFiles(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform, execPath = process.execPath): string[] {
   const conf = npmEnvConfig(env);
-  if (conf.globalconfig) return [conf.globalconfig];
   const p = platform === "win32" ? path.win32 : path.posix;
-  if (conf.prefix) return [p.join(conf.prefix, "etc", "npmrc")];
-  const prefixes = platform === "win32" ? [...(env.APPDATA ? [p.join(env.APPDATA, "npm")] : []), p.dirname(execPath)] : [p.dirname(p.dirname(execPath))];
-  return [...new Set(prefixes.map((prefix) => p.join(prefix, "etc", "npmrc")))];
+  const files = [...conf.globalconfigs];
+  const prefixes = [...conf.prefixes];
+  for (const builtin of npmBuiltinConfigFiles(env, platform, execPath)) {
+    const got = readRuleFile(builtin);
+    if (got.state !== "read" || configTextBound(got.text)) continue;
+    for (const e of iniEntries(got.text).entries) {
+      if (e.section !== null || e.value === null || (e.key !== "prefix" && e.key !== "globalconfig")) continue;
+      const named = npmPathSettings(e.value, env, platform).paths ?? [];
+      if (e.key === "prefix") pushAll(prefixes, named);
+      else pushAll(files, named);
+    }
+  }
+  pushAll(prefixes, npmDefaultPrefixes(env, platform, execPath));
+  pushAll(files, prefixes.map((prefix) => p.join(prefix, "etc", "npmrc")));
+  return [...new Set(files)];
 }
 
-/** The rc file name yarn reads (`YARN_RC_FILENAME`, default `.yarnrc.yml`). */
+/**
+ * The rc file names yarn reads in each folder: `YARN_RC_FILENAME` (any case), default `.yarnrc.yml`. Yarn
+ * 4.9.1 joins the value to each folder, so `cfg/yarnrc.yml` is read under the project (review 8, B8): a
+ * value with a slash is a path under each folder, and an absolute one is also read as it is (yarnRcAbsolute).
+ */
 export function yarnRcFilename(env: NodeJS.ProcessEnv): string {
   const set = envMatching(env, /^yarn_rc_filename$/i)[0]?.[1]?.trim();
-  return set && !/[\\/]/.test(set) ? set : ".yarnrc.yml";
+  return set ? set.replace(/^[/\\]+/, "") || ".yarnrc.yml" : ".yarnrc.yml";
+}
+
+/** An absolute `YARN_RC_FILENAME`, read as it is (as well as under each folder), or null. */
+export function yarnRcAbsolute(env: NodeJS.ProcessEnv): string | null {
+  const set = envMatching(env, /^yarn_rc_filename$/i)[0]?.[1]?.trim();
+  return set && path.isAbsolute(set) ? set : null;
 }
 
 /** A `.yarnrc.yml`'s top-level `npmRegistryServer` (yarn's default registry), or null. */
@@ -161,22 +398,50 @@ export function yarnrcRegistry(content: string): string | null {
   return null;
 }
 
-/** yarn's settings from the environment: `YARN_NPM_REGISTRY_SERVER`, and `YARN_NPM_SCOPES` as YAML flow or JSON. */
-export function yarnEnvConfig(env: NodeJS.ProcessEnv, parseFlowMap: (text: string) => unknown): { registry: PrivateSetting | null; scopes: Array<{ scope: string; from: string }> } {
+/**
+ * A `YARN_*` variable's setting as Yarn 2+ names it (Configuration: the name lower-cased, `yarn_` taken
+ * off, then camel-cased at every run of `-`, `_`, `.` and spaces), or null for no YARN_ variable:
+ * YARN_NPM_REGISTRY_SERVER, YARN_NPM-REGISTRY-SERVER, YARN_NPM__REGISTRY__SERVER and YARN_NPM.REGISTRY.SERVER
+ * are all `npmRegistryServer` (Yarn 4.9.1 installed from each: review 8, B8).
+ */
+export function yarnSettingName(key: string): string | null {
+  const lower = key.toLowerCase();
+  if (!lower.startsWith("yarn_")) return null;
+  const words = lower.slice(5).split(/[-_. ]+/).filter(Boolean);
+  if (words.length === 0) return null;
+  return words[0] + words.slice(1).map((w) => w[0].toUpperCase() + w.slice(1)).join("");
+}
+
+/**
+ * yarn's settings from the environment: `npmRegistryServer` (Yarn 2+) and `registry` (Yarn 1, which reads
+ * any `YARN_*` variable, any case, as its setting: review 5, B1) in every spelling Yarn reads
+ * (yarnSettingName), each the value as written, judged by the caller; and `npmScopes` as YAML flow or JSON,
+ * each scope's server judged as Yarn reads it. `keys`: the variables read here, which the net over the
+ * environment leaves to this reader (and no others: a spelling the net skipped as read here, and this reader
+ * did not read, was read by nobody).
+ */
+export function yarnEnvConfig(env: NodeJS.ProcessEnv, parseFlowMap: (text: string) => unknown): { registry: PrivateSetting | null; registries: PrivateSetting[]; scopes: Array<{ scope: string; from: string }>; keys: string[] } {
   let registry: PrivateSetting | null = null;
+  const registries: PrivateSetting[] = [];
   const scopes: Array<{ scope: string; from: string }> = [];
-  for (const [key, value] of envMatching(env, /^yarn_npm_registry_server$/i)) {
-    if (value.trim() && !isPublicNpmRegistry(value)) registry = { url: value.trim(), from: key };
+  const keys: string[] = [];
+  const named = (want: string) => envMatching(env, /^yarn_/i).filter(([key]) => yarnSettingName(key) === want);
+  for (const [key, value] of [...named("npmRegistryServer"), ...named("registry")]) {
+    keys.push(key);
+    if (!value.trim()) continue;
+    registries.push({ url: value.trim(), from: key });
+    registry ??= { url: value.trim(), from: key };
   }
-  for (const [key, value] of envMatching(env, /^yarn_npm_scopes$/i)) {
+  for (const [key, value] of named("npmScopes")) {
+    keys.push(key);
     const parsed = parseFlowMap(value.trim()) as Record<string, unknown> | null;
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
     for (const [scope, conf] of Object.entries(parsed)) {
       const server = conf && typeof conf === "object" ? (conf as Record<string, unknown>).npmRegistryServer : undefined;
-      if (typeof server === "string" && server && !isPublicNpmRegistry(server)) scopes.push({ scope: `@${scope.replace(/^@/, "").toLowerCase()}`, from: key });
+      if (typeof server === "string" && server && !scopeRegistryPublic(server, YARNRC_READERS, env)) scopes.push({ scope: `@${scope.replace(/^@/, "").toLowerCase()}`, from: key });
     }
   }
-  return { registry, scopes };
+  return { registry, registries, scopes, keys };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -190,7 +455,7 @@ export function yarnEnvConfig(env: NodeJS.ProcessEnv, parseFlowMap: (text: strin
  * spellings were read, and `--index https://pypi.acme.dev/simple` sent every pin to OSV.dev (R8, B4).
  */
 const PIP_LONG_OPTIONS = [
-  "index-url", "extra-index-url", "no-index", "constraint", "requirement", "editable", "find-links",
+  "index-url", "pypi-url", "extra-index-url", "no-index", "constraint", "requirement", "editable", "find-links",
   "no-binary", "only-binary", "prefer-binary", "require-hashes", "pre", "trusted-host", "use-feature",
   "global-option", "config-settings", "hash",
 ];
@@ -198,23 +463,31 @@ const PIP_LONG_OPTIONS = [
 const PIP_VALUE_OPTIONS = new Set(["index-url", "extra-index-url", "constraint", "requirement", "editable", "find-links", "no-binary", "only-binary", "trusted-host", "use-feature", "global-option", "config-settings", "hash"]);
 /** Short options and the long option each is. */
 const PIP_SHORT_OPTIONS: Record<string, string> = { i: "index-url", f: "find-links", r: "requirement", c: "constraint", e: "editable" };
+/**
+ * Aliases: `--pypi-url` is a second long name of `--index-url` (pip/_internal/cli/cmdoptions.py: "-i",
+ * "--index-url", "--pypi-url"), so its prefixes (`--py`...), PIP_PYPI_URL and a pip.ini `pypi-url` set the
+ * index too. It was not read, and `--pypi-url <private>` sent every pin to OSV.dev (review 5, B6).
+ */
+const PIP_ALIASES: Record<string, string> = { "pypi-url": "index-url" };
 
 /** The pip long option `name` names (exactly, or as optparse's unambiguous prefix), or null. */
 export function resolvePipOption(name: string): string | null {
   const key = name.toLowerCase().replaceAll("_", "-");
   if (!key) return null;
-  if (PIP_LONG_OPTIONS.includes(key)) return key;
+  if (PIP_LONG_OPTIONS.includes(key)) return PIP_ALIASES[key] ?? key;
   const hits = PIP_LONG_OPTIONS.filter((o) => o.startsWith(key));
-  return hits.length === 1 ? hits[0] : null;
+  return hits.length === 1 ? (PIP_ALIASES[hits[0]] ?? hits[0]) : null;
 }
 
 /**
- * The options on one logical requirements line, as pip's optparse reads them: `--name value`,
- * `--name=value`, an unambiguous prefix of a long option, `-x value` and the attached `-xvalue`
- * (`-ihttps://...`, `-f./wheels`, `-rbase.txt`). Quotes around a value are dropped.
+ * The options on one logical requirements line, as pip reads them: options start at the first word
+ * that starts with `-` and are split as shlex splits them (break_args_options, so `-r "base reqs.txt"`
+ * names one file: review 5), then as optparse reads them: `--name value`, `--name=value`, an unambiguous
+ * prefix of a long option, `-x value` and the attached `-xvalue` (`-ihttps://...`, `-f./wheels`,
+ * `-rbase.txt`).
  */
 export function pipLineOptions(line: string): Array<{ option: string; value: string | null }> {
-  const tokens = line.replace(/(^|\s)#.*$/, "").trim().split(/\s+/).filter(Boolean);
+  const tokens = pipOptionWords(stripPipComment(line));
   const out: Array<{ option: string; value: string | null }> = [];
   const clean = (v: string | undefined) => (v === undefined ? null : v.replace(/^["']|["']$/g, "") || null);
   for (let i = 0; i < tokens.length; i++) {
@@ -242,67 +515,144 @@ export function pipLineOptions(line: string): Array<{ option: string; value: str
  */
 export const isPublicFindLinks = (location: string): boolean => /^https?:\/\//i.test(location.trim()) && isPublicExtraPypiIndex(location.trim());
 
+/** A pip boolean switch that is on: anything but pip's false words (strtobool) and nothing. */
+export const pipSwitchOn = (value: string | undefined): boolean => !/^(?:|0|n|no|f|false|off)$/i.test(value?.trim() ?? "");
+
+/** The label of pip's `no-index`: pip consults no index, so every name comes from a find-links location (as uv's). */
+export const PIP_NO_INDEX_LABEL = "find-links locations only (no-index)";
+
 /**
- * pip's index settings from the environment: `PIP_<OPTION>` for index-url, extra-index-url and
- * find-links, any case, the option named as pip spells it or by an unambiguous prefix
- * (PIP_INDEX_URL, PIP_INDEX, PIP_EXTRA_INDEX, PIP_FIND_LINKS). Values are whitespace-separated lists.
+ * pip's index settings from the environment: `PIP_<OPTION>` for index-url (and its alias pypi-url),
+ * extra-index-url and find-links, any case, the option named as pip spells it or by an unambiguous
+ * prefix (PIP_INDEX_URL, PIP_PYPI_URL, PIP_INDEX, PIP_EXTRA_INDEX, PIP_FIND_LINKS); PIP_NO_INDEX; and the
+ * files PIP_CONSTRAINT and PIP_REQUIREMENT name, whose index options pip reads (review 5, B9). Values are
+ * whitespace-separated lists.
  */
-export function pipEnvIndexes(env: NodeJS.ProcessEnv): { index: PrivateSetting[]; extra: PrivateSetting[] } {
+export function pipEnvIndexes(env: NodeJS.ProcessEnv): { index: PrivateSetting[]; extra: PrivateSetting[]; files: Array<{ file: string; from: string; env?: true }> } {
   const index: PrivateSetting[] = [];
   const extra: PrivateSetting[] = [];
+  const files: Array<{ file: string; from: string; env?: true }> = [];
   for (const [key, value] of envMatching(env, /^pip_/i)) {
     const option = resolvePipOption(key.slice(4));
     const values = value.split(/\s+/).filter(Boolean);
     if (option === "index-url" && values[0]) index.push({ url: values[0], from: key });
     else if (option === "extra-index-url") pushAll(extra, values.map((url) => ({ url, from: key })));
     else if (option === "find-links") pushAll(extra, values.filter((v) => !isPublicFindLinks(v)).map((v) => ({ url: findLinksLabel(v), from: key })));
+    else if (option === "no-index" && pipSwitchOn(value)) index.push({ url: PIP_NO_INDEX_LABEL, from: key });
+    // The file's value is never shown (envSetting): `from` names the variable only (review 8, B2).
+    else if (option === "constraint" || option === "requirement") pushAll(files, values.map((file) => ({ file, from: key, env: true as const })));
   }
-  return { index, extra };
+  return { index, extra, files };
 }
 
-/** A find-links location as an index URL: a URL as it is, a local directory as `file:` (never public). */
-export const findLinksLabel = (location: string): string => (/^[a-z][a-z0-9+.-]*:\/\//i.test(location.trim()) ? location.trim() : `file:///${location.trim().replace(/\\/g, "/").replace(/^\/+/, "")}`);
+/**
+ * A find-links location as an index URL: a URL as it is, a local directory as `file:` and the path as
+ * written (never public; fileLocationLabel shows it as the folder it names).
+ */
+export const findLinksLabel = (location: string): string => (/^[a-z][a-z0-9+.-]*:\/\//i.test(location.trim()) ? location.trim() : `file:${location.trim()}`);
 
 // ---------------------------------------------------------------------------------------------
 // Pipfile (pipenv)
 // ---------------------------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------------------------
+// TOML configuration (pyproject.toml, uv.toml, Pipfile, .cargo/config.toml): read through the one TOML
+// path reader (registry-spellings.ts tomlPaths), with a net under each reader (review 8, B5)
+// ---------------------------------------------------------------------------------------------
+
+/** A key segment as matched here: lower case, `_` as `-` (reading a spelling the tool does not read can only add a private setting). */
+const keyNorm = (segment: string): string => segment.toLowerCase().replaceAll("_", "-");
+/** An array element's segment (`[0]`). */
+const isElement = (segment: string): boolean => /^\[\d+\]$/.test(segment);
+/** A value that is a URL (a scheme and `://`). */
+const isUrlText = (value: string): boolean => /^[a-z][a-z0-9+.-]*:\/\//i.test(value.trim());
+/** A value that is a local path or a `file:` URL (`./wheels`, `/srv/w`, `~/w`, `C:\w`, `\\host\w`). */
+const isLocalText = (value: string): boolean => /^(?:file:|\.{1,2}[\\/]|[\\/~]|[A-Za-z]:[\\/])/.test(value.trim());
+
+/**
+ * Whether a TOML key path names a location an install may come from, for the net: its last segment names an
+ * index or a registry (`index-url`, `extra-index-url`, `default-index`, `registry`, `PIP_INDEX_URL`) or
+ * find-links, or it is a `url` under an index, a registry or a source. A publish or upload target is not one.
+ */
+function locationPath(path: readonly string[]): { location: boolean; links: boolean } {
+  const segs = path.filter((s) => !isElement(s)).map(keyNorm);
+  const leaf = segs[segs.length - 1] ?? "";
+  if (segs.some((s) => s.includes("publish") || s.includes("upload"))) return { location: false, links: false };
+  const links = leaf.includes("find-links");
+  const named = /index|registr/.test(leaf);
+  const underOne = leaf === "url" && segs.slice(0, -1).some((s) => /index|registr|source/.test(s));
+  return { location: links || named || underOne, links };
+}
+
+/** One TOML net hit: a location a setting the precise reader did not take names. */
+export interface TomlNetHit {
+  /** The location as written (a URL), or a local folder's find-links label (findLinksLabel). */
+  url: string;
+  /** The key path as written. */
+  setting: string;
+}
+
+/**
+ * The net under a TOML reader: every path it did not take (`handled`) whose key names a location
+ * (locationPath), outside `skip`, with a value that names a URL that `servesPublic` does not accept, or (a
+ * find-links key) a local folder. A bare name (`index = "pytorch"`, a reference to a named index) is no location.
+ */
+function tomlNet(paths: readonly TomlPath[], handled: ReadonlySet<TomlPath>, servesPublic: (url: string) => boolean, skip: (segs: string[]) => boolean): TomlNetHit[] {
+  const out: TomlNetHit[] = [];
+  for (const p of paths) {
+    if (handled.has(p) || skip(p.path.map(keyNorm))) continue;
+    const { location, links } = locationPath(p.path);
+    if (!location) continue;
+    for (const value of tomlValueStrings(p.value)) {
+      const v = value.trim();
+      if (isUrlText(v) && !/^file:/i.test(v)) {
+        if (!servesPublic(v)) out.push({ url: v, setting: p.path.join(".") });
+      } else if (links && isLocalText(v)) out.push({ url: findLinksLabel(v), setting: p.path.join(".") });
+    }
+  }
+  return out;
+}
 
 /**
  * A Pipfile's `[[source]]` indexes that are not public, and the packages it declares. pipenv resolves
  * every package against its sources (the first is the default), so a source that is not public makes
  * each package the Pipfile declares private, except one pinned to a public source by `index = "..."`.
  * A Pipfile with a private source and no Pipfile.lock sent its packages to OSV.dev and pypi.org (R8, B4).
+ * Read through the TOML path reader (an inline `source = [{ ... }]` and dotted keys included: review 8, B5);
+ * `net`: any other location setting that is not public; `unread`: the file was not read whole.
  */
-export function pipfilePrivate(content: string): { indexes: string[]; names: string[] } {
-  const sources: Array<{ name: string | null; url: string | null }> = [];
-  const declared: Array<{ name: string; index: string | null }> = [];
-  let table = "";
-  let block: { name: string | null; url: string | null } | null = null;
-  for (const line of tomlLines(content)) {
-    const header = tomlHeader(line);
-    if (header) {
-      if (block) sources.push(block);
-      block = header.array && header.name === "source" ? { name: null, url: null } : null;
-      table = header.name;
+export function pipfilePrivate(content: string): { indexes: string[]; names: string[]; net: TomlNetHit[]; unread: string | null } {
+  const { paths, unread } = tomlPaths(content);
+  if (unread) return { indexes: [], names: [], net: [], unread };
+  const sources = new Map<string, { name: string | null; url: string | null }>();
+  const declared = new Map<string, string | null>();
+  const handled = new Set<TomlPath>();
+  const notPackages = new Set(["source", "requires", "pipenv", "scripts"]);
+  for (const p of paths) {
+    const s = p.path.map(keyNorm);
+    if (s[0] === "source" && (s.length === 1 || (s.length === 3 && isElement(s[1])))) {
+      handled.add(p);
+      if (s.length === 1) continue;
+      const block = sources.get(s[1]) ?? { name: null, url: null };
+      sources.set(s[1], block);
+      if (s[2] === "name") block.name = tomlStringValue(p.value, true);
+      if (s[2] === "url") block.url = tomlStringValue(p.value, true);
       continue;
     }
-    const kv = tomlKeyValue(line);
-    if (!kv) continue;
-    if (block) {
-      if (kv.key === "name") block.name = tomlString(kv.value);
-      if (kv.key === "url") block.url = tomlString(kv.value);
-      continue;
-    }
-    // [packages], [dev-packages] and pipenv's other package categories.
-    if (table !== "requires" && table !== "pipenv" && table !== "scripts" && table !== "source") {
-      declared.push({ name: kv.key, index: kv.value.startsWith("{") ? inlineKey(kv.value, "index") : null });
+    // [packages], [dev-packages] and pipenv's other package categories: a name, and `index = "<source name>"`.
+    if (s.length >= 2 && !notPackages.has(s[0])) {
+      handled.add(p);
+      const name = p.path[1];
+      if (!declared.has(name)) declared.set(name, null);
+      if (s.length === 3 && s[2] === "index") declared.set(name, tomlStringValue(p.value, true));
     }
   }
-  if (block) sources.push(block);
-  const indexes = sources.filter((s, i) => s.url && !(i === 0 ? isPublicPypiIndex(s.url) : isPublicExtraPypiIndex(s.url))).map((s) => s.url as string);
-  if (indexes.length === 0) return { indexes, names: [] };
-  const publicSource = new Set(sources.filter((s) => s.name && s.url && isPublicPypiIndex(s.url)).map((s) => s.name as string));
-  return { indexes, names: declared.filter((d) => !(d.index && publicSource.has(d.index))).map((d) => d.name) };
+  const list = [...sources.values()];
+  const indexes = list.filter((s, i) => s.url && !(i === 0 ? isPublicPypiIndex(s.url) : isPublicExtraPypiIndex(s.url))).map((s) => s.url as string);
+  const net = tomlNet(paths, handled, isPublicExtraPypiIndex, () => false);
+  if (indexes.length === 0 && net.length === 0) return { indexes, names: [], net, unread: null };
+  const publicSource = new Set(list.filter((s) => s.name && s.url && isPublicPypiIndex(s.url)).map((s) => s.name as string));
+  return { indexes, names: [...declared].filter(([, index]) => !(index && publicSource.has(index))).map(([name]) => name), net, unread: null };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -319,9 +669,9 @@ export function uvConfigFiles(env: NodeJS.ProcessEnv, platform: NodeJS.Platform 
   if (env.UV_NO_CONFIG && env.UV_NO_CONFIG !== "0" && env.UV_NO_CONFIG.toLowerCase() !== "false") return files;
   const win = platform === "win32";
   const p = win ? path.win32 : path.posix;
-  const home = (win ? env.USERPROFILE || env.HOME : env.HOME || env.USERPROFILE) || os.homedir();
   if (env.XDG_CONFIG_HOME) files.push(p.join(env.XDG_CONFIG_HOME, "uv", "uv.toml"));
-  if (home) files.push(p.join(home, ".config", "uv", "uv.toml"));
+  // Every home folder (HOME and USERPROFILE, when they differ: review 8, B6).
+  for (const home of homeDirs(env)) files.push(p.join(home, ".config", "uv", "uv.toml"));
   if (win && env.APPDATA) files.push(p.join(env.APPDATA, "uv", "uv.toml"));
   for (const dir of (env.XDG_CONFIG_DIRS || (win ? "" : "/etc/xdg")).split(win ? ";" : ":").filter(Boolean)) files.push(p.join(dir, "uv", "uv.toml"));
   if (!win) files.push("/etc/uv/uv.toml");
@@ -337,68 +687,6 @@ const uvIndexList = (value: string): string[] =>
     .map((entry) => entry.replace(/^[A-Za-z0-9_.-]+=(?=[a-z][a-z0-9+.-]*:)/i, ""));
 
 /**
- * Every index uv, Poetry or PDM would consult for ANY name that is not public: a default or
- * replacing index that is not pypi.org, or an added one that is neither pypi.org nor a public wheel
- * index. An index or source marked `explicit` serves only the packages pinned to it
- * (pyprojectManifestPrivate reads those). `prefix` is `tool.uv.` in pyproject.toml, `` in uv.toml.
- */
-export function pythonIndexConfig(content: string, kind: "pyproject" | "uv.toml" | "Pipfile"): string[] {
-  if (kind === "Pipfile") return pipfilePrivate(content).indexes;
-  const uv = kind === "pyproject" ? "tool.uv" : "";
-  const at = (name: string) => (uv ? (name ? `${uv}.${name}` : uv) : name);
-  let table = "";
-  let block: { kind: "uv" | "poetry" | "pdm"; url: string | null; explicit: boolean; isDefault: boolean } | null = null;
-  const found: string[] = [];
-  const judge = (url: string, replaces: boolean) => {
-    if (replaces ? !isPublicPypiIndex(url) : !isPublicExtraPypiIndex(url)) found.push(url);
-  };
-  const endBlock = () => {
-    if (block?.url && !block.explicit) judge(block.url, block.isDefault);
-    block = null;
-  };
-  for (const line of tomlLines(content)) {
-    const header = tomlHeader(line);
-    if (header) {
-      endBlock();
-      table = header.name;
-      if (header.array && table === at("index")) block = { kind: "uv", url: null, explicit: false, isDefault: false };
-      if (kind === "pyproject" && header.array && table === "tool.poetry.source") block = { kind: "poetry", url: null, explicit: false, isDefault: true };
-      if (kind === "pyproject" && header.array && table === "tool.pdm.source") block = { kind: "pdm", url: null, explicit: false, isDefault: true };
-      continue;
-    }
-    const kv = tomlKeyValue(line);
-    if (!kv) continue;
-    if (block) {
-      const key = kv.key.toLowerCase();
-      if (key === "url") block.url = tomlString(kv.value);
-      if (block.kind === "uv" && key === "explicit") block.explicit = kv.value.startsWith("true");
-      if (block.kind === "uv" && key === "default") block.isDefault = kv.value.startsWith("true");
-      // Poetry: `priority = "explicit"` serves pinned packages only; primary, default, supplemental,
-      // secondary (and the legacy `default = true` / `secondary = true`) are consulted for any name.
-      if (block.kind === "poetry" && key === "priority") block.explicit = tomlString(kv.value) === "explicit";
-      // A supplemental or secondary source is added beside pypi.org: the public wheel indexes are allowed there.
-      if (block.kind === "poetry" && (key === "priority" ? /^(?:supplemental|secondary)$/.test(tomlString(kv.value) ?? "") : key === "secondary" && kv.value.startsWith("true"))) block.isDefault = false;
-      continue;
-    }
-    // [tool.uv] / uv.toml top level, and their `pip` table: index-url replaces, extra-index-url adds.
-    if (table === at("") || table === at("pip")) {
-      const key = kv.key.toLowerCase();
-      if (key === "index-url") for (const url of tomlStrings(kv.value)) judge(url, true);
-      if (key === "extra-index-url") for (const url of tomlStrings(kv.value)) judge(url, false);
-      // `index = [{ url = "...", default = true }]` written inline.
-      if (key === "index") {
-        for (const m of kv.value.matchAll(/\{[^{}]*\}/g)) {
-          const url = inlineKey(m[0], "url");
-          if (url && !inlineBool(m[0], "explicit")) judge(url, Boolean(inlineBool(m[0], "default")));
-        }
-      }
-    }
-  }
-  endBlock();
-  return found;
-}
-
-/**
  * The label of a uv `no-index` setting: uv consults no index at all, so every name comes from a
  * find-links location or a local source, never pypi.org (pre-publish round 10, W12).
  */
@@ -407,35 +695,108 @@ export const UV_NO_INDEX_LABEL = "find-links locations and local sources only";
 /** A uv boolean switch that is on (`1`, `true`, `yes`, `on`), as uv reads its environment. */
 const uvSwitchOn = (value: string | undefined): boolean => /^(?:1|true|yes|on|y|t)$/i.test(value?.trim() ?? "");
 
+/** One index setting of a pyproject.toml or uv.toml that is not public. */
+export interface PythonTomlSetting {
+  /** The index or find-links location as written (a local folder as findLinksLabel gives it), or UV_NO_INDEX_LABEL. */
+  url: string;
+  /** `find-links` / `no-index` (named in the reason), null for an index; for a net hit, the key path. */
+  setting: string | null;
+  /** Found by the net: a setting this reader does not read the way uv, Poetry and PDM do. */
+  maybe?: true;
+}
+
+/** Per-package sources (uv `[tool.uv.sources]`, Poetry and PEP 621 dependency tables): manifestPrivateSources reads those; the net leaves them. */
+const PER_PACKAGE = (s: string[]): boolean =>
+  (s[0] === "tool" && s[1] === "uv" && s[2] === "sources") ||
+  (s[0] === "tool" && s[1] === "poetry" && (s[2] === "dependencies" || s[2] === "dev-dependencies" || (s[2] === "group" && s[4] === "dependencies"))) ||
+  (s[0] === "tool" && s[1] === "pdm" && s[2] === "dev-dependencies") ||
+  s[0] === "project" ||
+  s[0] === "dependency-groups" ||
+  s[0] === "build-system";
+
 /**
- * uv's `find-links` and `no-index` in uv.toml (top level and `[pip]`) or pyproject.toml (`[tool.uv]`
- * and `[tool.uv.pip]`), each with the setting that names it. uv may take ANY name from a find-links
- * location, as pip does with `--find-links`, so one that is not public makes every PyPI name of the
- * project private; `no-index = true` leaves only find-links locations and local sources. Neither key
- * was read, and the reviewer's `zqx-billing` reached api.osv.dev and pypi.org in 14-18 requests per
- * layout (pre-publish round 10, W12). Keys are matched with their table prefix, so a dotted
- * `tool.uv.find-links = [...]` is read too.
+ * Every index uv, Poetry or PDM would consult for ANY name that is not public, in a pyproject.toml or a
+ * uv.toml: a default or replacing index that is not pypi.org (`index-url`, a `[[tool.uv.index]]` with
+ * `default = true`, a Poetry or PDM source), an added one that is neither pypi.org nor a public wheel index
+ * (`extra-index-url`, any other `index` entry), a find-links location that is not public, and `no-index`.
+ * An index or source marked `explicit` serves only the packages pinned to it (pyprojectManifestPrivate).
+ *
+ * Read through the TOML path reader, so every TOML spelling uv 0.6.8 read is read: `tool.uv.index-url` at the
+ * root, `[tool]` / `uv.index-url`, `[tool.uv]` / `pip.index-url`, uv.toml `pip.index-url`, `source = [{ ... }]`,
+ * quoted keys with escapes (review 8, B5: each sent every name of the project to OSV.dev and pypi.org). Under
+ * it the net: any other key path that names an index, a registry, find-links, or a `url` under one, whose value
+ * is a URL that is not a public index (or a local folder, for find-links) is a hit (`maybe`): pixi's and
+ * pip-tools' `index-url`, rye's sources, a `PIP_INDEX_URL` in an environment table. `unread`: the file was not
+ * read whole (a bound, a value never closed), and the caller fails closed.
  */
-export function uvFindLinksConfig(content: string, kind: "pyproject" | "uv.toml"): Array<{ url: string; setting: string }> {
-  const prefix = kind === "pyproject" ? "tool.uv." : "";
-  const keys = (name: string) => new Set([`${prefix}${name}`, `${prefix}pip.${name}`, `${prefix}${name.replace(/-/g, "_")}`, `${prefix}pip.${name.replace(/-/g, "_")}`]);
-  const findLinks = keys("find-links");
-  const noIndex = keys("no-index");
-  let table = "";
-  const out: Array<{ url: string; setting: string }> = [];
-  for (const line of tomlLines(content)) {
-    const header = tomlHeader(line);
-    if (header) {
-      table = header.array ? "" : header.name;
-      continue;
+export function pythonTomlSettings(content: string, kind: "pyproject" | "uv.toml"): { settings: PythonTomlSetting[]; unread: string | null } {
+  const { paths, unread } = tomlPaths(content);
+  if (unread) return { settings: [], unread };
+  const out: PythonTomlSetting[] = [];
+  const handled = new Set<TomlPath>();
+  const judge = (url: string, replaces: boolean) => {
+    if (replaces ? !isPublicPypiIndex(url) : !isPublicExtraPypiIndex(url)) out.push({ url, setting: null });
+  };
+  type Block = { kind: "uv" | "poetry" | "pdm"; url: string | null; explicit: boolean; isDefault: boolean };
+  const blocks = new Map<string, Block>();
+  const block = (key: string, kind: Block["kind"]): Block => {
+    const got = blocks.get(key) ?? { kind, url: null, explicit: false, isDefault: kind !== "uv" };
+    blocks.set(key, got);
+    return got;
+  };
+  const isTrue = (value: string) => value.trim().startsWith("true");
+  for (const p of paths) {
+    const s = p.path.map(keyNorm);
+    // uv: [tool.uv] in pyproject.toml, the root of uv.toml; `[pip]` / `[tool.uv.pip]` under either.
+    const uvAt = kind === "uv.toml" ? 0 : s[0] === "tool" && s[1] === "uv" ? 2 : -1;
+    if (uvAt >= 0) {
+      const rest = s.slice(uvAt);
+      const key = rest[0] === "pip" && rest.length >= 2 ? rest.slice(1) : rest;
+      if (key.length === 1 && (key[0] === "index-url" || key[0] === "extra-index-url")) {
+        handled.add(p);
+        for (const url of tomlValueStrings(p.value)) judge(url, key[0] === "index-url");
+        continue;
+      }
+      if (key.length === 1 && key[0] === "find-links") {
+        handled.add(p);
+        pushAll(out, tomlValueStrings(p.value).filter((v) => v.trim() && !isPublicFindLinks(v)).map((v) => ({ url: findLinksLabel(v), setting: "find-links" })));
+        continue;
+      }
+      if (key.length === 1 && key[0] === "no-index") {
+        handled.add(p);
+        if (isTrue(p.value)) out.push({ url: UV_NO_INDEX_LABEL, setting: "no-index" });
+        continue;
+      }
+      // `[[tool.uv.index]]` and `index = [{ ... }]`: each entry's url, explicit and default.
+      if (rest[0] === "index" && (rest.length === 1 || isElement(rest[1]))) {
+        handled.add(p);
+        if (rest.length !== 3) continue;
+        const b = block(`uv|${rest[1]}`, "uv");
+        if (rest[2] === "url") b.url = tomlStringValue(p.value, true);
+        if (rest[2] === "explicit") b.explicit = isTrue(p.value);
+        if (rest[2] === "default") b.isDefault = isTrue(p.value);
+        continue;
+      }
     }
-    const kv = tomlKeyValue(line);
-    if (!kv) continue;
-    const key = `${table ? `${table}.` : ""}${kv.key}`.toLowerCase();
-    if (findLinks.has(key)) pushAll(out, tomlStrings(kv.value).filter((v) => v.trim() && !isPublicFindLinks(v)).map((v) => ({ url: findLinksLabel(v), setting: "find-links" })));
-    if (noIndex.has(key) && kv.value.startsWith("true")) out.push({ url: UV_NO_INDEX_LABEL, setting: "no-index" });
+    // Poetry's and PDM's sources: `[[tool.poetry.source]]`, `source = [{ ... }]`.
+    if (kind === "pyproject" && s[0] === "tool" && (s[1] === "poetry" || s[1] === "pdm") && s[2] === "source" && (s.length === 3 || isElement(s[3]))) {
+      handled.add(p);
+      if (s.length !== 5) continue;
+      const b = block(`${s[1]}|${s[3]}`, s[1] as "poetry" | "pdm");
+      if (s[4] === "url") b.url = tomlStringValue(p.value, true);
+      if (b.kind !== "poetry") continue;
+      // Poetry: `priority = "explicit"` serves pinned packages only; primary, default, supplemental,
+      // secondary (and the legacy `default = true` / `secondary = true`) are consulted for any name.
+      const priority = s[4] === "priority" ? (tomlStringValue(p.value, true) ?? "") : null;
+      if (priority !== null) b.explicit = priority === "explicit";
+      // A supplemental or secondary source is added beside pypi.org: the public wheel indexes are allowed there.
+      if (priority !== null ? /^(?:supplemental|secondary)$/.test(priority) : s[4] === "secondary" && isTrue(p.value)) b.isDefault = false;
+    }
   }
-  return out;
+  for (const b of blocks.values()) if (b.url && !b.explicit) judge(b.url, b.isDefault);
+  // The net: any other location setting (the per-package sources are manifestPrivateSources').
+  for (const hit of tomlNet(paths, handled, isPublicExtraPypiIndex, PER_PACKAGE)) out.push({ url: hit.url, setting: hit.setting, maybe: true });
+  return { settings: out, unread: null };
 }
 
 /**
@@ -449,7 +810,8 @@ export function uvEnvIndexes(env: NodeJS.ProcessEnv): PrivateSetting[] {
     if (!isPublicFindLinks(location)) out.push({ url: findLinksLabel(location), from: "find-links, UV_FIND_LINKS" });
   }
   if (uvSwitchOn(env.UV_NO_INDEX)) out.push({ url: UV_NO_INDEX_LABEL, from: "no-index, UV_NO_INDEX" });
-  for (const key of ["UV_DEFAULT_INDEX", "UV_INDEX_URL"]) {
+  // PIPENV_PYPI_MIRROR (pipenv puts it in place of pypi.org) and PDM_PYPI_URL (PDM's `pypi.url`) replace pypi.org too.
+  for (const key of ["UV_DEFAULT_INDEX", "UV_INDEX_URL", "PIPENV_PYPI_MIRROR", "PDM_PYPI_URL"]) {
     const url = env[key]?.trim();
     if (url && !isPublicPypiIndex(url)) out.push({ url, from: key });
   }
@@ -517,11 +879,37 @@ const MEMBER_GLOB_LISTINGS = 4000;
 const MEMBER_GLOB_RESULTS = 2000;
 
 /**
+ * What reading one workspace root's members may cost in all (review of 2026-12-27, N9; in 6.7.2 too). Each bound above
+ * is one pattern's, and a manifest may hold any number of patterns: 20,000 of them over a folder of 4,000 entries
+ * listed that folder 20,000 times, 30 s in which the server answered nothing (a 229 KB Cargo.toml). A folder is now
+ * listed once for all the patterns of one reading; a root with more patterns than MAX_MEMBER_PATTERNS, or whose
+ * patterns take more than MEMBER_MATCH_STEPS comparisons, is not read for its members at all, and says so
+ * (WorkspaceMembersNotRead: the caller treats the workspace's names as it treats any manifest it could not read).
+ * zed, the largest workspace read here, has 248 members.
+ */
+export const MAX_MEMBER_PATTERNS = 1024;
+export const MEMBER_MATCH_STEPS = 500_000;
+
+/** A workspace root's members were not listed: `reason` completes "<Cargo.toml> ...". */
+export class WorkspaceMembersNotRead extends Error {
+  constructor(readonly reason: string) {
+    super(reason);
+    this.name = "WorkspaceMembersNotRead";
+  }
+}
+
+/** The work of one reading of a root's members, shared by its patterns: the folders listed, and the comparisons made. */
+export interface MemberWork {
+  listed: Map<string, string[]>;
+  steps: number;
+}
+
+/**
  * Directories under `root` a workspace `members` glob names (`crates/*`, `tools/cli`, `**` at most 4 deep).
  * The pattern is a manifest's text, so its cost is bounded whatever it holds: a run of `**` is
  * one `**`, and the whole expansion reads at most MEMBER_GLOB_LISTINGS directories.
  */
-export function expandMemberGlob(root: string, pattern: string): string[] {
+export function expandMemberGlob(root: string, pattern: string, work: MemberWork = { listed: new Map(), steps: 0 }): string[] {
   let current = [root];
   const parts = pattern
     .replace(/\\/g, "/")
@@ -529,7 +917,17 @@ export function expandMemberGlob(root: string, pattern: string): string[] {
     .filter((p) => p && p !== ".")
     .filter((p, i, all) => !(p === "**" && all[i - 1] === "**"));
   let listings = 0;
-  const list = (dir: string): string[] => (listings++ < MEMBER_GLOB_LISTINGS ? listDirs(dir) : []);
+  const list = (dir: string): string[] => {
+    const kept = work.listed.get(dir);
+    if (kept) return kept;
+    if (listings++ >= MEMBER_GLOB_LISTINGS || refusedLinkOnPath(dir, { below: root, systemFiles: true })) return [];
+    const names = listDirs(dir);
+    work.listed.set(dir, names);
+    return names;
+  };
+  const step = (): void => {
+    if (++work.steps > MEMBER_MATCH_STEPS) throw new WorkspaceMembersNotRead(`has \`members\` patterns that take more than ${MEMBER_MATCH_STEPS.toLocaleString("en-US")} comparisons against its folders, more than this server makes to list a workspace's members, so they were not read`);
+  };
   for (const part of parts) {
     if (current.length === 0) break;
     const next: string[] = [];
@@ -545,7 +943,10 @@ export function expandMemberGlob(root: string, pattern: string): string[] {
         };
         walk(dir, 0);
       } else if (/[*?]/.test(part)) {
-        for (const e of list(dir)) if (globElement(part, e)) next.push(path.join(dir, e));
+        for (const e of list(dir)) {
+          step();
+          if (globElement(part, e)) next.push(path.join(dir, e));
+        }
       } else next.push(path.join(dir, part));
     }
     current = next.slice(0, MEMBER_GLOB_RESULTS);
@@ -555,8 +956,7 @@ export function expandMemberGlob(root: string, pattern: string): string[] {
 
 function listDirs(dir: string): string[] {
   try {
-    return fs
-      .readdirSync(dir, { withFileTypes: true })
+    return projectReaddirSync(dir, { withFileTypes: true })
       .filter((e) => e.isDirectory() && !e.name.startsWith(".") && e.name !== "target" && e.name !== "node_modules")
       .map((e) => e.name);
   } catch {
@@ -588,107 +988,243 @@ export function cargoWorkspaceManifests(dir: string, rootContent: string): strin
       return rel === ex || rel.startsWith(`${ex}/`) || (/[*?]/.test(ex) && rel.split("/").length === ex.split("/").length && rel.split("/").every((seg, i) => globElement(ex.split("/")[i], seg)));
     });
   };
+  if (members.length > MAX_MEMBER_PATTERNS) throw new WorkspaceMembersNotRead(`lists ${members.length.toLocaleString("en-US")} \`members\` patterns, more than the ${MAX_MEMBER_PATTERNS.toLocaleString("en-US")} this server reads for one workspace, so its members were not read`);
   const out: string[] = [];
+  const work: MemberWork = { listed: new Map(), steps: 0 };
   for (const pattern of members) {
-    for (const d of expandMemberGlob(root, pattern)) {
+    for (const d of expandMemberGlob(root, pattern, work)) {
       const rel = path.relative(root, d);
       if (rel.startsWith("..") || path.isAbsolute(rel) || excluded(d)) continue;
       const manifest = path.join(d, "Cargo.toml");
-      if (manifest !== path.join(root, "Cargo.toml") && fs.existsSync(manifest)) out.push(manifest);
+      if (manifest !== path.join(root, "Cargo.toml") && existsBelow(manifest, root)) out.push(manifest);
     }
   }
   return [...new Set(out)].slice(0, 500);
 }
 
-/** Cargo's configuration files for a directory: `.cargo/config.toml` (and `config`) there and above, then CARGO_HOME's. */
+/** Cargo's configuration files for a directory: `.cargo/config` and `.cargo/config.toml` there and above, then CARGO_HOME's. */
+
+/** Whether `file` is the `config.toml` that cargo ignores because `config` beside it was read (`read`: the files read so far). */
+export function cargoConfigShadowed(file: string, read: ReadonlySet<string>): boolean {
+  return path.basename(file) === "config.toml" && read.has(path.join(path.dirname(file), "config"));
+}
+
 export function cargoConfigFiles(dirs: string[], env: NodeJS.ProcessEnv, ancestorsOf: (dir: string) => string[]): string[] {
-  const home = env.HOME || env.USERPROFILE || os.homedir();
-  const cargoHome = env.CARGO_HOME?.trim() || (home ? path.join(home, ".cargo") : null);
   const files: string[] = [];
-  for (const dir of new Set(dirs.flatMap((d) => ancestorsOf(path.resolve(d))))) files.push(path.join(dir, ".cargo", "config.toml"), path.join(dir, ".cargo", "config"));
-  if (cargoHome) files.push(path.join(cargoHome, "config.toml"), path.join(cargoHome, "config"));
+  // `config` before `config.toml`: where a folder holds both, cargo reads `config` and ignores the other
+  // ("both ... exist. Using `.cargo/config`", cargo 1.97), and so does the reader of this list (cloud review 2026-12-22, F14).
+  for (const dir of new Set(dirs.flatMap((d) => ancestorsOf(path.resolve(d))))) files.push(path.join(dir, ".cargo", "config"), path.join(dir, ".cargo", "config.toml"));
+  for (const cargoHome of cargoHomes(env)) files.push(path.join(cargoHome, "config"), path.join(cargoHome, "config.toml"));
   return [...new Set(files.map((f) => path.resolve(f)))];
 }
 
 /**
- * What Cargo configuration files say, together: the registry crates.io is replaced by
- * (`[source.crates-io] replace-with = "acme"`, `[source.acme] registry = "https://..."` or a
- * `[registries.acme] index`) when it is not crates.io, and the crates a `[patch.*]` table takes
- * from git or another registry. A vendored directory or local registry is a copy of crates.io.
+ * CARGO_HOME, else `.cargo` under every home folder: cargo 1.97 on Windows takes it from USERPROFILE, and
+ * the old reading took HOME first, so a replacement in `%USERPROFILE%\.cargo\config.toml` was not read when
+ * HOME was set elsewhere (review 8, B6).
  */
-export function cargoConfigPrivate(files: Array<{ file: string; content: string }>): { mirror: PrivateSetting | null; patched: Array<{ name: string; registry: string; file: string }> } {
-  const sources = new Map<string, { registry: string | null; replaceWith: string | null; file: string }>();
+export function cargoHomes(env: NodeJS.ProcessEnv): string[] {
+  const set = env.CARGO_HOME?.trim();
+  return set ? [set] : homeDirs(env).map((home) => path.join(home, ".cargo"));
+}
+
+/**
+ * A registry's index set in the environment, as Cargo reads it: `CARGO_REGISTRIES_<NAME>_INDEX`, the
+ * name in capitals with `-` and `.` as `_` (doc.rust-lang.org/cargo/reference/config.html). Cargo takes
+ * it over the files' `[registries.<name>] index`; `[source]` tables have no variables.
+ */
+function cargoEnvIndex(env: NodeJS.ProcessEnv, name: string): string | null {
+  const value = env[`CARGO_REGISTRIES_${name.toUpperCase().replace(/[-.]/g, "_")}_INDEX`]?.trim();
+  return value ? value : null;
+}
+
+/** A Cargo `[source.<name>]` as the files say it. */
+interface CargoSource {
+  registry: string | null;
+  replaceWith: string | null;
+  git: string | null;
+  copy: boolean;
+  file: string;
+}
+
+/** What one Cargo configuration file says (cargoConfigFacts); cargoConfigPrivate merges them, nearest first. */
+export interface CargoConfigFacts {
+  sources: Map<string, Omit<CargoSource, "file">>;
+  registries: Map<string, string>;
+  patched: Array<{ name: string; registry: string }>;
+  /** The net: any other key path naming a registry, an index or `replace-with` whose value is not crates.io. */
+  net: TomlNetHit[];
+  /** The file has an `include` key: cargo merges the files it names, and this reader does not read them. */
+  includes?: true;
+  /** Set when the file was not read whole (a bound, a value never closed): completes "<file> ...". */
+  unread: string | null;
+}
+
+/**
+ * Whether a URL is crates.io's own index: the sparse index (the host index.crates.io) or the git index
+ * (github.com/rust-lang/crates.io-index), by the URL's own host and path, with or without a `registry+` / `sparse+`
+ * prefix. It was a search for those words anywhere in the text, so a private proxy with crates.io's name in its PATH
+ * read as crates.io: `https://artifacts.acme.dev/api/cargo/index.crates.io/index/` and
+ * `https://git.acme.dev/mirror/github.com/rust-lang/crates.io-index` each sent every crate name to crates.io and
+ * OSV.dev while cargo asked the proxy (review of 2026-12-27, C2; in 6.7.2 too).
+ */
+export function cratesIoUrl(url: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(url.trim().replace(/^[a-z]+\+/i, ""));
+  } catch {
+    return false;
+  }
+  if (!["https:", "http:", "ssh:", "git:"].includes(parsed.protocol)) return false;
+  const host = parsed.hostname.toLowerCase().replace(/\.+$/, "");
+  if (host === "index.crates.io") return true;
+  return host === "github.com" && /^\/rust-lang\/crates\.io-index(?:\.git)?\/?$/i.test(parsed.pathname);
+}
+
+/** Whether a Cargo location is crates.io (its git index or its sparse index, with or without a `registry+` / `sparse+` prefix). */
+const cratesIoLocation = (url: string): boolean => isPublicCratesSource(url) || isPublicCratesSource(`registry+${url}`) || cratesIoUrl(url);
+
+/**
+ * One `.cargo/config.toml` (or `config`), read through the TOML path reader, so every spelling cargo 1.97
+ * read is read: `source.crates-io.replace-with` at the root, `[source]` / `crates-io.replace-with`, inline
+ * tables, multi-line strings, quoted keys (review 8, B5: each sent every crate of the project to crates.io
+ * and OSV.dev). `[source.<name>]` (registry, replace-with, git, directory, local-registry),
+ * `[registries.<name>] index`, `[patch.<registry>] <crate>` (git, registry, registry-index, package). Under
+ * it the net: any other key path naming a registry or an index whose value is a URL that is not crates.io,
+ * or a `replace-with` anywhere else.
+ */
+export function cargoConfigFacts(content: string): CargoConfigFacts {
+  const { paths, unread } = tomlPaths(content);
+  const facts: CargoConfigFacts = { sources: new Map(), registries: new Map(), patched: [], net: [], unread };
+  if (unread) return facts;
+  const handled = new Set<TomlPath>();
+  const patches = new Map<string, { name: string; git: string | null; registry: string | null }>();
+  for (const p of paths) {
+    const s = p.path;
+    const field = keyNorm(s[s.length - 1] ?? "");
+    const value = () => tomlStringValue(p.value, true);
+    // `include = [...]`: other configuration files, merged by cargo (it searched a private index named only in an
+    // included file). They are not read here, so the file says it has one and the merge fails closed (F11).
+    if (keyNorm(s[0] ?? "") === "include") {
+      handled.add(p);
+      facts.includes = true;
+    } else if (s[0] === "source" && s.length === 3) {
+      handled.add(p);
+      const entry = facts.sources.get(s[1]) ?? { registry: null, replaceWith: null, git: null, copy: false };
+      facts.sources.set(s[1], entry);
+      if (field === "registry") entry.registry ??= value();
+      if (field === "replace-with") entry.replaceWith ??= value();
+      if (field === "git") entry.git ??= value();
+      if (field === "directory" || field === "local-registry") entry.copy = true;
+    } else if (s[0] === "registries" && s.length === 3) {
+      handled.add(p);
+      const url = field === "index" ? value() : null;
+      if (url && !facts.registries.has(s[1])) facts.registries.set(s[1], url);
+    } else if (s[0] === "patch" && s.length === 4) {
+      handled.add(p);
+      const key = `${s[1]}\0${s[2]}`;
+      const patch = patches.get(key) ?? { name: s[2], git: null, registry: null };
+      patches.set(key, patch);
+      if (field === "git") patch.git ??= value();
+      if (field === "registry" || field === "registry-index") patch.registry ??= value();
+      if (field === "package") patch.name = value() ?? patch.name;
+    }
+  }
+  for (const patch of patches.values()) {
+    if (patch.git || (patch.registry && patch.registry !== "crates-io")) facts.patched.push({ name: patch.name, registry: patch.git ? sourceLabel(patch.git) : `the "${patch.registry}" registry` });
+  }
+  pushAll(facts.net, tomlNet(paths, handled, cratesIoLocation, () => false));
+  // `replace-with` anywhere but `[source.<name>]`: cargo does not read it there; taken as a replacement (one-sided).
+  for (const p of paths) {
+    if (handled.has(p) || keyNorm(p.path[p.path.length - 1] ?? "") !== "replace-with") continue;
+    for (const name of tomlValueStrings(p.value)) facts.net.push({ url: `the source "${name.slice(0, 80)}"`, setting: p.path.join(".") });
+  }
+  return facts;
+}
+
+/**
+ * What Cargo configuration files say, together, nearest first (a nearer file's value wins, as cargo merges
+ * them): the registry crates.io is replaced by (`[source.crates-io] replace-with = "acme"`,
+ * `[source.acme] registry = "https://..."` or a `[registries.acme] index`, or CARGO_REGISTRIES_ACME_INDEX)
+ * when it is not crates.io, and the crates a `[patch.*]` table takes from git or another registry. A
+ * vendored directory or local registry is a copy of crates.io. A replacement no file and no variable
+ * defines is not known, so it is never read as crates.io: a registry defined only in the environment let
+ * every crate name reach crates.io and OSV.dev (audit 2026-12-20, L1). A chain of replacements longer than
+ * MAX_CONFIG_CHAIN is not known either (it was dropped, and read as crates.io). When no precise setting
+ * replaces crates.io, a file that could not be read whole, then a net hit, is the reason.
+ */
+export function cargoConfigPrivate(files: Array<{ file: string; content: string; facts?: CargoConfigFacts }>, env: NodeJS.ProcessEnv = process.env): { mirror: PrivateSetting | null; patched: Array<{ name: string; registry: string; file: string }> } {
+  const sources = new Map<string, CargoSource>();
   const registries = new Map<string, string>();
   const patched: Array<{ name: string; registry: string; file: string }> = [];
-  for (const { file, content } of files) {
-    let table = "";
-    let single: { name: string; git: string | null; registry: string | null } | null = null;
-    const flush = () => {
-      if (single?.git || (single?.registry && single.registry !== "crates-io")) patched.push({ name: single.name, registry: single.git ? sourceLabel(single.git) : `the "${single.registry}" registry`, file });
-      single = null;
-    };
-    for (const line of tomlLines(content)) {
-      const header = tomlHeader(line);
-      if (header) {
-        flush();
-        table = header.name;
-        const sub = /^patch\.(?:[^.]+|.+:\/\/.+)\.([^.]+)$/.exec(table);
-        if (sub) single = { name: sub[1], git: null, registry: null };
-        continue;
-      }
-      const kv = tomlKeyValue(line);
-      if (!kv) continue;
-      if (single) {
-        if (kv.key === "git") single.git = tomlString(kv.value);
-        if (kv.key === "registry" || kv.key === "registry-index") single.registry = tomlString(kv.value);
-        continue;
-      }
-      const source = /^source\.(.+)$/.exec(table)?.[1];
-      if (source) {
-        const entry = sources.get(source) ?? { registry: null, replaceWith: null, file };
-        if (kv.key === "registry") entry.registry = tomlString(kv.value);
-        if (kv.key === "replace-with") entry.replaceWith = tomlString(kv.value);
-        if (!sources.has(source)) sources.set(source, entry);
-        continue;
-      }
-      const reg = /^registries\.(.+)$/.exec(table)?.[1];
-      if (reg && kv.key === "index") {
-        const url = tomlString(kv.value);
-        if (url && !registries.has(reg)) registries.set(reg, url);
-        continue;
-      }
-      if (table === "registries" && kv.value.startsWith("{")) {
-        const url = inlineKey(kv.value, "index");
-        if (url && !registries.has(kv.key)) registries.set(kv.key, url);
-        continue;
-      }
-      if (table === "source" && kv.value.startsWith("{")) {
-        const entry = { registry: inlineKey(kv.value, "registry"), replaceWith: inlineKey(kv.value, "replace-with"), file };
-        if (!sources.has(kv.key)) sources.set(kv.key, entry);
-        continue;
-      }
-      if (/^patch\.(?:[^.]+|.+:\/\/.+)$/.test(table) && kv.value.startsWith("{")) {
-        const git = inlineKey(kv.value, "git");
-        const registry = inlineKey(kv.value, "registry") ?? inlineKey(kv.value, "registry-index");
-        if (git || (registry && registry !== "crates-io")) patched.push({ name: inlineKey(kv.value, "package") ?? kv.key, registry: git ? sourceLabel(git) : `the "${registry}" registry`, file });
+  let fallback: PrivateSetting | null = null;
+  /** The first file with an `include`: what the files it names set is not known. */
+  let included: PrivateSetting | null = null;
+  for (const { file, content, facts: known } of files) {
+    const facts = known ?? cargoConfigFacts(content);
+    if (facts.unread) fallback ??= { url: "a Cargo configuration that could not be read", from: `${file} ${facts.unread}`, unread: true };
+    if (facts.includes) included ??= { url: "the Cargo configuration files an `include` names, which this server does not read", from: `${file}: \`include\` (cargo merges the files it names and this server does not read them, so what they set is not known and crates.io is not known to be used; write what they set into this file in place of the \`include\` to have crates checked)`, unread: true };
+    if (facts.includes) fallback ??= included;
+    for (const [name, s] of facts.sources) {
+      const entry = sources.get(name);
+      if (!entry) sources.set(name, { ...s, file });
+      else {
+        entry.registry ??= s.registry;
+        entry.replaceWith ??= s.replaceWith;
+        entry.git ??= s.git;
+        entry.copy ||= s.copy;
       }
     }
-    flush();
+    for (const [name, url] of facts.registries) if (!registries.has(name)) registries.set(name, url);
+    for (const p of facts.patched) patched.push({ ...p, file });
+    const hit = facts.net[0];
+    const what = hit && /^the source "/.test(hit.url) ? hit.url : hit ? sourceLabel(hit.url) : "";
+    if (hit) fallback ??= { url: what, from: `${file}: \`${hit.setting}\`, a Cargo setting this server does not read the way cargo does, so it is taken as crates.io's replacement; correct or remove it if nothing should install from it`, maybe: true };
   }
   let mirror: PrivateSetting | null = null;
+  const publicMirrors = publicMirrorHosts(env);
   const replaced = sources.get("crates-io");
   let target = replaced?.replaceWith ?? null;
-  for (let hop = 0; target && hop < 8 && !mirror; hop++) {
+  const from = replaced?.file ?? "Cargo configuration";
+  let hop = 0;
+  for (; target && hop < MAX_CONFIG_CHAIN && !mirror; hop++) {
     const src = sources.get(target);
-    const url = src?.registry ?? registries.get(target) ?? null;
+    const fromEnv = src?.registry ? null : cargoEnvIndex(env, target);
+    const url = src?.registry ?? fromEnv ?? registries.get(target) ?? null;
     if (url) {
       const full = /^[a-z]+\+/i.test(url) ? url : `registry+${url}`;
-      if (!isPublicCratesSource(full) && !isPublicCratesSource(url) && !/index\.crates\.io|github\.com\/rust-lang\/crates\.io-index/i.test(url)) mirror = { url: sourceLabel(url), from: replaced?.file ?? "Cargo configuration" };
+      // A value from CARGO_REGISTRIES_<NAME>_INDEX is shown by its host only: its path may hold a token (review 5, the MAJOR).
+      const variable = `CARGO_REGISTRIES_${target.toUpperCase().replace(/[-.]/g, "_")}_INDEX`;
+      if (!isPublicCratesSource(full) && !isPublicCratesSource(url) && !cratesIoUrl(url)) mirror = fromEnv ? { ...envSetting(url, variable), from: `${from}; ${variable}, read from this server's environment` } : { url: sourceLabel(url), from };
+      // A source whose own URL is crates.io or a public mirror, and that is itself replaced: cargo goes on to its
+      // replacement, which may not be public (`[source.mirror] registry = <a public mirror>` with
+      // `replace-with = "acme"`: cargo 1.97 searched acme, and the walk ended at the mirror). A source whose own
+      // URL is not public still ends the walk, as before. F13.
+      if (src?.replaceWith && (!mirror || declaredMirror(url, publicMirrors))) {
+        mirror = null;
+        target = src.replaceWith;
+        continue;
+      }
       break;
     }
-    if (!src) break;
+    // A git repository in crates.io's place: every crate comes from it.
+    if (src?.git) mirror = { url: sourceLabel(src.git), from };
+    // A replacement no file and no variable defines, or a source of no kind read here: not known, never crates.io.
+    else if (!src || (!src.copy && !src.replaceWith)) mirror = { url: `the source "${target}", which no Cargo configuration file or CARGO_REGISTRIES_ variable this server reads defines`, from, unread: true };
     // A vendored directory or local registry: crates.io's own crates, copied.
-    target = src.replaceWith;
+    else target = src.replaceWith;
   }
-  return { mirror, patched };
+  // `[source.crates-io] registry = "<url>"`: crates.io's own index set to another place, with or without a
+  // `replace-with` (cargo 1.97 searched that index for every crate). F12.
+  const own = replaced?.registry ?? null;
+  if (!mirror && own && !isPublicCratesSource(/^[a-z]+\+/i.test(own) ? own : `registry+${own}`) && !isPublicCratesSource(own) && !cratesIoUrl(own)) mirror = { url: sourceLabel(own), from };
+  // Still replaced after MAX_CONFIG_CHAIN hops (a loop of copies, or a long chain): where it ends is not known.
+  if (!mirror && target && hop >= MAX_CONFIG_CHAIN) mirror = { url: `the source "${target}", at the end of more than ${MAX_CONFIG_CHAIN} source replacements, which this server does not follow`, from, unread: true };
+  // An `include` can add to what the files read here say: a `replace-with` on a source that has none here, an index for
+  // crates.io itself, a `[patch]`. Beside one, only an outcome that is already not public stands. "crates.io" was
+  // covered (the fallback below); a public mirror was not: `[source.crates-io] replace-with = "mirror"` with the
+  // mirror's address in this file and its own `replace-with = "acme"` in an included one read as the public mirror,
+  // and every crate name was sent (the lead's check of F11, 2026-12-27).
+  if (included && mirror && !mirror.unread && !mirror.maybe && declaredMirror(mirror.url, publicMirrors)) return { mirror: included, patched };
+  return { mirror: mirror ?? fallback, patched };
 }

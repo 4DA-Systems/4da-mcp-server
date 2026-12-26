@@ -18,7 +18,6 @@
  * when a signature moves. Stat calls only: no timers, no watchers.
  */
 
-import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { oversize, tooLargeText } from "./bounded-read.js";
@@ -28,7 +27,7 @@ import { checkInstallState } from "./install-state.js";
 import { expandWorkspaces, memberNamesOf, pnpmYamlList, readManifestDeclarations } from "./js-manifests.js";
 import { lazyNpmCatalogs } from "./npm-catalog.js";
 import { classifyNpmSpec } from "./npm-spec.js";
-import { AMBIGUOUS_SPEC_MARK, AMBIGUOUS_SPEC_START, UNREAD_CATALOG_MARK } from "./private-packages.js";
+import { AMBIGUOUS_SPEC_MARK, AMBIGUOUS_SPEC_START, UNREAD_CATALOG_MARK, manifestPrivateSources } from "./private-packages.js";
 import { allOverrideSpecs } from "./overrides.js";
 import { lockfileCandidates, manifestCandidate, manifestProblemText, manifestSyntaxProblem, resolveVersionSourceSteps } from "./lockfile-parsers.js";
 import { lockScopeOf, mapEcosystem, resolveAuditVersionsFrom, resolveVersionsFrom } from "./version-resolver.js";
@@ -41,6 +40,8 @@ import { runSteps, type Steps } from "./yield-point.js";
 import type { InstallDriftRecord, ResolutionSourceRecord, ResolvedDependency } from "./types.js";
 import type { LockfileProblem, UncheckableDependency, UnpinnedRequirements, VersionSource } from "./lockfile-types.js";
 import type { PrivateIndexEntry } from "./private-packages.js";
+import type { InitStep } from "./init-failure.js";
+import { projectExists, projectStatSync } from "../project-fs.js";
 
 /** The inputs of one resolution, kept so the same resolution can be re-run. */
 export interface ResolutionGroup {
@@ -49,6 +50,11 @@ export interface ResolutionGroup {
   deps: string[];
   devDeps: string[];
   targets: Record<string, string>;
+  /**
+   * The folder this server reads, when the group came from one (LiveIntelligence's project root):
+   * a requirements include is read for its index options anywhere inside it (resolvePython).
+   */
+  scanRoot?: string;
 }
 
 export interface GroupResolution {
@@ -120,7 +126,7 @@ function workspaceMemberDirs(dir: string, workspaces: string[]): string[] {
   let patterns = workspaces;
   try {
     const yaml = path.join(dir, "pnpm-workspace.yaml");
-    if (fs.existsSync(yaml)) patterns = [...patterns, ...pnpmYamlList(readTextFile(yaml), "packages")];
+    if (projectExists(yaml)) patterns = [...patterns, ...pnpmYamlList(readTextFile(yaml), "packages")];
   } catch {
     // unreadable: the patterns package.json gives
   }
@@ -235,7 +241,7 @@ function nonRegistryDirect(dir: string, read: VersionSource, watched: Set<string
     const yamlFile = path.join(dir, "pnpm-workspace.yaml");
     let yaml: string | null = null;
     try {
-      if (fs.existsSync(yamlFile)) {
+      if (projectExists(yamlFile)) {
         watched.add(yamlFile);
         yaml = readTextFile(yamlFile);
       }
@@ -333,7 +339,7 @@ function enclosingNpmWorkspace(dir: string, watched: Set<string>): string | null
   for (const ancestor of workspaceSearchDirs(path.resolve(dir))) {
     const manifest = path.join(ancestor, "package.json");
     const yaml = path.join(ancestor, "pnpm-workspace.yaml");
-    const hasYaml = fs.existsSync(yaml);
+    const hasYaml = projectExists(yaml);
     const declared = readManifestDeclarations(manifest);
     if (!hasYaml && (!declared || declared.workspaces.length === 0)) continue;
     watched.add(manifest);
@@ -345,15 +351,17 @@ function enclosingNpmWorkspace(dir: string, watched: Set<string>): string | null
   return null;
 }
 
-export function resolveGroup(group: ResolutionGroup): GroupResolution {
-  return runSteps(resolveGroupSteps(group));
+export function resolveGroup(group: ResolutionGroup, onStep: (step: InitStep) => void = () => undefined): GroupResolution {
+  return runSteps(resolveGroupSteps(group, onStep));
 }
 
 /**
  * resolveGroup as steps: the same resolution, pausing inside the lockfile read and between its
- * stages when run by runStepsYielding (the first call's init; pre-publish round 10, W11).
+ * stages when run by runStepsYielding (the first call's init; pre-publish round 10, W11). `onStep`
+ * hears each stage as it starts, so a throw is named by its stage (init-failure.ts).
  */
-export function* resolveGroupSteps(group: ResolutionGroup): Steps<GroupResolution> {
+export function* resolveGroupSteps(group: ResolutionGroup, onStep: (step: InitStep) => void = () => undefined): Steps<GroupResolution> {
+  onStep("reading a lockfile");
   const resolvedAt = new Date().toISOString();
   const ecosystem = mapEcosystem(group.language);
   const manifest = manifestCandidate(group.dir, ecosystem);
@@ -395,13 +403,19 @@ export function* resolveGroupSteps(group: ResolutionGroup): Steps<GroupResolutio
     };
   }
 
-  const read = yield* resolveVersionSourceSteps(group.dir, ecosystem);
+  onStep("parsing a lockfile");
+  const read = yield* resolveVersionSourceSteps(group.dir, ecosystem, group.scanRoot);
+  // The include files read for their index options (PyPI), there or not: an edit that adds an index
+  // to one, or a missing one created, changes which names are private, so it re-resolves the group.
+  // Unwatched, a project read as public stayed public until a restart (audit 2026-12-20).
+  for (const file of read.inputs ?? []) if (!signatures.has(file)) signatures.set(file, fileSignature(file));
   // A manifest that cannot be parsed, whatever the lockfile beside it: named as unreadable, never
   // "nothing declared" (review 2026-11-24: beside a readable lockfile it read as complete and clean).
   const manifestNamed = manifest !== null && (read.problems ?? []).some((p) => path.resolve(p.file) === path.resolve(manifest));
   const manifestBroken = manifest !== null && !manifestNamed ? manifestSyntaxProblem(manifest) : null;
   const manifestProblems: LockfileProblem[] = manifest !== null && manifestBroken ? [{ file: manifest, error: manifestProblemText(manifestBroken), ecosystem }] : [];
   yield;
+  onStep("resolving versions");
   const readFiles = read.source ? [read.source, ...(read.extraSources ?? [])] : [];
   // The manifest is watched whether or not a lockfile was read: a dependency added to or removed
   // from it is a direct row, or is gone, on the next call, and decides whether the lockfile is
@@ -531,7 +545,7 @@ const MANIFEST_FIELDS = ["name", "dependencies", "devDependencies", "optionalDep
  */
 function inputDigest(file: string, groupDir: string): string {
   try {
-    const st = fs.statSync(file);
+    const st = projectStatSync(file);
     if (st.isDirectory()) return `dir:${requirementFiles(groupDir).join("|")}`;
   } catch {
     return "absent";
@@ -575,8 +589,8 @@ function pyprojectUnpinned(dir: string, uncheckable: UncheckableDependency[]): U
   }
   let parent = path.dirname(path.resolve(dir));
   for (let level = 0; level < MAX_LOCK_PARENTS; level++) {
-    if (["uv.lock", "poetry.lock", "pdm.lock"].some((lock) => fs.existsSync(path.join(parent, lock)))) return [];
-    if (fs.existsSync(path.join(parent, ".git")) || path.dirname(parent) === parent) break;
+    if (["uv.lock", "poetry.lock", "pdm.lock"].some((lock) => projectExists(path.join(parent, lock)))) return [];
+    if (projectExists(path.join(parent, ".git")) || path.dirname(parent) === parent) break;
     parent = path.dirname(parent);
   }
   const elsewhere = new Set(uncheckable.map((u) => u.name));
@@ -604,6 +618,58 @@ export function unlockedPythonGroups(root: string, manifests: ReadonlyArray<{ pa
     try {
       const parsed = parsePyprojectDependencies(readTextFile(path.join(dir, "pyproject.toml")));
       out.push({ dir, language: "python", deps: parsed.deps, devDeps: parsed.devDeps, targets: {} });
+    } catch {
+      // unreadable: the discovery note already says it was not checked
+    }
+  }
+  return out;
+}
+
+/** unlockedManifestSources: the names, with where each comes from, and the manifests they were read from. */
+export interface UnlockedManifestSources {
+  entries: Array<{ ecosystem: string; entry: PrivateIndexEntry }>;
+  files: string[];
+}
+
+/**
+ * Where the dependencies of each Cargo.toml and package.json the walk listed with no lockfile (and that is no group)
+ * come from, when that is not the public registry: a Cargo `registry =`, `git =` or `path =` crate and the crate's own
+ * name (manifestPrivateSources), an npm dependency taken from a path, git, a URL or a workspace (nonRegistryDirect).
+ *
+ * Such a manifest is only counted (`manifests_without_lockfile`): nothing is resolved or looked up for it, and that
+ * stays so. But nothing read where its dependencies come from either, so `acme-core = { version = "1", registry =
+ * "acme" }`, a `git =` crate and an npm dependency taken from a git URL were each sent to the public registry and
+ * OSV.dev when dependency_check was asked about them by name, which is what the guard hook tells an agent to do
+ * before it edits that manifest (cloud review 2026-12-22, F15; a pyproject.toml there is a group since W4). These
+ * names are withheld when asked about (LiveIntelligence.privateReasonExactOne); no group is made, no row, no request.
+ * An alias key and a catalog entry that could not be read are left out: they are a group's to judge.
+ */
+export function unlockedManifestSources(root: string, manifests: ReadonlyArray<{ path: string; ecosystem: string }>, known: ReadonlyArray<ResolutionGroup>): UnlockedManifestSources {
+  const out: UnlockedManifestSources = { entries: [], files: [] };
+  // The folder as it is written, not lowercased: on a file system that tells `Svc` from `svc`, the two are two
+  // folders, and a key folded to one left the second's manifest unread, its private sources with it (the class of
+  // review 2026-12-27, N3). Where the file system folds case, one folder met under two spellings is read twice,
+  // and its entries are the same ones.
+  const key = (ecosystem: string, dir: string) => `${ecosystem}\0${path.resolve(dir)}`;
+  const taken = new Set(known.map((g) => key(mapEcosystem(g.language), g.dir)));
+  for (const m of manifests) {
+    const base = path.basename(m.path);
+    const ecosystem = m.ecosystem === "crates.io" && base === "Cargo.toml" ? "crates.io" : m.ecosystem === "npm" && base === "package.json" ? "npm" : null;
+    if (!ecosystem) continue;
+    const dir = path.resolve(root, path.dirname(m.path));
+    if (taken.has(key(ecosystem, dir))) continue;
+    taken.add(key(ecosystem, dir));
+    out.files.push(path.join(dir, base));
+    try {
+      if (ecosystem === "crates.io") {
+        for (const entry of manifestPrivateSources(dir, ecosystem)) if (entry.name && entry.unread === undefined) out.entries.push({ ecosystem, entry });
+      } else {
+        const none: VersionSource = { versions: new Map(), instances: [], source: null, kind: null };
+        for (const d of nonRegistryDirect(dir, none, new Set(), new Map())) {
+          if (d.aliasKey || d.unknownSource) continue;
+          out.entries.push({ ecosystem, entry: { name: d.name, version: null, registry: d.from, file: d.file, local: true, ...(d.at ? { at: d.at } : {}) } });
+        }
+      }
     } catch {
       // unreadable: the discovery note already says it was not checked
     }

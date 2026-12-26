@@ -79,6 +79,8 @@ describe("the way through: the denial's own call (round 22, F3)", () => {
     expect(s.write(file, text).decision).toBe("allow");
     // Round 35 (C4): raising the go line makes the go command fetch that toolchain release: held.
     expect(s.edit(file, "go 1.22", "go 1.23").decision).toBe("deny");
-    expect(s.edit(file, "go 1.23", "go 1.21").decision).toBe("allow");
+    expect(s.edit(file, "go 1.22", "go 1.21").decision).toBe("allow");
+    // Review of 2026-12-27 (F1 b): an old text that is not in the file is held, never read from the edit's own text.
+    expect(s.edit(file, "go 1.23", "go 1.21").decision).toBe("deny");
   });
 });

@@ -12,7 +12,10 @@
  */
 
 import * as fs from "node:fs";
-import { maxLockfileBytes, oversize, tooLargeText } from "./bounded-read.js";
+import * as path from "node:path";
+import { pathTextReach, refusedLinkOnPath, refusedLinkWords, type RefusedLink } from "../path-links.js";
+import { notOpenedWords, pathReachPlatform } from "../path-reach.js";
+import { maxLockfileBytes, tooLargeText } from "./bounded-read.js";
 
 /** Bytes sampled to recognise UTF-16 that carries no byte-order mark. */
 const SNIFF_BYTES = 512;
@@ -90,6 +93,96 @@ export function isMergeConflictError(error: unknown): error is MergeConflictErro
 }
 
 /**
+ * The stat of a project file this server is about to read, judged before anything follows it (audit 2026-12-22):
+ * - a link (the file, or a folder on the way to it) is followed only when its target, as its text says, is on this
+ *   machine and names no device (path-links.ts), and on POSIX not into /proc, /sys or /dev (`-> /proc/self/environ`
+ *   put the start of the server's environment in answers): `package-lock.json -> \\host\share\x` made every reader connect to that host over SMB
+ *   and sign in with the user's credentials, from a cloned repository with no tool argument at all;
+ * - it must be a regular file: a FIFO or a character device (`-> /dev/zero`) reports size 0 and passed the size cap,
+ *   and readFileSync on it blocked the whole server or read until memory ran out (a folder is left to the read, which
+ *   fails with EISDIR).
+ * Throws as lstat does when nothing is there (ENOENT), so a caller's check of the code still holds; otherwise an Error
+ * whose message names the file and why it is not read.
+ */
+export function projectFileStat(file: string): fs.Stats {
+  // The path's own text first: a path that is itself a share would be opened by the lstat below.
+  const reach = pathTextReach(file);
+  if (reach) throw new Error(`${file} ${notOpenedWords(reach)}`);
+  // Every folder on the way (lately seen folders are not looked at again): a folder link to a network path is
+  // followed by an lstat of anything below it.
+  const folder = refusedLinkOnPath(path.dirname(file), { systemFiles: true });
+  if (folder) throw new Error(`${file} is not read: ${refusedLinkWords(folder)}`);
+  const own = fs.lstatSync(file);
+  let stat = own;
+  if (own.isSymbolicLink()) {
+    const refused = refusedLinkOnPath(file, { below: path.dirname(file), systemFiles: true });
+    if (refused) throw new Error(`${file} is not read: ${refusedLinkWords(refused)}`);
+    stat = fs.statSync(file);
+  }
+  // A folder in a file's place is left to the read, which fails with EISDIR as it always did (the answer quotes the code).
+  if (!stat.isFile() && !stat.isDirectory()) throw new Error(`${file} is not a regular file (a pipe, a socket or a device), so it is not read`);
+  return stat;
+}
+
+/** How a project file is opened: read only, and where the platform has them, without blocking (a FIFO) and without taking a terminal. */
+const OPEN_READ = fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0) | (fs.constants.O_NOCTTY ?? 0);
+
+/** Thrown for a path that is there and is no regular file, judged on what was opened. */
+export class NotRegularFileError extends Error {
+  readonly code = "ENOTREGULAR";
+  constructor(readonly file: string) {
+    super(`${file} is not a regular file (a pipe, a socket or a device), so it is not read`);
+    this.name = "NotRegularFileError";
+  }
+}
+
+/** Thrown when more bytes are there than the reader's cap (the file grew past it after its size was read). Its message is the cap's words, as before. */
+export class FileTooLargeError extends Error {
+  constructor(
+    readonly file: string,
+    readonly size: number,
+  ) {
+    super(`${file} ${tooLargeText(size)}`);
+  }
+}
+
+/**
+ * A project file's bytes, read through its descriptor after the descriptor's own fstat says it is a regular file
+ * (the guard hook's readRegularFile does the same). A path's stat can say "regular file, 0 bytes" for what is not one:
+ * `\\localhost\pipe\x` (a named pipe of this machine) did, its descriptor's fstat did not, and a read of it blocked the
+ * whole server for good (audit 2026-12-22, review B, B5). Throws as an open does (ENOENT, EACCES, ...), EISDIR for a
+ * folder (as readFileSync did), NotRegularFileError for anything else that is not a regular file, and the size cap's
+ * words when more than `max` bytes are there. The caller judges links first (projectFileStat, project-fs.ts).
+ */
+export function readRegularFile(file: string, max = Number.POSITIVE_INFINITY, head?: number): Buffer {
+  const fd = fs.openSync(file, OPEN_READ);
+  try {
+    const st = fs.fstatSync(fd);
+    if (st.isDirectory()) throw Object.assign(new Error(`EISDIR: illegal operation on a directory, read '${file}'`), { code: "EISDIR", errno: -21, syscall: "read", path: file });
+    if (!st.isFile()) throw new NotRegularFileError(file);
+    const parts: Buffer[] = [];
+    let total = 0;
+    // `head`: only the first bytes are wanted (a lockfile's header), however many are there.
+    const limit = head ?? max + 1;
+    let chunk = Math.max(Math.min(st.size + 1, limit), 1);
+    for (;;) {
+      const want = Math.min(chunk, limit - total);
+      if (want <= 0) break;
+      const buffer = Buffer.allocUnsafe(want);
+      const n = fs.readSync(fd, buffer, 0, want, null);
+      if (n === 0) break;
+      parts.push(n === want ? buffer : buffer.subarray(0, n));
+      total += n;
+      chunk = 64 * 1024;
+    }
+    if (total > max) throw new FileTooLargeError(file, total);
+    return Buffer.concat(parts, total);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/**
  * `fs.readFileSync(file, "utf-8")` for a lockfile or manifest: throws as it
  * does when the file cannot be read, throws for a file over the size cap
  * (bounded-read.ts) before reading a byte of it, and throws MergeConflictError
@@ -98,9 +191,9 @@ export function isMergeConflictError(error: unknown): error is MergeConflictErro
  * and the conflict check.
  */
 export function readTextFile(file: string): string {
-  const size = oversize(file);
-  if (size !== null) throw new Error(`${file} ${tooLargeText(size)}`);
-  const text = decodeText(fs.readFileSync(file));
+  const size = projectFileStat(file).size;
+  if (size > maxLockfileBytes()) throw new Error(`${file} ${tooLargeText(size)}`);
+  const text = decodeText(readRegularFile(file, maxLockfileBytes()));
   if (hasMergeConflict(text)) throw new MergeConflictError(file);
   return text;
 }
@@ -125,27 +218,124 @@ const errorCode = (error: unknown): string => {
  * readers decode it (decodeText) under the same size cap. It never answers "empty" for a file it
  * could not read: over the cap, an I/O error, or bytes that decode to no text (NUL characters) is
  * `unreadable`, and the caller treats the names that file could have made private as private.
- * Absent means nothing is at the path (or something that is not a file).
+ * Absent means nothing is at the path (or something that is not a file). `limit`: a smaller cap for a
+ * registry configuration file (config-limits.ts), checked before the file is read, with its own words.
  */
-export function readRuleFile(file: string): RuleFileRead {
+export function readRuleFile(file: string, limit?: { bytes: number; words: string }): RuleFileRead {
+  // `PIP_CONFIG_FILE=nul` (and npm's, uv's, Go's, Yarn's): how a configuration file is switched off on Windows. It is
+  // empty, not unreadable; read as a device it withheld every name of its ecosystem (over-blocking matrix C27, build D).
+  const nul = windowsNullSpelling(file);
+  if (nul === "device") return { state: "absent" };
+  // `\??\C:\dir\pip.ini`, the NT form of a path: Python, Go and Rust open the file it names, and Node, which this
+  // server reads with, finds nothing under that text, so the rules in the file read as absent while pip used them
+  // (review of 2026-12-27, M3; in 6.7.2 too). It is there as far as anything here knows, and it is not read.
+  if (pathReachPlatform() === "win32" && /^\s*[\\/]\?\?[\\/]/.test(file)) {
+    return { state: "unreadable", reason: "is named in the NT form of a path (it starts with \\??\\), which other tools open and this server does not, so it is not read: name it by its ordinary path" };
+  }
   let size: number;
   try {
-    const stat = fs.statSync(file);
+    if (nul === "name") return nulNamedRuleFile(file);
+    // A link is followed only when its target, as its text says, is on this machine (audit 2026-12-22): one to a network
+    // path or a device is a file that is there and is not read, so the names it could make private are private.
+    const reach = pathTextReach(file);
+    if (reach) return { state: "unreadable", reason: notOpenedWords(reach)! };
+    const folder = refusedLinkOnPath(path.dirname(file), { systemFiles: true });
+    if (folder) return systemLinkToNoFile(folder, file) ? { state: "absent" } : { state: "unreadable", reason: `is not read: ${refusedLinkWords(folder)}` };
+    const own = fs.lstatSync(file);
+    if (own.isSymbolicLink()) {
+      const refused = refusedLinkOnPath(file, { below: path.dirname(file), systemFiles: true });
+      if (refused) return systemLinkToNoFile(refused, file) ? { state: "absent" } : { state: "unreadable", reason: `is not read: ${refusedLinkWords(refused)}` };
+    }
+    const stat = own.isSymbolicLink() ? fs.statSync(file) : own;
     if (!stat.isFile()) return { state: "absent" };
     size = stat.size;
   } catch (error) {
     return NO_FILE.has(errorCode(error)) ? { state: "absent" } : { state: "unreadable", reason: `could not be read (${errorCode(error)})` };
   }
+  if (limit && size > limit.bytes) return { state: "unreadable", reason: limit.words };
   if (size > maxLockfileBytes()) return { state: "unreadable", reason: tooLargeText(size) };
   let text: string;
   try {
-    text = decodeText(fs.readFileSync(file));
+    text = decodeText(readRegularFile(file, Math.min(limit?.bytes ?? Number.POSITIVE_INFINITY, maxLockfileBytes())));
   } catch (error) {
     // Gone between the stat and the read: absent now, and its signature says so at the next call.
-    return errorCode(error) === "ENOENT" ? { state: "absent" } : { state: "unreadable", reason: `could not be read (${errorCode(error)})` };
+    if (errorCode(error) === "ENOENT") return { state: "absent" };
+    // A path stat said "regular file"; what was opened is not one (a named pipe of this machine): there, not read.
+    if (error instanceof NotRegularFileError) return { state: "unreadable", reason: "is not a regular file (a pipe, a socket or a device), so it is not read" };
+    // Grown past the cap between the stat and the read.
+    if (error instanceof FileTooLargeError) return { state: "unreadable", reason: limit && error.size > limit.bytes ? limit.words : tooLargeText(error.size) };
+    return { state: "unreadable", reason: `could not be read (${errorCode(error)})` };
   }
   if (text.includes("\0")) return { state: "unreadable", reason: "is not text this server can decode (it holds NUL characters)" };
   return { state: "read", text };
+}
+
+/**
+ * Whether a refused link on the way to the rule file `file` led into a POSIX system tree (/dev, /proc, /sys) and what is
+ * there is no regular file: `ln -s /dev/null ~/.npmrc` is how a dotfile is switched off on Linux and macOS, and it is
+ * read as /dev/null named directly is, absent (review D, D2: as unreadable, every name of its ecosystem was withheld).
+ * A regular file there (`/proc/self/environ`, a file under /sys) stays unreadable. stat opens nothing; off Windows only,
+ * where refusedLinkOnPath gives such a refusal. Only /dev: a link into /proc or /sys is never how a dotfile is switched
+ * off, and /proc/self is the reading process's own view, so `~/.npmrc -> /proc/self/cwd/.npmrc.local` is the project's
+ * file for npm run there and nothing for this server started elsewhere, which then read it as absent (review E, E2).
+ */
+function systemLinkToNoFile(refused: RefusedLink, file: string): boolean {
+  const name = refused.reach?.kind === "device" ? refused.reach.name : "";
+  if (process.platform === "win32" || name !== "/dev") return false;
+  try {
+    return !fs.statSync(file, { throwIfNoEntry: false })?.isFile();
+  } catch (error) {
+    // Nothing there (a folder link to /dev/null: ENOTDIR) reads as absent; any other error stays unreadable.
+    return NO_FILE.has(errorCode(error));
+  }
+}
+
+/**
+ * How a setting names the Windows null device, by its text alone, under the Windows grammar (pathTextReach):
+ * "device" for `\\.\nul` and `\\?\nul`, which every tool opens as the device; "name" for the name `nul` (any case,
+ * a colon after it) at the end of a path in a local folder (`nul`, `C:\work\nul`, `\\?\C:\work\nul`); null otherwise,
+ * and for a folder that leaves the machine or is itself a device (`\\localhost\pipe\nul` is a pipe named nul).
+ * A "name" is not always the device: Node opens every absolute path in its `\\?\` form, where DOS device names are not
+ * mapped, so npm, pnpm and Yarn open a file named nul there when one is (made through `\\?\`), and Python's open the
+ * device (review D, D4: such a file holding rules was read as absent). nulNamedRuleFile looks.
+ */
+export function windowsNullSpelling(file: string): "device" | "name" | null {
+  const text = file.trim();
+  if (pathTextReach(text)?.kind !== "device") return null;
+  if (/^[\\/]{2}[.?][\\/]nul$/i.test(text)) return "device";
+  const at = Math.max(text.lastIndexOf("\\"), text.lastIndexOf("/"));
+  const folder = text.slice(0, at + 1);
+  return /^nul\s*:?$/i.test(text.slice(at + 1)) && (folder === "" || pathTextReach(`${folder}x`) === null) ? "name" : null;
+}
+
+/**
+ * A rule file a setting names `nul` in a local folder (windowsNullSpelling "name"): absent when nothing is at the path
+ * as Node opens it (then every tool reads nothing: Node finds no file, the others the device); anything there is not
+ * read, so the names it could make private are private (review D, D4). The folder's links are judged first, as for
+ * every rule file; the one call after them is an lstat, which follows no link and opens nothing. The name is looked
+ * for as the setting gives it and trimmed: Windows drops only trailing ASCII blanks, and not under `\\?\`, so
+ * `nul<U+00A0>` and `\\?\C:\d\nul ` are files every tool reads, which the trimmed name alone read as absent
+ * (review E, E1: pip read the rules in `nul<U+00A0>`, and the server sent the name).
+ */
+function nulNamedRuleFile(file: string): RuleFileRead {
+  for (const text of new Set([file, file.trim()])) {
+    const plain = path.resolve(text).replace(/^\\\\[?.]\\(?=[A-Za-z]:)/, "");
+    const folder = refusedLinkOnPath(path.dirname(plain), { systemFiles: true });
+    if (folder) return { state: "unreadable", reason: `is not read: ${refusedLinkWords(folder)}` };
+    try {
+      fs.lstatSync(path.toNamespacedPath(plain));
+    } catch (error) {
+      if (NO_FILE.has(errorCode(error))) continue;
+      return { state: "unreadable", reason: `could not be read (${errorCode(error)})` };
+    }
+    return nulFileThere();
+  }
+  return { state: "absent" };
+}
+
+/** A file named nul (or nul and blanks) is at the path a setting names: it is not read. */
+function nulFileThere(): RuleFileRead {
+  return { state: "unreadable", reason: "is a file named nul (Git Bash's `> nul` leaves one behind), which Node's tools (npm, pnpm, Yarn) open as that file and others as the Windows null device, so it is not read: delete it, or name another file" };
 }
 
 /** Manifests read in this process, by path, with the stat signature they were read at. */
@@ -161,7 +351,7 @@ const MANIFEST_MEMO_ENTRIES = 4_000;
 export function readManifestText(file: string): string {
   let key: string;
   try {
-    const st = fs.statSync(file);
+    const st = projectFileStat(file);
     key = `${st.mtimeMs}:${st.size}:${st.ino}`;
   } catch {
     return readTextFile(file);

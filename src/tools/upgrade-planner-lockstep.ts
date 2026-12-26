@@ -17,7 +17,6 @@
  * which members and what moves them together. No network.
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 import type { LiveIntelligence } from "../live/index.js";
 import { lockfileParentIndex, type ParentIndex } from "../live/lockfile-parents.js";
@@ -25,6 +24,7 @@ import { compareVersions } from "../live/version-compare.js";
 import { declaredInstalled } from "./upgrade-plan-peers.js";
 import type { FixPathStep } from "./upgrade-planner-fixpaths.js";
 import { relativeDir } from "./vulnerability-scan-format.js";
+import { projectReadFileSync } from "../project-fs.js";
 
 type Intel = Pick<LiveIntelligence, "lockfileFor" | "getProjectRoot">;
 
@@ -79,7 +79,7 @@ function pinnedChildren(index: ParentIndex, scoped: Map<string, Set<string>>, na
 /** The dependencies a manifest declares (every section that installs). */
 function declaredNames(dir: string): string[] {
   try {
-    const pkg = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf-8")) as Record<string, Record<string, unknown> | undefined>;
+    const pkg = JSON.parse(projectReadFileSync(path.join(dir, "package.json"), "utf-8")) as Record<string, Record<string, unknown> | undefined>;
     return [...new Set(["dependencies", "devDependencies", "optionalDependencies"].flatMap((s) => Object.keys(pkg[s] ?? {})))];
   } catch {
     return [];
@@ -137,7 +137,7 @@ export function withLockstepFamilies(steps: FixPathStep[], liveIntel: Intel): vo
     if (!lockfile || !index) return out;
     let text = "";
     try {
-      text = fs.readFileSync(lockfile, "utf-8");
+      text = projectReadFileSync(lockfile, "utf-8");
     } catch {
       return out;
     }

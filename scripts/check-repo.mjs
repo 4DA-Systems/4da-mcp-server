@@ -5,7 +5,7 @@
  * These came with the server from the 4DA monorepo, where they ran over its
  * `mcp-4da-server/` folder:
  *
- *   1. SPDX header. Every source file under src/, scripts/, hooks/ and bench/ declares
+ *   1. SPDX header. Every source file under src/, scripts/, plugin/ and bench/ declares
  *      Apache-2.0, the package's licence. The desktop app is FSL-1.1, so a file
  *      copied across without its header would carry the wrong terms.
  *   2. Retired claims (4DA AD-030). The product promise "gets sharper every
@@ -38,6 +38,18 @@
  *      (`\u0000`). A write that interpreted escapes put three NUL bytes in a template literal
  *      of `src/live/held-dependencies.ts` (6.5.1 candidate): the string was the same, but git
  *      and grep treat such a file as binary, so its diffs stop being reviewable.
+ *   9. Dependencies are exact versions. What `npm install @4da/mcp-server` puts on a user's machine
+ *      is resolved on that machine, from the ranges in package.json and in each dependency's own
+ *      package.json, at install time. With caret ranges, a fresh install on 2026-12-19 took
+ *      @modelcontextprotocol/server 2.6.0, core 2.6.0 and node 2.1.3, each 1.1 days old: releases
+ *      this server's own dependency_check answers `wait` for, and that no run of the suite had
+ *      seen (the lockfile held 2.5.0 and 2.1.2). Every production dependency is written as the
+ *      exact version the lockfile resolves, and every package of the production tree is listed,
+ *      the ones other dependencies bring included, so npm has no range left to resolve: the
+ *      install smoke (scripts/smoke-installed.mjs) fails when the installed tree is anything else.
+ *  10. The launcher starts this version. plugin/launch.mjs is what the plugin and the Gemini extension
+ *      start the server with: every pin of the package in it is package.json's version.
+ *      a1227-launcher.test.ts holds its whole text to src/launcher.ts.
  *
  * Exit 1 on any finding.
  */
@@ -63,7 +75,7 @@ function walk(dir, keep) {
 const sources = [
   ...walk(join(root, "src"), (p) => /\.(ts|mts|js|mjs)$/.test(p)),
   ...walk(join(root, "scripts"), (p) => /\.(mjs|cjs|js)$/.test(p)),
-  ...walk(join(root, "plugin", "hooks"), (p) => /\.(mjs|cjs|js)$/.test(p)),
+  ...walk(join(root, "plugin"), (p) => /\.(mjs|cjs|js)$/.test(p)),
   // bench/*/tasks and runs are generated task projects and run copies, never committed.
   ...walk(join(root, "bench"), (p) => /\.(mjs|cjs|js)$/.test(p) && !/[\\/](tasks|runs)[\\/]/.test(p)),
 ];
@@ -136,6 +148,15 @@ if (pkg.pnpm !== undefined) {
     'package.json: a "pnpm" field. pnpm 11 ignores it (dropping overrides and the build allowlist); put those settings in pnpm-workspace.yaml.',
   );
 }
+// 9. Dependencies are exact versions --------------------------------------------
+for (const [name, spec] of Object.entries(pkg.dependencies ?? {})) {
+  if (typeof spec !== "string" || !/^\d+\.\d+\.\d+$/.test(spec)) {
+    findings.push(`package.json: dependency ${name} is "${spec}", not an exact version. A range is resolved on the user's machine at install time, to a release the suite never ran against; write the version the lockfile resolves.`);
+  }
+}
+for (const field of ["optionalDependencies", "peerDependencies", "bundledDependencies", "bundleDependencies"]) {
+  if (pkg[field] !== undefined) findings.push(`package.json: a "${field}" field. The install smoke holds the installed tree to "dependencies"; a package installed any other way is not held to a version.`);
+}
 const workspace = readFileSync(join(root, "pnpm-workspace.yaml"), "utf8");
 if (!/^overrides:[ \t]*\r?\n[ \t]+\S/m.test(workspace)) {
   findings.push("pnpm-workspace.yaml: no `overrides:` block. The security overrides must live there (pnpm 10 and 11 read it).");
@@ -184,6 +205,12 @@ for (const file of readable) {
         findings.push(`${rel(file)}:${i + 1}: raw control character U+${code.toUpperCase()} at column ${at + 1}; write it as an escape (\\u${code})`);
       }
     });
+}
+
+// 10. The launcher starts this version --------------------------------------------
+const pins = [...readFileSync(join(root, "plugin", "launch.mjs"), "utf8").matchAll(/@4da\/mcp-server@([^\s"]+)/g)].map((m) => m[1]);
+if (pins.length !== 1 || pins[0] !== pkg.version) {
+  findings.push(`plugin/launch.mjs: it starts @4da/mcp-server@${pins.join(", ") || "(no version)"}, and package.json is ${pkg.version}`);
 }
 
 if (findings.length) {

@@ -12,7 +12,7 @@ import type { CheckEcosystem } from "../live/release-metadata.js";
 import { PYPI_NAME } from "../live/upgrade-pypi.js";
 import { credentialShape } from "./briefing-task-screen.js";
 import { isNpmPackageName, quoteThirdParty } from "../untrusted-text.js";
-import { AMBIGUOUS_SPEC_MARK, NOT_REGISTRY_MARK, UNREAD_CATALOG_MARK, unreadFileKind } from "../live/private-packages.js";
+import { AMBIGUOUS_SPEC_MARK, NOT_REGISTRY_MARK, UNREAD_CATALOG_MARK, unreadFileKind, PUBLIC_MIRRORS_HINT, VENV_ELSEWHERE_REMEDY, NPM_GLOBAL_ELSEWHERE_REMEDY } from "../live/private-packages.js";
 import { cachedAdvisoryNotes } from "./dependency-check-offline.js";
 import { head, provisional, type ItemResult, type Requested } from "./dependency-check-items.js";
 
@@ -50,7 +50,7 @@ export async function screenItems(all: Requested[], liveIntel: LiveIntelligence 
   const requested = all.filter((_, i) => !privateWhy[i] && !(goPath[i] && !goPath[i]!.ok) && !badName[i]);
   const privateItems = all.flatMap((r, i) => {
     const why = privateWhy[i];
-    if (why) return [{ at: i, result: privateResult(r, why, liveIntel?.withheldUnreadableFile?.(why) ?? null, privateKind(liveIntel, r)) }];
+    if (why) return [{ at: i, result: privateResult(r, why, liveIntel?.withheldUnreadableFile?.(why) ?? null, privateKind(liveIntel, r), liveIntel?.indexNotRead?.(why) ?? false) }];
     const bad = badName[i];
     if (bad) return [{ at: i, result: badNameResult(r, bad) }];
     const g = goPath[i];
@@ -201,16 +201,19 @@ function badNameResult(r: Requested, problem: string): ItemResult {
  * private package" beside an unparseable package-lock.json and sent the agent to a private registry).
  */
 /** Round 22 (S3): why a withheld name is private (LiveIntelligence.privateRecordScope), or null when it cannot be asked. */
-function privateKind(liveIntel: LiveIntelligence | null, r: Requested): { rule: string; host: string | null } | null {
+function privateKind(liveIntel: LiveIntelligence | null, r: Requested): { rule: string; dir?: string | null; host: string | null; maybe?: true } | null {
   try {
-    const scope = (liveIntel as { privateRecordScope?: (e: string, n: string) => { rule: string; host: string | null } } | null)?.privateRecordScope;
+    const scope = (liveIntel as { privateRecordScope?: (e: string, n: string) => { rule: string; dir?: string | null; host: string | null; maybe?: true } } | null)?.privateRecordScope;
     return scope ? scope.call(liveIntel, r.ecosystem, r.package) : null;
   } catch {
     return null;
   }
 }
 
-function privateResult(r: Requested, why: string, unreadFile: string | null, kind: { rule: string; host: string | null } | null = null): ItemResult {
+/** How an item withheld because the index it would come from is not known starts (privateResult); dependency_check's summary counts these apart. */
+export const INDEX_NOT_KNOWN_START = "NOT CHECKED (private): not checked: the index this project installs";
+
+function privateResult(r: Requested, why: string, unreadFile: string | null, kind: { rule: string; dir?: string | null; host: string | null; maybe?: true } | null = null, indexNotRead = false): ItemResult {
   if (unreadFile) {
     const kind = unreadFileKind(unreadFile);
     return {
@@ -251,14 +254,47 @@ function privateResult(r: Requested, why: string, unreadFile: string | null, kin
       not_checked: "private",
     };
   }
-  // S3: a public name withheld only because the project's default registry is not known as public
-  // is no private package: the answer says what was not checked, and how to have it checked.
-  if (kind?.rule === "registry-wide") {
-    const where = kind.host ? `this project's default registry is ${kind.host}, which 4DA does not know as public (${why})` : `this project installs from a registry 4DA does not know as public (${why})`;
+  // An index nobody read (a requirements include that was not read, an index value that is no URL):
+  // there is no host to declare a mirror and no private registry to ask, so the answer names neither;
+  // the reason says what has the index read (audit 2026-12-20).
+  if (indexNotRead) {
     return {
       ...head(provisional(r)),
       verdict: "unknown",
-      reason: `NOT CHECKED (private): not checked: ${where}, so nothing about ${r.package} was sent to OSV.dev or a public registry, and nothing about ${provisional(r).to} is known. This is not a clean result: if that registry proxies the public one, add its host to FOURDA_PUBLIC_MIRRORS and the package is checked like any other; if ${r.package} is your organisation's own package, list it in FOURDA_PRIVATE_PACKAGES.`,
+      reason: `${INDEX_NOT_KNOWN_START} ${r.package} from is not known (${why}), so nothing about ${r.package} was sent to OSV.dev or a public registry, and nothing about ${provisional(r).to} is known. This is not a clean result: once that index can be read (the reason says how), call dependency_check again.`,
+      signals: [],
+      not_checked: "private",
+    };
+  }
+  // S3: a public name withheld only because the project's default registry is not known as public
+  // is no private package: the answer says what was not checked, and how to have it checked.
+  if (kind?.rule === "registry-wide") {
+    // A setting only the net caught (a key this server does not read the way the tools do) is no default registry: it is
+    // said as a setting that names the host (audit 2026-12-22, F3: a nightly index in `[tool.cibuildwheel] environment`
+    // was "this project's default registry", which none of the tools that install the project reads).
+    // A setting outside the project (the user's own configuration, this server's environment) is not called the project's (review A, 2026-12-22).
+    const outside = kind.dir === "environment";
+    const where = !kind.host
+      ? `this project installs from a registry 4DA does not know as public (${why})`
+      : kind.maybe
+        ? `a setting ${outside ? "outside this project (the user's own configuration or this server's environment)" : "of this project"} that this server does not read the way the package managers do names ${kind.host}, which 4DA does not know as public, and it is taken as a registry the project may install from (${why})`
+        : outside
+          ? `a setting outside this project (the user's own configuration or this server's environment) makes ${kind.host} its default registry, which 4DA does not know as public (${why})`
+          : `this project's default registry is ${kind.host}, which 4DA does not know as public (${why})`;
+    // The remedy follows the reason (private-packages.ts settingHint; review 9, F6). Declaring a mirror is advised
+    // where the reason itself says the setting may name one, and for any registry with a host whose reason gives
+    // no remedy of its own. A location with no host (a find-links folder, uv no-index) has none to declare, and a
+    // setting with its own remedy (a virtual environment beside the project, npm's global npmrc read beside the
+    // one a launcher named) is corrected in the file the reason names.
+    const ownRemedy = why.includes(VENV_ELSEWHERE_REMEDY) || why.includes(NPM_GLOBAL_ELSEWHERE_REMEDY);
+    const mirror = why.includes(PUBLIC_MIRRORS_HINT) || (Boolean(kind.host) && !ownRemedy);
+    const remedy = mirror
+      ? `${kind.maybe ? "if nothing installs from that setting, correct or remove it; " : ""}if that registry proxies the public one, add its host to FOURDA_PUBLIC_MIRRORS and the package is checked like any other`
+      : "correct or remove the setting the reason names, then call dependency_check again";
+    return {
+      ...head(provisional(r)),
+      verdict: "unknown",
+      reason: `NOT CHECKED (private): not checked: ${where}, so nothing about ${r.package} was sent to OSV.dev or a public registry, and nothing about ${provisional(r).to} is known. This is not a clean result: ${remedy}; if ${r.package} is your organisation's own package, list it in FOURDA_PRIVATE_PACKAGES.`,
       signals: [],
       not_checked: "private",
     };

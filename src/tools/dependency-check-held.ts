@@ -19,7 +19,7 @@ import { heldAdvisories, heldSeverity, HELD_CANDIDATES, type AdvisoryQuery, type
 import { isRequirementEcosystem, requirementAdvisories, type RequirementEcosystem, type RequirementSources } from "../live/release-requirements.js";
 import { cleanFixTarget, type FixPathSources } from "../live/fix-paths.js";
 import { advisoriesAffecting, advisoryAffects, type AdvisoryRanges } from "../live/osv-ranges.js";
-import type { CheckEcosystem, PackageReleaseIndex } from "../live/release-metadata.js";
+import { heldSince, type CheckEcosystem, type PackageReleaseIndex } from "../live/release-metadata.js";
 import { compareVersions } from "../live/version-compare.js";
 import { remainingCallBudgetMs } from "../call-budget.js";
 import { unofferedReleases } from "../live/withdrawn-releases.js";
@@ -165,7 +165,7 @@ export class HeldJudge {
     const all = this.specs.get(pkg);
     if (!all) {
       const reason = "what its releases install could not be read from the npm registry";
-      return { unsafe: () => true, notChecked: () => true, reason, note: HELD_RANGE_NOTE };
+      return { unsafe: () => true, notChecked: () => true, affectedNames: () => null, reason, note: HELD_RANGE_NOTE };
     }
     const unchecked = (v: string) => {
       const c = this.at(pkg, v);
@@ -176,6 +176,8 @@ export class HeldJudge {
     return {
       unsafe: (v) => unchecked(v) || this.affected(pkg, v),
       notChecked: unchecked,
+      // A release that holds nothing needs no judging; one that holds something and was not judged is not examined.
+      affectedNames: (v) => (unchecked(v) ? null : affectedNames(this.at(pkg, v))),
       reason: reasons[0] ?? "the dependencies they pin or require were not judged",
       note: HELD_RANGE_NOTE,
     };
@@ -272,6 +274,7 @@ export class RequirementJudge {
         return {
           unsafe: (v) => unchecked(v) || affected(pkg, v),
           notChecked: unchecked,
+          affectedNames: (v) => (unchecked(v) ? null : affectedNames(at(pkg, v))),
           reason: reasons[0] ?? "a call examines only the smallest and newest candidates in a range",
           note: REQUIREMENT_RANGE_NOTE,
         };
@@ -321,6 +324,12 @@ export interface HeldRangeFilter {
   unsafe: (version: string) => boolean;
   /** Left out because what it holds could not be judged (not because it is affected). */
   notChecked: (version: string) => boolean;
+  /**
+   * The affected dependencies it holds or requires, by name (HeldCheck.affected); null when it was not
+   * examined. What the release-age hold's ruling compares a release with the judged one by
+   * (dependency-check-hold.ts): one holding only what the judged release holds is no worse.
+   */
+  affectedNames: (version: string) => readonly string[] | null;
   /** Why they could not be judged. */
   reason: string;
   note: string;
@@ -474,8 +483,9 @@ async function offerJudgedOutside(
 ): Promise<void> {
   const { rc, judge, pkg } = input;
   const excluded = unofferedReleases(input.index);
+  // PyPI: as young as its newest file (release-metadata.ts heldSince), as the hold reads every release.
   const settled = (v: string) => {
-    const at = published(v);
+    const at = heldSince(input.index.releases[v]) ?? published(v);
     return !at || (input.now.getTime() - Date.parse(at)) / DAY_MS >= SETTLED_DAYS;
   };
   const eligible = Object.values(input.index.releases)
@@ -540,6 +550,11 @@ export async function offerRequirementCleanOutside(input: {
   await offerJudgedOutside(input, (v) => input.index.releases[v]?.publishedAt ?? null, input.ecosystem, ages);
 }
 
+/** The names of a judged release's affected dependencies (none when it holds nothing affected). */
+function affectedNames(check: HeldCheck | undefined): readonly string[] {
+  return check?.status === "checked" ? [...new Set(check.affected.map((d) => d.name))] : [];
+}
+
 /** A held check whose affected dependencies carry only low or moderate advisories. */
 function minorOnly(check: HeldCheck | undefined): check is { status: "checked"; affected: HeldDependency[] } {
   if (check?.status !== "checked" || check.affected.length === 0) return false;
@@ -557,6 +572,21 @@ async function describe(check: { affected: HeldDependency[] }, sources: FixPathS
       fixed_in: sources ? await childFix(sources, d.name, d.version) : null,
     })),
   );
+}
+
+/**
+ * Whether a release is too far behind `to` to be named in its place: more than OFFER_MAJORS_BEHIND
+ * majors below it, or published more than OFFER_MAX_AGE_DAYS ago. The release-age hold's stand-in
+ * obeys the same limits as the alternative outside a range (review 6, W3: "Settled release to write
+ * instead: 0.1.13", six years and a major back, for a young 1.38.2).
+ */
+export function beyondOfferDistance(ecosystem: CheckEcosystem, to: string, release: string, publishedAt: string | null, now: Date): boolean {
+  const a = versionParts(ecosystem, to);
+  const b = versionParts(ecosystem, release);
+  const behind = a && b && a.major > 0 ? a.major - b.major : 0;
+  if (behind > OFFER_MAJORS_BEHIND) return true;
+  const age = publishedAt ? (now.getTime() - Date.parse(publishedAt)) / DAY_MS : Number.NaN;
+  return age > OFFER_MAX_AGE_DAYS;
 }
 
 /** Why a release outside the range is too far behind `to` to offer instead of it; null when it is not. */

@@ -25,10 +25,11 @@
  * with no project yet (user-level rules only) is held weakly.
  */
 
-import * as fs from "node:fs";
+import * as path from "node:path";
 import { AsyncLocalStorage } from "node:async_hooks";
 
 import { normName, pep503 } from "./private-packages.js";
+import { projectExists } from "../project-fs.js";
 
 /** What one live layer says is private: why a name is, or null. */
 export interface PrivateNameSource {
@@ -50,12 +51,24 @@ export interface PrivateNameSource {
    * without it is asked once per ecosystem (privateNameInText reads every word of a text).
    */
   privateAnywhere?(name: string): string | null;
+  /**
+   * Every reason this project's own reading has for the name, in every ecosystem (its rules, its lockfiles, its private
+   * scopes and short names; never the names remembered for the process), each with the ecosystem it holds the name
+   * private in: the server's layer, for the exemption (serverWhy). Read state only.
+   */
+  privateMatches?(ecosystem: string, name: string): Array<{ ecosystem: string; why: string }>;
+  /** An object whose identity changes whenever this source's answers may (LiveIntelligence: its kept answers' holder). */
+  answersToken?(): object;
+  /** Why every name is withheld because the project could not be read, or null (LiveIntelligence.initFailure). */
+  initFailure?(): string | null;
+  /** Why every name is withheld because the project has more folders than the layer watches, or null (closedReason). */
+  closedReason?(): string | null;
 }
 
 /** True when the source's project directory no longer exists. */
 function rootGone(source: PrivateNameSource, root: string | null): boolean {
   const dir = root ?? source.getProjectRoot?.() ?? null;
-  return dir !== null && !fs.existsSync(dir);
+  return dir !== null && !projectExists(dir);
 }
 
 const sources = new Set<WeakRef<PrivateNameSource>>();
@@ -63,19 +76,37 @@ const byKey = new Map<string, { source: PrivateNameSource; root: string | null }
 const context = new AsyncLocalStorage<PrivateNameSource>();
 
 /**
+ * Counts every change to what this module holds for the whole process (the registered sources, the
+ * names remembered private, each project's non-registry names). A source that keeps its own answers
+ * for a name (LiveIntelligence.privateMatch) drops them when this moves: an answer kept past such a
+ * change could call a name public that has just been found private.
+ */
+let epoch = 0;
+export function guardEpoch(): number {
+  return epoch;
+}
+
+/**
  * Register a source: strongly under `key` (it replaces that key's previous source; `root`, when
  * given, is a directory whose disappearance drops the entry), else weakly.
  */
 export function registerPrivateNames(source: PrivateNameSource, key?: string, root?: string): void {
+  // Counted only when it changes what is registered: a live layer registers itself again on every call.
   if (key === undefined) {
+    for (const ref of sources) if (ref.deref() === source) return;
     sources.add(new WeakRef(source));
+    epoch++;
     return;
   }
+  const had = byKey.get(key);
+  if (had && had.source === source && had.root === (root ?? null)) return;
   byKey.set(key, { source, root: root ?? null });
+  epoch++;
 }
 
 /** Forget a source everywhere it is registered (a disposed live layer). */
 export function unregisterPrivateNames(source: PrivateNameSource): void {
+  epoch++;
   for (const [key, entry] of byKey) if (entry.source === source) byKey.delete(key);
   for (const ref of sources) if (ref.deref() === source) sources.delete(ref);
 }
@@ -110,12 +141,30 @@ export function privateGuardSize(): number {
  */
 const remembered = new Map<string, string>();
 const rememberedScopes = new Map<string, string>();
+/**
+ * The projects (by root) whose own reading found each remembered name private. Such a project is never exempt from it
+ * (rememberedPrivate): its lockfile gone and the manifest still declaring the name, the name counted as installed
+ * publicly and was sent (privacy round 9, found by the oracle).
+ */
+const foundBy = new Map<string, Set<string>>();
 
-/** Remember that `name` is private (in `ecosystem`), and why, for the rest of the process. */
-export function rememberPrivateName(ecosystem: string, name: string, why: string): void {
+/** Remember that `name` is private (in `ecosystem`), and why, for the rest of the process; `root`: the project that found it. */
+export function rememberPrivateName(ecosystem: string, name: string, why: string, root?: string | null): void {
   const key = `${ecosystem}\0${normName(ecosystem, foldName(name))}`;
-  if (!remembered.has(key)) remembered.set(key, why);
+  if (!remembered.has(key)) {
+    remembered.set(key, why);
+    epoch++;
+  }
+  if (root) {
+    const roots = foundBy.get(key) ?? new Set<string>();
+    if (!roots.has(path.resolve(root))) {
+      roots.add(path.resolve(root));
+      foundBy.set(key, roots);
+      epoch++;
+    }
+  }
   const scope = /^@([^/]+)\//.exec(foldName(name).trim());
+  if (scope && !rememberedScopes.has(scope[1].toLowerCase())) epoch++;
   if (scope && !rememberedScopes.has(scope[1].toLowerCase())) rememberedScopes.set(scope[1].toLowerCase(), `@${scope[1].toLowerCase()}/* holds a private package (${why})`);
 }
 
@@ -152,8 +201,12 @@ export function setNonRegistryNames(root: string, entries: Array<{ ecosystem: st
     const key = `${e.ecosystem}\0${normName(e.ecosystem, foldName(e.name))}`;
     if (!map.has(key)) map.set(key, { ecosystem: e.ecosystem, why: e.why });
   }
+  // Counted only when the project's list changed: it is set again, unchanged, each time the project is resolved.
+  const had = nonRegistryByProject.get(root);
+  const same = (had?.size ?? 0) === map.size && [...map].every(([k, v]) => had?.get(k)?.ecosystem === v.ecosystem && had?.get(k)?.why === v.why);
   if (map.size === 0) nonRegistryByProject.delete(root);
   else nonRegistryByProject.set(root, map);
+  if (!same) epoch++;
 }
 
 /**
@@ -194,14 +247,18 @@ export function rememberedPrivateCount(): number {
 export function rememberedPrivate(
   name: string,
   installsPublicly?: (ecosystem: string, name: string) => boolean,
+  askingRoot?: string | null,
 ): { ecosystem: string; why: string } | null {
   if (remembered.size === 0) return null;
   const forms = nameForms(name);
+  const asking = askingRoot ? path.resolve(askingRoot) : null;
   for (const eco of ALL_ECOSYSTEMS) {
     for (const form of forms) {
       const n = normName(eco, form);
-      const why = remembered.get(`${eco}\0${n}`);
-      if (why && !installsPublicly?.(eco, n)) return { ecosystem: eco, why: `found private by a scan in this session: ${why}` };
+      const key = `${eco}\0${n}`;
+      const why = remembered.get(key);
+      // Exempt where the asking project installs it publicly, unless that project found it private itself.
+      if (why && (!installsPublicly?.(eco, n) || (asking !== null && foundBy.get(key)?.has(asking) === true))) return { ecosystem: eco, why: `found private by a scan in this session: ${why}` };
     }
   }
   // A Go package path under a remembered private module (R8, B5); the longest module path wins.
@@ -225,9 +282,13 @@ export function rememberedPrivate(
 
 /** Forget every source and every remembered name (the test suite, between tests). */
 export function resetPrivateGuard(): void {
+  epoch++;
+  NAME_FORMS.clear();
+  nameFormsWeight = 0;
   byKey.clear();
   sources.clear();
   remembered.clear();
+  foundBy.clear();
   rememberedScopes.clear();
   nonRegistryByProject.clear();
   unreadFileByWhy.clear();
@@ -235,8 +296,12 @@ export function resetPrivateGuard(): void {
 
 function* liveSources(): Generator<PrivateNameSource> {
   for (const [key, entry] of byKey) {
-    if (rootGone(entry.source, entry.root)) {
+    // The server's own layer is the server's whether or not its folder exists at this instant (a rename and back, a
+    // network drive): never dropped, it still holds its rules. Dropping it lost serverWhy's source for the rest of the
+    // process (review 13, F1).
+    if (key !== SERVER_SOURCE_KEY && rootGone(entry.source, entry.root)) {
       byKey.delete(key);
+      epoch++;
       continue;
     }
     yield entry.source;
@@ -244,7 +309,10 @@ function* liveSources(): Generator<PrivateNameSource> {
   for (const ref of sources) {
     const source = ref.deref();
     if (source && !rootGone(source, null)) yield source;
-    else sources.delete(ref);
+    else {
+      sources.delete(ref);
+      epoch++;
+    }
   }
 }
 
@@ -388,7 +456,48 @@ function withoutSpecifier(name: string): string {
  * (`github.com:443/acme/x`). Each reached the registries and OSV.dev while the briefing refused it.
  * A plain name has no other forms, so this costs a public lookup nothing.
  */
+/**
+ * The forms of a name, kept: the function is pure, and a scan asks it of every dependency on every
+ * call (30,000 names took 0.6 s a call once any private rule existed, which a server started by
+ * `pnpm run` always has: pnpm's own `@jsr` registry; 2026-12-21). The array is frozen, since every
+ * caller shares it.
+ *
+ * Bounded by what is kept, not only by how many (review 9, F3: a crafted 512-character name has 160
+ * forms of 12,000 characters, and 100,000 of them, which a lockfile or an agent's arguments can
+ * supply, held 2.6 GB). A name longer than NAME_FORMS_LONGEST, or whose forms weigh more than
+ * NAME_FORMS_HEAVIEST, is never kept; past NAME_FORMS_KEPT names, or NAME_FORMS_WEIGHT in all, the
+ * kept ones are dropped. A weight is in characters: the name, its forms, and 16 more for each string.
+ */
+const NAME_FORMS = new Map<string, string[]>();
+const NAME_FORMS_KEPT = 100_000;
+const NAME_FORMS_LONGEST = 512;
+const NAME_FORMS_HEAVIEST = 8_192;
+const NAME_FORMS_WEIGHT = 8_000_000;
+let nameFormsWeight = 0;
+
 export function nameForms(name: string): string[] {
+  const kept = NAME_FORMS.get(name);
+  if (kept) return kept;
+  const forms = Object.freeze(computeNameForms(name)) as string[];
+  if (name.length > NAME_FORMS_LONGEST) return forms;
+  let weight = name.length + 16;
+  for (const form of forms) weight += form.length + 16;
+  if (weight > NAME_FORMS_HEAVIEST) return forms;
+  if (NAME_FORMS.size >= NAME_FORMS_KEPT || nameFormsWeight + weight > NAME_FORMS_WEIGHT) {
+    NAME_FORMS.clear();
+    nameFormsWeight = 0;
+  }
+  NAME_FORMS.set(name, forms);
+  nameFormsWeight += weight;
+  return forms;
+}
+
+/** How many names' forms are kept, what they weigh, and the two bounds (tests assert them). */
+export function nameFormsKept(): { names: number; weight: number; most: number; heaviest: number } {
+  return { names: NAME_FORMS.size, weight: nameFormsWeight, most: NAME_FORMS_KEPT, heaviest: NAME_FORMS_WEIGHT };
+}
+
+function computeNameForms(name: string): string[] {
   const out = new Set<string>();
   const add = (s: string) => {
     const t = s.trim();
@@ -428,6 +537,9 @@ export function nameForms(name: string): string[] {
     }
     // An ecosystem prefix, or a code-host shorthand npm reads as `user/repo` (`github:acme/ui`).
     next(n.replace(/^(?:npm|pypi|cargo|crate|go|gem|composer|github|gitlab|bitbucket):/i, ""));
+    // A purl given as the name (`pkg:npm/%40acme/vault@1.0.0`): the package it names (review 13, F6).
+    const purl = purlName(n);
+    if (purl) next(purl[1]);
     // `acme/ui` (the `@` dropped) is a form of `@acme/ui`: npm reads a bare `user/repo` as a GitHub
     // shorthand, and an agent that drops the `@` still means the scoped package. Only two segments
     // and no dot in the first, so a Go path (`github.com/acme/ui`) is never read as one.
@@ -508,6 +620,75 @@ export function privateShortIndex(
   return out;
 }
 
+/** The key live-singleton.ts registers the server's own live layer under: the project the server was started for. */
+export const SERVER_SOURCE_KEY = "server";
+
+/**
+ * Why the project the server was started for withholds `name`, asked for a request made for ANOTHER project (`own`),
+ * or null. That project's name-level reading (a scope it maps to a private registry, a name its lockfile installs from
+ * a private host, every name while it could not be read) applies to every request of the process, except for a name
+ * the asking project itself installs from the public registry: read, in every ecosystem where that project holds it
+ * private (review 13, F2; review 14, F3); FAILED, where that is not known, in the ecosystem asked. Never its registry-wide reading (ecosystemPrivate):
+ * another project's default registry is its own business. Review 11: with the server's project FAILED, or holding a
+ * member's private scope, what_should_i_know with project_path to a sub-project sent the name (F1, F2). Only the
+ * server's layer, never every source: scoped layers are held weakly, and one broken project_path must not change
+ * later calls.
+ */
+function serverWhy(own: PrivateNameSource, ecosystem: string | null, names: readonly string[]): string | null {
+  // For the server's own requests this asks it again, and it has just answered null in privateWhy's loop.
+  const server = byKey.get(SERVER_SOURCE_KEY)?.source;
+  if (!server) return null;
+  // The exemption is judged on the name as the request spells it: its folded spelling is the same name, and a project
+  // installing `left‐pad` had it refused through `left-pad` (review 13, F3).
+  const raw = names[0];
+  const ecosystems = ecosystem ? [ecosystem] : ALL_ECOSYSTEMS;
+  if (server.initFailure?.() || server.closedReason?.()) {
+    // FAILED, or past the watch bound: where the server's project holds a name private is not known. The asking project's own public package is
+    // exempt in the ecosystem the request names (none named: in any), so its own dependencies stay checkable.
+    if (ecosystem ? own.installsPublicly?.(ecosystem, raw) : ALL_ECOSYSTEMS.some((eco) => own.installsPublicly?.(eco, raw))) return null;
+    for (const n of names) {
+      for (const eco of ecosystems) {
+        const why = server.privateReason(eco, n);
+        if (why) return serverWords(server, why);
+      }
+    }
+    return null;
+  }
+  // Read: one exemption, decided from the rules. Each reason the server's project has for the name holds it private in
+  // one ecosystem, and is exempt only where the asking project installs the name from that ecosystem's public registry;
+  // a name passes when every one is. A name it takes from git, a path or a URL counts as one (review 14, F3, F5: an
+  // exemption chosen from the first reason's words let a private npm scope through behind a PyPI git package).
+  // privateReason gates it, so the costlier list is read only for a name the server's layer holds; reasons it has only
+  // from the names remembered for the process are left to the guard's own reading of those (rememberedPrivate).
+  for (const n of names) {
+    for (const eco of ecosystems) {
+      const why = server.privateReason(eco, n);
+      if (!why) continue;
+      const reasons = server.privateMatches?.(eco, n) ?? [{ ecosystem: eco, why }];
+      const held = reasons.find((r) => !own.installsPublicly?.(r.ecosystem, raw));
+      if (held) return serverWords(server, held.why);
+    }
+  }
+  return null;
+}
+
+/**
+ * For a layer that is not the server's: an object whose identity changes whenever the server's layer's answers may
+ * (a kept "nothing refused" stands only while it is the same), or null when no server's layer judges this layer's
+ * requests (none is registered, or it is this one). A source with no token gives a new object every time: never kept.
+ */
+export function serverAnswersToken(own: PrivateNameSource): object | null {
+  const server = byKey.get(SERVER_SOURCE_KEY)?.source;
+  if (!server || server === own) return null;
+  return server.answersToken?.() ?? {};
+}
+
+/** A reason of the server's project, given for a request made for another project: it says whose it is. */
+function serverWords(server: PrivateNameSource, why: string): string {
+  const root = server.getProjectRoot?.() ?? null;
+  return `the project this server was started for${root ? ` (${root})` : ""} withholds it: ${why}`;
+}
+
 /** Why `name` (in `ecosystem`, or any ecosystem when null) is private, or null: the request's project, else any. */
 function privateWhy(ecosystem: string | null, name: string): string | null {
   // Sources read every form of the name themselves (LiveIntelligence.privateReason, nameForms).
@@ -529,8 +710,11 @@ function privateWhy(ecosystem: string | null, name: string): string | null {
       if (why) return why;
     }
   }
+  // Made for another project: the server's own project's reading too (serverWhy).
+  const server = own ? serverWhy(own, ecosystem, names) : null;
+  if (server) return server;
   // Found private anywhere in this process (a source may be gone, or not read the memory itself).
-  return rememberedPrivate(name, own?.installsPublicly?.bind(own))?.why ?? null;
+  return rememberedPrivate(name, own?.installsPublicly?.bind(own), own?.getProjectRoot?.())?.why ?? null;
 }
 
 /**
@@ -589,7 +773,10 @@ function privateAnywhereWhy(name: string): string | null {
       if (why) return why;
     }
   }
-  return rememberedPrivate(name, own?.installsPublicly?.bind(own))?.why ?? null;
+  // Made for another project: the server's own project's reading too, in every ecosystem (serverWhy).
+  const server = own ? serverWhy(own, null, [name]) : null;
+  if (server) return server;
+  return rememberedPrivate(name, own?.installsPublicly?.bind(own), own?.getProjectRoot?.())?.why ?? null;
 }
 
 /** The refusal thrown for a request that names a private package. */

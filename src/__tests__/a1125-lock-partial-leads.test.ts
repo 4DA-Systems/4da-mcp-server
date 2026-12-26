@@ -157,7 +157,10 @@ describe("F2: a lockfile read in part leads the scan answer, as the planner says
     fs.writeFileSync(path.join(scratch, "outside.txt"), "six==1.16.0\n");
     liveFor({ "requirements.txt": "-r ../outside.txt\nrequests==2.25.0\n" });
     const scan = await call("vulnerability_scan", { force_refresh: true });
-    expect(scan.summary).toMatch(/^NOT CHECKED: REFUSED: 1 requirements include/);
+    // Since 2026-12-20 the include left unread also leaves the file's index unknown, so requests is
+    // withheld and that leads (a1220-requirements-include-unread); the refusal is said beside it.
+    expect(scan.summary).toMatch(/^NOT CHECKED \(private\): 1 dependency is private \(requests\)/);
+    expect(scan.summary).toMatch(/REFUSED: 1 requirements include was not read: .*outside\.txt/);
     expect(scan.total_vulnerable_packages).toBeNull();
     expect(scan.found_in_checked_dependencies).toBeDefined();
   });

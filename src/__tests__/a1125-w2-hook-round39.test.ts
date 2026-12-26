@@ -69,7 +69,8 @@ describe("A1: a [tool] table the hook does not read is held, by default deny", (
     expect(removed.text).toContain("removes or changes");
     expect(s.write(f, before.replace("six==1.16.0", "six==1.17.0")).decision).toBe("allow");
   });
-  it("each namespace on PY_INERT_TOOLS takes a new key; a key on PY_INERT_TOOL_RUN_KEYS under it is held", () => {
+  // About 125 runs of the hook, each with a worker since round 44.
+  it("each namespace on PY_INERT_TOOLS takes a new key; a key on PY_INERT_TOOL_RUN_KEYS under it is held", { timeout: 120_000 }, () => {
     const f = s.file("pyproject.toml", SKB);
     for (const tool of mod.PY_INERT_TOOLS as string[]) {
       const r = s.write(f, `${SKB}\n[tool.${JSON.stringify(tool)}]\nzq-setting = ["idna==2.5"]\n`);

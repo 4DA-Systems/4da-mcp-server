@@ -15,13 +15,13 @@
  * package or its requirement on the package cannot be read, or a value is not a plain token.
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 import { pushAll } from "../array-utils.js";
 import { normalizePythonName } from "./lockfile-parsers-pygo.js";
 import { pythonSpecAdmits } from "./pygo-parents.js";
 import { escapedNameLabel, isPlainName, isShellSafeName, isShellSafeVersion } from "./shell-safe.js";
 import { readTextFile } from "./text-file.js";
+import { projectExists } from "../project-fs.js";
 
 export type PyprojectFix = { command: string; refresh: true } | { instruction: string };
 
@@ -123,7 +123,7 @@ export const PYPI_NO_COMMAND = "No command is named for this upgrade: ";
 
 /** Why no fix could be named for a declared PyPI dependency, in the directories that declare it. */
 export function pypiNoCommandReason(dirs: string[], name: string, target: string): string {
-  const has = (file: string) => dirs.some((d) => fs.existsSync(path.join(d, file)));
+  const has = (file: string) => dirs.some((d) => projectExists(path.join(d, file)));
   const why = !has("pyproject.toml")
     ? "no requirements file or pyproject.toml this server reads holds an editable pin for it"
     : has("uv.lock")
@@ -136,7 +136,7 @@ export function pypiNoCommandReason(dirs: string[], name: string, target: string
 
 /** The fix for a dependency a uv project declares; null when none can be named with certainty. */
 export function pyprojectDirectFix(projectDir: string, name: string, installed: string, target: string): PyprojectFix | null {
-  if (!fs.existsSync(path.join(projectDir, "pyproject.toml")) || !fs.existsSync(path.join(projectDir, "uv.lock"))) return null;
+  if (!projectExists(path.join(projectDir, "pyproject.toml")) || !projectExists(path.join(projectDir, "uv.lock"))) return null;
   if (!isShellSafeName(name, "PyPI") || !isShellSafeVersion(target)) return null;
   const reqs = uvRequirements(projectDir, name);
   if (!reqs || reqs.length === 0) return null;

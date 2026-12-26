@@ -49,6 +49,8 @@ import { unconfirmedTargetNote, withholdUnconfirmedTargets } from "./unconfirmed
 import { dedupeParentCommands } from "./upgrade-planner-dedupe.js";
 import { SHARED_COPY_REASON, withdrawUnrunMoves } from "./upgrade-planner-shared-copy.js";
 import { withIntroducedAdvisories, withIntroducedDependents } from "./upgrade-plan-introduced.js";
+import { refreshesLeftOutOf, reopenLeftOutRefreshes } from "./upgrade-plan-left-out.js";
+import { checkMajorSteps, gateMajorSteps } from "./upgrade-plan-major-gate.js";
 import { aimAtNestedMemberLockfiles } from "./upgrade-plan-nested-lockfiles.js";
 import { hasOldYarn, oldYarnLead, unknownYarnNote, withheldOnOldYarn } from "./upgrade-plan-yarn-version.js";
 import { judgeOldLockfiles, oldLockfilesLead, oldLockfilesOf, refusedWhy, withheldOnOldLockfiles } from "./upgrade-plan-old-lockfiles.js";
@@ -59,7 +61,7 @@ import { vulnerabilityCoverage } from "../live/scan-coverage.js";
 import { uncheckedOfferNote, vetOfferedReleases } from "../live/offered-release.js";
 import { registryQuote } from "../untrusted-text.js";
 import type { ResolvedDependency, VulnerabilityCoverage, VulnerabilityEntry, VulnerabilityScanResult } from "../live/types.js";
-import { scanUnfinishedText, withinCallBudget } from "../call-budget.js";
+import { remainingCallBudgetMs, scanUnfinishedText, withinCallBudget } from "../call-budget.js";
 import { attachCommands, sequencePlan, STAYS_LISTED_START, type PlanCommand, type RunOrderStep } from "./upgrade-plan-sequence.js";
 
 /** A row whose step runs while an advisory with no published fix still affects its target (sequencePlan writes the reason). */
@@ -243,6 +245,8 @@ interface UpgradeRecommendation {
   installedVersion?: string;
   /** npm: the command that reinstalls from the lockfile, when `installedVersion` is set. */
   installFix?: string;
+  /** The requirement package.json writes that the lockfile's version does not meet: the reinstall resolves it again (review A, 2026-12-22). */
+  reinstallResolvesTo?: string;
   /** No lockfile: the manifest's declared requirement; `currentVersion` is its floor, not an install. */
   declaredRange?: string;
   /** Private packages this transitive step arrives through: never looked up, so its fix path is not checked (upgrade-planner-private.ts). */
@@ -315,6 +319,22 @@ export interface UpgradePlanResult {
 const OFFER_CHECK_BUDGET_MS = 10_000;
 /** Time run_order may spend reading the go.mod of the `go get` targets it combines. */
 const SEQUENCE_BUDGET_MS = 3_000;
+/**
+ * What each of the two passes that read a major step's tree (upgrade-plan-introduced.ts) may take: the
+ * rest of the call, less what run_order's second build and the rest still need (INTRODUCED_RESERVE_MS:
+ * 2 s, and a sequence budget). They had the sequence's 3 s. Measured 2026-12-21 (real registries): a
+ * warm call of 4 s, with 16 s of its 20 s left, still held uptime-kuma's axios step as NOT CHECKED for
+ * time, call after call; and webpack-dev-server 6.0.0's walk takes 16 to 24 s of lookups by itself.
+ * Finite: a deadline of Infinity fires at once (setTimeout).
+ */
+const INTRODUCED_BUDGET_MS = 15_000;
+const INTRODUCED_RESERVE_MS = 2_000 + SEQUENCE_BUDGET_MS;
+/**
+ * What the call still does after the gate on run_order's major steps (P4, D3): the release-age holds, the
+ * answer and its JSON. Measured 2026-12-21 on formik (247 rows, a 300 KB answer): 60 to 70 ms from the gate's
+ * end to the answer leaving the server; kept at several times that for a loaded machine.
+ */
+const GATE_AFTER_MS = 500;
 /** How the reason starts for a row whose target clears none of its advisories. */
 const NOT_A_FIX_START = `${NO_COMMAND_REASON_START}: it is NOT a fix, `;
 /** How the reason starts for a row whose target could not be checked against its advisories in this call. */
@@ -494,11 +514,19 @@ async function executeStandalonePlanner(
 ): Promise<UpgradePlanResult> {
   // A server started in an operating-system directory scanned nothing (project-scope.ts): said, not "0 recommendations".
   const refused = liveIntel?.getProjectRoot() ? systemDirectoryProblem(liveIntel.getProjectRoot()!) : null;
+  // A long-lived server must not plan from the versions it read at startup:
+  // re-resolve if a lockfile (or node_modules) changed. Stat calls only. Before the check below: a
+  // re-resolution that throws leaves the layer FAILED (review 9, F1).
+  if (liveIntel?.isInitialized() && !refused) liveIntel.refreshIfLockfilesChanged();
+  // The project could not be read (the layer is FAILED): nothing was planned or sent (review 9, F1).
+  const failed = liveIntel?.initFailure?.() ?? null;
   if (!liveIntel || !liveIntel.isInitialized() || refused) {
     return {
       summary: refused
         ? `Nothing was planned. ${serverDirectoryRefusal(refused)}`
-        : "No project detected. Run from a directory with package.json, Cargo.toml, pyproject.toml, or go.mod.",
+        : failed
+          ? `NOT CHECKED: ${failed}. Nothing was planned.`
+          : "No project detected. Run from a directory with package.json, Cargo.toml, pyproject.toml, or go.mod.",
       partial: false,
       rows_not_checked: 0,
       run_order: [],
@@ -519,9 +547,6 @@ async function executeStandalonePlanner(
     };
   }
 
-  // A long-lived server must not plan from the versions it read at startup:
-  // re-resolve if a lockfile (or node_modules) changed. Stat calls only.
-  liveIntel.refreshIfLockfilesChanged();
 
   // Dev dependencies by default, as vulnerability_scan (A8): leaving them out hid 30 of navcal's
   // 34 vulnerable versions, vitest's critical among them (readiness audit H4).
@@ -736,11 +761,18 @@ async function executeStandalonePlanner(
     const drifted = dep.ecosystem === "npm" ? driftFor(drift, dep.name, dep.currentVersion) : [];
     let installedVersion: string | undefined;
     let installFix: string | undefined;
+    let reinstallResolvesTo: string | undefined;
     if (drifted.length > 0) {
       installedVersion = [...new Set(drifted.map((r) => r.installedVersion))].join(", ");
       installFix = drifted[0].fix;
       const where = dirsLabel(drifted.map((r) => r.dir), (d) => relativeDir(d, root));
       reasons.push(`node_modules has ${installedVersion}, not the lockfile's ${dep.currentVersion} — run \`${installFix}\` in ${where}`);
+      // package.json asks for more than the lockfile holds: the reinstall resolves it again (review A, 2026-12-22).
+      const again = drifted.find((r) => r.resolvesAgainFor !== undefined);
+      if (again) {
+        reinstallResolvesTo = again.resolvesAgainFor;
+        reasons.push(`package.json asks for "${again.resolvesAgainFor}", which the lockfile's ${dep.currentVersion} does not meet, so \`${installFix}\` resolves it again and installs a release the lockfile does not hold`);
+      }
       for (const installed of new Set(drifted.map((r) => r.installedVersion))) {
         const installedVulns = vulnsByPackage.get(instanceKey("npm", dep.name, installed));
         if (!installedVulns || installedVulns.length === 0) continue;
@@ -835,6 +867,7 @@ async function executeStandalonePlanner(
       platformActive,
       ...(action === "not_built_on_this_host" && vulns ? { appliesWhenBuiltFor: builtFor(vulns) } : {}),
       ...(installedVersion ? { installedVersion, installFix } : {}),
+      ...(reinstallResolvesTo ? { reinstallResolvesTo } : {}),
       ...(dep.declaredRange ? { declaredRange: dep.declaredRange } : {}),
       commands: [],
     };
@@ -1056,7 +1089,7 @@ async function executeStandalonePlanner(
   const notAFix = (r: (typeof limited)[number]) => r.reasons.some((x) => x.startsWith(NOT_A_FIX_START) || x.startsWith(NOT_ESTABLISHED_START));
   const heldRows = limited.filter(heldUnclean);
   // Not counted as fixed: a target that is not a clean fix, or a step in a directory whose name is not safe in a command.
-  const notCounted = (r: (typeof limited)[number]) => heldUnclean(r) || notAFix(r) || hasUnsafeDir(r) || hasCargoPrecondition(r) || hasCargoKeptParent(r) || hasSelfRequiringTarget(r) || staysListedAfterRun(r) || hasOldYarn(r);
+  const notCounted = (r: (typeof limited)[number]) => heldUnclean(r) || refreshesLeftOutOf(r) > 0 || notAFix(r) || hasUnsafeDir(r) || hasCargoPrecondition(r) || hasCargoKeptParent(r) || hasSelfRequiringTarget(r) || staysListedAfterRun(r) || hasOldYarn(r);
   const unsafeRows = limited.filter(hasUnsafeDir);
   const withheldTotal = unsafeRows.reduce((n, r) => n + withheldStepsOf(r), 0);
   // The rows shown as one script safe to run top to bottom (upgrade-plan-sequence.ts).
@@ -1065,10 +1098,11 @@ async function executeStandalonePlanner(
       .filter((d) => d.isDirect && d.ecosystem === "npm")
       .map((d) => `${d.name}\0${d.version}`),
   );
-  // Rows whose check did not finish in this call; the plan is partial when time ran out on them (C5).
-  const decided = decidePartial(JSON.stringify([root, includeDev, only ?? null, threshold, maxRecs]), limited, watch);
-  const rowsNotChecked = decided.notChecked;
-  const partial = decided.why !== null;
+  // Rows whose check did not finish in this call; the plan is partial when time ran out on them (C5). A first look
+  // for run_order's first build: the decision is made after the passes that read its major steps (below), whose
+  // rows can say NOT CHECKED for time (P1, 2026-12-21: they were not counted, and the summary did not say INCOMPLETE).
+  const planKey = JSON.stringify([root, includeDev, only ?? null, threshold, maxRecs]);
+  let decided = decidePartial(planKey, limited, watch, false);
   const yanked = await yankedPending;
   // A yanked crate's --precise goes through the same Cargo checks as the rows' (a1201 lane cargo), and its
   // steps are sequenced with the rows' (a1201 lane r3a): appended after them, they named versions earlier
@@ -1085,21 +1119,42 @@ async function executeStandalonePlanner(
       peers: { root, lockfileFor: (dir) => liveIntel.lockfileFor(dir, "npm"), isDirect: (name, version) => declaredNpm.has(`${name}\0${version}`) },
       declaredOperator: (dir, name) => declaredNpmOperator(root, dir, name),
       withheldSteps: withheldStepsOf,
+      leftOutRefreshes: refreshesLeftOutOf,
       cargoDependsOn: cargoDependencyReader(root),
       extraSteps: yankedCargo.map((y) => ({ fix: `crates.io:${y.package}`, commands: y.commands!.map((c) => ({ dir: c.dir, run: c.command })) })),
       settleCargo: cargoRunOrderSettler(root, cargoBook),
-      ...(decided.why ? { incomplete: { rows: rowsNotChecked, why: partialWhyWords(decided.why) } } : {}),
+      ...(decided.why ? { incomplete: { rows: decided.notChecked, why: partialWhyWords(decided.why) } } : {}),
       budgetMs: withinCallBudget(SEQUENCE_BUDGET_MS, 500),
     });
+  const built = Date.now();
   let sequence = await sequenceOnce();
+  const buildMs = Date.now() - built;
   // A row cleared of other holders only because another row's step moves them counts on that step
   // being in run_order; when it is not, the row is judged again and run_order built again (lane p1, C3).
   // An unscoped resolution a major step of run_order in the same lockfile may meet (upgrade-plan-introduced.ts).
   const withdrawn = await withdrawUnrunMoves(limited, liveIntel, sequence.run_order, Date.now() + withinCallBudget(SEQUENCE_BUDGET_MS, 2000));
-  const introduced = await withIntroducedDependents(limited, sequence.run_order, liveIntel, Date.now() + withinCallBudget(SEQUENCE_BUDGET_MS, 2000));
-  // A major step of run_order that brings in releases advisories affect is not a clean fix (upgrade-plan-introduced.ts).
-  const brings = await withIntroducedAdvisories(limited, sequence.run_order, liveIntel, Date.now() + withinCallBudget(SEQUENCE_BUDGET_MS, 2000));
-  if (withdrawn || introduced || brings) sequence = await sequenceOnce();
+  const introducedDeadline = () => Date.now() + withinCallBudget(INTRODUCED_BUDGET_MS, INTRODUCED_RESERVE_MS);
+  const introduced = await withIntroducedDependents(limited, sequence.run_order, liveIntel, introducedDeadline());
+  // A major step of run_order is read to the end and found clean, or held (upgrade-plan-introduced.ts); no step of the
+  // final run_order that crosses a major is one this call did not read clean, whatever brought it there (P2, R2:
+  // upgrade-plan-major-gate.ts).
+  const read = (steps: Parameters<typeof withIntroducedAdvisories>[1], order?: Parameters<typeof withIntroducedAdvisories>[4]) => withIntroducedAdvisories(limited, steps, liveIntel, introducedDeadline(), order);
+  // P7, D3: a row whose refresh was left out for a step that later leaves run_order is held again.
+  const revisit = (runOrder: Parameters<typeof reopenLeftOutRefreshes>[1]) => reopenLeftOutRefreshes(limited, runOrder);
+  // The gate's own words: held for the call's time when no time is left to read. A round of it starts only when the
+  // call has time for it after what the call still does once the gate is done (P4, D3: GATE_AFTER_MS).
+  const timeLeft = () => withinCallBudget(INTRODUCED_BUDGET_MS, INTRODUCED_RESERVE_MS) > 0;
+  const msLeft = () => remainingCallBudgetMs() - GATE_AFTER_MS;
+  const checked = await checkMajorSteps(limited, sequence, { read, revisit, rebuild: sequenceOnce, timeLeft, msLeft, buildMs, changedBefore: withdrawn || introduced });
+  sequence = checked.sequence;
+  const gate = async (next: Awaited<ReturnType<typeof sequenceOnce>>) => gateMajorSteps(limited, next, checked.readClean, { read, revisit, rebuild: sequenceOnce, timeLeft, msLeft, buildMs });
+  const early = decided;
+  decided = decidePartial(planKey, limited, watch);
+  const rowsNotChecked = decided.notChecked;
+  const partial = decided.why !== null;
+  // Built again when the call ran short of time between the two looks (the stages above are each held to the
+  // call's budget): run_order then says it is not safe to run; the gate looks at what is built.
+  if (decided.why !== early.why) sequence = await gate(await sequenceOnce());
   // A fix row partly by hand says so on the row, not only in run_order_note (upgrade-planner-hand-edits.ts).
   sayHandEdits(limited);
   // A direct upgrade after which other packages keep an affected copy of the package fixes only the project's own (upgrade-planner-shared-copy.ts).
@@ -1172,6 +1227,13 @@ async function executeStandalonePlanner(
       `${keptParents} transitive whose parent upgrade leaves the old parent copy in Cargo.lock: other crates still require it, so the copy under it stays (${keptParents === 1 ? "its reasons say" : "their reasons say"} which; not counted as fixed, not in run_order)`,
     );
   }
+  // A row whose refresh was left out (P7, D3): its other steps run, and it is counted apart from every "fixed" count.
+  const leftOutRows = limited.filter((r) => refreshesLeftOutOf(r) > 0).length;
+  if (leftOutRows > 0) {
+    parts.push(
+      `${leftOutRows} row${leftOutRows === 1 ? "" : "s"} whose refresh was left out of run_order: read against the lockfile as it is, it brings in an affected release, and run after an earlier step of run_order it may not (${leftOutRows === 1 ? "its reasons say" : "their reasons say"} which; not counted as fixed; ${leftOutRows === 1 ? "its" : "their"} other steps are in run_order)`,
+    );
+  }
   // A step that runs and leaves the copy listed: counted apart from every "fixed" count (audit 2026-12-11, C3).
   const stillListed = limited.filter(staysListedAfterRun).length;
   if (stillListed > 0) {
@@ -1196,7 +1258,7 @@ async function executeStandalonePlanner(
   if (overrides > 0) parts.push(`${overrides} transitive, blocked by a parent that will not move (deprecated, already its latest release, or no release admits a clean version): override the version or replace the parent`);
   if (heldRows.length > 0) {
     parts.push(
-      `${heldRows.length} fix target${heldRows.length !== 1 ? "s" : ""} NOT a clean fix: the release exact-pins, narrowly ranges or holds a range whose newest release is affected, or what it holds could not be checked (see reasons; confirm with dependency_check)`,
+      `${heldRows.length} row${heldRows.length !== 1 ? "s" : ""} held: the fix target is NOT a clean fix (its release exact-pins, narrowly ranges or holds a range whose newest release is affected, or its step brings in an affected release), or the check could not be finished (see each row's reasons: they say which, and what settles it: dependency_check, another call, or running the step yourself and then vulnerability_scan)`,
     );
   }
   // Go, crates.io, PyPI: which of those the target's own requirements decided, and how many were not examined (required-targets.ts).

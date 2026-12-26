@@ -52,28 +52,58 @@ export async function dateGoPicks<T extends { rangeCheck?: RangeCheck }>(
     if (!rc) return { result, undated: [] };
     const undated = undatedOf(index, rc).slice(0, GO_DATES_PER_ROUND);
     if (undated.length === 0) return { result, undated: [] };
-    const read = await go.getReleases(module, undated);
-    if (read.status !== "ok") break;
-    let dated = 0;
-    for (const v of undated) {
-      const at = read.data.releases[v]?.publishedAt;
-      if (at && index.releases[v]) {
-        index.releases[v] = { ...index.releases[v], publishedAt: at };
-        dated++;
-      }
-    }
-    if (dated === 0) break;
+    if ((await readDates(go, module, index, undated)) === 0) break;
     result = check();
   }
   const rc = result.rangeCheck;
   return { result, undated: rc ? namedPicks(rc).filter((v) => index.releases[v] !== undefined && !index.releases[v].publishedAt) : [] };
 }
 
+/** Read the dates of `versions` into `index`; how many were dated. */
+async function readDates(go: ReleaseMetadataSource, module: string, index: PackageReleaseIndex, versions: string[]): Promise<number> {
+  const read = await go.getReleases(module, versions);
+  if (read.status !== "ok") return 0;
+  let dated = 0;
+  for (const v of versions) {
+    const at = read.data.releases[v]?.publishedAt;
+    if (at && index.releases[v]) {
+      // The commit time rides with a date that is the proxy's stored time (go-releases.ts).
+      const committedAt = read.data.releases[v]?.committedAt;
+      index.releases[v] = { ...index.releases[v], publishedAt: at, ...(committedAt ? { committedAt } : {}) };
+      dated++;
+    }
+  }
+  return dated;
+}
+
+/** Rounds of `.info` reads for the releases the release-age hold's ruling weighs: a date read can change which those are. */
+const HOLD_DATE_ROUNDS = 2;
+
+/**
+ * Read the dates of the releases `wanted()` names (dependency-check-versions.ts holdDatesWanted: those
+ * that may take a young release's place, and the newest few beside it) into `index`, asking again
+ * after each round, since a release found past the hold can establish the line and so change which
+ * are weighed. A release whose date could not be read stays undated: unknown to the ruling.
+ */
+export async function dateGoReleases(go: ReleaseMetadataSource, module: string, index: PackageReleaseIndex, wanted: () => string[]): Promise<void> {
+  for (let round = 0; round < HOLD_DATE_ROUNDS; round++) {
+    const undated = wanted()
+      .filter((v) => index.releases[v] !== undefined && !index.releases[v].publishedAt)
+      .slice(0, GO_DATES_PER_ROUND);
+    if (undated.length === 0 || (await readDates(go, module, index, undated)) === 0) return;
+  }
+}
+
 /** The range check said to name releases whose publish date was not read (never passed off as settled). */
 export function noteUndatedPicks(rc: RangeCheck, undated: string[]): void {
   if (undated.length === 0) return;
   rc.age_unread = [...new Set([...(rc.age_unread ?? []), ...undated])];
-  const list = undated.join(", ");
-  const words = `the Go proxy gave no publish date for ${list} in this call, so whether ${undated.length === 1 ? "it is" : "they are"} inside the 3-day release hold was not checked: check ${undated.length === 1 ? "it" : "each"} with dependency_check before writing ${undated.length === 1 ? "it" : "them"}`;
+  const words = undatedWords(undated);
   rc.too_new_note = rc.too_new_note ? `${rc.too_new_note}; ${words}` : words;
+}
+
+/** What is said of named releases whose publish date was not read. */
+export function undatedWords(undated: string[]): string {
+  const list = undated.join(", ");
+  return `the Go proxy gave no publish date for ${list} in this call, so whether ${undated.length === 1 ? "it is" : "they are"} inside the 3-day release hold was not checked: check ${undated.length === 1 ? "it" : "each"} with dependency_check before writing ${undated.length === 1 ? "it" : "them"}`;
 }

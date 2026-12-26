@@ -427,11 +427,14 @@ export function screenTask(task: string, isDependency?: (name: string) => boolea
     scopes.add(m[2].toLowerCase());
     blank(m.index! + m[1].length, m.index! + m[0].length);
   }
-  for (const m of task.matchAll(/(^|[\s"'`])((?:npm_config_|NPM_CONFIG_|BUN_CONFIG_|YARN_NPM_)?(?:registry|REGISTRY)|YARN_REGISTRY|YARN_NPM_REGISTRY_SERVER|npmRegistryServer)[ \t]{0,4}[= \t][ \t]{0,4}["'`]?((?:https?:)?\/\/\S{1,2000})/gm)) {
+  // A value that is a variable (`registry=${NPM_REGISTRY}`, `$NPM_REGISTRY`) names a registry this
+  // server cannot read: it fails closed, as the configuration readers do; and `.yarnrc.yml`'s own
+  // form, `npmRegistryServer: <value>`, is read too (audit 2026-12-20, L1).
+  for (const m of task.matchAll(/(^|[\s"'`])((?:npm_config_|NPM_CONFIG_|BUN_CONFIG_|YARN_NPM_)?(?:registry|REGISTRY)|YARN_REGISTRY|YARN_NPM_REGISTRY_SERVER|npmRegistryServer)[ \t]{0,4}(?:[= \t]|(?<=npmRegistryServer[ \t]{0,4}):)[ \t]{0,4}["'`]?((?:https?:)?\/\/\S{1,2000}|\$\{?[A-Za-z_]\S{0,2000})/gm)) {
     if (!publicNpm(m[3])) closeEcosystem("npm", "a registry the task sets for npm", m.index! + m[1].length, m.index! + m[0].length);
   }
   for (const m of task.matchAll(/(^|[\s"'`])((?:PIP_|UV_)?(?:EXTRA_)?(?:INDEX_URL|DEFAULT_INDEX|INDEX)|(?:global\.)?(?:extra-)?index-url|index_url)[ \t]{0,4}[= \t][ \t]{0,4}["'`]?(\S{1,2000})/gim)) {
-    if (/^(?:https?:|\/\/|file:|\.|\/|[a-z]:)/i.test(m[3]) && !publicPypi(m[3])) closeEcosystem("PyPI", "a package index the task sets for PyPI", m.index! + m[1].length, m.index! + m[0].length);
+    if (/^(?:https?:|\/\/|file:|\.|\/|[a-z]:|\$\{?[A-Za-z_])/i.test(m[3]) && !publicPypi(m[3])) closeEcosystem("PyPI", "a package index the task sets for PyPI", m.index! + m[1].length, m.index! + m[0].length);
   }
   for (const m of task.matchAll(/(^|[\s"'`])(GOPROXY|GOPRIVATE|GONOPROXY|GONOSUMDB|GOFLAGS)\s{0,4}=\s{0,4}["'`]?(\S{1,2000})/g)) {
     if (m[2] === "GOPROXY" && publicGoProxy(m[3])) continue;

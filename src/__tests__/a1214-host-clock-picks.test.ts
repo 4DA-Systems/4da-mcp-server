@@ -214,7 +214,8 @@ describe("a constraint answer when a release is dated after the host's clock (no
     const { r } = await check([{ ecosystem: "npm", package: PKG, to: "3.x" }], NOW);
     const rc = r.range_check!;
     expect(rc).toMatchObject({ newest_safe_in_range: "3.0.1", too_new: ["3.0.2"], age_unread: ["3.1.0"] });
-    expect(rc.too_new_note).toContain("3.0.2 is safe but published under 3 days ago, inside the release hold (dependency_check says wait for it), so not named; 3.1.0 is dated after this host's clock");
+    // The note says it is inside the hold and to check it, never what a check answers (review 4, F5).
+    expect(rc.too_new_note).toContain("3.0.2 is safe but published under 3 days ago, inside the release hold, so not named: check it with dependency_check before writing it; 3.1.0 is dated after this host's clock");
   });
 
   it("with no settled release to take its place it stays named, and listed", async () => {

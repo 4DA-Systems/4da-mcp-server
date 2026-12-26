@@ -24,7 +24,6 @@
  *   which dependency health and upgrade planning read.
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 import { pushAll } from "../array-utils.js";
 import { fileSignature } from "./file-signature.js";
@@ -51,6 +50,7 @@ import { resolvePhp, resolveRuby } from "./lockfile-parsers-rbphp.js";
 import { isMergeConflictError, readManifestText, readTextFile } from "./text-file.js";
 import { isPublicCratesSource, rememberNpmLockLocationsSteps, sourceLabel, type PrivateIndexEntry } from "./private-packages.js";
 import type { OsvEcosystem } from "./types.js";
+import { projectExists } from "../project-fs.js";
 
 export type { PackageInstance, VersionSource } from "./lockfile-types.js";
 
@@ -99,20 +99,22 @@ export function manifestCandidate(cwd: string, ecosystem: OsvEcosystem): string 
  * is present but could not be read (`problems`). A damaged or conflicted
  * lockfile used to fall through silently to the next candidate or to "no
  * lockfile" (audit B-9): now the answer names the file and the error.
+ * `scanRoot`: the folder this server reads, when it is above `cwd` (resolvePython reads a
+ * requirements include's index options anywhere inside it).
  */
-export function resolveVersionSource(cwd: string, ecosystem: OsvEcosystem): VersionSource {
-  return runSteps(resolveVersionSourceSteps(cwd, ecosystem));
+export function resolveVersionSource(cwd: string, ecosystem: OsvEcosystem, scanRoot?: string): VersionSource {
+  return runSteps(resolveVersionSourceSteps(cwd, ecosystem, scanRoot));
 }
 
 /** resolveVersionSource, pausing inside the readers that can take seconds (pnpm; pre-publish round 10, W11). */
-export function* resolveVersionSourceSteps(cwd: string, ecosystem: OsvEcosystem): Steps<VersionSource> {
+export function* resolveVersionSourceSteps(cwd: string, ecosystem: OsvEcosystem, scanRoot?: string): Steps<VersionSource> {
   let read: VersionSource;
   let thrown: LockfileProblem | null = null;
   try {
-    read = yield* readVersionSourceSteps(cwd, ecosystem);
+    read = yield* readVersionSourceSteps(cwd, ecosystem, scanRoot);
   } catch (error) {
     read = emptySource();
-    const file = (LOCKFILES[ecosystem] ?? []).map((n) => path.join(cwd, n)).find((f) => fs.existsSync(f));
+    const file = (LOCKFILES[ecosystem] ?? []).map((n) => path.join(cwd, n)).find((f) => projectExists(f));
     if (file) thrown = { file, error: describeParseError(file, error) ?? "could not be parsed" };
   }
   // The reader's own problems (a refused requirements include, M4) and the lockfiles it could not read.
@@ -152,7 +154,7 @@ function conflictedInputs(cwd: string, ecosystem: OsvEcosystem, read: VersionSou
   const candidates = [...lockfileCandidates(cwd, ecosystem), ...(CONFLICT_CHECKED_FILES[ecosystem] ?? []).map((name) => path.join(cwd, name))];
   const conflicted = new Set<string>();
   for (const file of new Set(candidates.map((f) => path.resolve(f)))) {
-    if (readFiles.has(file) || !fs.existsSync(file)) continue;
+    if (readFiles.has(file) || !projectExists(file)) continue;
     try {
       // A manifest is read once per signature (readManifestText); a lockfile is read as it is.
       if ((CONFLICT_CHECKED_FILES[ecosystem] ?? []).includes(path.basename(file))) readManifestText(file);
@@ -164,7 +166,7 @@ function conflictedInputs(cwd: string, ecosystem: OsvEcosystem, read: VersionSou
   return conflicted;
 }
 
-function* readVersionSourceSteps(cwd: string, ecosystem: OsvEcosystem): Steps<VersionSource> {
+function* readVersionSourceSteps(cwd: string, ecosystem: OsvEcosystem, scanRoot?: string): Steps<VersionSource> {
   switch (ecosystem) {
     case "npm":
       return yield* resolveNpmSteps(cwd);
@@ -179,7 +181,7 @@ function* readVersionSourceSteps(cwd: string, ecosystem: OsvEcosystem): Steps<Ve
       return read;
     }
     case "PyPI":
-      return resolvePython(cwd);
+      return resolvePython(cwd, scanRoot);
     case "Go":
       return resolveGo(cwd);
     case "RubyGems":
@@ -376,7 +378,7 @@ function unreadLockfiles(cwd: string, ecosystem: OsvEcosystem, read: VersionSour
       if (ecosystem === "PyPI") continue;
       break; // everything after it ranks lower (resolveNpm compares those itself)
     }
-    if (!fs.existsSync(file) || named.has(path.resolve(file))) continue;
+    if (!projectExists(file) || named.has(path.resolve(file))) continue;
     // A yarn.lock whose entries were all skipped for length: named with the count, even when the file is short (L5).
     const skipped = name === "yarn.lock" ? yarnSkips(file) : 0;
     if (skipped > 0) {
@@ -664,7 +666,7 @@ function* resolveNpmSteps(cwd: string): Steps<VersionSource> {
   let conflicted = false;
   for (const reader of NPM_LOCK_READERS) {
     const file = path.join(cwd, reader.name);
-    if (!fs.existsSync(file)) continue;
+    if (!projectExists(file)) continue;
     if (chosen) {
       others.push(reader.name);
       continue;
@@ -696,7 +698,7 @@ function* resolveNpmSteps(cwd: string): Steps<VersionSource> {
   // No readable lockfile. A binary bun.lockb pins everything, but not in a form this server reads.
   const bunBinary = path.join(cwd, BUN_BINARY_LOCK);
   const problems: LockfileProblem[] = [...emptied];
-  if (fs.existsSync(bunBinary)) {
+  if (projectExists(bunBinary)) {
     problems.push({
       file: bunBinary,
       error: "bun.lockb is Bun's binary lockfile, which this server cannot read: run `bun install --save-text-lockfile` (Bun 1.2 or later) to write bun.lock, then scan again",
@@ -705,7 +707,7 @@ function* resolveNpmSteps(cwd: string): Steps<VersionSource> {
 
   // No lockfile: package.json declares ranges, not installed versions.
   const pkgPath = path.join(cwd, "package.json");
-  if (!conflicted && fs.existsSync(pkgPath)) {
+  if (!conflicted && projectExists(pkgPath)) {
     const declared = new Map<string, string>();
     const uncheckable: NonRegistryEntry[] = [];
     const aliases = new Map<string, string>();
@@ -823,7 +825,7 @@ function lockfileConflicts(cwd: string, chosen: { name: string; read: NpmLockRea
     });
   }
   const bunBinary = path.join(cwd, BUN_BINARY_LOCK);
-  if (chosen.name !== "bun.lock" && fs.existsSync(bunBinary)) {
+  if (chosen.name !== "bun.lock" && projectExists(bunBinary)) {
     problems.push({
       file: bunBinary,
       conflict: true,
@@ -1267,7 +1269,7 @@ function cargoLockMissingDeclared(cwd: string, packages: CargoPackage[]): string
 
 function resolveRust(cwd: string): VersionSource {
   const lockPath = path.join(cwd, "Cargo.lock");
-  if (!fs.existsSync(lockPath)) {
+  if (!projectExists(lockPath)) {
     return resolveRustFromManifest(cwd);
   }
 
@@ -1333,7 +1335,7 @@ function resolveRust(cwd: string): VersionSource {
 function resolveRustFromManifest(cwd: string): VersionSource {
   const declared = new Map<string, string>();
   const cargoPath = path.join(cwd, "Cargo.toml");
-  if (!fs.existsSync(cargoPath)) return emptySource();
+  if (!projectExists(cargoPath)) return emptySource();
 
   let manifest: string;
   try {

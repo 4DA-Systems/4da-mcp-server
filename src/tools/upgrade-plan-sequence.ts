@@ -49,6 +49,8 @@ export interface CommandRow {
   upgradeInstructions?: Array<{ dir: string; instruction: string }>;
   parentUpgrades?: Array<{ levers: Array<{ commands?: CommandField[] }>; refreshCommands?: CommandField[] }>;
   installFix?: string;
+  /** The requirement package.json writes that the lockfile's version does not meet: the reinstall resolves it again. */
+  reinstallResolvesTo?: string;
   commands?: PlanCommand[];
   action?: string;
   /** True when the row's target crosses a major (an override then forces it past what its parents were written for). */
@@ -319,6 +321,11 @@ export interface RunOrderOptions {
    */
   withheldSteps?: (row: SequencedRow) => number;
   /**
+   * Refresh commands taken off a row because they were read against the lockfile as it is, not as an earlier step
+   * leaves it (upgrade-plan-introduced.ts, P7 D3): its other steps still run; the row is not counted as fixed.
+   */
+  leftOutRefreshes?: (row: SequencedRow) => number;
+  /**
    * The npm-family lockfile (absolute path) that holds the project at a step's directory; null when
    * none. Commands of one row on different lockfiles are not ordered against each other, and an
    * override or resolution runs before the version-setting steps on its own lockfile.
@@ -456,7 +463,7 @@ export function buildRunOrder(opts: RunOrderOptions): RunOrder {
     });
   const note = runOrderNote(opts, runnable, peerBlocked, steps, graph.notes, relockHeld);
   const stepped = new Set(steps.flatMap((s) => s.fixes));
-  const moved = runnable.filter((r) => !peerBlocked.has(r) && (opts.withheldSteps?.(r) ?? 0) === 0 && stepped.has(keyOf(r)));
+  const moved = runnable.filter((r) => !peerBlocked.has(r) && (opts.withheldSteps?.(r) ?? 0) === 0 && (opts.leftOutRefreshes?.(r) ?? 0) === 0 && stepped.has(keyOf(r)));
   // A target an advisory with no fix still affects: the step stays (it clears the others), the row is not counted (audit 2026-12-11, C3).
   const counted = moved.filter((r) => !staysListed(r));
   return { run_order: steps, run_order_note: note, peerBlocked, counted, stillListed: moved.filter(staysListed) };
@@ -487,15 +494,41 @@ const SPECS = /"?((?:@[^/\s"@]+\/)?[^@\s"-][^@\s"]*)@([=^~]?)v?([0-9][^"\s]*)"?/
  */
 export function stepCrossings(step: { dir: string; run: string; fixes: string[] }, rows: SequencedRow[]): MajorCrossing[] {
   const out = namedCrossings(step, rows);
+  // A reinstall sets no version itself: it installs what the manifest and lockfile say when it runs.
+  const reinstall = parseCommand(step.run).kind === "reinstall";
   // Every other copy the plan knows this step moves: the rows it serves, whatever package each names (fix round
   // a1201, R3B: lit's `npm update table` moved ajv 7.2.4 -> 8.20.0, and `npm update tachometer` jsonwebtoken 8 -> 9,
   // with the step unmarked, since only the package the command names was compared).
   for (const r of rowsServedBy(step, rows)) {
     if (r.ecosystem !== "npm") continue;
+    // Audit 2026-12-22 (N1): a reinstall moves a row's copy to the row's target only when a command of that row
+    // in its directory sets a version for it to install (an override or resolution written before it). A row whose
+    // reinstall is the fix for node_modules behind the lockfile (installFix) sets nothing: the reinstall brings
+    // the installed copy to the lockfile's version, not to a newer major the row names as its target. Marked, the
+    // step was read by the major-step check as naming no release, held as NOT CHECKED, and taken out of run_order
+    // with every row it served (6.7.2 kept the step and only said "read upgrade_impact" for an upgrade it did not make).
+    if (reinstall && !r.commands.some((c) => c.dir === step.dir && setsAVersion(c.run))) {
+      // Unless package.json asks for more than the lockfile holds (pnpm, Yarn, Bun then resolve it again; npm ci refuses):
+      // the reinstall then installs within that requirement, across a major when its floor is on another line (review A).
+      const floor = r.reinstallResolvesTo === undefined ? null : /\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/.exec(r.reinstallResolvesTo)?.[0];
+      if (r.currentVersion && floor && !out.some((c) => c.package === r.package && c.from === r.currentVersion) && computeSemverDistance(r.currentVersion, floor)?.label === "major") {
+        out.push({ package: r.package, from: r.currentVersion, to: floor });
+      }
+      continue;
+    }
     if (!r.currentVersion || !r.targetVersion || out.some((c) => c.package === r.package && c.from === r.currentVersion)) continue;
     if (computeSemverDistance(r.currentVersion, r.targetVersion)?.label === "major") out.push({ package: r.package, from: r.currentVersion, to: r.targetVersion });
   }
   return out;
+}
+
+/**
+ * Whether a row's command sets a version for a later reinstall to install: a version-setting command, or an
+ * override or resolution an `npm pkg set` writes. The same commands upgrade-plan-introduced.ts `versionSets`
+ * reads a reinstall's releases from (a1222-reinstall-step.test.ts holds the two together).
+ */
+export function setsAVersion(run: string): boolean {
+  return parseCommand(run).kind === "set" || /npm pkg set "(?:overrides\.|pnpm\.overrides\.|pnpm\.overrides\[|resolutions\.)[^"=]+=[^"]+"/.test(run);
 }
 
 /** The rows whose own commands include this very step. */
@@ -630,7 +663,7 @@ function joinGroup(groups: string[][], [a, b]: [string, string]): void {
  * with every spec (`pnpm up "vitest@^4.1.12" "@vitest/coverage-v8@^4.1.11"`). Null when they differ
  * in anything but the spec (`npm install a@1 --save-exact` beside `npm install "b@^2"`).
  */
-function combineRuns(runs: string[]): string | null {
+export function combineRuns(runs: string[]): string | null {
   const parts = runs.map((r) => /^(.*?) ("?(?:@[^/\s"@]+\/)?[^@\s"]+@[^"\s]+"?)((?: --?\S+)*)$/.exec(r));
   if (parts.some((p) => !p)) return null;
   const [first] = parts as RegExpExecArray[];
@@ -1101,6 +1134,8 @@ export interface SequenceContext {
   declaredOperator?: RunOrderOptions["declaredOperator"];
   /** RunOrderOptions.withheldSteps. */
   withheldSteps?: RunOrderOptions["withheldSteps"];
+  /** RunOrderOptions.leftOutRefreshes. */
+  leftOutRefreshes?: RunOrderOptions["leftOutRefreshes"];
   /** RunOrderOptions.cargoDependsOn. */
   cargoDependsOn?: RunOrderOptions["cargoDependsOn"];
   /** RunOrderOptions.extraSteps. */
@@ -1207,7 +1242,7 @@ export async function sequencePlan(rows: SequencedRow[], ctx: SequenceContext): 
   // packages/benchmarks: its `npm update tachometer` changes the root package-lock.json), so its steps are ordered
   // with that lockfile's (fix round a1201, R3B).
   const jsLockfileOf = peers ? (dir: string) => peers.lockfileFor(path.resolve(peers.root, dir)) ?? npmLockfileOf(path.resolve(peers.root, dir), peers.root) : undefined;
-  const result = buildRunOrder({ rows, totalRows: ctx.totalRows, heldUnclean: ctx.heldUnclean, goRequires, goJoint, ...(py ?? {}), peerConflict: peers ? peerConflictReader(peers) : undefined, declaredOperator: ctx.declaredOperator, withheldSteps: ctx.withheldSteps, cargoDependsOn: ctx.cargoDependsOn, extraSteps: ctx.extraSteps, settleCargo: ctx.settleCargo, jsLockfileOf, incomplete: ctx.incomplete });
+  const result = buildRunOrder({ rows, totalRows: ctx.totalRows, heldUnclean: ctx.heldUnclean, goRequires, goJoint, ...(py ?? {}), peerConflict: peers ? peerConflictReader(peers) : undefined, declaredOperator: ctx.declaredOperator, withheldSteps: ctx.withheldSteps, leftOutRefreshes: ctx.leftOutRefreshes, cargoDependsOn: ctx.cargoDependsOn, extraSteps: ctx.extraSteps, settleCargo: ctx.settleCargo, jsLockfileOf, incomplete: ctx.incomplete });
   for (const [row, why] of result.peerBlocked) if (!row.reasons.includes(why)) row.reasons.push(why);
   // Said on every row, so a pass that no longer counts a row takes the mark back (the planner sequences twice
   // when a row is judged again).
@@ -1270,9 +1305,10 @@ function runOrderNote(opts: RunOrderOptions, runnable: SequencedRow[], peerBlock
       `${one ? "Step" : "Steps"} ${andList(majors.map((s) => String(s.n)))} cross${one ? "es" : ""} a major version (crosses_major on the step): read upgrade_impact for ${one ? "it" : "each"} before running the script; the order is kept, since later steps can depend on ${one ? "it" : "them"}`,
     );
   }
-  // The order is checked, and each upgraded release's first-level dependencies; nothing deeper.
+  // What is checked below a step, said as it is (review 21's last read, 2026-12-21: the sentence had claimed one
+  // level for every upgraded package, where a crates.io, PyPI or Go parent upgrade and what a refresh installs get none).
   // held-second-level.ts: an npm target's dependencies' exact pins are judged; nothing deeper is.
-  if (steps > 0) parts.push("An upgraded package's own dependencies are checked one level down, and on npm their exact pins two levels down; what an npm step to a new major version installs is read below that too (at most 80 releases); otherwise a range at that level, anything deeper and a copy bundled inside a package are not, so run vulnerability_scan again after running it");
+  if (steps > 0) parts.push("Beyond the own advisories of the releases the plan names, what a step installs is checked only in part: for npm packages, a fix target and a lever's release are checked for the dependencies they hold one level down and for those dependencies' exact pins two levels down, and the release a range command installs in place of the target one level down; for crates.io, PyPI and Go, a direct upgrade (or the release a cargo range command installs in its place) is checked for what it requires; an npm, pnpm, Yarn or Bun step to a new major version is read for what the releases its command installs require, and so on down (at most 200 releases). Nothing else is: not the own advisories of the release an npm, pnpm, Yarn or Bun refresh resolves to, which the plan does not name, not what a refresh inside a major installs (a Poetry refresh's direct requirements excepted), not what a crates.io, PyPI or Go parent upgrade's release requires, nothing deeper, and not what the package manager's resolver picks besides, so run vulnerability_scan again after running it");
   if (opts.totalRows > shown) parts.push(`it covers only the rows shown, not the other ${opts.totalRows - shown} (raise max_recommendations for them)`);
   const forced = ran.filter((r) => overrideCommandsOf(r).length > 0);
   if (forced.length > 0) parts.push(`${forced.length} of them force a version with an override or resolution written by \`npm pkg set\` (${named(forced)}): it applies to every copy its key names, so re-scan after running`);
@@ -1280,6 +1316,11 @@ function runOrderNote(opts: RunOrderOptions, runnable: SequencedRow[], peerBlock
   if (lingering.length > 0) {
     const one = lingering.length === 1;
     parts.push(`${lingering.length} row${one ? "" : "s"} these steps move ${one ? "is" : "are"} not counted as fixed, because ${one ? "its target is" : "their targets are"} still affected by an advisory no release fixes (${named(lingering)}; remainsAffectedBy on the row): the step clears the other advisories and the copy stays listed`);
+  }
+  const leftOut = ran.filter((r) => (opts.leftOutRefreshes?.(r) ?? 0) > 0);
+  if (leftOut.length > 0) {
+    const one = leftOut.length === 1;
+    parts.push(`${leftOut.length} row${one ? "" : "s"} here ${one ? "is" : "are"} not counted as fixed: a refresh ${one ? "it names was" : "they name were"} left out, read against the lockfile as it is rather than as the steps before ${one ? "it" : "them"} leave it (${named(leftOut)}; ${one ? "its reasons say" : "their reasons say"} which, and what to do after the run)`);
   }
   const inScript = new Set(runnable);
   const withheld = (r: SequencedRow) => opts.withheldSteps?.(r) ?? 0;
@@ -1304,7 +1345,7 @@ function runOrderNote(opts: RunOrderOptions, runnable: SequencedRow[], peerBlock
     ["have their steps in a directory whose name is not safe to put in a command (handled by hand; their reasons name it, escaped)", unsafe],
     ["name no command for their fix (their reasons say why)", rows.filter((r) => eligible(r) && !isHandEdit(r) && r.action !== "override_or_replace")],
     ["name no confirmed target (NOT CHECKED; their reasons say why)", rows.filter((r) => r.action === "upgrade_direct" && r.targetVersion === null && !opts.heldUnclean(r))],
-    ["have a target that is NOT a clean fix (it holds an affected dependency; see their reasons)", rows.filter((r) => FIX_ACTIONS.has(r.action) && opts.heldUnclean(r))],
+    ["are held (a target that is NOT a clean fix, because it holds or brings in an affected release, or a check that could not be finished; their reasons say which and what to do)", rows.filter((r) => FIX_ACTIONS.has(r.action) && opts.heldUnclean(r))],
     ["are not counted as fixed by their commands (override_or_replace, upgrade_parent_unverified: check their reasons first)", rows.filter((r) => (r.action === "override_or_replace" && !inScript.has(r) && !hand.includes(r)) || r.action === "upgrade_parent_unverified")],
     ["apply where the code is built, not on this host (not_built_on_this_host)", rows.filter((r) => r.action === "not_built_on_this_host")],
     [

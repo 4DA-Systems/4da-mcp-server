@@ -6,7 +6,6 @@
  * Hacker News (Algolia API) when the tool is called, never at start-up.
  */
 
-import * as fs from "node:fs";
 import type { FourDADatabase } from "../db.js";
 import { LiveIntelligence } from "../live/index.js";
 import { scanCurrentProject } from "../project-scanner.js";
@@ -15,6 +14,7 @@ import { COMMON_WORDS } from "./briefing-task-scope.js";
 import { isWithin, normalizeProjectPath, systemDirectoryProblem } from "./project-scope.js";
 import { HEADLINE_MAX, quoteThirdParty } from "../untrusted-text.js";
 import { isOfflineMode } from "../env-flags.js";
+import { projectExists } from "../project-fs.js";
 
 export interface EcosystemPulseParams {
   min_points?: number;
@@ -40,7 +40,7 @@ interface EcosystemPulseResult {
 export const ecosystemPulseTool = {
   name: "ecosystem_pulse",
   description:
-    "Live ecosystem news relevant to your tech stack. Surfaces trending Hacker News discussions filtered by your detected technologies. Updated on server startup.",
+    "Live ecosystem news relevant to your tech stack. Surfaces trending Hacker News discussions filtered by your detected technologies. Fetched only when called.",
   inputSchema: {
     type: "object" as const,
     properties: {
@@ -183,11 +183,14 @@ class PrivateElsewhere {
     const key = normalizeProjectPath(dir);
     if (this.layers.has(key)) return this.layers.get(key) ?? null;
     let live: LiveIntelligence | null = null;
-    if (this.layers.size < MAX_OTHER_PROJECTS && fs.existsSync(dir) && !systemDirectoryProblem(dir)) {
+    if (this.layers.size < MAX_OTHER_PROJECTS && projectExists(dir) && !systemDirectoryProblem(dir)) {
       try {
         live = new LiveIntelligence(null);
-        const { entries, discovery } = scanProjectTree(dir);
-        live.initFromProjectTree(dir, treeResolutionGroups(entries), discovery);
+        // Never throws: a project that cannot be read is FAILED and calls every term private (review 9, F1).
+        live.readProject(dir, () => {
+          const { entries, discovery } = scanProjectTree(dir);
+          return { groups: treeResolutionGroups(entries), discovery };
+        });
       } catch {
         live = null;
       } finally {
@@ -219,6 +222,10 @@ export async function executeEcosystemPulse(
       note: "Live intelligence not available. Set FOURDA_OFFLINE=false and restart.",
     };
   }
+
+  // The project could not be read (the layer is FAILED): which terms are private is not known, so none is searched (review 9, F1).
+  const failed = liveIntel.initFailure?.() ?? null;
+  if (failed) return { headlines: [], total: 0, source: "hacker_news", note: `NOT CHECKED: ${failed}. Hacker News was not searched; this says nothing about news for your stack.` };
 
   // Fetched when asked for, never at startup: the search terms are names from
   // the user's projects, and HN should see them only when the user asks for

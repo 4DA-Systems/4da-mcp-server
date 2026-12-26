@@ -30,7 +30,7 @@ afterEach(() => s.dispose());
 const run = (command: string, cwd = s.project, tool = "Bash") => s.run({ session_id: "s", cwd, hook_event_name: "PreToolUse", tool_name: tool, tool_input: { command } });
 const at = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
 function lines(entries: Array<Record<string, string>>): void {
-  writeFileSync(join(s.home, "check-ledger.jsonl"), entries.map((e) => JSON.stringify({ sv: "6.7.2", t: at(1), ...e })).join("\n") + "\n");
+  writeFileSync(join(s.home, "check-ledger.jsonl"), entries.map((e) => JSON.stringify({ sv: "6.7.3", t: at(1), ...e })).join("\n") + "\n");
 }
 const PRIV = (eco: string, pkg: string, extra: Record<string, string>) => ({ ecosystem: eco, package: pkg, version: "latest", verdict: "unknown", reason: "NOT CHECKED (private)", not_checked: "private", ...extra });
 
@@ -50,22 +50,22 @@ describe("S1 (server): the ledger says why a name is private", () => {
     writeFileSync(join(root, "package.json"), '{"name":"mono","workspaces":["apps/*"]}');
     writeFileSync(join(billing, "package.json"), '{"name":"billing"}');
     writeFileSync(join(billing, ".npmrc"), "registry=https://npm.vendor.internal/\n");
-    const rules = new PrivatePackageRules([root], env, [billing]);
+    const rules = PrivatePackageRules.read([root], env, [billing]);
     expect(rules.privateRuleKind("npm", "minimist", [root, billing])).toEqual({ rule: "registry-wide", dir: billing, host: "npm.vendor.internal" });
   });
   it("a root scope mapping: named, with the root folder", () => {
     writeFileSync(join(root, "package.json"), '{"name":"r"}');
     writeFileSync(join(root, ".npmrc"), "@seamco:registry=https://npm.seamco.internal/\n");
-    const rules = new PrivatePackageRules([root], env);
+    const rules = PrivatePackageRules.read([root], env);
     expect(rules.privateRuleKind("npm", "@seamco/utils", [root])).toEqual({ rule: "named", dir: root, host: null, config: "npm" });
   });
   it("a scope mapped in the environment, and GOPRIVATE: named, environment", () => {
-    const rules = new PrivatePackageRules([root], { ...env, "npm_config_@envco:registry": "https://npm.envco.internal/", GOPRIVATE: "example.internal/*" });
+    const rules = PrivatePackageRules.read([root], { ...env, "npm_config_@envco:registry": "https://npm.envco.internal/", GOPRIVATE: "example.internal/*" });
     expect(rules.privateRuleKind("npm", "@envco/x", [root])).toEqual({ rule: "named", dir: "environment", host: null, config: "npm" });
     expect(rules.privateRuleKind("Go", "example.internal/mod", [root])).toEqual({ rule: "named", dir: "environment", host: null, config: "go" });
   });
   it("FOURDA_PRIVATE_PACKAGES: listed", () => {
-    const rules = new PrivatePackageRules([root], { ...env, FOURDA_PRIVATE_PACKAGES: "acme-utils" });
+    const rules = PrivatePackageRules.read([root], { ...env, FOURDA_PRIVATE_PACKAGES: "acme-utils" });
     expect(rules.privateRuleKind("PyPI", "acme-utils", [root]).rule).toBe("listed");
   });
   it("the ledger line carries the rule, the folder and the host (never credentials); nothing known is registry-wide", () => {

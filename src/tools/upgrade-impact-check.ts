@@ -99,6 +99,8 @@ const POINTERS: Array<[RegExp, (o: Json) => boolean, string]> = [
   [/\bsee from_version_note\b/, (o) => Boolean(o.from_version_note), ""],
   [/\bsee installed_copies\b/, (o) => Boolean(o.installed_copies), ""],
   [/\bin migration_guides\b/, (o) => Array.isArray(o.migration_guides) && o.migration_guides.length > 0, ""],
+  // The advisories the target keeps, which the summary counts (F-UI-2).
+  [/\(advisories_remaining\)/, (o) => Array.isArray(o.advisories_remaining) && o.advisories_remaining.length > 0, ""],
 ];
 
 function checkPointers(where: string, o: Json, fields: string[], v: string[]): void {

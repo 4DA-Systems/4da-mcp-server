@@ -49,7 +49,7 @@ describe("npm", () => {
     const home = tmp();
     fs.writeFileSync(path.join(project, ".npmrc"), "@acme:registry=https://npm.acme.internal/\n");
     fs.writeFileSync(path.join(home, ".npmrc"), "@globex:registry=https://npm.globex.internal/\n");
-    const rules = new PrivatePackageRules([project], { HOME: home, USERPROFILE: home, GOENV: "off" });
+    const rules = PrivatePackageRules.read([project], { HOME: home, USERPROFILE: home, GOENV: "off" });
     expect(rules.reasonFor("npm", "@acme/billing")).toContain(path.join(project, ".npmrc"));
     expect(rules.reasonFor("npm", "@globex/x")).toContain(path.join(home, ".npmrc"));
     expect(rules.reasonFor("npm", "@other/x")).toBeNull();
@@ -72,9 +72,9 @@ describe("Go", () => {
     const dir = tmp();
     const goenv = path.join(dir, "env");
     fs.writeFileSync(goenv, "GOPRIVATE=git.acme.internal\nGOFLAGS=-mod=mod\n");
-    const fromFile = new PrivatePackageRules([], { ...noUser, GOENV: goenv });
+    const fromFile = PrivatePackageRules.read([], { ...noUser, GOENV: goenv });
     expect(fromFile.reasonFor("Go", "git.acme.internal/team/svc")).toContain("GOPRIVATE (go env)");
-    const fromEnv = new PrivatePackageRules([], { ...noUser, GOENV: goenv, GONOSUMDB: "github.com/acme" });
+    const fromEnv = PrivatePackageRules.read([], { ...noUser, GOENV: goenv, GONOSUMDB: "github.com/acme" });
     expect(fromEnv.reasonFor("Go", "github.com/acme/x")).toContain("GONOSUMDB (the environment)");
     expect(fromEnv.reasonFor("Go", "golang.org/x/net")).toBeNull();
   });
@@ -82,13 +82,13 @@ describe("Go", () => {
 
 describe("FOURDA_PRIVATE_PACKAGES", () => {
   it("globs, optionally by ecosystem; `*` crosses `/`", () => {
-    const rules = new PrivatePackageRules([], { ...noUser, FOURDA_PRIVATE_PACKAGES: "npm:@acme/*, cargo:acme-*  Go:github.com/acme/*,internal-tools" });
+    const rules = PrivatePackageRules.read([], { ...noUser, FOURDA_PRIVATE_PACKAGES: "npm:@acme/*, cargo:acme-*  Go:github.com/acme/*,internal-tools" });
     expect(rules.reasonFor("npm", "@acme/a")).toContain("npm:@acme/*");
     expect(rules.reasonFor("crates.io", "acme-ledger")).toContain("crates.io:acme-*");
     expect(rules.reasonFor("npm", "acme-ledger")).toBeNull();
     expect(rules.reasonFor("Go", "github.com/acme/a/b")).not.toBeNull();
     expect(rules.reasonFor("PyPI", "Internal-Tools")).not.toBeNull();
-    expect(new PrivatePackageRules([], noUser).empty).toBe(true);
+    expect(PrivatePackageRules.read([], noUser).empty).toBe(true);
   });
 });
 
@@ -142,7 +142,7 @@ describe("review of #64: should-fix items", () => {
   });
 
   it("S2: a bare scope covers the scope; PyPI names compare PEP 503-normalised on both sides", () => {
-    const rules = new PrivatePackageRules([], { ...noUser, FOURDA_PRIVATE_PACKAGES: "@acme, PyPI:Acme_Auth.Lib, pypi:corp-*" });
+    const rules = PrivatePackageRules.read([], { ...noUser, FOURDA_PRIVATE_PACKAGES: "@acme, PyPI:Acme_Auth.Lib, pypi:corp-*" });
     expect(rules.reasonFor("npm", "@acme/billing")).not.toBeNull();
     expect(rules.reasonFor("npm", "@acme")).not.toBeNull();
     expect(rules.reasonFor("npm", "@acmeco/x")).toBeNull();
@@ -155,14 +155,14 @@ describe("review of #64: should-fix items", () => {
     const dir = tmp();
     const goenv = path.join(dir, "env");
     fs.writeFileSync(goenv, "GOPRIVATE=git.acme.internal\n");
-    const rules = new PrivatePackageRules([], { ...noUser, GOENV: goenv, GOPRIVATE: "" });
+    const rules = PrivatePackageRules.read([], { ...noUser, GOENV: goenv, GOPRIVATE: "" });
     expect(rules.reasonFor("Go", "git.acme.internal/x")).toContain("GOPRIVATE (go env)");
   });
 
   it("S4: the rules know when a file they came from, or the environment, changed", () => {
     const dir = tmp();
     const env = { ...noUser };
-    const rules = new PrivatePackageRules([dir], env);
+    const rules = PrivatePackageRules.read([dir], env);
     expect(rules.stale(env)).toBe(false);
     expect(rules.reasonFor("npm", "@acme/x")).toBeNull();
     fs.writeFileSync(path.join(dir, ".npmrc"), "@acme:registry=https://npm.acme.internal/\n");

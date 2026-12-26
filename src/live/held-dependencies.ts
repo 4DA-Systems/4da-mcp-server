@@ -151,7 +151,9 @@ export function heldSpecsOf(dependencies?: Record<string, unknown>, optionalDepe
     if (!isNpmPackageName(key) || !isNpmPackageName(name) || !isReadableNpmSpec(spec)) continue;
     // An alias and a plain entry on one package both install; one spec per package is kept, and an
     // exact pin wins over a range, since a pin is what a refresh can never move off an affected copy.
-    if (out[name] === undefined || (exactPinVersion(spec) !== null && exactPinVersion(out[name]) === null)) out[name] = spec.trim();
+    // Own keys only: a package named `constructor` read Object's constructor as a spec held already (review 9).
+    const held = Object.hasOwn(out, name) ? out[name] : undefined;
+    if (held === undefined || (exactPinVersion(spec) !== null && exactPinVersion(held) === null)) Object.defineProperty(out, name, { value: spec.trim(), enumerable: true, writable: true, configurable: true });
   }
   return out;
 }

@@ -12,7 +12,6 @@
  * - No dependencies — uses only Node.js built-ins
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 import {
   cargoWorkspaceDeps,
@@ -23,6 +22,7 @@ import {
 import { tomlSyntaxProblem } from "./live/lockfile-parsers.js";
 import { readManifestText, readTextFile } from "./live/text-file.js";
 import { pushAll } from "./array-utils.js";
+import { projectExists } from "./project-fs.js";
 
 // =============================================================================
 // Types
@@ -157,7 +157,7 @@ export function scanCurrentProject(cwd: string): ProjectScanResult {
   // 1. package.json (JavaScript / TypeScript ecosystem)
   // -------------------------------------------------------------------------
   const pkgPath = path.join(cwd, "package.json");
-  if (fs.existsSync(pkgPath)) {
+  if (projectExists(pkgPath)) {
     try {
       const pkg = JSON.parse(readManifestText(pkgPath));
       langSet.add("javascript");
@@ -172,7 +172,7 @@ export function scanCurrentProject(cwd: string): ProjectScanResult {
         pushAll(result.dependencies, depNames);
 
         for (const dep of depNames) {
-          if (dep in NPM_FRAMEWORK_MAP) {
+          if (Object.hasOwn(NPM_FRAMEWORK_MAP, dep)) {
             fwSet.add(NPM_FRAMEWORK_MAP[dep]);
           }
         }
@@ -184,7 +184,7 @@ export function scanCurrentProject(cwd: string): ProjectScanResult {
         pushAll(result.devDependencies, devDepNames);
 
         for (const dep of devDepNames) {
-          if (dep in NPM_DEVTOOL_MAP) {
+          if (Object.hasOwn(NPM_DEVTOOL_MAP, dep)) {
             const tool = NPM_DEVTOOL_MAP[dep];
             if (tool === "typescript") {
               langSet.add("typescript");
@@ -193,7 +193,7 @@ export function scanCurrentProject(cwd: string): ProjectScanResult {
             }
           }
           // Also check frameworks in devDependencies (common for meta-frameworks)
-          if (dep in NPM_FRAMEWORK_MAP) {
+          if (Object.hasOwn(NPM_FRAMEWORK_MAP, dep)) {
             fwSet.add(NPM_FRAMEWORK_MAP[dep]);
           }
         }
@@ -209,7 +209,7 @@ export function scanCurrentProject(cwd: string): ProjectScanResult {
       // A workspace root with no dependencies of its own is still the group its members' names and
       // local dependencies are read from (re-check 2026-11-24: with no lockfile, a member's own name
       // asked about at the root was sent).
-      const workspaceRoot = Boolean(pkg.workspaces) || fs.existsSync(path.join(cwd, "pnpm-workspace.yaml"));
+      const workspaceRoot = Boolean(pkg.workspaces) || projectExists(path.join(cwd, "pnpm-workspace.yaml"));
       if (npmDeps.length > 0 || npmDevDeps.length > 0 || workspaceRoot) {
         result.depsByEcosystem["npm"] = { deps: npmDeps, devDeps: npmDevDeps };
       }
@@ -225,7 +225,7 @@ export function scanCurrentProject(cwd: string): ProjectScanResult {
   // 2. Cargo.toml (Rust ecosystem)
   // -------------------------------------------------------------------------
   const cargoPath = path.join(cwd, "Cargo.toml");
-  if (fs.existsSync(cargoPath)) {
+  if (projectExists(cargoPath)) {
     try {
       const content = readManifestText(cargoPath);
       langSet.add("rust");
@@ -245,7 +245,7 @@ export function scanCurrentProject(cwd: string): ProjectScanResult {
       const workspace = cargoWorkspaceDeps(cwd, content);
       for (const dep of workspace.deps) {
         if (!rustDeps.includes(dep)) rustDeps.push(dep);
-        if (dep in RUST_FRAMEWORK_MAP) fwSet.add(RUST_FRAMEWORK_MAP[dep]);
+        if (Object.hasOwn(RUST_FRAMEWORK_MAP, dep)) fwSet.add(RUST_FRAMEWORK_MAP[dep]);
       }
       for (const dep of workspace.devDeps) {
         if (!rustDeps.includes(dep) && !rustDevDeps.includes(dep)) rustDevDeps.push(dep);
@@ -279,7 +279,7 @@ export function scanCurrentProject(cwd: string): ProjectScanResult {
   const pyDevDeps = new Set<string>();
   /** A manifest that is present and could not be read: the Python reader names it (resolvePython). */
   let pyUnread = false;
-  if (fs.existsSync(pyprojectPath)) {
+  if (projectExists(pyprojectPath)) {
     langSet.add("python");
     try {
       const text = readManifestText(pyprojectPath);
@@ -291,7 +291,7 @@ export function scanCurrentProject(cwd: string): ProjectScanResult {
       pyUnread = true;
     }
   }
-  if (fs.existsSync(requirementsPath)) langSet.add("python");
+  if (projectExists(requirementsPath)) langSet.add("python");
   try {
     // Every requirements file declares what it lists, and so do the files it includes
     // (`-r sub/inner.txt`): requirements-dev.txt and requirements/*.txt as much as
@@ -303,7 +303,7 @@ export function scanCurrentProject(cwd: string): ProjectScanResult {
   } catch {
     // Skip
   }
-  if (fs.existsSync(setupPyPath)) {
+  if (projectExists(setupPyPath)) {
     langSet.add("python");
   }
   for (const name of pyDeps) {
@@ -320,7 +320,7 @@ export function scanCurrentProject(cwd: string): ProjectScanResult {
   // 4. go.mod (Go ecosystem)
   // -------------------------------------------------------------------------
   const goModPath = path.join(cwd, "go.mod");
-  if (fs.existsSync(goModPath)) {
+  if (projectExists(goModPath)) {
     langSet.add("go");
     const goDeps: string[] = [];
     try {
@@ -348,7 +348,7 @@ export function scanCurrentProject(cwd: string): ProjectScanResult {
   // -------------------------------------------------------------------------
   // 5. tsconfig.json presence (confirms TypeScript even without package.json)
   // -------------------------------------------------------------------------
-  if (fs.existsSync(path.join(cwd, "tsconfig.json"))) {
+  if (projectExists(path.join(cwd, "tsconfig.json"))) {
     langSet.add("typescript");
   }
 
@@ -356,9 +356,9 @@ export function scanCurrentProject(cwd: string): ProjectScanResult {
   // 6. Dockerfile / docker-compose.yml (container detection)
   // -------------------------------------------------------------------------
   if (
-    fs.existsSync(path.join(cwd, "Dockerfile")) ||
-    fs.existsSync(path.join(cwd, "docker-compose.yml")) ||
-    fs.existsSync(path.join(cwd, "docker-compose.yaml"))
+    projectExists(path.join(cwd, "Dockerfile")) ||
+    projectExists(path.join(cwd, "docker-compose.yml")) ||
+    projectExists(path.join(cwd, "docker-compose.yaml"))
   ) {
     fwSet.add("docker");
   }
@@ -476,8 +476,9 @@ function parseCargoDependencies(
   const add = (name: string, dev: boolean, target: string | null) => {
     const list = dev ? devDeps : deps;
     if (!list.includes(name)) list.push(name);
-    if (target) depTargets[name] = target;
-    if (name in frameworkMap) frameworkSet.add(frameworkMap[name]);
+    // Defined, not assigned: a dependency named `__proto__` is a key like any other (review 9, F1).
+    if (target) Object.defineProperty(depTargets, name, { value: target, enumerable: true, writable: true, configurable: true });
+    if (Object.hasOwn(frameworkMap, name)) frameworkSet.add(frameworkMap[name]);
   };
   for (const raw of content.split(/\r?\n/)) {
     const line = raw.trim();
@@ -512,7 +513,7 @@ function detectPythonFramework(name: string, fwSet: Set<string>): void {
     pandas: "pandas",
     streamlit: "streamlit",
   };
-  if (name in pythonFrameworks) {
+  if (Object.hasOwn(pythonFrameworks, name)) {
     fwSet.add(pythonFrameworks[name]);
   }
 }

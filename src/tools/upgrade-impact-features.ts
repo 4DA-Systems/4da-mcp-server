@@ -12,12 +12,14 @@
  * of them as a feature.
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { CRATES_USER_AGENT, releaseFeaturesIn, sparseIndexUrl } from "../live/crates-versions.js";
 import { wildcardMatch } from "../live/glob-match.js";
+import { projectFileStat } from "../live/text-file.js";
+import { refusedLinkOnPath } from "../path-links.js";
 import type { UpgradeNet } from "../live/upgrade-sources.js";
+import { projectReadFileSync, projectReaddirSync } from "../project-fs.js";
 
 /** Manifests read per call: the root, the pinning directories and workspace members. */
 const MAX_MANIFESTS = 64;
@@ -70,8 +72,9 @@ export function cargoFeaturesInManifest(content: string, crate: string): string[
 function readManifest(dir: string): string | null {
   const manifest = path.join(dir, "Cargo.toml");
   try {
-    if (fs.statSync(manifest).size > MAX_MANIFEST_BYTES) return null;
-    return fs.readFileSync(manifest, "utf8");
+    // Judged first (audit 2026-12-22): a folder or file link to a network path or a device is not followed.
+    if (projectFileStat(manifest).size > MAX_MANIFEST_BYTES) return null;
+    return projectReadFileSync(manifest, "utf8");
   } catch {
     return null; // No manifest there, or unreadable: nothing to add.
   }
@@ -112,7 +115,8 @@ export function expandMember(wsRoot: string, pattern: string): string[] {
     dirs = dirs
       .flatMap((d) => {
         try {
-          return fs.readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory() && wildcardMatch(segment, e.name)).map((e) => path.join(d, e.name));
+          if (refusedLinkOnPath(d, { below: wsRoot, systemFiles: true })) return [];
+          return projectReaddirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory() && wildcardMatch(segment, e.name)).map((e) => path.join(d, e.name));
         } catch {
           return [];
         }

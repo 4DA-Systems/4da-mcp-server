@@ -21,6 +21,7 @@ import * as path from "node:path";
 import { IgnoreRules } from "../gitignore.js";
 import type { UpgradeEcosystem } from "../live/upgrade-sources.js";
 import { scanGoSource, scanPythonSource } from "./upgrade-impact-imports.js";
+import { projectReadFile, projectReaddirSync, projectStat } from "../project-fs.js";
 
 const SKIP_DIRS = new Set([
   "node_modules", "target", ".git", "dist", "build", "out", ".next",
@@ -154,7 +155,7 @@ function listSources(root: string, exts: Set<string>, budget: { left: number }):
     ignore.load(rel);
     let entries: fs.Dirent[];
     try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
+      entries = projectReaddirSync(dir, { withFileTypes: true });
     } catch {
       continue;
     }
@@ -220,9 +221,9 @@ export async function scanCallSites(
       const file = files[next++];
       let source: string;
       try {
-        const stat = await fs.promises.stat(file);
+        const stat = await projectStat(file);
         if (stat.size > MAX_FILE_BYTES) continue;
-        source = await fs.promises.readFile(file, "utf8");
+        source = await projectReadFile(file, "utf8");
       } catch {
         continue;
       }

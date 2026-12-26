@@ -6,7 +6,9 @@
  * first level are not checked, so a scan follows the run.
  */
 
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { MAX_NODES } from "../tools/upgrade-plan-introduced.js";
 import { buildRunOrder, type SequencedRow } from "../tools/upgrade-plan-sequence.js";
 
 const row = (pkg: string, action: string, runs: string[], extra: Partial<SequencedRow> = {}): SequencedRow => ({
@@ -27,9 +29,15 @@ describe("run_order_note", () => {
       /^run_order is 1 step for 1 of the 1 row shown, to run from the first step to the last, each in the directory it names; the order is planned so that no step lowers a version that is installed or that an earlier step sets, but this tool did not execute it\. .*run vulnerability_scan again after the last step\. Order: /,
     );
     expect(out.run_order_note).toContain(
-      ". An upgraded package's own dependencies are checked one level down, and on npm their exact pins two levels down; what an npm step to a new major version installs is read below that too (at most 80 releases); otherwise a range at that level, anything deeper and a copy bundled inside a package are not, so run vulnerability_scan again after running it.",
+      ". Beyond the own advisories of the releases the plan names, what a step installs is checked only in part: for npm packages, a fix target and a lever's release are checked for the dependencies they hold one level down and for those dependencies' exact pins two levels down, and the release a range command installs in place of the target one level down; for crates.io, PyPI and Go, a direct upgrade (or the release a cargo range command installs in its place) is checked for what it requires; an npm, pnpm, Yarn or Bun step to a new major version is read for what the releases its command installs require, and so on down (at most 200 releases). Nothing else is: not the own advisories of the release an npm, pnpm, Yarn or Bun refresh resolves to, which the plan does not name, not what a refresh inside a major installs (a Poetry refresh's direct requirements excepted), not what a crates.io, PyPI or Go parent upgrade's release requires, nothing deeper, and not what the package manager's resolver picks besides, so run vulnerability_scan again after running it.",
     );
     expect(out.run_order_note).not.toContain("\n");
+    // The number is the read's own bound. The note said 80 for three planner rounds after the bound became 200
+    // (found on 2026-12-21 reading a plan the harness had received); the README's limits said 80 too.
+    expect(out.run_order_note).toContain(`(at most ${MAX_NODES} releases)`);
+    const readme = readFileSync(new URL("../../README.md", import.meta.url), "utf8");
+    expect(readme).toContain(`a major upgrade that brings in more than ${MAX_NODES} releases`);
+    expect(readme).not.toMatch(/brings in more than 80 releases/);
   });
 
   it("an empty script names no scan to follow it", () => {

@@ -37,6 +37,7 @@ import {
   movedTargets,
   presentTargets,
   mergeOverride,
+  planAsAdvised,
   planJson,
   predictionCheck,
   prepareCommand,
@@ -202,15 +203,16 @@ async function fullScan(session, project) {
   return last;
 }
 
-/** The whole plan, retried while its vulnerability data is incomplete. */
+/**
+ * The whole plan, called again as the product itself advises (planAsAdvised, planCallAdvice), at most 6
+ * calls: while its vulnerability data is incomplete, while a row says to call upgrade_planner again (P1,
+ * 2026-12-21: a major step's check that did not finish in the call), a minute later when a row says so, and
+ * after a whole call that ran out of its time (P4, D4: the product's answer says to make the same call again).
+ * How many calls it took, how many of them timed out and how many rows still say NOT CHECKED at the end are
+ * kept with the result: a row still unread is measured as it is (its step held).
+ */
 async function fullPlan(session, project) {
-  let r = null;
-  for (let attempt = 1; attempt <= 6; attempt++) {
-    r = await session.call("upgrade_planner", { project_path: project, max_recommendations: 1000 });
-    if (r.isError || !r.json) throw new Error(`upgrade_planner failed: ${tail(r.text, 3)}`);
-    if (r.json.vulnerabilityDataAvailable !== false) break;
-  }
-  return r;
+  return planAsAdvised(() => session.call("upgrade_planner", { project_path: project, max_recommendations: 1000 }));
 }
 
 /** Run one `&&`-joined command line in `dir` of the copy. */
@@ -279,7 +281,12 @@ async function runProject(entry) {
     let plan;
     try {
       before = await fullScan(s1, copy);
-      plan = planJson((await fullPlan(s1, copy)).raw);
+      const full = await fullPlan(s1, copy);
+      plan = planJson(full.r.raw);
+      result.plan_calls = full.calls;
+      result.plan_calls_timed_out = full.timedOut;
+      result.rows_not_checked_at_end = full.notChecked;
+      result.rows_saying_call_again_at_end = full.callAgain;
     } finally {
       await s1.close();
     }
@@ -363,16 +370,16 @@ function summaryMarkdown(results, t, findings, thresholds) {
   const lines = [];
   lines.push(`# Plan execution: ${path.basename(server)} (${results.find((r) => r.server_version)?.server_version ?? "version unknown"})`, "");
   lines.push(`Server: \`${server}\``, `Order source(s): ${Object.entries(t.order_sources).map(([s, n]) => `${s} ${n}`).join(", ") || "none"}`, `Copies counted as planned by: ${Object.entries(t.attributions ?? {}).map(([s, n]) => `${s} ${n}`).join(", ") || "none"} (in_run_order: the rows the plan itself counts as fixed; package_name: every row of a package a step names, for a plan that does not say)`, "");
-  lines.push("| project | pm | order | steps | run | failed | refused | no effect | lowered | advisories before -> after | copies predicted left / left / new |", "|---|---|---|---|---|---|---|---|---|---|---|");
+  lines.push("| project | pm | order | plan calls | rows NOT CHECKED at end | steps | run | failed | refused | no effect | lowered | advisories before -> after | copies predicted left / left / new |", "|---|---|---|---|---|---|---|---|---|---|---|---|---|");
   for (const r of results) {
     if (r.error) {
-      lines.push(`| ${r.id} | ${r.package_manager} | ERROR: ${r.error.replace(/\|/g, "/").slice(0, 200)} |||||||||`);
+      lines.push(`| ${r.id} | ${r.package_manager} | ERROR: ${r.error.replace(/\|/g, "/").slice(0, 200)} |||||||||||`);
       continue;
     }
     const c = r.counts;
-    lines.push(`| ${r.id} @ ${r.tag} | ${r.package_manager} | ${r.order_source} | ${c.steps} | ${c.steps_run} | ${c.steps_failed} | ${c.steps_refused} | ${c.steps_without_effect} | ${c.steps_lowering} | ${r.advisories.before} -> ${r.advisories.after} | ${r.prediction.predicted_remaining} / ${r.prediction.remaining} / ${r.prediction.new_vulnerable_copies} |`);
+    lines.push(`| ${r.id} @ ${r.tag} | ${r.package_manager} | ${r.order_source} | ${r.plan_calls ?? "?"}${r.plan_calls_timed_out ? ` (${r.plan_calls_timed_out} timed out)` : ""} | ${r.rows_not_checked_at_end ?? "?"}${r.rows_saying_call_again_at_end ? ` (${r.rows_saying_call_again_at_end} say call again)` : ""} | ${c.steps} | ${c.steps_run} | ${c.steps_failed} | ${c.steps_refused} | ${c.steps_without_effect} | ${c.steps_lowering} | ${r.advisories.before} -> ${r.advisories.after} | ${r.prediction.predicted_remaining} / ${r.prediction.remaining} / ${r.prediction.new_vulnerable_copies} |`);
   }
-  lines.push(`| **total** | | | ${t.steps} | ${t.steps_run} | ${t.steps_failed} | ${t.steps_refused} | ${t.steps_without_effect} | ${t.steps_lowering} | ${t.advisories_before} -> ${t.advisories_after} (${t.net_cleared_ratio ?? "n/a"} cleared) | ${t.predicted_remaining} / ${t.remaining} / ${t.vulnerable_copies_after - (t.remaining)} |`, "");
+  lines.push(`| **total** | | | ${t.plan_calls}${t.plan_calls_timed_out ? ` (${t.plan_calls_timed_out} timed out)` : ""} | ${t.rows_not_checked_at_end} | ${t.steps} | ${t.steps_run} | ${t.steps_failed} | ${t.steps_refused} | ${t.steps_without_effect} | ${t.steps_lowering} | ${t.advisories_before} -> ${t.advisories_after} (${t.net_cleared_ratio ?? "n/a"} cleared) | ${t.predicted_remaining} / ${t.remaining} / ${t.vulnerable_copies_after - (t.remaining)} |`, "");
   const withPrivate = results.filter((r) => !r.error && r.private_dependencies > 0);
   if (withPrivate.length) {
     lines.push(`Not looked up, by the server's privacy rule (a lockfile takes them from a private index): ${withPrivate.map((r) => `${r.id} ${r.private_dependencies}`).join(", ")}. The counts above are for every other dependency.`, "");
@@ -406,7 +413,7 @@ for (const entry of projects) {
   console.log(`- ${entry.id} (${entry.repo} @ ${entry.tag}, ${entry.package_manager})`);
   const r = await runProject(entry);
   results.push(r);
-  console.log(r.error ? `  ERROR ${r.error}` : `  ${r.order_source}: ${r.counts.steps} steps, ${r.counts.steps_failed} failed, ${r.counts.steps_refused} refused, ${r.counts.steps_without_effect} without effect, ${r.counts.steps_lowering} lowering; advisories ${r.advisories.before} -> ${r.advisories.after}`);
+  console.log(r.error ? `  ERROR ${r.error}` : `  ${r.order_source} (${r.plan_calls} plan call(s)${r.plan_calls_timed_out ? `, ${r.plan_calls_timed_out} timed out` : ""}, ${r.rows_not_checked_at_end} row(s) NOT CHECKED at the end): ${r.counts.steps} steps, ${r.counts.steps_failed} failed, ${r.counts.steps_refused} refused, ${r.counts.steps_without_effect} without effect, ${r.counts.steps_lowering} lowering; advisories ${r.advisories.before} -> ${r.advisories.after}`);
   if (!r.error && r.scan_incomplete) console.log(`  ADVISORY ANSWERS INCOMPLETE: ${r.scan_incomplete_why ?? "see the raw scans"}`);
   const notRead = r.error ? "" : coverageGapsText(r.coverage_gaps?.after);
   if (notRead) console.log(`  not read or not sent (reported, not gated): ${notRead}`);

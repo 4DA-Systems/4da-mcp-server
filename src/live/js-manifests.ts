@@ -9,10 +9,11 @@
  * roots; `devDependencies` are not.
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 import { pushAll } from "../array-utils.js";
+import { existsBelow, refusedLinkOnPath } from "../path-links.js";
 import { readManifestText } from "./text-file.js";
+import { projectReaddirSync, projectStatSync } from "../project-fs.js";
 
 export const DEPENDENCY_SECTIONS = ["dependencies", "optionalDependencies", "peerDependencies", "devDependencies"] as const;
 export type DependencySection = (typeof DEPENDENCY_SECTIONS)[number];
@@ -237,15 +238,15 @@ export function expandWorkspaces(cwd: string, patterns: string[]): WorkspaceMemb
     try {
       // A symlink or junction to a directory is a member too, as npm and pnpm read it (re-check
       // 2026-11-24: `packages/sym` pointing at a member was not one, and its name was sent).
+      // Judged by its target's text first (audit 2026-12-22, S6's class): a link to a network path or a device is no member.
       const linkedDir = (name: string) => {
         try {
-          return fs.statSync(path.join(cwd, rel, name)).isDirectory();
+          return !refusedLinkOnPath(path.join(cwd, rel, name), { below: cwd, systemFiles: true }) && projectStatSync(path.join(cwd, rel, name)).isDirectory();
         } catch {
           return false;
         }
       };
-      return fs
-        .readdirSync(path.join(cwd, rel), { withFileTypes: true })
+      return projectReaddirSync(path.join(cwd, rel), { withFileTypes: true })
         .filter((d) => (d.isDirectory() || (d.isSymbolicLink() && linkedDir(d.name))) && !NEVER_MEMBERS.has(d.name))
         .map((d) => d.name);
     } catch {
@@ -254,7 +255,7 @@ export function expandWorkspaces(cwd: string, patterns: string[]): WorkspaceMemb
   };
   const isDir = (rel: string): boolean => {
     try {
-      return fs.statSync(path.join(cwd, rel)).isDirectory();
+      return !refusedLinkOnPath(path.join(cwd, rel), { below: cwd, systemFiles: true }) && projectStatSync(path.join(cwd, rel)).isDirectory();
     } catch {
       return false;
     }
@@ -262,7 +263,7 @@ export function expandWorkspaces(cwd: string, patterns: string[]): WorkspaceMemb
   const walk = (rel: string, segments: string[], at: number, depth: number): void => {
     if (!complete) return;
     if (at === segments.length) {
-      if (rel !== "" && fs.existsSync(path.join(cwd, rel, "package.json"))) found.add(rel);
+      if (rel !== "" && existsBelow(path.join(cwd, rel, "package.json"), cwd)) found.add(rel);
       return;
     }
     const segment = segments[at];

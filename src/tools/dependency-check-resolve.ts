@@ -11,13 +11,13 @@ import type { CheckEcosystem, PackageReleaseIndex, RegistryLookup } from "../liv
 import type { ProjectPython } from "../live/project-python.js";
 import { noteRegistryFacts } from "./dependency-check-facts.js";
 import { pickAges } from "./dependency-check-clock.js";
-import { checkRange, compareIn, isPrereleaseIn, ownSafeInRange, rangeAdmits, rangeNamesPrerelease } from "./dependency-check-versions.js";
+import { checkRangeFacts, compareIn, holdDatesWanted, isPrereleaseIn, ownSafeInRange, rangeAdmits, rangeNamesPrerelease, standInCandidates } from "./dependency-check-versions.js";
 import { judgedRangeCandidates as rangeCandidates, type HeldRangeFilter } from "./dependency-check-held.js";
 import { pythonRangeFilter } from "./dependency-check-python.js";
 import { npmPick, type NpmWhy } from "./dependency-check-resolution.js";
 import { installedNotJudged, lookupKey, provisional, yieldToEventLoop, type Requested, type Resolved } from "./dependency-check-items.js";
 import { fetchIndexes, type Lookups, type PassContext } from "./dependency-check-lookups.js";
-import { dateGoPicks, noteUndatedPicks } from "./dependency-check-godates.js";
+import { dateGoPicks, dateGoReleases, noteUndatedPicks } from "./dependency-check-godates.js";
 
 /** Releases below a named safe pick judged per round, and the rounds a call spends on them. */
 const GAP_BATCH = 10;
@@ -68,8 +68,17 @@ export async function redateGoTargets(ctx: PassContext, lookups: Lookups, items:
     items.map(async (item, i) => {
       const lookup = indexes.get(lookupKey(item));
       if (item.ecosystem !== "Go" || item.unresolved || item.rangeCheck?.basis !== "requested" || lookup?.status !== "ok") return item;
+      // The releases that may take a young `to`'s place are dated first: an undated release is never
+      // settled, so the hold's ruling could never find one (review 4, F6). The range plays no part in them.
+      const advisories = advisoryLists.get(lookupKey(item));
+      const ages = pickAges(lookup.data, now);
+      if (advisories) {
+        await dateGoReleases(sources.Go, item.package, lookup.data, () =>
+          holdDatesWanted({ ecosystem: "Go", index: lookup.data, advisories, judged: item.to, from: item.from, young: ages.young, ageUnread: ages.unread }),
+        );
+      }
       const { result, undated } = await dateGoPicks(sources.Go, item.package, lookup.data, () =>
-        resolveTarget(requested[i], lookup, advisoryLists.get(lookupKey(item)), now, undefined, pythons.of(item)),
+        resolveTarget(requested[i], lookup, advisories, now, undefined, pythons.of(item)),
       );
       if (result.rangeCheck) noteUndatedPicks(result.rangeCheck, undated);
       return result;
@@ -100,11 +109,27 @@ export async function judgeReleaseContents(ctx: PassContext, lookups: Lookups, i
     return ownSafeInRange({ ecosystem: eco, index: lookup.data, range: item.rangeCheck.range, advisories, allowPrerelease: rangeNamesPrerelease(eco, item.rangeCheck.range) }).filter(supportsPython(item, lookup.data));
   };
   const above = (item: Resolved) => (v: string) => !item.from || compareIn(item.ecosystem, v, item.from) > 0;
+  /**
+   * What a constraint resolves to, when it is inside the hold: the releases that may stand in for it,
+   * examined as for an exact `to` (dependency-check-alternatives.ts checkSameLines), so the hold's
+   * ruling is the same however `to` was asked (review 4, F4). Go reads no requirement for this.
+   */
+  const standInsOf = (item: Resolved): string[] => {
+    const lookup = indexes.get(lookupKey(item));
+    const advisories = advisoryLists.get(lookupKey(item));
+    if (item.ecosystem === "Go" || item.rangeCheck?.basis !== "requested" || lookup?.status !== "ok" || !advisories) return [];
+    const ages = pickAges(lookup.data, now);
+    const python = pythonRangeFilter(pythons.of(item), item.ecosystem, lookup.data);
+    return standInCandidates(
+      { ecosystem: item.ecosystem, index: lookup.data, advisories, judged: item.to, from: item.from, young: ages.young, ageUnread: ages.unread, ...(python ? { python } : {}) },
+      item.ecosystem === "PyPI" ? installedNotJudged(item) : null,
+    );
+  };
   /** A release past the release-age hold (the newest pick is the newest of these: applyHold). */
   const settledIn = (item: Resolved) => {
     const lookup = indexes.get(lookupKey(item));
     const ages = lookup?.status === "ok" ? pickAges(lookup.data, now) : null;
-    return (v: string) => ages !== null && !ages.young(v) && !ages.unread(v);
+    return (v: string) => ages !== null && !ages.young(v) && !ages.holdUnread(v);
   };
   const resolveFiltered = () =>
     items.map((item, i) => {
@@ -118,7 +143,7 @@ export async function judgeReleaseContents(ctx: PassContext, lookups: Lookups, i
     items.filter(isJudged).map((item) => ({
       ecosystem: item.ecosystem,
       pkg: item.package,
-      versions: [item.to, ...rangeCandidates(item.ecosystem, ownSafeOf(item), above(item), installedNotJudged(item), settledIn(item))],
+      versions: [item.to, ...rangeCandidates(item.ecosystem, ownSafeOf(item), above(item), installedNotJudged(item), settledIn(item)), ...standInsOf(item)],
     })),
   );
   items = resolveFiltered();
@@ -180,6 +205,17 @@ export function resolveTarget(
     return { ...base, to: version, ...(version !== target.version ? { requested: r.raw } : {}) };
   }
   if (target.kind === "latest") {
+    // npm: `latest` is a dist-tag, and the release it names is what `npm install <name>`,
+    // `<name>@latest` and a package.json "latest" install, with npm, Yarn and pnpm alike: not the
+    // highest release. It was read as the highest: with the tag on a release half a day old below a
+    // settled higher one, `latest` answered proceed for the higher one while every install took the
+    // young one (review 6, R6-4, 2026-12-20; `*` already read the tag, npmPick). Whoever holds a
+    // publish token moves the tag at will, to a lower version number too, and can deprecate what
+    // it points at, so a deprecated tagged release is still the one judged. A tag on an unpublished
+    // release (kept in the index from `time`) names nothing npm can install (npm fails with ETARGET):
+    // the highest release is judged, as with no tag (review 7).
+    const tagged = r.ecosystem === "npm" && index.latest ? index.releases[index.latest] : undefined;
+    if (tagged && tagged.withdrawn !== "unpublished") return { ...base, to: tagged.version, requested: "latest" };
     const newest = newestOf(r.ecosystem, Object.values(index.releases).filter((x) => !x.withdrawn).map((x) => x.version));
     return newest ? { ...base, to: newest, requested: "latest" } : base;
   }
@@ -210,20 +246,26 @@ export function resolveTarget(
   }
   const python = pythonRangeFilter(projectPython, r.ecosystem, index);
   const ages = pickAges(index, now);
-  const rangeCheck = checkRange({
+  // The release the constraint installs: what the verdict is about, and what the hold facts are counted against.
+  const resolved = onlyPrereleases ? null : highest(resolvedRelease(r.ecosystem, admitted, allowPrerelease));
+  const { rangeCheck, holdFacts } = checkRangeFacts({
     ecosystem: r.ecosystem,
     index,
     range,
     basis: "requested",
     advisories,
     from: r.from,
+    ...(resolved ? { judged: resolved.to } : {}),
     allowPrerelease,
     ...(held ? { held } : {}),
     ...(python ? { python } : {}),
     // The picks it names obey the release-age hold, as `to` alone would (blind audit round 4), and
     // one whose age cannot be judged on this host's clock is not judged, as `to` alone would not be.
+    // A pick in the range may be one the registries' own time proves past the hold (holdUnread); the
+    // release outside the range may not (ageUnread).
     young: ages.young,
     ageUnread: ages.unread,
+    holdUnread: ages.holdUnread,
   });
   if (onlyPrereleases) return { ...base, requested: r.raw, rangeCheck, unresolved: noStable() };
   // Pre-publish round 8 (B2): the verdict is about the release the package manager installs for
@@ -231,7 +273,7 @@ export function resolveTarget(
   // proceed (judged as 0.2.4) while npm installs 1.2.5 (GHSA-xvch-5gv4-984h, critical); cargo
   // resolves smallvec "<1.6.1" to 1.6.0 (RUSTSEC-2021-0003). The safe exact pins stay in
   // range_check, and the reason says to pin one (withAlternatives).
-  return { ...base, ...highest(resolvedRelease(r.ecosystem, admitted, allowPrerelease)), requested: r.raw, rangeCheck, resolvesRange: true };
+  return { ...base, ...resolved!, requested: r.raw, rangeCheck, holdFacts, resolvesRange: true };
 }
 
 /** npm: `to` is npm's pick; `npmAlso` names the highest admitted release when npm picks another. */

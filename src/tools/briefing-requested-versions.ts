@@ -43,6 +43,8 @@ import { COMMON_WORDS } from "./briefing-task-scope.js";
 import { oneEditApart } from "./briefing-confirm.js";
 import { boundWords, knownPublicName, offlineNearMiss, screenedOut, spansHolding, touchedNames, type Withheld } from "./briefing-task-screen.js";
 import { executeDependencyCheck } from "./dependency-check.js";
+import { isNameFinding } from "./dependency-check-reason.js";
+import { compareIn } from "./dependency-check-versions.js";
 
 export interface RequestedVersion {
   name: string;
@@ -729,19 +731,34 @@ export async function checkRequestedVersions(liveIntel: NameCheckLive | null, re
     const { alternatives: _alternatives, fallbackOnly: _fallbackOnly, preferOnTie: _preferOnTie, declared: _declared, ...own } = r;
     if (!item) return unknown(own, "the lookups did not finish in time");
     const advisories = item.signals.find((s) => s.id === "advisories")?.value as { malicious_package?: unknown; critical_affecting_to?: string[] } | null | undefined;
-    const rc = item.range_check;
     const out: RequestedVersionFinding = {
       ...own,
       verdict: item.verdict,
       resolved: item.to,
       reason: item.reason,
-      ...(rc ? { safe: { smallest: rc.smallest_safe_upgrade ?? rc.smallest_safe_in_range, newest: rc.newest_safe_in_range } } : {}),
+      ...writableSafe(own, item),
       malicious: Boolean(advisories?.malicious_package),
       ...(advisories?.critical_affecting_to?.length ? { critical: advisories.critical_affecting_to } : {}),
     };
     if (nameOnlyReview(item.verdict, item.signals)) nameOnly.add(out);
     else if (item.verdict !== "unknown" && nameClean(item.signals)) real.add(out);
     return out;
+  };
+  /**
+   * The releases the briefing names as safe to write: what dependency_check itself names. None under
+   * a finding against the name (`expres` "1.x" said "safe: 1.0.0 to 1.0.1" beside "did you mean
+   * express"), none inside the release-age hold or of an age that was not judged (`{from 1.0.3, "1.x"}`
+   * said "safe: 1.0.4 to 1.0.3": 1.0.4, 1.7 days old, answers wait), and with `from` none at or below
+   * it (independent review, 2026-12-20).
+   */
+  const writableSafe = (r: Pick<RequestedVersion, "ecosystem" | "from">, item: Answer["results"][number]): { safe?: { smallest: string | null; newest: string | null } } => {
+    const rc = item.range_check;
+    if (!rc || isNameFinding(item.signals)) return {};
+    const held = new Set([...(rc.too_new ?? []), ...(rc.age_unread ?? [])]);
+    const above = (v: string) => !r.from || compareIn(r.ecosystem, v, r.from) > 0;
+    const writable = (v: string | null | undefined) => (typeof v === "string" && !held.has(v) && above(v) ? v : null);
+    // Present with a range check, as before, also when it names nothing (both null): only a name finding leaves it out.
+    return { safe: { smallest: writable(rc.smallest_safe_upgrade ?? rc.smallest_safe_in_range), newest: writable(rc.newest_safe_in_range) } };
   };
   /** A namesake's near-miss review, and an answer about a release the ecosystem has and a name it knows (W16). */
   const nameOnly = new WeakSet<RequestedVersionFinding>();

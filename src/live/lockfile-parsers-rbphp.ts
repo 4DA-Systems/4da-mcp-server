@@ -11,11 +11,12 @@
  * (rb-js-rails-6.0, php-js-symfony-demo).
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 import { emptySource, found, InstanceSet, partialRead, unreadableReason, type LockfileProblem, type VersionSource } from "./lockfile-types.js";
+import { publicMirrorHosts } from "./private-configs.js";
 import { sourceLabel, type PrivateIndexEntry } from "./private-packages.js";
 import { readTextFile } from "./text-file.js";
+import { projectExists } from "../project-fs.js";
 
 /** The public RubyGems hosts a `GEM` section's `remote:` may name. */
 const PUBLIC_GEM_HOSTS = new Set(["rubygems.org", "index.rubygems.org", "gems.rubygems.org", "api.rubygems.org"]);
@@ -394,16 +395,38 @@ interface ComposerRepository {
 
 const normaliseRepoUrl = (url: string) => url.trim().toLowerCase().replace(/\.git$/, "").replace(/\/+$/, "");
 
-/** composer.json `repositories` that are not Packagist (an array or an object of entries; `packagist.org: false` entries skipped). */
-export function composerRepositories(manifest: Record<string, unknown> | null): ComposerRepository[] {
+/**
+ * What stands for the repositories of a composer.json that is there and could not be read: which ones it declares is
+ * not known, so the lock's entries are judged as in a project that declares one (composerPrivate).
+ */
+export const COMPOSER_MANIFEST_UNREAD: ComposerRepository[] = [{ url: "", host: null, type: "unread" }];
+
+/**
+ * composer.json `repositories` that are not Packagist (an array or an object of entries; `packagist.org: false` entries skipped).
+ * `mirrors`: the hosts that only mirror the public registries (the built-in ones and FOURDA_PUBLIC_MIRRORS).
+ */
+export function composerRepositories(manifest: Record<string, unknown> | null, mirrors: ReadonlySet<string> = publicMirrorHosts(process.env)): ComposerRepository[] {
   const raw = manifest?.repositories;
   const entries = Array.isArray(raw) ? raw : raw && typeof raw === "object" ? Object.values(raw) : [];
   const out: ComposerRepository[] = [];
   for (const e of entries as Array<{ type?: unknown; url?: unknown }>) {
-    if (!e || typeof e !== "object" || typeof e.url !== "string") continue;
+    if (!e || typeof e !== "object") continue;
+    // A repository with no URL (`"type": "package"`, an inline definition): it matches no locked URL, and it
+    // still makes the project one that takes packages from somewhere other than Packagist (composerPrivate, F10).
+    if (typeof e.url !== "string") {
+      if (typeof e.type === "string") out.push({ url: "", host: null, type: e.type });
+      continue;
+    }
     const host = hostOf(e.url);
     if (host && (host === "repo.packagist.org" || host === "packagist.org")) continue;
-    out.push({ url: normaliseRepoUrl(e.url), host, type: typeof e.type === "string" ? e.type : "composer" });
+    const type = typeof e.type === "string" ? e.type : "composer";
+    // A `composer` repository on a host that only mirrors the public registries is Packagist to this reader, as a
+    // mirror is in every other ecosystem: what it serves are Packagist's own packages. A mirror that serves only
+    // metadata writes no notification address into the lock (mirrors.cloud.tencent.com and
+    // repo.huaweicloud.com, read 2026-12-26; mirrors.aliyun.com keeps Packagist's), so with the rule of F10 a
+    // project that names one had every package withheld, with nothing to set that released them.
+    if (type === "composer" && host && mirrors.has(host)) continue;
+    out.push({ url: normaliseRepoUrl(e.url), host, type });
   }
   return out;
 }
@@ -412,7 +435,7 @@ export function composerRepositories(manifest: Record<string, unknown> | null): 
  * Why a composer.lock package is private, or null (review of #64, X2): its dist or source is on a
  * host other than Packagist and the public code hosts (a Satis or Private Packagist server), or it
  * comes from a repository composer.json declares that is not Packagist (a `vcs` repository, even
- * one on GitHub, a `path` or `artifact` one, or a `composer` server).
+ * one on GitHub, a `path` or `artifact` one, a `composer` server, or a `package` definition).
  */
 function composerPrivate(entry: ComposerPackage, repos: ComposerRepository[]): string | null {
   const urls = [entry.dist?.url, entry.source?.url, entry["notification-url"]].filter((u): u is string => typeof u === "string" && u.length > 0);
@@ -428,7 +451,35 @@ function composerPrivate(entry: ComposerPackage, repos: ComposerRepository[]): s
     }
     if (!PUBLIC_COMPOSER_HOSTS.has(host)) return sourceLabel(url);
   }
+  // Every URL is on Packagist or a public code host, and none is under a declared repository's own URL. That
+  // does not make it Packagist's package: a `composer` repository (Satis, a company server) can serve an entry
+  // whose files stay on github.com or bitbucket.org, a `package` repository names any URL, and a `vcs` one may
+  // be written another way than Composer writes it into the lock. Composer 2.8 locked such a package with
+  // exactly those URLs, and its name went to OSV.dev. What Packagist serves carries Packagist's own
+  // `notification-url`; in a project that declares another repository, an entry without it is taken as that
+  // repository's (cloud review 2026-12-22, F10; in 6.7.2 too).
+  if (repos.length > 0 && !servedByPackagist(entry)) return declaredRepositoryLabel(repos);
   return null;
+}
+
+/**
+ * How "a repository composer.json declares" is said for an entry that carries no notification address of Packagist's:
+ * with the repositories named (three at most), and with the way out for a repository that only mirrors Packagist.
+ * The text completes "<composer.lock> installs it from ..." (lockEntryReason).
+ */
+function declaredRepositoryLabel(repos: ComposerRepository[]): string {
+  const lacks = "this lock entry lacks Packagist's notification address, which every package Packagist serves carries";
+  if (repos === COMPOSER_MANIFEST_UNREAD) return `a repository composer.json may declare (composer.json could not be read, so which repositories it declares is not known; ${lacks})`;
+  const names = [...new Set(repos.map((r) => (r.url ? sourceLabel(r.url) : `a ${/^[a-z-]{1,20}$/.test(r.type) ? `"${r.type}"` : "URL-less"} repository`)))];
+  const listed = names.length > 3 ? `${names.slice(0, 3).join(", ")} and ${names.length - 3} more` : names.join(", ");
+  return `a repository composer.json declares (${listed}; ${lacks}; a declared repository that only mirrors Packagist is taken as Packagist once FOURDA_PUBLIC_MIRRORS names its host)`;
+}
+
+/** Whether a composer.lock entry carries Packagist's `notification-url`, which Composer copies into the lock for every package Packagist serves. */
+function servedByPackagist(entry: ComposerPackage): boolean {
+  const notify = entry["notification-url"];
+  const host = typeof notify === "string" ? hostOf(notify) : null;
+  return host === "packagist.org" || host === "repo.packagist.org";
 }
 
 /** A Composer platform requirement (`php`, `ext-json`, `lib-icu`, `composer-plugin-api`): not a package, never locked. */
@@ -524,8 +575,8 @@ export function gemfileLockDamage(content: string): string | null {
 export function gemLockfile(cwd: string): string | null {
   const gemfileLock = path.join(cwd, "Gemfile.lock");
   const gemsLocked = path.join(cwd, "gems.locked");
-  if (fs.existsSync(gemsLocked) && (fs.existsSync(path.join(cwd, "gems.rb")) || !fs.existsSync(gemfileLock))) return gemsLocked;
-  return fs.existsSync(gemfileLock) ? gemfileLock : null;
+  if (projectExists(gemsLocked) && (projectExists(path.join(cwd, "gems.rb")) || !projectExists(gemfileLock))) return gemsLocked;
+  return projectExists(gemfileLock) ? gemfileLock : null;
 }
 
 export function resolveRuby(cwd: string): VersionSource {
@@ -543,8 +594,8 @@ export function resolveRuby(cwd: string): VersionSource {
   // gems.rb's pair was read: a Gemfile.lock left beside it is not what Bundler installs, and is said.
   const passedOver = path.join(cwd, "Gemfile.lock");
   /** A Gemfile.lock that is a copy of the gems.locked read: read too, so it is never named unread. */
-  const copy = lockPath !== passedOver && fs.existsSync(passedOver) && sameText(passedOver, content);
-  if (lockPath !== passedOver && fs.existsSync(passedOver) && !copy) {
+  const copy = lockPath !== passedOver && projectExists(passedOver) && sameText(passedOver, content);
+  if (lockPath !== passedOver && projectExists(passedOver) && !copy) {
     problems.push({ file: passedOver, conflict: true, error: "gems.locked was read instead: with a gems.rb present Bundler uses gems.rb and gems.locked, so this file is not what gets installed" });
   }
   // The Gemfile beside it, against what the file records (F1): DEPENDENCIES and every spec.
@@ -613,7 +664,7 @@ function sameText(file: string, text: string): boolean {
 
 /** A manifest beside a lockfile: read, absent, or there and not readable (said, never taken for absent). */
 function readManifest(file: string): { state: "read"; text: string } | { state: "absent" } | { state: "unreadable"; reason: string } {
-  if (!fs.existsSync(file)) return { state: "absent" };
+  if (!projectExists(file)) return { state: "absent" };
   try {
     return { state: "read", text: readTextFile(file) };
   } catch (error) {
@@ -623,7 +674,7 @@ function readManifest(file: string): { state: "read"; text: string } | { state: 
 
 export function resolvePhp(cwd: string): VersionSource {
   const lockPath = path.join(cwd, "composer.lock");
-  if (!fs.existsSync(lockPath)) return emptySource();
+  if (!projectExists(lockPath)) return emptySource();
   // Unreadable or not JSON throws here: resolveVersionSource names the file with the reason.
   const lock = JSON.parse(readTextFile(lockPath)) as unknown;
   // Composer writes both lists, empty or not: JSON with neither is some other file.
@@ -632,7 +683,9 @@ export function resolvePhp(cwd: string): VersionSource {
     return { ...emptySource(), problems: [{ file: lockPath, error: "it is valid JSON but not a composer.lock: it has no `packages` or `packages-dev` list" }] };
   }
   const manifest = composerManifestRead(cwd);
-  const read = readComposerLock(lock as Record<string, unknown>, composerRepositories(manifest.state === "read" ? manifest.json : null));
+  // A composer.json that is there and could not be read: the repositories it declares are not known (F10's rule then
+  // applies as in a project that declares one). With none beside the lock, nothing declares a repository.
+  const read = readComposerLock(lock as Record<string, unknown>, manifest.state === "unreadable" ? COMPOSER_MANIFEST_UNREAD : composerRepositories(manifest.state === "read" ? manifest.json : null));
   const problems: LockfileProblem[] = [];
   // composer.json against what the lock holds (F1); an entry's requirement with no entry (F4).
   const ahead = manifest.state === "read" ? composerManifestAhead(manifest.json, lock as Record<string, unknown>, read.names) : [];
