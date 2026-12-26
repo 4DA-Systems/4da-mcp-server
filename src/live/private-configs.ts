@@ -879,11 +879,37 @@ const MEMBER_GLOB_LISTINGS = 4000;
 const MEMBER_GLOB_RESULTS = 2000;
 
 /**
+ * What reading one workspace root's members may cost in all (review of 2026-12-27, N9; in 6.7.2 too). Each bound above
+ * is one pattern's, and a manifest may hold any number of patterns: 20,000 of them over a folder of 4,000 entries
+ * listed that folder 20,000 times, 30 s in which the server answered nothing (a 229 KB Cargo.toml). A folder is now
+ * listed once for all the patterns of one reading; a root with more patterns than MAX_MEMBER_PATTERNS, or whose
+ * patterns take more than MEMBER_MATCH_STEPS comparisons, is not read for its members at all, and says so
+ * (WorkspaceMembersNotRead: the caller treats the workspace's names as it treats any manifest it could not read).
+ * zed, the largest workspace read here, has 248 members.
+ */
+export const MAX_MEMBER_PATTERNS = 1024;
+export const MEMBER_MATCH_STEPS = 500_000;
+
+/** A workspace root's members were not listed: `reason` completes "<Cargo.toml> ...". */
+export class WorkspaceMembersNotRead extends Error {
+  constructor(readonly reason: string) {
+    super(reason);
+    this.name = "WorkspaceMembersNotRead";
+  }
+}
+
+/** The work of one reading of a root's members, shared by its patterns: the folders listed, and the comparisons made. */
+export interface MemberWork {
+  listed: Map<string, string[]>;
+  steps: number;
+}
+
+/**
  * Directories under `root` a workspace `members` glob names (`crates/*`, `tools/cli`, `**` at most 4 deep).
  * The pattern is a manifest's text, so its cost is bounded whatever it holds: a run of `**` is
  * one `**`, and the whole expansion reads at most MEMBER_GLOB_LISTINGS directories.
  */
-export function expandMemberGlob(root: string, pattern: string): string[] {
+export function expandMemberGlob(root: string, pattern: string, work: MemberWork = { listed: new Map(), steps: 0 }): string[] {
   let current = [root];
   const parts = pattern
     .replace(/\\/g, "/")
@@ -891,7 +917,17 @@ export function expandMemberGlob(root: string, pattern: string): string[] {
     .filter((p) => p && p !== ".")
     .filter((p, i, all) => !(p === "**" && all[i - 1] === "**"));
   let listings = 0;
-  const list = (dir: string): string[] => (listings++ < MEMBER_GLOB_LISTINGS && !refusedLinkOnPath(dir, { below: root, systemFiles: true }) ? listDirs(dir) : []);
+  const list = (dir: string): string[] => {
+    const kept = work.listed.get(dir);
+    if (kept) return kept;
+    if (listings++ >= MEMBER_GLOB_LISTINGS || refusedLinkOnPath(dir, { below: root, systemFiles: true })) return [];
+    const names = listDirs(dir);
+    work.listed.set(dir, names);
+    return names;
+  };
+  const step = (): void => {
+    if (++work.steps > MEMBER_MATCH_STEPS) throw new WorkspaceMembersNotRead(`has \`members\` patterns that take more than ${MEMBER_MATCH_STEPS.toLocaleString("en-US")} comparisons against its folders, more than this server makes to list a workspace's members, so they were not read`);
+  };
   for (const part of parts) {
     if (current.length === 0) break;
     const next: string[] = [];
@@ -907,7 +943,10 @@ export function expandMemberGlob(root: string, pattern: string): string[] {
         };
         walk(dir, 0);
       } else if (/[*?]/.test(part)) {
-        for (const e of list(dir)) if (globElement(part, e)) next.push(path.join(dir, e));
+        for (const e of list(dir)) {
+          step();
+          if (globElement(part, e)) next.push(path.join(dir, e));
+        }
       } else next.push(path.join(dir, part));
     }
     current = next.slice(0, MEMBER_GLOB_RESULTS);
@@ -949,9 +988,11 @@ export function cargoWorkspaceManifests(dir: string, rootContent: string): strin
       return rel === ex || rel.startsWith(`${ex}/`) || (/[*?]/.test(ex) && rel.split("/").length === ex.split("/").length && rel.split("/").every((seg, i) => globElement(ex.split("/")[i], seg)));
     });
   };
+  if (members.length > MAX_MEMBER_PATTERNS) throw new WorkspaceMembersNotRead(`lists ${members.length.toLocaleString("en-US")} \`members\` patterns, more than the ${MAX_MEMBER_PATTERNS.toLocaleString("en-US")} this server reads for one workspace, so its members were not read`);
   const out: string[] = [];
+  const work: MemberWork = { listed: new Map(), steps: 0 };
   for (const pattern of members) {
-    for (const d of expandMemberGlob(root, pattern)) {
+    for (const d of expandMemberGlob(root, pattern, work)) {
       const rel = path.relative(root, d);
       if (rel.startsWith("..") || path.isAbsolute(rel) || excluded(d)) continue;
       const manifest = path.join(d, "Cargo.toml");
@@ -1019,8 +1060,29 @@ export interface CargoConfigFacts {
   unread: string | null;
 }
 
+/**
+ * Whether a URL is crates.io's own index: the sparse index (the host index.crates.io) or the git index
+ * (github.com/rust-lang/crates.io-index), by the URL's own host and path, with or without a `registry+` / `sparse+`
+ * prefix. It was a search for those words anywhere in the text, so a private proxy with crates.io's name in its PATH
+ * read as crates.io: `https://artifacts.acme.dev/api/cargo/index.crates.io/index/` and
+ * `https://git.acme.dev/mirror/github.com/rust-lang/crates.io-index` each sent every crate name to crates.io and
+ * OSV.dev while cargo asked the proxy (review of 2026-12-27, C2; in 6.7.2 too).
+ */
+export function cratesIoUrl(url: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(url.trim().replace(/^[a-z]+\+/i, ""));
+  } catch {
+    return false;
+  }
+  if (!["https:", "http:", "ssh:", "git:"].includes(parsed.protocol)) return false;
+  const host = parsed.hostname.toLowerCase().replace(/\.+$/, "");
+  if (host === "index.crates.io") return true;
+  return host === "github.com" && /^\/rust-lang\/crates\.io-index(?:\.git)?\/?$/i.test(parsed.pathname);
+}
+
 /** Whether a Cargo location is crates.io (its git index or its sparse index, with or without a `registry+` / `sparse+` prefix). */
-const cratesIoLocation = (url: string): boolean => isPublicCratesSource(url) || isPublicCratesSource(`registry+${url}`) || /index\.crates\.io|github\.com\/rust-lang\/crates\.io-index/i.test(url);
+const cratesIoLocation = (url: string): boolean => isPublicCratesSource(url) || isPublicCratesSource(`registry+${url}`) || cratesIoUrl(url);
 
 /**
  * One `.cargo/config.toml` (or `config`), read through the TOML path reader, so every spelling cargo 1.97
@@ -1133,7 +1195,7 @@ export function cargoConfigPrivate(files: Array<{ file: string; content: string;
       const full = /^[a-z]+\+/i.test(url) ? url : `registry+${url}`;
       // A value from CARGO_REGISTRIES_<NAME>_INDEX is shown by its host only: its path may hold a token (review 5, the MAJOR).
       const variable = `CARGO_REGISTRIES_${target.toUpperCase().replace(/[-.]/g, "_")}_INDEX`;
-      if (!isPublicCratesSource(full) && !isPublicCratesSource(url) && !/index\.crates\.io|github\.com\/rust-lang\/crates\.io-index/i.test(url)) mirror = fromEnv ? { ...envSetting(url, variable), from: `${from}; ${variable}, read from this server's environment` } : { url: sourceLabel(url), from };
+      if (!isPublicCratesSource(full) && !isPublicCratesSource(url) && !cratesIoUrl(url)) mirror = fromEnv ? { ...envSetting(url, variable), from: `${from}; ${variable}, read from this server's environment` } : { url: sourceLabel(url), from };
       // A source whose own URL is crates.io or a public mirror, and that is itself replaced: cargo goes on to its
       // replacement, which may not be public (`[source.mirror] registry = <a public mirror>` with
       // `replace-with = "acme"`: cargo 1.97 searched acme, and the walk ended at the mirror). A source whose own
@@ -1155,7 +1217,7 @@ export function cargoConfigPrivate(files: Array<{ file: string; content: string;
   // `[source.crates-io] registry = "<url>"`: crates.io's own index set to another place, with or without a
   // `replace-with` (cargo 1.97 searched that index for every crate). F12.
   const own = replaced?.registry ?? null;
-  if (!mirror && own && !isPublicCratesSource(/^[a-z]+\+/i.test(own) ? own : `registry+${own}`) && !isPublicCratesSource(own) && !/index\.crates\.io|github\.com\/rust-lang\/crates\.io-index/i.test(own)) mirror = { url: sourceLabel(own), from };
+  if (!mirror && own && !isPublicCratesSource(/^[a-z]+\+/i.test(own) ? own : `registry+${own}`) && !isPublicCratesSource(own) && !cratesIoUrl(own)) mirror = { url: sourceLabel(own), from };
   // Still replaced after MAX_CONFIG_CHAIN hops (a loop of copies, or a long chain): where it ends is not known.
   if (!mirror && target && hop >= MAX_CONFIG_CHAIN) mirror = { url: `the source "${target}", at the end of more than ${MAX_CONFIG_CHAIN} source replacements, which this server does not follow`, from, unread: true };
   // An `include` can add to what the files read here say: a `replace-with` on a source that has none here, an index for

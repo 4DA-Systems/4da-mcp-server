@@ -14,7 +14,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { pathTextReach, refusedLinkOnPath, refusedLinkWords, type RefusedLink } from "../path-links.js";
-import { notOpenedWords } from "../path-reach.js";
+import { notOpenedWords, pathReachPlatform } from "../path-reach.js";
 import { maxLockfileBytes, tooLargeText } from "./bounded-read.js";
 
 /** Bytes sampled to recognise UTF-16 that carries no byte-order mark. */
@@ -226,6 +226,12 @@ export function readRuleFile(file: string, limit?: { bytes: number; words: strin
   // empty, not unreadable; read as a device it withheld every name of its ecosystem (over-blocking matrix C27, build D).
   const nul = windowsNullSpelling(file);
   if (nul === "device") return { state: "absent" };
+  // `\??\C:\dir\pip.ini`, the NT form of a path: Python, Go and Rust open the file it names, and Node, which this
+  // server reads with, finds nothing under that text, so the rules in the file read as absent while pip used them
+  // (review of 2026-12-27, M3; in 6.7.2 too). It is there as far as anything here knows, and it is not read.
+  if (pathReachPlatform() === "win32" && /^\s*[\\/]\?\?[\\/]/.test(file)) {
+    return { state: "unreadable", reason: "is named in the NT form of a path (it starts with \\??\\), which other tools open and this server does not, so it is not read: name it by its ordinary path" };
+  }
   let size: number;
   try {
     if (nul === "name") return nulNamedRuleFile(file);

@@ -1923,7 +1923,13 @@ const MAX_MEMBERS_NAMED = 4;
 function cargoWorkspaceFix(rootDir: string, rootManifest: string, crate: string, installed: string, target: string): DirectFix | null {
   if (!/^\s*\[workspace\]\s*(?:#.*)?$/m.test(rootManifest)) return null;
   const holding: Array<{ dir: string; req: string; admitsTarget: boolean }> = [];
-  for (const file of cargoWorkspaceManifests(rootDir, rootManifest)) {
+  let memberManifests: string[];
+  try {
+    memberManifests = cargoWorkspaceManifests(rootDir, rootManifest);
+  } catch {
+    return null; // The members were not listed (private-configs.ts WorkspaceMembersNotRead): no command is named for them.
+  }
+  for (const file of memberManifests) {
     let text: string;
     try {
       text = projectReadFileSync(file, "utf-8");

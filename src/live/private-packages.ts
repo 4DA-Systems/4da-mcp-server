@@ -65,6 +65,7 @@ import {
   cargoConfigPrivate,
   cargoHomes,
   cargoWorkspaceManifests,
+  WorkspaceMembersNotRead,
   fileLocationLabel,
   homeDirs,
   npmBuiltinConfigFiles,
@@ -3419,7 +3420,10 @@ export function manifestPrivateSources(dir: string, ecosystem: string): PrivateI
     let members: string[] = [];
     try {
       members = cargoWorkspaceManifests(dir, rootText);
-    } catch {
+    } catch (error) {
+      // Members that were not listed are manifests that were not read: said, never taken for "no member names a
+      // private source" (it was: a reader that failed here left the members out, and their names public).
+      noteUnread(root, error instanceof WorkspaceMembersNotRead ? error.reason : "names workspace members that could not be listed");
       members = [];
     }
     const found = [[root, rootText] as const, ...members.map((file) => [file, textOf(file)] as const)].flatMap(([file, text]) => [...read(file, text, cargo), ...read(file, text, ownName)]);
@@ -3436,7 +3440,9 @@ export function manifestPrivateSources(dir: string, ecosystem: string): PrivateI
         let listed: string[] = [];
         try {
           listed = cargoWorkspaceManifests(ancestor, got.text);
-        } catch {
+        } catch (error) {
+          // Whether this project is a member of that workspace is then not known: its root's names are not either.
+          noteUnread(file, error instanceof WorkspaceMembersNotRead ? error.reason : "names workspace members that could not be listed");
           listed = [];
         }
         const mine = path.resolve(root).toLowerCase();
