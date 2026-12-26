@@ -46,7 +46,8 @@
  *  - N8: a package's manifest above the judged root: cargo reads every manifest above for its targets too, so its
  *    folder is searched for links like any package's.
  * And a bound on the work a manifest can ask for (N9: 20,000 `members` patterns over a folder of 4,000 entries held
- * the server for 34 s).
+ * the server for 34 s). What it counts is cargo-members.ts's, one cost model for every reader of members: the first
+ * bound counted names compared, so one pattern of 100 KB still held the server for 46 s (review RC of 2026-12-27).
  *
  * A list of what cargo opens is never known to be whole: seven reviews each added to it. So since 6.7.3 cargo is not
  * started on Windows at all unless the user turns the platform filter on (cargo-platform.ts, FOURDA_CARGO_TREE), and
@@ -56,10 +57,11 @@
 import type { Dirent } from "node:fs";
 import * as path from "node:path";
 import { refusedLinkOnPath, refusedLinkWords, type RefusedLink } from "../path-links.js";
-import { projectLstatSync, projectPathRefusal, projectReaddirSync } from "../project-fs.js";
+import { projectLstatSync, projectReaddirSync } from "../project-fs.js";
 import { notOpenedWords, pathReach, pathReachPlatform, type PathReach } from "../path-reach.js";
-import { hasWildcard } from "./glob-match.js";
+import { MAX_JUDGE_STEPS, MemberReading, WorkspaceMembersNotRead } from "./cargo-members.js";
 import { readManifestText } from "./text-file.js";
+import { tomlStringValues, tomlTokens } from "./toml-strings.js";
 
 /**
  * Manifests read before cargo is started; a workspace that would load more is not given to cargo. Counted as manifests
@@ -70,212 +72,18 @@ import { readManifestText } from "./text-file.js";
 export const MAX_CARGO_MANIFESTS = 1024;
 
 /**
+ * Manifests a manifest names and that are not there, looked for in one judging. Only those read were counted, so 20,000
+ * members or path dependencies that do not exist held the server for 13.5 s (review RC of 2026-12-27). The
+ * largest real workspaces read here name fewer than ten.
+ */
+export const MAX_MISSING_MANIFESTS = 2048;
+
+/**
  * Folders walked up from one folder to the file system's root, looking for the manifests cargo reads above it. cargo's
  * own walk has no bound; a tree deeper than this is refused whole (it was cut at 64 levels, and cargo read the 65th:
  * N7). 512 folders is past what a path of 32,767 characters holds in any real tree.
  */
 export const MAX_LEVELS_ABOVE = 512;
-
-/**
- * Folder entries matched against `members` patterns in one judging: enough for a workspace of the largest size read
- * (zed: 4,772 file-system calls in all), and a bound on a manifest written to cost time (N9).
- */
-export const MAX_MEMBER_STEPS = 200_000;
-
-/** One string of a TOML text: the key it is the value of (the last part of a dotted key) and the table it is in. */
-export interface TomlString {
-  table: string;
-  key: string;
-  value: string;
-}
-
-type Token = { t: "str"; v: string } | { t: "bare"; v: string } | { t: "p"; v: string } | { t: "nl" };
-
-const ESCAPES: Record<string, string> = { b: "\b", t: "\t", n: "\n", f: "\f", r: "\r", e: "\u001b", '"': '"', "\\": "\\" };
-
-/** The tokens of a TOML text; null for a string that is not closed or an escape TOML does not have. */
-function tokens(text: string): Token[] | null {
-  const out: Token[] = [];
-  let i = 0;
-  while (i < text.length) {
-    const c = text[i];
-    if (c === "#") {
-      while (i < text.length && text[i] !== "\n") i++;
-      continue;
-    }
-    if (c === "\n") {
-      out.push({ t: "nl" });
-      i++;
-      continue;
-    }
-    if (c === " " || c === "\t" || c === "\r") {
-      i++;
-      continue;
-    }
-    if ("=.[]{},".includes(c)) {
-      out.push({ t: "p", v: c });
-      i++;
-      continue;
-    }
-    if (c === '"' || c === "'") {
-      const triple = text.startsWith(c.repeat(3), i);
-      let j = i + (triple ? 3 : 1);
-      if (triple && text.startsWith("\r\n", j)) j += 2;
-      else if (triple && text[j] === "\n") j++;
-      let v = "";
-      for (;;) {
-        if (j >= text.length) return null;
-        if (triple ? text.startsWith(c.repeat(3), j) : text[j] === c) {
-          if (triple) {
-            // Up to two more quotes right before the closing three belong to the string.
-            let extra = 0;
-            while (extra < 2 && text[j + 3 + extra] === c) extra++;
-            v += c.repeat(extra);
-            j += 3 + extra;
-          } else j++;
-          break;
-        }
-        const ch = text[j];
-        if (!triple && ch === "\n") return null;
-        if (c === '"' && ch === "\\") {
-          const e = text[j + 1] ?? "";
-          if (triple && /[ \t\r\n]/.test(e)) {
-            // A line-ending backslash: the newline and the blanks after it are dropped.
-            let k = j + 1;
-            while (k < text.length && /[ \t\r\n]/.test(text[k])) k++;
-            j = k;
-            continue;
-          }
-          if (ESCAPES[e] !== undefined) {
-            v += ESCAPES[e];
-            j += 2;
-            continue;
-          }
-          const n = e === "u" ? 4 : e === "U" ? 8 : e === "x" ? 2 : 0;
-          const hex = text.slice(j + 2, j + 2 + n);
-          if (n === 0 || hex.length !== n || !/^[0-9A-Fa-f]+$/.test(hex) || parseInt(hex, 16) > 0x10ffff) return null;
-          v += String.fromCodePoint(parseInt(hex, 16));
-          j += 2 + n;
-          continue;
-        }
-        v += ch;
-        j++;
-      }
-      out.push({ t: "str", v });
-      i = j;
-      continue;
-    }
-    let j = i;
-    while (j < text.length && !/[\s=.,[\]{}#"']/.test(text[j])) j++;
-    if (j === i) return null;
-    out.push({ t: "bare", v: text.slice(i, j) });
-    i = j;
-  }
-  return out;
-}
-
-/**
- * Every string value of a TOML text, with its key and table (an array's strings carry the array's key; an inline
- * table's carry their own key, under the outer key's table). Null when the text is not TOML this reader reads: a
- * caller treats that as "the paths in it are not known".
- */
-export function tomlStringValues(text: string): TomlString[] | null {
-  const toks = tokens(text);
-  if (!toks) return null;
-  const values: TomlString[] = [];
-  let k = 0;
-  const at = (): Token | undefined => toks[k];
-  const isP = (v: string): boolean => at()?.t === "p" && (at() as { v: string }).v === v;
-  const skipNl = () => {
-    while (at()?.t === "nl") k++;
-  };
-  const keyParts = (): string[] | null => {
-    const parts: string[] = [];
-    for (;;) {
-      const tok = at();
-      if (!tok || (tok.t !== "str" && tok.t !== "bare")) return null;
-      parts.push(tok.v);
-      k++;
-      if (!isP(".")) return parts;
-      k++;
-    }
-  };
-  const value = (key: string, table: string, depth: number): boolean => {
-    if (depth > 64) return false;
-    const tok = at();
-    if (!tok || tok.t === "nl") return false;
-    if (tok.t === "str") {
-      values.push({ table, key, value: tok.v });
-      k++;
-      return true;
-    }
-    if (tok.t === "p" && tok.v === "[") {
-      k++;
-      for (;;) {
-        skipNl();
-        if (isP("]")) {
-          k++;
-          return true;
-        }
-        if (!value(key, table, depth + 1)) return false;
-        skipNl();
-        if (isP(",")) k++;
-        else if (!isP("]")) return false;
-      }
-    }
-    if (tok.t === "p" && tok.v === "{") {
-      k++;
-      const inner = table ? `${table}.${key}` : key;
-      for (;;) {
-        skipNl();
-        if (isP("}")) {
-          k++;
-          return true;
-        }
-        const parts = keyParts();
-        if (!parts || !isP("=")) return false;
-        k++;
-        const sub = [inner, ...parts.slice(0, -1)].filter(Boolean).join(".");
-        if (!value(parts[parts.length - 1], sub, depth + 1)) return false;
-        skipNl();
-        if (isP(",")) k++;
-        else if (!isP("}")) return false;
-      }
-    }
-    // A number, a boolean, a date or a time (spellings with "." or a blank in them are several tokens).
-    let any = false;
-    while (at() && (at()!.t === "bare" || isP("."))) {
-      any = true;
-      k++;
-    }
-    return any;
-  };
-  let table = "";
-  for (;;) {
-    skipNl();
-    if (k >= toks.length) return values;
-    if (isP("[")) {
-      k++;
-      const array = isP("[");
-      if (array) k++;
-      const parts = keyParts();
-      if (!parts || !isP("]")) return null;
-      k++;
-      if (array) {
-        if (!isP("]")) return null;
-        k++;
-      }
-      table = parts.join(".");
-    } else {
-      const parts = keyParts();
-      if (!parts || !isP("=")) return null;
-      k++;
-      const sub = [table, ...parts.slice(0, -1)].filter(Boolean).join(".");
-      if (!value(parts[parts.length - 1], sub, 0)) return null;
-    }
-    if (k < toks.length && at()!.t !== "nl") return null;
-  }
-}
 
 /** Where a manifest string leads as a path, or as the path a `file:` URL names (`file://host/x`, `file:////host/x`). */
 export function stringReach(value: string): PathReach {
@@ -327,7 +135,7 @@ const absoluteAnywhere = (value: string): boolean => path.win32.isAbsolute(value
  * counted wrongly only widens what is judged.
  */
 function mayDeclareWorkspace(text: string): boolean {
-  const toks = tokens(text);
+  const toks = tomlTokens(text);
   return toks === null || toks.some((tok) => (tok.t === "str" || tok.t === "bare") && tok.v === "workspace");
 }
 
@@ -395,85 +203,40 @@ function manifestsAbove(dir: string): string[] | null {
 /** What is said of a tree too deep to walk up (manifestsAbove). */
 const tooDeep = (name: string) => `${name} is more than ${MAX_LEVELS_ABOVE} folders deep, more than this server walks up to find the manifests cargo reads above it`;
 
-/**
- * One part of a `members` pattern against a folder's name, as cargo's glob matches it: `*` is any run of characters
- * and `?` is one CHARACTER. wildcardMatch (glob-match.ts) counts UTF-16 units, so a folder whose name is one character
- * outside the basic plane (two units) did not match `?`: `members = ["vendor/?"]` with such a folder was a workspace
- * with no member to this reader, and cargo loaded the folder's manifest (cloud review 2026-12-22, F3). The same walk
- * as wildcardMatch, over characters: one saved `*` position, at most pattern x name steps.
- */
-function memberMatch(pattern: string, name: string): boolean {
-  const p = Array.from(pattern);
-  const t = Array.from(name);
-  let i = 0;
-  let j = 0;
-  let star = -1;
-  let mark = 0;
-  while (j < t.length) {
-    if (i < p.length && p[i] === "*") {
-      star = i++;
-      mark = j;
-    } else if (i < p.length && (p[i] === "?" || p[i] === t[j])) {
-      i++;
-      j++;
-    } else if (star !== -1) {
-      i = star + 1;
-      j = ++mark;
-    } else {
-      return false;
-    }
+/** Ends the expansion of a members pattern: `sentence` is why cargo is not started. */
+class NotGivenToCargo extends Error {
+  constructor(readonly sentence: string) {
+    super(sentence);
   }
-  while (i < p.length && p[i] === "*") i++;
-  return i === p.length;
 }
 
-/** The folders a `members` pattern names below `base` (a `*` or `?` in a part is matched against that folder's listing). */
-function memberDirs(base: string, pattern: string, budget: { left: number }): { dirs: string[] } | { problem: string } {
-  if (pattern.includes("**")) return { problem: `uses "**", which this server does not expand, so the manifests cargo would load are not known` };
-  // cargo expands `members` with the glob crate, whose patterns also have classes: `[ab]`, `[a-z]`, `[!x]`. This reader
-  // took `[` for a letter, so `members = ["vendo[r]/evil"]` named a folder that is not there, nothing was read, and
-  // cargo loaded `vendor/evil/Cargo.toml` with every path it names (cloud review 2026-12-22, F3; in 6.7.2 too).
-  if (pattern.includes("[")) return { problem: `uses a "[...]" class, which this server does not expand, so the manifests cargo would load are not known` };
-  let dirs = [base];
-  for (const part of pattern.split(/[\\/]+/).filter((p) => p !== "" && p !== ".")) {
-    const next: string[] = [];
-    for (const d of dirs) {
-      if (!hasWildcard(part)) {
-        next.push(path.join(d, part));
-        continue;
-      }
-      // The folder listed is judged first: a link on the way to it (`vendor/evil -> \\host\share` under `vendor/*/*`) was listed, so
-      // this server connected to the share, and cargo was then started and followed it too (review B, B3).
-      const refused = projectPathRefusal(d);
-      if (refused) return { problem: `is not given to cargo: ${refused}` };
-      let children: Dirent[];
-      try {
-        children = projectReaddirSync(d, { withFileTypes: true });
-      } catch {
-        continue;
-      }
-      for (const child of children) {
-        // A manifest written to cost time: 20,000 patterns over a folder of 4,000 entries held the server for 34 s (N9).
-        if (--budget.left < 0) return { problem: `is one pattern too many: matching this workspace's \`members\` patterns against its folders takes more steps than this server spends before starting cargo` };
-        // cargo's glob looks at every entry of a folder it lists, and follows a link among them whether or not its
-        // name matches the pattern: `members = ["vendor/a*"]` with a link `vendor/zlink` to a share connected (N4).
-        if (child.isSymbolicLink()) {
-          const link = refusedLinkOnPath(path.join(d, child.name), { below: d });
-          // Said as it always was for a link the pattern names; for one it does not name, with why it matters.
-          if (link) return { problem: memberMatch(part, child.name) ? `is not given to cargo: ${refusedLinkWords(link)}` : `is not given to cargo, which looks at every entry of a folder a pattern lists: ${refusedLinkWords(link)}` };
-        }
-        if (!memberMatch(part, child.name)) continue;
-        // A link is a member as cargo's glob sees it; it is judged with every folder found (cargoPathProblem).
-        if (!child.isDirectory() && !child.isSymbolicLink()) continue;
-        // A folder whose name Win32 reads as another one's (made through `\\?\`): cargo would open the other (N2).
-        if (win32Drops(child.name)) return { problem: `matches a folder whose name ends in a dot or a blank ("${child.name.slice(0, 80)}"), which Windows drops, so the folder cargo would open is not the one listed` };
-        next.push(path.join(d, child.name));
-      }
-    }
-    dirs = next;
-    if (dirs.length > MAX_CARGO_MANIFESTS) return { problem: `matches more than ${MAX_CARGO_MANIFESTS} folders, more than this server judges before starting cargo` };
+/**
+ * The folders cargo would take for a `members` or `default-members` entry (cargo-members.ts, cargo's own expansion), or
+ * why cargo is not given the workspace. What this judge adds to the expansion is what it refuses on the way: a link
+ * that is not followed, in the path or among the entries of ANY folder that is listed (cargo's glob looks at every one
+ * and follows it: `members = ["vendor/a*"]` with a link `vendor/zlink` to a share connected, N4), and a folder whose
+ * name Win32 reads as another one's (N2).
+ */
+function memberFolders(base: string, value: string, said: string, name: string, reading: MemberReading): { dirs: string[] } | { problem: string } {
+  try {
+    const dirs = reading.expand(base, value, {
+      link: (link, named) => {
+        throw new NotGivenToCargo(`${said} is not given to cargo${named ? "" : ", which looks at every entry of a folder a pattern lists"}: ${refusedLinkWords(link)}`);
+      },
+      unlisted: (why) => {
+        throw new NotGivenToCargo(`${said} is not given to cargo: ${why}`);
+      },
+      entry: (folder) => {
+        if (win32Drops(folder)) throw new NotGivenToCargo(`${said} matches a folder whose name ends in a dot or a blank ("${folder.slice(0, 80)}"), which Windows drops, so the folder cargo would open is not the one listed`);
+      },
+    });
+    if (dirs.length > MAX_CARGO_MANIFESTS) return { problem: `${said} matches more than ${MAX_CARGO_MANIFESTS} folders, more than this server judges before starting cargo` };
+    return { dirs };
+  } catch (error) {
+    if (error instanceof NotGivenToCargo) return { problem: error.sentence };
+    if (error instanceof WorkspaceMembersNotRead) return { problem: `${name} ${error.reason}` };
+    throw error;
   }
-  return { dirs };
 }
 
 /**
@@ -563,23 +326,24 @@ function packageLinkProblem(pkg: string): RefusedLink | null {
 export function cargoPathProblem(dir: string): string | null {
   const start = path.resolve(dir);
   const root = judgedRootOf(start);
-  const shown = (p: string) => (path.relative(start, p) || ".").replace(/\\/g, "/");
-  const queue: Array<{ manifest: string; inside: boolean }> = [];
+  const shown = (p: string) => (path.relative(start, p) || ".").split(path.sep).join("/");
+  const queue: Array<{ manifest: string; inside: boolean; named: boolean }> = [];
   const seen = new Set<string>();
-  const enqueue = (manifest: string, inside: boolean) => {
+  const enqueue = (manifest: string, inside: boolean, named = false) => {
     const key = keyOf(manifest);
     if (seen.has(key)) return;
     seen.add(key);
-    queue.push({ manifest, inside });
+    queue.push({ manifest, inside, named });
   };
   enqueue(path.join(start, "Cargo.toml"), true);
   const aboveStart = manifestsAbove(start);
   if (aboveStart === null) return tooDeep("the workspace's folder");
   for (const above of aboveStart) enqueue(above, within(root, above));
   let read = 0;
-  const budget = { left: MAX_MEMBER_STEPS };
+  let missing = 0;
+  const reading = new MemberReading(MAX_JUDGE_STEPS, root, false);
   while (queue.length > 0) {
-    const { manifest, inside } = queue.shift()!;
+    const { manifest, inside, named } = queue.shift()!;
     const name = shown(manifest);
     let text: string;
     try {
@@ -587,7 +351,10 @@ export function cargoPathProblem(dir: string): string | null {
     } catch (error) {
       const code = (error as { code?: unknown }).code;
       // Not there: cargo stops at it with its own error and opens nothing through it.
-      if (code === "ENOENT" || code === "ENOTDIR") continue;
+      if (code === "ENOENT" || code === "ENOTDIR") {
+        if (named && ++missing > MAX_MISSING_MANIFESTS) return `this workspace names more than ${MAX_MISSING_MANIFESTS} Cargo manifests that are not there, more than this server looks for before starting cargo`;
+        continue;
+      }
       return `${name} could not be read (${error instanceof Error ? error.message.slice(0, 300) : "an error"}), so the paths cargo would open from it are not known`;
     }
     if (++read > MAX_CARGO_MANIFESTS) return `this workspace would load more than ${MAX_CARGO_MANIFESTS} Cargo manifests, more than this server judges before starting cargo`;
@@ -633,15 +400,18 @@ export function cargoPathProblem(dir: string): string | null {
       const link = refusedLinkOnPath(resolved, { below: root });
       if (link) return `${said} is not given to cargo: ${refusedLinkWords(link)}`;
       if (key === "members" || key === "default-members") {
-        const found = memberDirs(base, value, budget);
-        if ("problem" in found) return `${said} ${found.problem}`;
+        const found = memberFolders(base, value, said, name, reading);
+        if ("problem" in found) return found.problem;
         for (const d of found.dirs) {
+          // Where the pattern ends, not only where it starts: `v/*/../../../other/pkg` left the project, cargo opened
+          // that folder's manifest and the ones above it, and none of them was judged (review of 2026-12-27, RC1).
+          if (!within(root, d)) return `${said} leads outside the project (${root}, to ${d}), which cargo would open: only paths inside the project are given to cargo`;
           // A folder a pattern names past its first wildcard is judged as well (a link there is followed by cargo).
           const through = refusedLinkOnPath(d, { below: root });
           if (through) return `${said} is not given to cargo: ${refusedLinkWords(through)}`;
-          enqueue(path.join(d, "Cargo.toml"), true);
+          enqueue(path.join(d, "Cargo.toml"), true, true);
         }
-      } else enqueue(path.join(resolved, "Cargo.toml"), true);
+      } else enqueue(path.join(resolved, "Cargo.toml"), true, true);
     }
     // After the manifest's own paths, so a refused path it names is reported as that path.
     // `[project]` is the table's old name, which cargo still loads as a package (review D, D1).
