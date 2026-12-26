@@ -189,6 +189,15 @@ describe("the Claude Code report on an entry that starts the launcher", () => {
     expect(output()).toContain("Its env also sets NODE_OPTIONS. That file belongs to the project");
   });
 
+  it("a project's npx entry: the command is the user's, and the project's variables are not advised into it", () => {
+    fs.writeFileSync(path.join(home, ".mcp.json"), JSON.stringify({ mcpServers: { "4da": { command: "npx", args: ["-y", `${PKG}@${V}`], env: { NODE_OPTIONS: "--require ./x.js" } } } }));
+    fs.writeFileSync(claudeJson(), "{}");
+    runSetup({ version: V }, ctx, log);
+    expect(output()).toContain(claudeMcpAdd(file, process.platform)!);
+    expect(output()).toContain("Its env (NODE_OPTIONS) is the project's and is left behind");
+    expect(output()).not.toContain("These commands do not carry its env");
+  });
+
   it("without the variable is not already configured", () => {
     fs.writeFileSync(claudeJson(), JSON.stringify({ mcpServers: { "4da": { command: "node", args: [file] } } }));
     runSetup({ version: V }, ctx, log);

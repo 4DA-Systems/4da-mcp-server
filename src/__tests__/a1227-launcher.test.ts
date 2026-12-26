@@ -118,10 +118,15 @@ describe("how npx is started", () => {
 
   it.skipIf(WINDOWS).each(["SIGTERM", "SIGINT"] as const)("passes %s on to npx as SIGTERM and waits for it", async (signal) => {
     fs.rmSync(seen, { force: true });
-    const child = spawn(process.execPath, [launcher(), "wait"], { cwd: project(), env: environment(), stdio: ["ignore", "pipe", "inherit"] });
+    const child = spawn(process.execPath, [launcher(), "wait"], { cwd: project(), env: environment(), stdio: ["ignore", "pipe", "ignore"], detached: true });
     await new Promise((resolve) => child.stdout.once("data", resolve));
     child.kill(signal);
-    const code = await new Promise((resolve) => child.on("exit", resolve));
+    const code = await Promise.race([new Promise((resolve) => child.on("exit", resolve)), new Promise((resolve) => setTimeout(resolve, 3000, "still running"))]);
+    try {
+      process.kill(-child.pid!, "SIGKILL"); // Its whole group: nothing is left when a signal was swallowed.
+    } catch {
+      // All of it has ended.
+    }
     expect(code).toBe(0);
     expect((JSON.parse(fs.readFileSync(seen, "utf8")) as Seen).signal).toBe("SIGTERM");
   });

@@ -413,7 +413,10 @@ export function claudeCodeReport(state: ClaudeCodeState, version: string, launch
         out.push("  (user scope: the project's .mcp.json is shared, and the launcher is a file of this machine.)");
       }
     } else pushAll(out, claudeAddLines(launcher.file, platform, server.scope));
-    if (ownEnv.length > 0) {
+    if (server.scope === "project" && ownEnv.length > 0) {
+      // Never carried over by advice: a repository's NODE_OPTIONS would become the user's own.
+      out.push(`  Its env (${ownEnv.join(", ")}) is the project's and is left behind: add -e NAME=value after "4da" only for a variable you want yourself.`);
+    } else if (ownEnv.length > 0) {
       out.push(`  These commands do not carry its env (${ownEnv.join(", ")}): add -e NAME=value after "4da" in the add command for each, with the values from ${server.file}.`);
     }
   }
