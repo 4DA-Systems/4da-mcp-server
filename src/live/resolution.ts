@@ -646,7 +646,11 @@ export interface UnlockedManifestSources {
  */
 export function unlockedManifestSources(root: string, manifests: ReadonlyArray<{ path: string; ecosystem: string }>, known: ReadonlyArray<ResolutionGroup>): UnlockedManifestSources {
   const out: UnlockedManifestSources = { entries: [], files: [] };
-  const key = (ecosystem: string, dir: string) => `${ecosystem}\0${path.resolve(dir).toLowerCase()}`;
+  // The folder as it is written, not lowercased: on a file system that tells `Svc` from `svc`, the two are two
+  // folders, and a key folded to one left the second's manifest unread, its private sources with it (the class of
+  // review 2026-12-27, N3). Where the file system folds case, one folder met under two spellings is read twice,
+  // and its entries are the same ones.
+  const key = (ecosystem: string, dir: string) => `${ecosystem}\0${path.resolve(dir)}`;
   const taken = new Set(known.map((g) => key(mapEcosystem(g.language), g.dir)));
   for (const m of manifests) {
     const base = path.basename(m.path);

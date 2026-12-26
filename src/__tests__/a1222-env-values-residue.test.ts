@@ -49,8 +49,12 @@ describe("a file reached through ${ZQ_DIR}: no reason names the folder the varia
 
   it("link: a link the readers do not follow is named as that file, with no folder of the path", () => {
     const { dir, varDir, env } = layout("link");
-    // Windows: a link to a share (needs the right to make links); elsewhere a link into /dev, refused as a device.
-    const target = process.platform === "win32" ? "\\\\198.51.100.7\\share\\corp.npmrc" : "/dev/zero";
+    // Windows: a link to a share (needs the right to make links). Linux: a link to a file under /proc, which is not
+    // read. Where there is no /proc (macOS) the only system tree is /dev, and a link into /dev that leads to no
+    // regular file reads as /dev/null named directly does, absent (review D, D2), so nothing is said of it. This test
+    // linked to /dev/zero on every POSIX host and expected a reason, from before D2: it failed on Linux from 36c99d4
+    // on, which no Linux run of this file followed until 2026-12-27.
+    const target = process.platform === "win32" ? "\\\\198.51.100.7\\share\\corp.npmrc" : fs.existsSync("/proc/self/environ") ? "/proc/self/environ" : "/dev/zero";
     try {
       fs.symlinkSync(target, path.join(varDir, "corp.npmrc"), "file");
     } catch {
@@ -58,9 +62,13 @@ describe("a file reached through ${ZQ_DIR}: no reason names the folder the varia
     }
     const rules = PrivatePackageRules.read([dir], env);
     const said = reasons(rules, dir);
+    expect(said).not.toContain(CANARY);
+    if (target === "/dev/zero") {
+      expect(said).toBe("");
+      return;
+    }
     expect(said).toMatch(/not read|not followed/);
     expect(said).toContain("userconfig=${ZQ_DIR}/corp.npmrc");
-    expect(said).not.toContain(CANARY);
   });
 
   it("link: the folder the variable names is itself a link the readers do not follow: said as a folder on its path", () => {

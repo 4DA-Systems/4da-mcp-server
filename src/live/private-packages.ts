@@ -65,6 +65,7 @@ import {
   cargoConfigPrivate,
   cargoHomes,
   cargoWorkspaceManifests,
+  cratesIoUrl,
   WorkspaceMembersNotRead,
   fileLocationLabel,
   homeDirs,
@@ -3251,7 +3252,9 @@ export function cargoManifestPrivate(content: string): Array<{ name: string; reg
   const fromElsewhere = (registry: string | null, git: string | null, local: string | null = null): string | null => {
     if (git) return git;
     if (local) return `the local path ${local}`;
-    return registry && registry !== "crates-io" && !isPublicCratesSource(registry) ? registry : null;
+    // A registry named by its index URL (`registry-index`) that is crates.io's own index is crates.io: the bare URL
+    // is no entry of the list of sources as a lockfile writes them, and such a crate was called private.
+    return registry && registry !== "crates-io" && !isPublicCratesSource(registry) && !cratesIoUrl(registry) ? registry : null;
   };
   const isDeps = (segment: string | undefined) => /^(?:dev-|build-)?dependencies$/.test(tomlSegment(segment));
   // One entry per dependency key of each table, in the order the file first names it.
