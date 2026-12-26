@@ -69,6 +69,14 @@ describe("a crate declared by the members of a Cargo workspace, not by its root"
     expect(step("tokio").upgradeInstructions).toBeUndefined();
   });
 
+  it("when the root declares the crate for its members and they are not known, the plan is made, and names no member", async () => {
+    // Direct by the root's own table, so the members are asked for (fix-paths.ts cargoWorkspaceFix), and there is no list.
+    workspace('{ workspace = true }', '{ workspace = true }', '[workspace]\nresolver = "2"\nmembers = ["linkerd/addr", "linkerd/a**"]\n\n[workspace.dependencies]\ntokio = "1"\n');
+    const { step } = await h.plan();
+    expect(step("tokio")).toMatchObject({ currentVersion: "1.13.0", targetVersion: "1.18.4" });
+    expect(reasonsOf(step("tokio"))).not.toMatch(/linkerd\/(?:addr|app)/);
+  });
+
   it("across a compatibility line names the members to edit and no `--precise`, which cannot cross a line", async () => {
     h.ADVISORIES = { tokio: [adv("RUSTSEC-2023-0001", "tokio", fixedIn("2.0.1"), "crates.io")] };
     h.CRATES = { tokio: [{ vers: "1.13.0" }, { vers: "2.0.1" }] };
