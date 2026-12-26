@@ -25,6 +25,9 @@
  *   would answer for the launcher's folder, which has no dependencies and would look clean;
  * - `--prefix .` keeps npx to this folder: without it npm walks up to the nearest package.json, which
  *   in a checkout of this repository, or the Gemini extension's folder, is this package's own;
+ * - `--package <release> mcp-server`, not the release alone: given only a name, npm 10 first reads the
+ *   current folder as a package by a URL, and ends with "URI malformed" in a folder whose name holds a
+ *   percent sign (measured on npm 10.9.2);
  * - it is plain enough for any Node.js that runs an ES module, so an old one gets to the server's own
  *   sentence about its version (node-gate.ts).
  */
@@ -46,7 +49,7 @@ const SOURCE: readonly string[] = [
   'import path from "path";',
   'import { fileURLToPath } from "url";',
   "",
-  'const COMMAND = "npx -y --prefer-offline --prefix . <PACKAGE>@<VERSION>";',
+  'const COMMAND = "npx -y --prefer-offline --prefix . --package <PACKAGE>@<VERSION> mcp-server";',
   'const WINDOWS = process.platform === "win32";',
   "",
   "function stop(code, text) {",
@@ -108,6 +111,6 @@ export function launcherSource(version: string): string {
 
 /** The release a launcher's text starts, or null when the text is not a launcher's. */
 export function launcherVersion(text: string): string | null {
-  const command = /^const COMMAND = "npx [^"\n]* @4da\/mcp-server@(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)";$/m.exec(text);
+  const command = /^const COMMAND = "npx [^"\n]* @4da\/mcp-server@(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?) mcp-server";$/m.exec(text);
   return command ? command[1] : null;
 }

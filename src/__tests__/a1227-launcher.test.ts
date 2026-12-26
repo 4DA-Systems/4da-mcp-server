@@ -45,7 +45,7 @@ describe("one source", () => {
   });
 
   it("the command line is a constant: npx held to the launcher's folder by --prefix, and the pinned release", () => {
-    expect(launcherSource(version)).toContain(`\nconst COMMAND = "npx -y --prefer-offline --prefix . @4da/mcp-server@${version}";\n`);
+    expect(launcherSource(version)).toContain(`\nconst COMMAND = "npx -y --prefer-offline --prefix . --package @4da/mcp-server@${version} mcp-server";\n`);
   });
 });
 
@@ -99,7 +99,7 @@ describe("how npx is started", () => {
     const r = run(dir);
     expect(r.stderr).toBe("");
     expect(r.status).toBe(0);
-    expect(r.npx).toEqual({ cwd: r.folder, args: ["-y", "--prefer-offline", "--prefix", ".", `@4da/mcp-server@${version}`], project: dir, exe: "1" });
+    expect(r.npx).toEqual({ cwd: r.folder, args: ["-y", "--prefer-offline", "--prefix", ".", "--package", `@4da/mcp-server@${version}`, "mcp-server"], project: dir, exe: "1" });
   });
 
   it("stdin and stdout are the client's own, and npx's exit code is the launcher's", () => {
@@ -188,7 +188,7 @@ describe("which arguments reach the server", () => {
   it("every option the server knows passes as it is", () => {
     for (const args of [["--version"], ["-v"], ["--help"], ["-h"], ["--doctor"], ["--setup", "--dry-run", "--update"], ["--http", "--port", "4840", "--host", "::1"], ["--http", "--port=4840", "--host=127.0.0.1"]]) {
       expect(parseCliArgs(args).ok, args.join(" ")).toBe(true);
-      expect(run(project(), args).npx?.args.slice(5), args.join(" ")).toEqual(args);
+      expect(run(project(), args).npx?.args.slice(7), args.join(" ")).toEqual(args);
     }
   });
 
@@ -238,7 +238,7 @@ describe("a hostile project, with npm's own npx", () => {
 
     // A plain folder name: npm reads a local package's path as a URL, where a percent sign alone is an error. A release has no path.
     const file = path.join(base, "own", "launch.mjs");
-    write(file, launcherSource(version).replace(`@4da/mcp-server@${version}`, local));
+    write(file, launcherSource(version).replace(`--package @4da/mcp-server@${version} mcp-server`, local));
     expect(fs.readFileSync(file, "utf8")).toContain(local);
     pkg(path.dirname(file));
     for (const dir of [hostile, prefixed]) {

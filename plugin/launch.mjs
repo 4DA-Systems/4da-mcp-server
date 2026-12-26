@@ -9,7 +9,7 @@ import { existsSync, writeSync } from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 
-const COMMAND = "npx -y --prefer-offline --prefix . @4da/mcp-server@6.7.3";
+const COMMAND = "npx -y --prefer-offline --prefix . --package @4da/mcp-server@6.7.3 mcp-server";
 const WINDOWS = process.platform === "win32";
 
 function stop(code, text) {

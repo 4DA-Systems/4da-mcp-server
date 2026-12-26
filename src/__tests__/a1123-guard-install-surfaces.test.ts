@@ -42,7 +42,7 @@ describe("npx starts a cached pinned version without the registry", () => {
   it("the flag is npm's: after the package it would reach the server, which refuses it", () => {
     expect(parseCliArgs(["--prefer-offline"]).ok).toBe(false);
     const command = /^const COMMAND = "(.*)";$/m.exec(launcherSource(version))![1].split(" ");
-    expect(command).toEqual(["npx", "-y", "--prefer-offline", "--prefix", ".", `@4da/mcp-server@${version}`]);
+    expect(command).toEqual(["npx", "-y", "--prefer-offline", "--prefix", ".", "--package", `@4da/mcp-server@${version}`, "mcp-server"]);
     expect(NPX_OPTIONS).toContain("--prefer-offline");
   });
 });

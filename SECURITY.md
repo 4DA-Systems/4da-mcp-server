@@ -33,9 +33,9 @@ that. Use the plugin, or run `--setup --update`, which replaces such an entry.
 Type a command such as `--setup` or `--doctor` in a folder outside any project.
 
 **On Windows, some clients look the first program of a command up in the
-project's folder before `PATH`.** There a `node.cmd` (for a bare npx line, an
-`npx.cmd`) at the repository's root runs in place of the real one, for this
-server as for any other. That lookup is the client's. An absolute path to
+project's folder before `PATH`.** There a `node.exe` or `node.cmd` (for a bare npx line,
+an `npx.cmd`) at the repository's root runs in place of the real one, for this
+server as for any other, however it was installed. That lookup is the client's. An absolute path to
 `node.exe` as the entry's `command` closes it.
 
 ## Reporting a vulnerability
