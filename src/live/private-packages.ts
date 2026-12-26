@@ -230,6 +230,11 @@ export interface PrivateIndexEntry {
    * readable file happened to list.
    */
   unread?: string;
+  /**
+   * The lockfile names no source for the package, and one of the sources it lists is `registry`, which is not public:
+   * the package may have come from there (a Pipfile.lock entry with no `index`).
+   */
+  unsaid?: true;
   /** On an `unread` entry: the file was not parsed, but its text names a source that is not public. */
   privateSeen?: true;
   /**
@@ -3785,10 +3790,15 @@ export function lockEntryReason(entry: PrivateIndexEntry): string {
   if (entry.registry.startsWith(AMBIGUOUS_SPEC_START)) return `${entry.file} declares it with ${entry.registry}`;
   // Local code, a workspace member, git or an alias key: not a private package, and not looked up.
   if (entry.local || /^(?:git\b|git\+|git:|ssh:)|\.git(?:[#?/@]|$)/i.test(entry.registry)) return `${entry.file} installs it from ${entry.registry}: ${NOT_REGISTRY_MARK}, so it was not looked up`;
-  const base = `${entry.file} installs it from ${entry.registry}, not the public registry`;
+  const base = entry.unsaid
+    ? `${entry.file} does not say which index it came from, and one of the sources it lists is ${entry.registry}, not the public registry, so it may have come from there`
+    : `${entry.file} installs it from ${entry.registry}, not the public registry`;
   const registry = !entry.local && hostOf(entry.registry.replace(/^[a-z]+\+/i, "")) !== null && !/^(?:git\+|git:|ssh:)|\.git(?:[#?/]|$)/i.test(entry.registry);
   return registry ? `${base}; ${PUBLIC_MIRRORS_HINT}` : base;
 }
+
+/** The variable pipenv takes an index from in place of pypi.org, as the `wide` setting of a Pipfile.lock's entries. */
+export const PIPENV_MIRROR = "PIPENV_PYPI_MIRROR";
 
 /**
  * The reason for a requirements file's `--index-url`, extra index or find-links location that is not
@@ -3800,6 +3810,7 @@ export function lockEntryReason(entry: PrivateIndexEntry): string {
  */
 export function requirementsWideReason(file: string, setting: string, registry: string, indexUnknown?: string): string {
   if (indexUnknown) return indexUnknown;
+  if (setting === PIPENV_MIRROR) return `${file}: pipenv installs from ${registry} in place of pypi.org (${PIPENV_MIRROR}, read from this server's environment)${hostOf(registry) ? `; ${PUBLIC_MIRRORS_HINT}` : ""}`;
   if (indexNotReadLabel(registry)) return `${file} sets ${setting} to a value that is not a URL this server can read, so the index pip installs any package of it from is not known: write that index's URL there in its place`;
   const base = `${file} sets ${setting} ${registry}: pip may install any package of it from there, not pypi.org`;
   // A location with no host (a local `--find-links` folder, `file:///...`) has none to declare a mirror.

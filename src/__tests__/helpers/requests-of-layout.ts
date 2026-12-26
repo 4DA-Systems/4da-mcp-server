@@ -89,7 +89,9 @@ export function requestsOfLayouts(): { ask(layout: Layout, ecosystem: "npm" | "P
   return {
     folder,
     async ask(layout, ecosystem, names) {
-      fs.mkdirSync(folder(), { recursive: true });
+      // One layout a test: what a first one made private or cached would answer for the second.
+      if (fs.existsSync(folder())) throw new Error("ask() was already called in this test");
+      fs.mkdirSync(folder());
       write(folder(), layout.files);
       write(path.join(scratch, "home"), layout.home ?? {});
       Object.assign(process.env, layout.env ?? {});

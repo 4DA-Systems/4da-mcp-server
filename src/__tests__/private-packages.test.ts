@@ -123,12 +123,14 @@ describe("lockfile sources", () => {
       path.join(dir, "Pipfile.lock"),
       JSON.stringify({
         _meta: { sources: [{ name: "pypi", url: "https://pypi.org/simple", verify_ssl: true }, { name: "acme", url: "https://pypi.acme.internal/simple", verify_ssl: true }] },
-        default: { requests: { version: "==2.32.3" }, "acme-auth": { version: "==2.1.0", index: "acme" } },
+        // As pipenv writes it: `index` for each package the Pipfile declares, none for what those bring in (idna), which
+        // may have come from either source (conformance check of 2026-12-27; until then it was read as pypi.org's).
+        default: { requests: { version: "==2.32.3", index: "pypi" }, "acme-auth": { version: "==2.1.0", index: "acme" }, idna: { version: "==3.10" } },
         develop: {},
       }),
     );
     const read = resolvePython(dir);
-    expect(read.privateIndex?.map((p) => [p.name, p.version])).toEqual([["acme-auth", "2.1.0"]]);
+    expect(read.privateIndex?.map((p) => [p.name, p.version, p.unsaid ?? false])).toEqual([["acme-auth", "2.1.0", false], ["idna", "3.10", true]]);
   });
 });
 
