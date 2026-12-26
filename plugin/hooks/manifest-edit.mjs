@@ -252,8 +252,9 @@
  * (ledgerCall), whether or not a ledger has been started [test: a1125-w2-hook-ledger-writes,
  * a1125-w2-hook-ledger-spellings, a1125-w2-hook-round23, a1125-w2-hook-round37]. P5 (the
  * failure rule): in the blocking mode, where a ledger has been started, a call the hook cannot
- * finish reading (READ_BUDGET_MS of reading, and WALL_LIMIT_MS of wall clock for a payload over
- * WORKER_ABOVE_CHARS characters), a call on which it meets an error of its own, and a payload it
+ * finish reading (READ_BUDGET_MS of reading, and WALL_LIMIT_MS of wall clock for an Edit, MultiEdit
+ * or Write of a manifest or a configuration file, a command that may install (mayInstall) and a payload
+ * over WORKER_ABOVE_CHARS characters), a call on which it meets an error of its own, and a payload it
  * cannot parse or read whole (MAX_INPUT_CHARS, MAX_PARSE_CHARS) are denied when the call is a Bash
  * or PowerShell call or an edit whose path names a manifest or the ledger or cannot be read; a
  * payload of at most MAX_INPUT_CHARS characters that does not parse is denied whatever its tool
@@ -263,11 +264,14 @@
  * not named, or is an edit of a manifest or of a path not read; a parsed payload over
  * MAX_INPUT_CHARS is denied only when it may install (a command naming an install, or an edit of a
  * manifest); an empty payload gets no answer; and other calls get no answer (rawHold) [test:
- * a651-hook-pathological-inputs, a1125-w2-hook-time, a1125-w2-hook-round12, a1125-w2-hook-round13].
+ * a651-hook-pathological-inputs, a1125-w2-hook-time, a1125-w2-hook-round12, a1125-w2-hook-round13,
+ * a1227-hook-wall-clock].
  * P5 (bounds): a command line over MAX_ACCOUNT_CHARS characters, a manifest over MAX_MANIFEST_BYTES
- * bytes and a ledger file over MAX_LEDGER_BYTES bytes, the bytes counted as they are read whatever
+ * bytes, a TOML manifest with a whole number of more than MAX_NUMBER_DIGITS digits, a JSON manifest
+ * nested more than MAX_JSON_NESTING levels and a ledger file over MAX_LEDGER_BYTES bytes, the bytes counted as they are read whatever
  * size the file reports, are not read, and an examined call that meets one is denied as not read
- * [test: a1125-w2-hook-contract, a651-hook-pathological-inputs, a1222-hook-paths].
+ * [test: a1125-w2-hook-contract, a651-hook-pathological-inputs, a1222-hook-paths,
+ * a1227-hook-wall-clock].
  *
  * P6 (advice): a PostToolUse answer carries no permission decision, whatever the call [test:
  * a1125-w2-hook-contract].
@@ -806,7 +810,12 @@
  * generated texts, which also showed that a `replace_all` meets both kinds of line end of a mixed file,
  * and that a deletion takes the line end after it), and one that does not apply is held. The snippet
  * reading (versionChanges on an edit's own text) is left only in the advice after an edit
- * (postToolUse), which denies nothing. F3: the hour for a range (H1) dropped the holds with
+ * (postToolUse), which denies nothing. F2: a small Edit was judged inline, where nothing can stop one
+ * long conversion, and a Cargo.toml on disk with an integer of 7.9 MB held the hook past Claude Code's 10 s;
+ * a whole number past MAX_NUMBER_DIGITS and a package.json nested past MAX_JSON_NESTING are now refused before
+ * they are converted or parsed, and each edit of a manifest or a configuration file, and each command that
+ * may install, is judged in the worker, where the wall clock answers whatever a reader does
+ * (underWallClock). F3: the hour for a range (H1) dropped the holds with
  * the passes, and an older proceed for the ceiling's release, or a private record, then released a
  * range that dependency_check had answered `avoid` or `wait` for; now only a pass expires early, and one
  * past its hour is asked for again whatever older lines say (judge). F5: a pass for the release a range's
@@ -1167,7 +1176,7 @@
  *   separator on every platform), or the install's one directory option.
  * - An edit it cannot read: a NotebookEdit whose path names a manifest ("change it with Edit or
  *   Write"), a pnpm-workspace.yaml line that is not plain ("rewrite as plain `name: version` lines"), a TOML text that tomllib's reading refuses or the hook's reader reads differently (round 38), anything past a bound.
- * - Past the time budget (2 s of reading; a payload over 8 KB also under a 5 s wall clock), or when
+ * - Past the time budget (2 s of reading; an edit of a manifest or a configuration file, a command that may install and a payload over 8 KB also under a 5 s wall clock), or when
  *   anything goes wrong (an error of its own, a worker that stops, a payload that does not parse, a
  *   payload over 8 MB that is not JSON, or one over 64 MB, neither of which is read whole),
  *   where a ledger exists and the guard blocks: every Bash and PowerShell call ("the hook could not
@@ -2157,6 +2166,15 @@ class TomlLeaf {
   }
 }
 const TOML_BAD = new Error("not TOML");
+/** Round 44 (F2): thrown for a whole number of more than MAX_NUMBER_DIGITS digits, before it is converted. */
+const TOML_LONG_NUMBER = new Error("a number too long to convert");
+/**
+ * Round 44 (F2): the most digits of a whole number the hook converts: Python's own default limit
+ * (int() refuses more, so tomllib does). BigInt and the text of a BigInt cost more than linearly in the
+ * digits: one integer of 7.9 MB in a Cargo.toml held the hook 20 to 60 s, inside a single call that no
+ * tick could stop, and Claude Code ran the edit unguarded at its 10 s.
+ */
+const MAX_NUMBER_DIGITS = 4300;
 const TOML_NUMBER = /0(?:x[0-9A-Fa-f](?:_?[0-9A-Fa-f])*|b[01](?:_?[01])*|o[0-7](?:_?[0-7])*)|[+-]?(?:0|[1-9](?:_?[0-9])*)((?:\.[0-9](?:_?[0-9])*)?(?:[eE][+-]?[0-9](?:_?[0-9])*)?)/y;
 const TOML_TIME = "([01][0-9]|2[0-3]):([0-5][0-9]):([0-5][0-9])(?:\\.([0-9]{1,6})[0-9]*)?";
 const TOML_LOCALTIME = new RegExp(TOML_TIME, "y");
@@ -2165,7 +2183,7 @@ function tomlDocument(text, bom = false) {
   try {
     return tomlDocumentOf(String(text), bom);
   } catch (error) {
-    if (error === TOML_BAD) return null;
+    if (error === TOML_BAD || error === TOML_LONG_NUMBER) return null;
     throw error;
   }
 }
@@ -2433,6 +2451,7 @@ function tomlDocumentOf(text, bom) {
       }
       const neg = t.startsWith("-");
       const body = t.replace(/^[+-]/, "");
+      if (body.length > MAX_NUMBER_DIGITS) throw TOML_LONG_NUMBER;
       const n = BigInt(body);
       return [end, new TomlLeaf("int", String(neg ? -n : n))];
     }
@@ -2648,15 +2667,23 @@ function tomlTreesEqual(x, y) {
 }
 /**
  * Round 38 (B1): how the hook reads a whole TOML text: "invalid" when tomllib's reading refuses it,
- * "differs" when the hook's own assignment reader gives another tree than that reading (the text
- * is then held as one the hook reads differently from a TOML parser), else null.
+ * "long" when it holds a whole number the hook does not convert (MAX_NUMBER_DIGITS), "differs" when
+ * the hook's own assignment reader gives another tree than that reading (the text is then held as one
+ * the hook reads differently from a TOML parser), else null.
  */
 function tomlCheck(text, bom = false) {
   // Round 39: the last few answers kept (wholeFileChanges asks for the file an edit makes twice).
   const hit = TOML_CHECKED.find((c) => c.bom === bom && c.text === text);
   if (hit) return hit.why;
-  const doc = tomlDocument(text, bom);
-  const why = !doc ? "invalid" : quietly(() => (tomlTreesEqual(tomlAssignmentTree(tomlAssignments(String(text), [])), doc) ? null : "differs"));
+  let doc = null;
+  let refused = "invalid";
+  try {
+    doc = tomlDocumentOf(String(text), bom);
+  } catch (error) {
+    if (error === TOML_LONG_NUMBER) refused = "long";
+    else if (error !== TOML_BAD) throw error;
+  }
+  const why = !doc ? refused : quietly(() => (tomlTreesEqual(tomlAssignmentTree(tomlAssignments(String(text), [])), doc) ? null : "differs"));
   TOML_CHECKED.unshift({ text, bom, why });
   TOML_CHECKED.length = Math.min(TOML_CHECKED.length, 4);
   return why;
@@ -5432,7 +5459,7 @@ function manifestSyntaxError(file, text) {
     // Round 38 (B1): tomllib's reading, and the hook's own reader agreeing with it leaf by leaf; a byte
     // order mark only in a Cargo.toml (cargo reads one, tomllib does not).
     const why = tomlCheck(text, file === "Cargo.toml");
-    return why === null ? null : why === "differs" ? TOML_DIFFERS : "TOML";
+    return why === null ? null : why === "differs" ? TOML_DIFFERS : why === "long" ? TOML_NUMBER_TOO_LONG : "TOML";
   }
   if (file === "go.mod") {
     let block = false;
@@ -5462,6 +5489,8 @@ function manifestSyntaxError(file, text) {
  * byte order mark first is read away (Cargo, and the configuration files' reader, which drops it).
  */
 const TOML_DIFFERS = "TOML in a form this hook's reader reads differently from a TOML parser";
+/** Round 44 (F2): what manifestSyntaxError gives for a TOML text with a whole number past MAX_NUMBER_DIGITS. */
+const TOML_NUMBER_TOO_LONG = `TOML with a whole number of more than ${MAX_NUMBER_DIGITS.toLocaleString("en-US")} digits, which this hook does not convert`;
 function tomlValid(text, bom = true) {
   return tomlCheck(text, bom) === null;
 }
@@ -5532,11 +5561,37 @@ function wholeFileChanges(file, before, after) {
   if (after !== before && unreadPart === null) {
     const invalid = manifestSyntaxError(file, after);
     if (invalid === TOML_DIFFERS) refuse(`the file this edit makes is ${TOML_DIFFERS}`, `No dependency_check verdict releases this edit. Write ${file} in plain TOML (one key = value per line, tables as [headers], no dotted key that a quoted part with a dot in it could split): the versions it sets are then judged as in any other edit.`);
+    else if (invalid === TOML_NUMBER_TOO_LONG) refuse(`the file this edit makes is ${TOML_NUMBER_TOO_LONG}`, `No dependency_check verdict releases this edit. No reader of ${file} takes a number that long: shorten it or take it out (the user can make that edit), and the versions an edit sets are then judged as in any other edit.`);
     else if (invalid) refuse(`the file this edit makes is not valid ${invalid}: fix the syntax`, `No dependency_check verdict releases this edit. Write ${file} as valid ${invalid} (for package.json: double quotes, no comments or trailing commas): the versions it sets are then judged as in any other edit.`);
   }
   return out;
 }
+/** Round 44 (F2): the deepest package.json read (JSON.parse of 3.9 million nested arrays, and the hook's own scans of them, took 10 to 16 s). */
+const MAX_JSON_NESTING = 1000;
+/** Whether a JSON text nests deeper than MAX_JSON_NESTING, in one linear pass that skips strings and stops at the bound. */
+function jsonTooDeep(text) {
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    if ((i & 1023) === 0) tick();
+    const ch = text[i];
+    if (ch === '"') {
+      i++;
+      while (i < text.length && text[i] !== '"') i += text[i] === "\\" ? 2 : 1;
+    } else if (ch === "[" || ch === "{") {
+      if (++depth > MAX_JSON_NESTING) return true;
+    } else if (ch === "]" || ch === "}") depth--;
+  }
+  return false;
+}
 function wholeFileChangesOf(file, before, after) {
+  if (file === "package.json") {
+    // Round 44 (F2): before any reader of the two texts. A file before the edit nested that deep declared nothing.
+    if (jsonTooDeep(after)) {
+      refuse(`a package.json nested more than ${MAX_JSON_NESTING.toLocaleString("en-US")} levels deep`, "No dependency_check verdict releases this edit. No package manager needs a package.json nested that deep: take the nested value out (the user can make that edit), and the versions an edit sets are then judged as in any other edit.");
+      return [];
+    }
+    if (typeof before === "string" && jsonTooDeep(before)) before = "";
+  }
   // Round 25b: a TOML file with a carriage return alone as a line end: the hook's line reading and the manager's may differ.
   if ((file === "Cargo.toml" || file === "pyproject.toml") && /\r(?!\n)/.test(after) && after !== before) refuse(`a ${file} with a carriage return alone as a line end, which this hook does not read`);
   if (file === "go.mod") {
@@ -9655,6 +9710,8 @@ function mentionText(path, text) {
   return mentionTexts.get(path);
 }
 function packageMentionText(text) {
+  // Round 44 (F2): one nested past the bound is searched as it is written (JSON.parse took 1.7 s of each such file).
+  if (jsonTooDeep(text)) return text;
   let parsed = null;
   try {
     parsed = JSON.parse(text.replace(/^﻿/, ""));
@@ -10153,7 +10210,7 @@ const NAMED_OPTIONS = {
 const NAMED_TABLES = Object.fromEntries(Object.entries(NAMED_OPTIONS).map(([k, rows]) => [k, optionTable(rows.map((r) => r[0]).join(" "))]));
 export { NAMED_OPTIONS };
 // THE CONTRACT's constants (a1125-w2-hook-contract.test.ts asserts each exists and is exported).
-export { PROMISED_MANIFESTS, GO_INERT_DIRECTIVES, RUNNER_FETCH_FORMS, PATH_NO_PACKAGE, SUBCOMMAND_PATHS, NO_PACKAGE_SUBCOMMANDS, ACCOUNT_TABLES, CREDENTIAL_KEYS, JS_MANAGERS, PNPM_INERT_KEYS, RUNNER_OPTIONS, MANAGER_GLOBAL_OPTIONS, CONFIG_SOURCE_OPTIONS, INDEX_TABLE_KEYS, NPM_OPTIONS, INERT_SETTING, MANAGERS, VERBS, MANIFESTS, MANIFEST_NAME_RULES, UNREAD_MANIFESTS, DATA_SPECS, SINK_SPECS, ADVICE_VERBS, LEDGER_WINDOW_MS, LATEST_WINDOW_MS, READ_BUDGET_MS, WALL_LIMIT_MS, WORKER_ABOVE_CHARS, SELF_LIMIT_MS, MAX_INPUT_CHARS, MAX_PARSE_CHARS, MAX_ACCOUNT_CHARS, MAX_MANIFEST_BYTES, MAX_LEDGER_BYTES, PROJECT_DEPTH, MIN_VERDICT_SERVER, OWN_SOURCE_FORMS, PATH_LAUNCHERS, REQUIREMENTS_DEPTH, REQUIREMENTS_FILES, CONFIG_WRITE_VERBS, INERT_CONFIG_KEYS, FETCH_VERBS, INERT_MANIFEST_KEYS, REQUIREMENTS_INERT_OPTIONS, CARGO_ENTRY_KEYS, CONFIG_FILES, CONFIG_INERT_KEYS, CALL_PIECE_MAX, CMD_SPECIAL, CONFIG_READERS, BUILDS_COMMAND, PY_RESOLVER_TOOLS, PY_INERT_TOOLS, PY_INERT_TOOL_RUN_KEYS, PY_PROJECT_KEYS, PY_BUILD_SYSTEM_KEYS, PY_DYNAMIC_FREE_FIELDS, MEMBER_FOLDER_KEYS, CARGO_TOP_KEYS, NPM_INSTALL_SCRIPTS, PACKAGE_EXTENSION_KEYS, NPM_WORKSPACES_KEYS, PROTOTYPE_KEYS, JS_READ_CONFIGS, SAME_FILE_MAPPINGS, GO_MAPPING_DIRECTIVES, INERT_MEMBER_KEYS, SHADOW_SECTIONS, MAPPING_SECTIONS, manifestKind, callData, windowsPath, namesDataSegment, MAX_LINK_HOPS };
+export { MAX_NUMBER_DIGITS, MAX_JSON_NESTING, PROMISED_MANIFESTS, GO_INERT_DIRECTIVES, RUNNER_FETCH_FORMS, PATH_NO_PACKAGE, SUBCOMMAND_PATHS, NO_PACKAGE_SUBCOMMANDS, ACCOUNT_TABLES, CREDENTIAL_KEYS, JS_MANAGERS, PNPM_INERT_KEYS, RUNNER_OPTIONS, MANAGER_GLOBAL_OPTIONS, CONFIG_SOURCE_OPTIONS, INDEX_TABLE_KEYS, NPM_OPTIONS, INERT_SETTING, MANAGERS, VERBS, MANIFESTS, MANIFEST_NAME_RULES, UNREAD_MANIFESTS, DATA_SPECS, SINK_SPECS, ADVICE_VERBS, LEDGER_WINDOW_MS, LATEST_WINDOW_MS, READ_BUDGET_MS, WALL_LIMIT_MS, WORKER_ABOVE_CHARS, SELF_LIMIT_MS, MAX_INPUT_CHARS, MAX_PARSE_CHARS, MAX_ACCOUNT_CHARS, MAX_MANIFEST_BYTES, MAX_LEDGER_BYTES, PROJECT_DEPTH, MIN_VERDICT_SERVER, OWN_SOURCE_FORMS, PATH_LAUNCHERS, REQUIREMENTS_DEPTH, REQUIREMENTS_FILES, CONFIG_WRITE_VERBS, INERT_CONFIG_KEYS, FETCH_VERBS, INERT_MANIFEST_KEYS, REQUIREMENTS_INERT_OPTIONS, CARGO_ENTRY_KEYS, CONFIG_FILES, CONFIG_INERT_KEYS, CALL_PIECE_MAX, CMD_SPECIAL, CONFIG_READERS, BUILDS_COMMAND, PY_RESOLVER_TOOLS, PY_INERT_TOOLS, PY_INERT_TOOL_RUN_KEYS, PY_PROJECT_KEYS, PY_BUILD_SYSTEM_KEYS, PY_DYNAMIC_FREE_FIELDS, MEMBER_FOLDER_KEYS, CARGO_TOP_KEYS, NPM_INSTALL_SCRIPTS, PACKAGE_EXTENSION_KEYS, NPM_WORKSPACES_KEYS, PROTOTYPE_KEYS, JS_READ_CONFIGS, SAME_FILE_MAPPINGS, GO_MAPPING_DIRECTIVES, INERT_MEMBER_KEYS, SHADOW_SECTIONS, MAPPING_SECTIONS, manifestKind, callData, windowsPath, namesDataSegment, MAX_LINK_HOPS };
 
 /** Where the manager's own arguments start in `words` (after the program, or after `-m pip`). */
 function managerStart(key, words) {
@@ -12279,6 +12336,11 @@ async function main() {
     try {
       const raw = stdinText.charCodeAt(0) === 0xfeff ? stdinText.slice(1) : stdinText;
       const input = JSON.parse(raw);
+      // Round 44 (F2): under the wall clock as any other such call, with what is left of Claude Code's 10 s.
+      if (raw.length > WORKER_ABOVE_CHARS || underWallClock(input)) {
+        judgeInWorker(raw, raw.length > MAX_INPUT_CHARS, 1500).then((o) => answer(o, endProcess));
+        return;
+      }
       // Round 14 (R9, S71): read from now, with 1.5 s of budget (the answer lands before Claude
       // Code's 10 s), not from the hook's start 8 s ago, which held every call as too slow.
       mainStartedAt = performance.now() - (READ_BUDGET_MS + 500 - 1500);
@@ -12316,16 +12378,33 @@ async function main() {
     answer(rawHold(raw), endProcess);
     return;
   }
+  // Round 44 (F2): a small edit of a manifest reads the file on disk, up to 8 MB of a repository's own text.
+  if (underWallClock(input)) {
+    answer(await judgeInWorker(raw, false), endProcess);
+    return;
+  }
   answer(respond(input), endProcess);
 }
 
-/** Payloads over this are judged in a worker under WALL_LIMIT_MS; smaller ones inline (a worker costs about 40 ms to start). */
+/**
+ * Round 44 (F2): whether a call is judged in the worker whatever its size: an Edit, MultiEdit or Write of
+ * a manifest or a configuration file, and a command that may install (mayInstall: it reads the
+ * project's files too). Inline, the read budget is checked only where a reader ticks, and one long call
+ * inside a reader runs past Claude Code's 10 s, after which the tool call goes ahead unguarded. Any other
+ * call opens no project file and is judged inline.
+ */
+function underWallClock(input) {
+  if (input?.hook_event_name !== "PreToolUse" || guardMode(process.env.FOURDA_GUARD) !== "block" || !input.tool_input || typeof input.tool_input !== "object") return false;
+  return ["Edit", "MultiEdit", "Write", "Bash", "PowerShell"].includes(input.tool_name) && mayInstall(input);
+}
+
+/** Payloads over this are judged in a worker under WALL_LIMIT_MS whatever they are; smaller ones when underWallClock says so. */
 const WORKER_ABOVE_CHARS = 8 * 1024;
 /** From the hook's start: past it, a call a worker has not judged is held (Claude Code's own limit is 10 s). */
 const WALL_LIMIT_MS = 5000;
 
-/** The answer for a payload judged in a worker; past WALL_LIMIT_MS, or on a worker's error or exit without an answer, rawHold's. */
-function judgeInWorker(raw, oversize) {
+/** The answer for a payload judged in a worker; past `limit` ms (what is left of WALL_LIMIT_MS from the hook's start), or on a worker's error or exit without an answer, rawHold's. */
+function judgeInWorker(raw, oversize, limit = WALL_LIMIT_MS - (performance.now() - (mainStartedAt ?? performance.now()))) {
   return new Promise((done) => {
     let settled = false;
     let worker = null;
@@ -12336,8 +12415,7 @@ function judgeInWorker(raw, oversize) {
       worker?.terminate().catch(() => {});
       done(out);
     };
-    const left = WALL_LIMIT_MS - (performance.now() - (mainStartedAt ?? performance.now()));
-    const timer = setTimeout(() => settle(rawHold(raw)), Math.max(250, left));
+    const timer = setTimeout(() => settle(rawHold(raw)), Math.max(250, limit));
     try {
       fault("worker-start");
       worker = new Worker(new URL(import.meta.url), { workerData: { fourdaRaw: raw, oversize } });

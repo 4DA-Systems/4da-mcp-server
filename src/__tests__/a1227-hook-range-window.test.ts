@@ -8,7 +8,7 @@
  * F5: a proceed for V cleared `<=V`, while npm and pnpm install the release the latest tag names when it fits the range.
  * F7: a proceed for an exact PyPI release counted for 24 hours, while a file can be added to that release at any time.
  *
- * The table gives every ordered pair and triple of answers, at 30, 90 and 600 minutes, to the hook and to a rule written
+ * The table gives every ordered pair of answers, and every triple with one pass and one hold standing for both, at 30, 90 and 600 minutes, to the hook and to a rule written
  * here from the README's words, not from the hook's code.
  */
 
@@ -98,11 +98,13 @@ const KINDS: Array<Omit<Line, "age">> = [
   ]),
   { on: "private", verdict: "" },
 ];
+/** The kinds of the triples: one pass and one hold stand for both (the singles and pairs give all of them). */
+const THREE = KINDS.filter((k) => k.verdict !== "review" && k.verdict !== "wait");
 /** Every pair and triple of kinds at distinct ages, and each kind alone at each age. */
 const TABLE: Line[][] = [
   ...KINDS.flatMap((k) => AGES.map((age) => [{ ...k, age }])),
   ...KINDS.flatMap((a) => KINDS.flatMap((b) => [[30, 90], [30, 600], [90, 600]].map(([x, y]) => [{ ...a, age: x }, { ...b, age: y }]))),
-  ...KINDS.flatMap((a) => KINDS.flatMap((b) => KINDS.map((c) => [{ ...a, age: 30 }, { ...b, age: 90 }, { ...c, age: 600 }]))),
+  ...THREE.flatMap((a) => THREE.flatMap((b) => THREE.map((c) => [{ ...a, age: 30 }, { ...b, age: 90 }, { ...c, age: 600 }]))),
 ];
 const words = (lines: Line[]) => lines.map((l) => `${l.on} ${l.verdict} @${l.age}`).join(", ");
 

@@ -95,6 +95,9 @@ export const LATEST_WINDOW_MS: number;
 export const READ_BUDGET_MS: number;
 export const WALL_LIMIT_MS: number;
 export const WORKER_ABOVE_CHARS: number;
+/** Round 44 (F2): the most digits of a whole number converted, and the deepest package.json read. */
+export const MAX_NUMBER_DIGITS: number;
+export const MAX_JSON_NESTING: number;
 export const SELF_LIMIT_MS: number;
 export const MAX_INPUT_CHARS: number;
 export const MAX_PARSE_CHARS: number;
