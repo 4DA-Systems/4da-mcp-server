@@ -6,9 +6,10 @@
  * package (blind review 2026-11-24, item 4): with `avoid` for lodash 4.17.20, `npm i
  * 'lodash@<=4.17.20'` went ahead, and with `proceed` for 4.17.21, `'lodash@<4.17.21'` and
  * `'lodash@4.17.20 - 4.17.20'`. The rule now (README, guard hook): a range goes ahead on a
- * proceed or review answered for that same constraint, or on a proceed or review for exactly the
- * version its inclusive ceiling names (`<=V`, `A - V`), the release a resolver picks from it; an
- * avoid or wait for either holds it.
+ * proceed or review answered for that same constraint, and nothing else; an avoid or wait for it, or
+ * for exactly the version its inclusive ceiling names (`<=V`, `A - V`), holds it. (Until the review
+ * of 2026-12-27, F5, a proceed for the ceiling's release cleared the range: npm and pnpm need not
+ * pick that release.)
  *
  * PyPI `==2.0.0+cpu` and `==5.0.0-rc1` are exact pins (PEP 440 local label, a spelled-out
  * pre-release), `==3.2.*` is a range; a range written with a space after `@` is read trimmed.
@@ -36,8 +37,11 @@ function ledger(entries: Array<Partial<LedgerEntry> & { package: string; version
   const t = new Date(NOW - 60_000).toISOString();
   writeFileSync(join(home, LEDGER_FILE), entries.map((e) => JSON.stringify({ sv: "6.7.3", t, ecosystem: "npm", ...e })).join("\n") + "\n");
 }
+/** What the last decide() call's denial said. */
+let said = "";
 function decide(command: string): "allow" | "deny" {
   const out = respond({ hook_event_name: "PreToolUse", tool_name: "Bash", cwd: home, tool_input: { command } }, { FOURDA_MCP_HOME: home }, NOW);
+  said = out;
   return out === "" ? "allow" : "deny";
 }
 
@@ -68,23 +72,29 @@ describe("a range needs an answer that covers it", () => {
     expect(decide("npm i 'lodash@^4.17.0'")).toBe("deny");
   });
 
-  it("a proceed for exactly the inclusive ceiling lets `<=V` and `A - V` through; an avoid for it holds them", () => {
+  it("a proceed for exactly the inclusive ceiling does not let `<=V` or `A - V` through; an avoid for it holds them, with its reason", () => {
     ledger([{ package: "lodash", version: "4.17.21", verdict: "proceed" }]);
-    expect(decide("npm i 'lodash@<=4.17.21'")).toBe("allow");
-    expect(decide("npm i 'lodash@>=4.17.0 <=4.17.21'")).toBe("allow");
-    expect(decide("npm i 'lodash@4.17.0 - 4.17.21'")).toBe("allow");
+    expect(decide("npm i 'lodash@<=4.17.21'")).toBe("deny");
+    expect(decide("npm i 'lodash@>=4.17.0 <=4.17.21'")).toBe("deny");
+    expect(decide("npm i 'lodash@4.17.0 - 4.17.21'")).toBe("deny");
     expect(decide("npm i 'lodash@<=4.17.21 || 5.0.0'")).toBe("deny");
     ledger([{ package: "lodash", version: "4.17.20", verdict: "avoid" }]);
-    expect(decide("npm i 'lodash@<=4.17.20'")).toBe("deny");
+    for (const range of ["<=4.17.20", ">=4.17.0 <=4.17.20", "4.17.0 - 4.17.20"]) {
+      expect(decide(`npm i 'lodash@${range}'`)).toBe("deny");
+      expect(said).toContain("dependency_check answered avoid");
+    }
   });
 
-  it("PyPI: the ceiling of `<=V`, and `==3.2.*` is a range", () => {
+  it("PyPI: a proceed for the ceiling of `<=V` clears nothing, an avoid for it holds, and `==3.2.*` is a range", () => {
     ledger([{ ecosystem: "PyPI", package: "django", version: "3.2.25", verdict: "proceed" }]);
-    expect(decide("pip install 'django>=3.2,<=3.2.25'")).toBe("allow");
+    expect(decide("pip install 'django>=3.2,<=3.2.25'")).toBe("deny");
     expect(decide("pip install 'django==3.2.*'")).toBe("deny");
+    ledger([{ ecosystem: "PyPI", package: "django", version: "3.2.25", verdict: "avoid" }]);
+    expect(decide("pip install 'django>=3.2,<=3.2.25'")).toBe("deny");
+    expect(said).toContain("dependency_check answered avoid");
   });
 
-  it("a clause that can exclude the ceiling (`!=`) leaves the range needing its own answer (re-check of 0d30b40, S3)", () => {
+  it("a range with a clause that can exclude the ceiling (`!=`) is not held by the ceiling's avoid, and needs its own answer (re-check of 0d30b40, S3)", () => {
     ledger([
       { ecosystem: "PyPI", package: "requests", version: "2.0.0", verdict: "proceed" },
       { ecosystem: "PyPI", package: "requests", version: "1.9.0", verdict: "avoid" },
@@ -92,7 +102,11 @@ describe("a range needs an answer that covers it", () => {
     expect(decide("pip install 'requests<=2.0.0,!=2.0.0'")).toBe("deny");
     expect(decide("pip install 'requests<=2.0,!=2.0.0'")).toBe("deny");
     expect(decide("pip install 'requests>=1.0,!=1.5.0,<=2.0.0'")).toBe("deny");
-    expect(decide("pip install 'requests>=1.0,<=2.0.0'")).toBe("allow");
+    ledger([{ ecosystem: "PyPI", package: "requests", version: "2.0.0", verdict: "avoid" }]);
+    expect(decide("pip install 'requests<=2.0.0,!=2.0.0'")).toBe("deny");
+    expect(said).not.toContain("dependency_check answered avoid");
+    expect(decide("pip install 'requests>=1.0,<=2.0.0'")).toBe("deny");
+    expect(said).toContain("dependency_check answered avoid");
   });
 
   it("an unknown answer for the same constraint is no answer", () => {

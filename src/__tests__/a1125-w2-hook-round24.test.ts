@@ -93,11 +93,15 @@ describe("Y1 b: no reader lets an odd value through", () => {
 
 describe("Y2: an Edit matched with typographic quotes folded", () => {
   const curly = (t: string) => t.replace(/"([^"]*)"/g, "“$1”");
-  it("old and new text in curly quotes, the file straight: judged", () => {
+  // Review of 2026-12-27 (F1): the edit tool finds the straight text and writes the new text as given, curly quotes and
+  // all, so the file it makes is no JSON; the hook read the new text's quotes as straight and judged a file nobody writes.
+  it("old and new text in curly quotes, the file straight: held, the file it makes is no JSON", () => {
     const file = s.file("package.json", '{\n  "name": "c",\n  "dependencies": {\n    "lodash": "4.18.1"\n  }\n}\n');
     const r = s.edit(file, curly('"lodash": "4.18.1"'), curly('"lodash": "4.17.20"'));
     expect(r.decision, r.text).toBe("deny");
-    expect(r.text).toContain("answered avoid");
+    expect(r.text).toContain("not valid JSON");
+    const judged = s.edit(file, curly('"lodash": "4.18.1"'), '"lodash": "4.17.20"');
+    expect(judged.text).toContain("answered avoid");
     const control = s.edit(file, '"lodash": "4.18.1"', '"lodash": "4.17.20"');
     expect(control.text).toContain("answered avoid");
   });

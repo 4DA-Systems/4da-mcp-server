@@ -132,6 +132,10 @@ five business days.
   it names a private package. An embedding provider you configure receives the
   stored decision and memory text and the search text, never file paths.
   `FOURDA_OFFLINE=true` turns all of it off.
+- **The Claude Code plugin's guard hook runs the `node` that Claude Code finds on its
+  `PATH`**, so a session started through `npx` or an npm script inside a repository
+  has that repository's `node_modules/.bin` first, and a `node` there runs in the
+  hook's place: start Claude Code from a plain shell.
 - **`--http`** binds to `127.0.0.1` with a DNS-rebinding `Host` check. On that
   loopback bind no token is asked for unless `MCP_AUTH_REQUIRED` is set, so any
   program on this machine, under any user account, can call every tool (a web
