@@ -244,6 +244,8 @@ describe("the PATH npx is looked up on, and hands on, holds no folder of the pro
     fs.mkdirSync(path.join(home, ".git"), { recursive: true });
     const PATH = [manager, fake, node, system];
     for (const cwd of [home, base, inHome, path.parse(base).root]) expect(through(cwd, PATH).folders, cwd).toEqual(PATH);
+    // Where no folder is a project, a relative entry is still none of npx's: it would follow npm wherever it runs.
+    expect(through(home, [".", "bin", "../x", ...PATH]).folders).toEqual(PATH);
   });
 
   it("when the only npx is the project's: npx could not be started, and which folder was passed over", () => {

@@ -7947,7 +7947,7 @@ export const mutations = [
     tests: ["src/__tests__/a1227-launcher-setup.test.ts"] },
   { id: "LA69", area: "audit-1227-launcher", file: "src/setup.ts",
     find: "if (given && !given.includes(\"${\") && sameFile(",
-    replace: "if (false && given && sameFile(",
+    replace: "if (given && given === \"\" && sameFile(",
     intent: "setup started through the launcher refuses its own data folder as a project",
     tests: ["src/__tests__/a1227-launcher-setup.test.ts"] },
   { id: "LA70", area: "audit-1227-launcher", file: "src/live/cargo-platform.ts",
