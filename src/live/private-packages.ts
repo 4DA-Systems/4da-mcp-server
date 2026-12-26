@@ -87,6 +87,7 @@ import {
   npmEnvConfig,
   npmGlobalConfigFiles,
   pipEnvIndexes,
+  PDM_NO_URL_LABEL,
   PIP_NO_INDEX_LABEL,
   pipSwitchOn,
   pipfilePrivate,
@@ -2066,6 +2067,7 @@ export class PrivatePackageRules {
     const pythonLabel = (p: ScopedSetting & { env?: true }): ScopedSetting => {
       const maybe = p.maybe ? { maybe: true as const } : {};
       if (p.url === UV_NO_INDEX_LABEL) return { url: p.url, from: p.from, scope: p.scope };
+      if (p.url === PDM_NO_URL_LABEL) return { url: p.url, from: p.from, scope: p.scope, remedy: "write the source's `url` in pyproject.toml to have it judged; what `pdm config` and pdm.toml set is not read" };
       if (!p.env) return { url: fileLocationLabel(p.url), from: p.from, scope: p.scope, ...maybe };
       return /^file:/i.test(p.url) ? { url: "a local find-links folder", from: `${p.from}, read from this server's environment`, scope: p.scope } : { ...envSetting(p.url, p.from), scope: p.scope };
     };
