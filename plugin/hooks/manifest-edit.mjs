@@ -168,8 +168,10 @@
  * wraps one (for example a Yarn alias or patch of a registry release), is the project's own when it
  * is one of the forms on the OWN_SOURCE_FORMS list or the like forms of the other manifest kinds,
  * and is otherwise denied as not read, a value that is not a string in a dependency position
- * included [test: a1125-w2-hook-round24, a1125-w2-hook-round25, a1125-w2-hook-forms,
- * a1125-w2-hook-round38]. P3: in a
+ * included, and an override that takes the version declared for another package is judged at each
+ * version the same file declares for that package, and denied as not read when the file declares
+ * none (overrideReference) [test: a1125-w2-hook-round24, a1125-w2-hook-round25, a1125-w2-hook-forms,
+ * a1125-w2-hook-round38, a1227-hook-override-references]. P3: in a
  * manifest whose kind is on the PROMISED_MANIFESTS list, each setting a resolver reads that is no
  * dependency value (for example every key under the poetry, uv, pdm, hatch, flit and setuptools
  * tables of pyproject.toml, the pnpm key and patchedDependencies of package.json, and the keys of a
@@ -815,7 +817,8 @@
  * a whole number past MAX_NUMBER_DIGITS and a package.json nested past MAX_JSON_NESTING are now refused before
  * they are converted or parsed, and each edit of a manifest or a configuration file, and each command that
  * may install, is judged in the worker, where the wall clock answers whatever a reader does
- * (underWallClock). F3: the hour for a range (H1) dropped the holds with
+ * (underWallClock). F4: `"overrides": {"b": "$a"}` was read as b's own declared version, judged where it is
+ * declared; npm and pnpm install b at a's version, which nothing had judged (overrideReference). F3: the hour for a range (H1) dropped the holds with
  * the passes, and an older proceed for the ceiling's release, or a private record, then released a
  * range that dependency_check had answered `avoid` or `wait` for; now only a pass expires early, and one
  * past its hour is asked for again whatever older lines say (judge). F5: a pass for the release a range's
@@ -3832,7 +3835,10 @@ function pnpmWorkspaceVersions(text, out) {
     } else {
       // Round 15 (H2): the positive form (a version or range, latest or what bounds nothing, a tag).
       // J4: a config dependency is `version+integrity`: the version is what pnpm installs.
-      const d = npmDeclared(name ?? key, top === "configDependencies" ? value.replace(/\+.*$/, "") : value);
+      // Round 44 (F4): an override `b: $a` takes the version package.json declares for a, another file: the
+      // reference stays its spec, which holds an edit that brings it (unresolvedReference).
+      const ref = top === "overrides" && name !== null ? overrideReference(name, value) : null;
+      const d = ref !== null ? { name, spec: value.trim() } : npmDeclared(name ?? key, top === "configDependencies" ? value.replace(/\+.*$/, "") : value);
       // Round 40 (F3 a): an override that maps the name to the project's own source (SAME_FILE_MAPPINGS).
       if (!d && top === "overrides" && name !== null && !value.trim().startsWith("$")) ownMaps.set(name, `${ownMaps.get(name) ?? ""}|overrides/${key}=${value.trim()}`);
       if (!d) continue;
@@ -4042,6 +4048,8 @@ function npmWholeDependencies(text) {
     }
   }
   const ownMaps = new Map();
+  /** Round 44 (F4): the specs this file declares for a package, in each dependency section that does. */
+  const declaredFor = (name) => new Set(NPM_PLAIN_SECTIONS.filter((s) => isObject(doc[s]) && Object.hasOwn(doc[s], name) && typeof doc[s][name] === "string").map((s) => doc[s][name]));
   const overrides = (obj, section, parent, depth) => {
     for (const [key, value] of Object.entries(obj)) {
       const name = key === "." ? parent : overrideTarget(key);
@@ -4052,13 +4060,21 @@ function npmWholeDependencies(text) {
         continue;
       }
       if (typeof value === "string") {
-        const d = npmDeclared(name, value);
         // Under a parent, behind a selector or parent path, or an alias: judged, but no declaration of the name (NARROW).
-        if (d) out.push({ name: d.name, section: depth > 0 || name !== key || d.name !== name ? `${section}${NARROW}${key}` : section, spec: d.spec, decl: declOf(value, d) });
-        // Round 40 (F3 a): a mapping of the name to the project's own source (no registry release):
-        // part of the declaration of every entry of that name in this file (SAME_FILE_MAPPINGS).
-        // (`$name` refers to the version the project declares for the name: no source of its own.)
-        else if (!value.trim().startsWith("$")) ownMaps.set(name, `${ownMaps.get(name) ?? ""}|${section}/${key}=${value.trim()}`);
+        const place = (installed) => (depth > 0 || name !== key || installed !== name ? `${section}${NARROW}${key}` : section);
+        // Round 44 (F4): `"b": "$a"` installs b at each version this file declares for a. One it declares none
+        // for keeps the reference as its spec, which holds an edit that brings it (unresolvedReference).
+        const ref = overrideReference(name, value);
+        const specs = ref === null ? new Set([value]) : declaredFor(ref);
+        if (specs.size === 0) out.push({ name, section: place(name), spec: value.trim(), decl: "" });
+        for (const spec of specs) {
+          const d = npmDeclared(name, spec);
+          if (d) out.push({ name: d.name, section: place(d.name), spec: d.spec, decl: declOf(value, d) });
+          // Round 40 (F3 a): a mapping of the name to the project's own source (no registry release):
+          // part of the declaration of every entry of that name in this file (SAME_FILE_MAPPINGS).
+          // (`"a": "$a"` refers to the version the project declares for a: no source of its own.)
+          else if (!spec.trim().startsWith("$")) ownMaps.set(name, `${ownMaps.get(name) ?? ""}|${section}/${key}=${ref === null ? "" : `${value.trim()}=`}${spec.trim()}`);
+        }
       } else if (isObject(value) && depth < 32) overrides(value, `${section}/${key}`, name, depth + 1);
       // F10: an override value that is neither a string nor an object is not read.
       else if (!isObject(value)) refuse(`${callData(key)}: an override value of a type the managers do not take, which this hook does not read`);
@@ -4128,6 +4144,24 @@ function npmWholeDependencies(text) {
 }
 
 /**
+ * Round 44 (F4): the package whose declared version an override of `name` takes, for a value `$a` that
+ * names another package than `name`, or null. npm 10.9.2 and pnpm 10.34.6 install b at the version
+ * the root package.json declares for a (measured on a local registry: npm looks in devDependencies,
+ * optionalDependencies, dependencies and peerDependencies, pnpm in optionalDependencies, dependencies and
+ * devDependencies, so a name in two of them is judged at both). `"a": "$a"` is a's own version, judged
+ * where it is declared.
+ */
+function overrideReference(name, value) {
+  const m = /^\$([@\w./-]+)$/.exec(value.trim());
+  return m && m[1] !== name ? m[1] : null;
+}
+/** Round 44 (F4): the first change an edit makes to an override that names a package whose version the hook could not read (its spec is still `$a`), refused; else nothing. */
+function unresolvedReference(file, changes) {
+  const c = changes.find((x) => typeof x.to === "string" && x.to.startsWith("$"));
+  if (c) refuse(`${callData(c.name)}: ${callData(c.to)}, an override that takes the version declared for another package, and ${file} declares none for it that this hook reads`, "No dependency_check verdict releases this edit: write the version itself in the override, which is then judged as any other.");
+}
+
+/**
  * What a package.json dependency value installs, as { name, spec }, or null: a registry version or
  * range as it is, the `latest` tag (dependency_check reads it), and an npm alias
  * (`"npm:minimist@1.2.6"`) as the package and version it names. Other tags, git, file and URL
@@ -4177,7 +4211,7 @@ const OWN_SOURCE_FORMS = Object.freeze([
   ["./, ../, /, ~/, C:\\", "npm, pnpm, Yarn, Bun: a path"],
   ["*.tgz, *.tar.gz, *.tar", "npm, pnpm, Yarn, Bun: a local tarball"],
   ["http(s)://", "every manager: a URL, under the one URL rule (urlDependency)"],
-  ["$<name>", "npm overrides: the version the project declares for that name"],
+  ["$<name>", "npm and pnpm overrides, of <name> itself: the version the project declares for it (for another name: that version, judged, overrideReference)"],
   ["-", "pnpm overrides: removes the package"],
 ]);
 const NPM_OTHER_FORM = /^(?:file:|link:|workspace:|portal:|catalog:|git[+:]|github:|gitlab:|bitbucket:|gist:|\.{0,2}[\\/]|~[\\/]|[A-Za-z]:[\\/])|\.(?:tgz|tar\.gz|tar)$|^[\w.-]+\/[\w.-]+(?:#.*)?$/i;
@@ -4193,7 +4227,6 @@ function npmDeclared(name, value) {
   // A dist-tag other than latest: held, "name the version" (the edit path marks it a tag).
   if (isDistTag(v)) return { name, spec: v };
   // Anything else that is no other form (`<*`, `>*`: they match nothing) is held as not read.
-  // (`$name` in an override is the version the project declares for that name, judged where it is declared)
   // J3: a tarball URL in a manifest is the project's own only on a host private by shape.
   // M2: the one URL rule (urlDependency).
   if (/^https?:\/\//i.test(v)) return urlDependency(name, v, "npm");
@@ -4220,8 +4253,9 @@ function npmDeclared(name, value) {
     }
     return notRead();
   }
-  // `$name` in an override is the version the project declares for that name, judged where it is declared.
-  if (/^\$[@\w./-]+$/.test(v)) return null;
+  // `"a": "$a"` in an override is the version the project declares for a, judged where it is declared.
+  // Round 44 (F4): `$a` for another name is read by its callers (overrideReference); here it is not read.
+  if (/^\$[@\w./-]+$/.test(v) && overrideReference(name, v) === null) return null;
   // Y1 b: the forms that name no registry release (OWN_SOURCE_FORMS) are the project's own; anything else is held.
   // `-` in a pnpm override removes the package: no release.
   if (v === "-" || NPM_OTHER_FORM.test(v)) return null;
@@ -5723,6 +5757,7 @@ function wholeFileChangesOf(file, before, after) {
   const old = versionsOf(tomlBefore(file, before, after));
   const now = versionsOf(after);
   const changes = diffVersions(old, now, specKey(file));
+  if (file === "package.json" || file === "pnpm-workspace.yaml") unresolvedReference(file, changes);
   return [...changes, ...shadowedDeclarations(file, old, now, changes, file === "package.json" ? peersMadeRequired(before, after) : new Set())];
 }
 /**
