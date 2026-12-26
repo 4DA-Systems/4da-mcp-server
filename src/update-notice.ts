@@ -50,7 +50,8 @@ export function updateNoticeText(running: string, latest: string): string | null
   if (!RUNNING.test(running) || !RELEASE.test(latest) || compareVersions(latest, running, "npm") <= 0) return null;
   return (
     `A newer ${PACKAGE} is published: ${latest}; this server runs ${running}, and a pinned install never updates itself. ` +
-    `Update the pin from ${PACKAGE}@${running} to ${PACKAGE}@${latest} in your MCP configuration, or run: ${pinnedNpx(latest)} --setup --update`
+    `In a folder outside any project, run: ${pinnedNpx(latest)} --setup --update (for the Claude Code plugin it prints the plugin's update). ` +
+    `If your MCP configuration names ${PACKAGE}@${running} itself, move that pin to ${PACKAGE}@${latest}.`
   );
 }
 

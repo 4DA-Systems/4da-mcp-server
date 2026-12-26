@@ -18,13 +18,9 @@
   ],
   "mcpServers": {
     "4da": {
-      "command": "npx",
+      "command": "node",
       "args": [
-        "-y",
-        "--prefer-offline",
-        "--prefix",
-        "${CLAUDE_PLUGIN_ROOT}",
-        "@4da/mcp-server@6.7.3"
+        "${CLAUDE_PLUGIN_ROOT}/launch.mjs"
       ],
       "env": {
         "NoDefaultCurrentDirectoryInExePath": "1"

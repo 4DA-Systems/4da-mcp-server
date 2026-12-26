@@ -31,7 +31,8 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const PACKAGE = "@4da/mcp-server";
 
 /**
- * Every file that names the version: five manifests, and the two documents
+ * Every file that names the version: five manifests, the launcher the plugin and the
+ * Gemini extension start (generated from src/launcher.ts), and the two documents
  * whose commands pin it. `manifest-versions.test.ts` holds each of them to
  * package.json, so a file added here needs its check there.
  */
@@ -39,6 +40,7 @@ export const VERSION_FILES = [
   "package.json",
   "server.json",
   "plugin/.claude-plugin/plugin.json",
+  "plugin/launch.mjs",
   ".claude-plugin/marketplace.json",
   "gemini-extension.json",
   "README.md",
@@ -48,14 +50,11 @@ export const VERSION_FILES = [
 /** The git tag of a release: release.yml publishes on `mcp-v*` tags, and the plugin's marketplace entry is installed from it. */
 export const releaseTag = (version) => `mcp-v${version}`;
 
-/** An `args` list with the package's npx spec pinned to `next`. */
-const pinArgs = (args, next) => args.map((arg) => (arg.startsWith(PACKAGE) ? `${PACKAGE}@${next}` : arg));
-
 /**
  * The text of every version file after a release from `current` to `next`.
  * Pure: `files` maps each path of VERSION_FILES to its text, and the result
  * maps the same paths to the new text. The manifests get their version fields
- * and npx pins set; the documents get each `@4da/mcp-server@<current>` moved,
+ * set; the launcher and the documents get each `@4da/mcp-server@<current>` moved,
  * and nothing else (a release named in prose as history keeps its number).
  */
 export function bumpVersionFiles(files, current, next) {
@@ -77,7 +76,6 @@ export function bumpVersionFiles(files, current, next) {
   });
   edit("plugin/.claude-plugin/plugin.json", (plugin) => {
     plugin.version = next;
-    plugin.mcpServers["4da"].args = pinArgs(plugin.mcpServers["4da"].args, next);
   });
   edit(".claude-plugin/marketplace.json", (market) => {
     market.plugins[0].version = next;
@@ -87,10 +85,9 @@ export function bumpVersionFiles(files, current, next) {
   });
   edit("gemini-extension.json", (gemini) => {
     gemini.version = next;
-    gemini.mcpServers["4da"].args = pinArgs(gemini.mcpServers["4da"].args, next);
   });
-  // Every install and run command in the documents pins the version.
-  for (const file of ["README.md", "SECURITY.md"]) {
+  // The launcher's command, and every install and run command in the documents, pins the version.
+  for (const file of ["plugin/launch.mjs", "README.md", "SECURITY.md"]) {
     out[file] = files[file].replaceAll(`${PACKAGE}@${current}`, `${PACKAGE}@${next}`);
   }
   return out;

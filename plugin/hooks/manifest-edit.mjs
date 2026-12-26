@@ -411,7 +411,7 @@
  *   and on each link's target once its text passed pathNotOpened (Windows) or posixNotOpened.
  * - readRegularFile: statSync, openSync, fstatSync, readSync and closeSync on the path gatedPath gave
  *   back (a path from a call, a project file or a link), or, with its gate off, on the user's own
- *   settings: the ledger files of the data folder (ledgerSnapshot) and the plugin's plugin.json.
+ *   settings: the ledger files of the data folder (ledgerSnapshot) and the plugin's launch.mjs.
  * - Through readRegularFile, gated: editTarget (an edit's path, from the call), manifestRead and
  *   readManifest (a requirements or constraints file a command names, the files its include and
  *   constraint lines name, from a project file's text: requirementFileInstalls, requirementOptions,
@@ -1422,7 +1422,7 @@ let callChangesDir = false;
 // the call unguarded), and reading a device or a pipe (\\.\pipe\wkssvc, /dev/zero, a FIFO) blocked
 // for ever or ran out of memory. The paths the gate does not cover are the user's own settings: the
 // data folder (FOURDA_MCP_HOME, or the default under the user's home), the PATH folders cmdProgram
-// looks a program up in, and the plugin's own plugin.json; they are read through readRegularFile
+// looks a program up in, and the plugin's own launch.mjs; they are read through readRegularFile
 // all the same, so no read of them blocks.
 
 /** Round 43 (G9): the device names Windows opens as a device in any folder, with or without an extension. */
@@ -10856,12 +10856,12 @@ function ledgerSnapshot(dir) {
  * what remains).
  */
 const MIN_VERDICT_SERVER = "6.7.3";
-/** V3: the server version the plugin beside this hook pins (.claude-plugin/plugin.json), or null. */
+/** V3: the server version the plugin beside this hook starts (the pin in launch.mjs), or null. */
 const PINNED_SERVER = (() => {
   try {
     const here = import.meta.dirname;
     // Round 43: the plugin's own file, read as a regular file by its bytes (readRegularFile, not gated: not from a call).
-    const text = readRegularFile(join(here, "..", ".claude-plugin", "plugin.json"), 1024 * 1024, false).text;
+    const text = readRegularFile(join(here, "..", "launch.mjs"), 1024 * 1024, false).text;
     const m = typeof text === "string" ? /@4da\/mcp-server@(\d+\.\d+\.\d+)/.exec(text.slice(0, 65536)) : null;
     return m ? m[1] : null;
   } catch {

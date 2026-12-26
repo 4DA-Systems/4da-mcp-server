@@ -15,24 +15,28 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { parseCliArgs, parseSetupArgs } from "../cli-args.js";
 import {
-  CLAUDE_CODE_COMMAND,
   PACKAGE_VERSION,
   SETUP_USAGE,
   editorTargets,
+  launcherPath,
   planConfig,
   runSetup,
   runSetupCli,
   writeConfigAtomic,
   type SetupContext,
 } from "../setup.js";
+import { launcherSource } from "../launcher.js";
+import { claudeMcpAdd } from "../setup-claude-code.js";
 import { serverEntry } from "./helpers/stdio-session.js";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const VERSION = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")).version as string;
 const PINNED = `@4da/mcp-server@${VERSION}`;
-/** npx's own options before the pinned package (setup.ts NPX_OPTIONS). */
-const NPX = ["-y", "--prefer-offline", "--prefix", "~/"];
-const ENTRY = { command: "npx", args: [...NPX, PINNED], env: { NoDefaultCurrentDirectoryInExePath: "1" } };
+const ENV = { NoDefaultCurrentDirectoryInExePath: "1" };
+/** The entry setup writes for `ctx`: the launcher in the data folder, started by node. */
+const entryFor = (ctx: SetupContext) => ({ command: "node", args: [launcherPath(ctx)], env: ENV });
+/** An entry of that form for the tests of planConfig alone. */
+const ENTRY = { command: "node", args: ["/data/4da-mcp/launch.mjs"], env: ENV };
 const VSCODE_ENTRY = { type: "stdio", ...ENTRY };
 
 /** Entries a user wrote by hand, each a different way of running the server. */
@@ -44,19 +48,25 @@ const USER_ENTRIES: Array<[string, Record<string, unknown>]> = [
 ];
 
 describe("the command setup writes", () => {
-  it("pins the running package's version, read from package.json", () => {
+  it("is node with the launcher in the data folder, on every platform", () => {
     expect(PACKAGE_VERSION).toBe(VERSION);
+    const files = {
+      win32: "C:\\Users\\u\\AppData\\Local\\4da-mcp\\launch.mjs",
+      darwin: "/home/u/Library/Application Support/4da-mcp/launch.mjs",
+      linux: "/home/u/.local/share/4da-mcp/launch.mjs",
+    };
     for (const platform of ["win32", "darwin", "linux"] as const) {
-      const home = platform === "win32" ? "C:\\Users\\u" : "/home/u";
-      for (const target of editorTargets({ platform, env: {}, home })) {
-        expect(target.entry.command, target.name).toBe("npx");
-        expect(target.entry.args, target.name).toEqual([...NPX, PINNED]);
+      const ctx = { platform, env: {}, home: platform === "win32" ? "C:\\Users\\u" : "/home/u" };
+      expect(launcherPath(ctx)).toBe(files[platform]);
+      for (const target of editorTargets(ctx)) {
+        const { type: _type, ...entry } = target.entry;
+        expect(entry, target.name).toEqual({ command: "node", args: [files[platform]], env: ENV });
       }
     }
-    expect(CLAUDE_CODE_COMMAND).toBe(`claude mcp add --scope user 4da -e NoDefaultCurrentDirectoryInExePath=1 -- npx -y --prefer-offline --prefix ~/ ${PINNED}`);
+    expect(launcherPath({ platform: "linux", env: { FOURDA_MCP_HOME: "/srv/4da" }, home: "/home/u" })).toBe("/srv/4da/launch.mjs");
   });
 
-  it("pins whatever version it is given, and writes nothing when the version is unknown", () => {
+  it("the launcher pins whatever version setup is given, and writes nothing when the version is unknown", () => {
     const home = mkdtempSync(path.join(tmpdir(), "4da-setup-a1119-"));
     try {
       const ctx: SetupContext = { platform: process.platform, env: { APPDATA: path.join(home, "Roaming"), XDG_CONFIG_HOME: path.join(home, ".config") }, home };
@@ -67,10 +77,12 @@ describe("the command setup writes", () => {
       expect(readdirSync(path.join(home, ".cursor"))).toEqual([]);
       expect(lines.join("\n")).toMatch(/version could not be read/);
       expect(lines.join("\n")).not.toMatch(/Restart your editor/);
+      expect(existsSync(launcherPath(ctx))).toBe(false);
 
       const pinned = runSetup({ version: "9.8.7" }, ctx, () => {});
       expect(pinned.exitCode).toBe(0);
-      expect(JSON.parse(readFileSync(path.join(home, ".cursor", "mcp.json"), "utf8")).mcpServers["4da"].args).toEqual([...NPX, "@4da/mcp-server@9.8.7"]);
+      expect(JSON.parse(readFileSync(path.join(home, ".cursor", "mcp.json"), "utf8")).mcpServers["4da"]).toEqual(entryFor(ctx));
+      expect(readFileSync(launcherPath(ctx), "utf8")).toBe(launcherSource("9.8.7"));
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
@@ -109,7 +121,7 @@ describe("planConfig: an existing 4da entry", () => {
     expect(planConfig(existing, "mcpServers", ENTRY).action).toBe("keep");
     const replaced = planConfig(existing, "mcpServers", ENTRY, { update: true });
     expect(replaced.content).toContain("// pinned on purpose: reviewed 6.2.7");
-    expect(replaced.content).toContain(PINNED);
+    expect(replaced.content).toContain(ENTRY.args[0]);
     expect(replaced.content).not.toContain("@4da/mcp-server@6.2.7");
     expect(replaced.content).toContain('"FOURDA_OFFLINE": "1"');
   });
@@ -208,7 +220,8 @@ describe("runSetup against a temp home", () => {
       for (const name of readdirSync(dir)) {
         const full = path.join(dir, name);
         if (statSync(full).isDirectory()) walk(full);
-        else out[path.relative(home, full)] = readFileSync(full, "latin1");
+        // The launcher is setup's own file, not a config of the user's (a1227-launcher-setup.test.ts holds it).
+        else if (full !== launcherPath(ctx)) out[path.relative(home, full)] = readFileSync(full, "latin1");
       }
     };
     walk(home);
@@ -234,9 +247,10 @@ describe("runSetup against a temp home", () => {
 
     expect(result.exitCode).toBe(0);
     expect(result.written).toEqual([cursor, vscode]);
-    expect(JSON.parse(readFileSync(cursor, "utf8"))).toEqual({ mcpServers: { "4da": ENTRY } });
-    expect(JSON.parse(readFileSync(vscode, "utf8"))).toEqual({ servers: { "4da": VSCODE_ENTRY } });
-    expect(output()).toContain(`claude mcp add --scope user 4da -e NoDefaultCurrentDirectoryInExePath=1 -- npx -y --prefer-offline --prefix ~/ ${PINNED}`);
+    expect(JSON.parse(readFileSync(cursor, "utf8"))).toEqual({ mcpServers: { "4da": entryFor(ctx) } });
+    expect(JSON.parse(readFileSync(vscode, "utf8"))).toEqual({ servers: { "4da": { type: "stdio", ...entryFor(ctx) } } });
+    expect(output()).toContain(claudeMcpAdd(launcherPath(ctx), process.platform)!);
+    expect(readFileSync(launcherPath(ctx), "utf8")).toBe(launcherSource(VERSION));
     expect(output()).toContain(`npx -y --prefer-offline --prefix ~/ ${PINNED} --doctor`);
     // No command in the output is left without its version.
     expect(output()).not.toMatch(/@4da\/mcp-server(?!@\d)/);
@@ -247,10 +261,11 @@ describe("runSetup against a temp home", () => {
     const result = runSetup(false, ctx, log);
     expect(result.exitCode).toBe(0);
     expect(output()).toContain("No supported editors detected.");
-    expect(output()).toContain(`"${PINNED}"`);
+    expect(output()).toContain(JSON.stringify(launcherPath(ctx)));
+    expect(output()).toContain(`It starts ${PINNED} from its own folder`);
     expect(output()).not.toMatch(/@4da\/mcp-server(?!@\d)/);
     expect(output()).not.toContain("Done.");
-    expect(output()).toContain("Nothing was written.");
+    expect(output()).toContain("No editor config was written.");
     expect(snapshot()).toEqual({});
   });
 
@@ -287,7 +302,7 @@ describe("runSetup against a temp home", () => {
     expect(existsSync(`${cursor}.bak`)).toBe(false);
     expect(output()).toContain(`Would replace the 4da entry: ${cursor}`);
     expect(output()).toContain("was: npx -y @4da/mcp-server@6.2.7");
-    expect(output()).toContain(`now: npx -y --prefer-offline --prefix ~/ ${PINNED}`);
+    expect(output()).toContain(`now: node ${launcherPath(ctx)}`);
 
     lines = [];
     const result = runSetup({ update: true }, ctx, log);
@@ -295,10 +310,10 @@ describe("runSetup against a temp home", () => {
     expect(result.written).toEqual([cursor]);
     expect(output()).toContain(`Replacing the 4da entry: ${cursor}`);
     expect(output()).toContain("was: npx -y @4da/mcp-server@6.2.7");
-    expect(output()).toContain(`now: npx -y --prefer-offline --prefix ~/ ${PINNED}`);
+    expect(output()).toContain(`now: node ${launcherPath(ctx)}`);
     expect(output()).toContain(`Backup:  ${cursor}.bak`);
     expect(JSON.parse(readFileSync(cursor, "utf8"))).toEqual({
-      mcpServers: { "4da": { ...ENTRY, env: { FOURDA_OFFLINE: "1", NoDefaultCurrentDirectoryInExePath: "1" }, disabled: true }, github: { command: "gh-mcp" } },
+      mcpServers: { "4da": { ...entryFor(ctx), env: { FOURDA_OFFLINE: "1", NoDefaultCurrentDirectoryInExePath: "1" }, disabled: true }, github: { command: "gh-mcp" } },
     });
     expect(readFileSync(`${cursor}.bak`, "utf8")).toBe(original);
   });
@@ -313,7 +328,7 @@ describe("runSetup against a temp home", () => {
     expect(output()).toContain(`Written: ${cursor}`);
     const after = readFileSync(cursor);
     expect([...after.subarray(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
-    expect(JSON.parse(after.subarray(3).toString("utf8"))).toEqual({ mcpServers: { other: { command: "x" }, "4da": ENTRY } });
+    expect(JSON.parse(after.subarray(3).toString("utf8"))).toEqual({ mcpServers: { other: { command: "x" }, "4da": entryFor(ctx) } });
   });
 
   it("a config that is not valid UTF-8 is refused and left byte for byte", () => {
@@ -377,7 +392,7 @@ describe("runSetup against a temp home", () => {
     install("Cursor", "{ not json");
     const result = runSetup(false, ctx, log);
     expect(result.exitCode).toBe(1);
-    expect(output()).toContain("Nothing was written.");
+    expect(output()).toContain("No editor config was written.");
     expect(output()).not.toContain("Done.");
     expect(output()).not.toContain("Restart your editor");
   });
@@ -410,7 +425,7 @@ describe("runSetup against a temp home", () => {
     lines = [];
     expect(runSetup(false, ctx, log).exitCode).toBe(0);
     expect(output()).toContain("Already configured:");
-    expect(output()).toContain("Nothing was written:");
+    expect(output()).toContain("No editor config was written: each one found already has a 4da entry.");
     expect(output()).not.toContain("Done.");
   });
 
@@ -421,7 +436,7 @@ describe("runSetup against a temp home", () => {
 
     expect(runSetup(false, ctx, log).exitCode).toBe(0);
 
-    expect(JSON.parse(readFileSync(cursor, "utf8")).mcpServers["4da"]).toEqual(ENTRY);
+    expect(JSON.parse(readFileSync(cursor, "utf8")).mcpServers["4da"]).toEqual(entryFor(ctx));
     expect(statSync(cursor).mode & 0o777).toBe(0o600);
     expect(statSync(`${cursor}.bak`).mode & 0o777).toBe(0o600);
   });
@@ -543,7 +558,7 @@ describe("runSetupCli (the 4da-mcp-setup bin) against a temp home", () => {
     expect(out.join("\n")).toContain("[DRY RUN]");
     expect(written()).toEqual([]);
     expect(cli([])).toBe(0);
-    expect(JSON.parse(readFileSync(path.join(home, ".cursor", "mcp.json"), "utf8"))).toEqual({ mcpServers: { "4da": ENTRY } });
+    expect(JSON.parse(readFileSync(path.join(home, ".cursor", "mcp.json"), "utf8"))).toEqual({ mcpServers: { "4da": entryFor(ctx) } });
   });
 
   it("exits 1 when a config could not be written", () => {
@@ -580,6 +595,7 @@ describe.skipIf(!existsSync(serverEntry) || !existsSync(setupEntry))("the built 
     const result = spawnSync(process.execPath, [entry, ...args], { env, cwd: home, encoding: "utf8", timeout: 120_000 });
     return { status: result.status, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
   }
+  const builtEntry = () => ({ command: "node", args: [path.join(home, "4da-mcp", "launch.mjs")], env: ENV });
   const cursorFiles = () => readdirSync(path.join(home, ".cursor"));
 
   it.each(["--help", "-h", "--version"])("4da-mcp-setup %s exits 0 and writes nothing", (flag) => {
@@ -601,7 +617,7 @@ describe.skipIf(!existsSync(serverEntry) || !existsSync(setupEntry))("the built 
     const result = run(setupEntry, []);
     expect(result.status).toBe(0);
     expect(result.stdout).toContain(path.join(home, ".cursor", "mcp.json"));
-    expect(JSON.parse(readFileSync(path.join(home, ".cursor", "mcp.json"), "utf8"))).toEqual({ mcpServers: { "4da": ENTRY } });
+    expect(JSON.parse(readFileSync(path.join(home, ".cursor", "mcp.json"), "utf8"))).toEqual({ mcpServers: { "4da": builtEntry() } });
   });
 
   it("index.js --setup keeps a changed entry, --update replaces it, and a refusal exits 1", () => {
@@ -617,7 +633,7 @@ describe.skipIf(!existsSync(serverEntry) || !existsSync(setupEntry))("the built 
     const replaced = run(serverEntry, ["--setup", "--update"]);
     expect(replaced.status).toBe(0);
     expect(replaced.stdout).toContain("Replacing the 4da entry");
-    expect(JSON.parse(readFileSync(config, "utf8")).mcpServers["4da"]).toEqual({ ...ENTRY, env: { A: "1", NoDefaultCurrentDirectoryInExePath: "1" } });
+    expect(JSON.parse(readFileSync(config, "utf8")).mcpServers["4da"]).toEqual({ ...builtEntry(), env: { A: "1", NoDefaultCurrentDirectoryInExePath: "1" } });
 
     writeFileSync(config, "{ not json");
     const refused = run(serverEntry, ["--setup"]);

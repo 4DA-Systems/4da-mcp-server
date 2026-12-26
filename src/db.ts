@@ -31,6 +31,7 @@ import {
   SqliteUnavailableError,
   type SqliteDatabase,
 } from "./sqlite-driver.js";
+import { dataDirFor } from "./data-dir.js";
 import { pinnedNpx, RUNNING_VERSION } from "./usage.js";
 
 import type {
@@ -209,16 +210,7 @@ export function isOwnStorePath(file: string): boolean {
  * `$XDG_DATA_HOME/4da-mcp`). FOURDA_MCP_HOME overrides it (tests use a temp dir).
  */
 export function serverDataDir(): string {
-  const override = process.env.FOURDA_MCP_HOME?.trim();
-  if (override) return override;
-  const home = os.homedir();
-  const base =
-    process.platform === "win32"
-      ? process.env.LOCALAPPDATA || path.join(home, "AppData", "Local")
-      : process.platform === "darwin"
-        ? path.join(home, "Library", "Application Support")
-        : process.env.XDG_DATA_HOME || path.join(home, ".local", "share");
-  return path.join(base, "4da-mcp");
+  return dataDirFor({ platform: process.platform, env: process.env, home: os.homedir() });
 }
 
 /** Whether the data folder can be written, decided once per process and folder (dataFolderWriteProblem). */

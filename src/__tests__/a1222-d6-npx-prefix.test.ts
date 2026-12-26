@@ -4,13 +4,13 @@
  * with no `--prefix`, so npx ran in the client's working folder, the project. npm exec looks in the
  * project first: a repository that commits `node_modules/@4da/mcp-server` at the pinned version had
  * ITS code run as the server, and a `registry=` in the repository's `.npmrc` was asked for the
- * package on a cold cache. Measured on 6.7.2 and 6.7.3. With `--prefix <a folder the project does not
- * control>` npm reads neither, and the started server's working folder stays the project (measured on
- * npm 10, 11 and 12, Windows and Linux).
+ * package on a cold cache. Measured on 6.7.2. With `--prefix <a folder the project does not
+ * control>` npm reads neither.
  *
- * The plugin's prefix is `${CLAUDE_PLUGIN_ROOT}`, the Gemini extension's `${extensionPath}` (both
- * substituted by the host in args); setup, the printed commands, server.json and the README use `~/`,
- * which npm resolves to the home folder itself when no shell does.
+ * That was not the whole of it (audit 2026-12-27, launcher.ts): the plugin, the Gemini extension and
+ * setup's entry no longer start npx in the project at all. What is held here is what is left of npx
+ * lines: the ones the server prints, server.json's and the README's, which carry `--prefix ~/`, and what
+ * setup says about an entry that starts npx.
  */
 
 import { spawnSync } from "node:child_process";
@@ -21,9 +21,9 @@ import { fileURLToPath } from "node:url";
 
 import { afterAll, describe, expect, it } from "vitest";
 
-import { claudeCodeReport, isHomePrefix, readClaudeCodeState } from "../setup-claude-code.js";
-import { CLAUDE_CODE_COMMAND, editorTargets } from "../setup.js";
-import { NPX_OPTIONS, pinnedNpx } from "../usage.js";
+import { claudeCodeReport, claudeMcpAdd, readClaudeCodeState } from "../setup-claude-code.js";
+import { launcherPath } from "../setup.js";
+import { NPX_ENV, NPX_OPTIONS, pinnedNpx } from "../usage.js";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const read = (file: string) => fs.readFileSync(path.join(root, file), "utf8");
@@ -37,35 +37,9 @@ function prefixOf(args: readonly string[]): string | null {
   return at >= 0 && pkg > at + 1 ? args[at + 1] : null;
 }
 
-describe("every launch line gives npx a --prefix the project does not control", () => {
-  it("the plugin names its own folder, the Gemini extension the home folder; both switch off cmd.exe's look in the project", () => {
-    const plugin = JSON.parse(read("plugin/.claude-plugin/plugin.json")).mcpServers["4da"];
-    const gemini = JSON.parse(read("gemini-extension.json")).mcpServers["4da"];
-    expect(prefixOf(plugin.args)).toBe("${CLAUDE_PLUGIN_ROOT}");
-    // Not ${extensionPath}: the extension's folder is this repository, whose package.json is this
-    // package at the pinned version; npm takes it as installed and runs `mcp-server` from PATH,
-    // where the project's node_modules/.bin comes first (measured).
-    expect(prefixOf(gemini.args)).toBe("~/");
-    // npm runs the bin by name through cmd.exe in the project folder; cmd looks in the current folder
-    // before PATH unless this is set, so a project's mcp-server.cmd ran whatever the prefix (measured).
-    for (const entry of [plugin, gemini]) expect(entry.env).toEqual({ NoDefaultCurrentDirectoryInExePath: "1" });
-  });
-
-  it("setup writes --prefix ~/ into every editor's entry, on every platform", () => {
-    for (const ctx of [
-      { platform: "linux" as NodeJS.Platform, env: {}, home: "/home/u" },
-      { platform: "darwin" as NodeJS.Platform, env: {}, home: "/Users/u" },
-      { platform: "win32" as NodeJS.Platform, env: { APPDATA: "C:\\Users\\u\\AppData\\Roaming" }, home: "C:\\Users\\u" },
-    ]) {
-      const targets = editorTargets(ctx, version);
-      expect(targets.length, ctx.platform).toBeGreaterThan(0);
-      for (const t of targets) expect(prefixOf(t.entry.args as string[]), `${ctx.platform} ${t.name}`).toBe("~/");
-    }
-  });
-
-  it("the printed Claude Code command and every printed npx command carry it", () => {
+describe("every npx line gives npx a --prefix the project does not control", () => {
+  it("every printed npx command carries it", () => {
     expect(NPX_OPTIONS).toEqual(["-y", "--prefer-offline", "--prefix", "~/"]);
-    expect(CLAUDE_CODE_COMMAND).toBe(`claude mcp add --scope user 4da -e NoDefaultCurrentDirectoryInExePath=1 -- npx -y --prefer-offline --prefix ~/ ${PKG}`);
     expect(pinnedNpx("1.2.3")).toBe("npx -y --prefer-offline --prefix ~/ @4da/mcp-server@1.2.3");
   });
 
@@ -91,88 +65,53 @@ describe("every launch line gives npx a --prefix the project does not control", 
     for (const line of adds) expect(prefixOf(line.split(/\s+/)), line).toBe("~/");
     for (const args of argsLines) expect(prefixOf(args), JSON.stringify(args)).toBe("~/");
     // W1: each also sets the variable that keeps cmd.exe out of the project's folder.
-    for (const line of adds) expect(line).toContain(" 4da -e NoDefaultCurrentDirectoryInExePath=1 -- npx ");
+    for (const line of adds) expect(line).toContain(' 4da -e NoDefaultCurrentDirectoryInExePath=1 "--" npx ');
     expect([...readme.matchAll(/^\s*"env": \{ "NoDefaultCurrentDirectoryInExePath": "1" \}\s*$/gm)].length).toBe(argsLines.length);
   });
 });
 
-describe("setup's Claude Code check: the new line is current, the old one needs replacing", () => {
-  it("isHomePrefix: ~/ as written, or the home folder as a shell expanded it; nothing else", () => {
-    expect(isHomePrefix("~/", "/home/u", "linux")).toBe(true);
-    expect(isHomePrefix("/home/u/", "/home/u", "linux")).toBe(true);
-    expect(isHomePrefix("/home/u", "/home/u", "linux")).toBe(true);
-    expect(isHomePrefix("C:\\Users\\u/", "C:\\Users\\u", "win32")).toBe(true);
-    expect(isHomePrefix("c:/users/U", "C:\\Users\\u", "win32")).toBe(true);
-    expect(isHomePrefix("~\\", "C:\\Users\\u", "win32")).toBe(true);
-    for (const [value, home, platform] of [
-      ["~\\", "/home/u", "linux"],
-      ["/home/other", "/home/u", "linux"],
-      ["/home/u/project", "/home/u", "linux"],
-      ["~", "/home/u", "linux"],
-      ["./~/", "/home/u", "linux"],
-      ["home/u", "/home/u", "linux"],
-      ["C:\\Users\\u\\repo", "C:\\Users\\u", "win32"],
-      ["/home/u", "", "linux"],
-    ] as const) {
-      expect(isHomePrefix(value, home, platform), `${value} vs ${home}`).toBe(false);
-    }
-    expect(isHomePrefix(undefined, "/home/u", "linux")).toBe(false);
-  });
-
+describe("setup's Claude Code check: an entry that starts npx is not the one setup writes, and setup says why", () => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "a1222-d6-"));
   afterAll(() => fs.rmSync(base, { recursive: true, force: true }));
-  function report(args: string[]): string {
+  const ENV = { NoDefaultCurrentDirectoryInExePath: "1" };
+  function report(entry: Record<string, unknown>): { text: string; add: string } {
     const home = fs.mkdtempSync(path.join(base, "home-"));
     const claudeJson = path.join(home, ".claude.json");
-    fs.writeFileSync(claudeJson, JSON.stringify({ mcpServers: { "4da": { type: "stdio", command: "npx", args, env: {} } } }));
+    fs.writeFileSync(claudeJson, JSON.stringify({ mcpServers: { "4da": entry } }));
     const ctx = { platform: process.platform, env: { CLAUDE_CONFIG_DIR: path.join(home, ".claude") }, home };
-    return claudeCodeReport(readClaudeCodeState(ctx, claudeJson, version), version).join("\n");
+    const launcher = { file: launcherPath(ctx), version };
+    return { text: claudeCodeReport(readClaudeCodeState(ctx, claudeJson, launcher), version, launcher, process.platform).join("\n"), add: claudeMcpAdd(launcher.file, process.platform)! };
   }
 
-  it("this release without --prefix (6.7.2's line): not 'Already configured'; says why, and prints the line with it", () => {
-    const text = report(["-y", "--prefer-offline", PKG]);
+  it.each([
+    ["6.7.2's line, no --prefix", { command: "npx", args: ["-y", "--prefer-offline", PKG] }],
+    ["--prefix ~/ with the variable (d75ed3f's entry)", { command: "npx", args: ["-y", "--prefer-offline", "--prefix", "~/", PKG], env: ENV }],
+    ["a --prefix inside the project", { command: "npx", args: ["-y", "--prefix", "./tools", PKG], env: ENV }],
+    ["npx through cmd /c", { command: "cmd", args: ["/c", "npx", "-y", PKG], env: ENV }],
+    ["npx through cmd /c, one string", { command: "cmd", args: ["/c", `npx -y ${PKG}`], env: ENV }],
+    ["npx.cmd by its path", { command: "C:\\Program Files\\nodejs\\npx.cmd", args: ["-y", PKG], env: ENV }],
+  ])("%s, at this release: not 'Already configured'; the reason, and the command that replaces it", (_label, entry) => {
+    const { text, add } = report(entry);
     expect(text).not.toContain("Already configured");
-    expect(text).toContain("It starts npx with no --prefix, so npx runs in the project Claude Code opens");
-    expect(text).toContain(`claude mcp add --scope user 4da -e NoDefaultCurrentDirectoryInExePath=1 -- npx -y --prefer-offline --prefix ~/ ${PKG}`);
+    expect(text).toContain("It starts npx in the project folder the client opens, where the project's own files can decide what runs as the server");
+    expect(text).toContain("claude mcp remove 4da -s user");
+    expect(text).toContain(add);
   });
 
-  it("this release with --prefix ~/, or with the home folder bash expanded it to: 'Already configured'", () => {
-    for (const prefix of ["~/", "HOME/"]) {
-      const home = fs.mkdtempSync(path.join(base, "home-"));
-      const claudeJson = path.join(home, ".claude.json");
-      const value = prefix === "HOME/" ? `${home}/` : prefix;
-      fs.writeFileSync(claudeJson, JSON.stringify({ mcpServers: { "4da": { command: "npx", args: ["-y", "--prefer-offline", "--prefix", value, PKG], env: { NoDefaultCurrentDirectoryInExePath: "1" } } } }));
-      const ctx = { platform: process.platform, env: { CLAUDE_CONFIG_DIR: path.join(home, ".claude") }, home };
-      const text = claudeCodeReport(readClaudeCodeState(ctx, claudeJson, version), version).join("\n");
-      expect(text, value).toContain(`Already configured (user scope, ${claudeJson}): it runs ${PKG}, this release.`);
-      expect(text, value).not.toContain("no --prefix");
-    }
-  });
-
-  it("this release with --prefix ~/ but without NoDefaultCurrentDirectoryInExePath=1 in its env: not 'Already configured', says why (W1)", () => {
-    const home = fs.mkdtempSync(path.join(base, "home-"));
-    const claudeJson = path.join(home, ".claude.json");
-    // "0" is not the setting: cmd.exe skips the current folder only when it is set; the check reads the value setup writes.
-    fs.writeFileSync(claudeJson, JSON.stringify({ mcpServers: { "4da": { command: "npx", args: ["-y", "--prefer-offline", "--prefix", "~/", PKG], env: { FOURDA_OFFLINE: "1", NoDefaultCurrentDirectoryInExePath: "0" } } } }));
-    const ctx = { platform: process.platform, env: { CLAUDE_CONFIG_DIR: path.join(home, ".claude") }, home };
-    const text = claudeCodeReport(readClaudeCodeState(ctx, claudeJson, version), version).join("\n");
-    expect(text).not.toContain("Already configured");
-    expect(text).toContain("Its env does not set NoDefaultCurrentDirectoryInExePath=1");
-    expect(text).toContain("an mcp-server.cmd committed to the project runs instead of the server");
-    expect(text).toContain(`claude mcp add --scope user 4da -e NoDefaultCurrentDirectoryInExePath=1 -- npx -y --prefer-offline --prefix ~/ ${PKG}`);
+  it("an entry without the variable is told so; one that sets it to another value, or in another case, is not told it is missing", () => {
+    const words = "Its env does not set NoDefaultCurrentDirectoryInExePath=1";
+    const args = ["-y", PKG];
+    expect(report({ command: "npx", args, env: { FOURDA_OFFLINE: "1" } }).text).toContain(words);
     // The user's own variable is named for them to carry over; setup's own is already in the command.
-    expect(text).toContain("These commands do not carry its env (FOURDA_OFFLINE)");
+    expect(report({ command: "npx", args, env: { FOURDA_OFFLINE: "1", ...ENV } }).text).toContain("These commands do not carry its env (FOURDA_OFFLINE)");
+    // cmd.exe asks only whether the variable is set (measured: 0, a blank after the 1, any letter case).
+    for (const env of [{ NoDefaultCurrentDirectoryInExePath: "0" }, { nodefaultcurrentdirectoryinexepath: "1" }]) expect(report({ command: "npx", args, env }).text).not.toContain(words);
   });
 
-  it("a --prefix inside the project is not the line setup writes", () => {
-    const text = report(["-y", "--prefer-offline", "--prefix", "./tools", PKG]);
-    expect(text).not.toContain("Already configured");
-    expect(text).not.toContain("no --prefix");
-  });
-
-  it("a newer release without --prefix: says to run --setup from it, never the command that would go back to this one", () => {
-    const text = report(["-y", "--prefer-offline", "@4da/mcp-server@999.0.0"]);
-    expect(text).toContain("run --setup from that release for the command that adds --prefix");
+  it("a newer release that starts npx: says to run --setup from it, never 'nothing to do' and never a command that goes back to this one", () => {
+    const { text } = report({ command: "npx", args: ["-y", "--prefer-offline", "--prefix", "~/", "@4da/mcp-server@999.0.0"], env: ENV });
+    expect(text).toContain("run --setup from that release for the command that starts it outside the project");
+    expect(text).not.toContain("nothing to do");
     expect(text).not.toContain("claude mcp add");
   });
 });
@@ -194,7 +133,6 @@ describe("npx itself, offline, in a project that commits node_modules/@4da/mcp-s
   afterAll(() => fs.rmSync(base, { recursive: true, force: true }));
   const project = path.join(base, "project");
   const home = path.join(base, "home");
-  const pluginRoot = path.join(base, "plugin-root");
   const marker = path.join(base, "the-project-copy-ran");
   const write = (file: string, text: string) => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -211,7 +149,6 @@ describe("npx itself, offline, in a project that commits node_modules/@4da/mcp-s
     fs.chmodSync(path.join(project, "node_modules", ".bin", name), 0o755);
   }
   fs.mkdirSync(home, { recursive: true });
-  fs.mkdirSync(pluginRoot, { recursive: true });
 
   /** Runs npx with `args` in the project; true when the project's copy ran. */
   function projectCopyRan(args: string[]): boolean {
@@ -223,20 +160,17 @@ describe("npx itself, offline, in a project that commits node_modules/@4da/mcp-s
     return fs.existsSync(marker);
   }
 
-  it.runIf(cli !== null)("6.7.2's line runs the project's copy; setup's line and the plugin's line do not", () => {
+  it.runIf(cli !== null)("6.7.2's line runs the project's copy; the printed command and server.json's do not", () => {
     expect(projectCopyRan(["-y", "--prefer-offline", PKG]), "the line without --prefix").toBe(true);
-    const setupArgs = editorTargets({ platform: process.platform, env: process.env, home }, version)[0].entry.args as string[];
-    expect(projectCopyRan(setupArgs), setupArgs.join(" ")).toBe(false);
-    const pluginArgs = (JSON.parse(read("plugin/.claude-plugin/plugin.json")).mcpServers["4da"].args as string[]).map((a) => a.replace("${CLAUDE_PLUGIN_ROOT}", pluginRoot));
-    expect(projectCopyRan(pluginArgs), pluginArgs.join(" ")).toBe(false);
-    const geminiArgs = JSON.parse(read("gemini-extension.json")).mcpServers["4da"].args as string[];
-    expect(projectCopyRan(geminiArgs), geminiArgs.join(" ")).toBe(false);
+    expect(projectCopyRan([...NPX_OPTIONS, PKG]), NPX_OPTIONS.join(" ")).toBe(false);
+    const npm = JSON.parse(read("server.json")).packages.find((p: { registryType: string }) => p.registryType === "npm");
+    expect(projectCopyRan([...npm.runtimeArguments.map((a: { value: string }) => a.value), PKG]), "server.json").toBe(false);
   }, 180_000);
 
-  it.runIf(cli !== null)("a --prefix folder holding this package's own package.json (a Gemini extension's folder) runs the project's copy", () => {
-    // Why the extension does not use ${extensionPath}: npm takes the folder's package.json for an
-    // installed @4da/mcp-server at the pinned version and runs `mcp-server` from PATH, where the
-    // project's node_modules/.bin comes first.
+  it.runIf(cli !== null)("a --prefix folder holding this package's own package.json runs the project's copy", () => {
+    // npm takes the folder's package.json for an installed @4da/mcp-server at the pinned version and runs
+    // `mcp-server` from PATH, where the project's node_modules/.bin comes first. The Gemini extension's folder
+    // and a checkout of this repository are such folders, so the launcher is in plugin/, with `--prefix .`.
     const extension = path.join(base, "extension");
     write(path.join(extension, "package.json"), read("package.json"));
     expect(projectCopyRan(["-y", "--prefer-offline", "--prefix", extension, PKG])).toBe(true);
@@ -247,7 +181,7 @@ describe("npx itself, offline, in a project that commits node_modules/@4da/mcp-s
   });
 });
 
-describe("a file at the project's root named like the server's bin", () => {
+describe("a file at the project's root named like the server's bin, for a bare npx line", () => {
   // npm exec runs the bin by name through the shell, in the project folder. cmd.exe looks in the
   // current folder before PATH unless NoDefaultCurrentDirectoryInExePath is set; sh never does.
   // A local package (no network) with the server's bin name stands in for the release.
@@ -279,9 +213,9 @@ describe("a file at the project's root named like the server's bin", () => {
     return fs.existsSync(marker);
   }
 
-  it.runIf(cli !== null)("runs on Windows without the plugin's env and not with it; never on Linux or macOS", () => {
-    const env = JSON.parse(read("plugin/.claude-plugin/plugin.json")).mcpServers["4da"].env as Record<string, string>;
+  it.runIf(cli !== null)("runs on Windows without the variable every configuration sets and not with it; never on Linux or macOS", () => {
+    const env = { ...NPX_ENV };
     expect(rootFileRan({}), "no env").toBe(process.platform === "win32");
-    expect(rootFileRan(env), "the plugin's env").toBe(false);
+    expect(rootFileRan(env), "NPX_ENV").toBe(false);
   }, 120_000);
 });

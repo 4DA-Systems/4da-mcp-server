@@ -37,9 +37,13 @@ pnpm run inspect                 # MCP Inspector
   this package is Apache-2.0.
 - **No tool counts in static listing text** (npm description, server.json, directory copy):
   every count written there went stale.
-- **Five manifests carry the version** (package.json, server.json x2, plugin/.claude-plugin/plugin.json
-  incl. the npx pin, .claude-plugin/marketplace.json, gemini-extension.json).
+- **Six files carry the version** (package.json, server.json x2, plugin/.claude-plugin/plugin.json,
+  .claude-plugin/marketplace.json, gemini-extension.json, and the npx pin in plugin/launch.mjs).
   `manifest-versions.test.ts` holds them together; `scripts/release.mjs` bumps them together.
+- **No configuration starts npx in the project.** The plugin, the Gemini extension and setup's entry
+  start the launcher; its text is `src/launcher.ts`, and `plugin/launch.mjs` is that text for the current
+  version (`a1227-launcher.test.ts` fails when they differ): change the module, build, and write the file from
+  `launcherSource`.
 - **A new tool** needs an `inputSchema` on its `xxxTool`, a registry entry with `definition:`,
   a dispatch entry in `tool-dispatch.ts`, and a `schema-contract.test.ts` SOURCES entry.
 
