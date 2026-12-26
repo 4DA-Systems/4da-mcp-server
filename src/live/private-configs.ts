@@ -1099,6 +1099,7 @@ export function cargoConfigPrivate(files: Array<{ file: string; content: string;
   // covered (the fallback below); a public mirror was not: `[source.crates-io] replace-with = "mirror"` with the
   // mirror's address in this file and its own `replace-with = "acme"` in an included one read as the public mirror,
   // and every crate name was sent (the lead's check of F11, 2026-12-27).
-  if (included && mirror && !mirror.unread && !mirror.maybe && declaredMirror(mirror.url, publicMirrors)) return { mirror: included, patched };
+  // (Only a location a file or variable gave can be a declared mirror: a `mirror` that stands for something not read has words for its url.)
+  if (included && mirror && declaredMirror(mirror.url, publicMirrors)) return { mirror: included, patched };
   return { mirror: mirror ?? fallback, patched };
 }

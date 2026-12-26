@@ -105,9 +105,10 @@ five business days.
   `--manifest-path`, and passes `--offline --locked`, so a scanned repository's
   `.cargo/config.toml` (rustc wrappers, aliases) is never honoured. Before cargo
   is started, every manifest it would load (the one beside the lockfile, every
-  `Cargo.toml` above it whatever spelling its workspace table has, members, each
-  folder a members pattern lists judged before it is listed, path dependencies
-  and every `Cargo.toml` between each of them and the project's root, which
+  `Cargo.toml` above it whatever spelling its workspace table has, members, their
+  patterns expanded as cargo expands them, each folder a pattern lists judged
+  before it is listed and each folder it ends at held to the project, path
+  dependencies and every `Cargo.toml` between each of them and the project's root, which
   cargo opens to find the workspace a dependency inherits from, `[patch]` and
   `[replace]`) is read; cargo is not started when one of them
   names a network path, a device path, an absolute path or a path outside the
@@ -127,9 +128,13 @@ five business days.
   `*`, `?` or `[` (cargo matches the pattern together with that path), or
   when a target's `name` is a path, or on Windows when a path has a part that
   ends in a dot or a blank (Windows drops it and opens another folder), or
-  when the tree is more than 512 folders deep, its members patterns take more
-  than 200,000 comparisons, or it would load more than 1024
-  manifests, and the scan then says it is not platform-filtered, and why.
+  when the tree is more than 512 folders deep, or when a workspace lists more
+  than 2,048 different members patterns, one of more than 4,096 characters or
+  512 parts or one cargo itself stops at, or its patterns take more than 200,000
+  steps to match (a name compared costs by its length, a look at the disk 16),
+  or it would load more than 1024 manifests or names more than 2,048 that are
+  not there, and the scan then says it is not platform-filtered, and why. The
+  list is of the paths cargo is known to open, no more.
 - **Network:** nothing is sent when the server starts or lists its tools; when
   a tool needs it, package names and versions go to OSV.dev and the public
   package registries (npm, crates.io, PyPI, the Go proxy), and `ecosystem_pulse`

@@ -42,9 +42,9 @@ export const MAX_JUDGE_STEPS = 200_000;
 export const MAX_READER_STEPS = 500_000;
 /**
  * Steps for one look at the disk (a folder listed, a part looked for, a manifest looked at, a link judged). Comparing
- * names costs well under a microsecond a step and a look 20 to 60, so with a look at one step a manifest inside the
- * bound still held the server for half a minute. At 16, no reading measured reached two seconds, and the largest
- * workspaces read here use under a tenth of the bound (CHANGELOG.md, 6.7.3).
+ * names costs a microsecond or two a step and a look 20 to 60: a look for one step would let the bound hold half a
+ * million of them. At 16, the longest reading of a manifest written to cost time took 1 s, the longest judging 1.9 s,
+ * and the largest workspace read here (zed, 248 members) uses 8,480 steps (measured 2026-12-27).
  */
 export const DISK_STEPS = 16;
 

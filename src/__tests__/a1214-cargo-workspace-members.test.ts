@@ -61,6 +61,14 @@ describe("a crate declared by the members of a Cargo workspace, not by its root"
     ]);
   });
 
+  it("when the members are not known, says that their requirements were not read", async () => {
+    // The second member would exclude the target. Which members there are is not known (cargo itself stops at `a**`).
+    workspace('"1"', '"~1.13"', '[workspace]\nresolver = "2"\nmembers = ["linkerd/addr", "linkerd/a**"]\n');
+    const { step } = await h.plan();
+    expect(reasonsOf(step("tokio"))).toMatch(/to accept any release compatible with the copy each has locked/);
+    expect(step("tokio").upgradeInstructions).toBeUndefined();
+  });
+
   it("across a compatibility line names the members to edit and no `--precise`, which cannot cross a line", async () => {
     h.ADVISORIES = { tokio: [adv("RUSTSEC-2023-0001", "tokio", fixedIn("2.0.1"), "crates.io")] };
     h.CRATES = { tokio: [{ vers: "1.13.0" }, { vers: "2.0.1" }] };
