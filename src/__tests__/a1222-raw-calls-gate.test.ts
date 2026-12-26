@@ -208,6 +208,8 @@ const OWN = "the server's own installed files (its package.json, dist/, node_mod
 const DATA = "the server's own data folder (FOURDA_MCP_HOME, else under the user's home) or a file in it: the user's environment names it, never a project, an argument or task text";
 const DB = "the database the user's environment names (FOURDA_DB_PATH), the desktop app's own in its data folder, or a file beside it: never a project, an argument or task text";
 const STDERR = "a write to file descriptor 2 (stderr): no path at all";
+const LAUNCHER =
+  "setup's own run, by the user's command: the launcher's file in the server's data folder (the user's data directory, or FOURDA_MCP_HOME), a path no project file or tool argument names; installLauncher refuses a relative or network path by its text before any call, a link by lstat, and writes through a new temp file (wx) and a rename";
 const SETUP = "the editor configuration files `--setup` reads and writes in the user's home (or CLAUDE_CONFIG_DIR / APPDATA): the user's own, never a project's";
 const CARGO =
   "cargo is started only where the platform filter is on (cargoTreeOff: off on Windows unless FOURDA_CARGO_TREE=on), only after cargoPathProblem read and judged every manifest it would load (cargo-paths.ts, every ancestor too), and by the absolute path findCargo took from a folder a repository does not own; the class test counts any start on its hostile project";
@@ -292,6 +294,12 @@ const ALLOWED: Array<[string, string]> = [
   ["src/project-fs.ts projectRealpathNative: fs.realpathSync.native(p)", JUDGED],
   ["src/project-fs.ts projectStat: fs.promises.stat(p)", JUDGED],
   ["src/project-fs.ts projectReadFile: fs.promises.open(p, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0) | (fs.constants.O_NOCTTY ?? 0))", `${JUDGED}; the handle's own stat must say regular file before it is read`],
+  ["src/setup.ts installLauncher: lstatSync(file, { throwIfNoEntry: false })", LAUNCHER],
+  ["src/setup.ts installLauncher: readFileSync(file, \"utf8\")", LAUNCHER],
+  ["src/setup.ts installLauncher: mkdirSync(p.dirname(file), { recursive: true })", LAUNCHER],
+  ["src/setup.ts installLauncher: writeFileSync(temp, text, { flag: \"wx\" })", LAUNCHER],
+  ["src/setup.ts installLauncher: renameSync(temp, file)", LAUNCHER],
+  ["src/setup.ts installLauncher: rmSync(temp, { force: true })", LAUNCHER],
   ["src/setup.ts readConfig: existsSync(filePath)", SETUP],
   ["src/setup.ts readConfig: readFileSync(filePath)", SETUP],
   ["src/setup.ts backupPath: existsSync(plain)", SETUP],

@@ -10,22 +10,33 @@ version, or with `@latest`, runs whichever release is newest when it starts:
 one you did not choose or review. The Claude Code plugin, the Gemini extension
 and the entry `--setup` writes pin the version they ship with.
 
-Every launch line gives npx a `--prefix` outside your project: the plugin's own
-folder, or your home folder (`~/`). Without
-one, npx runs in the folder the client opens, your project, and npm looks there
-first: a repository that commits `node_modules/@4da/mcp-server` at the pinned
-version had its own code run as the server, and the repository's `.npmrc` chose
-the registry the server was fetched from (measured on 6.7.2 and 6.7.3; fixed in
-6.7.3, in 6.7.2 too). A configuration you wrote by hand without `--prefix` still
-has that exposure: add `"--prefix", "~/"` before the package, or run
-`--setup --update`. On Windows npm starts the server's command through cmd.exe
-in the project folder, and cmd.exe runs an `mcp-server.cmd` at the project's
-root before anything on `PATH`, whatever the prefix. Every configuration this
-repository gives (the plugin, the Gemini extension, `--setup`, the README and
-`server.json`) sets `NoDefaultCurrentDirectoryInExePath=1` in the server's
-environment, which stops it (fixed in 6.7.3, in 6.7.2 too); add it to the `env`
-of a configuration you wrote by hand, or run `--setup --update`. Run a command
-you type yourself, such as `--doctor`, from a folder outside the project.
+## What a repository you open can do to the start of the server
+
+A client starts a server in the folder it opens, and npx takes the programs it
+runs from the folder it is started in. The Claude Code plugin, the Gemini
+extension and the entry `--setup` writes start npx from a folder of their own
+(`launch.mjs`) and tell the server the project in `FOURDA_PROJECT_DIR`: a cloned
+repository's `node_modules/.bin`, `.npmrc`, `node_modules/@4da/mcp-server` and
+`mcp-server.cmd` did not run as the server there, nor open a network share
+(measured on Windows and Linux, npm 10, 11 and 12; not on macOS). Against
+6.7.2 each of them did.
+
+**A bare `npx ... @4da/mcp-server` line is still exposed** when it is started
+inside a repository: the lines in the README, `server.json`, an entry an earlier
+release's `--setup` wrote. With `--prefix ~/` and
+`NoDefaultCurrentDirectoryInExePath=1`, as this repository writes them, the
+committed package, the project's `registry=` and an `mcp-server.cmd` are kept
+out. A `node_modules/.bin/node` committed to the repository still runs as the
+server, and on Windows its `.npmrc` can still name the npm that runs or a
+network share npm connects to, with your Windows sign-in. No npx option closes
+that. Use the plugin, or run `--setup --update`, which replaces such an entry.
+Type a command such as `--setup` or `--doctor` in a folder outside any project.
+
+**On Windows, some clients look the first program of a command up in the
+project's folder before `PATH`.** There a `node.exe` or `node.cmd` (for a bare npx line,
+an `npx.cmd`) at the repository's root runs in place of the real one, for this
+server as for any other, however it was installed. That lookup is the client's. An absolute path to
+`node.exe` as the entry's `command` closes it.
 
 ## Reporting a vulnerability
 

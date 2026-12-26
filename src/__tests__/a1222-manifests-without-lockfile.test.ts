@@ -240,6 +240,29 @@ describe("F15: a package.json in a subfolder with no lockfile", () => {
   });
 });
 
+describe("F15: a name a lockfile of the project installs from the public registry, which a manifest with no lockfile takes from elsewhere", () => {
+  // The rule that was there before F15 comes first (privateReasonExactOne): a name this project also installs from
+  // the public registry is public, "a git fork of serde beside serde itself: asking about it reveals nothing". So the
+  // lockfile's copy is checked, with the rest of the lockfile, and the request guard refuses nothing: were the
+  // manifest's source to win here, the guard would refuse the scan's batch whole, and every public dependency of the
+  // lockfile would come back NOT CHECKED. (Written 2026-12-27, when the mutant CL49 survived: the scan's step that
+  // takes out what the guard would refuse cannot meet such a name, so the mutant changes nothing and was dropped.)
+  it("the lockfile's copy is checked with the rest of the lockfile, and nothing is refused", async () => {
+    // Names no other test of this file asks about: an answer already held for one is not asked for again.
+    const root = npmProject({ "is-odd": "3.0.1", "zq-shared-name": "1.0.0" }, publicNpm);
+    liveFor({ ...root, "svc/package.json": JSON.stringify({ name: "svc", version: "1.0.0", dependencies: { "zq-shared-name": "git+https://git.zq-private.example/zq/shared.git", "zq-only-here": "git+https://git.zq-private.example/zq/only.git" } }) });
+    const scan = await call("vulnerability_scan", { include_dev: true });
+    const batch = sent.find((line) => line.includes("/v1/querybatch")) ?? "";
+    expect(batch).toContain('"name":"is-odd"');
+    expect(batch).toContain('"name":"zq-shared-name"');
+    expect(scan).toContain('\\"total_dependencies_scanned\\":2');
+    expect(scan).toContain('\\"osv_answers_complete\\":true');
+    // The name only the manifest holds is still withheld, in the same project.
+    await call("dependency_check", { items: [{ ecosystem: "npm", package: "zq-only-here", to: "1.0.0" }] });
+    expect(leaks(/zq-only-here/i)).toEqual([]);
+  });
+});
+
 describe("F15: a manifest whose every dependency is in a spelling the scanner does not name", () => {
   const POETRY_SOURCE = '[[tool.poetry.source]]\nname = "zq"\nurl = "https://pypi.zq-private.example/simple/"\npriority = "explicit"\n';
   const cases: Array<[string, string, string, Record<string, string>]> = [
