@@ -32,6 +32,7 @@ import { commonPathRoot, dedupeDependencies, dedupeDependenciesSteps, emptyVulnR
 import { groupIsStale, resolveGroup, resolveGroupSteps, unlockedManifestSources, unlockedPythonGroups, withDeclaredNames, type GroupResolution, type ResolutionGroup } from "./resolution.js";
 import { runSteps, runStepsYielding, STEP_MASK, type Steps } from "./yield-point.js";
 import { mapEcosystem } from "./version-resolver.js";
+import type { CargoRootsRead } from "./private-packages.js";
 import { normalizePythonName } from "./lockfile-parsers-pygo.js";
 import { SETTINGS_FOLDERS, withMergeConflicts, type TreeDiscovery } from "../project-tree.js";
 import { applyInstanceDevScope } from "./dev-scope.js";
@@ -888,9 +889,10 @@ export class LiveIntelligence {
     // a registry copy of the same name elsewhere in the tree is still checked (review 2026-11-24).
     const npmNotRegistry = (r: GroupResolution): PrivateIndexEntry[] =>
       (r.notRegistry ?? []).map((d) => ({ name: d.name, version: null, registry: d.from, file: d.file, local: true as const, ...(d.at ? { at: d.at } : {}), ...(d.aliasKey ? { aliasKey: true as const } : {}), ...(d.unknownSource ? { unknownSource: true as const } : {}) }));
+    const cargoRoots: CargoRootsRead = new Map();
     this.manifestPrivate = new Map(
       this.groupResults
-        .map((r): [GroupResolution, PrivateIndexEntry[]] => [r, [...manifestPrivateSources(r.group.dir, mapEcosystem(r.group.language)), ...npmNotRegistry(r)]])
+        .map((r): [GroupResolution, PrivateIndexEntry[]] => [r, [...manifestPrivateSources(r.group.dir, mapEcosystem(r.group.language), { within: r.group.scanRoot, roots: cargoRoots }), ...npmNotRegistry(r)]])
         .filter(([, list]) => list.length > 0),
     );
     // go.work modules (never sent: the workspace's copy is built) and Python local packages, with

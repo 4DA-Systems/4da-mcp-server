@@ -27,7 +27,7 @@ import { checkInstallState } from "./install-state.js";
 import { expandWorkspaces, memberNamesOf, pnpmYamlList, readManifestDeclarations } from "./js-manifests.js";
 import { lazyNpmCatalogs } from "./npm-catalog.js";
 import { classifyNpmSpec } from "./npm-spec.js";
-import { AMBIGUOUS_SPEC_MARK, AMBIGUOUS_SPEC_START, UNREAD_CATALOG_MARK, manifestPrivateSources } from "./private-packages.js";
+import { AMBIGUOUS_SPEC_MARK, AMBIGUOUS_SPEC_START, UNREAD_CATALOG_MARK, manifestPrivateSources, type CargoRootsRead } from "./private-packages.js";
 import { allOverrideSpecs } from "./overrides.js";
 import { lockfileCandidates, manifestCandidate, manifestProblemText, manifestSyntaxProblem, resolveVersionSourceSteps } from "./lockfile-parsers.js";
 import { lockScopeOf, mapEcosystem, resolveAuditVersionsFrom, resolveVersionsFrom } from "./version-resolver.js";
@@ -652,6 +652,7 @@ export function unlockedManifestSources(root: string, manifests: ReadonlyArray<{
   // and its entries are the same ones.
   const key = (ecosystem: string, dir: string) => `${ecosystem}\0${path.resolve(dir)}`;
   const taken = new Set(known.map((g) => key(mapEcosystem(g.language), g.dir)));
+  const roots: CargoRootsRead = new Map();
   for (const m of manifests) {
     const base = path.basename(m.path);
     const ecosystem = m.ecosystem === "crates.io" && base === "Cargo.toml" ? "crates.io" : m.ecosystem === "npm" && base === "package.json" ? "npm" : null;
@@ -662,7 +663,7 @@ export function unlockedManifestSources(root: string, manifests: ReadonlyArray<{
     out.files.push(path.join(dir, base));
     try {
       if (ecosystem === "crates.io") {
-        for (const entry of manifestPrivateSources(dir, ecosystem)) if (entry.name && entry.unread === undefined) out.entries.push({ ecosystem, entry });
+        for (const entry of manifestPrivateSources(dir, ecosystem, { within: root, roots })) if (entry.name && entry.unread === undefined) out.entries.push({ ecosystem, entry });
       } else {
         const none: VersionSource = { versions: new Map(), instances: [], source: null, kind: null };
         for (const d of nonRegistryDirect(dir, none, new Set(), new Map())) {

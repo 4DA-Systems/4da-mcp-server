@@ -56,7 +56,12 @@ export class WorkspaceMembersNotRead extends Error {
   }
 }
 
+/** Steps for comparing a part of a pattern with a name: by their lengths, which bound what a run of `*` can cost. */
+const comparison = (part: string, name: string) => 1 + Math.floor((part.length * name.length) / 256);
+
 const count = (n: number) => n.toLocaleString("en-US");
+
+const tooManyPatterns = () => new WorkspaceMembersNotRead(`lists more than ${count(MAX_MEMBER_PATTERNS)} different \`members\` patterns, more than this server reads for one workspace, so its members were not read`);
 
 // ---------------------------------------------------------------------------------------------
 // One part of a pattern (glob 0.3.3, Pattern::new and Pattern::matches_from)
@@ -200,7 +205,7 @@ export class MemberReading {
     this.patterns.set(root, seen);
     if (seen.has(pattern)) return false;
     seen.add(pattern);
-    if (seen.size > MAX_MEMBER_PATTERNS) throw new WorkspaceMembersNotRead(`lists more than ${count(MAX_MEMBER_PATTERNS)} different \`members\` patterns, more than this server reads for one workspace, so its members were not read`);
+    if (seen.size > MAX_MEMBER_PATTERNS) throw tooManyPatterns();
     return true;
   }
 
@@ -253,8 +258,8 @@ export class MemberReading {
     const kept = this.listed.get(dir);
     if (kept) return kept;
     const place = this.place(dir);
-    if (place === "outside") return [];
-    // Above the folder that is read, only the way down to it leads anywhere: nothing is listed.
+    // Above the folder that is read, only the way down to it leads anywhere: nothing is listed. (A folder beside that way
+    // is never reached: look and this list give none.)
     if (place === "above") return [{ name: path.relative(path.resolve(dir), this.below).split(path.sep)[0], dir: true, refused: null }];
     this.charge(DISK_STEPS);
     this.listings++;
@@ -336,7 +341,7 @@ export class MemberReading {
           continue;
         }
         for (const entry of this.list(work.at, hooks)) {
-          this.charge(1 + Math.floor((wanted.text.length * entry.name.length) / 1024));
+          this.charge(comparison(wanted.text, entry.name));
           const named = wanted.recursive || partMatches(wanted, entry.name);
           if (entry.refused) {
             hooks.link?.(entry.refused, named);
@@ -365,7 +370,7 @@ export class MemberReading {
         }
       } else if (part === last) continue;
       const next = parts[part + 1];
-      this.charge(1 + Math.floor((next.text.length * work.name.length) / 1024));
+      this.charge(comparison(next.text, work.name));
       if (partMatches(next, work.name)) arrive(work.at, work.dir, part + 1);
     }
     return out;
@@ -433,11 +438,12 @@ export function memberExcluder(root: string, lists: MemberLists): (dir: string) 
  * Throws WorkspaceMembersNotRead when they are not known. The members cargo adds by itself, the path dependencies
  * below the root, are not listed here.
  */
-export function workspaceMemberDirs(root: string, text: string, options: { within?: string; reading?: MemberReading; hooks?: MemberHooks } = {}): string[] {
+export function cargoMemberDirs(root: string, text: string, options: { within?: string; reading?: MemberReading; hooks?: MemberHooks } = {}): string[] {
   const at = path.resolve(root);
   const within = path.resolve(options.within ?? at);
   const lists = memberLists(text);
   if (lists.members.length === 0) return [];
+  if (new Set(lists.members).size > MAX_MEMBER_PATTERNS) throw tooManyPatterns(); // Said before any is looked for.
   const reading = options.reading ?? new MemberReading(MAX_READER_STEPS, within);
   const excluded = memberExcluder(at, lists);
   const seen = new Set<string>([at]);

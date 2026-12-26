@@ -39,8 +39,8 @@ import { isPrereleaseVersion } from "./osv-ranges.js";
 import { cargoReqAdmits } from "./range-satisfies.js";
 import { compareVersions } from "./version-compare.js";
 import { projectFileStat } from "./text-file.js";
-import { refusedLinkOnPath } from "../path-links.js";
-import { projectReadFileSync, projectReaddirSync } from "../project-fs.js";
+import { MAX_MEMBER_MANIFESTS_READ, cargoMemberDirs } from "./cargo-members.js";
+import { projectReadFileSync } from "../project-fs.js";
 
 /** The one read this module makes: a crate's sparse-index record (FixPathSources.cratesSparse). */
 export interface CargoIndexReader {
@@ -282,34 +282,13 @@ function packageName(manifest: string): string | null {
   return null;
 }
 
-/** `[workspace] members` patterns, as written. */
-function workspaceMembers(manifest: string): string[] {
-  const at = manifest.search(/^\s*\[workspace\]\s*$/m);
-  if (at < 0) return [];
-  const body = manifest.slice(at).split(/\n\s*\[(?!\s*")/)[0] ?? "";
-  const list = /members\s*=\s*\[([\s\S]*?)\]/.exec(body);
-  if (!list) return [];
-  return [...list[1].matchAll(/["']([^"']+)["']/g)].map((m) => m[1]).slice(0, 200);
-}
-
-/** Member directories of a workspace root: plain paths and one-level `dir/*` patterns. */
-function memberDirs(root: string, patterns: string[]): string[] {
-  const out: string[] = [];
-  for (const p of patterns) {
-    if (p.includes("..") || path.isAbsolute(p)) continue;
-    if (/^[^*?[\]]+$/.test(p)) out.push(path.join(root, p));
-    else if (/^[^*?[\]]*\*$/.test(p)) {
-      const parent = path.join(root, p.slice(0, -1));
-      if (refusedLinkOnPath(parent, { below: root, systemFiles: true })) continue;
-      try {
-        for (const e of projectReaddirSync(parent, { withFileTypes: true })) if (e.isDirectory()) out.push(path.join(parent, e.name));
-      } catch {
-        // an unreadable pattern adds nothing
-      }
-    }
-    if (out.length > 300) break;
+/** The folders of the members the manifest `root` in `lockDir` lists (cargo-members.ts); none when they are not known. */
+function listedMembers(lockDir: string, root: string): string[] {
+  try {
+    return cargoMemberDirs(lockDir, root);
+  } catch {
+    return []; // A crate no manifest is held for has requirements that are not known: the check says so (holderReqs).
   }
-  return out;
 }
 
 /** The `[workspace.dependencies]` requirement of `dep` in the root manifest, or null. */
@@ -338,9 +317,9 @@ export function memberManifests(lockDir: string): { root: string | null; members
   // Listed members, and path dependencies inside the workspace (Cargo makes them members too:
   // starship's `starship_module_config_derive = { path = "..." }`), followed from each manifest read.
   const top = path.resolve(lockDir);
-  const queue: Array<[string, string]> = [[top, root], ...memberDirs(lockDir, workspaceMembers(root)).map((d) => [path.resolve(d), ""] as [string, string])];
-  const seen = new Set<string>([top]);
-  while (queue.length > 0 && seen.size < 300) {
+  const queue: Array<[string, string]> = [[top, root], ...listedMembers(lockDir, root).map((d) => [d, ""] as [string, string])];
+  const seen = new Set<string>(queue.map(([dir]) => dir));
+  while (queue.length > 0 && seen.size <= 2 * MAX_MEMBER_MANIFESTS_READ) {
     const [dir, known] = queue.shift()!;
     const text = known || readText(path.join(dir, "Cargo.toml"));
     if (!text) continue;

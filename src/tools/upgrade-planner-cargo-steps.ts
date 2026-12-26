@@ -22,6 +22,7 @@
 
 import * as path from "node:path";
 import { pushAll } from "../array-utils.js";
+import { cargoMemberDirs } from "../live/cargo-members.js";
 import { cargoHoldWords, cargoPreciseCheck, cargoPreciseKept, cargoStepCommand, type CargoHold, type CargoMove, type CargoPreciseVerdict } from "../live/cargo-precise.js";
 import type { FixPathSources } from "../live/fix-paths.js";
 import { parseCargoLockPackages } from "../live/lockfile-parsers.js";
@@ -385,23 +386,6 @@ export function withCargoKeptCopies(rows: CargoStepRow[], root: string, applies:
 
 const WORKSPACE_TABLE = /^\s*\[workspace\]\s*(?:#.*)?$/m;
 
-/** A `[workspace]` table's `members` or `exclude` patterns, as written. */
-function workspaceList(manifest: string, key: "members" | "exclude"): string[] {
-  const at = manifest.search(WORKSPACE_TABLE);
-  if (at < 0) return [];
-  const body = manifest.slice(at).split(/\n\s*\[(?!\s*")/)[0] ?? "";
-  const list = new RegExp(`(?:^|\\n)\\s*${key}\\s*=\\s*\\[([\\s\\S]*?)\\]`).exec(body);
-  return list ? [...list[1].matchAll(/["']([^"']+)["']/g)].map((m) => m[1].replace(/\\/g, "/").replace(/\/+$/, "")).slice(0, 300) : [];
-}
-
-/** Whether a workspace pattern (`crates/*`, `linux/uhid-sys`) names the relative directory `rel`. */
-function patternNames(pattern: string, rel: string): boolean {
-  const p = pattern.replace(/^\.\//, "").split("/");
-  const r = rel.split("/");
-  if (p.length !== r.length) return false;
-  return p.every((seg, i) => new RegExp(`^${seg.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]")}$`).test(r[i]));
-}
-
 /**
  * Why the Cargo.lock nearest a step's directory is not the one cargo uses there, or null when it is
  * (a1201 C9). cargo works on the nearest Cargo.toml at or above the directory and locks the whole
@@ -438,8 +422,11 @@ export function unusedLockWords(root: string, dir: string): string | null {
       if (r.startsWith("..") || path.isAbsolute(r)) break;
       const text = readText(path.join(at, "Cargo.toml"));
       if (text !== null && WORKSPACE_TABLE.test(text)) {
-        const member = path.relative(at, pkgDir).replace(/\\/g, "/");
-        if (workspaceList(text, "members").some((m) => patternNames(m, member)) && !workspaceList(text, "exclude").some((m) => patternNames(m, member))) wsRoot = at;
+        try {
+          if (cargoMemberDirs(at, text).includes(pkgDir)) wsRoot = at;
+        } catch {
+          return null; // Which members the workspace has is not known, so neither is which lockfile cargo uses: nothing is said against this one.
+        }
         break;
       }
       if (r === "") break;
@@ -659,10 +646,16 @@ export async function withCargoStepPreconditions(rows: CargoStepRow[], root: str
     return graphs.get(file) ?? null;
   };
   const prereqsCache = new Map<string, Promise<CargoPreciseVerdict | null>>();
+  const unusedCache = new Map<string, string | null>();
+  const unusedWords = (dir: string): string | null => {
+    let words = unusedCache.get(dir);
+    if (words === undefined) unusedCache.set(dir, (words = unusedLockWords(root, dir)));
+    return words;
+  };
   /** The fix of one command: kept (maybe with a pre-update), or taken off as words. */
   const judge = async (c: Field): Promise<Judged> => {
     // A lockfile cargo does not use here: what it lists is not what a build installs (a1201 C9).
-    const unused = unusedLockWords(root, c.dir);
+    const unused = unusedWords(c.dir);
     if (unused) return { words: `\`${c.command}\`: ${unused}` };
     if (c.command.includes("&&")) {
       // Already carries its pre-updates (the refresh that named it checked it): only what that check

@@ -10,7 +10,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { DISK_STEPS, MAX_MEMBER_MANIFESTS_READ, MAX_MEMBER_PATTERNS, MAX_PATTERN_LENGTH, MAX_PATTERN_PARTS, MAX_READER_STEPS, MemberReading, WorkspaceMembersNotRead, memberLists, workspaceMemberDirs } from "../live/cargo-members.js";
+import { DISK_STEPS, MAX_MEMBER_MANIFESTS_READ, MAX_MEMBER_PATTERNS, MAX_PATTERN_LENGTH, MAX_PATTERN_PARTS, MAX_READER_STEPS, MemberReading, WorkspaceMembersNotRead, memberLists, cargoMemberDirs } from "../live/cargo-members.js";
 
 let base: string;
 let dir: string;
@@ -23,7 +23,7 @@ const packages = (...rels: string[]) => {
 };
 const text = (members: string[], exclude: string[] = []) => `[workspace]\nmembers = ${JSON.stringify(members)}\nexclude = ${JSON.stringify(exclude)}\n`;
 const rel = (dirs: string[]) => dirs.map((d) => path.relative(dir, d).split(path.sep).join("/")).sort();
-const members = (list: string[], exclude: string[] = [], within?: string) => rel(workspaceMemberDirs(dir, text(list, exclude), { within }));
+const members = (list: string[], exclude: string[] = [], within?: string) => rel(cargoMemberDirs(dir, text(list, exclude), { within }));
 const reason = (run: () => unknown): string => {
   try {
     run();
@@ -141,12 +141,16 @@ describe("the rest of cargo's reading", () => {
 
   it.runIf(process.platform !== "win32")("off Windows a backslash is a character of a name", () => {
     packages("v/m", "v\\m");
-    expect(workspaceMemberDirs(dir, "[workspace]\nmembers = ['v\\m']\n")).toEqual([path.join(dir, "v\\m")]);
+    expect(cargoMemberDirs(dir, "[workspace]\nmembers = ['v\\m']\n")).toEqual([path.join(dir, "v\\m")]);
   });
   it.runIf(process.platform === "win32")("on Windows a backslash is a separator, and `C:m` names no folder of the project", () => {
     packages("v/m", "m");
     expect(members(["v\\m"])).toEqual(["v/m"]);
     expect(members([`${dir.slice(0, 2)}m`])).toEqual([]);
+    // Nor the folder beside the root that the two texts make when they are put together.
+    fs.mkdirSync(path.join(base, "wsm"));
+    fs.writeFileSync(path.join(base, "wsm", "Cargo.toml"), "[package]\nname = \"x\"\n");
+    expect(members([`${dir.slice(0, 2)}m`], [], base)).toEqual([]);
   });
 
   it("an absolute entry is itself", () => {
@@ -215,7 +219,7 @@ describe("what a reading costs", () => {
   it("a folder is listed once, a pattern written twice is read once, and each step is counted", () => {
     packages("c/a", "c/b", "c/d");
     const reading = new MemberReading(MAX_READER_STEPS, dir);
-    expect(workspaceMemberDirs(dir, text(["c/*", "c/*", "c/a*", "c/*"]), { reading }).length).toBe(3);
+    expect(cargoMemberDirs(dir, text(["c/*", "c/*", "c/a*", "c/*"]), { reading }).length).toBe(3);
     expect(reading.listings).toBe(1);
     expect(reading.manifests).toBe(3);
     // `c` looked for once (16) and gone through by two patterns (2), one listing (16), two patterns against three names
@@ -230,12 +234,12 @@ describe("what a reading costs", () => {
       reading.expand(dir, pattern);
       return reading.steps;
     };
-    expect(steps(`c/*${"b".repeat(4_000)}`) - steps("c/b")).toBe(Math.floor((4_001 * 200) / 1024) + DISK_STEPS + 1 - DISK_STEPS);
+    expect(steps(`c/*${"b".repeat(4_000)}`) - steps("c/b")).toBe(Math.floor((4_001 * 200) / 256) + 1);
   });
 
   it("past the steps the members are not read, and the reason says so", () => {
     for (let i = 0; i < 40; i++) packages(`c/m${i}`);
-    const run = (limit: number) => reason(() => workspaceMemberDirs(dir, text(["c/*"]), { reading: new MemberReading(limit, dir) }));
+    const run = (limit: number) => reason(() => cargoMemberDirs(dir, text(["c/*"]), { reading: new MemberReading(limit, dir) }));
     // 17 for `c`, 16 for its listing, 40 comparisons, 40 matches, 40 manifests looked at.
     const exact = 17 + 16 + 40 + 40 + 40 * DISK_STEPS;
     expect(run(exact)).toBe("(read)");
@@ -244,8 +248,12 @@ describe("what a reading costs", () => {
 
   it("2,048 patterns and 2,048 members are read; one more of either is not, and nothing is cut", () => {
     const written = (n: number) => text(Array.from({ length: n }, (_, i) => `c/m${i}`));
-    expect(workspaceMemberDirs(dir, written(MAX_MEMBER_PATTERNS))).toEqual([]);
-    expect(reason(() => workspaceMemberDirs(dir, written(MAX_MEMBER_PATTERNS + 1)))).toBe("lists more than 2,048 different `members` patterns, more than this server reads for one workspace, so its members were not read");
+    expect(cargoMemberDirs(dir, written(MAX_MEMBER_PATTERNS))).toEqual([]);
+    expect(reason(() => cargoMemberDirs(dir, written(MAX_MEMBER_PATTERNS + 1)))).toBe("lists more than 2,048 different `members` patterns, more than this server reads for one workspace, so its members were not read");
+    // Said before any is looked for.
+    const reading = new MemberReading(MAX_READER_STEPS, dir);
+    expect(reason(() => cargoMemberDirs(dir, written(MAX_MEMBER_PATTERNS + 1), { reading }))).toMatch(/^lists more than 2,048/);
+    expect(reading.steps).toBe(0);
     for (let i = 0; i < MAX_MEMBER_MANIFESTS_READ; i++) packages(`c/m${i}`);
     expect(members(["c/*"]).length).toBe(MAX_MEMBER_MANIFESTS_READ);
     packages("c/one-more");

@@ -20,8 +20,7 @@ import { configTextBound, MAX_CONFIG_CHAIN } from "./config-limits.js";
 import { writtenLabel, type Located } from "./env-text.js";
 import { iniEntries, tomlPaths, tomlStringValue, tomlValueStrings, type TomlPath } from "./registry-spellings.js";
 import { readRuleFile } from "./text-file.js";
-import { wildcardMatch } from "./glob-match.js";
-import { existsBelow, refusedLinkOnPath } from "../path-links.js";
+import { cargoMemberDirs } from "./cargo-members.js";
 import { pipOptionWords, stripPipComment } from "./requirements-lines.js";
 import { npm10Reading, NPMRC_READERS, scopeRegistryPublic, YARNRC_READERS } from "./registry-env.js";
 import {
@@ -31,12 +30,8 @@ import {
   isPublicGoProxy,
   isPublicPypiIndex,
   sourceLabel,
-  tomlHeader,
-  tomlKeyValue,
-  tomlLines,
   tomlStrings,
 } from "./private-hosts.js";
-import { projectReaddirSync } from "../project-fs.js";
 
 /** A registry, index or proxy that is not public, and the file or variable that names it. */
 export interface PrivateSetting {
@@ -871,135 +866,14 @@ export function goProxyPrivate(value: string | undefined, mirrors: ReadonlySet<s
 // Cargo
 // ---------------------------------------------------------------------------------------------
 
-/** A Cargo glob element (`*`, `?`) against a directory name. Matched without building a RegExp (glob-match.ts). */
-const globElement = (pattern: string, name: string) => wildcardMatch(pattern, name);
-
-/** Directory listings one `members` pattern may cost, and the directories it may name. */
-const MEMBER_GLOB_LISTINGS = 4000;
-const MEMBER_GLOB_RESULTS = 2000;
-
 /**
- * What reading one workspace root's members may cost in all (review of 2026-12-27, N9; in 6.7.2 too). Each bound above
- * is one pattern's, and a manifest may hold any number of patterns: 20,000 of them over a folder of 4,000 entries
- * listed that folder 20,000 times, 30 s in which the server answered nothing (a 229 KB Cargo.toml). A folder is now
- * listed once for all the patterns of one reading; a root with more patterns than MAX_MEMBER_PATTERNS, or whose
- * patterns take more than MEMBER_MATCH_STEPS comparisons, is not read for its members at all, and says so
- * (WorkspaceMembersNotRead: the caller treats the workspace's names as it treats any manifest it could not read).
- * zed, the largest workspace read here, has 248 members.
+ * The member manifests a workspace root Cargo.toml lists (`[workspace] members` less `exclude`), as cargo reads them
+ * (cargo-members.ts: the expansion and its bounds). `within` is the folder this server reads: a member above the root
+ * (`../shared`) and inside that folder is read, one outside it is not. Throws WorkspaceMembersNotRead with the reason
+ * when the members are not known: the caller treats the workspace's names as it treats any manifest it could not read.
  */
-export const MAX_MEMBER_PATTERNS = 1024;
-export const MEMBER_MATCH_STEPS = 500_000;
-
-/** A workspace root's members were not listed: `reason` completes "<Cargo.toml> ...". */
-export class WorkspaceMembersNotRead extends Error {
-  constructor(readonly reason: string) {
-    super(reason);
-    this.name = "WorkspaceMembersNotRead";
-  }
-}
-
-/** The work of one reading of a root's members, shared by its patterns: the folders listed, and the comparisons made. */
-export interface MemberWork {
-  listed: Map<string, string[]>;
-  steps: number;
-}
-
-/**
- * Directories under `root` a workspace `members` glob names (`crates/*`, `tools/cli`, `**` at most 4 deep).
- * The pattern is a manifest's text, so its cost is bounded whatever it holds: a run of `**` is
- * one `**`, and the whole expansion reads at most MEMBER_GLOB_LISTINGS directories.
- */
-export function expandMemberGlob(root: string, pattern: string, work: MemberWork = { listed: new Map(), steps: 0 }): string[] {
-  let current = [root];
-  const parts = pattern
-    .replace(/\\/g, "/")
-    .split("/")
-    .filter((p) => p && p !== ".")
-    .filter((p, i, all) => !(p === "**" && all[i - 1] === "**"));
-  let listings = 0;
-  const list = (dir: string): string[] => {
-    const kept = work.listed.get(dir);
-    if (kept) return kept;
-    if (listings++ >= MEMBER_GLOB_LISTINGS || refusedLinkOnPath(dir, { below: root, systemFiles: true })) return [];
-    const names = listDirs(dir);
-    work.listed.set(dir, names);
-    return names;
-  };
-  const step = (): void => {
-    if (++work.steps > MEMBER_MATCH_STEPS) throw new WorkspaceMembersNotRead(`has \`members\` patterns that take more than ${MEMBER_MATCH_STEPS.toLocaleString("en-US")} comparisons against its folders, more than this server makes to list a workspace's members, so they were not read`);
-  };
-  for (const part of parts) {
-    if (current.length === 0) break;
-    const next: string[] = [];
-    for (const dir of current) {
-      if (next.length >= MEMBER_GLOB_RESULTS) break;
-      if (part === "..") continue;
-      if (part === "**") {
-        const walk = (d: string, depth: number) => {
-          if (next.length >= MEMBER_GLOB_RESULTS) return;
-          next.push(d);
-          if (depth >= 4) return;
-          for (const e of list(d)) walk(path.join(d, e), depth + 1);
-        };
-        walk(dir, 0);
-      } else if (/[*?]/.test(part)) {
-        for (const e of list(dir)) {
-          step();
-          if (globElement(part, e)) next.push(path.join(dir, e));
-        }
-      } else next.push(path.join(dir, part));
-    }
-    current = next.slice(0, MEMBER_GLOB_RESULTS);
-  }
-  return current;
-}
-
-function listDirs(dir: string): string[] {
-  try {
-    return projectReaddirSync(dir, { withFileTypes: true })
-      .filter((e) => e.isDirectory() && !e.name.startsWith(".") && e.name !== "target" && e.name !== "node_modules")
-      .map((e) => e.name);
-  } catch {
-    return [];
-  }
-}
-
-/** The member manifests a workspace root Cargo.toml lists (`[workspace] members`, minus `exclude`). */
-export function cargoWorkspaceManifests(dir: string, rootContent: string): string[] {
-  let table = "";
-  const members: string[] = [];
-  const exclude: string[] = [];
-  for (const line of tomlLines(rootContent)) {
-    const header = tomlHeader(line);
-    if (header) {
-      table = header.name;
-      continue;
-    }
-    const kv = tomlKeyValue(line);
-    if (!kv || table !== "workspace") continue;
-    if (kv.key === "members") pushAll(members, tomlStrings(kv.value));
-    if (kv.key === "exclude") pushAll(exclude, tomlStrings(kv.value));
-  }
-  const root = path.resolve(dir);
-  const excluded = (d: string) => {
-    const rel = path.relative(root, d).replace(/\\/g, "/");
-    return exclude.some((e) => {
-      const ex = e.replace(/\\/g, "/").replace(/\/+$/, "");
-      return rel === ex || rel.startsWith(`${ex}/`) || (/[*?]/.test(ex) && rel.split("/").length === ex.split("/").length && rel.split("/").every((seg, i) => globElement(ex.split("/")[i], seg)));
-    });
-  };
-  if (members.length > MAX_MEMBER_PATTERNS) throw new WorkspaceMembersNotRead(`lists ${members.length.toLocaleString("en-US")} \`members\` patterns, more than the ${MAX_MEMBER_PATTERNS.toLocaleString("en-US")} this server reads for one workspace, so its members were not read`);
-  const out: string[] = [];
-  const work: MemberWork = { listed: new Map(), steps: 0 };
-  for (const pattern of members) {
-    for (const d of expandMemberGlob(root, pattern, work)) {
-      const rel = path.relative(root, d);
-      if (rel.startsWith("..") || path.isAbsolute(rel) || excluded(d)) continue;
-      const manifest = path.join(d, "Cargo.toml");
-      if (manifest !== path.join(root, "Cargo.toml") && existsBelow(manifest, root)) out.push(manifest);
-    }
-  }
-  return [...new Set(out)].slice(0, 500);
+export function cargoWorkspaceManifests(dir: string, rootContent: string, within: string = dir): string[] {
+  return cargoMemberDirs(dir, rootContent, { within }).map((d) => path.join(d, "Cargo.toml"));
 }
 
 /** Cargo's configuration files for a directory: `.cargo/config` and `.cargo/config.toml` there and above, then CARGO_HOME's. */

@@ -66,7 +66,6 @@ import {
   cargoHomes,
   cargoWorkspaceManifests,
   cratesIoUrl,
-  WorkspaceMembersNotRead,
   fileLocationLabel,
   homeDirs,
   npmBuiltinConfigFiles,
@@ -115,6 +114,8 @@ import {
 import { iniEntries, type LineSet, physicalLines, rawRegistryUrls, registryLikeKey, registryNetHits, tomlPaths, tomlStringValue, yamlUnescape, yarn1RcEntries, type IniEntry, type NetCandidate, type TomlPath, type Yarn1Entry } from "./registry-spellings.js";
 import { requirementIndexOptions } from "./lockfile-parsers-pygo.js";
 import { projectExists, projectRealpathSync } from "../project-fs.js";
+import { isInside } from "../repository-top.js";
+import { WorkspaceMembersNotRead } from "./cargo-members.js";
 
 export { isPublicCratesSource, isPublicExtraPypiIndex, isPublicNpmRegistry, isPublicPypiIndex, sourceLabel } from "./private-hosts.js";
 
@@ -3373,12 +3374,18 @@ export function pyprojectManifestPrivate(content: string): Array<{ name: string;
   return [...out, ...direct];
 }
 
+/** The workspace roots one reading met, by folder: the member manifests each lists (or why they are not known), and what they take from a private source. */
+export type CargoRootsRead = Map<string, { listed: Set<string>; entries: PrivateIndexEntry[] | null; unread: string | null }>;
+
 /**
  * What a group's manifest (no lockfile needed) takes from a private source: Cargo.toml (and every
  * workspace member's: `crates/billing/Cargo.toml` with `registry = "acme"` was never read, R7 4),
- * pyproject.toml.
+ * pyproject.toml. `within`: the folder this server reads, inside which a member is read wherever it lies. `roots`:
+ * what the workspace roots above gave, shared by the manifests of one reading. Each member read alone read its root and
+ * every other member again: asked about one crate of a 600-member workspace with no lockfile, the server answered no
+ * ping for 19 s (measured 2026-12-27).
  */
-export function manifestPrivateSources(dir: string, ecosystem: string): PrivateIndexEntry[] {
+export function manifestPrivateSources(dir: string, ecosystem: string, options: { within?: string; roots?: CargoRootsRead } = {}): PrivateIndexEntry[] {
   // A manifest that is there and could not be read is said (unreadEntry), never "no private source".
   const unread: PrivateIndexEntry[] = [];
   const noteUnread = (file: string, reason: string) => {
@@ -3420,9 +3427,10 @@ export function manifestPrivateSources(dir: string, ecosystem: string): PrivateI
     };
     const root = path.join(dir, "Cargo.toml");
     const rootText = textOf(root);
+    const from = (at: string) => (options.within !== undefined && isInside(at, options.within, path) ? options.within : at);
     let members: string[] = [];
     try {
-      members = cargoWorkspaceManifests(dir, rootText);
+      members = cargoWorkspaceManifests(dir, rootText, from(dir));
     } catch (error) {
       // Members that were not listed are manifests that were not read: said, never taken for "no member names a
       // private source" (it was: a reader that failed here left the members out, and their names public).
@@ -3440,16 +3448,22 @@ export function manifestPrivateSources(dir: string, ecosystem: string): PrivateI
         const file = path.join(ancestor, "Cargo.toml");
         const got = projectExists(file) ? readRuleFile(file) : null;
         if (got?.state !== "read" || !workspaceTable.test(got.text)) continue;
-        let listed: string[] = [];
-        try {
-          listed = cargoWorkspaceManifests(ancestor, got.text);
-        } catch (error) {
-          // Whether this project is a member of that workspace is then not known: its root's names are not either.
-          noteUnread(file, error instanceof WorkspaceMembersNotRead ? error.reason : "names workspace members that could not be listed");
-          listed = [];
+        let kept = options.roots?.get(ancestor);
+        if (!kept) {
+          kept = { listed: new Set(), entries: null, unread: null };
+          options.roots?.set(ancestor, kept);
+          try {
+            kept.listed = new Set(cargoWorkspaceManifests(ancestor, got.text, from(ancestor)).map((f) => path.resolve(f).toLowerCase()));
+          } catch (error) {
+            kept.unread = error instanceof WorkspaceMembersNotRead ? error.reason : "names workspace members that could not be listed";
+          }
         }
-        const mine = path.resolve(root).toLowerCase();
-        if (listed.some((f) => path.resolve(f).toLowerCase() === mine)) pushAll(found, manifestPrivateSources(ancestor, ecosystem));
+        // Whether this project is a member of that workspace is then not known: its root's names are not either.
+        if (kept.unread !== null) noteUnread(file, kept.unread);
+        if (kept.listed.has(path.resolve(root).toLowerCase())) {
+          kept.entries ??= manifestPrivateSources(ancestor, ecosystem, options);
+          pushAll(found, kept.entries);
+        }
         break;
       }
     }

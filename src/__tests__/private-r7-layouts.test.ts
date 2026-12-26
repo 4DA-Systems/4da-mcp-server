@@ -505,7 +505,7 @@ describe("R7: what stays public, and the helpers' edges", () => {
     expect(privateOf(files, { FOURDA_PUBLIC_MIRRORS: "https://devpi.zq.internal/" }).getPrivateDependencies()).toEqual([]);
   });
 
-  it("Cargo: a vendored source replacement is crates.io; an excluded member is not read", () => {
+  it("Cargo: a vendored source replacement is crates.io; an excluded member is no member, and its own manifest says where its crates come from", () => {
     const live = privateOf({
       ...cargoWorkspace('zqr7-ledger = "1.0"'),
       "crates/skipped/Cargo.toml": '[package]\nname = "skipped"\nversion = "0.1.0"\n\n[dependencies]\nzqr7-skipped = { version = "1", registry = "acme" }\n',
@@ -513,7 +513,9 @@ describe("R7: what stays public, and the helpers' edges", () => {
     });
     expect(live.getPrivateDependencies()).toEqual([]);
     expect(live.privateReason("crates.io", "smallvec")).toBeNull();
-    expect(live.privateReason("crates.io", "zqr7-skipped")).toBeNull();
+    // It was null: the scanner read past `exclude` and took the excluded crate's names for this workspace's own public
+    // dependencies, which sent them (review RC of 2026-12-27). Its manifest names another registry (F15).
+    expect(live.privateReason("crates.io", "zqr7-skipped")).toMatch(/skipped.Cargo\.toml installs it from the "acme" registry, not the public registry/);
   });
 
   it("a GOPRIVATE module's git spellings are refused, a public module's are not", () => {

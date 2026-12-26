@@ -5,18 +5,23 @@
  * A manifest may hold any number of `members` patterns, and two readers listed a folder again for each one: a 229 KB
  * Cargo.toml with 20,000 patterns over a folder of 4,000 entries listed that folder 20,000 times, and the server
  * answered nothing for 30 s (the reader of the private-source rules) on top of 6 s of the start-up walk (the scanner's
- * reader of direct dependencies). A folder is now listed once for all the patterns of one reading, and a root past
- * the bounds is not read for its members: the rules then treat its manifest as one that could not be read, never as
- * "no member names a private source".
+ * reader of direct dependencies). Both read the one expansion now (cargo-members.ts, whose own bounds and costs are
+ * held by a1227-cargo-members), and a root past a bound is not read for its members: the rules then treat its manifest
+ * as one that could not be read, never as "no member names a private source".
  */
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { MAX_MEMBER_PATTERNS, MEMBER_MATCH_STEPS, WorkspaceMembersNotRead, cargoWorkspaceManifests, expandMemberGlob, type MemberWork } from "../live/private-configs.js";
-import { manifestPrivateSources } from "../live/private-packages.js";
-import { MAX_WORKSPACE_MEMBER_PATTERNS, cargoWorkspaceDeps } from "../project-manifests.js";
+import { MAX_MEMBER_PATTERNS } from "../live/cargo-members.js";
+import { cargoWorkspaceManifests } from "../live/private-configs.js";
+import { memberManifests } from "../live/cargo-precise.js";
+import { manifestPrivateSources, type CargoRootsRead } from "../live/private-packages.js";
+import { cargoWorkspaceDeps } from "../project-manifests.js";
+import { projectCargoFeatures } from "../tools/upgrade-impact-features.js";
+import { workspaceOwnNames } from "../tools/upgrade-plan-runnable.js";
+import { unusedLockWords } from "../tools/upgrade-planner-cargo-steps.js";
 
 let dir: string;
 const write = (rel: string, body: string) => {
@@ -31,53 +36,37 @@ beforeEach(() => {
 });
 afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
 
-describe("the bounds, as the documents state them", () => {
-  it("1,024 patterns and 500,000 comparisons for the rules' reader; 1,024 patterns for the scanner's", () => {
-    expect([MAX_MEMBER_PATTERNS, MEMBER_MATCH_STEPS, MAX_WORKSPACE_MEMBER_PATTERNS]).toEqual([1024, 500_000, 1024]);
-  });
-});
+describe("many patterns that each match many members (review RC of 2026-12-27, B2)", () => {
+  // 100 times "v/*" over 480 members, a manifest of 723 bytes, held the server for 65 s, and 1,024 times for more than
+  // 400 s, inside every bound of that day: each pattern looked at, and read, every member again. The test's own time
+  // limit is what fails when that comes back.
+  it("each member is looked at once by the rules' reader and read once by the scanner's", () => {
+    for (let i = 0; i < 480; i++) write(`v/m${i}/Cargo.toml`, PKG(`m${i}`, `[dependencies]\ndep-${i} = "1"\n`));
+    const same = ROOT(Array(1_024).fill("v/*"));
+    expect(cargoWorkspaceManifests(dir, same).length).toBe(480);
+    expect(cargoWorkspaceDeps(dir, same).deps.length).toBe(480);
+    // And written so that no two are the same text.
+    const each = ROOT(Array.from({ length: 200 }, (_, i) => `v/${"./".repeat(i)}*`));
+    expect(cargoWorkspaceManifests(dir, each).length).toBe(480);
+    expect(cargoWorkspaceDeps(dir, each).deps.length).toBe(480);
+  }, 20_000);
 
-describe("the rules' reader (cargoWorkspaceManifests)", () => {
-  it("one pattern more than the bound: the members are not read, and the reason says how many there were", () => {
-    const patterns = Array.from({ length: MAX_MEMBER_PATTERNS + 1 }, (_, i) => `crates/m${i}`);
-    let thrown: unknown;
-    try {
-      cargoWorkspaceManifests(dir, ROOT(patterns));
-    } catch (error) {
-      thrown = error;
-    }
-    expect(thrown).toBeInstanceOf(WorkspaceMembersNotRead);
-    expect((thrown as WorkspaceMembersNotRead).reason).toBe("lists 1,025 `members` patterns, more than the 1,024 this server reads for one workspace, so its members were not read");
-  });
+  it("every member is read, past the 500th too (B4)", () => {
+    for (let i = 0; i < 600; i++) write(`v/m${i}/Cargo.toml`, PKG(`m${i}`, `[dependencies]\nzq-${i} = { version = "1", registry = "zq" }\n`));
+    write("Cargo.toml", ROOT(["v/*"]));
+    expect(cargoWorkspaceManifests(dir, ROOT(["v/*"])).length).toBe(600);
+    expect(manifestPrivateSources(dir, "crates.io").filter((p) => /^zq-/.test(p.name)).length).toBe(600);
+  }, 20_000);
 
-  it("at the bound every member is read", () => {
-    write("crates/m0/Cargo.toml", PKG("m0"));
-    write(`crates/m${MAX_MEMBER_PATTERNS - 1}/Cargo.toml`, PKG("last"));
-    const patterns = Array.from({ length: MAX_MEMBER_PATTERNS }, (_, i) => `crates/m${i}`);
-    expect(cargoWorkspaceManifests(dir, ROOT(patterns)).map((f) => path.relative(dir, f).replace(/\\/g, "/"))).toEqual(["crates/m0/Cargo.toml", `crates/m${MAX_MEMBER_PATTERNS - 1}/Cargo.toml`]);
-  });
-
-  it("patterns that take more comparisons than the bound: not read, with the reason", () => {
-    const folders = 600;
-    for (let i = 0; i < folders; i++) fs.mkdirSync(path.join(dir, "v", `d${i}`), { recursive: true });
-    const patterns = Array.from({ length: Math.ceil(MEMBER_MATCH_STEPS / folders) + 1 }, (_, i) => `v/q${i}*`);
-    expect(patterns.length).toBeLessThanOrEqual(MAX_MEMBER_PATTERNS);
-    expect(() => cargoWorkspaceManifests(dir, ROOT(patterns))).toThrow(/has `members` patterns that take more than 500,000 comparisons against its folders/);
-    // Under the bound the same folder is matched to the end.
-    write("v/d7/Cargo.toml", PKG("d7"));
-    expect(cargoWorkspaceManifests(dir, ROOT(["v/d7*", "v/x*", "v/d*7"])).map((f) => path.relative(dir, f).replace(/\\/g, "/"))).toEqual(["v/d7/Cargo.toml"]);
-  });
-
-  it("a folder is listed once for all the patterns of one reading, and each pattern still gets its own answer", () => {
-    for (const name of ["alpha", "beta", "gamma"]) write(`crates/${name}/Cargo.toml`, PKG(name));
-    const work: MemberWork = { listed: new Map(), steps: 0 };
-    const shared = ["crates/a*", "crates/*a", "crates/b*", "crates/*", "crates/z*"].map((p) => expandMemberGlob(dir, p, work).map((d) => path.basename(d)).sort());
-    expect(shared).toEqual([["alpha"], ["alpha", "beta", "gamma"], ["beta"], ["alpha", "beta", "gamma"], []]);
-    expect([...work.listed.keys()]).toEqual([path.join(dir, "crates")]);
-    // Five patterns over one folder of three: fifteen comparisons, one listing.
-    expect(work.steps).toBe(15);
-    // And alone, each pattern answers the same.
-    expect(expandMemberGlob(dir, "crates/b*").map((d) => path.basename(d))).toEqual(["beta"]);
+  it("a class names the members cargo names: their private crates are read (L4)", () => {
+    for (const name of ["alpha", "beta"]) write(`crates/${name}/Cargo.toml`, PKG(name, `[dependencies]\n${name}-zq = { version = "1", registry = "zq" }\n`));
+    const found = (pattern: string) => {
+      write("Cargo.toml", ROOT([pattern]));
+      return manifestPrivateSources(dir, "crates.io").map((p) => p.name).filter((n) => n.endsWith("-zq")).sort();
+    };
+    expect(found("crates/[ab]*")).toEqual(["alpha-zq", "beta-zq"]);
+    expect(found("crates/[a]lpha")).toEqual(["alpha-zq"]);
+    expect(found("crates/[!z]*")).toEqual(["alpha-zq", "beta-zq"]);
   });
 });
 
@@ -88,7 +77,7 @@ describe("the private-source rules when the members were not read (manifestPriva
     write("Cargo.toml", ROOT(TOO_MANY));
     write("crates/m3/Cargo.toml", PKG("m3", `[dependencies]\nzq-private-crate = { version = "1.0.0", registry = "zq" }\n`));
     const unread = manifestPrivateSources(dir, "crates.io").filter((p) => p.unread !== undefined);
-    expect(unread.map((p) => [path.basename(p.file), p.unread])).toEqual([["Cargo.toml", "lists 1,025 `members` patterns, more than the 1,024 this server reads for one workspace, so its members were not read"]]);
+    expect(unread.map((p) => [path.basename(p.file), p.unread])).toEqual([["Cargo.toml", "lists more than 2,048 different `members` patterns, more than this server reads for one workspace, so its members were not read"]]);
   });
 
   it("a member below a workspace root that lists too many: that root is said unread", () => {
@@ -108,18 +97,71 @@ describe("the private-source rules when the members were not read (manifestPriva
 });
 
 describe("the scanner's reader of direct dependencies (cargoWorkspaceDeps)", () => {
-  it("reads the members of the first 1,024 patterns, and does not throw for more", () => {
+  it("past a bound no member's dependency is called direct, the root's own are, and it does not throw", () => {
     write("crates/early/Cargo.toml", PKG("early", `[dependencies]\nserde = "1"\n`));
-    write("crates/late/Cargo.toml", PKG("late", `[dependencies]\ntokio = "1"\n`));
-    const patterns = Array.from({ length: 3_000 }, (_, i) => (i === 10 ? "crates/early" : i === 1_500 ? "crates/late" : `none/n${i}*`));
-    const got = cargoWorkspaceDeps(dir, ROOT(patterns));
-    expect(got.deps).toContain("serde");
-    expect(got.deps).not.toContain("tokio");
+    const root = (n: number) => `${ROOT(["crates/early", ...Array.from({ length: n - 1 }, (_, i) => `none/n${i}`)])}\n[workspace.dependencies]\nitoa = "1"\n`;
+    expect(cargoWorkspaceDeps(dir, root(MAX_MEMBER_PATTERNS)).deps.sort()).toEqual(["itoa", "serde"]);
+    expect(cargoWorkspaceDeps(dir, root(MAX_MEMBER_PATTERNS + 1)).deps).toEqual(["itoa"]);
   });
 
   it("one folder under many patterns gives each pattern the folder's members", () => {
     for (const name of ["a", "b"]) write(`crates/${name}/Cargo.toml`, PKG(name, `[dependencies]\ndep-${name} = "1"\n`));
     const got = cargoWorkspaceDeps(dir, ROOT(["crates/*", "crates/*", "crates/*"]));
     expect(got.deps.sort()).toEqual(["dep-a", "dep-b"]);
+  });
+});
+
+describe("every other reader takes its members from the same reading", () => {
+  const PRIVATE = (name: string) => PKG(name, `[dependencies]\n${name}-zq = { version = "1", registry = "zq" }\n`);
+  const names = (list: Array<{ name: string }>) => list.map((p) => p.name).filter((n) => n.endsWith("-zq")).sort();
+
+  it("the rules read a member above the workspace root when it is inside the folder this server reads, and not when it is outside", () => {
+    write("ws/Cargo.toml", ROOT(["a", "../shared"]));
+    write("ws/a/Cargo.toml", PRIVATE("a"));
+    write("shared/Cargo.toml", PRIVATE("shared"));
+    expect(names(manifestPrivateSources(path.join(dir, "ws"), "crates.io", { within: dir }))).toEqual(["a-zq", "shared-zq"]);
+    expect(names(manifestPrivateSources(path.join(dir, "ws"), "crates.io"))).toEqual(["a-zq"]);
+  });
+
+  it("a workspace root above several manifests is read once for all of them", () => {
+    write("Cargo.toml", ROOT(["crates/*"]));
+    for (const m of ["a", "b"]) write(`crates/${m}/Cargo.toml`, PRIVATE(m));
+    const roots: CargoRootsRead = new Map();
+    const read = (m: string) => names(manifestPrivateSources(path.join(dir, "crates", m), "crates.io", { roots }));
+    expect(read("a")).toEqual(["a-zq", "a-zq", "b-zq"]);
+    const first = roots.get(dir)?.entries;
+    expect(first?.length).toBeGreaterThan(0);
+    expect(read("b")).toEqual(["a-zq", "b-zq", "b-zq"]);
+    expect(roots.get(dir)?.entries).toBe(first);
+  });
+
+  it("the scanner reads no member that is a link out of the project", () => {
+    write("ws/a/Cargo.toml", PKG("a", '[dependencies]\nserde = "1"\n'));
+    write("outside/Cargo.toml", PKG("o", '[dependencies]\nzq-outside = "1"\n'));
+    fs.symlinkSync(path.join(dir, "outside"), path.join(dir, "ws", "l"), process.platform === "win32" ? "junction" : "dir");
+    expect(cargoWorkspaceDeps(path.join(dir, "ws"), ROOT(["*"])).deps).toEqual(["serde"]);
+  });
+
+  it("the planner and upgrade_impact see the members a class names", () => {
+    write("Cargo.toml", ROOT(["crates/[ab]*"]));
+    write("crates/alpha/Cargo.toml", PKG("alpha", '[dependencies]\nreqwest = { version = "0.12", features = ["rustls-tls"] }\n'));
+    write("crates/other/Cargo.toml", PKG("other"));
+    expect([...memberManifests(dir).members.keys()]).toEqual(["alpha"]);
+    expect([...(workspaceOwnNames(dir, []).get("crates.io") ?? [])]).toEqual(["alpha"]);
+    expect(projectCargoFeatures(dir, "reqwest", [])).toEqual(["rustls-tls"]);
+  });
+
+  it("a member's own Cargo.lock is not the one cargo uses; where the members are not known, nothing is said against it", () => {
+    write("Cargo.lock", "version = 4\n");
+    write("crates/alpha/Cargo.toml", PKG("alpha"));
+    write("crates/alpha/Cargo.lock", "version = 4\n");
+    write("Cargo.toml", ROOT(["crates/[a]*"]));
+    expect(unusedLockWords(dir, "crates/alpha")).toMatch(/^crates\/alpha is a member of the workspace at \., which locks it in Cargo\.lock/);
+    write("Cargo.toml", ROOT(["tools/*"]));
+    expect(unusedLockWords(dir, "crates/alpha")).toBeNull();
+    // No lockfile of its own and a workspace whose members are not known: not "no manifest reads this one".
+    fs.rmSync(path.join(dir, "crates", "alpha", "Cargo.lock"));
+    write("Cargo.toml", ROOT(["crates/a**"]));
+    expect(unusedLockWords(dir, "crates/alpha")).toBeNull();
   });
 });
