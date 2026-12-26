@@ -47,7 +47,12 @@ export async function checkLookupReachability(
   const fetcher = options.fetcher ?? fetchWithTimeout;
   const timeoutMs = options.timeoutMs ?? 8000;
   const proxied = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"].some((k) => (env[k] ?? "").trim() !== "");
-  const via = proxied ? " through the configured proxy" : "";
+  // Which hosts NO_PROXY names is decided inside the request layer (undici's EnvHttpProxyAgent), per host. With NO_PROXY set
+  // this check does not know which way a host was reached, and says so: it said "through the configured proxy" of a
+  // host that was asked directly, and sent the reader to the proxy for a host the proxy never saw (cloud review
+  // 2026-12-22, a behaviour no sentence covered).
+  const exempting = proxied && ["NO_PROXY", "no_proxy"].some((k) => (env[k] ?? "").trim() !== "");
+  const via = proxied ? (exempting ? " through the configured proxy, or directly if NO_PROXY names this host" : " through the configured proxy") : "";
   return Promise.all(
     endpoints.map(async (endpoint): Promise<ReachabilityCheck> => {
       const started = Date.now();
