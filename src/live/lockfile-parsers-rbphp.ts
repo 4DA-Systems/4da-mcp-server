@@ -406,9 +406,15 @@ export const COMPOSER_MANIFEST_UNREAD: ComposerRepository[] = [{ url: "", host: 
  * `mirrors`: the hosts that only mirror the public registries (the built-in ones and FOURDA_PUBLIC_MIRRORS).
  */
 export function composerRepositories(manifest: Record<string, unknown> | null, mirrors: ReadonlySet<string> = publicMirrorHosts(process.env)): ComposerRepository[] {
+  return declaredRepositories(manifest, mirrors).repos;
+}
+
+/** composerRepositories, with the hosts of the declared repositories that are mirrors of Packagist (`mirrorHosts`) and are not among them. */
+function declaredRepositories(manifest: Record<string, unknown> | null, mirrors: ReadonlySet<string>): { repos: ComposerRepository[]; mirrorHosts: string[] } {
   const raw = manifest?.repositories;
   const entries = Array.isArray(raw) ? raw : raw && typeof raw === "object" ? Object.values(raw) : [];
   const out: ComposerRepository[] = [];
+  const mirrorHosts: string[] = [];
   for (const e of entries as Array<{ type?: unknown; url?: unknown }>) {
     if (!e || typeof e !== "object") continue;
     // A repository with no URL (`"type": "package"`, an inline definition): it matches no locked URL, and it
@@ -425,10 +431,13 @@ export function composerRepositories(manifest: Record<string, unknown> | null, m
     // metadata writes no notification address into the lock (mirrors.cloud.tencent.com and
     // repo.huaweicloud.com, read 2026-12-26; mirrors.aliyun.com keeps Packagist's), so with the rule of F10 a
     // project that names one had every package withheld, with nothing to set that released them.
-    if (type === "composer" && host && mirrors.has(host)) continue;
+    if (type === "composer" && host && mirrors.has(host)) {
+      mirrorHosts.push(host);
+      continue;
+    }
     out.push({ url: normaliseRepoUrl(e.url), host, type });
   }
-  return out;
+  return { repos: out, mirrorHosts: [...new Set(mirrorHosts)] };
 }
 
 /**
@@ -436,20 +445,28 @@ export function composerRepositories(manifest: Record<string, unknown> | null, m
  * host other than Packagist and the public code hosts (a Satis or Private Packagist server), or it
  * comes from a repository composer.json declares that is not Packagist (a `vcs` repository, even
  * one on GitHub, a `path` or `artifact` one, a `composer` server, or a `package` definition).
+ *
+ * A URL given as the reason is released where its host is a declared mirror (onDeclaredMirror), so only an address of
+ * a `composer` repository is one: a `git`, `vcs` or `package` repository on a mirror's host is no mirror, and its
+ * package was judged private here and then sent (conformance check of 2026-12-27, Composer 2.10.3; in 6.7.2 too).
+ * `mirrorHosts`: the mirrors composer.json itself declares.
  */
-function composerPrivate(entry: ComposerPackage, repos: ComposerRepository[]): string | null {
+function composerPrivate(entry: ComposerPackage, repos: ComposerRepository[], mirrorHosts: readonly string[], mirrors: ReadonlySet<string>): string | null {
   const urls = [entry.dist?.url, entry.source?.url, entry["notification-url"]].filter((u): u is string => typeof u === "string" && u.length > 0);
   for (const url of urls) {
     const n = normaliseRepoUrl(url);
     const host = hostOf(url);
-    const repo = repos.find((r) => n === r.url || n.startsWith(`${r.url}/`) || (r.type !== "vcs" && r.type !== "git" && r.host !== null && r.host === host));
-    if (repo) return sourceLabel(repo.url);
+    const repo = repos.find((r) => r.url !== "" && (n === r.url || n.startsWith(`${r.url}/`) || (r.type !== "vcs" && r.type !== "git" && r.host !== null && r.host === host)));
+    if (repo) return repo.type === "composer" ? sourceLabel(repo.url) : repositoryLabel(repo);
     if (host === null) {
       // A relative dist URL: a `path` or `artifact` repository, local code.
       if (entry.dist?.type === "path" || entry.dist?.type === "zip") return `local ${String(entry.dist?.type)} repository`;
       continue;
     }
-    if (!PUBLIC_COMPOSER_HOSTS.has(host)) return sourceLabel(url);
+    if (PUBLIC_COMPOSER_HOSTS.has(host)) continue;
+    // Files on a mirror's host that no declared mirror serves: the declared repository's (below), not the mirror's.
+    if (mirrors.has(host) && !mirrorHosts.includes(host) && repos.length > 0 && !servedByPackagist(entry)) continue;
+    return sourceLabel(url);
   }
   // Every URL is on Packagist or a public code host, and none is under a declared repository's own URL. That
   // does not make it Packagist's package: a `composer` repository (Satis, a company server) can serve an entry
@@ -458,21 +475,32 @@ function composerPrivate(entry: ComposerPackage, repos: ComposerRepository[]): s
   // exactly those URLs, and its name went to OSV.dev. What Packagist serves carries Packagist's own
   // `notification-url`; in a project that declares another repository, an entry without it is taken as that
   // repository's (cloud review 2026-12-22, F10; in 6.7.2 too).
-  if (repos.length > 0 && !servedByPackagist(entry)) return declaredRepositoryLabel(repos);
+  if (repos.length > 0 && !servedByPackagist(entry)) return declaredRepositoryLabel(repos, mirrorHosts);
   return null;
+}
+
+/** A repository that is no `composer` one, in words that are no URL: `the "git" repository https://...` (a type that is no plain word, and a location with no host, are not repeated). */
+function repositoryLabel(repo: ComposerRepository): string {
+  const type = /^[a-z-]{1,20}$/.test(repo.type) ? `the "${repo.type}" repository` : "a repository";
+  return `${type} ${repo.host ? sourceLabel(repo.url) : "composer.json declares"}`;
 }
 
 /**
  * How "a repository composer.json declares" is said for an entry that carries no notification address of Packagist's:
- * with the repositories named (three at most), and with the way out for a repository that only mirrors Packagist.
+ * with the repositories named (three at most), and with what releases the package, where anything does: naming the
+ * host of a `composer` repository that only mirrors Packagist. A repository of another type is never taken as one, and
+ * beside a mirror composer.json already names no setting tells the mirror's packages from the repository's.
  * The text completes "<composer.lock> installs it from ..." (lockEntryReason).
  */
-function declaredRepositoryLabel(repos: ComposerRepository[]): string {
+function declaredRepositoryLabel(repos: ComposerRepository[], mirrorHosts: readonly string[]): string {
   const lacks = "this lock entry lacks Packagist's notification address, which every package Packagist serves carries";
   if (repos === COMPOSER_MANIFEST_UNREAD) return `a repository composer.json may declare (composer.json could not be read, so which repositories it declares is not known; ${lacks})`;
   const names = [...new Set(repos.map((r) => (r.url ? sourceLabel(r.url) : `a ${/^[a-z-]{1,20}$/.test(r.type) ? `"${r.type}"` : "URL-less"} repository`)))];
   const listed = names.length > 3 ? `${names.slice(0, 3).join(", ")} and ${names.length - 3} more` : names.join(", ");
-  return `a repository composer.json declares (${listed}; ${lacks}; a declared repository that only mirrors Packagist is taken as Packagist once FOURDA_PUBLIC_MIRRORS names its host)`;
+  let release = "";
+  if (mirrorHosts.length > 0) release = `; composer.json also names ${mirrorHosts.slice(0, 3).join(", ")}, which only ${mirrorHosts.length === 1 ? "mirrors" : "mirror"} Packagist and may write no such address either, so the lock does not say which of them it came from, and no setting releases it: a lock written with Packagist in the mirror's place carries the address`;
+  else if (repos.every((r) => r.type === "composer" && r.host)) release = repos.length === 1 ? "; a declared repository that only mirrors Packagist is taken as Packagist once FOURDA_PUBLIC_MIRRORS names its host" : "; it is taken as Packagist's once FOURDA_PUBLIC_MIRRORS names the host of each of these, if they only mirror Packagist";
+  return `a repository composer.json declares (${listed}; ${lacks}${release})`;
 }
 
 /** Whether a composer.lock entry carries Packagist's `notification-url`, which Composer copies into the lock for every package Packagist serves. */
@@ -505,6 +533,8 @@ const composerKeys = (value: unknown): string[] =>
 export function readComposerLock(
   lock: { packages?: unknown; "packages-dev"?: unknown },
   repos: ComposerRepository[] = [],
+  mirrorHosts: readonly string[] = [],
+  mirrors: ReadonlySet<string> = publicMirrorHosts(process.env),
 ): {
   instances: InstanceSet;
   versions: Map<string, string>;
@@ -539,7 +569,7 @@ export function readComposerLock(
       }
       instances.add(entry.name, version, dev);
       if (!versions.has(entry.name)) versions.set(entry.name, version);
-      const registry = composerPrivate(entry, repos);
+      const registry = composerPrivate(entry, repos, mirrorHosts, mirrors);
       if (registry) privateIndex.push({ name: entry.name, version, registry });
     }
   }
@@ -685,7 +715,9 @@ export function resolvePhp(cwd: string): VersionSource {
   const manifest = composerManifestRead(cwd);
   // A composer.json that is there and could not be read: the repositories it declares are not known (F10's rule then
   // applies as in a project that declares one). With none beside the lock, nothing declares a repository.
-  const read = readComposerLock(lock as Record<string, unknown>, manifest.state === "unreadable" ? COMPOSER_MANIFEST_UNREAD : composerRepositories(manifest.state === "read" ? manifest.json : null));
+  const mirrors = publicMirrorHosts(process.env);
+  const declared = declaredRepositories(manifest.state === "read" ? manifest.json : null, mirrors);
+  const read = readComposerLock(lock as Record<string, unknown>, manifest.state === "unreadable" ? COMPOSER_MANIFEST_UNREAD : declared.repos, declared.mirrorHosts, mirrors);
   const problems: LockfileProblem[] = [];
   // composer.json against what the lock holds (F1); an entry's requirement with no entry (F4).
   const ahead = manifest.state === "read" ? composerManifestAhead(manifest.json, lock as Record<string, unknown>, read.names) : [];
