@@ -115,7 +115,8 @@ describe("F1: a path dependency named `metadata` is a path dependency", () => {
       expect(canLink).toBe(false);
       return;
     }
-    expect(cargoPathProblem(dir)).toMatch(/^"vendor\/l\/m" \(`path` in Cargo\.toml\) is not given to cargo: the link .*l leads to "\\\\192\.0\.2\.77\\share", a network path on another machine/);
+    // Windows reads a folder link to a share's root back with a closing separator (`\\host\share\`); other platforms as written.
+    expect(cargoPathProblem(dir)).toMatch(/^"vendor\/l\/m" \(`path` in Cargo\.toml\) is not given to cargo: the link .*l leads to "\\\\192\.0\.2\.77\\share\\?", a network path on another machine/);
   });
 
   it.runIf(hostTriple() !== null)("end to end: the scan's platform filter does not start cargo, and says why", async () => {
