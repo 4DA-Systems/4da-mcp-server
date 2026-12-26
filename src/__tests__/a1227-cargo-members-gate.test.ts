@@ -56,7 +56,7 @@ describe("one reading of a Cargo workspace's members", () => {
     const callers = found(/from "(?:\.\.?\/)+(?:live\/)?cargo-members\.js"/);
     const uses = found(/\bcargoMemberDirs\(|\bnew MemberReading\(/);
     expect(uses).toEqual(["live/cargo-members.ts", "live/cargo-paths.ts", "live/cargo-precise.ts", "live/private-configs.ts", "project-manifests.ts", "tools/upgrade-impact-features.ts", "tools/upgrade-plan-runnable.ts", "tools/upgrade-planner-cargo-steps.ts"]);
-    // private-packages.ts takes the error only: its members come from private-configs.ts.
-    expect(callers).toEqual([...uses.filter((f) => f !== "live/cargo-members.ts"), "live/private-packages.ts"].sort());
+    // private-packages.ts and resolution.ts take the reasons only: their members come from private-configs.ts.
+    expect(callers).toEqual([...uses.filter((f) => f !== "live/cargo-members.ts"), "live/private-packages.ts", "live/resolution.ts"].sort());
   });
 });

@@ -43,7 +43,7 @@ describe("a manifest with no lockfile is read once per folder", () => {
   it("a folder a group already reads is not read again", () => {
     write("svc/Cargo.toml", manifest("zq-in-group"));
     const found = unlockedManifestSources(root, [{ path: "svc/Cargo.toml", ecosystem: "crates.io" }], [group(path.join(root, "svc"))]);
-    expect(found).toEqual({ entries: [], files: [] });
+    expect(found).toEqual({ entries: [], unread: [], files: [] });
   });
 
   it("two folders are two folders: each one's private source is read", () => {

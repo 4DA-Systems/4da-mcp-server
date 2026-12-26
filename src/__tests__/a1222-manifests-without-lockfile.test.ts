@@ -215,7 +215,7 @@ describe("F15: a Cargo.toml in a subfolder with no Cargo.lock", () => {
     });
     const { entries, discovery } = scanProjectTree(project);
     const groups = treeResolutionGroups(entries);
-    expect(unlockedManifestSources(project, discovery?.unlockedManifests ?? [], groups)).toEqual({ entries: [], files: [] });
+    expect(unlockedManifestSources(project, discovery?.unlockedManifests ?? [], groups)).toEqual({ entries: [], unread: [], files: [] });
     expect(groups.filter((g) => g.language === "rust").map((g) => path.relative(project, g.dir))).toEqual([""]);
   });
 });
@@ -236,7 +236,7 @@ describe("F15: a package.json in a subfolder with no lockfile", () => {
     const { entries, discovery } = scanProjectTree(project);
     const groups = treeResolutionGroups(entries);
     expect([...groups, ...unlockedPythonGroups(project, discovery?.unlockedManifests ?? [], groups)].map((g) => path.relative(project, g.dir))).toEqual([""]);
-    expect(unlockedManifestSources(project, discovery?.unlockedManifests ?? [], groups)).toEqual({ entries: [], files: [path.join(project, "tools", "gen", "package.json")] });
+    expect(unlockedManifestSources(project, discovery?.unlockedManifests ?? [], groups)).toEqual({ entries: [], unread: [], files: [path.join(project, "tools", "gen", "package.json")] });
   });
 });
 

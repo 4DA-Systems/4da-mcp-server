@@ -61,6 +61,9 @@ const comparison = (part: string, name: string) => 1 + Math.floor((part.length *
 
 const count = (n: number) => n.toLocaleString("en-US");
 
+/** The reason of a manifest that speaks of a workspace and is not TOML (cargo reads no member from it either). */
+export const NOT_TOML = "is not TOML this server reads, so its workspace's members are not known";
+
 const tooManyPatterns = () => new WorkspaceMembersNotRead(`lists more than ${count(MAX_MEMBER_PATTERNS)} different \`members\` patterns, more than this server reads for one workspace, so its members were not read`);
 
 // ---------------------------------------------------------------------------------------------
@@ -405,7 +408,7 @@ export function memberLists(text: string): MemberLists {
   if (strings === null) {
     const tokens = tomlTokens(text);
     if (tokens !== null && !tokens.some((t) => (t.t === "str" || t.t === "bare") && t.v === "workspace")) return lists;
-    throw new WorkspaceMembersNotRead("is not TOML this server reads, so its workspace's members are not known");
+    throw new WorkspaceMembersNotRead(NOT_TOML);
   }
   for (const { table, key, value } of strings) if (table === "workspace" && (key === "members" || key === "exclude")) lists[key].push(value);
   return lists;

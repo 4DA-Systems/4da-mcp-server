@@ -3374,6 +3374,22 @@ export function pyprojectManifestPrivate(content: string): Array<{ name: string;
   return [...out, ...direct];
 }
 
+/** The reason of a manifest whose text its reader could not parse; every other reason says the text was not read. */
+export const NOT_PARSED = "could not be parsed";
+
+/**
+ * Whether the raw text of a Cargo.toml no reader could parse names a source that is not public: a `registry` or
+ * `registry-index` other than crates.io, or a `git` location that is not on a public host. One pass, in any spelling
+ * that keeps the key and its value on one line.
+ */
+export function cargoTextNamesPrivate(text: string): boolean {
+  for (const m of text.matchAll(/(?<![\w-])(registry|registry-index|git)["']?[ \t]*=[ \t]*["']{1,3}([^"'\n]{1,2000})/gi)) {
+    const value = m[2].trim();
+    if (m[1].toLowerCase() === "git" ? !CODE_HOSTS.test(hostOf(value) ?? "") : value !== "crates-io" && !isPublicCratesSource(value) && !cratesIoUrl(value)) return true;
+  }
+  return false;
+}
+
 /** The workspace roots one reading met, by folder: the member manifests each lists (or why they are not known), and what they take from a private source. */
 export type CargoRootsRead = Map<string, { listed: Set<string>; entries: PrivateIndexEntry[] | null; unread: string | null }>;
 
@@ -3408,8 +3424,10 @@ export function manifestPrivateSources(dir: string, ecosystem: string, options: 
         ...(p.local ? { local: true as const } : {}),
         ...(p.local && p.path !== undefined ? { at: path.resolve(path.dirname(file), p.path) } : {}),
       }));
-    } catch {
-      noteUnread(file, "could not be parsed");
+    } catch (error) {
+      // A bound of this server's is said as that bound, never as a file that is wrong.
+      const bound = error instanceof Error ? Object.values<string>(BOUND_WORDS).find((words) => words === error.message) : undefined;
+      noteUnread(file, bound ?? NOT_PARSED);
       return [];
     }
   };
