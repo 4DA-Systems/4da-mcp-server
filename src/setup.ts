@@ -673,8 +673,8 @@ export function installLauncher(ctx: SetupContext, version: string, dryRun: bool
   // Inside a project, npx would start among the project's own files again (its node_modules/.bin, its .npmrc).
   const files = ctx.files ?? DISK;
   const folder = p.dirname(file);
-  const project = setupProject(ctx.cwd, p, ctx.home, files.exists);
-  const place = projectPlace(folder, project, p) ?? projectPlace(files.realPath(folder) ?? folder, project, p);
+  const project = setupProject(ctx.cwd, p, ctx.home, files.exists, files.realPath);
+  const place = projectPlace(folder, project, p, files.realPath);
   if (place !== null) return refuse(`the data folder is no place for it: ${place}; set FOURDA_MCP_HOME to a folder outside any project, or unset it`);
   const text = launcherSource(version);
   let temp: string | null = null;

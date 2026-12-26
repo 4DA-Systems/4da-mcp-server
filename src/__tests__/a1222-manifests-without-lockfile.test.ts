@@ -204,7 +204,9 @@ describe("F15: a Cargo.toml in a subfolder with no Cargo.lock", () => {
     fs.writeFileSync(path.join(project, "svc", "Cargo.toml"), '[package]\nname = "svc"\nversion = "0.1.0"\n\n[dependencies]\nserde = "1.0"\n');
     await ask("crates.io", ["zq-registry-crate"]);
     expect(leaks(/zq-registry-crate/i).length).toBeGreaterThan(0);
-  });
+    // Three whole calls in one test, 3.7 s here. On CI's Windows runner of 2026-12-27 (run 52004228751) this file took
+    // 61.8 s where it had taken 14 to 15 s on the two runs before, and this test met the 20 s default.
+  }, 60_000);
 
   it("a workspace member under a root Cargo.lock is not such a manifest", () => {
     writeFiles(project, {

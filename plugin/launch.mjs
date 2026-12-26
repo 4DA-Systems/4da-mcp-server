@@ -5,7 +5,7 @@
 // started in: the project's node_modules/.bin and, on Windows, its .npmrc. So npx starts in this file's
 // own folder, and the server is told the project by FOURDA_PROJECT_DIR.
 import { spawn } from "child_process";
-import { existsSync, lstatSync, writeSync } from "fs";
+import { existsSync, lstatSync, realpathSync, writeSync } from "fs";
 import os from "os";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -56,8 +56,20 @@ function holdsGit(folder) {
 }
 // The project is the repository around the folder: up to `.git`, and never the home folder, one above it or a drive.
 const home = path.resolve(((WINDOWS ? process.env.USERPROFILE : process.env.HOME) || "").trim() || os.homedir());
-let top = isInside(home, project) || path.dirname(project) === project ? null : project;
-for (let at = project, level = 0; top !== null && level < 64 && path.dirname(at) !== at && !isInside(home, at); level++) {
+// A home reached through a link is written one way in HOME and another by process.cwd(), which resolves links.
+function real(folder) {
+  try {
+    return realpathSync.native(folder);
+  } catch {
+    return folder;
+  }
+}
+const homes = [home, real(home)];
+function homeAtOrBelow(at) {
+  return [at, real(at)].some((place) => homes.some((h) => isInside(h, place)));
+}
+let top = homeAtOrBelow(project) || path.dirname(project) === project ? null : project;
+for (let at = project, level = 0; top !== null && level < 64 && path.dirname(at) !== at && !homeAtOrBelow(at); level++) {
   if (holdsGit(at)) {
     top = at;
     break;

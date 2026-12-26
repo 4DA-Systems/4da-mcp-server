@@ -51,8 +51,8 @@ import { pathReach } from "../path-reach.js";
 import { shutdownSignal } from "../shutdown.js";
 import { cargoPathProblem } from "./cargo-paths.js";
 import { fileSignature } from "./file-signature.js";
-import { projectExists } from "../project-fs.js";
-import { isInside, repositoryTop } from "../repository-top.js";
+import { projectExists, projectRealpathNative } from "../project-fs.js";
+import { isInside, repositoryTop, type RealPath } from "../repository-top.js";
 
 /** Rust target triple for the current host, or null for a platform we do not map. */
 export function hostTriple(): string | null {
@@ -205,7 +205,15 @@ export function cargoChildEnv(base: NodeJS.ProcessEnv, targetDir: string, search
 
 export function findCargo(dir: string, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): { file: string; searchPath: string } | { why: string } {
   const p = platform === "win32" ? path.win32 : path.posix;
-  const top = repositoryTop(dir, p, (platform === "win32" ? env.USERPROFILE : env.HOME)?.trim() || os.homedir());
+  // The home folder by its text and by where it really is: a home reached through a link is the user's own all the same.
+  const real: RealPath = (file) => {
+    try {
+      return projectRealpathNative(file);
+    } catch {
+      return null;
+    }
+  };
+  const top = repositoryTop(dir, p, (platform === "win32" ? env.USERPROFILE : env.HOME)?.trim() || os.homedir(), undefined, real);
   const kept: string[] = [];
   let refused: string | null = null;
   const raw = env[pathVariableNames(env, platform)[0] ?? "PATH"] ?? "";

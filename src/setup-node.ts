@@ -13,7 +13,7 @@
 import path from "node:path";
 
 import { projectExists, projectRealpathNative, projectStatSync } from "./project-fs.js";
-import { isInside, projectPlace, setupProject } from "./repository-top.js";
+import { homeAtOrBelow, isInside, projectPlace, setupProject, type RealPath } from "./repository-top.js";
 
 /** The three questions asked of the disk; a test that stands in another platform answers them itself. */
 export interface NodeFiles {
@@ -61,11 +61,11 @@ export type NodeVerdict = { state: "ok" } | { state: "gone" | "refused"; why: st
  * unpacked archive has no `.git` to say where it begins: setup run in a folder of it took that folder for the whole
  * project, and a node.exe one level up passed.
  */
-function aboveSetup(file: string, cwd: string | undefined, home: string): boolean {
+function aboveSetup(file: string, cwd: string | undefined, home: string, real: RealPath): boolean {
   const p = path.win32;
   if (cwd === undefined) return false;
   const folder = p.dirname(p.resolve(file));
-  return isInside(cwd, folder, p) && !isInside(home, folder, p);
+  return isInside(cwd, folder, p) && !homeAtOrBelow(folder, home, p, real);
 }
 
 /** Whether `file` is a node.exe an entry may name on Windows. Its text is judged before anything is opened. */
@@ -73,13 +73,13 @@ export function judgeNode(file: string, ctx: NodeContext): NodeVerdict {
   const p = path.win32;
   const files = ctx.files ?? DISK;
   const refused = (why: string): NodeVerdict => ({ state: "refused", why });
-  const project = setupProject(ctx.cwd, p, ctx.home, files.exists);
+  const project = setupProject(ctx.cwd, p, ctx.home, files.exists, files.realPath);
   const placeProblem = (at: string): string | null => {
     // A drive letter: not a share (\\host\share), not a device (\\.\, \\?\), not relative.
     if (!/^[A-Za-z]:[\\/]/.test(at)) return "it is not an absolute path on a drive of this computer";
-    const inProject = projectPlace(at, project, p);
+    const inProject = projectPlace(at, project, p, files.realPath);
     if (inProject !== null) return inProject;
-    if (aboveSetup(at, ctx.cwd, ctx.home)) return `it is in ${p.dirname(at)}, a folder around the one setup is run in, which may belong to the same project`;
+    if (aboveSetup(at, ctx.cwd, ctx.home, files.realPath)) return `it is in ${p.dirname(at)}, a folder around the one setup is run in, which may belong to the same project`;
     return null;
   };
   const place = placeProblem(file);
