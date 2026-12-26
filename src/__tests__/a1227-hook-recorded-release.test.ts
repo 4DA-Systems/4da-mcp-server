@@ -3,7 +3,8 @@
  * Fix round of 2026-12-27, the follow-up to F5: a proceed or review for a range or for `latest` is one for the release its
  * ledger line records, the one the server resolved it to and judged. An avoid or wait recorded after it for exactly that
  * release holds the call, with that answer's reason. An older hold does not (the range was judged again after it), nor
- * does a hold for another release, one recorded for another range, or an unknown answer.
+ * does a hold for another release or an unknown answer. Second review (N3): a hold whose line names that release holds
+ * whatever reading it was asked in: Cargo's bare 1.0.230 is recorded as a range, and an avoid for ~1.2 names 1.2.9.
  */
 
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -97,9 +98,17 @@ describe.each(CASES)("$label", (c) => {
   it("a hold, then a newer pass: allowed", () => {
     for (const h of ["avoid", "wait"]) allowed(c, [exact(c, h, 30), pass(c, "proceed", 20)]);
   });
-  it("a newer hold for another release, or one recorded for another range, holds nothing here", () => {
+  it("a newer hold for another release holds nothing here, asked exactly or as a range", () => {
     allowed(c, [pass(c, "proceed", 30), exact(c, "avoid", 20, c.other)]);
-    allowed(c, [pass(c, "proceed", 30), line(c, "avoid", 20, c.release, c.ecosystem === "Go" ? "v0.21" : ">=0.0.1")]);
+    allowed(c, [pass(c, "proceed", 30), line(c, "avoid", 20, c.other, c.ecosystem === "Go" ? "v0.20" : "<=9.9.9")]);
+  });
+  it("a newer hold that names the release holds in whatever reading it was asked", () => {
+    const readings = c.ecosystem === "Go" ? ["v0.21", "latest"] : [c.release, "latest", ">=0.0.1", `<=${c.release}`];
+    for (const requested of readings.filter((x) => x !== c.requested)) {
+      held(c, [pass(c, "proceed", 30), line(c, "avoid", 20, c.release, requested)], "dependency_check answered avoid");
+      held(c, [pass(c, "proceed", 30), line(c, "wait", 20, c.release, requested)], "dependency_check answered wait");
+      allowed(c, [line(c, "avoid", 30, c.release, requested), pass(c, "proceed", 20)]);
+    }
   });
   it("a newer unknown for the release changes nothing: not a pass, and not a hold before it", () => {
     allowed(c, [pass(c, "proceed", 30), exact(c, "unknown", 20)]);
@@ -116,5 +125,14 @@ describe.each(CASES)("$label", (c) => {
     const others = [[], [exact(c, "avoid", 20)], [exact(c, "avoid", 20, c.other)], [exact(c, "unknown", 20)]];
     for (const beside of others) held(c, [pass(c, "proceed", 61), ...beside], "is older than 1 hour");
     held(c, [exact(c, "avoid", 90), pass(c, "proceed", 61)], "is older than 1 hour");
+  });
+});
+
+describe("an exact version is decided by its own answers", () => {
+  it.each(CASES.filter((c) => c.requested === "latest" && c.ecosystem !== "Go"))("$label: a newer avoid recorded for a range that names it holds no exact version", (c) => {
+    const spec = { npm: `npm install left-pad@${c.release}`, PyPI: `pip install requests==${c.release}`, "crates.io": `cargo add serde@=${c.release}` }[c.ecosystem]!;
+    const run = (...lines: string[]) => ask(lines, "Bash", { command: spec });
+    expect(run(exact(c, "proceed", 30), line(c, "avoid", 20, c.release, ">=0.0.1"))).toBe("");
+    expect(run(exact(c, "proceed", 30), exact(c, "avoid", 20))).toContain("dependency_check answered avoid");
   });
 });

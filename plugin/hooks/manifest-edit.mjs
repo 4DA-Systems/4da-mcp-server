@@ -97,9 +97,11 @@
  * it (which Cargo reads as a range that a lockfile holding the release keeps), and where no proceed
  * or review answer counts for a range, an avoid or wait answer for the release its inclusive upper
  * bound names holds it when its other bounds are lower bounds, while a proceed or review answer for
- * a release clears no range, and a proceed or review answer for a range or for latest is one for the
- * release its line records, so that an avoid or wait answer for that release recorded after it denies
- * the call (judge) [test: a1125-w2-hook-round22, a1125-w2-hook-round20,
+ * a release clears no range, and a proceed or review answer for a range or for latest is one for each
+ * release its line says was judged (the one it records, and its also field), so that an avoid or wait
+ * answer whose line names one of them, in whatever reading it was asked, recorded after it denies the
+ * call, releases being compared as versionKey spells them, which takes some spellings of one release
+ * (build metadata, a zero epoch, an implicit post-release) for two (judge) [test: a1125-w2-hook-round22, a1125-w2-hook-round20,
  * a651-hook-ranges, a1125-w2-hook-contract, a1227-hook-range-window, a1227-hook-recorded-release].
  * P3: an answer counts for
  * LEDGER_WINDOW_MS (24 hours) after it was recorded, except that a proceed or review answer for the
@@ -172,7 +174,7 @@
  * is one of the forms on the OWN_SOURCE_FORMS list or the like forms of the other manifest kinds,
  * and is otherwise denied as not read, a value that is not a string in a dependency position
  * included, and an override that takes the version declared for another package is judged at each
- * version the same file declares for that package, and denied as not read when the file declares
+ * version the same file declares for that package, again when an edit changes those versions, and denied as not read when the file declares
  * none (overrideReference) [test: a1125-w2-hook-round24, a1125-w2-hook-round25, a1125-w2-hook-forms,
  * a1125-w2-hook-round38, a1227-hook-override-references]. P3: in a
  * manifest whose kind is on the PROMISED_MANIFESTS list, each setting a resolver reads that is no
@@ -808,11 +810,17 @@
  *
  * WHAT GOES AHEAD
  *
- * (Round 45.) A pass for a range or for `latest` lets a call through for the release its ledger line
- * records; an `avoid` or `wait` for exactly that release, further down the ledger, holds the call with its
+ * (Round 46.) What the second review of 2026-12-27 found. N2: an answer can judge two releases (a bare
+ * crates.io version: the release itself and the one a fresh resolve installs), and its line recorded one;
+ * the server now writes the others in `also`. N3: an `avoid` asked as Cargo's bare version, or as another
+ * range, names a release too, and now holds. N1: an override `"b": "$a"` with a declared twice was not judged
+ * when an edit took one declaration away (npm moved b to the other); what a's declarations are is now
+ * part of b's entry (overrideReference).
+ *
+ * (Round 45.) A pass for a range or for `latest` lets a call through for the releases its ledger line says
+ * were judged; an `avoid` or `wait` that names one of them, further down the ledger, holds the call with its
  * own reason (judge). An older hold does not (the range was judged again after it), nor does one for
- * another release or one recorded for another range; the ceiling rule is only for a range with no pass
- * of its own that counts.
+ * another release; the ceiling rule is only for a range with no pass of its own that counts.
  *
  * (Round 44.) What the review of 2026-12-27 found. F1 (and F8): an edit's occurrences were counted with
  * overlap, so an edit of `1.1` in `1.1.1` read as one the tool refuses, was judged by its own old and new
@@ -4059,8 +4067,8 @@ function npmWholeDependencies(text) {
     }
   }
   const ownMaps = new Map();
-  /** Round 44 (F4): the specs this file declares for a package, in each dependency section that does. */
-  const declaredFor = (name) => new Set(NPM_PLAIN_SECTIONS.filter((s) => isObject(doc[s]) && Object.hasOwn(doc[s], name) && typeof doc[s][name] === "string").map((s) => doc[s][name]));
+  /** Round 44 (F4): what this file declares for a package, as [section, spec] of each dependency section that does. */
+  const declaredFor = (name) => NPM_PLAIN_SECTIONS.filter((s) => isObject(doc[s]) && Object.hasOwn(doc[s], name) && typeof doc[s][name] === "string").map((s) => [s, doc[s][name]]);
   const overrides = (obj, section, parent, depth) => {
     for (const [key, value] of Object.entries(obj)) {
       const name = key === "." ? parent : overrideTarget(key);
@@ -4076,11 +4084,16 @@ function npmWholeDependencies(text) {
         // Round 44 (F4): `"b": "$a"` installs b at each version this file declares for a. One it declares none
         // for keeps the reference as its spec, which holds an edit that brings it (unresolvedReference).
         const ref = overrideReference(name, value);
-        const specs = ref === null ? new Set([value]) : declaredFor(ref);
+        const declared = ref === null ? [["", value]] : declaredFor(ref);
+        const specs = new Set(declared.map(([, spec]) => spec));
+        // Round 46 (N1): the versions a is declared at are part of b's entry, so an edit that changes them judges b at
+        // each one left (npm took b from 1.2.4 to 1.2.3 when the devDependencies entry of a went); with two versions,
+        // which section holds which too, since that is what the manager chooses by.
+        const taken = ref === null ? "" : `$${ref}: ${JSON.stringify(specs.size > 1 ? declared : [...specs])}`;
         if (specs.size === 0) out.push({ name, section: place(name), spec: value.trim(), decl: "" });
         for (const spec of specs) {
           const d = npmDeclared(name, spec);
-          if (d) out.push({ name: d.name, section: place(d.name), spec: d.spec, decl: declOf(value, d) });
+          if (d) out.push({ name: d.name, section: place(d.name), spec: d.spec, decl: declOf(value, d), taken });
           // Round 40 (F3 a): a mapping of the name to the project's own source (no registry release):
           // part of the declaration of every entry of that name in this file (SAME_FILE_MAPPINGS).
           // (`"a": "$a"` refers to the version the project declares for a: no source of its own.)
@@ -4624,7 +4637,7 @@ function declaredVersions(file, text, disk = () => null, place = -1, whole = fal
     const deps = whole ? (npmWholeDependencies(text) ?? npmWholeDependencies(jsoncAsJson(text))) : null;
     if (deps) {
       // Round 40 (F3 a): an own-source mapping of the name in this file is part of the declaration.
-      for (const d of deps) put(out, d.name, withDecl(d.section, d.own ? `${d.decl ?? ""}${d.own}` : d.decl), d.spec);
+      for (const d of deps) put(out, d.name, withDecl(d.section, `${d.decl ?? ""}${d.taken ?? ""}${d.own ?? ""}`), d.spec);
       return out;
     }
     const at = (index) => (place >= 0 ? place + index : -1);
@@ -11103,7 +11116,7 @@ function readLedger(dir, now) {
       }
       const t = Date.parse(e.t);
       // S5: a line that names a package but is not fully valid makes that package's verdict unknown.
-      if (typeof e.version !== "string" || typeof e.ecosystem !== "string" || !LEDGER_VERDICTS.has(e.verdict) || !Number.isFinite(t)) {
+      if (typeof e.version !== "string" || typeof e.ecosystem !== "string" || !LEDGER_VERDICTS.has(e.verdict) || !Number.isFinite(t) || (e.also !== undefined && !(Array.isArray(e.also) && e.also.every((v) => typeof v === "string")))) {
         unknown.push({ ecosystem: typeof e.ecosystem === "string" ? e.ecosystem : null, package: e.package, seq });
         continue;
       }
@@ -11198,6 +11211,8 @@ function byPackage(ledger) {
     // Each entry's version and constraint keys, once (judge compared them per version asked: 25
     // versions against a large ledger took 3 s; round 3 of the hook review).
     e.vk = versionKey(eco, e.version);
+    // Round 46: every release the answer judged: the one it records and the line's `also` (a line without it: one).
+    e.rk = [e.vk, ...(e.also ?? []).map((v) => versionKey(eco, v))];
     e.ak = (typeof e.requested === "string" ? e.requested : e.verdict === "unknown" ? e.version : "").replace(/\s+/g, "");
     const list = index.get(key);
     if (list) list.push(e);
@@ -11424,12 +11439,16 @@ function judge(index, c) {
   // line older than it decides below: not the ceiling's (compared by its place in the ledger), not a private record.
   const stale = decisive && expired(decisive) ? decisive : null;
   if (decisive && !stale) {
-    // Round 45: a pass for a range or for latest is a pass for the release its line records (what the server resolved it
-    // to and judged). A newer avoid or wait for exactly that release holds the call; an older one does not, since the
-    // server judged the range again after it, and an unknown one changes nothing.
-    const since = forPackage.slice(forPackage.indexOf(decisive) + 1);
-    const its = since.filter((e) => e.vk === decisive.vk && exactEntry(e) && e.verdict !== "unknown").at(-1);
-    if (its && HOLDS.has(its.verdict)) return { deny: its };
+    // Rounds 45 and 46: a pass for a range or for latest is a pass for each release its line says was judged. A newer
+    // avoid or wait that names one of them holds the call, whatever reading it was asked in; an older one does not, since
+    // the server judged the range again after it, an unknown one changes nothing, and each release is asked on its own,
+    // so a later pass for one takes no hold of another back. An exact version is decided by its own answers.
+    // (The pass names each of its releases too, so the newest line that names one is the pass or a line after it.)
+    const naming = constraint === null ? [] : forPackage.filter((e) => e.verdict !== "unknown");
+    for (const release of decisive.rk) {
+      const its = naming.filter((e) => e.rk.includes(release)).at(-1);
+      if (its && HOLDS.has(its.verdict)) return { deny: its };
+    }
     return "allow";
   }
   // A range with no pass of its own that counts: an avoid or wait for the release its inclusive ceiling names holds it.
