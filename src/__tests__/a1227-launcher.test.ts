@@ -116,11 +116,11 @@ describe("how npx is started", () => {
     expect(r.stderr).toContain("[4DA] npx could not be started: it is not on PATH.");
   });
 
-  it.skipIf(WINDOWS)("passes SIGTERM on to npx and waits for it", async () => {
+  it.skipIf(WINDOWS).each(["SIGTERM", "SIGINT"] as const)("passes %s on to npx as SIGTERM and waits for it", async (signal) => {
     fs.rmSync(seen, { force: true });
     const child = spawn(process.execPath, [launcher(), "wait"], { cwd: project(), env: environment(), stdio: ["ignore", "pipe", "inherit"] });
     await new Promise((resolve) => child.stdout.once("data", resolve));
-    child.kill("SIGTERM");
+    child.kill(signal);
     const code = await new Promise((resolve) => child.on("exit", resolve));
     expect(code).toBe(0);
     expect((JSON.parse(fs.readFileSync(seen, "utf8")) as Seen).signal).toBe("SIGTERM");
