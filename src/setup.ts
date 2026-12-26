@@ -61,7 +61,8 @@ import type { JSONPath, Node, ParseError } from "jsonc-parser";
 import { parseSetupArgs } from "./cli-args.js";
 import { dataDirFor } from "./data-dir.js";
 import { LAUNCHER_FILE, launcherSource, launcherVersion } from "./launcher.js";
-import { claudeAddLines, claudeCodeReport, claudeConfigDir, exeEnvOf, NO_EXE_ENV, readClaudeCodeState, startsLauncher, startsNpx, STARTS_NPX, type LauncherState } from "./setup-claude-code.js";
+import { claudeAddLines, claudeCodeReport, claudeConfigDir, exeEnvOf, NO_EXE_ENV, otherNode, readClaudeCodeState, sameFile, startsLauncher, startsNpx, STARTS_NPX, type LauncherState } from "./setup-claude-code.js";
+import { setupNode, type NodeContext } from "./setup-node.js";
 import { NPX_ENV, PACKAGE, pinnedNpx, readPackageVersion } from "./usage.js";
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -76,22 +77,20 @@ export { readPackageVersion };
 
 export const PACKAGE_VERSION = readPackageVersion();
 
-/** The command every editor runs: the launcher at `file`, and NPX_ENV in its environment (usage.ts). */
-function serverCommand(file: string): { command: string; args: string[]; env: Record<string, string> } {
-  return { command: "node", args: [file], env: { ...NPX_ENV } };
+/** What every editor runs: the launcher at `file` with `node` (setup-node.ts), and NPX_ENV in its environment (usage.ts). */
+function serverCommand(node: string, file: string): { command: string; args: string[]; env: Record<string, string> } {
+  return { command: node, args: [file], env: { ...NPX_ENV } };
 }
 
 /** Where the paths are resolved: injected so tests can stand in any platform. */
-export interface SetupContext {
-  platform: NodeJS.Platform;
+export interface SetupContext extends NodeContext {
   env: NodeJS.ProcessEnv;
-  home: string;
   /** The directory setup runs in: Claude Code's local- and project-scope servers for it are read. */
   cwd?: string;
 }
 
 export function currentContext(): SetupContext {
-  return { platform: process.platform, env: process.env, home: homedir(), cwd: process.cwd() };
+  return { platform: process.platform, env: process.env, home: homedir(), cwd: process.cwd(), execPath: process.execPath };
 }
 
 /** An editor whose MCP config file this setup writes. */
@@ -145,11 +144,12 @@ function appDataDir(ctx: SetupContext, name: string): string {
 
 /**
  * Every editor this setup can write, with its config path on `ctx.platform`
- * and the entry that starts the launcher. Pure: nothing is read from disk here.
+ * and the entry that starts the launcher with `node` (setup's own command, already
+ * judged, when setup asks). Pure: nothing is read from disk here.
  */
-export function editorTargets(ctx: SetupContext = currentContext()): EditorTarget[] {
+export function editorTargets(ctx: SetupContext = currentContext(), node: string = ctx.platform === "win32" ? (ctx.execPath ?? process.execPath) : "node"): EditorTarget[] {
   const p = pathFor(ctx);
-  const SERVER_COMMAND = serverCommand(launcherPath(ctx));
+  const SERVER_COMMAND = serverCommand(node, launcherPath(ctx));
   const vscodeEntry = { type: "stdio", ...SERVER_COMMAND };
   const vscode = (name: string, product: string): EditorTarget => {
     const userDir = p.join(appDataDir(ctx, product), "User");
@@ -306,12 +306,14 @@ function firstDuplicateKey(root: Node | undefined): string | null {
  * An existing `4da` entry that differs from `entry` is the user's choice (another
  * pin, a local build, a wrapper): it is kept unless `options.update`, and then
  * only the fields setup owns are set, so `env`, `disabled` and comments stay.
+ * One that starts the launcher with a node.exe that is no longer there cannot
+ * start at all: it is replaced without `update` (`options.on`: where setup runs).
  */
 export function planConfig(
   existing: string | null,
   key: string,
   entry: Record<string, unknown>,
-  options: { update?: boolean } = {},
+  options: { update?: boolean; on?: NodeContext } = {},
 ): ConfigPlan {
   // `entry.env` holds the variables setup owns (NPX_ENV): a new entry is written whole; in an existing one each is set
   // inside its `env`, and the user's other variables stay.
@@ -378,12 +380,13 @@ export function planConfig(
   if (current) {
     const currentEnv = current.env;
     const envSame = env.every(([name, value]) => isPlainObject(currentEnv) && currentEnv[name] === value);
-    if (envSame && Object.entries(fields).every(([field, value]) => sameJson(current[field], value))) {
+    if (envSame && Object.entries(fields).every(([field, value]) => sameField(current[field], value, options.on?.platform ?? process.platform))) {
       return { action: "unchanged" };
     }
     previous = Object.fromEntries(Object.keys(fields).flatMap((field) => (field in current ? [[field, current[field]]] : [])));
-    why = whyNotOurs(current, entry, envSame);
-    if (!options.update) return { action: "keep", previous, why };
+    const other = whyNotOurs(current, entry, envSame, options.on);
+    why = other.why;
+    if (!options.update && !other.gone) return { action: "keep", previous, why };
     // Setup sets its variables one by one inside `env`; an `env` that is no object is the user's to fix, not replaced.
     if (env.length > 0 && currentEnv !== undefined && !isPlainObject(currentEnv)) {
       return { action: "refuse", reason: `its "${key}"."4da".env is not an object` };
@@ -414,15 +417,24 @@ export function planConfig(
  * Why a `4da` entry that differs from `ours` is not the one setup writes. An entry whose only gap was the
  * variable printed the same command twice, "it runs" and "setup writes", and no reason (audit 2026-12-27, M3).
  */
-function whyNotOurs(entry: Record<string, unknown>, ours: Record<string, unknown>, envSame: boolean): string[] {
+function whyNotOurs(entry: Record<string, unknown>, ours: Record<string, unknown>, envSame: boolean, on: NodeContext | undefined): { why: string[]; gone: boolean } {
   const why: string[] = [];
   if (startsNpx(entry)) why.push(STARTS_NPX);
+  const launcher: unknown = Array.isArray(ours.args) ? ours.args[0] : undefined;
+  const starts = typeof launcher === "string" && typeof ours.command === "string" ? startsLauncher(entry, { file: launcher, node: ours.command }, on?.platform ?? process.platform) : null;
+  const other = starts === "other" && on ? otherNode(String(entry.command), on) : null;
+  if (other) why.push(other.words);
   if (!envSame) {
     why.push(exeEnvOf(entry) === "none" ? NO_EXE_ENV : `Its env sets ${Object.keys(NPX_ENV).join(", ")} in another spelling or to another value than setup writes (cmd.exe asks only whether it is set).`);
   }
-  const launcher: unknown = Array.isArray(ours.args) ? ours.args[0] : undefined;
-  if (envSame && typeof launcher === "string" && startsLauncher(entry, launcher, process.platform)) why.push("It starts the same launcher; its path or type is written another way.");
-  return why;
+  return { why, gone: other?.gone ?? false };
+}
+
+/** True when a field of an entry is the one setup writes; on Windows a path in another spelling is the same path. */
+function sameField(theirs: unknown, ours: unknown, platform: NodeJS.Platform): boolean {
+  if (sameJson(theirs, ours)) return true;
+  const [a, b] = [theirs, ours].map((value) => (Array.isArray(value) && value.length === 1 ? (value[0] as unknown) : value));
+  return Array.isArray(theirs) === Array.isArray(ours) && typeof a === "string" && typeof b === "string" && /[\\/]/.test(b) && sameFile(a, b, platform);
 }
 
 type ConfigRead = { ok: true; text: string | null } | { ok: false; reason: string };
@@ -751,6 +763,15 @@ export function runSetup(options: boolean | SetupOptions = {}, ctx: SetupContext
   }
   if (dryRun) log("  [DRY RUN] No files will be modified.\n");
 
+  // Before anything is written: on Windows the entry names this Node.js by its path, and not one a project brought along.
+  const node = setupNode(ctx);
+  if (!node.ok) {
+    log(`  Setup writes no entry that starts ${node.file}: ${node.why}.`);
+    log("  Run setup again in your home folder, outside any project, with the Node.js you installed (https://nodejs.org).");
+    log("  Nothing was written.\n");
+    result.exitCode = 1;
+    return result;
+  }
   // The launcher first: an entry is never written that points at a file that is not there.
   const launcher = installLauncher(ctx, version, dryRun);
   result.launcher = launcher;
@@ -769,7 +790,13 @@ export function runSetup(options: boolean | SetupOptions = {}, ctx: SetupContext
     if (launcher.change === "created") log(`  It starts ${starts} from its own folder, never from the project an editor opens.\n`);
     else log(`  It ${dryRun ? "starts" : "started"} ${launcher.before === null ? "something this version of setup did not write" : `${PACKAGE}@${launcher.before}`}; every entry that uses it ${dryRun ? "would then start" : "now starts"} ${starts}.\n`);
   }
-  const launcherState: LauncherState = { file: launcher.file, version: dryRun ? launcher.before : version };
+  if (node.command !== "node") {
+    log(`  Node.js:  ${node.command}`);
+    log("  Each entry names it by this path, so a node.exe in a project is never run in its place. If that file is");
+    log("  removed (a version manager uninstalling this version), the client reports that the server did not start:");
+    log("  run setup again. The installer from nodejs.org keeps its path when it upgrades.\n");
+  }
+  const launcherState: LauncherState = { node: node.command, file: launcher.file, version: dryRun ? launcher.before : version };
   log("  Detecting editors...\n");
 
   let found = 0;
@@ -784,7 +811,7 @@ export function runSetup(options: boolean | SetupOptions = {}, ctx: SetupContext
     log("");
   }
 
-  for (const target of editorTargets(ctx)) {
+  for (const target of editorTargets(ctx, node.command)) {
     if (!existsSync(target.detectDir)) continue;
     found++;
     log(`  Found: ${target.name}`);
@@ -794,7 +821,7 @@ export function runSetup(options: boolean | SetupOptions = {}, ctx: SetupContext
       plan = { action: "refuse", reason: read.reason };
     } else {
       try {
-        plan = planConfig(read.text, target.key, target.entry, { update });
+        plan = planConfig(read.text, target.key, target.entry, { update, on: ctx });
       } catch (error) {
         plan = { action: "refuse", reason: `it could not be edited (${errorMessage(error)})` };
       }
@@ -856,9 +883,9 @@ export function runSetup(options: boolean | SetupOptions = {}, ctx: SetupContext
   if (found === 0) {
     log("  No supported editors detected.\n");
     log("  Manual setup — add to your editor's MCP config:\n");
-    log(`  ${JSON.stringify({ mcpServers: { "4da": serverCommand(launcher.file) } }, null, 2)}\n`);
+    log(`  ${JSON.stringify({ mcpServers: { "4da": serverCommand(node.command, launcher.file) } }, null, 2)}\n`);
     log("  Claude Code:");
-    for (const line of claudeAddLines(launcher.file, ctx.platform)) log(line);
+    for (const line of claudeAddLines(launcherState, ctx.platform)) log(line);
     log("");
   }
 
@@ -898,8 +925,9 @@ export const SETUP_USAGE = `
     --help, -h      Print this text
 
   The entry starts a launcher file that setup writes into the server's data
-  folder, and that file pins this package's version. Exit code 1 means the
-  launcher, or a config that was found, could not be written. An argument not
+  folder, and that file pins this package's version. On Windows the entry names
+  Node.js by the path of the node.exe that runs setup; one inside a project is
+  refused. Exit code 1 means that, or that the launcher, or a config that was found, could not be written. An argument not
   listed here exits with this text and code 2, and writes nothing.
 `;
 

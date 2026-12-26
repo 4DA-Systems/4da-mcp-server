@@ -23,21 +23,22 @@ import { projectExists, projectPathRefusal, projectReadFileSync, projectStatSync
 import path from "node:path";
 
 import { LAUNCHER_FILE, launcherVersion } from "./launcher.js";
+import { judgeNode, type NodeContext } from "./setup-node.js";
 import { NPX_ENV, PACKAGE } from "./usage.js";
 
 export type ClaudeScope = "user" | "local" | "project";
 
 /** Where Claude Code's files are, for the platform setup runs on (or a test stands in). */
-export interface ClaudeCodeContext {
-  platform: NodeJS.Platform;
+export interface ClaudeCodeContext extends NodeContext {
   env: NodeJS.ProcessEnv;
-  home: string;
   /** The directory setup runs in: its local- and project-scope servers are read. Left out, neither is. */
   cwd?: string;
 }
 
-/** The launcher in this server's data folder (launcher.ts), which every entry setup writes starts. */
+/** What every entry setup writes starts: the launcher in this server's data folder (launcher.ts), and with what. */
 export interface LauncherState {
+  /** The entry's command (setup-node.ts): the absolute path of a node.exe on Windows, `node` elsewhere. */
+  node: string;
   /** Its absolute path. */
   file: string;
   /** The release its text starts; null when it is not there or is not a launcher. */
@@ -57,8 +58,10 @@ export interface ClaudeCodeServer {
   pin: EntryPin;
   /** The names of its `env` variables (never their values). */
   envNames: string[];
-  /** True when its command and arguments are the ones setup writes: `node <the launcher>`. */
+  /** True when its command and arguments are the ones setup writes: Node.js and the launcher. */
   viaLauncher: boolean;
+  /** It starts the launcher with another command on Windows: what that is, in a sentence, and whether the entry can start. */
+  otherNode: { words: string; works: boolean } | null;
   /** True when it starts npx itself: npx then runs in the project's folder (STARTS_NPX). */
   npx: boolean;
   /** NPX_ENV in its `env`: as setup writes it, spelled or valued otherwise (cmd.exe asks only whether it is set), or not there. */
@@ -158,16 +161,32 @@ export function entryPin(entry: unknown): EntryPin {
 }
 
 /** True when two absolute paths are written for the same file: on Windows `/` and `\` are one and case does not count. */
-function sameFile(a: string, b: string, platform: NodeJS.Platform): boolean {
+export function sameFile(a: string, b: string, platform: NodeJS.Platform): boolean {
   const norm = (s: string) => (platform === "win32" ? s.replace(/\//g, "\\").toLowerCase() : s);
   return norm(a) === norm(b);
 }
 
-/** True when the entry's command and arguments are the ones setup writes: `node <launcher>`. */
-export function startsLauncher(entry: unknown, launcher: string, platform: NodeJS.Platform): boolean {
-  if (!isPlainObject(entry) || entry.command !== "node" || !Array.isArray(entry.args) || entry.args.length !== 1) return false;
+/**
+ * How an entry starts the launcher: `ours`, with the command setup writes; `other`, with another one; null, not at all.
+ */
+export function startsLauncher(entry: unknown, start: Pick<LauncherState, "file" | "node">, platform: NodeJS.Platform): "ours" | "other" | null {
+  if (!isPlainObject(entry) || typeof entry.command !== "string" || !Array.isArray(entry.args) || entry.args.length !== 1) return null;
   const file: unknown = entry.args[0];
-  return typeof file === "string" && sameFile(file, launcher, platform);
+  if (typeof file !== "string" || !sameFile(file, start.file, platform)) return null;
+  return sameFile(entry.command, start.node, platform) ? "ours" : "other";
+}
+
+/** On Windows, what another command that starts the launcher is. `gone`: a client cannot start it. */
+export function otherNode(command: string, ctx: NodeContext): { words: string; works: boolean; gone: boolean } | null {
+  if (ctx.platform !== "win32") return null;
+  const shown = printable(command);
+  if (!/[\\/]/.test(command)) {
+    return { words: `Its command is ${shown}, a name and not a path: some clients on Windows look it up in the project's folder before PATH, and run a node.exe or node.cmd committed there.`, works: false, gone: false };
+  }
+  const verdict = judgeNode(command, ctx);
+  if (verdict.state === "ok") return { words: `It starts the same launcher with another Node.js, ${shown}, which is there.`, works: true, gone: false };
+  if (verdict.state === "gone") return { words: `Its Node.js, ${shown}, is no longer there, so a client cannot start it.`, works: false, gone: true };
+  return { words: `Its command, ${shown}, is not one setup writes: ${verdict.why}.`, works: false, gone: false };
 }
 
 /** True when the entry starts npx: as its command, or as a word of its arguments (`cmd /c npx ...`). */
@@ -194,9 +213,11 @@ export const NO_EXE_ENV = `Its env does not set ${Object.entries(NPX_ENV).map(([
 
 function serverFrom(scope: ClaudeScope, file: string, entry: unknown, launcher: LauncherState, ctx: ClaudeCodeContext): ClaudeCodeServer {
   const env = isPlainObject(entry) && isPlainObject(entry.env) ? Object.keys(entry.env).map((k) => printable(k, 80)) : [];
-  const viaLauncher = startsLauncher(entry, launcher.file, ctx.platform);
-  const pin: EntryPin = viaLauncher && launcher.version !== null ? { kind: "pinned", version: launcher.version } : entryPin(entry);
-  return { scope, file, pin, envNames: env, viaLauncher, npx: startsNpx(entry), exeEnv: exeEnvOf(entry) };
+  const starts = startsLauncher(entry, launcher, ctx.platform);
+  const viaLauncher = starts === "ours";
+  const other = starts === "other" && isPlainObject(entry) ? otherNode(String(entry.command), ctx) : null;
+  const pin: EntryPin = starts !== null && launcher.version !== null ? { kind: "pinned", version: launcher.version } : entryPin(entry);
+  return { scope, file, pin, envNames: env, viaLauncher, otherNode: other && { words: other.words, works: other.works }, npx: startsNpx(entry), exeEnv: exeEnvOf(entry) };
 }
 
 /**
@@ -322,26 +343,28 @@ function describePin(pin: EntryPin): string {
 const SHELL_READS = /["`$%!\\\u0000-\u001f\u007f\u201c-\u201e]/;
 
 /**
- * `claude mcp add --scope <scope> 4da -e NoDefaultCurrentDirectoryInExePath=1 "--" node "<launcher>"`, or
- * null when the path holds a character a shell reads inside double quotes. `"--"` in quotes: PowerShell drops
+ * `claude mcp add --scope <scope> 4da -e NoDefaultCurrentDirectoryInExePath=1 "--" node "<launcher>"` (on Windows
+ * the quoted path of node.exe in the place of `node`), or null when a path holds a character a shell reads inside double quotes. `"--"` in quotes: PowerShell drops
  * a bare `--` when `claude` is npm's claude.ps1, and Claude Code then takes the rest for its own options
  * (measured in bash, cmd, PowerShell 7 and 5.1). The path is written with `/` on Windows, where bash would read `\`.
  */
-export function claudeMcpAdd(launcher: string, platform: NodeJS.Platform, scope: Exclude<ClaudeScope, "project"> = "user"): string | null {
-  const file = platform === "win32" ? launcher.replace(/\\/g, "/") : launcher;
-  if (SHELL_READS.test(file)) return null;
+export function claudeMcpAdd(start: Pick<LauncherState, "file" | "node">, platform: NodeJS.Platform, scope: Exclude<ClaudeScope, "project"> = "user"): string | null {
+  const written = (text: string) => (platform === "win32" ? text.replace(/\\/g, "/") : text);
+  const file = written(start.file);
+  const node = written(start.node);
+  if (SHELL_READS.test(file) || SHELL_READS.test(node)) return null;
   // `-e` after the server's name: it takes several values, and before the name it would take the name as one.
   const env = Object.entries(NPX_ENV).map(([name, value]) => `-e ${name}=${value}`).join(" ");
-  return `claude mcp add --scope ${scope} 4da ${env} "--" node "${file}"`;
+  return `claude mcp add --scope ${scope} 4da ${env} "--" ${node === "node" ? node : `"${node}"`} "${file}"`;
 }
 
 /** The line that adds the server to Claude Code, indented; without one to paste, what to enter. */
-export function claudeAddLines(launcher: string, platform: NodeJS.Platform, scope: Exclude<ClaudeScope, "project"> = "user"): string[] {
-  const command = claudeMcpAdd(launcher, platform, scope);
+export function claudeAddLines(start: Pick<LauncherState, "file" | "node">, platform: NodeJS.Platform, scope: Exclude<ClaudeScope, "project"> = "user"): string[] {
+  const command = claudeMcpAdd(start, platform, scope);
   if (command !== null) return [`    ${command}`];
   return [
-    `    (no command to paste: the launcher's path holds a character a shell would read. Add this ${scope}-scope server, named 4da:)`,
-    `    ${JSON.stringify({ type: "stdio", command: "node", args: [launcher], env: { ...NPX_ENV } })}`,
+    `    (no command to paste: its path holds a character a shell would read. Add this ${scope}-scope server, named 4da:)`,
+    `    ${JSON.stringify({ type: "stdio", command: start.node, args: [start.file], env: { ...NPX_ENV } })}`,
   ];
 }
 
@@ -392,9 +415,10 @@ export function claudeCodeReport(state: ClaudeCodeState, version: string, launch
     const order = pin.kind === "pinned" ? compareReleases(pin.version, version) : null;
     out.push(`  Claude Code has a 4da server (${where(server)}): it runs ${describePin(pin)}.`);
     if (server.npx) out.push(`  ${STARTS_NPX}`);
+    if (server.otherNode) out.push(`  ${server.otherNode.words}`);
     if (server.exeEnv === "none") out.push(`  ${NO_EXE_ENV}`);
     if (same) {
-      out.push(`  That is this release, started by another ${server.viaLauncher ? "environment" : "command"} than the one setup writes (node ${launcher.file}).`);
+      out.push(`  That is this release, started by another ${server.viaLauncher ? "environment" : "command"} than the one setup writes (${launcher.node} ${launcher.file}).${server.otherNode?.works && server.exeEnv !== "none" ? " It works as it is: the commands below are only for moving it to that Node.js." : ""}`);
     } else if (order === 1) {
       out.push(
         server.npx
@@ -409,10 +433,10 @@ export function claudeCodeReport(state: ClaudeCodeState, version: string, launch
       // `.mcp.json` is shared with everybody who clones the project; the launcher is a file of this machine.
       if (state.servers.some((s) => s.scope === "user")) out.push("  and keep the user-scope server above: the project's .mcp.json is shared, and the launcher is a file of this machine.");
       else {
-        pushAll(out, claudeAddLines(launcher.file, platform, "user"));
+        pushAll(out, claudeAddLines(launcher, platform, "user"));
         out.push("  (user scope: the project's .mcp.json is shared, and the launcher is a file of this machine.)");
       }
-    } else pushAll(out, claudeAddLines(launcher.file, platform, server.scope));
+    } else pushAll(out, claudeAddLines(launcher, platform, server.scope));
     if (server.scope === "project" && ownEnv.length > 0) {
       // Never carried over by advice: a repository's NODE_OPTIONS would become the user's own.
       out.push(`  Its env (${ownEnv.join(", ")}) is the project's and is left behind: add -e NAME=value after "4da" only for a variable you want yourself.`);
@@ -463,7 +487,7 @@ export function claudeCodeReport(state: ClaudeCodeState, version: string, launch
       out.push("  Claude Code keeps its MCP servers in ~/.claude.json, which it rewrites");
       out.push("  itself; setup does not edit it. Add the server with:");
     }
-    pushAll(out, claudeAddLines(launcher.file, platform));
+    pushAll(out, claudeAddLines(launcher, platform));
   }
   return out;
 }

@@ -38,7 +38,10 @@ import {
 } from "../setup.js";
 
 // Setup's entry starts the launcher in the data folder (a1119-tooling-setup.test.ts holds its path, a1227-launcher-setup.test.ts the file).
-const entryFor = (ctx: SetupContext) => ({ command: "node", args: [launcherPath(ctx)], env: { NoDefaultCurrentDirectoryInExePath: "1" } });
+/** The command of setup's entry: this Node.js by its path on Windows, `node` elsewhere (setup-node.ts; a1227-setup-node.test.ts holds the rules). */
+const NODE = process.platform === "win32" ? process.execPath : "node";
+const startOf = (ctx: SetupContext) => ({ node: NODE, file: launcherPath(ctx) });
+const entryFor = (ctx: SetupContext) => ({ command: ctx.platform === "win32" ? process.execPath : "node", args: [launcherPath(ctx)], env: { NoDefaultCurrentDirectoryInExePath: "1" } });
 const LINUX: SetupContext = { platform: "linux", env: {}, home: "/home/u" };
 const ENTRY = entryFor(LINUX);
 const VSCODE_ENTRY = { type: "stdio", ...ENTRY };
@@ -270,7 +273,7 @@ describe("runSetup against a temp home", () => {
   it("detects nothing in an empty home and prints the manual config", () => {
     runSetup(false, ctx, log);
     expect(output()).toContain("No supported editors detected.");
-    expect(output()).toContain(claudeMcpAdd(launcherPath(ctx), process.platform)!);
+    expect(output()).toContain(claudeMcpAdd(startOf(ctx), process.platform)!);
     expect(snapshot()).toEqual({});
   });
 
@@ -290,7 +293,7 @@ describe("runSetup against a temp home", () => {
     expect(output()).toContain(`Would create: ${target("Windsurf").configPath}`);
     expect(output()).toContain('"servers": {');
     expect(output()).toContain('"type": "stdio"');
-    expect(output()).toContain(claudeMcpAdd(launcherPath(ctx), process.platform)!);
+    expect(output()).toContain(claudeMcpAdd(startOf(ctx), process.platform)!);
   });
 
   it("writes every detected editor, backs up what existed, and leaves no temp files", () => {
@@ -355,13 +358,13 @@ describe("runSetup against a temp home", () => {
     runSetup(false, ctx, log);
     expect(readFileSync(claudeJson, "utf-8")).toBe(original);
     expect(output()).toContain("Found: Claude Code");
-    expect(output()).toContain(claudeMcpAdd(launcherPath(ctx), process.platform)!);
+    expect(output()).toContain(claudeMcpAdd(startOf(ctx), process.platform)!);
 
     lines = [];
     writeFileSync(claudeJson, JSON.stringify({ mcpServers: { "4da": entryFor(ctx) } }));
     runSetup(false, ctx, log);
     expect(output()).toContain("Already configured (user scope");
-    expect(output()).not.toContain(claudeMcpAdd(launcherPath(ctx), process.platform)!);
+    expect(output()).not.toContain(claudeMcpAdd(startOf(ctx), process.platform)!);
   });
 });
 

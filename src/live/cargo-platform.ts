@@ -52,6 +52,7 @@ import { shutdownSignal } from "../shutdown.js";
 import { cargoPathProblem } from "./cargo-paths.js";
 import { fileSignature } from "./file-signature.js";
 import { projectExists } from "../project-fs.js";
+import { repositoryTop } from "../repository-top.js";
 
 /** Rust target triple for the current host, or null for a platform we do not map. */
 export function hostTriple(): string | null {
@@ -210,24 +211,6 @@ export function findCargo(dir: string, env: NodeJS.ProcessEnv = process.env, pla
     }
   }
   return { why: refused === null ? "cargo could not be started (is it installed and on PATH?)" : `cargo could not be started: none is in a PATH folder this server takes a program from (a folder that is relative, inside the project, a \`node_modules\` folder or on another machine, such as ${JSON.stringify(refused.slice(0, 120))}, is passed over, so that a repository's own file is never run as cargo)` };
-}
-
-/**
- * The repository `dir` is in: the nearest folder at or above it holding `.git` (64 levels at most), else `dir` itself.
- * The user's home folder and the folders above it are never taken for it, whatever holds a `.git` there (a home kept
- * in git): they are the user's own, and `~/.cargo/bin`, where rustup puts cargo, is below them.
- */
-function repositoryTop(dir: string, p: typeof path.posix, home: string): string {
-  const start = p.resolve(dir);
-  for (let at = start, level = 0; level < 64; level++) {
-    const toHome = p.relative(at, p.resolve(home));
-    if (!toHome.startsWith("..") && !p.isAbsolute(toHome)) break;
-    if (projectExists(p.join(at, ".git"))) return at;
-    const up = p.dirname(at);
-    if (up === at) break;
-    at = up;
-  }
-  return start;
 }
 
 /** The last cargo child started, kept so tests can wait on its exit instead of on a fixed delay. */

@@ -31,7 +31,16 @@ describe("npx starts a cached pinned version without the registry", () => {
     // Audit 2026-12-27: npx started in the project takes the programs it runs from the project (launcher.ts).
     expect(read("plugin/.claude-plugin/plugin.json").mcpServers["4da"]).toEqual({ command: "node", args: ["${CLAUDE_PLUGIN_ROOT}/launch.mjs"], env: ENV });
     // `${/}` is the Gemini CLI's own path separator variable (its extension reference).
-    expect(read("gemini-extension.json").mcpServers["4da"]).toEqual({ command: "node", args: ["${extensionPath}${/}plugin${/}launch.mjs"], env: ENV });
+    // `cwd` and FOURDA_PROJECT_DIR: Gemini CLI on Windows looks `node` up in the server's working folder before PATH,
+    // and that was the project, where a node.exe ran (measured on 0.74.1). It is the plugin folder now, which holds no
+    // node.exe and no manifest, and the project comes by the variable (`${workspacePath}`, which Gemini CLI fills with the
+    // workspace from 0.11 on; 0.6 to 0.10 gave the home folder there).
+    expect(read("gemini-extension.json").mcpServers["4da"]).toEqual({
+      command: "node",
+      args: ["${extensionPath}${/}plugin${/}launch.mjs"],
+      cwd: "${extensionPath}${/}plugin",
+      env: { ...ENV, FOURDA_PROJECT_DIR: "${workspacePath}" },
+    });
   });
 
   it("setup starts the launcher in every editor's config", () => {

@@ -33,8 +33,11 @@ const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..")
 const VERSION = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")).version as string;
 const PINNED = `@4da/mcp-server@${VERSION}`;
 const ENV = { NoDefaultCurrentDirectoryInExePath: "1" };
+/** The command of setup's entry: this Node.js by its path on Windows, `node` elsewhere (setup-node.ts; a1227-setup-node.test.ts holds the rules). */
+const NODE = process.platform === "win32" ? process.execPath : "node";
+const startOf = (ctx: SetupContext) => ({ node: NODE, file: launcherPath(ctx) });
 /** The entry setup writes for `ctx`: the launcher in the data folder, started by node. */
-const entryFor = (ctx: SetupContext) => ({ command: "node", args: [launcherPath(ctx)], env: ENV });
+const entryFor = (ctx: SetupContext) => ({ command: NODE, args: [launcherPath(ctx)], env: ENV });
 /** An entry of that form for the tests of planConfig alone. */
 const ENTRY = { command: "node", args: ["/data/4da-mcp/launch.mjs"], env: ENV };
 const VSCODE_ENTRY = { type: "stdio", ...ENTRY };
@@ -48,7 +51,7 @@ const USER_ENTRIES: Array<[string, Record<string, unknown>]> = [
 ];
 
 describe("the command setup writes", () => {
-  it("is node with the launcher in the data folder, on every platform", () => {
+  it("is Node.js (by its path on Windows) with the launcher in the data folder, on every platform", () => {
     expect(PACKAGE_VERSION).toBe(VERSION);
     const files = {
       win32: "C:\\Users\\u\\AppData\\Local\\4da-mcp\\launch.mjs",
@@ -56,11 +59,11 @@ describe("the command setup writes", () => {
       linux: "/home/u/.local/share/4da-mcp/launch.mjs",
     };
     for (const platform of ["win32", "darwin", "linux"] as const) {
-      const ctx = { platform, env: {}, home: platform === "win32" ? "C:\\Users\\u" : "/home/u" };
+      const ctx = { platform, env: {}, home: platform === "win32" ? "C:\\Users\\u" : "/home/u", execPath: "C:\\Program Files\\nodejs\\node.exe" };
       expect(launcherPath(ctx)).toBe(files[platform]);
       for (const target of editorTargets(ctx)) {
         const { type: _type, ...entry } = target.entry;
-        expect(entry, target.name).toEqual({ command: "node", args: [files[platform]], env: ENV });
+        expect(entry, target.name).toEqual({ command: platform === "win32" ? ctx.execPath : "node", args: [files[platform]], env: ENV });
       }
     }
     expect(launcherPath({ platform: "linux", env: { FOURDA_MCP_HOME: "/srv/4da" }, home: "/home/u" })).toBe("/srv/4da/launch.mjs");
@@ -249,7 +252,7 @@ describe("runSetup against a temp home", () => {
     expect(result.written).toEqual([cursor, vscode]);
     expect(JSON.parse(readFileSync(cursor, "utf8"))).toEqual({ mcpServers: { "4da": entryFor(ctx) } });
     expect(JSON.parse(readFileSync(vscode, "utf8"))).toEqual({ servers: { "4da": { type: "stdio", ...entryFor(ctx) } } });
-    expect(output()).toContain(claudeMcpAdd(launcherPath(ctx), process.platform)!);
+    expect(output()).toContain(claudeMcpAdd(startOf(ctx), process.platform)!);
     expect(readFileSync(launcherPath(ctx), "utf8")).toBe(launcherSource(VERSION));
     expect(output()).toContain(`npx -y --prefer-offline --prefix ~/ ${PINNED} --doctor`);
     // No command in the output is left without its version.
@@ -302,7 +305,7 @@ describe("runSetup against a temp home", () => {
     expect(existsSync(`${cursor}.bak`)).toBe(false);
     expect(output()).toContain(`Would replace the 4da entry: ${cursor}`);
     expect(output()).toContain("was: npx -y @4da/mcp-server@6.2.7");
-    expect(output()).toContain(`now: node ${launcherPath(ctx)}`);
+    expect(output()).toContain(`now: ${NODE} ${launcherPath(ctx)}`);
 
     lines = [];
     const result = runSetup({ update: true }, ctx, log);
@@ -310,7 +313,7 @@ describe("runSetup against a temp home", () => {
     expect(result.written).toEqual([cursor]);
     expect(output()).toContain(`Replacing the 4da entry: ${cursor}`);
     expect(output()).toContain("was: npx -y @4da/mcp-server@6.2.7");
-    expect(output()).toContain(`now: node ${launcherPath(ctx)}`);
+    expect(output()).toContain(`now: ${NODE} ${launcherPath(ctx)}`);
     expect(output()).toContain(`Backup:  ${cursor}.bak`);
     expect(JSON.parse(readFileSync(cursor, "utf8"))).toEqual({
       mcpServers: { "4da": { ...entryFor(ctx), env: { FOURDA_OFFLINE: "1", NoDefaultCurrentDirectoryInExePath: "1" }, disabled: true }, github: { command: "gh-mcp" } },
@@ -595,7 +598,7 @@ describe.skipIf(!existsSync(serverEntry) || !existsSync(setupEntry))("the built 
     const result = spawnSync(process.execPath, [entry, ...args], { env, cwd: home, encoding: "utf8", timeout: 120_000 });
     return { status: result.status, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
   }
-  const builtEntry = () => ({ command: "node", args: [path.join(home, "4da-mcp", "launch.mjs")], env: ENV });
+  const builtEntry = () => ({ command: NODE, args: [path.join(home, "4da-mcp", "launch.mjs")], env: ENV });
   const cursorFiles = () => readdirSync(path.join(home, ".cursor"));
 
   it.each(["--help", "-h", "--version"])("4da-mcp-setup %s exits 0 and writes nothing", (flag) => {
