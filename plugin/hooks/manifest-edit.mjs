@@ -99,11 +99,12 @@
  * bound names holds it when its other bounds are lower bounds, while a proceed or review answer for
  * a release clears no range, and a proceed or review answer for a range or for latest is one for each
  * release its line says was judged (the one it records, and its also field), so that an avoid or wait
- * answer whose line names one of them, in whatever reading it was asked, recorded after it denies the
- * call, releases being compared as versionKey spells them, which takes some spellings of one release
+ * answer about one of them (its line's held field, or without one each release the line names), in
+ * whatever reading it was asked, recorded after it denies the call, the denial naming that release,
+ * how it was asked and that a new answer for the range releases it, releases being compared as versionKey spells them, which takes some spellings of one release
  * (build metadata, a zero epoch, an implicit post-release) for two (judge) [test: a1125-w2-hook-round22, a1125-w2-hook-round20,
- * a651-hook-ranges, a1125-w2-hook-contract, a1227-hook-range-window, a1227-hook-recorded-release].
- * P3: an answer counts for
+ * a651-hook-ranges, a1125-w2-hook-contract, a1227-hook-range-window, a1227-hook-recorded-release,
+ * a1227-hook-judged-releases]. P3: an answer counts for
  * LEDGER_WINDOW_MS (24 hours) after it was recorded, except that a proceed or review answer for the
  * reading latest, for a range or for an exact PyPI release counts for LATEST_WINDOW_MS (1 hour),
  * and where the newest of the answers for a reading is such a one past its hour, the call is denied
@@ -810,6 +811,11 @@
  *
  * WHAT GOES AHEAD
  *
+ * (Round 47.) What the third review of 2026-12-27 found. T1: an `avoid` for a bare crates.io 1.0.0 that has
+ * advisories names the release a fresh resolve installs too, and held a range answered `proceed` for that
+ * release in the same call, however often it was asked. The server now writes in `held` which of the judged
+ * releases were themselves answered `avoid` or `wait`, and a hold counts for those alone (byPackage, hk).
+ *
  * (Round 46.) What the second review of 2026-12-27 found. N2: an answer can judge two releases (a bare
  * crates.io version: the release itself and the one a fresh resolve installs), and its line recorded one;
  * the server now writes the others in `also`. N3: an `avoid` asked as Cargo's bare version, or as another
@@ -818,7 +824,7 @@
  * part of b's entry (overrideReference).
  *
  * (Round 45.) A pass for a range or for `latest` lets a call through for the releases its ledger line says
- * were judged; an `avoid` or `wait` that names one of them, further down the ledger, holds the call with its
+ * were judged; an `avoid` or `wait` about one of them, further down the ledger, holds the call with its
  * own reason (judge). An older hold does not (the range was judged again after it), nor does one for
  * another release; the ceiling rule is only for a range with no pass of its own that counts.
  *
@@ -11116,7 +11122,7 @@ function readLedger(dir, now) {
       }
       const t = Date.parse(e.t);
       // S5: a line that names a package but is not fully valid makes that package's verdict unknown.
-      if (typeof e.version !== "string" || typeof e.ecosystem !== "string" || !LEDGER_VERDICTS.has(e.verdict) || !Number.isFinite(t) || (e.also !== undefined && !(Array.isArray(e.also) && e.also.every((v) => typeof v === "string")))) {
+      if (typeof e.version !== "string" || typeof e.ecosystem !== "string" || !LEDGER_VERDICTS.has(e.verdict) || !Number.isFinite(t) || !releaseField(e.also, 0) || !releaseField(e.held, 1)) {
         unknown.push({ ecosystem: typeof e.ecosystem === "string" ? e.ecosystem : null, package: e.package, seq });
         continue;
       }
@@ -11201,6 +11207,9 @@ const HOLDS = new Set(["avoid", "wait"]);
 const LEDGER_VERDICTS = new Set(["proceed", "review", "avoid", "wait", "unknown"]);
 const PASSES = new Set(["proceed", "review"]);
 
+/** Rounds 46 and 47: whether a line's list of releases (`also`, `held`) is absent or a list of at least `least` texts, as the server writes it. */
+const releaseField = (list, least) => list === undefined || (Array.isArray(list) && list.length >= least && list.every((v) => typeof v === "string"));
+
 /** The ledger's entries by ecosystem and package name (as the registry compares names), oldest first. */
 function byPackage(ledger) {
   const index = new Map();
@@ -11213,6 +11222,9 @@ function byPackage(ledger) {
     e.vk = versionKey(eco, e.version);
     // Round 46: every release the answer judged: the one it records and the line's `also` (a line without it: one).
     e.rk = [e.vk, ...(e.also ?? []).map((v) => versionKey(eco, v))];
+    // Round 47: and those a hold is about: the line's `held`, or every release it names (an older line, or a finding
+    // against the package).
+    e.hk = HOLDS.has(e.verdict) && e.held ? e.held.map((v) => versionKey(eco, v)) : e.rk;
     e.ak = (typeof e.requested === "string" ? e.requested : e.verdict === "unknown" ? e.version : "").replace(/\s+/g, "");
     const list = index.get(key);
     if (list) list.push(e);
@@ -11439,15 +11451,15 @@ function judge(index, c) {
   // line older than it decides below: not the ceiling's (compared by its place in the ledger), not a private record.
   const stale = decisive && expired(decisive) ? decisive : null;
   if (decisive && !stale) {
-    // Rounds 45 and 46: a pass for a range or for latest is a pass for each release its line says was judged. A newer
-    // avoid or wait that names one of them holds the call, whatever reading it was asked in; an older one does not, since
+    // Rounds 45 to 47: a pass for a range or for latest is a pass for each release its line says was judged. A newer
+    // avoid or wait that is about one of them (hk, not each release its answer judged) holds the call, whatever reading it was asked in; an older one does not, since
     // the server judged the range again after it, an unknown one changes nothing, and each release is asked on its own,
     // so a later pass for one takes no hold of another back. An exact version is decided by its own answers.
     // (The pass names each of its releases too, so the newest line that names one is the pass or a line after it.)
     const naming = constraint === null ? [] : forPackage.filter((e) => e.verdict !== "unknown");
     for (const release of decisive.rk) {
-      const its = naming.filter((e) => e.rk.includes(release)).at(-1);
-      if (its && HOLDS.has(its.verdict)) return { deny: its };
+      const its = naming.filter((e) => e.hk.includes(release)).at(-1);
+      if (its && HOLDS.has(its.verdict)) return { deny: its, pass: decisive, release: [...(its.held ?? []), its.version, ...(its.also ?? [])].find((v) => versionKey(eco, v) === release) };
     }
     return "allow";
   }
@@ -11550,7 +11562,7 @@ function denialFor(introduced, ledger, dir, what) {
       if (verdict.deny) held.push({ c, entry: verdict.deny });
       continue;
     }
-    if (verdict.deny) held.push({ c, entry: verdict.deny });
+    if (verdict.deny) held.push({ c, entry: verdict.deny, pass: verdict.pass, release: verdict.release });
     else if (verdict.unreadable) unreadable.push({ c, entry: verdict.unreadable });
     else if (verdict.localSource) local.push({ c, entry: verdict.localSource });
     else if (verdict.registryWide) registryWide.push({ c, entry: verdict.registryWide });
@@ -11561,7 +11573,14 @@ function denialFor(introduced, ledger, dir, what) {
   }
   if (held.length === 0 && unreadable.length === 0 && local.length === 0 && unchecked.length === 0 && tagged.length === 0 && urls.length === 0 && registryWide.length === 0 && foreign.length === 0) return null;
   const lines = [`4DA guard: this ${what} was stopped before it ran.`];
-  for (const { c, entry } of held.slice(0, 10)) {
+  for (const { c, entry, pass, release } of held.slice(0, 10)) {
+    // Round 47: the range itself was answered with a pass; the hold is a later answer about the release it was given for.
+    if (pass) {
+      lines.push(
+        `- ${quotedChange(c)}: dependency_check answered ${entry.verdict} for the release ${quoted(release)} (asked as ${quoted(entry.requested ?? entry.version)}) at ${when(entry)}, recorded reason ${entry.reason ? quoted(serverText(entry.reason), 420) : "(none)"}. Its ${pass.verdict} for ${quoted(c.spec)} at ${when(pass)} was given for that release. Check ${quoted(c.spec)} again with dependency_check: this ${what} goes ahead once that answers proceed or review. Otherwise write a version it answers proceed for.`,
+      );
+      continue;
+    }
     lines.push(`- ${quotedChange(c)}: dependency_check answered ${entry.verdict} at ${when(entry)}, recorded reason ${entry.reason ? quoted(serverText(entry.reason), 420) : "(none)"}. Write a version it answers proceed for.`);
   }
   if (held.length > 10) lines.push(`- ...and ${held.length - 10} more with an avoid or wait verdict.`);

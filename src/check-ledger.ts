@@ -41,7 +41,7 @@ export const LEDGER_MAX_BYTES = 512 * 1024;
 const MAX_REASON = 400;
 /** The longest name, version or constraint kept (dependency_check bounds its own inputs below this). */
 const MAX_FIELD = 300;
-/** The most other releases kept per entry (`also`): what one write can install is two, and the releases a lockfile holds. */
+/** The most releases kept in each list of an entry (`also`, `held`): what one write can install is two, and the releases a lockfile holds. */
 const MAX_ALSO = 20;
 
 /**
@@ -93,6 +93,13 @@ export interface LedgerEntry {
    * At most MAX_ALSO, absent when there is none. The hook holds a range on a newer hold for any of them.
    */
   also?: string[];
+  /**
+   * On an `avoid` or `wait` for an answer that judged more than one release: those whose own verdict is `avoid` or
+   * `wait`, `version` included when it is one. At most MAX_ALSO. The hook holds a range for these alone: an avoid for a
+   * bare crates.io 1.0.0 with advisories says nothing against the release a fresh resolve installs. Absent when none
+   * has such a verdict of its own (a finding against the package): every release the line names is then held.
+   */
+  held?: string[];
   /** The server's one-line reason, single-line and capped. */
   reason?: string;
   /**
@@ -135,7 +142,7 @@ export interface CheckedItem {
   to: string;
   to_requested?: string;
   /** Each release what was asked can install, judged, when that is more than one (dependency-check-resolution.ts). */
-  resolution?: { judged: ReadonlyArray<{ version: string }> };
+  resolution?: { judged: ReadonlyArray<{ version: string; verdict?: string }> };
   verdict: string;
   reason?: string;
   not_checked?: string;
@@ -191,10 +198,15 @@ function oneLine(text: string, max: number): string {
   return flat.length > max ? `${flat.slice(0, max - 3)}...` : flat;
 }
 
-/** The releases an item's answer judged besides `version`, each once, capped (LedgerEntry.also). */
-function alsoJudged(item: CheckedItem, version: string): string[] {
-  const all = (item.resolution?.judged ?? []).map((j) => oneLine(String(j.version), MAX_FIELD));
-  return [...new Set(all)].filter((v) => v !== "" && v !== version).slice(0, MAX_ALSO);
+/** Releases as a ledger line lists them: one line of text each, each once, capped. */
+const releaseList = (judged: ReadonlyArray<{ version: string }>, except: string | null = null): string[] =>
+  [...new Set(judged.map((j) => oneLine(String(j.version), MAX_FIELD)))].filter((v) => v !== "" && v !== except).slice(0, MAX_ALSO);
+
+/** The releases an answer that held an item held, of those it judged (LedgerEntry.held); none for one that judged a single release. */
+function heldReleases(item: CheckedItem): string[] {
+  const judged = item.resolution?.judged ?? [];
+  const holds = (verdict: string | undefined) => verdict === "avoid" || verdict === "wait";
+  return holds(item.verdict) && judged.length > 1 ? releaseList(judged.filter((j) => holds(j.verdict))) : [];
 }
 
 /** The ledger lines for one answer's items. Items without a name, version or verdict are left out. */
@@ -208,7 +220,8 @@ export function ledgerEntries(items: readonly CheckedItem[], at: Date = new Date
     if (!pkg || !version) continue;
     const unread = item.not_checked === "private" ? pathField(item.unreadable_file) : null;
     const withheld = item.not_checked === "private" && !unread ? withheldKind(item, privateRule) : null;
-    const also = alsoJudged(item, version);
+    const also = releaseList(item.resolution?.judged ?? [], version);
+    const held = heldReleases(item);
     out.push({
       t,
       sv: LEDGER_SERVER_VERSION,
@@ -218,6 +231,7 @@ export function ledgerEntries(items: readonly CheckedItem[], at: Date = new Date
       verdict: oneLine(item.verdict, 20),
       ...(typeof item.to_requested === "string" && item.to_requested ? { requested: oneLine(item.to_requested, MAX_FIELD) } : {}),
       ...(also.length > 0 ? { also } : {}),
+      ...(held.length > 0 ? { held } : {}),
       ...(typeof item.reason === "string" && item.reason ? { reason: oneLine(item.reason, MAX_REASON) } : {}),
       ...(typeof item.go_module === "string" && item.go_module && item.go_module !== pkg ? { go_module: oneLine(item.go_module, MAX_FIELD) } : {}),
       ...(unread
