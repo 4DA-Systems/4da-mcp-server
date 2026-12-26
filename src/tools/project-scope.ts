@@ -48,6 +48,11 @@ export function serverProjectDir(): string {
   return process.cwd();
 }
 
+/** `given` as an absolute path: a relative one is taken from the server's project (serverProjectDir), never from the folder the process runs in. */
+export function resolveAgainstProject(given: string): string {
+  return path.resolve(serverProjectDir(), given);
+}
+
 /** True when `dir` holds a manifest or lockfile of a supported ecosystem. */
 export function isProjectDir(dir: string): boolean {
   // A marker that is a link to a network path or a device is not followed (projectFileStat; audit 2026-12-22).
@@ -268,7 +273,12 @@ export function resolveProjectScope(projectPath: string | undefined): ProjectSco
     // Before anything is opened: a path on another machine is refused from its text alone.
     const network = networkPathProblem(given);
     if (network) return { kind: "error", error: `project_path ${network}` };
-    const abs = path.resolve(given);
+    // A relative path is one inside the project the server was started for, not inside the folder the server happens to
+    // run in: started by the launcher (launcher.ts) or by a host with its own folder, that folder is the server's data
+    // folder or the host's, and `project_path: "."` then named it. Measured on 2026-12-27 through setup's entry and
+    // the Gemini extension's: "." answered "no lockfile or manifest was found" for a project that has them, and ".."
+    // scanned the extension's own checkout. Started in the project itself, the two folders are one, as before.
+    const abs = resolveAgainstProject(given);
     // A local path that leads through a link to another machine: refused before the stat follows it.
     const linked = linkedPathProblem(abs);
     if (linked) return { kind: "error", error: `project_path ${linked}` };
