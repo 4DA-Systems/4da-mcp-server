@@ -1099,7 +1099,7 @@ export function cargoConfigPrivate(files: Array<{ file: string; content: string;
   for (const { file, content, facts: known } of files) {
     const facts = known ?? cargoConfigFacts(content);
     if (facts.unread) fallback ??= { url: "a Cargo configuration that could not be read", from: `${file} ${facts.unread}`, unread: true };
-    if (facts.includes) fallback ??= { url: "the Cargo configuration files an `include` names, which this server does not read", from: `${file}: \`include\` (what those files set is not known, so crates.io is not known to be used; put the source settings in this file for the server to read them)`, unread: true };
+    if (facts.includes) fallback ??= { url: "the Cargo configuration files an `include` names, which this server does not read", from: `${file}: \`include\` (cargo merges the files it names and this server does not read them, so what they set is not known and crates.io is not known to be used; write what they set into this file in place of the \`include\` to have crates checked)`, unread: true };
     for (const [name, s] of facts.sources) {
       const entry = sources.get(name);
       if (!entry) sources.set(name, { ...s, file });

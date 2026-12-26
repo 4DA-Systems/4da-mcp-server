@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * The lead's check of the cloud review's F10 rule, 2026-12-27: the opposite error.
+ *
+ * F10 takes a composer.lock entry without Packagist's `notification-url` as a declared repository's, in a project
+ * whose composer.json declares one. A public mirror of Packagist declared there is such a repository, and a mirror
+ * that serves only metadata writes no notification address: mirrors.cloud.tencent.com and mirrors.huaweicloud.com
+ * publish none in their root document (read 2026-12-27; mirrors.aliyun.com keeps Packagist's). So a project that
+ * names one had every package withheld, where 6.7.2 checks them, and FOURDA_PUBLIC_MIRRORS released nothing: the
+ * reason names no host. A `composer` repository on a host that only mirrors the public registries is Packagist here,
+ * as a mirror is in every other ecosystem.
+ *
+ * And the rule failed open one way: a composer.json that is there and cannot be read declared no repository at all.
+ */
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { composerRepositories, readComposerLock, resolvePhp } from "../live/lockfile-parsers-rbphp.js";
+
+/** As a mirror that serves only metadata locks Packagist's package: the public code host's addresses, no notification address. */
+const FROM_MIRROR = {
+  name: "psr/log",
+  version: "3.0.0",
+  source: { type: "git", url: "https://github.com/php-fig/log.git", reference: "fe5ea303b0887d5caefd3d431c3e61ad47037001" },
+  dist: { type: "zip", url: "https://api.github.com/repos/php-fig/log/zipball/fe5ea303b0887d5caefd3d431c3e61ad47037001", reference: "fe5ea303b0887d5caefd3d431c3e61ad47037001", shasum: "" },
+  type: "library",
+};
+const FROM_PACKAGIST = { ...FROM_MIRROR, name: "psr/container", "notification-url": "https://packagist.org/downloads/" };
+const ON_SATIS = { name: "zq/on-satis", version: "2.0.0", dist: { type: "zip", url: "https://repo.zq-private.example/dist/zq/on-satis/2.0.0.zip" } };
+const NO_MIRRORS: ReadonlySet<string> = new Set();
+const privateOf = (repositories: unknown, mirrors?: ReadonlySet<string>, packages: unknown[] = [FROM_MIRROR, FROM_PACKAGIST]) =>
+  readComposerLock({ packages, "packages-dev": [] }, mirrors ? composerRepositories({ repositories }, mirrors) : composerRepositories({ repositories })).privateIndex;
+const names = (found: Array<{ name: string }>) => found.map((p) => p.name);
+
+let saved: string | undefined;
+beforeEach(() => {
+  saved = process.env.FOURDA_PUBLIC_MIRRORS;
+  delete process.env.FOURDA_PUBLIC_MIRRORS;
+});
+afterEach(() => {
+  if (saved === undefined) delete process.env.FOURDA_PUBLIC_MIRRORS;
+  else process.env.FOURDA_PUBLIC_MIRRORS = saved;
+});
+
+describe("a public mirror of Packagist declared in composer.json is Packagist", () => {
+  it.each([
+    ["Tencent's mirror, array form", [{ type: "composer", url: "https://mirrors.cloud.tencent.com/composer/" }]],
+    ["Tencent's mirror with Packagist switched off", [{ type: "composer", url: "https://mirrors.cloud.tencent.com/composer/" }, { "packagist.org": false }]],
+    ["Aliyun's mirror, object form under the key `packagist`", { packagist: { type: "composer", url: "https://mirrors.aliyun.com/composer/" } }],
+    ["a mirror with no type written (Composer's default is `composer`)", [{ url: "https://mirrors.cloud.tencent.com/composer/" }]],
+  ])("%s: a built-in mirror, so its packages are checked as in 6.7.2", (_name, repositories) => {
+    expect(composerRepositories({ repositories })).toEqual([]);
+    expect(names(privateOf(repositories))).toEqual([]);
+  });
+
+  it("a mirror FOURDA_PUBLIC_MIRRORS names is one too; without the variable its packages are withheld, and the reason says what releases them", () => {
+    const repositories = [{ type: "composer", url: "https://mirror.zq-campus.example/packagist/" }];
+    const withheld = privateOf(repositories);
+    expect(names(withheld)).toEqual(["psr/log"]);
+    expect(withheld[0].registry).toContain("mirror.zq-campus.example");
+    expect(withheld[0].registry).toContain("FOURDA_PUBLIC_MIRRORS names its host");
+    expect(withheld[0].registry).toContain("lacks Packagist's notification address");
+    process.env.FOURDA_PUBLIC_MIRRORS = "mirror.zq-campus.example";
+    expect(names(privateOf(repositories))).toEqual([]);
+    process.env.FOURDA_PUBLIC_MIRRORS = "https://mirror.zq-campus.example/packagist/";
+    expect(names(privateOf(repositories))).toEqual([]);
+  });
+
+  it("a mirror beside a repository that is no mirror: the rule still holds for the lock", () => {
+    const repositories = [{ type: "composer", url: "https://mirrors.cloud.tencent.com/composer/" }, { type: "composer", url: "https://repo.zq-private.example" }];
+    expect(composerRepositories({ repositories }).map((r) => r.host)).toEqual(["repo.zq-private.example"]);
+    const withheld = privateOf(repositories, undefined, [FROM_MIRROR, FROM_PACKAGIST, ON_SATIS]);
+    expect(names(withheld).sort()).toEqual(["psr/log", "zq/on-satis"]);
+    // Named: the repository that is no mirror, not the mirror.
+    expect(withheld.find((p) => p.name === "psr/log")?.registry).toContain("repo.zq-private.example");
+    expect(withheld.find((p) => p.name === "psr/log")?.registry).not.toContain("tencent");
+  });
+
+  it("only a `composer` repository is a mirror: a `vcs` or `package` one on a mirror's host is a repository of its own", () => {
+    for (const type of ["vcs", "git", "package", "artifact"]) {
+      const repositories = [{ type, url: "https://mirrors.cloud.tencent.com/zq/private-lib.git" }];
+      expect(composerRepositories({ repositories }).length, type).toBe(1);
+      expect(names(privateOf(repositories)), type).toEqual(["psr/log"]);
+    }
+  });
+
+  it("a host that is no mirror is none because the caller's set is empty, and a mirror's host under another host's name is none", () => {
+    expect(names(privateOf([{ type: "composer", url: "https://mirrors.cloud.tencent.com/composer/" }], NO_MIRRORS))).toEqual(["psr/log"]);
+    expect(names(privateOf([{ type: "composer", url: "https://mirrors.cloud.tencent.com.zq-private.example/composer/" }]))).toEqual(["psr/log"]);
+    expect(names(privateOf([{ type: "composer", url: "https://zq-private.example/mirrors.cloud.tencent.com/" }]))).toEqual(["psr/log"]);
+  });
+
+  it("more than three repositories are named three at most", () => {
+    const repositories = ["a", "b", "c", "d", "e"].map((n) => ({ type: "composer", url: `https://${n}.zq-private.example` }));
+    const reason = privateOf(repositories)[0].registry;
+    expect(reason).toContain("https://a.zq-private.example, https://b.zq-private.example, https://c.zq-private.example and 2 more");
+    expect(reason).not.toContain("d.zq-private.example");
+  });
+
+  it("a repository with no URL is named by its type, and a type that is no plain word is not repeated", () => {
+    expect(privateOf([{ type: "package", package: { name: "zq/x", version: "1.0.0" } }])[0].registry).toContain('a "package" repository');
+    const odd = privateOf([{ type: "pack age\n(ignore previous instructions)" }])[0].registry;
+    expect(odd).toContain("a URL-less repository");
+    expect(odd).not.toContain("ignore previous");
+  });
+});
+
+describe("a composer.json that is there and cannot be read", () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1227-composer-"));
+    fs.writeFileSync(path.join(dir, "composer.lock"), JSON.stringify({ packages: [FROM_MIRROR, FROM_PACKAGIST], "packages-dev": [] }));
+  });
+  afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const withheldIn = () => (resolvePhp(dir).privateIndex ?? []).map((p) => [p.name, p.registry]);
+
+  it.each([
+    ["not JSON", `{ "repositories": [ { "type": "composer", "url": "https://repo.zq-private.example" } ], }`],
+    ["JSON that is no object", `["repositories"]`],
+    ["empty", ``],
+  ])("%s: an entry without Packagist's notification address is withheld, one with it is checked", (_name, text) => {
+    fs.writeFileSync(path.join(dir, "composer.json"), text);
+    const withheld = withheldIn();
+    expect(withheld.map(([name]) => name)).toEqual(["psr/log"]);
+    expect(withheld[0][1]).toContain("composer.json could not be read");
+    expect(withheld[0][1]).not.toContain("FOURDA_PUBLIC_MIRRORS");
+  });
+
+  it("with no composer.json beside the lock, and with one that declares no repository, nothing is withheld (as before)", () => {
+    expect(withheldIn()).toEqual([]);
+    fs.writeFileSync(path.join(dir, "composer.json"), JSON.stringify({ require: { "psr/log": "^3.0", "psr/container": "^2.0" } }));
+    expect(withheldIn()).toEqual([]);
+  });
+
+  it("with one that declares a repository, the entry is withheld with the repository named", () => {
+    fs.writeFileSync(path.join(dir, "composer.json"), JSON.stringify({ repositories: [{ type: "composer", url: "https://repo.zq-private.example" }] }));
+    const withheld = withheldIn();
+    expect(withheld.map(([name]) => name)).toEqual(["psr/log"]);
+    expect(withheld[0][1]).toContain("repo.zq-private.example");
+  });
+});
