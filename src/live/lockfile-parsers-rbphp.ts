@@ -423,7 +423,7 @@ export function composerRepositories(manifest: Record<string, unknown> | null, m
     // A `composer` repository on a host that only mirrors the public registries is Packagist to this reader, as a
     // mirror is in every other ecosystem: what it serves are Packagist's own packages. A mirror that serves only
     // metadata writes no notification address into the lock (mirrors.cloud.tencent.com and
-    // mirrors.huaweicloud.com, read 2026-12-27; mirrors.aliyun.com keeps Packagist's), so with the rule of F10 a
+    // repo.huaweicloud.com, read 2026-12-26; mirrors.aliyun.com keeps Packagist's), so with the rule of F10 a
     // project that names one had every package withheld, with nothing to set that released them.
     if (type === "composer" && host && mirrors.has(host)) continue;
     out.push({ url: normaliseRepoUrl(e.url), host, type });

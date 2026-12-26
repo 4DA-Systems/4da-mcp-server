@@ -4,8 +4,8 @@
  *
  * F10 takes a composer.lock entry without Packagist's `notification-url` as a declared repository's, in a project
  * whose composer.json declares one. A public mirror of Packagist declared there is such a repository, and a mirror
- * that serves only metadata writes no notification address: mirrors.cloud.tencent.com and mirrors.huaweicloud.com
- * publish none in their root document (read 2026-12-27; mirrors.aliyun.com keeps Packagist's). So a project that
+ * that serves only metadata writes no notification address: mirrors.cloud.tencent.com and repo.huaweicloud.com
+ * publish none in their root document (read 2026-12-26; mirrors.aliyun.com keeps Packagist's). So a project that
  * names one had every package withheld, where 6.7.2 checks them, and FOURDA_PUBLIC_MIRRORS released nothing: the
  * reason names no host. A `composer` repository on a host that only mirrors the public registries is Packagist here,
  * as a mirror is in every other ecosystem.
