@@ -41,6 +41,8 @@ export const LEDGER_MAX_BYTES = 512 * 1024;
 const MAX_REASON = 400;
 /** The longest name, version or constraint kept (dependency_check bounds its own inputs below this). */
 const MAX_FIELD = 300;
+/** The most other releases kept per entry (`also`): what one write can install is two, and the releases a lockfile holds. */
+const MAX_ALSO = 20;
 
 /**
  * Round 23 (V3): the server version written on every ledger line (`sv`). The hook counts a proceed
@@ -85,6 +87,12 @@ export interface LedgerEntry {
   verdict: string;
   /** "latest" or the constraint the caller asked, when `version` is what it resolved to. */
   requested?: string;
+  /**
+   * The other releases the answer judged, when what was asked can install more than `version`: a bare crates.io
+   * version (the release itself, and the one a fresh resolve installs), an npm range (npm's pick, and the highest).
+   * At most MAX_ALSO, absent when there is none. The hook holds a range on a newer hold for any of them.
+   */
+  also?: string[];
   /** The server's one-line reason, single-line and capped. */
   reason?: string;
   /**
@@ -126,6 +134,8 @@ export interface CheckedItem {
   package: string;
   to: string;
   to_requested?: string;
+  /** Each release what was asked can install, judged, when that is more than one (dependency-check-resolution.ts). */
+  resolution?: { judged: ReadonlyArray<{ version: string }> };
   verdict: string;
   reason?: string;
   not_checked?: string;
@@ -181,6 +191,12 @@ function oneLine(text: string, max: number): string {
   return flat.length > max ? `${flat.slice(0, max - 3)}...` : flat;
 }
 
+/** The releases an item's answer judged besides `version`, each once, capped (LedgerEntry.also). */
+function alsoJudged(item: CheckedItem, version: string): string[] {
+  const all = (item.resolution?.judged ?? []).map((j) => oneLine(String(j.version), MAX_FIELD));
+  return [...new Set(all)].filter((v) => v !== "" && v !== version).slice(0, MAX_ALSO);
+}
+
 /** The ledger lines for one answer's items. Items without a name, version or verdict are left out. */
 export function ledgerEntries(items: readonly CheckedItem[], at: Date = new Date(), privateRule: PrivateRule | null = null, privateScope: PrivateScope | null = null): LedgerEntry[] {
   const t = at.toISOString();
@@ -192,6 +208,7 @@ export function ledgerEntries(items: readonly CheckedItem[], at: Date = new Date
     if (!pkg || !version) continue;
     const unread = item.not_checked === "private" ? pathField(item.unreadable_file) : null;
     const withheld = item.not_checked === "private" && !unread ? withheldKind(item, privateRule) : null;
+    const also = alsoJudged(item, version);
     out.push({
       t,
       sv: LEDGER_SERVER_VERSION,
@@ -200,6 +217,7 @@ export function ledgerEntries(items: readonly CheckedItem[], at: Date = new Date
       version,
       verdict: oneLine(item.verdict, 20),
       ...(typeof item.to_requested === "string" && item.to_requested ? { requested: oneLine(item.to_requested, MAX_FIELD) } : {}),
+      ...(also.length > 0 ? { also } : {}),
       ...(typeof item.reason === "string" && item.reason ? { reason: oneLine(item.reason, MAX_REASON) } : {}),
       ...(typeof item.go_module === "string" && item.go_module && item.go_module !== pkg ? { go_module: oneLine(item.go_module, MAX_FIELD) } : {}),
       ...(unread

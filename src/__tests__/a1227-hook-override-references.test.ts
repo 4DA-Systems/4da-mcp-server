@@ -79,6 +79,34 @@ describe.each(FORMS)("%s", (_label, extra) => {
   });
 });
 
+describe("second review (N1): an edit that changes the versions declared for a judges b at each one left", () => {
+  const ref = { overrides: { b: "$a" } };
+  const both = { name: "x", dependencies: { a: "1.2.3" }, devDependencies: { a: "1.2.4" }, ...ref };
+  // npm takes the devDependencies entry of a first, so b is 1.2.4 while both stand.
+  const EDITS: Array<[string, unknown, unknown, string]> = [
+    ["the devDependencies entry goes: npm moves b to 1.2.3", both, { name: "x", dependencies: { a: "1.2.3" }, ...ref }, "1.2.3"],
+    ["the dependencies entry goes", both, { name: "x", devDependencies: { a: "1.2.4" }, ...ref }, "1.2.4"],
+    ["a second entry comes: the first is judged too", { name: "x", dependencies: { a: "1.2.3" }, ...ref }, both, "1.2.3"],
+    ["the two entries change places", both, { name: "x", dependencies: { a: "1.2.4" }, devDependencies: { a: "1.2.3" }, ...ref }, "1.2.3"],
+    ["the one that stays, when the other changes", both, { ...both, devDependencies: { a: "1.2.5" } }, "1.2.3"],
+    ["under pnpm.overrides", { ...both, overrides: {}, pnpm: ref }, { name: "x", dependencies: { a: "1.2.3" }, overrides: {}, pnpm: ref }, "1.2.3"],
+  ];
+  it.each(EDITS)("%s", (_label, before, after, left) => {
+    const rest = ["1.2.3", "1.2.4", "1.2.5"].filter((v) => v !== left).map((v) => `b@${v}`);
+    clear("a@1.2.3", "a@1.2.4", "a@1.2.5", ...rest);
+    expect(write(before, after)).toContain(names("b", left));
+    clear("a@1.2.3", "a@1.2.4", "a@1.2.5", ...rest, `b@${left}`);
+    expect(write(before, after)).toBe("");
+  });
+  it("an edit that leaves those versions as they are judges nothing again", () => {
+    clear("a@1.2.3");
+    expect(write(both, { ...both, description: "y" })).toBe("");
+    expect(write({ ...both, peerDependencies: { c: "1" } }, both)).toBe("");
+    // One version in another section is the same version of b.
+    expect(write({ name: "x", dependencies: { a: "1.2.3" }, ...ref }, { name: "x", devDependencies: { a: "1.2.3" }, ...ref })).toBe("");
+  });
+});
+
 describe("what the reference takes", () => {
   it("a declared in two sections: b is judged at both, since npm and pnpm look in them in another order", () => {
     const two = { name: "x", dependencies: { a: "1.2.3" }, devDependencies: { a: "2.0.0" } };
