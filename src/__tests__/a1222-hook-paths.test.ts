@@ -559,6 +559,16 @@ describe.runIf(POSIX)("S7 (POSIX): each gated place makes no fs call on a system
     expect(r.text).toContain("lodash given alone");
     expect(onSystem(r)).toEqual([]);
   });
+  it("a Write of a configuration file under /dev (editTarget, the configuration branch): held, said as a path that is not opened, never looked at", () => {
+    // HO31 survived on Linux (2026-12-27): the only test of this wording wrote to a \\host\share path, which is a
+    // plain name off Windows, where the call is then held for another reason.
+    const r = run(pre("Write", { file_path: "/dev/a1227-cfg/.npmrc", content: "registry=https://registry.npmjs.org/\n" }));
+    expect(r.status).toBe(0);
+    expect(r.decision, r.text).toBe("deny");
+    expect(r.text).toContain(`${q(".npmrc")}, a configuration file at a path that`);
+    expect(r.text).toContain(SYS);
+    expect(onSystem(r)).toEqual([]);
+  });
   it("a Write of a file that is no manifest under /dev goes ahead, its folder never resolved (ledgerCall)", () => {
     const r = run(pre("Write", { file_path: "/dev/a1222/notes.txt", content: "x" }));
     expect(r.status).toBe(0);
