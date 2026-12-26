@@ -52,11 +52,12 @@
  * on disk the call opens (a drive-relative path such as C:x, on any drive, or a path it cannot
  * place) or cannot read that file (not found, a folder or another file that is not a regular file,
  * a path it does not open (P7), unreadable, or over MAX_MANIFEST_BYTES) the
- * edit is denied as not read (editTarget), and only when the file was read and the edit's old text
- * does not occur in it exactly as the edit needs (once, or anywhere with replace_all), as written or
- * with typographic quotes read as straight ones in the old text and the file, is the edit read from
- * its own old and new text [test: a1125-w2-hook-round23, a1125-w2-hook-round7,
- * a1125-w2-hook-round16, a1125-w2-hook-round39, a1222-hook-paths]. P2: a Write is read from the content it writes,
+ * edit is denied as not read (editTarget), and so is one the hook cannot apply to the file it read
+ * as Claude Code's edit tool applies it: the old text not in it, or in it more than once without
+ * replace_all, occurrences not overlapping, line ends read as LF and curly quotes matched as straight
+ * ones (editPlan), since the tool refuses such an edit before it calls the hook, so that what the
+ * hook read is then not what the tool changes [test: a1125-w2-hook-round23, a1125-w2-hook-round7,
+ * a1125-w2-hook-round16, a1125-w2-hook-round39, a1222-hook-paths, a1227-hook-edit-model]. P2: a Write is read from the content it writes,
  * compared with the file it replaces, which is read at its path as an edit's file is, one that
  * certainly does not exist being empty, and a Write at a path whose file the hook cannot tell for
  * certain or cannot read is denied as not read, whatever file it is, manifest or configuration
@@ -798,7 +799,14 @@
  *
  * WHAT GOES AHEAD
  *
- * (Round 44.) What the review of 2026-12-27 found. F3: the hour for a range (H1) dropped the holds with
+ * (Round 44.) What the review of 2026-12-27 found. F1 (and F8): an edit's occurrences were counted with
+ * overlap, so an edit of `1.1` in `1.1.1` read as one the tool refuses, was judged by its own old and new
+ * text, which name no dependency, and went ahead (the real tool wrote 4.17.1); so did an edit of a UTF-16
+ * file. The edit is now applied as the tool applies it (editPlan: checked against Claude Code 2.1.358 on
+ * generated texts, which also showed that a `replace_all` meets both kinds of line end of a mixed file,
+ * and that a deletion takes the line end after it), and one that does not apply is held. The snippet
+ * reading (versionChanges on an edit's own text) is left only in the advice after an edit
+ * (postToolUse), which denies nothing. F3: the hour for a range (H1) dropped the holds with
  * the passes, and an older proceed for the ceiling's release, or a private record, then released a
  * range that dependency_check had answered `avoid` or `wait` for; now only a pass expires early, and one
  * past its hour is asked for again whatever older lines say (judge). F5: a pass for the release a range's
@@ -6374,45 +6382,113 @@ function manifestKind(filePath) {
 // Before the edit: the file as it will be
 // =============================================================================
 
+/** Round 44 (F1): curly single and double quotes read as straight ones, the four characters Claude Code's edit tool folds (one character each, so places keep). */
+const foldQuotes = (text) => text.replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"');
+/** `text` with each straight `quote` made curly as that tool writes it: opening at the start and after a blank, a bracket or a dash, an apostrophe between letters closing. */
+function curlQuotes(text, quote, open, close) {
+  const chars = [...text];
+  const letter = (c) => c !== undefined && /\p{L}/u.test(c);
+  return chars
+    .map((c, i) => {
+      if (c !== quote) return c;
+      if (quote === "'" && letter(chars[i - 1]) && letter(chars[i + 1])) return close;
+      return i === 0 || /[ \t\n\r([{\u2014\u2013]/.test(chars[i - 1]) ? open : close;
+    })
+    .join("");
+}
 /**
- * `text` after one Edit, as Claude Code applies it, or null when it would refuse the edit: the old
- * text missing, or (without `replace_all`) found more than once. An empty old text creates a file.
+ * Round 44 (F1): what one Edit replaces in `text` (LF line ends) and with what, as Claude Code's edit
+ * tool does it (2.1.358, compared with the real tool on generated texts), or null when the tool would
+ * refuse the edit: the old text not there, or (without `replace_all`) there more than once, its
+ * occurrences counted from the END of the one before (`1.1` occurs once in `1.1.1`; counted from the
+ * next character it occurred twice, the edit read as refused, and 4.17.1 was written unjudged).
+ * - Old text that is not there as written is looked for with curly quotes read as straight ones; the
+ *   first place found is the text replaced, and the new text's quotes are then written curly as there.
+ * - An edit that deletes takes the line end after the old text with it, where one follows it anywhere.
+ * An empty old text writes a file that is empty or blank.
  */
-function applyEdit(text, oldString, newString, replaceAll) {
+function editPlan(text, e) {
+  const { old_string: oldString, new_string: newString } = e;
   if (typeof oldString !== "string" || typeof newString !== "string") return null;
-  if (oldString === "") return text === "" ? newString : null;
-  const first = text.indexOf(oldString);
-  if (first < 0) return null;
-  if (replaceAll === true) return text.split(oldString).join(newString);
-  if (text.indexOf(oldString, first + 1) >= 0) return null;
-  return text.slice(0, first) + newString + text.slice(first + oldString.length);
+  if (oldString === "") return text.trim() === "" ? { whole: newString } : null;
+  let old = oldString;
+  let added = newString;
+  let first = text.indexOf(old);
+  if (first < 0) {
+    first = foldQuotes(text).indexOf(foldQuotes(oldString));
+    if (first < 0) return null;
+    old = text.slice(first, first + oldString.length);
+    if (/[\u201c\u201d]/.test(old)) added = curlQuotes(added, '"', "\u201c", "\u201d");
+    if (/[\u2018\u2019]/.test(old)) added = curlQuotes(added, "'", "\u2018", "\u2019");
+    first = text.indexOf(old);
+  }
+  const all = e.replace_all === true;
+  if (!all && text.indexOf(old, first + old.length) >= 0) return null;
+  if (added === "" && !old.endsWith("\n") && text.includes(`${old}\n`)) old += "\n";
+  return { old, added, all };
+}
+/** `text` with an editPlan carried out. */
+function planned(text, plan) {
+  if (plan.whole !== undefined) return plan.whole;
+  if (plan.all) return text.split(plan.old).join(plan.added);
+  const at = text.indexOf(plan.old);
+  return text.slice(0, at) + plan.added + text.slice(at + plan.old.length);
+}
+/** `text` after one Edit, or null when the tool would refuse it (editPlan). */
+function applyEdit(text, oldString, newString, replaceAll) {
+  const plan = editPlan(text, { old_string: oldString, new_string: newString, replace_all: replaceAll });
+  return plan === null ? null : planned(text, plan);
 }
 
 /**
- * The length `text` would have after edit `e`, counted without building it: the old text's
- * occurrences, found by a plain indexOf loop that stops once the result is past
- * MAX_MANIFEST_BYTES (so the count itself stays cheap). An edit that would not apply counts as
- * `text`'s own length.
+ * The length `text` would have once an editPlan is carried out, counted without building it: the old
+ * text's occurrences, found by a plain indexOf loop that stops once the result is past
+ * MAX_MANIFEST_BYTES (so the count itself stays cheap).
  */
-function projectedSize(text, e) {
-  if (typeof e.old_string !== "string" || typeof e.new_string !== "string" || e.old_string === "") return text.length;
-  const grow = e.new_string.length - e.old_string.length;
-  if (e.replace_all !== true) return text.length + Math.max(grow, 0);
+function projectedSize(text, plan) {
+  if (plan.whole !== undefined) return plan.whole.length;
+  const grow = plan.added.length - plan.old.length;
+  if (!plan.all) return text.length + Math.max(grow, 0);
   let size = text.length;
-  for (let at = text.indexOf(e.old_string); at >= 0; at = text.indexOf(e.old_string, at + e.old_string.length)) {
+  for (let at = text.indexOf(plan.old); at >= 0; at = text.indexOf(plan.old, at + plan.old.length)) {
     size += grow;
     if (size > MAX_MANIFEST_BYTES) return size;
   }
   return size;
 }
 
-/** The edits of an Edit or MultiEdit payload, or null when it holds none in a shape this reads. */
-/** Y2: typographic single and double quotes read as straight ones. */
-function foldQuotes(text) {
-  return typeof text === "string" ? text.replace(/[\u2018\u2019\u201a\u201b\u2032]/g, "'").replace(/[\u201c\u201d\u201e\u201f\u2033]/g, '"') : text;
+/** Round 44 (F1): the remedy of a denial for an edit the hook could not follow (editedFile). */
+const NOT_FOLLOWED_EDIT_REMEDY =
+  "No dependency_check verdict releases this edit. Read the file again and make the edit so that its old text is found exactly once (or, with replace_all, at least once), or write the whole file with the Write tool: what it sets is then judged as in any other edit. A file that is not UTF-8 text is not read: write it whole, as UTF-8.";
+/**
+ * Round 44 (F1): the file an Edit or MultiEdit changes, before and after it, as { before, after }, each
+ * with CRLF line ends read as LF, as the edit tool reads the file it changes; or null once the call is
+ * refused (held). The tool refuses an edit it cannot apply before it calls the hook, so one that
+ * does not apply here means that the hook's picture of the file is not the tool's: it is held, never
+ * judged by its own old and new text (which named no dependency in `1.1` -> `4.17`, and in an edit of
+ * a UTF-16 package.json).
+ */
+function editedFile(disk, edits, path) {
+  // Each edit scans the file: decided before any is applied (a 4 MB file with 8,000 edits took 21 s,
+  // past Claude Code's hook timeout, and the call went ahead; round 3 of the hook review).
+  const size = disk.length + edits.reduce((n, e) => n + e.new_string.length, 0);
+  if (edits.length * Math.max(size, 1) > MAX_EDIT_WORK) return refuse(`${edits.length} edits to a file of ${Math.round(size / 1024)} KB, more work than the hook takes on`);
+  const before = disk.replace(/\r\n/g, "\n");
+  let text = before;
+  for (const e of edits) {
+    if (overBudget()) return null;
+    const plan = editPlan(text, e);
+    if (plan === null) return refuse(`an edit of ${callData(manifestBaseName(path))} the guard could not follow: the file as the hook reads it does not hold the edit's old text exactly once`, NOT_FOLLOWED_EDIT_REMEDY);
+    // The manifest this edit makes, sized before it is built: one `replace_all` whose old text
+    // occurs thousands of times made hundreds of MB (12,000 hits took 10.7 s, 20,000 ran out of
+    // memory; round 4 of the hook review).
+    if (projectedSize(text, plan) > MAX_MANIFEST_BYTES) return refuse(`an edit that would make the manifest over ${MAX_MANIFEST_BYTES / 1024 / 1024} MB`);
+    text = planned(text, plan);
+  }
+  return { before, after: text };
 }
-const foldEdit = (e) => ({ ...e, old_string: foldQuotes(e.old_string), new_string: foldQuotes(e.new_string) });
 
+/** The edits of an Edit or MultiEdit payload, or null when it holds none in a shape this reads. */
 function editsOf(toolName, toolInput) {
   // Round 37 (item 5): an edit whose old or new text is not a string, a MultiEdit whose `edits` is not
   // an array, and a step that is not an object, is no edit this hook reads (null: denied as not read).
@@ -6425,8 +6501,7 @@ function editsOf(toolName, toolInput) {
 /**
  * The dependency versions an Edit, MultiEdit or Write of a manifest introduces. The file on disk
  * still holds its old text (PreToolUse), so the new text is built from it the way the tool will
- * write it, and the two whole files are compared. When it cannot be built (the old text is not
- * there, so the tool will refuse the edit), the edit's own snippets are compared instead.
+ * write it, and the two whole files are compared. When it cannot be built, the edit is held (editedFile).
  */
 function introducedByEdit(kind, toolName, toolInput, path) {
   manifestFolder = (() => {
@@ -6449,38 +6524,8 @@ function introducedByEdit(kind, toolName, toolInput, path) {
   // Round 23 (V2): an Edit or MultiEdit is judged from the file it changes; a file the hook cannot
   // read at the path the edit names (not found, unreadable, over the bound) holds the edit.
   if (disk === null) return refuse(...targetNotRead(path)) ?? [];
-  // Each edit scans the file: decided before any is applied (a 4 MB file with 8,000 edits took 21 s,
-  // past Claude Code's hook timeout, and the call went ahead; round 3 of the hook review).
-  const size = (disk ?? "").length + edits.reduce((n, e) => n + (typeof e.new_string === "string" ? e.new_string.length : 0), 0);
-  if (edits.length * Math.max(size, 1) > MAX_EDIT_WORK) return refuse(`${edits.length} edits to a file of ${Math.round(size / 1024)} KB, more work than the hook takes on`) ?? [];
-  // Claude Code matches an edit against the file with its line endings read as "\n".
-  // Round 24 (Y2): Claude Code's Edit may match typographic quotes as straight ones: where the old
-  // text does not occur as written, the file and the edits are tried with quotes folded to straight.
-  const lf = disk === null ? null : disk.replace(/\r\n/g, "\n");
-  const tries = disk === null ? [["", edits]] : [[disk, edits], [lf, edits], [foldQuotes(disk), edits.map(foldEdit)], [foldQuotes(lf), edits.map(foldEdit)]];
-  for (const [base, list] of tries) {
-    let text = base;
-    for (const e of list) {
-      if (overBudget()) return [];
-      // The manifest this edit makes, sized before it is built: one `replace_all` whose old text
-      // occurs thousands of times made hundreds of MB (12,000 hits took 10.7 s, 20,000 ran out of
-      // memory; round 4 of the hook review).
-      if (text !== null && projectedSize(text, e) > MAX_MANIFEST_BYTES) return refuse(`an edit that would make the manifest over ${MAX_MANIFEST_BYTES / 1024 / 1024} MB`) ?? [];
-      text = text === null ? null : applyEdit(text, e.old_string, e.new_string, e.replace_all);
-    }
-    if (text !== null) return wholeFileChanges(kind, base, text);
-  }
-  const changes = [];
-  for (const e of edits) {
-    try {
-      for (const c of versionChanges(kind, e.old_string ?? "", e.new_string ?? "", () => null)) changes.push(c);
-    } catch (error) {
-      // Past the time budget the whole read stops (preToolUse holds the call).
-      if (error === TOO_SLOW) throw error;
-      // Otherwise this edit is not one the hook can read; the others still count.
-    }
-  }
-  return changes;
+  const edited = editedFile(disk, edits, path);
+  return edited === null ? [] : wholeFileChanges(kind, edited.before, edited.after);
 }
 
 // =============================================================================
@@ -11747,17 +11792,9 @@ function introducedBy(input) {
     else if (disk !== null) {
       // Round 37 (item 5): an edit not read in its shape makes the file not read (after stays null).
       const edits = editsOf(toolName, toolInput);
-      // Round 41 (F3 a): matched as a manifest edit is, the file as written first and then with its
-      // line ends read as "\n" (Claude Code matches an edit that way), and compared with that text.
-      for (const base of edits ? new Set([disk, disk.replace(/\r\n/g, "\n")]) : []) {
-        let text = base;
-        for (const e of edits) text = text === null ? null : (applyEdit(text, e.old_string, e.new_string, e.replace_all) ?? applyEdit(foldQuotes(text), foldQuotes(e.old_string), foldQuotes(e.new_string), e.replace_all));
-        if (text !== null) {
-          before = base;
-          after = text;
-          break;
-        }
-      }
+      // Round 41 (F3 a), 44 (F1): applied as a manifest edit is (editedFile, which refuses one it cannot follow).
+      const edited = edits ? editedFile(disk, edits, toolInput.file_path) : null;
+      if (edited !== null) ({ before, after } = edited);
     }
     // Round 43: a path the hook does not open (a network path, a device, a link to one) says so.
     if (after === null) refuse(target === null && targetNotOpened !== null ? `${callData(manifestBaseName(toolInput.file_path))}, a configuration file at a path that ${targetNotOpened}` : `${callData(manifestBaseName(toolInput.file_path))}, a configuration file the hook could not read at that path with this edit applied`, CONFIG_REMEDY);
