@@ -135,6 +135,12 @@ describe("the hook, on hand-written lines", () => {
     put(pass(["1.3.0", "1.4.0"]), line("avoid", 20, "1.1.0"));
     expect(range()).toBe("");
   });
+  it("the other releases are compared as the registry compares versions, in either line", () => {
+    put(pass(["v1.3.0"]), line("avoid", 20, "1.3.0"));
+    expect(range()).toContain(HELD);
+    put(pass(["1.3.0"]), line("avoid", 20, "1.0.0", { requested: "<=1.3.0", also: ["=1.3.0"] }));
+    expect(range()).toContain(HELD);
+  });
   it("a hold that judged two releases holds a pass for either", () => {
     put(pass(), line("avoid", 20, "1.0.0", { requested: "<=1.2.0", also: ["1.2.0"] }));
     expect(range()).toContain(HELD);

@@ -11443,9 +11443,10 @@ function judge(index, c) {
     // avoid or wait that names one of them holds the call, whatever reading it was asked in; an older one does not, since
     // the server judged the range again after it, an unknown one changes nothing, and each release is asked on its own,
     // so a later pass for one takes no hold of another back. An exact version is decided by its own answers.
-    const since = constraint === null ? [] : forPackage.slice(forPackage.indexOf(decisive) + 1).filter((e) => e.verdict !== "unknown");
+    // (The pass names each of its releases too, so the newest line that names one is the pass or a line after it.)
+    const naming = constraint === null ? [] : forPackage.filter((e) => e.verdict !== "unknown");
     for (const release of decisive.rk) {
-      const its = since.filter((e) => e.rk.includes(release)).at(-1);
+      const its = naming.filter((e) => e.rk.includes(release)).at(-1);
       if (its && HOLDS.has(its.verdict)) return { deny: its };
     }
     return "allow";
