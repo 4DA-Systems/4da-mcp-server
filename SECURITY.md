@@ -18,8 +18,8 @@ extension and the entry `--setup` writes start npx from a folder of their own
 (`launch.mjs`) and tell the server the project in `FOURDA_PROJECT_DIR`: a cloned
 repository's `node_modules/.bin`, `.npmrc`, `node_modules/@4da/mcp-server` and
 `mcp-server.cmd` did not run as the server there, nor open a network share
-(measured on Windows and Linux, npm 10, 11 and 12; not on macOS). In 6.7.2 and
-before, each of them did.
+(measured on Windows and Linux, npm 10, 11 and 12; not on macOS). Against
+6.7.2 each of them did.
 
 **A bare `npx ... @4da/mcp-server` line is still exposed** when it is started
 inside a repository: the lines in the README, `server.json`, an entry an earlier
