@@ -683,8 +683,13 @@ function summaryLine(results: ItemResult[], parts: string[]): string {
   // An item that names no safe release (OSV.dev not answering, say) is never told to write one (blind audit round 5).
   // Nor is an item whose finding is its name: the releases its range check lists are releases of that name (dependency-check-reason.ts).
   const names = results.some((r) => r.verdict !== "proceed" && r.range_check && (r.range_check.smallest_safe_in_range || r.range_check.newest_safe_outside_range) && !isNameFinding(r.signals));
+  // A release an item names as safe may itself be inside the release hold, or of an age that was not judged: the item
+  // lists it ("too_new", "age_unread") and its reason says to check it first, and this sentence, which an agent reads
+  // before any item, said to write it (cloud review 2026-12-22, H5: `^2.0.0` that admits only a release one day old
+  // answered wait with safe.newest 2.0.0, under "write a safe version the item names").
+  const held = results.some((r) => r.range_check && ((r.range_check.too_new?.length ?? 0) > 0 || (r.range_check.age_unread?.length ?? 0) > 0));
   const advice = names
-    ? 'Write only "proceed" versions; for the rest write a safe version the item names ("safe"; "range_check" in the detailed form) or report the evidence. An item without "safe" names none.'
+    ? `Write only "proceed" versions; for the rest write a safe version the item names ("safe"; "range_check" in the detailed form)${held ? ' that its "too_new" and "age_unread" do not list (those are inside the release hold, or of an age that was not judged: check one with dependency_check before writing it)' : ""} or report the evidence. An item without "safe" names none.`
     : results.every((r) => r.verdict === "proceed")
       ? 'Write only "proceed" versions.'
       : 'Write only "proceed" versions; no other item names a safe version to write instead: report the evidence.';

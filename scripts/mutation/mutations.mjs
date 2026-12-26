@@ -6955,4 +6955,9 @@ export const mutations = [
     replace: "(r.url ? sourceLabel(r.url) : `a \"${r.type}\" repository`)",
     intent: "a repository's type, which the repository writes, is repeated in an answer whatever it holds",
     tests: ["src/__tests__/a1227-composer-mirrors.test.ts"] },
+  { id: "HS01", area: "audit-1227-summary", file: "src/tools/dependency-check.ts",
+    find: "((r.range_check.too_new?.length ?? 0) > 0 || (r.range_check.age_unread?.length ?? 0) > 0)",
+    replace: "((r.range_check.age_unread?.length ?? 0) > 0)",
+    intent: "the summary tells an agent to write a safe version the item names when the only one named is inside the release hold (H5)",
+    tests: ["src/__tests__/a1227-summary-held-picks.test.ts"] },
 ];
