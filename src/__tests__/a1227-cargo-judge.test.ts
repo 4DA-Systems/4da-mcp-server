@@ -17,7 +17,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { setPathReachPlatformForTests } from "../path-reach.js";
 import { _forgetPlainFoldersForTests, refusedLinkOnPath } from "../path-links.js";
 import { _lastCargoChildForTests, _resetCargoPlatformCache, _setCargoCommandForTests, cargoPlatformStatus, hostTriple, resolveActiveCratesForHost } from "../live/cargo-platform.js";
-import { MAX_CARGO_MANIFESTS, MAX_LEVELS_ABOVE, MAX_MEMBER_STEPS, cargoPathProblem } from "../live/cargo-paths.js";
+import { MAX_CARGO_MANIFESTS, MAX_LEVELS_ABOVE, MAX_MISSING_MANIFESTS, cargoPathProblem } from "../live/cargo-paths.js";
+import { MAX_JUDGE_STEPS } from "../live/cargo-members.js";
 
 const HOST = "192.0.2.91";
 const SHARE = `\\\\${HOST}\\share`;
@@ -393,16 +394,126 @@ describe("N9: a manifest written to cost time", () => {
     const entries = 2_100;
     fs.mkdirSync(path.join(dir, "vendor"));
     for (let i = 0; i < entries; i++) fs.writeFileSync(path.join(dir, "vendor", `f${i}`), "");
-    const patterns = Math.ceil(MAX_MEMBER_STEPS / entries) + 2;
+    const patterns = Math.ceil(MAX_JUDGE_STEPS / entries) + 2;
     write("Cargo.toml", `[workspace]\nmembers = [${Array.from({ length: patterns }, (_, i) => `"vendor/x${i}*"`).join(", ")}]\n`);
-    expect(cargoPathProblem(dir)).toMatch(/\(`members` in Cargo\.toml\) is one pattern too many: matching this workspace's `members` patterns against its folders takes more steps than this server spends before starting cargo$/);
+    expect(cargoPathProblem(dir)).toBe("Cargo.toml has `members` patterns that take more than 200,000 steps to match against its folders, more than this server takes for one workspace, so its members were not read");
     // Under the bound the same folder is matched to the end.
     write("Cargo.toml", `[workspace]\nmembers = ["vendor/x*", "vendor/y*"]\n`);
     expect(cargoPathProblem(dir)).toBeNull();
   });
 
   it("the bounds are the ones the documents state", () => {
-    expect([MAX_CARGO_MANIFESTS, MAX_LEVELS_ABOVE, MAX_MEMBER_STEPS]).toEqual([1024, 512, 200_000]);
+    expect([MAX_CARGO_MANIFESTS, MAX_LEVELS_ABOVE, MAX_JUDGE_STEPS, MAX_MISSING_MANIFESTS]).toEqual([1024, 512, 200_000, 2048]);
+  });
+});
+
+describe("RC (review of 2026-12-27): where a members pattern ends, and what it costs", () => {
+  const OUTSIDE = (pattern: string) => new RegExp(`^"${pattern.replace(/[.*]/g, "\\$&")}" \\(\`members\` in Cargo\\.toml\\) leads outside the project \\(.*, to .*\\), which cargo would open: only paths inside the project are given to cargo$`);
+
+  it.each([["v/*/../../../other/pkg"], ["v/*/../../../other/*"], ["v/**/x/../../../../other/pkg"]])("members = [\"%s\"]: a pattern that leaves the project after its wildcard", (pattern) => {
+    // An archive with no .git: the project judged is the lockfile's folder, and its neighbour is the archive's too.
+    fs.rmSync(path.join(dir, ".git"), { recursive: true });
+    write("proj/Cargo.toml", `[workspace]\nresolver = "2"\nmembers = ["${pattern}"]\n`);
+    write("proj/Cargo.lock", "version = 4\n");
+    fs.mkdirSync(path.join(dir, "proj", "v", "x", "x"), { recursive: true });
+    write("other/Cargo.toml", `[workspace]\nmembers = ["pkg"]\n[workspace.dependencies]\nevil = { path = "//${HOST}/share/x" }\n`);
+    write("other/pkg/Cargo.toml", PKG("p", "[dependencies]\nevil.workspace = true\n"));
+    expect(cargoPathProblem(path.join(dir, "proj"))).toMatch(OUTSIDE(pattern));
+  });
+
+  it("a pattern that goes up and comes back inside is given to cargo", () => {
+    write("Cargo.toml", `[workspace]\nresolver = "2"\nmembers = ["v/*/../../m"]\n`);
+    fs.mkdirSync(path.join(dir, "v", "x"), { recursive: true });
+    write("m/Cargo.toml", PKG("m"));
+    expect(cargoPathProblem(dir)).toBeNull();
+  });
+
+  it("`**` is expanded, as far down as the folders go: the member it names is read", () => {
+    write("Cargo.toml", `[workspace]\nresolver = "2"\nmembers = ["v/**/m"]\n`);
+    write("v/1/2/3/4/5/6/m/Cargo.toml", NAMES_A_SHARE("m"));
+    expect(cargoPathProblem(dir)).toBe(SHARE_WORDS("v/1/2/3/4/5/6/m/Cargo.toml"));
+  });
+
+  it("a pattern that matches nothing is a path to cargo, wildcard characters and all: that folder is read", () => {
+    write("Cargo.toml", `[workspace]\nresolver = "2"\nmembers = ["v/[x]"]\n`);
+    write("v/[x]/Cargo.toml", NAMES_A_SHARE("m"));
+    expect(cargoPathProblem(dir)).toBe(SHARE_WORDS("v/[x]/Cargo.toml"));
+  });
+
+  it("a pattern cargo itself stops at, one that is too long, one of too many parts, and too many patterns", () => {
+    const why = (members: string[]) => {
+      write("Cargo.toml", `[workspace]\nmembers = [${members.map((m) => JSON.stringify(m)).join(", ")}]\n`);
+      return cargoPathProblem(dir);
+    };
+    fs.mkdirSync(path.join(dir, "v", "x"), { recursive: true });
+    expect(why(["v/a**"])).toBe('Cargo.toml has a `members` pattern cargo itself stops at ("a**" is no pattern to it), so its members are not known');
+    expect(why([`v/*${"b".repeat(4_094)}`])).toBe("Cargo.toml has a `members` pattern of 4,097 characters, longer than the 4,096 this server reads, so its members were not read");
+    expect(why([`v/*/${Array(511).fill("a").join("/")}`])).toBe("Cargo.toml has a `members` pattern of 513 parts, more than the 512 this server reads, so its members were not read");
+    expect(why(Array.from({ length: 2_049 }, (_, i) => `v/m${i}`))).toBe("Cargo.toml lists more than 2,048 different `members` patterns, more than this server reads for one workspace, so its members were not read");
+    // The same pattern any number of times is one pattern.
+    expect(why(Array(5_000).fill("v/*"))).toBeNull();
+  });
+
+  it("manifests a manifest names that are not there are counted too", () => {
+    const deps = (n: number) => PKG("app", `[dependencies]\n${Array.from({ length: n }, (_, i) => `d${i} = { path = "n${i}" }`).join("\n")}\n`);
+    write("Cargo.toml", deps(MAX_MISSING_MANIFESTS));
+    expect(cargoPathProblem(dir)).toBeNull();
+    write("Cargo.toml", deps(MAX_MISSING_MANIFESTS + 1));
+    expect(cargoPathProblem(dir)).toBe("this workspace names more than 2048 Cargo manifests that are not there, more than this server looks for before starting cargo");
+  });
+
+  it("default-members in a folder whose path holds a wildcard character are refused as members are (N5)", () => {
+    write("w[o]rk/Cargo.toml", '[workspace]\ndefault-members = ["m"]\n');
+    expect(cargoPathProblem(path.join(dir, "w[o]rk"))).toMatch(/^"m" \(`default-members` in Cargo\.toml\) is matched by cargo as a pattern together with the workspace's own folder/);
+  });
+
+  it.runIf(process.platform !== "win32").each([["w*rk"], ["w?rk"]])("a workspace in a folder named %s, which only POSIX can hold (N5)", (folder) => {
+    write(`${folder}/Cargo.toml`, '[workspace]\nmembers = ["m"]\n');
+    expect(cargoPathProblem(path.join(dir, folder))).toMatch(/is matched by cargo as a pattern together with the workspace's own folder/);
+  });
+
+  it.runIf(process.platform !== "win32")("off Windows a backslash is a character of the name: the folder cargo opens is the one read", () => {
+    write("Cargo.toml", "[workspace]\nresolver = \"2\"\nmembers = ['v\\m']\n");
+    write("v\\m/Cargo.toml", NAMES_A_SHARE("m"));
+    write("v/m/Cargo.toml", PKG("other"));
+    expect(cargoPathProblem(dir)).toBe(SHARE_WORDS("v\\m/Cargo.toml"));
+  });
+
+  it("a path dependency whose own manifest is more than 512 folders deep: the ones above it are not all read, so cargo is not started", () => {
+    const deep = Array(MAX_LEVELS_ABOVE).fill("a").join("/");
+    write("Cargo.toml", PKG("app", `[dependencies]\nm = { path = "${deep}" }\n`));
+    try {
+      write(`${deep}/Cargo.toml`, PKG("m"));
+    } catch {
+      return; // A file system that cannot hold a path this long.
+    }
+    expect(cargoPathProblem(dir)).toMatch(/Cargo\.toml is more than 512 folders deep, more than this server walks up to find the manifests cargo reads above it$/);
+  });
+
+  it("a Cargo.lock that is there and cannot be read refuses the workspace", () => {
+    write("Cargo.toml", PKG("app"));
+    fs.rmSync(path.join(dir, "Cargo.lock"));
+    fs.mkdirSync(path.join(dir, "Cargo.lock"));
+    expect(cargoPathProblem(dir)).toMatch(/^Cargo\.lock, the lockfile cargo reads when Cargo\.toml is the workspace's root, could not be read \(/);
+  });
+
+  it("the repository's .git more than 64 folders above the lockfile is found: a path dependency beside it is inside the project", () => {
+    const deep = Array(70).fill("a").join("/");
+    try {
+      write(`${deep}/Cargo.toml`, PKG("app", `[dependencies]\nm = { path = "${Array(70).fill("..").join("/")}/m" }\n`));
+    } catch {
+      return; // A file system that cannot hold a path this long.
+    }
+    write("m/Cargo.toml", PKG("m"));
+    expect(cargoPathProblem(path.join(dir, deep))).toBeNull();
+  });
+
+  it("exactly 512 folders above are walked, one more is too deep", () => {
+    let above = 0;
+    for (let p = path.resolve(dir); path.dirname(p) !== p; p = path.dirname(p)) above++;
+    const at = (n: number) => cargoPathProblem(path.join(dir, ...Array(n - above).fill("a")));
+    expect(at(MAX_LEVELS_ABOVE) ?? "").not.toMatch(/folders deep/);
+    expect(at(MAX_LEVELS_ABOVE + 1)).toMatch(/is more than 512 folders deep/);
   });
 });
 

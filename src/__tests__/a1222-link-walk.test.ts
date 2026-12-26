@@ -28,10 +28,11 @@ import { confinedInclude } from "../live/lockfile-parsers-pygo.js";
 import { IgnoreRules } from "../gitignore.js";
 import { expandWorkspaces } from "../live/js-manifests.js";
 import { cargoWorkspaceDeps } from "../project-manifests.js";
-import { expandMember, projectCargoFeatures } from "../tools/upgrade-impact-features.js";
+import { projectCargoFeatures } from "../tools/upgrade-impact-features.js";
 import { uvWorkspaces, withUvWorkspaceLocks } from "../tools/upgrade-plan-runnable.js";
 import { memberManifests } from "../live/cargo-precise.js";
-import { cargoWorkspaceManifests, expandMemberGlob } from "../live/private-configs.js";
+import { MAX_READER_STEPS, MemberReading } from "../live/cargo-members.js";
+import { cargoWorkspaceManifests } from "../live/private-configs.js";
 import { isProjectDir } from "../tools/project-scope.js";
 import { following, installFsSeam, through } from "./helpers/fs-reach-seam.js";
 
@@ -306,14 +307,12 @@ describe("the inventory's other sites: a path from a file's text, or a folder li
       }
     };
 
-    it("upgrade_impact's Cargo feature reader (upgrade-impact-features.ts readManifest, expandMember)", () => {
+    it("upgrade_impact's Cargo feature reader (upgrade-impact-features.ts readManifest)", () => {
       write("Cargo.toml", CARGO_WS);
       if (!members()) return;
       const features = counted(() => projectCargoFeatures(dir, "itoa", []));
       expect(features.calls).toBe(0);
       expect(features.value).toEqual(["f-a"]);
-      const listed = counted(() => expandMember(dir, "vendor/*"));
-      expect(listed).toEqual({ value: [], calls: 0 });
     });
 
     it("the planner's Cargo members (cargo-precise.ts memberManifests: readText, memberDirs)", () => {
@@ -336,11 +335,12 @@ describe("the inventory's other sites: a path from a file's text, or a folder li
       expect(locks).toEqual({ value: [], calls: 0 });
     });
 
-    it("the private rules' Cargo members (private-configs.ts expandMemberGlob, cargoWorkspaceManifests)", () => {
+    it("the private rules' Cargo members (cargo-members.ts, the one expansion; private-configs.ts cargoWorkspaceManifests)", () => {
       write("Cargo.toml", CARGO_WS);
       if (!members()) return;
-      const globbed = counted(() => expandMemberGlob(dir, "vendor/*"));
-      expect(globbed).toEqual({ value: [], calls: 0 });
+      // Nothing is listed through the link: the entry is then a path to cargo, and no manifest is there.
+      const globbed = counted(() => new MemberReading(MAX_READER_STEPS, dir).expand(dir, "vendor/*"));
+      expect(globbed).toEqual({ value: [path.join(dir, "vendor", "*")], calls: 0 });
       const manifests = counted(() => cargoWorkspaceManifests(dir, CARGO_WS));
       expect(manifests.calls).toBe(0);
       expect(manifests.value).toEqual([path.join(dir, "crates", "a", "Cargo.toml")]);

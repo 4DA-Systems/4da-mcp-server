@@ -214,17 +214,17 @@ describe("F3: a `members` pattern names the folders cargo's glob names, or cargo
   const SHARE_WORDS = (manifest: string) =>
     `"//${HOST}/share/evil" (\`path\` in ${manifest}) is a network path on another machine, so cargo is not given it: reading it would sign in to that machine with your Windows credentials`;
 
-  it.each([["vendo[r]/evil"], ["vendor/[a-z]vil"], ["vendor/[!x]*"], ["[v]endor/e?il"], ["vendor/evi[l]"]])("members = [\"%s\"]: a class is not expanded, so cargo is not given the workspace", (pattern) => {
+  it.each([["vendo[r]/evil"], ["vendor/[a-z]vil"], ["vendor/[!x]*"], ["[v]endor/e?il"], ["vendor/evi[l]"]])("members = [\"%s\"]: the class is expanded as cargo's glob expands it, and the member it names is read", (pattern) => {
     write("Cargo.toml", PKG("app", `[workspace]\nmembers = ["${pattern}"]\n`));
     write("vendor/evil/Cargo.toml", NAMES_A_SHARE("evilmember"));
     write("vendor/evil/src/lib.rs", "\n");
-    expect(cargoPathProblem(dir)).toBe(`"${pattern}" (\`members\` in Cargo.toml) uses a "[...]" class, which this server does not expand, so the manifests cargo would load are not known`);
+    expect(cargoPathProblem(dir)).toBe(SHARE_WORDS("vendor/evil/Cargo.toml"));
   });
 
-  it("default-members with a class is refused the same way", () => {
-    write("Cargo.toml", PKG("app", `[workspace]\nmembers = ["vendor/evil"]\ndefault-members = ["vendo[r]/evil"]\n`));
-    write("vendor/evil/Cargo.toml", PKG("evilmember"));
-    expect(cargoPathProblem(dir)).toMatch(/^"vendo\[r\]\/evil" \(`default-members` in Cargo\.toml\) uses a "\[\.\.\.\]" class/);
+  it("default-members with a class is expanded the same way", () => {
+    write("Cargo.toml", PKG("app", `[workspace]\nmembers = ["app"]\ndefault-members = ["vendo[r]/evil"]\n`));
+    write("vendor/evil/Cargo.toml", NAMES_A_SHARE("evilmember"));
+    expect(cargoPathProblem(dir)).toBe(SHARE_WORDS("vendor/evil/Cargo.toml"));
   });
 
   it("`?` is one character, also one outside the basic plane: the member is read", () => {
@@ -250,7 +250,7 @@ describe("F3: a `members` pattern names the folders cargo's glob names, or cargo
     expect(await resolveActiveCratesForHost(dir, 10_000)).toBeNull();
     expect(_lastCargoChildForTests()).toBeNull();
     const status = cargoPlatformStatus(dir);
-    expect(!status.filtered && status.why).toBe('`cargo tree` was not run: "vendo[r]/evil" (`members` in Cargo.toml) uses a "[...]" class, which this server does not expand, so the manifests cargo would load are not known');
+    expect(!status.filtered && status.why).toBe(`\`cargo tree\` was not run: ${SHARE_WORDS("vendor/evil/Cargo.toml")}`);
   });
 
   it("`*` and `?` still expand as before: ordinary workspaces are given to cargo", () => {

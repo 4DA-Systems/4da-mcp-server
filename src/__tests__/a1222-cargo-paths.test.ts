@@ -15,7 +15,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 
 import { setPathReachPlatformForTests } from "../path-reach.js";
 import { _lastCargoChildForTests, _resetCargoPlatformCache, _setCargoCommandForTests, cargoPlatformStatus, hostTriple, resolveActiveCratesForHost } from "../live/cargo-platform.js";
-import { cargoPathProblem, MAX_CARGO_MANIFESTS, stringReach, tomlStringValues } from "../live/cargo-paths.js";
+import { cargoPathProblem, MAX_CARGO_MANIFESTS, stringReach } from "../live/cargo-paths.js";
+import { tomlStringValues } from "../live/toml-strings.js";
 import { following, installFsSeam, through } from "./helpers/fs-reach-seam.js";
 
 const HOST = "198.51.100.22";

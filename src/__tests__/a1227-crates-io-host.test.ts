@@ -49,6 +49,7 @@ describe("C2: crates.io is known by its host, not by its name somewhere in a URL
     ["https://index.crates.io/"],
     ["sparse+https://index.crates.io/"],
     ["https://INDEX.crates.io"],
+    ["https://index.crates.io./"],
     ["https://github.com/rust-lang/crates.io-index"],
     ["https://github.com/rust-lang/crates.io-index.git"],
     ["registry+https://github.com/rust-lang/crates.io-index"],

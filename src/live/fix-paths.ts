@@ -1927,7 +1927,7 @@ function cargoWorkspaceFix(rootDir: string, rootManifest: string, crate: string,
   try {
     memberManifests = cargoWorkspaceManifests(rootDir, rootManifest);
   } catch {
-    return null; // The members were not listed (private-configs.ts WorkspaceMembersNotRead): no command is named for them.
+    return null; // The members are not known (cargo-members.ts): nothing is read from their requirements.
   }
   for (const file of memberManifests) {
     let text: string;

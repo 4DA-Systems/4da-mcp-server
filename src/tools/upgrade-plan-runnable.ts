@@ -20,6 +20,7 @@ import * as path from "node:path";
 import { pushAll } from "../array-utils.js";
 import type { FixPathSources } from "../live/fix-paths.js";
 import { npmDeclared } from "../live/fix-paths.js";
+import { cargoMemberDirs } from "../live/cargo-members.js";
 import { wildcardMatch } from "../live/glob-match.js";
 import { projectFileStat } from "../live/text-file.js";
 import { existsBelow } from "../path-links.js";
@@ -72,7 +73,7 @@ function tomlTableStrings(content: string, table: string, key: string): string[]
   return out;
 }
 
-/** Directories under `root` that `patterns` name, relative with "/", each holding `file` (segment globs: `*`, `?`, `**` bounded). */
+/** uv's workspace members (Cargo's are cargo-members.ts's): directories under `root` that `patterns` name, relative with "/", each holding `file` (segment globs: `*`, `?`, `**` bounded). */
 function memberDirs(root: string, patterns: string[], exclude: string[], file: string): string[] {
   const found = new Set<string>();
   let listed = 0;
@@ -174,9 +175,14 @@ export function workspaceOwnNames(projectRoot: string, uv: UvWorkspace[]): Map<s
   if (patterns.length > 0) for (const n of memberNamesOf(projectRoot, expandWorkspaces(projectRoot, patterns).dirs).names) add("npm", n);
   const cargo = readText(path.join(projectRoot, "Cargo.toml"));
   if (cargo !== null && /^\[workspace\]\s*$/m.test(cargo)) {
-    const members = memberDirs(projectRoot, tomlTableStrings(cargo, "workspace", "members"), tomlTableStrings(cargo, "workspace", "exclude"), "Cargo.toml");
-    for (const d of [".", ...members]) {
-      const own = readText(path.join(projectRoot, d, "Cargo.toml"));
+    let members: string[] = [];
+    try {
+      members = cargoMemberDirs(projectRoot, cargo);
+    } catch {
+      // Not known (cargo-members.ts): the members' own names are not told apart, as when their manifests cannot be read.
+    }
+    for (const d of [projectRoot, ...members]) {
+      const own = readText(path.join(d, "Cargo.toml"));
       const name = own === null ? null : (tomlTableStrings(own, "package", "name")[0] ?? null);
       if (name) add("crates.io", name);
     }

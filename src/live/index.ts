@@ -32,6 +32,7 @@ import { commonPathRoot, dedupeDependencies, dedupeDependenciesSteps, emptyVulnR
 import { groupIsStale, resolveGroup, resolveGroupSteps, unlockedManifestSources, unlockedPythonGroups, withDeclaredNames, type GroupResolution, type ResolutionGroup } from "./resolution.js";
 import { runSteps, runStepsYielding, STEP_MASK, type Steps } from "./yield-point.js";
 import { mapEcosystem } from "./version-resolver.js";
+import type { CargoRootsRead } from "./private-packages.js";
 import { normalizePythonName } from "./lockfile-parsers-pygo.js";
 import { SETTINGS_FOLDERS, withMergeConflicts, type TreeDiscovery } from "../project-tree.js";
 import { applyInstanceDevScope } from "./dev-scope.js";
@@ -53,6 +54,7 @@ import {
   type PrivateDependency,
   type PrivateIndexEntry,
   type PrivateKind,
+  unreadRuleReason,
 } from "./private-packages.js";
 import { PrivateAwareFixPathSources } from "./private-fix-sources.js";
 import { guardRefusalReason, nameForms, serverAnswersToken, NOT_REGISTRY_MARK, nonRegistryElsewhere, nonRegistryProjectCount, privateShortIndex, unreadFileElsewhere, registerPrivateNames, rememberedPrivate, rememberedPrivateCount, rememberPrivateName, setNonRegistryNames, shortKey, unregisterPrivateNames, withPrivateContext, guardEpoch } from "./private-guard.js";
@@ -248,7 +250,7 @@ export class LiveIntelligence {
    * from, and each manifest's signature as it was read (refreshUnlockedSources). Replaced whole, never changed in
    * place: the answers kept for a reading are kept for this object (keptMatches).
    */
-  private unlockedSources: { index: Map<string, PrivateIndexEntry>; signatures: Map<string, FileSignature>; root: string; manifests: ReadonlyArray<{ path: string; ecosystem: string }>; known: ResolutionGroup[] } | null = null;
+  private unlockedSources: { index: Map<string, PrivateIndexEntry>; unread: Map<string, { why: string; file: string }>; signatures: Map<string, FileSignature>; root: string; manifests: ReadonlyArray<{ path: string; ecosystem: string }>; known: ResolutionGroup[] } | null = null;
   /** Local code a group's go.work, uv.lock or poetry.lock names with its directory (PrivateIndexEntry.at). */
   private localPackages = new Map<GroupResolution, PrivateIndexEntry[]>();
   /** The project's own packages recognised in the dependency set, by `${ecosystem}\0${normalised name}`. */
@@ -802,7 +804,10 @@ export class LiveIntelligence {
         const key = `${ecosystem}\0${normName(ecosystem, entry.name)}`;
         if (!index.has(key)) index.set(key, entry);
       }
-      return { index, signatures, root, manifests: listed, known };
+      // One that was not read: what its folder installs from is not known, for any name of the ecosystem (registryPrivate).
+      const unread = new Map<string, { why: string; file: string }>();
+      for (const { ecosystem, entry } of read.unread) if (!unread.has(ecosystem)) unread.set(ecosystem, { why: unreadRuleReason(entry.file, entry.unread ?? "could not be read", ecosystem), file: entry.file });
+      return { index, unread, signatures, root, manifests: listed, known };
     } catch {
       return null;
     }
@@ -888,9 +893,10 @@ export class LiveIntelligence {
     // a registry copy of the same name elsewhere in the tree is still checked (review 2026-11-24).
     const npmNotRegistry = (r: GroupResolution): PrivateIndexEntry[] =>
       (r.notRegistry ?? []).map((d) => ({ name: d.name, version: null, registry: d.from, file: d.file, local: true as const, ...(d.at ? { at: d.at } : {}), ...(d.aliasKey ? { aliasKey: true as const } : {}), ...(d.unknownSource ? { unknownSource: true as const } : {}) }));
+    const cargoRoots: CargoRootsRead = new Map();
     this.manifestPrivate = new Map(
       this.groupResults
-        .map((r): [GroupResolution, PrivateIndexEntry[]] => [r, [...manifestPrivateSources(r.group.dir, mapEcosystem(r.group.language)), ...npmNotRegistry(r)]])
+        .map((r): [GroupResolution, PrivateIndexEntry[]] => [r, [...manifestPrivateSources(r.group.dir, mapEcosystem(r.group.language), { within: r.group.scanRoot, roots: cargoRoots }), ...npmNotRegistry(r)]])
         .filter(([, list]) => list.length > 0),
     );
     // go.work modules (never sent: the workspace's copy is built) and Python local packages, with
@@ -1065,6 +1071,7 @@ export class LiveIntelligence {
       nonRegistryProjectCount() === 0 &&
       this.wideNames.size === 0 &&
       (this.unlockedSources?.index.size ?? 0) === 0 &&
+      (this.unlockedSources?.unread.size ?? 0) === 0 &&
       this.groupResults.every((r) => this.lockPrivateOf(r).length === 0)
     ) {
       return;
@@ -1516,7 +1523,8 @@ export class LiveIntelligence {
    * answer says to repair the file, not to ask a private registry (the scan says it so since 6.5.0).
    */
   withheldUnreadableFile(why: string): string | null {
-    return this.unreadReasons.get(why) ?? unreadFileElsewhere(why);
+    const unlocked = [...(this.unlockedSources?.unread.values() ?? [])].find((u) => u.why === why);
+    return this.unreadReasons.get(why) ?? unlocked?.file ?? unreadFileElsewhere(why);
   }
 
   /**
@@ -1546,7 +1554,7 @@ export class LiveIntelligence {
    */
   registryPrivate(ecosystem: string): string | null {
     if (this.failure) return this.failure.reason;
-    return this.privateRules.ecosystemWide(ecosystem, this.projectRoot, false) ?? this.registryWide.get(ecosystem) ?? this.awayWide(ecosystem) ?? this.knownDirsWide(ecosystem);
+    return this.privateRules.ecosystemWide(ecosystem, this.projectRoot, false) ?? this.registryWide.get(ecosystem) ?? this.unlockedSources?.unread.get(ecosystem)?.why ?? this.awayWide(ecosystem) ?? this.knownDirsWide(ecosystem);
   }
 
   /**

@@ -27,7 +27,7 @@ import { checkInstallState } from "./install-state.js";
 import { expandWorkspaces, memberNamesOf, pnpmYamlList, readManifestDeclarations } from "./js-manifests.js";
 import { lazyNpmCatalogs } from "./npm-catalog.js";
 import { classifyNpmSpec } from "./npm-spec.js";
-import { AMBIGUOUS_SPEC_MARK, AMBIGUOUS_SPEC_START, UNREAD_CATALOG_MARK, manifestPrivateSources } from "./private-packages.js";
+import { AMBIGUOUS_SPEC_MARK, AMBIGUOUS_SPEC_START, NOT_PARSED, UNREAD_CATALOG_MARK, cargoTextNamesPrivate, manifestPrivateSources, type CargoRootsRead } from "./private-packages.js";
 import { allOverrideSpecs } from "./overrides.js";
 import { lockfileCandidates, manifestCandidate, manifestProblemText, manifestSyntaxProblem, resolveVersionSourceSteps } from "./lockfile-parsers.js";
 import { lockScopeOf, mapEcosystem, resolveAuditVersionsFrom, resolveVersionsFrom } from "./version-resolver.js";
@@ -35,7 +35,8 @@ import { cargoPlatformRecheckDue, cargoPlatformStatus } from "./cargo-platform.j
 import { parsePyprojectDependencies } from "../project-manifests.js";
 import { scanCurrentProject } from "../project-scanner.js";
 import { workspaceSearchDirs } from "../project-tree.js";
-import { readManifestText, readTextFile } from "./text-file.js";
+import { NOT_TOML } from "./cargo-members.js";
+import { readManifestText, readRuleFile, readTextFile } from "./text-file.js";
 import { runSteps, type Steps } from "./yield-point.js";
 import type { InstallDriftRecord, ResolutionSourceRecord, ResolvedDependency } from "./types.js";
 import type { LockfileProblem, UncheckableDependency, UnpinnedRequirements, VersionSource } from "./lockfile-types.js";
@@ -628,6 +629,8 @@ export function unlockedPythonGroups(root: string, manifests: ReadonlyArray<{ pa
 /** unlockedManifestSources: the names, with where each comes from, and the manifests they were read from. */
 export interface UnlockedManifestSources {
   entries: Array<{ ecosystem: string; entry: PrivateIndexEntry }>;
+  /** The manifests that were not read (each entry's `file` and `unread`): what their folders install from is not known. */
+  unread: Array<{ ecosystem: string; entry: PrivateIndexEntry }>;
   files: string[];
 }
 
@@ -643,15 +646,33 @@ export interface UnlockedManifestSources {
  * before it edits that manifest (cloud review 2026-12-22, F15; a pyproject.toml there is a group since W4). These
  * names are withheld when asked about (LiveIntelligence.privateReasonExactOne); no group is made, no row, no request.
  * An alias key and a catalog entry that could not be read are left out: they are a group's to judge.
+ *
+ * A manifest that was not read (its workspace's members past a bound, a size or nesting bound, a file this server may
+ * not open) is given with its reason, and every name of its ecosystem is withheld when asked about, as for a root
+ * manifest (review RC of 2026-12-27, B3: the entry was dropped here, and the names of a workspace of 1,025 patterns in a
+ * subfolder were sent). One whose text cannot be parsed is given only when that text names a source that is not
+ * public: a broken manifest in some folder of a repository, which cargo cannot read either, does not withhold a whole
+ * ecosystem by itself (CHANGELOG.md, known limits).
  */
 export function unlockedManifestSources(root: string, manifests: ReadonlyArray<{ path: string; ecosystem: string }>, known: ReadonlyArray<ResolutionGroup>): UnlockedManifestSources {
-  const out: UnlockedManifestSources = { entries: [], files: [] };
+  const out: UnlockedManifestSources = { entries: [], unread: [], files: [] };
+  const seenUnread = new Set<string>();
+  const notRead = (ecosystem: string, entry: PrivateIndexEntry) => {
+    if (seenUnread.has(entry.file)) return;
+    seenUnread.add(entry.file);
+    if (entry.unread === NOT_PARSED || entry.unread === NOT_TOML) {
+      const raw = readRuleFile(entry.file);
+      if (raw.state === "read" && !cargoTextNamesPrivate(raw.text)) return;
+    }
+    out.unread.push({ ecosystem, entry });
+  };
   // The folder as it is written, not lowercased: on a file system that tells `Svc` from `svc`, the two are two
   // folders, and a key folded to one left the second's manifest unread, its private sources with it (the class of
   // review 2026-12-27, N3). Where the file system folds case, one folder met under two spellings is read twice,
   // and its entries are the same ones.
   const key = (ecosystem: string, dir: string) => `${ecosystem}\0${path.resolve(dir)}`;
   const taken = new Set(known.map((g) => key(mapEcosystem(g.language), g.dir)));
+  const roots: CargoRootsRead = new Map();
   for (const m of manifests) {
     const base = path.basename(m.path);
     const ecosystem = m.ecosystem === "crates.io" && base === "Cargo.toml" ? "crates.io" : m.ecosystem === "npm" && base === "package.json" ? "npm" : null;
@@ -662,8 +683,13 @@ export function unlockedManifestSources(root: string, manifests: ReadonlyArray<{
     out.files.push(path.join(dir, base));
     try {
       if (ecosystem === "crates.io") {
-        for (const entry of manifestPrivateSources(dir, ecosystem)) if (entry.name && entry.unread === undefined) out.entries.push({ ecosystem, entry });
+        for (const entry of manifestPrivateSources(dir, ecosystem, { within: root, roots })) {
+          if (entry.unread !== undefined) notRead(ecosystem, entry);
+          else if (entry.name) out.entries.push({ ecosystem, entry });
+        }
       } else {
+        const own = readRuleFile(path.join(dir, base));
+        if (own.state === "unreadable") notRead(ecosystem, { name: "", version: null, registry: "a file that could not be read", file: path.join(dir, base), unread: own.reason });
         const none: VersionSource = { versions: new Map(), instances: [], source: null, kind: null };
         for (const d of nonRegistryDirect(dir, none, new Set(), new Map())) {
           if (d.aliasKey || d.unknownSource) continue;
@@ -671,7 +697,8 @@ export function unlockedManifestSources(root: string, manifests: ReadonlyArray<{
         }
       }
     } catch {
-      // unreadable: the discovery note already says it was not checked
+      // A reader that failed says nothing of where the names come from: not known, never "nothing private".
+      notRead(ecosystem, { name: "", version: null, registry: "a file that could not be read", file: path.join(dir, base), unread: "could not be read" });
     }
   }
   return out;

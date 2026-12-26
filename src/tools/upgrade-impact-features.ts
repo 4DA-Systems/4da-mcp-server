@@ -15,11 +15,10 @@
 import * as path from "node:path";
 
 import { CRATES_USER_AGENT, releaseFeaturesIn, sparseIndexUrl } from "../live/crates-versions.js";
-import { wildcardMatch } from "../live/glob-match.js";
+import { cargoMemberDirs } from "../live/cargo-members.js";
 import { projectFileStat } from "../live/text-file.js";
-import { refusedLinkOnPath } from "../path-links.js";
 import type { UpgradeNet } from "../live/upgrade-sources.js";
-import { projectReadFileSync, projectReaddirSync } from "../project-fs.js";
+import { projectReadFileSync } from "../project-fs.js";
 
 /** Manifests read per call: the root, the pinning directories and workspace members. */
 const MAX_MANIFESTS = 64;
@@ -80,65 +79,17 @@ function readManifest(dir: string): string | null {
   }
 }
 
-/** The body of the `[workspace]` table (up to the next table header), or null. */
-function workspaceTable(content: string): string | null {
-  const m = /^[ \t]*\[workspace\][ \t]*(?:#.*)?$/m.exec(content);
-  if (!m) return null;
-  const start = m.index + m[0].length;
-  const next = content.slice(start).search(/^[ \t]*\[/m);
-  return next === -1 ? content.slice(start) : content.slice(start, start + next);
-}
-
-/** `key = [ ... ]` of a table body, as strings (TOML arrays may span lines). */
-function arrayIn(body: string, key: string): string[] {
-  const m = new RegExp(String.raw`(?<![\w-])${key}\s*=\s*\[([^\]]*)\]`).exec(body);
-  return m ? stringsOf(m[1].replace(/#[^\n]*/g, "")) : [];
-}
-
-/** Directories one member pattern may name: more than any real workspace, few enough to stay cheap. */
-const MAX_MEMBER_DIRS = 2000;
-
 /**
- * Directories a member pattern names under `wsRoot`: plain paths and `*` / `?` globs per segment
- * (Cargo's glob members). A directory name holds no separator, so `*` and `?` never cross one.
- * The pattern is a manifest's text: it is matched without building a RegExp (glob-match.ts) and
- * the result is capped, so no pattern can stall the call.
- */
-export function expandMember(wsRoot: string, pattern: string): string[] {
-  let dirs = [wsRoot];
-  for (const segment of pattern.split(/[\\/]+/).filter((s) => s && s !== ".")) {
-    if (dirs.length === 0) break;
-    if (!/[*?]/.test(segment)) {
-      dirs = dirs.map((d) => path.join(d, segment));
-      continue;
-    }
-    dirs = dirs
-      .flatMap((d) => {
-        try {
-          if (refusedLinkOnPath(d, { below: wsRoot, systemFiles: true })) return [];
-          return projectReaddirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory() && wildcardMatch(segment, e.name)).map((e) => path.join(d, e.name));
-        } catch {
-          return [];
-        }
-      })
-      .slice(0, MAX_MEMBER_DIRS);
-  }
-  return dirs;
-}
-
-/**
- * The member directories a workspace manifest at `wsRoot` declares: `[workspace] members`
- * (globs expanded), less `exclude` (readiness audit M3: victauri's members enable
- * `rustls-tls`, none was read).
+ * The member folders a workspace manifest at `wsRoot` lists, as cargo reads them (cargo-members.ts; readiness audit M3:
+ * victauri's members enable `rustls-tls`, none was read). Members that are not known add no features, as a manifest that
+ * cannot be read adds none.
  */
 function workspaceMembers(wsRoot: string, content: string): string[] {
-  const table = workspaceTable(content);
-  if (!table) return [];
-  const excluded = new Set(arrayIn(table, "exclude").flatMap((p) => expandMember(wsRoot, p)).map((d) => path.resolve(d)));
-  return arrayIn(table, "members")
-    .flatMap((p) => expandMember(wsRoot, p))
-    .map((d) => path.resolve(d))
-    .filter((d) => !excluded.has(d));
+  try {
+    return cargoMemberDirs(wsRoot, content);
+  } catch {
+    return [];
+  }
 }
 
 /**

@@ -586,16 +586,21 @@ function below(base: string, rel: string): string {
  */
 function unlockedManifestsIn(dir: string, rel: string, names: string[], covers: LockCover[]): Array<{ name: string; ecosystem: string; dependencies: number; unreadable?: string }> {
   const out: Array<{ name: string; ecosystem: string; dependencies: number; unreadable?: string }> = [];
-  const read = (name: string) => {
+  /** A manifest that is there and is not read (past the size bound, or a link that is not followed): what it declares is not known. */
+  const unread = (name: string, ecosystem: string, error: unknown) => {
+    out.push({ name, ecosystem, dependencies: 0, unreadable: `it could not be read: ${error instanceof Error ? error.message.slice(0, 200) : "an error"}` });
+  };
+  const read = (name: string, ecosystem?: string) => {
     try {
       return readTextFile(path.join(dir, name));
-    } catch {
+    } catch (error) {
+      if (ecosystem !== undefined && (error as { code?: unknown }).code !== "ENOENT") unread(name, ecosystem, error);
       return null;
     }
   };
   if (names.includes("package.json")) {
     try {
-      const pkg = JSON.parse(read("package.json") ?? "{}") as Record<string, unknown>;
+      const pkg = JSON.parse(read("package.json", "npm") ?? "{}") as Record<string, unknown>;
       const count = ["dependencies", "devDependencies", "optionalDependencies"].reduce(
         (n, field) => n + (pkg[field] && typeof pkg[field] === "object" ? Object.keys(pkg[field] as object).length : 0),
         0,
@@ -607,7 +612,7 @@ function unlockedManifestsIn(dir: string, rel: string, names: string[], covers: 
     }
   }
   if (names.includes("Cargo.toml")) {
-    const content = read("Cargo.toml") ?? "";
+    const content = read("Cargo.toml", "crates.io") ?? "";
     const broken = tomlSyntaxProblem(content);
     if (broken) out.push({ name: "Cargo.toml", ecosystem: "crates.io", dependencies: 0, unreadable: `it is not valid TOML: ${broken}` });
     let table = "";
