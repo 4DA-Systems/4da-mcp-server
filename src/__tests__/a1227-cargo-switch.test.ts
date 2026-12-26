@@ -195,6 +195,15 @@ describe("which cargo is started (B3)", () => {
     expect(got).toHaveProperty("why");
   });
 
+  it("a folder of the repository whose name starts with two dots, and Node_Modules in any case, are passed over", () => {
+    for (const folder of ["..x", "Node_Modules/.bin"]) {
+      program(dir, `${folder}/${NAME}`);
+      expect(findCargo(dir, { ...home(), PATH: path.join(dir, folder) }), folder).toHaveProperty("why");
+    }
+    program(tools, `Node_Modules/.bin/${NAME}`);
+    expect(findCargo(dir, { ...home(), PATH: path.join(tools, "Node_Modules", ".bin") })).toHaveProperty("why");
+  });
+
   it("with only the repository's own cargo on PATH none is started, and the reason says what was passed over", () => {
     program(dir, `node_modules/.bin/${NAME}`);
     const got = findCargo(dir, { ...home(), PATH: path.join(dir, "node_modules", ".bin") });

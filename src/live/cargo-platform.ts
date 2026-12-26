@@ -52,7 +52,7 @@ import { shutdownSignal } from "../shutdown.js";
 import { cargoPathProblem } from "./cargo-paths.js";
 import { fileSignature } from "./file-signature.js";
 import { projectExists } from "../project-fs.js";
-import { repositoryTop } from "../repository-top.js";
+import { isInside, repositoryTop } from "../repository-top.js";
 
 /** Rust target triple for the current host, or null for a platform we do not map. */
 export function hostTriple(): string | null {
@@ -191,8 +191,8 @@ export function findCargo(dir: string, env: NodeJS.ProcessEnv = process.env, pla
   for (const entry of raw.split(p.delimiter)) {
     const folder = entry.trim().replace(/^"(.*)"$/, "$1");
     if (!folder) continue;
-    const inProject = p.isAbsolute(folder) && !p.relative(top, p.resolve(folder)).startsWith("..") && !p.isAbsolute(p.relative(top, p.resolve(folder)));
-    if (!p.isAbsolute(folder) || inProject || folder.split(/[\\/]+/).includes("node_modules") || pathReach(folder, { platform, env }).kind !== "local") {
+    const inProject = p.isAbsolute(folder) && isInside(folder, top, p);
+    if (!p.isAbsolute(folder) || inProject || folder.toLowerCase().split(/[\\/]+/).includes("node_modules") || pathReach(folder, { platform, env }).kind !== "local") {
       refused ??= folder;
       continue;
     }

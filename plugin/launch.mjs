@@ -5,7 +5,8 @@
 // started in: the project's node_modules/.bin and, on Windows, its .npmrc. So npx starts in this file's
 // own folder, and the server is told the project by FOURDA_PROJECT_DIR.
 import { spawn } from "child_process";
-import { existsSync, writeSync } from "fs";
+import { existsSync, lstatSync, writeSync } from "fs";
+import os from "os";
 import path from "path";
 import { fileURLToPath } from "url";
 
@@ -39,6 +40,44 @@ process.env.FOURDA_PROJECT_DIR = project;
 // cmd.exe then looks programs up on PATH only, not in the current folder first. Nothing reads it elsewhere.
 process.env.NoDefaultCurrentDirectoryInExePath = "1";
 
+// npx, and the programs npm starts by name, are looked up on PATH. A client started by `npm run`, or in a project's
+// environment, passes on a PATH with the project's folders first: they are left out, as the server does for cargo.
+function isInside(at, folder) {
+  const rest = path.relative(folder, at);
+  return rest !== ".." && !rest.startsWith(".." + path.sep) && !path.isAbsolute(rest);
+}
+function holdsGit(folder) {
+  try {
+    // lstat: a link is not followed, wherever it points.
+    return Boolean(lstatSync(path.join(folder, ".git")));
+  } catch {
+    return false;
+  }
+}
+// The project is the repository around the folder: up to `.git`, and never the home folder, one above it or a drive.
+const home = path.resolve(((WINDOWS ? process.env.USERPROFILE : process.env.HOME) || "").trim() || os.homedir());
+let top = isInside(home, project) || path.dirname(project) === project ? null : project;
+for (let at = project, level = 0; top !== null && level < 64 && path.dirname(at) !== at && !isInside(home, at); level++) {
+  if (holdsGit(at)) {
+    top = at;
+    break;
+  }
+  at = path.dirname(at);
+}
+function mayHoldNpx(folder) {
+  if (!path.isAbsolute(folder)) return false;
+  if (folder.toLowerCase().split(/[\\/]+/).includes("node_modules")) return false;
+  return top === null || !isInside(path.resolve(folder), top);
+}
+const entries = (process.env.PATH || "").split(path.delimiter).map((entry) => entry.trim().replace(/^"(.*)"$/, "$1")).filter(Boolean);
+const folders = entries.filter(mayHoldNpx);
+const passedOver = entries.find((folder) => !mayHoldNpx(folder)) || "";
+// One PATH, whatever case it came in.
+for (const name of Object.keys(process.env)) {
+  if (WINDOWS && name.toUpperCase() === "PATH") delete process.env[name];
+}
+process.env.PATH = folders.join(path.delimiter);
+
 const here = path.dirname(fileURLToPath(import.meta.url));
 // Elsewhere than Windows `exec` makes the shell become npx, so a signal reaches it.
 const line = [WINDOWS ? COMMAND : "exec " + COMMAND].concat(args).join(" ");
@@ -46,9 +85,10 @@ const child = spawn(line, { cwd: here, shell: true, stdio: "inherit", windowsHid
 
 function npxOnPath() {
   const names = WINDOWS ? ["npx.cmd", "npx.exe", "npx.bat"] : ["npx"];
-  return (process.env.PATH || "").split(path.delimiter).some((dir) => dir !== "" && names.some((name) => existsSync(path.resolve(here, dir, name))));
+  return folders.some((folder) => names.some((name) => existsSync(path.join(folder, name))));
 }
-const NO_NPX = "npx could not be started: it is not on PATH. It comes with npm, which Node.js installs (https://nodejs.org).";
+const NO_NPX = "npx could not be started: it is not on PATH. It comes with npm, which Node.js installs (https://nodejs.org)." +
+  (passedOver === "" ? "" : " A PATH folder that is relative, in node_modules or in the project is not used, such as " + JSON.stringify(passedOver.slice(0, 120)) + ".");
 
 // A SIGINT goes on as SIGTERM: npm passes a SIGINT to a shell that waits for the server, which never hears of it.
 // On Windows Ctrl+C reaches every program of the console by itself, and killing the shell would leave npx running.

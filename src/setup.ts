@@ -62,7 +62,8 @@ import { parseSetupArgs } from "./cli-args.js";
 import { dataDirFor } from "./data-dir.js";
 import { LAUNCHER_FILE, launcherSource, launcherVersion } from "./launcher.js";
 import { claudeAddLines, claudeCodeReport, claudeConfigDir, exeEnvOf, NO_EXE_ENV, otherNode, readClaudeCodeState, sameFile, startsLauncher, startsNpx, STARTS_NPX, type LauncherState } from "./setup-claude-code.js";
-import { setupNode, type NodeContext } from "./setup-node.js";
+import { projectPlace, setupProject } from "./repository-top.js";
+import { DISK, setupNode, type NodeContext } from "./setup-node.js";
 import { NPX_ENV, PACKAGE, pinnedNpx, readPackageVersion } from "./usage.js";
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -90,7 +91,12 @@ export interface SetupContext extends NodeContext {
 }
 
 export function currentContext(): SetupContext {
-  return { platform: process.platform, env: process.env, home: homedir(), cwd: process.cwd(), execPath: process.execPath };
+  const ctx: SetupContext = { platform: process.platform, env: process.env, home: homedir(), cwd: process.cwd(), execPath: process.execPath };
+  // Started by the launcher (`node <data folder>/launch.mjs --setup`), setup runs in the data folder, and the folder the
+  // user ran it in comes by FOURDA_PROJECT_DIR.
+  const given = process.env.FOURDA_PROJECT_DIR?.trim();
+  if (given && !given.includes("${") && sameFile(process.cwd(), path.resolve(dataDirFor(ctx)), process.platform)) ctx.cwd = path.resolve(given);
+  return ctx;
 }
 
 /** An editor whose MCP config file this setup writes. */
@@ -654,8 +660,8 @@ export type LauncherOutcome =
 /**
  * Write the launcher for `version` into the data folder, which is made when it is not there. The file is this
  * server's own, so one with other content is replaced. Refused, with nothing written: a data folder given by a
- * relative path (it would be a folder of whatever project setup runs in) or on a network share (cmd.exe cannot start
- * there), a launcher that is a link or a folder, and one that cannot be read or written.
+ * relative path (it would be a folder of whatever project setup runs in), on a network share (cmd.exe cannot start
+ * there) or inside the project setup is run in, a launcher that is a link or a folder, and one that cannot be read or written.
  */
 export function installLauncher(ctx: SetupContext, version: string, dryRun: boolean): LauncherOutcome {
   const file = launcherPath(ctx);
@@ -664,6 +670,12 @@ export function installLauncher(ctx: SetupContext, version: string, dryRun: bool
   if (ctx.platform === "win32" && /^[\\/]{2}/.test(file)) return refuse("the data folder is on a network share, where cmd.exe cannot start npx; set FOURDA_MCP_HOME to a local folder");
   // On Windows `\\folder` is absolute to Node.js and still depends on the current drive.
   if (ctx.platform === "win32" ? !/^[A-Za-z]:[\\/]/.test(file) : !p.isAbsolute(file)) return refuse("the data folder is given by a relative path; set FOURDA_MCP_HOME to an absolute one");
+  // Inside a project, npx would start among the project's own files again (its node_modules/.bin, its .npmrc).
+  const files = ctx.files ?? DISK;
+  const folder = p.dirname(file);
+  const project = setupProject(ctx.cwd, p, ctx.home, files.exists);
+  const place = projectPlace(folder, project, p) ?? projectPlace(files.realPath(folder) ?? folder, project, p);
+  if (place !== null) return refuse(`the data folder is no place for it: ${place}; set FOURDA_MCP_HOME to a folder outside any project, or unset it`);
   const text = launcherSource(version);
   let temp: string | null = null;
   try {

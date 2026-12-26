@@ -18,6 +18,7 @@ import { afterAll, describe, expect, it } from "vitest";
 
 import { parseCliArgs } from "../cli-args.js";
 import { launcherSource, launcherVersion } from "../launcher.js";
+import { findCargo } from "../live/cargo-platform.js";
 import { serverProjectDir } from "../tools/project-scope.js";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -56,7 +57,7 @@ write(
   path.join(fake, "npx-stand-in.cjs"),
   `const fs = require("fs");
 const args = process.argv.slice(2);
-const note = (extra) => fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify(Object.assign({ cwd: process.cwd(), args, project: process.env.FOURDA_PROJECT_DIR, exe: process.env.NoDefaultCurrentDirectoryInExePath }, extra)));
+const note = (extra) => fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify(Object.assign({ cwd: process.cwd(), args, project: process.env.FOURDA_PROJECT_DIR, exe: process.env.NoDefaultCurrentDirectoryInExePath, ...(process.env.A1227_NOTE_PATH ? { path: Object.entries(process.env).filter(([k]) => k.toUpperCase() === "PATH") } : {}) }, extra)));
 note({});
 if (args.includes("exit7")) process.exit(7);
 if (args.includes("echo")) process.stdin.pipe(process.stdout);
@@ -86,7 +87,7 @@ function project(name = `project ${n++} & 50% ^ ü`): string {
   fs.mkdirSync(dir, { recursive: true });
   return dir;
 }
-interface Seen { cwd: string; args: string[]; project: string; exe: string; signal?: string }
+interface Seen { cwd: string; args: string[]; project: string; exe: string; signal?: string; path?: Array<[string, string]> }
 function run(cwd: string, args: string[] = [], env = environment(), file = launcher(), input = "") {
   fs.rmSync(seen, { force: true });
   const r = spawnSync(process.execPath, [file, ...args], { cwd, env, encoding: "utf8", input, timeout: 60_000 });
@@ -186,6 +187,91 @@ describe("which folder is the project: the server's own rule", () => {
     const r = run(project("ends with a blank "));
     expect(r.npx).toBeNull();
     expect(r.status).toBe(1);
+  });
+});
+
+describe("the PATH npx is looked up on, and hands on, holds no folder of the project (audit 2026-12-27, third part)", () => {
+  const NPX = WINDOWS ? "npx.cmd" : "npx";
+  const system = WINDOWS ? path.join(process.env.SystemRoot ?? "C:\\Windows", "System32") : "/usr/bin";
+  const node = path.dirname(process.execPath);
+  const marker = path.join(base, "the-project-npx-ran");
+  /** A folder with an npx of the project's: it leaves a marker. */
+  const evil = (folder: string) => write(path.join(folder, NPX), WINDOWS ? `@echo ran> "${marker}"\r\n` : `#!/bin/sh\necho ran > "${marker}"\n`, 0o755);
+  const home = path.join(base, "user home");
+  fs.mkdirSync(home, { recursive: true });
+  /** Runs the launcher in `cwd` with `folders` as PATH; what the npx outside the project saw. */
+  function through(cwd: string, folders: string[], more: Record<string, string> = {}) {
+    fs.rmSync(marker, { force: true });
+    const env = environment({ HOME: home, USERPROFILE: home, A1227_NOTE_PATH: "1", ...more });
+    env.PATH = folders.join(path.delimiter);
+    const r = run(cwd, [], env);
+    return { ...r, evil: fs.existsSync(marker), folders: r.npx?.path?.[0]?.[1].split(path.delimiter), names: r.npx?.path?.map(([k]) => k) };
+  }
+
+  it("a client started by npm run, npx or a project's environment: the project's npx does not run, and its folders are gone", () => {
+    const dir = project("repo with a path");
+    const sub = path.join(dir, "packages", "app");
+    fs.mkdirSync(sub, { recursive: true });
+    fs.mkdirSync(path.join(dir, ".git"));
+    const own = [path.join(sub, "node_modules", ".bin"), path.join(dir, "node_modules", ".bin"), path.join(dir, "bin"), path.join(dir, "..x"), dir];
+    for (const folder of own) evil(folder);
+    const above = path.join(base, "projects", "node_modules", ".bin");
+    evil(above);
+    for (const cwd of [sub, dir]) {
+      const r = through(cwd, [...own, above, "node_modules/.bin", ".", "", fake, node, system]);
+      expect(r.evil, cwd).toBe(false);
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.folders).toEqual([fake, node, system]);
+      expect(r.names).toEqual(["PATH"]);
+    }
+  });
+
+  it("without a .git the folder itself is the project; a folder beside it with a name that starts the same is not", () => {
+    const dir = project("plain");
+    evil(path.join(dir, "bin"));
+    const beside = path.join(base, "projects", "plain-tools");
+    fs.mkdirSync(beside, { recursive: true });
+    const r = through(dir, [path.join(dir, "bin"), beside, `"${fake}"`, node, system]);
+    expect(r.evil).toBe(false);
+    expect(r.folders).toEqual([beside, fake, node, system]);
+  });
+
+  it("the home folder, kept in git or not, and the folders above it are no project: a version manager's folder below stays", () => {
+    const manager = path.join(home, ".versions", "bin");
+    fs.mkdirSync(manager, { recursive: true });
+    const inHome = path.join(home, "work", "app");
+    fs.mkdirSync(inHome, { recursive: true });
+    fs.mkdirSync(path.join(home, ".git"), { recursive: true });
+    const PATH = [manager, fake, node, system];
+    for (const cwd of [home, base, inHome, path.parse(base).root]) expect(through(cwd, PATH).folders, cwd).toEqual(PATH);
+  });
+
+  it("when the only npx is the project's: npx could not be started, and which folder was passed over", () => {
+    const dir = project("only here");
+    evil(path.join(dir, "node_modules", ".bin"));
+    const r = through(dir, [path.join(dir, "node_modules", ".bin")]);
+    expect(r.evil).toBe(false);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("[4DA] npx could not be started: it is not on PATH.");
+    expect(r.stderr).toContain(`is not used, such as ${JSON.stringify(path.join(dir, "node_modules", ".bin"))}`);
+    const none = through(dir, []);
+    expect(none.status).toBe(1);
+    expect(none.stderr).toContain("npx could not be started: it is not on PATH.");
+    expect(none.stderr).not.toContain("is not used");
+  });
+
+  it("the rule is findCargo's: both keep the same folders", () => {
+    const repo = project("in step");
+    const cwd = path.join(repo, "svc");
+    fs.mkdirSync(cwd);
+    fs.mkdirSync(path.join(repo, ".git"));
+    const CARGO = WINDOWS ? "cargo.exe" : "cargo";
+    write(path.join(fake, CARGO), "#!/bin/sh\n", 0o755);
+    const PATH = [path.join(repo, "bin"), path.join(repo, "..x"), "bin", "", path.join(base, "Node_Modules", ".bin"), `"${path.join(base, "tools")}"`, fake, node, system];
+    const cargo = findCargo(cwd, { HOME: home, USERPROFILE: home, PATH: PATH.join(path.delimiter) });
+    fs.rmSync(path.join(fake, CARGO));
+    expect(cargo).toHaveProperty("searchPath");
+    expect(through(cwd, PATH).folders).toEqual((cargo as { searchPath: string }).searchPath.split(path.delimiter));
   });
 });
 
