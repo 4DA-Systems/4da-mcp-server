@@ -555,7 +555,12 @@ export function releaseAgeSignal(item: CheckItem, to: ReleaseRecord, advisories:
   }
   const days = Math.max(0, now.getTime() - Date.parse(to.publishedAt)) / DAY_MS;
   const fileDays = Math.max(0, now.getTime() - heldAt) / DAY_MS;
-  const round = (d: number) => Math.round(d * 10) / 10;
+  // To one decimal, and never up to the hold's own length for an age still under it: at 71 hours the answer said
+  // "published 3 days ago ...; releases younger than 3 days are held" (cloud review 2026-12-22, H7). 2.96 days is 2.9.
+  const round = (d: number) => {
+    const nearest = Math.round(d * 10) / 10;
+    return d < WAIT_DAYS && nearest >= WAIT_DAYS ? Math.floor(d * 10) / 10 : nearest;
+  };
   // Go: a version the proxy first stored after its commit time is dated from when it was stored, and both are said (go-releases.ts).
   const value = {
     days: round(days),

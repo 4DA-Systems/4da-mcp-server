@@ -458,12 +458,17 @@ function withoutPartial(index: PackageReleaseIndex): PackageReleaseIndex {
   return whole;
 }
 
+/** A date and a time of day, as crates.io writes `created_at` ("2026-12-25T11:43:28.435935Z", "...+00:00"). */
+const TIMESTAMP = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/;
+
 function toRecord(v: CratesVersion): ReleaseRecord {
   const tp = v.trustpub_data;
   const who = v.published_by?.login ? ` (published by crates.io user "${v.published_by.login}")` : "";
   return {
     version: v.num,
-    publishedAt: v.created_at ?? null,
+    // A publish time is a timestamp crates.io writes as text. Anything else is no publish time: `created_at: 2020` (a
+    // number) read as the first day of 2020, and a release with no date answered proceed (cloud review 2026-12-22, H7).
+    publishedAt: typeof v.created_at === "string" && TIMESTAMP.test(v.created_at) ? v.created_at : null,
     trust: tp ? 2 : 0,
     trustEvidence: tp
       ? `trusted publisher (${[tp.provider, tp.repository].filter(Boolean).join(" ") || "OIDC"})`
