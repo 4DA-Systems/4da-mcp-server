@@ -128,11 +128,14 @@ describe.each(CASES)("$label", (c) => {
   });
 });
 
-describe("an exact version is decided by its own answers", () => {
-  it.each(CASES.filter((c) => c.requested === "latest" && c.ecosystem !== "Go"))("$label: a newer avoid recorded for a range that names it holds no exact version", (c) => {
+// Fourth review (F1): until then an exact version was decided by its own answers, and stayed cleared beside such a hold.
+describe("an exact version is held by a newer hold that names it, as a range is", () => {
+  it.each(CASES.filter((c) => c.requested === "latest" && c.ecosystem !== "Go"))("$label: a newer avoid recorded for a range that names it holds the exact version, an older one does not", (c) => {
     const spec = { npm: `npm install left-pad@${c.release}`, PyPI: `pip install requests==${c.release}`, "crates.io": `cargo add serde@=${c.release}` }[c.ecosystem]!;
     const run = (...lines: string[]) => ask(lines, "Bash", { command: spec });
-    expect(run(exact(c, "proceed", 30), line(c, "avoid", 20, c.release, ">=0.0.1"))).toBe("");
+    expect(run(exact(c, "proceed", 30), line(c, "avoid", 20, c.release, ">=0.0.1"))).toContain("dependency_check answered avoid");
+    expect(run(line(c, "avoid", 40, c.release, ">=0.0.1"), exact(c, "proceed", 30))).toBe("");
+    expect(run(exact(c, "proceed", 30), line(c, "avoid", 20, c.other, ">=0.0.1"))).toBe("");
     expect(run(exact(c, "proceed", 30), exact(c, "avoid", 20))).toContain("dependency_check answered avoid");
   });
 });

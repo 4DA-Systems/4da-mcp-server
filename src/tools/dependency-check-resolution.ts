@@ -108,8 +108,9 @@ function parts(a: { label: string; reason: string }, b: { label: string; reason:
  */
 export function mergeCargoBare(exact: MergeItem, caret: MergeItem, raw: string, version: string): MergeItem {
   const req = `^${version}`;
-  // Not looked up (private) or not judged at all: both checks say the same; one answer, read as Cargo reads it.
-  if (exact.not_checked) return { ...exact, to_requested: raw, to_read_as: cargoReading(raw, req, version, null) };
+  // Not looked up (private) or not judged at all: both checks say the same; one answer, read as Cargo reads it. One that
+  // was cut short beside a caret check that finished does not hide what that one found (R4 F4).
+  if (exact.not_checked && judgedNothing(caret)) return { ...exact, to_requested: raw, to_read_as: cargoReading(raw, req, version, null) };
   // The caret check names the release a fresh resolve installs only when it resolved the range
   // (`to_requested` set); a release list that could not be read leaves `to` as the bare version,
   // which is no reading of the range (pre-publish audit 2026-11-25, C-6: "0.3.20 is the newest
@@ -200,6 +201,7 @@ function cargoAdvice(exact: MergeItem, caret: MergeItem, raw: string, req: strin
   return "";
 }
 
+const HIGHEST_WHEN = "Yarn or pnpm (the highest release the range admits)";
 /**
  * One answer for an npm range whose npm pick (`picked`, `to` of the range check) differs from the
  * highest release it admits (`highest`, judged as an exact version).
@@ -212,6 +214,15 @@ export function mergeNpmPicks(picked: MergeItem, highest: MergeItem, why: NpmWhy
       ...picked,
       verdict,
       reason: `npm installs ${picked.to} for "${picked.to_requested ?? picked.to}" (${NPM_WHY[why]}); Yarn and pnpm can install ${highest.to}, the highest release it admits, which could NOT be checked: ${highest.reason} | ${picked.to} (npm): ${picked.reason}`,
+      // What was judged is said for the release it was judged for, as in the other merges: a wait for npm's pick is not
+      // lost under the unknown (R4 F4).
+      resolution: {
+        reads_as: picked.to_requested ?? picked.to,
+        judged: [
+          { version: picked.to, installed_when: `npm install (${NPM_WHY[why]})`, verdict: picked.verdict, advisories: advisoriesOf(picked) },
+          { version: highest.to, installed_when: HIGHEST_WHEN, verdict: "unknown", advisories: advisoriesOf(highest) },
+        ],
+      },
     };
   }
   const verdict = worseVerdict(picked.verdict, highest.verdict);
@@ -228,7 +239,7 @@ export function mergeNpmPicks(picked: MergeItem, highest: MergeItem, why: NpmWhy
         { version: picked.to, installed_when: `npm install (${NPM_WHY[why]})`, verdict: picked.verdict, advisories: advisoriesOf(picked) },
         {
           version: highest.to,
-          installed_when: "Yarn or pnpm (the highest release the range admits)",
+          installed_when: HIGHEST_WHEN,
           verdict: highest.verdict,
           advisories: advisoriesOf(highest),
           signals: highest.signals,
