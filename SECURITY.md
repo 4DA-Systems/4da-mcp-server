@@ -15,7 +15,10 @@ and the entry `--setup` writes pin the version they ship with.
 A client starts a server in the folder it opens, and npx takes the programs it
 runs from the folder it is started in. The Claude Code plugin, the Gemini
 extension and the entry `--setup` writes start npx from a folder of their own
-(`launch.mjs`) and tell the server the project in `FOURDA_PROJECT_DIR`: a cloned
+(`launch.mjs`) and tell the server the project in `FOURDA_PROJECT_DIR`. The launcher
+also leaves relative folders, `node_modules` folders and folders of the
+repository around the project off the `PATH` it passes to npx, and `--setup`
+refuses to put it inside the project it is run in. A cloned
 repository's `node_modules/.bin`, `.npmrc`, `node_modules/@4da/mcp-server` and
 `mcp-server.cmd` did not run as the server there, nor open a network share
 (measured on Windows and Linux, npm 10, 11 and 12; not on macOS). Against

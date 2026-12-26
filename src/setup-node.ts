@@ -13,7 +13,7 @@
 import path from "node:path";
 
 import { projectExists, projectRealpathNative, projectStatSync } from "./project-fs.js";
-import { repositoryTop } from "./repository-top.js";
+import { isInside, projectPlace, setupProject } from "./repository-top.js";
 
 /** The three questions asked of the disk; a test that stands in another platform answers them itself. */
 export interface NodeFiles {
@@ -24,7 +24,7 @@ export interface NodeFiles {
 }
 
 /** Judged as a project's path is (project-fs.ts): an entry's command can come from a project's `.mcp.json`. */
-const DISK: NodeFiles = {
+export const DISK: NodeFiles = {
   exists: projectExists,
   isFile(file) {
     try {
@@ -56,10 +56,16 @@ export interface NodeContext {
 /** `ok`: setup may write it. `gone`: nothing is there. `refused`: a rule it breaks. `why` reads after "because". */
 export type NodeVerdict = { state: "ok" } | { state: "gone" | "refused"; why: string };
 
-/** True when `file` is `folder` or below it, on Windows. */
-function within(file: string, folder: string): boolean {
-  const rest = path.win32.relative(folder, file);
-  return !path.win32.isAbsolute(rest) && rest !== ".." && !rest.startsWith("..\\");
+/**
+ * True when `file` lies in the folder setup is run in or in one above it, up to the home folder and without it. An
+ * unpacked archive has no `.git` to say where it begins: setup run in a folder of it took that folder for the whole
+ * project, and a node.exe one level up passed.
+ */
+function aboveSetup(file: string, cwd: string | undefined, home: string): boolean {
+  const p = path.win32;
+  if (cwd === undefined) return false;
+  const folder = p.dirname(p.resolve(file));
+  return isInside(cwd, folder, p) && !isInside(home, folder, p);
 }
 
 /** Whether `file` is a node.exe an entry may name on Windows. Its text is judged before anything is opened. */
@@ -67,14 +73,13 @@ export function judgeNode(file: string, ctx: NodeContext): NodeVerdict {
   const p = path.win32;
   const files = ctx.files ?? DISK;
   const refused = (why: string): NodeVerdict => ({ state: "refused", why });
-  const cwd = ctx.cwd;
-  // Setup is best run in the home folder: neither it nor a folder above it is a project, so nothing below it is refused.
-  const project = cwd === undefined || within(ctx.home, cwd) ? null : repositoryTop(cwd, p, ctx.home, files.exists);
+  const project = setupProject(ctx.cwd, p, ctx.home, files.exists);
   const placeProblem = (at: string): string | null => {
     // A drive letter: not a share (\\host\share), not a device (\\.\, \\?\), not relative.
     if (!/^[A-Za-z]:[\\/]/.test(at)) return "it is not an absolute path on a drive of this computer";
-    if (at.split(/[\\/]/).some((part) => part.toLowerCase() === "node_modules")) return "it is in a node_modules folder, which a project brings along";
-    if (project !== null && within(at, project)) return `it is inside ${project}, the project setup is run in`;
+    const inProject = projectPlace(at, project, p);
+    if (inProject !== null) return inProject;
+    if (aboveSetup(at, ctx.cwd, ctx.home)) return `it is in ${p.dirname(at)}, a folder around the one setup is run in, which may belong to the same project`;
     return null;
   };
   const place = placeProblem(file);

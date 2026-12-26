@@ -61,13 +61,26 @@ describe("which node.exe an entry may name", () => {
     const files = disk([`${at}\\node.exe`, "D:\\work\\repo\\tools\\node.exe", "D:\\work\\node.exe"], ["D:\\work\\repo\\.git"]);
     expect(why(`${at}\\node.exe`, on({ cwd: at, files }))).toBe("refused: it is inside D:\\work\\repo, the project setup is run in");
     expect(why("d:\\WORK\\repo\\tools\\node.exe", on({ cwd: at, files }))).toContain("the project setup is run in");
-    expect(why("D:\\work\\node.exe", on({ cwd: at, files })), "above the repository").toBe("ok");
+    expect(why("D:\\work\\repo\\..x\\node.exe", on({ cwd: at, files: disk(["D:\\work\\repo\\..x\\node.exe"], ["D:\\work\\repo\\.git"]) }))).toContain("the project setup is run in");
     // No .git: the folder alone.
     const plain = disk([`${at}\\bin\\node.exe`, "D:\\work\\repo\\tools\\node.exe"]);
     expect(why(`${at}\\bin\\node.exe`, on({ cwd: at, files: plain }))).toContain(`it is inside ${at}`);
     expect(why("D:\\work\\repo\\tools\\node.exe", on({ cwd: at, files: plain }))).toBe("ok");
     // A folder whose name only starts the same.
     expect(why("D:\\work\\repository\\node.exe", on({ cwd: at, files: disk(["D:\\work\\repository\\node.exe"], ["D:\\work\\repo\\.git"]) }))).toBe("ok");
+  });
+
+  it("not one in a folder around the one setup runs in: an unpacked archive has no .git to say where it begins", () => {
+    for (const top of [`${HOME}\\Downloads\\pkg`, "D:\\dl\\pkg"]) {
+      for (const cwd of [top, `${top}\\sub`, `${top}\\sub\\deeper`]) {
+        expect(why(`${top}\\node.exe`, on({ cwd, files: disk([`${top}\\node.exe`]) })), cwd).not.toBe("ok");
+      }
+      expect(why(`${top}\\node.exe`, on({ cwd: `${top}\\sub`, files: disk([`${top}\\node.exe`]) }))).toBe(`refused: it is in ${top}, a folder around the one setup is run in, which may belong to the same project`);
+      // Beside it is not around it.
+      expect(why(`${top}\\tools\\node.exe`, on({ cwd: `${top}\\sub`, files: disk([`${top}\\tools\\node.exe`]) }))).toBe("ok");
+    }
+    // The home folder and those above it are the user's.
+    for (const file of [`${HOME}\\node.exe`, "C:\\node.exe"]) expect(why(file, on({ cwd: `${HOME}\\Downloads\\pkg`, files: disk([file]) })), file).toBe("ok");
   });
 
   it("the home folder and those above it are no project, with a .git too: setup is run there", () => {

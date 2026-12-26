@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { launcherSource } from "../launcher.js";
 import { claudeAddLines, claudeMcpAdd } from "../setup-claude-code.js";
-import { installLauncher, launcherPath, runSetup, type SetupContext } from "../setup.js";
+import { currentContext, installLauncher, launcherPath, runSetup, type SetupContext } from "../setup.js";
 
 const PKG = "@4da/mcp-server";
 const V = "9.8.7";
@@ -122,6 +122,72 @@ describe("the launcher file", () => {
     expect(installLauncher({ platform: "linux", env: { FOURDA_MCP_HOME: "data" }, home }, V, true)).toMatchObject({ ok: false });
     expect(installLauncher({ platform: "win32", env: { FOURDA_MCP_HOME: "\\data" }, home }, V, true)).toMatchObject({ ok: false });
     expect(installLauncher({ platform: "win32", env: { FOURDA_MCP_HOME: "\\\\192.0.2.1\\share" }, home }, V, true)).toMatchObject({ ok: false, reason: expect.stringContaining("network share") });
+  });
+});
+
+describe("the data folder is no folder of the project setup is run in", () => {
+  /** Setup run in `cwd` with FOURDA_MCP_HOME = `data`. */
+  function setup(cwd: string, data: string, dryRun = false) {
+    ctx.env.FOURDA_MCP_HOME = data;
+    lines = [];
+    return runSetup({ version: V, dryRun }, { ...ctx, cwd }, log);
+  }
+  let repo: string;
+  beforeEach(() => {
+    repo = path.join(home, "work", "repo");
+    fs.mkdirSync(path.join(repo, "app"), { recursive: true });
+  });
+
+  it("below the repository around the current folder, or in a node_modules folder: nothing written, exit 1, the rule and the way out", () => {
+    fs.mkdirSync(path.join(repo, ".git"));
+    for (const data of [path.join(repo, ".4da"), repo, path.join(repo, "app"), path.join(home, "x", "node_modules", "d")]) {
+      for (const dryRun of [true, false]) {
+        const result = setup(path.join(repo, "app"), data, dryRun);
+        expect(result.exitCode, data).toBe(1);
+        expect(fs.existsSync(path.join(data, "launch.mjs")), data).toBe(false);
+        expect(fs.existsSync(cursor)).toBe(false);
+        expect(output()).toContain(data.includes("node_modules") ? "it is in a node_modules folder" : `it is inside ${repo}, the project setup is run in`);
+        expect(output()).toContain("set FOURDA_MCP_HOME to a folder outside any project, or unset it");
+      }
+    }
+  });
+
+  it("with no .git the current folder is the project; the home folder and those above it are none", () => {
+    expect(setup(repo, path.join(repo, "d")).exitCode).toBe(1);
+    expect(setup(path.join(repo, "app"), path.join(repo, "d")).exitCode).toBe(0);
+    for (const cwd of [home, path.dirname(home)]) expect(setup(cwd, path.join(home, "data")).exitCode, cwd).toBe(0);
+    ctx.env.FOURDA_MCP_HOME = undefined;
+    expect(runSetup({ version: V }, { ...ctx, cwd: repo }, log).exitCode, "the default data folder").toBe(0);
+  });
+
+  it("a data folder that is a link into the project is refused too", () => {
+    fs.mkdirSync(path.join(repo, "real"));
+    const link = path.join(home, "link");
+    // process.cwd() is a real path, and the temp folder may not be (macOS).
+    fs.symlinkSync(path.join(repo, "real"), link, "junction");
+    expect(setup(fs.realpathSync.native(repo), link).exitCode).toBe(1);
+    expect(fs.readdirSync(path.join(repo, "real"))).toEqual([]);
+  });
+
+  it("started through the launcher, setup's folder is the one the user ran it in, not the data folder", () => {
+    const saved = { cwd: process.cwd(), home: process.env.FOURDA_MCP_HOME, project: process.env.FOURDA_PROJECT_DIR };
+    const data = fs.realpathSync.native(fs.mkdtempSync(path.join(home, "own-")));
+    try {
+      process.env.FOURDA_MCP_HOME = data;
+      process.env.FOURDA_PROJECT_DIR = repo;
+      process.chdir(data);
+      expect(currentContext().cwd).toBe(repo);
+      expect(installLauncher({ ...currentContext(), home }, V, true)).toMatchObject({ ok: true });
+      // Anywhere else the variable says nothing about where setup runs.
+      process.chdir(home);
+      expect(currentContext().cwd).toBe(process.cwd());
+    } finally {
+      process.chdir(saved.cwd);
+      for (const [name, value] of [["FOURDA_MCP_HOME", saved.home], ["FOURDA_PROJECT_DIR", saved.project]] as const) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
   });
 });
 
