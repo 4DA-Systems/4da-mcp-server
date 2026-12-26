@@ -97,8 +97,11 @@
  * it (which Cargo reads as a range that a lockfile holding the release keeps), and where no proceed
  * or review answer counts for a range, an avoid or wait answer for the release its inclusive upper
  * bound names holds it when its other bounds are lower bounds, while a proceed or review answer for
- * a release clears no range (judge) [test: a1125-w2-hook-round22, a1125-w2-hook-round20,
- * a651-hook-ranges, a1125-w2-hook-contract, a1227-hook-range-window]. P3: an answer counts for
+ * a release clears no range, and a proceed or review answer for a range or for latest is one for the
+ * release its line records, so that an avoid or wait answer for that release recorded after it denies
+ * the call (judge) [test: a1125-w2-hook-round22, a1125-w2-hook-round20,
+ * a651-hook-ranges, a1125-w2-hook-contract, a1227-hook-range-window, a1227-hook-recorded-release].
+ * P3: an answer counts for
  * LEDGER_WINDOW_MS (24 hours) after it was recorded, except that a proceed or review answer for the
  * reading latest, for a range or for an exact PyPI release counts for LATEST_WINDOW_MS (1 hour),
  * and where the newest of the answers for a reading is such a one past its hour, the call is denied
@@ -804,6 +807,12 @@
  * always exits 0.
  *
  * WHAT GOES AHEAD
+ *
+ * (Round 45.) A pass for a range or for `latest` lets a call through for the release its ledger line
+ * records; an `avoid` or `wait` for exactly that release, further down the ledger, holds the call with its
+ * own reason (judge). An older hold does not (the range was judged again after it), nor does one for
+ * another release or one recorded for another range; the ceiling rule is only for a range with no pass
+ * of its own that counts.
  *
  * (Round 44.) What the review of 2026-12-27 found. F1 (and F8): an edit's occurrences were counted with
  * overlap, so an edit of `1.1` in `1.1.1` read as one the tool refuses, was judged by its own old and new
@@ -11414,7 +11423,15 @@ function judge(index, c) {
   // Round 44 (F3): the newest decisive answer is a pass past its hour: the call is held and to be checked again. No
   // line older than it decides below: not the ceiling's (compared by its place in the ledger), not a private record.
   const stale = decisive && expired(decisive) ? decisive : null;
-  if (decisive && !stale) return "allow";
+  if (decisive && !stale) {
+    // Round 45: a pass for a range or for latest is a pass for the release its line records (what the server resolved it
+    // to and judged). A newer avoid or wait for exactly that release holds the call; an older one does not, since the
+    // server judged the range again after it, and an unknown one changes nothing.
+    const since = forPackage.slice(forPackage.indexOf(decisive) + 1);
+    const its = since.filter((e) => e.vk === decisive.vk && exactEntry(e) && e.verdict !== "unknown").at(-1);
+    if (its && HOLDS.has(its.verdict)) return { deny: its };
+    return "allow";
+  }
   // A range with no pass of its own that counts: an avoid or wait for the release its inclusive ceiling names holds it.
   // Round 44 (F5): a proceed or review for that release clears no range: npm and pnpm install the release the latest
   // tag names when it fits, and pass over a deprecated ceiling (measured on a local registry: 1.9.9 for <=2.0.0).
