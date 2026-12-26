@@ -79,8 +79,8 @@ describe("setup's Claude Code check: an entry that starts npx is not the one set
     const claudeJson = path.join(home, ".claude.json");
     fs.writeFileSync(claudeJson, JSON.stringify({ mcpServers: { "4da": entry } }));
     const ctx = { platform: process.platform, env: { CLAUDE_CONFIG_DIR: path.join(home, ".claude") }, home };
-    const launcher = { file: launcherPath(ctx), version };
-    return { text: claudeCodeReport(readClaudeCodeState(ctx, claudeJson, launcher), version, launcher, process.platform).join("\n"), add: claudeMcpAdd(launcher.file, process.platform)! };
+    const launcher = { node: "node", file: launcherPath(ctx), version };
+    return { text: claudeCodeReport(readClaudeCodeState(ctx, claudeJson, launcher), version, launcher, process.platform).join("\n"), add: claudeMcpAdd(launcher, process.platform)! };
   }
 
   it.each([

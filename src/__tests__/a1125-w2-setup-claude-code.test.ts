@@ -16,9 +16,11 @@ import { claudeCodeReport, claudeMcpAdd, entryPin, readClaudeCodeState } from ".
 const VERSION = JSON.parse(readFileSync(path.resolve("package.json"), "utf8")).version as string;
 const PKG = "@4da/mcp-server";
 const OLD = "6.4.0";
+/** On Windows setup's entry names this Node.js by its path (setup-node.ts). */
+const NODE = process.platform === "win32" ? process.execPath : "node";
 /** The entry the printed command makes: the launcher's path with `/`, as Claude Code stores what it is given. */
-const exactEntry = () => ({ type: "stdio", command: "node", args: [launcherPath(ctx).replace(/\\/g, "/")], env: { NoDefaultCurrentDirectoryInExePath: "1" } });
-const add = (scope?: "user" | "local") => claudeMcpAdd(launcherPath(ctx), process.platform, scope)!;
+const exactEntry = () => ({ type: "stdio", command: NODE.replace(/\\/g, "/"), args: [launcherPath(ctx).replace(/\\/g, "/")], env: { NoDefaultCurrentDirectoryInExePath: "1" } });
+const add = (scope?: "user" | "local") => claudeMcpAdd({ node: NODE, file: launcherPath(ctx) }, process.platform, scope)!;
 
 let home: string;
 let cwd: string;
@@ -256,7 +258,7 @@ describe("Claude Code plugin: the plugin provides the server, and updates it", (
     mkdirSync(path.join(installPath, ".claude-plugin"), { recursive: true });
     writeFileSync(path.join(installPath, ".claude-plugin", "plugin.json"), JSON.stringify({ mcpServers: { "4da": { command: "npx", args: ["-y", `${PKG}@${OLD}`] } } }));
     writeFileSync(path.join(configDir, "plugins", "installed_plugins.json"), JSON.stringify({ version: 2, plugins: { "4da@4da": [{ scope: "user", installPath }] } }));
-    const launcher = { file: launcherPath(ctx), version: VERSION };
+    const launcher = { node: NODE, file: launcherPath(ctx), version: VERSION };
     const state = readClaudeCodeState({ ...ctx, env: { CLAUDE_CONFIG_DIR: configDir } }, path.join(configDir, ".claude.json"), launcher);
     expect(state.plugins.map((p) => p.pin)).toEqual([{ kind: "pinned", version: OLD }]);
     expect(claudeCodeReport(state, VERSION, launcher, process.platform).join("\n")).toContain("claude plugin update 4da@4da");

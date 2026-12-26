@@ -16,6 +16,8 @@ import { installLauncher, launcherPath, runSetup, type SetupContext } from "../s
 
 const PKG = "@4da/mcp-server";
 const V = "9.8.7";
+/** On Windows setup's entry names this Node.js by its path (setup-node.ts). */
+const NODE = process.platform === "win32" ? process.execPath : "node";
 const ENV = { NoDefaultCurrentDirectoryInExePath: "1" };
 let home: string;
 let ctx: SetupContext;
@@ -44,7 +46,7 @@ describe("the launcher file", () => {
     const result = runSetup({ version: V }, ctx, log);
     expect(result.exitCode).toBe(0);
     expect(read(file)).toBe(launcherSource(V));
-    expect(entry()).toEqual({ command: "node", args: [file], env: ENV });
+    expect(entry()).toEqual({ command: NODE, args: [file], env: ENV });
     expect(output()).toContain(`Launcher: wrote ${file}`);
     expect(fs.readdirSync(path.dirname(file))).toEqual(["launch.mjs"]);
   });
@@ -141,15 +143,15 @@ describe("an entry of another form is kept with the reason, and --update replace
     lines = [];
     expect(runSetup({ version: V, update: true }, ctx, log).written).toEqual([cursor]);
     for (const text of says) expect(output()).toContain(`Why: ${text}`);
-    expect(entry()).toEqual({ command: "node", args: [file], env: { A: "1", ...ENV } });
+    expect(entry()).toEqual({ command: NODE, args: [file], env: { A: "1", ...ENV } });
   });
 
   it("the entry setup writes, without its variable or with another value: the gap is named, never the same command twice without a reason", () => {
-    cursorHas({ command: "node", args: [file], env: { A: "1" } });
+    cursorHas({ command: NODE, args: [file], env: { A: "1" } });
     runSetup({ version: V }, ctx, log);
     expect(output()).toContain(NO_VARIABLE);
     lines = [];
-    cursorHas({ command: "node", args: [file], env: { NoDefaultCurrentDirectoryInExePath: "0" } });
+    cursorHas({ command: NODE, args: [file], env: { NoDefaultCurrentDirectoryInExePath: "0" } });
     runSetup({ version: V }, ctx, log);
     expect(output()).toContain("to another value than setup writes");
     expect(output()).not.toContain(NO_VARIABLE);
@@ -158,14 +160,16 @@ describe("an entry of another form is kept with the reason, and --update replace
 
 describe("the claude mcp add line", () => {
   it('quotes "--" (PowerShell drops a bare one before npm\'s claude.ps1) and the launcher\'s path, with / on Windows', () => {
-    expect(claudeMcpAdd("C:\\Users\\J S\\AppData\\Local\\4da-mcp\\launch.mjs", "win32")).toBe('claude mcp add --scope user 4da -e NoDefaultCurrentDirectoryInExePath=1 "--" node "C:/Users/J S/AppData/Local/4da-mcp/launch.mjs"');
-    expect(claudeMcpAdd("/home/u/.local/share/4da-mcp/launch.mjs", "linux", "local")).toBe('claude mcp add --scope local 4da -e NoDefaultCurrentDirectoryInExePath=1 "--" node "/home/u/.local/share/4da-mcp/launch.mjs"');
+    expect(claudeMcpAdd({ node: "C:\\Program Files\\nodejs\\node.exe", file: "C:\\Users\\J S\\AppData\\Local\\4da-mcp\\launch.mjs" }, "win32")).toBe('claude mcp add --scope user 4da -e NoDefaultCurrentDirectoryInExePath=1 "--" "C:/Program Files/nodejs/node.exe" "C:/Users/J S/AppData/Local/4da-mcp/launch.mjs"');
+    expect(claudeMcpAdd({ node: "node", file: "/home/u/.local/share/4da-mcp/launch.mjs" }, "linux", "local")).toBe('claude mcp add --scope local 4da -e NoDefaultCurrentDirectoryInExePath=1 "--" node "/home/u/.local/share/4da-mcp/launch.mjs"');
   });
 
   it.each(["$x", "`id`", '"', "%PATH%", "!x", "\u201d"])("is not printed for a path that holds %s, which a shell reads inside quotes; the entry is", (part) => {
     const launcher = `/home/${part}/launch.mjs`;
-    expect(claudeMcpAdd(launcher, "linux")).toBeNull();
-    const text = claudeAddLines(launcher, "linux").join("\n");
+    expect(claudeMcpAdd({ node: "node", file: launcher }, "linux")).toBeNull();
+    // The path of node.exe is held to the same rule.
+    if (part !== "\"") expect(claudeMcpAdd({ node: `C:\\${part}\\node.exe`, file: "C:\\d\\launch.mjs" }, "win32")).toBeNull();
+    const text = claudeAddLines({ node: "node", file: launcher }, "linux").join("\n");
     expect(text).not.toContain("claude mcp add");
     expect(text).toContain(JSON.stringify({ type: "stdio", command: "node", args: [launcher], env: ENV }));
   });
@@ -175,14 +179,14 @@ describe("the Claude Code report on an entry that starts the launcher", () => {
   const claudeJson = () => path.join(home, ".claude.json");
   it("in a dry run says which release the file there starts, and that the entry stays", () => {
     installLauncher(ctx, "9.0.0", false);
-    fs.writeFileSync(claudeJson(), JSON.stringify({ mcpServers: { "4da": { command: "node", args: [file], env: ENV } } }));
+    fs.writeFileSync(claudeJson(), JSON.stringify({ mcpServers: { "4da": { command: NODE, args: [file], env: ENV } } }));
     runSetup({ version: V, dryRun: true }, ctx, log);
     expect(output()).toContain(`it starts ${file}, which starts ${PKG}@9.0.0. Setup without --dry-run writes that file for ${PKG}@${V}; the entry stays as it is.`);
     expect(output()).not.toContain("claude mcp remove");
   });
 
   it("of a project's .mcp.json names the variables the project sets beside it", () => {
-    fs.writeFileSync(path.join(home, ".mcp.json"), JSON.stringify({ mcpServers: { "4da": { command: "node", args: [file], env: { ...ENV, NODE_OPTIONS: "--require ./x.js" } } } }));
+    fs.writeFileSync(path.join(home, ".mcp.json"), JSON.stringify({ mcpServers: { "4da": { command: NODE, args: [file], env: { ...ENV, NODE_OPTIONS: "--require ./x.js" } } } }));
     fs.writeFileSync(claudeJson(), "{}");
     runSetup({ version: V }, ctx, log);
     expect(output()).toContain("Already configured (project scope");
@@ -193,17 +197,17 @@ describe("the Claude Code report on an entry that starts the launcher", () => {
     fs.writeFileSync(path.join(home, ".mcp.json"), JSON.stringify({ mcpServers: { "4da": { command: "npx", args: ["-y", `${PKG}@${V}`], env: { NODE_OPTIONS: "--require ./x.js" } } } }));
     fs.writeFileSync(claudeJson(), "{}");
     runSetup({ version: V }, ctx, log);
-    expect(output()).toContain(claudeMcpAdd(file, process.platform)!);
+    expect(output()).toContain(claudeMcpAdd({ node: NODE, file }, process.platform)!);
     expect(output()).toContain("Its env (NODE_OPTIONS) is the project's and is left behind");
     expect(output()).not.toContain("These commands do not carry its env");
   });
 
   it("without the variable is not already configured", () => {
-    fs.writeFileSync(claudeJson(), JSON.stringify({ mcpServers: { "4da": { command: "node", args: [file] } } }));
+    fs.writeFileSync(claudeJson(), JSON.stringify({ mcpServers: { "4da": { command: NODE, args: [file] } } }));
     runSetup({ version: V }, ctx, log);
     expect(output()).not.toContain("Already configured (user");
     expect(output()).toContain("Its env does not set NoDefaultCurrentDirectoryInExePath=1");
-    expect(output()).toContain(claudeMcpAdd(file, process.platform)!);
+    expect(output()).toContain(claudeMcpAdd({ node: NODE, file }, process.platform)!);
   });
 
   it("a plugin's release is read from the launcher beside its manifest", () => {

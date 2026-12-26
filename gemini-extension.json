@@ -8,8 +8,10 @@
       "args": [
         "${extensionPath}${/}plugin${/}launch.mjs"
       ],
+      "cwd": "${extensionPath}${/}plugin",
       "env": {
-        "NoDefaultCurrentDirectoryInExePath": "1"
+        "NoDefaultCurrentDirectoryInExePath": "1",
+        "FOURDA_PROJECT_DIR": "${workspacePath}"
       }
     }
   }
