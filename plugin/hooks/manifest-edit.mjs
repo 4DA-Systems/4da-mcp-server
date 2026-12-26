@@ -101,8 +101,12 @@
  * release its line says was judged (the one it records, and its also field), so that an avoid or wait
  * answer about one of them (its line's held field, or without one each release the line names), in
  * whatever reading it was asked, recorded after it denies the call, the denial naming that release,
- * how it was asked and that a new answer for the range releases it, releases being compared as versionKey spells them, which takes some spellings of one release
- * (build metadata, a zero epoch, an implicit post-release) for two (judge) [test: a1125-w2-hook-round22, a1125-w2-hook-round20,
+ * how it was asked and that a new answer for the range releases it, a line that says its answer judged
+ * more releases than it lists (its more field) being read as one for each release of the package, a
+ * pass then denied by any later avoid or wait answer and an avoid or wait without a held field
+ * counting against any earlier pass, and releases being compared as versionKey spells them, which
+ * takes some spellings of one release (build metadata, a zero epoch, an implicit post-release) for
+ * two (judge) [test: a1125-w2-hook-round22, a1125-w2-hook-round20,
  * a651-hook-ranges, a1125-w2-hook-contract, a1227-hook-range-window, a1227-hook-recorded-release,
  * a1227-hook-judged-releases]. P3: an answer counts for
  * LEDGER_WINDOW_MS (24 hours) after it was recorded, except that a proceed or review answer for the
@@ -810,6 +814,12 @@
  * always exits 0.
  *
  * WHAT GOES AHEAD
+ *
+ * (Round 48.) A cut list is not read as a whole one. An answer for a crates.io `1` judges each release
+ * of the crate the project's lockfiles hold, and its line lists 20 beside the one it records; a hold for
+ * one it left out was never compared. Such a line now says `more`, and `held` is written only when whole:
+ * a hold with `more` and no `held` is about every release (byPackage, every), one with `held` about
+ * those, and a pass with `more` is held by any later hold of the package until the range is asked again.
  *
  * (Round 47.) What the third review of 2026-12-27 found. T1: an `avoid` for a bare crates.io 1.0.0 that has
  * advisories names the release a fresh resolve installs too, and held a range answered `proceed` for that
@@ -11122,7 +11132,7 @@ function readLedger(dir, now) {
       }
       const t = Date.parse(e.t);
       // S5: a line that names a package but is not fully valid makes that package's verdict unknown.
-      if (typeof e.version !== "string" || typeof e.ecosystem !== "string" || !LEDGER_VERDICTS.has(e.verdict) || !Number.isFinite(t) || !releaseField(e.also, 0) || !releaseField(e.held, 1)) {
+      if (typeof e.version !== "string" || typeof e.ecosystem !== "string" || !LEDGER_VERDICTS.has(e.verdict) || !Number.isFinite(t) || !releaseField(e.also, 0) || !releaseField(e.held, 1) || (e.more !== undefined && e.more !== true)) {
         unknown.push({ ecosystem: typeof e.ecosystem === "string" ? e.ecosystem : null, package: e.package, seq });
         continue;
       }
@@ -11225,6 +11235,9 @@ function byPackage(ledger) {
     // Round 47: and those a hold is about: the line's `held`, or every release it names (an older line, or a finding
     // against the package).
     e.hk = HOLDS.has(e.verdict) && e.held ? e.held.map((v) => versionKey(eco, v)) : e.rk;
+    // Round 48: a hold whose answer judged more releases than the line lists (`more`), and which does not list those it
+    // held, is about every release of the package.
+    e.every = HOLDS.has(e.verdict) && e.more === true && !e.held;
     e.ak = (typeof e.requested === "string" ? e.requested : e.verdict === "unknown" ? e.version : "").replace(/\s+/g, "");
     const list = index.get(key);
     if (list) list.push(e);
@@ -11452,15 +11465,20 @@ function judge(index, c) {
   const stale = decisive && expired(decisive) ? decisive : null;
   if (decisive && !stale) {
     // Rounds 45 to 47: a pass for a range or for latest is a pass for each release its line says was judged. A newer
-    // avoid or wait that is about one of them (hk, not each release its answer judged) holds the call, whatever reading it was asked in; an older one does not, since
-    // the server judged the range again after it, an unknown one changes nothing, and each release is asked on its own,
-    // so a later pass for one takes no hold of another back. An exact version is decided by its own answers.
+    // avoid or wait that is about one of them (hk, not each release its answer judged; round 48: or `every`) holds the
+    // call, whatever reading it was asked in; an older one does not, since the server judged the range again after it,
+    // an unknown one changes nothing, and each release is asked on its own, so a later pass for one takes no hold of
+    // another back. An exact version is decided by its own answers.
     // (The pass names each of its releases too, so the newest line that names one is the pass or a line after it.)
     const naming = constraint === null ? [] : forPackage.filter((e) => e.verdict !== "unknown");
     for (const release of decisive.rk) {
-      const its = naming.filter((e) => e.hk.includes(release)).at(-1);
-      if (its && HOLDS.has(its.verdict)) return { deny: its, pass: decisive, release: [...(its.held ?? []), its.version, ...(its.also ?? [])].find((v) => versionKey(eco, v) === release) };
+      const its = naming.filter((e) => e.every || e.hk.includes(release)).at(-1);
+      if (its && HOLDS.has(its.verdict)) return { deny: its, pass: decisive, release: its.every ? null : [...(its.held ?? []), its.version, ...(its.also ?? [])].find((v) => versionKey(eco, v) === release) };
     }
+    // Round 48: a pass whose answer judged more releases than its line lists passed releases it does not name, so any
+    // hold after it may be about one of them, and a later pass for some release does not tell which.
+    const later = constraint !== null && decisive.more ? forPackage.slice(forPackage.indexOf(decisive) + 1).filter((e) => HOLDS.has(e.verdict)).at(-1) : undefined;
+    if (later) return { deny: later, pass: decisive, release: null };
     return "allow";
   }
   // A range with no pass of its own that counts: an avoid or wait for the release its inclusive ceiling names holds it.
@@ -11575,9 +11593,18 @@ function denialFor(introduced, ledger, dir, what) {
   const lines = [`4DA guard: this ${what} was stopped before it ran.`];
   for (const { c, entry, pass, release } of held.slice(0, 10)) {
     // Round 47: the range itself was answered with a pass; the hold is a later answer about the release it was given for.
+    // Round 48: or an answer that judged more releases than its line lists (`release` null), which counts for each release.
     if (pass) {
+      const about = release === null ? "" : ` for the release ${quoted(release)}`;
+      const its = `Its ${pass.verdict} for ${quoted(c.spec)} at ${when(pass)}`;
+      const why =
+        release !== null
+          ? `${its} was given for that release.`
+          : entry.every
+            ? `That answer judged more releases than the ledger lists for it, so it counts for every release of ${quoted(c.name)}. ${its} came before it.`
+            : `${its} judged more releases than the ledger lists for it, so a later avoid or wait for any release of ${quoted(c.name)} counts against it.`;
       lines.push(
-        `- ${quotedChange(c)}: dependency_check answered ${entry.verdict} for the release ${quoted(release)} (asked as ${quoted(entry.requested ?? entry.version)}) at ${when(entry)}, recorded reason ${entry.reason ? quoted(serverText(entry.reason), 420) : "(none)"}. Its ${pass.verdict} for ${quoted(c.spec)} at ${when(pass)} was given for that release. Check ${quoted(c.spec)} again with dependency_check: this ${what} goes ahead once that answers proceed or review. Otherwise write a version it answers proceed for.`,
+        `- ${quotedChange(c)}: dependency_check answered ${entry.verdict}${about} (asked as ${quoted(entry.requested ?? entry.version)}) at ${when(entry)}, recorded reason ${entry.reason ? quoted(serverText(entry.reason), 420) : "(none)"}. ${why} Check ${quoted(c.spec)} again with dependency_check: this ${what} goes ahead once that answers proceed or review. Otherwise write a version it answers proceed for.`,
       );
       continue;
     }

@@ -9,6 +9,9 @@
  * Third review, T1: a hold is about the releases that were themselves held (`held`). An avoid for a bare 1.0.0 with
  * advisories also named the release a fresh resolve installs, and held a range answered proceed for that release in the
  * same call, however often it was asked again.
+ *
+ * Fifth part: a line lists at most 20 releases beside the one it records, and an answer for a crates.io `1` judges every
+ * release the project's Cargo.lock holds. A line that is cut says so (`more`) and is read as speaking for every release.
  */
 
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -21,6 +24,7 @@ import { respond } from "../../plugin/hooks/manifest-edit.mjs";
 import { LEDGER_FILE, ledgerEntries, recordVerdicts, type LedgerEntry } from "../check-ledger.js";
 import type { FourDADatabase } from "../db.js";
 import { LiveIntelligence } from "../live/index.js";
+import { scanProjectTree, treeResolutionGroups } from "../project-tree.js";
 import { runDependencyCheck } from "../tools/dependency-check.js";
 import { advisory, emptyNet, npmDoc, onlineForTests, stubNet, type Net } from "./helpers/a1119-check-net.js";
 import Database from "./helpers/sqlite-database.js";
@@ -79,6 +83,12 @@ const checkAll = async (ecosystem: string, name: string, ...to: string[]): Promi
   await recordVerdicts([]);
   return read().slice(-to.length);
 };
+/** An advisory of one release alone. */
+const only = (ecosystem: string, name: string, version: string) => {
+  const a = advisory("GHSA-zq-test", ecosystem, name, version, { severity: "HIGH" });
+  a.affected = [{ package: { ecosystem, name }, versions: [version], ranges: [{ type: "SEMVER", events: [{ introduced: version }, { last_affected: version }] }] }] as typeof a.affected;
+  return a;
+};
 const ask = (tool_name: string, tool_input: Record<string, unknown>) => respond({ hook_event_name: "PreToolUse", cwd: project, tool_name, tool_input }, { FOURDA_MCP_HOME: home }, Date.now(), 60_000);
 const toml = (spec: string) => ask("Write", { file_path: join(project, "Cargo.toml"), content: `[dependencies]\nserde = "${spec}"\n` });
 
@@ -116,12 +126,6 @@ describe("through dependency_check itself", () => {
 });
 
 describe("T1, through dependency_check itself: a hold is about the releases that were held", () => {
-  /** An advisory of one release alone. */
-  const only = (ecosystem: string, name: string, version: string) => {
-    const a = advisory("GHSA-zq-test", ecosystem, name, version, { severity: "HIGH" });
-    a.affected = [{ package: { ecosystem, name }, versions: [version], ranges: [{ type: "SEMVER", events: [{ introduced: version }, { last_affected: version }] }] }] as typeof a.affected;
-    return a;
-  };
   const both = (spec: string) => [toml(spec), ask("Bash", { command: `cargo add "serde@${spec}"` })];
   const goes = (spec: string) => expect(both(spec)).toEqual(["", ""]);
   const held = (spec: string, release: string) => {
@@ -165,6 +169,92 @@ describe("T1, through dependency_check itself: a hold is about the releases that
   });
 });
 
+describe("an answer that judged more releases than a line lists, through dependency_check with a Cargo.lock", () => {
+  const LOCKED = Array.from({ length: 25 }, (_, i) => `1.0.${100 + i}`);
+  /** A project whose Cargo.lock holds `locked` releases of serde, and a server that has scanned it. */
+  const live = (locked: string[]): LiveIntelligence => {
+    const dir = join(root, "rust");
+    rmSync(dir, { recursive: true, force: true });
+    mkdirSync(dir, { recursive: true });
+    const entry = (v: string) => `[[package]]\nname = "serde"\nversion = "${v}"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n`;
+    writeFileSync(join(dir, "Cargo.toml"), '[package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\nserde = "1"\n');
+    writeFileSync(join(dir, "Cargo.lock"), `version = 3\n\n[[package]]\nname = "app"\nversion = "0.1.0"\ndependencies = ["serde"]\n\n${locked.map(entry).join("\n")}`);
+    const server = new LiveIntelligence(new Database(":memory:"));
+    const { entries, discovery } = scanProjectTree(dir);
+    server.initFromProjectTree(dir, treeResolutionGroups(entries), discovery);
+    return server;
+  };
+  const checkIn = async (locked: string[], to: string): Promise<LedgerEntry> => {
+    await runDependencyCheck(noDb, { items: [{ ecosystem: "crates.io", package: "serde", to }] }, live(locked));
+    await recordVerdicts([]);
+    return read().at(-1)!;
+  };
+  const both = (spec: string) => [toml(spec), ask("Bash", { command: `cargo add "serde@${spec}"` })];
+  const goes = (spec: string) => expect(both(spec)).toEqual(["", ""]);
+  const heldBy = (spec: string, words: string) => {
+    for (const out of both(spec)) {
+      expect(out).toContain('"deny"');
+      expect(out).toContain(words);
+    }
+  };
+  beforeEach(() => {
+    const versions = [...LOCKED, "1.0.230"];
+    net.crates["serde"] = {
+      versions: versions.map((num, i) => ({ num, created_at: daysAgo(900 - i) })),
+      sparse: versions.map((vers) => ({ name: "serde", vers, deps: [], features: {}, yanked: false, cksum: "0".repeat(64) })),
+    };
+  });
+  /** A release the answer judged and its line does not name. */
+  const unnamed = (l: LedgerEntry) => LOCKED.find((v) => v !== l.version && !l.also!.includes(v))!;
+
+  it("a pass: a later avoid for a release its line does not name holds the range, an earlier one does not", async () => {
+    const pass = await checkIn(LOCKED, "1");
+    expect(pass).toMatchObject({ version: "1.0.230", requested: "1", verdict: "proceed", more: true });
+    expect(pass.also).toHaveLength(20);
+    goes("1");
+    const left = unnamed(pass);
+    net.osv = [only("crates.io", "serde", left)];
+    expect(await check(`=${left}`)).toMatchObject({ version: left, verdict: "avoid" });
+    heldBy("1", "judged more releases than the ledger lists for it, so a later avoid or wait for any release");
+    // Asked again with the advisory gone, the range goes ahead: the avoid is before its answer now.
+    net.osv = [];
+    expect(await checkIn(LOCKED, "1")).toMatchObject({ verdict: "proceed", more: true });
+    goes("1");
+  });
+  it("an avoid that held more than 20: no list of them, and a range passed for one the line does not name is held", async () => {
+    // Every locked release, and not the one a fresh resolve installs.
+    const bad = advisory("GHSA-zq-test", "crates.io", "serde", "1.0.125", { severity: "HIGH" });
+    net.osv = [bad];
+    const hold = await checkIn(LOCKED, "1");
+    expect(hold).toMatchObject({ version: "1.0.230", verdict: "avoid", more: true });
+    expect(hold).not.toHaveProperty("held");
+    const left = unnamed(hold);
+    writeFileSync(join(home, LEDGER_FILE), "");
+    net.osv = [];
+    expect(await check(`<=${left}`)).toMatchObject({ version: left, verdict: "proceed" });
+    goes(`<=${left}`);
+    net.osv = [bad];
+    await checkIn(LOCKED, "1");
+    heldBy(`<=${left}`, "so it counts for every release of");
+  });
+  it("an avoid that held one of 25 lists it, and holds a range passed for that one alone", async () => {
+    await check("<=1.0.110");
+    await check("<=1.0.124");
+    goes("<=1.0.110");
+    goes("<=1.0.124");
+    net.osv = [only("crates.io", "serde", "1.0.124")];
+    expect(await checkIn(LOCKED, "1")).toMatchObject({ verdict: "avoid", more: true, held: ["1.0.124"] });
+    goes("<=1.0.110");
+    heldBy("<=1.0.124", 'dependency_check answered avoid for the release \\"1.0.124\\"');
+  });
+  it("an ordinary answer, 2 or 4 releases judged, or 21: no mark", async () => {
+    expect((await check("1.0.100")).also).toEqual(["1.0.230"]);
+    expect(await checkIn(LOCKED.slice(0, 3), "1")).toMatchObject({ also: LOCKED.slice(0, 3), verdict: "proceed" });
+    expect((await checkIn(LOCKED.slice(0, 20), "1")).also).toHaveLength(20);
+    expect(read().filter((e) => "more" in e)).toEqual([]);
+  });
+});
+
 describe("the server's line", () => {
   const held = (verdict: string, ...judged: Array<[string, string]>) => ledgerEntries([{ ecosystem: "npm", package: "x", to: "1.0.0", verdict, resolution: { judged: judged.map(([version, v]) => ({ version, verdict: v })) } }])[0].held;
   it("`held`: the judged releases whose own verdict is avoid or wait, on an avoid or a wait that judged more than one", () => {
@@ -177,7 +267,18 @@ describe("the server's line", () => {
     expect(held("avoid")).toBeUndefined();
     // Only a hold says which releases it holds.
     for (const verdict of ["proceed", "review", "unknown"]) expect(held(verdict, ["1.0.0", "avoid"], ["1.2.0", "proceed"])).toBeUndefined();
-    expect(held("avoid", ...Array.from({ length: 50 }, (_, i): [string, string] => [`1.0.${i}`, "avoid"]))).toHaveLength(20);
+    // Whole or not at all: 20 are listed, 21 are not.
+    const many = (n: number) => held("avoid", ...Array.from({ length: n }, (_, i): [string, string] => [`1.0.${i}`, "avoid"]), ["2.0.0", "proceed"]);
+    expect(many(20)).toHaveLength(20);
+    expect(many(21)).toBeUndefined();
+  });
+  it("`more`: the answer judged more releases than the line names, the one it records counted", () => {
+    const more = (n: number) => ledgerEntries([item("1.0.0", Array.from({ length: n }, (_, i) => `1.0.${i}`))])[0];
+    expect(more(21)).not.toHaveProperty("more");
+    expect(more(21).also).toHaveLength(20);
+    expect(more(22)).toMatchObject({ more: true });
+    // A release judged twice is one.
+    expect(ledgerEntries([item("1.0.0", Array.from({ length: 60 }, (_, i) => `1.0.${i % 21}`))])[0]).not.toHaveProperty("more");
   });
   const item = (to: string, judged?: string[]) => ({ ecosystem: "npm", package: "x", to, to_requested: "^1", verdict: "proceed", ...(judged ? { resolution: { judged: judged.map((version) => ({ version })) } } : {}) });
   it("lists the other releases judged, each once, and no field when there is none", () => {
@@ -246,6 +347,68 @@ describe("the hook, on hand-written lines", () => {
     put(pass(["1.3.0"]), line("avoid", 20, "1.2.0"), { ...line("proceed", 10, "1.2.0"), held: ["1.9.9"] });
     expect(range()).toBe("");
   });
+  it("a hold that says there were more, and lists none it held, is about every release; one that lists them is about those", () => {
+    const hold = (extra: object, age = 20) => line("avoid", age, "1.0.0", { requested: "1.0.0", also: ["1.1.0"], ...extra });
+    put(pass(), hold({ more: true }));
+    expect(range()).toContain(HELD);
+    put(pass(), hold({}));
+    expect(range()).toBe("");
+    put(pass(), hold({ more: true, held: ["1.1.0"] }));
+    expect(range()).toBe("");
+    put(pass(), hold({ more: true, held: ["1.2.0"] }));
+    expect(range()).toContain(HELD);
+    // Before the pass it holds nothing, and a later pass for the release takes it back.
+    put(hold({ more: true }, 40), pass());
+    expect(range()).toBe("");
+    put(pass(), hold({ more: true }), line("proceed", 10, "1.2.0"));
+    expect(range()).toBe("");
+  });
+  it("a pass that says there were more is held by any later hold of the package, whatever is passed after it but the range", () => {
+    const more = { ...pass(["1.3.0"]), more: true };
+    const other = line("avoid", 20, "1.1.0");
+    put(more);
+    expect(range()).toBe("");
+    for (const lines of [[more, other], [more, line("wait", 20, "1.1.0")], [more, other, line("proceed", 10, "1.1.0")], [more, other, line("proceed", 10, "1.2.0")]]) {
+      put(...lines);
+      expect(range()).toMatch(/dependency_check answered (?:avoid|wait)/);
+    }
+    put(more, other, { ...more, t: line("proceed", 5, "1.2.0").t });
+    expect(range()).toBe("");
+    put(line("avoid", 40, "1.1.0"), more);
+    expect(range()).toBe("");
+    put(more, line("unknown", 20, "1.1.0"));
+    expect(range()).toBe("");
+    put(more, { ...other, package: "zq-other" });
+    expect(range()).toBe("");
+  });
+  it("a later pass that says there were more takes back the holds of the releases it names, not of one it may have judged", () => {
+    const later = (version: string) => line("proceed", 10, version, { requested: "1", also: ["1.1.0"], more: true });
+    put(pass(), line("avoid", 20, "1.2.0"), later("1.0.0"));
+    expect(range()).toContain(HELD);
+    put(pass(), line("avoid", 20, "1.2.0"), later("1.2.0"));
+    expect(range()).toBe("");
+  });
+  it("an exact version is decided by its own answers, whatever says there were more", () => {
+    const exact = () => ask("Bash", { command: "npm install left-pad@1.2.0" });
+    put(line("proceed", 30, "1.2.0", { more: true }), line("avoid", 20, "1.1.0", { requested: "1.1.x", more: true }));
+    expect(exact()).toBe("");
+  });
+  it("the denials for an answer that judged more than its line lists", () => {
+    const said = () => (JSON.parse(range()) as { hookSpecificOutput: { permissionDecisionReason: string } }).hookSpecificOutput.permissionDecisionReason;
+    const again = ' Check "^1" again with dependency_check: this edit goes ahead once that answers proceed or review.';
+    put(pass(), line("avoid", 20, "1.0.0", { requested: "1.0.0", more: true, reason: "zq-reason" }));
+    let out = said();
+    expect(out).toContain('dependency_check answered avoid (asked as "1.0.0") at ');
+    expect(out).toContain('recorded reason "zq-reason". That answer judged more releases than the ledger lists for it, so it counts for every release of "left-pad". Its proceed for "^1" at ');
+    expect(out).toContain(` came before it.${again}`);
+    put({ ...pass(), more: true }, line("wait", 20, "1.1.0"));
+    out = said();
+    expect(out).toContain('dependency_check answered wait (asked as "1.1.0") at ');
+    expect(out).toContain(`judged more releases than the ledger lists for it, so a later avoid or wait for any release of "left-pad" counts against it.${again}`);
+    // A hold for a release the pass does name says which.
+    put({ ...pass(), more: true }, line("avoid", 20, "1.2.0"));
+    expect(said()).toContain('answered avoid for the release "1.2.0"');
+  });
   it("the denial names the release held, how the hold was asked, and the way out", () => {
     put(pass(["1.3.0"]), line("avoid", 20, "1.0.0", { requested: "1.0.0", also: ["1.3.0"], held: ["1.3.0"], reason: "zq-reason" }));
     const out = (JSON.parse(range()) as { hookSpecificOutput: { permissionDecisionReason: string } }).hookSpecificOutput.permissionDecisionReason;
@@ -289,6 +452,10 @@ describe("the hook, on hand-written lines", () => {
     for (const held of ["1.0.0", [1], {}, null, []]) {
       put(pass(), line("avoid", 20, "1.0.0", { also: ["1.1.0"], held }));
       expect(range(), JSON.stringify(held)).toContain("no dependency_check verdict");
+    }
+    for (const more of [false, "true", 1, null]) {
+      put({ ...pass(), more });
+      expect(range(), JSON.stringify(more)).toContain("no dependency_check verdict");
     }
   });
 });

@@ -90,14 +90,23 @@ export interface LedgerEntry {
   /**
    * The other releases the answer judged, when what was asked can install more than `version`: a bare crates.io
    * version (the release itself, and the one a fresh resolve installs), an npm range (npm's pick, and the highest).
-   * At most MAX_ALSO, absent when there is none. The hook holds a range on a newer hold for any of them.
+   * At most MAX_ALSO, absent when there is none (`more` says when the list is cut). The hook holds a range on a newer
+   * hold for any of them.
    */
   also?: string[];
   /**
+   * True when the answer judged more releases than `version` and `also` name (a crates.io `1` in a project whose
+   * lockfiles hold over MAX_ALSO releases of the crate); absent otherwise, never false. The hook then reads the line as
+   * speaking for every release of the package: a pass is held by any later avoid or wait, and an avoid or wait without
+   * `held` holds whatever release a range was passed for.
+   */
+  more?: true;
+  /**
    * On an `avoid` or `wait` for an answer that judged more than one release: those whose own verdict is `avoid` or
-   * `wait`, `version` included when it is one. At most MAX_ALSO. The hook holds a range for these alone: an avoid for a
+   * `wait`, `version` included when it is one. Always whole: with more than MAX_ALSO it is left out. The hook holds a range for these alone: an avoid for a
    * bare crates.io 1.0.0 with advisories says nothing against the release a fresh resolve installs. Absent when none
-   * has such a verdict of its own (a finding against the package): every release the line names is then held.
+   * has such a verdict of its own (a finding against the package): every release the line names is then held, and with
+   * `more` every release of the package.
    */
   held?: string[];
   /** The server's one-line reason, single-line and capped. */
@@ -198,15 +207,16 @@ function oneLine(text: string, max: number): string {
   return flat.length > max ? `${flat.slice(0, max - 3)}...` : flat;
 }
 
-/** Releases as a ledger line lists them: one line of text each, each once, capped. */
+/** Releases as a ledger line lists them: one line of text each, each once. Not capped: the caller says what a cut means. */
 const releaseList = (judged: ReadonlyArray<{ version: string }>, except: string | null = null): string[] =>
-  [...new Set(judged.map((j) => oneLine(String(j.version), MAX_FIELD)))].filter((v) => v !== "" && v !== except).slice(0, MAX_ALSO);
+  [...new Set(judged.map((j) => oneLine(String(j.version), MAX_FIELD)))].filter((v) => v !== "" && v !== except);
 
-/** The releases an answer that held an item held, of those it judged (LedgerEntry.held); none for one that judged a single release. */
+/** The releases an answer that held an item held, of those it judged (LedgerEntry.held); none for one that judged a single release, or when they are too many to list whole. */
 function heldReleases(item: CheckedItem): string[] {
   const judged = item.resolution?.judged ?? [];
   const holds = (verdict: string | undefined) => verdict === "avoid" || verdict === "wait";
-  return holds(item.verdict) && judged.length > 1 ? releaseList(judged.filter((j) => holds(j.verdict))) : [];
+  const held = holds(item.verdict) && judged.length > 1 ? releaseList(judged.filter((j) => holds(j.verdict))) : [];
+  return held.length > MAX_ALSO ? [] : held;
 }
 
 /** The ledger lines for one answer's items. Items without a name, version or verdict are left out. */
@@ -220,7 +230,8 @@ export function ledgerEntries(items: readonly CheckedItem[], at: Date = new Date
     if (!pkg || !version) continue;
     const unread = item.not_checked === "private" ? pathField(item.unreadable_file) : null;
     const withheld = item.not_checked === "private" && !unread ? withheldKind(item, privateRule) : null;
-    const also = releaseList(item.resolution?.judged ?? [], version);
+    const others = releaseList(item.resolution?.judged ?? [], version);
+    const also = others.slice(0, MAX_ALSO);
     const held = heldReleases(item);
     out.push({
       t,
@@ -231,6 +242,7 @@ export function ledgerEntries(items: readonly CheckedItem[], at: Date = new Date
       verdict: oneLine(item.verdict, 20),
       ...(typeof item.to_requested === "string" && item.to_requested ? { requested: oneLine(item.to_requested, MAX_FIELD) } : {}),
       ...(also.length > 0 ? { also } : {}),
+      ...(others.length > also.length ? { more: true as const } : {}),
       ...(held.length > 0 ? { held } : {}),
       ...(typeof item.reason === "string" && item.reason ? { reason: oneLine(item.reason, MAX_REASON) } : {}),
       ...(typeof item.go_module === "string" && item.go_module && item.go_module !== pkg ? { go_module: oneLine(item.go_module, MAX_FIELD) } : {}),
