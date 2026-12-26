@@ -60,7 +60,24 @@ five business days.
   one that is not judged or listed with a reason. A drive letter mapped to a
   network share cannot be told from a local drive by its name and is read like
   one.
-- **It runs `cargo tree`** to tell which crates a host actually compiles. It
+- **It runs `cargo tree`** to tell which crates a host actually compiles; on
+  Windows only when `FOURDA_CARGO_TREE=on` is set in its environment. cargo
+  opens the paths a repository's manifests and lockfile name, and on Windows a
+  path on another machine is a sign-in to that machine with your credentials.
+  The server judges those paths first (below), and independent reviews of that
+  judging with real cargo kept finding one more path it had missed, so on
+  Windows the default does not rest on it: without the variable cargo is not
+  started, every crate in the lockfile counts as built on the host, and the
+  scan says that it is not platform-filtered and why. Turn it on for
+  repositories you trust.
+- **The cargo it starts is one it found itself.** It looks through `PATH` and
+  passes over every folder that is relative, inside the project or the
+  repository around it, a `node_modules` folder, or on another machine; on
+  Windows it takes only `cargo.exe`. cargo is given those same folders as its
+  own `PATH`, for the programs it starts in turn. A `cargo` that a repository
+  commits to `node_modules/.bin`, which npx puts first on the `PATH` of a
+  server it starts, is never run.
+- **What cargo is given.** It
   runs cargo from a directory the server owns, names the project only through
   `--manifest-path`, and passes `--offline --locked`, so a scanned repository's
   `.cargo/config.toml` (rustc wrappers, aliases) is never honoured. Before cargo
@@ -77,9 +94,18 @@ five business days.
   declare a workspace is judged as the project's root, members included,
   since cargo takes it as the root when no `.git` is between, as in an
   archive or a submodule), or when a package (under `[package]` or its old
-  name `[project]`) holds a link to a network path or a device where cargo
-  itself looks (`src`, `src/bin`, `examples`, `tests`,
-  `benches`, `build.rs`, the readme), or when it would load more than 1024
+  name `[project]`), the ones above the project included, holds a link to a
+  network path or a device where cargo itself looks (`src`, `src/bin`,
+  `examples`, `tests`, `benches`, `build.rs`, the readme), or when the
+  `Cargo.lock` beside a manifest read names a `path+` source (cargo writes
+  none itself) or a `file:` URL that leaves the machine, or when a folder a
+  members pattern lists holds a link that is not followed, whether the pattern
+  matches it or not, or when a workspace sits in a folder whose own path holds
+  `*`, `?` or `[` (cargo matches the pattern together with that path), or
+  when a target's `name` is a path, or on Windows when a path has a part that
+  ends in a dot or a blank (Windows drops it and opens another folder), or
+  when the tree is more than 512 folders deep, its members patterns take more
+  than 200,000 comparisons, or it would load more than 1024
   manifests, and the scan then says it is not platform-filtered, and why.
 - **Network:** nothing is sent when the server starts or lists its tools; when
   a tool needs it, package names and versions go to OSV.dev and the public

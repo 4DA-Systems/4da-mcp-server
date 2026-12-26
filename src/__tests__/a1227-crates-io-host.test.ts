@@ -16,6 +16,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { setPathReachPlatformForTests } from "../path-reach.js";
 import { cargoConfigPrivate, cratesIoUrl } from "../live/private-configs.js";
+import { PrivatePackageRules } from "../live/private-packages.js";
 import { readRuleFile } from "../live/text-file.js";
 
 const mirrorOf = (content: string, env: NodeJS.ProcessEnv = {}) => cargoConfigPrivate([{ file: "/zq/proj/.cargo/config.toml", content }], env).mirror;
@@ -81,6 +82,37 @@ describe("M3: a setting named in the NT form of a path", () => {
   it("the reason says what to write in its place", () => {
     const read = readRuleFile("\\??\\C:\\zq\\pip.ini");
     expect(read).toEqual({ state: "unreadable", reason: "is named in the NT form of a path (it starts with \\??\\), which other tools open and this server does not, so it is not read: name it by its ordinary path" });
+  });
+
+  // Measured on the published 6.7.2 with every request recorded and refused: PIP_CONFIG_FILE in this form, naming a
+  // pip.ini with a private index (pip 25.0.1 loads it), sent the package's name 7 times, to pypi.org and OSV.dev; GOENV
+  // in this form, naming a file that sets GOPRIVATE (go reads it), sent the module's 7 times, to proxy.golang.org and OSV.dev.
+  describe("through the rules: the variable's value reaches the reader as it was written", () => {
+    let home: string;
+    let project: string;
+    beforeAll(() => {
+      home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1227-nt-rules-")));
+      project = path.join(home, "proj");
+      fs.mkdirSync(project);
+      fs.writeFileSync(path.join(project, "requirements.txt"), "zq-a1227-internal==1.0.0\n");
+      fs.writeFileSync(path.join(project, "go.mod"), "module example.com/app\n\ngo 1.22\n\nrequire zq-a1227.invalid/m v1.0.0\n");
+      fs.writeFileSync(path.join(home, "empty-npmrc"), "");
+    });
+    afterAll(() => fs.rmSync(home, { recursive: true, force: true }));
+    const env = (extra: Record<string, string>) => ({ HOME: home, USERPROFILE: home, APPDATA: path.join(home, "AppData"), XDG_CONFIG_HOME: path.join(home, ".config"), UV_NO_CONFIG: "1", NPM_CONFIG_USERCONFIG: path.join(home, "empty-npmrc"), NPM_CONFIG_GLOBALCONFIG: path.join(home, "empty-npmrc"), GOENV: "off", ...extra });
+
+    it("PIP_CONFIG_FILE: no PyPI name of the project is public, and the reason names the file and its form", () => {
+      const why = PrivatePackageRules.read([project], env({ PIP_CONFIG_FILE: "\\??\\C:\\zq\\pip.ini" })).ecosystemWide("PyPI", project, false);
+      expect(why).toMatch(/is named in the NT form of a path/);
+      expect(why).toContain("\\??\\C:\\zq\\pip.ini");
+    });
+    it("GOENV: no Go module of the project is public", () => {
+      expect(PrivatePackageRules.read([project], env({ GOENV: "\\??\\C:\\zq\\goenv" })).ecosystemWide("Go", project, false)).toMatch(/is named in the NT form of a path/);
+    });
+    it("the control: with neither variable in that form both ecosystems are public", () => {
+      const rules = PrivatePackageRules.read([project], env({}));
+      expect([rules.ecosystemWide("PyPI", project, false), rules.ecosystemWide("Go", project, false)]).toEqual([null, null]);
+    });
   });
 
   it("off Windows the same text is an ordinary name: a file that is not there is absent, and one that is there is read", () => {
