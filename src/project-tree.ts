@@ -258,7 +258,12 @@ const PROJECT_MANIFESTS = new Set(["package.json", "pyproject.toml", "Pipfile", 
 const isProjectManifest = (name: string) => PROJECT_MANIFESTS.has(name) || /^requirements[\w.-]*\.(txt|in)$/i.test(name);
 /** At most this many project directories are listed (past it the live layer's watch bound has closed its rules). */
 export const MAX_PROJECT_DIRS = 4096;
-/** Manifests listed in `discovery.unlockedManifests`; the count covers the rest. */
+/**
+ * Manifests listed in `discovery.unlockedManifests`, of each of two kinds: a Cargo.toml or package.json, which is read
+ * for the private sources it names (unlockedManifestSources), and any other. The count covers the rest. With one count
+ * for both, 25 pyproject.toml left a Cargo.toml after them unread, and a crate it takes from a private registry was
+ * sent when asked about (conformance check of 2026-12-27).
+ */
 const MAX_LISTED_UNLOCKED = 25;
 
 export interface ProjectTreeEntry {
@@ -317,7 +322,7 @@ export interface TreeDiscovery {
   /**
    * Manifests that declare dependencies, in a directory with no lockfile,
    * which no lockfile above holds as a workspace member (the first
-   * MAX_LISTED_UNLOCKED), relative to the root. Nothing resolved them, so
+   * MAX_LISTED_UNLOCKED of each kind), relative to the root. Nothing resolved them, so
    * nothing of theirs was checked.
    */
   /** `unreadable`: the manifest could not be parsed, so what it declares is unknown. */
@@ -1171,7 +1176,9 @@ function walkProjectTree(
         // No lockfile here: a manifest is covered only when a lockfile above holds it as a workspace member.
         for (const manifest of unlockedManifestsIn(sub, childRel, names, here)) {
           unlockedCount++;
-          if (unlocked.length < MAX_LISTED_UNLOCKED) unlocked.push({ path: `${childRel}/${manifest.name}`, ecosystem: manifest.ecosystem, dependencies: manifest.dependencies, ...(manifest.unreadable ? { unreadable: manifest.unreadable } : {}) });
+          const readForSources = (name: string) => /(?:^|\/)(?:Cargo\.toml|package\.json)$/.test(name);
+          const listed = unlocked.filter((u) => readForSources(u.path) === readForSources(manifest.name)).length;
+          if (listed < MAX_LISTED_UNLOCKED) unlocked.push({ path: `${childRel}/${manifest.name}`, ecosystem: manifest.ecosystem, dependencies: manifest.dependencies, ...(manifest.unreadable ? { unreadable: manifest.unreadable } : {}) });
         }
       }
       walk(sub, childRel, depth + 1, grandchildren, here, real);

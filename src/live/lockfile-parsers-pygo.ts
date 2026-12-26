@@ -23,10 +23,10 @@ import { inlineTableKeys, poetryLockedNames, poetryRequirements } from "./poetry
 import { tomlHeader, tomlKeyValue, tomlLines, tomlString } from "./private-hosts.js";
 import { danglingDamage, INTERIOR_DAMAGE, manifestAheadProblem, manifestAheadText, notComparedProblem } from "./lockfile-parsers-rbphp.js";
 import { isMergeConflictError, readTextFile } from "./text-file.js";
-import { insideDir, isPublicExtraPypiIndex, isPublicPypiIndex, sourceLabel, type PrivateIndexEntry } from "./private-packages.js";
+import { insideDir, isPublicExtraPypiIndex, isPublicPypiIndex, PIPENV_MIRROR, sourceLabel, type PrivateIndexEntry } from "./private-packages.js";
 import { pushAll } from "../array-utils.js";
 import { refusedLinkOnPath } from "../path-links.js";
-import { findLinksLabel, isPublicFindLinks, locatedLabel, pipLineOptions, privateDirectReference } from "./private-configs.js";
+import { declaredMirror, envSetting, findLinksLabel, isPublicFindLinks, locatedLabel, pipLineOptions, privateDirectReference, publicMirrorHosts } from "./private-configs.js";
 import { decide, derived, EnvExpanded, ReadTexts, shownVariables, type Located } from "./env-text.js";
 import { pipLogicalLines, requirementsIndexNet, shlexSplit } from "./requirements-lines.js";
 import { projectExists, projectReaddirSync, projectRealpathSync, projectStatSync } from "../project-fs.js";
@@ -229,10 +229,13 @@ export function resolvePython(cwd: string, scanRoot: string = cwd): VersionSourc
   }
 
   const pipfileLock = path.join(cwd, "Pipfile.lock");
+  /** What pipenv takes in place of pypi.org, for a package not in the lock yet too (below, as a requirements option is). */
+  let pipenvMirror: string | null = null;
   if (projectExists(pipfileLock)) {
     try {
       const lockJson = JSON.parse(readTextFile(pipfileLock)) as unknown;
       const read = readPipfileLock(lockJson, pipfileLock);
+      pipenvMirror = read.mirror;
       pushAll(uncheckable, read.uncheckable);
       pushAll(privateIndex, read.privateIndex);
       for (const pin of read.pins) take(pin.name, pin.version, pin.dev);
@@ -282,7 +285,7 @@ export function resolvePython(cwd: string, scanRoot: string = cwd): VersionSourc
   const includes: NonNullable<RequirementExtras["includes"]> = [];
   const extras: RequirementExtras = { unpinned: [], uncheckable: [], directPrivate: [], origins, includes };
   const extraIndexes: Array<{ file: string; index: string }> = [];
-  const registryWide: NonNullable<VersionSource["registryWide"]> = [];
+  const registryWide: NonNullable<VersionSource["registryWide"]> = pipenvMirror ? [{ file: pipfileLock, registry: pipenvMirror, setting: PIPENV_MIRROR }] : [];
   /** Every pin the requirement files install, in the order read; its scope is decided once every include is known. */
   const requirementPins: Array<{ name: string; version: string }> = [];
   // An include is read for its index options anywhere in the folder this server reads: the server
@@ -461,6 +464,8 @@ function dedupeUncheckable(list: UncheckableDependency[]): UncheckableDependency
 
 /** What a Pipfile.lock holds: its index releases, what it installs from elsewhere, and what could not be read in it. */
 interface PipfileLockRead {
+  /** The index PIPENV_PYPI_MIRROR puts in place of the lock's pypi.org source, as an answer shows it; null when it changes nothing. */
+  mirror: string | null;
   pins: Array<{ name: string; version: string; dev: boolean }>;
   uncheckable: UncheckableDependency[];
   privateIndex: PrivateIndexEntry[];
@@ -473,12 +478,26 @@ interface PipfileLockRead {
 }
 
 /**
+ * The source a Pipfile.lock entry with no `index` is taken from: the first of the lock's sources that is not public,
+ * else the first. pipenv writes `index` for the packages the Pipfile declares and for no other. An older one (2021.5.29
+ * run) looked for those in every source and said nothing of where it found them: a private package was locked that way,
+ * and its name was sent (conformance check of 2026-12-27; in 6.7.2 too). Pipenv 2026.17.4 takes them from the first
+ * source, and the lock does not say which of the two wrote it. A source on a declared mirror stands for a private one only when no
+ * other does: the mirror's packages are checked, and the other source's are not to be with them.
+ */
+function unstatedSource(urls: readonly string[]): string | undefined {
+  const mirrors = publicMirrorHosts(process.env);
+  const own = urls.filter((url, i) => !(i === 0 ? isPublicPypiIndex(url) : isPublicExtraPypiIndex(url)));
+  return own.find((url) => !declaredMirror(url, mirrors)) ?? urls[0];
+}
+
+/**
  * A parsed Pipfile.lock: `default` (runtime) and `develop` (dev) entries. Every value is checked
  * before it is used, so one entry that is not what pipenv writes (a `version` that is no string)
  * costs that entry and is said, never the entries around it and never the whole file.
  */
 function readPipfileLock(lock: unknown, file: string): PipfileLockRead {
-  const out: PipfileLockRead = { pins: [], uncheckable: [], privateIndex: [], problem: null, malformed: 0, names: new Set() };
+  const out: PipfileLockRead = { mirror: null, pins: [], uncheckable: [], privateIndex: [], problem: null, malformed: 0, names: new Set() };
   const isTable = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
   if (!isTable(lock) || !["_meta", "default", "develop"].some((key) => key in lock)) {
     out.problem = "it is valid JSON but not a Pipfile.lock: it has no `default` or `develop` section";
@@ -486,12 +505,17 @@ function readPipfileLock(lock: unknown, file: string): PipfileLockRead {
   }
   // `"index": "<source name>"` names the Pipfile source a package comes from.
   const meta = isTable(lock._meta) ? lock._meta : {};
-  const indexes = new Map<string, string>(
-    (Array.isArray(meta.sources) ? meta.sources : [])
-      .filter((s: { name?: unknown; url?: unknown }) => typeof s?.name === "string" && typeof s?.url === "string")
-      .map((s: { name: string; url: string }) => [s.name, s.url]),
-  );
-  const defaultSource = [...indexes.values()][0];
+  const listed = (Array.isArray(meta.sources) ? meta.sources : []).filter((s: { url?: unknown }): s is { name?: unknown; url: string } => typeof s?.url === "string");
+  const indexes = new Map<unknown, string>(listed.map((s) => [s.name, s.url]));
+  const unstated = unstatedSource(listed.map((s) => s.url));
+  const fromSource = typeof unstated === "string" && unstated !== listed[0]?.url;
+  // pipenv 2026.17.4 asks PIPENV_PYPI_MIRROR for everything it would ask pypi.org for, and writes pypi.org into the
+  // lock all the same: the lock does not show it (conformance check of 2026-12-27; in 6.7.2 too).
+  const mirror = process.env[PIPENV_MIRROR]?.trim();
+  if (mirror && !isPublicPypiIndex(mirror) && listed.some((s) => isPublicPypiIndex(s.url))) {
+    const { host, url } = envSetting(mirror, PIPENV_MIRROR);
+    out.mirror = host ? `https://${host}` : url;
+  }
   const unread: string[] = [];
   for (const [section, dev] of [["default", false], ["develop", true]] as const) {
     const entries = lock[section];
@@ -517,10 +541,12 @@ function readPipfileLock(lock: unknown, file: string): PipfileLockRead {
         if (location && privateDirectReference(location)) out.privateIndex.push({ name: normalizePythonName(name), version: null, registry: directLabel(location), file, ...(/^file:/i.test(location) ? { local: true as const } : {}) });
         continue;
       }
-      // An entry that names no index came from the default source, the first one (pipenv): a
-      // Pipfile whose only source is private wrote no `index` at all, and every name was sent (R8, B4).
-      const index = typeof entry.index === "string" ? indexes.get(entry.index) : defaultSource;
-      if (index && !isPublicPypiIndex(index)) out.privateIndex.push({ name: normalizePythonName(name), version, registry: sourceLabel(index), file });
+      // An entry that names no index, or one the lock does not list: unstatedSource. (A Pipfile whose only source is
+      // private wrote no `index` at all, and every name was sent: R8, B4.)
+      const own = typeof entry.index === "string" ? indexes.get(entry.index) : undefined;
+      const index = own ?? unstated;
+      if (index && !isPublicPypiIndex(index)) out.privateIndex.push({ name: normalizePythonName(name), version, registry: sourceLabel(index), file, ...(own === undefined && fromSource ? { unsaid: true as const } : {}) });
+      else if (out.mirror) out.privateIndex.push({ name: normalizePythonName(name), version, registry: out.mirror, file, wide: PIPENV_MIRROR });
       out.pins.push({ name: normalizePythonName(name), version, dev });
     }
   }

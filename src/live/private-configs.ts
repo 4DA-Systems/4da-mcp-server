@@ -690,6 +690,13 @@ export const UV_NO_INDEX_LABEL = "find-links locations and local sources only";
 /** A uv boolean switch that is on (`1`, `true`, `yes`, `on`), as uv reads its environment. */
 const uvSwitchOn = (value: string | undefined): boolean => /^(?:1|true|yes|on|y|t)$/i.test(value?.trim() ?? "");
 
+/**
+ * The label of a PDM source the project names and gives no url: PDM takes the url from its own configuration (`pdm
+ * config`, pdm.toml), which is not read here. PDM 2.30.0 refuses a variable in a project's source url and says to write
+ * the source this way (conformance check of 2026-12-27: its packages were sent, in 6.7.2 too).
+ */
+export const PDM_NO_URL_LABEL = "a PDM source whose url is set outside the project";
+
 /** One index setting of a pyproject.toml or uv.toml that is not public. */
 export interface PythonTomlSetting {
   /** The index or find-links location as written (a local folder as findLinksLabel gives it), or UV_NO_INDEX_LABEL. */
@@ -714,7 +721,8 @@ const PER_PACKAGE = (s: string[]): boolean =>
  * uv.toml: a default or replacing index that is not pypi.org (`index-url`, a `[[tool.uv.index]]` with
  * `default = true`, a Poetry or PDM source), an added one that is neither pypi.org nor a public wheel index
  * (`extra-index-url`, any other `index` entry), a find-links location that is not public, and `no-index`.
- * An index or source marked `explicit` serves only the packages pinned to it (pyprojectManifestPrivate).
+ * A PDM source is added beside pypi.org unless its name is `pypi`, and one with a name and no url is not public
+ * (PDM_NO_URL_LABEL). An index or source marked `explicit` serves only the packages pinned to it (pyprojectManifestPrivate).
  *
  * Read through the TOML path reader, so every TOML spelling uv 0.6.8 read is read: `tool.uv.index-url` at the
  * root, `[tool]` / `uv.index-url`, `[tool.uv]` / `pip.index-url`, uv.toml `pip.index-url`, `source = [{ ... }]`,
@@ -735,7 +743,7 @@ export function pythonTomlSettings(content: string, kind: "pyproject" | "uv.toml
   type Block = { kind: "uv" | "poetry" | "pdm"; url: string | null; explicit: boolean; isDefault: boolean };
   const blocks = new Map<string, Block>();
   const block = (key: string, kind: Block["kind"]): Block => {
-    const got = blocks.get(key) ?? { kind, url: null, explicit: false, isDefault: kind !== "uv" };
+    const got = blocks.get(key) ?? { kind, url: null, explicit: false, isDefault: kind === "poetry" };
     blocks.set(key, got);
     return got;
   };
@@ -779,6 +787,9 @@ export function pythonTomlSettings(content: string, kind: "pyproject" | "uv.toml
       if (s.length !== 5) continue;
       const b = block(`${s[1]}|${s[3]}`, s[1] as "poetry" | "pdm");
       if (s[4] === "url") b.url = tomlStringValue(p.value, true);
+      // PDM 2.30.0 asks pypi.org beside every source but one named `pypi` (`PyPI` is another name): read as in its place,
+      // PyTorch's index as a second source withheld every PyPI name of a public project (in 6.7.2 too).
+      if (b.kind === "pdm" && s[4] === "name") b.isDefault = tomlStringValue(p.value, true) === "pypi";
       if (b.kind !== "poetry") continue;
       // Poetry: `priority = "explicit"` serves pinned packages only; primary, default, supplemental,
       // secondary (and the legacy `default = true` / `secondary = true`) are consulted for any name.
@@ -788,7 +799,11 @@ export function pythonTomlSettings(content: string, kind: "pyproject" | "uv.toml
       if (priority !== null ? /^(?:supplemental|secondary)$/.test(priority) : s[4] === "secondary" && isTrue(p.value)) b.isDefault = false;
     }
   }
-  for (const b of blocks.values()) if (b.url && !b.explicit) judge(b.url, b.isDefault);
+  for (const b of blocks.values()) {
+    if (b.url && !b.explicit) judge(b.url, b.isDefault);
+    // `name = "pypi"` with no url is pypi.org itself, given to leave packages out of it (`exclude_packages`).
+    else if (b.kind === "pdm" && !b.url && !b.isDefault) out.push({ url: PDM_NO_URL_LABEL, setting: "tool.pdm.source" });
+  }
   // The net: any other location setting (the per-package sources are manifestPrivateSources').
   for (const hit of tomlNet(paths, handled, isPublicExtraPypiIndex, PER_PACKAGE)) out.push({ url: hit.url, setting: hit.setting, maybe: true });
   return { settings: out, unread: null };
