@@ -336,7 +336,17 @@ describe("N7: the walk up from a manifest has no cut", () => {
     expect(cargoPathProblem(deep)).toBe(`the workspace's folder is more than ${MAX_LEVELS_ABOVE} folders deep, more than this server walks up to find the manifests cargo reads above it`);
     // One level inside the bound is walked (nothing is there, so nothing is refused).
     const levels = path.resolve(dir).split(/[\\/]+/).filter(Boolean).length;
-    expect(cargoPathProblem(path.join(dir, ...Array(MAX_LEVELS_ABOVE - levels - 2).fill("a")))).toBeNull();
+    const inside = path.join(dir, ...Array(MAX_LEVELS_ABOVE - levels - 2).fill("a"));
+    // Where the system cannot name a path this long (macOS stops at 1,024 bytes: CI's macOS leg, 2026-12-27), the
+    // manifest there is said unread, which refuses the workspace too; it is never the depth that is given as the reason.
+    let nameable = true;
+    try {
+      fs.lstatSync(path.join(inside, "Cargo.toml"));
+    } catch (error) {
+      nameable = (error as { code?: string }).code !== "ENAMETOOLONG";
+    }
+    if (nameable) expect(cargoPathProblem(inside)).toBeNull();
+    else expect(cargoPathProblem(inside)).toMatch(/^Cargo\.toml could not be read \(ENAMETOOLONG/);
   });
 });
 
