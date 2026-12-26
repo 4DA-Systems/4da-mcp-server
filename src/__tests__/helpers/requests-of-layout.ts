@@ -41,7 +41,7 @@ let sent: string[];
 let saved: NodeJS.ProcessEnv;
 
 /** Registers the set-up and clean-up of the test file that calls it. */
-export function requestsOfLayouts(): { ask(layout: Layout, ecosystem: "npm" | "PyPI" | null, names: string[]): Promise<Asked>; folder(): string } {
+export function requestsOfLayouts(): { ask(layout: Layout, ecosystem: "npm" | "PyPI" | "crates.io" | null, names: string[]): Promise<Asked>; folder(): string } {
   beforeEach(() => {
     scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "4da-layout-")));
     sent = [];
