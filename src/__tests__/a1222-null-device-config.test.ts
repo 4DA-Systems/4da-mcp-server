@@ -259,6 +259,21 @@ describe.runIf(process.platform !== "win32")("a configuration file linked to /de
     fs.symlinkSync("/proc/self/cwd/a1222-e2-not-here", path.join(home, "selfdir"));
     expect(readRuleFile(path.join(home, "selfdir", "pip.conf"))).toMatchObject({ state: "unreadable" });
   });
+  it.runIf(fs.existsSync("/dev/shm"))("a link to a regular file under /dev is not absent: what it holds could make names private, and it is not read", () => {
+    // RD04 survived its own tests on Linux (run 51988433793, 2026-12-27): since review E a link into /proc never
+    // reaches the line that tells a regular file from a device, and no test had a regular file under /dev.
+    const shm = fs.mkdtempSync("/dev/shm/4da-a1227-");
+    try {
+      fs.writeFileSync(path.join(shm, "npmrc"), "@zq:registry=https://npm.zq-a1227.invalid/\n");
+      fs.symlinkSync(path.join(shm, "npmrc"), path.join(home, "shm.npmrc"));
+      expect(readRuleFile(path.join(home, "shm.npmrc"))).toMatchObject({ state: "unreadable" });
+      // The device beside it is still absent.
+      fs.symlinkSync("/dev/null", path.join(home, "null2.npmrc"));
+      expect(readRuleFile(path.join(home, "null2.npmrc"))).toEqual({ state: "absent" });
+    } finally {
+      fs.rmSync(shm, { recursive: true, force: true });
+    }
+  });
   it.runIf(fs.existsSync("/proc/self/environ"))("a link to a regular file under /proc stays unreadable", () => {
     fs.symlinkSync("/proc/self/environ", path.join(home, "env.npmrc"));
     expect(readRuleFile(path.join(home, "env.npmrc"))).toMatchObject({ state: "unreadable" });

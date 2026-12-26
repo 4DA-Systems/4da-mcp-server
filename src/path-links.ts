@@ -80,6 +80,17 @@ function split(abs: string): { root: string; parts: string[] } {
 }
 
 /**
+ * A link's target as it is resolved: on Windows readlink gives a link to `\\?\Volume{GUID}\x` back as
+ * `\??\Volume{GUID}\x`, and resolved as written that is a folder named `??` on the current drive (review B, O1).
+ * It is put back into the `\\?\` form it names. Elsewhere the text is the target. The platform is a parameter so
+ * that the rule has a test on every system: the mutation job runs on Linux, where this line could not be killed
+ * (NC04 survived there on 2026-12-27).
+ */
+export function linkTargetForm(target: string, platform: NodeJS.Platform = process.platform): string {
+  return platform === "win32" ? target.replace(/^[\\/]\?\?(?=[\\/])/, "\\\\?") : target;
+}
+
+/**
  * The first link on the way to `p` that is not followed, or null when every link on the way has a
  * local target (or there is none). Components at or above `below` are not looked at: they are the
  * folders the caller already stands in (a project's root, the user's own folders above it). Each
@@ -132,7 +143,7 @@ export function refusedLinkOnPath(p: string, options: ReachOptions & { below?: s
     if (reach.kind !== "local") return { link: next, target, reach };
     // readlink gives a link to `\\?\Volume{GUID}\x` back as `\??\Volume{GUID}\x` (review B, O1): resolved as the `\\?\`
     // form it names, so what lies past it is judged on that volume, not under a folder named `??`.
-    const resolved = path.resolve(path.dirname(next), process.platform === "win32" ? target.replace(/^[\\/]\?\?(?=[\\/])/, "\\\\?") : target);
+    const resolved = path.resolve(path.dirname(next), linkTargetForm(target));
     // `systemFiles` (a reader of a project file): on POSIX a link into /proc, /sys or /dev is not followed either.
     const tree = options.systemFiles && process.platform !== "win32" ? systemTree(resolved) : null;
     if (tree) return { link: next, target, reach: { kind: "device", name: tree } };
