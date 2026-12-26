@@ -264,7 +264,9 @@ describe("5: an entry another package needs, missing from a file read whole", ()
 
 describe("1a: a lockfile only not compared with its manifest is a note, never a lead", () => {
   it("the totals stay numbers, the summary leads with nothing, the plan keeps its data", async () => {
-    write({ "composer.json": "{ not json", "composer.lock": JSON.stringify({ packages: [{ name: "a/a", version: "1.0.0", dist: { type: "zip", url: "https://api.github.com/repos/a/a/zipball/x" } }], "packages-dev": [] }) });
+    // The entry as Composer locks what Packagist serves, with Packagist's notification address: beside a composer.json that
+    // cannot be read, an entry without it is withheld (the repositories that file declares are not known; a1227-composer-mirrors).
+    write({ "composer.json": "{ not json", "composer.lock": JSON.stringify({ packages: [{ name: "a/a", version: "1.0.0", dist: { type: "zip", url: "https://api.github.com/repos/a/a/zipball/x" }, "notification-url": "https://packagist.org/downloads/" }], "packages-dev": [] }) });
     const scan = await call("vulnerability_scan", { force_refresh: true });
     expect(scan.total_vulnerable_packages).toBe(0);
     expect(scan.found_in_checked_dependencies).toBeUndefined();
