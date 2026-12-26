@@ -97,7 +97,7 @@
  * counts for a range, the answer for the release its inclusive upper bound names counts when its
  * other bounds are lower bounds (judge) [test: a1125-w2-hook-round22, a1125-w2-hook-round20,
  * a651-hook-ranges, a1125-w2-hook-contract]. P3: an answer counts for LEDGER_WINDOW_MS (24 hours)
- * after it was recorded, and for the reading latest for LATEST_WINDOW_MS (1 hour) [test:
+ * after it was recorded, and for the reading latest or a range for LATEST_WINDOW_MS (1 hour) [test:
  * a1125-w2-hook-round20, a1125-w2-hook-contract]. P3: a proceed or review answer, and a private
  * record, count only from a ledger line whose server version is at least MIN_VERDICT_SERVER,
  * compared numerically on its release numbers (a pre-release of that version meets it), while an
@@ -780,7 +780,7 @@
  * Bash and PowerShell; PostToolUse for advice) that stops a dependency version from being written
  * or installed before `dependency_check` has judged it, against the check ledger the server writes
  * in its data folder (src/check-ledger.ts), entries of the last 24 hours only (1 hour for a verdict
- * for `latest`, LATEST_WINDOW_MS). Each entry counts only for the reading the server judged: an exact
+ * for `latest` or for a range, LATEST_WINDOW_MS). Each entry counts only for the reading the server judged: an exact
  * version only by an answer for that one release (no `requested`, or `latest` for that release), a
  * range only by an answer whose `requested` is that range; a crates.io bare `1.2.3` is the caret
  * range ^1.2.3 (needs the answer for `1.2.3`, which the server records as the caret reading), only
@@ -1209,9 +1209,10 @@ const SELF_LIMIT_MS = 8000;
 /** How long a dependency_check verdict counts. */
 const LEDGER_WINDOW_MS = 24 * 60 * 60 * 1000;
 /**
- * Round 20 (Q2): a verdict for `latest` (what a name alone and every unbounded spec ask for) is
- * honoured for 1 hour, not 24: a release published after it was recorded is not what it judged.
- * Exact versions and bounded ranges keep the 24 hours.
+ * Round 20 (Q2): a verdict for `latest` (what a name alone asks for) is honoured for 1 hour, not 24:
+ * a release published after it was recorded is not what it judged. So is the verdict for any other
+ * constraint, bounded or not (cloud review 2026-12-22, H1): `^1.0.0` admits 1.0.3 the day it is
+ * published. An exact version keeps the 24 hours.
  */
 const LATEST_WINDOW_MS = 60 * 60 * 1000;
 /** The clock the ledger was read at (readLedger). */
@@ -11232,7 +11233,11 @@ function judge(index, c) {
   // names the same single release), a range only by an entry whose `requested` is that range.
   // (A `latest` answer judged exactly the one release it records, so it counts for that release.)
   const exactEntry = (e) => typeof e.requested !== "string" || e.ak.toLowerCase() === LATEST || (exactReading(eco, e.requested) !== null && versionKey(eco, exactReading(eco, e.requested)) === e.vk);
-  const fresh = (e) => constraint !== LATEST || Date.parse(e.t) >= ledgerReadAt - LATEST_WINDOW_MS;
+  // Every constraint, not only `latest` (cloud review 2026-12-22, H1): a range admits a release published after its
+  // answer just as `latest` does. Recorded for `*` or `>=1.0.0` (what the denial asks the agent to check for those
+  // specs), an answer counted for 24 hours where the same question spelled `latest` counted for one; and 23 hours
+  // after a proceed for `^1.0.0`, `npm install left-pad@^1.0.0` went ahead and took a release published since.
+  const fresh = (e) => constraint === null || Date.parse(e.t) >= ledgerReadAt - LATEST_WINDOW_MS;
   const matching = forPackage.filter((e) => !isWithheld(e) && (exactVersion ? e.vk === want && exactEntry(e) : e.ak === constraint));
   const answers = matching.filter(fresh);
   const stale = matching.length > answers.length ? matching.at(-1) : null;
@@ -11397,7 +11402,7 @@ function denialFor(introduced, ledger, dir, what) {
     );
   }
   for (const { c, last, stale } of unchecked.slice(0, 10)) {
-    if (stale) lines.push(`- ${quotedChange(c)}: the verdict for latest is older than 1 hour (it was ${stale.verdict} at ${when(stale)}): a release published since is not what it judged, so check it again.`);
+    if (stale) lines.push(`- ${quotedChange(c)}: the verdict for ${stale.ak.toLowerCase() === LATEST ? "latest" : "this range"} is older than 1 hour (it was ${stale.verdict} at ${when(stale)}): a release published since is not what it judged, so check it again.`);
     if (last) lines.push(`- ${quotedChange(c)}: the last dependency_check answer was unknown at ${when(last)}, recorded reason ${last.reason ? quoted(serverText(last.reason, 240), 260) : "(none)"}.`);
   }
   // The names are the agent's to judge before anything is sent: the hook has no registry and no

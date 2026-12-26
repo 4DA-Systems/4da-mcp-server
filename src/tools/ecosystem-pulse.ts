@@ -40,7 +40,7 @@ interface EcosystemPulseResult {
 export const ecosystemPulseTool = {
   name: "ecosystem_pulse",
   description:
-    "Live ecosystem news relevant to your tech stack. Surfaces trending Hacker News discussions filtered by your detected technologies. Updated on server startup.",
+    "Live ecosystem news relevant to your tech stack. Surfaces trending Hacker News discussions filtered by your detected technologies. Fetched only when called.",
   inputSchema: {
     type: "object" as const,
     properties: {

@@ -115,18 +115,39 @@ describe("Q2: a verdict for latest is honoured for 1 hour", () => {
     write(LATEST(61));
     expect(s.write(`${s.project}/package.json`, JSON.stringify({ dependencies: { ms: "*" } })).decision).toBe("deny");
   });
-  it("an exact version and a bounded range keep 24 hours", () => {
+  // Cloud review 2026-12-22, H1: a range admits a release published after its answer, as `latest` does. An answer
+  // recorded for `*` or `>=2.0.0` counted for 24 hours (the same question spelled `latest`: one), and 23 hours after a
+  // proceed for `^2.1.0`, `npm install ms@^2.1.0` went ahead and took whatever was published since.
+  const withRanges = (minutes: number) =>
     writeFileSync(
       join(s.home, "check-ledger.jsonl"),
       [
         { t: at(23 * 60), ecosystem: "npm", package: "ms", version: "2.1.3", verdict: "proceed" },
-        { t: at(23 * 60), ecosystem: "npm", package: "ms", version: "2.1.3", requested: "^2.1.0", verdict: "proceed" },
+        ...["^2.1.0", "*", ">=2.0.0", "2.x"].map((requested) => ({ t: at(minutes), ecosystem: "npm", package: "ms", version: "2.1.3", requested, verdict: "proceed" })),
       ]
         .map((e) => JSON.stringify({ sv: "6.7.3", ...e }))
         .join("\n") + "\n",
     );
+  const RANGE_COMMANDS = ["npm install ms@^2.1.0", "npm install 'ms@*'", "npm install 'ms@>=2.0.0'", "npm install ms@2.x"];
+  it("an exact version keeps 24 hours", () => {
+    withRanges(61);
     expect(run("npm install ms@2.1.3").decision).toBe("allow");
-    expect(run("npm install ms@^2.1.0").decision).toBe("allow");
+  });
+  for (const command of RANGE_COMMANDS) {
+    it(`a range's verdict is honoured for 1 hour, bounded or not: ${command}`, () => {
+      withRanges(59);
+      expect(run(command).decision).toBe("allow");
+      withRanges(61);
+      const r = run(command);
+      expect(r.decision).toBe("deny");
+      expect(r.text).toContain("the verdict for this range is older than 1 hour");
+    });
+  }
+  it("a range written into package.json: the same hour", () => {
+    withRanges(59);
+    expect(s.write(`${s.project}/package.json`, JSON.stringify({ dependencies: { ms: "^2.1.0" } })).decision).toBe("allow");
+    withRanges(61);
+    expect(s.write(`${s.project}/package.json`, JSON.stringify({ dependencies: { ms: "^2.1.0" } })).decision).toBe("deny");
   });
 });
 

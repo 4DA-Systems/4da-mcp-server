@@ -961,11 +961,19 @@ export function cargoWorkspaceManifests(dir: string, rootContent: string): strin
   return [...new Set(out)].slice(0, 500);
 }
 
-/** Cargo's configuration files for a directory: `.cargo/config.toml` (and `config`) there and above, then CARGO_HOME's. */
+/** Cargo's configuration files for a directory: `.cargo/config` and `.cargo/config.toml` there and above, then CARGO_HOME's. */
+
+/** Whether `file` is the `config.toml` that cargo ignores because `config` beside it was read (`read`: the files read so far). */
+export function cargoConfigShadowed(file: string, read: ReadonlySet<string>): boolean {
+  return path.basename(file) === "config.toml" && read.has(path.join(path.dirname(file), "config"));
+}
+
 export function cargoConfigFiles(dirs: string[], env: NodeJS.ProcessEnv, ancestorsOf: (dir: string) => string[]): string[] {
   const files: string[] = [];
-  for (const dir of new Set(dirs.flatMap((d) => ancestorsOf(path.resolve(d))))) files.push(path.join(dir, ".cargo", "config.toml"), path.join(dir, ".cargo", "config"));
-  for (const cargoHome of cargoHomes(env)) files.push(path.join(cargoHome, "config.toml"), path.join(cargoHome, "config"));
+  // `config` before `config.toml`: where a folder holds both, cargo reads `config` and ignores the other
+  // ("both ... exist. Using `.cargo/config`", cargo 1.97), and so does the reader of this list (cloud review 2026-12-22, F14).
+  for (const dir of new Set(dirs.flatMap((d) => ancestorsOf(path.resolve(d))))) files.push(path.join(dir, ".cargo", "config"), path.join(dir, ".cargo", "config.toml"));
+  for (const cargoHome of cargoHomes(env)) files.push(path.join(cargoHome, "config"), path.join(cargoHome, "config.toml"));
   return [...new Set(files.map((f) => path.resolve(f)))];
 }
 
@@ -1005,6 +1013,8 @@ export interface CargoConfigFacts {
   patched: Array<{ name: string; registry: string }>;
   /** The net: any other key path naming a registry, an index or `replace-with` whose value is not crates.io. */
   net: TomlNetHit[];
+  /** The file has an `include` key: cargo merges the files it names, and this reader does not read them. */
+  includes?: true;
   /** Set when the file was not read whole (a bound, a value never closed): completes "<file> ...". */
   unread: string | null;
 }
@@ -1031,7 +1041,12 @@ export function cargoConfigFacts(content: string): CargoConfigFacts {
     const s = p.path;
     const field = keyNorm(s[s.length - 1] ?? "");
     const value = () => tomlStringValue(p.value, true);
-    if (s[0] === "source" && s.length === 3) {
+    // `include = [...]`: other configuration files, merged by cargo (it searched a private index named only in an
+    // included file). They are not read here, so the file says it has one and the merge fails closed (F11).
+    if (keyNorm(s[0] ?? "") === "include") {
+      handled.add(p);
+      facts.includes = true;
+    } else if (s[0] === "source" && s.length === 3) {
       handled.add(p);
       const entry = facts.sources.get(s[1]) ?? { registry: null, replaceWith: null, git: null, copy: false };
       facts.sources.set(s[1], entry);
@@ -1084,6 +1099,7 @@ export function cargoConfigPrivate(files: Array<{ file: string; content: string;
   for (const { file, content, facts: known } of files) {
     const facts = known ?? cargoConfigFacts(content);
     if (facts.unread) fallback ??= { url: "a Cargo configuration that could not be read", from: `${file} ${facts.unread}`, unread: true };
+    if (facts.includes) fallback ??= { url: "the Cargo configuration files an `include` names, which this server does not read", from: `${file}: \`include\` (what those files set is not known, so crates.io is not known to be used; put the source settings in this file for the server to read them)`, unread: true };
     for (const [name, s] of facts.sources) {
       const entry = sources.get(name);
       if (!entry) sources.set(name, { ...s, file });
@@ -1101,6 +1117,7 @@ export function cargoConfigPrivate(files: Array<{ file: string; content: string;
     if (hit) fallback ??= { url: what, from: `${file}: \`${hit.setting}\`, a Cargo setting this server does not read the way cargo does, so it is taken as crates.io's replacement; correct or remove it if nothing should install from it`, maybe: true };
   }
   let mirror: PrivateSetting | null = null;
+  const publicMirrors = publicMirrorHosts(env);
   const replaced = sources.get("crates-io");
   let target = replaced?.replaceWith ?? null;
   const from = replaced?.file ?? "Cargo configuration";
@@ -1114,6 +1131,15 @@ export function cargoConfigPrivate(files: Array<{ file: string; content: string;
       // A value from CARGO_REGISTRIES_<NAME>_INDEX is shown by its host only: its path may hold a token (review 5, the MAJOR).
       const variable = `CARGO_REGISTRIES_${target.toUpperCase().replace(/[-.]/g, "_")}_INDEX`;
       if (!isPublicCratesSource(full) && !isPublicCratesSource(url) && !/index\.crates\.io|github\.com\/rust-lang\/crates\.io-index/i.test(url)) mirror = fromEnv ? { ...envSetting(url, variable), from: `${from}; ${variable}, read from this server's environment` } : { url: sourceLabel(url), from };
+      // A source whose own URL is crates.io or a public mirror, and that is itself replaced: cargo goes on to its
+      // replacement, which may not be public (`[source.mirror] registry = <a public mirror>` with
+      // `replace-with = "acme"`: cargo 1.97 searched acme, and the walk ended at the mirror). A source whose own
+      // URL is not public still ends the walk, as before. F13.
+      if (src?.replaceWith && (!mirror || declaredMirror(url, publicMirrors))) {
+        mirror = null;
+        target = src.replaceWith;
+        continue;
+      }
       break;
     }
     // A git repository in crates.io's place: every crate comes from it.
@@ -1123,6 +1149,10 @@ export function cargoConfigPrivate(files: Array<{ file: string; content: string;
     // A vendored directory or local registry: crates.io's own crates, copied.
     else target = src.replaceWith;
   }
+  // `[source.crates-io] registry = "<url>"`: crates.io's own index set to another place, with or without a
+  // `replace-with` (cargo 1.97 searched that index for every crate). F12.
+  const own = replaced?.registry ?? null;
+  if (!mirror && own && !isPublicCratesSource(/^[a-z]+\+/i.test(own) ? own : `registry+${own}`) && !isPublicCratesSource(own) && !/index\.crates\.io|github\.com\/rust-lang\/crates\.io-index/i.test(own)) mirror = { url: sourceLabel(own), from };
   // Still replaced after MAX_CONFIG_CHAIN hops (a loop of copies, or a long chain): where it ends is not known.
   if (!mirror && target && hop >= MAX_CONFIG_CHAIN) mirror = { url: `the source "${target}", at the end of more than ${MAX_CONFIG_CHAIN} source replacements, which this server does not follow`, from, unread: true };
   return { mirror: mirror ?? fallback, patched };

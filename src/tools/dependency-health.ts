@@ -148,7 +148,12 @@ function nothingChecked(start: number, liveIntel: LiveIntelligence | null, only?
   const root = liveIntel?.getProjectRoot() ?? process.cwd();
   // A system directory is not scanned at all (project-scope.ts): say that, and walk nothing.
   const refused = systemDirectoryProblem(root);
-  const discovery = refused ? null : (liveIntel?.getDiscovery() ?? discoveryFor(root));
+  // The project could not be read (the layer is FAILED): said first, with why (review 9, F1). Read before anything
+  // walks the project again: a project refused for a link to a network path threw from that second walk
+  // (LinkNotFollowed), and this tool alone answered a bare error where the others answer NOT CHECKED with the
+  // reason and the remedy (cloud review 2026-12-22, D1).
+  const failed = liveIntel?.initFailure?.() ?? null;
+  const discovery = refused ? null : (liveIntel?.getDiscovery() ?? (failed ? null : discoveryFor(root)));
   // ecosystem_filter left nothing: the project has dependencies, none of them in that ecosystem.
   // That is "nothing was checked", not a perfect score (it read 100/100 over 0 dependencies).
   const elsewhere = only
@@ -170,8 +175,6 @@ function nothingChecked(start: number, liveIntel: LiveIntelligence | null, only?
           .map((p) => `${p.name} (${p.why})`)
           .join("; ")}${priv.length > 3 ? `; and ${priv.length - 3} more (vulnerability_scan lists each with why)` : ""}.`
       : null;
-  // The project could not be read (the layer is FAILED): said first, with why (review 9, F1).
-  const failed = liveIntel?.initFailure?.() ?? null;
   const notes = [
     ...(failed ? [`NOT CHECKED: ${failed}.`] : []),
     ...(privateNote ? [privateNote] : []),

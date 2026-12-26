@@ -60,6 +60,7 @@ import { refusedLinkOnPath, type RefusedLink } from "./path-links.js";
 import { tomlSyntaxProblem } from "./live/lockfile-parsers.js";
 import { goWorkFor, isRequirementsFileName } from "./live/lockfile-parsers-pygo.js";
 import { readTextFile } from "./live/text-file.js";
+import { tomlDependencyEntries } from "./live/registry-spellings.js";
 import { parsePyprojectDependencies, tomlTable } from "./project-manifests.js";
 import { scanCurrentProject, type ProjectScanResult } from "./project-scanner.js";
 import { startWalkBudget, walkBudgetNote } from "./walk-budget.js";
@@ -618,6 +619,8 @@ function unlockedManifestsIn(dir: string, rel: string, names: string[], covers: 
       else if (/(?:^|\.)(?:dev-|build-)?dependencies$/.test(table) && /^\s*[A-Za-z_][\w-]*\s*[=.]/.test(line)) count++;
       else if (table === "package") crate ??= /^\s*name\s*=\s*"([^"]*)"/.exec(line)?.[1] ?? null;
     }
+    // Dependencies in a spelling the lines above do not count (`[dependencies.<name>]`, `[dev_dependencies]`): F15.
+    if (!broken && count === 0) count = tomlDependencyEntries(content, "cargo");
     if (!broken && count > 0 && !(crate && covers.some((c) => c.coversCrate(crate as string)))) out.push({ name: "Cargo.toml", ecosystem: "crates.io", dependencies: count });
   }
   if (names.includes("pyproject.toml")) {
@@ -629,7 +632,8 @@ function unlockedManifestsIn(dir: string, rel: string, names: string[], covers: 
         return out;
       }
       const declared = parsePyprojectDependencies(content);
-      const count = declared.deps.length + declared.devDeps.length;
+      // Or dependencies in a spelling that reader does not name (`[tool.poetry.dependencies.<name>]`): F15.
+      const count = declared.deps.length + declared.devDeps.length || tomlDependencyEntries(content, "pyproject");
       const project = /^name\s*=\s*["']([^"']+)["']/m.exec(tomlTable(content, "project") ?? tomlTable(content, "tool.poetry") ?? "")?.[1] ?? null;
       if (count > 0 && !(project && covers.some((c) => c.coversPythonProject(project)))) out.push({ name: "pyproject.toml", ecosystem: "PyPI", dependencies: count });
     } catch {
@@ -1457,6 +1461,17 @@ export function treeResolutionGroups(entries: ProjectTreeEntry[]): Array<{
       const pinned = language === "python" && pins;
       if (!byLanguage[language] && (pinned || locks.some((lock) => present.includes(lock)))) {
         byLanguage[language] = { deps: [], devDeps: [] };
+      }
+    }
+    // A manifest whose every dependency is in a spelling the scanner does not name is a project too: with no group,
+    // the registry, index, git or path each dependency names was never read, and asked about by name it was sent
+    // to the public registry (cloud review 2026-12-22, F15).
+    for (const [language, manifest, kind] of [["rust", "Cargo.toml", "cargo"], ["python", "pyproject.toml", "pyproject"]] as const) {
+      if (byLanguage[language]) continue;
+      try {
+        if (projectExists(path.join(dir, manifest)) && tomlDependencyEntries(readTextFile(path.join(dir, manifest)), kind) > 0) byLanguage[language] = { deps: [], devDeps: [] };
+      } catch {
+        // Not readable: nothing can be said about it here.
       }
     }
     return Object.entries(byLanguage).map(([language, { deps, devDeps }]) => ({

@@ -521,6 +521,38 @@ export function tomlPaths(content: string): TomlRead {
   return { paths, ignored, unread };
 }
 
+/**
+ * How many dependencies a Cargo.toml or a pyproject.toml declares, in any spelling TOML has for them:
+ * `[dependencies.<name>]`, `dependencies.<name>.version` at the root, `["dependencies"]`, `[dev_dependencies]`,
+ * `[tool.poetry.dependencies.<name>]`, `[tool.poetry] dependencies = { .. }`, `[tool.uv.sources]`. The readers that
+ * count a manifest's dependencies line by line see none of these, and a manifest with nothing counted was no
+ * project: nothing read where its packages come from (cloud review 2026-12-22, F15). 0 when the file is not read
+ * whole (its syntax problem is said elsewhere).
+ */
+export function tomlDependencyEntries(content: string, kind: "cargo" | "pyproject"): number {
+  let read: TomlRead;
+  try {
+    read = tomlPaths(content);
+  } catch {
+    return 0;
+  }
+  if (read.unread) return 0;
+  const segment = (s: string | undefined) => (s ?? "").toLowerCase().replace(/_/g, "-");
+  const deps = (s: string | undefined) => /^(?:dev-|build-)?dependencies$/.test(segment(s));
+  const seen = new Set<string>();
+  for (const { path: at } of read.paths) {
+    const s = at.map(segment);
+    // Where the dependency's own key is.
+    let key = -1;
+    if (kind === "cargo") key = deps(at[0]) ? 1 : s[0] === "workspace" && deps(at[1]) ? 2 : s[0] === "target" && deps(at[2]) ? 3 : -1;
+    else if (s[0] === "tool" && s[1] === "poetry") key = s[2] === "dependencies" || s[2] === "dev-dependencies" ? 3 : s[2] === "group" && s[4] === "dependencies" ? 5 : -1;
+    else if (s[0] === "tool" && s[1] === "uv" && s[2] === "sources") key = 3;
+    if (key < 0 || at.length <= key || (kind === "pyproject" && s[key] === "python")) continue;
+    seen.add(at.slice(0, key + 1).join("\0"));
+  }
+  return seen.size;
+}
+
 /** A TOML string's text: a basic string with its escapes read, a literal or multi-line one as written; null for no string. */
 export function tomlStringValue(value: string, decode: boolean): string | null {
   const v = value.trim();

@@ -33,7 +33,7 @@ import * as path from "node:path";
 import { refusedLinkOnPath, refusedLinkWords, type RefusedLink } from "../path-links.js";
 import { projectLstatSync, projectPathRefusal, projectReaddirSync } from "../project-fs.js";
 import { notOpenedWords, pathReach, type PathReach } from "../path-reach.js";
-import { hasWildcard, wildcardMatch } from "./glob-match.js";
+import { hasWildcard } from "./glob-match.js";
 import { readManifestText } from "./text-file.js";
 
 /**
@@ -262,6 +262,15 @@ export function stringReach(value: string): PathReach {
 const PATH_KEYS = new Set(["path", "workspace", "members", "default-members"]);
 /** Tables whose `path` is a source file cargo tree does not open (measured): [lib], [[bin]], [[example]], [[test]], [[bench]]. */
 const TARGET_TABLES = /^(?:lib|bin|example|test|bench)$/;
+/**
+ * Tables cargo never reads: `[package.metadata]` and `[workspace.metadata]` (and the package table's old name) with
+ * everything below them. Only these: the test was "a table with a part named metadata", so a path dependency NAMED
+ * `metadata` (`[dependencies] metadata = { path = "vendor/m" }`, `[dependencies.metadata]`, a `[patch]` or
+ * `[workspace.dependencies]` entry of that name) was no path to this reader. Its manifest was never read, its path was
+ * held to no rule (outside the project, through a link), and cargo, started, opened what that manifest named
+ * (cloud review 2026-12-22, F1: cargo 1.97 opened `//192.0.2.77/share/evil/Cargo.toml`; in 6.7.2 too).
+ */
+const METADATA_TABLES = /^(?:package|project|workspace)\.metadata(?:\.|$)/;
 /** A string that starts as a UNC, device-namespace or NT object path, or a file: URL. */
 const NETWORK_SPELLING = /^\s*(?:[\\/]{2}|[\\/]\?\?[\\/]|file:)/i;
 
@@ -343,9 +352,45 @@ function manifestsAbove(dir: string): string[] {
   return out;
 }
 
+/**
+ * One part of a `members` pattern against a folder's name, as cargo's glob matches it: `*` is any run of characters
+ * and `?` is one CHARACTER. wildcardMatch (glob-match.ts) counts UTF-16 units, so a folder whose name is one character
+ * outside the basic plane (two units) did not match `?`: `members = ["vendor/?"]` with such a folder was a workspace
+ * with no member to this reader, and cargo loaded the folder's manifest (cloud review 2026-12-22, F3). The same walk
+ * as wildcardMatch, over characters: one saved `*` position, at most pattern x name steps.
+ */
+function memberMatch(pattern: string, name: string): boolean {
+  const p = Array.from(pattern);
+  const t = Array.from(name);
+  let i = 0;
+  let j = 0;
+  let star = -1;
+  let mark = 0;
+  while (j < t.length) {
+    if (i < p.length && p[i] === "*") {
+      star = i++;
+      mark = j;
+    } else if (i < p.length && (p[i] === "?" || p[i] === t[j])) {
+      i++;
+      j++;
+    } else if (star !== -1) {
+      i = star + 1;
+      j = ++mark;
+    } else {
+      return false;
+    }
+  }
+  while (i < p.length && p[i] === "*") i++;
+  return i === p.length;
+}
+
 /** The folders a `members` pattern names below `base` (a `*` or `?` in a part is matched against that folder's listing). */
 function memberDirs(base: string, pattern: string): { dirs: string[] } | { problem: string } {
   if (pattern.includes("**")) return { problem: `uses "**", which this server does not expand, so the manifests cargo would load are not known` };
+  // cargo expands `members` with the glob crate, whose patterns also have classes: `[ab]`, `[a-z]`, `[!x]`. This reader
+  // took `[` for a letter, so `members = ["vendo[r]/evil"]` named a folder that is not there, nothing was read, and
+  // cargo loaded `vendor/evil/Cargo.toml` with every path it names (cloud review 2026-12-22, F3; in 6.7.2 too).
+  if (pattern.includes("[")) return { problem: `uses a "[...]" class, which this server does not expand, so the manifests cargo would load are not known` };
   let dirs = [base];
   for (const part of pattern.split(/[\\/]+/).filter((p) => p !== "" && p !== ".")) {
     const next: string[] = [];
@@ -365,7 +410,7 @@ function memberDirs(base: string, pattern: string): { dirs: string[] } | { probl
         continue;
       }
       for (const child of children) {
-        if (!wildcardMatch(part, child.name)) continue;
+        if (!memberMatch(part, child.name)) continue;
         // A link is a member as cargo's glob sees it; it is judged with every folder found (cargoPathProblem).
         if (!child.isDirectory() && !child.isSymbolicLink()) continue;
         next.push(path.join(d, child.name));
@@ -459,9 +504,16 @@ export function cargoPathProblem(dir: string): string | null {
     // dependency that is no member opens every Cargo.toml between it and the root (review D, D1: `vendor/Cargo.toml` as a
     // link to a share, or naming one in `[workspace.dependencies]`, was opened unjudged). Each one inside is judged.
     if (inside) for (const above of manifestsAbove(base)) if (within(root, above)) enqueue(above, true);
+    // The lockfile cargo reads is the workspace ROOT's, and any manifest read here can be that root: one above the
+    // lockfile's folder, or one a package's `workspace = "vendor/ws"` names. A root that is a package has its folder's
+    // links judged below (packageLinkProblem); a virtual root had none judged, so a `Cargo.lock` there that is a link
+    // to a share was followed by cargo (cloud review 2026-12-22, F2: cargo 1.97 stats and opens `<root>/Cargo.lock`
+    // before anything else; in 6.7.2 too). Judged beside every manifest that is there, whatever it holds.
+    const lockLink = refusedLinkOnPath(path.join(base, "Cargo.lock"), { below: base });
+    if (lockLink) return `${shown(path.join(base, "Cargo.lock"))} is the lockfile cargo reads when ${name} is the workspace's root, so the workspace is not given to cargo: ${refusedLinkWords(lockLink)}`;
     for (const { table, key, value } of strings) {
       const said = `"${value.slice(0, 200)}" (\`${key}\` in ${name})`;
-      const pathKey = PATH_KEYS.has(key) && !TARGET_TABLES.test(table) && !/(?:^|\.)metadata(?:\.|$)/.test(table);
+      const pathKey = PATH_KEYS.has(key) && !TARGET_TABLES.test(table) && !METADATA_TABLES.test(table);
       // Any string spelled as a network or device path, whatever its key; a DOS device name only where cargo takes a path.
       const words = pathKey || NETWORK_SPELLING.test(value) ? notOpenedWords(stringReach(value)) : null;
       if (words) return `${said} ${words.replace("so it is not opened", "so cargo is not given it")}`;

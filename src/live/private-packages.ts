@@ -42,7 +42,6 @@ import { runSteps, STEP_MASK, type Steps } from "./yield-point.js";
 import {
   CODE_HOSTS,
   hostOf,
-  inlineKey,
   isPublicCratesSource,
   isPublicExtraPypiIndex,
   isPublicNpmHost,
@@ -62,6 +61,7 @@ import { decide, shownVariables, writtenLabel, type EnvExpanded, type Located } 
 import {
   cargoConfigFacts,
   cargoConfigFiles,
+  cargoConfigShadowed,
   cargoConfigPrivate,
   cargoHomes,
   cargoWorkspaceManifests,
@@ -1199,13 +1199,22 @@ function elementMatch(pattern: string, value: string, open = false): boolean {
  */
 export function goPrivateMatch(patterns: string, modulePath: string): string | null {
   const parts = modulePath.toLowerCase().split("/");
+  // The path as written too (cloud review 2026-12-22, F4; in 6.7.2 too). Lowercasing both sides is not
+  // only wider than Go: a class can stop matching. `[A-z]` takes `_` and becomes `[a-z]`, which does not;
+  // `[^a-z]` takes the `P` of `Payments`, and not the `p` it was compared with. Go called those modules
+  // private and their names went to OSV and the public proxy. A module is private when either reading
+  // matches: Go's own, or the lowercased one this function always made.
+  const written = modulePath.split("/");
   for (const raw of patterns.split(",")) {
     const pattern = trimSlashes(raw.trim());
     if (!pattern) continue;
     const cut = pattern.length > MAX_PATTERN;
-    const elements = (cut ? pattern.slice(0, MAX_PATTERN) : pattern).toLowerCase().split("/");
+    const kept = cut ? pattern.slice(0, MAX_PATTERN) : pattern;
+    const elements = kept.toLowerCase().split("/");
     if (elements.length > parts.length) continue;
-    if (elements.every((e, i) => elementMatch(e, parts[i], cut && i === elements.length - 1))) return cut ? `${pattern.slice(0, 80)}... (cut at ${MAX_PATTERN.toLocaleString("en-US")} characters)` : pattern;
+    const last = elements.length - 1;
+    const matches = (against: readonly string[], from: readonly string[]) => from.every((e, i) => elementMatch(e, against[i], cut && i === last));
+    if (matches(parts, elements) || matches(written, kept.split("/"))) return cut ? `${pattern.slice(0, 80)}... (cut at ${MAX_PATTERN.toLocaleString("en-US")} characters)` : pattern;
   }
   return null;
 }
@@ -1401,8 +1410,8 @@ function tempFolderKeys(): Set<string> {
 
 /**
  * `index-url`, `extra-index-url` and `find-links` from a pip config file's [global] and [install]
- * sections. A value may continue on indented lines, for every key (INI continuation, as Python's
- * configparser reads it): `index-url =` with the URL on the next line set a private index that was
+ * sections. A value may continue on lines indented deeper than its key, for every key (INI continuation, as
+ * Python's configparser reads it): `index-url =` with the URL on the next line set a private index that was
  * never read, and the requirements' names reached OSV.dev and pypi.org (R8, B4). A `find-links`
  * location that is not public counts as an extra index. Keys are read as pip's options are, an
  * unambiguous prefix included (resolvePipOption).
@@ -1430,20 +1439,32 @@ export function pipConfigIndexes(content: string): { index: string | null; index
   // Lines end at CR, LF or both. Every section is read, not only [global] and [install]: pip applies a
   // command's section to that command (download, wheel, lock install from an index too), and reading a
   // section pip would not use for an install can only make more names private.
+  // The indentation of the key or section header read last (configparser's indent_level). Only a line
+  // indented DEEPER than it continues the key above. A line indented no deeper is a key of its own, and
+  // so is the first line under a section header however far it is indented: a file whose keys are all
+  // indented, as a .gitconfig's are, is one pip reads, and its private index was never seen here, so the
+  // requirements' names reached OSV.dev and pypi.org (cloud review 2026-12-22, F5; in 6.7.2 too).
+  let level = 0;
   for (const line of content.split(/\r\n|\r|\n/)) {
     // Comment lines, and a `#` or `;` comment after whitespace.
     if (/^\s*[#;]/.test(line)) continue;
     const raw = withoutIniComment(line);
+    // A blank line ends nothing: configparser keeps it inside the value being read (empty_lines_in_values),
+    // so the indented lines after it are still that key's (F5: a second index under a blank line).
+    if (!raw.trim()) continue;
+    const indent = raw.length - raw.trimStart().length;
     const header = /^\s*\[([^\]]+)\]\s*$/.exec(raw);
     if (header) {
       flush();
+      level = indent;
       continue;
     }
-    if (/^\s/.test(raw)) {
+    if (current && indent > level) {
       // A continuation line: more of the value of the key above it.
-      if (current && raw.trim()) pushAll(current.values, raw.trim().split(/\s+/));
+      pushAll(current.values, raw.trim().split(/\s+/));
       continue;
     }
+    level = indent;
     flush();
     const kv = /^([\w.-]+)\s*[=:]\s*(.*)$/.exec(raw.trim());
     if (!kv) continue;
@@ -2211,9 +2232,13 @@ export class PrivatePackageRules {
 
     // Cargo: each file read once through the TOML path reader (cargoConfigFacts); the source replacement is
     // per directory (cargoMirrorFor), `[patch]` names one crate, private wherever it is named.
+    const cargoRead = new Set<string>();
     for (const { file, scope } of cargoFiles) {
+      // `config.toml` beside a `config` that was read: cargo ignores it, and a value in it must not win (F14).
+      if (cargoConfigShadowed(file, cargoRead)) continue;
       const content = read(file, "crates.io", scope);
       if (content === null) continue;
+      cargoRead.add(file);
       const facts = guard(CARGO, file, null, () => CONFIG_READERS.cargoConfig(content));
       if (!facts) continue;
       if (facts.unread) {
@@ -3192,6 +3217,12 @@ function* pnpmLockSources(text: string, onSource: (name: string, version: string
   return complete;
 }
 
+/** A TOML key path's structural segment as its tool compares it: lower case, `_` as `-` (cargo still reads `dev_dependencies`). */
+const tomlSegment = (segment: string | undefined): string => (segment ?? "").toLowerCase().replaceAll("_", "-");
+
+/** An element of an array of tables in a tomlPaths path (`[0]`). */
+const tomlElement = (segment: string | undefined): boolean => /^\[\d+\]$/.test(segment ?? "");
+
 /**
  * Cargo.toml: dependencies a manifest takes from somewhere other than crates.io: another registry
  * (`registry = "acme"`, `registry-index = "..."`) or git (`git = "https://..."`, as Cargo.lock
@@ -3200,71 +3231,51 @@ function* pnpmLockSources(text: string, onSource: (name: string, version: string
  * in `[patch.<source>]`. With no Cargo.lock the exact pin `omega-ledger = { version = "=1.2.0",
  * registry = "acme" }` was sent to OSV.dev and crates.io (blind audit round 4); a `git =` one too (R7, 4).
  * A `path =` dependency is local code, never a crates.io release: its name is private too (R8).
+ *
+ * Read through the TOML path reader (tomlPaths), as every registry setting is (cloud review 2026-12-22,
+ * F9; in 6.7.2 too). The line reader this replaces knew the inline table, the `[dependencies.<name>]`
+ * table and a dotted key under a dependency header, and nothing else: `{ "registry" = "acme" }` with a
+ * quoted key, `registry = """acme"""`, `dependencies.<name>.registry` at the root, `[workspace]` with
+ * `dependencies = { ... }`, `["dependencies"]`, `[dev_dependencies]`, and `[target]` with an inline
+ * `"cfg(unix)" = { dependencies = { ... } }` each named a private registry cargo 1.97 used and this
+ * reader did not see. A manifest the path reader does not read whole throws, and the caller says the
+ * file was not read (manifestPrivateSources), never "no private source".
  */
 export function cargoManifestPrivate(content: string): Array<{ name: string; registry: string; path?: string }> {
+  const { paths, unread } = tomlPaths(content);
+  if (unread) throw new Error(unread);
   const out: Array<{ name: string; registry: string; path?: string }> = [];
   /** The `path =` of a dependency that is local code (git wins, as fromElsewhere has it). */
   const localPath = (git: string | null, local: string | null) => (!git && local ? { path: local } : {});
-  const isDepTable = (name: string) => /(?:^|\.)(?:dev-|build-)?dependencies$/.test(name) || /^patch\.(?:[^.]+|.+:\/\/.+)$/.test(name);
   const fromElsewhere = (registry: string | null, git: string | null, local: string | null = null): string | null => {
     if (git) return git;
     if (local) return `the local path ${local}`;
     return registry && registry !== "crates-io" && !isPublicCratesSource(registry) ? registry : null;
   };
-  let table = "";
-  let single: { key: string; pkg: string | null; registry: string | null; git: string | null; local: string | null } | null = null;
-  const dottedEntries = new Map<string, { key: string; pkg: string | null; registry: string | null; git: string | null; local: string | null }>();
-  const flush = () => {
-    const where = single ? fromElsewhere(single.registry, single.git, single.local) : null;
-    // A `package =` rename installs under its key: both names are the project's (privacy review 2026-11-24).
-    if (single && where) for (const name of new Set([single.key, single.pkg ?? single.key])) out.push({ name, registry: where, ...localPath(single.git, single.local) });
-    single = null;
-  };
-  for (const line of tomlLines(content)) {
-    const header = tomlHeader(line);
-    if (header) {
-      flush();
-      table = header.name;
-      const sub = /^(.*(?:^|\.)(?:dev-|build-)?dependencies|patch\.(?:[^.]+|.+:\/\/.+))\.([^.]+)$/.exec(table);
-      if (sub && !header.array) single = { key: sub[2], pkg: null, registry: null, git: null, local: null };
-      continue;
-    }
-    // `"name".path = "..."`: a quoted crate name with a dotted key (tomlKeyValue reads no dot after a quote).
-    const quotedDotted = /^("[^"]+"|'[^']+')\s*\.\s*([A-Za-z0-9_-]+)\s*=\s*(.+)$/.exec(line);
-    const kv = quotedDotted ? { key: `${quotedDotted[1]}.${quotedDotted[2]}`, value: quotedDotted[3].trim() } : tomlKeyValue(line);
-    if (!kv) continue;
-    if (single) {
-      if (kv.key === "registry" || kv.key === "registry-index") single.registry = tomlString(kv.value);
-      if (kv.key === "git") single.git = tomlString(kv.value);
-      if (kv.key === "path") single.local = tomlString(kv.value);
-      if (kv.key === "package") single.pkg = tomlString(kv.value);
-      continue;
-    }
-    if (!isDepTable(table)) continue;
-    // Dotted keys are the inline table spelled over lines: `name.path = "..."`, `name.git = "..."`,
-    // `name.registry = "..."`, `name.package = "real"` (re-check 2026-11-24: `x.workspace = true`
-    // was read as a crate named `x.workspace`, and `x.path` was not read at all).
-    const dotted = /^("[^"]+"|'[^']+'|[A-Za-z0-9_-]+)\s*\.\s*([A-Za-z0-9_-]+)$/.exec(kv.key);
-    if (dotted) {
-      const name = dotted[1].replace(/^["']|["']$/g, "");
-      const k = `${table}\0${name}`;
-      const d = dottedEntries.get(k) ?? { key: name, pkg: null, registry: null, git: null, local: null };
-      const v = tomlString(kv.value);
-      if (dotted[2] === "registry" || dotted[2] === "registry-index") d.registry = v;
-      if (dotted[2] === "git") d.git = v;
-      if (dotted[2] === "path") d.local = v;
-      if (dotted[2] === "package") d.pkg = v;
-      dottedEntries.set(k, d);
-      continue;
-    }
-    if (!kv.value.startsWith("{")) continue;
-    const where = fromElsewhere(inlineKey(kv.value, "registry") ?? inlineKey(kv.value, "registry-index"), inlineKey(kv.value, "git"), inlineKey(kv.value, "path"));
-    if (where) for (const name of new Set([kv.key, inlineKey(kv.value, "package") ?? kv.key])) out.push({ name, registry: where, ...localPath(inlineKey(kv.value, "git"), inlineKey(kv.value, "path")) });
+  const isDeps = (segment: string | undefined) => /^(?:dev-|build-)?dependencies$/.test(tomlSegment(segment));
+  // One entry per dependency key of each table, in the order the file first names it.
+  const entries = new Map<string, { key: string; pkg: string | null; registry: string | null; git: string | null; local: string | null }>();
+  for (const p of paths) {
+    const s = p.path;
+    // Where the dependency's own key is: [dependencies], [workspace.dependencies], [target.<cfg>.dependencies]
+    // (each with dev- and build-), and [patch.<source>].
+    const at = isDeps(s[0]) ? 1 : tomlSegment(s[0]) === "workspace" && isDeps(s[1]) ? 2 : tomlSegment(s[0]) === "target" && isDeps(s[2]) ? 3 : tomlSegment(s[0]) === "patch" && s.length >= 3 ? 2 : -1;
+    // `name = "1.2"` (a path that ends at the key) names no source; a field is one segment below the key.
+    if (at < 0 || s.length !== at + 2) continue;
+    const id = s.slice(0, at + 1).join("\0");
+    const entry = entries.get(id) ?? { key: s[at], pkg: null, registry: null, git: null, local: null };
+    entries.set(id, entry);
+    const field = tomlSegment(s[at + 1]);
+    const value = tomlStringValue(p.value, true);
+    if (field === "registry" || field === "registry-index") entry.registry ??= value;
+    if (field === "git") entry.git ??= value;
+    if (field === "path") entry.local ??= value;
+    if (field === "package") entry.pkg ??= value;
   }
-  flush();
-  for (const d of dottedEntries.values()) {
-    single = d;
-    flush();
+  for (const entry of entries.values()) {
+    const where = fromElsewhere(entry.registry, entry.git, entry.local);
+    // A `package =` rename installs under its key: both names are the project's (privacy review 2026-11-24).
+    if (where) for (const name of new Set([entry.key, entry.pkg ?? entry.key])) out.push({ name, registry: where, ...localPath(entry.git, entry.local) });
   }
   return out;
 }
@@ -3279,74 +3290,78 @@ export function cargoManifestPrivate(content: string): Array<{ name: string; reg
  *   and a PEP 508 `name @ <location>` in any dependency list, whose location is not public (R7, 3).
  * With no lockfile, `omega-quant==2.0.0` and `omega-risk = "1.4.0"` were sent to OSV.dev and PyPI
  * (blind audit round 4). Returns each such name with the index or location it names.
+ *
+ * Read through the TOML path reader (tomlPaths), as every registry setting is (cloud review 2026-12-22,
+ * F7 and F8; in 6.7.2 too). The line reader this replaces read a Poetry dependency's source only from a
+ * one-line inline table. Poetry's own documented forms, the `[tool.poetry.dependencies.<name>]` table
+ * and the list of constraints (`name = [{ version = ..., source = "acme" }, ...]`), were not read, nor
+ * a dotted key, a quoted `"source"` key, or `dependencies = { ... }` under `[tool.poetry]`; with an
+ * explicit source and no poetry.lock, Poetry 2.4 installed such a package from the private source and
+ * its name went to pypi.org and OSV.dev. The same for uv: `name.index = "acme"`, and `sources = { ... }`
+ * under `[tool.uv]`. A file the path reader does not read whole throws, and the caller says the file was
+ * not read (manifestPrivateSources).
  */
 export function pyprojectManifestPrivate(content: string): Array<{ name: string; registry: string; local?: true }> {
-  const indexes = new Map<string, string>();
-  const wanted: Array<{ name: string; index: string; kind: "uv" | "poetry" }> = [];
-  const direct: Array<{ name: string; registry: string; local?: true }> = [];
-  let table = "";
-  let block: { kind: "uv" | "poetry"; name: string | null; url: string | null } | null = null;
-  const endBlock = () => {
-    if (block?.name) indexes.set(`${block.kind}\0${block.name}`, block.url ?? "");
-    block = null;
-  };
-  const isPoetryDeps = (name: string) => /^tool\.poetry\.(?:dependencies|dev-dependencies|group\.[^.]+\.dependencies)$/.test(name);
-  /** A `{ git = ..., url = ..., path = ... }` source: private unless its location is public. */
-  const directSource = (name: string, table: string) => {
+  const { paths, unread } = tomlPaths(content);
+  if (unread) throw new Error(unread);
+  const blocks = new Map<string, { kind: "uv" | "poetry"; name: string | null; url: string | null }>();
+  /** One per-package source table: a dependency's own table, or one element of its list. */
+  type Source = { kind: "uv" | "poetry"; name: string; index: string | null; git: string | null; url: string | null; path: string | null; file: string | null; workspace: boolean };
+  const sources = new Map<string, Source>();
+  for (const p of paths) {
+    const s = p.path;
+    if (tomlSegment(s[0]) !== "tool") continue;
+    const tool = tomlSegment(s[1]);
+    if (tool !== "uv" && tool !== "poetry") continue;
+    const third = tomlSegment(s[2]);
+    // `[[tool.uv.index]]` / `[[tool.poetry.source]]`, and the same as an inline array: each entry's name and url.
+    if (third === (tool === "uv" ? "index" : "source")) {
+      if (s.length !== 5 || !tomlElement(s[3])) continue;
+      const block = blocks.get(`${tool}\0${s[3]}`) ?? { kind: tool, name: null, url: null };
+      blocks.set(`${tool}\0${s[3]}`, block);
+      if (tomlSegment(s[4]) === "name") block.name = tomlStringValue(p.value, true);
+      if (tomlSegment(s[4]) === "url") block.url = tomlStringValue(p.value, true);
+      continue;
+    }
+    // Where a dependency's own key is: `tool.uv.sources`, Poetry's `dependencies`, `dev-dependencies` and `group.<name>.dependencies`.
+    const at = tool === "uv" ? (third === "sources" ? 3 : -1) : third === "dependencies" || third === "dev-dependencies" ? 3 : third === "group" && tomlSegment(s[4]) === "dependencies" ? 5 : -1;
+    if (at < 0 || s.length <= at + 1) continue;
+    // A field is one segment below the key, or below one element of the key's list (`name = [{ ... }, { ... }]`).
+    const element = tomlElement(s[at + 1]) ? s[at + 1] : "";
+    if (s.length !== at + (element ? 3 : 2)) continue;
+    const id = [tool, ...s.slice(2, at + 1), element].join("\0");
+    const source = sources.get(id) ?? { kind: tool, name: s[at], index: null, git: null, url: null, path: null, file: null, workspace: false };
+    sources.set(id, source);
+    const field = tomlSegment(s[s.length - 1]);
+    if (field === (tool === "uv" ? "index" : "source")) source.index ??= tomlStringValue(p.value, true);
+    if (field === "git") source.git ??= tomlStringValue(p.value, true);
+    if (field === "url") source.url ??= tomlStringValue(p.value, true);
+    if (field === "path") source.path ??= tomlStringValue(p.value, true);
+    if (field === "file") source.file ??= tomlStringValue(p.value, true);
     // `{ workspace = true }`: a uv workspace member, local code (re-check 2026-11-24: sent to pypi.org).
-    if (/(?:^|[{,\s])workspace\s*=\s*true\b/.test(table)) {
-      direct.push({ name, registry: "a uv workspace member (local code)", local: true });
-      return;
-    }
-    const location = inlineKey(table, "git") ?? inlineKey(table, "url") ?? inlineKey(table, "path") ?? inlineKey(table, "file");
-    if (!location) return;
-    const local = inlineKey(table, "path") !== null || inlineKey(table, "file") !== null;
-    const git = inlineKey(table, "git") !== null;
-    // A path or a git checkout is not a registry release (local): withheld, and not called private.
-    if (local || git) direct.push({ name, registry: local ? `the local path ${location}` : `git (${sourceLabel(location.replace(/^git\+/i, ""))})`, local: true });
-    else if (privateDirectReference(location)) direct.push({ name, registry: sourceLabel(location.replace(/^git\+/i, "")) });
-  };
-  for (const line of tomlLines(content)) {
-    const header = tomlHeader(line);
-    if (header) {
-      endBlock();
-      table = header.name;
-      if (header.array && table === "tool.uv.index") block = { kind: "uv", name: null, url: null };
-      if (header.array && table === "tool.poetry.source") block = { kind: "poetry", name: null, url: null };
-      continue;
-    }
-    const kv = tomlKeyValue(line);
-    if (!kv) continue;
-    if (block) {
-      if (kv.key === "name") block.name = tomlString(kv.value);
-      if (kv.key === "url") block.url = tomlString(kv.value);
-      continue;
-    }
-    if (table === "tool.uv.sources") {
-      for (const m of kv.value.matchAll(/\bindex\s*=\s*("(?:[^"\\]|\\.)*"|'[^']*')/g)) {
-        const index = tomlString(m[1]);
-        if (index) wanted.push({ name: kv.key, index, kind: "uv" });
-      }
-      for (const m of kv.value.matchAll(/\{[^{}]*\}/g)) directSource(kv.key, m[0]);
-    } else if (/^tool\.uv\.sources\.[^.]+$/.test(table)) {
-      const name = table.slice("tool.uv.sources.".length);
-      if (kv.key === "index") {
-        const index = tomlString(kv.value);
-        if (index) wanted.push({ name, index, kind: "uv" });
-      } else if (["git", "url", "path", "workspace"].includes(kv.key)) directSource(name, `{ ${kv.key} = ${kv.value} }`);
-    } else if (isPoetryDeps(table) && kv.value.startsWith("{")) {
-      const source = inlineKey(kv.value, "source");
-      if (source) wanted.push({ name: kv.key, index: source, kind: "poetry" });
-      directSource(kv.key, kv.value);
-    }
+    if (field === "workspace" && p.value.trim().startsWith("true")) source.workspace = true;
   }
-  endBlock();
+  const indexes = new Map<string, string>();
+  for (const block of blocks.values()) if (block.name) indexes.set(`${block.kind}\0${block.name}`, block.url ?? "");
   const out: Array<{ name: string; registry: string }> = [];
-  for (const w of wanted) {
-    const url = indexes.get(`${w.kind}\0${w.index}`);
-    // An index or source the file does not declare is still not pypi.org as far as anything here knows.
-    if (url && isPublicPypiIndex(url)) continue;
-    out.push({ name: w.name, registry: url ? sourceLabel(url) : `the "${w.index}" ${w.kind === "uv" ? "index" : "source"}` });
+  const direct: Array<{ name: string; registry: string; local?: true }> = [];
+  for (const source of sources.values()) {
+    if (source.index) {
+      const url = indexes.get(`${source.kind}\0${source.index}`);
+      // An index or source the file does not declare is still not pypi.org as far as anything here knows.
+      if (!(url && isPublicPypiIndex(url))) out.push({ name: source.name, registry: url ? sourceLabel(url) : `the "${source.index}" ${source.kind === "uv" ? "index" : "source"}` });
+    }
+    // A `{ git = ..., url = ..., path = ... }` source: private unless its location is public.
+    if (source.workspace) {
+      direct.push({ name: source.name, registry: "a uv workspace member (local code)", local: true });
+      continue;
+    }
+    const location = source.git ?? source.url ?? source.path ?? source.file;
+    if (!location) continue;
+    const local = source.path !== null || source.file !== null;
+    // A path or a git checkout is not a registry release (local): withheld, and not called private.
+    if (local || source.git !== null) direct.push({ name: source.name, registry: local ? `the local path ${location}` : `git (${sourceLabel(location.replace(/^git\+/i, ""))})`, local: true });
+    else if (privateDirectReference(location)) direct.push({ name: source.name, registry: sourceLabel(location.replace(/^git\+/i, "")) });
   }
   for (const ref of pep508DirectReferences(content)) {
     if (privateDirectReference(ref.location)) out.push({ name: ref.name, registry: /^file:/i.test(ref.location) ? "a local file" : sourceLabel(ref.location.replace(/^git\+/i, "")) });

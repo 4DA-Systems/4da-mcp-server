@@ -400,7 +400,13 @@ export function composerRepositories(manifest: Record<string, unknown> | null): 
   const entries = Array.isArray(raw) ? raw : raw && typeof raw === "object" ? Object.values(raw) : [];
   const out: ComposerRepository[] = [];
   for (const e of entries as Array<{ type?: unknown; url?: unknown }>) {
-    if (!e || typeof e !== "object" || typeof e.url !== "string") continue;
+    if (!e || typeof e !== "object") continue;
+    // A repository with no URL (`"type": "package"`, an inline definition): it matches no locked URL, and it
+    // still makes the project one that takes packages from somewhere other than Packagist (composerPrivate, F10).
+    if (typeof e.url !== "string") {
+      if (typeof e.type === "string") out.push({ url: "", host: null, type: e.type });
+      continue;
+    }
     const host = hostOf(e.url);
     if (host && (host === "repo.packagist.org" || host === "packagist.org")) continue;
     out.push({ url: normaliseRepoUrl(e.url), host, type: typeof e.type === "string" ? e.type : "composer" });
@@ -412,7 +418,7 @@ export function composerRepositories(manifest: Record<string, unknown> | null): 
  * Why a composer.lock package is private, or null (review of #64, X2): its dist or source is on a
  * host other than Packagist and the public code hosts (a Satis or Private Packagist server), or it
  * comes from a repository composer.json declares that is not Packagist (a `vcs` repository, even
- * one on GitHub, a `path` or `artifact` one, or a `composer` server).
+ * one on GitHub, a `path` or `artifact` one, a `composer` server, or a `package` definition).
  */
 function composerPrivate(entry: ComposerPackage, repos: ComposerRepository[]): string | null {
   const urls = [entry.dist?.url, entry.source?.url, entry["notification-url"]].filter((u): u is string => typeof u === "string" && u.length > 0);
@@ -428,7 +434,22 @@ function composerPrivate(entry: ComposerPackage, repos: ComposerRepository[]): s
     }
     if (!PUBLIC_COMPOSER_HOSTS.has(host)) return sourceLabel(url);
   }
+  // Every URL is on Packagist or a public code host, and none is under a declared repository's own URL. That
+  // does not make it Packagist's package: a `composer` repository (Satis, a company server) can serve an entry
+  // whose files stay on github.com or bitbucket.org, a `package` repository names any URL, and a `vcs` one may
+  // be written another way than Composer writes it into the lock. Composer 2.8 locked such a package with
+  // exactly those URLs, and its name went to OSV.dev. What Packagist serves carries Packagist's own
+  // `notification-url`; in a project that declares another repository, an entry without it is taken as that
+  // repository's (cloud review 2026-12-22, F10; in 6.7.2 too).
+  if (repos.length > 0 && !servedByPackagist(entry)) return "a repository composer.json declares (the lock entry does not carry Packagist's notification address, which every package Packagist serves does)";
   return null;
+}
+
+/** Whether a composer.lock entry carries Packagist's `notification-url`, which Composer copies into the lock for every package Packagist serves. */
+function servedByPackagist(entry: ComposerPackage): boolean {
+  const notify = entry["notification-url"];
+  const host = typeof notify === "string" ? hostOf(notify) : null;
+  return host === "packagist.org" || host === "repo.packagist.org";
 }
 
 /** A Composer platform requirement (`php`, `ext-json`, `lib-icu`, `composer-plugin-api`): not a package, never locked. */

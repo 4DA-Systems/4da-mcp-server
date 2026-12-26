@@ -10,7 +10,7 @@
  * index, FOURDA_PRIVATE_PACKAGES). Set FOURDA_OFFLINE=true to disable all network calls.
  */
 
-import { fileSignature } from "./file-signature.js";
+import { anySignatureChanged, fileSignature, signatureMap, type FileSignature } from "./file-signature.js";
 import * as path from "node:path";
 import type { SqliteDatabase } from "../sqlite-driver.js";
 import { LiveCache } from "./cache.js";
@@ -29,7 +29,7 @@ import { FixPathSources } from "./fix-paths.js";
 import type { CheckEcosystem, ReleaseMetadataSource } from "./release-metadata.js";
 import { fetchRegistryHealthFor } from "./registry-health.js";
 import { commonPathRoot, dedupeDependencies, dedupeDependenciesSteps, emptyVulnResult } from "./dependency-set.js";
-import { groupIsStale, resolveGroup, resolveGroupSteps, unlockedPythonGroups, withDeclaredNames, type GroupResolution, type ResolutionGroup } from "./resolution.js";
+import { groupIsStale, resolveGroup, resolveGroupSteps, unlockedManifestSources, unlockedPythonGroups, withDeclaredNames, type GroupResolution, type ResolutionGroup } from "./resolution.js";
 import { runSteps, runStepsYielding, STEP_MASK, type Steps } from "./yield-point.js";
 import { mapEcosystem } from "./version-resolver.js";
 import { normalizePythonName } from "./lockfile-parsers-pygo.js";
@@ -242,6 +242,13 @@ export class LiveIntelligence {
   private npmLockPrivate = new Map<GroupResolution, PrivateIndexEntry[]>();
   /** Groups whose manifest takes packages from a private registry or index (manifestPrivateSources). */
   private manifestPrivate = new Map<GroupResolution, PrivateIndexEntry[]>();
+  /**
+   * The same for the Cargo.toml and package.json manifests the walk listed with no lockfile, which are no group
+   * (unlockedManifestSources; cloud review 2026-12-22, F15): by ecosystem and normalised name, with what it was read
+   * from, and each manifest's signature as it was read (refreshUnlockedSources). Replaced whole, never changed in
+   * place: the answers kept for a reading are kept for this object (keptMatches).
+   */
+  private unlockedSources: { index: Map<string, PrivateIndexEntry>; signatures: Map<string, FileSignature>; root: string; manifests: ReadonlyArray<{ path: string; ecosystem: string }>; known: ResolutionGroup[] } | null = null;
   /** Local code a group's go.work, uv.lock or poetry.lock names with its directory (PrivateIndexEntry.at). */
   private localPackages = new Map<GroupResolution, PrivateIndexEntry[]>();
   /** The project's own packages recognised in the dependency set, by `${ecosystem}\0${normalised name}`. */
@@ -661,7 +668,10 @@ export class LiveIntelligence {
     // A pyproject.toml in a subfolder with no lockfile is a group too (unlockedPythonGroups): its
     // index rules apply to its names and its dependencies are listed, never sent (pre-publish round 10, W4).
     const unlocked = unlockedPythonGroups(root, discovery?.unlockedManifests ?? [], groups);
-    this.applyGroups(unlocked.length > 0 ? [...groups, ...unlocked] : groups, root, discovery?.registryConfigDirs ?? []);
+    const all = unlocked.length > 0 ? [...groups, ...unlocked] : groups;
+    // Before the groups are applied: every answer kept for this reading sees them (F15).
+    this.noteUnlockedSources(root, discovery, all);
+    this.applyGroups(all, root, discovery?.registryConfigDirs ?? []);
     this.discovery = discovery;
   }
 
@@ -678,8 +688,10 @@ export class LiveIntelligence {
     const root = projectRootOf(started, discovery);
     try {
       const unlocked = unlockedPythonGroups(root, discovery?.unlockedManifests ?? [], groups);
+      const all = unlocked.length > 0 ? [...groups, ...unlocked] : groups;
+      this.noteUnlockedSources(root, discovery, all);
       run = ++this.initRun;
-      const steps = this.applyGroupsSteps(unlocked.length > 0 ? [...groups, ...unlocked] : groups, root, discovery?.registryConfigDirs ?? []);
+      const steps = this.applyGroupsSteps(all, root, discovery?.registryConfigDirs ?? []);
       const done = await runStepsYielding(steps, () => this.initRun === run, false);
       if (done) this.discovery = discovery;
       return done;
@@ -768,7 +780,39 @@ export class LiveIntelligence {
     const listed = groups.map((g) => ({ ...g, targets: {} }));
     const root = commonPathRoot(groups.map((g) => g.dir));
     this.rereadWith = root ? { started: root, walk: () => ({ groups: listed, discovery: null }) } : null;
+    this.unlockedSources = null;
     this.applyGroups(listed, root);
+  }
+
+  /** Read where the dependencies of the manifests with no lockfile that are no group come from (unlockedManifestSources). Never throws. */
+  private noteUnlockedSources(root: string, discovery: TreeDiscovery | null, known: ResolutionGroup[]): void {
+    const manifests = discovery?.unlockedManifests ?? [];
+    this.unlockedSources = manifests.length > 0 ? this.readUnlockedSources(root, manifests, known) : null;
+  }
+
+  private readUnlockedSources(root: string, manifests: ReadonlyArray<{ path: string; ecosystem: string }>, known: ResolutionGroup[]): LiveIntelligence["unlockedSources"] {
+    try {
+      // Signatures first: a write that lands while a manifest is read still reads as a change.
+      const listed = manifests.filter((m) => (m.ecosystem === "crates.io" && path.basename(m.path) === "Cargo.toml") || (m.ecosystem === "npm" && path.basename(m.path) === "package.json"));
+      if (listed.length === 0) return null;
+      const signatures = signatureMap(listed.map((m) => path.resolve(root, m.path)));
+      const read = unlockedManifestSources(root, listed, known);
+      const index = new Map<string, PrivateIndexEntry>();
+      for (const { ecosystem, entry } of read.entries) {
+        const key = `${ecosystem}\0${normName(ecosystem, entry.name)}`;
+        if (!index.has(key)) index.set(key, entry);
+      }
+      return { index, signatures, root, manifests: listed, known };
+    } catch {
+      return null;
+    }
+  }
+
+  /** A manifest of unlockedSources that changed since it was read: read again (stat calls only; once per tool call). */
+  private refreshUnlockedSources(): void {
+    const kept = this.unlockedSources;
+    if (!kept || !anySignatureChanged(kept.signatures)) return;
+    this.unlockedSources = this.readUnlockedSources(kept.root, kept.manifests, kept.known);
   }
 
   private applyGroups(groups: ResolutionGroup[], projectRoot: string | null, memberConfigDirs: string[] = []): void {
@@ -1020,6 +1064,7 @@ export class LiveIntelligence {
       rememberedPrivateCount() === 0 &&
       nonRegistryProjectCount() === 0 &&
       this.wideNames.size === 0 &&
+      (this.unlockedSources?.index.size ?? 0) === 0 &&
       this.groupResults.every((r) => this.lockPrivateOf(r).length === 0)
     ) {
       return;
@@ -1257,6 +1302,7 @@ export class LiveIntelligence {
       this.resolvedAt,
       this.initialized,
       this.projectRoot,
+      this.unlockedSources,
       this.auditDeps,
       this.resolvedDeps,
       this.privateAudit,
@@ -1555,7 +1601,9 @@ export class LiveIntelligence {
       const hit = this.lockPrivateIndex(r, ecosystem).get(n)?.[0];
       if (hit) return hit.wide ? requirementsWideReason(hit.file, hit.wide, hit.registry, hit.indexUnknown) : lockEntryReason(hit);
     }
-    return null;
+    // A manifest with no lockfile that is no group names where this comes from (F15).
+    const unlocked = this.unlockedSources?.index.get(`${ecosystem}\0${n}`);
+    return unlocked ? lockEntryReason(unlocked) : null;
   }
 
   /**
@@ -1607,6 +1655,8 @@ export class LiveIntelligence {
     // requirements index); only an init that finishes leaves FAILED (retryInit; review 9, F1).
     // A file or folder the rules came from that is gone (the root or a member's folder away, an emptied root) keeps its
     // rules in force beside the fresh read (PrivatePackageRules.reread: the held set; review 14, F2).
+    // The manifests with no lockfile that are no group, read again when one changed (F15): here, at the top of every call.
+    if (!this.failure) this.refreshUnlockedSources();
     if (this.failure || (!more && !this.privateRules.stale())) return false;
     const before = this.privateRules.fingerprint();
     this.privateRules = this.privateRules.reread(process.env, more ?? {});

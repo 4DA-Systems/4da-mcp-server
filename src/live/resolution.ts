@@ -27,7 +27,7 @@ import { checkInstallState } from "./install-state.js";
 import { expandWorkspaces, memberNamesOf, pnpmYamlList, readManifestDeclarations } from "./js-manifests.js";
 import { lazyNpmCatalogs } from "./npm-catalog.js";
 import { classifyNpmSpec } from "./npm-spec.js";
-import { AMBIGUOUS_SPEC_MARK, AMBIGUOUS_SPEC_START, UNREAD_CATALOG_MARK } from "./private-packages.js";
+import { AMBIGUOUS_SPEC_MARK, AMBIGUOUS_SPEC_START, UNREAD_CATALOG_MARK, manifestPrivateSources } from "./private-packages.js";
 import { allOverrideSpecs } from "./overrides.js";
 import { lockfileCandidates, manifestCandidate, manifestProblemText, manifestSyntaxProblem, resolveVersionSourceSteps } from "./lockfile-parsers.js";
 import { lockScopeOf, mapEcosystem, resolveAuditVersionsFrom, resolveVersionsFrom } from "./version-resolver.js";
@@ -618,6 +618,54 @@ export function unlockedPythonGroups(root: string, manifests: ReadonlyArray<{ pa
     try {
       const parsed = parsePyprojectDependencies(readTextFile(path.join(dir, "pyproject.toml")));
       out.push({ dir, language: "python", deps: parsed.deps, devDeps: parsed.devDeps, targets: {} });
+    } catch {
+      // unreadable: the discovery note already says it was not checked
+    }
+  }
+  return out;
+}
+
+/** unlockedManifestSources: the names, with where each comes from, and the manifests they were read from. */
+export interface UnlockedManifestSources {
+  entries: Array<{ ecosystem: string; entry: PrivateIndexEntry }>;
+  files: string[];
+}
+
+/**
+ * Where the dependencies of each Cargo.toml and package.json the walk listed with no lockfile (and that is no group)
+ * come from, when that is not the public registry: a Cargo `registry =`, `git =` or `path =` crate and the crate's own
+ * name (manifestPrivateSources), an npm dependency taken from a path, git, a URL or a workspace (nonRegistryDirect).
+ *
+ * Such a manifest is only counted (`manifests_without_lockfile`): nothing is resolved or looked up for it, and that
+ * stays so. But nothing read where its dependencies come from either, so `acme-core = { version = "1", registry =
+ * "acme" }`, a `git =` crate and an npm dependency taken from a git URL were each sent to the public registry and
+ * OSV.dev when dependency_check was asked about them by name, which is what the guard hook tells an agent to do
+ * before it edits that manifest (cloud review 2026-12-22, F15; a pyproject.toml there is a group since W4). These
+ * names are withheld when asked about (LiveIntelligence.privateReasonExactOne); no group is made, no row, no request.
+ * An alias key and a catalog entry that could not be read are left out: they are a group's to judge.
+ */
+export function unlockedManifestSources(root: string, manifests: ReadonlyArray<{ path: string; ecosystem: string }>, known: ReadonlyArray<ResolutionGroup>): UnlockedManifestSources {
+  const out: UnlockedManifestSources = { entries: [], files: [] };
+  const key = (ecosystem: string, dir: string) => `${ecosystem}\0${path.resolve(dir).toLowerCase()}`;
+  const taken = new Set(known.map((g) => key(mapEcosystem(g.language), g.dir)));
+  for (const m of manifests) {
+    const base = path.basename(m.path);
+    const ecosystem = m.ecosystem === "crates.io" && base === "Cargo.toml" ? "crates.io" : m.ecosystem === "npm" && base === "package.json" ? "npm" : null;
+    if (!ecosystem) continue;
+    const dir = path.resolve(root, path.dirname(m.path));
+    if (taken.has(key(ecosystem, dir))) continue;
+    taken.add(key(ecosystem, dir));
+    out.files.push(path.join(dir, base));
+    try {
+      if (ecosystem === "crates.io") {
+        for (const entry of manifestPrivateSources(dir, ecosystem)) if (entry.name && entry.unread === undefined) out.entries.push({ ecosystem, entry });
+      } else {
+        const none: VersionSource = { versions: new Map(), instances: [], source: null, kind: null };
+        for (const d of nonRegistryDirect(dir, none, new Set(), new Map())) {
+          if (d.aliasKey || d.unknownSource) continue;
+          out.entries.push({ ecosystem, entry: { name: d.name, version: null, registry: d.from, file: d.file, local: true, ...(d.at ? { at: d.at } : {}) } });
+        }
+      }
     } catch {
       // unreadable: the discovery note already says it was not checked
     }
