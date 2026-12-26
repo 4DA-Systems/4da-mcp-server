@@ -88,7 +88,7 @@
     "@modelcontextprotocol/node": "2.1.2",
     "@modelcontextprotocol/server": "2.5.0",
     "@opentelemetry/api": "1.9.1",
-    "hono": "4.13.24",
+    "hono": "4.13.28",
     "jsonc-parser": "3.3.1",
     "undici": "7.30.5",
     "zod": "4.6.7"
