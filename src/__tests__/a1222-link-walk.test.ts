@@ -341,9 +341,20 @@ describe("the inventory's other sites: a path from a file's text, or a folder li
       // Nothing is listed through the link: the entry is then a path to cargo, and no manifest is there.
       const globbed = counted(() => new MemberReading(MAX_READER_STEPS, dir).expand(dir, "vendor/*"));
       expect(globbed).toEqual({ value: [path.join(dir, "vendor", "*")], calls: 0 });
-      const manifests = counted(() => cargoWorkspaceManifests(dir, CARGO_WS));
+      // A link that a pattern names is a place where a member may be: nothing is opened through it, and the members are
+      // then not known (the link was passed over without a word until 2026-12-27, and its member's private crates read as none).
+      const manifests = counted(() => {
+        try {
+          return cargoWorkspaceManifests(dir, CARGO_WS);
+        } catch (error) {
+          return String((error as Error).message);
+        }
+      });
       expect(manifests.calls).toBe(0);
-      expect(manifests.value).toEqual([path.join(dir, "crates", "a", "Cargo.toml")]);
+      expect(manifests.value).toContain("behind a link this server does not follow");
+      // A pattern that names only what is there is read as before.
+      const one = counted(() => cargoWorkspaceManifests(dir, '[workspace]\nmembers = ["crates/a"]\n'));
+      expect(one).toEqual({ value: [path.join(dir, "crates", "a", "Cargo.toml")], calls: 0 });
     });
   });
 

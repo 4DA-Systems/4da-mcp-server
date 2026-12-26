@@ -135,6 +135,43 @@ describe("every other reader takes its members from the same reading", () => {
     expect(roots.get(dir)?.entries).toBe(first);
   });
 
+  // Left open by the members rewrite and closed by the lead: the readers passed such a member over without a word.
+  // A link to another machine on Windows; elsewhere a link into /dev, which a reader of project files does not follow.
+  const FAR = process.platform === "win32" ? "\\\\192.0.2.92\\share\\far" : "/dev/fd";
+  const farLink = (rel: string): boolean => {
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    try {
+      fs.symlinkSync(FAR, path.join(dir, rel), "dir");
+      return true;
+    } catch {
+      return false; // No right to make a symbolic link on this account.
+    }
+  };
+
+  it("a member behind a link that is not followed: the members are not known, and the workspace's crates are withheld", () => {
+    write("Cargo.toml", ROOT(["crates/*"]));
+    write("crates/a/Cargo.toml", PRIVATE("a"));
+    if (!farLink("crates/far")) return;
+    expect(() => cargoWorkspaceManifests(dir, ROOT(["crates/*"]))).toThrow(/behind a link this server does not follow \(.*far\), so its members are not known/);
+    const read = manifestPrivateSources(dir, "crates.io");
+    expect(read.filter((e) => e.unread !== undefined).map((e) => e.unread)).toEqual([expect.stringContaining("behind a link this server does not follow")]);
+    // Written out as a path, the same.
+    expect(() => cargoWorkspaceManifests(dir, ROOT(["crates/far"]))).toThrow(/behind a link this server does not follow/);
+  });
+
+  it("a link in a listed folder that no pattern names is no member: the others are read", () => {
+    write("Cargo.toml", ROOT(["crates/a*"]));
+    write("crates/a/Cargo.toml", PRIVATE("a"));
+    if (!farLink("crates/far")) return;
+    expect(cargoWorkspaceManifests(dir, ROOT(["crates/a*"])).map((f) => path.basename(path.dirname(f)))).toEqual(["a"]);
+    expect(names(manifestPrivateSources(dir, "crates.io"))).toEqual(["a-zq"]);
+  });
+
+  it.runIf(process.platform === "win32")("a workspace whose own folder is not listed says so (no mutant holds this line: only Windows reaches it)", () => {
+    if (!farLink("far")) return;
+    expect(() => cargoWorkspaceManifests(path.join(dir, "far", "ws"), ROOT(["*"]))).toThrow(/that was not listed .*so its members are not known/);
+  });
+
   it("the scanner reads no member that is a link out of the project", () => {
     write("ws/a/Cargo.toml", PKG("a", '[dependencies]\nserde = "1"\n'));
     write("outside/Cargo.toml", PKG("o", '[dependencies]\nzq-outside = "1"\n'));

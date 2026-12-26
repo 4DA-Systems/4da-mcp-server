@@ -20,7 +20,7 @@ import { configTextBound, MAX_CONFIG_CHAIN } from "./config-limits.js";
 import { writtenLabel, type Located } from "./env-text.js";
 import { iniEntries, tomlPaths, tomlStringValue, tomlValueStrings, type TomlPath } from "./registry-spellings.js";
 import { readRuleFile } from "./text-file.js";
-import { cargoMemberDirs } from "./cargo-members.js";
+import { cargoMemberDirs, WorkspaceMembersNotRead } from "./cargo-members.js";
 import { pipOptionWords, stripPipComment } from "./requirements-lines.js";
 import { npm10Reading, NPMRC_READERS, scopeRegistryPublic, YARNRC_READERS } from "./registry-env.js";
 import {
@@ -873,7 +873,20 @@ export function goProxyPrivate(value: string | undefined, mirrors: ReadonlySet<s
  * when the members are not known: the caller treats the workspace's names as it treats any manifest it could not read.
  */
 export function cargoWorkspaceManifests(dir: string, rootContent: string, within: string = dir): string[] {
-  return cargoMemberDirs(dir, rootContent, { within }).map((d) => path.join(d, "Cargo.toml"));
+  // A place where a member may be and this server does not look (behind a link it does not follow, in a folder it
+  // does not list) is a member that was not read. Passed over without a word, its private sources read as none.
+  const notKnown = (why: string): never => {
+    throw new WorkspaceMembersNotRead(why);
+  };
+  const hooks = {
+    // Only where a pattern names it: a link the pattern does not match is no member (the judge before cargo looks at
+    // every entry, because cargo's glob does; that is about what cargo opens, not about which crates are members).
+    link: (link: { link: string }, named: boolean) => {
+      if (named) notKnown(`has a member, or a folder its \`members\` list, behind a link this server does not follow (${link.link}), so its members are not known`);
+    },
+    unlisted: (why: string) => notKnown(`names a folder in \`members\` that was not listed (${why}), so its members are not known`),
+  };
+  return cargoMemberDirs(dir, rootContent, { within, hooks }).map((d) => path.join(d, "Cargo.toml"));
 }
 
 /** Cargo's configuration files for a directory: `.cargo/config` and `.cargo/config.toml` there and above, then CARGO_HOME's. */
