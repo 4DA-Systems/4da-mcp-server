@@ -110,7 +110,7 @@ export function mergeCargoBare(exact: MergeItem, caret: MergeItem, raw: string, 
   const req = `^${version}`;
   // Not looked up (private) or not judged at all: both checks say the same; one answer, read as Cargo reads it. One that
   // was cut short beside a caret check that finished does not hide what that one found (R4 F4).
-  if (exact.not_checked && judgedNothing(caret)) return { ...exact, to_requested: raw, to_read_as: cargoReading(raw, req, version, null) };
+  if (exact.not_checked && judgedNothing(caret)) return { ...exact, to_requested: raw, to_read_as: cargoReading(raw, req, version, null, "Neither was judged") };
   // The caret check names the release a fresh resolve installs only when it resolved the range
   // (`to_requested` set); a release list that could not be read leaves `to` as the bare version,
   // which is no reading of the range (pre-publish audit 2026-11-25, C-6: "0.3.20 is the newest
@@ -118,19 +118,32 @@ export function mergeCargoBare(exact: MergeItem, caret: MergeItem, raw: string, 
   const fresh = judgedNothing(caret) || caret.to_requested === undefined ? null : caret.to;
   const verdict = worseVerdict(exact.verdict, caret.verdict);
   const same = fresh === exact.to;
+  // Which of the two checks was cut short: never said to have been judged (R4 H3).
+  const exactCut = judgedNothing(exact) || exact.not_checked !== undefined;
+  const standing =
+    exactCut && fresh === null
+      ? "Neither was judged"
+      : exactCut
+        ? `${exact.to} itself could not be checked, so only ${fresh} was judged`
+        : fresh === null
+          ? `What a fresh resolve installs could not be determined, so only ${exact.to} was judged`
+          : "Both were judged";
   const head =
     fresh === null
       ? `Cargo reads a bare "${raw}" as ${req}: a Cargo.lock that already holds ${exact.to} keeps it, and a fresh resolve installs the newest release ${req} admits, which could not be determined.`
       : same
         ? `Cargo reads a bare "${raw}" as ${req}; ${exact.to} is the newest release it admits, so a fresh resolve installs ${exact.to} as well.`
-        : `Cargo reads a bare "${raw}" as ${req}: a Cargo.lock that already holds ${exact.to} keeps it, and a fresh resolve (no Cargo.lock entry, or cargo update) installs ${fresh}, the newest release ${req} admits. Both were judged; the worse verdict stands.`;
+        : `Cargo reads a bare "${raw}" as ${req}: a Cargo.lock that already holds ${exact.to} keeps it, and a fresh resolve (no Cargo.lock entry, or cargo update) installs ${fresh}, the newest release ${req} admits. ${standing}; the worse verdict stands.`;
   const held = exact.from && exact.from !== exact.to && rangeAdmits("crates.io", req, exact.from) === true ? ` A Cargo.lock holding ${exact.from} keeps ${exact.from} (it satisfies ${req}).` : "";
   const body = same || fresh === null
     ? parts({ label: exact.to, reason: exact.reason }, caret.verdict !== exact.verdict ? { label: `${req}`, reason: caret.reason } : null)
     : parts({ label: `${exact.to} (exact)`, reason: exact.reason }, { label: `${fresh} (fresh resolve)`, reason: caret.reason });
   const advice = verdict === "proceed" ? "" : cargoAdvice(exact, caret, raw, req, fresh);
+  // Both checks are about one release where the bare version is the newest: what the caret check found is said for it when
+  // the exact one was cut short, so a wait is not lost under the unknown (R4 H4).
+  const own = same && exactCut ? caret : exact;
   const judged: Resolution["judged"] = [
-    { version: exact.to, installed_when: `a Cargo.lock already holds ${exact.to}`, verdict: exact.verdict, advisories: advisoriesOf(exact) },
+    { version: exact.to, installed_when: `a Cargo.lock already holds ${exact.to}`, verdict: own.verdict, advisories: advisoriesOf(own) },
   ];
   if (fresh !== null && !same) {
     judged.push({
@@ -146,7 +159,7 @@ export function mergeCargoBare(exact: MergeItem, caret: MergeItem, raw: string, 
   return {
     ...exact,
     to_requested: raw,
-    to_read_as: cargoReading(raw, req, exact.to, fresh),
+    to_read_as: cargoReading(raw, req, exact.to, fresh, same && exactCut ? `The check of ${exact.to} itself was cut short; it was judged as the newest release ${req} admits` : standing),
     verdict,
     reason: `${head}${held} | ${body}${advice ? ` | ${advice}` : ""}`,
     ...(rc ? { range_check: rc } : {}),
@@ -182,9 +195,10 @@ export function addLockedReleases(item: MergeItem, locked: MergeItem[], req: str
   };
 }
 
-function cargoReading(raw: string, req: string, version: string, fresh: string | null): string {
+/** `judged`: which of the two releases was judged, as a sentence's start. */
+function cargoReading(raw: string, req: string, version: string, fresh: string | null, judged: string): string {
   const installs = fresh && fresh !== version ? `; a fresh resolve installs ${fresh}` : "";
-  return `Cargo requirement ${req}: Cargo.toml reads a bare "${raw}" as ${req}. A Cargo.lock that already holds ${version} keeps it${installs}. Both were judged and the worse verdict stands; "=${version}" requires exactly ${version}`;
+  return `Cargo requirement ${req}: Cargo.toml reads a bare "${raw}" as ${req}. A Cargo.lock that already holds ${version} keeps it${installs}. ${judged} and the worse verdict stands; "=${version}" requires exactly ${version}`;
 }
 
 /** What to write instead, in Cargo.toml syntax. */
@@ -288,8 +302,10 @@ export function mergeCargoPartial(range: MergeItem, locked: MergeItem[], raw: st
   let verdict = range.verdict;
   const said: string[] = [];
   const judged: Resolution["judged"] = [];
+  let cut = Boolean(range.not_checked) || judgedNothing(range);
   for (const l of locked) {
     const unjudged = l.not_checked || judgedNothing(l);
+    if (unjudged) cut = true;
     const v: Verdict = unjudged ? "unknown" : l.verdict;
     verdict = worseVerdict(verdict, v);
     const ids = advisoriesOf(l);
@@ -303,7 +319,7 @@ export function mergeCargoPartial(range: MergeItem, locked: MergeItem[], raw: st
   return {
     ...range,
     verdict,
-    reason: `${head} ${said.join("; ")}. Both were judged; the worse verdict stands. | ${range.to} (fresh resolve): ${range.reason}${advice}`,
+    reason: `${head} ${said.join("; ")}. ${cut ? "One of them could not be checked" : "Both were judged"}; the worse verdict stands. | ${range.to} (fresh resolve): ${range.reason}${advice}`,
     resolution: { reads_as: req, judged },
   };
 }

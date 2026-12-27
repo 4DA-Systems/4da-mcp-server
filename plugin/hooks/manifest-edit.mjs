@@ -86,7 +86,8 @@
  * a review answer, for example for a low or moderate advisory, lets it through as a proceed answer
  * does [test: a1125-w2-hook-forms, a1125-w2-hook-round20, a1123-guard-hook]. P3: among the answers
  * that count for a reading, the newest proceed, review, avoid or wait answer decides, an avoid or
- * wait one denies the call, an unknown answer decides nothing, and a ledger line for the name whose
+ * wait answer being newer than a proceed or review one when it is later by its time or by its place in
+ * the ledger (standingHold), an avoid or wait one denies the call, an unknown answer decides nothing, and a ledger line for the name whose
  * verdict is none of these five makes the name's verdict unknown from that line on, so the call is
  * denied until a newer answer is recorded, while a line stamped later than the clock's slack makes
  * it unknown whatever follows it in the file, until its time comes (readLedger) [test:
@@ -105,8 +106,8 @@
  * more releases than it lists (its more field) being read as one for each release of the package, a
  * pass then denied by any later avoid or wait answer and an avoid or wait without a held field
  * counting against any earlier pass, a hold for a Go module or for a path in
- * it counting for the module and each path in it, a nested module's included, while a pass counts for
- * its own path, and releases being compared as versionKey spells them, which
+ * it counting for the module and each path in it, as the lines' go_module fields say, not for a nested
+ * module that has a pass of its own, while a pass counts for its own path, and releases being compared as versionKey spells them, which
  * takes some spellings of one release (build metadata, a zero epoch, an implicit post-release) for
  * two (judge) [test: a1125-w2-hook-round22, a1125-w2-hook-round20,
  * a651-hook-ranges, a1125-w2-hook-contract, a1227-hook-range-window, a1227-hook-recorded-release,
@@ -817,13 +818,21 @@
  *
  * WHAT GOES AHEAD
  *
+ * (Round 50.) What the fifth review of 2026-12-27 found. H1: the holds of every module above a Go path
+ * counted for it, so otel/trace, a module of its own answered `review`, was held by the `avoid` its parent
+ * otel got in the same call, however often it was asked; a pass is now compared with the holds of the
+ * module it was given for (insideHolds). A nested module with no pass of its own is held for that. H2:
+ * lines were ordered by their time alone, so an `avoid` written after the host's clock was put back
+ * counted for nothing beside an earlier pass; a pass now lifts a hold only when it is later by time and
+ * by place (standingHold), here in judge for the reading itself, for each release, for a cut list and
+ * for a range's ceiling. The order of two passes or of two holds, and of a private record, is by time.
+ *
  * (Round 49.) What the fourth review of 2026-12-27 found. F1: an exact version was decided by its own
  * answers, so `npm@11.21.3` stayed cleared beside a later `avoid` for `<=11` that names 11.21.3; a later
  * hold for the release now holds it as it holds a range. F4: a `wait` beside a release that could not be
  * checked makes an answer `unknown`, which decides nothing; its line lists the `wait` in `held`, and that
  * counts. G1: a hold for a Go module counts for each path in it, and one for a path for its module
- * (insideHolds); a nested module that is a module of its own is held by its parent's hold at the same
- * version, the closed side. F3: the denial for a requirement past the server's bound of locked releases
+ * (insideHolds). F3: the denial for a requirement past the server's bound of locked releases
  * says what to ask instead of naming the call that cannot clear it (PAST_LOCKED_BOUND).
  *
  * (Round 48.) A cut list is not read as a whole one. An answer for a crates.io `1` judges each release
@@ -846,8 +855,7 @@
  *
  * (Round 45.) A pass for a range or for `latest` lets a call through for the releases its ledger line says
  * were judged; an `avoid` or `wait` about one of them, recorded later, holds the call with its own reason
- * (judge). Later is by the time each line carries, and for one moment by the order in the ledger
- * (readLedger: several servers append to one file, and not in the order they answered). An older hold does not (the range was judged again after it), nor does one for
+ * (judge). Later is by time or by place (round 50). An older hold does not (the range was judged again after it), nor does one for
  * another release; the ceiling rule is only for a range with no pass of its own that counts.
  *
  * (Round 44.) What the review of 2026-12-27 found. F1 (and F8): an edit's occurrences were counted with
@@ -11251,7 +11259,7 @@ function byPackage(ledger) {
     // against the package).
     // Round 49 (F4): an unknown line that lists `held` holds those: a wait beside a release that could not be checked.
     e.holds = HOLDS.has(e.verdict) || (e.verdict === "unknown" && e.held !== undefined);
-    e.hk = e.holds && e.held ? e.held.map((v) => versionKey(eco, v)) : e.rk;
+    e.hk = e.held ? e.held.map((v) => versionKey(eco, v)) : e.rk;
     e.place = place++;
     if (eco === "Go" && e.holds) {
       const module = goModuleOf(e);
@@ -11259,8 +11267,8 @@ function byPackage(ledger) {
       index.goHolds.get(module).push(e);
     }
     // Round 48: a hold whose answer judged more releases than the line lists (`more`), and which does not list those it
-    // held, is about every release of the package.
-    e.every = HOLDS.has(e.verdict) && e.more === true && !e.held;
+    // held, is about every release of the package. (Read on a hold only, as `hk` is: a pass speaks for its `rk`.)
+    e.every = e.more === true && !e.held;
     e.ak = (typeof e.requested === "string" ? e.requested : e.verdict === "unknown" ? e.version : "").replace(/\s+/g, "");
     const list = index.get(key);
     if (list) list.push(e);
@@ -11272,15 +11280,38 @@ function byPackage(ledger) {
   return index;
 }
 
+/** Whether a Go line says which module the path it records is in, in a form that can be true. */
+const saysModule = (e) => typeof e.go_module === "string" && e.go_module !== "" && e.package.startsWith(`${e.go_module}/`);
 /** Round 49 (G1): the module a Go line's answer was given for: its `go_module` when that holds the path it records, else that path. */
-const goModuleOf = (e) => (typeof e.go_module === "string" && e.go_module !== "" && e.package.startsWith(`${e.go_module}/`) ? e.go_module : e.package);
-/** Round 49 (G1): the holds given for `path` as a module, or for a module that holds it (at a `/`), under any name but its own. */
-function insideHolds(index, path) {
-  const out = [];
-  for (let module = path; module !== ""; module = module.slice(0, Math.max(0, module.lastIndexOf("/")))) {
-    for (const e of index.goHolds.get(module) ?? []) if (e.package !== path) out.push(e);
+const goModuleOf = (e) => (saysModule(e) ? e.go_module : e.package);
+/**
+ * Round 49 (G1), round 50 (H1): the holds that count for a Go path under another name than its own, given the pass it has:
+ * those of the module that pass was given for, asked as the module or as a path in it. A pass with no `go_module` was
+ * given for the path as a module of its own (a server whose passes count writes the field for any path it judged as
+ * part of another module), so a parent's hold says nothing of it: otel/trace is not in the module otel. A pass whose
+ * field cannot be true does not say which module it is in: the holds of every module above the path count.
+ */
+function insideHolds(index, pass, path) {
+  const modules = [];
+  if (saysModule(pass) || pass.go_module === undefined) modules.push(goModuleOf(pass));
+  else for (let module = path; module !== ""; module = module.slice(0, Math.max(0, module.lastIndexOf("/")))) modules.push(module);
+  return modules.flatMap((m) => index.goHolds.get(m) ?? []).filter((e) => e.package !== path);
+}
+/**
+ * Round 50 (H2): the last hold among a name's `lines` (oldest first) that no pass lifts, or undefined. A pass lifts a hold
+ * only when it is not earlier in time AND stands later in the ledger: a line's time is the host's clock, and a clock put
+ * back between a pass and a later avoid gave the pass the later time, so the avoid counted for nothing. Where the two
+ * disagree the hold stands. What that holds without need: two servers that answer for one package within a
+ * millisecond, the pass written first, until the package is checked once more.
+ */
+function standingHold(lines, isHold, isPass) {
+  let place = -1;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const e = lines[i];
+    if (isPass(e)) place = Math.max(place, e.seq);
+    else if (isHold(e) && e.seq > place) return e;
   }
-  return out;
+  return undefined;
 }
 
 /**
@@ -11492,10 +11523,12 @@ function judge(index, c) {
     const holds = forPackage.filter((e) => !isWithheld(e) && e.vk === base && exactEntry(e) && HOLDS.has(e.verdict));
     pool = [...new Set([...pool, ...holds])].sort((x, y) => forPackage.indexOf(x) - forPackage.indexOf(y));
   }
+  const own = standingHold(pool, (e) => HOLDS.has(e.verdict), (e) => PASSES.has(e.verdict));
+  if (own) return { deny: own };
+  // No hold stands, so the newest of them is a pass, or there is none.
   const decisive = pool.at(-1);
-  if (decisive && HOLDS.has(decisive.verdict)) return { deny: decisive };
   // Round 44 (F3): the newest decisive answer is a pass past its hour: the call is held and to be checked again. No
-  // line older than it decides below: not the ceiling's (compared by its place in the ledger), not a private record.
+  // line older than it decides below: not the ceiling's, not a private record.
   const stale = decisive && expired(decisive) ? decisive : null;
   if (decisive && !stale) {
     // Rounds 45 to 47: a pass for a range or for latest is a pass for each release its line says was judged. A newer
@@ -11503,20 +11536,20 @@ function judge(index, c) {
     // call, whatever reading it was asked in; an older one does not, since the server judged the range again after it,
     // an unknown one changes nothing but what it lists as `held` (round 49, F4), and each release is asked on its own, so
     // a later pass for one takes no hold of another back.
-    // (The pass names each of its releases too, so the newest line that names one is the pass or a line after it.)
+    // Newer is by time or by place (standingHold, round 50): the pass names each of its releases, and lifts the holds
+    // that are older by both.
     // Round 49 (F1): an exact version likewise, for the one release it is: its pass stood for the rest of its 24 hours
     // beside a later avoid that names the release and was asked as a range.
     // Round 49 (G1): for a Go path the holds of the module it is in count too; a pass counts for its own path alone.
-    const mine = forPackage.filter((e) => e.verdict !== "unknown" || e.holds);
-    const naming = eco === "Go" ? [...mine, ...insideHolds(index, c.name)].sort((a, b) => a.place - b.place) : mine;
+    const naming = eco === "Go" ? [...forPackage, ...insideHolds(index, decisive, c.name)].sort((a, b) => a.place - b.place) : forPackage;
     for (const release of exactVersion ? [want] : decisive.rk) {
-      const its = naming.filter((e) => e.every || e.hk.includes(release)).at(-1);
-      if (its?.holds) return { deny: its, pass: decisive, release: its.every ? null : [...(its.held ?? []), its.version, ...(its.also ?? [])].find((v) => versionKey(eco, v) === release) };
+      const its = standingHold(naming, (e) => e.holds && (e.every || e.hk.includes(release)), (e) => PASSES.has(e.verdict) && e.rk.includes(release));
+      if (its) return { deny: its, pass: decisive, release: its.every ? null : [...(its.held ?? []), its.version, ...(its.also ?? [])].find((v) => versionKey(eco, v) === release) };
     }
     // Round 48: a pass whose answer judged more releases than its line lists passed releases it does not name, so any
     // hold after it may be about one of them, and a later pass for some release does not tell which. (An exact version
     // is one release, which its pass names.)
-    const later = constraint !== null && decisive.more ? forPackage.slice(forPackage.indexOf(decisive) + 1).filter((e) => e.holds).at(-1) : undefined;
+    const later = constraint !== null && decisive.more ? standingHold(forPackage, (e) => e.holds, (e) => e === decisive) : undefined;
     if (later) return { deny: later, pass: decisive, release: null };
     return "allow";
   }
@@ -11526,9 +11559,10 @@ function judge(index, c) {
   const top = exactVersion ? null : rangeCeiling(eco, c.spec);
   if (top) {
     const k = versionKey(eco, top);
-    const from = stale ? forPackage.indexOf(stale) + 1 : 0;
-    const atTop = forPackage.slice(from).filter((e) => !isWithheld(e) && e.vk === k && exactEntry(e) && e.verdict !== "unknown").at(-1);
-    if (atTop && HOLDS.has(atTop.verdict)) return { deny: atTop };
+    // (The range's own expired pass lifts an older hold too: that call is to be checked again.)
+    const forTop = (e) => !isWithheld(e) && e.vk === k && exactEntry(e);
+    const atTop = standingHold(forPackage, (e) => forTop(e) && HOLDS.has(e.verdict), (e) => e === stale || (forTop(e) && PASSES.has(e.verdict)));
+    if (atTop) return { deny: atTop };
   }
   const withheld = forPackage.filter(isWithheld).at(-1);
   if (withheld && (!last || forPackage.indexOf(withheld) > forPackage.indexOf(last))) {
@@ -11653,7 +11687,8 @@ function denialFor(introduced, ledger, dir, what) {
             : `${its} judged more releases than the ledger lists for it, so a later avoid or wait for any release of ${quoted(c.name)} counts against it.`;
       // Round 49: an unknown answer that lists what it held, and a hold recorded for another path of the Go module.
       const answered = entry.verdict === "unknown" ? `held${about || " a release"} in an answer that is otherwise unknown` : `answered ${entry.verdict}${about}`;
-      const under = c.ecosystem === "Go" && entry.package !== c.name ? ` of ${quoted(entry.package)}, in the module ${quoted(goModuleOf(entry))} that this path is in` : "";
+      const module = goModuleOf(entry);
+      const under = c.ecosystem !== "Go" || entry.package === c.name ? "" : module === c.name ? ` of ${quoted(entry.package)}, a path in this module` : entry.package === module ? ` of ${quoted(module)}, the module this path is in` : ` of ${quoted(entry.package)}, in the module ${quoted(module)} that this path is in`;
       lines.push(
         `- ${quotedChange(c)}: dependency_check ${answered} (asked as ${quoted(entry.requested ?? entry.version)}${under}) at ${when(entry)}, recorded reason ${entry.reason ? quoted(serverText(entry.reason), 420) : "(none)"}. ${why} Check ${quoted(c.spec)} again with dependency_check: this ${what} goes ahead once that answers proceed or review. Otherwise write a version it answers proceed for.`,
       );

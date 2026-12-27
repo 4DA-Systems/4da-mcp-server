@@ -339,10 +339,13 @@ describe("the hook, on hand-written lines", () => {
     expect(range()).toContain(HELD);
     put(at(0), same);
     expect(range()).toBe("");
-    // Two moments: the times decide, wherever the lines stand (two servers may append in the other order).
+    // Two moments: a hold later by its time or by its place stands (a clock put back; two servers that append in the other
+    // order), and a pass lifts one it is later than by both.
     put(at(1), same);
     expect(range()).toContain(HELD);
     put(same, at(-1));
+    expect(range()).toContain(HELD);
+    put(at(-1), same);
     expect(range()).toBe("");
   });
   it("a hold's other releases take nothing back: an earlier hold of one stands", () => {
