@@ -836,8 +836,8 @@
  * says what to ask instead of naming the call that cannot clear it (PAST_LOCKED_BOUND).
  *
  * (Round 48.) A cut list is not read as a whole one. An answer for a crates.io `1` judges each release
- * of the crate the project's lockfiles hold, and its line lists 20 beside the one it records; a hold for
- * one it left out was never compared. Such a line now says `more`, and `held` is written only when whole:
+ * of the crate the project's lockfiles hold, and its line listed 20 beside the one it records (40 since 2026-12-27,
+ * more than one answer judges); a hold for one it left out was never compared. Such a line now says `more`, and `held` is written only when whole:
  * a hold with `more` and no `held` is about every release (byPackage, every), one with `held` about
  * those, and a pass with `more` is held by any later hold of the package until the range is asked again.
  *
@@ -11709,7 +11709,7 @@ function denialFor(introduced, ledger, dir, what) {
   }
   for (const { c, entry } of local.slice(0, 10)) {
     lines.push(
-      `- ${quotedChange(c)}: at ${when(entry)} dependency_check did not look it up, because a project installs it from somewhere other than its public registry (recorded reason ${entry.reason ? quoted(serverText(entry.reason), 420) : "(none)"}). This ${what} would install ${quoted(c.name)} ${quoted(c.spec)} from the public registry, which was not checked: a public release of a name a project takes from elsewhere is how dependency confusion starts. If the registry release is what is wanted: first remove that non-registry spec from the manifest that declares it (that edit goes ahead; one that puts a registry version in its place is held like this command), or, if the recorded reason says a catalog could not be read, repair the catalog; then call dependency_check for this version: this ${what} passes once it answers proceed. If the name is a package of this workspace: with pnpm or Yarn install it as ${quoted(`${c.name}@workspace:*`)} (that command goes ahead); with any manager, have it marked private with FOURDA_PRIVATE_PACKAGES=${quoted(c.name)} in the 4da server's environment (the name then never leaves this machine: the next dependency_check call for it sends nothing, records it private, and this ${what} passes), or add it to the manifest by hand as a file: path (that edit goes ahead). FOURDA_GUARD is the user's setting, not yours to change.`,
+      `- ${quotedChange(c)}: at ${when(entry)} dependency_check did not look it up, because a project installs it from somewhere other than its public registry or the repository holds a package of that name itself (recorded reason ${entry.reason ? quoted(serverText(entry.reason), 420) : "(none)"}). This ${what} would install ${quoted(c.name)} ${quoted(c.spec)} from the public registry, which was not checked: a public release of a name a project takes from elsewhere is how dependency confusion starts. If the registry release is what is wanted: first remove that non-registry spec from the manifest that declares it (that edit goes ahead; one that puts a registry version in its place is held like this command), or, if the recorded reason says a catalog could not be read, repair the catalog; then call dependency_check for this version: this ${what} passes once it answers proceed. If the name is a package of this workspace: with pnpm or Yarn install it as ${quoted(`${c.name}@workspace:*`)} (that command goes ahead); with any manager, have it marked private with FOURDA_PRIVATE_PACKAGES=${quoted(c.name)} in the 4da server's environment (the name then never leaves this machine: the next dependency_check call for it sends nothing, records it private, and this ${what} passes), or add it to the manifest by hand as a file: path (that edit goes ahead). FOURDA_GUARD is the user's setting, not yours to change.`,
     );
   }
   // S2: a name the server withheld because the project's default registry is not one it knows as public.

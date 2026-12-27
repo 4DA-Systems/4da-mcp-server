@@ -11,7 +11,7 @@
  * whole.
  */
 
-import { callFinding, callFindingKey, judgedName, secondsText, type CallFinding } from "./call-budget.js";
+import { callFinding, callFindingKey, judgedName, readAs, secondsText, type CallFinding } from "./call-budget.js";
 import type { CheckedItem } from "./check-ledger.js";
 import { unquotePackageName } from "./tools/package-name.js";
 
@@ -72,10 +72,13 @@ export function lateHolds(args: Record<string, unknown>): CheckedItem[] {
     // A Go package path is judged as its module, and the line says which, as the tool's own line does: the hook
     // counts the avoid for the module and every path inside it.
     const module = judgedName(key);
+    // Named as the check reads the item (the package an npm alias installs, a version without its build label): the
+    // hook reads a manifest entry the same way, and holds what the line names (call-budget.ts noteReadAs).
+    const read = readAs(key);
     out.push({
-      ecosystem: text(item.ecosystem).trim(),
-      package: name.slice(0, 256),
-      to: text(item.to).trim(),
+      ecosystem: read?.ecosystem ?? text(item.ecosystem).trim(),
+      package: read?.package ?? name.slice(0, 256),
+      to: read?.to ?? text(item.to).trim(),
       verdict: "avoid",
       reason: found.evidence.join(" | "),
       not_checked: "time_budget",

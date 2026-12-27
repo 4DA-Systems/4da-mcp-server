@@ -419,7 +419,9 @@ export class MemberReading {
   }
 
   private link(at: string, below = this.below): RefusedLink | null {
-    return refusedLinkOnPath(at, { below, systemFiles: this.confined });
+    // The platform this reader takes its second reading of a link by (linkReadings) is the one the judge reads by: the
+    // host's, unless a test set another (on a Linux host the judge then took the Windows reading from the real folder alone).
+    return refusedLinkOnPath(at, { below, systemFiles: this.confined, platform: pathReachPlatform() });
   }
 
   private part(text: string): Part {

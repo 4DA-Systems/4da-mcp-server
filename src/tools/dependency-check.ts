@@ -61,7 +61,7 @@ import type { LiveIntelligence } from "../live/index.js";
 import type { CheckEcosystem } from "../live/release-metadata.js";
 import type { ResolvedDependency } from "../live/types.js";
 import { maxOf } from "../array-utils.js";
-import { callFinding, callFindingKey, judgedName, noteCutFinding, noteJudgedAs, recordedCallHosts, secondsText, settleWithin, withinCallBudget } from "../call-budget.js";
+import { callFinding, callFindingKey, judgedName, noteCutFinding, noteJudgedAs, noteReadAs, recordedCallHosts, secondsText, settleWithin, withinCallBudget } from "../call-budget.js";
 import { recordVerdicts } from "../check-ledger.js";
 import { isOfflineMode } from "../env-flags.js";
 import { advisoryAgeText, stampAdvisoryAges } from "./dependency-check-age.js";
@@ -387,7 +387,10 @@ async function checkDependencies(
     const read = validated[i];
     if (!read || isRefused(read) || written === null || typeof written !== "object") return;
     const item = written as Record<string, unknown>;
-    noteJudgedAs(callFindingKey(item.ecosystem, typeof item.package === "string" ? unquotePackageName(item.package) : item.package, item.to), callFindingKey(read.ecosystem, read.package, read.raw));
+    const writtenKey = callFindingKey(item.ecosystem, typeof item.package === "string" ? unquotePackageName(item.package) : item.package, item.to);
+    noteJudgedAs(writtenKey, callFindingKey(read.ecosystem, read.package, read.raw));
+    // And what its ledger line names: the package and the version the check reads, as an item cut beside another is named.
+    noteReadAs(writtenKey, { ecosystem: read.ecosystem, package: read.package, to: provisional(read).to });
   });
   // The crates the lockfiles hold, read once for the whole call (locked-crates.ts).
   const lockedCrates = LockedCrates.of(asked.some((r) => r.ecosystem === "crates.io") ? liveIntel : null);

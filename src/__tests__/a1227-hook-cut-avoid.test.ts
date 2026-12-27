@@ -476,8 +476,48 @@ describe("an item written otherwise than the check reads it, answered late", () 
     const result = await dispatchTool("dependency_check", null as never, { items: [{ ecosystem: "npm", package: ` "${SLOW}" `, to: "4.17.1+zqb" }] }, { startedAt: Date.now() });
     const answer = JSON.parse((result as { content: Array<{ text: string }> }).content[0].text) as { results: Array<{ verdict: string }> };
     expect(answer.results[0].verdict).toBe("avoid");
-    expect(read().find((e) => e.package === SLOW && e.verdict === "avoid")).toMatchObject({ version: "4.17.1+zqb", held: ["4.17.1"], not_checked: "time_budget" });
+    // The line names the release as the check reads it: the label, which can name a private build, is not written (A2).
+    const written = read().find((e) => e.package === SLOW && e.verdict === "avoid");
+    expect(written).toMatchObject({ version: "4.17.1", not_checked: "time_budget" });
+    expect(JSON.stringify(read())).not.toContain("zqb");
     expect(bash(`npm i ${SLOW}@4.17.1`)).not.toBe("");
+  }, 20_000);
+
+  // Ninth pass of the hook's review, A1: the line was written under the alias, the hook reads the entry as the package
+  // it installs, and the edit went ahead after the caller had been told avoid.
+  it("an npm alias: the line holds the package the alias installs, not a package by the alias's name", async () => {
+    slowAvoid();
+    const ALIAS = "zq-alias-of-it";
+    put(...passes(), line("npm", ALIAS, "proceed", 30, "4.17.1"));
+    expect(bash(`npm i ${ALIAS}@npm:${SLOW}@4.17.1`)).toBe("");
+    process.env.FOURDA_CALL_BUDGET_MS = "2500";
+    setLiveIntelligence(new LiveIntelligence(new Database(":memory:")));
+    const result = await dispatchTool("dependency_check", null as never, { items: [{ ecosystem: "npm", package: ALIAS, to: `npm:${SLOW}@4.17.1` }] }, { startedAt: Date.now() });
+    const answer = JSON.parse((result as { content: Array<{ text: string }> }).content[0].text) as { results: Array<{ verdict: string }> };
+    expect(answer.results[0].verdict).toBe("avoid");
+    const lines = read().filter((e) => e.verdict === "avoid");
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({ package: SLOW, version: "4.17.1", not_checked: "time_budget" });
+    // The entry as a manifest or a command writes it is held, and so is the package under its own name; a package that
+    // has the alias's name is not.
+    expect(bash(`npm i ${ALIAS}@npm:${SLOW}@4.17.1`)).toContain("dependency_check answered avoid");
+    expect(bash(`npm i ${SLOW}@4.17.1`)).toContain("dependency_check answered avoid");
+    expect(bash(`npm i ${ALIAS}@4.17.1`)).toBe("");
+  }, 20_000);
+
+  it("an npm alias to a range: the line names the package and the range, and the entry is held", async () => {
+    slowAvoid();
+    const ALIAS = "zq-alias-of-it";
+    put(...passes(), line("npm", SLOW, "proceed", 30, "4.17.1", { requested: "^4.17.0" }));
+    process.env.FOURDA_CALL_BUDGET_MS = "2500";
+    setLiveIntelligence(new LiveIntelligence(new Database(":memory:")));
+    const result = await dispatchTool("dependency_check", null as never, { items: [{ ecosystem: "npm", package: ALIAS, to: `npm:${SLOW}@^4.17.0` }] }, { startedAt: Date.now() });
+    const answer = JSON.parse((result as { content: Array<{ text: string }> }).content[0].text) as { results: Array<{ verdict: string }> };
+    expect(answer.results[0].verdict).toBe("avoid");
+    const lines = read().filter((e) => e.verdict === "avoid");
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({ package: SLOW, held: ["4.17.1"], not_checked: "time_budget" });
+    for (const what of [`${ALIAS}@npm:${SLOW}@^4.17.0`, `${SLOW}@^4.17.0`, `${SLOW}@4.17.1`]) expect(bash(`npm i ${what}`), what).toContain("dependency_check answered avoid");
   }, 20_000);
 
   it("a finding is found by the keys an item is judged under, one after the other, and a module's name with them", async () => {

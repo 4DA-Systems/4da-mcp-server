@@ -55,6 +55,8 @@ interface Budget {
    * was written and as the check reads it, and a Go package path and its module, whose name is kept too.
    */
   judgedAs: Map<string, { key: string; name?: string }>;
+  /** An item as the check reads it, by the key of the item as it was written (noteReadAs). */
+  readAs: Map<string, ReadItem>;
   /** The registry's own words this call's sentences point to (untrusted-text.ts registryQuote). */
   quotes: Map<string, string>;
   /** Every host a request of this call was sent to, redirects included (http-utils.ts). */
@@ -128,10 +130,36 @@ export function noteJudgedAs(askedKey: string, judgedKey: string, name?: string)
   if (askedKey !== judgedKey) current.getStore()?.judgedAs.set(askedKey, { key: judgedKey, ...(name ? { name } : {}) });
 }
 
-/** The keys an item asked under `askedKey` has its findings kept under: its own, then those it is judged under (at most three steps). */
+/** An item as the check reads it: the ecosystem, the package it installs and the version or requirement it is for. */
+export interface ReadItem {
+  ecosystem: string;
+  package: string;
+  to: string;
+}
+
+/**
+ * The item written under `askedKey` is read by the check as `read`. The answer given when the whole call is out of
+ * time is built from the request, and so was its ledger line: for `"lodash-es": "npm:lodash@4.17.20"` the line said
+ * `avoid` for a package `lodash-es` at a version `npm:lodash@4.17.20`. The hook reads that manifest entry as lodash
+ * 4.17.20, found nothing against it, and let the edit through after the caller had been told `avoid`; and the line
+ * held the real `lodash-es` 4.17.20, which nobody asked about (ninth pass of the hook's review, 2026-12-28, A1: new
+ * with the finding being found at all for such an item, in a commit that was never published). A version written with
+ * a build label reached the ledger with the label (A2). The line is written as the check reads the item, as the line
+ * of an item cut beside another always was.
+ */
+export function noteReadAs(askedKey: string, read: ReadItem): void {
+  current.getStore()?.readAs.set(askedKey, read);
+}
+
+/** The item written under `askedKey` as the check reads it, when this call has read it (noteReadAs). */
+export function readAs(askedKey: string): ReadItem | undefined {
+  return current.getStore()?.readAs.get(askedKey);
+}
+
+/** The keys an item asked under `askedKey` has its findings kept under: its own, then those it is judged under (three at most: the item as written, as the check reads it, and a Go path's module). */
 function judgedKeys(store: Budget, askedKey: string): string[] {
   const keys = [askedKey];
-  for (let step = store.judgedAs.get(askedKey); step !== undefined && keys.length < 4 && !keys.includes(step.key); step = store.judgedAs.get(step.key)) keys.push(step.key);
+  for (let step = store.judgedAs.get(askedKey); step !== undefined && keys.length < 3 && !keys.includes(step.key); step = store.judgedAs.get(step.key)) keys.push(step.key);
   return keys;
 }
 
@@ -215,7 +243,7 @@ const current = new AsyncLocalStorage<Budget>();
 /** Run `work` as one tool call whose budget started at `startedAt` (epoch ms). */
 export function runWithCallBudget<T>(startedAt: number, work: () => Promise<T>): Promise<T> {
   const budgetMs = callBudgetMs();
-  return current.run({ deadline: startedAt + budgetMs, budgetMs, memo: new Map(), findings: new Map(), judgedAs: new Map(), quotes: new Map(), hosts: new Set() }, work);
+  return current.run({ deadline: startedAt + budgetMs, budgetMs, memo: new Map(), findings: new Map(), judgedAs: new Map(), readAs: new Map(), quotes: new Map(), hosts: new Set() }, work);
 }
 
 /**
