@@ -7,8 +7,9 @@
  * override may name a folder above the crate, and the private crate its manifest names was sent. Every row was run with
  * cargo 1.97, offline.
  *
- * One rule is not cargo's: a crate that a manifest which is read says comes from another registry, or from git on a host
- * of its own, is private even where cargo does not need it (a dev-dependency), and stays withheld.
+ * One rule is not cargo's: a crate that a manifest says comes from another registry, or from git on a host of its own, is
+ * private by that file's own words, also where cargo does not need the crate (a dev-dependency of the taken one) or the
+ * file (the other members of its workspace), and stays withheld. Every other name of those is looked up.
  */
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -79,7 +80,7 @@ describe.each(ways)("%s", (_way, project) => {
     for (const name of ["zq-x", "zq-git"]) expect(live.lookupPrivateReason("crates.io", name), name).not.toBeNull();
   });
 
-  it("the members of its own workspace: one it depends on by a path, and nothing else of them", () => {
+  it("the members of its own workspace: all of one it depends on by a path; of the others what they say is private", () => {
     lay({
       ...project("vendor/w/a"),
       "vendor/w/Cargo.toml": `[workspace]\nmembers = ["a", "m", "beside", "dev"]\n[workspace.dependencies]\nother = { path = "other" }\nzq-other = { registry = "acme", version = "1" }\nzq-shared = { registry = "acme", version = "1", package = "zq-real" }\ndevshared = { path = "devshared" }\nn = { path = "n" }\n[patch.crates-io]\npatched = { path = "patched" }\n`,
@@ -91,11 +92,33 @@ describe.each(ways)("%s", (_way, project) => {
     });
     const live = started();
     const withheld = (names: string[]) => names.filter((name) => live.lookupPrivateReason("crates.io", name) !== null);
-    const taken = ["zq-x", "m", "zq-shared", "zq-real", "n", "zq-n", "zq-other"];
+    const taken = ["zq-x", "m", "zq-shared", "zq-real", "n", "zq-n", "zq-other", "zq-beside", "zq-dev"];
     expect(withheld(taken)).toEqual(taken);
-    // `paths` looks for crates in every folder a path names, so `dev`'s own dependencies may count there; its name does not.
-    expect(withheld(["beside", "dev", "zq-beside", "mdev", "other", "devshared", "patched"])).toEqual([]);
-    expect(withheld(["zq-dev"]).length).toBe(_way === "`paths`" ? 1 : 0);
+    expect(withheld(["beside", "dev", "mdev", "other", "devshared", "patched"])).toEqual([]);
+    expect(live.lookupPrivateReason("crates.io", "zq-beside")).toBe(`${at("vendor", "w", "beside", "Cargo.toml")} installs it from the "acme" registry, not the public registry`);
+  });
+
+  it("a sibling cargo does not take: a crate it has by a path, from a public code host or from crates.io, and its own name, are looked up", () => {
+    lay({
+      ...project("vendor/w/a"),
+      "vendor/w/Cargo.toml": '[workspace]\nmembers = ["a", "c/*"]\n[patch.crates-io]\nzq-patched = { git = "https://git.invalid/x" }\n',
+      "vendor/w/a/Cargo.toml": pkg("a", '[dev-dependencies]\nout = { path = "../../out" }\n'),
+      "vendor/w/c/sib/Cargo.toml": pkg("sib", `[dependencies]\nbeside = { path = "../beside", version = "1" }\nhub = { git = "https://github.com/x/hub" }\nplain = "1"\n[dev-dependencies]\n${ZQ}`),
+      "vendor/w/c/beside/Cargo.toml": pkg("beside"),
+      "vendor/out/Cargo.toml": pkg("out", '[dependencies]\nzq-out = { registry = "acme", version = "1" }\nfar = { path = "../far" }\n'),
+      "vendor/far/Cargo.toml": pkg("far", '[dependencies]\nzq-far = { git = "ssh://git@git.invalid/x" }\n'),
+    });
+    const live = started();
+    // Below a `paths` override cargo looks for crates in every folder a path names, so what `out` takes counts whole there.
+    for (const name of ["sib", "beside", "hub", "plain", "out", ...(_way === "`paths`" ? [] : ["far"])]) expect(live.lookupPrivateReason("crates.io", name), name).toBeNull();
+    for (const [name, file] of [["zq-x", "w/c/sib"], ["zq-patched", "w"], ["zq-out", "out"], ["zq-far", "far"]]) expect(live.lookupPrivateReason("crates.io", name), name).toContain(at("vendor", ...file.split("/"), "Cargo.toml"));
+  });
+
+  it("a sibling that cannot be parsed withholds the crates only where its text names a private source", () => {
+    lay({ ...project("vendor/w/a"), "vendor/w/Cargo.toml": '[workspace]\nmembers = ["a", "bad"]\n', "vendor/w/a/Cargo.toml": pkg("a"), "vendor/w/bad/Cargo.toml": `${pkg("bad")}x = [\n[dependencies]\ny = "1"\n` });
+    expect(why("serde")).toBeNull();
+    write("vendor/w/bad/Cargo.toml", `${pkg("bad")}x = [\n[dependencies]\ny = { registry = "acme" }\n`);
+    expect(why("serde")).toContain("bad");
   });
 
   it("in a project with a Cargo.lock too (review G4's own layout)", () => {
@@ -103,12 +126,12 @@ describe.each(ways)("%s", (_way, project) => {
       ...project("vendor/w/a"),
       "Cargo.lock": `version = 4\n${locked("app", null)}${locked("bytes")}${locked("a", null)}`,
       "vendor/w/Cargo.toml": '[workspace]\nmembers = ["a", "a-util", "a-stream"]\n',
-      "vendor/w/a/Cargo.toml": pkg("a", '[dependencies]\nbytes = "1"\n[dev-dependencies]\na-util = { version = "0.7", path = "../a-util" }\na-stream = { version = "0.1", path = "../a-stream" }\n'),
+      "vendor/w/a/Cargo.toml": pkg("a", '[dependencies]\nbytes = "1"\n[dev-dependencies]\na-test = "0.4"\na-util = { version = "0.7", path = "../a-util" }\na-stream = { version = "0.1", path = "../a-stream" }\n'),
       "vendor/w/a-util/Cargo.toml": pkg("a-util"),
       "vendor/w/a-stream/Cargo.toml": pkg("a-stream"),
     });
     const live = started();
-    for (const name of ["a-util", "a-stream", "bytes"]) expect(live.lookupPrivateReason("crates.io", name), name).toBeNull();
+    for (const name of ["a-util", "a-stream", "a-test", "bytes"]) expect(live.lookupPrivateReason("crates.io", name), name).toBeNull();
     expect(live.lookupPrivateReason("crates.io", "a")).not.toBeNull();
   });
 });
@@ -172,6 +195,16 @@ describe("a `paths` override above the crate (G3)", () => {
     lay({ "real/b/Cargo.toml": pkg("b", '[dependencies]\nzq-b = { registry = "acme", version = "1" }\n'), "vendor/p/Cargo.toml": pkg("p") });
     fs.symlinkSync(at("real"), at("vendor", "l"), "junction");
     expect(rulesOf().reasonFor("crates.io", "zq-b")).toBeNull();
+  });
+
+  it("a sibling added to the workspace of a patched crate while the server runs is read at the next call", async () => {
+    lay({ ...WAYS["a configuration's [patch]"]("vendor/w/a"), "vendor/w/Cargo.toml": '[workspace]\nmembers = ["*"]\n', "vendor/w/a/Cargo.toml": pkg("a") });
+    const live = started();
+    expect(live.lookupPrivateReason("crates.io", "zq-x")).toBeNull();
+    write("vendor/w/b/Cargo.toml", pkg("b", `[dependencies]\n${ZQ}`));
+    await live.beginCall(callMark());
+    live.refreshIfLockfilesChanged();
+    expect(live.lookupPrivateReason("crates.io", "zq-x")).toContain("acme");
   });
 
   it("a crate added below it while the server runs is read at the next call", async () => {

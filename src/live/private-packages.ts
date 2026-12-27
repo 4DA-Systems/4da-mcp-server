@@ -2000,7 +2000,8 @@ export class PrivatePackageRules {
    * Until then the folder was not read, and the private crate its manifest names was sent (review F3 of 2026-12-28; in
    * 6.7.2 too). Read here and not with the manifests: a configuration changed while the server runs is read at once.
    *
-   * Of such a crate only what cargo takes with it counts (ManifestSourceOptions.taken). A `paths` override names a folder
+   * Of such a crate what cargo takes with it counts (ManifestSourceOptions.taken), and of the rest of its workspace only what
+   * the manifests themselves say is private. A `paths` override names a folder
    * below which cargo looks for crates (cratesBelow); named above the crate, the crate was not read (review G3 of 2026-12-28).
    *
    * These names are withheld wherever they are asked about, so one that a Cargo.lock of the project takes from crates.io
@@ -2009,7 +2010,9 @@ export class PrivatePackageRules {
   private readCargoFolders(folders: ReadonlyArray<{ file: string; scope: string | null; base: string; folder: string; below: boolean }>, dirs: readonly string[]): void {
     const manifests: CargoManifestsRead = new Map();
     const roots = [...new Set(dirs.map((d) => path.resolve(d)))];
-    const options = { manifests, given: new Set<readonly PrivateIndexEntry[]>(), inputs: this.inputs };
+    // The project's own workspaces are read with their manifests (index.ts), not once more for a folder below them.
+    const own: CargoRootsRead = new Map(roots.flatMap(ancestorsOf).map((d) => [d, { entries: [] }]));
+    const options = { manifests, roots: own, given: new Set<readonly PrivateIndexEntry[]>(), inputs: this.inputs };
     const seen = new Set<string>();
     const names = new Map<string, string>();
     inPassOf(manifests, () => {
@@ -4202,7 +4205,7 @@ export interface ManifestSourceOptions {
   given?: Set<readonly PrivateIndexEntry[]>;
   /**
    * The folder is no project but a crate cargo takes from there (a patch's, or one below a `paths` override): what cargo
-   * takes with it and nothing else. `nested`: below an override, where cargo looks for crates in every folder a `path`
+   * takes with it, and of its workspace otherwise only what the files say is private. `nested`: below an override, where cargo looks for crates in every folder a `path`
    * names, a dev-dependency's included.
    */
   taken?: "crate" | "nested";
@@ -4308,19 +4311,18 @@ function cargoPrivateSources(dir: string, options: ManifestSourceOptions & { man
     const names = inherits.filter((name) => !defines.has(name));
     if (names.length > 0) notKnown(file, names, `inherited (\`workspace = true\`) from ${shown()} whose \`[workspace.dependencies]\` does not define it (cargo stops there too: define it in the root, or write its version in this manifest, and ask again)`);
   };
-  /** What the crate in `file` inherits from its own workspace's root, dev-dependencies left out: the root's entries of those names, and of the others only what that file says is private. */
-  const inheritedBy = (file: string, { workspace, own }: CargoManifestRead): readonly PrivateIndexEntry[] => {
+  /** What the crate in `file` inherits from its own workspace's root, dev-dependencies left out: the root's entries of those names. `above`: that root, null when it is its own. */
+  const inheritedBy = (file: string, { workspace, own }: CargoManifestRead, above: ReturnType<typeof cargoRootOf> | null): readonly PrivateIndexEntry[] => {
     const { takes } = workspace;
-    if (workspace.inherits.length === 0) return [];
-    const above = workspace.root ? null : cargoRootOf(path.dirname(file), workspace.pointer, manifestOf);
+    if (takes.length === 0) return [];
     if (above !== null && above.unknown !== null) {
       notKnown(file, takes, `inherited from a workspace root (\`workspace = true\`) that was not read (${above.unknown})`);
       return [];
     }
     const holder = above?.root ?? null;
-    const { shared, named } = holder === null ? own : manifestOf(path.join(holder.dir, "Cargo.toml")).own;
+    const { shared } = holder === null ? own : manifestOf(path.join(holder.dir, "Cargo.toml")).own;
     notDefined(file, { ...workspace, inherits: takes }, holder === null ? workspace.defines : holder.defines, () => (holder === null ? "this file," : `${holder.shown.replace(/,$/, "")},`));
-    return passMemo(`cargo-inherited\0${places.get(file) ?? file}\0${options.within ?? ""}`, () => [...new Set([...takes.flatMap((key) => shared.get(key) ?? []), ...named])].map((p) => (options.within === undefined || isInside(p.file, options.within, path) ? p : { ...p, shown: ABOVE_PROJECT })));
+    return passMemo(`cargo-inherited\0${places.get(file) ?? file}\0${options.within ?? ""}`, () => takes.flatMap((key) => shared.get(key) ?? []).map((p) => (options.within === undefined || isInside(p.file, options.within, path) ? p : { ...p, shown: ABOVE_PROJECT })));
   };
   // A crate folder added below a `vendor/*` pattern while the server ran was not noticed (the walk does not enter `vendor/`),
   // and the private crate it names was sent (review E2 of 2026-12-27; in 6.7.2 too).
@@ -4348,10 +4350,12 @@ function cargoPrivateSources(dir: string, options: ManifestSourceOptions & { man
     // read by nobody, and the private crate it names was sent (a known limit until review E1's M2 of 2026-12-27; in 6.7.2
     // too). Inside the folder members are read in. Cargo makes a `path` dependency below the workspace's root that is not
     // excluded a member, and resolves a member's dev-dependencies; of any other crate it takes from a folder (a patch's too)
-    // it takes no dev-dependency, and of that crate's own workspace only what the crate inherits (1.97, run offline). Taken
+    // it takes no dev-dependency, and of that crate's own workspace only what the crate inherits (1.97, run offline). All taken
     // for the project's, a patched tokio's dev-dependencies tokio-util and tokio-stream were NOT CHECKED (review G4 of 2026-12-28).
     const files = options.taken === undefined ? [root, ...members] : [];
     const crates = options.taken === undefined ? [] : [root];
+    /** Manifests cargo does not need for the project: of these only what the file itself says is private counts. */
+    const beside: string[] = [];
     // (Of a member read alone, the reading of its root, below, gives what its root makes members.)
     let excluded: ((at: string) => boolean) | null = null;
     const isMember = (at: string): boolean => {
@@ -4376,11 +4380,15 @@ function cargoPrivateSources(dir: string, options: ManifestSourceOptions & { man
     };
     // Made for the first of them: most of 512 roots over the same 2,000 members take none.
     let read: Set<string> | null = null;
-    const follow = (entry: PrivateIndexEntry, member: boolean) => {
+    const follow = (entry: PrivateIndexEntry, as: "member" | "crate" | "beside") => {
       if (!entry.local || entry.ownCrate || entry.at === undefined) return;
       const found = manifestAt(entry.at);
       if (found === null) return;
-      if (!member || !isMember(entry.at)) {
+      if (as === "beside") {
+        beside.push(found.file);
+        return;
+      }
+      if (as === "crate" || !isMember(entry.at)) {
         crates.push(found.file);
         return;
       }
@@ -4390,12 +4398,28 @@ function cargoPrivateSources(dir: string, options: ManifestSourceOptions & { man
     };
     for (const file of files) {
       const manifest = manifestOf(file);
-      for (const entry of manifest.own.entries) follow(entry, !manifest.own.patches.has(entry));
+      for (const entry of manifest.own.entries) follow(entry, manifest.own.patches.has(entry) ? "crate" : "member");
       // The workspace's own crates (the root package and every member) are local code too (R8).
       given(manifest.own.entries);
       if (manifest.own.unread !== null) noteUnread(file, manifest.own.unread);
       if (workspace.root) notDefined(file, manifest.workspace, workspace.defines, () => (file === root ? "this file," : `${path.relative(path.dirname(file), root).replaceAll("\\", "/")},`));
     }
+    /** Whether a configuration's crate lies in one of the project's own workspaces, which are read with their manifests. (Read here, a workspace's own manifests are met again and skipped.) */
+    const isProjects = (holder: string) => options.taken !== undefined && options.roots?.has(holder) === true;
+    /** The manifests of the workspace in `holder`, its root's first. */
+    const listedOf = new Map<string, string[]>();
+    const membersOf = (holder: string): string[] => {
+      let listed = listedOf.get(holder);
+      if (listed) return [];
+      const file = path.join(holder, "Cargo.toml");
+      listedOf.set(holder, (listed = [file]));
+      try {
+        pushAll(listed, cargoWorkspaceManifests(holder, manifestOf(file).text, from(holder), { places, watch }));
+      } catch (error) {
+        noteUnread(file, error instanceof WorkspaceMembersNotRead ? error.reason : "names workspace members that could not be listed");
+      }
+      return listed;
+    };
     // The crates that are no members, each once, and none that was read as a member.
     const done = crates.length > 0 ? new Set(files.map((known) => places.get(known) ?? known)) : null;
     for (const file of crates) {
@@ -4405,11 +4429,27 @@ function cargoPrivateSources(dir: string, options: ManifestSourceOptions & { man
       const manifest = manifestOf(file);
       given(manifest.own.taken);
       if (manifest.own.unread !== null) noteUnread(file, manifest.own.unread);
-      for (const entry of manifest.own.taken) follow(entry, false);
-      if (options.taken === "nested") for (const entry of manifest.own.dev) follow(entry, false);
-      const inherited = inheritedBy(file, manifest);
+      for (const entry of manifest.own.taken) follow(entry, "crate");
+      if (options.taken === "nested") for (const entry of manifest.own.dev) follow(entry, "crate");
+      const above = manifest.workspace.root ? null : cargoRootOf(path.dirname(file), manifest.workspace.pointer, manifestOf);
+      const inherited = inheritedBy(file, manifest, above);
       given(inherited);
-      for (const entry of inherited) follow(entry, false);
+      for (const entry of inherited) follow(entry, "crate");
+      for (const entry of manifest.own.entries) follow(entry, "beside");
+      const holder = manifest.workspace.root ? path.dirname(file) : (above?.root?.dir ?? null);
+      if (holder !== null && !isProjects(holder)) for (const other of membersOf(holder)) beside.push(other);
+    }
+    // A name is private by a file's own words, and cargo not needing the crate does not make it public: the other members
+    // of a taken crate's workspace, its dev-dependencies' folders, and what these name by a path. Their other names (a
+    // `path` dependency, the crate's own, git on a public code host) are looked up (the lead's rule of 2026-12-28).
+    for (const file of beside) {
+      const at = places.get(file) ?? file;
+      if (done!.has(at)) continue;
+      done!.add(at);
+      const { own: said, text } = manifestOf(file);
+      given(said.named);
+      if (said.unread !== null && (said.unread !== NOT_PARSED || cargoTextNamesPrivate(text))) noteUnread(file, said.unread);
+      for (const entry of said.entries) follow(entry, "beside");
     }
     if (options.taken === undefined && !workspace.root && own.text) {
       // A member of a workspace whose root is elsewhere, with or without a Cargo.lock: the root's path, git and
