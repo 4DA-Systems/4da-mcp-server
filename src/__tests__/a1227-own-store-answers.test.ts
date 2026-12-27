@@ -61,12 +61,16 @@ afterEach(() => {
 
 const textOf = (result: unknown): string => (result as { content: Array<{ text: string }> }).content[0].text;
 const WORDS = "zq ".repeat(60).trim();
+// A rationale of about 1 KB: 320 decisions are well past the bound, and the test writes 320 times, not 1,100 (as first
+// written it took 21 s inside the whole suite on a loaded machine, past its 20 s: it timed nothing, it only wrote).
+const LONG = "zq ".repeat(330).trim();
+const DECISIONS = 320;
 
 describe("an answer from the user's own store is not cut at 256 KB", () => {
-  it("decision_memory list: 1,100 decisions asked for with a limit above that, every one is in the answer", async () => {
+  it("decision_memory list: 320 decisions of 1 KB asked for with a limit above that, every one is in the answer", async () => {
     const db = new FourDADatabase();
-    for (let i = 0; i < 1100; i++) {
-      const stored = textOf(await dispatchTool("decision_memory", db, { action: "record", decision_type: "tech_choice", subject: `zq-subject-${i}`, decision: `${WORDS} ${i}`, rationale: WORDS }));
+    for (let i = 0; i < DECISIONS; i++) {
+      const stored = textOf(await dispatchTool("decision_memory", db, { action: "record", decision_type: "tech_choice", subject: `zq-subject-${i}`, decision: `${WORDS} ${i}`, rationale: LONG }));
       if (i === 0) expect(stored).toMatch(/success|recorded|stored/i);
     }
     const text = textOf(await dispatchTool("decision_memory", db, { action: "list", limit: 100000 }));
@@ -74,10 +78,10 @@ describe("an answer from the user's own store is not cut at 256 KB", () => {
     const answer = JSON.parse(text) as { answer_cut?: unknown; decisions?: Array<{ subject: string }> };
     expect(answer.answer_cut).toBeUndefined();
     const subjects = new Set((answer.decisions ?? []).map((d) => d.subject));
-    expect(subjects.size).toBe(1100);
-    for (const i of [0, 549, 1099]) expect(subjects.has(`zq-subject-${i}`), `decision ${i}`).toBe(true);
+    expect(subjects.size).toBe(DECISIONS);
+    for (const i of [0, 159, DECISIONS - 1]) expect(subjects.has(`zq-subject-${i}`), `decision ${i}`).toBe(true);
     db.close?.();
-  });
+  }, 60_000);
 
   it("agent_memory recall: 400 memories of 1 KB asked for at once, every one is in the answer", async () => {
     const db = new FourDADatabase();
@@ -88,5 +92,5 @@ describe("an answer from the user's own store is not cut at 256 KB", () => {
     expect(text).not.toContain('"answer_cut"');
     for (const i of [0, 199, 399]) expect(text.includes(`"zq-mem-${i}"`), `memory ${i}`).toBe(true);
     db.close?.();
-  });
+  }, 60_000);
 });
