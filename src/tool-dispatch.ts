@@ -133,8 +133,13 @@ const FRESHNESS_TOOLS = new Set([
   "what_should_i_know",
 ]);
 
-/** Tools that answer from what the user stored, with a `limit` and no paging: not cut at the bound of an answer. */
-const OWN_STORE_TOOLS = new Set(["decision_memory", "agent_memory"]);
+/**
+ * Tools that answer from what the user stored, with a `limit` or a fixed number of rows and no paging: not cut at the
+ * bound of an answer. `check_decision_alignment` reads the same store as `decision_memory` and no file of a project: 50
+ * related decisions of 4 KB were cut to 27, where 6.7.2 gave all 379 KB, and the note on the cut advised parameters
+ * the tool does not take (review E2 of 2026-12-27, F8).
+ */
+const OWN_STORE_TOOLS = new Set(["decision_memory", "agent_memory", "check_decision_alignment"]);
 
 /**
  * Dispatch a tool call by name. Awaits uniformly (no-op for sync executors).

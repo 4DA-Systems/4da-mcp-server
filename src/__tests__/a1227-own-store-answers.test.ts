@@ -83,6 +83,21 @@ describe("an answer from the user's own store is not cut at 256 KB", () => {
     db.close?.();
   }, 60_000);
 
+  it("check_decision_alignment: 120 stored decisions of 4 KB that reject what is asked, and the related ones are given whole", async () => {
+    // Review E2 of 2026-12-27, F8: the tool reads the user's decisions and no file of a project, and has no paging.
+    const db = new FourDADatabase();
+    for (let i = 0; i < 120; i++) {
+      await dispatchTool("decision_memory", db, { action: "record", decision_type: "tech_choice", subject: `zq caching rule ${i}`, decision: `do not use zqcache for case ${i} ${"x".repeat(1800)}`, rationale: "y".repeat(1800), alternatives_rejected: ["zqcache"], context_tags: ["zqcache"] });
+    }
+    const text = textOf(await dispatchTool("check_decision_alignment", db, { technology: "zqcache" }));
+    expect(Buffer.byteLength(text, "utf8")).toBeGreaterThan(MAX_ANSWER_BYTES);
+    expect(text).not.toContain('"answer_cut"');
+    const answer = JSON.parse(text) as { aligned?: boolean; conflicts_total?: number };
+    expect(answer.aligned).toBe(false);
+    expect(answer.conflicts_total).toBe(120);
+    db.close?.();
+  }, 60_000);
+
   it("agent_memory recall: 400 memories of 1 KB asked for at once, every one is in the answer", async () => {
     const db = new FourDADatabase();
     const content = "zq memory ".repeat(100);
