@@ -1188,7 +1188,7 @@ export class LiveIntelligence {
   private groupRegistryReason(r: GroupResolution, indexRecorded: boolean): { why: string; unreadFile?: string } | null {
     const config = this.privateRules.ecosystemWide(mapEcosystem(r.group.language), r.group.dir, indexRecorded);
     if (config) return { why: config };
-    return this.groupFilesWide(r);
+    return this.groupFilesWide(r, indexRecorded);
   }
 
   /**
@@ -1196,10 +1196,11 @@ export class LiveIntelligence {
    * from a settings file the rules read: those are held by the rules while missing (awayGroups keeps only this; kept with
    * the user's pip index, it stayed withheld after that index was removed while the group was away: round 9, the oracle).
    */
-  private groupFilesWide(r: GroupResolution): { why: string; unreadFile?: string; from?: string } | null {
+  private groupFilesWide(r: GroupResolution, indexRecorded = false): { why: string; unreadFile?: string; from?: string } | null {
     const ecosystem = mapEcosystem(r.group.language);
     const mirrors = this.privateRules.publicMirrors;
-    const option = (r.registryWide ?? []).find((w) => !onDeclaredMirror(w, mirrors));
+    // An option that speaks only for a package whose index no lockfile records (unrecordedOnly) says nothing where every one is recorded.
+    const option = (r.registryWide ?? []).find((w) => !onDeclaredMirror(w, mirrors) && !(w.unrecordedOnly && indexRecorded));
     if (option) return { why: requirementsWideReason(option.file, option.setting, option.registry, option.indexUnknown), from: option.file };
     // A manifest that could not be read matters when no lockfile records where each package comes from.
     const unreadManifest = r.source?.kind === "lockfile" ? [] : (this.manifestPrivate.get(r) ?? []).filter((p) => p.unread !== undefined);

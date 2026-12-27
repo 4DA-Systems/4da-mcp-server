@@ -23,7 +23,7 @@ import { inlineTableKeys, poetryLockedNames, poetryRequirements } from "./poetry
 import { tomlHeader, tomlKeyValue, tomlLines, tomlString } from "./private-hosts.js";
 import { danglingDamage, INTERIOR_DAMAGE, manifestAheadProblem, manifestAheadText, notComparedProblem } from "./lockfile-parsers-rbphp.js";
 import { isMergeConflictError, readTextFile } from "./text-file.js";
-import { insideDir, isPublicExtraPypiIndex, isPublicPypiIndex, PIPENV_MIRROR, sourceLabel, type PrivateIndexEntry } from "./private-packages.js";
+import { insideDir, isPublicExtraPypiIndex, isPublicPypiIndex, PIPENV_MIRROR, PIPFILE_LOCK_SOURCE, sourceLabel, type PrivateIndexEntry } from "./private-packages.js";
 import { pushAll } from "../array-utils.js";
 import { refusedLinkOnPath } from "../path-links.js";
 import { declaredMirror, envSetting, findLinksLabel, isPublicFindLinks, locatedLabel, pipLineOptions, privateDirectReference, publicMirrorHosts } from "./private-configs.js";
@@ -231,11 +231,19 @@ export function resolvePython(cwd: string, scanRoot: string = cwd): VersionSourc
   const pipfileLock = path.join(cwd, "Pipfile.lock");
   /** What pipenv takes in place of pypi.org, for a package not in the lock yet too (below, as a requirements option is). */
   let pipenvMirror: string | null = null;
+  /**
+   * A source the lock lists that is not public, when NO Pipfile is beside the lock: the Pipfile's own sources are what
+   * keeps a package that is not installed yet private (the rules read them), and with the lock alone nothing did. Its
+   * name was looked up, where the same lock beside its Pipfile withheld it (the lead's check of 2026-12-27; in 6.7.2
+   * too). An entry whose index the lock records is not touched by it (unrecordedOnly).
+   */
+  let lockListed: string | null = null;
   if (projectExists(pipfileLock)) {
     try {
       const lockJson = JSON.parse(readTextFile(pipfileLock)) as unknown;
       const read = readPipfileLock(lockJson, pipfileLock);
       pipenvMirror = read.mirror;
+      if (read.listed !== null && !projectExists(path.join(cwd, "Pipfile"))) lockListed = read.listed;
       pushAll(uncheckable, read.uncheckable);
       pushAll(privateIndex, read.privateIndex);
       for (const pin of read.pins) take(pin.name, pin.version, pin.dev);
@@ -286,6 +294,7 @@ export function resolvePython(cwd: string, scanRoot: string = cwd): VersionSourc
   const extras: RequirementExtras = { unpinned: [], uncheckable: [], directPrivate: [], origins, includes };
   const extraIndexes: Array<{ file: string; index: string }> = [];
   const registryWide: NonNullable<VersionSource["registryWide"]> = pipenvMirror ? [{ file: pipfileLock, registry: pipenvMirror, setting: PIPENV_MIRROR }] : [];
+  if (lockListed !== null) registryWide.push({ file: pipfileLock, registry: lockListed, setting: PIPFILE_LOCK_SOURCE, unrecordedOnly: true });
   /** Every pin the requirement files install, in the order read; its scope is decided once every include is known. */
   const requirementPins: Array<{ name: string; version: string }> = [];
   // An include is read for its index options anywhere in the folder this server reads: the server
@@ -475,6 +484,8 @@ interface PipfileLockRead {
   malformed: number;
   /** Every package the file has an entry for, in either section, PEP 503 normalised (what a Pipfile is compared with). */
   names: Set<string>;
+  /** The first source the lock lists that is not public and no declared mirror, as an answer shows it; null when it lists none. */
+  listed: string | null;
 }
 
 /**
@@ -486,9 +497,14 @@ interface PipfileLockRead {
  * other does: the mirror's packages are checked, and the other source's are not to be with them.
  */
 function unstatedSource(urls: readonly string[]): string | undefined {
+  return privateListedSource(urls) ?? urls[0];
+}
+
+/** The first of a Pipfile.lock's sources that is not public and is on no declared mirror. */
+function privateListedSource(urls: readonly string[]): string | undefined {
   const mirrors = publicMirrorHosts(process.env);
   const own = urls.filter((url, i) => !(i === 0 ? isPublicPypiIndex(url) : isPublicExtraPypiIndex(url)));
-  return own.find((url) => !declaredMirror(url, mirrors)) ?? urls[0];
+  return own.find((url) => !declaredMirror(url, mirrors));
 }
 
 /**
@@ -497,7 +513,7 @@ function unstatedSource(urls: readonly string[]): string | undefined {
  * costs that entry and is said, never the entries around it and never the whole file.
  */
 function readPipfileLock(lock: unknown, file: string): PipfileLockRead {
-  const out: PipfileLockRead = { mirror: null, pins: [], uncheckable: [], privateIndex: [], problem: null, malformed: 0, names: new Set() };
+  const out: PipfileLockRead = { mirror: null, pins: [], uncheckable: [], privateIndex: [], problem: null, malformed: 0, names: new Set(), listed: null };
   const isTable = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
   if (!isTable(lock) || !["_meta", "default", "develop"].some((key) => key in lock)) {
     out.problem = "it is valid JSON but not a Pipfile.lock: it has no `default` or `develop` section";
@@ -509,6 +525,8 @@ function readPipfileLock(lock: unknown, file: string): PipfileLockRead {
   const indexes = new Map<unknown, string>(listed.map((s) => [s.name, s.url]));
   const unstated = unstatedSource(listed.map((s) => s.url));
   const fromSource = typeof unstated === "string" && unstated !== listed[0]?.url;
+  const privateListed = privateListedSource(listed.map((s) => s.url));
+  out.listed = privateListed === undefined ? null : sourceLabel(privateListed);
   // pipenv 2026.17.4 asks PIPENV_PYPI_MIRROR for everything it would ask pypi.org for, and writes pypi.org into the
   // lock all the same: the lock does not show it (conformance check of 2026-12-27; in 6.7.2 too).
   const mirror = process.env[PIPENV_MIRROR]?.trim();

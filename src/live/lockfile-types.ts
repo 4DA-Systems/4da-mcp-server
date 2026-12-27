@@ -67,9 +67,11 @@ export interface VersionSource {
    * `indexUnknown`: set instead when an include of the file was not read, so the index is not known
    * (the whole reason; `setting` is then the include). `through`: set when the file wrote the location with a
    * `${NAME}` read from this server's environment; `registry` is then the location as written, and this holds
-   * what it reads as here for the declared-mirror decision only (PrivateIndexEntry.through).
+   * what it reads as here for the declared-mirror decision only (PrivateIndexEntry.through). `unrecordedOnly`: the
+   * option says nothing of a package whose index the lockfile records; it stands for one that is not installed yet (a
+   * source a Pipfile.lock lists, with no Pipfile beside it).
    */
-  registryWide?: Array<{ file: string; registry: string; setting: string; indexUnknown?: string; through?: EnvExpanded }>;
+  registryWide?: Array<{ file: string; registry: string; setting: string; indexUnknown?: string; through?: EnvExpanded; unrecordedOnly?: true }>;
   /**
    * PyPI: the include files read (or looked for, inside the folder this server reads) for their
    * index options, beyond `source` and `extraSources`: a change to any of them changes which names

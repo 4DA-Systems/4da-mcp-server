@@ -5,6 +5,8 @@
  *
  * Nothing leaves the process: every request is recorded and refused. Private names carry `zq`.
  */
+import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import { resolvePython } from "../live/lockfile-parsers-pygo.js";
@@ -288,10 +290,66 @@ describe("a Pipfile.lock entry with no `index`", () => {
   it.each([
     ["no entry names the public source", OLD_LOCK.replace('            "index": "pypi",\n', ""), "Pipfile.lock lists pypi.zq-priv.invalid as a source, not the public registry, and does not say which of its sources a package came from, so a package not installed yet may come from there too"],
     ["every entry is the one private source's", PUBLIC_LOCK.replace("https://pypi.org/simple", "https://pypi.zq-priv.invalid/simple"), "Pipfile.lock installs every PyPI package from pypi.zq-priv.invalid, not the public registry, so a package not installed yet would come from there too"],
-  ])("a lock with no Pipfile beside it, %s: a package not installed yet is withheld, and the reason claims no more than the lock says", async (_name, lock, why) => {
-    const got = await ask({ files: { "Pipfile.lock": lock } }, "PyPI", ["zq-new"]);
-    expect(got.sent).toEqual([]);
+  ])("a lock whose private source the Pipfile beside it no longer lists, %s: a package not installed yet is withheld, and the reason claims no more than the lock says", async (_name, lock, why) => {
+    const got = await ask({ files: { Pipfile: PIPFILE(PYPI, 'requests = "==1.0.0"'), "Pipfile.lock": lock } }, "PyPI", ["zq-new"]);
+    expect(got.naming("zq-new")).toEqual([]);
     expect(reasonsOf(got.answers, "zq-new").join("\n")).toContain(why);
+  });
+});
+
+describe("a Pipfile.lock with no Pipfile beside it (the lead's check of 2026-12-27; in 6.7.2 too)", () => {
+  const LISTS = "Pipfile.lock lists https://pypi.zq-priv.invalid/simple as a source, and no Pipfile is beside it to say which packages come from there: pipenv may install it from there, not pypi.org";
+
+  it("lists a source that is not public: a package not installed yet is never sent, and the reason says what the lock lists", async () => {
+    const got = await ask({ files: { "Pipfile.lock": OLD_LOCK } }, "PyPI", ["zq-new", "requests", "idna"]);
+    expect(got.naming("zq-new")).toEqual([]);
+    expect(reasonsOf(got.answers, "zq-new").join("\n")).toContain(LISTS);
+    expect(reasonsOf(got.answers, "zq-new").join("\n")).toContain(PUBLIC_MIRRORS_HINT);
+    // An entry whose index the lock records is what it was: the public one is looked up, the one with none is withheld as its own entry says.
+    expect(got.naming("requests").length).toBeGreaterThan(0);
+    expect(got.naming("idna")).toEqual([]);
+    expect(reasonsOf(got.answers, "idna").join("\n")).toContain("does not say which index it came from");
+    expect(reasonsOf(got.answers, "idna").join("\n")).not.toContain("no Pipfile is beside it");
+  });
+
+  it("beside its Pipfile the Pipfile speaks, as before", async () => {
+    const got = await ask({ files: { Pipfile: PIPFILE(PYPI + CORP, 'requests = "==1.0.0"\nzq-lib = {version = "==1.0.0", index = "zq"}'), "Pipfile.lock": OLD_LOCK } }, "PyPI", ["zq-new"]);
+    expect(got.naming("zq-new")).toEqual([]);
+    expect(got.answers).not.toContain("no Pipfile is beside it");
+    expect(got.answers).toContain("uv, Poetry, PDM or pipenv may install it from https://pypi.zq-priv.invalid/simple");
+  });
+
+  it.each([
+    ["pypi.org alone", PUBLIC_LOCK, {}],
+    ["a public wheel index beside it", OLD_LOCK.replace("https://pypi.zq-priv.invalid/simple", "https://download.pytorch.org/whl/cpu"), {}],
+    ["a source declared a mirror of pypi.org", OLD_LOCK, { FOURDA_PUBLIC_MIRRORS: "pypi.zq-priv.invalid" }],
+  ])("a lock that lists %s: a package not installed yet is looked up", async (_name, lock, env) => {
+    const got = await ask({ files: { "Pipfile.lock": lock }, env }, "PyPI", ["zq-new"]);
+    expect(got.naming("zq-new").length).toBeGreaterThan(0);
+  });
+
+  it("the reader says which source the lock lists, and nothing where every one is public", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1227-lock-alone-"));
+    try {
+      fs.writeFileSync(path.join(dir, "Pipfile.lock"), OLD_LOCK);
+      expect(resolvePython(dir).registryWide).toEqual([{ file: path.join(dir, "Pipfile.lock"), registry: "https://pypi.zq-priv.invalid/simple", setting: "a source the lock lists", unrecordedOnly: true }]);
+      fs.writeFileSync(path.join(dir, "Pipfile"), PIPFILE(PYPI + CORP, 'requests = "==1.0.0"'));
+      expect(resolvePython(dir).registryWide ?? []).toEqual([]);
+      fs.rmSync(path.join(dir, "Pipfile"));
+      // A source on a declared mirror is no private one.
+      const saved = process.env.FOURDA_PUBLIC_MIRRORS;
+      process.env.FOURDA_PUBLIC_MIRRORS = "pypi.zq-priv.invalid";
+      try {
+        expect(resolvePython(dir).registryWide ?? []).toEqual([]);
+      } finally {
+        if (saved === undefined) delete process.env.FOURDA_PUBLIC_MIRRORS;
+        else process.env.FOURDA_PUBLIC_MIRRORS = saved;
+      }
+      fs.writeFileSync(path.join(dir, "Pipfile.lock"), PUBLIC_LOCK);
+      expect(resolvePython(dir).registryWide ?? []).toEqual([]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

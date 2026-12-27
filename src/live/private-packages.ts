@@ -3959,6 +3959,9 @@ export function lockEntryReason(entry: PrivateIndexEntry): string {
 /** The variable pipenv takes an index from in place of pypi.org, as the `wide` setting of a Pipfile.lock's entries. */
 export const PIPENV_MIRROR = "PIPENV_PYPI_MIRROR";
 
+/** The `setting` of the option that stands for a source a Pipfile.lock lists, where no Pipfile is beside the lock. */
+export const PIPFILE_LOCK_SOURCE = "a source the lock lists";
+
 /**
  * The reason for a requirements file's `--index-url`, extra index or find-links location that is not
  * public. The FOURDA_PUBLIC_MIRRORS escape is named only for a location with a host to name. Two
@@ -3969,6 +3972,7 @@ export const PIPENV_MIRROR = "PIPENV_PYPI_MIRROR";
  */
 export function requirementsWideReason(file: string, setting: string, registry: string, indexUnknown?: string): string {
   if (indexUnknown) return indexUnknown;
+  if (setting === PIPFILE_LOCK_SOURCE) return `${file} lists ${registry} as a source, and no Pipfile is beside it to say which packages come from there: pipenv ${MAY_INSTALL_FROM} there, not pypi.org${hostOf(registry) ? `; ${PUBLIC_MIRRORS_HINT}` : ""}`;
   if (setting === PIPENV_MIRROR) return `${file}: pipenv installs from ${registry} in place of pypi.org (${PIPENV_MIRROR}, read from this server's environment)${hostOf(registry) ? `; ${PUBLIC_MIRRORS_HINT}` : ""}`;
   if (indexNotReadLabel(registry)) return `${file} sets ${setting} to a value that is not a URL this server can read, so the index pip installs any package of it from is not known: write that index's URL there in its place`;
   const base = `${file} sets ${setting} ${registry}: pip may install any package of it from there, not pypi.org`;
