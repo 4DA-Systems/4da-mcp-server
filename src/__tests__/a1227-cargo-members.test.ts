@@ -10,8 +10,10 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { entryFolds } from "../live/cargo-members.js";
 import { DISK_STEPS, LINK_STEPS, LIST_STEPS, MAX_MEMBER_MANIFESTS_READ, MAX_MEMBER_PATTERNS, MAX_PATTERN_LENGTH, MAX_PATTERN_PARTS, MAX_READER_STEPS, MemberReading, WorkspaceMembersNotRead, memberLists, cargoMemberDirs, oneMemberPass, takeMemberPass } from "../live/cargo-members.js";
 
+import { setPathReachPlatformForTests } from "../path-reach.js";
 import { scanProjectTree } from "../project-tree.js";
 
 let base: string;
@@ -218,7 +220,7 @@ describe("a folder that is listed in place of being asked for each name answers 
     packages("c/alpha", "c/Beta", "c/\u00e9t\u00e9", "c/dot.", "real/m");
     put("c/file", "x");
     link("c/linked", "real/m");
-    const names = ["alpha", "ALPHA", "beta", "Beta", "\u00e9t\u00e9", "\u00c9T\u00c9", "e\u0301te\u0301", "dot.", "dot", "ALPHA~1", "file", "linked", "LINKED", "none", "con", "a b", "x:y", "alpha/.", "linked/../alpha"].map((n) => `c/${n}`);
+    const names = ["alpha", "ALPHA", "beta", "Beta", "\u00e9t\u00e9", "\u00c9T\u00c9", "e\u0301te\u0301", ...(process.platform === "win32" ? [] : ["dot."]), "dot", "ALPHA~1", "file", "linked", "LINKED", "none", "con", "a b", "x:y", "alpha/.", "linked/../alpha"].map((n) => `c/${n}`);
     const alone = names.flatMap((n) => members([n]));
     expect(alone).toContain("c/alpha");
     expect(alone).toContain("c/linked");
@@ -235,7 +237,8 @@ describe("a folder that is listed in place of being asked for each name answers 
       return reading.steps - listed - 1; // One for `c`, gone through again.
     };
     for (const name of ["none", "no-ne", "n.o", "x_1"]) expect(cost(name), name).toBe(0);
-    for (const name of ["NONE~1", "n\u00f3", "n:o", "none."]) expect(cost(name), name).toBe(DISK_STEPS);
+    // (`none.` on Windows is a manifest whose members are not read: its own test is below.)
+    for (const name of ["NONE~1", "n\u00f3", "n:o", ...(process.platform === "win32" ? [] : ["none."])]) expect(cost(name), name).toBe(DISK_STEPS);
   });
 
   it("2,048 members written out are one listing, and a manifest looked at for the one that is there", () => {
@@ -262,6 +265,107 @@ describe("a folder that is listed in place of being asked for each name answers 
     const reading = new MemberReading(MAX_READER_STEPS, dir);
     reading.expand(dir, "c/*");
     expect(reading.steps).toBe(DISK_STEPS + 1 + LIST_STEPS + 1 + LINK_STEPS + 1 + 1);
+  });
+});
+
+describe("what the second review of the reader found (review A, 2026-12-27)", () => {
+  /** `files` empty files in `folder`, beside what is there. */
+  const fill = (folder: string, files: number) => {
+    fs.mkdirSync(path.join(dir, folder), { recursive: true });
+    for (let i = 0; i < files; i++) fs.writeFileSync(path.join(dir, folder, `f${i}`), "");
+  };
+  const stepsFor = (patterns: string[]) => {
+    const reading = new MemberReading(MAX_READER_STEPS, dir);
+    cargoMemberDirs(dir, text(patterns), { reading });
+    return reading.steps;
+  };
+
+  it("a listing through a link pays for every entry, one in a folder that is where its text says for 2,048 at most", () => {
+    packages("small/a", "large/a");
+    fill("small", 2_100);
+    fill("large", 4_100);
+    fs.mkdirSync(path.join(dir, "ls"));
+    fs.mkdirSync(path.join(dir, "ll"));
+    link("ls/k", "small");
+    link("ll/k", "large");
+    const five = (at: string) => ["a", "b", "d", "e", "g"].map((n) => `${at}/${n}`);
+    // Where its text says: 2,000 more entries cost nothing more.
+    expect(stepsFor(five("large"))).toBe(stepsFor(five("small")));
+    // Through a link a pattern listed (`ls/*`): each of them is a step.
+    expect(stepsFor(five("ll/*")) - stepsFor(five("ls/*"))).toBe(2_000);
+  });
+
+  it("many links to one big folder end as members that were not read, long before each has been listed", () => {
+    fill("big", 4_100);
+    fs.mkdirSync(path.join(dir, "l"));
+    for (let i = 0; i < 130; i++) link(`l/k${i}`, "big");
+    const reading = new MemberReading(MAX_READER_STEPS, dir);
+    expect(reason(() => cargoMemberDirs(dir, text(["l/*/a", "l/*/b", "l/*/c", "l/*/d"]), { reading }))).toMatch(/take more than 500,000 steps/);
+    expect(reading.listings).toBeLessThan(125);
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("a folder that can be entered and not listed still holds the members written out in it (as cargo finds them)", () => {
+    const names = ["a", "b", "c", "d", "e"];
+    packages(...names.map((n) => `v/${n}`));
+    fs.chmodSync(path.join(dir, "v"), 0o311);
+    try {
+      expect(members(names.map((n) => `v/${n}`))).toEqual(names.map((n) => `v/${n}`));
+      expect(reason(() => members(["v/*"]))).toMatch(/over a folder that could not be listed, where cargo stops/);
+    } finally {
+      fs.chmodSync(path.join(dir, "v"), 0o755);
+    }
+  });
+
+  it("`..` in a pattern whose first folder is not there: the member the text leads to is read", () => {
+    packages("m");
+    expect(members(["nox/../m"])).toEqual(["m"]);
+    expect(members(["nox/../m", "m"])).toEqual(["m"]);
+  });
+
+  it("a link that is not followed is not kept as nothing: the next caller of the reading is told of it too", () => {
+    try {
+      fs.mkdirSync(path.join(dir, "c"));
+      fs.symlinkSync(process.platform === "win32" ? "\\\\192.0.2.92\\share" : "/dev/fd", path.join(dir, "c", "far"), "dir");
+    } catch {
+      return; // No right to make a symbolic link on this account.
+    }
+    const reading = new MemberReading(MAX_READER_STEPS, dir);
+    const told: string[] = [];
+    const hooks = { link: (l: { link: string }) => void told.push(path.basename(l.link)) };
+    // A pattern that ends at the link, read by a caller that asks for no word of it; then two that pass through it.
+    reading.expand(dir, "c/far");
+    reading.expand(dir, "c/far/x", hooks);
+    reading.expand(dir, "c/far/y", hooks);
+    expect(told).toEqual(["far", "far"]);
+  });
+
+  it("the texts a file system may fold an entry's name to", () => {
+    expect(entryFolds("Crates")).toEqual(["crates"]);
+    // NTFS compares upper case: the dotless i is I there, and a folder so named is found as `file` (no other fold gives that).
+    expect(entryFolds("f\u0131le")).toContain("file");
+    expect(entryFolds("f\u0131le")).toContain("f\u0131le");
+    expect(entryFolds("\u017ftuff")).toContain("stuff");
+    // A compatibility form: wider than a file system folds, and only makes the disk be asked.
+    expect(entryFolds("\uff4d")).toContain("m");
+    expect(entryFolds("\u00c9t\u00e9")).toContain("\u00e9t\u00e9");
+  });
+
+  describe("on Windows a part that ends in a dot or a blank is another name to the system", () => {
+    afterEach(() => setPathReachPlatformForTests(null));
+
+    it.each(["vendor/m.", "crates./app", "vendor/m ", "vendor/m. .", "a/b./c/*"])("%j: the members are not read, and the reason says what to write", (pattern) => {
+      setPathReachPlatformForTests("win32");
+      packages("vendor/m", "crates/app");
+      expect(reason(() => members([pattern]))).toMatch(/ends in a dot or a blank, which Windows reads as the name without it, so its members were not read: write the folder's own name/);
+    });
+
+    it("the parts `.` and `..` are no such names, and nowhere else is a dot at the end one", () => {
+      packages("vendor/m");
+      setPathReachPlatformForTests("win32");
+      expect(reason(() => members(["./vendor/m", "vendor/../vendor/m", "vendor/./m"]))).toBe("(read)");
+      setPathReachPlatformForTests("linux");
+      expect(reason(() => members(["vendor/m.", "crates./app"]))).toBe("(read)");
+    });
   });
 });
 

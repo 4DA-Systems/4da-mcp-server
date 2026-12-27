@@ -206,12 +206,21 @@ export function lookInJudgedFolder(at: string): "dir" | "link" | "other" | null 
 }
 
 /** The entries of a folder already judged, links not followed (null when it cannot be listed): the one call, with nothing judged again. */
-export function listJudgedFolder(dir: string): fs.Dirent[] | null {
+export function listJudgedFolder(dir: string): fs.Dirent[] | null | "unreadable" {
   try {
     return fs.readdirSync(dir, { withFileTypes: true });
-  } catch {
-    return null;
+  } catch (error) {
+    // Nothing there, or no folder: null. There and not listed (a folder that can be entered and not read, mode 311):
+    // said as that, because a name asked for in it is still found (review A of 2026-12-27: read as an empty folder,
+    // it lost every member written out past the third).
+    return notThereCode(error) ? null : "unreadable";
   }
+}
+
+/** Whether an error of a file system call says that nothing, or no folder, is at the path. */
+export function notThereCode(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  return code === "ENOENT" || code === "ENOTDIR";
 }
 
 /** Whether a link every hop of which was judged (refusedLinkOnPath gave null for it) leads to a folder: the one call that follows it. */

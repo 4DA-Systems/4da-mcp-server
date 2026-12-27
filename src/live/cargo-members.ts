@@ -27,7 +27,8 @@
 import type { Dirent } from "node:fs";
 import * as path from "node:path";
 import { callMemo } from "../call-budget.js";
-import { existsBelow, judgedLinkIsFolder, listJudgedFolder, lookInJudgedFolder, pathTextReach, refusedLinkOnPath, type RefusedLink } from "../path-links.js";
+import { existsBelow, judgedLinkIsFolder, listJudgedFolder, lookInJudgedFolder, notThereCode, pathTextReach, refusedLinkOnPath, type RefusedLink } from "../path-links.js";
+import { pathReachPlatform } from "../path-reach.js";
 import { PathNotFollowedError, projectLstatSync, projectPathRefusal, projectReaddirSync, projectStatSync } from "../project-fs.js";
 import { isInside } from "../repository-top.js";
 import { tomlStringValues, tomlTokens } from "./toml-strings.js";
@@ -57,6 +58,10 @@ export const LIST_STEPS = 2 * DISK_STEPS;
 /**
  * The name from which a folder is listed in place of being asked for one name at a time, and the most such a listing is
  * charged for its entries (one step each otherwise): three members beside 200,000 files are read as they always were.
+ * The cap holds only for a folder that is where its text says (MemberReading.direct), which is listed once. A folder
+ * reached through a link is one more path to a folder that may be listed again under each of them, and pays for every
+ * entry each time: 130 links to one folder of 100,000 files, four names asked through each, cost 2,048 steps a listing
+ * and held the server for 21 s; with 250,000 files it ran out of memory (review A of 2026-12-27).
  */
 const LIST_FROM = 4;
 const MOST_ENTRIES_CHARGED = 2_048;
@@ -201,11 +206,22 @@ interface Entry {
   refused: RefusedLink | null;
 }
 
+/**
+ * The texts a file system may know an entry by when it folds names, in lower case: its lower case, its upper case
+ * lowered (NTFS compares upper case, so `\u017ftuff` is found as `stuff`), and its compatibility form (wider than any
+ * file system here folds, which only makes the disk be asked). A name of plain ASCII has one.
+ */
+export const entryFolds = (name: string): string[] => (/^[\x20-\x7e]*$/.test(name) ? [name.toLowerCase()] : [name.toLowerCase(), name.toUpperCase().toLowerCase(), name.normalize("NFKC").toLowerCase()]);
+
 /** A folder's entries, and which names it can be said not to hold. */
 class Listing {
   readonly byName: Map<string, Entry>;
   private folded: Set<string> | null = null;
-  constructor(readonly entries: Entry[]) {
+  /** `unread`: the folder is there and could not be listed. Such a listing says nothing of what the folder holds. */
+  constructor(
+    readonly entries: Entry[],
+    readonly unread = false,
+  ) {
     this.byName = new Map(entries.map((e) => [e.name, e]));
   }
 
@@ -217,7 +233,7 @@ class Listing {
    */
   mayHold(name: string): boolean {
     if (!/^[\w@+ .-]*[\w@+-]$/.test(name)) return true;
-    this.folded ??= new Set(this.entries.flatMap(({ name: n }) => (/^[\x20-\x7e]*$/.test(n) ? [n.toLowerCase()] : [n.toLowerCase(), n.toUpperCase().toLowerCase(), n.normalize("NFKC").toLowerCase()])));
+    this.folded ??= new Set(this.entries.flatMap(({ name: n }) => entryFolds(n)));
     return this.folded.has(name.toLowerCase());
   }
 }
@@ -232,6 +248,8 @@ export class MemberReading {
   steps = 0;
   listings = 0;
   manifests = 0;
+  /** How many links this reading judged and did not follow. */
+  private linksRefused = 0;
   private readonly listed = new Map<string, Listing>();
   private readonly looked = new Map<string, "dir" | "other" | null>();
   /**
@@ -319,10 +337,13 @@ export class MemberReading {
     const asked = (this.asked.get(folder) ?? 0) + 1;
     this.asked.set(folder, asked);
     if (asked >= LIST_FROM || this.listed.has(folder)) {
-      const listing = this.list(folder, hooks, MOST_ENTRIES_CHARGED);
-      const entry = listing.byName.get(name);
-      if (entry) found = entry.dir === null || entry.link ? "link" : entry.dir ? "dir" : "other";
-      else if (!listing.mayHold(name)) found = null;
+      const listing = this.list(folder, hooks, this.direct.has(folder) ? MOST_ENTRIES_CHARGED : undefined);
+      // A folder that could not be listed answers for no name: each is asked of the disk, below.
+      if (!listing.unread) {
+        const entry = listing.byName.get(name);
+        if (entry) found = entry.dir === null || entry.link ? "link" : entry.dir ? "dir" : "other";
+        else if (!listing.mayHold(name)) found = null;
+      }
     }
     if (found === undefined) {
       this.charge(DISK_STEPS);
@@ -355,6 +376,7 @@ export class MemberReading {
     this.charge(LINK_STEPS);
     const refused = this.link(at);
     if (refused) {
+      this.linksRefused++;
       hooks.link?.(refused, true);
       return null;
     }
@@ -389,15 +411,19 @@ export class MemberReading {
     this.charge(LIST_STEPS);
     this.listings++;
     let children: Dirent[] = [];
+    let unread = false;
     const judged = this.judgedFolders.has(dir);
     try {
-      children = (judged ? listJudgedFolder(dir) : projectReaddirSync(dir, { withFileTypes: true })) ?? [];
+      const got = judged ? listJudgedFolder(dir) : projectReaddirSync(dir, { withFileTypes: true });
+      if (got === "unreadable") unread = true;
+      else children = got ?? [];
     } catch (error) {
       if (error instanceof PathNotFollowedError) {
         hooks.unlisted?.(error.message);
         return new Listing([]);
       }
-      // Gone, or not readable: cargo stops with an error of its own there, and opens nothing through it.
+      // Gone: nothing to list. There and not listed: the listing says nothing of what the folder holds (Listing.unread).
+      unread = !notThereCode(error);
     }
     this.charge(Math.min(children.length, mostCharged));
     const entries = children.map((child): Entry => {
@@ -409,7 +435,7 @@ export class MemberReading {
       this.charge(LINK_STEPS);
       return { name: child.name, dir: null, link: true, refused: this.link(`${dir}${path.sep}${child.name}`, dir) };
     });
-    const listing = new Listing(entries);
+    const listing = new Listing(entries, unread);
     this.listed.set(dir, listing);
     return listing;
   }
@@ -436,6 +462,11 @@ export class MemberReading {
     const texts = rest.split(SEPARATORS);
     // A separator at the end asks for a folder, which every match kept here is.
     if (texts.length > 1 && texts[texts.length - 1] === "") texts.pop();
+    // Windows drops the dots and blanks a name ends in: `vendor/m.` opens `vendor\m` there, cargo takes it as a member, and
+    // a look for the text as written finds nothing (review A of 2026-12-27; in 6.7.2 too). Not guessed at.
+    if (pathReachPlatform() === "win32" && texts.some((t) => t !== "." && t !== ".." && /[. ]$/.test(t))) {
+      throw new WorkspaceMembersNotRead("has a `members` pattern with a part that ends in a dot or a blank, which Windows reads as the name without it, so its members were not read: write the folder's own name");
+    }
     if (texts.length > MAX_PATTERN_PARTS) throw new WorkspaceMembersNotRead(`has a \`members\` pattern of ${count(texts.length)} parts, more than the ${count(MAX_PATTERN_PARTS)} this server reads, so its members were not read`);
     // Below the root's own folder only a part's own text can name another place (a device): most names cannot.
     if ((own !== "" || !texts.every((t) => ORDINARY.test(t))) && pathTextReach(whole) !== null) return [];
@@ -452,9 +483,12 @@ export class MemberReading {
       this.judgedFolders.add(start);
       if (start === root) this.direct.add(start);
     }
+    const linksRefused = this.linksRefused;
     const matched = this.match(start, parts, hooks);
     // Looked for part by part and not there: no manifest is looked for in it either (with a `..` the text is another path).
-    if (matched.length === 0 && own === "" && start === root && parts.every((p) => p.tokens === null && p.text !== "..")) this.looked.set(path.resolve(whole), null);
+    // Not where a link on the way was not followed: that is no "not there", and the next caller is told of the link too
+    // (kept as nothing, a pattern that ends at such a link was passed over in silence by every later look of the reading).
+    if (matched.length === 0 && linksRefused === this.linksRefused && own === "" && start === root && parts.every((p) => p.tokens === null && p.text !== "..")) this.looked.set(path.resolve(whole), null);
     // Matched nothing: cargo takes the entry as a path, whatever it holds.
     return matched.length > 0 ? [...new Set(matched.filter((m) => m.dir).map((m) => path.resolve(m.at)))] : [path.resolve(whole)];
   }
@@ -487,7 +521,10 @@ export class MemberReading {
           if (found !== null) arrive(at, found === "dir", part);
           continue;
         }
-        for (const entry of this.list(work.at, hooks).entries) {
+        const listing = this.list(work.at, hooks);
+        // A pattern over a folder that is there and cannot be listed: cargo's glob gives an error and cargo stops.
+        if (listing.unread) throw new WorkspaceMembersNotRead("has a `members` pattern over a folder that could not be listed, where cargo stops, so its members were not read");
+        for (const entry of listing.entries) {
           this.charge(comparison(wanted.text, entry.name));
           const named = wanted.recursive || partMatches(wanted, entry.name);
           if (entry.refused) {
