@@ -223,8 +223,8 @@ function compileNpmRange(range: string): Compiled {
  * records for "string-width-cjs") is read by its range: it is the parent's
  * requirement on the aliased package.
  */
-export function npmRangeAdmits(range: string, version: string): boolean | null {
-  const v = parseSemverPrecedence(version);
+export function npmRangeAdmits(range: string, version: string | SemverPrecedence): boolean | null {
+  const v = typeof version === "string" ? parseSemverPrecedence(version) : version;
   if (!v) return null;
   if (range.length > MAX_REQUIREMENT_LENGTH) return null;
   const key = `npm\0${range}`;
@@ -251,8 +251,8 @@ function compileCargoReq(req: string): Compiled {
 }
 
 /** Whether a Cargo version requirement ("0.8", "^1.2", ">=0.10, <0.11", "=1.0.5") admits `version`. Null when unreadable. */
-export function cargoReqAdmits(req: string, version: string): boolean | null {
-  const v = parseSemverPrecedence(version);
+export function cargoReqAdmits(req: string, version: string | SemverPrecedence): boolean | null {
+  const v = typeof version === "string" ? parseSemverPrecedence(version) : version;
   if (!v) return null;
   if (req.length > MAX_REQUIREMENT_LENGTH) return null;
   const key = `cargo\0${req}`;
