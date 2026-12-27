@@ -25,6 +25,8 @@ export interface Layout {
   files: Record<string, string>;
   home?: Record<string, string>;
   env?: Record<string, string>;
+  /** The folder the server is started in, from the project's own; the project's own when not given. */
+  start?: string;
 }
 
 export interface Asked {
@@ -96,8 +98,9 @@ export function requestsOfLayouts(): { ask(layout: Layout, ecosystem: "npm" | "P
       write(path.join(scratch, "home"), layout.home ?? {});
       Object.assign(process.env, layout.env ?? {});
       const live = new LiveIntelligence(null);
-      const { entries, discovery } = scanProjectTree(folder());
-      live.initFromProjectTree(folder(), treeResolutionGroups(entries), discovery);
+      const at = path.join(folder(), layout.start ?? ".");
+      const { entries, discovery } = scanProjectTree(at);
+      live.initFromProjectTree(at, treeResolutionGroups(entries), discovery);
       setLiveIntelligence(live);
       const db = new FourDADatabase(path.join(scratch, "standalone.db"));
       const answers: unknown[] = [];

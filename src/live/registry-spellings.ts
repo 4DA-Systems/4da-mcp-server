@@ -448,6 +448,8 @@ function inlinePairs(body: string): string[] {
 /** What tomlPaths read of a TOML file. */
 export interface TomlRead {
   paths: TomlPath[];
+  /** Every table the file writes, by a header or as an inline table, one that holds nothing (`[workspace]` alone) included. */
+  tables: string[][];
   /** Lines that are no header, no `key = value`, no comment and not blank: the raw net reads them. */
   ignored: number[];
   /** Set when the file is past a bound (config-limits.ts BOUND_WORDS), or a value in it never closes: it was not read whole. */
@@ -467,15 +469,17 @@ export interface TomlRead {
  */
 export function tomlPaths(content: string): TomlRead {
   const paths: TomlPath[] = [];
+  const tables: string[][] = [];
   const ignored: number[] = [];
   const bound = configTextBound(content);
-  if (bound) return { paths, ignored, unread: bound };
+  if (bound) return { paths, tables, ignored, unread: bound };
   const lines = physicalLines(content);
   let table: string[] = [];
   const arrays = new Map<string, number>();
   let unread: string | null = null;
   const add = (path: string[], valueText: string, line: number) => {
     const value = valueText.trim();
+    if (value.startsWith("{")) tables.push(path);
     if (value.startsWith("{")) {
       for (const pair of inlinePairs(bracketBody(value))) {
         const eq = tomlKeyEnd(pair);
@@ -502,6 +506,7 @@ export function tomlPaths(content: string): TomlRead {
         arrays.set(key, k + 1);
         table = [...table, `[${k}]`];
       }
+      tables.push(table);
       continue;
     }
     const eq = tomlKeyEnd(trimmed);
@@ -514,11 +519,11 @@ export function tomlPaths(content: string): TomlRead {
     let value = scanTomlLine(trimmed.slice(eq + 1), scan);
     const start = n;
     while (tomlValueOpen(scan) && n + 1 < lines.length) value += ` ${scanTomlLine(lines[++n].trim(), scan)}`;
-    if (scan.deepest > MAX_CONFIG_NESTING) return { paths, ignored, unread: BOUND_WORDS.nesting };
+    if (scan.deepest > MAX_CONFIG_NESTING) return { paths, tables, ignored, unread: BOUND_WORDS.nesting };
     if (tomlValueOpen(scan)) unread = `has a value that is not closed (line ${start + 1}), so it was not read`;
     add([...table, ...tomlKeySegments(trimmed.slice(0, eq))], value, start);
   }
-  return { paths, ignored, unread };
+  return { paths, tables, ignored, unread };
 }
 
 /**

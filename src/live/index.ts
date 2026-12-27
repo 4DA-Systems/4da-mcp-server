@@ -33,7 +33,7 @@ import { groupIsStale, resolveGroup, resolveGroupSteps, unlockedManifestSources,
 import { runSteps, runStepsYielding, STEP_MASK, type Steps } from "./yield-point.js";
 import { mapEcosystem } from "./version-resolver.js";
 import { oneMemberPass, takeMemberPass, type MemberPass } from "./cargo-members.js";
-import type { CargoRootsRead } from "./private-packages.js";
+import type { CargoManifestsRead, CargoRootsRead } from "./private-packages.js";
 import { normalizePythonName } from "./lockfile-parsers-pygo.js";
 import { SETTINGS_FOLDERS, withMergeConflicts, type TreeDiscovery } from "../project-tree.js";
 import { applyInstanceDevScope } from "./dev-scope.js";
@@ -803,7 +803,7 @@ export class LiveIntelligence {
       const listed = manifests.filter((m) => (m.ecosystem === "crates.io" && path.basename(m.path) === "Cargo.toml") || (m.ecosystem === "npm" && path.basename(m.path) === "package.json"));
       if (listed.length === 0) return null;
       const signatures = signatureMap(listed.map((m) => path.resolve(root, m.path)));
-      const read = unlockedManifestSources(root, listed, known);
+      const read = unlockedManifestSources(root, listed, known, signatures);
       const index = new Map<string, PrivateIndexEntry>();
       for (const { ecosystem, entry } of read.entries) {
         const key = `${ecosystem}\0${normName(ecosystem, entry.name)}`;
@@ -899,13 +899,16 @@ export class LiveIntelligence {
     const npmNotRegistry = (r: GroupResolution): PrivateIndexEntry[] =>
       (r.notRegistry ?? []).map((d) => ({ name: d.name, version: null, registry: d.from, file: d.file, local: true as const, ...(d.at ? { at: d.at } : {}), ...(d.aliasKey ? { aliasKey: true as const } : {}), ...(d.unknownSource ? { unknownSource: true as const } : {}) }));
     const cargoRoots: CargoRootsRead = new Map();
+    const cargoManifests: CargoManifestsRead = new Map();
+    // A lockfile says where a crate comes from: one whose workspace root was not read is then known.
+    const lockSays = (r: GroupResolution, p: PrivateIndexEntry) => p.unknownSource === true && r.source?.kind === "lockfile" && r.audit.some((d) => normName(d.ecosystem, d.name) === normName(d.ecosystem, p.name));
     const memberPass = this.memberPass;
     this.memberPass = null;
     this.manifestPrivate = oneMemberPass(
       () =>
         new Map(
           this.groupResults
-            .map((r): [GroupResolution, PrivateIndexEntry[]] => [r, [...manifestPrivateSources(r.group.dir, mapEcosystem(r.group.language), { within: r.group.scanRoot, roots: cargoRoots }), ...npmNotRegistry(r)]])
+            .map((r): [GroupResolution, PrivateIndexEntry[]] => [r, [...manifestPrivateSources(r.group.dir, mapEcosystem(r.group.language), { within: r.group.scanRoot, roots: cargoRoots, manifests: cargoManifests, inputs: r.signatures }).filter((p) => !lockSays(r, p)), ...npmNotRegistry(r)]])
             .filter(([, list]) => list.length > 0),
         ),
       memberPass,
