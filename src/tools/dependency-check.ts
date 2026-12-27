@@ -306,11 +306,12 @@ function lockedPastBoundResult(r: Requested, held: number, req: string): ItemRes
   return {
     ...head(provisional(r)),
     verdict: "unknown",
-    reason: `NOT CHECKED: this project's Cargo.lock files hold ${held.toLocaleString("en-US")} releases of ${r.package} inside ${req}${cargoPartialBare(r.raw) === null && cargoBareVersion(r.raw) === null ? "" : `, which Cargo reads "${r.raw}" as`}. Cargo keeps a locked release that the requirement admits, so each of them would have to be judged, and more than ${MAX_LOCKED_JUDGED} are not judged in one answer. Nothing was looked up for it. Ask for one release exactly ("=<version>"), or for a requirement that admits fewer of them. This is not a clean result.`,
+    reason: `NOT CHECKED: this project's Cargo.lock files hold ${held.toLocaleString("en-US")} releases of ${r.package} inside ${req}${cargoPartialBare(r.raw) === null && cargoBareVersion(r.raw) === null ? "" : `, which Cargo reads "${r.raw}" as`}, and more than ${MAX_LOCKED_JUDGED} are not judged in one answer. Ask for one release exactly ("=<version>"), or for a requirement that admits fewer of them. Nothing was looked up for it: Cargo keeps a locked release that the requirement admits, so each of them would have to be judged. This is not a clean result.`,
     signals: [],
     // No `not_checked` word: "input" keeps an item off the check ledger (it is for an item refused as written, which
     // may hold a secret), and with no line there the guard hook's denial named this same call as the way through,
-    // which it never is (R4 F3). An unknown line is recorded with this reason, and the denial quotes it.
+    // which it never is (R4 F3). An unknown line is recorded with this reason, and the denial quotes it: what to ask comes
+    // early, before the ledger's cut, and the hook knows the line by the reason's first words (PAST_LOCKED_BOUND).
   };
 }
 

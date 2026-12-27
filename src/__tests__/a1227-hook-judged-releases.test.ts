@@ -265,8 +265,8 @@ describe("the server's line", () => {
     expect(held("avoid", ["1.0.0", "proceed"], ["1.2.0", "proceed"])).toBeUndefined();
     expect(held("avoid", ["1.0.0", "avoid"])).toBeUndefined();
     expect(held("avoid")).toBeUndefined();
-    // Only a hold says which releases it holds.
-    for (const verdict of ["proceed", "review", "unknown"]) expect(held(verdict, ["1.0.0", "avoid"], ["1.2.0", "proceed"])).toBeUndefined();
+    // A hold says which releases it holds, and an unknown answer does (fourth review, F4: a1227-hook-newest-answer).
+    for (const verdict of ["proceed", "review"]) expect(held(verdict, ["1.0.0", "avoid"], ["1.2.0", "proceed"])).toBeUndefined();
     // Whole or not at all: 20 are listed, 21 are not.
     const many = (n: number) => held("avoid", ...Array.from({ length: n }, (_, i): [string, string] => [`1.0.${i}`, "avoid"]), ["2.0.0", "proceed"]);
     expect(many(20)).toHaveLength(20);
@@ -332,11 +332,17 @@ describe("the hook, on hand-written lines", () => {
     // Without the field (an older server's line, or a finding against the package): each release the line names.
     put(pass(), hold(undefined));
     expect(range()).toContain(HELD);
-    // The same moment: the order in the ledger decides.
-    const at = pass().t;
-    put(pass(), { ...hold(["1.2.0"]), t: at });
+    // The same moment: the order in the ledger decides. (Both lines from one value: two calls may read two milliseconds.)
+    const same = pass();
+    const at = (ms: number) => ({ ...hold(["1.2.0"]), t: new Date(Date.parse(same.t) + ms).toISOString() });
+    put(same, at(0));
     expect(range()).toContain(HELD);
-    put({ ...hold(["1.2.0"]), t: at }, pass());
+    put(at(0), same);
+    expect(range()).toBe("");
+    // Two moments: the times decide, wherever the lines stand (two servers may append in the other order).
+    put(at(1), same);
+    expect(range()).toContain(HELD);
+    put(same, at(-1));
     expect(range()).toBe("");
   });
   it("a hold's other releases take nothing back: an earlier hold of one stands", () => {
@@ -388,9 +394,12 @@ describe("the hook, on hand-written lines", () => {
     put(pass(), line("avoid", 20, "1.2.0"), later("1.2.0"));
     expect(range()).toBe("");
   });
-  it("an exact version is decided by its own answers, whatever says there were more", () => {
+  // Fourth review (F1): a hold that is about every release is about the exact version too.
+  it("an exact version is held by a later hold that says there were more; its own pass that says so names it, and stands", () => {
     const exact = () => ask("Bash", { command: "npm install left-pad@1.2.0" });
     put(line("proceed", 30, "1.2.0", { more: true }), line("avoid", 20, "1.1.0", { requested: "1.1.x", more: true }));
+    expect(exact()).toContain("so it counts for every release of");
+    put(line("proceed", 30, "1.2.0", { more: true }), line("avoid", 20, "1.1.0"));
     expect(exact()).toBe("");
   });
   it("the denials for an answer that judged more than its line lists", () => {

@@ -102,11 +102,12 @@ export interface LedgerEntry {
    */
   more?: true;
   /**
-   * On an `avoid` or `wait` for an answer that judged more than one release: those whose own verdict is `avoid` or
+   * On an `avoid` or `wait` for an answer that judged more than one release, and on an `unknown` one (a `wait` beside a
+   * release that could not be checked: the hook then holds those listed, though the line itself decides nothing): those whose own verdict is `avoid` or
    * `wait`, `version` included when it is one. Always whole: with more than MAX_ALSO it is left out. The hook holds a range for these alone: an avoid for a
    * bare crates.io 1.0.0 with advisories says nothing against the release a fresh resolve installs. Absent when none
    * has such a verdict of its own (a finding against the package): every release the line names is then held, and with
-   * `more` every release of the package.
+   * `more` every release of the package (an `unknown` line without it holds nothing).
    */
   held?: string[];
   /** The server's one-line reason, single-line and capped. */
@@ -137,7 +138,10 @@ export interface LedgerEntry {
   config_of?: string;
   /** For "registry-wide": the host of the registry, index or proxy (a host name only, never credentials). */
   registry_host?: string;
-  /** Round 22 (F3): Go: the module that contains the package path recorded in `package`. */
+  /**
+   * Round 22 (F3): Go: the module that contains the package path recorded in `package`. The hook counts an avoid or wait
+   * for that module and each path inside it.
+   */
   go_module?: string;
 }
 
@@ -211,11 +215,15 @@ function oneLine(text: string, max: number): string {
 const releaseList = (judged: ReadonlyArray<{ version: string }>, except: string | null = null): string[] =>
   [...new Set(judged.map((j) => oneLine(String(j.version), MAX_FIELD)))].filter((v) => v !== "" && v !== except);
 
-/** The releases an answer that held an item held, of those it judged (LedgerEntry.held); none for one that judged a single release, or when they are too many to list whole. */
+/**
+ * The releases an answer held, of those it judged (LedgerEntry.held): of an avoid or a wait that judged more than one, and
+ * of an unknown one. None when they are too many to list whole.
+ */
 function heldReleases(item: CheckedItem): string[] {
   const judged = item.resolution?.judged ?? [];
   const holds = (verdict: string | undefined) => verdict === "avoid" || verdict === "wait";
-  const held = holds(item.verdict) && judged.length > 1 ? releaseList(judged.filter((j) => holds(j.verdict))) : [];
+  const speaks = holds(item.verdict) ? judged.length > 1 : item.verdict === "unknown";
+  const held = speaks ? releaseList(judged.filter((j) => holds(j.verdict))) : [];
   return held.length > MAX_ALSO ? [] : held;
 }
 
