@@ -15,7 +15,7 @@
 import * as path from "node:path";
 
 import { CRATES_USER_AGENT, releaseFeaturesIn, sparseIndexUrl } from "../live/crates-versions.js";
-import { cargoMemberDirs } from "../live/cargo-members.js";
+import { WorkspaceMembersNotRead, cargoMemberDirs } from "../live/cargo-members.js";
 import { projectFileStat } from "../live/text-file.js";
 import type { UpgradeNet } from "../live/upgrade-sources.js";
 import { projectReadFileSync } from "../project-fs.js";
@@ -80,30 +80,39 @@ function readManifest(dir: string): string | null {
 }
 
 /**
- * The member folders a workspace manifest at `wsRoot` lists, as cargo reads them (cargo-members.ts; readiness audit M3:
- * victauri's members enable `rustls-tls`, none was read). Members that are not known add no features, as a manifest that
- * cannot be read adds none.
- */
-function workspaceMembers(wsRoot: string, content: string): string[] {
-  try {
-    return cargoMemberDirs(wsRoot, content);
-  } catch {
-    return [];
-  }
-}
-
-/**
  * Features this project enables on `crate`: the Cargo.toml at the project
  * root (workspace dependencies), in each manifest directory that pins the
- * crate directly, and in every member of a workspace either declares.
+ * crate directly, and in every member of a workspace either declares (as cargo reads them, cargo-members.ts; readiness
+ * audit M3: victauri's members enable `rustls-tls`, none was read).
  * Bounded; unreadable manifests are skipped.
  */
-export function projectCargoFeatures(
+export function projectCargoFeatures(root: string | null, crate: string, installed: Array<{ name: string; ecosystem: string; isDirect: boolean; sourceDirs?: string[] }>): string[] {
+  return readCargoFeatures(root, crate, installed).features;
+}
+
+/** The features, and what they were read from: `read` of the `of` manifests found, and the workspace roots whose members are not known. */
+export interface CargoFeaturesRead {
+  features: string[];
+  read: number;
+  of: number;
+  membersNotKnown: string[];
+}
+
+/** What an answer says when the features are of a part of the project's manifests, or null when all were read. */
+export function cargoFeaturesPartNote(found: CargoFeaturesRead): string | null {
+  const parts: string[] = [];
+  if (found.of > found.read) parts.push(`the features were read from ${found.read} of the project's ${found.of} Cargo.toml files, the most this tool reads, so one enabled only in another is not listed`);
+  if (found.membersNotKnown.length > 0) parts.push(`the members of ${found.membersNotKnown.length === 1 ? "a workspace" : `${found.membersNotKnown.length} workspaces`} were not read for features: ${found.membersNotKnown[0]}`);
+  return parts.length > 0 ? parts.join("; ") : null;
+}
+
+export function readCargoFeatures(
   root: string | null,
   crate: string,
   installed: Array<{ name: string; ecosystem: string; isDirect: boolean; sourceDirs?: string[] }>,
-): string[] {
+): CargoFeaturesRead {
   const dirs = new Set<string>();
+  const membersNotKnown: string[] = [];
   if (root) dirs.add(path.resolve(root));
   for (const d of installed) {
     if (d.ecosystem !== "crates.io" || !d.isDirect || d.name.replace(/_/g, "-") !== crate.replace(/_/g, "-")) continue;
@@ -119,9 +128,13 @@ export function projectCargoFeatures(
     const content = readManifest(dir);
     if (content === null) continue;
     for (const f of cargoFeaturesInManifest(content, crate)) out.add(f);
-    for (const member of workspaceMembers(dir, content)) if (!read.has(member)) queue.push(member);
+    try {
+      for (const member of cargoMemberDirs(dir, content)) if (!read.has(member)) queue.push(member);
+    } catch (error) {
+      membersNotKnown.push(`the Cargo.toml in ${path.basename(dir)} ${error instanceof WorkspaceMembersNotRead ? error.reason : "names members that could not be listed"}`);
+    }
   }
-  return [...out].sort();
+  return { features: [...out].sort(), read: read.size, of: new Set([...read, ...queue]).size, membersNotKnown };
 }
 
 /**

@@ -32,6 +32,7 @@ import { commonPathRoot, dedupeDependencies, dedupeDependenciesSteps, emptyVulnR
 import { groupIsStale, resolveGroup, resolveGroupSteps, unlockedManifestSources, unlockedPythonGroups, withDeclaredNames, type GroupResolution, type ResolutionGroup } from "./resolution.js";
 import { runSteps, runStepsYielding, STEP_MASK, type Steps } from "./yield-point.js";
 import { mapEcosystem } from "./version-resolver.js";
+import { oneMemberPass, takeMemberPass, type MemberPass } from "./cargo-members.js";
 import type { CargoRootsRead } from "./private-packages.js";
 import { normalizePythonName } from "./lockfile-parsers-pygo.js";
 import { SETTINGS_FOLDERS, withMergeConflicts, type TreeDiscovery } from "../project-tree.js";
@@ -789,8 +790,12 @@ export class LiveIntelligence {
   /** Read where the dependencies of the manifests with no lockfile that are no group come from (unlockedManifestSources). Never throws. */
   private noteUnlockedSources(root: string, discovery: TreeDiscovery | null, known: ResolutionGroup[]): void {
     const manifests = discovery?.unlockedManifests ?? [];
-    this.unlockedSources = manifests.length > 0 ? this.readUnlockedSources(root, manifests, known) : null;
+    this.memberPass = takeMemberPass(discovery) ?? new Map();
+    this.unlockedSources = manifests.length > 0 ? oneMemberPass(() => this.readUnlockedSources(root, manifests, known), this.memberPass) : null;
   }
+
+  /** The Cargo workspace members read for the start that is under way (the walk's reading of them), until the set is built. */
+  private memberPass: MemberPass | null = null;
 
   private readUnlockedSources(root: string, manifests: ReadonlyArray<{ path: string; ecosystem: string }>, known: ResolutionGroup[]): LiveIntelligence["unlockedSources"] {
     try {
@@ -894,10 +899,16 @@ export class LiveIntelligence {
     const npmNotRegistry = (r: GroupResolution): PrivateIndexEntry[] =>
       (r.notRegistry ?? []).map((d) => ({ name: d.name, version: null, registry: d.from, file: d.file, local: true as const, ...(d.at ? { at: d.at } : {}), ...(d.aliasKey ? { aliasKey: true as const } : {}), ...(d.unknownSource ? { unknownSource: true as const } : {}) }));
     const cargoRoots: CargoRootsRead = new Map();
-    this.manifestPrivate = new Map(
-      this.groupResults
-        .map((r): [GroupResolution, PrivateIndexEntry[]] => [r, [...manifestPrivateSources(r.group.dir, mapEcosystem(r.group.language), { within: r.group.scanRoot, roots: cargoRoots }), ...npmNotRegistry(r)]])
-        .filter(([, list]) => list.length > 0),
+    const memberPass = this.memberPass;
+    this.memberPass = null;
+    this.manifestPrivate = oneMemberPass(
+      () =>
+        new Map(
+          this.groupResults
+            .map((r): [GroupResolution, PrivateIndexEntry[]] => [r, [...manifestPrivateSources(r.group.dir, mapEcosystem(r.group.language), { within: r.group.scanRoot, roots: cargoRoots }), ...npmNotRegistry(r)]])
+            .filter(([, list]) => list.length > 0),
+        ),
+      memberPass,
     );
     // go.work modules (never sent: the workspace's copy is built) and Python local packages, with
     // where each is, read inside the project only.

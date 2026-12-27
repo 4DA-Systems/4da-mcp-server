@@ -10,7 +10,9 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { DISK_STEPS, MAX_MEMBER_MANIFESTS_READ, MAX_MEMBER_PATTERNS, MAX_PATTERN_LENGTH, MAX_PATTERN_PARTS, MAX_READER_STEPS, MemberReading, WorkspaceMembersNotRead, memberLists, cargoMemberDirs } from "../live/cargo-members.js";
+import { DISK_STEPS, LINK_STEPS, LIST_STEPS, MAX_MEMBER_MANIFESTS_READ, MAX_MEMBER_PATTERNS, MAX_PATTERN_LENGTH, MAX_PATTERN_PARTS, MAX_READER_STEPS, MemberReading, WorkspaceMembersNotRead, memberLists, cargoMemberDirs, oneMemberPass, takeMemberPass } from "../live/cargo-members.js";
+
+import { scanProjectTree } from "../project-tree.js";
 
 let base: string;
 let dir: string;
@@ -211,9 +213,103 @@ describe("where a reading may go", () => {
   });
 });
 
+describe("a folder that is listed in place of being asked for each name answers the same (the time of 2026-12-27, second part)", () => {
+  it("whatever a name is: another case, a short name, a character that folds, a link, a file, one that is not there", () => {
+    packages("c/alpha", "c/Beta", "c/\u00e9t\u00e9", "c/dot.", "real/m");
+    put("c/file", "x");
+    link("c/linked", "real/m");
+    const names = ["alpha", "ALPHA", "beta", "Beta", "\u00e9t\u00e9", "\u00c9T\u00c9", "e\u0301te\u0301", "dot.", "dot", "ALPHA~1", "file", "linked", "LINKED", "none", "con", "a b", "x:y", "alpha/.", "linked/../alpha"].map((n) => `c/${n}`);
+    const alone = names.flatMap((n) => members([n]));
+    expect(alone).toContain("c/alpha");
+    expect(alone).toContain("c/linked");
+    expect(members([...names.map((_, i) => `c/zz${i}`), ...names])).toEqual([...new Set(alone)].sort());
+  });
+
+  it("2,048 members written out are one listing, and a manifest looked at for the one that is there", () => {
+    packages("c/m3");
+    const reading = new MemberReading(MAX_READER_STEPS, dir);
+    expect(cargoMemberDirs(dir, text(Array.from({ length: 2_048 }, (_, i) => `c/m${i}`)), { reading }).length).toBe(1);
+    expect(reading.listings).toBe(1);
+    expect(reading.steps).toBeLessThan(4_000);
+  });
+
+  it("a few names beside very many entries do not pay for each entry", () => {
+    packages("c/a");
+    for (let i = 0; i < 2_100; i++) fs.writeFileSync(path.join(dir, "c", `f${i}`), "");
+    const reading = new MemberReading(MAX_READER_STEPS, dir);
+    expect(cargoMemberDirs(dir, text(["c/a", "c/b", "c/d", "c/e", "c/g"]), { reading }).length).toBe(1);
+    // `c`, three names asked for, the listing at the fourth (its entries charged up to 2,048), one manifest.
+    expect(reading.steps).toBe(DISK_STEPS + 5 + 3 * DISK_STEPS + LIST_STEPS + 2_048 + 1 + DISK_STEPS);
+  });
+
+  it("a link costs four looks", () => {
+    packages("real/m");
+    fs.mkdirSync(path.join(dir, "c"));
+    link("c/l", "real/m");
+    const reading = new MemberReading(MAX_READER_STEPS, dir);
+    reading.expand(dir, "c/*");
+    expect(reading.steps).toBe(DISK_STEPS + 1 + LIST_STEPS + 1 + LINK_STEPS + 1 + 1);
+  });
+});
+
+describe("one reading for one pass", () => {
+  it("inside a pass a root is read once, whoever asks; the next pass, and a call outside one, read again", () => {
+    packages("c/a");
+    const list = () => rel(cargoMemberDirs(dir, text(["c/*"])));
+    const [first, second] = oneMemberPass(() => {
+      const before = list();
+      packages("c/b");
+      return [before, list()];
+    });
+    expect([first, second]).toEqual([["c/a"], ["c/a"]]);
+    expect(list()).toEqual(["c/a", "c/b"]);
+    expect(oneMemberPass(list)).toEqual(["c/a", "c/b"]);
+  });
+
+  it("another text, and another folder read where the patterns can leave the root, is another reading", () => {
+    packages("m");
+    fs.mkdirSync(path.join(base, "up"));
+    fs.writeFileSync(path.join(base, "up", "Cargo.toml"), "[package]\n");
+    oneMemberPass(() => {
+      expect(members(["m", "../up"])).toEqual(["m"]);
+      expect(members(["m", "../up"], [], base)).toEqual(["../up", "m"]);
+      expect(members(["m"])).toEqual(["m"]);
+      expect(members(["m", ".*/../up"], [], base)).toEqual(members(["m", ".*/../up"], [], base));
+    });
+  });
+
+  it("the reason a root is not read, and what was met on the way, are told to every caller", () => {
+    oneMemberPass(() => {
+      for (let i = 0; i < 2; i++) expect(reason(() => members(["a**"]))).toMatch(/^has a `members` pattern cargo itself stops at/);
+    });
+    try {
+      fs.mkdirSync(path.join(dir, "c"));
+      fs.symlinkSync(process.platform === "win32" ? "\\\\192.0.2.92\\share" : "/dev/fd", path.join(dir, "c", "far"), "dir");
+    } catch {
+      return; // No right to make a symbolic link on this account.
+    }
+    oneMemberPass(() => {
+      const told: Array<[string, boolean]> = [];
+      const hooks = { link: (l: { link: string }, named: boolean) => void told.push([path.basename(l.link), named]) };
+      expect(cargoMemberDirs(dir, text(["c/*"]))).toEqual([]); // The first caller asks for no word of it.
+      for (let i = 0; i < 2; i++) cargoMemberDirs(dir, text(["c/*"]), { hooks });
+      expect(told).toEqual([["far", true], ["far", true]]);
+    });
+  });
+
+  it("a walk of the tree keeps its pass for one start of the live layer on it", () => {
+    put("Cargo.toml", text(["c/*"]));
+    packages("c/a");
+    const { discovery } = scanProjectTree(dir);
+    expect(takeMemberPass(discovery)?.size).toBe(1);
+    expect(takeMemberPass(discovery)).toBeNull();
+    expect(takeMemberPass(null)).toBeNull();
+  });
+});
+
 describe("what a reading costs", () => {
   it("the bounds are the ones the documents state", () => {
-    expect([MAX_MEMBER_PATTERNS, MAX_MEMBER_MANIFESTS_READ, MAX_PATTERN_LENGTH, MAX_PATTERN_PARTS, MAX_READER_STEPS, DISK_STEPS]).toEqual([2048, 2048, 4096, 512, 500_000, 16]);
+    expect([MAX_MEMBER_PATTERNS, MAX_MEMBER_MANIFESTS_READ, MAX_PATTERN_LENGTH, MAX_PATTERN_PARTS, MAX_READER_STEPS, DISK_STEPS]).toEqual([2048, 2048, 4096, 512, 500_000, 160]);
   });
 
   it("a folder is listed once, a pattern written twice is read once, and each step is counted", () => {
@@ -222,9 +318,9 @@ describe("what a reading costs", () => {
     expect(cargoMemberDirs(dir, text(["c/*", "c/*", "c/a*", "c/*"]), { reading }).length).toBe(3);
     expect(reading.listings).toBe(1);
     expect(reading.manifests).toBe(3);
-    // `c` looked for once (16) and gone through by two patterns (2), one listing (16), two patterns against three names
-    // (6), four matches (4), three manifests looked at (48).
-    expect(reading.steps).toBe(16 + 2 + 16 + 6 + 4 + 48);
+    // `c` looked for once and gone through by two patterns (2), one listing (two looks and its three entries), two
+    // patterns against three names (6), four matches (4), three manifests looked at.
+    expect(reading.steps).toBe(DISK_STEPS + 2 + (2 * DISK_STEPS + 3) + 6 + 4 + 3 * DISK_STEPS);
   });
 
   it("a comparison costs by its length", () => {
@@ -234,31 +330,38 @@ describe("what a reading costs", () => {
       reading.expand(dir, pattern);
       return reading.steps;
     };
-    expect(steps(`c/*${"b".repeat(4_000)}`) - steps("c/b")).toBe(Math.floor((4_001 * 200) / 256) + 1);
+    expect(steps(`c/*${"b".repeat(4_000)}`) - steps("c/b")).toBe(Math.floor((4_001 * 200) / 64) + 1 + (2 * DISK_STEPS + 1) - DISK_STEPS);
   });
 
   it("past the steps the members are not read, and the reason says so", () => {
     for (let i = 0; i < 40; i++) packages(`c/m${i}`);
     const run = (limit: number) => reason(() => cargoMemberDirs(dir, text(["c/*"]), { reading: new MemberReading(limit, dir) }));
-    // 17 for `c`, 16 for its listing, 40 comparisons, 40 matches, 40 manifests looked at.
-    const exact = 17 + 16 + 40 + 40 + 40 * DISK_STEPS;
+    // `c`, its listing with 40 entries, 40 comparisons, 40 matches, 40 manifests looked at.
+    const exact = DISK_STEPS + 1 + (2 * DISK_STEPS + 40) + 40 + 40 + 40 * DISK_STEPS;
     expect(run(exact)).toBe("(read)");
-    expect(run(exact - 1)).toBe(`has \`members\` patterns that take more than ${exact - 1} steps to match against its folders, more than this server takes for one workspace, so its members were not read`);
+    expect(run(exact - 1)).toBe(`has \`members\` patterns that take more than ${(exact - 1).toLocaleString("en-US")} steps to match against its folders, more than this server takes for one workspace, so its members were not read`);
   });
 
-  it("2,048 patterns and 2,048 members are read; one more of either is not, and nothing is cut", () => {
+  it("2,048 patterns are read, and one more is not: said before any is looked for", () => {
     const written = (n: number) => text(Array.from({ length: n }, (_, i) => `c/m${i}`));
     expect(cargoMemberDirs(dir, written(MAX_MEMBER_PATTERNS))).toEqual([]);
     expect(reason(() => cargoMemberDirs(dir, written(MAX_MEMBER_PATTERNS + 1)))).toBe("lists more than 2,048 different `members` patterns, more than this server reads for one workspace, so its members were not read");
-    // Said before any is looked for.
     const reading = new MemberReading(MAX_READER_STEPS, dir);
     expect(reason(() => cargoMemberDirs(dir, written(MAX_MEMBER_PATTERNS + 1), { reading }))).toMatch(/^lists more than 2,048/);
     expect(reading.steps).toBe(0);
-    for (let i = 0; i < MAX_MEMBER_MANIFESTS_READ; i++) packages(`c/m${i}`);
-    expect(members(["c/*"]).length).toBe(MAX_MEMBER_MANIFESTS_READ);
-    packages("c/one-more");
-    expect(reason(() => members(["c/*"]))).toBe("has more than 2,048 members, more than this server reads for one workspace, so they were not read");
-  }, 60_000);
+  });
+
+  it("2,048 members are read, and one more is not: nothing is cut", () => {
+    packages("c/a", "c/b");
+    // A reading that has met all but two of the members a root may have (as files, 2,049 of them take seconds to make).
+    const read = (met: number) => {
+      const reading = new MemberReading(MAX_READER_STEPS, dir);
+      reading.manifests = met;
+      return reason(() => cargoMemberDirs(dir, text(["c/*"]), { reading }));
+    };
+    expect(read(MAX_MEMBER_MANIFESTS_READ - 2)).toBe("(read)");
+    expect(read(MAX_MEMBER_MANIFESTS_READ - 1)).toBe("has more than 2,048 members, more than this server reads for one workspace, so they were not read");
+  });
 
   it("a pattern of 4,096 characters and one of 512 parts are read; a longer one of either is not", () => {
     expect(reason(() => members([`c/${"a".repeat(4_094)}`]))).toBe("(read)");

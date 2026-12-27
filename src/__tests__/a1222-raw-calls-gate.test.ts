@@ -201,6 +201,7 @@ const relOf = (p: string) => path.relative(path.dirname(SRC), p).replace(/\\/g, 
 /** The judge itself: lstat and readlink do not follow the component they are given, and each is judged before the next is looked at. */
 const JUDGE = "the judge itself (path-links.ts): lstat and readlink never follow the component they are given, and each component is judged before the next one is looked at";
 /** A judged reader: its call runs only after the path's text and every link on the way were judged. */
+const MEMBERS = "called by cargo-members.ts alone, for a folder of which every part was judged on the way down to it in the same reading (judgedFolders; the first one whole, by projectPathRefusal): lstat follows nothing, and the listing is of that folder";
 const JUDGED = "a judged reader: runs only after pathTextReach and refusedLinkOnPath said that neither the path's text nor any link on the way leaves the machine or names a device";
 /** The descriptor-checked read, reached only through the judged readers (a test below holds who calls it). */
 const BY_FD = "readRegularFile: reads through the descriptor after its fstat says regular file; called only by the judged readers (text-file.ts, project-fs.ts: held below)";
@@ -283,6 +284,9 @@ const ALLOWED: Array<[string, string]> = [
   ["src/node-gate.ts write: writeSync(fd, text)", STDERR],
   ["src/path-links.ts refusedLinkOnPath: fs.lstatSync(next, { throwIfNoEntry: false })", JUDGE],
   ["src/path-links.ts refusedLinkOnPath: fs.readlinkSync(next)", JUDGE],
+  ["src/path-links.ts lookInJudgedFolder: fs.lstatSync(at, { throwIfNoEntry: false })", MEMBERS],
+  ["src/path-links.ts listJudgedFolder: fs.readdirSync(dir, { withFileTypes: true })", MEMBERS],
+  ["src/path-links.ts judgedLinkIsFolder: fs.statSync(at, { throwIfNoEntry: false })", "follows a link only after refusedLinkOnPath judged every hop of it and gave null (cargo-members.ts, where the folder is listed)"],
   ["src/path-links.ts existsBelow: fs.lstatSync(p, { throwIfNoEntry: false })", "after refusedLinkOnPath judged every link on the folder below root: lstat follows no link and opens nothing"],
   ["src/path-links.ts existsBelow: fs.existsSync(p)", JUDGED],
   ["src/project-fs.ts projectExists: fs.existsSync(p)", JUDGED],

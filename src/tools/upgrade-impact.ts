@@ -67,7 +67,7 @@ import { codeNames, memberShapedNames, projectNamesUsed, shapeGuides } from "./u
 import type { ChangelogSection } from "../live/changelog.js";
 import { resolveRelated, shapeRelated } from "./upgrade-impact-related.js";
 import { pythonImportNames, type PythonImportNames } from "./upgrade-impact-imports.js";
-import { featuresMissing, projectCargoFeatures, targetCargoFeatures } from "./upgrade-impact-features.js";
+import { cargoFeaturesPartNote, featuresMissing, readCargoFeatures, targetCargoFeatures } from "./upgrade-impact-features.js";
 import { flagOldSyntax } from "./upgrade-impact-literals.js";
 import { countFixedAdvisories, countRemainingAdvisories } from "./upgrade-impact-advisories.js";
 import { distinctiveName, majorsCrossed, relevantSymbols, semverish, shapeChangelog, summarize, upgradeType, type ReportSection, type ResponseFormat } from "./upgrade-impact-report.js";
@@ -608,7 +608,10 @@ export async function analyzeUpgradeImpact(
         };
 
   // Cargo features this project enables on the crate: a renamed or removed one is a breaking change symbols cannot see.
-  const features = eco === "crates.io" ? projectCargoFeatures(ctx.projectRoot, index.name, installedRows) : [];
+  const featuresRead = eco === "crates.io" ? readCargoFeatures(ctx.projectRoot, index.name, installedRows) : null;
+  const features = featuresRead?.features ?? [];
+  // Not every manifest was read: the list, an empty one too, is of a part of the project, and says so.
+  const featuresPart = featuresRead ? cargoFeaturesPartNote(featuresRead) : null;
   // An enabled feature the target no longer offers makes cargo refuse the upgrade: named, or null when the target's features were not read.
   const removedFeatures = features.length > 0 ? await targetCargoFeatures(ctx.net, index.name, to).then((offered) => (offered ? featuresMissing(features, offered) : null)) : undefined;
   const featureNote =
@@ -761,12 +764,14 @@ export async function analyzeUpgradeImpact(
       ? importFrom
         ? { ...yourCode, import_names: importFrom.names, import_name_source: "archive", import_name_note: importFrom.note }
         : { ...yourCode, import_names: py.names, import_name_source: py.source, import_name_note: importNameNote(py, index.name) }
-      : features.length > 0
+      : features.length > 0 || featuresPart !== null
         ? {
             ...yourCode,
             cargo_features: features,
-            cargo_features_removed: removedFeatures ?? null,
-            ...(removedFeatures === null ? { cargo_features_note: `whether ${index.name} ${to} still offers these features was NOT CHECKED (the crates.io index could not be read)` } : {}),
+            ...(features.length > 0 ? { cargo_features_removed: removedFeatures ?? null } : {}),
+            ...(removedFeatures === null || featuresPart !== null
+              ? { cargo_features_note: [removedFeatures === null ? `whether ${index.name} ${to} still offers these features was NOT CHECKED (the crates.io index could not be read)` : null, featuresPart].filter((n) => n !== null).join("; ") }
+              : {}),
           }
         : yourCode,
     advisories_fixed: advisoriesFixed,
