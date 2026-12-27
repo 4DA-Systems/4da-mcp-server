@@ -123,7 +123,7 @@ describe("B5: a pipe, mailslot or IPC$ share of this machine is a device, never 
     });
     expect(got.calls).toEqual([]);
     expect(got.value.slice(0, 2)).toEqual([expect.stringMatching(/leads to "\\\\localhost\\pipe\\zq-a1222-routes", a Windows device-namespace path/), expect.stringMatching(/leads to "\\\\localhost\\pipe\\zq-a1222-routes", a Windows device-namespace path/)]);
-    expect(got.value[2]).toEqual({ state: "unreadable", reason: expect.stringMatching(/^is not read: the link .* a Windows device-namespace path/) });
+    expect(got.value[2]).toEqual({ state: "unreadable", reason: expect.stringMatching(/^is not read: the link .* a Windows device-namespace path/), unopened: true });
     expect(got.value[3]).toBe(false);
   });
 });
