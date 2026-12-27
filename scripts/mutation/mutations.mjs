@@ -11192,8 +11192,8 @@ export const mutations = [
     intent: "a .env that begins in UTF-16 and goes on as plain text says nothing: the registry of its plain part is Bun's, and the name is sent (review E2, F9)",
     tests: ["src/__tests__/a1227-readers3-dotenv-unread.test.ts"] },
   { id: "RT85", area: "audit-1227-readers3", file: "src/live/dotenv-registry.ts",
-    find: "  return names.test(low.join(\"\")) || names.test(high.join(\"\"));\n",
-    replace: "  return names.test(low.join(\"\"));\n",
+    find: "  return names.test(bytes.toString(\"latin1\")) || names.test(bytes.swap16().toString(\"latin1\"));\n",
+    replace: "  return names.test(bytes.toString(\"latin1\"));\n",
     intent: "a file that begins in UTF-16 of the other byte order hides the plain part's name",
     tests: ["src/__tests__/a1227-readers3-dotenv-unread.test.ts"] },
   // 2026-12-27, review E2 of the round-3 fixes, F6: build metadata in an advised command.

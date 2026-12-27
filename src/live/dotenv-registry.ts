@@ -89,16 +89,10 @@ export const TWO_ENCODINGS = "is written in two encodings (it begins as UTF-16 a
 function hiddenByEncoding(text: string, names: RegExp): boolean {
   // Plain text throughout holds no character past Latin-1: nothing to look through.
   if (!/[\u0100-\uffff]/.test(text)) return false;
-  const low: string[] = [];
-  const high: string[] = [];
-  for (let i = 0; i < text.length; i++) {
-    const unit = text.charCodeAt(i);
-    const a = String.fromCharCode(unit & 0xff);
-    const b = String.fromCharCode(unit >> 8);
-    low.push(a, b);
-    high.push(b, a);
-  }
-  return names.test(low.join("")) || names.test(high.join(""));
+  // The characters as the bytes they were (as one text of single bytes, which costs a large file little), then with
+  // each pair turned round.
+  const bytes = Buffer.from(text, "utf16le");
+  return names.test(bytes.toString("latin1")) || names.test(bytes.swap16().toString("latin1"));
 }
 
 /** The longest value read: a longer one is not a registry written plainly. */
