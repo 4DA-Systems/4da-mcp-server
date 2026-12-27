@@ -213,6 +213,12 @@ interface Entry {
  */
 export const entryFolds = (name: string): string[] => (/^[\x20-\x7e]*$/.test(name) ? [name.toLowerCase()] : [name.toLowerCase(), name.toUpperCase().toLowerCase(), name.normalize("NFKC").toLowerCase()]);
 
+/**
+ * Whether a pattern is taken from a drive's current folder (`C:m` on Windows): wherever cargo is run, and no folder of
+ * the project. `p`: the grammar the path is read by, so that the rule is held on every system's test run.
+ */
+export const fromDriveFolder = (pattern: string, p: Pick<typeof path, "parse" | "isAbsolute"> = path): boolean => p.parse(pattern).root !== "" && !p.isAbsolute(pattern);
+
 /** A folder's entries, and which names it can be said not to hold. */
 class Listing {
   readonly byName: Map<string, Entry>;
@@ -451,7 +457,7 @@ export class MemberReading {
     // Rust's join: an absolute entry is itself (`\x` on the root's own drive), and one taken from a drive's current
     // folder (`C:x`) is wherever cargo runs. One that leaves this machine by its text is not looked for.
     const own = path.parse(pattern).root;
-    if (own !== "" && !path.isAbsolute(pattern)) return [];
+    if (fromDriveFolder(pattern)) return [];
     const whole = own === "" ? `${root}${path.sep}${pattern}` : path.resolve(root, own) + pattern.slice(own.length);
     let start = root;
     let rest = pattern;

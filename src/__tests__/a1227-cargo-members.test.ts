@@ -10,7 +10,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { entryFolds } from "../live/cargo-members.js";
+import { entryFolds, fromDriveFolder } from "../live/cargo-members.js";
 import { DISK_STEPS, LINK_STEPS, LIST_STEPS, MAX_MEMBER_MANIFESTS_READ, MAX_MEMBER_PATTERNS, MAX_PATTERN_LENGTH, MAX_PATTERN_PARTS, MAX_READER_STEPS, MemberReading, WorkspaceMembersNotRead, memberLists, cargoMemberDirs, oneMemberPass, takeMemberPass } from "../live/cargo-members.js";
 
 import { setPathReachPlatformForTests } from "../path-reach.js";
@@ -337,6 +337,13 @@ describe("what the second review of the reader found (review A, 2026-12-27)", ()
     reading.expand(dir, "c/far/x", hooks);
     reading.expand(dir, "c/far/y", hooks);
     expect(told).toEqual(["far", "far"]);
+  });
+
+  it("a pattern taken from a drive's current folder, by the grammar it is read in", () => {
+    for (const taken of ["C:m", "c:crates/app", "Z:.."]) expect(fromDriveFolder(taken, path.win32), taken).toBe(true);
+    for (const own of ["C:\\m", "C:/m", "m", "crates\\app", "\\m", "//server/share/m", "./C:m"]) expect(fromDriveFolder(own, path.win32), own).toBe(false);
+    // Elsewhere a colon is a character of a name.
+    for (const name of ["C:m", "/m", "m", "c:crates/app"]) expect(fromDriveFolder(name, path.posix), name).toBe(false);
   });
 
   it("the texts a file system may fold an entry's name to", () => {

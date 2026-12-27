@@ -406,9 +406,8 @@ export function cargoPathProblem(dir: string): string | null {
           // Where the pattern ends, not only where it starts: `v/*/../../../other/pkg` left the project, cargo opened
           // that folder's manifest and the ones above it, and none of them was judged (review of 2026-12-27, RC1).
           if (!within(root, d)) return `${said} leads outside the project (${root}, to ${d}), which cargo would open: only paths inside the project are given to cargo`;
-          // A folder a pattern names past its first wildcard is judged as well (a link there is followed by cargo).
-          const through = refusedLinkOnPath(d, { below: root });
-          if (through) return `${said} is not given to cargo: ${refusedLinkWords(through)}`;
+          // A link on the way to it, past the first wildcard too, was judged where the pattern was matched: the reading
+          // tells of one it does not follow (memberFolders' `link`), part by part, below this same root.
           enqueue(path.join(d, "Cargo.toml"), true, true);
         }
       } else enqueue(path.join(resolved, "Cargo.toml"), true, true);
