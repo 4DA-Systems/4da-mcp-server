@@ -45,7 +45,8 @@ beforeEach(() => {
   dir = path.join(base, "ws");
   fs.mkdirSync(dir);
 });
-afterEach(() => fs.rmSync(base, { recursive: true, force: true }));
+// Some of these tests make thousands of files: on a loaded disk they are not removed in the 10 s a hook has.
+afterEach(() => fs.rmSync(base, { recursive: true, force: true }), 60_000);
 
 describe("patterns, as cargo's glob matches them", () => {
   beforeEach(() => packages("crates/alpha", "crates/beta", "crates/gamma", "crates/b", "tools/x", "tools/y"));
@@ -297,7 +298,7 @@ describe("what the second review of the reader found (review A, 2026-12-27)", ()
     expect(stepsFor(five("large"))).toBe(stepsFor(five("small")));
     // Through a link a pattern listed (`ls/*`): each of them is a step.
     expect(stepsFor(five("ll/*")) - stepsFor(five("ls/*"))).toBe(2_000);
-  });
+  }, 60_000);
 
   it("many links to one big folder list it once, and each costs the look at the link and at its members", () => {
     fill("big", 4_100);

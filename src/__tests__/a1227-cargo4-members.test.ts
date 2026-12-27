@@ -24,6 +24,7 @@ vi.mock("../path-links.js", async (original) => {
   return { ...actual, lookInJudgedFolder: (at: string) => (looks.push(at), actual.lookInJudgedFolder(at)) };
 });
 vi.resetModules();
+const { setPathReachPlatformForTests } = await import("../path-reach.js");
 const { cargoMemberDirs, DISK_STEPS, linkReadings, oneMemberPass, _passStepsForTests } = await import("../live/cargo-members.js");
 const { callMark, LiveIntelligence } = await import("../live/index.js");
 const { manifestPrivateSources, MAX_MEMBER_PLACES_WATCHED } = await import("../live/private-packages.js");
@@ -227,10 +228,18 @@ describe("one folder of crates that many roots reach through a link (E3)", () =>
       return links;
     };
     for (const pattern of ["l/*", "l/x", "l/x/y"]) expect(met(pattern), pattern).toEqual(["evil"]);
-    if (process.platform !== "win32") return;
     fs.renameSync(at("evil"), at("r/evil"));
     write("evil/Cargo.toml", pkg("zq-e"));
-    for (const pattern of ["l/*", "l/x", "l/x/y"]) expect(met(pattern), pattern).toEqual(["r/evil"]);
+    // The reader told that it is on Windows, on every system: `r/evil` is judged too. (What a link leads to is judged by its
+    // text, on both: a share, or /dev/fd where the host has one.)
+    setPathReachPlatformForTests("win32");
+    try {
+      for (const pattern of ["l/*", "l/x", "l/x/y"]) expect(met(pattern), pattern).toEqual(["r/evil"]);
+    } finally {
+      setPathReachPlatformForTests(null);
+    }
+    // Elsewhere the system follows `x` to `evil` beside `m`, which is a plain folder now.
+    if (process.platform !== "win32") expect(met("l/x")).toEqual([]);
   });
 });
 

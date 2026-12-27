@@ -12,7 +12,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { activeCratesInFlight, activeCratesForHost, CARGO_HOME_IS_PROJECT, cargoPlaceInside, cargoPlaceProblem, cargoPlatformRecheckDue, cargoPlatformStatus, findCargo, _resetCargoPlatformCache, _setCargoCommandForTests, _setCargoTreeHostForTests } from "../live/cargo-platform.js";
+import { activeCratesInFlight, activeCratesForHost, CARGO_HOME_IN_PROJECT, CARGO_HOME_IS_PROJECT, CARGO_PROJECT_IN_HOME, cargoPlaceInside, cargoPlaceProblem, cargoPlatformRecheckDue, cargoPlatformStatus, findCargo, _resetCargoPlatformCache, _setCargoCommandForTests, _setCargoTreeHostForTests } from "../live/cargo-platform.js";
 
 const NAME = process.platform === "win32" ? "cargo.exe" : "cargo";
 let base: string;
@@ -43,14 +43,14 @@ const RUN_FOLDER = cargoPlaceInside("the folder it would run in (in this server'
 describe("the home folder may be the repository", () => {
   it("the project is the home folder, or one above it", () => {
     expect(why(home)).toBe(CARGO_HOME_IS_PROJECT);
-    expect(why(base)).toBe(CARGO_HOME_IS_PROJECT);
+    expect(why(base)).toBe(CARGO_HOME_IN_PROJECT);
   });
 
   it("a folder of a home kept in git, with no repository of its own, wherever cargo would run", () => {
     git(home);
     const svc = folder("home", "svc");
-    expect(why(svc)).toBe(CARGO_HOME_IS_PROJECT);
-    expect(why(svc, { CARGO_HOME: folder("rust"), RUSTUP_HOME: folder("rustup") }, folder("data"))).toBe(CARGO_HOME_IS_PROJECT);
+    expect(why(svc)).toBe(CARGO_PROJECT_IN_HOME);
+    expect(why(svc, { CARGO_HOME: folder("rust"), RUSTUP_HOME: folder("rustup") }, folder("data"))).toBe(CARGO_PROJECT_IN_HOME);
   });
 
   it("no cargo is taken there either, from CARGO_HOME's bin or from a folder outside", () => {
@@ -69,8 +69,8 @@ describe("the home folder may be the repository", () => {
     } catch {
       ctx.skip(); // No right to make one on this account.
     }
-    expect(cargoPlaceProblem(svc, envOf(through))).toBe(CARGO_HOME_IS_PROJECT);
-    expect(cargoPlaceProblem(path.join(through, "svc"), envOf(home))).toBe(CARGO_HOME_IS_PROJECT);
+    expect(cargoPlaceProblem(svc, envOf(through))).toBe(CARGO_PROJECT_IN_HOME);
+    expect(cargoPlaceProblem(path.join(through, "svc"), envOf(home))).toBe(CARGO_PROJECT_IN_HOME);
   });
 });
 
@@ -79,7 +79,7 @@ describe("a folder written with a Windows short name", () => {
   const LONG = "C:\\Users\\runneradmin";
   const SHORT = "C:\\Users\\RUNNER~1";
   const real = (file: string) => file.replace(SHORT, LONG);
-  const ask = (dir: string, named: string, cwd: string, more: NodeJS.ProcessEnv = {}) => cargoPlaceProblem(dir, { USERPROFILE: named, ...more }, "win32", cwd, real);
+  const ask = (dir: string, named: string, cwd: string, more: NodeJS.ProcessEnv = {}) => cargoPlaceProblem(dir, { USERPROFILE: named, ...more }, "win32", cwd, { real, exists: () => false, text: () => null });
 
   it.each([[SHORT, LONG], [LONG, SHORT], [SHORT, SHORT]])("the home as %s and the project as %s are one", (named, started) => {
     expect(ask(started, named, "D:\\data")).toBe(CARGO_HOME_IS_PROJECT);
@@ -153,7 +153,7 @@ describe("a repository around the project that holds a folder cargo reads from",
   it("a submodule of a repository that is the home folder is part of that one", () => {
     git(home);
     fs.writeFileSync(path.join(folder("home", "sub"), ".git"), "gitdir: ../.git/modules/sub\n");
-    expect(why(path.join(home, "sub"))).toBe(CARGO_HOME_IS_PROJECT);
+    expect(why(path.join(home, "sub"))).toBe(CARGO_PROJECT_IN_HOME);
   });
 
   it("a data folder or a project that reaches the repository through a link is inside it", (ctx) => {
@@ -203,7 +203,7 @@ describe("the scan", () => {
     const inHome = project("home", "svc");
     expect(activeCratesForHost(inHome)).toBeNull();
     expect(activeCratesInFlight(inHome)).toBeNull();
-    expect(cargoPlatformStatus(inHome)).toEqual({ filtered: false, why: CARGO_HOME_IS_PROJECT });
+    expect(cargoPlatformStatus(inHome)).toEqual({ filtered: false, why: CARGO_PROJECT_IN_HOME });
     expect(cargoPlatformRecheckDue(inHome)).toBe(false);
     expect(fs.existsSync(mark)).toBe(false);
     const other = project("other");
