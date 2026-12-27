@@ -61,8 +61,8 @@ import type { LiveIntelligence } from "../live/index.js";
 import type { CheckEcosystem } from "../live/release-metadata.js";
 import type { ResolvedDependency } from "../live/types.js";
 import { maxOf } from "../array-utils.js";
-import { callFinding, callFindingKey, recordedCallHosts, secondsText, settleWithin, withinCallBudget, type CallFinding } from "../call-budget.js";
-import { recordVerdicts, type CheckedItem } from "../check-ledger.js";
+import { callFinding, callFindingKey, carryCutFinding, noteCutFinding, noteJudgedAs, recordedCallHosts, secondsText, settleWithin, withinCallBudget } from "../call-budget.js";
+import { recordVerdicts } from "../check-ledger.js";
 import { isOfflineMode } from "../env-flags.js";
 import { advisoryAgeText, stampAdvisoryAges } from "./dependency-check-age.js";
 import { findingReason, findingVerdict } from "../late-answer.js";
@@ -198,7 +198,7 @@ export async function checkAndRecord(db: FourDADatabase | null, params: Dependen
   // rules themselves (check-ledger.ts withheldKind); otherwise "local_source", which the hook holds.
   // An item refused as written (round 7c, F6: a `!`-escaped Go path) was never checked: nothing is recorded for it,
   // as for the briefing's refused entries; the hook holds an unanswered item the same way.
-  void recordVerdicts(answer.results.filter((r) => !SECRET_REFUSED.has(r) && r.not_checked !== "input").map(withCutFinding), {
+  void recordVerdicts(answer.results.filter((r) => !SECRET_REFUSED.has(r) && r.not_checked !== "input"), {
     privateRule: liveIntel?.privateRegistryRuleCovers ? (eco, name) => liveIntel.privateRegistryRuleCovers(eco, name) : null,
     privateScope: liveIntel?.privateRecordScope ? (eco, name) => liveIntel.privateRecordScope(eco, name) : null,
   });
@@ -271,7 +271,7 @@ function timeBudgetResult(r: Requested, budgetMs: number): ItemResult {
   const found = callFinding(callFindingKey(r.ecosystem, r.package, r.raw));
   if (found) {
     const result: ItemResult = { ...head(provisional(r)), verdict: findingVerdict(found), reason: findingReason(found, secondsText(budgetMs)), signals: [], not_checked: "time_budget" };
-    CUT_FINDINGS.set(result, found);
+    noteCutFinding(result, found);
     return result;
   }
   return {
@@ -528,10 +528,12 @@ async function checkPassOnce(all: Requested[], liveIntel: LiveIntelligence | nul
   if (goModuleOf.size > 0) {
     requested = requested.map((r, i) => {
       const m = goModuleOf.get(i);
+      // What is read about the module answers for the path that was asked too (call-budget.ts noteJudgedAs).
+      if (m) noteJudgedAs(callFindingKey(r.ecosystem, r.package, r.raw), callFindingKey(r.ecosystem, m, r.raw), m);
       return m ? { ...r, package: m, notes: [...(r.notes ?? []), `${r.package} is a package of module ${m}: the module is what go downloads, so the module is judged at this version.`] } : r;
     });
   }
-  const answerFor = (results: ItemResult[]): ItemResult[] => (goModuleOf.size === 0 || results.length !== asked.length ? results : results.map((res, i) => (goModuleOf.has(i) ? { ...res, package: asked[i].package, go_module: goModuleOf.get(i)! } : res)));
+  const answerFor = (results: ItemResult[]): ItemResult[] => (goModuleOf.size === 0 || results.length !== asked.length ? results : results.map((res, i) => (goModuleOf.has(i) ? carryCutFinding(res, { ...res, package: asked[i].package, go_module: goModuleOf.get(i)! }) : res)));
   const ctx = passContext(liveIntel, requested, now);
   const lookups = await firstLookups(ctx);
   // Every stage from here reads release ages off this host's clock. The lookups above carried the
@@ -589,16 +591,6 @@ function isRefused(v: Requested | Refused): v is Refused {
 class SecretVersionError extends Error {}
 /** Answers for items refused over a credential-shaped version: kept out of the check ledger. */
 const SECRET_REFUSED = new WeakSet<object>();
-/**
- * The finding of an item cut by the call's time (timeBudgetResult), by its answer: the answer names the releases the
- * finding is about in its reason alone, and its ledger line lists them (check-ledger.ts cutHold). Kept beside the answer,
- * as SECRET_REFUSED is: the answer itself does not change.
- */
-const CUT_FINDINGS = new WeakMap<object, CallFinding>();
-const withCutFinding = (r: ItemResult): CheckedItem => {
-  const found = CUT_FINDINGS.get(r);
-  return found ? { ...r, finding: found } : r;
-};
 
 function validateItems(raw: unknown): Array<Requested | Refused> {
   if (!Array.isArray(raw) || raw.length < 1 || raw.length > MAX_ITEMS) {

@@ -15,9 +15,9 @@ import { appCompatibilityError, withAppCompatibility } from "./app-compat.js";
 import { assertToolPermission } from "./auth-context.js";
 import { checkBuildStaleness } from "./build-staleness.js";
 import { cleanStrings } from "./tool-args.js";
-import { callQuotes, raceCallBudget, runWithCallBudget } from "./call-budget.js";
+import { callQuotes, raceCallBudget, runWithCallBudget, settleWithin } from "./call-budget.js";
 import { recordVerdicts } from "./check-ledger.js";
-import { lateAnswer, lateHolds } from "./late-answer.js";
+import { lateAnswer, lateLedgerItems } from "./late-answer.js";
 import { withRegistryQuotes, withUntrustedTextNote } from "./untrusted-text.js";
 import { TOOL_REGISTRY } from "./schema-registry.js";
 
@@ -149,6 +149,9 @@ const OWN_STORE_TOOLS = new Set(["decision_memory", "agent_memory", "check_decis
  * every tool call passes through. Stdio callers are unaffected (no auth
  * context; the host already owns the process).
  */
+/** How long a late answer waits for its ledger line to be written. */
+export const LATE_LINE_WAIT_MS = 500;
+
 export async function dispatchTool(
   name: string,
   db: FourDADatabase | null,
@@ -201,11 +204,16 @@ export async function dispatchTool(
   let result: unknown;
   try {
     result = await runWithCallBudget(options.startedAt ?? Date.now(), async () => {
+      const late: { line: Promise<void> | null } = { line: null };
       const answer = await raceCallBudget(run(), (budgetMs) => {
-        // What the late answer says avoid is in the check ledger before the answer is (late-answer.ts lateHolds).
-        if (name === "dependency_check") void recordVerdicts(lateHolds(toolArgs));
+        // What the late answer says avoid goes to the check ledger (late-answer.ts lateHolds)...
+        late.line = recordVerdicts(lateLedgerItems(name, toolArgs));
         return lateAnswer(name, toolArgs, budgetMs);
       });
+      // ...and is written before the answer is given: it was started first and landed 2 to 48 ms after the answer
+      // (seventh pass of the hook's review, 2026-12-27, L3). Not waited for past LATE_LINE_WAIT_MS: an answer that is
+      // already late is not held for a disk as well.
+      if (late.line !== null) await settleWithin(late.line, LATE_LINE_WAIT_MS, () => undefined);
       quotes = callQuotes();
       noteFinishedCall();
       return answer;

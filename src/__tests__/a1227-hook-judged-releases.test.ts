@@ -21,7 +21,7 @@ import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { respond } from "../../plugin/hooks/manifest-edit.mjs";
-import { LEDGER_FILE, ledgerEntries, recordVerdicts, type LedgerEntry } from "../check-ledger.js";
+import { MAX_HELD, LEDGER_FILE, ledgerEntries, recordVerdicts, type LedgerEntry } from "../check-ledger.js";
 import type { FourDADatabase } from "../db.js";
 import { LiveIntelligence } from "../live/index.js";
 import { scanProjectTree, treeResolutionGroups } from "../project-tree.js";
@@ -221,21 +221,26 @@ describe("an answer that judged more releases than a line lists, through depende
     expect(await checkIn(LOCKED, "1")).toMatchObject({ verdict: "proceed", more: true });
     goes("1");
   });
-  it("an avoid that held more than 20: no list of them, and a range passed for one the line does not name is held", async () => {
+  it("an avoid that held more than the other list names: every one is listed, and what the same answer passed is not held", async () => {
     // Every locked release, and not the one a fresh resolve installs.
     const bad = advisory("GHSA-zq-test", "crates.io", "serde", "1.0.125", { severity: "HIGH" });
     net.osv = [bad];
     const hold = await checkIn(LOCKED, "1");
     expect(hold).toMatchObject({ version: "1.0.230", verdict: "avoid", more: true });
-    expect(hold).not.toHaveProperty("held");
+    // It was left out past 20, and the line then held every release of serde (seventh pass of the hook's review, L2).
+    expect(hold.held).toEqual(LOCKED);
     const left = unnamed(hold);
     writeFileSync(join(home, LEDGER_FILE), "");
     net.osv = [];
     expect(await check(`<=${left}`)).toMatchObject({ version: left, verdict: "proceed" });
+    expect(await check("=1.0.230")).toMatchObject({ version: "1.0.230", verdict: "proceed" });
     goes(`<=${left}`);
+    goes("=1.0.230");
     net.osv = [bad];
     await checkIn(LOCKED, "1");
-    heldBy(`<=${left}`, "so it counts for every release of");
+    heldBy(`<=${left}`, `dependency_check answered avoid for the release \\"${left}\\"`);
+    // The release a fresh resolve installs is none of those held: its own pass still counts.
+    goes("=1.0.230");
   });
   it("an avoid that held one of 25 lists it, and holds a range passed for that one alone", async () => {
     await check("<=1.0.110");
@@ -267,10 +272,10 @@ describe("the server's line", () => {
     expect(held("avoid")).toBeUndefined();
     // A hold says which releases it holds, and an unknown answer does (fourth review, F4: a1227-hook-newest-answer).
     for (const verdict of ["proceed", "review"]) expect(held(verdict, ["1.0.0", "avoid"], ["1.2.0", "proceed"])).toBeUndefined();
-    // Whole or not at all: 20 are listed, 21 are not.
+    // Whole or not at all: as many as the bound are listed, one more are not (no answer of the check holds that many).
     const many = (n: number) => held("avoid", ...Array.from({ length: n }, (_, i): [string, string] => [`1.0.${i}`, "avoid"]), ["2.0.0", "proceed"]);
-    expect(many(20)).toHaveLength(20);
-    expect(many(21)).toBeUndefined();
+    expect(many(MAX_HELD)).toHaveLength(MAX_HELD);
+    expect(many(MAX_HELD + 1)).toBeUndefined();
   });
   it("`more`: the answer judged more releases than the line names, the one it records counted", () => {
     const more = (n: number) => ledgerEntries([item("1.0.0", Array.from({ length: n }, (_, i) => `1.0.${i}`))])[0];

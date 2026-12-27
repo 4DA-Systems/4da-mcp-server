@@ -50,6 +50,8 @@ interface Budget {
   memo: Map<string, unknown>;
   /** Concrete negative findings already in hand, per checked item (noteCallFinding). */
   findings: Map<string, CallFinding>;
+  /** An item that is judged under another name than it was asked by (a Go package path, judged as its module): the key its findings are kept under, and that name (noteJudgedAs). */
+  judgedAs: Map<string, { key: string; name: string }>;
   /** The registry's own words this call's sentences point to (untrusted-text.ts registryQuote). */
   quotes: Map<string, string>;
   /** Every host a request of this call was sent to, redirects included (http-utils.ts). */
@@ -82,15 +84,54 @@ export interface CallFinding {
 export const MAX_FINDING_RELEASES = 64;
 
 /**
+ * The finding of an item's answer that was cut by the call's time, by the answer: the answer names the releases the
+ * finding is about in its reason alone, and its ledger line lists them (check-ledger.ts cutHold). Kept beside the answer,
+ * which does not change, and asked for by the ledger itself, whoever records the answer: dependency_check attached it
+ * to what it recorded and the briefing, which records the same answers for the packages a task declares, did not, so
+ * its line for a time-cut avoid held no release (seventh pass of the hook's review, 2026-12-27, L1; in 6.7.2 too).
+ */
+const CUT_FINDINGS = new WeakMap<object, CallFinding>();
+export function noteCutFinding(answer: object, finding: CallFinding): void {
+  CUT_FINDINGS.set(answer, finding);
+}
+export function cutFindingOf(answer: object): CallFinding | undefined {
+  return CUT_FINDINGS.get(answer);
+}
+/** A copy of an answer keeps the answer's finding (an answer rewritten under the name that was asked: a Go package path). */
+export function carryCutFinding<T extends object>(from: object, copy: T): T {
+  const finding = CUT_FINDINGS.get(from);
+  if (finding) CUT_FINDINGS.set(copy, finding);
+  return copy;
+}
+
+/**
  * The key a finding is kept under: the item as the caller wrote it, the name as its registry
  * compares it. dependency_check checks a crate under its published spelling (`serde-json` is
  * serde_json), and a finding read under it still answers for the spelling asked (round 10, W2).
+ * The ecosystem in lower case: the check takes `NPM` for npm, and the late answer, which is built from the request
+ * as it was written, looked its finding up under `NPM` and answered `unknown` over an avoid already read (seventh
+ * pass of the hook's review, 2026-12-27, L4).
  */
 export function callFindingKey(ecosystem: unknown, pkg: unknown, to: unknown): string {
   const t = (v: unknown) => (typeof v === "string" ? v.trim() : "");
-  const eco = t(ecosystem);
-  const name = eco.toLowerCase() === "crates.io" ? t(pkg).toLowerCase().replace(/_/g, "-") : t(pkg);
+  const eco = t(ecosystem).toLowerCase();
+  const name = eco === "crates.io" ? t(pkg).toLowerCase().replace(/_/g, "-") : t(pkg);
   return `${eco}\0${name}\0${t(to)}`;
+}
+
+/**
+ * The item asked under `askedKey` is judged under `judgedKey`, as `name`: a Go package path is judged as the module
+ * that contains it, so its findings are kept under the module's key, and an answer built from the request (the late
+ * answer) asked under the path and found none: `golang.org/x/crypto/ssh` answered `unknown` out of time where its
+ * module answered `avoid` (the same pass, L4).
+ */
+export function noteJudgedAs(askedKey: string, judgedKey: string, name: string): void {
+  if (askedKey !== judgedKey) current.getStore()?.judgedAs.set(askedKey, { key: judgedKey, name });
+}
+
+/** The name an item asked under `askedKey` is judged as, when that is another one (noteJudgedAs). */
+export function judgedName(askedKey: string): string | undefined {
+  return current.getStore()?.judgedAs.get(askedKey)?.name;
 }
 
 /** Keep a finding for this call; the worse verdict stands, and evidence accumulates (deduplicated). */
@@ -128,7 +169,10 @@ export function callQuotes(): Record<string, string> | null {
 
 /** The finding this call holds for an item, if any. */
 export function callFinding(key: string): CallFinding | undefined {
-  return current.getStore()?.findings.get(key);
+  const store = current.getStore();
+  if (!store) return undefined;
+  const judged = store.judgedAs.get(key);
+  return store.findings.get(key) ?? (judged ? store.findings.get(judged.key) : undefined);
 }
 
 /** Record that a request of the running call went to `host` (no-op outside a call). */
@@ -156,7 +200,7 @@ const current = new AsyncLocalStorage<Budget>();
 /** Run `work` as one tool call whose budget started at `startedAt` (epoch ms). */
 export function runWithCallBudget<T>(startedAt: number, work: () => Promise<T>): Promise<T> {
   const budgetMs = callBudgetMs();
-  return current.run({ deadline: startedAt + budgetMs, budgetMs, memo: new Map(), findings: new Map(), quotes: new Map(), hosts: new Set() }, work);
+  return current.run({ deadline: startedAt + budgetMs, budgetMs, memo: new Map(), findings: new Map(), judgedAs: new Map(), quotes: new Map(), hosts: new Set() }, work);
 }
 
 /**

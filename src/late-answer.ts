@@ -11,7 +11,7 @@
  * whole.
  */
 
-import { callFinding, callFindingKey, secondsText, type CallFinding } from "./call-budget.js";
+import { callFinding, callFindingKey, judgedName, secondsText, type CallFinding } from "./call-budget.js";
 import type { CheckedItem } from "./check-ledger.js";
 import { unquotePackageName } from "./tools/package-name.js";
 
@@ -66,8 +66,12 @@ export function lateHolds(args: Record<string, unknown>): CheckedItem[] {
     if (i === null || typeof i !== "object") continue;
     const item = i as Record<string, unknown>;
     const name = typeof item.package === "string" ? unquotePackageName(item.package) : "";
-    const found = callFinding(callFindingKey(item.ecosystem, name, item.to));
+    const key = callFindingKey(item.ecosystem, name, item.to);
+    const found = callFinding(key);
     if (!name || found?.verdict !== "avoid") continue;
+    // A Go package path is judged as its module, and the line says which, as the tool's own line does: the hook
+    // counts the avoid for the module and every path inside it.
+    const module = judgedName(key);
     out.push({
       ecosystem: text(item.ecosystem).trim(),
       package: name.slice(0, 256),
@@ -75,10 +79,16 @@ export function lateHolds(args: Record<string, unknown>): CheckedItem[] {
       verdict: "avoid",
       reason: found.evidence.join(" | "),
       not_checked: "time_budget",
+      ...(module ? { go_module: module } : {}),
       finding: found,
     });
   }
   return out;
+}
+
+/** What the late answer of `tool` puts in the check ledger: the avoids of dependency_check, whose items are what the ledger holds; nothing for any other tool, whatever its arguments are named. */
+export function lateLedgerItems(tool: string, args: Record<string, unknown>): CheckedItem[] {
+  return tool === "dependency_check" ? lateHolds(args) : [];
 }
 
 /**

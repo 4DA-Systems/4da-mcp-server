@@ -30,6 +30,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { cutFindingOf } from "./call-budget.js";
 import { serverDataDir } from "./db.js";
 import { screenText } from "./output-screen.js";
 
@@ -41,8 +42,17 @@ export const LEDGER_MAX_BYTES = 512 * 1024;
 const MAX_REASON = 400;
 /** The longest name, version or constraint kept (dependency_check bounds its own inputs below this). */
 const MAX_FIELD = 300;
-/** The most releases kept in each list of an entry (`also`, `held`): what one write can install is two, and the releases a lockfile holds. */
+/** The most releases kept beside the one an entry records (`also`): what one write can install is two, and the releases a lockfile holds. */
 const MAX_ALSO = 20;
+/**
+ * The most releases an entry lists as held (`held`). More than one answer judges: at most 32 that the project's lockfiles
+ * hold (dependency-check.ts MAX_LOCKED_JUDGED) and those asked for, so the releases an answer held are always listed
+ * whole. The bound was MAX_ALSO: an `avoid` for `^1` in a project that locks 30 affected releases was written with
+ * `more` and no `held`, which holds every release of the package, the `=1.55.0` that the same call had passed included,
+ * until that one is asked again by itself (seventh pass of the hook's review, 2026-12-27, L2). A hold given when the
+ * time ran out can still name more (call-budget.ts MAX_FINDING_RELEASES), and is then not listed.
+ */
+export const MAX_HELD = 40;
 
 /**
  * Round 23 (V3): the server version written on every ledger line (`sv`). The hook counts a proceed
@@ -104,7 +114,7 @@ export interface LedgerEntry {
   /**
    * On an `avoid` or `wait` for an answer that judged more than one release, and on an `unknown` one (a `wait` beside a
    * release that could not be checked: the hook then holds those listed, though the line itself decides nothing): those whose own verdict is `avoid` or
-   * `wait`, `version` included when it is one. Always whole: with more than MAX_ALSO it is left out. The hook holds a range for these alone: an avoid for a
+   * `wait`, `version` included when it is one. Always whole: with more than MAX_HELD it is left out. The hook holds a range for these alone: an avoid for a
    * bare crates.io 1.0.0 with advisories says nothing against the release a fresh resolve installs. Absent when none
    * has such a verdict of its own (a finding against the package): every release the line names is then held, and with
    * `more` every release of the package (an `unknown` line without it holds nothing). On an `avoid` given when the call's
@@ -166,7 +176,8 @@ export interface CheckedItem {
   go_module?: string;
   /**
    * An answer given when the call's time ran out, with an avoid finding already read: the releases that finding names
-   * (call-budget.ts CallFinding), and whether there were more than it kept. Not part of the answer: see cutHold.
+   * (call-budget.ts CallFinding), and whether there were more than it kept. Not part of the answer: see cutHold. An
+   * answer of the check itself carries none here: its finding is kept beside it (call-budget.ts cutFindingOf).
    */
   finding?: { releases: readonly string[]; more?: boolean };
 }
@@ -230,22 +241,27 @@ function heldReleases(item: CheckedItem): string[] {
   const holds = (verdict: string | undefined) => verdict === "avoid" || verdict === "wait";
   const speaks = holds(item.verdict) ? judged.length > 1 : item.verdict === "unknown";
   const held = speaks ? releaseList(judged.filter((j) => holds(j.verdict))) : [];
-  return held.length > MAX_ALSO ? [] : held;
+  return held.length > MAX_HELD ? [] : held;
 }
 
 /**
  * What the line of a hold given when the call's time ran out adds (sixth pass of the hook's review, 2026-12-27, K1). Such
  * an answer judged no release to the end: its line records what was asked as `version`, and the releases its finding is
  * about stood in its reason alone, so a pass for one of them, asked as an exact version, went on counting. They are
- * listed as `held`. When they cannot be listed whole (more than MAX_ALSO, more than the finding kept, none named) the
+ * listed as `held`. When they cannot be listed whole (more than MAX_HELD, more than the finding kept, none named) the
  * line says `more`, and the hook holds every release of the package until it is checked again. Nothing is added when the
- * finding names the line's own version alone (an exact version that ran out of time), nor for any other item.
+ * finding names the line's own version alone (an exact version that ran out of time), nor for any other item. The
+ * finding is the item's own (a late answer's) or the one kept beside the answer that was cut, whoever records it.
  */
 function cutHold(item: CheckedItem, version: string): { held?: string[]; more?: true } {
-  const finding = item.finding;
-  if (!finding || (item.verdict !== "avoid" && item.verdict !== "wait")) return {};
+  // Given with the item (a late answer's own), or kept beside the answer that was cut (call-budget.ts noteCutFinding).
+  if (item.verdict !== "avoid") return {};
+  const finding = item.finding ?? cutFindingOf(item);
+  // An avoid cut by time always rests on a finding. One that reached this line without it (its answer copied on the way)
+  // names no release it could be held to: every release is held until the package is checked again.
+  if (!finding) return item.not_checked === "time_budget" ? { more: true } : {};
   const named = releaseList(finding.releases.map((release) => ({ version: release })));
-  if (finding.more || named.length === 0 || named.length > MAX_ALSO) return { more: true };
+  if (finding.more || named.length === 0 || named.length > MAX_HELD) return { more: true };
   return named.length === 1 && named[0] === version ? {} : { held: named };
 }
 
