@@ -616,9 +616,9 @@ function tomlNet(paths: readonly TomlPath[], handled: ReadonlySet<TomlPath>, ser
  * Read through the TOML path reader (an inline `source = [{ ... }]` and dotted keys included: review 8, B5);
  * `net`: any other location setting that is not public; `unread`: the file was not read whole.
  */
-export function pipfilePrivate(content: string): { indexes: string[]; names: string[]; net: TomlNetHit[]; unread: string | null } {
+export function pipfilePrivate(content: string): { indexes: string[]; names: string[]; declared: string[]; net: TomlNetHit[]; unread: string | null } {
   const { paths, unread } = tomlPaths(content);
-  if (unread) return { indexes: [], names: [], net: [], unread };
+  if (unread) return { indexes: [], names: [], declared: [], net: [], unread };
   const sources = new Map<string, { name: string | null; url: string | null }>();
   const declared = new Map<string, string | null>();
   const handled = new Set<TomlPath>();
@@ -645,9 +645,9 @@ export function pipfilePrivate(content: string): { indexes: string[]; names: str
   const list = [...sources.values()];
   const indexes = list.filter((s, i) => s.url && !(i === 0 ? isPublicPypiIndex(s.url) : isPublicExtraPypiIndex(s.url))).map((s) => s.url as string);
   const net = tomlNet(paths, handled, isPublicExtraPypiIndex, () => false);
-  if (indexes.length === 0 && net.length === 0) return { indexes, names: [], net, unread: null };
+  if (indexes.length === 0 && net.length === 0) return { indexes, names: [], declared: [...declared.keys()], net, unread: null };
   const publicSource = new Set(list.filter((s) => s.name && s.url && isPublicPypiIndex(s.url)).map((s) => s.name as string));
-  return { indexes, names: [...declared].filter(([, index]) => !(index && publicSource.has(index))).map(([name]) => name), net, unread: null };
+  return { indexes, names: [...declared].filter(([, index]) => !(index && publicSource.has(index))).map(([name]) => name), declared: [...declared.keys()], net, unread: null };
 }
 
 // ---------------------------------------------------------------------------------------------

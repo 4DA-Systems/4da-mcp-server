@@ -58,6 +58,8 @@ const LAYOUTS: Record<keyof typeof CONFIG_READERS, { files?: Record<string, stri
   pyproject: { files: { "pyproject.toml": '[project]\nname = "app"\nversion = "0.1.0"\n' }, where: (c) => path.join(c.project, "pyproject.toml") },
   pipfile: { files: { Pipfile: '[packages]\nsix = "*"\n' }, where: (c) => path.join(c.project, "Pipfile") },
   uvEnv: { where: () => "uv's, pipenv's and PDM's settings in this server's environment" },
+  pipenvDotenv: { files: { Pipfile: '[packages]\nsix = "*"\n', ".env": "DEBUG=1\n" }, where: (c) => path.join(c.project, ".env") },
+  bunDotenv: { files: { "package.json": '{ "name": "app" }\n', ".env.local": "DEBUG=1\n" }, where: (c) => path.join(c.project, ".env.local") },
   cargoConfig: { files: { ".cargo/config.toml": "[net]\nretry = 2\n" }, where: (c) => path.join(c.project, ".cargo", "config.toml") },
   cargoMerge: { files: { ".cargo/config.toml": "[net]\nretry = 2\n" }, where: () => "the Cargo configuration files" },
   goEnvFile: { home: { "goenv": "GOFLAGS=-mod=mod\n" }, env: (c) => ({ GOENV: path.join(c.home, "goenv") }), where: (c) => path.join(c.home, "goenv") },

@@ -116,6 +116,7 @@ import {
   yarnReading,
 } from "./registry-env.js";
 import { iniEntries, type LineSet, physicalLines, rawRegistryUrls, registryLikeKey, registryNetHits, tomlPaths, tomlStringValue, yamlUnescape, yarn1RcEntries, type IniEntry, type NetCandidate, type TomlPath, type Yarn1Entry } from "./registry-spellings.js";
+import { BUN_DOTENV, BUN_DOTENV_FILES, dotenvRegistry, PIPENV_DOTENV } from "./dotenv-registry.js";
 import { envFileVariables } from "./yarn-env-files.js";
 import { requirementIndexOptions } from "./lockfile-parsers-pygo.js";
 import { projectExists, projectRealpathSync } from "../project-fs.js";
@@ -1586,8 +1587,11 @@ function pipOptionFile(written: string, from: string, dirs: readonly string[], w
   return { file: label(candidates[0] ?? value), indexes, extra, unknown: read === 0 ? unknown(candidates[0] ?? value, "was not found") : null };
 }
 
+/** A dotenv file that is there and was not read: `shown` as an answer names it. */
+const unreadDotenvWords = (shown: string, reason: string, tool: string): string => `${shown}, which ${tool} loads and may take a registry from, ${reason}`;
+
 /** The environment that decides the rules: a change to any of them re-reads them. */
-const RULE_ENV = ["PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL", "PIP_CONFIG_FILE", "FOURDA_PRIVATE_PACKAGES", "FOURDA_PUBLIC_MIRRORS", "GOPRIVATE", "GONOPROXY", "GONOSUMDB", "GOPROXY", "GOENV", "HOME", "USERPROFILE", "APPDATA", "XDG_CONFIG_HOME", "XDG_CONFIG_DIRS", "VIRTUAL_ENV", "ProgramData", "PROGRAMDATA", "ALLUSERSPROFILE", "PREFIX", "CARGO_HOME", "UV_CONFIG_FILE", "UV_NO_CONFIG", "UV_DEFAULT_INDEX", "UV_INDEX_URL", "UV_INDEX", "UV_EXTRA_INDEX_URL", "UV_FIND_LINKS", "UV_NO_INDEX", "LOCALAPPDATA", "PIPENV_PYPI_MIRROR", "PDM_PYPI_URL", "npm_execpath", "NPM_CLI_JS"];
+const RULE_ENV = ["PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL", "PIP_CONFIG_FILE", "FOURDA_PRIVATE_PACKAGES", "FOURDA_PUBLIC_MIRRORS", "GOPRIVATE", "GONOPROXY", "GONOSUMDB", "GOPROXY", "GOENV", "HOME", "USERPROFILE", "APPDATA", "XDG_CONFIG_HOME", "XDG_CONFIG_DIRS", "VIRTUAL_ENV", "ProgramData", "PROGRAMDATA", "ALLUSERSPROFILE", "PREFIX", "CARGO_HOME", "UV_CONFIG_FILE", "UV_NO_CONFIG", "UV_DEFAULT_INDEX", "UV_INDEX_URL", "UV_INDEX", "UV_EXTRA_INDEX_URL", "UV_FIND_LINKS", "UV_NO_INDEX", "LOCALAPPDATA", "PIPENV_PYPI_MIRROR", "PIPENV_DOTENV_LOCATION", "PDM_PYPI_URL", "npm_execpath", "NPM_CLI_JS"];
 /** Variables read by prefix, any case: npm's `npm_config_*`, pnpm's `pnpm_config_*`, Bun's `BUN_CONFIG_*`, yarn's `YARN_*`, pip's `PIP_*` and Cargo's `CARGO_REGISTRIES_*`. */
 const RULE_ENV_PREFIX = /^(?:npm_config_|pnpm_config_|bun_config_|yarn_|pip_|cargo_registries_)/i;
 
@@ -1597,6 +1601,8 @@ const RULE_ENV_PREFIX = /^(?:npm_config_|pnpm_config_|bun_config_|yarn_|pip_|car
  */
 interface ScopedSetting extends PrivateSetting {
   scope: string | null;
+  /** Set in a dotenv file pipenv loads: it counts beside a Pipfile.lock too, which does not show it. */
+  unlocked?: true;
 }
 
 /** Whether `dir` is `scope` or below it (any directory when `scope` is null). */
@@ -1678,6 +1684,8 @@ export const CONFIG_READERS = {
   pyproject: (text: string) => pythonTomlSettings(text, "pyproject"),
   pipfile: (text: string) => pipfilePrivate(text),
   uvEnv: (env: NodeJS.ProcessEnv) => uvEnvIndexes(env),
+  pipenvDotenv: (text: string, isMirror: (url: string) => boolean) => dotenvRegistry(text, PIPENV_DOTENV, isMirror),
+  bunDotenv: (text: string, isMirror: (url: string) => boolean) => dotenvRegistry(text, BUN_DOTENV, isMirror),
   cargoConfig: (text: string) => cargoConfigFacts(text),
   cargoMerge: (files: Array<{ file: string; content: string; facts?: CargoConfigFacts }>, env: NodeJS.ProcessEnv) => cargoConfigPrivate(files, env),
   goEnvFile: (text: string) => goEnvPairs(text),
@@ -1704,6 +1712,8 @@ export const READER_ECOSYSTEMS: Record<keyof typeof CONFIG_READERS, readonly str
   pyproject: ["PyPI"],
   pipfile: ["PyPI"],
   uvEnv: ["PyPI"],
+  pipenvDotenv: ["PyPI"],
+  bunDotenv: ["npm"],
   cargoConfig: ["crates.io"],
   cargoMerge: ["crates.io"],
   goEnvFile: ["Go"],
@@ -2047,6 +2057,8 @@ export class PrivatePackageRules {
         for (const s of got.settings) python.push({ url: s.url, from: tomlFrom(s, file), scope, ...(s.maybe ? { maybe: true as const } : {}) });
       }
     }
+    /** What each Pipfile declares: private wherever it is named when the `.env` beside it moves pipenv (below). */
+    const pipfileDeclares = new Map<string | null, string[]>();
     for (const { file, scope } of pipfiles) {
       const text = read(file, "PyPI", scope);
       if (text === null) continue;
@@ -2056,6 +2068,7 @@ export class PrivatePackageRules {
         this.noteUnreadable("PyPI", file, pipfile.unread, scope);
         continue;
       }
+      pipfileDeclares.set(scope, pipfile.declared);
       const index = pipfile.indexes.find((url) => !isMirror(url));
       const hit = pipfile.net.find((h) => !isMirror(h.url));
       if (!index && !hit) continue;
@@ -2063,6 +2076,34 @@ export class PrivatePackageRules {
       const shown = fileLocationLabel(index ?? (hit as TomlNetHit).url);
       // Its packages are private wherever they are named: no lockfile or tree group may list them.
       for (const name of pipfile.names) if (!this.pipfileNames.has(pep503(name))) this.pipfileNames.set(pep503(name), `${file} installs it from ${shown} (a Pipfile [[source]]), not pypi.org; ${PUBLIC_MIRRORS_HINT}`);
+    }
+    /** One dotenv file a package manager loads, by the names it takes a registry from (dotenv-registry.ts). `shown`: how an answer names it. */
+    const readDotenv = (kind: "pipenvDotenv" | "bunDotenv", file: string, scope: string, shown: string = file): ScopedSetting | null => {
+      const [ecosystem, tool, setting] = kind === "bunDotenv" ? (["npm", "bun install", "a registry that may not be public"] as const) : (["PyPI", "pipenv", "an index that may not be public"] as const);
+      this.inputs.set(file, fileSignature(file, true));
+      const text = read(file, ecosystem, scope, shown);
+      const name = text === null ? null : guard([ecosystem], shown, null, () => CONFIG_READERS[kind](text, isMirror));
+      const found = { url: setting, scope, host: null, maybe: true as const };
+      if (name !== null) return { ...found, from: `${shownVariables([name])} in ${shown}, which ${tool} loads; its value is not a public one written plainly, and is not shown`, remedy: `write a public URL there, or remove the line; ${PUBLIC_MIRRORS_HINT}` };
+      const unread = text === null ? this.unreadable.find((u) => u.ecosystem === ecosystem && u.file === shown) : undefined;
+      return unread ? { ...found, from: unreadDotenvWords(shown, unread.reason, tool), unread: true } : null;
+    };
+    // pipenv loads the `.env` beside the Pipfile over its environment, or the file PIPENV_DOTENV_LOCATION names (a
+    // relative one from the folder pipenv is run in). Both are read: the install may run without the variable. That
+    // PIPENV_DONT_LOAD_ENV is set here releases nothing for the same reason.
+    const pipenvFolders = pipfiles.filter(({ file, scope }) => projectExists(file) || (scope !== null && projectExists(path.join(scope, "Pipfile.lock"))));
+    const dotenvAt = env.PIPENV_DOTENV_LOCATION?.trim();
+    for (const { scope } of pipenvFolders) {
+      if (scope === null) continue;
+      const found = [readDotenv("pipenvDotenv", path.join(scope, ".env"), scope)];
+      const shown = "the file PIPENV_DOTENV_LOCATION names";
+      if (dotenvAt && /^[\\/]{2}/.test(dotenvAt)) found.push({ url: "an index that may not be public", host: null, maybe: true, unread: true, scope, from: unreadDotenvWords(shown, "is on a network path, which this server never opens", "pipenv") });
+      else if (dotenvAt) for (const base of new Set([scope, ...dirs].map((d) => path.resolve(d)))) found.push(readDotenv("pipenvDotenv", path.resolve(base, dotenvAt), scope, shown));
+      for (const f of found) {
+        if (!f) continue;
+        this.pythonIndexes.push({ ...f, unlocked: true });
+        for (const name of pipfileDeclares.get(scope) ?? []) if (!this.pipfileNames.has(pep503(name))) this.pipfileNames.set(pep503(name), `pipenv may install it from ${f.url} (${f.from}), not pypi.org${settingHint(f)}`);
+      }
     }
     // The no-index label is not a URL: kept as it is, and no mirror can declare it public.
     const pythonLabel = (p: ScopedSetting & { env?: true }): ScopedSetting => {
@@ -2307,6 +2348,18 @@ export class PrivatePackageRules {
     for (const key of bunKeys) {
       const value = tracked[key];
       if (value?.trim()) noteDefault(value.trim(), BUNFIG_READERS, key, null, key, "environment");
+    }
+    // The dotenv files Bun loads in the folder of a package.json (in a workspace the root's, a folder above a member).
+    for (const dir of scopeDirs) {
+      const manifest = path.join(dir, "package.json");
+      if (!projectExists(manifest)) {
+        this.inputs.set(manifest, fileSignature(manifest, true));
+        continue;
+      }
+      for (const name of BUN_DOTENV_FILES) {
+        const found = readDotenv("bunDotenv", path.join(dir, name), dir);
+        if (found) npmDefaults.push(found);
+      }
     }
     for (const { file, scope } of bunfigs) {
       if (!firstRead(file)) continue;
@@ -2775,6 +2828,9 @@ export class PrivatePackageRules {
       const python = this.pythonIndexFor(dir);
       if (python) return `uv, Poetry, PDM or pipenv may install it from ${python.url} (${python.from}), not pypi.org${hint(python)}`;
     }
+    // A Pipfile.lock says pypi.org whatever index the `.env` beside it gave pipenv.
+    const dotenv = ecosystem === "PyPI" ? settingFor(this.pythonIndexes.filter((s) => s.unlocked), dir) : null;
+    if (dotenv) return `pipenv may install it from ${dotenv.url} (${dotenv.from}), not pypi.org${hint(dotenv)}`;
     // A rule file that is there and could not be read may make any name of its ecosystem private.
     // Not for PyPI when every package's index is recorded: the lockfile itself shows where each comes from.
     if (ecosystem !== "PyPI" || !indexRecorded) {
