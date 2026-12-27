@@ -179,7 +179,7 @@ describe("every other reader takes its members from the same reading", () => {
     expect(cargoWorkspaceDeps(path.join(dir, "ws"), ROOT(["*"])).deps).toEqual(["serde"]);
     // Nor one in a folder behind such a link, by a pattern or written out (its own folder is no link).
     write("outside/in/Cargo.toml", PKG("i", '[dependencies]\nzq-inner = "1"\n'));
-    for (const pattern of ["l/*", "l/in"]) expect(cargoWorkspaceDeps(path.join(dir, "ws"), ROOT(["a", pattern])).deps, pattern).toEqual(["serde"]);
+    for (const pattern of ["l/*", "l/in", "*/in", "[l]/*"]) expect(cargoWorkspaceDeps(path.join(dir, "ws"), ROOT(["a", pattern])).deps, pattern).toEqual(["serde"]);
   });
 
   it("the planner and upgrade_impact see the members a class names", () => {

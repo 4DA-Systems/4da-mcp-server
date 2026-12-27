@@ -225,6 +225,19 @@ describe("a folder that is listed in place of being asked for each name answers 
     expect(members([...names.map((_, i) => `c/zz${i}`), ...names])).toEqual([...new Set(alone)].sort());
   });
 
+  it("a listed folder is said not to hold a plain name, and the disk is asked for one a file system may know by another text", () => {
+    packages("c/a", "c/b");
+    const cost = (name: string) => {
+      const reading = new MemberReading(MAX_READER_STEPS, dir);
+      reading.expand(dir, "c/*");
+      const listed = reading.steps;
+      reading.expand(dir, `c/${name}`);
+      return reading.steps - listed - 1; // One for `c`, gone through again.
+    };
+    for (const name of ["none", "no-ne", "n.o", "x_1"]) expect(cost(name), name).toBe(0);
+    for (const name of ["NONE~1", "n\u00f3", "n:o", "none."]) expect(cost(name), name).toBe(DISK_STEPS);
+  });
+
   it("2,048 members written out are one listing, and a manifest looked at for the one that is there", () => {
     packages("c/m3");
     const reading = new MemberReading(MAX_READER_STEPS, dir);
