@@ -10,7 +10,7 @@
     "test": "node --test test/agents.test.mjs"
   },
   "dependencies": {
-    "semver": "7.7.2"
+    "semver": "7.8.6"
   },
   "engines": {
     "node": ">=22"
