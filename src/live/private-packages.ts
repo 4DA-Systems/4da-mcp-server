@@ -1620,7 +1620,7 @@ function pipOptionFile(written: string, from: string, dirs: readonly string[], w
 const unreadDotenvWords = (shown: string, reason: string, tool: string): string => `${shown}, which ${tool} loads and may take a registry from, ${reason}`;
 
 /** The environment that decides the rules: a change to any of them re-reads them. */
-const RULE_ENV = ["PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL", "PIP_CONFIG_FILE", "FOURDA_PRIVATE_PACKAGES", "FOURDA_PUBLIC_MIRRORS", "GOPRIVATE", "GONOPROXY", "GONOSUMDB", "GOPROXY", "GOENV", "HOME", "USERPROFILE", "APPDATA", "XDG_CONFIG_HOME", "XDG_CONFIG_DIRS", "VIRTUAL_ENV", "ProgramData", "PROGRAMDATA", "ALLUSERSPROFILE", "PREFIX", "CARGO_HOME", "UV_CONFIG_FILE", "UV_NO_CONFIG", "UV_DEFAULT_INDEX", "UV_INDEX_URL", "UV_INDEX", "UV_EXTRA_INDEX_URL", "UV_FIND_LINKS", "UV_NO_INDEX", "LOCALAPPDATA", "PIPENV_PYPI_MIRROR", "PIPENV_DOTENV_LOCATION", "PDM_PYPI_URL", "npm_execpath", "NPM_CLI_JS"];
+const RULE_ENV = ["PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL", "PIP_CONFIG_FILE", "FOURDA_PRIVATE_PACKAGES", "FOURDA_PUBLIC_MIRRORS", "GOPRIVATE", "GONOPROXY", "GONOSUMDB", "GOPROXY", "GOENV", "HOME", "USERPROFILE", "APPDATA", "XDG_CONFIG_HOME", "XDG_CONFIG_DIRS", "VIRTUAL_ENV", "ProgramData", "PROGRAMDATA", "ALLUSERSPROFILE", "PREFIX", "CARGO_HOME", "UV_CONFIG_FILE", "UV_NO_CONFIG", "UV_DEFAULT_INDEX", "UV_INDEX_URL", "UV_INDEX", "UV_EXTRA_INDEX_URL", "UV_FIND_LINKS", "UV_NO_INDEX", "LOCALAPPDATA", "PIPENV_PYPI_MIRROR", "PIPENV_DOTENV_LOCATION", "PIPENV_PIPFILE", "PDM_PYPI_URL", "npm_execpath", "NPM_CLI_JS"];
 /** Variables read by prefix, any case: npm's `npm_config_*`, pnpm's `pnpm_config_*`, Bun's `BUN_CONFIG_*`, yarn's `YARN_*`, pip's `PIP_*` and Cargo's `CARGO_REGISTRIES_*`. */
 const RULE_ENV_PREFIX = /^(?:npm_config_|pnpm_config_|bun_config_|yarn_|pip_|cargo_registries_)/i;
 
@@ -2187,6 +2187,7 @@ export class PrivatePackageRules {
     // PIPENV_DONT_LOAD_ENV is set here releases nothing for the same reason.
     const pipenvFolders = pipfiles.filter(({ file, scope }) => projectExists(file) || (scope !== null && projectExists(path.join(scope, "Pipfile.lock"))));
     for (const { scope } of pipenvFolders) if (scope !== null) this.pipenvDirs.add(path.resolve(scope));
+    this.readNamedPipfile(env.PIPENV_PIPFILE, dirs, pipenvFolders.flatMap(({ scope }) => (scope === null ? [] : [scope])), readPipfile, (file, scope, shown) => readDotenv("pipenvDotenv", file, scope, shown));
     const dotenvAt = env.PIPENV_DOTENV_LOCATION?.trim();
     for (const { scope } of pipenvFolders) {
       if (scope === null) continue;
@@ -2603,6 +2604,67 @@ export class PrivatePackageRules {
     });
     this.envKey = envKeyOf(env, [...consulted]);
     this.consulted = [...consulted];
+  }
+
+  /**
+   * The Pipfile PIPENV_PIPFILE names, which pipenv uses in place of the one in the folder it is run in, with the `.env`
+   * beside it in place of that folder's (pipenv 2026.17.4, no network: `pipenv lock` in a folder whose own Pipfile and
+   * Pipfile.lock name pypi.org took every package from the private source of `PIPENV_PIPFILE=alt/Pipfile.alt`). Nothing
+   * read the variable, and the names were sent (review C2 of 2026-12-27, F4; in 6.7.2 too).
+   *
+   * A relative path is taken from the folder pipenv is run in, which is not known: from each project folder, and for a
+   * pipenv folder from its own. Naming a folder's own Pipfile changes nothing for that folder. A file that is not
+   * found, or could not be read, leaves the index unknown. What is found holds for every pipenv folder, beside a
+   * Pipfile.lock too, which does not show it, and, with no lock, for the project. The path is the variable's value: no
+   * answer shows it.
+   */
+  private readNamedPipfile(
+    named: string | undefined,
+    dirs: readonly string[],
+    folders: readonly string[],
+    readPipfile: (file: string, scope: string | null, shown: string) => PipfileRead,
+    readDotenv: (file: string, scope: string, shown: string) => ScopedSetting | null,
+  ): void {
+    if (!named?.trim()) return;
+    const shown = "the Pipfile that PIPENV_PIPFILE, read from this server's environment, names";
+    const unknown = (why: string): ScopedSetting => ({ url: "an index that is not known", host: null, maybe: true, unread: true, scope: null, from: `${shown}, ${why}`, remedy: "correct or remove that variable where this server is started" });
+    const network = /^[\\/]{2}/.test(named);
+    const judged = new Map<string, ScopedSetting[] | null>();
+    /** What the file at `file` and the `.env` beside it say, null when no file is there; each read once. */
+    const judge = (file: string): ScopedSetting[] | null => {
+      let answer = judged.get(file);
+      if (answer === undefined) judged.set(file, (answer = read(file)));
+      return answer;
+    };
+    const read = (file: string): ScopedSetting[] | null => {
+      if (!this.inputs.has(file)) {
+        this.inputs.set(file, fileSignature(file, true));
+        this.shownAs.set(file, shown);
+      }
+      const got = readPipfile(file, null, shown);
+      if (got.absent) return null;
+      const source = got.unread !== undefined ? unknown(got.unread) : got.source ? { ...got.source, url: fileLocationLabel(got.source.url) } : null;
+      const dotenv = readDotenv(path.join(path.dirname(file), ".env"), path.dirname(file), "the .env beside the Pipfile that PIPENV_PIPFILE names");
+      return [source, dotenv].filter((s): s is ScopedSetting => s !== null);
+    };
+    const isOwn = (folder: string) => fileKey(path.resolve(folder, named)) === fileKey(path.join(folder, "Pipfile"));
+    const settle = (answers: ReadonlyArray<ScopedSetting[] | null>): ScopedSetting[] => {
+      if (network) return [unknown("is on a network path, which this server never opens")];
+      const there = answers.filter((s): s is ScopedSetting[] => s !== null);
+      return there.length === 0 ? [unknown("was not found")] : there.flat();
+    };
+    // From the project folders whose own Pipfile it is not: pipenv may be run in any of them.
+    const relative = !path.isAbsolute(named);
+    const files = network ? [] : [...new Set((relative ? dirs.filter((d) => !isOwn(d)) : dirs.some(isOwn) ? [] : ["."]).map((d) => path.resolve(d, named)))];
+    const shared = files.map(judge);
+    for (const folder of folders) {
+      if (isOwn(folder)) continue;
+      const here = path.resolve(folder, named);
+      for (const s of settle(network || files.includes(here) ? shared : [judge(here), ...shared])) this.pythonIndexes.push({ ...s, scope: folder, unlocked: true });
+    }
+    // A package with no lock, and a name that is not installed yet, wherever in the project. Not found, and some folder's own: nothing changes.
+    const own = [...dirs, ...folders].some((d) => isOwn(d) && projectExists(path.join(d, "Pipfile")));
+    if (!own || shared.some((s) => s !== null)) for (const s of settle(shared)) this.pythonIndexes.push({ ...s, scope: null });
   }
 
   /** True when a file the rules came from, or the environment behind them, has changed since. */
