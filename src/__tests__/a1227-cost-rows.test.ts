@@ -124,6 +124,12 @@ describe("the index of a lockfile's parents is kept for more than eight lockfile
     const one = cachedLockfileEdges();
     // No package requires another and the project declares none: no edge, 50 declarations.
     expect(one).toBe(50 * DECLARATION_WEIGHT);
+    // Every declaration is weighed, however many (review F2 of 2026-12-27: weighed only up to 1,000, no test noticed).
+    clearLockfileParentCache();
+    lockfileParentIndex(yarn("big", 2_500));
+    expect(cachedLockfileEdges()).toBe(2_500 * DECLARATION_WEIGHT);
+    clearLockfileParentCache();
+    lockfileParentIndex(files[0]);
     INDEX_CACHE.extraEdges = 10 * one;
     for (const file of files) lockfileParentIndex(file);
     expect(cachedLockfileIndexes()).toBe(10);

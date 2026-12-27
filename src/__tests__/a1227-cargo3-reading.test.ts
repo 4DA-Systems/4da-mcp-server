@@ -22,7 +22,7 @@ vi.resetModules();
 const members = await import("../live/cargo-members.js");
 const { callMark, LiveIntelligence } = await import("../live/index.js");
 const { manifestPrivateSources } = await import("../live/private-packages.js");
-const { unlockedManifestSources } = await import("../live/resolution.js");
+const { PAST_UNLOCKED_READING, UNLOCKED_READING, unlockedManifestSources } = await import("../live/resolution.js");
 const { resetPrivateGuard } = await import("../live/private-guard.js");
 const { scanProjectTree, treeResolutionGroups } = await import("../project-tree.js");
 const { cargoMemberDirs, DISK_STEPS, MAX_PASS_STEPS, MemberReading, oneMemberPass, PASS_SPENT, WorkspaceMembersNotRead, _passStepsForTests } = members;
@@ -279,10 +279,23 @@ describe("one bound on the whole reading", () => {
     write("package.json", '{"name":"app","version":"1.0.0"}');
     // One text of 5,000,000 characters is more than a manifest's own bound; six of 3,700,000 pass the one of them all.
     for (let i = 0; i < 6; i++) write(`w/m${i}/Cargo.toml`, `${pkg(`zq-m${i}`, '[dependencies]\nserde = "1"\n')}${`# ${"x".repeat(98)}\n`.repeat(37_000)}`);
-    const live = new LiveIntelligence(null);
-    expect(live.readProject(dir, walk)).toBe(true);
-    expect(live.lookupPrivateReason("crates.io", "zq-any")).toContain(PASS_SPENT);
-    expect(live.lookupPrivateReason("npm", "zq-any")).toBeNull();
+    // The bytes one reading reads are bounded as well (resolution.ts UNLOCKED_READING), and these six files are more than
+    // that: set aside first, so that the bound of the steps is the one that is met.
+    const bytes = UNLOCKED_READING.bytes;
+    UNLOCKED_READING.bytes = Number.POSITIVE_INFINITY;
+    try {
+      const live = new LiveIntelligence(null);
+      expect(live.readProject(dir, walk)).toBe(true);
+      expect(live.lookupPrivateReason("crates.io", "zq-any")).toContain(PASS_SPENT);
+      expect(live.lookupPrivateReason("npm", "zq-any")).toBeNull();
+    } finally {
+      UNLOCKED_READING.bytes = bytes;
+    }
+    // With both in force every crate is withheld all the same, by the bound that is met first.
+    const both = new LiveIntelligence(null);
+    expect(both.readProject(dir, walk)).toBe(true);
+    expect(both.lookupPrivateReason("crates.io", "zq-any")).toContain(PAST_UNLOCKED_READING);
+    expect(both.lookupPrivateReason("npm", "zq-any")).toBeNull();
   }, 30_000);
 });
 

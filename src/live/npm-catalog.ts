@@ -35,6 +35,16 @@ export interface NpmCatalogs {
 const MAX_LEVELS = 32;
 /** Entries one catalog holds at most; past this the file is not read as a catalog. */
 const MAX_ENTRIES = 20_000;
+/**
+ * The bytes of `pnpm-workspace.yaml` files one reading reads for their catalogs (a field, so that a test can lower it).
+ * A repository has one such file, or a few, of some kilobytes; 511 folders with no lockfile that each held their own,
+ * with a catalog of 5,000 entries, held a ping for 6.2 s, and with 20,000 entries for 18.8 s (review F2 of 2026-12-27,
+ * F4; 1.2 s and 3.0 s in 6.7.2, which reads no such folder). Past the bound a file is not read and says so, and what a
+ * `catalog:` dependency below it resolves to is then not known.
+ */
+export const CATALOG_READING = { bytes: 8 * 1024 * 1024 };
+/** Why a catalog file past the reading's bound answers nothing (it completes "<file>: "). */
+export const CATALOGS_PAST_BOUND = "it was not read, because the catalog files read for this project are more than this server reads in one reading";
 
 type Catalog = Map<string, string>;
 
@@ -53,33 +63,60 @@ function fromMaps(file: string, byName: Map<string, Catalog>): NpmCatalogs {
  */
 export type CatalogMemo = Map<string, NpmCatalogs>;
 
+/** The bytes of catalog files read so far for one memo (CATALOG_READING). */
+const READ_BYTES = new WeakMap<CatalogMemo, number>();
+/** Whether a catalog file of `size` bytes is still inside what this reading reads, and if so counted. Without a memo each call reads for itself. */
+function insideReading(memo: CatalogMemo | undefined, size: number): boolean {
+  if (!memo) return true;
+  const spent = (READ_BYTES.get(memo) ?? 0) + size;
+  if (spent > CATALOG_READING.bytes) return false;
+  READ_BYTES.set(memo, spent);
+  return true;
+}
+
 /** The catalogs that apply to the npm project in `dir`. Reads files only when called, and each folder once for a `memo`. */
 export function npmCatalogsFor(dir: string, memo?: CatalogMemo): NpmCatalogs {
   const passed: string[] = [];
   let found: NpmCatalogs | undefined;
+  let top = false;
   let at = path.resolve(dir);
   for (let level = 0; level < MAX_LEVELS && found === undefined; level++) {
     found = memo?.get(at);
     if (found !== undefined) break;
     passed.push(at);
     const yaml = path.join(at, "pnpm-workspace.yaml");
-    if (isFile(yaml)) found = readPnpmCatalogs(yaml);
+    const size = fileSize(yaml);
+    if (size !== null) found = insideReading(memo, size) ? readPnpmCatalogs(yaml) : none(yaml, CATALOGS_PAST_BOUND);
     else found = readBunCatalogs(path.join(at, "package.json")) ?? undefined;
     const up = path.dirname(at);
-    if (up === at) break;
+    if (up === at) {
+      top = true;
+      break;
+    }
     at = up;
   }
   const catalogs = found ?? none(null);
-  if (memo) for (const folder of passed) memo.set(folder, catalogs);
+  // An answer that was found, or "none" from a search that reached the top of the disk, is the answer of every folder
+  // passed on the way. "None" from a search that stopped at its bound of folders is the asking folder's alone: a
+  // folder higher up is within reach of one this search never looked at. Kept for all of them, a member 34 folders
+  // below the catalog took it away from a member 5 below, whose private `catalog:` dependency was then looked up
+  // (review F2 of 2026-12-27, F1; new in d43ede7, which first kept answers by folder).
+  if (memo) for (const folder of found !== undefined || top ? passed : passed.slice(0, 1)) memo.set(folder, catalogs);
   return catalogs;
 }
 
-function isFile(file: string): boolean {
+/** The size of the regular file at `file`, or null when there is none. */
+function fileSize(file: string): number | null {
   try {
-    return projectStatSync(file).isFile();
+    const stat = projectStatSync(file);
+    return stat.isFile() ? stat.size : null;
   } catch {
-    return false;
+    return null;
   }
+}
+
+function isFile(file: string): boolean {
+  return fileSize(file) !== null;
 }
 
 const unquote = (v: string): string => {

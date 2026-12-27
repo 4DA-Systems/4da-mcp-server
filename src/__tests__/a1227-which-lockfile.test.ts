@@ -243,6 +243,9 @@ describe("the command the advice names moves the release that is to move", () =>
     expect(built.reason).toContain("Run cargo update -p zq-chan@0.5.12+b.2 -p zq-chan@0.5.13-rc.1+zq.5 (or write");
     const odd = addLockedReleases(item("0.5.8", "proceed"), [item("0.5.12+b 2", "avoid")], "^0.5.8", item("0.5.17", "proceed", { to_requested: "^0.5.8" }));
     expect(odd.reason).not.toContain("zq-chan@");
+    // Build metadata and a pre-release may hold a hyphen (semver's identifiers; review F2 of 2026-12-27: no test noticed).
+    const hyphen = addLockedReleases(item("0.5.8", "proceed"), [item("0.5.12+a.b-c", "avoid"), item("0.5.13-rc-1.x+zq-5", "avoid")], "^0.5.8", item("0.5.17", "proceed", { to_requested: "^0.5.8" }));
+    expect(hyphen.reason).toContain("Run cargo update -p zq-chan@0.5.12+a.b-c -p zq-chan@0.5.13-rc-1.x+zq-5 (or write");
   });
 
   it("two releases to move in two lockfiles: each folder's command names the one its lockfile holds", async () => {

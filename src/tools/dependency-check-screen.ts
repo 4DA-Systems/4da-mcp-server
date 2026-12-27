@@ -12,7 +12,7 @@ import type { CheckEcosystem } from "../live/release-metadata.js";
 import { PYPI_NAME } from "../live/upgrade-pypi.js";
 import { credentialShape } from "./briefing-task-screen.js";
 import { isNpmPackageName, quoteThirdParty } from "../untrusted-text.js";
-import { AMBIGUOUS_SPEC_MARK, NOT_REGISTRY_MARK, UNREAD_CATALOG_MARK, unreadFileKind, PUBLIC_MIRRORS_HINT, MAY_INSTALL_FROM, unreadRuleDetail, VENV_ELSEWHERE_REMEDY, NPM_GLOBAL_ELSEWHERE_REMEDY } from "../live/private-packages.js";
+import { AMBIGUOUS_SPEC_MARK, NOT_REGISTRY_MARK, OWN_CRATE_MARK, UNREAD_CATALOG_MARK, unreadFileKind, PUBLIC_MIRRORS_HINT, MAY_INSTALL_FROM, unreadRuleDetail, VENV_ELSEWHERE_REMEDY, NPM_GLOBAL_ELSEWHERE_REMEDY } from "../live/private-packages.js";
 import { cachedAdvisoryNotes } from "./dependency-check-offline.js";
 import { head, provisional, type ItemResult, type Requested } from "./dependency-check-items.js";
 
@@ -255,7 +255,9 @@ function privateResult(r: Requested, why: string, unreadFile: string | null, kin
     return {
       ...head(provisional(r)),
       verdict: "unknown",
-      reason: `NOT CHECKED (not a registry release): ${r.package}: ${why}. Nothing about it was sent to OSV.dev or a registry, and nothing about ${provisional(r).to} is known. This is not a clean result: review the code it comes from, or ask about the registry package it installs.`,
+      // A crate folder of the repository with that name: "ask about the registry package it installs" is what the caller
+      // just did (fixer C4's note, 2026-12-27). What has the crates.io release checked is a Cargo.lock that holds it.
+      reason: `NOT CHECKED (not a registry release): ${r.package}: ${why}. Nothing about it was sent to OSV.dev or a registry, and nothing about ${provisional(r).to} is known. This is not a clean result: ${why.includes(OWN_CRATE_MARK) ? "review that crate's code; if the project takes the crates.io release, a Cargo.lock that holds it (cargo generate-lockfile) has it checked" : "review the code it comes from, or ask about the registry package it installs"}.`,
       signals: [],
       not_checked: "private",
     };

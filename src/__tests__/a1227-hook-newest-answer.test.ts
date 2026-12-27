@@ -16,7 +16,7 @@ import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { respond } from "../../plugin/hooks/manifest-edit.mjs";
-import { LEDGER_FILE, ledgerEntries, recordVerdicts, type LedgerEntry } from "../check-ledger.js";
+import { LEDGER_FILE, ledgerEntries, MAX_HELD, recordVerdicts, type LedgerEntry } from "../check-ledger.js";
 import type { FourDADatabase } from "../db.js";
 import { LiveIntelligence } from "../live/index.js";
 import { scanProjectTree, treeResolutionGroups } from "../project-tree.js";
@@ -177,7 +177,9 @@ describe("F4: a wait beside a release that could not be checked", () => {
     // One release judged, beside one that is not even named.
     expect(held("unknown", ["1.0.0", "wait"])).toEqual(["1.0.0"]);
     expect(held("unknown", ["1.0.0", "proceed"], ["1.2.0", "unknown"])).toBeUndefined();
-    expect(held("unknown", ...Array.from({ length: 21 }, (_, i): [string, string] => [`1.0.${i}`, "wait"]), ["2.0.0", "unknown"])).toBeUndefined();
+    // Whole or not at all: as many as the bound are listed (more than one answer holds), one more are not.
+    expect(held("unknown", ...Array.from({ length: MAX_HELD }, (_, i): [string, string] => [`1.0.${i}`, "wait"]), ["2.0.0", "unknown"])).toHaveLength(MAX_HELD);
+    expect(held("unknown", ...Array.from({ length: MAX_HELD + 1 }, (_, i): [string, string] => [`1.0.${i}`, "wait"]), ["2.0.0", "unknown"])).toBeUndefined();
     expect(held("proceed", ["1.0.0", "wait"], ["1.2.0", "proceed"])).toBeUndefined();
   });
   it("the merges keep what the finished check found", () => {

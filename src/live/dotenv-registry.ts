@@ -71,7 +71,11 @@ export function dotenvUnknown(got: RuleFileRead, tool: DotenvNames): string | nu
   if (got.state === "unreadable" && got.bytes === undefined) return got.unopened ? null : got.reason;
   const names = new RegExp(tool.names, "i");
   const why = got.state === "read" ? configTextBound(got.text) : got.reason;
-  if (why === null) return got.state === "read" && hiddenByEncoding(got.text, names) ? TWO_ENCODINGS : null;
+  // Asked first, whatever the bounds say: a plain part of more than 256 K characters decodes, as UTF-16, to one line
+  // over the line bound, and on that branch the names were looked for in the decoded text alone, where the plain part
+  // spells none (review F2 of 2026-12-27, F2: Bun took the private registry in four such files, and the name was sent).
+  if (got.state === "read" && hiddenByEncoding(got.text, names)) return TWO_ENCODINGS;
+  if (why === null) return null;
   const held = got.state === "read" ? got.text : (got.bytes as Buffer).toString("latin1").replaceAll("\0", "");
   return names.test(held) ? why : null;
 }

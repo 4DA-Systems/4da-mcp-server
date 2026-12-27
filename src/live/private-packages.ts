@@ -36,7 +36,7 @@ import { stripTrailingCommas } from "./bun-lockfile.js";
 import { ABSENT, anySignatureChanged, fileSignature, signatureMap, type FileSignature } from "./file-signature.js";
 import { pushAll } from "../array-utils.js";
 import { exactVersion, MAX_LOCKFILE_LINE, parsePnpmKey, textLines } from "./js-lockfile-readers.js";
-import { readRuleFile, type RuleFileRead } from "./text-file.js";
+import { asOneRuleReading, readRuleFile, type RuleFileRead } from "./text-file.js";
 import { tomlTable } from "../project-manifests.js";
 import { runSteps, STEP_MASK, type Steps } from "./yield-point.js";
 import {
@@ -159,6 +159,8 @@ export type PrivateKind = "registry" | "name";
  * an alias key): such a name is not a private package, and the answer says what it is instead.
  */
 export const NOT_REGISTRY_MARK = "not a registry release";
+/** In the reason of a crate name withheld because a crate folder of the repository has it (privateEntryReason): the answer ends by saying what has it checked. */
+export const OWN_CRATE_MARK = "this repository holds a crate of that name";
 
 /** Where a crate comes from that stands only in a `[[patch.unused]]` table of a Cargo.lock. */
 export const UNUSED_PATCH = "a `[patch]` that nothing took";
@@ -1943,7 +1945,8 @@ export class PrivatePackageRules {
     // project-wide, with the file or step named (review 8, B7), and the read goes on. Past the guards, the
     // whole read is caught too: nothing that happens here may leave the server with fewer rules.
     try {
-      this.readRules(dirs, env, memberDirs, mirrors);
+      // One reading: the settings files it reads are bounded together (text-file.ts RULES_READING).
+      asOneRuleReading(() => this.readRules(dirs, env, memberDirs, mirrors));
     } catch (error) {
       this.failures.push({ ecosystems: RULE_ECOSYSTEMS, where: "this project's registry configuration", what: readerFailureWords(error) });
       this.retry = true;
@@ -4403,7 +4406,7 @@ export function lockEntryReason(entry: PrivateIndexEntry): string {
   if (entry.registry.startsWith(AMBIGUOUS_SPEC_START)) return `${entryFile(entry)} declares it with ${entry.registry}`;
   // A crate folder of the repository says that the name is its own, and nothing of what cargo installs: it takes a crate
   // from a folder only where a manifest says `path` (review E5 of 2026-12-27: cargo 1.97 took the registry's in four layouts of four).
-  if (entry.ownCrate) return `${entryFile(entry)}: this repository holds a crate of that name, which is ${NOT_REGISTRY_MARK}, so the name was not sent; cargo may still take one from crates.io where a manifest requires it without a \`path\`, and a Cargo.lock that holds the crate says which it is`;
+  if (entry.ownCrate) return `${entryFile(entry)}: ${OWN_CRATE_MARK}, which is ${NOT_REGISTRY_MARK}, so the name was not sent; cargo may still take one from crates.io where a manifest requires it without a \`path\`, and a Cargo.lock that holds the crate says which it is`;
   if (entry.registry === UNUSED_PATCH) return `${entryFile(entry)} records ${entry.registry} for it (\`[[patch.unused]]\`), the project's own copy of the crate and ${NOT_REGISTRY_MARK}, so it was not looked up`;
   // Local code, a workspace member, git or an alias key: not a private package, and not looked up.
   if (entry.local || /^(?:git\b|git\+|git:|ssh:)|\.git(?:[#?/@]|$)/i.test(entry.registry)) return `${entryFile(entry)} installs it from ${entry.registry}: ${NOT_REGISTRY_MARK}, so it was not looked up`;

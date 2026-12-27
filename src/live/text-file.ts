@@ -48,6 +48,50 @@ function unmarkedUtf16(bytes: Buffer): "le" | "be" | null {
   return null;
 }
 
+/** Where the text starts in bytes that decodeText reads as UTF-16 (past a byte-order mark), or null when it reads them as UTF-8. */
+function utf16TextStart(bytes: Buffer): number | null {
+  if (bytes.length >= 2 && ((bytes[0] === 0xff && bytes[1] === 0xfe) || (bytes[0] === 0xfe && bytes[1] === 0xff))) return 2;
+  if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return null;
+  return unmarkedUtf16(bytes) === null ? null : 0;
+}
+
+/** The shortest run of plain bytes in a UTF-16 file that is taken for text in another encoding (`GOPROXY=h` is 9). */
+export const PLAIN_RUN_BYTES = 8;
+
+/**
+ * Whether bytes that decodeText reads as UTF-16 hold a part written as plain text: a run of PLAIN_RUN_BYTES or more
+ * bytes that are each a printable ASCII character, a tab or a line end, one of them a `=`, a `:` or a blank (no
+ * setting names a registry without one). Text in UTF-16 has a NUL beside every such character, so it has no run
+ * longer than one; characters past Latin-1 can give one by chance (four Han characters in a row whose bytes all
+ * happen to be printable and hold one of the three), which errs towards not reading the file.
+ *
+ * `"fund=false" > .npmrc` in Windows PowerShell 5 writes UTF-16, and a tool that then appends
+ * `registry=https://npm.corp.example/` writes plain text. npm reads the bytes as UTF-8 and takes the appended line;
+ * decoded whole as UTF-16 that line is a few characters of no meaning, the rules read "no private registry", and the
+ * package name was looked up (review F2 of 2026-12-27, F3: real npm 10.9.9 asked only the private host; in 6.7.2 too).
+ */
+export function holdsPlainTextBesideUtf16(bytes: Buffer): boolean {
+  const start = utf16TextStart(bytes);
+  if (start === null) return false;
+  let run = 0;
+  let marked = false;
+  for (let i = start; i < bytes.length; i++) {
+    const b = bytes[i];
+    if (b === 0x09 || b === 0x0a || b === 0x0d || (b >= 0x20 && b <= 0x7e)) {
+      run++;
+      if (b === 0x3d || b === 0x3a || b === 0x20 || b === 0x09) marked = true;
+      if (run >= PLAIN_RUN_BYTES && marked) return true;
+    } else {
+      run = 0;
+      marked = false;
+    }
+  }
+  return false;
+}
+
+/** Why a settings file in two encodings is not read (it completes "<file> "). */
+export const TWO_ENCODINGS_FILE = "is written in two encodings (it begins as UTF-16 and goes on as plain text), so what a tool takes from it is not known";
+
 /** File bytes as text: the byte-order mark decides, else the NUL pattern, else UTF-8. The mark is never part of the text. */
 export function decodeText(bytes: Buffer): string {
   let text: string;
@@ -154,6 +198,12 @@ export class FileTooLargeError extends Error {
  * folder (as readFileSync did), NotRegularFileError for anything else that is not a regular file, and the size cap's
  * words when more than `max` bytes are there. The caller judges links first (projectFileStat, project-fs.ts).
  */
+/** The bytes of files this process has read through readRegularFile: what a reading read is counted by it, never by a clock. */
+let bytesRead = 0;
+export function projectBytesRead(): number {
+  return bytesRead;
+}
+
 export function readRegularFile(file: string, max = Number.POSITIVE_INFINITY, head?: number): Buffer {
   const fd = fs.openSync(file, OPEN_READ);
   try {
@@ -175,6 +225,7 @@ export function readRegularFile(file: string, max = Number.POSITIVE_INFINITY, he
       total += n;
       chunk = 64 * 1024;
     }
+    bytesRead += total;
     if (total > max) throw new FileTooLargeError(file, total);
     return Buffer.concat(parts, total);
   } finally {
@@ -208,6 +259,37 @@ export function readTextFile(file: string): string {
  * (dotenv-registry.ts); for every other rule file an unreadable one is unreadable, whatever the cause.
  */
 export type RuleFileRead = { state: "absent" } | { state: "read"; text: string } | { state: "unreadable"; reason: string; unopened?: true; bytes?: Buffer };
+
+/**
+ * What one reading of the private-name rules reads of settings files, in bytes (a field, so that a test can lower it).
+ * A settings file is one read with a `limit`: a registry or index configuration, a dotenv file, never a lockfile.
+ * Each may be 4 MB, the folders they are read in are thousands, and 6.7.2 read them in the project's folder alone:
+ * 150 folders with a dotenv file of 4 MB each held a ping for 6.8 s, and 511 with a pnpm-workspace.yaml of 5,000
+ * lines for 1.5 s of the 6.2 s that shape took (review F2 of 2026-12-27, F4). Past the bound a settings file that is
+ * there is not read and says so, which keeps the names it could make private private. On 23 real repositories a reading
+ * read 56 KB of settings files at most (the audit's out/rf2-merged/s/reading-bytes.mjs).
+ */
+export const RULES_READING = { bytes: 32 * 1024 * 1024 };
+/** Why a settings file past the reading's bound is not read (it completes "<file> "). */
+export const PAST_RULES_READING = "was not read, because the settings files read for this project are more than this server reads in one reading";
+let ruleReading: { left: number } | null = null;
+let lastRuleReading = 0;
+/** `read`, as one reading of the rules: the settings files readRuleFile reads in it count against RULES_READING. */
+export function asOneRuleReading<T>(read: () => T): T {
+  const outer = ruleReading;
+  const mine = { left: RULES_READING.bytes };
+  ruleReading = mine;
+  try {
+    return read();
+  } finally {
+    lastRuleReading = RULES_READING.bytes - mine.left;
+    ruleReading = outer;
+  }
+}
+/** Tests and measurements only: the bytes of settings files the last reading of the rules read. */
+export function _lastRuleReadingBytes(): number {
+  return lastRuleReading;
+}
 
 /** Error codes that say no file is at the path (a path that cannot name one included). */
 const NO_FILE = new Set(["ENOENT", "ENOTDIR", "ENAMETOOLONG", "EINVAL", "ERR_INVALID_ARG_VALUE"]);
@@ -259,6 +341,8 @@ export function readRuleFile(file: string, limit?: { bytes: number; words: strin
   } catch (error) {
     return NO_FILE.has(errorCode(error)) ? { state: "absent" } : notReadFor(errorCode(error));
   }
+  // One reading of the rules reads so much of settings files and no more (RULES_READING); a file over its own cap says that.
+  if (limit && ruleReading && size <= limit.bytes && size > ruleReading.left) return { state: "unreadable", reason: PAST_RULES_READING };
   if (limit && size > limit.bytes) return { state: "unreadable", reason: limit.words };
   if (size > maxLockfileBytes()) return { state: "unreadable", reason: tooLargeText(size) };
   let bytes: Buffer;
@@ -273,8 +357,11 @@ export function readRuleFile(file: string, limit?: { bytes: number; words: strin
     if (error instanceof FileTooLargeError) return { state: "unreadable", reason: limit && error.size > limit.bytes ? limit.words : tooLargeText(error.size) };
     return notReadFor(errorCode(error));
   }
+  if (limit && ruleReading) ruleReading.left -= bytes.length;
   const text = decodeText(bytes);
   if (text.includes("\0")) return { state: "unreadable", reason: "is not text this server can decode (it holds NUL characters)", bytes };
+  // Two encodings in one file: the part a tool reads is not the part this decoding shows (holdsPlainTextBesideUtf16).
+  if (holdsPlainTextBesideUtf16(bytes)) return { state: "unreadable", reason: TWO_ENCODINGS_FILE, bytes };
   return { state: "read", text };
 }
 

@@ -25,7 +25,7 @@ import { anySignatureChanged, fileSignature, signatureMap, signatureMtime, type 
 import { normalizePythonName, requirementFiles } from "./lockfile-parsers-pygo.js";
 import { checkInstallState } from "./install-state.js";
 import { expandWorkspaces, memberNamesOf, pnpmYamlList, readManifestDeclarations } from "./js-manifests.js";
-import { lazyNpmCatalogs, type CatalogMemo } from "./npm-catalog.js";
+import { CATALOGS_PAST_BOUND, lazyNpmCatalogs, type CatalogMemo } from "./npm-catalog.js";
 import { classifyNpmSpec } from "./npm-spec.js";
 import { AMBIGUOUS_SPEC_MARK, AMBIGUOUS_SPEC_START, NOT_PARSED, UNREAD_CATALOG_MARK, cargoTextNamesPrivate, manifestPrivateSources, type CargoManifestsRead, type CargoRootsRead } from "./private-packages.js";
 import { allOverrideSpecs } from "./overrides.js";
@@ -37,7 +37,7 @@ import { scanCurrentProject } from "../project-scanner.js";
 import { workspaceSearchDirs } from "../project-tree.js";
 import { NOT_TOML } from "./cargo-members.js";
 import { cutText, MAX_VERSION_LENGTH, nameTooLong, withoutUnreadableReleases } from "./release-length.js";
-import { readManifestText, readRuleFile, readTextFile } from "./text-file.js";
+import { projectBytesRead, readManifestText, readRuleFile, readTextFile } from "./text-file.js";
 import { runSteps, type Steps } from "./yield-point.js";
 import type { InstallDriftRecord, ResolutionSourceRecord, ResolvedDependency } from "./types.js";
 import type { LockfileProblem, UncheckableDependency, UnpinnedRequirements, VersionSource } from "./lockfile-types.js";
@@ -172,6 +172,8 @@ const saysNoSource = (d: NotRegistryDependency): boolean => d.aliasKey === true 
 
 function nonRegistryDirect(dir: string, read: VersionSource, watched: Set<string>, aliases: Map<string, string>, catalogProblems: Array<{ file: string; why: string; names: string[] }> = [], pass?: WorkspacePass): NotRegistryDependency[] {
   const out = new Map<string, NotRegistryDependency>();
+  // With a pass, what its catalogs could not answer is kept for the pass: a root's too, which no member's caller sees.
+  if (pass) catalogProblems = pass.problems;
   const catalogsByDir = new Map<string, ReturnType<typeof lazyNpmCatalogs>>();
   // One catalog file is read once: for all the members of this call, and with a pass for all the calls of the pass.
   const catalogFiles: CatalogMemo = pass?.catalogs ?? new Map();
@@ -348,6 +350,18 @@ function refusedAliasTarget(rawSpec: string): string | null {
   return target && /^(?:@[a-z0-9~][a-z0-9._~-]*\/)?[a-z0-9~][a-z0-9._~-]*$/i.test(target) ? target : null;
 }
 
+/**
+ * What one reading of the manifests with no lockfile reads for each ecosystem, in bytes of files (a field, so that a test can lower it).
+ * They are 512 at most, each some kilobytes, with the workspace files above them: a megabyte or two for a large
+ * repository. Each reader of them reads what it needs for itself, and the files a repository puts beside them may be
+ * megabytes each: 511 folders that each held a pnpm-workspace.yaml of 5,000 lines held a ping for 6.2 s, of 20,000 lines
+ * for 18.8 s (review F2 of 2026-12-27, F4; 1.2 s and 3.0 s in 6.7.2, which reads no such manifest). Counted in bytes
+ * read, never by a clock. On 23 real repositories this reading read 125 KB at most (pnpm, 386 manifests).
+ */
+export const UNLOCKED_READING = { bytes: 16 * 1024 * 1024 };
+/** Why a manifest past that bound was not read (it completes "<file> "). */
+export const PAST_UNLOCKED_READING = "was not read, because the manifests with no lockfile and the files beside them are more than this server reads in one reading";
+
 /** A version source with nothing read: the enclosing workspace root's manifests are read, not its lockfile. */
 const NO_LOCKFILE = { kind: "none", source: null, versions: new Map<string, string>() } as unknown as VersionSource;
 
@@ -370,8 +384,10 @@ interface WorkspacePass {
   rootOf: Map<string, string>;
   /** The catalog files read in this pass (npm-catalog.ts). */
   catalogs: CatalogMemo;
+  /** The catalogs that answered nothing in this pass, with why, for every manifest and root read in it. */
+  problems: Array<{ file: string; why: string; names: string[] }>;
 }
-const newWorkspacePass = (): WorkspacePass => ({ ancestors: new Map(), roots: new Map(), rootOf: new Map(), catalogs: new Map() });
+const newWorkspacePass = (): WorkspacePass => ({ ancestors: new Map(), roots: new Map(), rootOf: new Map(), catalogs: new Map(), problems: [] });
 
 /**
  * The npm workspace root above `dir` that lists it as a member (package.json `workspaces` or
@@ -711,6 +727,8 @@ export interface UnlockedManifestSources {
  */
 export function unlockedManifestSources(root: string, manifests: ReadonlyArray<{ path: string; ecosystem: string }>, known: ReadonlyArray<ResolutionGroup>, inputs?: Map<string, FileSignature>): UnlockedManifestSources {
   const out: UnlockedManifestSources = { entries: [], unread: [], files: [] };
+  // What the manifests of each ecosystem have had read for them so far (UNLOCKED_READING).
+  const readFor = new Map<string, number>();
   const seenUnread = new Set<string>();
   const notRead = (ecosystem: string, entry: PrivateIndexEntry) => {
     if (seenUnread.has(entry.file)) return;
@@ -743,6 +761,14 @@ export function unlockedManifestSources(root: string, manifests: ReadonlyArray<{
     if (taken.has(key(ecosystem, dir))) continue;
     taken.add(key(ecosystem, dir));
     out.files.push(path.join(dir, base));
+    // One reading reads so much for an ecosystem and no more, whichever of its readers reads it (UNLOCKED_READING): a
+    // manifest it did not get to is given as not read, and every name of its ecosystem is withheld when asked about.
+    // Each ecosystem by itself: very large Cargo manifests leave the package.json files read.
+    if ((readFor.get(ecosystem) ?? 0) > UNLOCKED_READING.bytes) {
+      notRead(ecosystem, { name: "", version: null, registry: "a manifest that was not read", file: path.join(dir, base), unread: PAST_UNLOCKED_READING });
+      continue;
+    }
+    const readBefore = projectBytesRead();
     try {
       if (ecosystem === "crates.io") {
         for (const entry of manifestPrivateSources(dir, ecosystem, { within: root, roots, manifests: cargoManifests, inputs, given })) {
@@ -777,6 +803,14 @@ export function unlockedManifestSources(root: string, manifests: ReadonlyArray<{
       // A reader that failed says nothing of where the names come from: not known, never "nothing private".
       notRead(ecosystem, { name: "", version: null, registry: "a file that could not be read", file: path.join(dir, base), unread: "could not be read" });
     }
+    readFor.set(ecosystem, (readFor.get(ecosystem) ?? 0) + projectBytesRead() - readBefore);
+  }
+  // A catalog this reading did not read for its size (npm-catalog.ts CATALOG_READING) says nothing of where the names
+  // taken from it come from. A catalog entry that cannot be resolved is otherwise left out here, as a group's to judge;
+  // these manifests are in no group, so the file is given as one that was not read, and every npm name is withheld
+  // when asked about, as for a manifest that was not read (review F2 of 2026-12-27, F4).
+  for (const problem of workspaces.problems) {
+    if (problem.why === CATALOGS_PAST_BOUND) notRead("npm", { name: "", version: null, registry: "a catalog that was not read", file: problem.file, unread: "was not read, because the catalog files read for this project are more than this server reads in one reading" });
   }
   return out;
 }
