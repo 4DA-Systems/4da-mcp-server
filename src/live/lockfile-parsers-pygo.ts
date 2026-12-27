@@ -22,7 +22,7 @@ import { pdmDevRequirements, pyprojectRequirements, uvOverrideRequirements } fro
 import { inlineTableKeys, poetryLockedNames, poetryRequirements } from "./poetry-requirements.js";
 import { tomlHeader, tomlKeyValue, tomlLines, tomlString } from "./private-hosts.js";
 import { danglingDamage, INTERIOR_DAMAGE, manifestAheadProblem, manifestAheadText, notComparedProblem } from "./lockfile-parsers-rbphp.js";
-import { isMergeConflictError, readTextFile } from "./text-file.js";
+import { isMergeConflictError, lastLineEndIn, readTextFile } from "./text-file.js";
 import { insideDir, isPublicExtraPypiIndex, isPublicPypiIndex, PIPENV_MIRROR, PIPFILE_LOCK_SOURCE, sourceLabel, type PrivateIndexEntry } from "./private-packages.js";
 import { pushAll } from "../array-utils.js";
 import { refusedLinkOnPath } from "../path-links.js";
@@ -2081,6 +2081,17 @@ export function goWorkCandidates(moduleDir: string): string[] {
   return out;
 }
 
+/**
+ * A line of a go.mod or go.work without its `//` comment. A line end left inside the line (a lone carriage return) ends no
+ * comment, so a `//` before one starts none. By position: `.replace(/\/\/.*$/, "")` read the rest of the line again from
+ * every `//` before such a line end (40,000 slashes, a carriage return and `x`: 2 s a reading; 2026-12-28, in 6.7.2 too).
+ */
+export function withoutGoComment(line: string): string {
+  const lastLineEnd = lastLineEndIn(line);
+  const comment = line.indexOf("//", lastLineEnd + 1);
+  return comment < 0 ? line : line.slice(0, comment);
+}
+
 /** The workspace file that applies to a module, with what its `replace` directives say. */
 export interface GoWork {
   /** Absolute path of the go.work. */
@@ -2114,7 +2125,7 @@ export function goWorkFor(moduleDir: string, unreadable?: (file: string, error: 
   let inUse = false;
   for (const raw of content.split(/\r?\n/)) {
     if (raw.length > MAX_REQUIREMENT_LINE || used.length >= MAX_WORKSPACE_MODULES) continue;
-    const line = raw.replace(/\/\/.*$/, "").trim();
+    const line = withoutGoComment(raw).trim();
     if (!line) continue;
     if (inUse && line === ")") inUse = false;
     else if (/^use\s*\($/.test(line)) inUse = true;
@@ -2166,7 +2177,7 @@ export function parseGoMod(content: string): {
 
   for (const rawLine of content.split(/\r?\n/)) {
     const indirect = /\/\/\s*indirect\b/.test(rawLine);
-    const line = rawLine.replace(/\/\/.*$/, "").trim();
+    const line = withoutGoComment(rawLine).trim();
     if (!line) continue;
     if (line === ")") {
       block = null;
@@ -2180,7 +2191,7 @@ export function parseGoMod(content: string): {
       block = opener[1] as "require" | "replace";
       continue;
     }
-    const single = /^(require|replace)\s+(.+)$/.exec(line);
+    const single = /^(require|replace)\s+(?!\s)(.+)$/.exec(line);
     const kind = single ? (single[1] as "require" | "replace") : block;
     const rest = single ? single[2] : line;
     if (kind === "require") {
@@ -2210,7 +2221,9 @@ export function parseGoMod(content: string): {
 
   const go = /^go\s+(\d+)\.(\d+)/m.exec(content);
   const goVersionAtLeast117 = go ? Number(go[1]) > 1 || Number(go[2]) >= 17 : false;
-  const module = /^module\s+"?([^\s"/]+(?:\/[^\s"]+)*)"?\s*(?:\/\/.*)?$/m.exec(content)?.[1] ?? null;
+  // (One `/...` and no repetition: what follows the first slash holds the others, and repeated it was cut at every slash in
+  // every way: a `module` line of 26 segments and a word after it took 2 s, each segment more twice that; in 6.7.2 too.)
+  const module = /^module\s+"?([^\s"/]+(?:\/[^\s"]+)?)"?\s*(?:\/\/.*)?$/m.exec(content)?.[1] ?? null;
   const localReplaced = [...new Set([...replaces].filter(([, target]) => target === null).map(([key]) => key.split(" ")[0]))];
   return { requires: result, rawRequires, replacement, goVersionAtLeast117, module, localReplaced, unclosed: open, replaces };
 }

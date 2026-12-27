@@ -491,3 +491,8 @@ export function readManifestText(file: string): string {
   if (manifestMemo.size > MANIFEST_MEMO_ENTRIES) manifestMemo.delete(manifestMemo.keys().next().value as string);
   return text;
 }
+
+/** Where the last line end inside `text` stands, -1 when it holds none (`.` in an expression reads past none of these four). */
+export function lastLineEndIn(text: string): number {
+  return Math.max(text.lastIndexOf("\n"), text.lastIndexOf("\r"), text.lastIndexOf("\u2028"), text.lastIndexOf("\u2029"));
+}
