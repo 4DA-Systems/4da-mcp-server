@@ -118,7 +118,8 @@ import { iniEntries, type LineSet, physicalLines, rawRegistryUrls, registryLikeK
 import { BUN_DOTENV, BUN_DOTENV_FILES, dotenvRegistry, dotenvUnknown, PIPENV_DOTENV } from "./dotenv-registry.js";
 import { envFileVariables } from "./yarn-env-files.js";
 import { requirementIndexOptions } from "./lockfile-parsers-pygo.js";
-import { projectExists, projectRealpathSync } from "../project-fs.js";
+import { projectExists, projectReaddirSync, projectRealpathSync } from "../project-fs.js";
+import { fileNameKey } from "./file-names.js";
 import { isInside } from "../repository-top.js";
 import { memberExcluder, memberLists, WorkspaceMembersNotRead } from "./cargo-members.js";
 import { tomlStringValues } from "./toml-strings.js";
@@ -1636,9 +1637,17 @@ interface ScopedSetting extends PrivateSetting {
 /** Whether `dir` is `scope` or below it (any directory when `scope` is null). */
 function within(dir: string, scope: string | null): boolean {
   if (scope === null) return true;
+  // Two resolved paths that differ where `scope` ends are not one inside the other: hundreds of manifests asked of
+  // thousands of folders' settings are a million of these, and path.relative takes a microsecond or two for each.
+  if (dir.length < scope.length) return false;
+  const [a, b] = [dir.charCodeAt(scope.length - 1), scope.charCodeAt(scope.length - 1)];
+  if (a < 128 && b < 128 && (a | 32) !== (b | 32)) return false;
   const rel = path.relative(scope, dir);
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 }
+
+/** What reading one Pipfile gave: nothing there, a reason it could not be read, or its source that is not public (null: none). */
+type PipfileRead = { absent: true; unread?: undefined; source?: undefined } | { unread: string; absent?: undefined; source?: undefined } | { source: ScopedSetting | null; absent?: undefined; unread?: undefined };
 
 /** `env` with `vars` laid over it: a variable of `vars` is read there first; the variables it LISTS are `env`'s own (Yarn takes no YARN_ setting from an environment file). */
 const overlaid = (env: NodeJS.ProcessEnv, vars: ReadonlyMap<string, string>): NodeJS.ProcessEnv => new Proxy(env, { get: (target, key) => (typeof key === "string" && vars.has(key) ? vars.get(key) : Reflect.get(target, key)) });
@@ -1684,6 +1693,9 @@ export function readerFailureWords(error: unknown): string {
 export function readerFailureReason(where: string, what: string, ecosystem: string): string {
   return `this project's registry configuration could not be read: ${where}, ${what}; no ${ecosystem} package is treated as public until it can be read (correct the file, or report the error to the 4DA MCP server's maintainers)`;
 }
+
+/** How many folders recorded for a dotenv file alone stale() looks at on each call, and for how long it goes on past them. A test sets both. */
+export const DOTENV_LOOK = { least: 128, ms: 50 };
 
 /** At most this many npm configuration files are read in all (the project's, the user's, and the files they name). */
 const MAX_FOLLOWED = 512;
@@ -1747,6 +1759,15 @@ export const READER_ECOSYSTEMS: Record<keyof typeof CONFIG_READERS, readonly str
   goEnvFile: ["Go"],
   goProxy: ["Go"],
 };
+
+/** The names of a folder's entries (file-names.ts), or null when it cannot be listed: what it holds is then not known, and every file is asked for. */
+function folderEntries(dir: string): Set<string> | null {
+  try {
+    return new Set(projectReaddirSync(dir).map((name) => fileNameKey(name)));
+  } catch {
+    return null;
+  }
+}
 
 /** `dir` and each directory above it, nearest first (at most 128 levels: past that the walk has reached a root on any real file system). */
 export function ancestorsOf(dir: string): string[] {
@@ -1841,6 +1862,16 @@ export class PrivatePackageRules {
   private retry = false;
   /** Every file the rules were read from (present or not), with its signature then. */
   private inputs: Map<string, FileSignature> = new Map();
+  /**
+   * The same for each member's folder that holds no settings file but a dotenv file Bun loads: the folder and those
+   * files, by folder. In most of them nothing names a registry, and a monorepo has one in every package: with 3,000,
+   * taking all their signatures at every call took a second (a stat is 0.15 ms on the Windows machine measured). So
+   * stale() looks at DOTENV_LOOK.least of them a call, and goes on through the rest while DOTENV_LOOK.ms last: all of
+   * them wherever they are few or a stat is fast, and past that each within some calls (README, "What is not read").
+   */
+  private readonly inTurn = new Map<string, Map<string, FileSignature>>();
+  /** Where the next look at inTurn starts. */
+  private nextInTurn = 0;
   /**
    * The rules of earlier reads, kept in force beside this one because a file or folder they were read from is gone
    * (reread). Every answer that can withhold a name asks them too; one is dropped when every source it was read from is
@@ -1941,7 +1972,17 @@ export class PrivatePackageRules {
     // applies to that directory and below (ScopedSetting): a `.cargo/config.toml` or PDM source in one
     // project of a tree made every crate and PyPI package of its siblings private (R8, nit).
     const withParents = [...new Set(dirs.flatMap((d) => ancestorsOf(path.resolve(d))))];
-    const scopeDirs = [...new Set([...withParents, ...memberDirs.map((d) => path.resolve(d))])];
+    const own = new Set(withParents);
+    const members = [...new Set(memberDirs.map((d) => path.resolve(d)))].filter((d) => !own.has(d));
+    const scopeDirs = [...withParents, ...members];
+    // A member's folder is listed once, and only the settings files it holds are opened and watched, each by its own
+    // signature, with the folder's for one that appears. It was asked for every settings file there is: 3,000 members
+    // that each hold a `.env` left a ping unanswered for 12 s at the start, and took 1 s of every later call (review C2
+    // of 2026-12-27, F5). The folder's signature first: a file that lands while it is listed still reads as a change.
+    const memberSignatures = new Map(members.map((d) => [d, fileSignature(d)] as const));
+    const entries = new Map(members.map((d) => [d, folderEntries(d)] as const));
+    /** Whether `dir` may hold `name`: not when it was listed and does not; a name with a folder in it is asked of the disk. */
+    const mayHold = (dir: string, name: string) => entries.get(dir)?.has(fileNameKey(name)) !== false || /[\\/]/.test(name);
     // The variables a registry setting names (`registry=${CORP_NPM}`), read through this, are part of
     // the environment the rules depend on: a change to one reads them again (stale).
     const consulted = new Set<string>();
@@ -1957,7 +1998,7 @@ export class PrivatePackageRules {
     );
     const npmEnv = guard(NPM, "npm's settings in this server's environment (npm_config_*)", null, () => CONFIG_READERS.npmEnv(tracked));
     type Scoped = { file: string; scope: string | null };
-    const inDirs = (name: string): Scoped[] => scopeDirs.map((d) => ({ file: path.resolve(d, name), scope: d }));
+    const inDirs = (name: string): Scoped[] => scopeDirs.filter((d) => mayHold(d, name)).map((d) => ({ file: path.resolve(d, name), scope: d }));
     const global = (files: Array<string | null>): Scoped[] => files.filter((f): f is string => Boolean(f)).map((f) => ({ file: path.resolve(f), scope: null }));
     // The user's `.npmrc` (`npm_config_userconfig` in any case, and `~/.npmrc` under every home) and the
     // global ones: npm_config_globalconfig never the only one, npm's builtin config and the prefix it sets
@@ -2004,13 +2045,20 @@ export class PrivatePackageRules {
     // uv finds `uv.toml` and `pyproject.toml` in the project and the directories above it; pipenv the Pipfile.
     const uvFiles = [...withParents.map((d) => ({ file: path.join(d, "uv.toml"), scope: d })), ...global(guard(PYPI, "uv's configuration files", [] as string[], () => uvConfigFiles(env)))];
     const pyprojects = withParents.map((d) => ({ file: path.join(d, "pyproject.toml"), scope: d }));
-    const pipfiles = inDirs("Pipfile");
+    // Beside a Pipfile.lock alone too: the `.env` there is pipenv's (below).
+    const pipfiles = scopeDirs.filter((d) => mayHold(d, "Pipfile") || mayHold(d, "Pipfile.lock")).map((d) => ({ file: path.resolve(d, "Pipfile"), scope: d }));
     const cargoGlobal = new Set(cargoHomes(env).flatMap((cargoHome) => [path.resolve(cargoHome, "config.toml"), path.resolve(cargoHome, "config")]));
-    const cargoFiles = guard(CARGO, "Cargo's configuration files", [] as string[], () => cargoConfigFiles(dirs, env, ancestorsOf)).map((file) => ({ file, scope: cargoGlobal.has(file) ? null : path.dirname(path.dirname(file)) }));
+    const cargoFiles = guard(CARGO, "Cargo's configuration files", [] as string[], () => cargoConfigFiles([...dirs, ...members.filter((d) => mayHold(d, ".cargo"))], env, ancestorsOf)).map((file) => ({ file, scope: cargoGlobal.has(file) ? null : path.dirname(path.dirname(file)) }));
     // Signatures first: a write that lands while a file is read still reads as a change. The scanned
     // folders themselves too: a virtual environment created in one later is read then.
     this.inputs = signatureMap([...[...npmrcs, ...yarnrcs, ...yarn1rcs, ...bunfigs, ...pnpmWorkspaces, ...uvFiles, ...pyprojects, ...pipfiles, ...cargoFiles].map((f) => f.file), ...(goFile ? [goFile] : []), ...pipFiles, ...dirs.map((d) => path.resolve(d))], true);
-    this.folderInputs = new Set(dirs.map((d) => path.resolve(d)));
+    // A member recorded for its dotenv files alone is looked at in turn with the others of its kind (inTurn).
+    const others = [".npmrc", yarnName, ".yarnrc", "bunfig.toml", "pnpm-workspace.yaml", "Pipfile", "Pipfile.lock", ".cargo"];
+    for (const [d, signature] of memberSignatures) {
+      if (others.some((name) => mayHold(d, name))) this.inputs.set(d, signature);
+      else this.inTurn.set(d, new Map([[d, signature]]));
+    }
+    this.folderInputs = new Set([...dirs.map((d) => path.resolve(d)), ...members]);
     // A file's text, null when nothing is there. One that is there and could not be read, or is past a
     // size or line bound (config-limits.ts), is recorded: its ecosystem fails closed under `scope`.
     // `shown`: how an answer names the file, when it is not by its path (a file reached through a `${NAME}`: S4).
@@ -2100,28 +2148,32 @@ export class PrivatePackageRules {
     }
     /** What each Pipfile declares: private wherever it is named when the `.env` beside it moves pipenv (below). */
     const pipfileDeclares = new Map<string | null, string[]>();
-    for (const { file, scope } of pipfiles) {
-      const text = read(file, "PyPI", scope);
-      if (text === null) continue;
-      const pipfile = guard(PYPI, file, null, () => CONFIG_READERS.pipfile(text));
-      if (!pipfile) continue;
-      if (pipfile.unread) {
-        this.noteUnreadable("PyPI", file, pipfile.unread, scope);
-        continue;
-      }
+    /** One Pipfile: its source that is not public, or null. `unread`: why it could not be read. `shown`: how an answer names it, when not by its path. */
+    const readPipfile = (file: string, scope: string | null, shown: string = file): PipfileRead => {
+      const got = readRuleFile(file, { bytes: MAX_CONFIG_BYTES, words: BOUND_WORDS.size });
+      if (got.state === "absent") return { absent: true };
+      // The line and nesting bounds are the TOML reader's own (`pipfile.unread`).
+      const pipfile = got.state === "unreadable" ? null : guard(PYPI, shown, null, () => CONFIG_READERS.pipfile(got.text));
+      const unread = got.state === "unreadable" ? reasonAs(got.reason, file, shown) : (pipfile?.unread ?? null);
+      if (unread !== null && shown === file) this.noteUnreadable("PyPI", file, unread, scope);
+      if (pipfile === null || unread !== null) return { unread: unread ?? "could not be read" };
       pipfileDeclares.set(scope, pipfile.declared);
       const index = pipfile.indexes.find((url) => !isMirror(url));
       const hit = pipfile.net.find((h) => !isMirror(h.url));
-      if (!index && !hit) continue;
-      python.push(index ? { url: index, from: file, scope } : { url: (hit as TomlNetHit).url, from: netFrom(file, (hit as TomlNetHit).setting), scope, maybe: true });
-      const shown = fileLocationLabel(index ?? (hit as TomlNetHit).url);
+      if (!index && !hit) return { source: null };
+      const label = fileLocationLabel(index ?? (hit as TomlNetHit).url);
       // Its packages are private wherever they are named: no lockfile or tree group may list them.
-      for (const name of pipfile.names) if (!this.pipfileNames.has(pep503(name))) this.pipfileNames.set(pep503(name), `${file} installs it from ${shown} (a Pipfile [[source]]), not pypi.org; ${PUBLIC_MIRRORS_HINT}`);
+      for (const name of pipfile.names) if (!this.pipfileNames.has(pep503(name))) this.pipfileNames.set(pep503(name), `${shown} installs it from ${label} (a Pipfile [[source]]), not pypi.org; ${PUBLIC_MIRRORS_HINT}`);
+      return { source: index ? { url: index, from: shown, scope } : { url: (hit as TomlNetHit).url, from: netFrom(shown, (hit as TomlNetHit).setting), scope, maybe: true } };
+    };
+    for (const { file, scope } of pipfiles) {
+      const { source } = readPipfile(file, scope);
+      if (source) python.push(source);
     }
     /** One dotenv file a package manager loads, by the names it takes a registry from (dotenv-registry.ts). `shown`: how an answer names it. */
     const readDotenv = (kind: "pipenvDotenv" | "bunDotenv", file: string, scope: string, shown: string = file): ScopedSetting | null => {
       const [ecosystem, tool, setting] = kind === "bunDotenv" ? (["npm", "bun install", "a registry that may not be public"] as const) : (["PyPI", "pipenv", "an index that may not be public"] as const);
-      this.inputs.set(file, fileSignature(file, true));
+      (this.inTurn.get(scope) ?? this.inputs).set(file, fileSignature(file, true));
       const got = readRuleFile(file, { bytes: MAX_CONFIG_BYTES, words: BOUND_WORDS.size });
       // One that cannot be parsed counts only when it may write one of the names (dotenv-registry.ts): any project may have one.
       const unknown = dotenvUnknown(got, kind === "bunDotenv" ? BUN_DOTENV : PIPENV_DOTENV);
@@ -2394,12 +2446,14 @@ export class PrivatePackageRules {
     }
     // The dotenv files Bun loads in the folder of a package.json (in a workspace the root's, a folder above a member).
     for (const dir of scopeDirs) {
+      if (!mayHold(dir, "package.json")) continue;
       const manifest = path.join(dir, "package.json");
       if (!projectExists(manifest)) {
         this.inputs.set(manifest, fileSignature(manifest, true));
         continue;
       }
       for (const name of BUN_DOTENV_FILES) {
+        if (!mayHold(dir, name)) continue;
         const found = readDotenv("bunDotenv", path.join(dir, name), dir);
         if (found) npmDefaults.push(found);
       }
@@ -2553,7 +2607,19 @@ export class PrivatePackageRules {
 
   /** True when a file the rules came from, or the environment behind them, has changed since. */
   stale(env: NodeJS.ProcessEnv = this.env): boolean {
-    return this.retry || envKeyOf(env, this.consulted) !== this.envKey || anySignatureChanged(this.inputs);
+    return this.retry || envKeyOf(env, this.consulted) !== this.envKey || anySignatureChanged(this.inputs) || this.inTurnChanged();
+  }
+
+  /** Whether one of the folders of inTurn looked at on this call changed. */
+  private inTurnChanged(): boolean {
+    const folders = [...this.inTurn.values()];
+    const started = performance.now();
+    for (let looked = 0; looked < folders.length; looked++) {
+      if (looked >= DOTENV_LOOK.least && performance.now() - started >= DOTENV_LOOK.ms) break;
+      const at = this.nextInTurn++ % folders.length;
+      for (const [p, recorded] of folders[at]) if (fileSignature(p, true) !== recorded) return true;
+    }
+    return false;
   }
 
   /**
@@ -2623,7 +2689,8 @@ export class PrivatePackageRules {
     // Everything that exists is read again (additions and edits count); what the last reading had from a file or folder
     // that is gone now stays in force beside it, unless the fresh read says all of it anyway (a deleted file that held no rule).
     // Settings files only: a project folder gone whose settings files were absent gave no rule (its files would be here).
-    const missing = [...base.inputs].filter(([p, signature]) => signature !== ABSENT && !base.folderInputs.has(p) && gone(p)).map(([p]) => p);
+    const inputs = [base.inputs, ...base.inTurn.values()].flatMap((files) => [...files]);
+    const missing = inputs.filter(([p, signature]) => signature !== ABSENT && !base.folderInputs.has(p) && gone(p)).map(([p]) => p);
     // A settings file there that could not be read (or a reader that failed) is as one missing: what the last reading
     // said stays in force while it lasts.
     const unread = fresh.failures.length > 0 || fresh.unreadable.length > 0;

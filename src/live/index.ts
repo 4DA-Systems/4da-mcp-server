@@ -73,6 +73,7 @@ import type {
 import { isOfflineMode } from "../env-flags.js";
 import { errorKind, initFailureReason, noProjectReason, type InitStep } from "./init-failure.js";
 import { projectExists } from "../project-fs.js";
+import { readManifestText } from "./text-file.js";
 
 /**
  * How a project is listed again when a failed init is retried (LiveIntelligence.retryInit): its resolution groups
@@ -138,6 +139,26 @@ function walkShape(listed: ReturnType<ProjectWalk>): string {
     listOf(listed.discovery?.unlockedManifests).map((m) => m.path).sort(),
     listOf(listed.discovery?.unlockedForSources).map((m) => m.path).sort(),
   ]);
+}
+
+/** The fields of a package.json that say where a dependency comes from, or name other manifests that do. */
+const NPM_SOURCE_FIELD = /dependencies|workspaces|overrides|resolutions|catalog|^pnpm$/i;
+
+/**
+ * Whether the package.json at `rel`, below the root, has nothing its sources could be read from: `{ "type": "module" }`,
+ * of which a repository of examples holds hundreds. It is watched and its folder's settings are asked, and the reading
+ * of its sources, which looks for the workspace around it, is left out until it has such a field: every member of a
+ * workspace that keeps no lockfile read all the others. False for the root's own, and wherever that is not certain.
+ */
+function takesFromNowhere(root: string, rel: string): boolean {
+  const dir = path.dirname(rel);
+  if (path.basename(rel) !== "package.json" || dir === "." || projectExists(path.join(root, dir, "pnpm-workspace.yaml"))) return false;
+  try {
+    const manifest: unknown = JSON.parse(readManifestText(path.resolve(root, rel)));
+    return typeof manifest === "object" && manifest !== null && !Object.keys(manifest).some((field) => NPM_SOURCE_FIELD.test(field));
+  } catch {
+    return false;
+  }
 }
 
 /** A walk's list, or none: what the walk reports is read, never trusted to be well formed (a step after it judges that). */
@@ -537,8 +558,11 @@ export class LiveIntelligence {
       return out;
     };
     const sign = (d: string) => before.get(d) ?? listed.discovery?.dirSignatures?.[d] ?? PROJECT_FOLDER.signature(d);
-    // Always watched: the start folder, the root, every folder holding a settings file and each of its parents.
-    const settings = listOf(listed.discovery?.registryConfigDirs).map((d) => path.resolve(d));
+    // Always watched: the start folder, the root, every folder holding a settings file and each of its parents. One that
+    // holds a dotenv file and no other is a project folder like the others below: a monorepo has a `.env` in every
+    // package, and the rules look at those folders in turn themselves (PrivatePackageRules.stale).
+    const dotenvOnly = new Set(listOf(listed.discovery?.dotenvOnlyDirs));
+    const settings = listOf(listed.discovery?.registryConfigDirs).filter((d) => !dotenvOnly.has(d)).map((d) => path.resolve(d));
     for (const d of [path.resolve(started), root, ...settings.flatMap((s) => [...parents(s), s])]) this.watched.set(d, sign(d));
     // Then, up to WATCH_BOUND in all, in this order: the parents of project folders (where a new member or sub-project
     // appears), the groups' folders, the other project folders, each in the walk's order. A folder past it is not watched
@@ -555,7 +579,7 @@ export class LiveIntelligence {
     // withheld, now and at every later reading, until a restart.
     if (listed.discovery?.registryConfigDirsTruncated) {
       const bound = SETTINGS_FOLDERS.bound.toLocaleString("en-US");
-      this.privateRules = this.privateRules.reread(process.env, { closeFor: `more than ${bound} folders of this project hold registry or index settings (.npmrc, .yarnrc.yml, bunfig.toml, Pipfile, pnpm-workspace.yaml); this server reads ${bound}, so a package one of the others makes private could not be told apart: no package is treated as public (start the server in a folder with fewer, then restart it)` });
+      this.privateRules = this.privateRules.reread(process.env, { closeFor: `more than ${bound} folders of this project hold registry or index settings (.npmrc, .yarnrc, .yarnrc.yml, bunfig.toml, Pipfile, pnpm-workspace.yaml, a .cargo folder, or a .env file beside a package.json, which Bun loads); this server reads ${bound}, so a package one of the others makes private could not be told apart: no package is treated as public (start the server in a folder with fewer, then restart it)` });
     }
     this.lastShape = walkShape(listed);
     // A group a walk listed that no reading has read yet (the reading failed): if its folder goes away before one does,
@@ -817,7 +841,7 @@ export class LiveIntelligence {
       const listed = manifests.filter((m) => (m.ecosystem === "crates.io" && path.basename(m.path) === "Cargo.toml") || (m.ecosystem === "npm" && path.basename(m.path) === "package.json"));
       if (listed.length === 0) return null;
       const signatures = signatureMap(listed.map((m) => path.resolve(root, m.path)));
-      const read = unlockedManifestSources(root, listed, known, signatures);
+      const read = unlockedManifestSources(root, listed.filter((m) => !takesFromNowhere(root, m.path)), known, signatures);
       const index = new Map<string, PrivateIndexEntry>();
       for (const { ecosystem, entry } of read.entries) {
         const key = `${ecosystem}\0${normName(ecosystem, entry.name)}`;
