@@ -203,7 +203,12 @@ function updateAdvice(locked: MergeItem[], fresh: MergeItem, places: LockedPlace
   if (fresh.verdict !== "proceed") return "";
   const dirs = [...new Set(locked.filter((l) => lockedVerdict(l) !== "proceed").flatMap((l) => places.heldIn(l.to)))].sort((a, b) => Number(b === ".") - Number(a === ".") || (a < b ? -1 : a > b ? 1 : 0));
   if (dirs.length === 0) return "";
-  const command = `cargo update -p ${fresh.package}`;
+  // One release to move: it is named, as cargo asks when a lockfile holds another release of the crate too (a second
+  // major line), where `cargo update -p <name>` alone stops as ambiguous. A version is written into a command only
+  // when it is a plain one.
+  const moving = [...new Set(locked.filter((l) => lockedVerdict(l) !== "proceed").map((l) => l.to))];
+  const spec = moving.length === 1 && /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(moving[0]) ? `${fresh.package}@${moving[0]}` : fresh.package;
+  const command = `cargo update -p ${spec}`;
   const root = onlyRoot(dirs);
   return ` | Run ${root ? command : `${command} in ${foldersText(dirs)}`} (or write "${fresh.to}") so the lockfile${root ? "" : " there"} moves to ${fresh.to} (proceed).`;
 }

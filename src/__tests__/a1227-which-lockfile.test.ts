@@ -88,7 +88,7 @@ describe("another project's lockfile holds the affected release", () => {
     expect(r.reason).toContain("0.5.15 in your Cargo.lock: proceed");
     expect(r.reason).toContain("0.5.12 in tools/old/Cargo.lock is affected by GHSA-zqzq-lock-zqzq (avoid)");
     expect(r.reason).toContain(ELSEWHERE);
-    expect(r.reason).toContain('Run cargo update -p zq-chan in tools/old (or write "0.5.17") so the lockfile there moves to 0.5.17 (proceed).');
+    expect(r.reason).toContain('Run cargo update -p zq-chan@0.5.12 in tools/old (or write "0.5.17") so the lockfile there moves to 0.5.17 (proceed).');
     expect(r.resolution?.judged.map((j) => [j.version, j.installed_when])).toEqual(expect.arrayContaining([["0.5.15", "your Cargo.lock holds 0.5.15"], ["0.5.12", "tools/old/Cargo.lock holds 0.5.12"]]));
   });
 
@@ -97,7 +97,7 @@ describe("another project's lockfile holds the affected release", () => {
     expect(r.verdict).toBe("avoid");
     expect(r.reason).toContain("This project's lockfiles hold other releases that ^0.5.8 admits, and Cargo keeps a locked release: 0.5.15 in your Cargo.lock: proceed; 0.5.12 in tools/old/Cargo.lock is affected by GHSA-zqzq-lock-zqzq (avoid).");
     expect(r.reason).toContain(ELSEWHERE);
-    expect(r.reason).toContain('| Run cargo update -p zq-chan in tools/old (or write "0.5.17") so the lockfile there moves to 0.5.17 (proceed).');
+    expect(r.reason).toContain('| Run cargo update -p zq-chan@0.5.12 in tools/old (or write "0.5.17") so the lockfile there moves to 0.5.17 (proceed).');
   });
 
   it("a root that is no Cargo project: the verdict is not said of a root project there is not", async () => {
@@ -110,7 +110,7 @@ describe("another project's lockfile holds the affected release", () => {
   it("a release five lockfiles hold: three are named, the root's first, and the other two counted", async () => {
     const r = await ask(repo({ "": ["0.5.12"], a: ["0.5.12"], b: ["0.5.12"], c: ["0.5.12"], d: ["0.5.12"] }), "^0.5");
     expect(r.reason).toContain("0.5.12 in your Cargo.lock, a/Cargo.lock, b/Cargo.lock and 2 more is affected by");
-    expect(r.reason).toContain("Run cargo update -p zq-chan in the project root, a, b and 2 more (or write");
+    expect(r.reason).toContain("Run cargo update -p zq-chan@0.5.12 in the project root, a, b and 2 more (or write");
     // The root's own lock holds it: the verdict is the root's too.
     expect(r.reason).not.toContain("only:");
     expect(lockfilesText(["x", "y"])).toBe("x/Cargo.lock and y/Cargo.lock");
@@ -135,12 +135,12 @@ describe("one project, one Cargo.lock: the words it always had", () => {
   it("a range", async () => {
     const r = await ask(repo({ "": ["0.5.12"] }), "^0.5");
     expect(r.reason).toMatch(/^Cargo keeps a release your Cargo\.lock already holds when "\^0\.5" admits it, and a fresh resolve \(no Cargo\.lock entry, or cargo update\) installs 0\.5\.17\. 0\.5\.12 in your Cargo\.lock is affected by GHSA-zqzq-lock-zqzq \(avoid\)\. Both were judged; the worse verdict stands\. \| 0\.5\.17 \(fresh resolve\): /);
-    expect(r.reason).toMatch(/ \| Run cargo update -p zq-chan \(or write "0\.5\.17"\) so the lockfile moves to 0\.5\.17 \(proceed\)\.$/);
+    expect(r.reason).toMatch(/ \| Run cargo update -p zq-chan@0\.5\.12 \(or write "0\.5\.17"\) so the lockfile moves to 0\.5\.17 \(proceed\)\.$/);
   });
 
   it("a bare version, with the advice a range gets", async () => {
     const r = await ask(repo({ "": ["0.5.12"] }), "0.5.8");
-    expect(r.reason).toMatch(/ \| Your Cargo\.lock holds another release that \^0\.5\.8 admits, and Cargo keeps a locked release: 0\.5\.12 is affected by GHSA-zqzq-lock-zqzq \(avoid\)\. The worse verdict stands\. \| Run cargo update -p zq-chan \(or write "0\.5\.17"\) so the lockfile moves to 0\.5\.17 \(proceed\)\.$/);
+    expect(r.reason).toMatch(/ \| Your Cargo\.lock holds another release that \^0\.5\.8 admits, and Cargo keeps a locked release: 0\.5\.12 is affected by GHSA-zqzq-lock-zqzq \(avoid\)\. The worse verdict stands\. \| Run cargo update -p zq-chan@0\.5\.12 \(or write "0\.5\.17"\) so the lockfile moves to 0\.5\.17 \(proceed\)\.$/);
   });
 
   it("a locked release that is clear needs no advice", async () => {
@@ -225,5 +225,23 @@ describe("the locked releases are read once per call", () => {
       expect(LockedCrates.of(one)).toBe(LockedCrates.of(one));
       expect(LockedCrates.of(null).versionsIn("zq-chan", "*")).toEqual([]);
     });
+  });
+});
+
+describe("the command the advice names moves the release that is to move", () => {
+  it("a locked version that is no plain one is never written into a command", async () => {
+    const { addLockedReleases } = await import("../tools/dependency-check-resolution.js");
+    const item = (to: string, verdict: "proceed" | "avoid", extra = {}) => ({ ecosystem: "crates.io", package: "zq-chan", from: null, to, verdict, reason: `about ${to}`, signals: [{ id: "advisories", effect: verdict, evidence: "e", value: null }], ...extra }) as never;
+    const said = addLockedReleases(item("0.5.8", "proceed"), [item("0.5.12;echo zq", "avoid")], "^0.5.8", item("0.5.17", "proceed", { to_requested: "^0.5.8" }));
+    expect(said.reason).toContain("Run cargo update -p zq-chan (or write");
+    expect(said.reason).not.toContain("zq-chan@");
+    const plain = addLockedReleases(item("0.5.8", "proceed"), [item("0.5.12-rc.1", "avoid")], "^0.5.8", item("0.5.17", "proceed", { to_requested: "^0.5.8" }));
+    expect(plain.reason).toContain("Run cargo update -p zq-chan@0.5.12-rc.1 (or write");
+  });
+
+  it("two releases to move in two lockfiles: no one of them is named", async () => {
+    const r = await ask(repo({ "": ["0.5.12"], "tools/old": ["0.5.9"] }), "^0.5");
+    expect(r.reason).toMatch(/Run cargo update -p zq-chan in the project root and tools\/old \(or write/);
+    expect(r.reason).not.toMatch(/cargo update -p zq-chan@/);
   });
 });
