@@ -68,15 +68,57 @@ const PLAIN_FOLDER_MS = 2_000;
 const MAX_PLAIN_FOLDERS = 20_000;
 const folderKey = (p: string): string => p;
 
+/**
+ * Folders the whole way to which, from the root, was lately seen to hold no link, with when that stops holding: the
+ * earliest of the times its parts stop holding in plainFolders, so nothing is believed longer here than there. A walk
+ * that comes to parts leading through such folders takes them in one step (knownAhead). Counted in a Linux container:
+ * 200 links to one folder 300 deep walked those 300 parts each of the four or so times each link is judged, 273,557
+ * parts for one reading of the project, and a ping waited 5.3 s (review F1 of 2026-12-27, F4, after the first fix).
+ */
+const plainWays = new Map<string, number>();
+/** Until when a root is known to be reached by no link. */
+const ALWAYS = Number.POSITIVE_INFINITY;
+
 /** Tests only: forget every folder seen as no link. */
 export function _forgetPlainFoldersForTests(): void {
   plainFolders.clear();
+  plainWays.clear();
+}
+
+/**
+ * How far the parts from `from` lead through folders lately known to be reached by no link (plainWays): the folder,
+ * the index of the part after it and until when that holds, or null when fewer than two parts are known so. `.` and
+ * `..` end the run: they are walked (`..` is the folder above the place reached, which the text does not say). The
+ * three longest runs are asked: to the last part, which is a file or a link more often than a folder, and to the two
+ * folders above it (a walk down a tree has seen the folder above what it asks about, or the one above that).
+ */
+function knownAhead(at: string, parts: readonly string[], from: number, now: number): { at: string; next: number; until: number } | null {
+  let end = from;
+  while (end < parts.length && parts[end] !== "." && parts[end] !== "..") end++;
+  for (let cut = end; cut >= from + 2 && cut >= end - 2; cut--) {
+    const to = path.join(at, ...parts.slice(from, cut));
+    const until = plainWays.get(to) ?? 0;
+    if (until > now) return { at: to, next: cut, until };
+  }
+  return null;
+}
+
+/**
+ * The parts of a path's text. On Windows `\` and `/` both separate them; elsewhere `\` is a character of a name, and
+ * `a\b` is one file. They were split at both on every system, so on POSIX a link by such a name was looked for as
+ * `a/b`, not found there, and so not judged: `m\n -> /proc/self` was followed and a file read through it, and a target
+ * written `x\y` was judged where nothing is (the lead's own reading of the judge, 2026-12-28, out/pl/backslash-name.mjs
+ * in a Linux container: 7 of 7 rows not refused; in 6.7.2 too, which judges no link). The platform is a parameter so
+ * that the rule has a test on every system; a caller gives none (the parts are those of the system's own paths).
+ */
+export function pathParts(text: string, platform: NodeJS.Platform = process.platform): string[] {
+  return text.split(platform === "win32" ? /[\\/]+/ : /\/+/).filter(Boolean);
 }
 
 /** The components of an absolute path after its root: `C:\a\b` is `C:\` and [a, b]. */
 function split(abs: string): { root: string; parts: string[] } {
   const root = path.parse(abs).root;
-  return { root, parts: abs.slice(root.length).split(/[\\/]+/).filter(Boolean) };
+  return { root, parts: pathParts(abs.slice(root.length)) };
 }
 
 /**
@@ -137,6 +179,8 @@ interface Place {
   names: readonly string[];
   /** `at` is the caller's own text (`below`): where it really is is found, its links judged, when a relative target needs it. */
   callers: boolean;
+  /** Until when the whole way from the root to `at` is known to hold no link (plainWays); absent when it is not known. */
+  until?: number;
 }
 
 /** One call's walk: the links read so far over all its readings, and what does not change. */
@@ -177,8 +221,10 @@ function addPlace(list: Place[], place: Place): void {
   const at = list.findIndex((p) => p.at === place.at && p.callers === place.callers);
   const names = at < 0 ? [] : [...list[at]!.names];
   for (const name of place.names) if (name !== place.at) pushNew(names, name);
-  if (at < 0) list.push({ at: place.at, names, callers: place.callers });
-  else list[at] = { at: place.at, names, callers: place.callers };
+  const until = Math.max(place.until ?? 0, at < 0 ? 0 : (list[at]!.until ?? 0));
+  const merged = { at: place.at, names, callers: place.callers, ...(until > 0 ? { until } : {}) };
+  if (at < 0) list.push(merged);
+  else list[at] = merged;
 }
 
 /** Every place `p` may be once each link on every way to it has been judged (none when nothing is there), or the first link that is not followed. */
@@ -187,10 +233,10 @@ function linkPlaces(p: string, options: LinkOptions): readonly Place[] | Refused
   const walk: LinkWalk = { hops: 0, steps: 0, now: Date.now(), options, keepsNames: (options.platform ?? process.platform) === "win32" };
   if (options.below !== undefined && lexicallyWithin(path.resolve(options.below), abs)) {
     const below = path.resolve(options.below);
-    return placesPast({ at: below, names: NO_NAMES, callers: true }, path.relative(below, abs).split(/[\\/]+/).filter(Boolean), 0, walk);
+    return placesPast({ at: below, names: NO_NAMES, callers: true }, pathParts(path.relative(below, abs)), 0, walk);
   }
   const whole = split(abs);
-  return placesPast({ at: whole.root, names: NO_NAMES, callers: false }, whole.parts, 0, walk);
+  return placesPast({ at: whole.root, names: NO_NAMES, callers: false, until: ALWAYS }, whole.parts, 0, walk);
 }
 
 /** Tests only: where `p` may be, by this module's reading of its links (to hold against where the system says it is). */
@@ -202,6 +248,10 @@ export function _linkPlacesForTests(p: string, options: LinkOptions = {}): strin
 /** The places `parts[from..]` lead to from `start`, each link on the way judged before it is followed. */
 function placesPast(start: Place, parts: readonly string[], from: number, walk: LinkWalk): readonly Place[] | RefusedLink {
   let { at, names, callers } = start;
+  // Until when the whole way to `at` is known to hold no link (0: not known, as for a caller's own text).
+  let until = callers ? 0 : (start.until ?? 0);
+  // Whether the parts ahead are yet to be asked of plainWays: at the start, and again from each new place (past a link, above by `..`).
+  let ask = true;
   for (let i = from; i < parts.length; i++) {
     const part = parts[i]!;
     stepsWalked++;
@@ -211,11 +261,25 @@ function placesPast(start: Place, parts: readonly string[], from: number, walk: 
     if (part === "..") {
       at = path.dirname(at);
       if (names.length > 0) names = names.map((name) => path.dirname(name));
+      ask = true;
       continue;
+    }
+    if (ask) {
+      ask = false;
+      // Folders lately known to be reached by no link are taken in one step: walked one by one they are found the same.
+      const ahead = knownAhead(at, parts, i, walk.now);
+      if (ahead) {
+        if (names.length > 0) names = names.map((name) => path.join(name, ...parts.slice(i, ahead.next)));
+        ({ at, until } = ahead);
+        i = ahead.next - 1;
+        continue;
+      }
     }
     const next = path.join(at, part);
     // A folder that was lately seen to be no link (only folders are remembered: a file link is always looked at).
-    if (!((plainFolders.get(folderKey(next)) ?? 0) > walk.now)) {
+    let plainUntil = plainFolders.get(folderKey(next)) ?? 0;
+    if (!(plainUntil > walk.now)) {
+      plainUntil = 0;
       let stat: fs.Stats | undefined;
       try {
         stat = fs.lstatSync(next, { throwIfNoEntry: false });
@@ -224,12 +288,14 @@ function placesPast(start: Place, parts: readonly string[], from: number, walk: 
       }
       if (!stat) return NOWHERE;
       if (stat.isSymbolicLink()) {
-        const ends = placesOfLink({ at, names, callers }, part, next, walk);
+        const ends = placesOfLink({ at, names, callers, ...(until > walk.now ? { until } : {}) }, part, next, walk);
         if (isRefusedLink(ends)) return ends;
         if (ends.length === 0) return NOWHERE;
         if (ends.length === 1) {
           ({ at, names } = ends[0]!);
           callers = false;
+          until = ends[0]!.until ?? 0;
+          ask = true;
           continue;
         }
         // It may lead to more than one place: what is left of the path is judged from each of them.
@@ -243,13 +309,20 @@ function placesPast(start: Place, parts: readonly string[], from: number, walk: 
       }
       if (stat.isDirectory()) {
         if (plainFolders.size >= MAX_PLAIN_FOLDERS) plainFolders.clear();
-        plainFolders.set(folderKey(next), walk.now + PLAIN_FOLDER_MS);
+        plainUntil = walk.now + PLAIN_FOLDER_MS;
+        plainFolders.set(folderKey(next), plainUntil);
       }
     }
     at = next;
     if (names.length > 0) names = names.map((name) => path.join(name, part));
+    // The way to it holds no link for as long as that is known of every part of it.
+    until = Math.min(until, plainUntil);
+    if (until > walk.now) {
+      if (plainWays.size >= MAX_PLAIN_FOLDERS) plainWays.clear();
+      plainWays.set(at, until);
+    }
   }
-  return [{ at, names, callers }];
+  return [{ at, names, callers, ...(until > walk.now ? { until } : {}) }];
 }
 
 /** The places the link `next` (the entry `part` of the folder `place`) may lead to: its target judged, then every reading of it. */
@@ -267,7 +340,7 @@ function placesOfLink(place: Place, part: string, next: string, walk: LinkWalk):
   let real: readonly Place[] = [place];
   if (place.callers) {
     const whole = split(place.at);
-    const found = placesPast({ at: whole.root, names: NO_NAMES, callers: false }, whole.parts, 0, walk);
+    const found = placesPast({ at: whole.root, names: NO_NAMES, callers: false, until: ALWAYS }, whole.parts, 0, walk);
     if (isRefusedLink(found)) return found;
     if (found.length > 0) real = found;
   }
@@ -278,8 +351,10 @@ function placesOfLink(place: Place, part: string, next: string, walk: LinkWalk):
   if (walks.length > MAX_LINK_READINGS) return { link: next, target, reach: null, why: "too_many_readings" };
   // The link's own spellings: past it, a relative target may be taken from any of them (see Place), a caller's folder
   // by the places it really is in too (the name the system holds once it has followed the links of that folder).
+  // Only a link with an absolute target: a junction has no other, and a link with a relative one is a symbolic link,
+  // past which the system holds the name the link leads to.
   const written: string[] = [];
-  if (walk.keepsNames) {
+  if (walk.keepsNames && path.isAbsolute(form)) {
     pushNew(written, next);
     for (const name of place.names) pushNew(written, path.join(name, part));
     if (place.callers) {
@@ -313,8 +388,6 @@ interface TargetWalk {
   reading: string;
 }
 
-const partsOf = (text: string): string[] => text.split(/[\\/]+/).filter(Boolean);
-
 /**
  * The ways the target `form` of a link in `place` (which really is in `real`) is walked.
  *
@@ -323,45 +396,45 @@ const partsOf = (text: string): string[] => text.split(/[\\/]+/).filter(Boolean)
  * each place the folder really is in, or from the root when it is absolute.
  *
  * A walk starts as near to its end as is known to hold no link: for a reading taken from a place that is real, the
- * nearest folder at or above that place which the reading lies in; from the root otherwise.
+ * nearest folder at or above that place which the reading lies in; from the root otherwise. What is known of the way
+ * to the place it starts from (`until`) goes with it.
  */
 function targetWalks(place: Place, real: readonly Place[], form: string, text: boolean): TargetWalk[] {
   const out: TargetWalk[] = [];
   const add = (walk: TargetWalk) => {
     if (!out.some((had) => had.reading === walk.reading && had.start.at === walk.start.at && had.parts.join("/") === walk.parts.join("/"))) out.push(walk);
   };
-  const fromRoot = (reading: string): TargetWalk => {
-    const whole = split(reading);
-    return { start: { at: whole.root, names: NO_NAMES, callers: false }, parts: whole.parts, reading };
-  };
+  const rootOf = (abs: string): Place => ({ at: path.parse(abs).root, names: NO_NAMES, callers: false, until: ALWAYS });
+  const fromRoot = (reading: string): TargetWalk => ({ start: rootOf(reading), parts: split(reading).parts, reading });
+  const known = (until: number | undefined): { until?: number } => (until ? { until } : {});
   if (!text) {
     for (const base of real) {
       const reading = path.resolve(base.at, form);
       // A place found for a caller's text, or one the walk is in: no link is on it, and the walk goes on from there.
-      if (path.isAbsolute(form)) add({ ...fromRoot(path.parse(form).root), parts: partsOf(form.slice(path.parse(form).root.length)), reading });
+      if (path.isAbsolute(form)) add({ start: rootOf(form), parts: pathParts(form.slice(path.parse(form).root.length)), reading });
       else if (base.callers) add(fromRoot(reading));
-      else add({ start: { at: base.at, names: NO_NAMES, callers: false }, parts: partsOf(form), reading });
+      else add({ start: { at: base.at, names: NO_NAMES, callers: false, ...known(base.until) }, parts: pathParts(form), reading });
     }
     return out;
   }
   const seen: string[] = [];
-  const take = (base: string, isReal: boolean) => {
+  const take = (base: string, isReal: boolean, until = 0) => {
     const reading = path.resolve(base, form);
     if (seen.includes(reading)) return;
     seen.push(reading);
     if (!isReal) return add(fromRoot(reading));
-    // The nearest folder at or above the real place that the reading lies in.
+    // The nearest folder at or above the real place that the reading lies in (what is known of the way to the place is known of the way to a folder above it).
     for (let at = base; ; ) {
-      if (lexicallyWithin(at, reading)) return add({ start: { at, names: NO_NAMES, callers: false }, parts: partsOf(path.relative(at, reading)), reading });
+      if (lexicallyWithin(at, reading)) return add({ start: { at, names: NO_NAMES, callers: false, ...known(until) }, parts: pathParts(path.relative(at, reading)), reading });
       const up = path.dirname(at);
       if (up === at) return add(fromRoot(reading));
       at = up;
     }
   };
-  for (const base of real) if (!base.callers) take(base.at, true);
+  for (const base of real) if (!base.callers) take(base.at, true, base.until);
   for (const base of real) for (const name of base.names) take(name, false);
   // The caller's own text for the folder too (a place that is real is in `real` already, with its names).
-  take(place.at, !place.callers);
+  take(place.at, !place.callers, place.until);
   return out;
 }
 

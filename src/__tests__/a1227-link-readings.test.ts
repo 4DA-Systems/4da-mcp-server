@@ -18,7 +18,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { LINK_STEPS, MAX_LINK_READINGS, _forgetPlainFoldersForTests, _linkPlacesForTests, _linkStepsForTests, refusedLinkOnPath, refusedLinkWords } from "../path-links.js";
+import { LINK_STEPS, MAX_LINK_READINGS, _forgetPlainFoldersForTests, _linkPlacesForTests, _linkStepsForTests, existsBelow, pathParts, refusedLinkOnPath, refusedLinkWords } from "../path-links.js";
 import { projectFileStat } from "../live/text-file.js";
 
 const SHARE = "\\\\192.0.2.95\\share";
@@ -160,6 +160,8 @@ describe("a link's target is walked as the system walks it", () => {
   it("POSIX: `..` after a link inside the target is the folder above where that link leads; Windows takes it out of the text", (ctx) => {
     for (const parts of [["q", "m"], ["q", "plain"], ["plain"]]) folder(...parts);
     if (!link(at("q", "m"), at("l"), "dir") || !link(written("l", "..", "plain"), at("t"), "dir") || !link(written(".", "l", ".", "..", "plain") + path.sep, at("t2"), "dir")) ctx.skip();
+    // The folder the text would name with the dots taken out is known to be reached by no link: it is not taken for the place.
+    expect(_linkPlacesForTests(at("plain"))).toEqual([at("plain")]);
     expect(_linkPlacesForTests(at("t"), POSIX)).toEqual([at("q", "plain")]);
     expect(_linkPlacesForTests(at("t"), WIN)).toEqual([at("plain")]);
     // A dot part and a separator at the end change nothing, in either.
@@ -183,10 +185,14 @@ describe("a link's target is walked as the system walks it", () => {
     expect(refusedLinkOnPath(at("package-lock.json"), { systemFiles: true })).toMatchObject({ link: at("q", "evil"), reach: { kind: "device", name: "/proc" } });
     expect(refusedLinkOnPath(at("package-lock.json"), { below: dir, systemFiles: true })).toMatchObject({ link: at("q", "evil") });
     expect(() => projectFileStat(at("package-lock.json"))).toThrow(/is not read: the link .*evil leads to "\/proc\/self\/environ"/);
-    // The place a walked target ends in counts, also where no link's own text names it: `up -> /usr`, then `up/../proc`.
-    if (!fs.existsSync("/usr") || !link("/usr", at("up"), "dir") || !link(written("up", "..", "proc", "self", "environ"), at("yarn.lock"), "file")) ctx.skip();
+    // The place a walked target ends in counts, also where no link's own text names it: `up -> /usr`, then `up/../proc`
+    // (a file of /proc that no link leads to; where there is no /proc there is nothing to end in).
+    if (!fs.existsSync("/usr") || !fs.existsSync("/proc/cpuinfo") || !link("/usr", at("up"), "dir") || !link(written("up", "..", "proc", "cpuinfo"), at("yarn.lock"), "file")) ctx.skip();
     expect(refusedLinkOnPath(at("yarn.lock"), { systemFiles: true })).toMatchObject({ link: at("yarn.lock"), reach: { kind: "device", name: "/proc" } });
     expect(refusedLinkOnPath(at("yarn.lock"))).toBeNull();
+    // By way of a link of /proc itself (`self`): refused all the same, and the link that is named is that one.
+    if (!link(written("up", "..", "proc", "self", "environ"), at("pnpm-lock.yaml"), "file")) ctx.skip();
+    expect(refusedLinkOnPath(at("pnpm-lock.yaml"), { systemFiles: true })).toMatchObject({ link: "/proc/self", reach: { kind: "device", name: "/proc" } });
   });
 
   it("Windows: below a caller's folder that is a link, a junction further down is known by where that folder really is too", (ctx) => {
@@ -235,9 +241,10 @@ describe("what a judging walks is the way from the place a link is in, and it is
     const before = _linkStepsForTests();
     expect(refusedLinkOnPath(file, system)).toBeNull();
     const steps = _linkStepsForTests() - before;
-    // The way down once, then a step or two for each hop: walked again from the root for every hop it was over 600.
+    // The way down once, then one step for each hop: walked again from the root for every hop it was over 600, and
+    // taken from the root in one step for every hop it is one more each.
     expect(steps).toBeGreaterThan(30);
-    expect(steps).toBeLessThan(160);
+    expect(steps).toBeLessThanOrEqual(pathParts(file).length + 20 + 2);
   });
 
   it("past the bound of one judging the path is not followed, and the words say why", () => {
@@ -249,5 +256,116 @@ describe("what a judging walks is the way from the place a link is in, and it is
     expect(refusedLinkWords(refused!)).toContain("leads through links and more than 40 folders in all, so it is not followed");
     LINK_STEPS.most = stepsBound;
     expect(refusedLinkOnPath(file, WIN)).toBeNull();
+  });
+});
+
+describe("folders lately known to be reached by no link are taken in one step", () => {
+  const steps = (file: string, options: Parameters<typeof refusedLinkOnPath>[1] = { systemFiles: true }) => {
+    const before = _linkStepsForTests();
+    expect(refusedLinkOnPath(file, options)).toBeNull();
+    return _linkStepsForTests() - before;
+  };
+
+  it("the same deep folder is walked once, and a path in it costs a step or two afterwards", () => {
+    const deep = Array.from({ length: 40 }, () => "d");
+    folder(...deep);
+    for (const name of ["a.txt", "b.txt", "c.txt"]) fs.writeFileSync(at(...deep, name), "x");
+    expect(steps(at(...deep, "a.txt"))).toBeGreaterThan(40);
+    expect(steps(at(...deep, "b.txt"))).toBeLessThanOrEqual(2);
+    // A folder below it, then a file in that one: from the folder two above, then from the one above.
+    folder(...deep, "sub");
+    fs.writeFileSync(at(...deep, "sub", "f.txt"), "x");
+    expect(steps(at(...deep, "sub", "f.txt"))).toBeLessThanOrEqual(3);
+    expect(steps(at(...deep, "sub", "f.txt"))).toBeLessThanOrEqual(2);
+    // The folder itself, asked again: the whole of it in one step.
+    expect(steps(at(...deep, "sub"))).toBe(1);
+    // Forgotten, it is walked from the root again.
+    _forgetPlainFoldersForTests();
+    expect(steps(at(...deep, "c.txt"))).toBeGreaterThan(40);
+  });
+
+  // RF1's layout, small: counted in a Linux container at 200 links, 300 folders and 36 hops, one reading of the project
+  // walked 273,557 parts, and 6.7.2 none.
+  it.each([["POSIX", POSIX], ["Windows", WIN]])("%s: many links to one chain in a deep folder cost their hops each, and the depth once", (_name, system) => {
+    const deep = Array.from({ length: 30 }, () => "d");
+    const hops = 4;
+    folder(...deep, "end");
+    folder("in");
+    for (let i = 0; i < hops; i++) if (!link(i === hops - 1 ? "end" : `j${i + 1}`, at(...deep, `j${i}`), "dir")) return;
+    // From the top folder by a path that goes down, and from a folder beside the deep one by a path that goes up first
+    // (and up again after a plain part, where the parts ahead are asked about anew).
+    for (let i = 0; i < 3; i++) if (!link(written(...deep, "j0"), at(`r${i}`), "dir") || !link(written("..", "in", "..", ...deep, "j0"), at("in", `s${i}`), "dir")) return;
+    for (const options of [system, { ...system, below: dir }]) {
+      _forgetPlainFoldersForTests();
+      expect(steps(at("r0"), options)).toBeGreaterThan(30);
+      for (const name of [at("r1"), at("r2"), at("in", "s0"), at("in", "s1")]) {
+        expect(_linkPlacesForTests(name, options), name).toEqual([at(...deep, "end")]);
+        expect(steps(name, options), name).toBeLessThanOrEqual(hops + 12);
+      }
+    }
+  });
+
+  it("a folder behind a link is not known by the link's path: the link is read each time, and one put on the way is found once the folders are forgotten", (ctx) => {
+    folder("real", "in");
+    fs.writeFileSync(at("real", "in", "f.txt"), "x");
+    if (!link(at("real"), at("l"), "dir")) ctx.skip();
+    expect(_linkPlacesForTests(at("l", "in", "f.txt"))).toEqual([at("real", "in", "f.txt")]);
+    // Asked again by the link's path: the link is read again, and the answer is the same.
+    const before = _linkStepsForTests();
+    expect(_linkPlacesForTests(at("l", "in", "f.txt"))).toEqual([at("real", "in", "f.txt")]);
+    expect(_linkStepsForTests() - before).toBeGreaterThanOrEqual(3);
+    // Asked from inside the link, as a caller that stands in it: what lies below the caller's own text is not known to
+    // be reached by no link (the text is not judged), so the same path from the root still reads the link.
+    _forgetPlainFoldersForTests();
+    expect(_linkPlacesForTests(at("l", "in", "f.txt"), { below: at("l") })).toEqual([at("l", "in", "f.txt")]);
+    expect(_linkPlacesForTests(at("l", "in", "f.txt"))).toEqual([at("real", "in", "f.txt")]);
+    // The folder itself replaced by a link to a share: what was seen of it is believed for two seconds, as before; forgotten, it is refused.
+    fs.rmSync(at("real", "in"), { recursive: true });
+    if (!link(SHARE, at("real", "in"), "dir")) ctx.skip();
+    _forgetPlainFoldersForTests();
+    expect(refusedLinkOnPath(at("real", "in", "f.txt"), WIN)).toMatchObject({ link: at("real", "in"), reach: { kind: "network" } });
+    expect(refusedLinkOnPath(at("l", "in", "f.txt"), WIN)).toMatchObject({ link: at("real", "in") });
+  });
+
+  it("Windows: past a link with a relative target, which is no junction, a target is taken from where that link leads alone", (ctx) => {
+    for (const parts of [["w", "a", "b"], ["w", "y"], ["y"]]) folder(...parts);
+    // `w/S -> a/b`, and in `a/b` the link `L -> ../../y`: the system opens `w/y`. Taken from the path S was written by it would be `y`.
+    if (!link(written("a", "b"), at("w", "S"), "dir") || !link(written("..", "..", "y"), at("w", "a", "b", "L"), "dir")) ctx.skip();
+    expect(_linkPlacesForTests(at("w", "S", "L"), WIN)).toEqual([at("w", "y")]);
+    expect(_linkPlacesForTests(at("w", "S", "L"), { ...WIN, below: at("w") })).toEqual([at("w", "y")]);
+    // The system itself says so (on Windows as elsewhere: the link is a symbolic link).
+    expect(fs.realpathSync.native(at("w", "S", "L"))).toBe(at("w", "y"));
+    // A link with an absolute target may be a junction, and is still taken both ways.
+    if (!junction(at("w", "a", "b"), at("w", "J"))) ctx.skip();
+    expect(_linkPlacesForTests(at("w", "J", "L"), WIN)).toEqual(expect.arrayContaining([at("w", "y"), at("y")]));
+  });
+});
+
+describe("the parts of a path are the system's own", () => {
+  it("a backslash separates parts on Windows and is a character of a name elsewhere", () => {
+    expect(pathParts("a\\b/c//d", "win32")).toEqual(["a", "b", "c", "d"]);
+    expect(pathParts("a\\b/c//d", "linux")).toEqual(["a\\b", "c", "d"]);
+    expect(pathParts("a\\b/c//d", "darwin")).toEqual(["a\\b", "c", "d"]);
+    expect(pathParts("", "linux")).toEqual([]);
+    expect(pathParts(path.join("a", "b"))).toEqual(["a", "b"]);
+  });
+
+  it.skipIf(process.platform === "win32")("POSIX: a link whose name holds a backslash is judged, by its own path and as another link's target", (ctx) => {
+    if (!link(SHARE, at("a\\b"), "file") || !link("a\\b", at("t"), "file")) ctx.skip();
+    for (const options of [WIN, { ...WIN, below: dir }]) {
+      expect(refusedLinkOnPath(at("a\\b"), options)).toMatchObject({ link: at("a\\b"), reach: { kind: "network" } });
+      expect(refusedLinkOnPath(at("t"), options)).toMatchObject({ link: at("a\\b"), reach: { kind: "network" } });
+    }
+    // A plain file where the two-part reading looked does not stand in for the link.
+    folder("a");
+    fs.writeFileSync(at("a", "b"), "x");
+    expect(refusedLinkOnPath(at("t"), WIN)).toMatchObject({ link: at("a\\b") });
+    // A folder link by such a name, and a file read past it.
+    if (!link(SHARE, at("m\\n"), "dir")) ctx.skip();
+    expect(refusedLinkOnPath(at("m\\n", "package.json"), { ...WIN, below: dir })).toMatchObject({ link: at("m\\n"), reach: { kind: "network" } });
+    // Into /proc, where there is one: the file past the link is not there for a reader.
+    if (!fs.existsSync("/proc/self/environ") || !link("/proc/self", at("p\\q"), "dir")) ctx.skip();
+    expect(refusedLinkOnPath(at("p\\q", "environ"), { below: dir, systemFiles: true })).toMatchObject({ link: at("p\\q"), reach: { kind: "device", name: "/proc" } });
+    expect(existsBelow(at("p\\q", "environ"), dir)).toBe(false);
   });
 });
