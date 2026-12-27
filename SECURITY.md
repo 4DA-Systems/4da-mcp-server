@@ -109,7 +109,10 @@ five business days.
   folder may be the repository (the project is the home folder or one above it,
   or is in a home folder kept in git and has no repository of its own, as with
   `HOME=/app` in a container), nor where the data folder, `CARGO_HOME` or
-  `RUSTUP_HOME` is in a repository around the project; the scan then says that
+  `RUSTUP_HOME` is in a repository around the project (one around both the
+  project and your home folder, and the main checkout of a linked worktree or a
+  submodule, included), nor where more than 128 folders lie above the project, so
+  that this is not known; the scan then says that
   it is not platform-filtered, and why. A repository is known by its `.git`: a
   home folder that is a copy of one without it cannot be told from an ordinary
   home, and cargo reads the `.cargo/config.toml` such a copy holds. Where you

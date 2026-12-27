@@ -962,12 +962,14 @@ export interface CargoConfigFacts {
   /** The crates a `[patch.*]` table takes from a folder, git or another registry. */
   patched: Array<{ name: string; registry: string }>;
   /**
-   * The halves of a `[patch.<source>] <key>` table: where the crate comes from with no `package` beside it, and a
-   * `package` with no such place, each by the entry's own key. cargo merges the tables of all its configuration files,
+   * The halves of a `[patch.<source>] <key>` table: where the crate comes from, and a `package` with no such place
+   * beside it, each by the entry's own key. cargo merges the tables of all its configuration files,
    * a nearer file's value first (1.97, run offline), so the two may stand in two files (patchesOverFiles).
    */
   patchPlaces: Map<string, string>;
   patchPackages: Map<string, string>;
+  /** The folders it has cargo take a crate from, as written: a patch's `path`, and the `paths` list of overrides. */
+  folders: string[];
   /** The net: any other key path naming a registry, an index or `replace-with` whose value is not crates.io. */
   net: TomlNetHit[];
   /**
@@ -1125,7 +1127,7 @@ const cratesIoLocation = (url: string): boolean => isPublicCratesSource(url) || 
  */
 export function cargoConfigFacts(content: string): CargoConfigFacts {
   const { paths, unread } = tomlPaths(content);
-  const facts: CargoConfigFacts = { sources: new Map(), registries: new Map(), patched: [], patchPlaces: new Map(), patchPackages: new Map(), net: [], unread };
+  const facts: CargoConfigFacts = { sources: new Map(), registries: new Map(), patched: [], patchPlaces: new Map(), patchPackages: new Map(), folders: [], net: [], unread };
   if (unread) return facts;
   const handled = new Set<TomlPath>();
   const patches = new Map<string, { name: string; pkg: string | null; git: string | null; registry: string | null; local: string | null }>();
@@ -1161,6 +1163,9 @@ export function cargoConfigFacts(content: string): CargoConfigFacts {
       if (field === "path") patch.local ??= value();
       if (field === "registry" || field === "registry-index") patch.registry ??= value();
       if (field === "package") patch.pkg ??= value();
+    } else if (s[0] === "paths" && s.length === 1) {
+      handled.add(p);
+      pushAll(facts.folders, tomlValueStrings(p.value));
     }
   }
   if (includeParts.length > 0) {
@@ -1172,7 +1177,10 @@ export function cargoConfigFacts(content: string): CargoConfigFacts {
     // the crate was sent to crates.io and OSV.dev while cargo built it from the folder (review C1 of 2026-12-27, F3; in 6.7.2 too).
     const registry = patch.local ? `the local path ${patch.local.slice(0, 200)}` : patch.git ? sourceLabel(patch.git) : patch.registry && patch.registry !== "crates-io" ? `the "${patch.registry}" registry` : null;
     if (registry !== null) facts.patched.push({ name: patch.pkg ?? patch.name, registry });
-    if (registry !== null && patch.pkg === null) facts.patchPlaces.set(key, registry);
+    // A place with its own `package` too: a nearer file that gives only a `package` takes that one's place (cargo 1.97), and
+    // the crate it names was sent (review F2 of 2026-12-28; in 6.7.2 too).
+    if (registry !== null) facts.patchPlaces.set(key, registry);
+    if (patch.local) facts.folders.push(patch.local);
     if (registry === null && patch.pkg !== null) facts.patchPackages.set(key, patch.pkg);
   }
   pushAll(facts.net, tomlNet(paths, handled, cratesIoLocation, () => false));
@@ -1189,7 +1197,8 @@ export function cargoConfigFacts(content: string): CargoConfigFacts {
  * another gives under the same key. Read each alone, `path` in `a/.cargo/config.toml` and `package = "x"` in the
  * `.cargo/config.toml` above it left `x` public, while cargo built it from the folder (review E6 of 2026-12-27; in 6.7.2
  * too). Which files cargo merges depends on the folder it runs in, and a `package` with no place in any of them is where
- * it stops: so the halves are put together over every file, which can only add a private name.
+ * it stops: so the halves are put together over every file, which can only add a private name. Of two places the first is
+ * said: `files` are nearest first, and the nearer file's is the one cargo takes.
  */
 export function patchesOverFiles(files: ReadonlyArray<{ file: string; facts: CargoConfigFacts }>): Array<{ name: string; registry: string; file: string }> {
   const places = new Map<string, { file: string; registry: string }>();

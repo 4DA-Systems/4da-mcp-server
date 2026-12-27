@@ -17,7 +17,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { launcherSource } from "../launcher.js";
-import { CARGO_HOME_IS_PROJECT, findCargo } from "../live/cargo-platform.js";
+import { CARGO_HOME_IN_PROJECT, CARGO_HOME_IS_PROJECT, CARGO_PROJECT_IN_HOME, findCargo } from "../live/cargo-platform.js";
 import { homeAtOrBelow, projectPlace, realThroughExisting, repositoryTop, setupProject, type RealPath } from "../repository-top.js";
 import { judgeNode, type NodeContext, type NodeFiles } from "../setup-node.js";
 import { installLauncher, runSetup, type SetupContext } from "../setup.js";
@@ -185,7 +185,7 @@ describe("on this disk", () => {
     const env = { HOME: link, USERPROFILE: link, PATH: bin };
     const both = () => [findCargo(project, env), findCargo(path.join(link, "work", "app"), { ...env, HOME: home, USERPROFILE: home })];
     // The home may be the repository there (the lead's decision on review E1 of 2026-12-27; until then cargo was taken).
-    expect(both()).toEqual([{ why: CARGO_HOME_IS_PROJECT }, { why: CARGO_HOME_IS_PROJECT }]);
+    expect(both()).toEqual([{ why: CARGO_PROJECT_IN_HOME }, { why: CARGO_PROJECT_IN_HOME }]);
     fs.mkdirSync(path.join(project, ".git"));
     for (const got of both()) expect(got).toHaveProperty("file", path.join(bin, NAME));
   });
@@ -197,7 +197,7 @@ describe("on this disk", () => {
     fs.writeFileSync(path.join(bin, NAME), "#!/bin/sh\n", { mode: 0o755 });
     for (const [started, named] of [[home, home], [link, link], [home, link], [link, home], [base, home]]) {
       const env = { HOME: named, USERPROFILE: named, PATH: bin };
-      expect(findCargo(started, env), `${started} with the home as ${named}`).toEqual({ why: CARGO_HOME_IS_PROJECT });
+      expect(findCargo(started, env), `${started} with the home as ${named}`).toEqual({ why: started === base ? CARGO_HOME_IN_PROJECT : CARGO_HOME_IS_PROJECT });
     }
     // For a project below the home it is, and a PATH folder inside it is passed over.
     const project = path.join(home, "work", "app");
