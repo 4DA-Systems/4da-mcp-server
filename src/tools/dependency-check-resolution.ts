@@ -199,8 +199,13 @@ function forWhom(base: Verdict, verdict: Verdict, locked: MergeItem[], places: L
   return ` This ${verdict} is for ${foldersText(others)} only: ${whose} the requirement is ${atRoot === "proceed" ? "clear (proceed)" : atRoot}.`;
 }
 
-/** A version that is written into a command: a plain one only. */
-const PLAIN_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+/**
+ * A version that is written into a command: a plain one only, with its pre-release and its build metadata when it has
+ * them. A crate is published with build metadata in its version (`2.0.9+zstd.1.5.5`), and left out of the command
+ * such a release fell back to the bare name, which cargo refuses as ambiguous beside another release of the crate
+ * (review E2 of 2026-12-27, F6: exit 101).
+ */
+const PLAIN_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 /** Commands the advice writes out; folders past them are told how theirs is formed. */
 const MAX_ADVISED_COMMANDS = 3;
 
@@ -237,7 +242,7 @@ function updateAdvice(locked: MergeItem[], fresh: MergeItem, places: LockedPlace
   const shown = groups.slice(0, MAX_ADVISED_COMMANDS).map(([command, where]) => (onlyRoot(dirs) ? command : `${command} in ${foldersText(where)}`));
   const rest = groups.slice(MAX_ADVISED_COMMANDS).reduce((n, [, where]) => n + where.length, 0);
   const more = rest > 0 ? `; and the same in ${rest} more folder${rest === 1 ? "" : "s"}, with the release ${rest === 1 ? "its" : "each one's"} lockfile holds` : "";
-  return ` | Run ${shown.join("; ")}${more} (or write "${fresh.to}"): a fresh resolve of this requirement installs ${fresh.to} (proceed). A copy that another crate in the lockfile requires at an older release stays, so scan again afterwards.`;
+  return ` | Run ${shown.join("; ")}${more} (or write "${fresh.to}"): a fresh resolve of this requirement installs ${fresh.to} (proceed). A copy that a requirement of this project or of another crate in the lockfile holds at an older release stays, so scan again afterwards.`;
 }
 
 /**

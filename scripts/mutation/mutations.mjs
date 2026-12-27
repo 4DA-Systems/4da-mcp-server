@@ -11196,4 +11196,15 @@ export const mutations = [
     replace: "  return names.test(low.join(\"\"));\n",
     intent: "a file that begins in UTF-16 of the other byte order hides the plain part's name",
     tests: ["src/__tests__/a1227-readers3-dotenv-unread.test.ts"] },
+  // 2026-12-27, review E2 of the round-3 fixes, F6: build metadata in an advised command.
+  { id: "WL20", area: "audit-1227-which-lockfile", file: "src/tools/dependency-check-resolution.ts",
+    find: "(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$/;",
+    replace: "(?:-[0-9A-Za-z.-]+)?$/;",
+    intent: "a release with build metadata is left out of the command, and two of them fall back to the bare name, which cargo refuses",
+    tests: ["src/__tests__/a1227-which-lockfile.test.ts"] },
+  { id: "WL21", area: "audit-1227-which-lockfile", file: "src/tools/dependency-check-resolution.ts",
+    find: "(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$/;",
+    replace: "(?:-[0-9A-Za-z.-]+)?(?:\\+.+)?$/;",
+    intent: "whatever follows a plus sign in a locked version is put into a command",
+    tests: ["src/__tests__/a1227-which-lockfile.test.ts"] },
 ];
