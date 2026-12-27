@@ -23,8 +23,8 @@ export interface RefusedLink {
   /** Its target as readlink gives it ("" when it could not be read). */
   target: string;
   reach: PathReach | null;
-  /** Set when `reach` is null: the link could not be read, it is one link more than MAX_LINK_HOPS, or its target may be taken from more folders than MAX_LINK_READINGS. */
-  why?: "unreadable" | "too_many_links" | "too_many_readings";
+  /** Set when `reach` is null: the link could not be read, it is one link more than MAX_LINK_HOPS, its target may be taken from more folders than MAX_LINK_READINGS, or the way to it is longer than LINK_STEPS. */
+  why?: "unreadable" | "too_many_links" | "too_many_readings" | "too_long_a_way";
 }
 
 /** Links followed on one path before the path is refused (Linux stops at 40, Windows at 63). */
@@ -121,6 +121,14 @@ type LinkOptions = ReachOptions & { below?: string; systemFiles?: boolean };
  *   by the lead, with `realpathSync.native` saying the same). Past a symbolic link it takes it from where the link leads.
  *   A junction cannot be told from a symbolic link with an absolute target here, so both are taken as either.
  * So a place has every spelling the target may be taken from, and every reading is judged before the link is followed.
+ *
+ * And how a target is walked differs by system (review F1 of 2026-12-27, the link judge's own review):
+ * - POSIX walks it part by part from the folder the link is in, and `..` is the folder above the place REACHED:
+ *   `lock -> l/../evil` with `l -> q/m` opens `q/evil`. Taken out of the text (`l/..` is nothing, so `evil` beside the
+ *   link) the judge looked at a place the system does not open, and `q/evil -> /proc/self/environ` was read into an
+ *   answer (in 6.7.2 too, which judges no link). Windows does take `l\..` out of the text, so there the text is right.
+ * - What a link's target costs to judge is the way from the place the link is in, not from the drive's root: 50 links
+ *   to one chain of 36 links in a folder 300 deep walked that depth again for every hop, and held a ping for 14 s.
  */
 interface Place {
   /** A path the system resolves to the folder, with no link on it, or the caller's own text for it (`callers`). */
@@ -134,6 +142,8 @@ interface Place {
 /** One call's walk: the links read so far over all its readings, and what does not change. */
 interface LinkWalk {
   hops: number;
+  /** The parts walked so far, over all readings (LINK_STEPS). */
+  steps: number;
   readonly now: number;
   readonly options: LinkOptions;
   /** Whether a folder keeps the paths it was written by (Windows; the platform is a parameter so that the rule has a test on every system). */
@@ -142,6 +152,18 @@ interface LinkWalk {
 
 /** The readings of one link's target, and the places a path may be in at once, past which it is not followed. */
 export const MAX_LINK_READINGS = 8;
+/**
+ * The folders and links one judging walks over all its readings, past which the path is not followed. A path of a
+ * project is some tens of parts and a link or two; 40 links whose targets are each written from the root of a deep
+ * tree are tens of thousands, for every one of the many times a path is judged (review F1 of 2026-12-27, F4). A field,
+ * so that a test can lower it.
+ */
+export const LINK_STEPS = { most: 20_000 };
+/** Tests only: the parts every judging has walked so far (what a judging costs is counted, never timed). */
+let stepsWalked = 0;
+export function _linkStepsForTests(): number {
+  return stepsWalked;
+}
 
 const NO_NAMES: readonly string[] = [];
 const NOWHERE: readonly Place[] = [];
@@ -162,7 +184,7 @@ function addPlace(list: Place[], place: Place): void {
 /** Every place `p` may be once each link on every way to it has been judged (none when nothing is there), or the first link that is not followed. */
 function linkPlaces(p: string, options: LinkOptions): readonly Place[] | RefusedLink {
   const abs = path.resolve(p);
-  const walk: LinkWalk = { hops: 0, now: Date.now(), options, keepsNames: (options.platform ?? process.platform) === "win32" };
+  const walk: LinkWalk = { hops: 0, steps: 0, now: Date.now(), options, keepsNames: (options.platform ?? process.platform) === "win32" };
   if (options.below !== undefined && lexicallyWithin(path.resolve(options.below), abs)) {
     const below = path.resolve(options.below);
     return placesPast({ at: below, names: NO_NAMES, callers: true }, path.relative(below, abs).split(/[\\/]+/).filter(Boolean), 0, walk);
@@ -182,6 +204,15 @@ function placesPast(start: Place, parts: readonly string[], from: number, walk: 
   let { at, names, callers } = start;
   for (let i = from; i < parts.length; i++) {
     const part = parts[i]!;
+    stepsWalked++;
+    if (++walk.steps > LINK_STEPS.most) return { link: path.join(at, part), target: "", reach: null, why: "too_long_a_way" };
+    // In a link's target that is walked as it is written (targetWalks): the place itself, and the folder above the place reached.
+    if (part === ".") continue;
+    if (part === "..") {
+      at = path.dirname(at);
+      if (names.length > 0) names = names.map((name) => path.dirname(name));
+      continue;
+    }
     const next = path.join(at, part);
     // A folder that was lately seen to be no link (only folders are remembered: a file link is always looked at).
     if (!((plainFolders.get(folderKey(next)) ?? 0) > walk.now)) {
@@ -232,38 +263,106 @@ function placesOfLink(place: Place, part: string, next: string, walk: LinkWalk):
   }
   const reach = pathReach(target, walk.options);
   if (reach.kind !== "local") return { link: next, target, reach };
-  // The folders the target may be taken from: where the link's folder really is, then the paths it was written by.
-  const bases: string[] = [];
+  // Where the link's folder really is: the place itself, or for a caller's own text what its links lead to (judged).
+  let real: readonly Place[] = [place];
   if (place.callers) {
     const whole = split(place.at);
-    const real = placesPast({ at: whole.root, names: NO_NAMES, callers: false }, whole.parts, 0, walk);
-    if (isRefusedLink(real)) return real;
-    for (const found of real) {
-      pushNew(bases, found.at);
-      for (const name of found.names) pushNew(bases, name);
-    }
+    const found = placesPast({ at: whole.root, names: NO_NAMES, callers: false }, whole.parts, 0, walk);
+    if (isRefusedLink(found)) return found;
+    if (found.length > 0) real = found;
   }
-  pushNew(bases, place.at);
-  for (const name of place.names) pushNew(bases, name);
   // readlink gives a link to `\\?\Volume{GUID}\x` back as `\??\Volume{GUID}\x` (review B, O1): resolved as the `\\?\`
   // form it names, so what lies past it is judged on that volume, not under a folder named `??`.
   const form = linkTargetForm(target);
-  const readings: string[] = [];
-  for (const base of bases) pushNew(readings, path.resolve(base, form));
-  if (readings.length > MAX_LINK_READINGS) return { link: next, target, reach: null, why: "too_many_readings" };
-  // The link's own spellings: past it, a relative target may be taken from any of them (see Place).
-  const written = walk.keepsNames ? [next, ...place.names.map((name) => path.join(name, part))] : NO_NAMES;
+  const walks = targetWalks(place, real, form, walk.keepsNames);
+  if (walks.length > MAX_LINK_READINGS) return { link: next, target, reach: null, why: "too_many_readings" };
+  // The link's own spellings: past it, a relative target may be taken from any of them (see Place), a caller's folder
+  // by the places it really is in too (the name the system holds once it has followed the links of that folder).
+  const written: string[] = [];
+  if (walk.keepsNames) {
+    pushNew(written, next);
+    for (const name of place.names) pushNew(written, path.join(name, part));
+    if (place.callers) {
+      for (const found of real) {
+        pushNew(written, path.join(found.at, part));
+        for (const name of found.names) pushNew(written, path.join(name, part));
+      }
+    }
+  }
   const ends: Place[] = [];
-  for (const reading of readings) {
+  for (const { start, parts, reading } of walks) {
     // `systemFiles` (a reader of a project file): on POSIX a link into /proc, /sys or /dev is not followed either.
     const tree = walk.options.systemFiles && process.platform !== "win32" ? systemTree(reading) : null;
     if (tree) return { link: next, target, reach: { kind: "device", name: tree } };
-    const own = split(reading);
-    const past = placesPast({ at: own.root, names: NO_NAMES, callers: false }, own.parts, 0, walk);
+    const past = placesPast(start, parts, 0, walk);
     if (isRefusedLink(past)) return past;
-    for (const end of past) addPlace(ends, written.length > 0 ? { at: end.at, names: [...end.names, ...written], callers: false } : end);
+    for (const end of past) {
+      // (Where a target walked as written ends is the place that is opened: the same rule for it.)
+      const reached = walk.options.systemFiles && process.platform !== "win32" ? systemTree(end.at) : null;
+      if (reached) return { link: next, target, reach: { kind: "device", name: reached } };
+      addPlace(ends, written.length > 0 ? { at: end.at, names: [...end.names, ...written], callers: false } : end);
+    }
   }
   return ends.length > MAX_LINK_READINGS ? { link: next, target, reach: null, why: "too_many_readings" } : ends;
+}
+
+/** One way a link's target is walked: from `start` over `parts`; `reading` is the target as text, from that folder. */
+interface TargetWalk {
+  start: Place;
+  parts: string[];
+  reading: string;
+}
+
+const partsOf = (text: string): string[] => text.split(/[\\/]+/).filter(Boolean);
+
+/**
+ * The ways the target `form` of a link in `place` (which really is in `real`) is walked.
+ *
+ * Where folders keep the paths they were written by (Windows): the target is text, taken from every spelling of the
+ * link's folder with `..` taken out of the text, each reading once. Elsewhere (POSIX) it is walked part by part from
+ * each place the folder really is in, or from the root when it is absolute.
+ *
+ * A walk starts as near to its end as is known to hold no link: for a reading taken from a place that is real, the
+ * nearest folder at or above that place which the reading lies in; from the root otherwise.
+ */
+function targetWalks(place: Place, real: readonly Place[], form: string, text: boolean): TargetWalk[] {
+  const out: TargetWalk[] = [];
+  const add = (walk: TargetWalk) => {
+    if (!out.some((had) => had.reading === walk.reading && had.start.at === walk.start.at && had.parts.join("/") === walk.parts.join("/"))) out.push(walk);
+  };
+  const fromRoot = (reading: string): TargetWalk => {
+    const whole = split(reading);
+    return { start: { at: whole.root, names: NO_NAMES, callers: false }, parts: whole.parts, reading };
+  };
+  if (!text) {
+    for (const base of real) {
+      const reading = path.resolve(base.at, form);
+      // A place found for a caller's text, or one the walk is in: no link is on it, and the walk goes on from there.
+      if (path.isAbsolute(form)) add({ ...fromRoot(path.parse(form).root), parts: partsOf(form.slice(path.parse(form).root.length)), reading });
+      else if (base.callers) add(fromRoot(reading));
+      else add({ start: { at: base.at, names: NO_NAMES, callers: false }, parts: partsOf(form), reading });
+    }
+    return out;
+  }
+  const seen: string[] = [];
+  const take = (base: string, isReal: boolean) => {
+    const reading = path.resolve(base, form);
+    if (seen.includes(reading)) return;
+    seen.push(reading);
+    if (!isReal) return add(fromRoot(reading));
+    // The nearest folder at or above the real place that the reading lies in.
+    for (let at = base; ; ) {
+      if (lexicallyWithin(at, reading)) return add({ start: { at, names: NO_NAMES, callers: false }, parts: partsOf(path.relative(at, reading)), reading });
+      const up = path.dirname(at);
+      if (up === at) return add(fromRoot(reading));
+      at = up;
+    }
+  };
+  for (const base of real) if (!base.callers) take(base.at, true);
+  for (const base of real) for (const name of base.names) take(name, false);
+  // The caller's own text for the folder too (a place that is real is in `real` already, with its names).
+  take(place.at, !place.callers);
+  return out;
 }
 
 /**
@@ -354,6 +453,8 @@ export function refusedLinkWords(refused: RefusedLink): string {
       ? `the link ${refused.link} leads through more than ${MAX_LINK_HOPS} links, so it is not followed`
       : refused.why === "too_many_readings"
         ? `the link ${refused.link} lies past so many other links that where it leads can be read in more than ${MAX_LINK_READINGS} ways, so it is not followed`
+        : refused.why === "too_long_a_way"
+          ? `the way to ${refused.link} leads through links and more than ${LINK_STEPS.most.toLocaleString("en-US")} folders in all, so it is not followed`
         : `the link ${refused.link} could not be read, so it is not followed`;
   }
   const why =
