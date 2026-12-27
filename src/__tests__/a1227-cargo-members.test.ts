@@ -224,7 +224,9 @@ describe("a folder that is listed in place of being asked for each name answers 
     const alone = names.flatMap((n) => members([n]));
     expect(alone).toContain("c/alpha");
     expect(alone).toContain("c/linked");
-    expect(members([...names.map((_, i) => `c/zz${i}`), ...names])).toEqual([...new Set(alone)].sort());
+    // `LINKED` and `linked` are one link where the file system folds case: its crate is given once.
+    const all = alone.includes("c/LINKED") ? alone.filter((n) => n !== "c/LINKED") : alone;
+    expect(members([...names.map((_, i) => `c/zz${i}`), ...names])).toEqual([...new Set(all)].sort());
   });
 
   it("a listed folder is said not to hold a plain name, and the disk is asked for one a file system may know by another text", () => {
@@ -295,13 +297,15 @@ describe("what the second review of the reader found (review A, 2026-12-27)", ()
     expect(stepsFor(five("ll/*")) - stepsFor(five("ls/*"))).toBe(2_000);
   });
 
-  it("many links to one big folder end as members that were not read, long before each has been listed", () => {
+  it("many links to one big folder list it once, and each costs the look at the link and at its members", () => {
     fill("big", 4_100);
     fs.mkdirSync(path.join(dir, "l"));
     for (let i = 0; i < 130; i++) link(`l/k${i}`, "big");
     const reading = new MemberReading(MAX_READER_STEPS, dir);
-    expect(reason(() => cargoMemberDirs(dir, text(["l/*/a", "l/*/b", "l/*/c", "l/*/d"]), { reading }))).toMatch(/take more than 500,000 steps/);
-    expect(reading.listings).toBeLessThan(125);
+    expect(cargoMemberDirs(dir, text(["l/*/a", "l/*/b", "l/*/c", "l/*/d"]), { reading })).toEqual([]);
+    // `l`, and the folder all of them lead to (until review E3 of 2026-12-27 each link listed it again, up to the bound).
+    expect(reading.listings).toBe(2);
+    expect(reading.steps).toBeLessThan(130 * (LINK_STEPS + 4 * DISK_STEPS));
   });
 
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("a folder that can be entered and not listed still holds the members written out in it (as cargo finds them)", () => {

@@ -92,7 +92,8 @@ describe("a member's manifest edited while the server runs (F2)", () => {
       manifestPrivateSources(at(r), "crates.io", { within: dir, manifests, inputs: given });
       return [...given.keys()].sort();
     });
-    expect(inputs).toEqual([[at("m/x/Cargo.toml"), at("m/y/Cargo.toml")], []]);
+    // And the folder their pattern is matched in, where a new one would appear (review E2).
+    expect(inputs).toEqual([[at("m"), at("m/x/Cargo.toml"), at("m/y/Cargo.toml")], []]);
   });
 });
 

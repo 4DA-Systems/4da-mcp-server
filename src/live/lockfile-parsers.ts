@@ -48,7 +48,7 @@ import { runSteps, STEP_MASK, type Steps } from "./yield-point.js";
 import { emptySource, found, InstanceSet, partialRead, unreadableReason, type DeclaredDependency, type LockfileProblem, type PackageInstance, type VersionSource } from "./lockfile-types.js";
 import { resolvePhp, resolveRuby } from "./lockfile-parsers-rbphp.js";
 import { isMergeConflictError, readManifestText, readTextFile } from "./text-file.js";
-import { isPublicCratesSource, rememberNpmLockLocationsSteps, sourceLabel, type PrivateIndexEntry } from "./private-packages.js";
+import { isPublicCratesSource, rememberNpmLockLocationsSteps, sourceLabel, UNUSED_PATCH, type PrivateIndexEntry } from "./private-packages.js";
 import type { OsvEcosystem } from "./types.js";
 import { projectExists } from "../project-fs.js";
 import { pushTo } from "./push-to.js";
@@ -1077,10 +1077,11 @@ interface CargoPackage {
  * Every `[[package]]` table in a Cargo.lock, read field by field. The old
  * reader required `name` and `version` on consecutive lines; that holds for
  * cargo's own writer, but the table is TOML and nothing else guarantees it.
+ * `table`: the same of its `[[patch.unused]]` tables, the patches nothing took.
  */
-export function parseCargoLockPackages(content: string): CargoPackage[] {
+export function parseCargoLockPackages(content: string, table: "package" | "patch.unused" = "package"): CargoPackage[] {
   const packages: CargoPackage[] = [];
-  for (const block of content.split(/^\[\[package\]\]\s*$/m).slice(1)) {
+  for (const block of content.split(table === "package" ? /^\[\[package\]\]\s*$/m : /^\[\[patch\.unused\]\]\s*$/m).slice(1)) {
     const body = block.split(/^\[(?!\[package\]\])/m)[0];
     const field = (key: string) => new RegExp(`^${key}\\s*=\\s*"([^"]*)"`, "m").exec(body)?.[1] ?? null;
     const name = field("name");
@@ -1310,6 +1311,9 @@ function resolveRust(cwd: string): VersionSource {
       instances.add(pkg.name, pkg.version);
       pushTo(versionsByName, pkg.name, pkg.version);
     }
+    // A patch cargo recorded as not used is the project's own crate all the same, from a folder, git or another registry
+    // (review E1's M1, 2026-12-27; in 6.7.2 too). Local code, so a crate the lockfile installs under that name stays looked up.
+    if (content.includes("[[patch.unused]]")) for (const { name } of parseCargoLockPackages(content, "patch.unused")) privateIndex.push({ name, version: null, registry: UNUSED_PATCH, file: lockPath, local: true });
     // The version a direct dependency resolves to: the one a workspace member
     // names. Cargo writes "name version" when two versions coexist, else "name".
     for (const member of packages.filter(isLocal)) {
