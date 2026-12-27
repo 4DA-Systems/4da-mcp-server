@@ -840,6 +840,10 @@ export class LiveIntelligence {
 
   /** applyGroups as steps (runSteps / runStepsYielding, pre-publish round 10, W11); true when done. */
   private *applyGroupsSteps(groups: ResolutionGroup[], projectRoot: string | null, memberConfigDirs: string[]): Steps<true> {
+    // A pause point before the rules are read: the walk that came before this is one step and the reading of every
+    // folder's settings is another, and with nothing between them a first call held the server for both (250 projects:
+    // 2.5 s with no answer to a ping, 0.9 s in 6.7.2, which read fewer settings files in each folder).
+    yield;
     // The rules never throw: a reader that fails makes its ecosystems private (review 8, B7). Read through the one reading
     // (PrivatePackageRules.reread): every directory an earlier walk gave stays an input, and what the last rules said is
     // held while its source is missing. Built from nothing here, a re-walk forgot both (review 15, F1, F2).
