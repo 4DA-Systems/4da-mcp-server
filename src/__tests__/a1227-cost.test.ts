@@ -520,6 +520,73 @@ describe("a workspace with no lockfile is read in proportion to its members, not
     expect(li.lookupPrivateReason("npm", "lodash")).toBeNull();
   });
 
+  // Review E2 of 2026-12-27, F2: what was still worked out again for every member.
+  it("a catalog is read once for the workspace, however many members take a dependency from it", async () => {
+    const opensOf = async (n: number) => {
+      workspace(n);
+      write("pnpm-workspace.yaml", "packages:\n  - 'apps/*'\ncatalog:\n  lodash: ^4.17.21\n  zq-cat-git: github:zq-org/zq-cat-git\n");
+      for (let i = 0; i < n; i++) write(`apps/a${i}/package.json`, JSON.stringify({ name: `zq-member-${i}`, version: "1.0.0", dependencies: { lodash: "catalog:", "zq-cat-git": "catalog:" } }));
+      touched.opens.clear();
+      const li = await live();
+      return { li, yaml: touched.opens.get("pnpm-workspace.yaml") ?? 0 };
+    };
+    const few = await opensOf(10);
+    const many = await opensOf(40);
+    // It was opened once more for every member that takes a dependency from it (10 members: 10 more; 40: 40 more).
+    expect(many.yaml).toBeLessThanOrEqual(few.yaml + 2);
+    expect(many.yaml).toBeLessThan(12);
+    // What the catalog says still decides: a name it takes from git is withheld, one it takes from the registry is not.
+    expect(many.li.lookupPrivateReason("npm", "zq-cat-git")).toMatch(/github:zq-org\/zq-cat-git/);
+    expect(many.li.lookupPrivateReason("npm", "lodash")).toBeNull();
+  });
+
+  it("a catalog is the catalog of its own workspace: an inner one and an outer one are not taken for each other", async () => {
+    const { unlockedManifestSources } = await import("../live/resolution.js");
+    write("pnpm-workspace.yaml", "packages:\n  - 'apps/*'\ncatalog:\n  zq-x: github:zq-org/zq-x\n  zq-y: ^1.0.0\n");
+    write("package.json", JSON.stringify({ name: "zq-outer", private: true }));
+    write("apps/a0/package.json", JSON.stringify({ name: "zq-outer-a0", version: "1.0.0", dependencies: { "zq-x": "catalog:", "zq-y": "catalog:" } }));
+    write("inner/pnpm-workspace.yaml", "packages:\n  - 'pkgs/*'\ncatalog:\n  zq-x: ^1.0.0\n  zq-y: github:zq-org/zq-y\n");
+    write("inner/package.json", JSON.stringify({ name: "zq-inner", private: true }));
+    write("inner/pkgs/i0/package.json", JSON.stringify({ name: "zq-inner-i0", version: "1.0.0", dependencies: { "zq-x": "catalog:", "zq-y": "catalog:" } }));
+    const outer = { path: "apps/a0/package.json", ecosystem: "npm" };
+    const inner = { path: "inner/pkgs/i0/package.json", ecosystem: "npm" };
+    for (const order of [[outer, inner], [inner, outer]]) {
+      const read = unlockedManifestSources(dir, order, []);
+      const from = (n: string) => read.entries.filter((e) => e.entry.name === n).map((e) => path.relative(dir, e.entry.file).split(path.sep).join("/"));
+      // zq-x is git only in the outer workspace, zq-y only in the inner one.
+      expect(from("zq-x"), order[0].path).toEqual(["apps/a0/package.json"]);
+      expect(from("zq-y"), order[0].path).toEqual(["inner/pkgs/i0/package.json"]);
+    }
+  });
+
+  it("two workspaces in one tree: each member is given its own root's answer, and each root's once", async () => {
+    const { unlockedManifestSources } = await import("../live/resolution.js");
+    for (const w of ["one", "two"]) {
+      write(`${w}/package.json`, JSON.stringify({ name: `zq-${w}`, private: true, workspaces: ["m/*"], dependencies: { [`zq-${w}-local`]: `file:./vendor/zq-${w}-local` } }));
+      for (let i = 0; i < 3; i++) write(`${w}/m/p${i}/package.json`, JSON.stringify({ name: `zq-${w}-p${i}`, version: "1.0.0", dependencies: { lodash: "^4.17.21" } }));
+    }
+    // The members alone, as when the walk lists them and neither root: each is given what its root knows.
+    const manifests = ["one", "two"].flatMap((w) => [0, 1, 2].map((i) => ({ path: `${w}/m/p${i}/package.json`, ecosystem: "npm" })));
+    const read = unlockedManifestSources(dir, manifests, []);
+    const of = (n: string) => read.entries.filter((e) => e.entry.name === n);
+    for (const w of ["one", "two"]) {
+      expect(of(`zq-${w}-local`).map((e) => e.entry.file), w).toEqual([path.join(dir, w, "package.json")]);
+      for (const i of [0, 1, 2]) expect(of(`zq-${w}-p${i}`), `${w} p${i}`).toHaveLength(1);
+    }
+    expect(of("lodash")).toHaveLength(0);
+  });
+
+  it("a root that declares very many local dependencies is not copied into every member's answer", async () => {
+    const { unlockedManifestSources } = await import("../live/resolution.js");
+    const many = Object.fromEntries(Array.from({ length: 3000 }, (_, i) => [`zq-l${i}`, `file:../x${i}`]));
+    workspace(40, { dependencies: many });
+    const manifests = Array.from({ length: 40 }, (_, i) => ({ path: `apps/a${i}/package.json`, ecosystem: "npm" }));
+    const read = unlockedManifestSources(dir, manifests, []);
+    // Each of the root's 3,000 names once, with every member's own name once: not 40 times 3,000 looked at.
+    expect(read.entries.filter((e) => e.entry.name.startsWith("zq-l"))).toHaveLength(3000);
+    expect(read.entries).toHaveLength(3000 + 40);
+  });
+
   it("an alias the root declares is the root's for every member: the key is withheld, the target is not", async () => {
     workspace(8, { dependencies: { "zq-alias-key": "npm:lodash@^4.17.21" } });
     const li = await live();

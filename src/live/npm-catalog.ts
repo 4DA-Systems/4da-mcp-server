@@ -44,19 +44,34 @@ function fromMaps(file: string, byName: Map<string, Catalog>): NpmCatalogs {
   return { file, lookup: (catalog, name) => byName.get(catalog)?.get(name) };
 }
 
-/** The catalogs that apply to the npm project in `dir`. Reads files only when called. */
-export function npmCatalogsFor(dir: string): NpmCatalogs {
+/**
+ * The catalogs one reading has found already, by the folder they apply to: one `pnpm-workspace.yaml` is every
+ * member's, and each member that asked looked for it from its own folder upward and read and parsed it again. With 511
+ * members that take a dependency from a catalog of 3,000 entries a ping waited 5.8 s, with 20,000 entries 26 s (review
+ * E2 of 2026-12-27, F2; 11.8 s in 6.7.2). A folder's answer is the answer of every folder the search passed on the
+ * way to it, so a second member asks its own folder and then has its parent's.
+ */
+export type CatalogMemo = Map<string, NpmCatalogs>;
+
+/** The catalogs that apply to the npm project in `dir`. Reads files only when called, and each folder once for a `memo`. */
+export function npmCatalogsFor(dir: string, memo?: CatalogMemo): NpmCatalogs {
+  const passed: string[] = [];
+  let found: NpmCatalogs | undefined;
   let at = path.resolve(dir);
-  for (let level = 0; level < MAX_LEVELS; level++) {
+  for (let level = 0; level < MAX_LEVELS && found === undefined; level++) {
+    found = memo?.get(at);
+    if (found !== undefined) break;
+    passed.push(at);
     const yaml = path.join(at, "pnpm-workspace.yaml");
-    if (isFile(yaml)) return readPnpmCatalogs(yaml);
-    const bun = readBunCatalogs(path.join(at, "package.json"));
-    if (bun) return bun;
+    if (isFile(yaml)) found = readPnpmCatalogs(yaml);
+    else found = readBunCatalogs(path.join(at, "package.json")) ?? undefined;
     const up = path.dirname(at);
     if (up === at) break;
     at = up;
   }
-  return none(null);
+  const catalogs = found ?? none(null);
+  if (memo) for (const folder of passed) memo.set(folder, catalogs);
+  return catalogs;
 }
 
 function isFile(file: string): boolean {
@@ -274,9 +289,9 @@ function readBunCatalogs(file: string): NpmCatalogs | null {
 }
 
 /** A lazy, memoized catalog reader for one directory: no file is touched until a `catalog:` spec asks. */
-export function lazyNpmCatalogs(dir: string): NpmCatalogs & { read(): NpmCatalogs | null } {
+export function lazyNpmCatalogs(dir: string, memo?: CatalogMemo): NpmCatalogs & { read(): NpmCatalogs | null } {
   let got: NpmCatalogs | null = null;
-  const get = () => (got ??= npmCatalogsFor(dir));
+  const get = () => (got ??= npmCatalogsFor(dir, memo));
   return {
     get file() {
       return get().file;

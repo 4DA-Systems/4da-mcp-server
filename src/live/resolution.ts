@@ -25,7 +25,7 @@ import { anySignatureChanged, fileSignature, signatureMap, signatureMtime, type 
 import { normalizePythonName, requirementFiles } from "./lockfile-parsers-pygo.js";
 import { checkInstallState } from "./install-state.js";
 import { expandWorkspaces, memberNamesOf, pnpmYamlList, readManifestDeclarations } from "./js-manifests.js";
-import { lazyNpmCatalogs } from "./npm-catalog.js";
+import { lazyNpmCatalogs, type CatalogMemo } from "./npm-catalog.js";
 import { classifyNpmSpec } from "./npm-spec.js";
 import { AMBIGUOUS_SPEC_MARK, AMBIGUOUS_SPEC_START, NOT_PARSED, UNREAD_CATALOG_MARK, cargoTextNamesPrivate, manifestPrivateSources, type CargoManifestsRead, type CargoRootsRead } from "./private-packages.js";
 import { allOverrideSpecs } from "./overrides.js";
@@ -170,9 +170,11 @@ function specWords(kind: "git" | "url" | "file" | "local" | "catalog" | "ambiguo
 function nonRegistryDirect(dir: string, read: VersionSource, watched: Set<string>, aliases: Map<string, string>, catalogProblems: Array<{ file: string; why: string; names: string[] }> = [], pass?: WorkspacePass): NotRegistryDependency[] {
   const out = new Map<string, NotRegistryDependency>();
   const catalogsByDir = new Map<string, ReturnType<typeof lazyNpmCatalogs>>();
+  // One catalog file is read once: for all the members of this call, and with a pass for all the calls of the pass.
+  const catalogFiles: CatalogMemo = pass?.catalogs ?? new Map();
   const catalogsFor = (base: string) => {
     let c = catalogsByDir.get(base);
-    if (!c) catalogsByDir.set(base, (c = lazyNpmCatalogs(base)));
+    if (!c) catalogsByDir.set(base, (c = lazyNpmCatalogs(base, catalogFiles)));
     return c;
   };
   const add = (d: NotRegistryDependency) => {
@@ -274,10 +276,12 @@ function nonRegistryDirect(dir: string, read: VersionSource, watched: Set<string
     const enclosing = enclosingNpmWorkspace(dir, watched, pass);
     if (enclosing && !pass) for (const d of nonRegistryDirect(enclosing, NO_LOCKFILE, watched, aliases)) add(d);
     else if (enclosing && pass) {
-      // The root's answer does not depend on which member asks: it is worked out once for the pass.
-      let found = pass.roots.get(enclosing);
-      if (!found) pass.roots.set(enclosing, (found = nonRegistryDirect(enclosing, NO_LOCKFILE, new Set(), new Map(), [], pass)));
-      for (const d of found) add(d);
+      // The root's answer does not depend on which member asks: it is worked out once for the pass, and the caller of
+      // the pass adds it once, after the first member that names the root (unlockedManifestSources). Copied into every
+      // member's answer, a root with 20,000 `file:` dependencies above 511 members held the server for 9 s (review E2
+      // of 2026-12-27, F2; 0.7 s in 6.7.2).
+      if (!pass.roots.has(enclosing)) pass.roots.set(enclosing, nonRegistryDirect(enclosing, NO_LOCKFILE, new Set(), new Map(), [], pass));
+      pass.rootOf.set(dir, enclosing);
     }
   }
   if (read.source) {
@@ -353,8 +357,12 @@ interface WorkspacePass {
   ancestors: Map<string, { hasYaml: boolean; declared: ReturnType<typeof readManifestDeclarations>; members: ReadonlySet<string> | null }>;
   /** A root's own answer, the same for every member that asks. */
   roots: Map<string, NotRegistryDependency[]>;
+  /** The root each member that asked is a member of, by the folder nonRegistryDirect was given. */
+  rootOf: Map<string, string>;
+  /** The catalog files read in this pass (npm-catalog.ts). */
+  catalogs: CatalogMemo;
 }
-const newWorkspacePass = (): WorkspacePass => ({ ancestors: new Map(), roots: new Map() });
+const newWorkspacePass = (): WorkspacePass => ({ ancestors: new Map(), roots: new Map(), rootOf: new Map(), catalogs: new Map() });
 
 /**
  * The npm workspace root above `dir` that lists it as a member (package.json `workspaces` or
@@ -716,6 +724,7 @@ export function unlockedManifestSources(root: string, manifests: ReadonlyArray<{
   // A name a workspace root gives (a member's own name, a dependency it takes from a path) is given by every member
   // that asks the root: it is kept once.
   const npmGiven = new Set<string>();
+  const rootsGiven = new Set<string>();
   const given = new Set<readonly PrivateIndexEntry[]>();
   for (const m of manifests) {
     const base = path.basename(m.path);
@@ -735,7 +744,12 @@ export function unlockedManifestSources(root: string, manifests: ReadonlyArray<{
         const own = readRuleFile(path.join(dir, base));
         if (own.state === "unreadable") notRead(ecosystem, { name: "", version: null, registry: "a file that could not be read", file: path.join(dir, base), unread: own.reason });
         const none: VersionSource = { versions: new Map(), instances: [], source: null, kind: null };
-        for (const d of nonRegistryDirect(dir, none, new Set(), new Map(), [], workspaces)) {
+        const direct = nonRegistryDirect(dir, none, new Set(), new Map(), [], workspaces);
+        // Its workspace root's answer follows the first member that names the root, once (as each member's answer held it).
+        const above = workspaces.rootOf.get(dir);
+        const fromRoot = above !== undefined && !rootsGiven.has(above) ? (workspaces.roots.get(above) ?? []) : [];
+        if (above !== undefined) rootsGiven.add(above);
+        for (const d of fromRoot.length > 0 ? [...direct, ...fromRoot] : direct) {
           if (d.aliasKey || d.unknownSource) continue;
           const once = `${d.name}\0${d.file}\0${d.from}`;
           if (npmGiven.has(once)) continue;
