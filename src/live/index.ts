@@ -30,7 +30,7 @@ import type { CheckEcosystem, ReleaseMetadataSource } from "./release-metadata.j
 import { fetchRegistryHealthFor } from "./registry-health.js";
 import { commonPathRoot, dedupeDependencies, dedupeDependenciesSteps, emptyVulnResult } from "./dependency-set.js";
 import { groupIsStale, resolveGroup, resolveGroupSteps, unlockedManifestSources, unlockedPythonGroups, withDeclaredNames, type GroupResolution, type ResolutionGroup } from "./resolution.js";
-import { runSteps, runStepsYielding, STEP_MASK, type Steps } from "./yield-point.js";
+import { runSteps, runStepsYielding, STEP_MASK, type Steps, yieldIfDue } from "./yield-point.js";
 import { mapEcosystem } from "./version-resolver.js";
 import { oneMemberPass, takeMemberPass, type MemberPass } from "./cargo-members.js";
 import type { CargoManifestsRead, CargoRootsRead } from "./private-packages.js";
@@ -588,6 +588,17 @@ export class LiveIntelligence {
   async readProjectYielding(started: string, walk: ProjectWalk, retry = false): Promise<boolean> {
     const listed = this.listProject(started, walk);
     if (!listed) return false;
+    // A turn for the event loop between the walk and the reading of every folder's settings: each is one step, and with
+    // nothing between them a first call held the server for both (250 projects: 2.5 s with no answer to a ping, 0.9 s in
+    // 6.7.2, which read fewer settings files in each folder). Only here: this is the first reading, which every call
+    // waits for (main.ts), or a retry while FAILED, when every name is withheld. A reading in one go that ran in that
+    // turn has read the project: this one stops, as at every later pause.
+    const run = this.initRun;
+    const turn = yieldIfDue();
+    if (turn) {
+      await turn;
+      if (this.initRun !== run) return false;
+    }
     return this.readListed(started, walk, listed, retry);
   }
 
@@ -840,10 +851,10 @@ export class LiveIntelligence {
 
   /** applyGroups as steps (runSteps / runStepsYielding, pre-publish round 10, W11); true when done. */
   private *applyGroupsSteps(groups: ResolutionGroup[], projectRoot: string | null, memberConfigDirs: string[]): Steps<true> {
-    // A pause point before the rules are read: the walk that came before this is one step and the reading of every
-    // folder's settings is another, and with nothing between them a first call held the server for both (250 projects:
-    // 2.5 s with no answer to a ping, 0.9 s in 6.7.2, which read fewer settings files in each folder).
-    yield;
+    // No pause point before the rules are read. A project already read is walked again by the call that finds a watched
+    // folder changed (walkAgain), and the walk records the new signatures: a second call that began in a turn given here
+    // would find nothing changed and be answered from the rules of before the walk, though the walk had already found
+    // the settings file that makes its name private. The first reading pauses in readProjectYielding instead.
     // The rules never throw: a reader that fails makes its ecosystems private (review 8, B7). Read through the one reading
     // (PrivatePackageRules.reread): every directory an earlier walk gave stays an input, and what the last rules said is
     // held while its source is missing. Built from nothing here, a re-walk forgot both (review 15, F1, F2).

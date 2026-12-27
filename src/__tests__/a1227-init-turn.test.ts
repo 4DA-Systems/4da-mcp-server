@@ -15,7 +15,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { createRequire, syncBuiltinESMExports } from "node:module";
-import { LiveIntelligence, type ProjectWalk } from "../live/index.js";
+import { callMark, LiveIntelligence, type ProjectWalk } from "../live/index.js";
 import { PrivatePackageRules, virtualenvConfigFiles } from "../live/private-packages.js";
 import { scanProjectTree, treeResolutionGroups } from "../project-tree.js";
 
@@ -105,6 +105,27 @@ describe("the first reading of a project: a turn of the event loop between the w
     expect(stepped).toBe(false);
     expect(order).toEqual(["walk", "turn", "settings"]);
     expect(live.isInitialized()).toBe(true);
+  });
+});
+
+describe("a project already read, walked again by a call: no turn between the walk and the settings", () => {
+  it("a new sub-project found by the walk: its settings are read in the walk's own turn, before any other call can begin", async () => {
+    const live = new LiveIntelligence(null);
+    expect(live.readProject(project, walkThen(() => undefined))).toBe(true);
+    await new Promise((resolve) => setImmediate(resolve));
+    // A sub-project with settings of its own appears: the root folder changed, and the walk reports another shape.
+    const sub = path.join(project, "zq-sub");
+    fs.mkdirSync(sub);
+    fs.writeFileSync(path.join(sub, "package.json"), JSON.stringify({ name: "zq-sub", version: "1.0.0", dependencies: { "zq-dep": "1.0.0" } }));
+    fs.writeFileSync(path.join(sub, "package-lock.json"), JSON.stringify({ name: "zq-sub", version: "1.0.0", lockfileVersion: 3, packages: { "": { name: "zq-sub", version: "1.0.0" } } }));
+    fs.writeFileSync(path.join(sub, ".npmrc"), "@zq:registry=https://npm.zq-company.invalid/\n");
+    order = [];
+    await live.beginCall(callMark());
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(order.slice(0, 2)).toEqual(["walk", "settings"]);
+    expect(order.indexOf("turn")).toBeGreaterThan(order.indexOf("settings"));
+    // And the name the new settings make private is private for the next call.
+    expect(live.lookupPrivateReason("npm", "@zq/anything")).toMatch(/^@zq is mapped to a private registry in /);
   });
 });
 
