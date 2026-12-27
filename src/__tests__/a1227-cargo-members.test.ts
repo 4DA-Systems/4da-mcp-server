@@ -239,6 +239,8 @@ describe("a folder that is listed in place of being asked for each name answers 
       return reading.steps - listed - 1; // One for `c`, gone through again.
     };
     for (const name of ["none", "no-ne", "n.o", "x_1"]) expect(cost(name), name).toBe(0);
+    // An entry's name in another case: the disk is asked on every system, and only one that folds case finds it there.
+    for (const name of ["A", "B"]) expect(cost(name), name).toBeGreaterThanOrEqual(DISK_STEPS);
     // (`none.` on Windows is a manifest whose members are not read: its own test is below.)
     for (const name of ["NONE~1", "n\u00f3", "n:o", ...(process.platform === "win32" ? [] : ["none."])]) expect(cost(name), name).toBe(DISK_STEPS);
   });

@@ -4153,10 +4153,13 @@ function cargoPrivateSources(dir: string, options: ManifestSourceOptions & { man
     // they lie: one in a folder the walk does not enter (`vendor/m`) was read by nobody, and the private crate it names was
     // sent (a known limit until review E1's M2 of 2026-12-27; in 6.7.2 too). Inside the folder members are read in.
     const files = [root, ...members];
-    const listed = new Set(files);
-    const reached = new Set(files.map((file) => places.get(file) ?? file));
+    // Made for the first of them: most of 512 roots over the same 2,000 members take none.
+    let listed: Set<string> | null = null;
+    let reached: Set<string> | null = null;
     const takes = (entry: PrivateIndexEntry) => {
       const file = entry.at === undefined ? root : path.join(entry.at, "Cargo.toml");
+      listed ??= new Set(files);
+      reached ??= new Set(files.map((known) => places.get(known) ?? known));
       if (listed.has(file) || !isInside(entry.at!, from(dir), path)) return;
       listed.add(file);
       const real = passMemo(`cargo-place\0${entry.at}`, () => {
@@ -4170,7 +4173,7 @@ function cargoPrivateSources(dir: string, options: ManifestSourceOptions & { man
     };
     for (const file of files) {
       const manifest = manifestOf(file);
-      for (const entry of manifest.own.entries) if (entry.local) takes(entry);
+      for (const entry of manifest.own.entries) if (entry.local && !entry.ownCrate) takes(entry);
       // The workspace's own crates (the root package and every member) are local code too (R8).
       given(manifest.own.entries);
       if (manifest.own.unread !== null) noteUnread(file, manifest.own.unread);

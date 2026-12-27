@@ -813,8 +813,15 @@ export class MemberReading {
 
   /** Whether a folder is in `root`, both where they really are (a folder of one path is known by it alone). */
   holder(root: string): (real: string) => boolean {
-    const at = whereFolderIs(root);
-    return (real) => isInside(real, root, path) || (at !== null && isInside(real, at, path));
+    const roots = [...new Set([root, whereFolderIs(root) ?? root])];
+    // Asked of each folder that holds members once: 100 roots over the same 500 are 50,000 members in one folder.
+    const holds = new Map<string, boolean>();
+    return (real) => {
+      const up = path.dirname(real);
+      let held = holds.get(up);
+      if (held === undefined) holds.set(up, (held = roots.some((at) => isInside(up, at, path))));
+      return held || roots.some((at) => path.relative(at, real) === "");
+    };
   }
 
   /** Whether the folder `dir` holds a Cargo.toml this server may open; past MAX_MEMBER_MANIFESTS_READ of them the reading ends. */
@@ -952,14 +959,13 @@ function readForAll(root: string, within: string, text: string, state: PassState
     state?.readings.set(within, reading);
     reading.nextRoot();
     const found = readMembers(root, within, text, reading, keepMet(read.met));
-    const direct = new Set(found.filter((dir) => reading.isDirect(dir)));
-    const held = direct.size < found.length ? reading.holder(root) : null;
+    const held = found.every((dir) => reading.isDirect(dir)) ? null : reading.holder(root);
     // A crate that several links lead to is given once, by the first of them (and by its own path, where a pattern names that).
     const reached = new Set<string>();
-    read.dirs = found.filter((dir) => {
-      if (direct.has(dir)) return true;
+    read.dirs = held === null ? found : found.filter((dir) => {
+      if (reading.isDirect(dir)) return true;
       const real = reading.placeOf(dir);
-      if (real === null || !held!(real)) read.indirect.add(dir);
+      if (real === null || !held(real)) read.indirect.add(dir);
       if (real === null || real === dir) return true;
       if (reached.has(real)) return false;
       reached.add(real);
