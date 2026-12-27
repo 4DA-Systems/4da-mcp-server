@@ -311,7 +311,7 @@ export class LiveIntelligence {
   private knownGroups = new Map<string, KnownGroup>();
   private awayGroups = new Map<string, KnownGroup>();
   /** knownDirsWide's answers for one reading of the rules. */
-  private dirsWide: { rules: PrivatePackageRules; byEcosystem: Map<string, string | null> } | null = null;
+  private dirsWide: { rules: PrivatePackageRules; manifests: ReadonlyArray<{ path: string; ecosystem: string }> | null; byEcosystem: Map<string, string | null> } | null = null;
   /**
    * Bumped by every resolution that starts: an init run in steps (initFromProjectTreeYielding)
    * stops at its next pause once another one has started, so it never writes over a newer set.
@@ -1575,13 +1575,26 @@ export class LiveIntelligence {
    * for the server's own lookups only, as every registry-wide reason; kept per reading of the rules.
    */
   private knownDirsWide(ecosystem: string): string | null {
-    if (this.dirsWide?.rules !== this.privateRules) this.dirsWide = { rules: this.privateRules, byEcosystem: new Map() };
+    const manifests = this.unlockedSources?.manifests ?? null;
+    if (this.dirsWide?.rules !== this.privateRules || this.dirsWide.manifests !== manifests) this.dirsWide = { rules: this.privateRules, manifests, byEcosystem: new Map() };
     const kept = this.dirsWide.byEcosystem.get(ecosystem);
     if (kept !== undefined) return kept;
     let why: string | null = null;
     for (const d of this.privateRules.knownDirs()) {
       why = this.privateRules.ecosystemWide(ecosystem, d, false);
       if (why) break;
+    }
+    // A manifest with no lockfile is a project too, and no group: what the settings of its folder make of the registry
+    // holds for a package that is not installed yet, as a group's do. A private `registry=` in the `.npmrc` beside such
+    // a package.json (or in a dotenv file Bun loads there) let a name declared only there be looked up (reported by
+    // the second fix of the readers, 2026-12-27; in 6.7.2 too).
+    if (!why) {
+      for (const m of manifests ?? []) {
+        if (m.ecosystem !== ecosystem) continue;
+        // The manifest is named by its path below the root that was walked.
+        why = this.privateRules.ecosystemWide(ecosystem, path.resolve(this.unlockedSources?.root ?? "", path.dirname(m.path)), false);
+        if (why) break;
+      }
     }
     this.dirsWide.byEcosystem.set(ecosystem, why);
     return why;

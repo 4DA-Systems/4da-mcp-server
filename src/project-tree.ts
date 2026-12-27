@@ -244,6 +244,13 @@ const MAX_LISTED_SKIPS = 50;
  */
 const REGISTRY_CONFIG_FILES = new Set([".npmrc", ".yarnrc.yml", "bunfig.toml", "Pipfile", "pnpm-workspace.yaml"]);
 /**
+ * The dotenv files Bun loads before `bun install` (live/dotenv-registry.ts BUN_DOTENV_FILES, which a test holds this
+ * equal to): beside a package.json one of them is a registry configuration file too. A folder that held only those two
+ * was no folder the rules read, and a registry set there let the project's names be looked up (reported by the second
+ * fix of the readers, 2026-12-27; in 6.7.2 too).
+ */
+export const BUN_DOTENV_NAMES: ReadonlySet<string> = new Set([".env", ".env.local", ".env.production", ".env.production.local"]);
+/**
  * At most this many such directories are read for private scopes: the private-package rules' bound (MAX_RULE_DIRS).
  * Past it `registryConfigDirsTruncated` is set and the live layer withholds every name (one could be private by a
  * folder not read). It was 500, past which the rest went unread, silently.
@@ -979,7 +986,7 @@ function walkProjectTree(
   const registryConfigDirs: string[] = [];
   let registryConfigDirsTruncated = false;
   const noteRegistryConfig = (dir: string, names: string[]) => {
-    if (!names.some((n) => REGISTRY_CONFIG_FILES.has(n))) return;
+    if (!names.some((n) => REGISTRY_CONFIG_FILES.has(n)) && !(names.includes("package.json") && names.some((n) => BUN_DOTENV_NAMES.has(n)))) return;
     if (registryConfigDirs.length < SETTINGS_FOLDERS.bound) registryConfigDirs.push(dir);
     else registryConfigDirsTruncated = true;
   };
