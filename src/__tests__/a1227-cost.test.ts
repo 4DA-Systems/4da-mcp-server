@@ -300,6 +300,8 @@ describe("a manifest is read and parsed once per call, however many of its depen
   // found the crate's declaration by going through every line with a search of what it had found so far.
   const cargo = (n: number) => `[package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\n${Array.from({ length: n }, (_, i) => `zq-c${i} = "1.0.0"`).join("\n")}\n`;
   const npm = (n: number) => JSON.stringify({ name: "app", version: "1.0.0", dependencies: Object.fromEntries(Array.from({ length: n }, (_, i) => [`zq-n${i}`, "^1.0.0"])) });
+  /** The command of a fix that is one (a fix may be an instruction in words). */
+  const command = (fix: unknown): string | undefined => (fix as { command?: string } | null)?.command;
   const opensFor = async (file: string, text: string, ecosystem: string, names: string[]) => {
     fs.writeFileSync(path.join(dir, file), text);
     touched.opens.clear();
@@ -313,7 +315,7 @@ describe("a manifest is read and parsed once per call, however many of its depen
     expect(few.opens).toBe(1);
     expect(many.opens).toBe(1);
     // The same fix as ever for each.
-    expect(many.fixes.map((f) => f?.command)).toEqual(Array.from({ length: 60 }, (_, i) => `cargo update -p zq-c${i}@1.0.0 --precise 1.0.5`));
+    expect(many.fixes.map(command)).toEqual(Array.from({ length: 60 }, (_, i) => `cargo update -p zq-c${i}@1.0.0 --precise 1.0.5`));
   });
 
   it("a package.json the same, and it is parsed once", async () => {
@@ -328,7 +330,7 @@ describe("a manifest is read and parsed once per call, however many of its depen
       const many = await opensFor("package.json", npm(60), "npm", Array.from({ length: 60 }, (_, i) => `zq-n${i}`));
       expect(many.opens).toBe(1);
       expect(parsed).toBe(1);
-      expect(many.fixes.every((f) => f?.command === "npm update " + many.fixes.indexOf(f).toString().replace(/^/, "zq-n"))).toBe(true);
+      expect(many.fixes.map(command)).toEqual(Array.from({ length: 60 }, (_, i) => `npm update zq-n${i}`));
     } finally {
       JSON.parse = parse;
     }
@@ -338,7 +340,7 @@ describe("a manifest is read and parsed once per call, however many of its depen
     await opensFor("Cargo.toml", cargo(6), "crates.io", ["zq-c0"]);
     fs.writeFileSync(path.join(dir, "Cargo.toml"), cargo(6).replace('zq-c0 = "1.0.0"', 'zq-c0 = "=1.0.0"'));
     const next = await runWithCallBudget(Date.now(), async () => directFix(dir, "crates.io", "zq-c0", "1.0.0", "1.0.5"));
-    expect(next?.command).not.toBe("cargo update -p zq-c0@1.0.0 --precise 1.0.5");
+    expect(command(next)).not.toBe("cargo update -p zq-c0@1.0.0 --precise 1.0.5");
     touched.opens.clear();
     directFix(dir, "crates.io", "zq-c0", "1.0.0", "1.0.5");
     directFix(dir, "crates.io", "zq-c1", "1.0.0", "1.0.5");
@@ -351,8 +353,8 @@ describe("a manifest is read and parsed once per call, however many of its depen
     fs.writeFileSync(path.join(dir, "Cargo.toml"), cargo(3));
     fs.writeFileSync(path.join(other, "Cargo.toml"), cargo(3).replace(/zq-c/g, "zq-o"));
     const [here, there, wrong] = await runWithCallBudget(Date.now(), async () => [directFix(dir, "crates.io", "zq-c1", "1.0.0", "1.0.5"), directFix(other, "crates.io", "zq-o1", "1.0.0", "1.0.5"), directFix(other, "crates.io", "zq-c1", "1.0.0", "1.0.5")]);
-    expect(here?.command).toBe("cargo update -p zq-c1@1.0.0 --precise 1.0.5");
-    expect(there?.command).toBe("cargo update -p zq-o1@1.0.0 --precise 1.0.5");
+    expect(command(here)).toBe("cargo update -p zq-c1@1.0.0 --precise 1.0.5");
+    expect(command(there)).toBe("cargo update -p zq-o1@1.0.0 --precise 1.0.5");
     expect(wrong).toBeNull();
   });
 
