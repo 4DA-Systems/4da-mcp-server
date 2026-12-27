@@ -29,6 +29,7 @@
  */
 
 import * as path from "node:path";
+import { callMemo } from "../call-budget.js";
 import { ensureRegistryClock } from "./clock-check.js";
 import { CLOCK_TOLERANCE_MS, clockOffByDays, clockRemedyWords, clockSkewWords, clockSpanWords, daysOff, hostClockSkew, type HostClockSkew } from "./host-clock.js";
 import { nameMatchesAny, pnpmYamlList } from "./js-manifests.js";
@@ -339,6 +340,11 @@ function readSmall(file: string): string | null {
  * at or above it inside the project that sets one; null when none does.
  */
 export function readReleaseAgeGate(root: string, dir: string, tool: GateTool): ReleaseAgeGate | null {
+  // Read once per tool call: every command of every step asks for the gate of the folder it runs in (audit 2026-12-27, D1's class).
+  return callMemo(`release-age-gate:${tool}:${root}\0${dir}`, () => gateOnDisk(root, dir, tool));
+}
+
+function gateOnDisk(root: string, dir: string, tool: GateTool): ReleaseAgeGate | null {
   const spec = GATE_SPECS[tool];
   for (const d of upTo(root, path.resolve(root, dir))) {
     for (const name of spec.files) {

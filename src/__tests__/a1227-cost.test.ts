@@ -29,6 +29,11 @@ const { runWithCallBudget } = await import("../call-budget.js");
 const { LiveIntelligence } = await import("../live/index.js");
 const { compiledIndirect, compiledRequiredBy, compiledRequirements } = await import("../live/lockfile-parsers-pygo.js");
 const { lockedVersions, pythonLockParents } = await import("../live/pygo-parents.js");
+const { pyprojectDirectFix } = await import("../live/pypi-direct.js");
+const { readReleaseAgeGate } = await import("../live/release-age.js");
+const { clearLockfileParentCache, lockfileParentIndex } = await import("../live/lockfile-parents.js");
+const { declaredInstalled } = await import("../tools/upgrade-plan-peers.js");
+const { withLockstepFamilies } = await import("../tools/upgrade-planner-lockstep.js");
 const { pinFilesOf } = await import("../live/requirements-read.js");
 const { finishSteps, mapSteps, runSteps } = await import("../live/yield-point.js");
 const { MAX_PLAN_ROWS, moreRowsHint, planRowLimit } = await import("../tools/plan-row-limit.js");
@@ -215,6 +220,76 @@ describe("D1: a poetry.lock or uv.lock is split into its packages once per call"
     const few = await splits(6);
     expect(few).toBeGreaterThan(0);
     expect(await splits(60)).toBe(few);
+  });
+});
+
+describe("D1's class: what the plan asks per declared package is read once per call", () => {
+  /** How often a text is split by `separator` while `work` runs. */
+  async function splitsBy(separator: string, work: () => Promise<unknown>) {
+    const split = String.prototype.split;
+    let count = 0;
+    String.prototype.split = function (this: string, ...args: unknown[]) {
+      if (args[0] instanceof RegExp && args[0].source === separator && this.includes("importers:")) count++;
+      return (split as (...a: unknown[]) => string[]).apply(this, args);
+    } as typeof split;
+    try {
+      await work();
+    } finally {
+      String.prototype.split = split;
+    }
+    return count;
+  }
+
+  it("a pnpm-lock.yaml is split once for the installed versions of 40 declared packages; the first version of a name stands", async () => {
+    write("pnpm-lock.yaml", `lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    dependencies:\n${Array.from({ length: 40 }, (_, i) => `      ${name(i)}:\n        specifier: ^1.0.0\n        version: 1.0.${i}(x@1.0.0)`).join("\n")}\n    devDependencies:\n      ${name(0)}:\n        specifier: ^2.0.0\n        version: 2.0.0\n\npackages: {}\n`);
+    const got: Array<string | null> = [];
+    const count = await splitsBy("\\r?\\n", () => runWithCallBudget(Date.now(), async () => void got.push(...Array.from({ length: 41 }, (_, i) => declaredInstalled(path.join(dir, "pnpm-lock.yaml"), dir, name(i))))));
+    expect(got).toEqual([...Array.from({ length: 40 }, (_, i) => `1.0.${i}`), null]);
+    expect(count).toBe(1);
+  });
+
+  it("a Yarn project's package.json, a uv project's lockfile and a release-age gate are opened as often for 30 packages as for 3", async () => {
+    write("package.json", JSON.stringify({ dependencies: Object.fromEntries(Array.from({ length: 30 }, (_, i) => [name(i), "^1.0.0"])) }));
+    write("yarn.lock", `# yarn lockfile v1\n\n${Array.from({ length: 30 }, (_, i) => `${name(i)}@^1.0.0:\n  version "1.0.0"\n`).join("\n")}`);
+    write("pyproject.toml", '[project]\nname = "zq"\n\n[tool.uv]\nexclude-newer = "3 days"\n');
+    write("uv.lock", `version = 1\n\n[[package]]\nname = "zq"\nversion = "0"\nsource = { virtual = "." }\n\n[package.metadata]\nrequires-dist = [\n${Array.from({ length: 30 }, (_, i) => `    { name = "${name(i)}", specifier = "==1.0.0" },`).join("\n")}\n]\n`);
+    const ask = (n: number) =>
+      counted(async () => {
+        const out: unknown[] = [];
+        for (let i = 0; i < n; i++) {
+          expect(declaredInstalled(path.join(dir, "yarn.lock"), dir, name(i))).toBe("1.0.0");
+          expect(JSON.stringify(pyprojectDirectFix(dir, name(i), "1.0.0", "9.0.0"))).toContain("9.0.0");
+          expect(readReleaseAgeGate(dir, ".", "uv")).toMatchObject({ file: "pyproject.toml", minutes: 4320 });
+        }
+        return out;
+      });
+    await ask(1); // the parent index of the yarn.lock is kept by the process, not by the call
+    const few = await ask(3);
+    expect(few.cost.opens["uv.lock"]).toBe(1);
+    expect((await ask(30)).cost).toEqual(few.cost);
+  });
+
+  it("a scope whose packages pin one another is gone through once, not once per declared package", async () => {
+    const lookups = async (n: number) => {
+      const names = Array.from({ length: n }, (_, i) => `@zq/${name(i)}`);
+      const dependencies = Object.fromEntries(names.map((x) => [x, "^1.0.0"]));
+      write("package.json", JSON.stringify({ name: "app", dependencies }));
+      // The first requires every other one at exactly its version: one family.
+      write("package-lock.json", JSON.stringify({ name: "app", lockfileVersion: 3, packages: { "": { dependencies }, ...Object.fromEntries(names.map((x, i) => [`node_modules/${x}`, { version: "1.0.0", ...(i === 0 ? { dependencies: Object.fromEntries(names.slice(1).map((y) => [y, "1.0.0"])) } : {}) }])) } }));
+      const lockfile = path.join(dir, "package-lock.json");
+      clearLockfileParentCache();
+      const index = lockfileParentIndex(lockfile)!;
+      const parents = index.parents;
+      let count = 0;
+      index.parents = (a, b) => (count++, parents(a, b));
+      const step = { package: names[1], ecosystem: "npm", currentVersion: "1.0.0", targetVersion: "9.0.0", upgradeType: "major", reasons: [] as string[], breaking: true, scope: "direct", action: "upgrade_direct", upgradeCommands: [{ dir: ".", command: "x" }] };
+      await runWithCallBudget(Date.now(), async () => withLockstepFamilies([step as never], { getProjectRoot: () => dir, lockfileFor: () => lockfile } as never));
+      expect(step.reasons.join(" ")).toContain(`Lockstep family split: ${names[1]} 1.0.0 is released together with ${names[0]}`);
+      return count;
+    };
+    const [few, many] = [await lookups(10), await lookups(40)];
+    // In proportion to the scope: 4 times the packages, about 4 times the lookups (16 times when each asks for all).
+    expect(many).toBeLessThan(5 * few);
   });
 });
 

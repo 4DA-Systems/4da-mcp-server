@@ -43,11 +43,14 @@ function exactAt(range: string | null, version: string): boolean {
 
 const scopeOf = (name: string) => (name.startsWith("@") ? name.slice(0, name.indexOf("/")) : null);
 
+/** The most packages one family is followed to. */
+const MAX_FAMILY = 200;
+
 /** The installed packages at `version` that pin `name` there, and so on up (one family). */
 function pinners(index: ParentIndex, name: string, version: string): Set<string> {
   const out = new Set<string>([name]);
   const queue = [name];
-  while (queue.length > 0 && out.size < 200) {
+  while (queue.length > 0 && out.size < MAX_FAMILY) {
     const n = queue.shift()!;
     for (const e of index.parents(n, version)) {
       if (e.local || e.parentVersion !== version || out.has(e.parent)) continue;
@@ -55,6 +58,7 @@ function pinners(index: ParentIndex, name: string, version: string): Set<string>
       if (!pinned) continue;
       out.add(e.parent);
       queue.push(e.parent);
+      if (out.size >= MAX_FAMILY) break;
     }
   }
   return out;
@@ -63,17 +67,70 @@ function pinners(index: ParentIndex, name: string, version: string): Set<string>
 /**
  * The packages of `name`'s own npm scope that `name@version` requires at exactly that version (its
  * children in the family): @sentry/browser 6.2.5 and @sentry/integrations 6.2.5 pin no each other,
- * but both pin @sentry/utils and @sentry/types "6.2.5". Read from the lockfile's text for the names.
+ * but both pin @sentry/utils and @sentry/types "6.2.5". Read from the lockfile's text for the names,
+ * for every package of a scope at one version together: asked for one at a time, a scope of N packages was gone
+ * through N times (audit 2026-12-27, D1's class).
  */
-function pinnedChildren(index: ParentIndex, scoped: Map<string, Set<string>>, name: string, version: string): Set<string> {
-  const scope = scopeOf(name);
-  const out = new Set<string>();
-  if (scope === null) return out;
-  for (const c of scoped.get(scope) ?? []) {
-    if (c === name) continue;
-    if (index.parents(c, version).some((e) => e.parent === name && e.parentVersion === version && (e.range !== null ? exactAt(e.range, version) : index.format === "pnpm"))) out.add(c);
+function childrenReader(index: ParentIndex, scoped: Map<string, Set<string>>): (name: string, version: string) => Set<string> {
+  const byParent = new Map<string, Map<string, Set<string>>>();
+  return (name, version) => {
+    const scope = scopeOf(name);
+    if (scope === null) return new Set();
+    const key = `${scope}\0${version}`;
+    let children = byParent.get(key);
+    if (!children) {
+      byParent.set(key, (children = new Map()));
+      for (const c of scoped.get(scope) ?? []) {
+        for (const e of index.parents(c, version)) {
+          if (e.parent === c || scopeOf(e.parent) !== scope || e.parentVersion !== version || !(e.range !== null ? exactAt(e.range, version) : index.format === "pnpm")) continue;
+          const of = children.get(e.parent);
+          if (of) of.add(c);
+          else children.set(e.parent, new Set([c]));
+        }
+      }
+    }
+    return children.get(name) ?? new Set();
+  };
+}
+
+interface DeclaredFamily {
+  installed: string;
+  /** The packages that pin it, itself included (pinners). */
+  family: Set<string>;
+  children: Set<string>;
+}
+
+/** The declared packages of one directory with their families, found by any package a family holds: a plan asks per move. */
+class DeclaredFamilies {
+  private readonly all = new Map<string, DeclaredFamily>();
+  private readonly order = new Map<string, number>();
+  private readonly holding = new Map<string, string[]>();
+
+  add(name: string, d: DeclaredFamily): void {
+    this.order.set(name, this.all.size);
+    this.all.set(name, d);
+    for (const [kind, set] of [["family", d.family], ["child", d.children]] as const) {
+      for (const x of set) {
+        const key = `${kind}\0${d.installed}\0${x}`;
+        const names = this.holding.get(key);
+        if (names) names.push(name);
+        else this.holding.set(key, [name]);
+      }
+    }
   }
-  return out;
+
+  get(name: string): DeclaredFamily | undefined {
+    return this.all.get(name);
+  }
+
+  /** The other packages declared at `own`'s version whose pinners, or whose pinned children, include one of its own, in declared order. */
+  relatedTo(name: string, own: DeclaredFamily): string[] {
+    const out = new Set<string>();
+    for (const x of own.family) for (const n of this.holding.get(`family\0${own.installed}\0${x}`) ?? []) out.add(n);
+    for (const x of own.children) for (const n of this.holding.get(`child\0${own.installed}\0${x}`) ?? []) out.add(n);
+    out.delete(name);
+    return [...out].sort((a, b) => this.order.get(a)! - this.order.get(b)!);
+  }
 }
 
 /** The dependencies a manifest declares (every section that installs). */
@@ -125,11 +182,11 @@ export function withLockstepFamilies(steps: FixPathStep[], liveIntel: Intel): vo
     const held = final.get(k);
     if (!held || compareVersions(m.to, held, "npm") > 0) final.set(k, m.to);
   }
-  const families = new Map<string, Map<string, { installed: string; family: Set<string>; children: Set<string> }>>();
+  const families = new Map<string, DeclaredFamilies>();
   const familyIn = (dir: string) => {
     const hit = families.get(dir);
     if (hit) return hit;
-    const out = new Map<string, { installed: string; family: Set<string>; children: Set<string> }>();
+    const out = new DeclaredFamilies();
     families.set(dir, out);
     const abs = path.resolve(root, dir);
     const lockfile = liveIntel.lockfileFor(abs, "npm");
@@ -147,13 +204,15 @@ export function withLockstepFamilies(steps: FixPathStep[], liveIntel: Intel): vo
       const s = n.slice(0, n.indexOf("/"));
       (scoped.get(s) ?? scoped.set(s, new Set()).get(s)!).add(n);
     }
+    const pinnedChildren = childrenReader(index, scoped);
+    // A family is installed at one version, the one a move of this directory leaves: no other declared package is compared.
+    const left = new Set(moves.filter((m) => m.dir === dir && lineOf(m.from) !== lineOf(m.to)).map((m) => m.from));
     for (const name of declaredNames(abs)) {
       const installed = declaredInstalled(lockfile, abs, name);
-      if (installed) out.set(name, { installed, family: pinners(index, name, installed), children: pinnedChildren(index, scoped, name, installed) });
+      if (installed && left.has(installed)) out.add(name, { installed, family: pinners(index, name, installed), children: pinnedChildren(name, installed) });
     }
     return out;
   };
-  const meets = (a: Set<string>, b: Set<string>) => [...a].some((x) => b.has(x));
   const withheld = new Set<FixPathStep>();
   for (const m of moves) {
     if (withheld.has(m.row) || lineOf(m.from) === lineOf(m.to)) continue;
@@ -161,11 +220,9 @@ export function withLockstepFamilies(steps: FixPathStep[], liveIntel: Intel): vo
     const own = declared.get(m.name);
     if (!own || own.installed !== m.from) continue;
     // Declared members of its family: they pin it (or one another) at its installed version, or it pins them.
-    const members = [...declared.entries()].filter(
-      ([n, d]) => n !== m.name && d.installed === m.from && (d.family.has(m.name) || own.family.has(n) || meets(d.family, own.family) || meets(d.children, own.children)),
-    );
-    const behind = members
-      .map(([n, d]) => ({ name: n, ends: final.get(`${m.dir}\0${n}`) ?? d.installed }))
+    const behind = declared
+      .relatedTo(m.name, own)
+      .map((n) => ({ name: n, ends: final.get(`${m.dir}\0${n}`) ?? own.installed }))
       .filter((x) => lineOf(x.ends) !== lineOf(m.to));
     if (behind.length === 0) continue;
     const where = m.dir === "." ? "the project root" : relativeDir(path.resolve(root, m.dir), root);
