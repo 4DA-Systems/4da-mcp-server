@@ -119,6 +119,10 @@ describe("which files Yarn 4 loads, and how it lays them over the environment (e
     ["named by YARN_INJECT_ENVIRONMENT_FILES", { ".yarnrc.yml": RC, ".env.zq": SET }, { YARN_INJECT_ENVIRONMENT_FILES: ".env.zq" }],
     ["two files, the value of one written with the other's variable", { ".yarnrc.yml": `injectEnvironmentFiles:\n  - .env.a\n  - .env.b\n${RC}`, ".env.a": "ZQ_HOST=npm.zq-private.example\n", ".env.b": "ZQ_REG=https://${ZQ_HOST}\n" }],
     ["a value from the environment", { ".yarnrc.yml": RC, ".env.yarn": "ZQ_REG=${ZQ_URL}\n" }, { ZQ_URL: CORP }],
+    ["a name set twice with a value written with it in between: its last value, in its first place", { ".yarnrc.yml": RC, ".env.yarn": `ZQ_URL=${PUBLIC}\nZQ_REG=\${ZQ_URL}\nZQ_URL=${CORP}\n` }],
+    // Yarn 4.5.3 takes the number first and asks the private registry; 4.19.0 stops on `${1}`.
+    ["a name that is a whole number, set after the value written with it", { ".yarnrc.yml": RC, ".env.yarn": `ZQ_REG=\${1}\n1=${CORP}\n` }],
+    ["the same over the default registry", { ".yarnrc.yml": `npmRegistryServer: "${DEFAULT}"\n`, ".env.yarn": `ZQ_URL=${PUBLIC}\nZQ_REG=\${ZQ_URL}\nZQ_URL=${CORP}\n` }],
     ["an empty value, where the default is the private registry", { ".yarnrc.yml": scopeOn(`\${ZQ_REG:-${CORP}}`), ".env.yarn": "ZQ_REG=\n" }, { ZQ_REG: PUBLIC }],
     ["the default registry in the environment, written with a variable the file sets", { ".env.yarn": SET }, { YARN_NPM_REGISTRY_SERVER: "${ZQ_REG}", ZQ_REG: PUBLIC }],
   ])("%s: private", (_name, files, env, at) => {
@@ -134,6 +138,7 @@ describe("which files Yarn 4 loads, and how it lays them over the environment (e
     ["a file named by the settings above is read beside them, not in the project", { ".yarnrc.yml": `injectEnvironmentFiles:\n  - .env.zq\n${RC}`, ".env.zq": "A=1\n" }, {}, "pkg/app"],
     ["two files, the value of one written with the other's variable", { ".yarnrc.yml": `injectEnvironmentFiles:\n  - .env.a\n  - .env.b\n${RC}`, ".env.a": "HOST=registry.npmjs.org\n", ".env.b": "ZQ_REG=https://${HOST}\n" }],
     ["the file sets the public registry", { ".yarnrc.yml": RC, ".env.yarn": `ZQ_REG=${PUBLIC}\n` }],
+    ["a name set twice, the last time to the public registry", { ".yarnrc.yml": RC, ".env.yarn": `ZQ_URL=${CORP}\nZQ_REG=\${ZQ_URL}\nZQ_URL=${PUBLIC}\n` }],
     ["YARN_NPM_REGISTRY_SERVER in the file is no setting of Yarn's", { ".yarnrc.yml": RC, ".env.yarn": `YARN_NPM_REGISTRY_SERVER=${CORP}\n` }],
   ])("%s: public", (_name, files, env, at) => {
     expect(held(files, env, at)).toBeNull();
@@ -187,7 +192,11 @@ describe("an environment file's text, as dotenv 16 (Yarn's reader) reads it", ()
     [`A="x # y" # why\nB='z'\nC=\`w\``, [["A", "x # y"], ["B", "z"], ["C", "w"]]],
     [`A="one\nB=no\ntwo"\nC=x\\ny\nD="x\\ny"`, [["A", "one\nB=no\ntwo"], ["C", "x\\ny"], ["D", "x\ny"]]],
     [`A="say \\"hi\\""`, [["A", `say \\"hi\\"`]]],
-    ["\uFEFFA=x\n# B=y\nno line\nA=z", [["A", "x"], ["A", "z"]]],
+    ["\uFEFFA=x\n# B=y\nno line\nA=z", [["A", "z"]]],
+    // The order Yarn takes them in is the order of dotenv's object: the last value in the first place, whole numbers first.
+    ["A=1\nB=${A}\nA=2", [["A", "2"], ["B", "${A}"]]],
+    ["B=x\n2=b\nC=y\n1=a\nB=z", [["1", "a"], ["2", "b"], ["B", "z"], ["C", "y"]]],
+    ["__proto__=x\nA=y\nconstructor=z", [["A", "y"], ["constructor", "z"]]],
     [`A="never closed\nB=x`, null],
     [`A="x" y`, null],
     ["A\n=x", null],

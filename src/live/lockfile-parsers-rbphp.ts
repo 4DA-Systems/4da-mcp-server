@@ -450,8 +450,17 @@ function declaredRepositories(manifest: Record<string, unknown> | null, mirrors:
  * a `composer` repository is one: a `git`, `vcs` or `package` repository on a mirror's host is no mirror, and its
  * package was judged private here and then sent (conformance check of 2026-12-27, Composer 2.10.3; in 6.7.2 too).
  * `mirrorHosts`: the mirrors composer.json itself declares.
+ *
+ * A `path` or `artifact` repository on this machine is no repository an entry WITHOUT a local address can have come
+ * from (`remote` below leaves it out): Composer locks what such a repository serves with the folder's or the
+ * archive's own path as `dist.url`, of type `path`, `zip` or `tar`, and an address that names no machine is taken
+ * as private by that alone. Counted as a possible source, a `path` repository beside a mirror that writes no
+ * notification address (in composer.json or in Composer's own config.json) had every public package of the project
+ * withheld, with nothing to set that released them, where 6.7.2 checked them (second conformance check of
+ * 2026-12-27, Composer 2.10.3).
  */
 function composerPrivate(entry: ComposerPackage, repos: ComposerRepository[], mirrorHosts: readonly string[], mirrors: ReadonlySet<string>): string | null {
+  const remote = repos === COMPOSER_MANIFEST_UNREAD ? repos : repos.filter((r) => !localRepository(r));
   const urls = [entry.dist?.url, entry.source?.url, entry["notification-url"]].filter((u): u is string => typeof u === "string" && u.length > 0);
   for (const url of urls) {
     const n = normaliseRepoUrl(url);
@@ -459,13 +468,14 @@ function composerPrivate(entry: ComposerPackage, repos: ComposerRepository[], mi
     const repo = repos.find((r) => r.url !== "" && (n === r.url || n.startsWith(`${r.url}/`) || (r.type !== "vcs" && r.type !== "git" && r.host !== null && r.host === host)));
     if (repo) return repo.type === "composer" ? sourceLabel(repo.url) : repositoryLabel(repo);
     if (host === null) {
-      // A relative dist URL: a `path` or `artifact` repository, local code.
-      if (entry.dist?.type === "path" || entry.dist?.type === "zip") return `local ${String(entry.dist?.type)} repository`;
+      // A dist address that names no machine: a `path` or `artifact` repository, local code, whatever its type (an
+      // `artifact` repository locks a `.tar.gz` as type `tar`).
+      if (url === entry.dist?.url || entry.dist?.type === "path" || entry.dist?.type === "zip") return localDistLabel(entry.dist?.type);
       continue;
     }
     if (PUBLIC_COMPOSER_HOSTS.has(host)) continue;
     // Files on a mirror's host that no declared mirror serves: the declared repository's (below), not the mirror's.
-    if (mirrors.has(host) && !mirrorHosts.includes(host) && repos.length > 0 && !servedByPackagist(entry)) continue;
+    if (mirrors.has(host) && !mirrorHosts.includes(host) && remote.length > 0 && !servedByPackagist(entry)) continue;
     return sourceLabel(url);
   }
   // Every URL is on Packagist or a public code host, and none is under a declared repository's own URL. That
@@ -475,9 +485,15 @@ function composerPrivate(entry: ComposerPackage, repos: ComposerRepository[], mi
   // exactly those URLs, and its name went to OSV.dev. What Packagist serves carries Packagist's own
   // `notification-url`; in a project that declares another repository, an entry without it is taken as that
   // repository's (cloud review 2026-12-22, F10; in 6.7.2 too).
-  if (repos.length > 0 && !servedByPackagist(entry)) return declaredRepositoryLabel(repos, mirrorHosts);
+  if (remote.length > 0 && !servedByPackagist(entry)) return declaredRepositoryLabel(remote, mirrorHosts);
   return null;
 }
+
+/** A `path` or `artifact` repository whose address names no machine: a folder of this one, as Composer takes both. One written with a host is not understood, and stays a repository like any other. */
+const localRepository = (repo: ComposerRepository): boolean => (repo.type === "path" || repo.type === "artifact") && !repo.host;
+
+/** `local zip repository`: the reason for an entry whose dist is a file or folder of this machine (a type that is no plain word is not repeated). */
+const localDistLabel = (type: unknown): string => (typeof type === "string" && /^[a-z-]{1,20}$/.test(type) ? `local ${type} repository` : "local repository");
 
 /** A repository that is no `composer` one, in words that are no URL: `the "git" repository https://...` (a type that is no plain word, and a location with no host, are not repeated). */
 function repositoryLabel(repo: ComposerRepository): string {
@@ -495,7 +511,8 @@ function repositoryLabel(repo: ComposerRepository): string {
 function declaredRepositoryLabel(repos: ComposerRepository[], mirrorHosts: readonly string[]): string {
   const lacks = "this lock entry lacks Packagist's notification address, which every package Packagist serves carries";
   if (repos === COMPOSER_MANIFEST_UNREAD) return `a repository composer.json may declare (composer.json could not be read, so which repositories it declares is not known; ${lacks})`;
-  const names = [...new Set(repos.map((r) => (r.url ? sourceLabel(r.url) : `a ${/^[a-z-]{1,20}$/.test(r.type) ? `"${r.type}"` : "URL-less"} repository`)))];
+  // A repository whose address names no host (a `vcs` one cloned from a folder, `git@host:path`) is named by its type: a path is not repeated.
+  const names = [...new Set(repos.map((r) => (r.url && r.host ? sourceLabel(r.url) : `a ${/^[a-z-]{1,20}$/.test(r.type) ? `"${r.type}"` : "URL-less"} repository`)))];
   const listed = names.length > 3 ? `${names.slice(0, 3).join(", ")} and ${names.length - 3} more` : names.join(", ");
   let release = "";
   if (mirrorHosts.length > 0) release = `; composer.json also names ${mirrorHosts.slice(0, 3).join(", ")}, which only ${mirrorHosts.length === 1 ? "mirrors" : "mirror"} Packagist and may write no such address either, so the lock does not say which of them it came from, and no setting releases it: a lock written with Packagist in the mirror's place carries the address`;

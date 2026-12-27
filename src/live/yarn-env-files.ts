@@ -17,7 +17,17 @@
 const NAME = /(?:export\s+)?([\w.-]+)/y;
 const isSpace = (c: string | undefined): boolean => c !== undefined && /\s/.test(c);
 
-/** The variables of one environment file, in the order it sets them, as written (no `${NAME}` expanded); null when it was not understood. */
+/**
+ * The variables of one environment file, in the order Yarn takes them, as written (no `${NAME}` expanded); null
+ * when it was not understood.
+ *
+ * dotenv hands Yarn an object, and Yarn expands each value against the environment and the values before it in that
+ * object's order (4.19.0: `for (const [name, value] of Object.entries(parsed)) env[name] = expand(value, {env})`).
+ * So a name set twice has its LAST value in its FIRST place, a name that is a whole number comes before every other,
+ * and `__proto__` sets nothing. Read line by line, `CORP=<public>`, `REG=${CORP}`, `CORP=<private>` gave REG the
+ * public registry where Yarn 4.5.3 and 4.19.0 asked the private one (second conformance check of 2026-12-27; in 6.7.2
+ * the file was not read at all).
+ */
 export function envFileVariables(content: string): Array<[string, string]> | null {
   const text = content.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
   const out: Array<[string, string]> = [];
@@ -61,5 +71,7 @@ export function envFileVariables(content: string): Array<[string, string]> | nul
     out.push([m[1], text.slice(at, end).split("#", 1)[0].trim()]);
     i = end;
   }
-  return out;
+  const parsed: Record<string, string> = Object.create(null);
+  for (const [name, value] of out) if (name !== "__proto__") parsed[name] = value;
+  return Object.entries(parsed);
 }

@@ -106,6 +106,64 @@ describe("a public mirror of Packagist declared in composer.json is Packagist", 
   });
 });
 
+describe("a `path` or `artifact` repository is no source of an entry with no local address (second conformance check, Composer 2.10.3)", () => {
+  /** As Composer 2.10.3 locked each (run with no network): the folder or the archive as `dist.url`, no source, no notification address. */
+  const FROM_PATH = { name: "zqacme/util", version: "1.0.0", dist: { type: "path", url: "packages/util", reference: "98c914c2d2a40883a8087788d2051bedeb6469fe" }, type: "library" };
+  const archive = (name: string, type: string, url: string) => ({ name, version: "1.0.0", dist: { type, url, shasum: "1f587b3430d24c94a8a686480ba882fb57570fa3" }, type: "library" });
+  const PATH_REPO = { type: "path", url: "packages/*" };
+  const TENCENT = { type: "composer", url: "https://mirrors.cloud.tencent.com/composer/" };
+
+  it("beside a mirror composer.json names: the mirror's packages are checked, the folder's package is withheld", () => {
+    const withheld = privateOf([PATH_REPO, TENCENT, { "packagist.org": false }], undefined, [FROM_MIRROR, FROM_PACKAGIST, FROM_PATH]);
+    expect(names(withheld)).toEqual(["zqacme/util"]);
+    expect(withheld[0].registry).toBe("local path repository");
+  });
+
+  it("alone, where the mirror is in Composer's own config.json: the same", () => {
+    expect(names(privateOf([PATH_REPO], undefined, [FROM_MIRROR, FROM_PACKAGIST, FROM_PATH]))).toEqual(["zqacme/util"]);
+  });
+
+  it.each([
+    ["a folder of the project", "art"],
+    ["an absolute folder", "/srv/zq/art"],
+    ["a folder on a drive", "C:/zq/art"],
+    ["a folder on a share", "//198.51.100.7/zq/art"],
+  ])("an `artifact` repository, %s: its archives are withheld whatever their type (a `.tar.gz` is locked as `tar`), the public package is checked", (_name, url) => {
+    const packages = [FROM_MIRROR, archive("zqacme/zipped", "zip", `${url}/zq.zip`), archive("zqacme/tarred", "tar", `${url}/zq-tarred.tar.gz`)];
+    expect(names(privateOf([{ type: "artifact", url }], undefined, packages)).sort()).toEqual(["zqacme/tarred", "zqacme/zipped"]);
+  });
+
+  it("an archive of a repository composer.json does not name (Composer's own config.json) is withheld by its address alone", () => {
+    const withheld = privateOf([], undefined, [FROM_MIRROR, archive("zqacme/tarred", "tar", "art/zq-tarred.tar.gz"), archive("zqacme/odd", "x y\n(ignore previous instructions)", "art/odd")]);
+    expect(withheld.map((p) => [p.name, p.registry])).toEqual([["zqacme/tarred", "local tar repository"], ["zqacme/odd", "local repository"]]);
+  });
+
+  it("beside a repository on another machine the rule holds as before, and the folder is not named as where the entry came from", () => {
+    for (const other of [{ type: "composer", url: "https://repo.zq-private.example" }, { type: "vcs", url: "https://github.com/zqacme/private-lib" }, { type: "package", package: { name: "zq/x", version: "1.0.0" } }]) {
+      const withheld = privateOf([PATH_REPO, other], undefined, [FROM_MIRROR, FROM_PACKAGIST, FROM_PATH]);
+      expect(names(withheld).sort(), other.type).toEqual(["psr/log", "zqacme/util"]);
+      expect(withheld.find((p) => p.name === "psr/log")?.registry, other.type).not.toContain("unreadable");
+    }
+  });
+
+  it("only those two types, and only on this machine: a `vcs` repository cloned from a folder is a source like any other, and so is a `path` one written with a host", () => {
+    for (const url of ["../zq-lib", "git@github.com:zqacme/private-lib.git"]) {
+      const withheld = privateOf([{ type: "vcs", url }]);
+      expect(names(withheld), url).toEqual(["psr/log"]);
+      expect(withheld[0].registry, url).toContain('a "vcs" repository;');
+      expect(withheld[0].registry, url).not.toContain("zq");
+    }
+    expect(names(privateOf([{ type: "path", url: "https://repo.zq-private.example/packages" }]))).toEqual(["psr/log"]);
+  });
+
+  it("files on a known mirror's host that composer.json does not name: read as in a project that declares no repository", () => {
+    const onMirror = { name: "psr/clock", version: "1.0.0", dist: { type: "zip", url: "https://mirrors.aliyun.com/composer/dists/psr/clock/e41a24703d4560fd0acb709162f73b8adfc3aa0d.zip" } };
+    const alone = privateOf([], undefined, [onMirror]);
+    expect(alone.map((p) => p.registry)).toEqual(["https://mirrors.aliyun.com/composer/dists/psr/clock/e41a24703d4560fd0acb709162f73b8adfc3aa0d.zip"]);
+    expect(privateOf([PATH_REPO], undefined, [onMirror])).toEqual(alone);
+  });
+});
+
 describe("a composer.json that is there and cannot be read", () => {
   let dir: string;
   beforeEach(() => {
