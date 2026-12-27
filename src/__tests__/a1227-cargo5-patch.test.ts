@@ -111,7 +111,9 @@ describe("a crate a configuration takes from a folder (F3)", () => {
     const rules = rulesOf();
     expect(rules.reasonFor("crates.io", "a-derive")).toBeNull();
     expect(rules.reasonFor("crates.io", "zq-l")).toContain("installs it from the local path ../l");
-    fs.rmSync(at("Cargo.lock"));
+    // Written over in place: no folder changes with it.
+    expect(rules.stale()).toBe(false);
+    fs.writeFileSync(at("Cargo.lock"), LOCK("serde"));
     expect(rules.stale()).toBe(true);
     expect(rulesOf().reasonFor("crates.io", "a-derive")).not.toBeNull();
   });
@@ -124,14 +126,14 @@ describe("a crate a configuration takes from a folder (F3)", () => {
     // Read with the manifests of the project, not by the rules.
     expect(rulesOf().reasonFor("crates.io", "zq-m")).toBeNull();
     expect(why("zq-m")).toContain("acme");
-    write("in/a/Cargo.toml", `${pkg("a")}x = = 1\n[dependencies\n`);
+    write("in/a/Cargo.toml", `${pkg("a")}x = [\n[dependencies]\ny = "1"\n`);
     expect(rulesOf().ecosystemWide("crates.io", dir, false)).toBeNull();
     write("in/a/Cargo.toml", `${pkg("a")}x = [\n[dependencies]\ny = { registry = "acme" }\n`);
     expect(rulesOf().ecosystemWide("crates.io", dir, false)).toContain(at("in", "a", "Cargo.toml"));
   });
 
   it("more folders than are read withhold the crates of the configuration's folder, and say so", () => {
-    write("c/.cargo/config.toml", `[patch.crates-io]\n${Array.from({ length: 2_000 }, (_, i) => `p${i} = { path = "v/p${i}" }\n`).join("")}`);
+    write("c/.cargo/config.toml", `[patch.crates-io]\n${Array.from({ length: 1_000 }, (_, i) => `p${i} = { path = "v/p${i}" }\n`).join("")}`);
     const rules = rulesOf([dir, at("c")]);
     expect(rules.ecosystemWide("crates.io", at("c"), false)).toContain("takes crates from more folders than this server reads");
     expect(rules.ecosystemWide("crates.io", dir, false)).toBeNull();

@@ -14,7 +14,12 @@ const asked = (platform: NodeJS.Platform, repos: Record<string, string>, at: { p
   const p = win ? path.win32 : path.posix;
   const own = (file: string) => (win ? `C:${file.replaceAll("/", "\\")}` : file);
   const git = new Map(Object.entries(repos).map(([folder, text]) => [p.join(own(folder), ".git"), text]));
-  const disk = { real: (file: string) => file, exists: (file: string) => git.has(file), text: (file: string) => git.get(file) || null };
+  // No path on another machine is asked about: resolving one would open it.
+  const real = (file: string) => {
+    if (/^[\\/]{2}/.test(file)) throw new Error(`asked about ${file}`);
+    return file;
+  };
+  const disk = { real, exists: (file: string) => git.has(file), text: (file: string) => git.get(file) || null };
   return cargoPlaceProblem(own(at.project), { HOME: own(at.home), USERPROFILE: own(at.home), ...at.env }, platform, own(at.data ?? `${at.home}/.local/share/4da-mcp/cargo-resolve`), disk);
 };
 const IN_DATA = cargoPlaceInside("the folder it would run in (in this server's data folder)", "FOURDA_MCP_HOME");
