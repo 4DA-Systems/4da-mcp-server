@@ -17,8 +17,8 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { LINK_STEPS, MAX_LINK_READINGS, _forgetPlainFoldersForTests, _linkPlacesForTests, _linkStepsForTests, existsBelow, pathParts, refusedLinkOnPath, refusedLinkWords } from "../path-links.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { LINK_STEPS, MAX_LINK_HOPS, MAX_LINK_READINGS, _existsBelowAskedForTests, _forgetPlainFoldersForTests, _linkPlacesForTests, _linkReadsForTests, _linkStepsForTests, existsBelow, pathParts, refusedLinkOnPath, refusedLinkWords } from "../path-links.js";
 import { projectFileStat } from "../live/text-file.js";
 
 const SHARE = "\\\\192.0.2.95\\share";
@@ -299,23 +299,24 @@ describe("folders lately known to be reached by no link are taken in one step", 
       _forgetPlainFoldersForTests();
       expect(steps(at("r0"), options)).toBeGreaterThan(30);
       for (const name of [at("r1"), at("r2"), at("in", "s0"), at("in", "s1")]) {
-        expect(_linkPlacesForTests(name, options), name).toEqual([at(...deep, "end")]);
+        // The FIRST judging of each is the one counted: asked again, a link to folders is not read at all (below).
         expect(steps(name, options), name).toBeLessThanOrEqual(hops + 12);
+        expect(_linkPlacesForTests(name, options), name).toEqual([at(...deep, "end")]);
       }
     }
   });
 
-  it("a folder behind a link is not known by the link's path: the link is read each time, and one put on the way is found once the folders are forgotten", (ctx) => {
+  it("a folder behind a link is not known by the link's path: the link is asked about each time, and one put on the way is found once the folders are forgotten", (ctx) => {
     folder("real", "in");
     fs.writeFileSync(at("real", "in", "f.txt"), "x");
     if (!link(at("real"), at("l"), "dir")) ctx.skip();
     expect(_linkPlacesForTests(at("l", "in", "f.txt"))).toEqual([at("real", "in", "f.txt")]);
-    // Asked again by the link's path: the link is read again, and the answer is the same.
+    // Asked again by the link's path: the path is not taken in one step past the link (the answer is the kept one, see below).
     const before = _linkStepsForTests();
     expect(_linkPlacesForTests(at("l", "in", "f.txt"))).toEqual([at("real", "in", "f.txt")]);
     expect(_linkStepsForTests() - before).toBeGreaterThanOrEqual(3);
     // Asked from inside the link, as a caller that stands in it: what lies below the caller's own text is not known to
-    // be reached by no link (the text is not judged), so the same path from the root still reads the link.
+    // be reached by no link (the text is not judged), so the same path from the root still asks about the link.
     _forgetPlainFoldersForTests();
     expect(_linkPlacesForTests(at("l", "in", "f.txt"), { below: at("l") })).toEqual([at("l", "in", "f.txt")]);
     expect(_linkPlacesForTests(at("l", "in", "f.txt"))).toEqual([at("real", "in", "f.txt")]);
@@ -367,5 +368,220 @@ describe("the parts of a path are the system's own", () => {
     if (!fs.existsSync("/proc/self/environ") || !link("/proc/self", at("p\\q"), "dir")) ctx.skip();
     expect(refusedLinkOnPath(at("p\\q", "environ"), { below: dir, systemFiles: true })).toMatchObject({ link: at("p\\q"), reach: { kind: "device", name: "/proc" } });
     expect(existsBelow(at("p\\q", "environ"), dir)).toBe(false);
+  });
+});
+
+// Second review of the judge (2026-12-28), G1: `v\k` and `v\<KELVIN SIGN>` are two names where the file system keeps
+// them apart, and one text when JavaScript folds the letter case.
+describe("a path is below a folder by the text of the two, with no letter case folded", () => {
+  const KELVIN = "\u212a";
+
+  it("a relative target that names a link whose name folds to its own folder's: the link is found", (ctx) => {
+    folder("v", "k");
+    // (Where the file system takes the two names for one, the second cannot be made beside the first: nothing to tell apart.)
+    if (!link(SHARE, at("v", KELVIN), "dir") || !link(written("..", KELVIN, "sub"), at("v", "k", "x"), "dir")) ctx.skip();
+    for (const options of [WIN, { ...WIN, below: at("v", "k") }, { ...WIN, below: dir }]) {
+      expect(refusedLinkOnPath(at("v", "k", "x"), options)).toMatchObject({ link: at("v", KELVIN), reach: { kind: "network" } });
+    }
+    expect(refusedLinkOnPath(at("v", "k", "x", "lock.json"), { ...WIN, below: at("v", "k") })).toMatchObject({ link: at("v", KELVIN) });
+  });
+
+  it("a path given under a name that folds to the caller's folder is walked from the root, not taken for one below it", (ctx) => {
+    folder("v", "k", "sub");
+    if (!link(SHARE, at("v", KELVIN), "dir")) ctx.skip();
+    expect(refusedLinkOnPath(at("v", KELVIN, "sub", "f.txt"), { ...WIN, below: at("v", "k") })).toMatchObject({ link: at("v", KELVIN), reach: { kind: "network" } });
+    // A path that IS below the caller's folder, by its text, is walked from there as before.
+    expect(_linkPlacesForTests(at("v", "k", "sub"), { ...WIN, below: at("v", "k") })).toEqual([at("v", "k", "sub")]);
+  });
+});
+
+// Second review of the judge (2026-12-28), G2 and its rule W1: what is believed, and for how long.
+describe("where a link to folders leads is believed as long as a plain folder is, and a link to a file is read every time", () => {
+  const reads = (file: string, options: Parameters<typeof refusedLinkOnPath>[1] = {}) => {
+    const before = _linkReadsForTests();
+    const places = _linkPlacesForTests(file, options);
+    return { places, read: _linkReadsForTests() - before };
+  };
+  /** `j0 -> j1 -> ... -> end` in the folder `in`, each a link to the next by its name. */
+  const chain = (name: string, hops: number, end: string, ...inFolder: string[]): boolean => {
+    for (let i = 0; i < hops; i++) if (!link(i === hops - 1 ? end : `${name}${i + 1}`, at(...inFolder, `${name}${i}`), "dir")) return false;
+    return true;
+  };
+
+  it.each([["POSIX", POSIX], ["Windows", WIN]])("%s: a chain of links is read once, whichever link to it is asked about, and from below a caller's folder too", (_name, system) => {
+    folder("deep", "end");
+    if (!chain("j", 6, "end", "deep")) return;
+    for (const name of ["r0", "r1", "r2"]) if (!link(written("deep", "j0"), at(name), "dir")) return;
+    expect(reads(at("r0"), system)).toEqual({ places: [at("deep", "end")], read: 7 });
+    // The same link again reads nothing; another link to the chain reads itself alone.
+    expect(reads(at("r0"), system)).toEqual({ places: [at("deep", "end")], read: 0 });
+    expect(reads(at("r1"), system)).toEqual({ places: [at("deep", "end")], read: 1 });
+    expect(reads(at("r2"), { ...system, below: dir })).toEqual({ places: [at("deep", "end")], read: 1 });
+    expect(reads(at("r2", "x.txt"), { ...system, below: dir }).read).toBe(0);
+    _forgetPlainFoldersForTests();
+    expect(reads(at("r1"), system).read).toBe(7);
+  });
+
+  it("a link to a file is read every time, and so is one that leads nowhere", (ctx) => {
+    fs.writeFileSync(at("one.json"), "{}");
+    fs.writeFileSync(at("two.json"), "{}");
+    if (!link("one.json", at("lock.json"), "file") || !link("gone", at("dangling"), "dir")) ctx.skip();
+    expect(reads(at("lock.json"))).toEqual({ places: [at("one.json")], read: 1 });
+    expect(reads(at("lock.json")).read).toBe(1);
+    // Turned to another file, with no wait: seen at once.
+    fs.rmSync(at("lock.json"));
+    if (!link("two.json", at("lock.json"), "file")) ctx.skip();
+    expect(reads(at("lock.json"))).toEqual({ places: [at("two.json")], read: 1 });
+    expect(reads(at("dangling")).read).toBe(1);
+    expect(reads(at("dangling")).read).toBe(1);
+  });
+
+  it("what a kept link cost to read counts again each time it is used: the bounds on links and on folders hold", () => {
+    // Two chains of 25 links; a link in the folder the first ends in leads on to the second: 51 links on one path.
+    folder("a", "d1");
+    folder("b", "d2");
+    if (!chain("p", 25, "d1", "a") || !chain("q", 25, "d2", "b") || !link(written("..", "..", "b", "q0"), at("a", "d1", "on"), "dir")) return;
+    expect(MAX_LINK_HOPS).toBe(40);
+    expect(_linkPlacesForTests(at("a", "p0"))).toEqual([at("a", "d1")]);
+    expect(_linkPlacesForTests(at("b", "q0"))).toEqual([at("b", "d2")]);
+    // Both chains are kept now; the path through both is still one link too many.
+    expect(refusedLinkOnPath(at("a", "p0", "on", "x"))).toMatchObject({ reach: null, why: "too_many_links" });
+    // And the folders walked: each chain cost about 25 parts; 40 are not enough for the two, kept or not.
+    LINK_STEPS.most = 40;
+    expect(refusedLinkOnPath(at("a", "p0", "on", "x"))).toMatchObject({ reach: null });
+    LINK_STEPS.most = stepsBound;
+    // The folders by themselves, with the links inside their bound: two chains of 18 and the link between them are 37.
+    folder("c", "d3");
+    folder("e", "d4");
+    if (!chain("s", 18, "d3", "c") || !chain("t", 18, "d4", "e") || !link(written("..", "..", "e", "t0"), at("c", "d3", "on"), "dir")) return;
+    const through = at("c", "s0", "on", "x");
+    expect(refusedLinkOnPath(through)).toBeNull();
+    // Every link is kept now. What the path really walks from here on is a few parts; what the kept links cost to
+    // read, some 38 parts, is charged on top each time: with room for the parts walked and ten more, it is past the bound.
+    const before = _linkStepsForTests();
+    expect(refusedLinkOnPath(through)).toBeNull();
+    LINK_STEPS.most = _linkStepsForTests() - before + 10;
+    expect(refusedLinkOnPath(through)).toMatchObject({ reach: null, why: "too_long_a_way" });
+    LINK_STEPS.most = stepsBound;
+  });
+
+  describe("with the clock in the test's hands", () => {
+    let clock = 0;
+    beforeEach(() => {
+      clock = Date.now();
+      vi.spyOn(Date, "now").mockImplementation(() => clock);
+    });
+    afterEach(() => vi.restoreAllMocks());
+    /** `rel` (a folder or a link) taken away and made a link to the local folder `to`. */
+    const turn = (to: string, ...rel: string[]) => {
+      fs.rmSync(at(...rel), { recursive: true, force: true });
+      return link(to, at(...rel), "dir");
+    };
+
+    it("a known way and a kept link stop holding after two seconds, and not before", (ctx) => {
+      for (const parts of [["a", "b", "c"], ["other", "c"], ["real"], ["real2"]]) folder(...parts);
+      for (const parts of [["a", "b", "c"], ["other", "c"]]) fs.writeFileSync(at(...parts, "f.txt"), "x");
+      if (!link(at("real"), at("l"), "dir")) ctx.skip();
+      expect(_linkPlacesForTests(at("a", "b", "c", "f.txt"))).toEqual([at("a", "b", "c", "f.txt")]);
+      expect(_linkPlacesForTests(at("l"))).toEqual([at("real")]);
+      // A folder on the way becomes a link (to a local folder), and the link is turned to another folder.
+      if (!turn(at("other"), "a", "b") || !turn(at("real2"), "l")) ctx.skip();
+      clock += 1_900;
+      expect(_linkPlacesForTests(at("a", "b", "c", "f.txt"))).toEqual([at("a", "b", "c", "f.txt")]);
+      expect(_linkPlacesForTests(at("l"))).toEqual([at("real")]);
+      // Asked steadily, what is believed is not believed for longer: the two seconds run from when it was SEEN.
+      clock += 200;
+      expect(_linkPlacesForTests(at("a", "b", "c", "f.txt"))).toEqual([at("other", "c", "f.txt")]);
+      expect(_linkPlacesForTests(at("l"))).toEqual([at("real2")]);
+    });
+
+    it.each([
+      ["a folder walked part by part", ["f2"], false, "a"],
+      ["folders taken in one step", ["f2", "x", "y"], true, "a"],
+      ["a folder that a link inside its reading went by", ["f2"], false, "top"],
+    ] as const)("a kept link is good no longer than the oldest thing its reading went by: %s", (_name, mid, again, asked) => {
+      // `top -> a`, `a -> <mid>/b`, and in <mid> the link `b -> <up>/f3/e`. The folders of <mid> are not on the way to
+      // where the links end, and are the oldest thing their reading goes by:
+      const up = mid.map(() => "..");
+      for (const parts of [[...mid], ["f3", "e"], ["f3", "e2"], ["alt"]]) folder(...parts);
+      if (!link(written(...up, "f3", "e"), at(...mid, "b"), "dir") || !link(written(...mid, "b"), at("a"), "dir") || !link("a", at("top"), "dir")) return;
+      // at 0 s the way down to the test's folder is seen;
+      expect(_linkPlacesForTests(at("none"))).toEqual([]);
+      // at 1.5 s the folders of <mid>, which holds until 3.5 s;
+      clock += 1_500;
+      expect(_linkPlacesForTests(at(...mid, "none"))).toEqual([]);
+      // at 2.1 s the way down again, and the folders the links end in: until 4.1 s;
+      clock += 600;
+      expect(_linkPlacesForTests(at("f3", "e", "none"))).toEqual([]);
+      // (at 2.5 s <mid> is asked about once more, so that the whole way to it is known and a walk takes it in one step;)
+      clock += 400;
+      if (again) expect(_linkPlacesForTests(at(...mid, "none"))).toEqual([]);
+      // at 3.0 s the link is read. Everything on the way to where it ends holds until 4.1 s, and <mid> until 3.5 s.
+      clock += 500;
+      expect(_linkPlacesForTests(at(asked))).toEqual([at("f3", "e")]);
+      // The first folder of <mid> becomes a link to a folder in which `b` leads elsewhere.
+      folder("alt", ...mid.slice(1));
+      if (!link(written(...up, "f3", "e2"), at("alt", ...mid.slice(1), "b"), "dir") || !turn(at("alt"), mid[0]!)) return;
+      // At 3.8 s what was seen of <mid> holds no longer, and nothing else has stopped holding: the link is read anew.
+      clock += 800;
+      expect(_linkPlacesForTests(at(asked))).toEqual([at("f3", "e2")]);
+    });
+  });
+
+  it("Windows: the spellings of a folder take the step ahead with it, and a link met through another spelling is read for itself", (ctx) => {
+    // `J` may be a junction to `t/real`; three folders down, `L -> ../../../../y` is `y` by the path it was written through and `t/y` from where it is.
+    for (const parts of [["t", "real", "d1", "d2", "d3"], ["t", "y"], ["y"]]) folder(...parts);
+    if (!junction(at("t", "real"), at("J")) || !link(written("..", "..", "..", "..", "y"), at("t", "real", "d1", "d2", "d3", "L"), "dir")) ctx.skip();
+    // The folders below the junction are known first, so the walk past it takes them in one step.
+    expect(_linkPlacesForTests(at("t", "real", "d1", "d2", "d3", "none"), WIN)).toEqual([]);
+    // By its own path the link leads to one place (kept); through the junction to two: the kept answer is not the junction's.
+    expect(_linkPlacesForTests(at("t", "real", "d1", "d2", "d3", "L"), WIN)).toEqual([at("t", "y")]);
+    expect((_linkPlacesForTests(at("J", "d1", "d2", "d3", "L"), WIN) as string[]).sort()).toEqual([at("t", "y"), at("y")].sort());
+  });
+});
+
+// Second review of the judge (2026-12-28), G2: three names asked of each of 200 folders that are links to one chain
+// of 36 links cost 3 s on Windows, in the system's own walk of the chain for every name.
+describe("a name is asked of the system where its folder really is", () => {
+  it("behind a link to a folder: the name is asked in the folder the link leads to, and the answer is the system's", (ctx) => {
+    folder("real", "venv");
+    fs.writeFileSync(at("real", "venv", "pyvenv.cfg"), "home = x\n");
+    if (!link("real", at("l1"), "dir") || !link("l1", at("l0"), "dir")) ctx.skip();
+    for (const [name, there] of [["pyvenv.cfg", true], ["conda-meta", false]] as const) {
+      expect(existsBelow(at("l0", "venv", name), dir), name).toBe(there);
+      expect(_existsBelowAskedForTests()).toEqual([at("real", "venv", name)]);
+      expect(fs.existsSync(at("l0", "venv", name))).toBe(there);
+    }
+    // The name that is itself the link: every link past it is judged, and what it leads to is asked about there.
+    expect(existsBelow(at("l0"), dir)).toBe(true);
+    expect(_existsBelowAskedForTests()).toEqual([at("l0"), at("real")]);
+    // One that leads nowhere is asked by its own path (the judge found no place), and is not there.
+    if (!link("gone", at("dangling"), "dir")) ctx.skip();
+    expect(existsBelow(at("dangling"), dir)).toBe(false);
+    expect(existsBelow(at("dangling", "pyvenv.cfg"), dir)).toBe(false);
+    expect(_existsBelowAskedForTests()).toEqual([at("dangling", "pyvenv.cfg")]);
+  });
+
+  it("a folder that may be in more than one place: the name is asked by the path as it is written, which is the system's own way to it", (ctx) => {
+    // `J` may be a junction to `t/real`; below it `L -> ../../y` is `y` by the path it was written through and `t/y` from where it is.
+    for (const parts of [["t", "real", "d1"], ["t", "y"], ["y"]]) folder(...parts);
+    fs.writeFileSync(at("t", "y", "in-one"), "x");
+    fs.writeFileSync(at("y", "in-other"), "x");
+    if (!junction(at("t", "real"), at("J")) || !link(written("..", "..", "y"), at("t", "real", "d1", "L"), "dir")) ctx.skip();
+    expect((_linkPlacesForTests(at("J", "d1", "L"), WIN) as string[]).sort()).toEqual([at("t", "y"), at("y")].sort());
+    for (const name of ["in-one", "in-other"]) {
+      // Whichever of the two this system opens, the answer is its own.
+      expect(existsBelow(at("J", "d1", "L", name), dir, WIN), name).toBe(fs.existsSync(at("J", "d1", "L", name)));
+      expect(_existsBelowAskedForTests()).toEqual([at("J", "d1", "L", name)]);
+    }
+  });
+
+  it("in a plain folder the name is asked as it is written", () => {
+    folder("plain");
+    fs.writeFileSync(at("plain", "package.json"), "{}");
+    expect(existsBelow(at("plain", "package.json"), dir)).toBe(true);
+    expect(_existsBelowAskedForTests()).toEqual([at("plain", "package.json")]);
+    expect(existsBelow(at("plain", "none.json"), dir)).toBe(false);
+    expect(existsBelow(at("nowhere", "package.json"), dir)).toBe(false);
   });
 });
