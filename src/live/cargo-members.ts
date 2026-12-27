@@ -43,6 +43,20 @@ export const MAX_PATTERN_PARTS = 512;
 export const MAX_JUDGE_STEPS = 200_000;
 export const MAX_READER_STEPS = 500_000;
 /**
+ * Steps one reading of a project may take for all its workspaces and all its Cargo manifests together (a pass,
+ * oneMemberPass). The bounds above are one workspace's: 100 roots that each name the same 500 members were inside every
+ * one of them, and held the server for 19 s (review C1 of 2026-12-27, F5). A folder is listed and a manifest read once in
+ * a pass, whoever names it, and what is left, each root beside each of its members, is counted here. Past it nothing more
+ * is read, and the caller withholds the names with the reason. By time about 1.3 s on the machine DISK_STEPS was weighed
+ * on. 2,048 members of a few lines each take 2,040,000 steps, and 1,400 of 50 lines fit.
+ */
+export const MAX_PASS_STEPS = 2_500_000;
+/** Steps for one member taken by one root, and for one pattern of a root that an earlier root's reading answers. */
+const MEMBER_STEPS = 3;
+const KEPT_PATTERN_STEPS = 12;
+/** The reason of a manifest past that bound. */
+export const PASS_SPENT = `takes this server past the ${MAX_PASS_STEPS.toLocaleString("en-US")} steps it spends on all the Cargo manifests and workspace members of one project together, so it was not read`;
+/**
  * Steps for one look at the disk (a part looked for, a manifest looked at). The steps are a time bound, so they are
  * weighed by time: comparing names costs about 0.6 microseconds a step, and one lstat 60 to 190 microseconds on the
  * Windows machine this was measured on, idle and busy, against 2 to 3 on Linux (2026-12-27; node 22, a container there).
@@ -249,7 +263,22 @@ const ORDINARY = /^(?!(?:con|prn|aux|nul|com\d|lpt\d)(?:[. ]|$))[\w@+-](?:[\w@+.
 
 const SEPARATORS = process.platform === "win32" ? /[\\/]/ : /\//;
 
-/** One reading: its steps, and what it has seen of the disk. Shared by every pattern, and by every root of one judging. */
+/** The steps of one pass, whoever takes them (MAX_PASS_STEPS). */
+class PassSteps {
+  taken = 0;
+  charge(steps: number): void {
+    this.taken += steps;
+    if (this.taken > MAX_PASS_STEPS) throw new WorkspaceMembersNotRead(PASS_SPENT);
+  }
+}
+
+/** What one pattern gave from the folder it starts at, for the next root that names the same: null when it matched nothing. */
+interface Expanded {
+  dirs: string[] | null;
+  met: Array<{ link: RefusedLink; named: boolean } | { unlisted: string }>;
+}
+
+/** One reading: its steps, and what it has seen of the disk. Shared by every pattern, and by every root of one judging or one pass. */
 export class MemberReading {
   steps = 0;
   listings = 0;
@@ -280,11 +309,35 @@ export class MemberReading {
     readonly limit: number,
     private readonly below: string,
     private readonly confined = true,
+    /** Given for a reading the roots of one pass share: what they take together. */
+    private readonly pass: PassSteps | null = null,
   ) {}
 
+  /** The next root of a pass: its own bounds start again; what was seen of the disk stays. */
+  nextRoot(): void {
+    this.steps = 0;
+    this.manifests = 0;
+    this.patterns.clear();
+  }
+
   charge(steps: number): void {
+    this.pass?.charge(steps);
     this.steps += steps;
     if (this.steps > this.limit) throw new WorkspaceMembersNotRead(`has \`members\` patterns that take more than ${count(this.limit)} steps to match against its folders, more than this server takes for one workspace, so its members were not read`);
+  }
+
+  private readonly placed = new Map<string, boolean>();
+  /** Whether `dir` is in the folder `within`: asked once of each folder where that is the one this reading may read. */
+  inside(dir: string, within: string): boolean {
+    if (within !== this.below) return isInside(dir, within, path);
+    let inside = this.placed.get(dir);
+    if (inside === undefined) this.placed.set(dir, (inside = isInside(dir, within, path)));
+    return inside;
+  }
+
+  /** One more member beside one more root: counted for the pass, which many roots over one set of members would fill. */
+  memberOfRoot(): void {
+    this.pass?.charge(MEMBER_STEPS);
   }
 
   /** False when this pattern of the root in `root` was read already. */
@@ -317,6 +370,24 @@ export class MemberReading {
     }
     if (part === null) throw new WorkspaceMembersNotRead(`has a \`members\` pattern cargo itself stops at ("${text.slice(0, 80)}" is no pattern to it), so its members are not known`);
     return part;
+  }
+
+  private readonly expanded = new Map<string, Expanded>();
+  private readonly plain = new Map<string, boolean>();
+  /** Whether `folder`, whose path was judged, is a folder and no link itself: the folder above it is then the one its text says. */
+  private isPlain(folder: string): boolean {
+    let plain = this.plain.get(folder);
+    if (plain === undefined) {
+      this.charge(DISK_STEPS);
+      this.plain.set(folder, (plain = lookInJudgedFolder(folder) === "dir"));
+    }
+    return plain;
+  }
+
+  /** Whether `folder` is reached through no link from the folder that is read down. */
+  private plainFromBelow(folder: string): boolean {
+    for (let at = folder; at !== this.below; at = path.dirname(at)) if (!isInside(at, this.below, path) || !this.isPlain(at)) return false;
+    return true;
   }
 
   /** For a confined reading, where `at` (its text) is from the folder it may read: inside, on the way down to it, or neither. */
@@ -474,8 +545,47 @@ export class MemberReading {
       throw new WorkspaceMembersNotRead("has a `members` pattern with a part that ends in a dot or a blank, which Windows reads as the name without it, so its members were not read: write the folder's own name");
     }
     if (texts.length > MAX_PATTERN_PARTS) throw new WorkspaceMembersNotRead(`has a \`members\` pattern of ${count(texts.length)} parts, more than the ${count(MAX_PATTERN_PARTS)} this server reads, so its members were not read`);
+    // In a pass, a pattern that goes up starts from the folder it goes up to: `../../m/*` of each of 100 roots is one
+    // pattern of one folder. Only out of a folder that is no link (its `..` is the folder above by its text), never above
+    // the folder that is read.
+    if (this.pass !== null && own === "" && start === root && this.refusal(start) === null) {
+      while (texts.length > 1 && (texts[0] === "." || (texts[0] === ".." && this.place(path.dirname(start)) === "inside" && this.isPlain(start)))) {
+        if (texts.shift() === "..") start = path.dirname(start);
+      }
+    }
     // Below the root's own folder only a part's own text can name another place (a device): most names cannot.
     if ((own !== "" || !texts.every((t) => ORDINARY.test(t))) && pathTextReach(whole) !== null) return [];
+    // Matched nothing: cargo takes the entry as a path, whatever it holds.
+    const asPath = (): string[] => [path.resolve(whole)];
+    const shared = this.pass !== null && own === "" ? [start, ...texts].join("\0") : null;
+    const kept = shared === null ? undefined : this.expanded.get(shared);
+    if (kept) {
+      this.pass?.charge(KEPT_PATTERN_STEPS);
+      for (const met of kept.met) {
+        if ("link" in met) hooks.link?.(met.link, met.named);
+        else hooks.unlisted?.(met.unlisted);
+      }
+      return kept.dirs ?? asPath();
+    }
+    if (shared === null) return this.expandFrom(root, start, texts, own, whole, hooks) ?? asPath();
+    const met: Expanded["met"] = [];
+    const dirs = this.expandFrom(root, start, texts, own, whole, {
+      ...hooks,
+      link: (link, named) => {
+        met.push({ link, named });
+        hooks.link?.(link, named);
+      },
+      unlisted: (why) => {
+        met.push({ unlisted: why });
+        hooks.unlisted?.(why);
+      },
+    });
+    this.expanded.set(shared, { dirs, met });
+    return dirs ?? asPath();
+  }
+
+  /** The folders `texts` (the parts of the path `whole`) name from the folder `start`; null when nothing matches. */
+  private expandFrom(root: string, start: string, texts: string[], own: string, whole: string, hooks: MemberHooks): string[] | null {
     const parts = texts.map((t) => this.part(t));
     // The folder that is read and the one the pattern starts from are judged whole, once, and nothing below one that is
     // refused is looked at: from here down each part is judged as it is reached, and those above it are not again.
@@ -487,16 +597,15 @@ export class MemberReading {
     }
     if (this.place(start) === "inside" && !this.judgedFolders.has(start)) {
       this.judgedFolders.add(start);
-      if (start === root) this.direct.add(start);
+      if (this.pass === null ? start === root : this.plainFromBelow(start)) this.direct.add(start);
     }
     const linksRefused = this.linksRefused;
     const matched = this.match(start, parts, hooks);
     // Looked for part by part and not there: no manifest is looked for in it either (with a `..` the text is another path).
     // Not where a link on the way was not followed: that is no "not there", and the next caller is told of the link too
     // (kept as nothing, a pattern that ends at such a link was passed over in silence by every later look of the reading).
-    if (matched.length === 0 && linksRefused === this.linksRefused && own === "" && start === root && parts.every((p) => p.tokens === null && p.text !== "..")) this.looked.set(path.resolve(whole), null);
-    // Matched nothing: cargo takes the entry as a path, whatever it holds.
-    return matched.length > 0 ? [...new Set(matched.filter((m) => m.dir).map((m) => path.resolve(m.at)))] : [path.resolve(whole)];
+    if (matched.length === 0 && linksRefused === this.linksRefused && own === "" && (start === root || this.pass !== null) && parts.every((p) => p.tokens === null && p.text !== "..")) this.looked.set(path.resolve(whole), null);
+    return matched.length > 0 ? [...new Set(matched.filter((m) => m.dir).map((m) => path.resolve(m.at)))] : null;
   }
 
   /** Every match of `parts` below `start`: glob's own walk, with a list of work in place of its recursion. */
@@ -568,13 +677,19 @@ export class MemberReading {
 
   /** Whether the folder `dir` holds a Cargo.toml this server may open; past MAX_MEMBER_MANIFESTS_READ of them the reading ends. */
   manifest(dir: string): boolean {
+    let there = this.holds.get(dir);
+    if (there === undefined) this.holds.set(dir, (there = this.holdsManifest(dir)));
+    if (there && ++this.manifests > MAX_MEMBER_MANIFESTS_READ) throw new WorkspaceMembersNotRead(`has more than ${count(MAX_MEMBER_MANIFESTS_READ)} members, more than this server reads for one workspace, so they were not read`);
+    return there;
+  }
+
+  private readonly holds = new Map<string, boolean>();
+  private holdsManifest(dir: string): boolean {
     if (this.looked.get(dir) === null) return false; // Looked for as a part of its pattern: nothing is there.
     this.charge(DISK_STEPS);
     const file = path.join(dir, "Cargo.toml");
     const own = this.judgedFolders.has(dir) ? lookInJudgedFolder(file) : "link";
-    if (own === null || (own === "link" && !existsBelow(file, this.below))) return false;
-    if (++this.manifests > MAX_MEMBER_MANIFESTS_READ) throw new WorkspaceMembersNotRead(`has more than ${count(MAX_MEMBER_MANIFESTS_READ)} members, more than this server reads for one workspace, so they were not read`);
-    return true;
+    return !(own === null || (own === "link" && !existsBelow(file, this.below)));
   }
 }
 
@@ -619,6 +734,7 @@ const components = (p: string) => p.split(SEPARATORS).filter((part) => part !== 
 
 /** Whether cargo leaves the member in `dir` out of the workspace in `root` (WorkspaceRootConfig::is_excluded). */
 export function memberExcluder(root: string, lists: MemberLists): (dir: string) => boolean {
+  if (lists.exclude.length === 0) return () => false;
   const key = (entry: string) => components(path.isAbsolute(entry) ? entry : `${root}${path.sep}${entry}`).join("\0");
   const members = new Set(lists.members.map(key));
   const exclude = new Set(lists.exclude.map(key));
@@ -654,7 +770,7 @@ export function cargoMemberDirs(root: string, text: string, options: { within?: 
   const key = [at, leavesRoot(at, text) ? within : at, text].join("\0");
   let kept: MembersRead;
   if (pass) {
-    kept = pass.get(key) ?? readForAll(at, within, text);
+    kept = pass.get(key) ?? readForAll(at, within, text, stateOf(pass));
     pass.set(key, kept);
   } else kept = callMemo(`cargo-members\0${key}`, () => readForAll(at, within, text));
   for (const met of kept.met) {
@@ -680,11 +796,13 @@ interface MembersRead {
   met: Array<{ link: RefusedLink; named: boolean } | { unlisted: string }>;
 }
 
-function readForAll(root: string, within: string, text: string): MembersRead {
+function readForAll(root: string, within: string, text: string, state: PassState | null = null): MembersRead {
   const read: MembersRead = { dirs: [], indirect: new Set(), notRead: null, met: [] };
   const hooks: MemberHooks = { link: (link, named) => void read.met.push({ link, named }), unlisted: (why) => void read.met.push({ unlisted: why }) };
   try {
-    const reading = new MemberReading(MAX_READER_STEPS, within);
+    const reading = state?.readings.get(within) ?? new MemberReading(MAX_READER_STEPS, within, true, state?.steps ?? null);
+    state?.readings.set(within, reading);
+    reading.nextRoot();
     read.dirs = readMembers(root, within, text, reading, hooks);
     read.indirect = new Set(read.dirs.filter((dir) => !reading.isDirect(dir)));
   } catch (error) {
@@ -705,7 +823,8 @@ function readMembers(root: string, within: string, text: string, reading: Member
     for (const dir of reading.expand(root, pattern, hooks)) {
       if (seen.has(dir)) continue;
       seen.add(dir);
-      if (isInside(dir, within, path) && !excluded(dir) && reading.manifest(dir)) out.push(dir);
+      reading.memberOfRoot();
+      if (reading.inside(dir, within) && !excluded(dir) && reading.manifest(dir)) out.push(dir);
     }
   }
   return out;
@@ -717,6 +836,42 @@ function readMembers(root: string, within: string, text: string, reading: Member
  */
 export type MemberPass = Map<string, MembersRead>;
 let pass: MemberPass | null = null;
+
+/** What the readers of one pass share beside the members: the steps it may take, and what each has seen of the disk. */
+interface PassState {
+  steps: PassSteps;
+  /** By the folder each may read (`within`). */
+  readings: Map<string, MemberReading>;
+  memo: Map<string, unknown>;
+}
+const states = new WeakMap<MemberPass, PassState>();
+function stateOf(of: MemberPass): PassState {
+  let state = states.get(of);
+  if (!state) states.set(of, (state = { steps: new PassSteps(), readings: new Map(), memo: new Map() }));
+  return state;
+}
+
+/** Takes `steps` from the open pass; throws WorkspaceMembersNotRead (PASS_SPENT) once it has none left. */
+export function chargePass(steps: number): void {
+  if (pass) stateOf(pass).steps.charge(steps);
+}
+
+/** What the open pass keeps under `key`, made on the first question; made each time when none is open. */
+export function passMemo<T>(key: string, make: () => T): T {
+  if (!pass) return make();
+  const { memo } = stateOf(pass);
+  if (!memo.has(key)) memo.set(key, make());
+  return memo.get(key) as T;
+}
+
+/** Runs `run` in the open pass; else in the one kept for `reading`, which the calls of one reading outside a pass share. */
+export function inPassOf<T>(reading: object, run: () => T): T {
+  if (pass) return run();
+  let kept = passesOf.get(reading);
+  if (!kept) passesOf.set(reading, (kept = new Map()));
+  return oneMemberPass(run, kept);
+}
+const passesOf = new WeakMap<object, MemberPass>();
 
 /** Runs `run` (synchronous) with one reading of each workspace root: `shared`, else the pass that is open, else a new one. */
 export function oneMemberPass<T>(run: () => T, shared?: MemberPass | null): T {
@@ -739,4 +894,9 @@ export function takeMemberPass(walk: object | null): MemberPass | null {
   const kept = walk ? passes.get(walk) : undefined;
   if (walk) passes.delete(walk);
   return kept ?? null;
+}
+
+/** Tests and measurements only: the steps a pass has taken. */
+export function _passStepsForTests(of: MemberPass): number {
+  return stateOf(of).steps.taken;
 }

@@ -715,7 +715,8 @@ export function unlockedManifestSources(root: string, manifests: ReadonlyArray<{
   const workspaces = newWorkspacePass();
   // A name a workspace root gives (a member's own name, a dependency it takes from a path) is given by every member
   // that asks the root: it is kept once.
-  const given = new Set<string>();
+  const npmGiven = new Set<string>();
+  const given = new Set<readonly PrivateIndexEntry[]>();
   for (const m of manifests) {
     const base = path.basename(m.path);
     const ecosystem = m.ecosystem === "crates.io" && base === "Cargo.toml" ? "crates.io" : m.ecosystem === "npm" && base === "package.json" ? "npm" : null;
@@ -726,7 +727,7 @@ export function unlockedManifestSources(root: string, manifests: ReadonlyArray<{
     out.files.push(path.join(dir, base));
     try {
       if (ecosystem === "crates.io") {
-        for (const entry of manifestPrivateSources(dir, ecosystem, { within: root, roots, manifests: cargoManifests, inputs })) {
+        for (const entry of manifestPrivateSources(dir, ecosystem, { within: root, roots, manifests: cargoManifests, inputs, given })) {
           if (entry.unread !== undefined) notRead(ecosystem, entry);
           else if (entry.name) out.entries.push({ ecosystem, entry });
         }
@@ -737,8 +738,8 @@ export function unlockedManifestSources(root: string, manifests: ReadonlyArray<{
         for (const d of nonRegistryDirect(dir, none, new Set(), new Map(), [], workspaces)) {
           if (d.aliasKey || d.unknownSource) continue;
           const once = `${d.name}\0${d.file}\0${d.from}`;
-          if (given.has(once)) continue;
-          given.add(once);
+          if (npmGiven.has(once)) continue;
+          npmGiven.add(once);
           out.entries.push({ ecosystem, entry: { name: d.name, version: null, registry: d.from, file: d.file, local: true, ...(d.at ? { at: d.at } : {}) } });
         }
       }

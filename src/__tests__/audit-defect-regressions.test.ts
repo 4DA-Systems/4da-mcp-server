@@ -111,10 +111,12 @@ beforeAll(() => {
       "[[package]]",
       'name = "anyhow"',
       'version = "1.0.104"',
+      'source = "registry+https://github.com/rust-lang/crates.io-index"',
       "",
       "[[package]]",
       'name = "http-body-util"',
       'version = "0.1.5"',
+      'source = "registry+https://github.com/rust-lang/crates.io-index"',
       "",
     ].join("\n"),
   );

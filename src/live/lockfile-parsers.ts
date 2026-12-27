@@ -1289,12 +1289,14 @@ function resolveRust(cwd: string): VersionSource {
     const damage = cargoLockDamage(content, packages, cargoLockMissingDeclared(cwd, packages));
     if (damage) problems.push(partialRead(lockPath, damage.reason, damage.missing, damage.behindManifest === true));
     const versionsByName = new Map<string, string[]>();
-    // Cargo writes `source` on every registry or git package. In a file it
-    // wrote, a package with none is a workspace member or path dependency:
-    // local code, not a release, so no advisory can be about it. A lockfile
-    // with no `source` anywhere was not written by cargo; keep everything.
-    const cargoWritten = packages.some((pkg) => pkg.source !== null);
-    const isLocal = (pkg: CargoPackage) => cargoWritten && pkg.source === null;
+    // Cargo writes `source` on every registry or git package, in each of its lockfile formats; one with
+    // none is a workspace member or a path dependency: local code, not a release, so no advisory can be
+    // about it. Also where NO package has one: that is the lockfile of a project of local crates only, a new
+    // `cargo new` before its first dependency. It was taken for a file cargo did not write, and the scan sent
+    // every name in it (review C1 of 2026-12-27, F1; in 6.7.2 too). The head of the file does not decide it:
+    // cargo 1.97 reads one without the `@generated` line and without a `version` (format 1) the same way, and
+    // stops at a registry dependency written with no `source` ("no matching package").
+    const isLocal = (pkg: CargoPackage) => pkg.source === null;
     for (const pkg of packages) {
       // Local code is no crates.io release: its name is never sent either (R8: a path workspace member
       // went to crates.io and OSV.dev from dependency_check, upgrade_impact and the briefing).

@@ -846,7 +846,6 @@ function* cargoIndex(content: string): IndexBuild {
   const packages = parseCargoLockPackages(content);
   const versionsOf = new Map<string, string[]>();
   for (const p of packages) pushTo(versionsOf, p.name, p.version);
-  const cargoWritten = packages.some((p) => p.source !== null);
   const out: EdgeMap = new Map();
   let n = 0;
   for (const pkg of packages) {
@@ -856,7 +855,8 @@ function* cargoIndex(content: string): IndexBuild {
       const versions = versionsOf.get(depName) ?? [];
       const resolved = depVersion ?? (versions.length === 1 ? versions[0] : null);
       if (resolved === null) continue;
-      const local = cargoWritten && pkg.source === null;
+      // Local code, as resolveRust has it (lockfile-parsers.ts): in every lockfile, one of local crates only too.
+      const local = pkg.source === null;
       push(out, depName, resolved, { parent: pkg.name, parentVersion: local ? null : pkg.version, range: null, local });
     }
   }

@@ -99,7 +99,10 @@ five business days.
   Windows it takes only `cargo.exe`. cargo is given those same folders as its
   own `PATH`, for the programs it starts in turn. A `cargo` that a repository
   commits to `node_modules/.bin`, which npx puts first on the `PATH` of a
-  server it starts, is never run.
+  server it starts, is never run. Where the project is your home
+  folder or one above it (`HOME=/app` in a container), or is in a home folder
+  kept in git and has no repository of its own, the home may be the repository:
+  there a `PATH` folder inside it is taken only when it is `CARGO_HOME`'s `bin`.
 - **What cargo is given.** It
   runs cargo from a directory the server owns, names the project only through
   `--manifest-path`, and passes `--offline --locked`, so a scanned repository's

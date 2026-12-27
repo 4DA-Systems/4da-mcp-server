@@ -52,7 +52,7 @@ import { shutdownSignal } from "../shutdown.js";
 import { cargoPathProblem } from "./cargo-paths.js";
 import { fileSignature } from "./file-signature.js";
 import { projectExists, projectRealpathNative } from "../project-fs.js";
-import { isInside, setupProject, type RealPath } from "../repository-top.js";
+import { homeAtOrBelow, isInside, setupProject, type RealPath } from "../repository-top.js";
 
 /** Rust target triple for the current host, or null for a platform we do not map. */
 export function hostTriple(): string | null {
@@ -213,10 +213,23 @@ export function findCargo(dir: string, env: NodeJS.ProcessEnv = process.env, pla
       return null;
     }
   };
-  // The project the server reads, as setup and the launcher take it: none in the home folder or above it, where every
-  // PATH folder below is the user's own. Taken for a project there, the home folder passed `~/.cargo/bin` over, and a
-  // Cargo project that IS the home folder got no cargo (second review of the readers, 2026-12-27).
-  const top = setupProject(dir, p, (platform === "win32" ? env.USERPROFILE : env.HOME)?.trim() || os.homedir(), undefined, real);
+  // The project the server reads, as setup and the launcher take it: none in the home folder or above it. Taken for a
+  // project there, the home folder passed `~/.cargo/bin` over, and a Cargo project that IS the home folder got no cargo
+  // (second review of the readers, 2026-12-27).
+  const home = (platform === "win32" ? env.USERPROFILE : env.HOME)?.trim() || os.homedir();
+  const top = setupProject(dir, p, home, undefined, real);
+  // But the home may BE the repository (HOME=/app in a container, its `bin/` on PATH), and nothing tells its programs from
+  // the user's own. Where the project is the home folder, or one above it, or a folder of a home kept in git that has no
+  // repository of its own, a PATH folder inside it gives cargo only when it is CARGO_HOME's `bin`, where rustup puts it
+  // (the lead's decision on review C1's M5, 2026-12-27: the repository's `bin/cargo` was started there).
+  const homeProject = top === null ? p.resolve(dir) : !projectExists(p.join(top, ".git")) && projectExists(p.join(home, ".git")) && homeAtOrBelow(home, top, p, real) ? home : null;
+  const cargoBin = p.join(env.CARGO_HOME?.trim() || p.join(home, ".cargo"), "bin");
+  // The project, the home in it and that `bin`, each as written and as it really is. The PATH folder by its text alone:
+  // resolving every one of them would wait on a mapped drive that is gone (CHANGELOG.md, known limits).
+  const forms = (...folders: string[]) => folders.flatMap((folder) => [folder, real(folder) ?? folder]);
+  const project = homeProject === null ? [] : forms(homeProject, home);
+  const cargoBins = homeProject === null ? [] : forms(cargoBin);
+  const passedOver = (folder: string) => project.some((at) => isInside(folder, at, p)) && !cargoBins.some((bin) => p.relative(bin, folder) === "");
   const kept: string[] = [];
   let refused: string | null = null;
   const raw = env[pathVariableNames(env, platform)[0] ?? "PATH"] ?? "";
@@ -224,7 +237,7 @@ export function findCargo(dir: string, env: NodeJS.ProcessEnv = process.env, pla
     const folder = entry.trim().replace(/^"(.*)"$/, "$1");
     if (!folder) continue;
     const inProject = top !== null && p.isAbsolute(folder) && isInside(folder, top, p);
-    if (!p.isAbsolute(folder) || inProject || folder.toLowerCase().split(/[\\/]+/).includes("node_modules") || pathReach(folder, { platform, env }).kind !== "local") {
+    if (!p.isAbsolute(folder) || inProject || folder.toLowerCase().split(/[\\/]+/).includes("node_modules") || pathReach(folder, { platform, env }).kind !== "local" || passedOver(folder)) {
       refused ??= folder;
       continue;
     }

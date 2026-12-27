@@ -20,7 +20,7 @@ import { configTextBound, MAX_CONFIG_CHAIN } from "./config-limits.js";
 import { writtenLabel, type Located } from "./env-text.js";
 import { iniEntries, tomlPaths, tomlStringValue, tomlValueStrings, type TomlPath } from "./registry-spellings.js";
 import { readRuleFile } from "./text-file.js";
-import { cargoMemberDirs, WorkspaceMembersNotRead } from "./cargo-members.js";
+import { cargoMemberDirs, fromDriveFolder, WorkspaceMembersNotRead } from "./cargo-members.js";
 import { pipOptionWords, stripPipComment } from "./requirements-lines.js";
 import { npm10Reading, NPMRC_READERS, scopeRegistryPublic, YARNRC_READERS } from "./registry-env.js";
 import {
@@ -901,7 +901,7 @@ export function cargoWorkspaceManifests(dir: string, rootContent: string, within
     },
     unlisted: (why: string) => notKnown(`names a folder in \`members\` that was not listed (${why}), so its members are not known`),
   };
-  return cargoMemberDirs(dir, rootContent, { within, hooks }).map((d) => path.join(d, "Cargo.toml"));
+  return cargoMemberDirs(dir, rootContent, { within, hooks }).map((d) => (d.endsWith(path.sep) ? `${d}Cargo.toml` : `${d}${path.sep}Cargo.toml`));
 }
 
 /** Cargo's configuration files for a directory: `.cargo/config` and `.cargo/config.toml` there and above, then CARGO_HOME's. */
@@ -953,6 +953,7 @@ interface CargoSource {
 export interface CargoConfigFacts {
   sources: Map<string, Omit<CargoSource, "file">>;
   registries: Map<string, string>;
+  /** The crates a `[patch.*]` table takes from a folder, git or another registry. */
   patched: Array<{ name: string; registry: string }>;
   /** The net: any other key path naming a registry, an index or `replace-with` whose value is not crates.io. */
   net: TomlNetHit[];
@@ -981,7 +982,20 @@ export interface CargoInclude {
 /** includesNotRead when nobody followed the key: the reader of one file alone. */
 export const CARGO_INCLUDE_NOT_FOLLOWED = "cargo merges the files it names and this server does not read them";
 
-/** The items of a TOML list as written, split at its top-level commas; null when the text is no list this reader follows (a multi-line string in it, a quote or bracket that does not close). */
+/**
+ * Why a file an `include` names is not looked for, by the text of its path; null when it may be. `platform`: whose path
+ * grammar the text is read by, so that each rule is held on every system's test run.
+ */
+export function cargoIncludeProblem(written: string, platform: NodeJS.Platform): string | null {
+  if (/^[\\/]{2}/.test(written)) return "it names a file on another machine, which this server never opens";
+  // Windows: `C:priv.toml` is taken from the folder that drive is in where cargo runs. Looked for beside this file it was
+  // not there, passed over as `optional`, and the registry it named was never known (review C1 of 2026-12-27, F4; in 6.7.2 too).
+  if (platform === "win32" && fromDriveFolder(written, path.win32)) return "it names a file by a drive's letter without a folder, which is another file wherever cargo is run: write its path from this file's folder";
+  if (!/\.toml$/.test(written)) return "it names a file whose name does not end in `.toml`, where cargo stops";
+  return null;
+}
+
+/** The items of a TOML list as written, split at its top-level commas (nothing between two is an empty item); null when the text is no list this reader follows (a multi-line string in it, a quote or bracket that does not close). */
 function tomlListItems(value: string): string[] | null {
   const text = value.trim();
   if (!text.startsWith("[") || !text.endsWith("]") || text.length < 2) return null;
@@ -1007,7 +1021,7 @@ function tomlListItems(value: string): string[] | null {
   if (depth !== 0) return null;
   const last = text.slice(start, text.length - 1).trim();
   if (last) items.push(last);
-  return items.includes("") ? null : items;
+  return items;
 }
 
 /**
@@ -1057,7 +1071,7 @@ function cargoIncludes(parts: readonly TomlPath[]): CargoInclude[] | null {
       if (!table(i)) return null;
       continue;
     }
-    // One string and nothing else.
+    // One string and nothing else; an empty item (`["a.toml", , "b.toml"]`) is where cargo stops too.
     const one = /^(?:"(?:[^"\\]|\\.)*"|'[^']*')$/.test(item) ? tomlStringValue(item, true) : null;
     if (!one) return null;
     out.push({ path: one, optional: false });
@@ -1074,12 +1088,10 @@ function cargoIncludes(parts: readonly TomlPath[]): CargoInclude[] | null {
  * OSV.dev while cargo asked the proxy (review of 2026-12-27, C2; in 6.7.2 too).
  */
 export function cratesIoUrl(url: string): boolean {
-  let parsed: URL;
-  try {
-    parsed = new URL(url.trim().replace(/^[a-z]+\+/i, ""));
-  } catch {
-    return false;
-  }
+  const text = url.trim().replace(/^[a-z]+\+/i, "");
+  // Asked first: a name that is no URL (`registry = "acme"`) threw, at 0.1 ms each, 3 s for a manifest of 27,000 of them.
+  if (!URL.canParse(text)) return false;
+  const parsed = new URL(text);
   if (!["https:", "http:", "ssh:", "git:"].includes(parsed.protocol)) return false;
   const host = parsed.hostname.toLowerCase().replace(/\.+$/, "");
   if (host === "index.crates.io") return true;
@@ -1094,7 +1106,7 @@ const cratesIoLocation = (url: string): boolean => isPublicCratesSource(url) || 
  * read is read: `source.crates-io.replace-with` at the root, `[source]` / `crates-io.replace-with`, inline
  * tables, multi-line strings, quoted keys (review 8, B5: each sent every crate of the project to crates.io
  * and OSV.dev). `[source.<name>]` (registry, replace-with, git, directory, local-registry),
- * `[registries.<name>] index`, `[patch.<registry>] <crate>` (git, registry, registry-index, package). Under
+ * `[registries.<name>] index`, `[patch.<registry>] <crate>` (path, git, registry, registry-index, package). Under
  * it the net: any other key path naming a registry or an index whose value is a URL that is not crates.io,
  * or a `replace-with` anywhere else.
  */
@@ -1103,7 +1115,7 @@ export function cargoConfigFacts(content: string): CargoConfigFacts {
   const facts: CargoConfigFacts = { sources: new Map(), registries: new Map(), patched: [], net: [], unread };
   if (unread) return facts;
   const handled = new Set<TomlPath>();
-  const patches = new Map<string, { name: string; git: string | null; registry: string | null }>();
+  const patches = new Map<string, { name: string; git: string | null; registry: string | null; local: string | null }>();
   const includeParts: TomlPath[] = [];
   for (const p of paths) {
     const s = p.path;
@@ -1130,9 +1142,10 @@ export function cargoConfigFacts(content: string): CargoConfigFacts {
     } else if (s[0] === "patch" && s.length === 4) {
       handled.add(p);
       const key = `${s[1]}\0${s[2]}`;
-      const patch = patches.get(key) ?? { name: s[2], git: null, registry: null };
+      const patch = patches.get(key) ?? { name: s[2], git: null, registry: null, local: null };
       patches.set(key, patch);
       if (field === "git") patch.git ??= value();
+      if (field === "path") patch.local ??= value();
       if (field === "registry" || field === "registry-index") patch.registry ??= value();
       if (field === "package") patch.name = value() ?? patch.name;
     }
@@ -1142,7 +1155,10 @@ export function cargoConfigFacts(content: string): CargoConfigFacts {
     facts.includesNotRead = CARGO_INCLUDE_NOT_FOLLOWED;
   }
   for (const patch of patches.values()) {
-    if (patch.git || (patch.registry && patch.registry !== "crates-io")) facts.patched.push({ name: patch.name, registry: patch.git ? sourceLabel(patch.git) : `the "${patch.registry}" registry` });
+    // A folder wins over a `registry` beside it, and one with `git` too is where cargo stops (1.97, run offline). Left out,
+    // the crate was sent to crates.io and OSV.dev while cargo built it from the folder (review C1 of 2026-12-27, F3; in 6.7.2 too).
+    if (patch.local) facts.patched.push({ name: patch.name, registry: `the local path ${patch.local.slice(0, 200)}` });
+    else if (patch.git || (patch.registry && patch.registry !== "crates-io")) facts.patched.push({ name: patch.name, registry: patch.git ? sourceLabel(patch.git) : `the "${patch.registry}" registry` });
   }
   pushAll(facts.net, tomlNet(paths, handled, cratesIoLocation, () => false));
   // `replace-with` anywhere but `[source.<name>]`: cargo does not read it there; taken as a replacement (one-sided).
@@ -1157,51 +1173,51 @@ export function cargoConfigFacts(content: string): CargoConfigFacts {
  * What Cargo configuration files say, together, nearest first (a nearer file's value wins, as cargo merges
  * them): the registry crates.io is replaced by (`[source.crates-io] replace-with = "acme"`,
  * `[source.acme] registry = "https://..."` or a `[registries.acme] index`, or CARGO_REGISTRIES_ACME_INDEX)
- * when it is not crates.io, and the crates a `[patch.*]` table takes from git or another registry. A
- * vendored directory or local registry is a copy of crates.io. A replacement no file and no variable
+ * when it is not crates.io (the crates a `[patch.*]` table takes from elsewhere: CargoConfigFacts.patched). A vendored directory or local registry is a copy of crates.io. A replacement no file and no variable
  * defines is not known, so it is never read as crates.io: a registry defined only in the environment let
  * every crate name reach crates.io and OSV.dev (audit 2026-12-20, L1). A chain of replacements longer than
  * MAX_CONFIG_CHAIN is not known either (it was dropped, and read as crates.io). When no precise setting
  * replaces crates.io, a file that could not be read whole, then a net hit, is the reason.
  */
-export function cargoConfigPrivate(files: Array<{ file: string; content: string; facts?: CargoConfigFacts }>, env: NodeJS.ProcessEnv = process.env): { mirror: PrivateSetting | null; patched: Array<{ name: string; registry: string; file: string }> } {
-  const sources = new Map<string, CargoSource>();
-  const registries = new Map<string, string>();
-  const patched: Array<{ name: string; registry: string; file: string }> = [];
+export function cargoConfigPrivate(files: Array<{ file: string; content: string; facts?: CargoConfigFacts }>, env: NodeJS.ProcessEnv = process.env): { mirror: PrivateSetting | null } {
+  const read = files.map(({ file, content, facts }) => ({ file, facts: facts ?? cargoConfigFacts(content) }));
+  // Asked by name, never merged whole: this is run for each folder with a configuration of its own, and one file may
+  // hold 100,000 tables (review C1 of 2026-12-27, the class of F6).
+  const source = (name: string): CargoSource | undefined => {
+    let entry: CargoSource | undefined;
+    for (const { file, facts } of read) {
+      const s = facts.sources.get(name);
+      if (!s) continue;
+      entry ??= { registry: null, replaceWith: null, git: null, copy: false, file };
+      entry.registry ??= s.registry;
+      entry.replaceWith ??= s.replaceWith;
+      entry.git ??= s.git;
+      entry.copy ||= s.copy;
+    }
+    return entry;
+  };
+  const registry = (name: string): string | null => read.find(({ facts }) => facts.registries.has(name))?.facts.registries.get(name) ?? null;
   let fallback: PrivateSetting | null = null;
   /** The first file with an `include`: what the files it names set is not known. */
   let included: PrivateSetting | null = null;
-  for (const { file, content, facts: known } of files) {
-    const facts = known ?? cargoConfigFacts(content);
+  for (const { file, facts } of read) {
     if (facts.unread) fallback ??= { url: "a Cargo configuration that could not be read", from: `${file} ${facts.unread}`, unread: true };
     if (facts.includesNotRead) included ??= { url: "the Cargo configuration files an `include` names, which this server does not read", from: `${file}: \`include\` (${facts.includesNotRead}, so what they set is not known and crates.io is not known to be used; write what they set into this file in place of the \`include\` to have crates checked)`, unread: true };
     if (facts.includesNotRead) fallback ??= included;
-    for (const [name, s] of facts.sources) {
-      const entry = sources.get(name);
-      if (!entry) sources.set(name, { ...s, file });
-      else {
-        entry.registry ??= s.registry;
-        entry.replaceWith ??= s.replaceWith;
-        entry.git ??= s.git;
-        entry.copy ||= s.copy;
-      }
-    }
-    for (const [name, url] of facts.registries) if (!registries.has(name)) registries.set(name, url);
-    for (const p of facts.patched) patched.push({ ...p, file });
     const hit = facts.net[0];
     const what = hit && /^the source "/.test(hit.url) ? hit.url : hit ? sourceLabel(hit.url) : "";
     if (hit) fallback ??= { url: what, from: `${file}: \`${hit.setting}\`, a Cargo setting this server does not read the way cargo does, so it is taken as crates.io's replacement; correct or remove it if nothing should install from it`, maybe: true };
   }
   let mirror: PrivateSetting | null = null;
   const publicMirrors = publicMirrorHosts(env);
-  const replaced = sources.get("crates-io");
+  const replaced = source("crates-io");
   let target = replaced?.replaceWith ?? null;
   const from = replaced?.file ?? "Cargo configuration";
   let hop = 0;
   for (; target && hop < MAX_CONFIG_CHAIN && !mirror; hop++) {
-    const src = sources.get(target);
+    const src = source(target);
     const fromEnv = src?.registry ? null : cargoEnvIndex(env, target);
-    const url = src?.registry ?? fromEnv ?? registries.get(target) ?? null;
+    const url = src?.registry ?? fromEnv ?? registry(target);
     if (url) {
       const full = /^[a-z]+\+/i.test(url) ? url : `registry+${url}`;
       // A value from CARGO_REGISTRIES_<NAME>_INDEX is shown by its host only: its path may hold a token (review 5, the MAJOR).
@@ -1237,6 +1253,6 @@ export function cargoConfigPrivate(files: Array<{ file: string; content: string;
   // mirror's address in this file and its own `replace-with = "acme"` in an included one read as the public mirror,
   // and every crate name was sent (the lead's check of F11, 2026-12-27).
   // (Only a location a file or variable gave can be a declared mirror: a `mirror` that stands for something not read has words for its url.)
-  if (included && mirror && declaredMirror(mirror.url, publicMirrors)) return { mirror: included, patched };
-  return { mirror: mirror ?? fallback, patched };
+  if (included && mirror && declaredMirror(mirror.url, publicMirrors)) return { mirror: included };
+  return { mirror: mirror ?? fallback };
 }
