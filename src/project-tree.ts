@@ -273,6 +273,15 @@ export const MAX_PROJECT_DIRS = 4096;
  * sent when asked about (conformance check of 2026-12-27).
  */
 const MAX_LISTED_UNLOCKED = 25;
+/**
+ * How many Cargo.toml and package.json manifests with no lockfile are read for the private sources they name
+ * (`discovery.unlockedForSources`): more than an answer lists. With the 25 that are listed as the ones that were
+ * read, a repository of 30 crates that keep no lockfile (a library does not commit one) left the 26th unread, and a
+ * crate it takes from a private registry was looked up when asked about (the second review's end-to-end layouts 9 and
+ * 13, 2026-12-27; in 6.7.2 none was read). Reading one is a file read and a parse; the bound is for the repository
+ * that holds thousands.
+ */
+export const UNLOCKED_READ = { bound: 512 };
 
 export interface ProjectTreeEntry {
   dir: string;
@@ -335,6 +344,8 @@ export interface TreeDiscovery {
    */
   /** `unreadable`: the manifest could not be parsed, so what it declares is unknown. */
   unlockedManifests?: Array<{ path: string; ecosystem: string; dependencies: number; unreadable?: string }>;
+  /** The Cargo.toml and package.json among them that are read for the private sources they name (the first UNLOCKED_READ.bound; `unlockedManifests` lists fewer). */
+  unlockedForSources?: Array<{ path: string; ecosystem: string }>;
   /** Every such manifest found (`unlockedManifests` may list fewer). */
   unlockedManifestsCount?: number;
   /** Lockfiles that were scanned although .gitignore lists them, relative to the root. */
@@ -992,6 +1003,7 @@ function walkProjectTree(
   let notCoveredCount = 0;
   const fixtures = { count: 0, dirs: [] as string[] };
   const unlocked: NonNullable<TreeDiscovery["unlockedManifests"]> = [];
+  const unlockedForSources: NonNullable<TreeDiscovery["unlockedForSources"]> = [];
   let unlockedCount = 0;
   const gitignoredScanned: string[] = [];
   const registryConfigDirs: string[] = [];
@@ -1211,6 +1223,7 @@ function walkProjectTree(
           const readForSources = (name: string) => /(?:^|\/)(?:Cargo\.toml|package\.json)$/.test(name);
           const listed = unlocked.filter((u) => readForSources(u.path) === readForSources(manifest.name)).length;
           if (listed < MAX_LISTED_UNLOCKED) unlocked.push({ path: `${childRel}/${manifest.name}`, ecosystem: manifest.ecosystem, dependencies: manifest.dependencies, ...(manifest.unreadable ? { unreadable: manifest.unreadable } : {}) });
+          if (readForSources(manifest.name) && unlockedForSources.length < UNLOCKED_READ.bound) unlockedForSources.push({ path: `${childRel}/${manifest.name}`, ecosystem: manifest.ecosystem });
         }
       }
       walk(sub, childRel, depth + 1, grandchildren, here, real);
@@ -1251,6 +1264,7 @@ function walkProjectTree(
       ...(notCoveredCount > 0 ? { notCovered, notCoveredCount } : {}),
       ...(fixtures.count > 0 ? { fixtures } : {}),
       ...(unlockedCount > 0 ? { unlockedManifests: unlocked, unlockedManifestsCount: unlockedCount } : {}),
+      ...(unlockedForSources.length > 0 ? { unlockedForSources } : {}),
       ...(gitignoredScanned.length > 0 ? { gitignoredScanned } : {}),
       ...(registryConfigDirs.length > 0 ? { registryConfigDirs } : {}),
       ...(registryConfigDirsTruncated ? { registryConfigDirsTruncated } : {}),

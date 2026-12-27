@@ -135,6 +135,7 @@ function walkShape(listed: ReturnType<ProjectWalk>): string {
     listed.groups.map((g) => `${g.language}|${key(g.dir)}`).sort(),
     listOf(listed.discovery?.registryConfigDirs).map(key).sort(),
     listOf(listed.discovery?.unlockedManifests).map((m) => m.path).sort(),
+    listOf(listed.discovery?.unlockedForSources).map((m) => m.path).sort(),
   ]);
 }
 
@@ -789,7 +790,8 @@ export class LiveIntelligence {
 
   /** Read where the dependencies of the manifests with no lockfile that are no group come from (unlockedManifestSources). Never throws. */
   private noteUnlockedSources(root: string, discovery: TreeDiscovery | null, known: ResolutionGroup[]): void {
-    const manifests = discovery?.unlockedManifests ?? [];
+    // The ones the walk gives to be read (more than it lists for an answer); a walk that gives none, the ones it lists.
+    const manifests = discovery?.unlockedForSources ?? discovery?.unlockedManifests ?? [];
     this.memberPass = takeMemberPass(discovery) ?? new Map();
     this.unlockedSources = manifests.length > 0 ? oneMemberPass(() => this.readUnlockedSources(root, manifests, known), this.memberPass) : null;
   }
