@@ -86,13 +86,13 @@ describe.each(ways)("%s", (_way, project) => {
       "vendor/w/Cargo.toml": `[workspace]\nmembers = ["a", "m", "beside", "dev"]\n[workspace.dependencies]\nother = { path = "other" }\nzq-other = { registry = "acme", version = "1" }\nzq-shared = { registry = "acme", version = "1", package = "zq-real" }\ndevshared = { path = "devshared" }\nn = { path = "n" }\n[patch.crates-io]\npatched = { path = "patched" }\n`,
       "vendor/w/a/Cargo.toml": pkg("a", '[dependencies]\nm = { path = "../m" }\nzq-shared.workspace = true\nn = { workspace = true }\n[dev-dependencies]\ndev = { path = "../dev", version = "1" }\ndevshared.workspace = true\n'),
       "vendor/w/m/Cargo.toml": pkg("m", `[dependencies]\n${ZQ}[dev-dependencies]\nmdev = { path = "../mdev" }\n`),
-      "vendor/w/n/Cargo.toml": pkg("n", '[dependencies]\nzq-n = { registry = "acme", version = "1" }\n'),
+      "vendor/w/n/Cargo.toml": pkg("n", '[dependencies]\nzq-n = { registry = "acme", version = "1" }\nnn = { path = "../nn" }\n'),
       "vendor/w/beside/Cargo.toml": pkg("beside", '[dependencies]\nzq-beside = { registry = "acme", version = "1" }\n'),
       "vendor/w/dev/Cargo.toml": pkg("dev", '[dependencies]\nzq-dev = { registry = "acme", version = "1" }\n'),
     });
     const live = started();
     const withheld = (names: string[]) => names.filter((name) => live.lookupPrivateReason("crates.io", name) !== null);
-    const taken = ["zq-x", "m", "zq-shared", "zq-real", "n", "zq-n", "zq-other", "zq-beside", "zq-dev"];
+    const taken = ["zq-x", "m", "zq-shared", "zq-real", "n", "zq-n", "nn", "zq-other", "zq-beside", "zq-dev"];
     expect(withheld(taken)).toEqual(taken);
     expect(withheld(["beside", "dev", "mdev", "other", "devshared", "patched"])).toEqual([]);
     expect(live.lookupPrivateReason("crates.io", "zq-beside")).toBe(`${at("vendor", "w", "beside", "Cargo.toml")} installs it from the "acme" registry, not the public registry`);
@@ -110,7 +110,8 @@ describe.each(ways)("%s", (_way, project) => {
     });
     const live = started();
     // Below a `paths` override cargo looks for crates in every folder a path names, so what `out` takes counts whole there.
-    for (const name of ["sib", "beside", "hub", "plain", "out", ...(_way === "`paths`" ? [] : ["far"])]) expect(live.lookupPrivateReason("crates.io", name), name).toBeNull();
+    for (const name of ["sib", "beside", "hub", "plain", "out"]) expect(live.lookupPrivateReason("crates.io", name), name).toBeNull();
+    expect(live.lookupPrivateReason("crates.io", "far") !== null).toBe(_way === "`paths`");
     for (const [name, file] of [["zq-x", "w/c/sib"], ["zq-patched", "w"], ["zq-out", "out"], ["zq-far", "far"]]) expect(live.lookupPrivateReason("crates.io", name), name).toContain(at("vendor", ...file.split("/"), "Cargo.toml"));
   });
 
