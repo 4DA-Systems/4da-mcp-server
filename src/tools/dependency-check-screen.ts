@@ -12,7 +12,7 @@ import type { CheckEcosystem } from "../live/release-metadata.js";
 import { PYPI_NAME } from "../live/upgrade-pypi.js";
 import { credentialShape } from "./briefing-task-screen.js";
 import { isNpmPackageName, quoteThirdParty } from "../untrusted-text.js";
-import { AMBIGUOUS_SPEC_MARK, NOT_REGISTRY_MARK, UNREAD_CATALOG_MARK, unreadFileKind, PUBLIC_MIRRORS_HINT, VENV_ELSEWHERE_REMEDY, NPM_GLOBAL_ELSEWHERE_REMEDY } from "../live/private-packages.js";
+import { AMBIGUOUS_SPEC_MARK, NOT_REGISTRY_MARK, UNREAD_CATALOG_MARK, unreadFileKind, PUBLIC_MIRRORS_HINT, MAY_INSTALL_FROM, VENV_ELSEWHERE_REMEDY, NPM_GLOBAL_ELSEWHERE_REMEDY } from "../live/private-packages.js";
 import { cachedAdvisoryNotes } from "./dependency-check-offline.js";
 import { head, provisional, type ItemResult, type Requested } from "./dependency-check-items.js";
 
@@ -280,7 +280,10 @@ function privateResult(r: Requested, why: string, unreadFile: string | null, kin
         ? `a setting ${outside ? "outside this project (the user's own configuration or this server's environment)" : "of this project"} that this server does not read the way the package managers do names ${kind.host}, which 4DA does not know as public, and it is taken as a registry the project may install from (${why})`
         : outside
           ? `a setting outside this project (the user's own configuration or this server's environment) makes ${kind.host} its default registry, which 4DA does not know as public (${why})`
-          : `this project's default registry is ${kind.host}, which 4DA does not know as public (${why})`;
+          : why.includes(MAY_INSTALL_FROM)
+            ? // A source a manifest lists beside pypi.org, or an extra index, is no default registry (second conformance check of 2026-12-27).
+              `a registry this project may install from is ${kind.host}, which 4DA does not know as public (${why})`
+            : `this project's default registry is ${kind.host}, which 4DA does not know as public (${why})`;
     // The remedy follows the reason (private-packages.ts settingHint; review 9, F6). Declaring a mirror is advised
     // where the reason itself says the setting may name one, and for any registry with a host whose reason gives
     // no remedy of its own. A location with no host (a find-links folder, uv no-index) has none to declare, and a

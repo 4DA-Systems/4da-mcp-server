@@ -9,6 +9,7 @@ import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import { resolvePython } from "../live/lockfile-parsers-pygo.js";
 import { pythonTomlSettings } from "../live/private-configs.js";
+import { PIPFILE_INDEX_REMEDY, PUBLIC_MIRRORS_HINT } from "../live/private-packages.js";
 import { requestsOfLayouts } from "./helpers/requests-of-layout.js";
 
 const { ask, folder } = requestsOfLayouts();
@@ -199,6 +200,21 @@ files = [
 ]
 `;
 
+/** Every `reason` the answers give for a package, wherever it stands in them. */
+function reasonsOf(answers: string, name: string): string[] {
+  const found: string[] = [];
+  const walk = (value: unknown): void => {
+    if (Array.isArray(value)) value.forEach(walk);
+    else if (value && typeof value === "object") {
+      const o = value as Record<string, unknown>;
+      if (o.package === name && typeof o.reason === "string") found.push(o.reason);
+      Object.values(o).forEach(walk);
+    }
+  };
+  walk(JSON.parse(answers));
+  return found;
+}
+
 describe("a Pipfile.lock entry with no `index`", () => {
   const files = { Pipfile: PIPFILE(PYPI + CORP, 'requests = "==1.0.0"\nzq-lib = {version = "==1.0.0", index = "zq"}'), "Pipfile.lock": OLD_LOCK };
 
@@ -207,6 +223,26 @@ describe("a Pipfile.lock entry with no `index`", () => {
     expect(got.sent).toEqual([]);
     expect(got.answers).toContain("Pipfile.lock does not say which index it came from, and one of the sources it lists is https://pypi.zq-priv.invalid/simple");
     expect(got.answers).toContain("Pipfile.lock installs it from https://pypi.zq-priv.invalid/simple, not the public registry");
+  });
+
+  it("the reason names the way out that works where that source is private (the Pipfile, not the mirror variable alone), and only for such an entry", async () => {
+    const got = await ask({ files }, "PyPI", ["zq-lib", "idna"]);
+    const idna = reasonsOf(got.answers, "idna").join("\n");
+    expect(idna).toContain("does not say which index it came from");
+    expect(idna).toContain(`${PUBLIC_MIRRORS_HINT}; ${PIPFILE_INDEX_REMEDY}`);
+    expect(PIPFILE_INDEX_REMEDY).toContain('index = "<the name of the pypi.org source>"');
+    // zq-lib's entry names its index: the lock already says where it comes from, and the Pipfile has nothing to add.
+    const lib = reasonsOf(got.answers, "zq-lib").join("\n");
+    expect(lib).toContain("installs it from https://pypi.zq-priv.invalid/simple");
+    expect(lib).toContain(PUBLIC_MIRRORS_HINT);
+    expect(lib).not.toContain("in the Pipfile");
+  });
+
+  it("a package not installed yet: the source is one the project lists, not its default registry", async () => {
+    const got = await ask({ files }, "PyPI", ["zq-new"]);
+    expect(got.sent).toEqual([]);
+    expect(got.answers).toContain("a registry this project may install from is pypi.zq-priv.invalid, which 4DA does not know as public (uv, Poetry, PDM or pipenv may install it from https://pypi.zq-priv.invalid/simple");
+    expect(got.answers).not.toContain("default registry is pypi.zq-priv.invalid");
   });
 
   it("the source declared a mirror of pypi.org: checked", async () => {
@@ -246,6 +282,16 @@ describe("a Pipfile.lock entry with no `index`", () => {
     expect(got.sent).toEqual([]);
     expect(got.answers).toContain("Pipfile.lock installs it from https://pypi.zq-priv.invalid/simple, not the public registry");
     expect(got.answers).not.toContain("does not say which index");
+    expect(got.answers).not.toContain("in the Pipfile");
+  });
+
+  it.each([
+    ["no entry names the public source", OLD_LOCK.replace('            "index": "pypi",\n', ""), "Pipfile.lock lists pypi.zq-priv.invalid as a source, not the public registry, and does not say which of its sources a package came from, so a package not installed yet may come from there too"],
+    ["every entry is the one private source's", PUBLIC_LOCK.replace("https://pypi.org/simple", "https://pypi.zq-priv.invalid/simple"), "Pipfile.lock installs every PyPI package from pypi.zq-priv.invalid, not the public registry, so a package not installed yet would come from there too"],
+  ])("a lock with no Pipfile beside it, %s: a package not installed yet is withheld, and the reason claims no more than the lock says", async (_name, lock, why) => {
+    const got = await ask({ files: { "Pipfile.lock": lock } }, "PyPI", ["zq-new"]);
+    expect(got.sent).toEqual([]);
+    expect(reasonsOf(got.answers, "zq-new").join("\n")).toContain(why);
   });
 });
 

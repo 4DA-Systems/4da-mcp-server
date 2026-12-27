@@ -169,6 +169,22 @@ export const AMBIGUOUS_SPEC_MARK = "so neither was looked up";
 export const PUBLIC_MIRRORS_HINT = "set FOURDA_PUBLIC_MIRRORS to its host if it only mirrors the public registry";
 
 /**
+ * What releases a Pipfile.lock entry with no `index` where the source beside pypi.org is truly private, so that
+ * declaring it a mirror is no way out (and, done anyway, sends the private names): the package named in the Pipfile
+ * with the public source as its index. pipenv 2026.17.4 then writes `"index"` into the entry, and it is looked up
+ * (second conformance check of 2026-12-27: the answer named the mirror variable alone).
+ */
+export const PIPFILE_INDEX_REMEDY =
+  'if that source is private, name the package in the Pipfile with the public source as its index (<package> = {version = "*", index = "<the name of the pypi.org source>"}) and lock again: pipenv then writes the index into this entry, and the package is checked';
+
+/**
+ * In a reason: the setting is one a package MAY be installed from (a source a manifest lists beside pypi.org, an extra
+ * index), which is no default registry. dependency_check called such a source "this project's default registry"
+ * (second conformance check of 2026-12-27, a Pipfile's second source; in 6.7.2 too).
+ */
+export const MAY_INSTALL_FROM = "may install it from";
+
+/**
  * The clause that ends a reason for a registry, index or proxy setting: its own remedy when declaring a mirror does
  * not fit it, the mirror hint when it names a host or one that could not be read (written plainly, it may be a
  * mirror), and nothing when the location has none (a local folder, find-links only: there is no host to declare).
@@ -2771,9 +2787,9 @@ export class PrivatePackageRules {
       // no-index: pip consults no index, only find-links locations; there is no host to declare a mirror of.
       if (this.pipIndex?.url === PIP_NO_INDEX_LABEL) return `pip installs it only from find-links locations (${this.pipIndex.from}), never from pypi.org`;
       if (this.pipIndex) return `pip installs it from ${this.pipIndex.url} (index-url, ${this.pipIndex.from}), not pypi.org${hint(this.pipIndex)}`;
-      if (this.pipExtraFrom) return `pip may install it from ${this.pipExtraFrom.url} (an extra index or find-links location, ${this.pipExtraFrom.from}), not pypi.org${hint(this.pipExtraFrom)}`;
+      if (this.pipExtraFrom) return `pip ${MAY_INSTALL_FROM} ${this.pipExtraFrom.url} (an extra index or find-links location, ${this.pipExtraFrom.from}), not pypi.org${hint(this.pipExtraFrom)}`;
       const python = this.pythonIndexFor(dir);
-      if (python) return `uv, Poetry, PDM or pipenv may install it from ${python.url} (${python.from}), not pypi.org${hint(python)}`;
+      if (python) return `uv, Poetry, PDM or pipenv ${MAY_INSTALL_FROM} ${python.url} (${python.from}), not pypi.org${hint(python)}`;
     }
     // A rule file that is there and could not be read may make any name of its ecosystem private.
     // Not for PyPI when every package's index is recorded: the lockfile itself shows where each comes from.
@@ -3810,6 +3826,8 @@ export function lockfileRegistryWide(
   if (names.length === 0 || !names.every((n) => fromHost.has(normName(ecosystem, n)))) return null;
   if (names.every(explained)) return null;
   const host = [...hosts][0] as string;
+  // Entries that name no source: the lock lists the host, and does not say that anything came from it.
+  if (registries.some((p) => p.unsaid)) return `${registries[0].file} lists ${host} as a source, not the public registry, and does not say which of its sources a package came from, so a package not installed yet may come from there too; ${PUBLIC_MIRRORS_HINT}`;
   return `${registries[0].file} installs every ${ecosystem} package from ${host}, not the public registry, so a package not installed yet would come from there too; ${PUBLIC_MIRRORS_HINT}`;
 }
 
@@ -3828,7 +3846,8 @@ export function lockEntryReason(entry: PrivateIndexEntry): string {
     ? `${entry.file} does not say which index it came from, and one of the sources it lists is ${entry.registry}, not the public registry, so it may have come from there`
     : `${entry.file} installs it from ${entry.registry}, not the public registry`;
   const registry = !entry.local && hostOf(entry.registry.replace(/^[a-z]+\+/i, "")) !== null && !/^(?:git\+|git:|ssh:)|\.git(?:[#?/]|$)/i.test(entry.registry);
-  return registry ? `${base}; ${PUBLIC_MIRRORS_HINT}` : base;
+  if (!registry) return base;
+  return entry.unsaid ? `${base}; ${PUBLIC_MIRRORS_HINT}; ${PIPFILE_INDEX_REMEDY}` : `${base}; ${PUBLIC_MIRRORS_HINT}`;
 }
 
 /** The variable pipenv takes an index from in place of pypi.org, as the `wide` setting of a Pipfile.lock's entries. */
