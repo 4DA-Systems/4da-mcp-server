@@ -198,19 +198,45 @@ function forWhom(base: Verdict, verdict: Verdict, locked: MergeItem[], places: L
   return ` This ${verdict} is for ${foldersText(others)} only: ${whose} the requirement is ${atRoot === "proceed" ? "clear (proceed)" : atRoot}.`;
 }
 
-/** How the locked releases that are not a proceed move to the one a fresh resolve installs, and in which folder; "" when that one is no proceed either. */
+/** A version that is written into a command: a plain one only. */
+const PLAIN_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+/** Commands the advice writes out; folders past them are told how theirs is formed. */
+const MAX_ADVISED_COMMANDS = 3;
+
+/**
+ * How the locked releases that are not a proceed are moved, in which folder; "" when the release a fresh resolve
+ * installs is no proceed either.
+ *
+ * Each folder's command names the releases ITS lockfile holds that are to move (`-p name@1.0.0`), one `-p` for each:
+ * a lockfile that holds two releases of the crate makes `cargo update -p <name>` stop as ambiguous, whether both are
+ * to move or one of them is clean, and two lockfiles seldom hold the same ones (review C2 of 2026-12-27, F7: real
+ * cargo 1.97 exited 101 in both layouts). A version is written into a command only when it is a plain one.
+ *
+ * The sentence does not say where the lockfile ends up: `cargo update` moves a copy to the newest release that every
+ * requirement on it admits, so a copy that another crate requires at an older line stays (the same review: with the
+ * crate required as "1" by another crate the lockfile held 1.5.0 after the command, not the release named).
+ */
 function updateAdvice(locked: MergeItem[], fresh: MergeItem, places: LockedPlaces): string {
   if (fresh.verdict !== "proceed") return "";
-  const dirs = [...new Set(locked.filter((l) => lockedVerdict(l) !== "proceed").flatMap((l) => places.heldIn(l.to)))].sort((a, b) => Number(b === ".") - Number(a === ".") || (a < b ? -1 : a > b ? 1 : 0));
+  const toMove = new Map<string, string[]>();
+  for (const l of locked) {
+    if (lockedVerdict(l) === "proceed") continue;
+    for (const dir of places.heldIn(l.to)) toMove.set(dir, [...(toMove.get(dir) ?? []), l.to]);
+  }
+  const dirs = [...toMove.keys()].sort((a, b) => Number(b === ".") - Number(a === ".") || (a < b ? -1 : a > b ? 1 : 0));
   if (dirs.length === 0) return "";
-  // One release to move: it is named, as cargo asks when a lockfile holds another release of the crate too (a second
-  // major line), where `cargo update -p <name>` alone stops as ambiguous. A version is written into a command only
-  // when it is a plain one.
-  const moving = [...new Set(locked.filter((l) => lockedVerdict(l) !== "proceed").map((l) => l.to))];
-  const spec = moving.length === 1 && /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(moving[0]) ? `${fresh.package}@${moving[0]}` : fresh.package;
-  const command = `cargo update -p ${spec}`;
-  const root = onlyRoot(dirs);
-  return ` | Run ${root ? command : `${command} in ${foldersText(dirs)}`} (or write "${fresh.to}") so the lockfile${root ? "" : " there"} moves to ${fresh.to} (proceed).`;
+  const commandFor = (dir: string): string => {
+    const releases = toMove.get(dir)!;
+    return releases.every((v) => PLAIN_VERSION.test(v)) ? `cargo update ${releases.map((v) => `-p ${fresh.package}@${v}`).join(" ")}` : `cargo update -p ${fresh.package}`;
+  };
+  // Folders that run the same command are named together, in the order of the folders.
+  const byCommand = new Map<string, string[]>();
+  for (const dir of dirs) byCommand.set(commandFor(dir), [...(byCommand.get(commandFor(dir)) ?? []), dir]);
+  const groups = [...byCommand];
+  const shown = groups.slice(0, MAX_ADVISED_COMMANDS).map(([command, where]) => (onlyRoot(dirs) ? command : `${command} in ${foldersText(where)}`));
+  const rest = groups.slice(MAX_ADVISED_COMMANDS).reduce((n, [, where]) => n + where.length, 0);
+  const more = rest > 0 ? `; and the same in ${rest} more folder${rest === 1 ? "" : "s"}, with the release ${rest === 1 ? "its" : "each one's"} lockfile holds` : "";
+  return ` | Run ${shown.join("; ")}${more} (or write "${fresh.to}"): a fresh resolve of this requirement installs ${fresh.to} (proceed). A copy that another crate in the lockfile requires at an older release stays, so scan again afterwards.`;
 }
 
 /**
@@ -368,7 +394,7 @@ export function mergeCargoPartial(range: MergeItem, locked: MergeItem[], raw: st
   return {
     ...range,
     verdict,
-    reason: `${head} ${said.join("; ")}. ${cut ? "One of them could not be checked" : "Both were judged"}; the worse verdict stands.${forWhom(range.not_checked || judgedNothing(range) ? "unknown" : range.verdict, verdict, locked, places)} | ${range.to} (fresh resolve): ${range.reason}${advice}`,
+    reason: `${head} ${said.join("; ")}. ${cut ? "One of them could not be checked" : judged.length === 2 ? "Both were judged" : `All ${judged.length} were judged`}; the worse verdict stands.${forWhom(range.not_checked || judgedNothing(range) ? "unknown" : range.verdict, verdict, locked, places)} | ${range.to} (fresh resolve): ${range.reason}${advice}`,
     resolution: { reads_as: req, judged },
   };
 }
