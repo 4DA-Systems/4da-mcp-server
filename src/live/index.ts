@@ -648,7 +648,9 @@ export class LiveIntelligence {
    * changed (refreshPrivateRules: stat calls only). Settles when that is done; never rejects.
    */
   beginCall(calledAt: number): Promise<void> {
-    if (this.failure) return this.failure.at >= calledAt ? Promise.resolve() : this.retryInit().then(() => undefined);
+    // A retry that read the project may have been running before this call began (retryInit joins it): the call then
+    // looks for itself, as one that waited for a reading does (lookForChanges).
+    if (this.failure) return this.failure.at >= calledAt ? Promise.resolve() : this.retryInit().then((read) => (read ? this.lookForChanges(true) : undefined));
     // The rules and the watch set are checked here once; this call's tool refresh does not check the rules again (F4).
     this.checkedInCall = calledAt;
     if (this.initialized) return this.lookForChanges();
@@ -665,12 +667,20 @@ export class LiveIntelligence {
    * with groups never walked again: a settings file added to a member folder that had none, a new member, a new
    * sub-project, and a sub-project back after a FAILED recovery were never read (review 17, F1, F2).
    */
-  private lookForChanges(): Promise<void> {
+  private lookForChanges(waited = false): Promise<void> {
     // The project is being read again for another call: this one waits for that reading. It began after the reading's
     // walk, which recorded the folders as they are now, so by itself it would find nothing changed and be answered from
     // a reading that is not finished: the new rules beside the groups of before, as each pause between two groups left
     // it (in 6.7.2 too). The rules are read in the walk's own turn for the same reason (applyGroupsSteps).
-    if (this.retrying) return this.retrying.then(() => undefined);
+    // After the wait the call looks for itself, once. The reading it waited for walked before the call began, so what
+    // changed between the two is not in it: a second folder that appeared while the first was being read, with a
+    // lockfile that takes a name from a private host, was read by nobody, and the call that began after it sent the
+    // name (review E2 of 2026-12-27, F1; in 6.7.2 too). Once is enough: a reading the call then starts or joins began
+    // after the call did, and under folders that keep changing a call ends after two readings at most.
+    if (this.retrying) {
+      const reading = this.retrying;
+      return waited ? reading.then(() => undefined) : reading.then(() => this.lookForChanges(true));
+    }
     const again = this.rereadWith;
     if (!again || !this.watchChanged()) {
       this.refreshPrivateRules();

@@ -159,6 +159,104 @@ describe("a call that begins while the project is being read again waits for tha
   });
 });
 
+/** A sub-project with a lockfile of its own, whose one dependency is `dep`. */
+function addSubProject(name: string, dep: string): void {
+  const sub = path.join(project, name);
+  fs.mkdirSync(sub);
+  fs.writeFileSync(path.join(sub, "package.json"), JSON.stringify({ name, version: "1.0.0", dependencies: { [dep]: "1.0.0" } }));
+  fs.writeFileSync(
+    path.join(sub, "package-lock.json"),
+    JSON.stringify({ name, version: "1.0.0", lockfileVersion: 3, packages: { "": { name, version: "1.0.0", dependencies: { [dep]: "1.0.0" } }, [`node_modules/${dep}`]: { version: "1.0.0", resolved: `https://registry.npmjs.org/${dep}/-/${dep}-1.0.0.tgz` } } }),
+  );
+}
+const resolvedNames = (live: LiveIntelligence): string[] => live.getResolvedDeps().map((d) => d.name).sort();
+
+describe("a call that waited for a reading looks for itself afterwards, once", () => {
+  // Review E2 of 2026-12-27, F1 (in 6.7.2 too): the reading a call waits for walked before the call began. A second
+  // folder that appeared in between, with a lockfile that takes a name from a private host, was read by nobody, and the
+  // call that began after it sent the name.
+  it("a folder that appears while the reading runs, before the second call begins, is read for the second call", async () => {
+    const live = new LiveIntelligence(null);
+    const begun: { second: Promise<string[]> | null; armed: boolean } = { second: null, armed: false };
+    const secondCall = (): Promise<string[]> | null => begun.second;
+    const walk = walkThen(() => {
+      if (!begun.armed || begun.second) return;
+      // The first call's reading has walked. Now a second folder appears, and then the second call begins.
+      addSubProject("zq-late", "zq-late-dep");
+      begun.second = live.beginCall(callMark()).then(() => resolvedNames(live));
+    });
+    expect(live.readProject(project, walk)).toBe(true);
+    await new Promise((resolve) => setImmediate(resolve));
+    addSubProject("zq-sub", "zq-sub-dep");
+    begun.armed = true;
+    await live.beginCall(callMark());
+    expect(secondCall()).not.toBeNull();
+    // The second call is answered with the folder that was there when it began, not from the reading it waited for.
+    expect(await secondCall()).toEqual(["zq-dep", "zq-late-dep", "zq-sub-dep"]);
+  });
+
+  it("under folders that keep appearing, a call that waited looks once and no more: it ends with the reading it then joins", async () => {
+    const live = new LiveIntelligence(null);
+    const state: { first: Promise<void> | null; second: Promise<string[]> | null; armed: boolean; walks: number; added: number } = { first: null, second: null, armed: false, walks: 0, added: 0 };
+    const calls = (): { first: Promise<void> | null; second: Promise<string[]> | null } => state;
+    const inner = walkThen(() => {
+      if (!state.armed || state.added >= 6) return;
+      // Every reading finds the tree changed again while it runs.
+      addSubProject(`zq-more-${state.added}`, `zq-more-dep-${state.added}`);
+      state.added++;
+      // Two calls begin while the first reading runs. After it the earlier of the two looks and starts a reading of
+      // its own; the later one finds that reading running, which began after it did, and ends with it.
+      state.first ??= live.beginCall(callMark());
+      state.second ??= live.beginCall(callMark()).then(() => resolvedNames(live));
+    });
+    const walk: ProjectWalk = () => {
+      state.walks++;
+      return inner();
+    };
+    expect(live.readProject(project, walk)).toBe(true);
+    await new Promise((resolve) => setImmediate(resolve));
+    addSubProject("zq-sub", "zq-sub-dep");
+    state.armed = true;
+    await live.beginCall(callMark());
+    await calls().first;
+    const names = await calls().second;
+    // The first reading (1), the first call's (2), the one the two waiting calls share (3): no fourth for the folder
+    // that appeared during the third, which is the next call's to find.
+    expect(state.walks).toBe(3);
+    expect(names).toContain("zq-more-dep-0");
+    expect(names).not.toContain("zq-more-dep-1");
+    // And the next call finds it.
+    state.armed = false;
+    await live.beginCall(callMark());
+    expect(resolvedNames(live)).toContain("zq-more-dep-1");
+  });
+
+  it("a call that joins a retry of a failed reading looks for itself too", async () => {
+    const live = new LiveIntelligence(null);
+    const begun: { second: Promise<string[]> | null; armed: boolean; fail: boolean } = { second: null, armed: false, fail: true };
+    const secondCall = (): Promise<string[]> | null => begun.second;
+    const inner = walkThen(() => {
+      if (!begun.armed || begun.second) return;
+      addSubProject("zq-late", "zq-late-dep");
+      begun.second = live.beginCall(callMark()).then(() => resolvedNames(live));
+    });
+    const walk: ProjectWalk = () => {
+      if (begun.fail) throw new Error("zq: the walk failed");
+      return inner();
+    };
+    expect(live.readProject(project, walk)).toBe(false);
+    expect(live.initFailure()).not.toBeNull();
+    begun.fail = false;
+    begun.armed = true;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    // The first call retries the reading; the second begins in the retry's turn, after a folder appeared.
+    await live.beginCall(callMark());
+    expect(live.initFailure()).toBeNull();
+    expect(secondCall()).not.toBeNull();
+    expect(await secondCall()).toEqual(["zq-dep", "zq-late-dep"]);
+  });
+});
+
 describe("the settings step asks a folder for a virtual environment under a conventional name with one look", () => {
   const require = createRequire(import.meta.url);
   const realFs = require("node:fs") as typeof fs;
