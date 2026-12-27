@@ -323,6 +323,19 @@ describe("the inventory's other sites: a path from a file's text, or a folder li
       expect([...got.value.members.keys()]).toEqual(["a"]);
     });
 
+    // The two readers above reach a member's manifest only through the list of members, which judges it first since
+    // 2026-12-27 (cargo-members.ts): the judgement of their own that each makes before it opens a manifest was reached by
+    // no layout, and the mutants that take it out (MR01, MR07) were killed by the static gate alone, after a whole-suite
+    // stage each, which cost a part of the mutation job its time limit. The root manifest is the one they open unlisted.
+    it("the root manifest itself is a file link to the share: neither reader opens it", () => {
+      if (!link("Cargo.toml", SHARE, "file")) return;
+      expect(counted(() => projectCargoFeatures(dir, "itoa", []))).toEqual({ value: [], calls: 0 });
+      const got = counted(() => memberManifests(dir));
+      expect(got.calls).toBe(0);
+      expect(got.value.root).toBeNull();
+      expect([...got.value.members.keys()]).toEqual([]);
+    });
+
     it("the planner's uv members (upgrade-plan-runnable.ts readText, memberDirs, withUvWorkspaceLocks)", () => {
       write("pyproject.toml", '[project]\nname = "root"\n\n[tool.uv.workspace]\nmembers = ["pkgs/*", "vendor/x"]\n');
       write("uv.lock", "version = 1\n");
