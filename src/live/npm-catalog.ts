@@ -42,7 +42,7 @@ const MAX_ENTRIES = 20_000;
  * F4; 1.2 s and 3.0 s in 6.7.2, which reads no such folder). Past the bound a file is not read and says so, and what a
  * `catalog:` dependency below it resolves to is then not known.
  */
-export const CATALOG_READING = { bytes: 8 * 1024 * 1024 };
+export const CATALOG_READING = { bytes: 4 * 1024 * 1024 };
 /** Why a catalog file past the reading's bound answers nothing (it completes "<file>: "). */
 export const CATALOGS_PAST_BOUND = "it was not read, because the catalog files read for this project are more than this server reads in one reading";
 
@@ -143,8 +143,9 @@ function scalar(value: string, anchors: Anchors = new Map()): string | null {
     const v = anchors.get(alias[1]);
     return v === undefined || v === ANCHOR_TWICE ? null : v;
   }
-  const anchor = /^&([^\s,[\]{}]+)\s+(.+)$/.exec(t);
-  if (anchor) t = anchor[2].trim();
+  // `&name value`: the name, a blank, and what is left on the line (read once: see keyValue).
+  const anchor = /^&([^\s,[\]{}]+)\s/.exec(t);
+  if (anchor) t = t.slice(anchor[0].length).trim();
   if (t === "" || /^[{[|>&*!]/.test(t)) return null;
   if (/^['"]/.test(t) && (t.length < 2 || t[t.length - 1] !== t[0])) return null;
   const out = unquote(t);
@@ -165,11 +166,45 @@ const stripComment = (line: string): string => {
   return line;
 };
 
-/** `key: value` with an optionally quoted key; null when the line is not one. */
+/** A line end inside what is left of a line once it is split at `\n` (a lone carriage return): no value holds one. */
+const LINE_END = /[\n\r\u2028\u2029]/;
+
+/**
+ * `key: value` with an optionally quoted key; null when the line is not one.
+ *
+ * Read by position, once. It was one regular expression whose parts could each give way to the next
+ * (`[^:]*?\s*:`, `(.*?)\s*$`), so a line with a long run of blanks was tried from every blank in it: one line of
+ * `x`, 100 KB of blanks and `y` in a pnpm-workspace.yaml held the server for 17 s, and a `ping` with it (second
+ * review of the readers, 2026-12-28, G1; in 6.7.2 too). The same answers as that expression, held against it on
+ * made-up lines in the test.
+ */
+export function _catalogKeyValueForTests(text: string): { key: string; value: string } | null {
+  return keyValue(text);
+}
 function keyValue(text: string): { key: string; value: string } | null {
-  const m = /^\s*('(?:[^']*)'|"(?:[^"]*)"|[^\s'"{}[\],:][^:]*?)\s*:(?:\s+(.*?))?\s*$/.exec(text);
-  if (!m) return null;
-  return { key: unquote(m[1]), value: m[2] ?? "" };
+  const t = text.trim();
+  if (t === "") return null;
+  let key: string;
+  let rest: string;
+  if (t[0] === "'" || t[0] === '"') {
+    // A quoted key ends at the next quote of its kind, and only blanks stand between it and the colon.
+    const close = t.indexOf(t[0], 1);
+    if (close < 0) return null;
+    key = t.slice(0, close + 1);
+    rest = t.slice(close + 1).trimStart();
+    if (rest[0] !== ":") return null;
+    rest = rest.slice(1);
+  } else {
+    // A plain key begins with none of these and runs to the first colon.
+    const colon = t.indexOf(":");
+    if (colon <= 0 || /[{}[\],]/.test(t[0])) return null;
+    key = t.slice(0, colon).trimEnd();
+    rest = t.slice(colon + 1);
+  }
+  // After the colon: nothing, or a blank and the value (`a:b` is no key and value).
+  if (rest !== "" && !/^\s/.test(rest)) return null;
+  const value = rest.trim();
+  return LINE_END.test(value) ? null : { key: unquote(key), value };
 }
 
 /** `{ a: b, 'c': "d" }` on one line; null when it is not a flat flow mapping. */
@@ -213,10 +248,11 @@ function readPnpmCatalogs(file: string): NpmCatalogs {
   let currentIndent = -1;
   let count = 0;
   for (let i = 0; i < lines.length; i++) {
-    const text = stripComment(lines[i]).replace(/\s+$/, "");
+    const text = stripComment(lines[i]).trimEnd();
     if (text.trim() === "") continue;
     const indent = text.length - text.trimStart().length;
-    const anchored = /^\s*[^:]+:\s+&([^\s,[\]{}]+)\s/.exec(text);
+    // (No blanks apart before the key: `[^:]+` takes them, and each part of the expression is left by one character only.)
+    const anchored = /^[^:]+:\s+&([^\s,[\]{}]+)\s/.exec(text);
     if (anchored) {
       // Defined twice: only a catalog entry that aliases it is refused (final check: an unused anchor
       // defined twice made a plain catalog unreadable, though pnpm reads the file).

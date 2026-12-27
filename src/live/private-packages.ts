@@ -1793,7 +1793,8 @@ function cratesFromCratesIo(dirs: readonly string[]): Set<string> {
   const names = new Set<string>();
   let left = MAX_CARGO_CONFIGS_BYTES;
   for (const dir of dirs) {
-    const got = readRuleFile(path.join(dir, "Cargo.lock"), { bytes: left, words: "" });
+    // A lockfile, under this function's own cap: it is no settings file and takes nothing from their bound.
+    const got = readRuleFile(path.join(dir, "Cargo.lock"), { bytes: left, words: "", uncounted: true });
     if (got.state !== "read") continue;
     left -= got.text.length;
     for (const m of got.text.matchAll(/^name = "([^"\r\n]+)"\r?\nversion = "[^"\r\n]*"\r?\nsource = "([^"\r\n]+)"/gm)) if (isPublicCratesSource(m[2])) names.add(normName("crates.io", m[1]));
@@ -2155,7 +2156,7 @@ export class PrivatePackageRules {
     // size or line bound (config-limits.ts), is recorded: its ecosystem fails closed under `scope`.
     // `shown`: how an answer names the file, when it is not by its path (a file reached through a `${NAME}`: S4).
     const read = (file: string, ecosystem: string, scope: string | null, shown: string = file): string | null => {
-      const got = readRuleFile(file, { bytes: MAX_CONFIG_BYTES, words: BOUND_WORDS.size });
+      const got = readRuleFile(file, { bytes: MAX_CONFIG_BYTES, words: BOUND_WORDS.size, ecosystem });
       if (got.state === "unreadable") this.noteUnreadable(ecosystem, shown, reasonAs(got.reason, file, shown), scope);
       if (got.state !== "read") return null;
       const bound = configTextBound(got.text);
@@ -2242,7 +2243,7 @@ export class PrivatePackageRules {
     const pipfileDeclares = new Map<string | null, string[]>();
     /** One Pipfile: its source that is not public, or null. `unread`: why it could not be read. `shown`: how an answer names it, when not by its path. */
     const readPipfile = (file: string, scope: string | null, shown: string = file): PipfileRead => {
-      const got = readRuleFile(file, { bytes: MAX_CONFIG_BYTES, words: BOUND_WORDS.size });
+      const got = readRuleFile(file, { bytes: MAX_CONFIG_BYTES, words: BOUND_WORDS.size, ecosystem: "PyPI" });
       if (got.state === "absent") return { absent: true };
       // The line and nesting bounds are the TOML reader's own (`pipfile.unread`).
       const pipfile = got.state === "unreadable" ? null : guard(PYPI, shown, null, () => CONFIG_READERS.pipfile(got.text));
@@ -2266,7 +2267,7 @@ export class PrivatePackageRules {
     const readDotenv = (kind: "pipenvDotenv" | "bunDotenv", file: string, scope: string, shown: string = file): ScopedSetting | null => {
       const [ecosystem, tool, setting] = kind === "bunDotenv" ? (["npm", "bun install", "a registry that may not be public"] as const) : (["PyPI", "pipenv", "an index that may not be public"] as const);
       this.inputs.set(file, fileSignature(file, true));
-      const got = readRuleFile(file, { bytes: MAX_CONFIG_BYTES, words: BOUND_WORDS.size });
+      const got = readRuleFile(file, { bytes: MAX_CONFIG_BYTES, words: BOUND_WORDS.size, ecosystem });
       // One that cannot be parsed counts only when it may write one of the names (dotenv-registry.ts): any project may have one.
       const unknown = dotenvUnknown(got, kind === "bunDotenv" ? BUN_DOTENV : PIPENV_DOTENV);
       const name = unknown !== null || got.state !== "read" ? null : guard([ecosystem], shown, null, () => CONFIG_READERS[kind](got.text, isMirror));
@@ -2625,7 +2626,7 @@ export class PrivatePackageRules {
     const readCargoFile = (file: string): CargoFileRead => {
       // The signature first, as of every other rule file: a write that lands while it is read still reads as a change.
       if (!this.inputs.has(file)) this.inputs.set(file, fileSignature(file, true));
-      const got = readRuleFile(file, cargoBytesLeft < MAX_CONFIG_BYTES ? { bytes: cargoBytesLeft, words: CARGO_CONFIGS_WORDS } : { bytes: MAX_CONFIG_BYTES, words: BOUND_WORDS.size });
+      const got = readRuleFile(file, cargoBytesLeft < MAX_CONFIG_BYTES ? { bytes: cargoBytesLeft, words: CARGO_CONFIGS_WORDS, ecosystem: "crates.io" } : { bytes: MAX_CONFIG_BYTES, words: BOUND_WORDS.size, ecosystem: "crates.io" });
       if (got.state !== "read") return got;
       cargoBytesLeft -= got.text.length;
       // Past a line or nesting bound the TOML reader says so itself (facts.unread), as it does of a value that never closes.

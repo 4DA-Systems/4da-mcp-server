@@ -20,17 +20,23 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { BUN_DOTENV, dotenvUnknown, PIPENV_DOTENV, TWO_ENCODINGS } from "../live/dotenv-registry.js";
 import { PrivatePackageRules } from "../live/private-packages.js";
-import { asOneRuleReading, decodeText, holdsPlainTextBesideUtf16, PAST_RULES_READING, PLAIN_RUN_BYTES, readRuleFile, RULES_READING, TWO_ENCODINGS_FILE } from "../live/text-file.js";
+import { asOneRuleReading, decodeText, holdsPlainTextBesideUtf16, PAST_RULES_READING, PLAIN_RUN_BYTES, readRuleFile, readTextFile, RULES_READING, TWO_ENCODINGS_FILE, UNDECODED_TEXT } from "../live/text-file.js";
+import Database from "./helpers/sqlite-database.js";
+import { LiveIntelligence } from "../live/index.js";
+import { resetPrivateGuard } from "../live/private-guard.js";
+import { scanProjectTree, treeResolutionGroups } from "../project-tree.js";
+import { executeDependencyCheck } from "../tools/dependency-check.js";
+import { createHarness, type Harness } from "./helpers/a1119-planner-harness.js";
 
 let dir: string;
-const rulesBound = RULES_READING.bytes;
+const rulesBound = { ...RULES_READING };
 const HOME = () => ({ HOME: path.join(dir, "home"), USERPROFILE: path.join(dir, "home") });
 beforeEach(() => {
   dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1227-two-encodings-")));
   fs.mkdirSync(path.join(dir, "home"));
 });
 afterEach(() => {
-  RULES_READING.bytes = rulesBound;
+  Object.assign(RULES_READING, rulesBound);
   fs.rmSync(dir, { recursive: true, force: true });
 });
 const put = (rel: string, body: string | Buffer) => {
@@ -68,6 +74,8 @@ describe("bytes that begin as UTF-16 and go on as plain text", () => {
 
   it("a run shorter than the bound, or with no `=`, `:` or blank in it, is not taken for one", () => {
     expect(holdsPlainTextBesideUtf16(Buffer.concat([le("A=1\n"), plain("a=b\nc=d")]))).toBe(false);
+    // A line end is part of the run: short settings on lines of their own are a plain part together.
+    expect(holdsPlainTextBesideUtf16(Buffer.concat([le("A=1\n"), plain("a=b\nc=d\n")]))).toBe(true);
     expect(holdsPlainTextBesideUtf16(Buffer.concat([le("A=1\n"), plain("abcdefghijklmnopqrstuvwxyz")]))).toBe(false);
     expect(holdsPlainTextBesideUtf16(Buffer.concat([le("A=1\n"), plain("abcdefgh ")]))).toBe(true);
     expect(holdsPlainTextBesideUtf16(Buffer.concat([le("A=1\n"), plain("abcdefg\tx")]))).toBe(true);
@@ -156,7 +164,7 @@ describe("the settings files of one reading of the rules are read up to a bound"
     const all = PrivatePackageRules.read(folders, HOME(), []);
     for (const folder of folders) expect(all.ecosystemWide("npm", folder, true), folder).toBeNull();
     // Room for one of them: the others are there and are not read.
-    RULES_READING.bytes = 1_500;
+    Object.assign(RULES_READING, { bytes: 1_500, floor: 0 });
     const some = PrivatePackageRules.read(folders, HOME(), []);
     expect(some.ecosystemWide("npm", folders[0], true)).toBeNull();
     for (const folder of folders.slice(1)) {
@@ -170,12 +178,134 @@ describe("the settings files of one reading of the rules are read up to a bound"
     put("big.lock", "x".repeat(5_000));
     put("small.conf", "registry=https://registry.npmjs.org/\n");
     const limit = { bytes: 1_000_000, words: "is too large" };
-    RULES_READING.bytes = 100;
+    Object.assign(RULES_READING, { bytes: 100, floor: 0 });
     const got = asOneRuleReading(() => [readRuleFile(path.join(dir, "big.lock")), readRuleFile(path.join(dir, "small.conf"), limit), readRuleFile(path.join(dir, "big.lock"), limit)]);
     expect(got.map((g) => g.state)).toEqual(["read", "read", "unreadable"]);
     expect(got[2]).toEqual({ state: "unreadable", reason: PAST_RULES_READING });
     // Each reading has its own count, and a file read outside one is read.
     expect(asOneRuleReading(() => readRuleFile(path.join(dir, "small.conf"), limit)).state).toBe("read");
     expect(readRuleFile(path.join(dir, "big.lock"), limit).state).toBe("read");
+  });
+});
+
+// Second review of the readers (2026-12-28), G2 and G3.
+describe("the bound of the settings files is one for all of them, with a floor for each ecosystem", () => {
+  it("is 8 MB together and 256 KB for each ecosystem whatever the others read", () => {
+    expect(RULES_READING).toEqual({ bytes: 8 * 1024 * 1024, floor: 256 * 1024 });
+  });
+
+  it("an ecosystem whose files used the bound up does not leave another's unread", () => {
+    for (const [name, size] of [["py1", 2_000], ["py2", 1_500], ["npm-small", 100], ["npm-more", 250], ["cargo", 300]] as const) put(name, "x".repeat(size));
+    Object.assign(RULES_READING, { bytes: 2_000, floor: 300 });
+    const of = (name: string, ecosystem: string) => readRuleFile(path.join(dir, name), { bytes: 1_000_000, words: "is too large", ecosystem }).state;
+    expect(asOneRuleReading(() => [of("py1", "PyPI"), of("py2", "PyPI"), of("npm-small", "npm"), of("npm-more", "npm"), of("cargo", "crates.io")])).toEqual(["read", "unreadable", "read", "unreadable", "read"]);
+    // With no floor the first ecosystem takes it all.
+    Object.assign(RULES_READING, { bytes: 2_000, floor: 0 });
+    expect(asOneRuleReading(() => [of("py1", "PyPI"), of("npm-small", "npm")])).toEqual(["read", "unreadable"]);
+  });
+
+  it("through the rules: Pipfiles that fill the bound leave the .npmrc read, and the npm packages checked", () => {
+    const folders = ["a", "b", "c", "d"].map((name) => path.join(dir, "py", name));
+    for (const name of ["a", "b", "c", "d"]) put(`py/${name}/Pipfile`, `[[source]]\nurl = "https://pypi.org/simple"\nverify_ssl = true\nname = "pypi"\n${"# a line of the Pipfile that says nothing\n".repeat(20)}`);
+    const app = path.join(dir, "app");
+    put("app/package.json", "{}");
+    put("app/.npmrc", "registry=https://registry.npmjs.org/\n");
+    // Room for one Pipfile and ten bytes: less than the .npmrc needs.
+    const room = fs.statSync(path.join(folders[0], "Pipfile")).size + 10;
+    Object.assign(RULES_READING, { bytes: room, floor: 300 });
+    const rules = PrivatePackageRules.read([app, ...folders], HOME(), []);
+    // The Pipfiles past the bound are not read, and say so; npm's own file is, though the bound was used up before it.
+    expect(folders.map((folder) => rules.ecosystemWide("PyPI", folder, false)).filter((why) => why?.includes(PAST_RULES_READING)).length).toBeGreaterThanOrEqual(2);
+    expect(rules.ecosystemWide("npm", app, true)).toBeNull();
+    // With one bound for all, as it was: the .npmrc is not read, and every npm name of the folder is withheld.
+    Object.assign(RULES_READING, { bytes: room, floor: 0 });
+    expect(PrivatePackageRules.read([app, ...folders], HOME(), []).ecosystemWide("npm", app, true)).toContain(PAST_RULES_READING);
+  });
+
+  it("through the rules: uv's settings files that fill the bound leave the .npmrc read too (each reader says whose file it reads)", () => {
+    const folders = ["a", "b", "c"].map((name) => path.join(dir, "py", name));
+    for (const name of ["a", "b", "c"]) {
+      put(`py/${name}/pyproject.toml`, '[project]\nname = "x"\n');
+      put(`py/${name}/uv.toml`, `[pip]\nindex-url = "https://pypi.org/simple"\n${"# a line of uv.toml that says nothing\n".repeat(20)}`);
+    }
+    const app = path.join(dir, "app");
+    put("app/package.json", "{}");
+    put("app/.npmrc", "registry=https://registry.npmjs.org/\n");
+    Object.assign(RULES_READING, { bytes: fs.statSync(path.join(folders[0], "uv.toml")).size + 10, floor: 300 });
+    const rules = PrivatePackageRules.read([app, ...folders], HOME(), []);
+    expect(folders.map((folder) => rules.ecosystemWide("PyPI", folder, false)).filter((why) => why?.includes(PAST_RULES_READING)).length).toBeGreaterThanOrEqual(1);
+    expect(rules.ecosystemWide("npm", app, true)).toBeNull();
+  });
+
+  it("a lockfile read under a cap of its caller's is no settings file: it neither counts nor is refused", () => {
+    put("Cargo.lock", "x".repeat(5_000));
+    put("small.conf", "registry=https://registry.npmjs.org/\n");
+    Object.assign(RULES_READING, { bytes: 100, floor: 0 });
+    const got = asOneRuleReading(() => [readRuleFile(path.join(dir, "Cargo.lock"), { bytes: 1_000_000, words: "", uncounted: true }), readRuleFile(path.join(dir, "small.conf"), { bytes: 1_000_000, words: "is too large" })]);
+    expect(got.map((g) => g.state)).toEqual(["read", "read"]);
+  });
+});
+
+// Second review of the readers (2026-12-28), G4: a requirements file's index options were read with neither look.
+describe("every text file is read by one decoder, which refuses what it does not decode as the tools do", () => {
+  const utf32 = (text: string) => Buffer.concat([Buffer.from([0xff, 0xfe, 0, 0]), ...[...text].map((c) => { const b = Buffer.alloc(4); b.writeUInt32LE(c.codePointAt(0)!); return b; })]);
+  const OPTION = "--index-url https://pypi.zq-priv.invalid/simple\nzq-lib==1.0.0\n";
+  const FORMS: Array<[string, Buffer, string]> = [
+    ["a comment in UTF-16 with no mark, then plain text", Buffer.concat([bare("# the packages of this project, pinned\r\n# a second line of the comment\r\n"), plain(OPTION)]), "two encodings"],
+    ["the same with text outside ASCII after it", Buffer.concat([bare("# the packages of this project, pinned\r\n# a second line of the comment\r\n"), Buffer.from(`${OPTION}# caf\u00e9\n`, "utf8")]), "two encodings"],
+    ["UTF-32 with its mark", utf32(OPTION), "NUL characters"],
+  ];
+
+  it("readTextFile throws for them, and reads a file in one encoding as before", () => {
+    for (const [name, bytes, why] of FORMS) {
+      put("requirements.txt", bytes);
+      expect(() => readTextFile(path.join(dir, "requirements.txt")), name).toThrow(why);
+    }
+    expect(TWO_ENCODINGS_FILE).toContain("two encodings");
+    expect(UNDECODED_TEXT).toContain("NUL characters");
+    for (const bytes of [le(OPTION), be(OPTION), plain(OPTION), Buffer.from(`\ufeff${OPTION}`, "utf8")]) {
+      put("requirements.txt", bytes);
+      expect(readTextFile(path.join(dir, "requirements.txt"))).toBe(OPTION);
+    }
+  });
+
+  describe("through the check", () => {
+    let h: Harness;
+    beforeEach(() => {
+      resetPrivateGuard();
+      h = createHarness();
+      h.write(".git/HEAD", "ref: refs/heads/main\n");
+    });
+    afterEach(() => {
+      h.dispose();
+      resetPrivateGuard();
+    });
+    const ask = async (name: string) => {
+      const live = new LiveIntelligence(new Database(":memory:"));
+      const { entries, discovery } = scanProjectTree(h.dir);
+      live.initFromProjectTree(h.dir, treeResolutionGroups(entries), discovery);
+      h.requests.length = 0;
+      const answer = ((await executeDependencyCheck(null, { items: [{ ecosystem: "PyPI", package: name, to: "1.0.0" }] }, live)) as { results: Array<{ verdict: string; not_checked?: string; reason: string }> }).results[0];
+      return { answer, sent: h.requests.filter((url: string) => url.includes(name)).length };
+    };
+
+    it.each(FORMS)("a requirements file that is %s: the name is not looked up, and the answer says the file was not read", async (_name, bytes, why) => {
+      fs.writeFileSync(path.join(h.dir, "requirements.txt"), bytes);
+      const { answer, sent } = await ask("zq-lib");
+      expect(sent).toBe(0);
+      expect(answer).toMatchObject({ verdict: "unknown", not_checked: "private" });
+      expect(answer.reason).toContain("the index this project installs zq-lib from is not known");
+      expect(answer.reason).toContain(why);
+    });
+
+    it("any requirements file that is there and could not be read says the same; one that reads, and names no index, withholds nothing", async () => {
+      fs.writeFileSync(path.join(h.dir, "requirements.txt"), "<<<<<<< ours\nzq-a==1.0.0\n=======\nzq-a==1.1.0\n>>>>>>> theirs\n");
+      const conflicted = await ask("zq-lib");
+      expect(conflicted.sent).toBe(0);
+      expect(conflicted.answer.reason).toContain("the index this project installs zq-lib from is not known");
+      resetPrivateGuard();
+      fs.writeFileSync(path.join(h.dir, "requirements.txt"), "zq-a==1.0.0\n");
+      expect((await ask("zq-lib")).sent).toBeGreaterThan(0);
+    });
   });
 });

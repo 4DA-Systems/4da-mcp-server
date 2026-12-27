@@ -358,7 +358,7 @@ function refusedAliasTarget(rawSpec: string): string | null {
  * for 18.8 s (review F2 of 2026-12-27, F4; 1.2 s and 3.0 s in 6.7.2, which reads no such manifest). Counted in bytes
  * read, never by a clock. On 23 real repositories this reading read 125 KB at most (pnpm, 386 manifests).
  */
-export const UNLOCKED_READING = { bytes: 16 * 1024 * 1024 };
+export const UNLOCKED_READING = { bytes: 8 * 1024 * 1024 };
 /** Why a manifest past that bound was not read (it completes "<file> "). */
 export const PAST_UNLOCKED_READING = "was not read, because the manifests with no lockfile and the files beside them are more than this server reads in one reading";
 

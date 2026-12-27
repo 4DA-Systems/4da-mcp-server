@@ -707,7 +707,13 @@ export function validateItem(r: unknown, i: number): Requested {
     notes.push(`Checked ${alias[1]}@${alias[2] ?? "latest"}, the package this alias installs, not ${quoteThirdParty(asked, 80)}.`);
   }
   // The same reading of a name every tool uses (package-name.ts): quotes around it are not part of it (r7).
-  return { ecosystem, package: alias ? alias[1] : asked, raw: rawTo, target, ...(from ? { from } : {}), ...(notes.length > 0 ? { notes } : {}) };
+  // What was asked of an alias is the requirement of the package it installs, without the `npm:<name>@` before it
+  // (`latest` when it gives none): that is how the guard hook reads the manifest entry, and the answer's line is found
+  // by it. Kept as written, an avoid for `npm:lodash@<=4.17.20` was recorded as asked under that whole text: it held the
+  // one release it named, and an earlier pass for the range that named another let the edit through; and a pass for
+  // the alias never cleared the entry it was asked for (tenth pass of the hook's review, 2026-12-28, B1; in 6.7.2 too).
+  const rawAsked = alias ? (alias[2] ?? "latest").trim() : rawTo;
+  return { ecosystem, package: alias ? alias[1] : asked, raw: rawAsked, target, ...(from ? { from } : {}), ...(notes.length > 0 ? { notes } : {}) };
 }
 
 /** The fields a dependency_check item may have. */

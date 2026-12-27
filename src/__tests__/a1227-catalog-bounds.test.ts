@@ -129,6 +129,23 @@ describe("the catalog files of one reading are read up to a bound", () => {
     ]);
   });
 
+  // Second review of the readers (2026-12-28): rules no test held.
+  it("is 4 MB of catalog files, and 8 MB of files for the manifests of one ecosystem", () => {
+    expect([CATALOG_READING.bytes, UNLOCKED_READING.bytes]).toEqual([4 * 1024 * 1024, 8 * 1024 * 1024]);
+  });
+
+  it("a file past the bound is not counted: a smaller one after it is read", () => {
+    workspaces(2);
+    write("t/pnpm-workspace.yaml", `packages:\n  - 'm'\ncatalog:\n  zq-libt: ${GIT}\n`);
+    write("t/package.json", { name: "zq-t", private: true });
+    write("t/m/package.json", { name: "zq-t-m", version: "1.0.0", dependencies: { "zq-libt": "catalog:" } });
+    CATALOG_READING.bytes = sizeOfOne() + fs.statSync(path.join(dir, "t/pnpm-workspace.yaml")).size + 10;
+    const memo: CatalogMemo = new Map();
+    const got = ["w0/m", "w1/m", "t/m"].map((member) => npmCatalogsFor(path.join(dir, member), memo));
+    expect(got.map((c) => c.error)).toEqual([undefined, CATALOGS_PAST_BOUND, undefined]);
+    expect(got[2].lookup("default", "zq-libt")).toBe(GIT);
+  });
+
   it("without a kept answer each call reads for itself: the bound is one reading's", () => {
     workspaces(3);
     CATALOG_READING.bytes = sizeOfOne() + 10;
@@ -137,6 +154,18 @@ describe("the catalog files of one reading are read up to a bound", () => {
 });
 
 describe("the reading of the manifests with no lockfile reads up to a bound, whichever of its readers reads", () => {
+  // Second review of the readers (2026-12-28), a rule no test held: one broken manifest must not undo the bound.
+  it("what is read for a manifest that could not be read counts as well", () => {
+    write("f0/package.json", `{"name":"zq-f0","x":"${"\u0000".repeat(15_000)}"}`);
+    for (const i of [1, 2, 3]) write(`f${i}/package.json`, { name: `zq-f${i}`, version: "1.0.0", dependencies: { [`zq-local${i}`]: "file:../vendor/x" } });
+    const manifests = [0, 1, 2, 3].map((i) => ({ path: `f${i}/package.json`, ecosystem: "npm" }));
+    UNLOCKED_READING.bytes = 12 * 1024;
+    const read = unlockedManifestSources(dir, manifests, []);
+    // The first is there and is not text; the bound is met by reading it, and none after it is read.
+    expect(read.unread.map((u) => [path.basename(path.dirname(u.entry.file)), u.entry.unread === PAST_UNLOCKED_READING])).toEqual([["f0", false], ["f1", true], ["f2", true], ["f3", true]]);
+    expect(read.entries).toEqual([]);
+  });
+
   /** `n` folders with a package.json that takes a name from a path, and a file of `kb` kilobytes that the readers of a workspace read. */
   const folders = (n: number, kb: number) => {
     for (let i = 0; i < n; i++) {

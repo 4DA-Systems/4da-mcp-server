@@ -1339,6 +1339,24 @@ function resolveRust(cwd: string): VersionSource {
   });
 }
 
+/**
+ * One line of a dependency table: `name = "1.0"`, or `name = { ..., version = "1.0", ... }`; null when it is neither.
+ *
+ * Read in two steps, each of which reads the line once. It was one regular expression
+ * (`^\s*(name)\s*=\s*(?:"([^"]+)"|.*?\bversion\s*=\s*"([^"]+)")`) whose blanks after the `=` could be given to the
+ * part after them one at a time: a line of `k=` and 80,000 blanks in a Cargo.toml with no lockfile took 3.6 s, with
+ * the server's other requests waiting (the lead's sweep of long lines, 2026-12-28, after the second review of the
+ * readers found the same kind in the catalog reader; in 6.7.2 too). The same answers as that expression: held against
+ * it on made-up lines in the test.
+ */
+export function cargoDeclaredEntry(line: string): { name: string; spec: string } | null {
+  const head = /^\s*([a-zA-Z_][\w-]*)\s*=/.exec(line);
+  if (!head) return null;
+  const rest = line.slice(head[0].length);
+  const spec = /^\s*"([^"]+)"/.exec(rest)?.[1] ?? /\bversion\s*=\s*"([^"]+)"/.exec(rest)?.[1];
+  return spec === undefined ? null : { name: head[1], spec };
+}
+
 function resolveRustFromManifest(cwd: string): VersionSource {
   const declared = new Map<string, string>();
   const cargoPath = path.join(cwd, "Cargo.toml");
@@ -1362,9 +1380,8 @@ function resolveRustFromManifest(cwd: string): VersionSource {
       continue;
     }
     if (!inDeps) continue;
-    const match = /^\s*([a-zA-Z_][\w-]*)\s*=\s*(?:"([^"]+)"|.*?\bversion\s*=\s*"([^"]+)")/.exec(line);
-    const spec = match?.[2] ?? match?.[3];
-    if (match && spec && /^[=^~]?\s*\d/.test(spec)) declared.set(match[1], spec);
+    const entry = cargoDeclaredEntry(line);
+    if (entry && /^[=^~]?\s*\d/.test(entry.spec)) declared.set(entry.name, entry.spec);
   }
 
   // Cargo reads "1.0" as "^1.0": only "=1.2.3" names one version.

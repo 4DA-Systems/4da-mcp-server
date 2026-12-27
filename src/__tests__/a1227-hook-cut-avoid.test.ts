@@ -47,10 +47,42 @@ const saved: Record<string, string | undefined> = {};
 let restore: () => void;
 let priorLive: ReturnType<typeof getLiveIntelligence>;
 let net: Net;
-beforeAll(() => {
+/**
+ * The rows below are about an item that is cut WHILE it waits for a lookup that never answers. Whether the check has
+ * come to that lookup when the call's time runs out depends on the machine: on GitHub's Windows runner, cold, it had
+ * not within 3 s, and the row read "no line was written" (CI on 0d3c40c, 2026-12-27; the hook's reviewer had said so).
+ * So the server's parts are run once before the rows, the time is longer than a cold start needs, and a row that
+ * never came to the wait says THAT instead of failing on what it asserts.
+ */
+const CUT_MS = "5000";
+const hung = { expected: false, at: 0 };
+const NEVER = (): Promise<Response> => {
+  hung.at ||= Date.now();
+  return new Promise<Response>(() => undefined);
+};
+beforeAll(async () => {
   restore = onlineForTests();
   priorLive = getLiveIntelligence();
-});
+  // Once through the check and the briefing in time, so that what a first call loads and opens is not counted in a row's time.
+  const warm = join(root, "warm");
+  for (const dir of [join(warm, "data"), join(warm, "project")]) mkdirSync(dir, { recursive: true });
+  const before = { home: process.env.FOURDA_MCP_HOME, dir: process.env.FOURDA_PROJECT_DIR };
+  process.env.FOURDA_MCP_HOME = join(warm, "data");
+  process.env.FOURDA_PROJECT_DIR = join(warm, "project");
+  const warmNet = emptyNet();
+  stubNet(warmNet);
+  warmNet.npm["fixture-warm"] = npmDoc("fixture-warm", { "1.0.0": { at: daysAgo(900) } });
+  const server = new LiveIntelligence(new Database(":memory:"));
+  await runWithCallBudget(Date.now(), () => runDependencyCheck(noDb, { items: [{ ecosystem: "npm", package: "fixture-warm", to: "1.0.0" }] } as never, server));
+  await runWithCallBudget(Date.now(), () => executeWhatShouldIKnow(noDb, { task: "add fixture-warm", project_path: join(warm, "project"), packages: [{ ecosystem: "npm", name: "fixture-warm", version: "latest", public: true }] } as never, server));
+  await recordVerdicts([]);
+  closeServerCacheDb();
+  vi.unstubAllGlobals();
+  for (const [key, value] of [["FOURDA_MCP_HOME", before.home], ["FOURDA_PROJECT_DIR", before.dir]] as const) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+}, 60_000);
 afterAll(() => {
   restore();
   setLiveIntelligence(priorLive as LiveIntelligence);
@@ -68,10 +100,13 @@ beforeEach(() => {
   process.env.FOURDA_PROJECT_DIR = project;
   net = emptyNet();
   stubNet(net);
+  hung.expected = false;
+  hung.at = 0;
 });
 afterEach(async () => {
   await recordVerdicts([]);
   vi.unstubAllGlobals();
+  if (hung.expected && hung.at === 0) throw new Error(`the lookup that never answers was not asked for before the call's ${Number(CUT_MS) / 1000} s ran out: this machine was too slow for the row, which says nothing about the code`);
   for (const key of KEYS) {
     if (saved[key] === undefined) delete process.env[key];
     else process.env[key] = saved[key];
@@ -286,9 +321,8 @@ function slowAvoid(): void {
   net.osv.push(advisory("GHSA-high-0000-0001", "npm", SLOW, "4.19.0", { severity: "HIGH" }));
   const routed = globalThis.fetch;
   const fullPackument = (init?: RequestInit) => (init?.headers as Record<string, string> | undefined)?.Accept === "application/json";
-  vi.stubGlobal("fetch", (input: string | URL, init?: RequestInit) =>
-    String(input) === `https://registry.npmjs.org/${NEW_DEP}` && fullPackument(init) ? new Promise<Response>(() => undefined) : routed(input, init),
-  );
+  hung.expected = true;
+  vi.stubGlobal("fetch", (input: string | URL, init?: RequestInit) => (String(input) === `https://registry.npmjs.org/${NEW_DEP}` && fullPackument(init) ? NEVER() : routed(input, init)));
 }
 const passes = () => [
   line("npm", SLOW, "proceed", 30, "4.17.1", { requested: "latest" }),
@@ -301,7 +335,7 @@ describe("through dependency_check: the time runs out with an avoid already read
     slowAvoid();
     put(...passes());
     expect([bash(`npm i ${SLOW}`), bash(`npm i ${SLOW}@4.17.1`), bash(`npm i ${SLOW}@4.17.0`)]).toEqual(["", "", ""]);
-    process.env.FOURDA_CALL_BUDGET_MS = "3000";
+    process.env.FOURDA_CALL_BUDGET_MS = CUT_MS;
     const server = new LiveIntelligence(new Database(":memory:"));
     const out = await runWithCallBudget(Date.now(), () =>
       runDependencyCheck(noDb, { items: [{ ecosystem: "npm", package: SLOW, to: "latest" }, { ecosystem: "npm", package: CLEAN, to: "2.1.3" }], response_format: "detailed" } as never, server),
@@ -324,7 +358,7 @@ describe("through dependency_check: the time runs out with an avoid already read
   it("one item, answered late by the dispatcher: the avoid is in the ledger with the answer, before the tool's own run has ended", async () => {
     slowAvoid();
     put(...passes());
-    process.env.FOURDA_CALL_BUDGET_MS = "2500";
+    process.env.FOURDA_CALL_BUDGET_MS = CUT_MS;
     setLiveIntelligence(new LiveIntelligence(new Database(":memory:")));
     const result = await dispatchTool("dependency_check", null as never, { items: [{ ecosystem: "npm", package: SLOW, to: "latest" }] }, { startedAt: Date.now() });
     const answer = JSON.parse((result as { content: Array<{ text: string }> }).content[0].text) as { results: Array<{ verdict: string }>; _meta?: { call_budget_exceeded?: boolean } };
@@ -411,7 +445,7 @@ describe("through what_should_i_know: a declared package whose check ran out of 
     slowAvoid();
     put(...passes());
     // Two packages asked the same way go to the check together, so the one that does not finish is cut by itself.
-    process.env.FOURDA_CALL_BUDGET_MS = "3000";
+    process.env.FOURDA_CALL_BUDGET_MS = CUT_MS;
     const server = new LiveIntelligence(new Database(":memory:"));
     await runWithCallBudget(Date.now(), () =>
       executeWhatShouldIKnow(noDb, { task: `add ${SLOW} and ${CLEAN}`, project_path: project, packages: [{ ecosystem: "npm", name: SLOW, version: "latest", public: true }, { ecosystem: "npm", name: CLEAN, version: "latest", public: true }] } as never, server),
@@ -435,7 +469,8 @@ describe("a Go package path whose check ran out of time", () => {
     net.npm[CLEAN] = npmDoc(CLEAN, { "2.1.2": { at: daysAgo(900) }, "2.1.3": { at: daysAgo(800) } });
     net.osv.push(advisory("GO-2099-0001", "Go", MODULE, "1.3.0", { severity: "HIGH" }));
     const routed = globalThis.fetch;
-    vi.stubGlobal("fetch", (input: string | URL, init?: RequestInit) => (String(input).endsWith(`${MODULE}/@v/list`) ? new Promise<Response>(() => undefined) : routed(input, init)));
+    hung.expected = true;
+    vi.stubGlobal("fetch", (input: string | URL, init?: RequestInit) => (String(input).endsWith(`${MODULE}/@v/list`) ? NEVER() : routed(input, init)));
   }
   const goPasses = () => [line("Go", MODULE, "proceed", 30, "v1.2.0"), line("Go", `${MODULE}/other`, "proceed", 30, "v1.2.0", { go_module: MODULE }), line("Go", PATH, "proceed", 30, "v1.2.0", { go_module: MODULE })];
 
@@ -443,7 +478,7 @@ describe("a Go package path whose check ran out of time", () => {
     slowGo();
     put(...goPasses());
     expect([bash(`go get ${MODULE}@v1.2.0`), bash(`go get ${MODULE}/other@v1.2.0`)]).toEqual(["", ""]);
-    process.env.FOURDA_CALL_BUDGET_MS = "3000";
+    process.env.FOURDA_CALL_BUDGET_MS = CUT_MS;
     const server = new LiveIntelligence(new Database(":memory:"));
     const out = await runWithCallBudget(Date.now(), () => runDependencyCheck(noDb, { items: [{ ecosystem: "Go", package: PATH, to: "v1.2.0" }, { ecosystem: "npm", package: CLEAN, to: "2.1.3" }], response_format: "detailed" } as never, server));
     const [cutItem] = (out as { results: Array<{ verdict: string; not_checked?: string; package: string; go_module?: string }> }).results;
@@ -456,7 +491,7 @@ describe("a Go package path whose check ran out of time", () => {
   it("the only item, answered late: avoid by what was read about its module at that version, and the line names the module", async () => {
     slowGo();
     put(...goPasses());
-    process.env.FOURDA_CALL_BUDGET_MS = "2500";
+    process.env.FOURDA_CALL_BUDGET_MS = CUT_MS;
     setLiveIntelligence(new LiveIntelligence(new Database(":memory:")));
     const result = await dispatchTool("dependency_check", null as never, { items: [{ ecosystem: "Go", package: PATH, to: "v1.2.0" }] }, { startedAt: Date.now() });
     const answer = JSON.parse((result as { content: Array<{ text: string }> }).content[0].text) as { results: Array<{ verdict: string }>; _meta?: { call_budget_exceeded?: boolean } };
@@ -471,7 +506,7 @@ describe("an item written otherwise than the check reads it, answered late", () 
   it("build metadata on the version: the finding read for the release is found, and the release is held", async () => {
     slowAvoid();
     put(...passes());
-    process.env.FOURDA_CALL_BUDGET_MS = "2500";
+    process.env.FOURDA_CALL_BUDGET_MS = CUT_MS;
     setLiveIntelligence(new LiveIntelligence(new Database(":memory:")));
     const result = await dispatchTool("dependency_check", null as never, { items: [{ ecosystem: "npm", package: ` "${SLOW}" `, to: "4.17.1+zqb" }] }, { startedAt: Date.now() });
     const answer = JSON.parse((result as { content: Array<{ text: string }> }).content[0].text) as { results: Array<{ verdict: string }> };
@@ -490,7 +525,7 @@ describe("an item written otherwise than the check reads it, answered late", () 
     const ALIAS = "zq-alias-of-it";
     put(...passes(), line("npm", ALIAS, "proceed", 30, "4.17.1"));
     expect(bash(`npm i ${ALIAS}@npm:${SLOW}@4.17.1`)).toBe("");
-    process.env.FOURDA_CALL_BUDGET_MS = "2500";
+    process.env.FOURDA_CALL_BUDGET_MS = CUT_MS;
     setLiveIntelligence(new LiveIntelligence(new Database(":memory:")));
     const result = await dispatchTool("dependency_check", null as never, { items: [{ ecosystem: "npm", package: ALIAS, to: `npm:${SLOW}@4.17.1` }] }, { startedAt: Date.now() });
     const answer = JSON.parse((result as { content: Array<{ text: string }> }).content[0].text) as { results: Array<{ verdict: string }> };
@@ -509,15 +544,53 @@ describe("an item written otherwise than the check reads it, answered late", () 
     slowAvoid();
     const ALIAS = "zq-alias-of-it";
     put(...passes(), line("npm", SLOW, "proceed", 30, "4.17.1", { requested: "^4.17.0" }));
-    process.env.FOURDA_CALL_BUDGET_MS = "2500";
+    process.env.FOURDA_CALL_BUDGET_MS = CUT_MS;
     setLiveIntelligence(new LiveIntelligence(new Database(":memory:")));
     const result = await dispatchTool("dependency_check", null as never, { items: [{ ecosystem: "npm", package: ALIAS, to: `npm:${SLOW}@^4.17.0` }] }, { startedAt: Date.now() });
     const answer = JSON.parse((result as { content: Array<{ text: string }> }).content[0].text) as { results: Array<{ verdict: string }> };
     expect(answer.results[0].verdict).toBe("avoid");
     const lines = read().filter((e) => e.verdict === "avoid");
     expect(lines).toHaveLength(1);
-    expect(lines[0]).toMatchObject({ package: SLOW, held: ["4.17.1"], not_checked: "time_budget" });
+    // The line is asked as the plain range, which is how the hook reads the entry (tenth pass, B1).
+    expect(lines[0]).toMatchObject({ package: SLOW, version: "^4.17.0", held: ["4.17.1"], not_checked: "time_budget" });
     for (const what of [`${ALIAS}@npm:${SLOW}@^4.17.0`, `${SLOW}@^4.17.0`, `${SLOW}@4.17.1`]) expect(bash(`npm i ${what}`), what).toContain("dependency_check answered avoid");
+  }, 20_000);
+
+  it("an npm alias with no version: asked as latest, out of time too", async () => {
+    slowAvoid();
+    const ALIAS = "zq-alias-of-it";
+    put(...passes());
+    process.env.FOURDA_CALL_BUDGET_MS = CUT_MS;
+    setLiveIntelligence(new LiveIntelligence(new Database(":memory:")));
+    const result = await dispatchTool("dependency_check", null as never, { items: [{ ecosystem: "npm", package: ALIAS, to: `npm:${SLOW}` }] }, { startedAt: Date.now() });
+    const answer = JSON.parse((result as { content: Array<{ text: string }> }).content[0].text) as { results: Array<{ verdict: string }> };
+    expect(answer.results[0].verdict).toBe("avoid");
+    const lines = read().filter((e) => e.verdict === "avoid");
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({ package: SLOW, version: "latest", held: ["4.17.1"], not_checked: "time_budget" });
+    for (const what of [`${ALIAS}@npm:${SLOW}`, SLOW, `${SLOW}@latest`]) expect(bash(`npm i ${what}`), what).toContain("dependency_check answered avoid");
+  }, 20_000);
+
+  // Tenth pass of the hook's review, B1 (in 6.7.2 too): a finished answer for an alias to a range was recorded as asked
+  // under the alias's whole text, so the entry was neither held by its avoid nor cleared by its pass.
+  it("an npm alias to a range, answered in time: its avoid holds the entry over an earlier pass that names another release, and its pass clears it", async () => {
+    const ALIAS = "zq-alias-of-it";
+    net.npm[SLOW] = npmDoc(SLOW, { "4.17.0": { at: daysAgo(950) }, "4.17.1": { at: daysAgo(900) } });
+    net.npm[CLEAN] = npmDoc(CLEAN, { "2.1.2": { at: daysAgo(900) }, "2.1.3": { at: daysAgo(800) } });
+    net.osv.push(advisory("GHSA-high-0000-0001", "npm", SLOW, "4.19.0", { severity: "HIGH" }));
+    // An earlier pass for the same range, given when it picked another release.
+    put(line("npm", SLOW, "proceed", 30, "4.17.0", { requested: "^4.17.0" }));
+    expect(bash(`npm i ${ALIAS}@npm:${SLOW}@^4.17.0`)).toBe("");
+    const server = new LiveIntelligence(new Database(":memory:"));
+    const out = (await runDependencyCheck(noDb, { items: [{ ecosystem: "npm", package: ALIAS, to: `npm:${SLOW}@^4.17.0` }, { ecosystem: "npm", package: ALIAS, to: `npm:${CLEAN}@^2.1.0` }, { ecosystem: "npm", package: ALIAS, to: `npm:${CLEAN}` }], response_format: "detailed" } as never, server)) as { results: Array<{ verdict: string; package: string; to: string; to_requested?: string }> };
+    expect(out.results.map((r) => [r.package, r.verdict, r.to_requested])).toEqual([[SLOW, "avoid", "^4.17.0"], [CLEAN, "proceed", "^2.1.0"], [CLEAN, "proceed", "latest"]]);
+    await recordVerdicts([]);
+    expect(read().filter((e) => e.t > new Date(Date.now() - 60_000).toISOString()).map((e) => [e.package, e.verdict, e.requested])).toEqual([[SLOW, "avoid", "^4.17.0"], [CLEAN, "proceed", "^2.1.0"], [CLEAN, "proceed", "latest"]]);
+    // The avoid holds the entry as a manifest or a command writes it, and the plain range.
+    for (const what of [`${ALIAS}@npm:${SLOW}@^4.17.0`, `${SLOW}@^4.17.0`]) expect(bash(`npm i ${what}`), what).toContain("dependency_check answered avoid");
+    // The passes clear the entries they were asked for: a range, and no version at all.
+    expect(bash(`npm i ${ALIAS}@npm:${CLEAN}@^2.1.0`)).toBe("");
+    expect(bash(`npm i ${ALIAS}@npm:${CLEAN}`)).toBe("");
   }, 20_000);
 
   it("a finding is found by the keys an item is judged under, one after the other, and a module's name with them", async () => {

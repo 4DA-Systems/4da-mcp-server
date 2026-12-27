@@ -304,9 +304,20 @@ export function resolvePython(cwd: string, scanRoot: string = cwd): VersionSourc
   /** The files read (or looked for) for their options: a change to any of them changes what is private. */
   const optionInputs = new Set<string>();
   for (const file of requirementFiles(cwd)) {
+    const problemsBefore = collected.length;
     const pins = readRequirementsFile(file, new Set(), cwd, collected, extras);
-    // Unreadable: readRequirementsFile named it in `collected`.
-    if (pins === null) continue;
+    if (pins === null) {
+      // Unreadable: readRequirementsFile named it in `collected`. Its index options are as unknown as its pins, and pip
+      // takes any package of the install from an index the file names: the same kind of reason as an include that was
+      // not read. Until 2026-12-28 nothing was said of the index: a requirements file this server could not decode
+      // (two encodings, UTF-32) named a private index that real pip took, and the project's names were looked up
+      // (second review of the readers, G4; in 6.7.2 too, for any requirements file it could not read).
+      const why = collected[problemsBefore]?.error;
+      if (why !== undefined && why !== REQUIREMENTS_NOT_FOUND) {
+        registryWide.push({ file, registry: INDEX_NOT_KNOWN, setting: path.basename(file), indexUnknown: `${file} ${why}. pip reads the index options of a requirements file and applies them to the whole install, so the index this project installs from is not known: make the file readable for this server (or remove it), then ask again` });
+      }
+      continue;
+    }
     indexUnrecorded = true;
     pushAll(requirementPins, pins);
     sources.push(file);
@@ -903,7 +914,7 @@ export function readRequirementsFile(
     content = readTextFile(file);
   } catch (error) {
     const absent = (error as NodeJS.ErrnoException | null)?.code === "ENOENT";
-    const why = absent ? "was not found" : unreadAs !== undefined ? unreadableByCode(error, file) : unreadableReason(error);
+    const why = absent ? REQUIREMENTS_NOT_FOUND : unreadAs !== undefined ? unreadableByCode(error, file) : unreadableReason(error);
     problems.push({ file: unreadAs ?? path.resolve(file), error: includedBy ? `${includedBy} ${why}, so the pins in it were not checked` : why });
     return null;
   }
@@ -1403,6 +1414,9 @@ function indexUnknownReason(file: string, unread: readonly UnreadInclude[]): str
   const more = unread.length > 1 ? `; ${unread.length - 1} more include${unread.length === 2 ? " was" : "s were"} not read either` : "";
   return `${file} includes \`${first.include}\`${where}, which was not read: it ${first.why}${more}. pip applies the index options of every file it includes to the whole install, so the index ${path.basename(file)} installs from is not known: ${first.remedy}`;
 }
+
+/** What readRequirementsFile says of a file that is not there (and resolvePython reads back: nothing is unknown about a file that does not exist). */
+const REQUIREMENTS_NOT_FOUND = "was not found";
 
 /** The registry a requirements file whose include was not read installs from (PrivateIndexEntry.registry): no host, never a declared mirror. */
 const INDEX_NOT_KNOWN = "an index that was not read";

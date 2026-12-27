@@ -89,6 +89,9 @@ export function holdsPlainTextBesideUtf16(bytes: Buffer): boolean {
   return false;
 }
 
+/** Why a file whose bytes decode to NUL characters is not read (it completes "<file> "). */
+export const UNDECODED_TEXT = "is not text this server can decode (it holds NUL characters)";
+
 /** Why a settings file in two encodings is not read (it completes "<file> "). */
 export const TWO_ENCODINGS_FILE = "is written in two encodings (it begins as UTF-16 and goes on as plain text), so what a tool takes from it is not known";
 
@@ -244,7 +247,16 @@ export function readRegularFile(file: string, max = Number.POSITIVE_INFINITY, he
 export function readTextFile(file: string): string {
   const size = projectFileStat(file).size;
   if (size > maxLockfileBytes()) throw new Error(`${file} ${tooLargeText(size)}`);
-  const text = decodeText(readRegularFile(file, maxLockfileBytes()));
+  const bytes = readRegularFile(file, maxLockfileBytes());
+  const text = decodeText(bytes);
+  // What this server does not decode as the tools do is not read, and that is said: a file in UTF-32 (pip reads it by
+  // its mark; decoded here as UTF-16 it is NUL characters and nothing else), and one in two encodings (the same look as
+  // readRuleFile's). A requirements file's `--index-url` was read through this reader with neither look: three such
+  // files named a private index that real pip took, the server read no index from them, and the name was looked up
+  // (second review of the readers, 2026-12-28, G4; in 6.7.2 too). Every reader of a text file now fails the same way
+  // as for a file it cannot open.
+  if (text.includes("\0")) throw new Error(`${file} ${UNDECODED_TEXT}`);
+  if (holdsPlainTextBesideUtf16(bytes)) throw new Error(`${file} ${TWO_ENCODINGS_FILE}`);
   if (hasMergeConflict(text)) throw new MergeConflictError(file);
   return text;
 }
@@ -261,23 +273,32 @@ export function readTextFile(file: string): string {
 export type RuleFileRead = { state: "absent" } | { state: "read"; text: string } | { state: "unreadable"; reason: string; unopened?: true; bytes?: Buffer };
 
 /**
- * What one reading of the private-name rules reads of settings files, in bytes (a field, so that a test can lower it).
- * A settings file is one read with a `limit`: a registry or index configuration, a dotenv file, never a lockfile.
+ * What one reading of the private-name rules reads of settings files, in bytes (fields, so that a test can lower them).
+ * A settings file is one read with a `limit`: a registry or index configuration, a dotenv file, never a lockfile
+ * (a lockfile read under a cap of its caller's says `uncounted`).
  * Each may be 4 MB, the folders they are read in are thousands, and 6.7.2 read them in the project's folder alone:
  * 150 folders with a dotenv file of 4 MB each held a ping for 6.8 s, and 511 with a pnpm-workspace.yaml of 5,000
  * lines for 1.5 s of the 6.2 s that shape took (review F2 of 2026-12-27, F4). Past the bound a settings file that is
  * there is not read and says so, which keeps the names it could make private private. On 23 real repositories a reading
  * read 56 KB of settings files at most (the audit's out/rf2-merged/s/reading-bytes.mjs).
+ *
+ * `bytes`: all settings files together. It was 32 MB, measured with files that hold little: filled with short
+ * settings, 28 MB of them took 4 to 5 s by themselves, and with the manifests and catalogs read in the same turn a
+ * ping waited 5.3 and 6.2 s (second review of the readers, 2026-12-28, G2; 6.7.2: 2.8 s).
+ * `floor`: what the settings files of ONE ecosystem are read up to whatever the others have used. With one bound
+ * for all, eight Pipfiles of 4 MB left an .npmrc of one line unread, and every npm package of the project that was
+ * not installed answered NOT CHECKED (the same review, G3: new with the bound). A repository that fills the bound
+ * withholds the names of the ecosystem it filled it with, and no other's.
  */
-export const RULES_READING = { bytes: 32 * 1024 * 1024 };
+export const RULES_READING = { bytes: 8 * 1024 * 1024, floor: 256 * 1024 };
 /** Why a settings file past the reading's bound is not read (it completes "<file> "). */
 export const PAST_RULES_READING = "was not read, because the settings files read for this project are more than this server reads in one reading";
-let ruleReading: { left: number } | null = null;
+let ruleReading: { left: number; taken: Map<string, number> } | null = null;
 let lastRuleReading = 0;
 /** `read`, as one reading of the rules: the settings files readRuleFile reads in it count against RULES_READING. */
 export function asOneRuleReading<T>(read: () => T): T {
   const outer = ruleReading;
-  const mine = { left: RULES_READING.bytes };
+  const mine = { left: RULES_READING.bytes, taken: new Map<string, number>() };
   ruleReading = mine;
   try {
     return read();
@@ -310,7 +331,7 @@ const errorCode = (error: unknown): string => {
  * Absent means nothing is at the path (or something that is not a file). `limit`: a smaller cap for a
  * registry configuration file (config-limits.ts), checked before the file is read, with its own words.
  */
-export function readRuleFile(file: string, limit?: { bytes: number; words: string }): RuleFileRead {
+export function readRuleFile(file: string, limit?: { bytes: number; words: string; ecosystem?: string; uncounted?: true }): RuleFileRead {
   // `PIP_CONFIG_FILE=nul` (and npm's, uv's, Go's, Yarn's): how a configuration file is switched off on Windows. It is
   // empty, not unreadable; read as a device it withheld every name of its ecosystem (over-blocking matrix C27, build D).
   const nul = windowsNullSpelling(file);
@@ -341,8 +362,11 @@ export function readRuleFile(file: string, limit?: { bytes: number; words: strin
   } catch (error) {
     return NO_FILE.has(errorCode(error)) ? { state: "absent" } : notReadFor(errorCode(error));
   }
-  // One reading of the rules reads so much of settings files and no more (RULES_READING); a file over its own cap says that.
-  if (limit && ruleReading && size <= limit.bytes && size > ruleReading.left) return { state: "unreadable", reason: PAST_RULES_READING };
+  // One reading of the rules reads so much of settings files and no more, and of each ecosystem's its floor whatever
+  // the others read (RULES_READING); a file over its own cap says that.
+  const counted = limit && !limit.uncounted ? ruleReading : null;
+  const ecosystem = limit?.ecosystem ?? "";
+  if (counted && limit && size <= limit.bytes && size > counted.left && (counted.taken.get(ecosystem) ?? 0) + size > RULES_READING.floor) return { state: "unreadable", reason: PAST_RULES_READING };
   if (limit && size > limit.bytes) return { state: "unreadable", reason: limit.words };
   if (size > maxLockfileBytes()) return { state: "unreadable", reason: tooLargeText(size) };
   let bytes: Buffer;
@@ -357,9 +381,12 @@ export function readRuleFile(file: string, limit?: { bytes: number; words: strin
     if (error instanceof FileTooLargeError) return { state: "unreadable", reason: limit && error.size > limit.bytes ? limit.words : tooLargeText(error.size) };
     return notReadFor(errorCode(error));
   }
-  if (limit && ruleReading) ruleReading.left -= bytes.length;
+  if (counted) {
+    counted.left -= bytes.length;
+    counted.taken.set(ecosystem, (counted.taken.get(ecosystem) ?? 0) + bytes.length);
+  }
   const text = decodeText(bytes);
-  if (text.includes("\0")) return { state: "unreadable", reason: "is not text this server can decode (it holds NUL characters)", bytes };
+  if (text.includes("\0")) return { state: "unreadable", reason: UNDECODED_TEXT, bytes };
   // Two encodings in one file: the part a tool reads is not the part this decoding shows (holdsPlainTextBesideUtf16).
   if (holdsPlainTextBesideUtf16(bytes)) return { state: "unreadable", reason: TWO_ENCODINGS_FILE, bytes };
   return { state: "read", text };
