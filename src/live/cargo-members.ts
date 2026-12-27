@@ -48,8 +48,7 @@ export const MAX_READER_STEPS = 500_000;
  * one of them, and held the server for 19 s (review C1 of 2026-12-27, F5). A folder is listed and a manifest read once in
  * a pass, whoever names it, and what is left, each root beside each of its members, is counted here. Past it nothing more
  * is read, and the caller withholds the names with the reason. By time about 1.3 s on the machine DISK_STEPS was weighed
- * on. 2,048 members of a few lines each take 2,040,000 steps, and 1,400 of 50 lines fit; the largest public workspaces
- * hold about 600.
+ * on. 2,048 members of a few lines each take 2,040,000 steps, and 1,400 of 50 lines fit.
  */
 export const MAX_PASS_STEPS = 2_500_000;
 /** Steps for one member taken by one root, and for one pattern of a root that an earlier root's reading answers. */

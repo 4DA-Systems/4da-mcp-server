@@ -177,6 +177,15 @@ describe("the fingerprint of the rules (F7)", () => {
     expect(after.fingerprint()).not.toBe(before.fingerprint());
   });
 
+  it("an include that is not there and not optional, then created with nothing in it: another set of rules, and crates are checked", () => {
+    const before = rulesOf({ "proj/.cargo/config.toml": 'include = ["i.toml"]\n' });
+    expect(before.ecosystemWide("crates.io", project(), false)).toMatch(/is not there and is not `optional`/);
+    write({ "proj/.cargo/i.toml": "" });
+    const after = before.reread(env());
+    expect(after.ecosystemWide("crates.io", project(), false)).toBeNull();
+    expect(after.fingerprint()).not.toBe(before.fingerprint());
+  });
+
   it("a configuration whose text changes is another set of rules, however long it is", () => {
     const text = (last: string) => `${"# zq\n".repeat(20_000)}${last}`;
     const before = rulesOf({ "proj/.cargo/config.toml": text(HARMLESS) });
