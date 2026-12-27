@@ -27,7 +27,7 @@ import { checkInstallState } from "./install-state.js";
 import { expandWorkspaces, memberNamesOf, pnpmYamlList, readManifestDeclarations } from "./js-manifests.js";
 import { lazyNpmCatalogs } from "./npm-catalog.js";
 import { classifyNpmSpec } from "./npm-spec.js";
-import { AMBIGUOUS_SPEC_MARK, AMBIGUOUS_SPEC_START, NOT_PARSED, UNREAD_CATALOG_MARK, cargoTextNamesPrivate, manifestPrivateSources, type CargoRootsRead } from "./private-packages.js";
+import { AMBIGUOUS_SPEC_MARK, AMBIGUOUS_SPEC_START, NOT_PARSED, UNREAD_CATALOG_MARK, cargoTextNamesPrivate, manifestPrivateSources, type CargoManifestsRead, type CargoRootsRead } from "./private-packages.js";
 import { allOverrideSpecs } from "./overrides.js";
 import { lockfileCandidates, manifestCandidate, manifestProblemText, manifestSyntaxProblem, resolveVersionSourceSteps } from "./lockfile-parsers.js";
 import { lockScopeOf, mapEcosystem, resolveAuditVersionsFrom, resolveVersionsFrom } from "./version-resolver.js";
@@ -661,8 +661,10 @@ export interface UnlockedManifestSources {
  * subfolder were sent). One whose text cannot be parsed is given only when that text names a source that is not
  * public: a broken manifest in some folder of a repository, which cargo cannot read either, does not withhold a whole
  * ecosystem by itself (CHANGELOG.md, known limits).
+ *
+ * `inputs` is given the other files read on the way (the workspace root a Cargo.toml inherits from) with their signatures.
  */
-export function unlockedManifestSources(root: string, manifests: ReadonlyArray<{ path: string; ecosystem: string }>, known: ReadonlyArray<ResolutionGroup>): UnlockedManifestSources {
+export function unlockedManifestSources(root: string, manifests: ReadonlyArray<{ path: string; ecosystem: string }>, known: ReadonlyArray<ResolutionGroup>, inputs?: Map<string, FileSignature>): UnlockedManifestSources {
   const out: UnlockedManifestSources = { entries: [], unread: [], files: [] };
   const seenUnread = new Set<string>();
   const notRead = (ecosystem: string, entry: PrivateIndexEntry) => {
@@ -681,6 +683,7 @@ export function unlockedManifestSources(root: string, manifests: ReadonlyArray<{
   const key = (ecosystem: string, dir: string) => `${ecosystem}\0${path.resolve(dir)}`;
   const taken = new Set(known.map((g) => key(mapEcosystem(g.language), g.dir)));
   const roots: CargoRootsRead = new Map();
+  const cargoManifests: CargoManifestsRead = new Map();
   for (const m of manifests) {
     const base = path.basename(m.path);
     const ecosystem = m.ecosystem === "crates.io" && base === "Cargo.toml" ? "crates.io" : m.ecosystem === "npm" && base === "package.json" ? "npm" : null;
@@ -691,7 +694,7 @@ export function unlockedManifestSources(root: string, manifests: ReadonlyArray<{
     out.files.push(path.join(dir, base));
     try {
       if (ecosystem === "crates.io") {
-        for (const entry of manifestPrivateSources(dir, ecosystem, { within: root, roots })) {
+        for (const entry of manifestPrivateSources(dir, ecosystem, { within: root, roots, manifests: cargoManifests, inputs })) {
           if (entry.unread !== undefined) notRead(ecosystem, entry);
           else if (entry.name) out.entries.push({ ecosystem, entry });
         }
@@ -719,7 +722,7 @@ export function groupIsStale(result: GroupResolution): boolean {
   if (!anySignatureChanged(result.signatures)) return false;
   const digests = new Map((result.digests ?? []).map((d) => [d.file, d.digest]));
   const moved: string[] = [];
-  for (const [file, recorded] of result.signatures) if (fileSignature(file) !== recorded) moved.push(file);
+  for (const [file, recorded] of result.signatures) if (fileSignature(file, recorded.split(":").length === 4) !== recorded) moved.push(file);
   // Only inputs with a digest moved, and what was read from them is the same: take the new
   // signatures and keep the resolution (a script edited in package.json, a temporary file).
   if (moved.length === 0 || moved.some((file) => !digests.has(file) || inputDigest(file, result.group.dir) !== digests.get(file))) return moved.length > 0;
