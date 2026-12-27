@@ -11174,4 +11174,15 @@ export const mutations = [
     replace: "        for (const d of direct) {\n",
     intent: "a root's answer is worked out and given to no member",
     tests: ["src/__tests__/a1227-cost.test.ts"] },
+  // 2026-12-27, review E2 of the round-3 fixes, F5: a Yarn index weighs its declarations.
+  { id: "IX06", area: "audit-1227-rows", file: "src/live/lockfile-parents.ts",
+    find: "  let count = (edges.declarations ?? 0) * DECLARATION_WEIGHT;\n",
+    replace: "  let count = 0;\n",
+    intent: "a Yarn index weighs its edges alone: 64 lockfiles with no dependency between their packages are all kept (732 MB)",
+    tests: ["src/__tests__/a1227-cost-rows.test.ts"] },
+  { id: "IX07", area: "audit-1227-rows", file: "src/live/lockfile-parents.ts",
+    find: "  out.declarations = resolved.size;\n",
+    replace: "",
+    intent: "a Yarn index does not say how many declarations it keeps",
+    tests: ["src/__tests__/a1227-cost-rows.test.ts"] },
 ];

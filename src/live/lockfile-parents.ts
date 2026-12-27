@@ -145,7 +145,14 @@ const INDEX_STEP = 2_000;
 export const INDEX_CACHE = { always: 8, most: 64, extraEdges: 400_000 };
 
 /** child key -> its parent edges, in the order the lockfile lists them; a yarn.lock's also resolves declarations (ParentIndex.resolve). */
-type EdgeMap = Map<string, ParentEdge[]> & { resolve?: ParentIndex["resolve"]; manifests?: ManifestStamp[] };
+type EdgeMap = Map<string, ParentEdge[]> & { resolve?: ParentIndex["resolve"]; manifests?: ManifestStamp[]; declarations?: number };
+/**
+ * What one declaration that a Yarn index keeps for `resolve` weighs in the cache, in parent edges. Weighed by their
+ * edges alone, 64 yarn.lock files of 20,000 entries with no dependency between them weighed nothing and were all
+ * kept: 732 MB, where the 8 kept before held 92 MB (review E2 of 2026-12-27, F5). That is about 570 bytes a
+ * declaration, and an edge of a package-lock.json is about 120.
+ */
+export const DECLARATION_WEIGHT = 4;
 /** Builds an EdgeMap, yielding every INDEX_STEP units of work. */
 type IndexBuild = Generator<void, EdgeMap, void>;
 
@@ -234,7 +241,7 @@ function startBuild(file: string): { format: LockfileFormat; build: IndexBuild }
 interface Cached {
   sig: string;
   index: ParentIndex | null;
-  /** The parent edges the index holds: what it weighs in the cache. */
+  /** What the index weighs in the cache: the parent edges it holds, and a Yarn index's declarations (DECLARATION_WEIGHT each). */
   edges: number;
 }
 const cache = new Map<string, Cached>();
@@ -279,7 +286,7 @@ export function cachedLockfileEdges(): number {
 
 /** An index with what it weighs. */
 function weighed(format: LockfileFormat, edges: EdgeMap): { index: ParentIndex; edges: number } {
-  let count = 0;
+  let count = (edges.declarations ?? 0) * DECLARATION_WEIGHT;
   for (const list of edges.values()) count += list.length;
   return { index: indexOf(format, edges), edges: count };
 }
@@ -688,6 +695,7 @@ function* yarnIndex(content: string, dir?: string): IndexBuild {
   }
   const out: EdgeMap = new Map();
   if (dir !== undefined) out.manifests = stamps;
+  out.declarations = resolved.size;
   out.resolve = (name, spec) => {
     const hit = resolved.get(`${name}@${spec.trim().replace(/^npm:/, "")}`);
     if (hit) return hit.version;

@@ -21,7 +21,7 @@ import * as path from "node:path";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { runWithCallBudget } from "../call-budget.js";
 import { directFix } from "../live/fix-paths.js";
-import { cachedLockfileEdges, cachedLockfileIndexes, clearLockfileParentCache, INDEX_CACHE, lockfileParentIndex, lockfileParentReads } from "../live/lockfile-parents.js";
+import { cachedLockfileEdges, cachedLockfileIndexes, clearLockfileParentCache, DECLARATION_WEIGHT, INDEX_CACHE, lockfileParentIndex, lockfileParentReads } from "../live/lockfile-parents.js";
 import { jsStepProtocol } from "../tools/upgrade-plan-protocol.js";
 import { withMemberMismatches } from "../tools/upgrade-planner-members.js";
 
@@ -110,6 +110,24 @@ describe("the index of a lockfile's parents is kept for more than eight lockfile
     expect(lockfileParentReads()).toBe(before);
     lockfileParentIndex(files[0]);
     expect(lockfileParentReads()).toBe(before + 1);
+  });
+
+  it("a Yarn index weighs its declarations too: lockfiles with no edge between their packages are not kept for nothing", () => {
+    // Review E2 of 2026-12-27, F5: 64 yarn.lock files of 20,000 entries with no dependencies weighed 0 and held 732 MB.
+    const yarn = (rel: string, n: number): string => {
+      write(`${rel}/package.json`, JSON.stringify({ name: `zq-${rel}`, version: "1.0.0" }));
+      write(`${rel}/yarn.lock`, "# yarn lockfile v1\n\n" + names(n).map((name) => `${name}@^1.0.0:\n  version "1.0.0"\n  resolved "https://registry.yarnpkg.com/${name}/-/${name}-1.0.0.tgz#0000"\n`).join("\n"));
+      return path.join(dir, rel, "yarn.lock");
+    };
+    const files = Array.from({ length: 12 }, (_, i) => yarn(`y${i}`, 50));
+    expect(lockfileParentIndex(files[0])?.resolve?.("zq-n7", "^1.0.0")).toBe("1.0.0");
+    const one = cachedLockfileEdges();
+    // No package requires another and the project declares none: no edge, 50 declarations.
+    expect(one).toBe(50 * DECLARATION_WEIGHT);
+    INDEX_CACHE.extraEdges = 10 * one;
+    for (const file of files) lockfileParentIndex(file);
+    expect(cachedLockfileIndexes()).toBe(10);
+    expect(cachedLockfileEdges()).toBe(10 * one);
   });
 
   it("the eight there were are kept whatever they weigh", () => {
