@@ -2384,6 +2384,54 @@ export class PrivatePackageRules {
     // GOPROXY from the environment is shown by its host only (review 5, the MAJOR).
     this.goProxy = proxy ? (proxyFromEnv !== undefined ? envSetting(proxy, "GOPROXY") : { url: sourceLabel(proxy), from: `GOPROXY in ${goFile}` }) : null;
 
+    /**
+     * The files a Cargo configuration's `include` names, read, in cargo's order of precedence after the file itself: a
+     * later one before an earlier one, and each before the files it names in turn (cargo 1.97.0, run offline with a
+     * replacement of crates.io in each file: the file's own value wins, then the last file it lists).
+     *
+     * Not following them withheld every crate of a project whose `.cargo/config.toml` has the key at all: pnpm's own
+     * repository ends that file with `[[include]] path = "../.pnpm/crates/config.toml"`, `optional = true`, a file a
+     * clone does not hold, and all of its crates were reported as not checked where 6.7.2 checked them (the matrix of
+     * real repositories, 2026-12-27). A file is followed when it is inside the folder the configuration is for (for
+     * one of the user's own, its own folder), is named `.toml`, as cargo requires, and is on this machine; one that
+     * is not there is passed over when it is `optional`, and is where cargo stops when it is not. Anything else
+     * leaves `includesNotRead` on the file that names it, with why, and the merge fails closed as before.
+     */
+    const cargoIncluded = (file: string, scope: string | null, facts: CargoConfigFacts, chain: ReadonlySet<string>, budget: { left: number }): Array<{ file: string; content: string; scope: string | null; facts: CargoConfigFacts }> => {
+      if (facts.includes === undefined) return [];
+      const out: Array<{ file: string; content: string; scope: string | null; facts: CargoConfigFacts }> = [];
+      const stop = (why: string) => {
+        facts.includesNotRead = why;
+        return out;
+      };
+      if (facts.includes === null) return stop("it is in a form this server does not follow: write it as a list of file names");
+      const folder = scope ?? path.dirname(file);
+      for (const include of [...facts.includes].reverse()) {
+        if (/^[\\/]{2}/.test(include.path)) return stop("it names a file on another machine, which this server never opens");
+        if (!/\.toml$/.test(include.path)) return stop("it names a file whose name does not end in `.toml`, where cargo stops");
+        const at = path.resolve(path.dirname(file), include.path);
+        if (!within(at, folder)) return stop(`it names a file outside ${scope === null ? "the folder of this file" : "the folder this configuration is for"}, which this server does not read`);
+        if (chain.has(at)) return stop("the files it names name each other, where cargo stops");
+        if (budget.left-- <= 0) return stop(`it and the files it names name more than ${MAX_CONFIG_CHAIN} files, which this server does not read`);
+        this.inputs.set(at, fileSignature(at, true));
+        const got = readRuleFile(at, { bytes: MAX_CONFIG_BYTES, words: BOUND_WORDS.size });
+        if (got.state === "absent") {
+          if (include.optional) continue;
+          return stop("it names a file that is not there and is not `optional`, where cargo stops");
+        }
+        if (got.state === "unreadable") return stop(`it names a file that ${got.reason}`);
+        const bound = configTextBound(got.text);
+        if (bound) return stop(`it names a file that ${bound}`);
+        const included = guard(CARGO, at, null, () => CONFIG_READERS.cargoConfig(got.text));
+        if (!included) return stop("it names a file that could not be read");
+        if (included.unread) return stop(`it names a file that ${included.unread}`);
+        out.push({ file: at, scope, content: got.text, facts: included });
+        pushAll(out, cargoIncluded(at, scope, included, new Set([...chain, at]), budget));
+      }
+      delete facts.includesNotRead;
+      return out;
+    };
+
     // Cargo: each file read once through the TOML path reader (cargoConfigFacts); the source replacement is
     // per directory (cargoMirrorFor), `[patch]` names one crate, private wherever it is named.
     const cargoRead = new Set<string>();
@@ -2400,6 +2448,8 @@ export class PrivatePackageRules {
         continue;
       }
       this.cargoConfigs.push({ file, scope, content, facts });
+      const budget = { left: MAX_CONFIG_CHAIN };
+      pushAll(this.cargoConfigs, cargoIncluded(file, scope, facts, new Set([path.resolve(file)]), budget));
     }
     const cargo = guard(CARGO, "the Cargo configuration files", null, () => CONFIG_READERS.cargoMerge(this.cargoConfigs, env));
     for (const p of cargo?.patched ?? []) {

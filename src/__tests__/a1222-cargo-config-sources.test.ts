@@ -12,7 +12,7 @@
  */
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { cargoConfigFacts, cargoConfigFiles, cargoConfigPrivate, cargoConfigShadowed } from "../live/private-configs.js";
+import { CARGO_INCLUDE_NOT_FOLLOWED, cargoConfigFacts, cargoConfigFiles, cargoConfigPrivate, cargoConfigShadowed } from "../live/private-configs.js";
 
 const PRIVATE = "sparse+https://cargo.zq-private.example/index/";
 const REPLACED = `[source.crates-io]\nreplace-with = "zq"\n[source.zq]\nregistry = "${PRIVATE}"\n`;
@@ -27,7 +27,8 @@ describe("F11: a Cargo configuration that includes other files", () => {
     ["a file in another folder", `include = ["../../shared/cargo.toml"]\n`],
     ["after other settings", `[net]\noffline = false\n\n[build]\njobs = 2\n`.replace("[net]", `include = ["extra.toml"]\n[net]`)],
   ])("%s: crates.io is not known to be used", (_name, content) => {
-    expect(cargoConfigFacts(content).includes).toBe(true);
+    expect(cargoConfigFacts(content).includes).not.toBeUndefined();
+    expect(cargoConfigFacts(content).includesNotRead).toBe(CARGO_INCLUDE_NOT_FOLLOWED);
     const mirror = mirrorOf(["/zq/proj/.cargo/config.toml", content]);
     expect(mirror?.unread).toBe(true);
     expect(mirror?.from).toContain("include");

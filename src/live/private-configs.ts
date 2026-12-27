@@ -956,10 +956,113 @@ export interface CargoConfigFacts {
   patched: Array<{ name: string; registry: string }>;
   /** The net: any other key path naming a registry, an index or `replace-with` whose value is not crates.io. */
   net: TomlNetHit[];
-  /** The file has an `include` key: cargo merges the files it names, and this reader does not read them. */
-  includes?: true;
+  /**
+   * The files the `include` key names, in the order written; null when the key is in a form this reader does not
+   * follow (a plain string, which cargo 1.97.0 refuses; a multi-line string; another spelling of the key). Absent
+   * when the file has no such key.
+   */
+  includes?: CargoInclude[] | null;
+  /**
+   * Why what the included files set is not known, completing "`include` (<why>, so ...)". cargoConfigFacts sets it
+   * whenever the key is there, and only a caller that has read every file the key names takes it off
+   * (PrivatePackageRules): the merge fails closed on it (cargoConfigPrivate).
+   */
+  includesNotRead?: string;
   /** Set when the file was not read whole (a bound, a value never closed): completes "<file> ...". */
   unread: string | null;
+}
+
+/** A file a Cargo configuration's `include` names: its path as written (relative to the folder of the file that names it), and whether cargo passes over it when it is not there. */
+export interface CargoInclude {
+  path: string;
+  optional: boolean;
+}
+
+/** includesNotRead when nobody followed the key: the reader of one file alone. */
+export const CARGO_INCLUDE_NOT_FOLLOWED = "cargo merges the files it names and this server does not read them";
+
+/** The items of a TOML list as written, split at its top-level commas; null when the text is no list this reader follows (a multi-line string in it, a quote or bracket that does not close). */
+function tomlListItems(value: string): string[] | null {
+  const text = value.trim();
+  if (!text.startsWith("[") || !text.endsWith("]") || text.length < 2) return null;
+  const items: string[] = [];
+  let depth = 0;
+  let start = 1;
+  for (let i = 1; i < text.length - 1; i++) {
+    const c = text[i];
+    if (c === '"' || c === "'") {
+      if (text.startsWith(c.repeat(3), i)) return null;
+      let j = i + 1;
+      while (j < text.length - 1 && text[j] !== c) j += c === '"' && text[j] === "\\" ? 2 : 1;
+      if (j >= text.length - 1) return null;
+      i = j;
+    } else if (c === "[" || c === "{") depth++;
+    else if (c === "]" || c === "}") {
+      if (--depth < 0) return null;
+    } else if (c === "," && depth === 0) {
+      items.push(text.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  if (depth !== 0) return null;
+  const last = text.slice(start, text.length - 1).trim();
+  if (last) items.push(last);
+  return items.includes("") ? null : items;
+}
+
+/**
+ * The files an `include` key names, from its TOML paths: a list of strings, a list of tables (`[[include]]`, or
+ * inline, each with `path` and maybe `optional`), or the two mixed, which are the forms cargo 1.97.0 takes (run
+ * offline: a plain string is refused with "expected a list of strings or a list of tables", a key a table holds
+ * beside those two is passed over). Null for anything else.
+ */
+function cargoIncludes(parts: readonly TomlPath[]): CargoInclude[] | null {
+  const tables = new Map<number, { path: string | null; optional: boolean }>();
+  let whole: string | null = null;
+  for (const p of parts) {
+    // `Include`, `INCLUDE`: taken as the key (keyNorm), which cargo does not do, and never followed.
+    if (p.path[0] !== "include") return null;
+    if (p.path.length === 1) {
+      if (whole !== null) return null;
+      whole = p.value;
+      continue;
+    }
+    const n = /^\[(\d{1,6})\]$/.exec(p.path[1] ?? "");
+    if (!n) return null;
+    const entry = tables.get(Number(n[1])) ?? { path: null, optional: false };
+    tables.set(Number(n[1]), entry);
+    if (p.path.length !== 3) continue;
+    if (p.path[2] === "path") entry.path = tomlStringValue(p.value, true);
+    else if (p.path[2] === "optional") {
+      const said = p.value.trim();
+      if (said !== "true" && said !== "false") return null;
+      entry.optional = said === "true";
+    }
+  }
+  const out: CargoInclude[] = [];
+  const table = (i: number): boolean => {
+    const t = tables.get(i);
+    if (!t?.path) return false;
+    out.push({ path: t.path, optional: t.optional });
+    return true;
+  };
+  if (whole === null) {
+    for (let i = 0; i < tables.size; i++) if (!table(i)) return null;
+    return out;
+  }
+  const items = tomlListItems(whole);
+  if (!items) return null;
+  for (const [i, item] of items.entries()) {
+    if (item.startsWith("{")) {
+      if (!table(i)) return null;
+      continue;
+    }
+    // One string and nothing else.
+    const one = /^(?:"(?:[^"\\]|\\.)*"|'[^']*')$/.test(item) ? tomlStringValue(item, true) : null;
+    if (!one) return null;
+    out.push({ path: one, optional: false });
+  }
+  return out;
 }
 
 /**
@@ -1001,15 +1104,17 @@ export function cargoConfigFacts(content: string): CargoConfigFacts {
   if (unread) return facts;
   const handled = new Set<TomlPath>();
   const patches = new Map<string, { name: string; git: string | null; registry: string | null }>();
+  const includeParts: TomlPath[] = [];
   for (const p of paths) {
     const s = p.path;
     const field = keyNorm(s[s.length - 1] ?? "");
     const value = () => tomlStringValue(p.value, true);
     // `include = [...]`: other configuration files, merged by cargo (it searched a private index named only in an
-    // included file). They are not read here, so the file says it has one and the merge fails closed (F11).
+    // included file). This reader reads one file: it says which files the key names, and the merge fails closed
+    // (F11) until a caller has read them all (includesNotRead).
     if (keyNorm(s[0] ?? "") === "include") {
       handled.add(p);
-      facts.includes = true;
+      includeParts.push(p);
     } else if (s[0] === "source" && s.length === 3) {
       handled.add(p);
       const entry = facts.sources.get(s[1]) ?? { registry: null, replaceWith: null, git: null, copy: false };
@@ -1031,6 +1136,10 @@ export function cargoConfigFacts(content: string): CargoConfigFacts {
       if (field === "registry" || field === "registry-index") patch.registry ??= value();
       if (field === "package") patch.name = value() ?? patch.name;
     }
+  }
+  if (includeParts.length > 0) {
+    facts.includes = cargoIncludes(includeParts);
+    facts.includesNotRead = CARGO_INCLUDE_NOT_FOLLOWED;
   }
   for (const patch of patches.values()) {
     if (patch.git || (patch.registry && patch.registry !== "crates-io")) facts.patched.push({ name: patch.name, registry: patch.git ? sourceLabel(patch.git) : `the "${patch.registry}" registry` });
@@ -1065,8 +1174,8 @@ export function cargoConfigPrivate(files: Array<{ file: string; content: string;
   for (const { file, content, facts: known } of files) {
     const facts = known ?? cargoConfigFacts(content);
     if (facts.unread) fallback ??= { url: "a Cargo configuration that could not be read", from: `${file} ${facts.unread}`, unread: true };
-    if (facts.includes) included ??= { url: "the Cargo configuration files an `include` names, which this server does not read", from: `${file}: \`include\` (cargo merges the files it names and this server does not read them, so what they set is not known and crates.io is not known to be used; write what they set into this file in place of the \`include\` to have crates checked)`, unread: true };
-    if (facts.includes) fallback ??= included;
+    if (facts.includesNotRead) included ??= { url: "the Cargo configuration files an `include` names, which this server does not read", from: `${file}: \`include\` (${facts.includesNotRead}, so what they set is not known and crates.io is not known to be used; write what they set into this file in place of the \`include\` to have crates checked)`, unread: true };
+    if (facts.includesNotRead) fallback ??= included;
     for (const [name, s] of facts.sources) {
       const entry = sources.get(name);
       if (!entry) sources.set(name, { ...s, file });
