@@ -22,7 +22,7 @@
 
 import * as path from "node:path";
 import { pep440SpecAdmits } from "../tools/dependency-check-versions.js";
-import { compiledRequiredBy, goWorkFor, normalizePythonName, parseGoMod } from "./lockfile-parsers-pygo.js";
+import { compiledRequiredBy, goWorkFor, normalizePythonName, parseGoMod, withoutGoComment } from "./lockfile-parsers-pygo.js";
 import { requirementFilesOf, requirementsRead } from "./requirements-read.js";
 import { isShellSafeName, isShellSafeVersion } from "./shell-safe.js";
 import { callMemo } from "../call-budget.js";
@@ -86,7 +86,9 @@ export function poetryToPep440(spec: string): string | null {
   const out: string[] = [];
   // Clauses are comma- or space-separated (">=3.9 <4.0"); "||" alternatives are not read.
   if (spec.includes("|")) return null;
-  for (const raw of spec.split(",").flatMap((part) => part.trim().split(/\s+(?=[<>=!~^])/))) {
+  // A run of blanks is tried from its first one only (the lookbehind): from each of them, a `version` with 40,000
+  // blanks in it held upgrade_planner for 6 s (the sweep of long lines, 2026-12-28; in 6.7.2 too).
+  for (const raw of spec.split(",").flatMap((part) => part.trim().split(/(?<!\s)\s+(?=[<>=!~^])/))) {
     const c = raw.trim();
     if (c === "" || c === "*") continue;
     const caret = /^\^\s*(\d+)(?:\.(\d+))?(?:\.(\d+))?$/.exec(c);
@@ -128,7 +130,7 @@ export function parsePep508(requirement: string): { name: string; spec: string; 
   const m = /^\s*([A-Za-z0-9][A-Za-z0-9._-]*)(?:\s*\[[^\]]*\])?\s*(.*)$/.exec(head);
   if (!m) return null;
   if (m[2].trim().startsWith("@")) return null; // a direct URL reference: no specifier to read
-  const spec = m[2].trim().replace(/^\(\s*/, "").replace(/\s*\)$/, "").replace(/\s+/g, "");
+  const spec = m[2].trim().replace(/^\(\s*/, "").replace(/(?<!\s)\s*\)$/, "").replace(/\s+/g, "");
   return { name: normalizePythonName(m[1]), spec, extra: /\bextra\s*==/.test(marker), marker: ENV_MARKER.test(marker) };
 }
 
@@ -156,6 +158,24 @@ function addTo<V>(map: Map<string, V[]>, key: string, value: V): void {
   else map.set(key, [value]);
 }
 
+/**
+ * A `[package.dependencies]` table cut before each line that begins with a key's first character and holds a `=`.
+ * The next `=` and the next line feed are looked for once each: a lone carriage return starts a line too, so of a line
+ * of `a` and carriage returns with no `=` one expression read the rest again from every one of them.
+ */
+export function poetryEntries(table: string): string[] {
+  const out: string[] = [];
+  let [from, equals, lineFeed] = [0, -1, -1];
+  for (const { index: at } of table.matchAll(/^[A-Za-z0-9"']/gm)) {
+    if (equals < at) equals = (table.indexOf("=", at) + 1 || Infinity) - 1;
+    if (lineFeed < at) lineFeed = (table.indexOf("\n", at) + 1 || Infinity) - 1;
+    if (at === 0 || equals === Infinity || equals > lineFeed) continue;
+    out.push(table.slice(from, at));
+    from = at;
+  }
+  return [...out, table.slice(from)];
+}
+
 /** poetry.lock, by required package: each package whose `[package.dependencies]` names it, with the requirement it records. */
 function poetryEdges(blocks: readonly LockedPackage[]): Map<string, PythonParent[]> {
   const out = new Map<string, PythonParent[]>();
@@ -164,8 +184,7 @@ function poetryEdges(blocks: readonly LockedPackage[]): Map<string, PythonParent
     const table = /^\[package\.dependencies\][ \t\r]*$([\s\S]*?)(?=^\[|(?![\s\S]))/m.exec(block)?.[1];
     if (!table) continue;
     // One entry per key: `x = ">=1"`, `x = {version = ">=1", markers = "..."}`, or an array of those (possibly over lines).
-    const entries = table.split(/^(?=[A-Za-z0-9"'][^=\n]*=)/m);
-    for (const entry of entries) {
+    for (const entry of poetryEntries(table)) {
       const eq = entry.indexOf("=");
       if (eq < 0) continue;
       const key = entry.slice(0, eq).trim().replace(/^["']|["']$/g, "");
@@ -192,6 +211,21 @@ interface UvEdge {
   gated: boolean;
 }
 
+/**
+ * The `{ name = "x", ... }` entries of a uv.lock table: the name, and what stands between it and the closing brace.
+ * With no brace left to close one, none after it is closed either: one expression for the whole entry looked for the
+ * brace again from every `{ name = "x"` of a line that closes none.
+ */
+export function* uvEntries(block: string): Generator<{ name: string; rest: string }> {
+  const head = /\{\s*name\s*=\s*"([^"]+)"/g;
+  for (let m = head.exec(block); m; m = head.exec(block)) {
+    const close = block.indexOf("}", head.lastIndex);
+    if (close < 0) return;
+    yield { name: m[1], rest: block.slice(head.lastIndex, close) };
+    head.lastIndex = close + 1;
+  }
+}
+
 /** uv.lock, by required package: each package that lists it, and the root's own `requires-dist` specifiers. */
 function uvEdges(blocks: readonly LockedPackage[]): Map<string, UvEdge[]> {
   const out = new Map<string, UvEdge[]>();
@@ -201,14 +235,14 @@ function uvEdges(blocks: readonly LockedPackage[]): Map<string, UvEdge[]> {
     const parentVersion = local || versionTooLong(version) ? null : version;
     if (!local && !parentVersion) continue;
     const of = new Map<string, UvEdge>();
-    for (const t of block.matchAll(/\{\s*name\s*=\s*"([^"]+)"([^}]*)\}/g)) {
-      const child = normalizePythonName(t[1]);
+    for (const t of uvEntries(block)) {
+      const child = normalizePythonName(t.name);
       let edge = of.get(child);
       if (!edge) of.set(child, (edge = { parent: normalizePythonName(parent), parentVersion, local, anyVersion: false, versions: new Set(), specs: [], gated: false }));
-      const marker = /\bmarker\s*=\s*"([^"]*)"/.exec(t[2])?.[1] ?? "";
+      const marker = /\bmarker\s*=\s*"([^"]*)"/.exec(t.rest)?.[1] ?? "";
       if (ENV_MARKER.test(marker)) edge.gated = true;
-      const pinned = /\bversion\s*=\s*"([^"]*)"/.exec(t[2])?.[1];
-      const specifier = /\bspecifier\s*=\s*"([^"]*)"/.exec(t[2])?.[1];
+      const pinned = /\bversion\s*=\s*"([^"]*)"/.exec(t.rest)?.[1];
+      const specifier = /\bspecifier\s*=\s*"([^"]*)"/.exec(t.rest)?.[1];
       if (specifier !== undefined) edge.specs.push(specifier);
       else if (pinned === undefined) edge.anyVersion = true;
       else edge.versions.add(pinned);
@@ -262,7 +296,9 @@ class PythonLock {
   /** The Python versions a poetry.lock's metadata states, PEP 440. */
   poetryPythons(): string | null {
     if (!this.poetryPython) {
-      const python = /^\[metadata\][\s\S]*?^python-versions\s*=\s*"([^"]*)"/m.exec(this.content)?.[1];
+      // (From the first `[metadata]` only: what follows a later one follows it too.)
+      const metadata = this.content.search(/^\[metadata\]/m);
+      const python = metadata < 0 ? undefined : /^python-versions\s*=\s*"([^"]*)"/m.exec(this.content.slice(metadata))?.[1];
       this.poetryPython = { value: python ? poetryToPep440(python) : null };
     }
     return this.poetryPython.value;
@@ -411,7 +447,7 @@ function goExcluded(content: string): Set<string> {
   const out = new Set<string>();
   let inBlock = false;
   for (const raw of content.split(/\r?\n/)) {
-    const line = raw.replace(/\/\/.*$/, "").trim();
+    const line = withoutGoComment(raw).trim();
     if (inBlock) {
       if (line === ")") inBlock = false;
       else if (line) out.add(line.split(/\s+/)[0]);

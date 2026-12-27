@@ -92,14 +92,21 @@ const VOLUME_GUID = /^volume\{[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0
 
 const isSep = (c: string | undefined): boolean => c === "\\" || c === "/";
 
+/*
+ * Every expression here reads a component once, however long it is. `[ ]+$` and `[. ]+$` were tried from every blank of
+ * a run that does not end the component: 40,000 blanks in one value of a .cargo/config.toml, a go.work or a
+ * package.json's workspaces held the server for 11 s (the sweep of long lines, 2026-12-28; not in 6.7.2). The
+ * lookbehind lets a run be tried from its first character only.
+ */
+
 /** A component Windows may read as `.` or `..` after normalisation (it drops a segment's trailing period and blanks). */
-const dotsOnly = (component: string): boolean => /^[. ]*\.[. ]*$/.test(component);
+const dotsOnly = (component: string): boolean => component.includes(".") && /^[. ]*$/.test(component);
 
 /** P9 over every component of a path of P1 to P4 or P6a/P6b (`text` without its device prefix). */
 function dosDevice(text: string): PathReach | null {
   const components = text.replace(/^[A-Za-z]:/, "").split(/[\\/]+/);
   for (const component of components) {
-    const name = component.split(/[.:]/)[0].replace(/[ ]+$/, "");
+    const name = component.split(/[.:]/)[0].replace(/(?<! ) +$/, "");
     if (DOS_DEVICE.test(name)) return { kind: "device", name: component };
   }
   return null;
@@ -123,7 +130,7 @@ function uncReach(rest: string, ownHost: string | undefined): PathReach {
   const thisMachine = THIS_MACHINE.has(lower) || own;
   if (!thisMachine || components.slice(1).some(dotsOnly)) return { kind: "network", host };
   // Windows drops a component's trailing dots and blanks: `\\localhost\pipe.\x` is the pipe share too.
-  const share = (components[1] ?? "").replace(/[. ]+$/, "").toLowerCase();
+  const share = (components[1] ?? "").replace(/(?<![. ])[. ]+$/, "").toLowerCase();
   if (THIS_MACHINE_DEVICE_SHARES.has(share)) return { kind: "device", name: components[1] };
   return LOCAL;
 }
