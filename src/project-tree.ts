@@ -61,7 +61,7 @@ import { tomlSyntaxProblem } from "./live/lockfile-parsers.js";
 import { goWorkFor, isRequirementsFileName } from "./live/lockfile-parsers-pygo.js";
 import { keepMemberPass, oneMemberPass } from "./live/cargo-members.js";
 import { readTextFile } from "./live/text-file.js";
-import { tomlDependencyEntries } from "./live/registry-spellings.js";
+import { tomlDependencyEntries, tomlPaths } from "./live/registry-spellings.js";
 import { parsePyprojectDependencies, tomlTable } from "./project-manifests.js";
 import { scanCurrentProject, type ProjectScanResult } from "./project-scanner.js";
 import { startWalkBudget, walkBudgetNote } from "./walk-budget.js";
@@ -597,6 +597,12 @@ function below(base: string, rel: string): string {
  * that only sets `"type": "module"`) and a workspace member of a lockfile
  * above (`covers`) are not listed.
  */
+/** Whether a Cargo.toml has a `workspace` table with anything in it, in any form TOML writes one. */
+const declaresCargoWorkspace = (content: string): boolean => {
+  const { paths, unread } = tomlPaths(content);
+  return unread === null && paths.some((p) => p.path[0] === "workspace" && p.path.length > 1);
+};
+
 function unlockedManifestsIn(dir: string, rel: string, names: string[], covers: LockCover[]): Array<{ name: string; ecosystem: string; dependencies: number; unreadable?: string }> {
   const out: Array<{ name: string; ecosystem: string; dependencies: number; unreadable?: string }> = [];
   /** A manifest that is there and is not read (past the size bound, or a link that is not followed): what it declares is not known. */
@@ -640,6 +646,11 @@ function unlockedManifestsIn(dir: string, rel: string, names: string[], covers: 
     // Dependencies in a spelling the lines above do not count (`[dependencies.<name>]`, `[dev_dependencies]`): F15.
     if (!broken && count === 0) count = tomlDependencyEntries(content, "cargo");
     if (!broken && count > 0 && !(crate && covers.some((c) => c.coversCrate(crate as string)))) out.push({ name: "Cargo.toml", ecosystem: "crates.io", dependencies: count });
+    // A workspace root that declares nothing itself: its members' manifests say where their crates come from, and a
+    // member whose list could not be read, or one in a folder this walk does not enter (`vendor/`, `target/`), is
+    // reached only through it. Listed, so that the private-source rules read it with its members (the lead's check
+    // of 2026-12-27: such a root was read by nobody, and a private crate of a member was looked up).
+    else if (!broken && count === 0 && declaresCargoWorkspace(content)) out.push({ name: "Cargo.toml", ecosystem: "crates.io", dependencies: 0 });
   }
   if (names.includes("pyproject.toml")) {
     try {

@@ -258,6 +258,13 @@ export function scanCurrentProject(cwd: string): ProjectScanResult {
       // Populate per-ecosystem tracking for rust
       if (rustDeps.length > 0 || rustDevDeps.length > 0) {
         result.depsByEcosystem["rust"] = { deps: rustDeps, devDeps: rustDevDeps };
+      } else if (workspace.membersNotRead) {
+        // A workspace whose members could not be listed declares what nobody has read. The group stays, so that the
+        // private-source rules read the root, find its members unread and withhold its crates with the reason. With
+        // no group a root that declares nothing itself (a virtual one) was read by nobody, and a private crate of a
+        // member was looked up: past the 2,048 patterns, or beside a pattern cargo stops at, where 6.7.2, which
+        // read what it could, withheld it (the lead's check of 2026-12-27).
+        result.depsByEcosystem["rust"] = { deps: [], devDeps: [] };
       }
     } catch {
       // Present and not readable: the ecosystem is here all the same, and its reader says why

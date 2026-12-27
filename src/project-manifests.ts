@@ -225,7 +225,7 @@ export function parseGoModDirectDeps(content: string): string[] {
  * `[dependencies]`/`[dev-dependencies]`/`[build-dependencies]` of every member
  * (as cargo lists them, cargo-members.ts). Member crates themselves are excluded: they are this project's own code.
  */
-export function cargoWorkspaceDeps(root: string, content: string): { deps: string[]; devDeps: string[] } {
+export function cargoWorkspaceDeps(root: string, content: string): { deps: string[]; devDeps: string[]; membersNotRead?: true } {
   const deps = new Set(tomlKeys(tomlTable(content, "workspace.dependencies")));
   const devDeps = new Set<string>();
   const memberNames = new Set<string>();
@@ -235,11 +235,13 @@ export function cargoWorkspaceDeps(root: string, content: string): { deps: strin
   // still read from it, and with none the private-source rules read the same list with the same bounds, and withhold the
   // workspace's names with the reason (private-packages.ts manifestPrivateSources).
   let members: string[] = [];
+  let membersNotRead = false;
   const indirect = new Set<string>();
   try {
     members = cargoMemberDirs(root, content, { indirect });
   } catch (error) {
     if (!(error instanceof WorkspaceMembersNotRead)) throw error;
+    membersNotRead = true;
   }
   // `members = ["../outside/*"]` was followed out of the project: manifests outside it were read and their dependency
   // names sent to the registries (audit 6.2.5 C-4). A member must resolve inside, through a link too: asked of the disk
@@ -264,5 +266,5 @@ export function cargoWorkspaceDeps(root: string, content: string): { deps: strin
 
   const strip = (set: Set<string>) => [...set].filter((d) => !memberNames.has(d));
   const runtime = strip(deps);
-  return { deps: runtime, devDeps: strip(devDeps).filter((d) => !runtime.includes(d)) };
+  return { deps: runtime, devDeps: strip(devDeps).filter((d) => !runtime.includes(d)), ...(membersNotRead ? { membersNotRead: true as const } : {}) };
 }

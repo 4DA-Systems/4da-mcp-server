@@ -219,7 +219,7 @@ function privateResult(r: Requested, why: string, unreadFile: string | null, kin
     return {
       ...head(provisional(r)),
       verdict: "unknown",
-      reason: `NOT CHECKED (unreadable ${kind}): ${unreadFile} could not be read, so where ${r.package} would be installed from is not known. It was withheld as possibly private: nothing about it was sent to OSV.dev or a registry, and nothing about ${provisional(r).to} is known. This is not a clean result: repair or regenerate the ${kind} (reinstall), then call dependency_check again.`,
+      reason: `NOT CHECKED (unreadable ${kind}): ${unreadFile} could not be read, so where ${r.package} would be installed from is not known (${why}). It was withheld as possibly private: nothing about it was sent to OSV.dev or a registry, and nothing about ${provisional(r).to} is known. This is not a clean result: repair or regenerate the ${kind} (reinstall), then call dependency_check again.`,
       signals: [],
       not_checked: "private",
       unreadable_file: unreadFile,
