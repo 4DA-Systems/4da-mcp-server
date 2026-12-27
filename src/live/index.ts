@@ -642,6 +642,11 @@ export class LiveIntelligence {
    * sub-project, and a sub-project back after a FAILED recovery were never read (review 17, F1, F2).
    */
   private lookForChanges(): Promise<void> {
+    // The project is being read again for another call: this one waits for that reading. It began after the reading's
+    // walk, which recorded the folders as they are now, so by itself it would find nothing changed and be answered from
+    // a reading that is not finished: the new rules beside the groups of before, as each pause between two groups left
+    // it (in 6.7.2 too). The rules are read in the walk's own turn for the same reason (applyGroupsSteps).
+    if (this.retrying) return this.retrying.then(() => undefined);
     const again = this.rereadWith;
     if (!again || !this.watchChanged()) {
       this.refreshPrivateRules();

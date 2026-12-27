@@ -129,6 +129,36 @@ describe("a project already read, walked again by a call: no turn between the wa
   });
 });
 
+describe("a call that begins while the project is being read again waits for that reading", () => {
+  it("the second call of two sent together is not begun from a half-read project", async () => {
+    const live = new LiveIntelligence(null);
+    // What the second call finds when it is let through: the names the layer has resolved by then.
+    const begun: { second: Promise<string[]> | null } = { second: null };
+    /** Read through a function: the checker does not take the value for the one last assigned here. */
+    const secondCall = (): Promise<string[]> | null => begun.second;
+    const walk = walkThen(() => {
+      // A turn of the event loop inside the reading (it pauses between two groups): the second call begins here.
+      begun.second ??= live.beginCall(callMark()).then(() => live.getResolvedDeps().map((d) => d.name).sort());
+    });
+    expect(live.readProject(project, walk)).toBe(true);
+    await new Promise((resolve) => setImmediate(resolve));
+    begun.second = null;
+    // A sub-project with a lockfile of its own appears: the next call walks again and reads another group.
+    const sub = path.join(project, "zq-sub");
+    fs.mkdirSync(sub);
+    fs.writeFileSync(path.join(sub, "package.json"), JSON.stringify({ name: "zq-sub", version: "1.0.0", dependencies: { "zq-sub-dep": "1.0.0" } }));
+    fs.writeFileSync(
+      path.join(sub, "package-lock.json"),
+      JSON.stringify({ name: "zq-sub", version: "1.0.0", lockfileVersion: 3, packages: { "": { name: "zq-sub", version: "1.0.0", dependencies: { "zq-sub-dep": "1.0.0" } }, "node_modules/zq-sub-dep": { version: "1.0.0", resolved: "https://registry.npmjs.org/zq-sub-dep/-/zq-sub-dep-1.0.0.tgz" } } }),
+    );
+    await live.beginCall(callMark());
+    expect(secondCall()).not.toBeNull();
+    // It began inside the reading and was let through at its end: it sees both projects, never the first alone.
+    expect(await secondCall()).toEqual(["zq-dep", "zq-sub-dep"]);
+    expect(live.getResolvedDeps().map((d) => d.name).sort()).toEqual(["zq-dep", "zq-sub-dep"]);
+  });
+});
+
 describe("the settings step asks a folder for a virtual environment under a conventional name with one look", () => {
   const require = createRequire(import.meta.url);
   const realFs = require("node:fs") as typeof fs;
