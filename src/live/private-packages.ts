@@ -28,6 +28,7 @@
  * A private name is never sent and is reported as "not checked (private)", never as clean.
  */
 
+import { createHash } from "node:crypto";
 import * as os from "node:os";
 import * as path from "node:path";
 
@@ -63,6 +64,7 @@ import {
   cargoConfigShadowed,
   cargoConfigPrivate,
   cargoHomes,
+  cargoIncludeProblem,
   cargoWorkspaceManifests,
   cratesIoUrl,
   fileLocationLabel,
@@ -119,7 +121,8 @@ import { BUN_DOTENV, BUN_DOTENV_FILES, dotenvRegistry, PIPENV_DOTENV } from "./d
 import { envFileVariables } from "./yarn-env-files.js";
 import { requirementIndexOptions } from "./lockfile-parsers-pygo.js";
 import { projectExists, projectRealpathSync } from "../project-fs.js";
-import { isInside } from "../repository-top.js";
+import { pathReachPlatform } from "../path-reach.js";
+import { isInside, repositoryTop } from "../repository-top.js";
 import { memberExcluder, memberLists, WorkspaceMembersNotRead } from "./cargo-members.js";
 import { tomlStringValues } from "./toml-strings.js";
 
@@ -1760,6 +1763,38 @@ export function ancestorsOf(dir: string): string[] {
   return out;
 }
 
+/** One of Cargo's configuration files as the rules hold it; `scope`: the folder it applies under (null: everywhere). */
+interface CargoConfigFile {
+  file: string;
+  content: string;
+  /** Of the content: what a fingerprint compares, whatever the file's size and however many levels include it. */
+  digest: string;
+  scope: string | null;
+  facts: CargoConfigFacts;
+}
+
+/** One of Cargo's configuration files as it was read; `failed`: its reader threw, and the failure is recorded. */
+type CargoFileRead = { state: "absent" } | { state: "unreadable"; reason: string } | { state: "failed" } | { state: "read"; content: string; digest: string; facts: CargoConfigFacts };
+
+/** The most read of all of Cargo's configuration files together, in one reading of the rules (characters, about bytes). */
+export const MAX_CARGO_CONFIGS_BYTES = 6 * 1024 * 1024;
+const CARGO_CONFIGS_WORDS = `takes Cargo's configuration files past ${MAX_CARGO_CONFIGS_BYTES / (1024 * 1024)} MB together, the most this server reads of them for one project, so it was not read`;
+
+/**
+ * The folders a file named by an `include` of the user's own Cargo configuration (in `cargoHome`) may be in: that
+ * folder, and the user's home, where dotfiles are kept (`include = ["../dotfiles/cargo.toml"]` withheld every crate of
+ * every project, where 6.7.2 checked them; the lead's decision on review C1's M1, 2026-12-27). Not where CARGO_HOME is
+ * a folder of the project's repository: that file may be the repository's, and a repository's file does not lead this
+ * server to another place of the home. (A project that is the home folder itself holds the user's own `.cargo`.)
+ */
+function cargoIncludeFolders(cargoHome: string, projects: readonly string[], homes: readonly string[]): string[] {
+  const kept = homes.map((home) => path.resolve(home)).filter((home) => {
+    const holds = (project: string) => within(cargoHome, project) && !within(home, project);
+    return !projects.some((project) => holds(path.resolve(project)) || holds(repositoryTop(project, path, home)));
+  });
+  return [cargoHome, ...kept];
+}
+
 /** The rules for one project: what its files, the user's files and the environment say is private. */
 export class PrivatePackageRules {
   private readonly npmScopes = new Map<string, string>();
@@ -1808,7 +1843,7 @@ export class PrivatePackageRules {
   /** GOPROXY naming a proxy that is not public (the environment, else the `go env -w` file). */
   goProxy: PrivateSetting | null = null;
   /** Cargo configuration files (`.cargo/config.toml` at every level, CARGO_HOME's), each with the directory it applies under, read once. */
-  private readonly cargoConfigs: Array<{ file: string; content: string; scope: string | null; facts: CargoConfigFacts }> = [];
+  private readonly cargoConfigs: CargoConfigFile[] = [];
   private readonly cargoMirrors = new Map<string, PrivateSetting | null>();
   /** Crates a Cargo configuration `[patch.*]` takes from git or another registry, by normalised name. */
   private readonly cargoPatched = new Map<string, string>();
@@ -2463,6 +2498,31 @@ export class PrivatePackageRules {
     // GOPROXY from the environment is shown by its host only (review 5, the MAJOR).
     this.goProxy = proxy ? (proxyFromEnv !== undefined ? envSetting(proxy, "GOPROXY") : { url: sourceLabel(proxy), from: `GOPROXY in ${goFile}` }) : null;
 
+    // Each of Cargo's configuration files is read and parsed once in one reading of the rules, whoever names it, and all of
+    // them together are read up to MAX_CARGO_CONFIGS_BYTES: five nested folders that each include the same 28 MB held the
+    // server for 13 s, read once for each folder (review C1 of 2026-12-27, F6; ten configurations of 3.5 MB: 1.4 s in
+    // 6.7.2). `facts` is shared by its readers: one that follows its `include` takes a copy (includesNotRead).
+    const cargoFilesRead = new Map<string, CargoFileRead>();
+    let cargoBytesLeft = MAX_CARGO_CONFIGS_BYTES;
+    const cargoFile = (file: string): CargoFileRead => {
+      let kept = cargoFilesRead.get(file);
+      if (kept === undefined) cargoFilesRead.set(file, (kept = readCargoFile(file)));
+      return kept;
+    };
+    const readCargoFile = (file: string): CargoFileRead => {
+      // The signature first, as of every other rule file: a write that lands while it is read still reads as a change.
+      if (!this.inputs.has(file)) this.inputs.set(file, fileSignature(file, true));
+      const got = readRuleFile(file, cargoBytesLeft < MAX_CONFIG_BYTES ? { bytes: cargoBytesLeft, words: CARGO_CONFIGS_WORDS } : { bytes: MAX_CONFIG_BYTES, words: BOUND_WORDS.size });
+      if (got.state !== "read") return got;
+      cargoBytesLeft -= got.text.length;
+      const bound = configTextBound(got.text);
+      if (bound) return { state: "unreadable", reason: bound };
+      const facts = guard(CARGO, file, null, () => CONFIG_READERS.cargoConfig(got.text));
+      if (!facts) return { state: "failed" };
+      if (facts.unread) return { state: "unreadable", reason: facts.unread };
+      return { state: "read", content: got.text, digest: createHash("sha256").update(got.text).digest("hex"), facts };
+    };
+
     /**
      * The files a Cargo configuration's `include` names, read, in cargo's order of precedence after the file itself: a
      * later one before an earlier one, and each before the files it names in turn (cargo 1.97.0, run offline with a
@@ -2472,40 +2532,35 @@ export class PrivatePackageRules {
      * repository ends that file with `[[include]] path = "../.pnpm/crates/config.toml"`, `optional = true`, a file a
      * clone does not hold, and all of its crates were reported as not checked where 6.7.2 checked them (the matrix of
      * real repositories, 2026-12-27). A file is followed when it is inside the folder the configuration is for (for
-     * one of the user's own, its own folder), is named `.toml`, as cargo requires, and is on this machine; one that
+     * one of the user's own: cargoIncludeFolders), is named `.toml`, as cargo requires, and is on this machine; one that
      * is not there is passed over when it is `optional`, and is where cargo stops when it is not. Anything else
      * leaves `includesNotRead` on the file that names it, with why, and the merge fails closed as before.
      */
-    const cargoIncluded = (file: string, scope: string | null, facts: CargoConfigFacts, chain: ReadonlySet<string>, budget: { left: number }): Array<{ file: string; content: string; scope: string | null; facts: CargoConfigFacts }> => {
+    const cargoIncluded = (file: string, scope: string | null, facts: CargoConfigFacts, chain: ReadonlySet<string>, budget: { left: number }, folders: readonly string[]): CargoConfigFile[] => {
       if (facts.includes === undefined) return [];
-      const out: Array<{ file: string; content: string; scope: string | null; facts: CargoConfigFacts }> = [];
+      const out: CargoConfigFile[] = [];
       const stop = (why: string) => {
         facts.includesNotRead = why;
         return out;
       };
       if (facts.includes === null) return stop("it is in a form this server does not follow: write it as a list of file names");
-      const folder = scope ?? path.dirname(file);
       for (const include of [...facts.includes].reverse()) {
-        if (/^[\\/]{2}/.test(include.path)) return stop("it names a file on another machine, which this server never opens");
-        if (!/\.toml$/.test(include.path)) return stop("it names a file whose name does not end in `.toml`, where cargo stops");
+        const problem = cargoIncludeProblem(include.path, pathReachPlatform());
+        if (problem !== null) return stop(problem);
         const at = path.resolve(path.dirname(file), include.path);
-        if (!within(at, folder)) return stop(`it names a file outside ${scope === null ? "the folder of this file" : "the folder this configuration is for"}, which this server does not read`);
+        if (!folders.some((folder) => within(at, folder))) return stop(`it names a file outside ${scope !== null ? "the folder this configuration is for" : folders.length > 1 ? "your home folder" : "the folder of this file"}, which this server does not read`);
         if (chain.has(at)) return stop("the files it names name each other, where cargo stops");
         if (budget.left-- <= 0) return stop(`it and the files it names name more than ${MAX_CONFIG_CHAIN} files, which this server does not read`);
-        this.inputs.set(at, fileSignature(at, true));
-        const got = readRuleFile(at, { bytes: MAX_CONFIG_BYTES, words: BOUND_WORDS.size });
+        const got = cargoFile(at);
         if (got.state === "absent") {
           if (include.optional) continue;
           return stop("it names a file that is not there and is not `optional`, where cargo stops");
         }
         if (got.state === "unreadable") return stop(`it names a file that ${got.reason}`);
-        const bound = configTextBound(got.text);
-        if (bound) return stop(`it names a file that ${bound}`);
-        const included = guard(CARGO, at, null, () => CONFIG_READERS.cargoConfig(got.text));
-        if (!included) return stop("it names a file that could not be read");
-        if (included.unread) return stop(`it names a file that ${included.unread}`);
-        out.push({ file: at, scope, content: got.text, facts: included });
-        pushAll(out, cargoIncluded(at, scope, included, new Set([...chain, at]), budget));
+        if (got.state === "failed") return stop("it names a file that could not be read");
+        const included = { ...got.facts };
+        out.push({ file: at, scope, content: got.content, digest: got.digest, facts: included });
+        pushAll(out, cargoIncluded(at, scope, included, new Set([...chain, at]), budget, folders));
       }
       delete facts.includesNotRead;
       return out;
@@ -2517,23 +2572,30 @@ export class PrivatePackageRules {
     for (const { file, scope } of cargoFiles) {
       // `config.toml` beside a `config` that was read: cargo ignores it, and a value in it must not win (F14).
       if (cargoConfigShadowed(file, cargoRead)) continue;
-      const content = read(file, "crates.io", scope);
-      if (content === null) continue;
-      cargoRead.add(file);
-      const facts = guard(CARGO, file, null, () => CONFIG_READERS.cargoConfig(content));
-      if (!facts) continue;
-      if (facts.unread) {
-        this.noteUnreadable("crates.io", file, facts.unread, scope);
+      const got = cargoFile(file);
+      if (got.state === "absent") continue;
+      if (got.state === "unreadable") {
+        this.noteUnreadable("crates.io", file, got.reason, scope);
         continue;
       }
-      this.cargoConfigs.push({ file, scope, content, facts });
+      cargoRead.add(file);
+      if (got.state !== "read") continue;
+      const facts = { ...got.facts };
+      this.cargoConfigs.push({ file, scope, content: got.content, digest: got.digest, facts });
       const budget = { left: MAX_CONFIG_CHAIN };
-      pushAll(this.cargoConfigs, cargoIncluded(file, scope, facts, new Set([path.resolve(file)]), budget));
+      const folders = scope !== null ? [scope] : facts.includes ? cargoIncludeFolders(path.dirname(file), dirs, homes) : [];
+      pushAll(this.cargoConfigs, cargoIncluded(file, scope, facts, new Set([path.resolve(file)]), budget, folders));
     }
-    const cargo = guard(CARGO, "the Cargo configuration files", null, () => CONFIG_READERS.cargoMerge(this.cargoConfigs, env));
-    for (const p of cargo?.patched ?? []) {
-      const key = normName("crates.io", p.name);
-      if (!this.cargoPatched.has(key)) this.cargoPatched.set(key, `${p.file} patches it from ${p.registry}, not crates.io`);
+    guard(CARGO, "the Cargo configuration files", null, () => CONFIG_READERS.cargoMerge(this.cargoConfigs, env));
+    const patchesRead = new Set<CargoConfigFacts["patched"]>();
+    for (const { file, facts } of this.cargoConfigs) {
+      // One file included at several levels says the same each time.
+      if (patchesRead.has(facts.patched)) continue;
+      patchesRead.add(facts.patched);
+      for (const p of facts.patched) {
+        const key = normName("crates.io", p.name);
+        if (!this.cargoPatched.has(key)) this.cargoPatched.set(key, `${file} patches it from ${p.registry}, not crates.io`);
+      }
     }
 
     guard(RULE_ECOSYSTEMS, "FOURDA_PRIVATE_PACKAGES", undefined, () => {
@@ -2578,7 +2640,9 @@ export class PrivatePackageRules {
       this.npmDefaults.map((s) => `${s.scope ?? "*"}|${s.url}|${s.host ?? ""}|${s.maybe ? "maybe" : ""}`),
       this.envPublic.map((e) => `${e.from}|${e.vars.join(",")}`),
       this.goProxy ? [this.goProxy.url] : [],
-      this.cargoConfigs.filter((c) => c.content).map((c) => `${c.scope ?? "*"}|${c.content}`),
+      // With why its `include` was not read: an optional file that appears and is not TOML changes nothing else here, and
+      // the running server went on sending the names a new one withheld (review C1 of 2026-12-27, F7).
+      this.cargoConfigs.filter((c) => c.content).map((c) => `${c.scope ?? "*"}|${c.facts.includesNotRead ?? ""}|${c.digest}`),
       [...this.cargoPatched.keys()].sort(),
       [...this.pipfileNames.keys()].sort(),
       this.unreadable.map((u) => `${u.ecosystem}|${u.scope ?? "*"}|${u.file}|${u.reason}`),
