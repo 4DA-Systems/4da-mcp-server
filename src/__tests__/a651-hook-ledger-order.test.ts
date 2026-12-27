@@ -54,15 +54,18 @@ describe("an avoid or wait holds over a later private answer, whatever lies betw
   });
 });
 
-describe("later means the entry's time, not its place in the files", () => {
+// Fifth review of 2026-12-27 (H2): a line's time is the host's clock, and a clock put back made a later avoid the older line.
+describe("a pass lifts a hold only when it is later by its time and by its place in the files", () => {
   it("an avoid one minute old written before a proceed an hour old: held", () => {
     writeFileSync(join(home, LEDGER_FILE), lines([e(1, { verdict: "avoid" }), e(60, { verdict: "proceed" })]));
     expect(decide()).toBe("deny");
   });
 
-  it("a proceed one minute old in the previous file and an avoid an hour old in the current one: allowed", () => {
+  it("a proceed one minute old in the previous file and an avoid an hour old in the current one: held, until it is asked again", () => {
     writeFileSync(join(home, LEDGER_PREVIOUS_FILE), lines([e(1, { verdict: "proceed" })]));
     writeFileSync(join(home, LEDGER_FILE), lines([e(60, { verdict: "avoid" })]));
+    expect(decide()).toBe("deny");
+    writeFileSync(join(home, LEDGER_FILE), lines([e(60, { verdict: "avoid" }), e(0, { verdict: "proceed" })]));
     expect(decide()).toBe("allow");
   });
 
