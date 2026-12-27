@@ -6,6 +6,7 @@
  * Adding a new tool = add to this map + schema-registry + barrel export.
  */
 
+import { boundAnswer } from "./answer-bound.js";
 import { maskedNote, screenArguments } from "./argument-screen.js";
 import type { CallToolResult } from "@modelcontextprotocol/server";
 
@@ -215,15 +216,17 @@ export async function dispatchTool(
   // Every tool that returns third-party text says which fields hold it (`_meta.untrusted_text`),
   // here when the tool does not say it itself.
   // An attached app outside the supported range is said on every answer that reads its data (app-compat.ts).
-  const payload = withAppCompatibility(
+  const whole = withAppCompatibility(
     name,
     db,
     cleanStrings(withRegistryQuotes(withUntrustedTextNote(name, db !== null && !db.isStandalone && SOURCE_FILTERED_TOOLS.has(name) ? attachSourcesNote(db, annotated) : annotated), quotes)),
   );
-  if (maskedArgs > 0 && payload !== null && typeof payload === "object" && !Array.isArray(payload)) {
-    const p = payload as Record<string, unknown>;
+  if (maskedArgs > 0 && whole !== null && typeof whole === "object" && !Array.isArray(whole)) {
+    const p = whole as Record<string, unknown>;
     p._meta = { ...((p._meta as Record<string, unknown> | undefined) ?? {}), credential_masked: maskedNote(maskedArgs) };
   }
+  // No answer is over 256 KB of text, whatever the repository holds (answer-bound.ts).
+  const { payload, text } = await boundAnswer(name, whole);
   // An executor that returns `{ error: "<message>" }` failed: say so in the
   // protocol, not only in the body, so the host and model treat it as an error.
   const failed =
@@ -237,7 +240,7 @@ export async function dispatchTool(
       ? { structuredContent: payload as Record<string, unknown> }
       : {};
   return {
-    content: [{ type: "text", text: JSON.stringify(payload) }],
+    content: [{ type: "text", text }],
     ...structured,
     ...(failed ? { isError: true } : {}),
   };

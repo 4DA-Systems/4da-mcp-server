@@ -25,6 +25,7 @@
 import { callBudgetMs, remainingCallBudgetMs, secondsText } from "../call-budget.js";
 import { ensureRegistryClock } from "../live/clock-check.js";
 import { commandHold, gateEcosystemOf, packagesToTime, readReleaseTimes, type RefreshTarget, type ReleaseAgeHold, type ReleasesReader, type ReleaseTimes, type TimesOf } from "../live/release-age.js";
+import { stepNumbers } from "./plan-row-limit.js";
 import type { PlanCommand, RunOrderStep } from "./upgrade-plan-sequence.js";
 
 // ---------------------------------------------------------------------------
@@ -203,12 +204,12 @@ export function releaseAgeSentence(holds: PlanHolds): string | null {
     const clears = held.map(([, h]) => h.clears_at).filter((c): c is string => c !== null).sort();
     const when = clears.length === 0 ? "until the gate's setting is moved (an absolute cutoff)" : one ? `before ${latestWords(clears[0])}` : `before the time each names (the last ${latestWords(clears[clears.length - 1])})`;
     parts.push(
-      `${held.length} run_order step${one ? "" : "s"} (${andList(held.map(([n]) => String(n)))}) install${one ? "s" : ""} a release younger than this project's own release-age gate (release_age on the step): run now, ${one ? "it does" : "they do"} not install ${one ? "it" : "them"} ${when}; release_age.exception is the line that lets ${one ? "that release" : "each release"} through now`,
+      `${held.length} run_order step${one ? "" : "s"} (${stepNumbers(held.map(([n]) => n))}) install${one ? "s" : ""} a release younger than this project's own release-age gate (release_age on the step): run now, ${one ? "it does" : "they do"} not install ${one ? "it" : "them"} ${when}; release_age.exception is the line that lets ${one ? "that release" : "each release"} through now`,
     );
   }
   if (unknown.length > 0) {
     const one = unknown.length === 1;
-    parts.push(`${unknown.length} run_order step${one ? "" : "s"} (${andList(unknown.map(([n]) => String(n)))}) run${one ? "s" : ""} under this project's release-age gate and when ${one ? "its" : "their"} release was published could not be read: whether the gate holds ${one ? "it" : "them"} back is NOT CHECKED (release_age on the step)`);
+    parts.push(`${unknown.length} run_order step${one ? "" : "s"} (${stepNumbers(unknown.map(([n]) => n))}) run${one ? "s" : ""} under this project's release-age gate and when ${one ? "its" : "their"} release was published could not be read: whether the gate holds ${one ? "it" : "them"} back is NOT CHECKED (release_age on the step)`);
   }
   if (clock.length > 0) {
     const one = clock.length === 1;
@@ -218,8 +219,8 @@ export function releaseAgeSentence(holds: PlanHolds): string | null {
     const off = ways.length === 1 ? `${ways[0] === "ahead" ? "ahead of" : "behind"} the registries'` : "off against the registries'";
     parts.push(
       unverified
-        ? `${clock.length} run_order step${one ? "" : "s"} (${andList(clock.map(([n]) => String(n)))}) run${one ? "s" : ""} under this project's release-age gate, and this host's clock could not be checked against the registries' time (release_age on the step says why), so no release's age was judged: whether the gate holds ${one ? "it" : "them"} back is NOT CHECKED. Call again when the registries answer with their time`
-        : `${clock.length} run_order step${one ? "" : "s"} (${andList(clock.map(([n]) => String(n)))}) run${one ? "s" : ""} under this project's release-age gate, and this host's clock is ${off} (release_age on the step says by how much and how it is known), so no release's age was judged: whether the gate holds ${one ? "it" : "them"} back is NOT CHECKED. Set the host's clock and call again`,
+        ? `${clock.length} run_order step${one ? "" : "s"} (${stepNumbers(clock.map(([n]) => n))}) run${one ? "s" : ""} under this project's release-age gate, and this host's clock could not be checked against the registries' time (release_age on the step says why), so no release's age was judged: whether the gate holds ${one ? "it" : "them"} back is NOT CHECKED. Call again when the registries answer with their time`
+        : `${clock.length} run_order step${one ? "" : "s"} (${stepNumbers(clock.map(([n]) => n))}) run${one ? "s" : ""} under this project's release-age gate, and this host's clock is ${off} (release_age on the step says by how much and how it is known), so no release's age was judged: whether the gate holds ${one ? "it" : "them"} back is NOT CHECKED. Set the host's clock and call again`,
     );
   }
   return parts.length > 0 ? parts.join(". ") : null;
@@ -234,9 +235,5 @@ export function majorsSentence(runOrder: RunOrderStep[]): string | null {
   const majors = runOrder.filter((s) => s.crosses_major && s.crosses_major.length > 0);
   if (majors.length === 0) return null;
   const one = majors.length === 1;
-  return `${majors.length} of the ${runOrder.length} run_order steps cross${one ? "es" : ""} a major version (step${one ? "" : "s"} ${andList(majors.map((s) => String(s.n)))}; crosses_major on the step): read upgrade_impact for ${one ? "it" : "each"} before running the script`;
-}
-
-function andList(items: string[]): string {
-  return items.length <= 1 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
+  return `${majors.length} of the ${runOrder.length} run_order steps cross${one ? "es" : ""} a major version (step${one ? "" : "s"} ${stepNumbers(majors.map((s) => s.n))}; crosses_major on the step): read upgrade_impact for ${one ? "it" : "each"} before running the script`;
 }

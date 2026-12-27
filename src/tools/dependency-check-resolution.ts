@@ -23,6 +23,7 @@ import { pushAll } from "../array-utils.js";
 import type { DetailedItem } from "./dependency-check-concise.js";
 import { PRECEDENCE, type Signal, type Verdict } from "./dependency-check-signals.js";
 import { compareIn, rangeAdmits } from "./dependency-check-versions.js";
+import { foldersText, lockfilesText, onlyRoot, type LockedIn } from "./locked-crates.js";
 
 /**
  * The worse of two verdicts, as decide orders them: avoid > unknown > wait > review > proceed. A
@@ -169,13 +170,52 @@ export function mergeCargoBare(exact: MergeItem, caret: MergeItem, raw: string, 
   };
 }
 
+/** Which lockfile holds each locked release of the crate (locked-crates.ts), and whether the project root is a Cargo project. */
+export interface LockedPlaces {
+  heldIn(version: string): LockedIn;
+  rootIsCargo: boolean;
+}
+
+/** One project, one Cargo.lock: the folder the server reads from. */
+const ROOT_ONLY: LockedPlaces = { heldIn: () => ["."], rootIsCargo: true };
+
+const heldWhen = (version: string, places: LockedPlaces) => `${lockfilesText(places.heldIn(version))} ${places.heldIn(version).length > 1 ? "hold" : "holds"} ${version}`;
+
+/** The verdict one locked release stands for: one that was not judged is unknown. */
+const lockedVerdict = (l: MergeItem): Verdict => (l.not_checked || judgedNothing(l) ? "unknown" : l.verdict);
+
+/**
+ * Whose verdict it is, where a lockfile that is not the root's makes it worse than the root's own (review of
+ * 2026-12-27, finding 5): the requirement is clear for the root project and not for tools/old, and an agent that
+ * edits the root's manifest can tell. Empty where the root's own releases carry the verdict. `base`: the verdict
+ * without any locked release.
+ */
+function forWhom(base: Verdict, verdict: Verdict, locked: MergeItem[], places: LockedPlaces): string {
+  const atRoot = locked.filter((l) => places.heldIn(l.to).includes(".")).reduce((v, l) => worseVerdict(v, lockedVerdict(l)), base);
+  if (atRoot === verdict) return "";
+  const others = [...new Set(locked.filter((l) => lockedVerdict(l) === verdict).flatMap((l) => places.heldIn(l.to)))];
+  const whose = places.rootIsCargo ? "for the root project" : "for a project here whose Cargo.lock holds none of them";
+  return ` This ${verdict} is for ${foldersText(others)} only: ${whose} the requirement is ${atRoot === "proceed" ? "clear (proceed)" : atRoot}.`;
+}
+
+/** How the locked releases that are not a proceed move to the one a fresh resolve installs, and in which folder; "" when that one is no proceed either. */
+function updateAdvice(locked: MergeItem[], fresh: MergeItem, places: LockedPlaces): string {
+  if (fresh.verdict !== "proceed") return "";
+  const dirs = [...new Set(locked.filter((l) => lockedVerdict(l) !== "proceed").flatMap((l) => places.heldIn(l.to)))].sort((a, b) => Number(b === ".") - Number(a === ".") || (a < b ? -1 : a > b ? 1 : 0));
+  if (dirs.length === 0) return "";
+  const command = `cargo update -p ${fresh.package}`;
+  const root = onlyRoot(dirs);
+  return ` | Run ${root ? command : `${command} in ${foldersText(dirs)}`} (or write "${fresh.to}") so the lockfile${root ? "" : " there"} moves to ${fresh.to} (proceed).`;
+}
+
 /**
  * A bare crates.io version's answer (mergeCargoBare) with the OTHER releases of its caret range that the project's
  * lockfiles hold, each judged exactly: where the lock holds one of those, that is the release Cargo keeps, not the
  * one written and not the newest (R4 F2, the same gap for `tokio = "1.40.0"` over a locked 1.45.0).
  */
-export function addLockedReleases(item: MergeItem, locked: MergeItem[], req: string): MergeItem {
+export function addLockedReleases(item: MergeItem, locked: MergeItem[], req: string, fresh: MergeItem | null = null, places: LockedPlaces = ROOT_ONLY): MergeItem {
   if (locked.length === 0) return item;
+  const dirs = [...new Set(locked.flatMap((l) => places.heldIn(l.to)))];
   let verdict = item.verdict;
   const said: string[] = [];
   const judged: Resolution["judged"] = [...(item.resolution?.judged ?? [])];
@@ -184,13 +224,16 @@ export function addLockedReleases(item: MergeItem, locked: MergeItem[], req: str
     const v: Verdict = unjudged ? "unknown" : l.verdict;
     verdict = worseVerdict(verdict, v);
     const ids = advisoriesOf(l);
-    said.push(unjudged ? `${l.to} could not be checked: ${l.reason}` : ids.length > 0 ? `${l.to} is affected by ${ids.join(", ")} (${l.verdict})` : `${l.to}: ${l.verdict}`);
-    judged.push({ version: l.to, installed_when: `your Cargo.lock holds ${l.to}`, verdict: v, advisories: ids, signals: l.signals });
+    const at = onlyRoot(dirs) ? l.to : `${l.to} in ${lockfilesText(places.heldIn(l.to))}`;
+    said.push(unjudged ? `${at} could not be checked: ${l.reason}` : ids.length > 0 ? `${at} is affected by ${ids.join(", ")} (${l.verdict})` : `${at}: ${l.verdict}`);
+    judged.push({ version: l.to, installed_when: heldWhen(l.to, places), verdict: v, advisories: ids, signals: l.signals });
   }
+  const holder = onlyRoot(dirs) ? "Your Cargo.lock holds" : "This project's lockfiles hold";
+  const advice = fresh !== null && !judgedNothing(fresh) && fresh.to_requested !== undefined ? updateAdvice(locked, fresh, places) : "";
   return {
     ...item,
     verdict,
-    reason: `${item.reason} | Your Cargo.lock holds ${locked.length === 1 ? "another release" : "other releases"} that ${req} admits, and Cargo keeps a locked release: ${said.join("; ")}. The worse verdict stands.`,
+    reason: `${item.reason} | ${holder} ${locked.length === 1 ? "another release" : "other releases"} that ${req} admits, and Cargo keeps a locked release: ${said.join("; ")}. The worse verdict stands.${forWhom(item.verdict, verdict, locked, places)}${advice}`,
     resolution: { reads_as: item.resolution?.reads_as ?? req, judged },
   };
 }
@@ -280,7 +323,7 @@ export function cargoPartialBare(raw: string): string | null {
  * keeps is installed as surely as the newest one, so the worse verdict stands; with no locked
  * release the verdict is the range's, and a note says what a Cargo.lock entry would keep.
  */
-export function mergeCargoPartial(range: MergeItem, locked: MergeItem[], raw: string, req: string): MergeItem {
+export function mergeCargoPartial(range: MergeItem, locked: MergeItem[], raw: string, req: string, places: LockedPlaces = ROOT_ONLY): MergeItem {
   if (range.not_checked && locked.length === 0) return range;
   // A requirement written as a range (`^1`, `~1.2`, `>=1, <2`) is read as it is written, and keeps a locked release
   // exactly as the bare form does (review of 2026-12-27, R4 F2: `"1"` answered avoid for the release the project's
@@ -289,7 +332,7 @@ export function mergeCargoPartial(range: MergeItem, locked: MergeItem[], raw: st
   // With nothing locked inside it, a requirement written as a range is answered as it always was.
   if (written && locked.length === 0) return range;
   const head = written
-    ? `Cargo keeps a release your Cargo.lock already holds when "${raw}" admits it, and a fresh resolve (no Cargo.lock entry, or cargo update) installs ${range.to}.`
+    ? `Cargo keeps a release ${onlyRoot(locked.flatMap((l) => places.heldIn(l.to))) ? "your" : "a"} Cargo.lock already holds when "${raw}" admits it, and a fresh resolve (no Cargo.lock entry, or cargo update) installs ${range.to}.`
     : `Cargo reads a bare "${raw}" as ${req}, a caret range: a Cargo.lock that already holds a release in it keeps that release, and a fresh resolve (no Cargo.lock entry, or cargo update) installs ${range.to}.`;
   if (locked.length === 0) {
     const rc = range.range_check;
@@ -309,17 +352,18 @@ export function mergeCargoPartial(range: MergeItem, locked: MergeItem[], raw: st
     const v: Verdict = unjudged ? "unknown" : l.verdict;
     verdict = worseVerdict(verdict, v);
     const ids = advisoriesOf(l);
-    said.push(unjudged ? `${l.to} in your Cargo.lock could not be checked: ${l.reason}` : ids.length > 0 ? `${l.to} in your Cargo.lock is affected by ${ids.join(", ")} (${l.verdict})` : `${l.to} in your Cargo.lock: ${l.verdict}`);
-    judged.push({ version: l.to, installed_when: `your Cargo.lock holds ${l.to}`, verdict: v, advisories: ids, signals: l.signals });
+    const at = `${l.to} in ${lockfilesText(places.heldIn(l.to))}`;
+    said.push(unjudged ? `${at} could not be checked: ${l.reason}` : ids.length > 0 ? `${at} is affected by ${ids.join(", ")} (${l.verdict})` : `${at}: ${l.verdict}`);
+    judged.push({ version: l.to, installed_when: heldWhen(l.to, places), verdict: v, advisories: ids, signals: l.signals });
   }
   if (!range.not_checked && !judgedNothing(range)) {
     judged.push({ version: range.to, installed_when: "a fresh resolve (no Cargo.lock entry, or cargo update)", verdict: range.verdict, advisories: advisoriesOf(range), signals: range.signals });
   }
-  const advice = verdict === "proceed" || range.verdict !== "proceed" ? "" : ` | Run cargo update -p ${range.package} (or write "${range.to}") so the lockfile moves to ${range.to} (proceed).`;
+  const advice = verdict === "proceed" ? "" : updateAdvice(locked, range, places);
   return {
     ...range,
     verdict,
-    reason: `${head} ${said.join("; ")}. ${cut ? "One of them could not be checked" : "Both were judged"}; the worse verdict stands. | ${range.to} (fresh resolve): ${range.reason}${advice}`,
+    reason: `${head} ${said.join("; ")}. ${cut ? "One of them could not be checked" : "Both were judged"}; the worse verdict stands.${forWhom(range.not_checked || judgedNothing(range) ? "unknown" : range.verdict, verdict, locked, places)} | ${range.to} (fresh resolve): ${range.reason}${advice}`,
     resolution: { reads_as: req, judged },
   };
 }

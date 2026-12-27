@@ -71,6 +71,7 @@ import { DEFAULT_PLAN_ROWS, MAX_PLAN_ROWS, moreRowsHint, planRowLimit } from "./
 import { addYankedToPlan, yankedInstalledBlock, type YankedBlock } from "./yanked-advice.js";
 import { withGoVendorSteps } from "./upgrade-planner-pygo.js";
 import { CargoMoveBook, cargoDependencyReader, cargoRunOrderSettler, hasCargoKeptParent, hasCargoPrecondition, withCargoKeptCopies, withCargoStepPreconditions, withYankedCargoChecks } from "./upgrade-planner-cargo-steps.js";
+import { firstProjects, leaveProjectsOut, MAX_PROJECTS_NAMED, projectsLeftOutOf } from "./project-list.js";
 import { explainCommandlessRows, NO_COMMAND_REASON_START } from "./upgrade-planner-commandless.js";
 import { rustVersionRunOrderNote, rustVersionSummary, toolchainPinNote, withRustVersions, type RustVersionNeed } from "./upgrade-planner-rust-version.js";
 import { declaredNpmOperator, hasUnsafeDir, withheldStepsOf, staleLocksNote, uvWorkspaces, withholdUnsafeDirs, withoutOwnPackageUpgrades, hasSelfRequiringTarget, withoutSelfRequiringTargets, withPythonFloorHolds, withPythonSupport, withUvWorkspaceLocks, withYarnClassicResolutions, workspaceOwnNames } from "./upgrade-plan-runnable.js";
@@ -873,7 +874,11 @@ async function executeStandalonePlanner(
       commands: [],
     };
     recommendations.push(rec);
-    if (installFix) installDirsOf.set(rec, [...new Set(drifted.map((r) => relativeDir(r.dir, root)))]);
+    if (installFix) {
+      const first = firstProjects(drifted.map((r) => r.dir), root);
+      installDirsOf.set(rec, first.dirs.map((d) => relativeDir(d, root)));
+      leaveProjectsOut(rec, first.more);
+    }
     if (fixable && !reinstallOnly && action === "upgrade_direct" && vulns) {
       // The manifest directories that declare it: where its upgrade command runs (audit E8).
       fixPathInputs.set(rec, {
@@ -1090,7 +1095,7 @@ async function executeStandalonePlanner(
   const notAFix = (r: (typeof limited)[number]) => r.reasons.some((x) => x.startsWith(NOT_A_FIX_START) || x.startsWith(NOT_ESTABLISHED_START));
   const heldRows = limited.filter(heldUnclean);
   // Not counted as fixed: a target that is not a clean fix, or a step in a directory whose name is not safe in a command.
-  const notCounted = (r: (typeof limited)[number]) => heldUnclean(r) || refreshesLeftOutOf(r) > 0 || notAFix(r) || hasUnsafeDir(r) || hasCargoPrecondition(r) || hasCargoKeptParent(r) || hasSelfRequiringTarget(r) || staysListedAfterRun(r) || hasOldYarn(r);
+  const notCounted = (r: (typeof limited)[number]) => heldUnclean(r) || refreshesLeftOutOf(r) > 0 || notAFix(r) || hasUnsafeDir(r) || projectsLeftOutOf(r) > 0 || hasCargoPrecondition(r) || hasCargoKeptParent(r) || hasSelfRequiringTarget(r) || staysListedAfterRun(r) || hasOldYarn(r);
   const unsafeRows = limited.filter(hasUnsafeDir);
   const withheldTotal = unsafeRows.reduce((n, r) => n + withheldStepsOf(r), 0);
   // The rows shown as one script safe to run top to bottom (upgrade-plan-sequence.ts).
@@ -1121,6 +1126,7 @@ async function executeStandalonePlanner(
       declaredOperator: (dir, name) => declaredNpmOperator(root, dir, name),
       withheldSteps: withheldStepsOf,
       leftOutRefreshes: refreshesLeftOutOf,
+      projectsLeftOut: projectsLeftOutOf,
       cargoDependsOn: cargoDependencyReader(root),
       extraSteps: yankedCargo.map((y) => ({ fix: `crates.io:${y.package}`, commands: y.commands!.map((c) => ({ dir: c.dir, run: c.command })) })),
       settleCargo: cargoRunOrderSettler(root, cargoBook),
@@ -1187,7 +1193,7 @@ async function executeStandalonePlanner(
   const parentUpgradeSteps = limited.filter((r) => r.action === "upgrade_parent" && !notCounted(r)).length;
   const devOnly = limited.filter((r) => r.isDev).length;
   const overrides = limited.filter((r) => r.action === "override_or_replace").length;
-  const reinstalls = limited.filter((r) => r.action === "reinstall" && !hasUnsafeDir(r)).length;
+  const reinstalls = limited.filter((r) => r.action === "reinstall" && !hasUnsafeDir(r) && projectsLeftOutOf(r) === 0).length;
   const noFix = limited.filter((r) => r.action === "no_fix_available").length;
   const inactive = limited.filter((r) => r.action === "not_built_on_this_host").length;
   const unverifiedParents = limited.filter((r) => r.action === "upgrade_parent_unverified").length;
@@ -1233,6 +1239,13 @@ async function executeStandalonePlanner(
   if (leftOutRows > 0) {
     parts.push(
       `${leftOutRows} row${leftOutRows === 1 ? "" : "s"} whose refresh was left out of run_order: read against the lockfile as it is, it brings in an affected release, and run after an earlier step of run_order it may not (${leftOutRows === 1 ? "its reasons say" : "their reasons say"} which; not counted as fixed; ${leftOutRows === 1 ? "its" : "their"} other steps are in run_order)`,
+    );
+  }
+  // A copy more projects hold than a row is worked out for: its steps run, and it is counted apart (project-list.ts).
+  const wideRows = limited.filter((r) => projectsLeftOutOf(r) > 0).length;
+  if (wideRows > 0) {
+    parts.push(
+      `${wideRows} row${wideRows === 1 ? "" : "s"} of a copy more than ${MAX_PROJECTS_NAMED} projects hold: worked out for the first ${MAX_PROJECTS_NAMED} of them, with the count of the rest in ${wideRows === 1 ? "its" : "their"} reasons (not counted as fixed; plan the others with project_path)`,
     );
   }
   // A step that runs and leaves the copy listed: counted apart from every "fixed" count (audit 2026-12-11, C3).
@@ -1341,6 +1354,7 @@ async function executeStandalonePlanner(
 
   // What to read first comes first: the rows, which can be most of the bytes, come last (C6); yanked_installed
   // (addYankedToPlan) is added after them and rowsLast moves the rows back to the end.
+  const reviewSaid = new Map<string, number>();
   const answer: UpgradePlanResult = addYankedToPlan({
     summary: parts.join(". ") + ".",
     partial,
@@ -1349,11 +1363,14 @@ async function executeStandalonePlanner(
     // crossing a major or held back by the project's release-age gate says so on the step.
     run_order: sequence.run_order.map((s) => {
       const hold = ageHolds.steps.get(s.n);
+      // In a plan of many projects the same move stands once per project: what to read before it is said at the first (project-list.ts).
+      const firstSaid = wideRows > 0 && s.review !== undefined ? (reviewSaid.get(s.review) ?? null) : null;
+      if (s.review !== undefined && firstSaid === null) reviewSaid.set(s.review, s.n);
       return {
         n: s.n,
         dir: s.dir,
         run: s.run,
-        ...(s.crosses_major ? { crosses_major: s.crosses_major, review: s.review } : {}),
+        ...(s.crosses_major ? { crosses_major: s.crosses_major, review: firstSaid === null ? s.review : `The same move as step ${firstSaid}: read its review before running this step.` } : {}),
         ...(hold ? { release_age: hold } : {}),
         ...protocolOf(root, s.dir, s.run),
         fixes: s.fixes,

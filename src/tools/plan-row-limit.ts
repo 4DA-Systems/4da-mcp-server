@@ -18,6 +18,16 @@ export function planRowLimit(asked: number | undefined): number {
   return Math.min(MAX_PLAN_ROWS, Math.floor(asked));
 }
 
+/** Step numbers named one by one in a sentence; past this many, the first ones and a count (the step says it itself). */
+const MAX_STEPS_NAMED = 50;
+const FIRST_STEPS_NAMED = 10;
+
+/** "1, 2 and 3", and of more than 50 "1, 2, ..., 10 and 390 more". */
+export function stepNumbers(steps: readonly number[]): string {
+  if (steps.length > MAX_STEPS_NAMED) return `${steps.slice(0, FIRST_STEPS_NAMED).join(", ")} and ${steps.length - FIRST_STEPS_NAMED} more`;
+  return steps.length <= 1 ? steps.join("") : `${steps.slice(0, -1).join(", ")} and ${steps[steps.length - 1]}`;
+}
+
 /** How to reach the rows a plan did not show: raise the limit while it can be raised, else narrow the plan. */
 export function moreRowsHint(shown: number, total: number): string {
   const narrow = "`package` plans one package, and `risk_threshold` leaves out the lower risks";

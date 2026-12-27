@@ -1,0 +1,229 @@
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Review of 2026-12-27, findings 5 and 7: a locked release is said to be held by the lockfile that holds it.
+ *
+ * Cargo keeps a locked release that a requirement admits, so dependency_check judges those releases, from every
+ * Cargo.lock below the folder it reads. It called each of them "your Cargo.lock": with crossbeam-channel 0.5.15 in the
+ * root's lock and 0.5.12 (RUSTSEC-2025-0024) in tools/old's, `"^0.5"` answered avoid for the root project too, named
+ * no file, and advised a `cargo update` that, run in the root, could not clear it. The verdict stays the worse one;
+ * the answer says which lockfile holds what, whose verdict it is, and in which folder the command runs. And the locked
+ * releases are indexed once per call: they were walked whole for each of a call's items.
+ */
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { runWithCallBudget } from "../call-budget.js";
+import { ledgerEntries } from "../check-ledger.js";
+import type { FourDADatabase } from "../db.js";
+import { LiveIntelligence } from "../live/index.js";
+import { scanProjectTree, treeResolutionGroups } from "../project-tree.js";
+import { runDependencyCheck } from "../tools/dependency-check.js";
+import { LockedCrates, lockfilesText } from "../tools/locked-crates.js";
+import { advisory, emptyNet, onlineForTests, stubNet, type Net } from "./helpers/a1119-check-net.js";
+import Database from "./helpers/sqlite-database.js";
+
+const noDb = null as unknown as FourDADatabase;
+const AT = "2020-01-01T00:00:00Z";
+const root = mkdtempSync(join(realpathSync(tmpdir()), "a1227-which-"));
+let count = 0;
+let outer: Record<string, string | undefined>;
+let restore: () => void;
+let net: Net;
+
+beforeAll(() => {
+  restore = onlineForTests();
+  outer = { FOURDA_CARGO_TREE: process.env.FOURDA_CARGO_TREE, FOURDA_MCP_HOME: process.env.FOURDA_MCP_HOME };
+  process.env.FOURDA_CARGO_TREE = "off";
+  process.env.FOURDA_MCP_HOME = join(root, "data");
+});
+afterAll(() => {
+  for (const [k, v] of Object.entries(outer)) if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  restore();
+  rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+});
+beforeEach(() => {
+  net = emptyNet();
+  stubNet(net);
+  crate("zq-chan", ["0.5.8", "0.5.12", "0.5.13", "0.5.15", "0.5.17"]);
+  // 0.5.12 and 0.5.13 are affected; 0.5.8, 0.5.15 and 0.5.17, the newest, are not.
+  net.osv = [advisory("GHSA-zqzq-lock-zqzq", "crates.io", "zq-chan", "0.5.14", { severity: "HIGH", introduced: "0.5.12" })];
+});
+afterEach(() => vi.unstubAllGlobals());
+
+function crate(name: string, versions: string[]): void {
+  net.crates[name] = {
+    versions: versions.map((num) => ({ num, created_at: AT })),
+    sparse: versions.map((vers) => ({ name, vers, deps: [], features: {}, yanked: false, cksum: "0".repeat(64) })),
+  };
+}
+/** A server over a repository: folder below its root to the releases of zq-chan its Cargo.lock holds. */
+function repo(locks: Record<string, string[]>, name = "zq-chan"): LiveIntelligence {
+  const dir = join(root, `repo-${count++}`);
+  const write = (file: string, text: string) => {
+    mkdirSync(dirname(join(dir, file)), { recursive: true });
+    writeFileSync(join(dir, file), text);
+  };
+  for (const [at, versions] of Object.entries(locks)) {
+    write(join(at, "Cargo.toml"), `[package]\nname = "zq-app"\nversion = "0.1.0"\n\n[dependencies]\n${name} = "0.5"\n`);
+    write(join(at, "Cargo.lock"), `version = 3\n\n[[package]]\nname = "zq-app"\nversion = "0.1.0"\n${versions.map((v) => `\n[[package]]\nname = "${name}"\nversion = "${v}"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n`).join("")}`);
+  }
+  const li = new LiveIntelligence(new Database(":memory:"));
+  const { entries, discovery } = scanProjectTree(dir);
+  li.initFromProjectTree(dir, treeResolutionGroups(entries), discovery);
+  return li;
+}
+type Item = { package: string; to: string; verdict: string; reason: string; ecosystem: string; to_requested?: string; resolution?: { judged: Array<{ version: string; verdict: string; installed_when: string }> } };
+const ask = async (li: LiveIntelligence, to: string, name = "zq-chan") => ((await runDependencyCheck(noDb, { items: [{ ecosystem: "crates.io", package: name, to }], response_format: "detailed" }, li)) as unknown as { results: Item[] }).results[0];
+
+const RANGES = ["^0.5", "~0.5", "0.5.*", ">=0.5.8, <0.6", "*", "0.5"];
+const ELSEWHERE = "This avoid is for tools/old only: for the root project the requirement is clear (proceed).";
+
+describe("another project's lockfile holds the affected release", () => {
+  it.each(RANGES)("%j: avoid, said of tools/old and not of the root", async (to) => {
+    const r = await ask(repo({ "": ["0.5.15"], "tools/old": ["0.5.12"] }), to);
+    expect(r.verdict).toBe("avoid");
+    expect(r.reason).toContain("0.5.15 in your Cargo.lock: proceed");
+    expect(r.reason).toContain("0.5.12 in tools/old/Cargo.lock is affected by GHSA-zqzq-lock-zqzq (avoid)");
+    expect(r.reason).toContain(ELSEWHERE);
+    expect(r.reason).toContain('Run cargo update -p zq-chan in tools/old (or write "0.5.17") so the lockfile there moves to 0.5.17 (proceed).');
+    expect(r.resolution?.judged.map((j) => [j.version, j.installed_when])).toEqual(expect.arrayContaining([["0.5.15", "your Cargo.lock holds 0.5.15"], ["0.5.12", "tools/old/Cargo.lock holds 0.5.12"]]));
+  });
+
+  it("the bare version gets the same words and the same advice", async () => {
+    const r = await ask(repo({ "": ["0.5.15"], "tools/old": ["0.5.12"] }), "0.5.8");
+    expect(r.verdict).toBe("avoid");
+    expect(r.reason).toContain("This project's lockfiles hold other releases that ^0.5.8 admits, and Cargo keeps a locked release: 0.5.15 in your Cargo.lock: proceed; 0.5.12 in tools/old/Cargo.lock is affected by GHSA-zqzq-lock-zqzq (avoid).");
+    expect(r.reason).toContain(ELSEWHERE);
+    expect(r.reason).toContain('| Run cargo update -p zq-chan in tools/old (or write "0.5.17") so the lockfile there moves to 0.5.17 (proceed).');
+  });
+
+  it("a root that is no Cargo project: the verdict is not said of a root project there is not", async () => {
+    const r = await ask(repo({ "tools/old": ["0.5.12"], "tools/new": ["0.5.15"] }), "^0.5");
+    expect(r.reason).toContain("This avoid is for tools/old only: for a project here whose Cargo.lock holds none of them the requirement is clear (proceed).");
+    expect(r.reason).not.toContain("your Cargo.lock");
+    expect(r.reason).not.toContain("root project");
+  });
+
+  it("a release five lockfiles hold: three are named, the root's first, and the other two counted", async () => {
+    const r = await ask(repo({ "": ["0.5.12"], a: ["0.5.12"], b: ["0.5.12"], c: ["0.5.12"], d: ["0.5.12"] }), "^0.5");
+    expect(r.reason).toContain("0.5.12 in your Cargo.lock, a/Cargo.lock, b/Cargo.lock and 2 more is affected by");
+    expect(r.reason).toContain("Run cargo update -p zq-chan in the project root, a, b and 2 more (or write");
+    // The root's own lock holds it: the verdict is the root's too.
+    expect(r.reason).not.toContain("only:");
+    expect(lockfilesText(["x", "y"])).toBe("x/Cargo.lock and y/Cargo.lock");
+    expect(lockfilesText(["x", "y", "z"])).toBe("x/Cargo.lock, y/Cargo.lock and z/Cargo.lock");
+  });
+
+  it("a folder whose name a shell would read is named escaped", async () => {
+    const r = await ask(repo({ "": ["0.5.15"], "x$(zq)": ["0.5.12"] }), "^0.5");
+    expect(r.verdict).toBe("avoid");
+    expect(r.reason).not.toContain("$(zq)");
+    expect(r.reason).toContain("escaped: ");
+  });
+
+  it("the ledger line the hook reads says what it said: the releases judged and the ones held, no lockfile", async () => {
+    const r = await ask(repo({ "": ["0.5.15"], "tools/old": ["0.5.12"] }), "^0.5");
+    const [line] = ledgerEntries([r]);
+    expect(line).toMatchObject({ requested: "^0.5", version: "0.5.17", verdict: "avoid", also: ["0.5.15", "0.5.12"], held: ["0.5.12"] });
+  });
+});
+
+describe("one project, one Cargo.lock: the words it always had", () => {
+  it("a range", async () => {
+    const r = await ask(repo({ "": ["0.5.12"] }), "^0.5");
+    expect(r.reason).toMatch(/^Cargo keeps a release your Cargo\.lock already holds when "\^0\.5" admits it, and a fresh resolve \(no Cargo\.lock entry, or cargo update\) installs 0\.5\.17\. 0\.5\.12 in your Cargo\.lock is affected by GHSA-zqzq-lock-zqzq \(avoid\)\. Both were judged; the worse verdict stands\. \| 0\.5\.17 \(fresh resolve\): /);
+    expect(r.reason).toMatch(/ \| Run cargo update -p zq-chan \(or write "0\.5\.17"\) so the lockfile moves to 0\.5\.17 \(proceed\)\.$/);
+  });
+
+  it("a bare version, with the advice a range gets", async () => {
+    const r = await ask(repo({ "": ["0.5.12"] }), "0.5.8");
+    expect(r.reason).toMatch(/ \| Your Cargo\.lock holds another release that \^0\.5\.8 admits, and Cargo keeps a locked release: 0\.5\.12 is affected by GHSA-zqzq-lock-zqzq \(avoid\)\. The worse verdict stands\. \| Run cargo update -p zq-chan \(or write "0\.5\.17"\) so the lockfile moves to 0\.5\.17 \(proceed\)\.$/);
+  });
+
+  it("a locked release that is clear needs no advice", async () => {
+    for (const to of ["^0.5", "0.5.8"]) {
+      const r = await ask(repo({ "": ["0.5.15"], "tools/old": ["0.5.17"] }), to);
+      expect(r.verdict).toBe("proceed");
+      expect(r.reason).not.toContain("cargo update -p");
+      expect(r.reason).not.toContain("only:");
+    }
+  });
+});
+
+describe("rules of the locked releases that no test held", () => {
+  it("`_` and `-` and letter case are one name: the lockfile's spelling and the asked one", async () => {
+    crate("zq_chan", ["0.5.12", "0.5.17"]);
+    const li = repo({ "": ["0.5.12"] }, "zq_chan");
+    for (const name of ["zq-chan", "zq_chan", "Zq-Chan"]) {
+      const r = await ask(li, "^0.5", name);
+      expect(`${name}: ${r.verdict} ${/0\.5\.12 in your Cargo\.lock is affected/.test(r.reason)}`).toBe(`${name}: avoid true`);
+    }
+  });
+
+  it("a locked release that could not be checked, beside a bare version: unknown, in those words, never proceed", async () => {
+    const li = repo({ "": ["0.5.15"], "tools/old": ["0.5.13"] });
+    net.osv = [];
+    const whole = globalThis.fetch;
+    // OSV.dev answers for every release but the one tools/old holds.
+    vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
+      const body = String(init?.body ?? "");
+      if (String(input).includes("/v1/querybatch") && body.includes('"0.5.13"')) {
+        const { queries } = JSON.parse(body) as { queries: Array<{ version: string }> };
+        if (queries.some((q) => q.version === "0.5.13")) return new Response("unavailable", { status: 503 });
+      }
+      return whole(input, init);
+    });
+    const { addLockedReleases } = await import("../tools/dependency-check-resolution.js");
+    const item = (to: string, verdict: "proceed" | "unknown", extra = {}) => ({ ecosystem: "crates.io", package: "zq-chan", from: null, to, verdict, reason: `about ${to}`, signals: [{ id: "advisories", effect: verdict, evidence: "e", value: null }], ...extra }) as never;
+    const said = addLockedReleases(item("0.5.8", "proceed"), [item("0.5.13", "unknown", { not_checked: "time_budget" })], "^0.5.8", item("0.5.17", "proceed", { to_requested: "^0.5.8" }));
+    expect(said.verdict).toBe("unknown");
+    expect(said.reason).toContain("Your Cargo.lock holds another release that ^0.5.8 admits, and Cargo keeps a locked release: 0.5.13 could not be checked: about 0.5.13. The worse verdict stands.");
+    expect(said.resolution?.judged).toEqual([expect.objectContaining({ version: "0.5.13", verdict: "unknown" })]);
+    const r = await ask(li, "0.5.8");
+    expect(r.verdict).not.toBe("proceed");
+  });
+});
+
+describe("the locked releases are read once per call", () => {
+  it("25 items of one call walk the locked list as often as one item does", async () => {
+    const li = repo({ "": ["0.5.12", "0.5.15"] });
+    const read = async (items: number) => {
+      let walks = 0;
+      const own = LockedCrates.of.bind(LockedCrates);
+      const deps = li.getAuditDeps();
+      const iterate = deps[Symbol.iterator].bind(deps);
+      const spy = vi.spyOn(LockedCrates, "of").mockImplementation((live) => {
+        // Only the index's own walk is counted: other parts of a check read the list too.
+        Object.defineProperty(deps, Symbol.iterator, { configurable: true, value: () => (walks++, iterate()) });
+        try {
+          return own(live);
+        } finally {
+          delete (deps as unknown as Record<symbol, unknown>)[Symbol.iterator];
+        }
+      });
+      try {
+        const answer = (await runWithCallBudget(Date.now(), () => runDependencyCheck(noDb, { items: Array.from({ length: items }, (_, i) => ({ ecosystem: "crates.io", package: "zq-chan", to: `>=0.5.${i % 9}, <0.6` })), response_format: "detailed" }, li))) as unknown as { results: Item[] };
+        expect(answer.results.every((r) => r.verdict === "avoid")).toBe(true);
+        expect(spy.mock.calls.length).toBeGreaterThanOrEqual(items);
+      } finally {
+        spy.mockRestore();
+      }
+      return walks;
+    };
+    expect(await read(1)).toBe(1);
+    expect(await read(25)).toBe(1);
+  });
+
+  it("another project's layer, asked in the same call, has its own index", async () => {
+    const [one, two] = [repo({ "": ["0.5.12"] }), repo({ "": ["0.5.15"] })];
+    await runWithCallBudget(Date.now(), async () => {
+      expect(LockedCrates.of(one).versionsIn("zq-chan", "^0.5")).toEqual(["0.5.12"]);
+      expect(LockedCrates.of(two).versionsIn("zq-chan", "^0.5")).toEqual(["0.5.15"]);
+      expect(LockedCrates.of(one)).toBe(LockedCrates.of(one));
+      expect(LockedCrates.of(null).versionsIn("zq-chan", "*")).toEqual([]);
+    });
+  });
+});

@@ -133,6 +133,7 @@ import { rowFix, targetCheckedAll } from "../live/fix-paths.js";
 import { fixTargetKey, unlockedManifestsLine } from "./vulnerability-scan-format.js";
 import { unconfirmedTargetNote } from "./unconfirmed-targets.js";
 import { installDriftAdvisories } from "./install-drift-notes.js";
+import { listedProjects } from "./project-list.js";
 import { adviceFor, NO_SCAN_ADVICE, scanAdvice } from "./scan-advice.js";
 import { getLiveIntelligence } from "../live-singleton.js";
 import { createRelevanceScorer } from "./recall.js";
@@ -1649,7 +1650,7 @@ const isMalwareRow = (v: { vulnId?: string; malware?: boolean }) => (v as { malw
 /** The project folders of a copy, relative to the root ("." for the root itself). */
 function folders(dirs: readonly string[] | undefined, root: string | null): string {
   const rel = [...new Set((dirs ?? []).map((d) => (root ? path.relative(root, d).replace(/\\/g, "/") || "." : d)))];
-  return rel.length > 0 ? rel.join(", ") : ".";
+  return rel.length > 0 ? listedProjects(rel) : ".";
 }
 
 /** Round 16b: installed copies at npm's security-placeholder version, as the scan's detector lists them (name@version). */

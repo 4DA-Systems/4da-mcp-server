@@ -68,11 +68,12 @@ import { advisoryAgeText, stampAdvisoryAges } from "./dependency-check-age.js";
 import { findingReason, findingVerdict } from "../late-answer.js";
 import { unquotePackageName } from "./package-name.js";
 import type { Verdict } from "./dependency-check-signals.js";
-import { parseTarget, rangeAdmits } from "./dependency-check-versions.js";
+import { parseTarget } from "./dependency-check-versions.js";
 import { lengthProblem } from "../tool-args.js";
 import { UNTRUSTED_TEXT_FIELDS, quoteThirdParty } from "../untrusted-text.js";
 import { shapeDependencyCheck, type DependencyCheckFormat } from "./dependency-check-concise.js";
-import { addLockedReleases, cargoBareVersion, cargoPartialBare, mergeCargoBare, mergeCargoPartial, mergeNpmPicks, type NpmWhy } from "./dependency-check-resolution.js";
+import { addLockedReleases, cargoBareVersion, cargoPartialBare, mergeCargoBare, mergeCargoPartial, mergeNpmPicks, type LockedPlaces, type NpmWhy } from "./dependency-check-resolution.js";
+import { LockedCrates } from "./locked-crates.js";
 import { ECOSYSTEMS, head, provisional, type ItemResult, type Requested } from "./dependency-check-items.js";
 import { isNameFinding } from "./dependency-check-reason.js";
 import { unreadFileKind } from "../live/private-packages.js";
@@ -82,6 +83,7 @@ import { gatherFindings } from "./dependency-check-findings.js";
 import { noteNewerRust } from "./dependency-check-rust-version.js";
 import { adviseNpmNoSafeRelease, caveatGoPicks, checkSameLines, findAffectedExact, offerCleanOutsideRanges } from "./dependency-check-alternatives.js";
 import { noteUnreadPickAges } from "./dependency-check-clock.js";
+import { yieldIfDue } from "../live/yield-point.js";
 import { advisoryFacts, dropIncompleteLists, findContradictions, forgetUnverifiedClean, markBatchUnread, queryBatch, readDeclaredNotices } from "./dependency-check-batch.js";
 import { judgeReleaseContents, redateGoTargets, resolveItems } from "./dependency-check-resolve.js";
 import { adoptPublishedCrateNames, firstLookups, passContext } from "./dependency-check-lookups.js";
@@ -372,12 +374,15 @@ async function checkDependencies(
   const startedMs = Date.now();
   const validated = validateItems(params.items);
   const asked = validated.filter((v): v is Requested => !isRefused(v));
-  const plan = asked.map((r) => {
+  // The crates the lockfiles hold, read once for the whole call (locked-crates.ts).
+  const lockedCrates = LockedCrates.of(asked.some((r) => r.ecosystem === "crates.io") ? liveIntel : null);
+  const placesOf = (r: Requested): LockedPlaces => ({ heldIn: (version) => lockedCrates.heldIn(r.package, version), rootIsCargo: lockedCrates.rootIsCargo });
+  const planOf = (r: Requested) => {
     const bare = r.ecosystem === "crates.io" && r.target.kind === "exact" ? cargoBareVersion(r.raw) : null;
     // The caret check keeps the raw `to`, so what it finds is kept under the item as asked (r7 facts).
     if (bare) {
       // And the other releases of ^X.Y.Z that the project's lockfiles hold: one of those is what Cargo keeps (R4 F2).
-      const others = lockedCrateVersions(liveIntel, r.package, `^${bare}`).filter((version) => version !== bare);
+      const others = lockedCrates.versionsIn(r.package, `^${bare}`).filter((version) => version !== bare);
       if (others.length > MAX_LOCKED_JUDGED) return { bare: null, partial: `^${bare}`, pastBound: others.length, asked: r, checks: [] as Requested[] };
       return { bare, partial: null, pastBound: 0, asked: r, checks: [r, { ...r, target: { kind: "range" as const, range: `^${bare}` } }, ...others.map((version) => ({ ...r, target: { kind: "exact" as const, version } }))] };
     }
@@ -387,13 +392,19 @@ async function checkDependencies(
     // `"1"` said avoid for a locked release that `"^1"` passed without a word).
     const partial = r.ecosystem === "crates.io" && r.target.kind === "range" ? (cargoPartialBare(r.raw) ?? r.target.range.trim()) : null;
     if (partial) {
-      const locked = lockedCrateVersions(liveIntel, r.package, partial);
+      const locked = lockedCrates.versionsIn(r.package, partial);
       // More than one answer judges (MAX_LOCKED_JUDGED): no check is made for the item at all, the range's included.
       if (locked.length > MAX_LOCKED_JUDGED) return { bare: null, partial, pastBound: locked.length, asked: r, checks: [] as Requested[] };
       return { bare: null, partial, pastBound: 0, asked: r, checks: [r, ...locked.map((version) => ({ ...r, target: { kind: "exact" as const, version } }))] };
     }
     return { bare: null, partial: null, pastBound: 0, asked: r, checks: [r] };
-  });
+  };
+  const plan: Array<ReturnType<typeof planOf>> = [];
+  for (const r of asked) {
+    // Asked again after each turn given: a call's items wait for the same turn, and only one of them goes on in it.
+    for (let turn = yieldIfDue(); turn; turn = yieldIfDue()) await turn;
+    plan.push(planOf(r));
+  }
   const flat = plan.flatMap((p) => p.checks);
   const first = await checkPass(flat, liveIntel, opts);
   // npm: the highest release the range admits, where npm picks another, judged as an exact version.
@@ -413,8 +424,8 @@ async function checkDependencies(
     const [one, two] = [results[next], results[next + 1]];
     const rest = results.slice(next + 1, next + p.checks.length);
     next += p.checks.length;
-    if (p.partial) merged.push(mergeCargoPartial(one, rest, p.checks[0].raw, p.partial) as ItemResult);
-    else if (p.bare && two) merged.push(addLockedReleases(mergeCargoBare(one, two, p.checks[0].raw, p.bare), results.slice(next - p.checks.length + 2, next), `^${p.bare}`) as ItemResult);
+    if (p.partial) merged.push(mergeCargoPartial(one, rest, p.checks[0].raw, p.partial, placesOf(p.asked)) as ItemResult);
+    else if (p.bare && two) merged.push(addLockedReleases(mergeCargoBare(one, two, p.checks[0].raw, p.bare), results.slice(next - p.checks.length + 2, next), `^${p.bare}`, two, placesOf(p.asked)) as ItemResult);
     else merged.push(one);
   }
   // The refused items in their places.
@@ -436,16 +447,6 @@ async function checkDependencies(
 /** An item's answer led by what of it as written was read otherwise (Requested.notes). */
 function withNotes(result: ItemResult, notes: string[] | undefined): ItemResult {
   return notes && notes.length > 0 ? { ...result, reason: `${notes.join(" ")} | ${result.reason}` } : result;
-}
-
-/** The releases of crate `name` in `req` this project's lockfiles hold (crates.io folds case and "-"/"_"). */
-function lockedCrateVersions(liveIntel: LiveIntelligence | null, name: string, req: string): string[] {
-  if (!liveIntel?.isInitialized?.()) return [];
-  const fold = (n: string) => n.toLowerCase().replace(/_/g, "-");
-  const versions = [...liveIntel.getResolvedDeps(), ...liveIntel.getAuditDeps()]
-    .filter((d) => d.ecosystem === "crates.io" && fold(d.name) === fold(name) && d.version !== null && rangeAdmits("crates.io", req, d.version) === true)
-    .map((d) => d.version as string);
-  return [...new Set(versions)];
 }
 
 interface PassMeta {

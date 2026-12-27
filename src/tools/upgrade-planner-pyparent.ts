@@ -35,6 +35,7 @@ import { isShellSafeName, isShellSafeVersion } from "../live/shell-safe.js";
 import { compareVersions } from "../live/version-compare.js";
 import type { ParentLever, ParentUpgrade } from "./upgrade-planner-fixpaths.js";
 import type { PyBlocked, PyEdge } from "./upgrade-planner-pygo.js";
+import { MAX_PROJECTS_NAMED } from "./project-list.js";
 import { relativeDir } from "./vulnerability-scan-format.js";
 
 type Intel = Pick<LiveIntelligence, "getProjectRoot" | "getResolvedDeps"> & Partial<Pick<LiveIntelligence, "queryAdvisories">>;
@@ -89,6 +90,12 @@ function edgeAdmits(e: Pick<PyEdge, "specs" | "gated">, v: string): boolean {
 }
 
 const label = (e: PyEdge, pkg: string) => `${e.parent} ${e.parentVersion} requires ${pkg} "${e.specs.join('" or "') || "any version"}"`;
+
+/** Where a lever's commands run: every project that declares it, or of more than ten those whose lockfile this row reads (project-list.ts). */
+function declaringDirs(all: string[], read: Array<{ dir: string }>): string[] {
+  if (all.length <= MAX_PROJECTS_NAMED) return all;
+  return all.filter((dir) => read.some((r) => r.dir === dir)).slice(0, MAX_PROJECTS_NAMED);
+}
 
 export async function pythonParentMove(args: {
   pkg: string;
@@ -190,7 +197,7 @@ export async function pythonParentMove(args: {
       continue;
     }
     const name = decl!.name;
-    const lever: ParentLever = { name, version: from, to: picked.version, breaking, ...args.declaredFixes(name, from, picked.version, decl!.sourceDirs ?? []) };
+    const lever: ParentLever = { name, version: from, to: picked.version, breaking, ...args.declaredFixes(name, from, picked.version, declaringDirs(decl!.sourceDirs ?? [], found.read)) };
     upgrades.push({
       parent: name,
       from,

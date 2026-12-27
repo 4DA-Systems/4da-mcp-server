@@ -36,6 +36,7 @@ import { parsePyprojectDependencies } from "../project-manifests.js";
 import { scanCurrentProject } from "../project-scanner.js";
 import { workspaceSearchDirs } from "../project-tree.js";
 import { NOT_TOML } from "./cargo-members.js";
+import { cutText, MAX_VERSION_LENGTH, nameTooLong, withoutUnreadableReleases } from "./release-length.js";
 import { readManifestText, readRuleFile, readTextFile } from "./text-file.js";
 import { runSteps, type Steps } from "./yield-point.js";
 import type { InstallDriftRecord, ResolutionSourceRecord, ResolvedDependency } from "./types.js";
@@ -405,7 +406,8 @@ export function* resolveGroupSteps(group: ResolutionGroup, onStep: (step: InitSt
   }
 
   onStep("parsing a lockfile");
-  const read = yield* resolveVersionSourceSteps(group.dir, ecosystem, group.scanRoot);
+  // An entry whose version or name is too long to be any registry's release is not read, whichever reader gave it (release-length.ts).
+  const { read, names: skippedNames } = withoutUnreadableReleases(yield* resolveVersionSourceSteps(group.dir, ecosystem, group.scanRoot), ecosystem);
   // The include files read for their index options (PyPI), there or not: an edit that adds an index
   // to one, or a missing one created, changes which names are private, so it re-resolves the group.
   // Unwatched, a project read as public stayed public until a restart (audit 2026-12-20).
@@ -451,8 +453,14 @@ export function* resolveGroupSteps(group: ResolutionGroup, onStep: (step: InitSt
   // scan NOT CHECKED (pydantic's uv.lock, pydantic-extra-types from git). It is set aside as npm's
   // are: listed under coverage.not_checkable, its name withheld (never sent), the rest checked.
   const lockNotRegistry = lockOnlyNotRegistry(read, ecosystem);
-  const registryOnly = (names: string[]) =>
-    elsewhere.size > 0 || lockNotRegistry.size > 0 ? names.filter((name) => !elsewhere.has(name) && !lockNotRegistry.has(lockName(ecosystem, name))) : names;
+  // A name whose only locked version was not read, or that is itself too long, gets no row either: nothing is looked up by it.
+  const spelled = (name: string) => (ecosystem === "crates.io" ? name.replace(/_/g, "-") : lockName(ecosystem, name));
+  const notRead = new Set([...skippedNames].map(spelled));
+  const readable = (names: string[]) => (notRead.size > 0 || names.some(nameTooLong) ? names.filter((name) => !nameTooLong(name) && !notRead.has(spelled(name))) : names);
+  const registryOnly = (all: string[]) => {
+    const names = readable(all);
+    return elsewhere.size > 0 || lockNotRegistry.size > 0 ? names.filter((name) => !elsewhere.has(name) && !lockNotRegistry.has(lockName(ecosystem, name))) : names;
+  };
   const deps = registryOnly(real(fromLock ? fromLock.deps : group.deps));
   const devDeps = registryOnly(real(fromLock ? fromLock.devDeps : group.devDeps));
   const lockScope = lockScopeOf(read);
@@ -462,7 +470,7 @@ export function* resolveGroupSteps(group: ResolutionGroup, onStep: (step: InitSt
   if (ranges && ranges.size > 0) {
     resolved = resolved.map((dep) => {
       const declaredRange = ranges.get(dep.name);
-      return declaredRange ? { ...dep, declaredRange } : dep;
+      return declaredRange ? { ...dep, declaredRange: cutText(declaredRange, MAX_VERSION_LENGTH) } : dep;
     });
   }
   yield;

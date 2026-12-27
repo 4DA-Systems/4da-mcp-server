@@ -13,6 +13,7 @@ import * as path from "node:path";
 import type { LiveIntelligence } from "../live/index.js";
 import { prepareLockfileParents, readLockfileParents } from "../live/lockfile-parents.js";
 import { yarnDeclarers } from "../live/yarn-workspace.js";
+import { firstProjects, leaveMembersOut, listedMembers } from "./project-list.js";
 import type { FixPathInput } from "./upgrade-planner-fixpaths.js";
 import { relativeDir } from "./vulnerability-scan-format.js";
 
@@ -65,8 +66,11 @@ export async function aimAtDeclaringMembers(input: FixPathInput, liveIntel: Pick
     if (unestablished && !step.reasons.includes(text)) step.reasons.push(text);
     return;
   }
-  input.sourceDirs = [...new Set(dirs)];
-  const where = [...new Set(members.map((m) => m.text))].join(", ");
+  const root = liveIntel.getProjectRoot() ?? process.cwd();
+  const first = firstProjects(dirs, root);
+  input.sourceDirs = first.dirs;
+  leaveMembersOut(step, step.package, first.more);
+  const where = listedMembers([...new Set(members.map((m) => m.text))]);
   const plural = new Set(members.map((m) => m.dir)).size === 1 ? "" : "s";
   const text = rootDeclares
     ? `Also declared by workspace member${plural} ${where}: it moves there too, in that member's directory${caveat}`

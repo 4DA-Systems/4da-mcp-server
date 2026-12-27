@@ -29,7 +29,7 @@
 import { cargoReqAdmits, npmRangeAdmits } from "../live/range-satisfies.js";
 import { advisoriesAffecting, advisoryReading, isPrereleaseVersion, oneIdPerAdvisory, rangeHolds, rangesFixedAt, readableRanges, readableRangesHolding, recordDeclaresClear, releaseKey, type AdvisoryRanges, type AffectedSpan } from "../live/osv-ranges.js";
 import { comparePep440, compareVersions, parsePep440 } from "../live/version-compare.js";
-import { parseSemverPrecedence } from "../live/semver-precedence.js";
+import { parseSemverPrecedence, type SemverPrecedence } from "../live/semver-precedence.js";
 import { heldSince, type CheckEcosystem, type PackageReleaseIndex } from "../live/release-metadata.js";
 import { GO_VERSION, goVersion } from "../live/go-releases.js";
 import { unofferedReleases, withdrawalText, withheldNote } from "../live/withdrawn-releases.js";
@@ -80,14 +80,21 @@ function pypiShorthand(text: string): string {
   return m ? `==${m[1]}.*` : text;
 }
 
+/**
+ * Whether a crates.io requirement admits a version, given as text or read already (a list matched against many requirements
+ * is read once): Cargo's own syntax first ("0.17" means ^0.17), then npm-style spellings agents also write ("0.17.x").
+ */
+export function crateReqAdmits(range: string, version: string | SemverPrecedence): boolean | null {
+  return cargoReqAdmits(range, version) ?? npmRangeAdmits(range, version);
+}
+
 /** Whether a constraint admits a version, in the ecosystem's own syntax. Null = unreadable constraint or version. */
 export function rangeAdmits(ecosystem: CheckEcosystem, range: string, version: string): boolean | null {
   switch (ecosystem) {
     case "npm":
       return npmRangeAdmits(range, version);
     case "crates.io":
-      // Cargo's own syntax first ("0.17" means ^0.17); then npm-style spellings agents also write ("0.17.x").
-      return cargoReqAdmits(range, version) ?? npmRangeAdmits(range, version);
+      return crateReqAdmits(range, version);
     case "PyPI":
       return pep440SpecAdmits(pypiShorthand(range.trim()), version);
     case "Go": {
