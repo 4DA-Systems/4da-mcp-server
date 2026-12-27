@@ -217,10 +217,11 @@ describe("what is said, and what the Cargo.lock decides, of such a crate", () =>
   });
 
   it("the lock is read though the settings files' own bound is smaller than it", () => {
-    lay({ ".cargo/config.toml": PATCH, "vendor/a/Cargo.toml": SIBLING, "Cargo.lock": `version = 4\n${locked("sib")}#${"x".repeat(2_000)}\n` });
+    lay({ ".cargo/config.toml": PATCH, "vendor/a/Cargo.toml": SIBLING, "Cargo.lock": `version = 4\n${locked("sib")}#${"x".repeat(200 * 1024)}\n` });
     const before = { ...RULES_READING };
     try {
-      Object.assign(RULES_READING, { bytes: 1_000, floor: 0 });
+      // Room for every settings file here and any of the machine's own (/etc/pip.conf), and far less than the lock.
+      Object.assign(RULES_READING, { bytes: 16 * 1024, floor: 0 });
       expect(rulesOf().reasonFor("crates.io", "a")).not.toBeNull();
       expect(rulesOf().reasonFor("crates.io", "sib")).toBeNull();
     } finally {
