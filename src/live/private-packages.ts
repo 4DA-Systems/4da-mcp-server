@@ -121,7 +121,7 @@ import { projectExists, projectReaddirSync, projectRealpathSync } from "../proje
 import { fileNameKey } from "./file-names.js";
 import { pathReachPlatform } from "../path-reach.js";
 import { isInside, repositoryTop } from "../repository-top.js";
-import { chargePass, inPassOf, LINK_STEPS, memberExcluder, memberLists, passMemo, whereFolderIs, WorkspaceMembersNotRead } from "./cargo-members.js";
+import { chargePass, inPassOf, LINK_STEPS, MAX_PASS_STEPS, memberExcluder, memberLists, NOT_TOML, PASS_SPENT, passMemo, whereFolderIs, WorkspaceMembersNotRead } from "./cargo-members.js";
 import { tomlStringValues } from "./toml-strings.js";
 
 export { isPublicCratesSource, isPublicExtraPypiIndex, isPublicNpmRegistry, isPublicPypiIndex, sourceLabel } from "./private-hosts.js";
@@ -1785,6 +1785,22 @@ export function ancestorsOf(dir: string): string[] {
   return out;
 }
 
+/** Steps (cargo-members.ts MAX_PASS_STEPS) for the crates Cargo's configuration files take from folders: some hundreds of them. */
+const CARGO_FOLDERS_STEPS = 1_000_000;
+
+/** The crates the Cargo.lock files in `dirs` take from crates.io, as cargo writes them, read up to MAX_CARGO_CONFIGS_BYTES together. */
+function cratesFromCratesIo(dirs: readonly string[]): Set<string> {
+  const names = new Set<string>();
+  let left = MAX_CARGO_CONFIGS_BYTES;
+  for (const dir of dirs) {
+    const got = readRuleFile(path.join(dir, "Cargo.lock"), { bytes: left, words: "" });
+    if (got.state !== "read") continue;
+    left -= got.text.length;
+    for (const m of got.text.matchAll(/^name = "([^"\r\n]+)"\r?\nversion = "[^"\r\n]*"\r?\nsource = "([^"\r\n]+)"/gm)) if (isPublicCratesSource(m[2])) names.add(normName("crates.io", m[1]));
+  }
+  return names;
+}
+
 /** One of Cargo's configuration files as the rules hold it; `scope`: the folder it applies under (null: everywhere). */
 interface CargoConfigFile {
   file: string;
@@ -1974,6 +1990,56 @@ export class PrivatePackageRules {
   /** Record a rule file that is there and could not be read (or is past a bound): its ecosystem fails closed under `scope`. */
   private noteUnreadable(ecosystem: string, file: string, reason: string, scope: string | null): void {
     if (!this.unreadable.some((u) => u.file === file && u.ecosystem === ecosystem)) this.unreadable.push({ ecosystem, file, reason, scope });
+  }
+
+  /**
+   * The crates a Cargo configuration takes from a folder (`[patch]`, `paths`) inside a folder this server reads: what
+   * their manifests take from a private source, as a crate a manifest takes by its `path` is read (cargoPrivateSources).
+   * Until then the folder was not read, and the private crate its manifest names was sent (review F3 of 2026-12-28; in
+   * 6.7.2 too). Read here and not with the manifests: a configuration changed while the server runs is read at once.
+   *
+   * These names are withheld wherever they are asked about, so one that a Cargo.lock of the project takes from crates.io
+   * is left out: a patched crate's own `path` dependencies are often published crates the project also uses.
+   */
+  private readCargoFolders(folders: ReadonlyArray<{ file: string; scope: string | null; base: string; folder: string }>, dirs: readonly string[]): void {
+    const manifests: CargoManifestsRead = new Map();
+    const roots = [...new Set(dirs.map((d) => path.resolve(d)))];
+    // The project's own workspaces are read with their manifests (index.ts), not once more for a folder below them.
+    const own: CargoRootsRead = new Map(roots.flatMap(ancestorsOf).map((d) => [d, { entries: [] }]));
+    const options = { manifests, roots: own, given: new Set<readonly PrivateIndexEntry[]>(), inputs: this.inputs };
+    const seen = new Set<string>();
+    const names = new Map<string, string>();
+    inPassOf(manifests, () => {
+      let spent = { file: "", scope: null as string | null };
+      try {
+        chargePass(MAX_PASS_STEPS - CARGO_FOLDERS_STEPS);
+        for (const { file, scope, base, folder } of folders) {
+          if (seen.has(`${base}\0${folder}`)) continue;
+          seen.add(`${base}\0${folder}`);
+          spent = { file, scope };
+          chargePass(LINK_STEPS);
+          const at = path.resolve(base, folder);
+          const within = roots.find((root) => isInside(at, root, path));
+          if (within === undefined) continue;
+          const manifest = path.join(at, "Cargo.toml");
+          if (!this.inputs.has(manifest)) this.inputs.set(manifest, fileSignature(manifest, true));
+          for (const entry of manifestPrivateSources(at, "crates.io", { ...options, within })) {
+            if (entry.unread === PASS_SPENT) throw new WorkspaceMembersNotRead(PASS_SPENT);
+            if (entry.unread !== undefined) {
+              const raw = entry.unread === NOT_PARSED || entry.unread === NOT_TOML ? readRuleFile(entry.file) : null;
+              if (raw?.state !== "read" || cargoTextNamesPrivate(raw.text)) this.noteUnreadable("crates.io", entryFile(entry), entry.unread, scope);
+            } else if (entry.name && !entry.ownCrate && !names.has(normName("crates.io", entry.name))) names.set(normName("crates.io", entry.name), lockEntryReason(entry));
+          }
+        }
+      } catch (error) {
+        if (!(error instanceof WorkspaceMembersNotRead)) throw error;
+        this.noteUnreadable("crates.io", spent.file, "takes crates from more folders than this server reads for Cargo's configuration files, so what they take from a private registry is not known", spent.scope);
+      }
+    });
+    if (names.size === 0) return;
+    for (const root of roots) this.inputs.set(path.join(root, "Cargo.lock"), fileSignature(path.join(root, "Cargo.lock"), true));
+    const locked = cratesFromCratesIo(roots);
+    for (const [name, why] of names) if (!locked.has(name) && !this.cargoPatched.has(name)) this.cargoPatched.set(name, why);
   }
 
   /** The constructor's reading, every reader guarded (CONFIG_READERS). */
@@ -2641,6 +2707,9 @@ export class PrivatePackageRules {
     };
     for (const { file, facts } of patchFiles) for (const p of facts.patched) patched(p.name, file, p.registry);
     for (const p of patchesOverFiles(patchFiles)) patched(p.name, p.file, p.registry);
+    // A relative folder is taken from the one that holds the configuration's own (`.cargo`), for an included file too (cargo 1.97).
+    const folders = patchFiles.flatMap(({ file, scope, facts }) => facts.folders.map((folder) => ({ file, scope, base: path.dirname(path.dirname(file)), folder })));
+    if (folders.length > 0) guard(CARGO, "the crates Cargo's configuration takes from folders", undefined, () => this.readCargoFolders(folders, dirs));
 
     guard(RULE_ECOSYSTEMS, "FOURDA_PRIVATE_PACKAGES", undefined, () => {
       for (const raw of (env.FOURDA_PRIVATE_PACKAGES ?? "").split(/[,\s]+/)) {
@@ -3689,6 +3758,9 @@ const isCargoDeps = (segment: string | undefined): boolean => /^(?:dev-|build-)?
 /** Where in a key path the key of a dependency the package itself declares is (`[target.<cfg>.dependencies]` included), or -1. */
 const cargoDependencyAt = (s: readonly string[]): number => (isCargoDeps(s[0]) ? 1 : tomlSegment(s[0]) === "target" && isCargoDeps(s[2]) ? 3 : -1);
 
+/** The crate a key of `[replace]` names: what is after the source's `#`, without its version. */
+const replacedCrate = (id: string): string => id.replace(/^.*#/, "").replace(/[:@].*$/, "");
+
 /**
  * Cargo.toml: dependencies a manifest takes from somewhere other than crates.io: another registry
  * (`registry = "acme"`, `registry-index = "..."`) or git (`git = "https://..."`, as Cargo.lock
@@ -3697,6 +3769,9 @@ const cargoDependencyAt = (s: readonly string[]): number => (isCargoDeps(s[0]) ?
  * in `[patch.<source>]`. With no Cargo.lock the exact pin `omega-ledger = { version = "=1.2.0",
  * registry = "acme" }` was sent to OSV.dev and crates.io (blind audit round 4); a `git =` one too (R7, 4).
  * A `path =` dependency is local code, never a crates.io release: its name is private too (R8).
+ * `[replace]`, the old form of a patch, names its crate by a package id (`"a:1.0.0"`, `"<source>#a@1.0.0"`): the folder
+ * it gives was not read, and the private crates that folder's manifest names were sent (review F3 of 2026-12-28; in
+ * 6.7.2 too).
  *
  * Read through the TOML path reader (tomlPaths), as every registry setting is (cloud review 2026-12-22,
  * F9; in 6.7.2 too). The line reader this replaces knew the inline table, the `[dependencies.<name>]`
@@ -3727,11 +3802,11 @@ export function cargoManifestPrivate(content: string, toml: TomlRead = tomlPaths
     // Where the dependency's own key is: [dependencies], [workspace.dependencies], [target.<cfg>.dependencies]
     // (each with dev- and build-), and [patch.<source>].
     const own = cargoDependencyAt(s);
-    const at = own > 0 ? own : tomlSegment(s[0]) === "workspace" && isCargoDeps(s[1]) ? 2 : tomlSegment(s[0]) === "patch" && s.length >= 3 ? 2 : -1;
+    const at = own > 0 ? own : tomlSegment(s[0]) === "workspace" && isCargoDeps(s[1]) ? 2 : tomlSegment(s[0]) === "patch" && s.length >= 3 ? 2 : s[0] === "replace" ? 1 : -1;
     // `name = "1.2"` (a path that ends at the key) names no source; a field is one segment below the key.
     if (at < 0 || s.length !== at + 2) continue;
     const id = s.slice(0, at + 1).join("\0");
-    const entry = entries.get(id) ?? { key: s[at], pkg: null, registry: null, git: null, local: null };
+    const entry = entries.get(id) ?? { key: s[0] === "replace" ? replacedCrate(s[at]) : s[at], pkg: null, registry: null, git: null, local: null };
     entries.set(id, entry);
     const field = tomlSegment(s[at + 1]);
     const value = tomlStringValue(p.value, true);

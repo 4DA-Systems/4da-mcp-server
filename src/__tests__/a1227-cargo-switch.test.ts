@@ -16,7 +16,7 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { BOOLEAN_ENV_FLAGS, cargoTreeMode, flagWarning } from "../env-flags.js";
-import { CARGO_HOME_IS_PROJECT,
+import { CARGO_PROJECT_IN_HOME,
   _lastCargoChildForTests,
   _resetCargoPlatformCache,
   _setCargoCommandForTests,
@@ -245,7 +245,7 @@ describe("which cargo is started (B3)", () => {
     write(project, "Cargo.toml", '[package]\nname = "p"\nversion = "0.1.0"\n');
     const env = { HOME: homeDir, USERPROFILE: homeDir, PATH: path.join(homeDir, ".cargo", "bin") };
     // The lead's decision on review E1 of 2026-12-27 (a1227-cargo4-home.test.ts); until then ~/.cargo/bin was taken.
-    expect(findCargo(project, env)).toEqual({ why: CARGO_HOME_IS_PROJECT });
+    expect(findCargo(project, env)).toEqual({ why: CARGO_PROJECT_IN_HOME });
     // And a repository below that home keeps its own folders out.
     fs.mkdirSync(path.join(project, ".git"));
     expect(findCargo(project, env)).toHaveProperty("file", path.join(homeDir, ".cargo", "bin", NAME));

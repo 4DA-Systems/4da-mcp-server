@@ -121,10 +121,10 @@ describe("one [patch] entry split over two configuration files (E6)", () => {
     expect(patchesOverFiles(facts('[patch.crates-io.foo]\nregistry = "crates-io"\n', NAME))).toEqual([]);
   });
 
-  it("one that is whole in a file is that file's, as before", () => {
+  it("one that is whole in a file is that file's, and its place another file's `package` too (review F2 of 2026-12-28)", () => {
     const [whole] = facts(PLACE + 'package = "zq-y"\n');
     expect(whole.facts.patched).toEqual([{ name: "zq-y", registry: "the local path ../ext/zq-y" }]);
-    expect(patchesOverFiles(facts(PLACE + 'package = "zq-y"\n', NAME.replace("zq-y", "zq-w")))).toEqual([]);
+    expect(patchesOverFiles(facts(PLACE + 'package = "zq-y"\n', NAME.replace("zq-y", "zq-w")))).toEqual([{ name: "zq-w", registry: "the local path ../ext/zq-y", file: "f0" }]);
   });
 
   it("the crate is withheld, with the file that says where it comes from", () => {

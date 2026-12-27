@@ -204,18 +204,46 @@ const realOf: RealPath = (file) => {
 /** The home folder cargo and rustup take. */
 const homeOf = (env: NodeJS.ProcessEnv, p: typeof path.posix): string => (p === path.win32 ? env.USERPROFILE : env.HOME)?.trim() || os.homedir();
 
-/** Where the `.git` FILE in `folder` says its repository is (a submodule, a linked worktree); null for a folder, or no such line. */
-function gitFileTarget(folder: string, p: typeof path.posix): string | null {
-  const got = readRuleFile(p.join(folder, ".git"), { bytes: 4_096, words: "is too long" });
-  const said = got.state === "read" ? /^gitdir:[ \t]*(.+?)\s*$/m.exec(got.text)?.[1] : undefined;
-  return said === undefined ? null : p.resolve(folder, said);
+/** What the rule on where cargo runs asks of the disk; a parameter, so that each layout has a test on every system. */
+export interface PlaceDisk {
+  real: RealPath;
+  exists: (file: string) => boolean;
+  /** The text of a `.git` that is a file; null for a folder, or one that is not read. */
+  text: (file: string) => string | null;
+}
+const DISK: PlaceDisk = {
+  real: realOf,
+  exists: projectExists,
+  text: (file) => {
+    const got = readRuleFile(file, { bytes: 4_096, words: "is too long" });
+    return got.state === "read" ? got.text : null;
+  },
+};
+
+/**
+ * The main checkout of the repository a `.git` FILE in `folder` leads into, by its text alone: `/r` for a submodule's
+ * `../.git/modules/sub` and for a linked worktree's `/r/.git/worktrees/w`. Null for a folder, a repository kept
+ * elsewhere (`/srv/x.git`), or a path that is not on this machine.
+ */
+function mainCheckout(folder: string, p: typeof path.posix, disk: PlaceDisk, platform: NodeJS.Platform): string | null {
+  const said = /^gitdir:[ \t]*(.+?)\s*$/m.exec(disk.text(p.join(folder, ".git")) ?? "")?.[1];
+  if (said === undefined || pathReach(said, { platform }).kind !== "local") return null;
+  for (let at = p.resolve(folder, said), up = p.dirname(at); up !== at; at = up, up = p.dirname(at)) if (p.basename(at).toLowerCase() === ".git") return up;
+  return null;
 }
 
 const RUNS_A_PROGRAM = "a `.cargo/config.toml` or a `rust-toolchain.toml` there can name a program that cargo runs";
-/** Why cargo is not started where the home folder may be the repository. */
-export const CARGO_HOME_IS_PROJECT =
-  "`cargo tree` was not run: this project is your home folder, or lies in a home folder kept in git with no repository of its own, so the home folder may be the repository itself (`HOME=/app` in a container), " +
-  `and ${RUNS_A_PROGRAM}: set HOME (on Windows USERPROFILE) for this server to a folder outside the repository to have it run`;
+const HOME_OUTSIDE = `and ${RUNS_A_PROGRAM}: set HOME (on Windows USERPROFILE) for this server to a folder outside the repository to have it run`;
+/** Why cargo is not started where the project is the home folder. */
+export const CARGO_HOME_IS_PROJECT = `\`cargo tree\` was not run: this project is your home folder, so the home folder may be the repository itself (\`HOME=/app\` in a container), ${HOME_OUTSIDE}`;
+/** Why, where the home folder is below the project (`HOME=$PWD/.home`). */
+export const CARGO_HOME_IN_PROJECT = `\`cargo tree\` was not run: your home folder is inside this project, ${HOME_OUTSIDE}`;
+/** Why, where the project is part of the repository the home folder is kept in: a folder of it, a submodule, a linked worktree. */
+export const CARGO_PROJECT_IN_HOME = `\`cargo tree\` was not run: this project is part of the repository your home folder is kept in, so the home folder may be the repository itself (\`HOME=/app\` in a container), ${HOME_OUTSIDE}`;
+/** The folders looked at from a project up for the repository around it. */
+export const MAX_REPOSITORY_FOLDERS = 128;
+/** Why, where that many folders did not reach the top: what is above them is not known. */
+export const CARGO_REPOSITORY_NOT_KNOWN = `\`cargo tree\` was not run: this project lies more than ${MAX_REPOSITORY_FOLDERS} folders deep, more than this server looks through for the repository around it, so whether the folder cargo would run in is inside that repository is not known, and ${RUNS_A_PROGRAM}`;
 /** Why cargo is not started where a folder it takes its configuration or its programs from is in the repository. */
 export const cargoPlaceInside = (what: string, variable: string): string =>
   `\`cargo tree\` was not run: ${what} is inside the repository around this project, and ${RUNS_A_PROGRAM}: set ${variable} for this server to a folder outside the repository to have it run`;
@@ -227,30 +255,30 @@ export const cargoPlaceInside = (what: string, variable: string): string =>
 const forms = (file: string, p: typeof path.posix, real: RealPath): string[] => [file, realThroughExisting(file, p, real) ?? file];
 
 /**
- * The repositories around the project in `dir`: its own folder, and each folder from it up that holds a `.git`, however
- * far up. Null where the home folder may be the repository (the project is the home folder or one above it, or lies in a
- * home kept in git and has no repository of its own): nothing there tells the repository's files from the user's. A home
- * kept in git is not around a project with a repository of its own, unless that one is part of it: a submodule, whose
- * `.git` is a file that leads into the home's.
+ * The repositories around the project in `dir`: its own folder, each folder from it up that holds a `.git`, and the main
+ * checkout such a `.git` leads into when it is a file (a submodule, a linked worktree). Or why cargo is not started
+ * whatever they are: the home folder may be the repository, where nothing tells its files from the user's, or the search
+ * did not reach the top. A home kept in git is not around a project with a repository of its own; a repository around the
+ * home is, however many the project is in (`HOME=/r/.home` and a clone in `/r/svc`: review F6 of 2026-12-28).
  */
-function repositoriesAround(dir: string, home: string, p: typeof path.posix, real: RealPath): Set<string> | null {
+function repositoriesAround(dir: string, home: string, p: typeof path.posix, disk: PlaceDisk, platform: NodeJS.Platform): Set<string> | { why: string } {
+  const { real } = disk;
   const at = p.resolve(dir);
-  if (homeAtOrBelow(at, home, p, real)) return null;
+  const isHome = (folder: string) => homeAtOrBelow(folder, home, p, real) && homeAtOrBelow(home, folder, p, real);
+  if (homeAtOrBelow(at, home, p, real)) return { why: isHome(at) ? CARGO_HOME_IS_PROJECT : CARGO_HOME_IN_PROJECT };
   const around = new Set<string>();
   for (const start of new Set(forms(at, p, real))) {
     around.add(start);
     let own = false;
-    const parts: string[] = [];
-    for (let folder = start, level = 0; level < 128; level++) {
-      if (projectExists(p.join(folder, ".git"))) {
-        const ofHome = homeAtOrBelow(folder, home, p, real);
-        if (!ofHome || !own || parts.some((target) => forms(p.join(folder, ".git"), p, real).some((git) => isInside(target, git, p)))) {
-          if (ofHome && homeAtOrBelow(home, folder, p, real)) return null;
-          around.add(folder);
-        }
+    let folder = start;
+    for (let level = 0; ; level++) {
+      if (level >= MAX_REPOSITORY_FOLDERS) return { why: CARGO_REPOSITORY_NOT_KNOWN };
+      if (disk.exists(p.join(folder, ".git"))) {
+        const main = mainCheckout(folder, p, disk, platform);
+        if ((!own && isHome(folder)) || (main !== null && isHome(main))) return { why: CARGO_PROJECT_IN_HOME };
+        if (!isHome(folder)) around.add(folder);
+        if (main !== null) around.add(main);
         own = true;
-        const target = gitFileTarget(folder, p);
-        if (target !== null) for (const form of forms(target, p, real)) parts.push(form);
       }
       const up = p.dirname(folder);
       if (up === folder) break;
@@ -268,20 +296,20 @@ function repositoriesAround(dir: string, home: string, p: typeof path.posix, rea
  * folder, which is below the home: with `HOME=/app`, the repository in `/app` and the project in `/app/svc`, the
  * repository's own `/app/.cargo/config.toml` was above it, and the program its `[build] rustc` names was run (review E1
  * of 2026-12-27; in 6.7.2 too). So cargo is not started where the home may be the repository, nor where one of those
- * folders is inside a repository around the project (repositoriesAround). A repository that holds no `.git` (an image
+ * folders is inside a repository around the project, nor where that is not known (repositoriesAround). A repository that holds no `.git` (an image
  * built from a copy) cannot be told: CHANGELOG.md, known limits.
  */
-export function cargoPlaceProblem(dir: string, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, cwd: string = cargoTreeInvocation(dir).cwd, real: RealPath = realOf): string | null {
+export function cargoPlaceProblem(dir: string, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, cwd: string = cargoTreeInvocation(dir).cwd, disk: PlaceDisk = DISK): string | null {
   const p = platform === "win32" ? path.win32 : path.posix;
   const home = homeOf(env, p);
-  const around = repositoriesAround(dir, home, p, real);
-  if (around === null) return CARGO_HOME_IS_PROJECT;
+  const around = repositoriesAround(dir, home, p, disk, platform);
+  if ("why" in around) return around.why;
   const places: Array<[string, string, string]> = [
     [cwd, "the folder it would run in (in this server's data folder)", "FOURDA_MCP_HOME"],
     [p.resolve(cwd, env.CARGO_HOME?.trim() || p.join(home, ".cargo")), "CARGO_HOME", "CARGO_HOME"],
     [p.resolve(cwd, env.RUSTUP_HOME?.trim() || p.join(home, ".rustup")), "RUSTUP_HOME", "RUSTUP_HOME"],
   ];
-  for (const [folder, what, variable] of places) if (forms(folder, p, real).some((form) => [...around].some((top) => isInside(form, top, p)))) return cargoPlaceInside(what, variable);
+  for (const [folder, what, variable] of places) if (forms(folder, p, disk.real).some((form) => [...around].some((top) => isInside(form, top, p)))) return cargoPlaceInside(what, variable);
   return null;
 }
 
@@ -306,7 +334,8 @@ export function findCargo(dir: string, env: NodeJS.ProcessEnv = process.env, pla
   // By the PATH folder's text alone, against a repository's as written and as it really is: resolving every one of them would
   // wait on a mapped drive that is gone. One in a third spelling (a short name, a link of its own) is not known for the
   // repository's (CHANGELOG.md, known limits).
-  const around = [...(repositoriesAround(dir, homeOf(env, p), p, realOf) ?? [])];
+  const repositories = repositoriesAround(dir, homeOf(env, p), p, DISK, platform);
+  const around = "why" in repositories ? [] : [...repositories];
   const kept: string[] = [];
   let refused: string | null = null;
   const raw = env[pathVariableNames(env, platform)[0] ?? "PATH"] ?? "";
