@@ -18,6 +18,7 @@
  *   the highest is judged either way.
  */
 
+import { pushTo } from "../live/push-to.js";
 import type { PackageReleaseIndex } from "../live/release-metadata.js";
 import { pushAll } from "../array-utils.js";
 import type { DetailedItem } from "./dependency-check-concise.js";
@@ -221,7 +222,7 @@ function updateAdvice(locked: MergeItem[], fresh: MergeItem, places: LockedPlace
   const toMove = new Map<string, string[]>();
   for (const l of locked) {
     if (lockedVerdict(l) === "proceed") continue;
-    for (const dir of places.heldIn(l.to)) toMove.set(dir, [...(toMove.get(dir) ?? []), l.to]);
+    for (const dir of places.heldIn(l.to)) pushTo(toMove, dir, l.to);
   }
   const dirs = [...toMove.keys()].sort((a, b) => Number(b === ".") - Number(a === ".") || (a < b ? -1 : a > b ? 1 : 0));
   if (dirs.length === 0) return "";
@@ -231,7 +232,7 @@ function updateAdvice(locked: MergeItem[], fresh: MergeItem, places: LockedPlace
   };
   // Folders that run the same command are named together, in the order of the folders.
   const byCommand = new Map<string, string[]>();
-  for (const dir of dirs) byCommand.set(commandFor(dir), [...(byCommand.get(commandFor(dir)) ?? []), dir]);
+  for (const dir of dirs) pushTo(byCommand, commandFor(dir), dir);
   const groups = [...byCommand];
   const shown = groups.slice(0, MAX_ADVISED_COMMANDS).map(([command, where]) => (onlyRoot(dirs) ? command : `${command} in ${foldersText(where)}`));
   const rest = groups.slice(MAX_ADVISED_COMMANDS).reduce((n, [, where]) => n + where.length, 0);
