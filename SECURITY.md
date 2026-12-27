@@ -94,19 +94,31 @@ five business days.
   scan says that it is not platform-filtered and why. Turn it on for
   repositories you trust.
 - **The cargo it starts is one it found itself.** It looks through `PATH` and
-  passes over every folder that is relative, inside the project or the
+  passes over every folder that is relative, inside the project or a
   repository around it, a `node_modules` folder, or on another machine; on
   Windows it takes only `cargo.exe`. cargo is given those same folders as its
   own `PATH`, for the programs it starts in turn. A `cargo` that a repository
   commits to `node_modules/.bin`, which npx puts first on the `PATH` of a
-  server it starts, is never run. Where the project is your home
-  folder or one above it (`HOME=/app` in a container), or is in a home folder
-  kept in git and has no repository of its own, the home may be the repository:
-  there a `PATH` folder inside it is taken only when it is `CARGO_HOME`'s `bin`.
+  server it starts, is never run.
+- **Where it does not start cargo at all.** cargo takes its configuration from
+  the folder it runs in and every folder above it, and from `CARGO_HOME`, and a
+  `.cargo/config.toml` can name a program that cargo runs; rustup takes a
+  `rust-toolchain.toml` the same way, and its toolchains from `RUSTUP_HOME`.
+  The server runs cargo in its own data folder, which is in your home folder
+  unless `FOURDA_MCP_HOME` moves it. So cargo is not started where the home
+  folder may be the repository (the project is the home folder or one above it,
+  or is in a home folder kept in git and has no repository of its own, as with
+  `HOME=/app` in a container), nor where the data folder, `CARGO_HOME` or
+  `RUSTUP_HOME` is in a repository around the project; the scan then says that
+  it is not platform-filtered, and why. A repository is known by its `.git`: a
+  home folder that is a copy of one without it cannot be told from an ordinary
+  home, and cargo reads the `.cargo/config.toml` such a copy holds. Where you
+  run the server that way, set `FOURDA_CARGO_TREE=off`.
 - **What cargo is given.** It
   runs cargo from a directory the server owns, names the project only through
-  `--manifest-path`, and passes `--offline --locked`, so a scanned repository's
-  `.cargo/config.toml` (rustc wrappers, aliases) is never honoured. Before cargo
+  `--manifest-path`, and passes `--offline --locked`, so the `.cargo/config.toml`
+  (rustc wrappers, aliases) of a scanned repository is not above it and is not
+  read, but for the copy without a `.git` named above. Before cargo
   is started, every manifest it would load (the one beside the lockfile, every
   `Cargo.toml` above it whatever spelling its workspace table has, members, their
   patterns expanded as cargo expands them, each folder a pattern lists judged
