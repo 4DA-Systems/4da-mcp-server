@@ -684,6 +684,7 @@ export function unlockedManifestSources(root: string, manifests: ReadonlyArray<{
   const taken = new Set(known.map((g) => key(mapEcosystem(g.language), g.dir)));
   const roots: CargoRootsRead = new Map();
   const cargoManifests: CargoManifestsRead = new Map();
+  const given = new Set<readonly PrivateIndexEntry[]>();
   for (const m of manifests) {
     const base = path.basename(m.path);
     const ecosystem = m.ecosystem === "crates.io" && base === "Cargo.toml" ? "crates.io" : m.ecosystem === "npm" && base === "package.json" ? "npm" : null;
@@ -694,7 +695,7 @@ export function unlockedManifestSources(root: string, manifests: ReadonlyArray<{
     out.files.push(path.join(dir, base));
     try {
       if (ecosystem === "crates.io") {
-        for (const entry of manifestPrivateSources(dir, ecosystem, { within: root, roots, manifests: cargoManifests, inputs })) {
+        for (const entry of manifestPrivateSources(dir, ecosystem, { within: root, roots, manifests: cargoManifests, inputs, given })) {
           if (entry.unread !== undefined) notRead(ecosystem, entry);
           else if (entry.name) out.entries.push({ ecosystem, entry });
         }
