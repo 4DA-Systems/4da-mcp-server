@@ -41,7 +41,7 @@ const { listJudgedFolder, notThereCode } = await vi.importActual<typeof import("
 let base: string;
 let dir: string;
 beforeEach(() => {
-  base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1227-unlisted-")));
+  base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1227-unlisted-")));
   dir = path.join(base, "ws");
   fs.mkdirSync(dir);
   unlistable.clear();

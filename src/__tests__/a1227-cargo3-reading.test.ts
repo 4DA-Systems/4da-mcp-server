@@ -32,7 +32,7 @@ import type { PrivateIndexEntry } from "../live/private-packages.js";
 
 let dir: string;
 beforeEach(() => {
-  dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1227-cargo3-")));
+  dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1227-cargo3-")));
   reads.clear();
   resetPrivateGuard();
 });

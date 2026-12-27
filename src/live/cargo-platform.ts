@@ -303,7 +303,9 @@ export function findCargo(dir: string, env: NodeJS.ProcessEnv = process.env, pla
   const p = platform === "win32" ? path.win32 : path.posix;
   const place = cargoPlaceProblem(dir, env, platform);
   if (place !== null) return { why: place };
-  // By the PATH folder's text alone: resolving every one of them would wait on a mapped drive that is gone (known limits).
+  // By the PATH folder's text alone, against a repository's as written and as it really is: resolving every one of them would
+  // wait on a mapped drive that is gone. One in a third spelling (a short name, a link of its own) is not known for the
+  // repository's (CHANGELOG.md, known limits).
   const around = [...(repositoriesAround(dir, homeOf(env, p), p, realOf) ?? [])];
   const kept: string[] = [];
   let refused: string | null = null;

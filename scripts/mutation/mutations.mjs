@@ -7282,7 +7282,7 @@ export const mutations = [
     tests: ["src/__tests__/a1227-cargo4-home.test.ts"] },
   { id: "CV09", area: "audit-1227-cargo4", file: "src/live/cargo-platform.ts",
     find: "const forms = (file: string, p: typeof path.posix, real: RealPath): string[] => [file, realThroughExisting(file, p, real) ?? file];",
-    replace: "const forms = (file: string, p: typeof path.posix, real: RealPath): string[] => (p.sep !== \"\" ? [file] : [real(file) ?? file]);",
+    replace: "const forms = (file: string, p: typeof path.posix, real: RealPath): string[] => [p === path.win32 ? file : file, real === realOf ? file : file];",
     intent: "a data folder that is a link into the repository is not known for one",
     tests: ["src/__tests__/a1227-cargo4-home.test.ts"] },
   { id: "CV10", area: "audit-1227-cargo4", file: "src/live/cargo-platform.ts",

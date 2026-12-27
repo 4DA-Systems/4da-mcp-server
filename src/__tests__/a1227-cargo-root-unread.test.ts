@@ -60,7 +60,7 @@ describe("a virtual workspace root whose members could not be listed", () => {
   });
 
   it("the scanner keeps such a root as a Rust project, and no other root that declares nothing", () => {
-    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1227-root-unread-")));
+    const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1227-root-unread-")));
     try {
       const put = (rel: string, text: string) => {
         fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
@@ -111,7 +111,7 @@ describe("a virtual workspace root in a subfolder, with no lockfile", () => {
   });
 
   it("the walk lists such a root for the rules, and none that has no workspace table", () => {
-    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1227-root-listed-")));
+    const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1227-root-listed-")));
     try {
       const put = (rel: string, text: string) => {
         fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });

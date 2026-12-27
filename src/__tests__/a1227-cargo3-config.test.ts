@@ -29,7 +29,7 @@ const HARMLESS = "[net]\nretry = 3\n";
 
 let top: string;
 beforeEach(() => {
-  top = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1227-cargo3-")));
+  top = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1227-cargo3-")));
   reads.clear();
 });
 afterEach(() => {

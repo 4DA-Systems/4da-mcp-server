@@ -41,7 +41,7 @@ const reason = (run: () => unknown): string => {
 const link = (at: string, to: string) => fs.symlinkSync(path.join(dir, to), path.join(dir, at), process.platform === "win32" ? "junction" : "dir");
 
 beforeEach(() => {
-  base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1227-cargo-members-")));
+  base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1227-cargo-members-")));
   dir = path.join(base, "ws");
   fs.mkdirSync(dir);
 });

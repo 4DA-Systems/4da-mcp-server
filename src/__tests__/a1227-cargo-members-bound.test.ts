@@ -32,7 +32,7 @@ const PKG = (name: string, deps = "") => `[package]\nname = "${name}"\nversion =
 const ROOT = (patterns: string[]) => `[workspace]\nmembers = [${patterns.map((p) => JSON.stringify(p)).join(", ")}]\nresolver = "2"\n`;
 
 beforeEach(() => {
-  dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1227-members-")));
+  dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1227-members-")));
 });
 afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
 

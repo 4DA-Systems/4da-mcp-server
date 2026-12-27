@@ -49,7 +49,7 @@ const LOCK = (entries = "") => `version = 4\n\n[[package]]\nname = "app"\nversio
 beforeAll(() => setPathReachPlatformForTests("win32"));
 afterAll(() => setPathReachPlatformForTests(null));
 beforeEach(() => {
-  dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1227-cargo-judge-")));
+  dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1227-cargo-judge-")));
   fs.mkdirSync(path.join(dir, ".git"));
   write("Cargo.lock", LOCK());
   write("src/main.rs", "fn main() {}\n");
