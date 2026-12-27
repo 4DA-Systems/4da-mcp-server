@@ -16,9 +16,11 @@
  * it uses: a `.env` encrypted by git-crypt, one only root may open, one with a key of 300 KB on a line. Each withheld
  * every package of the project that is not installed yet (review C2 of 2026-12-27, F2; not in 6.7.2, which read no
  * dotenv file). So (dotenvUnknown):
- * - a file this server does not open says nothing. Bun 1.3.14 run by a user who may not open it installs from the
- *   public registry, and pipenv 2026.17.4 stops there. A link into /dev, /proc or /sys is the one case where the tool
- *   sees more than this server: both tools read a registry through a `.env -> /dev/shm/env` (CHANGELOG, known limits);
+ * - a file the user this server runs as may not open says nothing. Bun 1.3.14 run by that user installs from the
+ *   public registry, and pipenv 2026.17.4 stops there. A file behind a link this server does not follow (a network
+ *   path, a device, /dev, /proc, /sys) is another matter: the tool follows the link, and both tools took a private
+ *   registry through a `.env -> /dev/shm/env`. What such a file holds is not known, so the names stay private, as
+ *   for every other settings file behind such a link;
  * - a file that was read and holds NUL characters, or a line past the bound, says nothing unless its bytes hold one of
  *   the names. Bun took the registry of a line that came after NUL bytes, and of one after a line of 300 KB, and
  *   pipenv the first of the two: then it is not known what the tool takes, and the names stay private;

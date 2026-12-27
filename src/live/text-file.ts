@@ -201,8 +201,9 @@ export function readTextFile(file: string): string {
 /**
  * What reading one file that decides which package names are private gave: a lockfile, a registry
  * or index configuration, a manifest. `unreadable` is a file that is there and whose text is not
- * known; `reason` completes the sentence "<file> <reason>". `unopened`: this server does not open the
- * file at all (the user it runs as may not, a link on the way is not followed, it is no regular file).
+ * known; `reason` completes the sentence "<file> <reason>". `unopened`: the user this server runs as
+ * may not open the file, or it is no regular file: a tool run by the same user reads nothing from it
+ * either. NOT a file behind a link this server does not follow: the tool follows the link.
  * `bytes`: it was read whole, and its bytes decode to no text. A dotenv file is judged by the two
  * (dotenv-registry.ts); for every other rule file an unreadable one is unreadable, whatever the cause.
  */
@@ -246,11 +247,11 @@ export function readRuleFile(file: string, limit?: { bytes: number; words: strin
     const reach = pathTextReach(file);
     if (reach) return { state: "unreadable", reason: notOpenedWords(reach)! };
     const folder = refusedLinkOnPath(path.dirname(file), { systemFiles: true });
-    if (folder) return systemLinkToNoFile(folder, file) ? { state: "absent" } : { state: "unreadable", reason: `is not read: ${refusedLinkWords(folder)}`, unopened: true };
+    if (folder) return systemLinkToNoFile(folder, file) ? { state: "absent" } : { state: "unreadable", reason: `is not read: ${refusedLinkWords(folder)}` };
     const own = fs.lstatSync(file);
     if (own.isSymbolicLink()) {
       const refused = refusedLinkOnPath(file, { below: path.dirname(file), systemFiles: true });
-      if (refused) return systemLinkToNoFile(refused, file) ? { state: "absent" } : { state: "unreadable", reason: `is not read: ${refusedLinkWords(refused)}`, unopened: true };
+      if (refused) return systemLinkToNoFile(refused, file) ? { state: "absent" } : { state: "unreadable", reason: `is not read: ${refusedLinkWords(refused)}` };
     }
     const stat = own.isSymbolicLink() ? fs.statSync(file) : own;
     if (!stat.isFile()) return { state: "absent" };

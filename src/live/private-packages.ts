@@ -1694,9 +1694,6 @@ export function readerFailureReason(where: string, what: string, ecosystem: stri
   return `this project's registry configuration could not be read: ${where}, ${what}; no ${ecosystem} package is treated as public until it can be read (correct the file, or report the error to the 4DA MCP server's maintainers)`;
 }
 
-/** How many folders recorded for a dotenv file alone stale() looks at on each call, and for how long it goes on past them. A test sets both. */
-export const DOTENV_LOOK = { least: 128, ms: 50 };
-
 /** At most this many npm configuration files are read in all (the project's, the user's, and the files they name). */
 const MAX_FOLLOWED = 512;
 
@@ -1862,16 +1859,6 @@ export class PrivatePackageRules {
   private retry = false;
   /** Every file the rules were read from (present or not), with its signature then. */
   private inputs: Map<string, FileSignature> = new Map();
-  /**
-   * The same for each member's folder that holds no settings file but a dotenv file Bun loads: the folder and those
-   * files, by folder. In most of them nothing names a registry, and a monorepo has one in every package: with 3,000,
-   * taking all their signatures at every call took a second (a stat is 0.15 ms on the Windows machine measured). So
-   * stale() looks at DOTENV_LOOK.least of them a call, and goes on through the rest while DOTENV_LOOK.ms last: all of
-   * them wherever they are few or a stat is fast, and past that each within some calls (README, "What is not read").
-   */
-  private readonly inTurn = new Map<string, Map<string, FileSignature>>();
-  /** Where the next look at inTurn starts. */
-  private nextInTurn = 0;
   /**
    * The rules of earlier reads, kept in force beside this one because a file or folder they were read from is gone
    * (reread). Every answer that can withhold a name asks them too; one is dropped when every source it was read from is
@@ -2052,12 +2039,11 @@ export class PrivatePackageRules {
     // Signatures first: a write that lands while a file is read still reads as a change. The scanned
     // folders themselves too: a virtual environment created in one later is read then.
     this.inputs = signatureMap([...[...npmrcs, ...yarnrcs, ...yarn1rcs, ...bunfigs, ...pnpmWorkspaces, ...uvFiles, ...pyprojects, ...pipfiles, ...cargoFiles].map((f) => f.file), ...(goFile ? [goFile] : []), ...pipFiles, ...dirs.map((d) => path.resolve(d))], true);
-    // A member recorded for its dotenv files alone is looked at in turn with the others of its kind (inTurn).
-    const others = [".npmrc", yarnName, ".yarnrc", "bunfig.toml", "pnpm-workspace.yaml", "Pipfile", "Pipfile.lock", ".cargo"];
-    for (const [d, signature] of memberSignatures) {
-      if (others.some((name) => mayHold(d, name))) this.inputs.set(d, signature);
-      else this.inTurn.set(d, new Map([[d, signature]]));
-    }
+    // Every member's folder is an input, a folder recorded for its dotenv file alone too: all of them are looked at on
+    // every call (stale). A candidate of this release looked at those in turn, 128 a call, to save the look (0.3 ms a
+    // folder on Windows): a registry written into the .env of one of 3,000 packages while the server runs was then
+    // noticed up to 24 calls later, and the names it makes private were looked up meanwhile.
+    for (const [d, signature] of memberSignatures) this.inputs.set(d, signature);
     this.folderInputs = new Set([...dirs.map((d) => path.resolve(d)), ...members]);
     // A file's text, null when nothing is there. One that is there and could not be read, or is past a
     // size or line bound (config-limits.ts), is recorded: its ecosystem fails closed under `scope`.
@@ -2173,7 +2159,7 @@ export class PrivatePackageRules {
     /** One dotenv file a package manager loads, by the names it takes a registry from (dotenv-registry.ts). `shown`: how an answer names it. */
     const readDotenv = (kind: "pipenvDotenv" | "bunDotenv", file: string, scope: string, shown: string = file): ScopedSetting | null => {
       const [ecosystem, tool, setting] = kind === "bunDotenv" ? (["npm", "bun install", "a registry that may not be public"] as const) : (["PyPI", "pipenv", "an index that may not be public"] as const);
-      (this.inTurn.get(scope) ?? this.inputs).set(file, fileSignature(file, true));
+      this.inputs.set(file, fileSignature(file, true));
       const got = readRuleFile(file, { bytes: MAX_CONFIG_BYTES, words: BOUND_WORDS.size });
       // One that cannot be parsed counts only when it may write one of the names (dotenv-registry.ts): any project may have one.
       const unknown = dotenvUnknown(got, kind === "bunDotenv" ? BUN_DOTENV : PIPENV_DOTENV);
@@ -2669,19 +2655,7 @@ export class PrivatePackageRules {
 
   /** True when a file the rules came from, or the environment behind them, has changed since. */
   stale(env: NodeJS.ProcessEnv = this.env): boolean {
-    return this.retry || envKeyOf(env, this.consulted) !== this.envKey || anySignatureChanged(this.inputs) || this.inTurnChanged();
-  }
-
-  /** Whether one of the folders of inTurn looked at on this call changed. */
-  private inTurnChanged(): boolean {
-    const folders = [...this.inTurn.values()];
-    const started = performance.now();
-    for (let looked = 0; looked < folders.length; looked++) {
-      if (looked >= DOTENV_LOOK.least && performance.now() - started >= DOTENV_LOOK.ms) break;
-      const at = this.nextInTurn++ % folders.length;
-      for (const [p, recorded] of folders[at]) if (fileSignature(p, true) !== recorded) return true;
-    }
-    return false;
+    return this.retry || envKeyOf(env, this.consulted) !== this.envKey || anySignatureChanged(this.inputs);
   }
 
   /**
@@ -2751,8 +2725,7 @@ export class PrivatePackageRules {
     // Everything that exists is read again (additions and edits count); what the last reading had from a file or folder
     // that is gone now stays in force beside it, unless the fresh read says all of it anyway (a deleted file that held no rule).
     // Settings files only: a project folder gone whose settings files were absent gave no rule (its files would be here).
-    const inputs = [base.inputs, ...base.inTurn.values()].flatMap((files) => [...files]);
-    const missing = inputs.filter(([p, signature]) => signature !== ABSENT && !base.folderInputs.has(p) && gone(p)).map(([p]) => p);
+    const missing = [...base.inputs].filter(([p, signature]) => signature !== ABSENT && !base.folderInputs.has(p) && gone(p)).map(([p]) => p);
     // A settings file there that could not be read (or a reader that failed) is as one missing: what the last reading
     // said stays in force while it lasts.
     const unread = fresh.failures.length > 0 || fresh.unreadable.length > 0;

@@ -4,8 +4,13 @@
  *
  * A monorepo has a `.env` in every package. Each such folder was asked for every settings file there is, and all their
  * signatures were taken again at every call: with 3,000 of them a ping waited 12 s at the start and every later call took
- * a second, 4.7 s and 0.03 s in 6.7.2. A member's folder is listed now and only what it holds is opened, and those that
- * hold a dotenv file and no other settings file are looked at in turn. Counted in file system calls, never by a clock.
+ * a second, 4.7 s and 0.03 s in 6.7.2. A member's folder is listed now and only what it holds is opened. Counted in file
+ * system calls, never by a clock.
+ *
+ * Every such folder is still looked at on every call. The first form of this fix looked at those that hold a dotenv file
+ * and no other settings file in turn, 128 a call: a registry written into the .env of one package of 3,000 while the
+ * server runs was then noticed up to 24 calls later, and the names it makes private were looked up meanwhile. The lead
+ * took the look back (0.3 ms a folder on Windows) for the promise that a settings file is read on the next call.
  */
 import * as fs from "node:fs";
 import { createRequire, syncBuiltinESMExports } from "node:module";
@@ -13,11 +18,10 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { callMark, LiveIntelligence, PROJECT_FOLDER, type ProjectWalk, WATCH_BOUND } from "../live/index.js";
-import { DOTENV_LOOK, PrivatePackageRules } from "../live/private-packages.js";
+import { PrivatePackageRules } from "../live/private-packages.js";
 import { scanProjectTree, SETTINGS_FOLDERS, treeResolutionGroups } from "../project-tree.js";
 
 let dir: string;
-const look = { ...DOTENV_LOOK };
 const watch = WATCH_BOUND.folders;
 const settings = SETTINGS_FOLDERS.bound;
 const HOME = () => ({ HOME: path.join(dir, "home"), USERPROFILE: path.join(dir, "home") });
@@ -25,7 +29,6 @@ beforeEach(() => {
   dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1227-envs-")));
 });
 afterEach(() => {
-  Object.assign(DOTENV_LOOK, look);
   WATCH_BOUND.folders = watch;
   SETTINGS_FOLDERS.bound = settings;
   fs.rmSync(dir, { recursive: true, force: true });
@@ -103,16 +106,13 @@ describe("a member's folder is asked for the settings files it holds, and no oth
       put(`apps/a0/${name}`, 'npmScopes:\n  zqs:\n    npmRegistryServer: "https://npm.zq-priv.invalid/"\n');
       const rules = PrivatePackageRules.read([dir], { ...HOME(), YARN_RC_FILENAME: name }, [a]);
       expect(rules.reasonFor("npm", "@zqs/x"), name).toContain("zq.yml");
-      // It is a settings file like another: looked at on every call, though the folder is otherwise one of a dotenv file.
-      DOTENV_LOOK.least = 0;
-      DOTENV_LOOK.ms = 0;
+      // It is a settings file like another: looked at on every call.
       put(`apps/a0/${name}`, "npmScopes: {}\n");
       expect(rules.stale(), name).toBe(true);
       const again = PrivatePackageRules.read([dir], { ...HOME(), YARN_RC_FILENAME: name }, [a]);
       later("apps/a0/new.txt", "");
       expect(again.stale(), `${name}: the folder`).toBe(true);
       fs.rmSync(path.join(dir, "apps/a0/new.txt"));
-      Object.assign(DOTENV_LOOK, look);
       fs.rmSync(path.join(dir, "apps/a0", name));
     }
   });
@@ -127,8 +127,6 @@ describe("a member's folder is asked for the settings files it holds, and no oth
     // And on every call, a dotenv file there or not.
     put("one/package.json", "{}");
     put("one/.env", "A=1\n");
-    DOTENV_LOOK.least = 0;
-    DOTENV_LOOK.ms = 0;
     const both = PrivatePackageRules.read([path.join(dir, "one")], HOME(), [path.join(dir, "one")]);
     put("one/.env", PRIVATE);
     expect(both.stale()).toBe(true);
@@ -142,10 +140,9 @@ describe("a member's folder is asked for the settings files it holds, and no oth
   });
 });
 
-describe("a folder recorded for its dotenv file alone is looked at in turn", () => {
-  it("few of them: each at every call. A file that changes, appears or goes is seen on the next", () => {
+describe("a folder recorded for its dotenv file alone is looked at on every call, like every other", () => {
+  it("a file that changes, appears or goes is seen on the next call", () => {
     const all = members(5);
-    DOTENV_LOOK.ms = 0;
     const read = () => PrivatePackageRules.read([dir], HOME(), all);
     let rules = read();
     expect(rules.stale()).toBe(false);
@@ -159,27 +156,14 @@ describe("a folder recorded for its dotenv file alone is looked at in turn", () 
     expect(rules.reread(HOME()).reasonFor("npm", "@zqs/x")).toContain(".npmrc");
   });
 
-  it("more than are looked at on one call: the next call goes on where this one stopped, and each is reached", () => {
-    const all = members(7);
-    DOTENV_LOOK.least = 3;
-    DOTENV_LOOK.ms = 0;
+  it("however many there are: every one on one call, and a registry written into the last is seen on the next", () => {
+    const all = members(200);
     const rules = PrivatePackageRules.read([dir], HOME(), all);
-    const seen = [1, 2, 3].map(() => looked(() => expect(rules.stale()).toBe(false)).filter((p) => p.endsWith("/.env")).map((p) => p.split("/")[1]).sort());
-    expect(seen).toEqual([["a0", "a1", "a2"], ["a3", "a4", "a5"], ["a0", "a1", "a6"]]);
-    put("apps/a5/.env", PRIVATE);
-    expect([1, 2].map(() => rules.stale())).toEqual([false, true]);
-  });
-
-  it("past the number it goes on while the time lasts: all of them where a look is fast", () => {
-    const all = members(7);
-    DOTENV_LOOK.least = 1;
-    DOTENV_LOOK.ms = 60_000;
-    const rules = PrivatePackageRules.read([dir], HOME(), all);
-    expect(looked(() => expect(rules.stale()).toBe(false)).filter((p) => p.endsWith("/.env"))).toHaveLength(7);
-  });
-
-  it("the numbers in force", () => {
-    expect(look).toEqual({ least: 128, ms: 50 });
+    const seen = looked(() => expect(rules.stale()).toBe(false)).filter((p) => p.endsWith("/.env"));
+    expect(new Set(seen).size).toBe(200);
+    put("apps/a199/.env", PRIVATE);
+    expect(rules.stale()).toBe(true);
+    expect(rules.reread(HOME()).ecosystemWide("npm", all[199], false)).toContain("BUN_CONFIG_REGISTRY");
   });
 
   it("a folder that holds another settings file too is looked at on every call", () => {
@@ -194,11 +178,9 @@ describe("a folder recorded for its dotenv file alone is looked at in turn", () 
     put("c/.env", "A=1\n");
     fs.mkdirSync(path.join(dir, "c/.cargo"));
     all.push(path.join(dir, "c"));
-    DOTENV_LOOK.least = 0;
-    DOTENV_LOOK.ms = 0;
     const rules = PrivatePackageRules.read([dir], HOME(), all);
     later("apps/a0/new.txt", "");
-    expect(rules.stale(), "looked at in turn, and not on this call").toBe(false);
+    expect(rules.stale(), "a folder with a dotenv file alone").toBe(true);
     for (const d of all.slice(2)) {
       const again = PrivatePackageRules.read([dir], HOME(), all);
       later(path.relative(dir, path.join(d, "new.txt")), "");

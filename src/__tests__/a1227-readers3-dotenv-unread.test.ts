@@ -137,13 +137,39 @@ describe("a dotenv file the user may not open says nothing, and any other settin
     expect(wide("npm")).toBeNull();
   });
 
-  it("one behind a folder link that is not followed", () => {
+  // A link this server does not follow is another matter than a file the user may not open: the tool follows it.
+  // Bun 1.3.14 and pipenv 2026.17.4 both took a private registry through `.env -> /dev/shm/env` (fix-p3\s\bun-kinds.sh,
+  // pipenv-kinds.sh), so what such a file holds is not known and the names stay private, as behind any such link.
+  it("one behind a folder link that is not followed is not known, and keeps the names private", () => {
     put(NPM);
     const at = path.join(folder(), "linked");
     setPathReachPlatformForTests("win32");
     try {
       fs.symlinkSync("\\\\192.0.2.1\\share\\x", at, "dir");
-      expect(readRuleFile(path.join(at, ".env"))).toMatchObject({ state: "unreadable", unopened: true });
+      const read = readRuleFile(path.join(at, ".env"));
+      expect(read).toEqual({ state: "unreadable", reason: expect.stringMatching(/^is not read: the link /) });
+      expect(dotenvUnknown(read, BUN_DOTENV)).toMatch(/^is not read: the link /);
+    } finally {
+      setPathReachPlatformForTests(null);
+      fs.rmSync(at, { force: true });
+    }
+  });
+
+  it("a .env that is itself a link to a path on another machine: every npm package not installed yet stays private", () => {
+    put(NPM);
+    const at = path.join(folder(), ".env");
+    setPathReachPlatformForTests("win32");
+    let linked = true;
+    try {
+      try {
+        fs.symlinkSync("\\\\192.0.2.1\\share\\env", at, "file");
+      } catch {
+        linked = false; // No right to make a link here.
+      }
+      if (linked) {
+        expect(readRuleFile(at)).toEqual({ state: "unreadable", reason: expect.stringMatching(/^is not read: the link /) });
+        expect(wide("npm")).toMatch(/\.env.*is not read: the link /);
+      }
     } finally {
       setPathReachPlatformForTests(null);
       fs.rmSync(at, { force: true });
@@ -164,7 +190,7 @@ describe("a dotenv file the user may not open says nothing, and any other settin
     expect(wide("npm")).toContain("could not be read (EACCES)");
   });
 
-  it.skipIf(process.platform === "win32")("a link into /dev: the file it leads to is not opened, and says nothing", () => {
+  it.skipIf(process.platform === "win32")("a link into /dev: the file it leads to is not opened, and the names stay private", () => {
     put(NPM);
     // /dev/shm is Linux's; on macOS the link leads nowhere, which is an absent file.
     const at = `/dev/shm/zq-readers3-${process.pid}`;
@@ -172,8 +198,10 @@ describe("a dotenv file the user may not open says nothing, and any other settin
     if (there) fs.writeFileSync(at, "A=1\n");
     try {
       fs.symlinkSync(at, path.join(folder(), ".env"));
-      if (there) expect(readRuleFile(path.join(folder(), ".env"))).toMatchObject({ state: "unreadable", unopened: true });
-      expect(wide("npm")).toBeNull();
+      if (there) expect(readRuleFile(path.join(folder(), ".env"))).toEqual({ state: "unreadable", reason: expect.stringMatching(/a system file outside the project/) });
+      // Where /dev/shm is not there (macOS) the link leads to no file, which is an absent one.
+      if (there) expect(wide("npm")).toMatch(/\.env.*is not read/);
+      else expect(wide("npm")).toBeNull();
     } finally {
       if (there) fs.rmSync(at);
     }
@@ -185,12 +213,13 @@ describe("dotenvUnknown, by what reading the file gave", () => {
 
   it("a file that is absent, not opened, or plain text leaves nothing unknown", () => {
     expect(dotenvUnknown({ state: "absent" }, BUN_DOTENV)).toBeNull();
-    expect(dotenvUnknown({ state: "unreadable", reason: "is not followed", unopened: true }, BUN_DOTENV)).toBeNull();
+    expect(dotenvUnknown({ state: "unreadable", reason: "could not be read (EACCES)", unopened: true }, BUN_DOTENV)).toBeNull();
     expect(dotenvUnknown({ state: "read", text: PRIVATE_NPM }, BUN_DOTENV)).toBeNull();
   });
 
-  it("one that was not read for another reason (past the size bound, a path that is not opened) is not known", () => {
+  it("one that was not read for another reason (past the size bound, a link that is not followed) is not known", () => {
     expect(dotenvUnknown({ state: "unreadable", reason: "is larger" }, BUN_DOTENV)).toBe("is larger");
+    expect(dotenvUnknown({ state: "unreadable", reason: "is not read: the link x leads to y" }, BUN_DOTENV)).toBe("is not read: the link x leads to y");
   });
 
   it("bytes count by the tool's own names, in any letter case, with NUL characters between the letters", () => {
