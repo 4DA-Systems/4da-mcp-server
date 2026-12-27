@@ -12,6 +12,7 @@ import { isMaintenanceNotice } from "./maintenance.js";
 import { isMalware } from "./malware.js";
 import type { VulnerabilityEntry } from "./types.js";
 import { pushAll } from "../array-utils.js";
+import { pushTo } from "./push-to.js";
 
 const RANK: Record<string, number> = { unknown: 0, low: 1, medium: 2, high: 3, critical: 4 };
 
@@ -130,7 +131,7 @@ export function gradeAliasGroups(entries: readonly VulnerabilityEntry[]): Vulner
   const byCopy = new Map<string, VulnerabilityEntry[]>();
   for (const v of entries) {
     const key = `${v.ecosystem}\u0000${v.package}\u0000${v.currentVersion}\u0000${v.installDriftOf ?? ""}`;
-    byCopy.set(key, [...(byCopy.get(key) ?? []), v]);
+    pushTo(byCopy, key, v);
   }
   const regraded = new Map<VulnerabilityEntry, VulnerabilityEntry>();
   for (const copy of byCopy.values()) {

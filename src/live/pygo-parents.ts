@@ -28,6 +28,7 @@ import { isShellSafeName, isShellSafeVersion } from "./shell-safe.js";
 import { callMemo } from "../call-budget.js";
 import { readTextFile } from "./text-file.js";
 import { compareVersions } from "./version-compare.js";
+import { pushTo } from "./push-to.js";
 
 export type PythonLockFormat = "poetry" | "uv" | "compiled";
 
@@ -367,7 +368,7 @@ export function lockHoldsBack(lockfile: string, release: string, requiresDist: s
   for (const raw of requiresDist) {
     const r = parsePep508(raw);
     if (!r || r.extra) continue;
-    byName.set(r.name, [...(byName.get(r.name) ?? []), r.spec]);
+    pushTo(byName, r.name, r.spec);
   }
   for (const [name, specs] of byName) {
     const locked = lockedVersions(lockfile, name);

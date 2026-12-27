@@ -37,6 +37,7 @@ import type {
   ReleaseRequirement,
   ReleaseRequirements,
 } from "./release-metadata.js";
+import { pushAllTo } from "./push-to.js";
 
 const CRATES_API = "https://crates.io/api/v1/crates";
 export const CRATES_USER_AGENT = "4DA-MCP-Server/1.0 (https://4da.ai)";
@@ -113,7 +114,7 @@ export function defaultEnabledDependencies(line: SparseLine): Set<string> {
   for (const table of [line.features, line.features2]) {
     if (!table || typeof table !== "object") continue;
     for (const [name, values] of Object.entries(table)) {
-      if (Array.isArray(values)) features.set(name, [...(features.get(name) ?? []), ...values.filter((v): v is string => typeof v === "string")]);
+      if (Array.isArray(values)) pushAllTo(features, name, values.filter((v): v is string => typeof v === "string"));
     }
   }
   const enabled = new Set<string>();

@@ -27,6 +27,7 @@ import { moreRowsHint } from "./plan-row-limit.js";
 import { overrideCommandsOf } from "./upgrade-plan-overrides.js";
 import { peerConflictReader, type PeerContext } from "./upgrade-plan-peers.js";
 import { npmLockfileOf } from "./upgrade-planner-members.js";
+import { pushTo } from "../live/push-to.js";
 
 export interface PlanCommand {
   /** Project-relative directory the command runs in; "." for the root. */
@@ -403,7 +404,7 @@ function installedVersions(rows: SequencedRow[]): Map<string, string[]> {
   const note = (dir: string, pkg: string, version: string | null) => {
     if (!version) return;
     const k = `${dir}\0${pkg}`;
-    out.set(k, [...(out.get(k) ?? []), version]);
+    pushTo(out, k, version);
   };
   for (const r of rows) {
     for (const c of r.upgradeCommands ?? []) note(c.dir, r.package, r.currentVersion);

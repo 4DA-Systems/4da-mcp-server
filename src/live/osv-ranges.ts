@@ -19,6 +19,7 @@ import { isDeclaredNotice, isMaintenanceRecord } from "./maintenance.js";
 import { isMalwareRecord } from "./malware.js";
 import { pushAll } from "../array-utils.js";
 import { thirdPartyTimestamp } from "../untrusted-text.js";
+import { pushAllTo, pushTo } from "./push-to.js";
 
 /**
  * One affected span: [introduced, fixed), or [introduced, lastAffected]
@@ -264,9 +265,9 @@ export function advisoryRanges(vuln: OsvVulnerability, packageName: string, ecos
  */
 export function oneIdPerAdvisory(ids: readonly string[], advisories: readonly AdvisoryRanges[]): string[] {
   const links = new Map<string, string[]>();
-  for (const a of advisories) links.set(a.id, [...(links.get(a.id) ?? []), ...(a.aliases ?? [])]);
+  for (const a of advisories) pushAllTo(links, a.id, (a.aliases ?? []));
   const reverse = new Map<string, string[]>();
-  for (const [id, aliases] of links) for (const alias of aliases) reverse.set(alias, [...(reverse.get(alias) ?? []), id]);
+  for (const [id, aliases] of links) for (const alias of aliases) pushTo(reverse, alias, id);
   const seen = new Set<string>();
   const out: string[] = [];
   for (const id of ids) {
@@ -479,7 +480,7 @@ function readIndex(advisory: AdvisoryRanges, ecosystem: string): ReadIndex {
     index.all.push(v);
     const key = releaseKey(v);
     if (key === null) index.unkeyed.push(v);
-    else index.byKey.set(key, [...(index.byKey.get(key) ?? []), v]);
+    else pushTo(index.byKey, key, v);
   }
   for (const s of advisory.spans) {
     // A span with an unreadable bound and no mark (one cached before the mark existed) decides nothing either.

@@ -166,6 +166,7 @@ import {
 } from "./briefing-wisdom.js";
 import { maxOf, pushAll } from "../array-utils.js";
 import { STAYS_REVIEW, RAW_SOURCE, unreadCommandLines, readingText, readProjectRequirements, requirementsPairs, strictEvidence, unreadableReason } from "./briefing-command-check.js";
+import { pushTo } from "../live/push-to.js";
 
 // ============================================================================
 // Types
@@ -1041,7 +1042,7 @@ async function executeBriefing(
     let y = w.end;
     while (x < y && WRAP.includes(task[x])) x++;
     while (y > x && WRAP.includes(task[y - 1])) y--;
-    valueOf.set(w.label, [...(valueOf.get(w.label) ?? []), task.slice(x, y)]);
+    pushTo(valueOf, w.label, task.slice(x, y));
   }
   const withheldDismissed = allWithheld.filter((w) => (valueOf.get(w.shown) ?? []).some((v) => notPackages.words.some((n) => n === v || n.toLowerCase() === v.toLowerCase())));
   const withheldWords = allWithheld.filter((w) => !withheldDismissed.includes(w));

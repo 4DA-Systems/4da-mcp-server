@@ -25,6 +25,7 @@ import { exactVersion, MAX_LOCKFILE_LINE, parsePnpmKey, pnpmEntryIdentities, pnp
 import { expandWorkspaces, MAX_MEMBER_MANIFESTS, readManifestDeclarations, type ManifestDeclarations } from "./js-manifests.js";
 import { packageNameFromNodeModulesPath, parseCargoLockPackages, resolveInstallPath } from "./lockfile-parsers.js";
 import { projectReadFileSync, projectStatSync } from "../project-fs.js";
+import { pushTo } from "./push-to.js";
 
 export type LockfileFormat = "package-lock" | "pnpm" | "yarn" | "yarn-berry" | "bun" | "cargo";
 
@@ -802,7 +803,7 @@ export function bunParents(lock: BunLock, name: string, version: string): Parent
 function* cargoIndex(content: string): IndexBuild {
   const packages = parseCargoLockPackages(content);
   const versionsOf = new Map<string, string[]>();
-  for (const p of packages) versionsOf.set(p.name, [...(versionsOf.get(p.name) ?? []), p.version]);
+  for (const p of packages) pushTo(versionsOf, p.name, p.version);
   const cargoWritten = packages.some((p) => p.source !== null);
   const out: EdgeMap = new Map();
   let n = 0;

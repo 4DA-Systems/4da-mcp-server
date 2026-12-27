@@ -18,6 +18,7 @@ import { normalizePythonName } from "../live/lockfile-parsers-pygo.js";
 import { mergeProjectPythons, readProjectPythonAt, releasePythonSupport, type ProjectPython, type PythonSupport } from "../live/project-python.js";
 import type { PackageReleaseIndex, ReleaseRecord } from "../live/release-metadata.js";
 import type { CheckItem, Signal } from "./dependency-check-signals.js";
+import { pushTo } from "../live/push-to.js";
 
 /** checkRange's filter: releases that do not support the project's Python are not safe picks. */
 export interface PythonRangeFilter {
@@ -205,7 +206,7 @@ export function pythonRangeFilter(project: ProjectPython | null, ecosystem: stri
       for (const v of left) {
         const s = support(v);
         const need = s.status === "unsupported" ? `require Python ${s.requires}` : "list a Python requirement that could not be read";
-        groups.set(need, [...(groups.get(need) ?? []), v]);
+        pushTo(groups, need, v);
       }
       const parts = [...groups].map(([need, vs]) => `${vs.length === 1 ? vs[0] : `${vs.length} releases (${vs[0]} to ${vs[vs.length - 1]})`} ${vs.length === 1 ? need.replace(/^require /, "requires ").replace(/^list /, "lists ") : need}`);
       return `${andList(parts)}, and ${declares(project)} ${projectPythonText(project)}`;

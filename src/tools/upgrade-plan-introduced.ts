@@ -39,6 +39,7 @@ import { releaseCandidates } from "./upgrade-planner-installs.js";
 import { dropOverrideCommands, overrideCommandsOf } from "./upgrade-plan-overrides.js";
 import { leaveOut, stepKey } from "./upgrade-plan-left-out.js";
 import { projectExists, projectReadFileSync } from "../project-fs.js";
+import { pushAllTo, pushTo } from "../live/push-to.js";
 
 type Intel = Pick<LiveIntelligence, "getFixPathSources" | "lockfileFor" | "getProjectRoot">;
 
@@ -298,7 +299,7 @@ async function closureOf(lookups: WalkLookups, pkg: string, version: string, dea
     // What this release requires is asked for at once (bounded); the answers are read in order below.
     for (const q of wanted) if (!fromElsewhere(q.range)) void lookups.facts(q.name);
     for (const q of wanted) {
-      reqs.set(q.name, [...(reqs.get(q.name) ?? []), { by: key, range: q.range }]);
+      pushTo(reqs, q.name, { by: key, range: q.range });
       if (fromElsewhere(q.range)) return "unknown";
       const facts = await byDeadline(lookups.facts(q.name), deadline, null);
       if (!facts) return "unknown";
@@ -939,7 +940,7 @@ export async function withIntroducedDependents(rows: Row[], runOrder: readonly P
             for (const start of starts) {
               const reqs = await closureOf(lookups, pkg, start, deadline);
               if (reqs === "unknown") return reqs;
-              for (const [name, list] of reqs) merged.set(name, [...(merged.get(name) ?? []), ...list]);
+              for (const [name, list] of reqs) pushAllTo(merged, name, list);
             }
           }
           return merged;

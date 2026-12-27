@@ -36,6 +36,7 @@ import { nameMatchesAny, pnpmYamlList } from "./js-manifests.js";
 import { compareVersions } from "./version-compare.js";
 import { isPreRelease } from "./semver-utils.js";
 import { projectReadFileSync, projectStatSync } from "../project-fs.js";
+import { pushTo } from "./push-to.js";
 
 /** The package managers whose gate this module reads. */
 export type GateTool = "pnpm" | "npm" | "yarn" | "uv" | "bun";
@@ -136,7 +137,7 @@ function npmrc(text: string): { values: Map<string, string>; lists: Map<string, 
     const m = /^([A-Za-z0-9._-]+)(\[\])?\s*=\s*(.*)$/.exec(line);
     if (!m) continue;
     const value = m[3].trim().replace(/^"([^"]*)"$|^'([^']*)'$/, "$1$2");
-    if (m[2]) lists.set(m[1], [...(lists.get(m[1]) ?? []), value]);
+    if (m[2]) pushTo(lists, m[1], value);
     else values.set(m[1], value);
   }
   return { values, lists };

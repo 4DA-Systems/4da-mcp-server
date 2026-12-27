@@ -20,6 +20,7 @@ import type { LiveIntelligence } from "../live/index.js";
 import { cleanReleases, isPrereleaseVersion } from "../live/osv-ranges.js";
 import { compareVersions } from "../live/version-compare.js";
 import { leverBringsAt, liftMove, type FixPathStep, type ParentLever, type ParentUpgrade } from "./upgrade-planner-fixpaths.js";
+import { pushTo } from "../live/push-to.js";
 
 type Intel = Pick<LiveIntelligence, "getFixPathSources"> & Partial<Pick<LiveIntelligence, "queryAdvisories">>;
 
@@ -42,7 +43,7 @@ export async function withLeverHolds(steps: FixPathStep[], liveIntel: Intel, dea
       for (const lever of upgrade.levers) {
         if (!lever.to || lever.outcome || (!lever.commands?.length && !lever.instructions?.length && !lever.sameCommandsAs)) continue;
         const key = `${lever.name}\0${lever.version}\0${lever.to}`;
-        groups.set(key, [...(groups.get(key) ?? []), { step, upgrade, lever }]);
+        pushTo(groups, key, { step, upgrade, lever });
       }
     }
   }

@@ -16,6 +16,7 @@ import { fileSignature, type FileSignature } from "./file-signature.js";
 import { npmRangeAdmits } from "./range-satisfies.js";
 import type { InstallDriftRecord, InstallFixCommand, ResolvedDependency } from "./types.js";
 import { projectExists, projectReadFileSync, projectStatSync } from "../project-fs.js";
+import { pushTo } from "./push-to.js";
 
 /** Parent directories the lookup may climb for hoisted workspaces. */
 const MAX_PARENT_LEVELS = 6;
@@ -175,7 +176,7 @@ export function checkInstallState(
   const specs = new Map<string, string>();
   const declared = manifestDirect(dir, specs);
   const keysOf = new Map<string, string[]>();
-  for (const [key, name] of declared) keysOf.set(name, [...(keysOf.get(name) ?? []), key]);
+  for (const [key, name] of declared) pushTo(keysOf, name, key);
   const seenKeys = new Set<string>();
   const checked = resolved.map((dep) => {
     if (dep.ecosystem !== "npm" || !dep.version) return dep;

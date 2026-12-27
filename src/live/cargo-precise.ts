@@ -41,6 +41,7 @@ import { compareVersions } from "./version-compare.js";
 import { projectFileStat } from "./text-file.js";
 import { MAX_MEMBER_MANIFESTS_READ, cargoMemberDirs } from "./cargo-members.js";
 import { projectReadFileSync } from "../project-fs.js";
+import { pushAllTo, pushTo } from "./push-to.js";
 
 /** The one read this module makes: a crate's sparse-index record (FixPathSources.cratesSparse). */
 export interface CargoIndexReader {
@@ -141,7 +142,7 @@ export function weakDefaultDependencies(line: { features?: unknown; features2?: 
   for (const table of [line.features, line.features2]) {
     if (!table || typeof table !== "object" || Array.isArray(table)) continue;
     for (const [name, values] of Object.entries(table as Record<string, unknown>)) {
-      if (Array.isArray(values)) features.set(name, [...(features.get(name) ?? []), ...values.filter((v): v is string => typeof v === "string")]);
+      if (Array.isArray(values)) pushAllTo(features, name, values.filter((v): v is string => typeof v === "string"));
     }
   }
   const weak = new Set<string>();
@@ -194,7 +195,7 @@ function graphOf(content: string): LockGraph {
   const locked = new Map<string, string[]>();
   const source = new Map<string, string | null>();
   for (const p of packages) {
-    locked.set(p.name, [...(locked.get(p.name) ?? []), p.version]);
+    pushTo(locked, p.name, p.version);
     source.set(keyOf(p.name, p.version), p.source);
   }
   const deps = new Map<string, string[]>();
@@ -208,7 +209,7 @@ function graphOf(content: string): LockGraph {
       if (!version) continue;
       const to = keyOf(n, version);
       out.push(to);
-      holders.set(to, [...(holders.get(to) ?? []), from]);
+      pushTo(holders, to, from);
     }
     deps.set(from, out);
   }

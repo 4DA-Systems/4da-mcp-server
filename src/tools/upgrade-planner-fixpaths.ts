@@ -90,6 +90,7 @@ import { readTargetPeers } from "./upgrade-plan-peers.js";
 import { withLockstepFamilies } from "./upgrade-planner-lockstep.js";
 import { withMemberMismatches } from "./upgrade-planner-members.js";
 import { projectExists, projectReadFileSync } from "../project-fs.js";
+import { pushTo } from "../live/push-to.js";
 
 /** One dependency the project declares that moves a blocking parent. */
 export interface ParentLever {
@@ -2721,7 +2722,7 @@ async function reconcileTargets(steps: FixPathStep[], inputs: FixPathInput[], li
   const lifted = new Map<ParentUpgrade, Map<string, string>>();
   const raised: Array<{ own: FixPathStep; release: string }> = [];
   const notes = new Map<FixPathStep, string[]>();
-  const note = (s: FixPathStep, text: string) => notes.set(s, [...(notes.get(s) ?? []), text]);
+  const note = (s: FixPathStep, text: string) => pushTo(notes, s, text);
   for (const [k, d] of leversOf) {
     const own = ownRows.get(k);
     const eco = d.eco;

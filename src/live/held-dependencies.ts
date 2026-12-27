@@ -40,6 +40,7 @@ import { compareVersions } from "./version-compare.js";
 import type { ResolvedDependency, VulnerabilityEntry, VulnerabilityScanResult } from "./types.js";
 import { isNpmPackageName, isReadableNpmSpec } from "../untrusted-text.js";
 import { readFirstLevelFacts, secondLevelPins, secondLevelUnreadText, type SecondLevelPin } from "./held-second-level.js";
+import { pushTo } from "./push-to.js";
 
 /** The registry facts this module reads (fix-paths.ts PackageReleaseFacts; a type only, no import cycle). */
 export interface HeldFacts {
@@ -209,7 +210,7 @@ export function advisoryHits(vulnerabilities: readonly VulnerabilityEntry[]): Ma
   for (const v of vulnerabilities) {
     if (isMaintenanceNotice(v)) continue;
     const k = `${v.package}@${v.currentVersion}`;
-    byCopy.set(k, [...(byCopy.get(k) ?? []), v]);
+    pushTo(byCopy, k, v);
   }
   const hits = new Map<string, AdvisoryHit>();
   for (const [k, entries] of byCopy) {

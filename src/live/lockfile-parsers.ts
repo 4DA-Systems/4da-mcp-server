@@ -51,6 +51,7 @@ import { isMergeConflictError, readManifestText, readTextFile } from "./text-fil
 import { isPublicCratesSource, rememberNpmLockLocationsSteps, sourceLabel, type PrivateIndexEntry } from "./private-packages.js";
 import type { OsvEcosystem } from "./types.js";
 import { projectExists } from "../project-fs.js";
+import { pushTo } from "./push-to.js";
 
 export type { PackageInstance, VersionSource } from "./lockfile-types.js";
 
@@ -1305,7 +1306,7 @@ function resolveRust(cwd: string): VersionSource {
       // an instance so the set is whole; the live layer leaves it out of every lookup.
       if (pkg.source && !isPublicCratesSource(pkg.source)) privateIndex.push({ name: pkg.name, version: pkg.version, registry: sourceLabel(pkg.source), file: lockPath });
       instances.add(pkg.name, pkg.version);
-      versionsByName.set(pkg.name, [...(versionsByName.get(pkg.name) ?? []), pkg.version]);
+      pushTo(versionsByName, pkg.name, pkg.version);
     }
     // The version a direct dependency resolves to: the one a workspace member
     // names. Cargo writes "name version" when two versions coexist, else "name".

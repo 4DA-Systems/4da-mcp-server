@@ -35,6 +35,7 @@ import { GO_VERSION, goVersion } from "../live/go-releases.js";
 import { unofferedReleases, withdrawalText, withheldNote } from "../live/withdrawn-releases.js";
 import { quoteThirdParty } from "../untrusted-text.js";
 import type { HoldRelease, Tri } from "./dependency-check-hold.js";
+import { pushTo } from "../live/push-to.js";
 
 export type Target =
   | { kind: "exact"; version: string }
@@ -934,7 +935,7 @@ function fixedEvents(advisories: readonly AdvisoryRanges[], ecosystem: CheckEcos
         if (s.fixed === null) continue;
         const key = releaseKey(s.fixed);
         if (key === null) built.unkeyed.push({ a, s });
-        else built.byKey.set(key, [...(built.byKey.get(key) ?? []), { a, s }]);
+        else pushTo(built.byKey, key, { a, s });
       }
     }
     perEco.set(ecosystem, built);

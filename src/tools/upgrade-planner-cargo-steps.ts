@@ -31,6 +31,7 @@ import { isShellSafeName, isShellSafeVersion } from "../live/shell-safe.js";
 import { compareVersions } from "../live/version-compare.js";
 import { isPrereleaseVersion } from "../live/osv-ranges.js";
 import { projectExists, projectReadFileSync } from "../project-fs.js";
+import { pushTo } from "../live/push-to.js";
 
 /** How the reasons this pass writes start: a row with one is not counted as fixed by a command. */
 export const CARGO_STEP_REASON_START = "Cargo: no command is named for ";
@@ -101,7 +102,7 @@ interface CargoGraph {
 function graphOf(content: string): CargoGraph {
   const packages = parseCargoLockPackages(content);
   const locked = new Map<string, string[]>();
-  for (const p of packages) locked.set(p.name, [...(locked.get(p.name) ?? []), p.version]);
+  for (const p of packages) pushTo(locked, p.name, p.version);
   const deps = new Map<string, string[]>();
   for (const p of packages) {
     const out: string[] = [];
@@ -522,7 +523,7 @@ export function cargoRunOrderSettler(root: string, book: CargoMoveBook | null): 
       if (file && !states.has(file)) {
         const text = readText(file);
         const locked = new Map<string, string[]>();
-        if (text !== null) for (const p of parseCargoLockPackages(text)) locked.set(p.name, [...(locked.get(p.name) ?? []), p.version]);
+        if (text !== null) for (const p of parseCargoLockPackages(text)) pushTo(locked, p.name, p.version);
         states.set(file, text === null ? null : { locked, mover: new Map(), named: new Set(), unmodeled: false });
       }
       const st = file ? states.get(file) : null;

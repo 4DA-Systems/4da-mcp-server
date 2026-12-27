@@ -27,6 +27,7 @@ import { isDevOnlyCopy } from "../live/severity-scope.js";
 import { compareVersions } from "../live/version-compare.js";
 import { scanUnfinishedText, withinCallBudget } from "../call-budget.js";
 import { serverDirectoryRefusal, systemDirectoryProblem } from "./project-scope.js";
+import { pushTo } from "../live/push-to.js";
 
 const capitalise = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
@@ -133,7 +134,7 @@ function advisoriesPerCopy(rows: VulnerabilityEntry[]): VulnerabilityEntry[] {
   const byCopy = new Map<string, VulnerabilityEntry[]>();
   for (const v of rows) {
     const key = `${v.ecosystem}\u0000${v.package}\u0000${v.currentVersion}`;
-    byCopy.set(key, [...(byCopy.get(key) ?? []), v]);
+    pushTo(byCopy, key, v);
   }
   return [...byCopy.values()].flatMap((copy) => groupAdvisories(copy).map((g) => g.best));
 }
