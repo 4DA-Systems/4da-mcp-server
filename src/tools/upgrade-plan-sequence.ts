@@ -23,6 +23,7 @@ import { computeSemverDistance } from "../live/semver-utils.js";
 import { compareVersions } from "../live/version-compare.js";
 import { goJointTargets, type GoJoint } from "./upgrade-plan-go-joint.js";
 import { pythonRelocks, type PyJoint, type PyRelock } from "./upgrade-plan-py-joint.js";
+import { moreRowsHint } from "./plan-row-limit.js";
 import { overrideCommandsOf } from "./upgrade-plan-overrides.js";
 import { peerConflictReader, type PeerContext } from "./upgrade-plan-peers.js";
 import { npmLockfileOf } from "./upgrade-planner-members.js";
@@ -1309,7 +1310,7 @@ function runOrderNote(opts: RunOrderOptions, runnable: SequencedRow[], peerBlock
   // level for every upgraded package, where a crates.io, PyPI or Go parent upgrade and what a refresh installs get none).
   // held-second-level.ts: an npm target's dependencies' exact pins are judged; nothing deeper is.
   if (steps > 0) parts.push("Beyond the own advisories of the releases the plan names, what a step installs is checked only in part: for npm packages, a fix target and a lever's release are checked for the dependencies they hold one level down and for those dependencies' exact pins two levels down, and the release a range command installs in place of the target one level down; for crates.io, PyPI and Go, a direct upgrade (or the release a cargo range command installs in its place) is checked for what it requires; an npm, pnpm, Yarn or Bun step to a new major version is read for what the releases its command installs require, and so on down (at most 200 releases). Nothing else is: not the own advisories of the release an npm, pnpm, Yarn or Bun refresh resolves to, which the plan does not name, not what a refresh inside a major installs (a Poetry refresh's direct requirements excepted), not what a crates.io, PyPI or Go parent upgrade's release requires, nothing deeper, and not what the package manager's resolver picks besides, so run vulnerability_scan again after running it");
-  if (opts.totalRows > shown) parts.push(`it covers only the rows shown, not the other ${opts.totalRows - shown} (raise max_recommendations for them)`);
+  if (opts.totalRows > shown) parts.push(`it covers only the rows shown, not the other ${opts.totalRows - shown} (${moreRowsHint(shown, opts.totalRows)})`);
   const forced = ran.filter((r) => overrideCommandsOf(r).length > 0);
   if (forced.length > 0) parts.push(`${forced.length} of them force a version with an override or resolution written by \`npm pkg set\` (${named(forced)}): it applies to every copy its key names, so re-scan after running`);
   const lingering = ran.filter((r) => staysListed(r) && stepList.some((s) => s.fixes.includes(keyOf(r))));

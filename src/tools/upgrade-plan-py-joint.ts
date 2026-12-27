@@ -45,7 +45,7 @@ export interface PyJointInput {
   /** name -> version the lock holds now. */
   locked: Map<string, string>;
   /** The packages the lock says require `name` (not the project or an input file). */
-  parents(name: string): string[];
+  parents(name: string): readonly string[];
   /**
    * Packages a file the compile is built under pins exactly (`-r pip.txt` holding `certifi==2023.7.22`):
    * the compile cannot free them, so a pin that needs one moved is held. name -> why, in words.
@@ -415,7 +415,7 @@ export function outputFile(root: string, dir: string, head: string): string | nu
 
 interface LockGraph {
   locked: Map<string, string>;
-  parents: (name: string) => string[];
+  parents: (name: string) => readonly string[];
 }
 
 function compiledGraph(text: string): LockGraph {

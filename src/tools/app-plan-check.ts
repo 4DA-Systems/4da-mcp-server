@@ -18,6 +18,7 @@ import type { LiveIntelligence } from "../live/index.js";
 import { isMaintenanceNotice } from "../live/maintenance.js";
 import { inEcosystemForm } from "../live/version-compare.js";
 import { scopeAppPlanSteps, type AppPlanRead, type AppPlanSnapshot, type AppPlanStepView } from "./app-plan.js";
+import { MAX_PLAN_ROWS } from "./plan-row-limit.js";
 import { isWithin, normalizeProjectPath } from "./project-scope.js";
 import { projectReaddirSync, projectStatSync } from "../project-fs.js";
 
@@ -328,7 +329,7 @@ export function checkProjectPlan(
   }
   const packages = new Set(differences.map((d) => `${d.ecosystem.toLowerCase()}\0${d.package.toLowerCase()}`)).size;
   const asides = [
-    ...(notCompared > 0 ? [`${notCompared} of the app's rows name copies this answer does not show (raise max_recommendations or lower risk_threshold to compare them)`] : []),
+    ...(notCompared > 0 ? [`${notCompared} of the app's rows name copies this answer does not show (raise max_recommendations, at most ${MAX_PLAN_ROWS}, lower risk_threshold, or pass \`package\` to compare them)`] : []),
     ...(outOfScan > 0 ? [`${outOfScan} of the app's rows are in directories this answer does not scan (its coverage names them)`] : []),
   ];
   const unseen = asides.length > 0 ? ` (${asides.join("; ")})` : "";

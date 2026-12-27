@@ -19,63 +19,26 @@
  * A command is spliced only from plain tokens (audit 6.2.5 C-1); otherwise the words name no command.
  */
 
-import * as path from "node:path";
-import {
-  compiledIndirect,
-  compiledRequiredBy,
-  compiledRequirements,
-  confinedInclude,
-  normalizePythonName,
-  parseRequirements,
-  requirementFiles,
-  requirementOptions,
-  type CompiledRequirements,
-} from "./lockfile-parsers-pygo.js";
+import { compiledIndirect, compiledRequiredBy, normalizePythonName, type CompiledRequirements } from "./lockfile-parsers-pygo.js";
+import { compileInputPresent, pinFilesOf, type RequirementsRead } from "./requirements-read.js";
 import { isShellSafeName, isShellSafeVersion } from "./shell-safe.js";
-import { readTextFile } from "./text-file.js";
-import { projectExists } from "../project-fs.js";
 
 /** A relative path of plain segments (`requirements.in`, `requirements/dev.txt`): no `..`, no root, no drive, nothing a shell expands. */
 function isPlainPath(file: string): boolean {
   return /^[A-Za-z0-9_][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$/.test(file) && !file.split("/").includes("..") && file.length <= 256;
 }
 
-function readText(file: string): string | null {
-  try {
-    return readTextFile(file);
-  } catch {
-    return null;
-  }
-}
-
 /** Requirement files that pin `name` at `installed`, relative to `projectDir`: the ones the scan reads, then their confined `-r` includes. */
-function filesPinning(projectDir: string, name: string, installed: string): Array<{ file: string; body: string }> {
+function filesPinning(projectDir: string, name: string, installed: string): Array<{ file: string; read: RequirementsRead }> {
   const want = normalizePythonName(name);
-  const files = ["requirements.txt", "requirements-dev.txt", "requirements/base.txt"];
-  for (const f of requirementFiles(projectDir)) {
-    const rel = path.relative(projectDir, f).replace(/\\/g, "/");
-    if (!files.includes(rel)) files.push(rel);
-  }
-  const out: Array<{ file: string; body: string }> = [];
-  for (let i = 0; i < files.length && i < 32; i++) {
-    const body = readText(path.join(projectDir, files[i]));
-    if (body === null) continue;
-    if (parseRequirements(body).some((p) => p.name === want && p.version === installed)) out.push({ file: files[i], body });
-    for (const { option, target } of requirementOptions(body)) {
-      const included = option === "r" ? confinedInclude(path.dirname(path.join(projectDir, files[i])), target, projectDir) : null;
-      const rel = included ? path.relative(projectDir, included).replace(/\\/g, "/") : null;
-      if (rel && !files.includes(rel)) files.push(rel);
-    }
-  }
-  return out;
+  return pinFilesOf(projectDir).filter(({ read }) => read.pinsAt(want, installed));
 }
 
 /** The input a compiled file names, when it is a plain path that exists inside the project (where the compile runs). */
 function presentInput(projectDir: string, compiled: CompiledRequirements): string | null {
   const input = compiled.input;
   if (!input || !isPlainPath(input)) return null;
-  const at = confinedInclude(projectDir, input, projectDir);
-  return at && projectExists(at) ? input : null;
+  return compileInputPresent(projectDir, input) ? input : null;
 }
 
 /** `uv pip compile` / `pip-compile` with the upgrade, when every spliced value is a plain token. */
@@ -91,8 +54,8 @@ function compileCommand(tool: "uv" | "pip-compile", input: string, output: strin
  * pins it, when the file names its tool and an input that is present; null otherwise.
  */
 export function pypiCompileCommand(projectDir: string, name: string, installed: string, target: string): string | null {
-  for (const { file, body } of filesPinning(projectDir, name, installed)) {
-    const compiled = compiledRequirements(body);
+  for (const { file, read } of filesPinning(projectDir, name, installed)) {
+    const compiled = read.compiled();
     if (!compiled) continue;
     const input = presentInput(projectDir, compiled);
     return input && compiled.tool && isPlainPath(file) ? compileCommand(compiled.tool, input, file, name, target) : null;
@@ -106,8 +69,8 @@ export function pypiCompileCommand(projectDir: string, name: string, installed: 
  * indirect one are moved by re-compiling, never by editing the output.
  */
 export function pypiCompiledInstruction(projectDir: string, name: string, installed: string, target: string): string | null {
-  for (const { file, body } of filesPinning(projectDir, name, installed)) {
-    const compiled = compiledRequirements(body);
+  for (const { file, read } of filesPinning(projectDir, name, installed)) {
+    const compiled = read.compiled();
     if (!compiled) continue;
     // Prose too carries only plain tokens: the target comes from advisory data, the rest from the repo.
     const label = isShellSafeName(name, "PyPI") ? name : "this package";
@@ -147,23 +110,12 @@ function capitalise(s: string): string {
  */
 export function pypiPinnedTogether(projectDir: string, name: string, installed: string): string | null {
   const first = filesPinning(projectDir, name, installed)[0];
-  if (!first || compiledRequirements(first.body)) return null;
-  const { file, body } = first;
-  const pins = parseRequirements(body).length;
-  if (pins < 2 || pins !== requirementCount(body)) return null;
+  if (!first || first.read.compiled()) return null;
+  const { file, read } = first;
+  if (!read.pinsEverything()) return null;
   const where = isPlainPath(file) ? file : "the requirements file";
   const check = isPlainPath(file) ? ` (\`uv pip compile ${file}\` prints the resolution and writes nothing; \`pip install --dry-run -r ${file}\` also checks)` : "";
   return `${where} pins every requirement exactly, so this edit is not safe on its own: make every pin change to it together, re-resolve the file${check}, and raise any other pin the resolver reports as conflicting before installing`;
-}
-
-/** Requirement lines in a file (pins and ranges alike), options and comments aside. */
-function requirementCount(body: string): number {
-  let n = 0;
-  for (const raw of body.replace(/\\\r?\n/g, " ").split(/\r?\n/)) {
-    const line = raw.replace(/(^|\s)#.*$/, "").trim();
-    if (line && !line.startsWith("-") && /^[A-Za-z0-9]/.test(line)) n++;
-  }
-  return n;
 }
 
 /**
@@ -174,7 +126,7 @@ export function pypiScanNote(projectDir: string, name: string, installed: string
   const first = filesPinning(projectDir, name, installed)[0];
   if (!first) return null;
   const where = isPlainPath(first.file) ? first.file : "the requirements file";
-  const compiled = compiledRequirements(first.body);
+  const compiled = first.read.compiled();
   if (compiled) {
     const input = presentInput(projectDir, compiled);
     return `${where} is compiled${input ? ` from ${input}` : ""}: re-compile it with --upgrade-package instead of editing it${compiledIndirect(compiled, name) ? " (it is pinned only because other packages require it)" : ""}; upgrade_planner words the step`;

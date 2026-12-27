@@ -37,6 +37,7 @@ import { LOOKUPS_DISABLED, WITHHELD_REQUEST } from "./scan-coverage.js";
 import { PrivateRequestRefused } from "./private-guard.js";
 import { readRecords } from "./record-reader.js";
 import { RecordQueue } from "./record-queue.js";
+import { yieldIfDue } from "./yield-point.js";
 
 const OSV_BATCH_URL = "https://api.osv.dev/v1/querybatch";
 const OSV_VULN_URL = "https://api.osv.dev/v1/vulns/";
@@ -332,6 +333,8 @@ export class OsvHttpSource implements AdvisorySource {
     // yet sent are not tried (an outage would otherwise cost a timeout each).
     let outage = false;
     const answered = await pool(chunks, BATCH_CONCURRENCY, async (chunk): Promise<Array<string[] | null>> => {
+      // A chunk is 1,000 names screened, written and read back: the event loop has a turn between two.
+      await yieldIfDue();
       if (outage) return chunk.map(() => null);
       if (!(await this.rateLimiter.acquire("osv", deadline))) {
         failure ??= `the OSV.dev query budget (${MAX_BATCH_SIZE.toLocaleString("en-US")} dependencies per request) ran out for ${Math.round(this.tokenWaitMs / 1000)} s`;
@@ -485,6 +488,8 @@ export class OsvHttpSource implements AdvisorySource {
     const toFetch: string[] = [];
 
     for (const id of ids) {
+      const turn = yieldIfDue();
+      if (turn) await turn;
       if (!options.refresh) {
         const cached = this.cache.get<OsvVulnerability>(`osv:detail:${id}`);
         if (cached) {

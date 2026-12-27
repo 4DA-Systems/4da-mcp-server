@@ -22,7 +22,8 @@
 
 import * as path from "node:path";
 import { pep440SpecAdmits } from "../tools/dependency-check-versions.js";
-import { compiledRequiredBy, compiledRequirements, goWorkFor, normalizePythonName, parseGoMod, parseRequirements, requirementFiles } from "./lockfile-parsers-pygo.js";
+import { compiledRequiredBy, goWorkFor, normalizePythonName, parseGoMod } from "./lockfile-parsers-pygo.js";
+import { requirementFilesOf, requirementsRead } from "./requirements-read.js";
 import { isShellSafeName, isShellSafeVersion } from "./shell-safe.js";
 import { callMemo } from "../call-budget.js";
 import { readTextFile } from "./text-file.js";
@@ -146,13 +147,17 @@ export function requirementsOnGated(requiresDist: string[], name: string): { spe
   return { specs: chosen.map((r) => r.spec), gated: chosen.some((r) => r.marker) };
 }
 
-/** poetry.lock: each package whose `[package.dependencies]` names `name`, with the requirement it records. */
-function poetryParents(content: string, name: string): PythonParent[] {
-  const want = normalizePythonName(name);
-  const out: PythonParent[] = [];
-  for (const block of packageBlocks(content)) {
-    const parent = headField(block, "name");
-    const version = headField(block, "version");
+/** Appends to the list kept under `key`. */
+function addTo<V>(map: Map<string, V[]>, key: string, value: V): void {
+  const list = map.get(key);
+  if (list) list.push(value);
+  else map.set(key, [value]);
+}
+
+/** poetry.lock, by required package: each package whose `[package.dependencies]` names it, with the requirement it records. */
+function poetryEdges(blocks: readonly LockedPackage[]): Map<string, PythonParent[]> {
+  const out = new Map<string, PythonParent[]>();
+  for (const { text: block, name: parent, version } of blocks) {
     if (!parent || !version) continue;
     const table = /^\[package\.dependencies\][ \t\r]*$([\s\S]*?)(?=^\[|(?![\s\S]))/m.exec(block)?.[1];
     if (!table) continue;
@@ -162,64 +167,134 @@ function poetryParents(content: string, name: string): PythonParent[] {
       const eq = entry.indexOf("=");
       if (eq < 0) continue;
       const key = entry.slice(0, eq).trim().replace(/^["']|["']$/g, "");
-      if (normalizePythonName(key) !== want) continue;
       const value = entry.slice(eq + 1).trim();
       const quoted = /^"([^"]*)"/.exec(value)?.[1];
       const versions = quoted !== undefined ? [quoted] : [...value.matchAll(/\bversion\s*=\s*"([^"]*)"/g)].map((x) => x[1]);
       const specs = versions.map(poetryToPep440);
       // An array of entries, or one carrying `markers` / `python`, applies per environment.
       const gated = quoted === undefined && (versions.length > 1 || /\b(?:markers|python)\s*=/.test(value));
-      out.push({ parent: normalizePythonName(parent), parentVersion: version, specs: specs.some((s) => s === null) || specs.length === 0 ? null : (specs as string[]), ...(gated ? { gated: true } : {}) });
+      addTo(out, normalizePythonName(key), { parent: normalizePythonName(parent), parentVersion: version, specs: specs.some((s) => s === null) || specs.length === 0 ? null : (specs as string[]), ...(gated ? { gated: true } : {}) });
     }
   }
   return out;
 }
 
-/** uv.lock: each package that lists `name` (at `version`, when uv names one), and the root's own `requires-dist` specifier. */
-function uvParents(content: string, name: string, version: string): PythonParent[] {
-  const want = normalizePythonName(name);
-  const out: PythonParent[] = [];
-  for (const block of packageBlocks(content)) {
-    const parent = headField(block, "name");
+/** What one uv.lock package says of one it requires: the entries that name no version, the versions the others name, and the root's specifiers. */
+interface UvEdge {
+  parent: string;
+  parentVersion: string | null;
+  local: boolean;
+  anyVersion: boolean;
+  versions: Set<string>;
+  specs: string[];
+  gated: boolean;
+}
+
+/** uv.lock, by required package: each package that lists it, and the root's own `requires-dist` specifiers. */
+function uvEdges(blocks: readonly LockedPackage[]): Map<string, UvEdge[]> {
+  const out = new Map<string, UvEdge[]>();
+  for (const { text: block, name: parent, version } of blocks) {
     if (!parent) continue;
     const local = /^source\s*=\s*\{\s*(editable|virtual|directory)\s*=/m.test(block.split(/^\[/m)[0]);
-    const parentVersion = local ? null : headField(block, "version");
+    const parentVersion = local ? null : version;
     if (!local && !parentVersion) continue;
-    let listed = false;
-    let gated = false;
-    const specs: string[] = [];
+    const of = new Map<string, UvEdge>();
     for (const t of block.matchAll(/\{\s*name\s*=\s*"([^"]+)"([^}]*)\}/g)) {
-      if (normalizePythonName(t[1]) !== want) continue;
+      const child = normalizePythonName(t[1]);
+      let edge = of.get(child);
+      if (!edge) of.set(child, (edge = { parent: normalizePythonName(parent), parentVersion, local, anyVersion: false, versions: new Set(), specs: [], gated: false }));
       const marker = /\bmarker\s*=\s*"([^"]*)"/.exec(t[2])?.[1] ?? "";
-      if (ENV_MARKER.test(marker)) gated = true;
+      if (ENV_MARKER.test(marker)) edge.gated = true;
       const pinned = /\bversion\s*=\s*"([^"]*)"/.exec(t[2])?.[1];
       const specifier = /\bspecifier\s*=\s*"([^"]*)"/.exec(t[2])?.[1];
-      if (specifier !== undefined) specs.push(specifier);
-      else if (pinned === undefined || pinned === version) listed = true;
+      if (specifier !== undefined) edge.specs.push(specifier);
+      else if (pinned === undefined) edge.anyVersion = true;
+      else edge.versions.add(pinned);
     }
-    if (!listed && specs.length === 0) continue;
-    out.push({ parent: normalizePythonName(parent), parentVersion, specs: specs.length > 0 ? specs : local ? [""] : null, ...(gated ? { gated: true } : {}) });
+    for (const [child, edge] of of) addTo(out, child, edge);
   }
   return out;
+}
+
+/** uv.lock: the packages that require `name` at `version` (uv names one when it locks several). */
+function uvParents(edges: Map<string, UvEdge[]>, name: string, version: string): PythonParent[] {
+  return (edges.get(normalizePythonName(name)) ?? [])
+    .filter((e) => e.anyVersion || e.versions.has(version) || e.specs.length > 0)
+    .map((e) => ({ parent: e.parent, parentVersion: e.parentVersion, specs: e.specs.length > 0 ? [...e.specs] : e.local ? [""] : null, ...(e.gated ? { gated: true } : {}) }));
+}
+
+/** One `[[package]]` table with its sub-tables, and the name and version its head states. */
+interface LockedPackage {
+  text: string;
+  name: string | null;
+  version: string | null;
+}
+
+/**
+ * A poetry.lock or uv.lock as one tool call reads it: split into its packages once, each question
+ * answered from an index. Every vulnerable copy asked for its parents, and each time the whole file
+ * was split again: a plan of 30,000 vulnerable poetry.lock packages answered nothing for 390 s
+ * (audit 2026-12-27, D1).
+ */
+class PythonLock {
+  private readonly blocks: LockedPackage[];
+  private readonly named = new Map<string, LockedPackage[]>();
+  private poetry: Map<string, PythonParent[]> | null = null;
+  private uv: { edges: Map<string, UvEdge[]>; manifest: Set<string>; python: string | null } | null = null;
+  private poetryPython: { value: string | null } | null = null;
+
+  constructor(private readonly content: string) {
+    this.blocks = packageBlocks(content).map((text) => ({ text, name: headField(text, "name"), version: headField(text, "version") }));
+    for (const b of this.blocks) addTo(this.named, normalizePythonName(b.name ?? ""), b);
+  }
+
+  /** The tables of `name`, in the file's order. */
+  of(name: string): readonly LockedPackage[] {
+    return this.named.get(normalizePythonName(name)) ?? [];
+  }
+
+  poetryParents(name: string): PythonParent[] {
+    return ((this.poetry ??= poetryEdges(this.blocks)).get(normalizePythonName(name)) ?? []).map((e) => ({ ...e, specs: e.specs && [...e.specs] }));
+  }
+
+  /** The Python versions a poetry.lock's metadata states, PEP 440. */
+  poetryPythons(): string | null {
+    if (!this.poetryPython) {
+      const python = /^\[metadata\][\s\S]*?^python-versions\s*=\s*"([^"]*)"/m.exec(this.content)?.[1];
+      this.poetryPython = { value: python ? poetryToPep440(python) : null };
+    }
+    return this.poetryPython.value;
+  }
+
+  uvLock(): { edges: Map<string, UvEdge[]>; manifest: Set<string>; python: string | null } {
+    return (this.uv ??= {
+      edges: uvEdges(this.blocks),
+      manifest: uvManifestNames(this.content),
+      python: /^requires-python\s*=\s*"([^"]*)"/m.exec(this.content.split(/^\[\[package\]\]/m, 1)[0])?.[1] ?? null,
+    });
+  }
+}
+
+/** The lockfile, read and split once per tool call; null when it cannot be read. */
+function pythonLock(lockfile: string): PythonLock | null {
+  return callMemo(`pygo-parents-lock:${lockfile}`, () => {
+    const content = read(lockfile);
+    return content === null ? null : new PythonLock(content);
+  });
 }
 
 /** The parents of `name@version` in a poetry.lock or uv.lock; null for another file or an unreadable one. */
 export function pythonLockParents(lockfile: string, name: string, version: string): PythonParents | null {
-  const content = read(lockfile);
-  if (content === null) return null;
   const base = path.basename(lockfile);
-  if (base === "poetry.lock") {
-    const python = /^\[metadata\][\s\S]*?^python-versions\s*=\s*"([^"]*)"/m.exec(content)?.[1];
-    return { format: "poetry", file: lockfile, edges: poetryParents(content, name), projectPython: python ? poetryToPep440(python) : null };
-  }
-  if (base === "uv.lock") {
-    // `[manifest]` constraints and overrides narrow or replace every parent's requirement: one that
-    // names the package decides what a refresh can reach, so nothing is decided from the parents.
-    if (uvManifestNames(content).has(normalizePythonName(name))) return null;
-    const python = /^requires-python\s*=\s*"([^"]*)"/m.exec(content.split(/^\[\[package\]\]/m)[0])?.[1] ?? null;
-    return { format: "uv", file: lockfile, edges: uvParents(content, name, version), projectPython: python };
-  }
-  return null;
+  if (base !== "poetry.lock" && base !== "uv.lock") return null;
+  const lock = pythonLock(lockfile);
+  if (lock === null) return null;
+  if (base === "poetry.lock") return { format: "poetry", file: lockfile, edges: lock.poetryParents(name), projectPython: lock.poetryPythons() };
+  // `[manifest]` constraints and overrides narrow or replace every parent's requirement: one that
+  // names the package decides what a refresh can reach, so nothing is decided from the parents.
+  const uv = lock.uvLock();
+  if (uv.manifest.has(normalizePythonName(name))) return null;
+  return { format: "uv", file: lockfile, edges: uvParents(uv.edges, name, version), projectPython: uv.python };
 }
 
 /** The packages a uv.lock `[manifest]` table's `constraints` or `overrides` arrays name. */
@@ -243,16 +318,14 @@ export function uvManifestNames(content: string): Set<string> {
  */
 export function compiledParents(projectDir: string, name: string, version: string): PythonParents | null {
   const want = normalizePythonName(name);
-  for (const file of requirementFiles(projectDir)) {
-    const body = read(file);
-    if (body === null) continue;
-    const pins = parseRequirements(body);
-    if (!pins.some((p) => p.name === want && p.version === version)) continue;
-    const compiled = compiledRequirements(body);
+  for (const file of requirementFilesOf(projectDir)) {
+    const reqs = requirementsRead(file);
+    if (!reqs?.pinsAt(want, version)) continue;
+    const compiled = reqs.compiled();
     if (!compiled) continue;
     const by = compiledRequiredBy(compiled, name);
     if (by.length === 0) return null;
-    const edges = by.map((parent) => ({ parent, parentVersion: pins.find((p) => p.name === parent)?.version ?? null, specs: null }));
+    const edges = by.map((parent) => ({ parent, parentVersion: reqs.firstPin(parent), specs: null }));
     return { format: "compiled", file, edges, projectPython: null };
   }
   return null;
@@ -272,21 +345,12 @@ export function lowestPython(spec: string | null): string | null {
 
 /** The versions a uv.lock or poetry.lock holds of `name` (each `[[package]]` table of that name). */
 export function lockedVersions(lockfile: string, name: string): string[] {
-  const content = read(lockfile);
-  if (content === null) return [];
-  const want = normalizePythonName(name);
-  return packageBlocks(content)
-    .filter((b) => normalizePythonName(headField(b, "name") ?? "") === want)
-    .map((b) => headField(b, "version"))
-    .filter((v): v is string => v !== null);
+  return (pythonLock(lockfile)?.of(name) ?? []).map((b) => b.version).filter((v): v is string => v !== null);
 }
 
 /** The dependencies a uv.lock records for `name@version` (its `dependencies = [...]`), normalised names. */
 export function lockedDependencies(lockfile: string, name: string, version: string): string[] {
-  const content = read(lockfile);
-  if (content === null) return [];
-  const want = normalizePythonName(name);
-  const block = packageBlocks(content).find((b) => normalizePythonName(headField(b, "name") ?? "") === want && headField(b, "version") === version);
+  const block = pythonLock(lockfile)?.of(name).find((b) => b.version === version)?.text;
   const list = block ? /^dependencies\s*=\s*\[([\s\S]*?)^\]/m.exec(block.split(/^\[package\./m)[0])?.[1] : undefined;
   return list ? [...list.matchAll(/\{\s*name\s*=\s*"([^"]+)"/g)].map((m) => normalizePythonName(m[1])) : [];
 }
