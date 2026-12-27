@@ -176,9 +176,13 @@ function nothingChecked(start: number, liveIntel: LiveIntelligence | null, only?
           .map((p) => `${p.name} (${p.why})`)
           .join("; ")}${priv.length > 3 ? `; and ${priv.length - 3} more (vulnerability_scan lists each with why)` : ""}.`
       : null;
+  // Dependencies that are no registry release (git, a URL, a local archive): read, and not checked. A project that
+  // holds nothing else was told that no manifest or lockfile was found (review C2 of 2026-12-27; in 6.7.2 too).
+  const notRegistryNote = uncheckedDependenciesLine({ uncheckable: uncheckedSourcesOf(liveIntel).uncheckable ?? [] }, (file) => relativeDir(file, root), { notCovered: false, outOfBounds: false });
   const notes = [
     ...(failed ? [`NOT CHECKED: ${failed}.`] : []),
     ...(privateNote ? [privateNote] : []),
+    ...(notRegistryNote ? [notRegistryNote] : []),
     ...exclusionNotes(discovery),
     ...lockfileProblemNotes(problems),
     ...[discoveryNote(discovery)].filter((n): n is string => n !== null),

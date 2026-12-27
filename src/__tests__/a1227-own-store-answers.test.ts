@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * What the user stored is given whole: `decision_memory` and `agent_memory` are not cut at the bound of an answer
+ * (2026-12-27).
+ *
+ * The bound (answer-bound.ts, 256 KB) is for what a repository's files make an answer hold. It was applied to every
+ * tool, and these two answer with as many rows as `limit` asks for and have no way to ask for the rows after a cut:
+ * a `list` of 12,868 decisions gave 898, and the other 11,970 could be reached by no call. The environment harness
+ * that writes decisions from several processes and reads them back through a fresh server found it on its first
+ * run after the bound was merged. 6.7.2 gives them all.
+ *
+ * Nothing leaves the process: the store is a scratch folder.
+ */
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { MAX_ANSWER_BYTES } from "../answer-bound.js";
+import { FourDADatabase } from "../db.js";
+import { LiveIntelligence } from "../live/index.js";
+import { getLiveIntelligence, setLiveIntelligence } from "../live-singleton.js";
+import { dispatchTool } from "../tool-dispatch.js";
+
+const ENV = ["FOURDA_MCP_HOME", "FOURDA_DB_PATH", "FOURDA_DATA_DIR", "APPDATA", "XDG_DATA_HOME", "HOME", "FOURDA_PROJECT_DIR"] as const;
+let saved: Record<string, string | undefined>;
+let base: string;
+let priorLive: ReturnType<typeof getLiveIntelligence>;
+
+beforeAll(() => {
+  priorLive = getLiveIntelligence();
+});
+afterAll(() => {
+  setLiveIntelligence(priorLive as LiveIntelligence);
+});
+
+beforeEach(() => {
+  saved = Object.fromEntries(ENV.map((k) => [k, process.env[k]]));
+  base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1227-own-store-")));
+  process.env.FOURDA_MCP_HOME = path.join(base, "home");
+  delete process.env.FOURDA_DB_PATH;
+  for (const k of ["FOURDA_DATA_DIR", "APPDATA", "XDG_DATA_HOME", "HOME"] as const) process.env[k] = path.join(base, "no-app");
+  const project = path.join(base, "project");
+  fs.mkdirSync(project, { recursive: true });
+  process.env.FOURDA_PROJECT_DIR = project;
+  const live = new LiveIntelligence(null);
+  live.initFromProjectTree(project, [], null);
+  setLiveIntelligence(live);
+});
+
+afterEach(() => {
+  for (const k of ENV) {
+    if (saved[k] === undefined) delete process.env[k];
+    else process.env[k] = saved[k];
+  }
+  try {
+    fs.rmSync(base, { recursive: true, force: true });
+  } catch {
+    // Windows: the store may still be open; left for the temp cleaner.
+  }
+});
+
+const textOf = (result: unknown): string => (result as { content: Array<{ text: string }> }).content[0].text;
+const WORDS = "zq ".repeat(60).trim();
+
+describe("an answer from the user's own store is not cut at 256 KB", () => {
+  it("decision_memory list: 1,100 decisions asked for with a limit above that, every one is in the answer", async () => {
+    const db = new FourDADatabase();
+    for (let i = 0; i < 1100; i++) {
+      const stored = textOf(await dispatchTool("decision_memory", db, { action: "record", decision_type: "tech_choice", subject: `zq-subject-${i}`, decision: `${WORDS} ${i}`, rationale: WORDS }));
+      if (i === 0) expect(stored).toMatch(/success|recorded|stored/i);
+    }
+    const text = textOf(await dispatchTool("decision_memory", db, { action: "list", limit: 100000 }));
+    expect(Buffer.byteLength(text, "utf8")).toBeGreaterThan(MAX_ANSWER_BYTES);
+    const answer = JSON.parse(text) as { answer_cut?: unknown; decisions?: Array<{ subject: string }> };
+    expect(answer.answer_cut).toBeUndefined();
+    const subjects = new Set((answer.decisions ?? []).map((d) => d.subject));
+    expect(subjects.size).toBe(1100);
+    for (const i of [0, 549, 1099]) expect(subjects.has(`zq-subject-${i}`), `decision ${i}`).toBe(true);
+    db.close?.();
+  });
+
+  it("agent_memory recall: 400 memories of 1 KB asked for at once, every one is in the answer", async () => {
+    const db = new FourDADatabase();
+    const content = "zq memory ".repeat(100);
+    for (let i = 0; i < 400; i++) await dispatchTool("agent_memory", db, { action: "store", subject: `zq-mem-${i}`, content, agent_type: "zq-agent" });
+    const text = textOf(await dispatchTool("agent_memory", db, { action: "recall", query: "zq-mem", limit: 1000 }));
+    expect(Buffer.byteLength(text, "utf8")).toBeGreaterThan(MAX_ANSWER_BYTES);
+    expect(text).not.toContain('"answer_cut"');
+    for (const i of [0, 199, 399]) expect(text.includes(`"zq-mem-${i}"`), `memory ${i}`).toBe(true);
+    db.close?.();
+  });
+});

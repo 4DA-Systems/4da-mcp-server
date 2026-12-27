@@ -132,6 +132,9 @@ const FRESHNESS_TOOLS = new Set([
   "what_should_i_know",
 ]);
 
+/** Tools that answer from what the user stored, with a `limit` and no paging: not cut at the bound of an answer. */
+const OWN_STORE_TOOLS = new Set(["decision_memory", "agent_memory"]);
+
 /**
  * Dispatch a tool call by name. Awaits uniformly (no-op for sync executors).
  * Returns MCP-formatted response with JSON-serialized result.
@@ -225,8 +228,11 @@ export async function dispatchTool(
     const p = whole as Record<string, unknown>;
     p._meta = { ...((p._meta as Record<string, unknown> | undefined) ?? {}), credential_masked: maskedNote(maskedArgs) };
   }
-  // No answer is over 256 KB of text, whatever the repository holds (answer-bound.ts).
-  const { payload, text } = await boundAnswer(name, whole);
+  // No answer is over 256 KB of text, whatever the repository holds (answer-bound.ts). What the user stored is not the
+  // repository's: `decision_memory` and `agent_memory` give as many rows as `limit` asks for, and neither has a way to
+  // ask for the rows after a cut. Bounded like the rest, a `list` of 12,868 decisions gave 898 and the others could be
+  // reached by no call (the environment harness of 2026-12-27, the first run after the bound; 6.7.2 gives them all).
+  const { payload, text } = OWN_STORE_TOOLS.has(name) ? { payload: whole, text: JSON.stringify(whole) } : await boundAnswer(name, whole);
   // An executor that returns `{ error: "<message>" }` failed: say so in the
   // protocol, not only in the body, so the host and model treat it as an error.
   const failed =
