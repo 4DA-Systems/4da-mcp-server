@@ -455,3 +455,74 @@ describe("D2: one plan shows at most 200 rows, whatever number is asked for", ()
     expect((one.recommendations as Array<{ package: string }>).map((r) => r.package)).toEqual([left]);
   });
 });
+
+// Review C2 of 2026-12-27, F1: a workspace with no lockfile. Each member asked its workspace root which names the
+// workspace takes from somewhere other than the registry, and the root read every member's manifest again to answer:
+// N members cost N squared in one turn (a ping waited 5.6 s at 100 members and 137 s at 512; 6.7.2 reads no such
+// manifest). The manifests read this way had been 25 until the same day; at 512 the square showed.
+describe("a workspace with no lockfile is read in proportion to its members, not to their square", () => {
+  /** A root with `workspaces`, `n` members that each declare one public package and one sibling, and no lockfile. */
+  const workspace = (n: number, extra: Record<string, unknown> = {}) => {
+    fs.rmSync(path.join(dir, "apps"), { recursive: true, force: true });
+    write("package.json", JSON.stringify({ name: "zq-root", version: "1.0.0", private: true, workspaces: ["apps/*"], ...extra }));
+    for (let i = 0; i < n; i++) write(`apps/a${i}/package.json`, JSON.stringify({ name: `zq-member-${i}`, version: "1.0.0", dependencies: { lodash: "^4.17.21", [`zq-member-${(i + 1) % n}`]: "^1.0.0" } }));
+  };
+  /** How often a package.json was opened, and the `apps` folder listed, while the project was read. */
+  const readingOf = async (n: number, extra?: Record<string, unknown>) => {
+    workspace(n, extra);
+    touched.opens.clear();
+    touched.lists.clear();
+    const li = await live();
+    return { li, opens: touched.opens.get("package.json") ?? 0, lists: touched.lists.get("apps") ?? 0 };
+  };
+
+  it("three times the members: about three times the manifests opened, and the members' folder listed as often", async () => {
+    const few = await readingOf(20);
+    const many = await readingOf(60);
+    // Each member's manifest is opened a fixed number of times, whatever the number of members (it was once more for
+    // every other member: 20 members 500 opens, 60 members 3,900).
+    expect(many.opens / 60).toBeLessThanOrEqual(few.opens / 20 + 0.5);
+    expect(many.opens).toBeLessThan(60 * 12);
+    // The root's pattern is expanded for the workspace, not again for each member.
+    expect(many.lists).toBeLessThanOrEqual(few.lists + 2);
+  });
+
+  it("what is withheld is what was withheld: every member's own name, by the root or by a sibling, and nothing public", async () => {
+    const { li } = await readingOf(30);
+    for (const i of [0, 7, 29]) expect(li.lookupPrivateReason("npm", `zq-member-${i}`), `member ${i}`).toMatch(/a workspace member \(apps\/a\d+\)/);
+    expect(li.lookupPrivateReason("npm", "lodash")).toBeNull();
+    expect(li.lookupPrivateReason("npm", "zq-member-30")).toBeNull();
+    // A name the root gives is kept once, not once for every member that asked the root (30 members: 900 entries).
+    const { unlockedManifestSources } = await import("../live/resolution.js");
+    const manifests = [{ path: "package.json", ecosystem: "npm" }, ...Array.from({ length: 30 }, (_, i) => ({ path: `apps/a${i}/package.json`, ecosystem: "npm" }))];
+    const read = unlockedManifestSources(dir, manifests, []);
+    expect(read.entries.filter((e) => e.entry.name === "zq-member-0")).toHaveLength(1);
+    expect(read.entries.map((e) => e.entry.name).sort()).toEqual(Array.from({ length: 30 }, (_, i) => `zq-member-${i}`).sort());
+  });
+
+  it("a name the root takes from a path is withheld for every member, and a member's own path dependency is its own", async () => {
+    workspace(12, { dependencies: { "zq-from-root": "file:./vendor/zq-from-root" } });
+    write("apps/a3/package.json", JSON.stringify({ name: "zq-member-3", version: "1.0.0", dependencies: { "zq-only-a3": "file:../../vendor/zq-only-a3" } }));
+    const li = await live();
+    expect(li.lookupPrivateReason("npm", "zq-from-root")).toMatch(/the local path/);
+    expect(li.lookupPrivateReason("npm", "zq-only-a3")).toMatch(/the local path/);
+  });
+
+  it("started below the workspace root: every member is still given what the root above the folder knows", async () => {
+    workspace(12, { dependencies: { "zq-from-root": "file:./vendor/zq-from-root" } });
+    const { scanProjectTree, treeResolutionGroups } = await import("../project-tree.js");
+    const start = path.join(dir, "apps");
+    const li = new LiveIntelligence(new Database(":memory:"));
+    const { entries, discovery } = scanProjectTree(start);
+    li.initFromProjectTree(start, treeResolutionGroups(entries), discovery);
+    expect(li.lookupPrivateReason("npm", "zq-from-root")).toMatch(/the local path/);
+    expect(li.lookupPrivateReason("npm", "zq-member-5")).toMatch(/a workspace member \(apps\/a5\)/);
+    expect(li.lookupPrivateReason("npm", "lodash")).toBeNull();
+  });
+
+  it("an alias the root declares is the root's for every member: the key is withheld, the target is not", async () => {
+    workspace(8, { dependencies: { "zq-alias-key": "npm:lodash@^4.17.21" } });
+    const li = await live();
+    expect(li.lookupPrivateReason("npm", "lodash")).toBeNull();
+  });
+});

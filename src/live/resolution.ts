@@ -167,7 +167,7 @@ function specWords(kind: "git" | "url" | "file" | "local" | "catalog" | "ambiguo
  * `"vendor/x-1.0.0.tgz"` and a workspace member declared `^1.0.0` reached registry.npmjs.org,
  * api.npmjs.org and hn.algolia.com by name (review 2026-11-24).
  */
-function nonRegistryDirect(dir: string, read: VersionSource, watched: Set<string>, aliases: Map<string, string>, catalogProblems: Array<{ file: string; why: string; names: string[] }> = []): NotRegistryDependency[] {
+function nonRegistryDirect(dir: string, read: VersionSource, watched: Set<string>, aliases: Map<string, string>, catalogProblems: Array<{ file: string; why: string; names: string[] }> = [], pass?: WorkspacePass): NotRegistryDependency[] {
   const out = new Map<string, NotRegistryDependency>();
   const catalogsByDir = new Map<string, ReturnType<typeof lazyNpmCatalogs>>();
   const catalogsFor = (base: string) => {
@@ -271,8 +271,14 @@ function nonRegistryDirect(dir: string, read: VersionSource, watched: Set<string
   // too, with or without a lockfile (review 2026-11-24: started in packages/a with no lockfile, the
   // sibling members' names went to the registry). Read within the bounds findWorkspaceRoot uses.
   if (!root || root.workspaces.length === 0) {
-    const enclosing = enclosingNpmWorkspace(dir, watched);
-    if (enclosing) for (const d of nonRegistryDirect(enclosing, NO_LOCKFILE, watched, aliases)) add(d);
+    const enclosing = enclosingNpmWorkspace(dir, watched, pass);
+    if (enclosing && !pass) for (const d of nonRegistryDirect(enclosing, NO_LOCKFILE, watched, aliases)) add(d);
+    else if (enclosing && pass) {
+      // The root's answer does not depend on which member asks: it is worked out once for the pass.
+      let found = pass.roots.get(enclosing);
+      if (!found) pass.roots.set(enclosing, (found = nonRegistryDirect(enclosing, NO_LOCKFILE, new Set(), new Map(), [], pass)));
+      for (const d of found) add(d);
+    }
   }
   if (read.source) {
     const lockNames = [...(read.elsewhere ?? []), ...(read.uncheckable ?? []).map((u) => u.name)];
@@ -333,22 +339,44 @@ function refusedAliasTarget(rawSpec: string): string | null {
 const NO_LOCKFILE = { kind: "none", source: null, versions: new Map<string, string>() } as unknown as VersionSource;
 
 /**
+ * What one reading of the manifests with no lockfile has already worked out about the npm workspace roots above them.
+ * Every member asks its root which names the workspace takes from somewhere other than the registry, and the root's
+ * answer is the same for each of them: it is worked out once. Without this, each member read every other member's
+ * manifest again, and a workspace of N members with no lockfile cost N squared in one turn (review C2 of 2026-12-27,
+ * F1: a ping waited 5.6 s at 100 members and 137 s at 512, where 6.7.2, which read no such manifest, took 0.04 s).
+ *
+ * Only for a caller that keeps neither `watched` nor `aliases` (unlockedManifestSources): with a pass, the files a
+ * root read and the aliases it found are given to no member's collections, the first to ask included.
+ */
+interface WorkspacePass {
+  /** A folder above a member: whether it is a workspace root at all, and the members it lists (worked out when first asked). */
+  ancestors: Map<string, { hasYaml: boolean; declared: ReturnType<typeof readManifestDeclarations>; members: ReadonlySet<string> | null }>;
+  /** A root's own answer, the same for every member that asks. */
+  roots: Map<string, NotRegistryDependency[]>;
+}
+const newWorkspacePass = (): WorkspacePass => ({ ancestors: new Map(), roots: new Map() });
+
+/**
  * The npm workspace root above `dir` that lists it as a member (package.json `workspaces` or
  * pnpm-workspace.yaml `packages`), nearest first, within workspaceSearchDirs's bounds; null when
  * none does. The files it reads are added to `watched`.
  */
-function enclosingNpmWorkspace(dir: string, watched: Set<string>): string | null {
+function enclosingNpmWorkspace(dir: string, watched: Set<string>, pass?: WorkspacePass): string | null {
   for (const ancestor of workspaceSearchDirs(path.resolve(dir))) {
     const manifest = path.join(ancestor, "package.json");
     const yaml = path.join(ancestor, "pnpm-workspace.yaml");
-    const hasYaml = projectExists(yaml);
-    const declared = readManifestDeclarations(manifest);
+    let known = pass?.ancestors.get(ancestor);
+    if (!known) {
+      known = { hasYaml: projectExists(yaml), declared: readManifestDeclarations(manifest), members: null };
+      pass?.ancestors.set(ancestor, known);
+    }
+    const { hasYaml, declared } = known;
     if (!hasYaml && (!declared || declared.workspaces.length === 0)) continue;
     watched.add(manifest);
     if (hasYaml) watched.add(yaml);
     const rel = path.relative(ancestor, path.resolve(dir)).split(path.sep).join("/");
-    const members = workspaceMemberDirs(ancestor, declared?.workspaces ?? []).map((m) => m.split(path.sep).join("/"));
-    if (members.includes(rel)) return ancestor;
+    known.members ??= new Set(workspaceMemberDirs(ancestor, declared?.workspaces ?? []).map((m) => m.split(path.sep).join("/")));
+    if (known.members.has(rel)) return ancestor;
   }
   return null;
 }
@@ -684,6 +712,10 @@ export function unlockedManifestSources(root: string, manifests: ReadonlyArray<{
   const taken = new Set(known.map((g) => key(mapEcosystem(g.language), g.dir)));
   const roots: CargoRootsRead = new Map();
   const cargoManifests: CargoManifestsRead = new Map();
+  const workspaces = newWorkspacePass();
+  // A name a workspace root gives (a member's own name, a dependency it takes from a path) is given by every member
+  // that asks the root: it is kept once.
+  const given = new Set<string>();
   for (const m of manifests) {
     const base = path.basename(m.path);
     const ecosystem = m.ecosystem === "crates.io" && base === "Cargo.toml" ? "crates.io" : m.ecosystem === "npm" && base === "package.json" ? "npm" : null;
@@ -702,8 +734,11 @@ export function unlockedManifestSources(root: string, manifests: ReadonlyArray<{
         const own = readRuleFile(path.join(dir, base));
         if (own.state === "unreadable") notRead(ecosystem, { name: "", version: null, registry: "a file that could not be read", file: path.join(dir, base), unread: own.reason });
         const none: VersionSource = { versions: new Map(), instances: [], source: null, kind: null };
-        for (const d of nonRegistryDirect(dir, none, new Set(), new Map())) {
+        for (const d of nonRegistryDirect(dir, none, new Set(), new Map(), [], workspaces)) {
           if (d.aliasKey || d.unknownSource) continue;
+          const once = `${d.name}\0${d.file}\0${d.from}`;
+          if (given.has(once)) continue;
+          given.add(once);
           out.entries.push({ ecosystem, entry: { name: d.name, version: null, registry: d.from, file: d.file, local: true, ...(d.at ? { at: d.at } : {}) } });
         }
       }
