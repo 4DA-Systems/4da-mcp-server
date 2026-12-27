@@ -50,8 +50,11 @@ interface Budget {
   memo: Map<string, unknown>;
   /** Concrete negative findings already in hand, per checked item (noteCallFinding). */
   findings: Map<string, CallFinding>;
-  /** An item that is judged under another name than it was asked by (a Go package path, judged as its module): the key its findings are kept under, and that name (noteJudgedAs). */
-  judgedAs: Map<string, { key: string; name: string }>;
+  /**
+   * An item whose findings are kept under another key than the one its request gives (noteJudgedAs): the item as it
+   * was written and as the check reads it, and a Go package path and its module, whose name is kept too.
+   */
+  judgedAs: Map<string, { key: string; name?: string }>;
   /** The registry's own words this call's sentences point to (untrusted-text.ts registryQuote). */
   quotes: Map<string, string>;
   /** Every host a request of this call was sent to, redirects included (http-utils.ts). */
@@ -97,12 +100,6 @@ export function noteCutFinding(answer: object, finding: CallFinding): void {
 export function cutFindingOf(answer: object): CallFinding | undefined {
   return CUT_FINDINGS.get(answer);
 }
-/** A copy of an answer keeps the answer's finding (an answer rewritten under the name that was asked: a Go package path). */
-export function carryCutFinding<T extends object>(from: object, copy: T): T {
-  const finding = CUT_FINDINGS.get(from);
-  if (finding) CUT_FINDINGS.set(copy, finding);
-  return copy;
-}
 
 /**
  * The key a finding is kept under: the item as the caller wrote it, the name as its registry
@@ -120,18 +117,33 @@ export function callFindingKey(ecosystem: unknown, pkg: unknown, to: unknown): s
 }
 
 /**
- * The item asked under `askedKey` is judged under `judgedKey`, as `name`: a Go package path is judged as the module
- * that contains it, so its findings are kept under the module's key, and an answer built from the request (the late
- * answer) asked under the path and found none: `golang.org/x/crypto/ssh` answered `unknown` out of time where its
- * module answered `avoid` (the same pass, L4).
+ * The item asked under `askedKey` is judged under `judgedKey`. Two kinds: a Go package path is judged as the module
+ * that contains it (`name`), so its findings are kept under the module's key, and an answer built from the request
+ * (the late answer) asked under the path and found none: `golang.org/x/crypto/ssh` answered `unknown` out of time
+ * where its module answered `avoid` (seventh pass of the hook's review, L4). And the check reads an item otherwise
+ * than it was written (build metadata and a PEP 440 label set aside, an `npm:` alias's target): `lodash 4.17.20+b`
+ * answered `unknown` where `4.17.20` answered `avoid` (eighth pass, N4).
  */
-export function noteJudgedAs(askedKey: string, judgedKey: string, name: string): void {
-  if (askedKey !== judgedKey) current.getStore()?.judgedAs.set(askedKey, { key: judgedKey, name });
+export function noteJudgedAs(askedKey: string, judgedKey: string, name?: string): void {
+  if (askedKey !== judgedKey) current.getStore()?.judgedAs.set(askedKey, { key: judgedKey, ...(name ? { name } : {}) });
 }
 
-/** The name an item asked under `askedKey` is judged as, when that is another one (noteJudgedAs). */
+/** The keys an item asked under `askedKey` has its findings kept under: its own, then those it is judged under (at most three steps). */
+function judgedKeys(store: Budget, askedKey: string): string[] {
+  const keys = [askedKey];
+  for (let step = store.judgedAs.get(askedKey); step !== undefined && keys.length < 4 && !keys.includes(step.key); step = store.judgedAs.get(step.key)) keys.push(step.key);
+  return keys;
+}
+
+/** The module an item asked under `askedKey` is judged as, when it is a package path inside one (noteJudgedAs). */
 export function judgedName(askedKey: string): string | undefined {
-  return current.getStore()?.judgedAs.get(askedKey)?.name;
+  const store = current.getStore();
+  if (!store) return undefined;
+  for (const key of judgedKeys(store, askedKey)) {
+    const name = store.judgedAs.get(key)?.name;
+    if (name) return name;
+  }
+  return undefined;
 }
 
 /** Keep a finding for this call; the worse verdict stands, and evidence accumulates (deduplicated). */
@@ -171,8 +183,11 @@ export function callQuotes(): Record<string, string> | null {
 export function callFinding(key: string): CallFinding | undefined {
   const store = current.getStore();
   if (!store) return undefined;
-  const judged = store.judgedAs.get(key);
-  return store.findings.get(key) ?? (judged ? store.findings.get(judged.key) : undefined);
+  for (const kept of judgedKeys(store, key)) {
+    const finding = store.findings.get(kept);
+    if (finding) return finding;
+  }
+  return undefined;
 }
 
 /** Record that a request of the running call went to `host` (no-op outside a call). */

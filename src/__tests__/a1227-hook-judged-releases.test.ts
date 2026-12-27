@@ -21,7 +21,7 @@ import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { respond } from "../../plugin/hooks/manifest-edit.mjs";
-import { MAX_HELD, LEDGER_FILE, ledgerEntries, recordVerdicts, type LedgerEntry } from "../check-ledger.js";
+import { MAX_ALSO, MAX_HELD, LEDGER_FILE, ledgerEntries, recordVerdicts, type LedgerEntry } from "../check-ledger.js";
 import type { FourDADatabase } from "../db.js";
 import { LiveIntelligence } from "../live/index.js";
 import { scanProjectTree, treeResolutionGroups } from "../project-tree.js";
@@ -204,21 +204,31 @@ describe("an answer that judged more releases than a line lists, through depende
       sparse: versions.map((vers) => ({ name: "serde", vers, deps: [], features: {}, yanked: false, cksum: "0".repeat(64) })),
     };
   });
-  /** A release the answer judged and its line does not name. */
-  const unnamed = (l: LedgerEntry) => LOCKED.find((v) => v !== l.version && !l.also!.includes(v))!;
 
-  it("a pass: a later avoid for a release its line does not name holds the range, an earlier one does not", async () => {
+  it("a pass lists every release it judged: a later avoid for one of them holds the range, one for a release it did not judge does not", async () => {
     const pass = await checkIn(LOCKED, "1");
-    expect(pass).toMatchObject({ version: "1.0.230", requested: "1", verdict: "proceed", more: true });
-    expect(pass.also).toHaveLength(20);
+    expect(pass).toMatchObject({ version: "1.0.230", requested: "1", verdict: "proceed" });
+    // It was cut at 20 and marked `more`, which any later avoid for the crate holds (eighth pass of the hook's review, N2).
+    expect(pass).not.toHaveProperty("more");
+    expect(pass.also).toEqual(LOCKED);
     goes("1");
-    const left = unnamed(pass);
-    net.osv = [only("crates.io", "serde", left)];
-    expect(await check(`=${left}`)).toMatchObject({ version: left, verdict: "avoid" });
-    heldBy("1", "judged more releases than the ledger lists for it, so a later avoid or wait for any release");
+    // An avoid for a release the pass did not judge (not locked, not what a fresh resolve installs), in a call of its own
+    // and in the same call as the pass: the range still goes ahead.
+    net.osv = [only("crates.io", "serde", "1.0.90")];
+    expect(await check("=1.0.90")).toMatchObject({ version: "1.0.90", verdict: "avoid" });
+    goes("1");
+    await runDependencyCheck(noDb, { items: [{ ecosystem: "crates.io", package: "serde", to: "1" }, { ecosystem: "crates.io", package: "serde", to: "=1.0.90" }] }, live(LOCKED));
+    await recordVerdicts([]);
+    expect(read().slice(-2).map((e) => e.verdict)).toEqual(["proceed", "avoid"]);
+    goes("1");
+    // One for a release it did judge holds it.
+    const one = LOCKED[22];
+    net.osv = [only("crates.io", "serde", one)];
+    expect(await check(`=${one}`)).toMatchObject({ version: one, verdict: "avoid" });
+    for (const out of both("1")) expect(out).toContain('"deny"');
     // Asked again with the advisory gone, the range goes ahead: the avoid is before its answer now.
     net.osv = [];
-    expect(await checkIn(LOCKED, "1")).toMatchObject({ verdict: "proceed", more: true });
+    expect(await checkIn(LOCKED, "1")).toMatchObject({ verdict: "proceed" });
     goes("1");
   });
   it("an avoid that held more than the other list names: every one is listed, and what the same answer passed is not held", async () => {
@@ -226,10 +236,12 @@ describe("an answer that judged more releases than a line lists, through depende
     const bad = advisory("GHSA-zq-test", "crates.io", "serde", "1.0.125", { severity: "HIGH" });
     net.osv = [bad];
     const hold = await checkIn(LOCKED, "1");
-    expect(hold).toMatchObject({ version: "1.0.230", verdict: "avoid", more: true });
+    expect(hold).toMatchObject({ version: "1.0.230", verdict: "avoid" });
+    expect(hold).not.toHaveProperty("more");
     // It was left out past 20, and the line then held every release of serde (seventh pass of the hook's review, L2).
     expect(hold.held).toEqual(LOCKED);
-    const left = unnamed(hold);
+    // One of the last five, which a line of 20 did not name.
+    const left = LOCKED[22];
     writeFileSync(join(home, LEDGER_FILE), "");
     net.osv = [];
     expect(await check(`<=${left}`)).toMatchObject({ version: left, verdict: "proceed" });
@@ -248,7 +260,7 @@ describe("an answer that judged more releases than a line lists, through depende
     goes("<=1.0.110");
     goes("<=1.0.124");
     net.osv = [only("crates.io", "serde", "1.0.124")];
-    expect(await checkIn(LOCKED, "1")).toMatchObject({ verdict: "avoid", more: true, held: ["1.0.124"] });
+    expect(await checkIn(LOCKED, "1")).toMatchObject({ verdict: "avoid", held: ["1.0.124"] });
     goes("<=1.0.110");
     heldBy("<=1.0.124", 'dependency_check answered avoid for the release \\"1.0.124\\"');
   });
@@ -279,11 +291,11 @@ describe("the server's line", () => {
   });
   it("`more`: the answer judged more releases than the line names, the one it records counted", () => {
     const more = (n: number) => ledgerEntries([item("1.0.0", Array.from({ length: n }, (_, i) => `1.0.${i}`))])[0];
-    expect(more(21)).not.toHaveProperty("more");
-    expect(more(21).also).toHaveLength(20);
-    expect(more(22)).toMatchObject({ more: true });
+    expect(more(MAX_ALSO + 1)).not.toHaveProperty("more");
+    expect(more(MAX_ALSO + 1).also).toHaveLength(MAX_ALSO);
+    expect(more(MAX_ALSO + 2)).toMatchObject({ more: true });
     // A release judged twice is one.
-    expect(ledgerEntries([item("1.0.0", Array.from({ length: 60 }, (_, i) => `1.0.${i % 21}`))])[0]).not.toHaveProperty("more");
+    expect(ledgerEntries([item("1.0.0", Array.from({ length: 3 * MAX_ALSO }, (_, i) => `1.0.${i % (MAX_ALSO + 1)}`))])[0]).not.toHaveProperty("more");
   });
   const item = (to: string, judged?: string[]) => ({ ecosystem: "npm", package: "x", to, to_requested: "^1", verdict: "proceed", ...(judged ? { resolution: { judged: judged.map((version) => ({ version })) } } : {}) });
   it("lists the other releases judged, each once, and no field when there is none", () => {
@@ -291,8 +303,8 @@ describe("the server's line", () => {
     for (const only of [item("1.0.0"), item("1.0.0", []), item("1.0.0", ["1.0.0"])]) expect(ledgerEntries([only])[0]).not.toHaveProperty("also");
   });
   it("is capped in count and in length, one line of text", () => {
-    const many = ledgerEntries([item("1.0.0", Array.from({ length: 50 }, (_, i) => `1.0.${i + 1}`))])[0].also!;
-    expect(many).toHaveLength(20);
+    const many = ledgerEntries([item("1.0.0", Array.from({ length: 2 * MAX_ALSO }, (_, i) => `1.0.${i + 1}`))])[0].also!;
+    expect(many).toHaveLength(MAX_ALSO);
     expect(many[0]).toBe("1.0.1");
     expect(ledgerEntries([item("1.0.0", ["9".repeat(1000)])])[0].also![0]).toHaveLength(300);
     expect(ledgerEntries([item("1.0.0", ["1.0.1\n1.0.2"])])[0].also).toEqual(["1.0.1 1.0.2"]);

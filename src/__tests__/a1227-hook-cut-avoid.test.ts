@@ -21,14 +21,14 @@ import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { respond } from "../../plugin/hooks/manifest-edit.mjs";
-import { callFinding, callFindingKey, carryCutFinding, MAX_FINDING_RELEASES, noteCallFinding, noteCutFinding, noteJudgedAs, runWithCallBudget } from "../call-budget.js";
-import { LEDGER_FILE, ledgerEntries, MAX_HELD, recordVerdicts, type CheckedItem, type LedgerEntry } from "../check-ledger.js";
+import { callFinding, callFindingKey, judgedName, MAX_FINDING_RELEASES, noteCallFinding, noteCutFinding, noteJudgedAs, runWithCallBudget } from "../call-budget.js";
+import { LEDGER_FILE, ledgerEntries, MAX_ALSO, MAX_HELD, recordVerdicts, type CheckedItem, type LedgerEntry } from "../check-ledger.js";
 import type { FourDADatabase } from "../db.js";
 import { lateAnswer, lateHolds, lateLedgerItems } from "../late-answer.js";
 import { closeServerCacheDb } from "../live/cache.js";
 import { LiveIntelligence } from "../live/index.js";
 import { getLiveIntelligence, setLiveIntelligence } from "../live-singleton.js";
-import { dispatchTool } from "../tool-dispatch.js";
+import { dispatchTool, LATE_LINE_WAIT_MS, lateLineWritten } from "../tool-dispatch.js";
 import { noteListFacts, noteRegistryFacts, noteScanFacts } from "../tools/dependency-check-facts.js";
 import { MAX_LOCKED_JUDGED, runDependencyCheck } from "../tools/dependency-check.js";
 import { executeWhatShouldIKnow } from "../tools/what-should-i-know.js";
@@ -59,6 +59,8 @@ afterAll(() => {
   rmSync(root, { recursive: true, force: true });
 });
 beforeEach(() => {
+  // A test that ran the briefing left the data folder's cache open: closed before the folder is made anew.
+  closeServerCacheDb();
   rmSync(home, { recursive: true, force: true });
   for (const dir of [home, project]) mkdirSync(dir, { recursive: true });
   for (const key of KEYS) saved[key] = process.env[key];
@@ -193,16 +195,17 @@ describe("the ledger line of a hold given when the time ran out", () => {
 
   // Seventh pass of the hook's review, L1: the briefing records the answers of the check for the packages a task
   // declares, and its line for an avoid cut by time held no release, because only dependency_check gave the ledger the finding.
-  it("takes the finding kept beside the answer, whoever records the answer; a copy made to rename it keeps it", () => {
+  it("takes the finding kept beside the answer, whoever records the answer", () => {
     const answer = item("^2", undefined);
     noteCutFinding(answer, { verdict: "avoid", evidence: ["e"], releases: ["2.0.0", "2.0.1"] });
     expect(only(answer)).toMatchObject({ version: "^2", held: ["2.0.0", "2.0.1"], more: undefined });
     expect(Object.keys(answer)).not.toContain("finding");
-    const renamed = carryCutFinding(answer, { ...answer, package: "zqp/sub" });
-    expect(ledgerEntries([renamed])[0]).toMatchObject({ package: "zqp/sub", held: ["2.0.0", "2.0.1"] });
-    // Nothing to carry: the copy is given back as it is.
-    const plain = item("^2", { releases: ["2.0.9"] });
-    expect(carryCutFinding(item("^3", undefined), plain)).toBe(plain);
+    // The item's own finding, when it has one, is the one that counts (a late answer's).
+    const both = item("^2", { releases: ["2.0.9"] });
+    noteCutFinding(both, { verdict: "avoid", evidence: ["e"], releases: ["2.0.0"] });
+    expect(only(both).held).toEqual(["2.0.9"]);
+    // A copy of a cut answer is another object: its line says every release is held (no answer cut by time is copied today).
+    expect(only({ ...answer })).toMatchObject({ held: undefined, more: true });
   });
 
   it("an avoid cut by time whose finding did not reach the line holds every release; one that was not cut adds nothing", () => {
@@ -214,8 +217,10 @@ describe("the ledger line of a hold given when the time ran out", () => {
   });
 
   // The same pass, L2: the releases an answer held were listed only up to the bound of the other list.
-  it("a line lists every release one answer can have held: more than the lockfiles' releases it judges and those asked for", () => {
+  it("a line lists every release one answer can have held or judged: more than the lockfiles' releases it judges and those asked for", () => {
     expect(MAX_HELD).toBeGreaterThanOrEqual(MAX_LOCKED_JUDGED + 2);
+    // Eighth pass, N2: the same for the releases beside the one a line records, or a pass says `more` and is held by any later avoid.
+    expect(MAX_ALSO).toBeGreaterThanOrEqual(MAX_LOCKED_JUDGED + 2);
   });
 });
 
@@ -418,4 +423,84 @@ describe("through what_should_i_know: a declared package whose check ran out of 
     expect(bash(`npm i ${SLOW}@4.17.1`)).toContain('dependency_check answered avoid for the release "4.17.1"');
     expect(bash(`npm i ${SLOW}@4.17.0`)).toBe("");
   }, 30_000);
+});
+
+// Eighth pass of the hook's review (N1, N4 and its rules no test held).
+describe("a Go package path whose check ran out of time", () => {
+  const PATH = "zq.example/m/cmd/tool";
+  const MODULE = "zq.example/m";
+  /** The module at v1.2.0 with a high advisory; its list of versions is never answered, after the advisory was read. */
+  function slowGo(): void {
+    net.go[MODULE] = { info: { "v1.1.0": daysAgo(900), "v1.2.0": daysAgo(800) }, mods: { "*": `module ${MODULE}\n\ngo 1.21\n` } } as never;
+    net.npm[CLEAN] = npmDoc(CLEAN, { "2.1.2": { at: daysAgo(900) }, "2.1.3": { at: daysAgo(800) } });
+    net.osv.push(advisory("GO-2099-0001", "Go", MODULE, "1.3.0", { severity: "HIGH" }));
+    const routed = globalThis.fetch;
+    vi.stubGlobal("fetch", (input: string | URL, init?: RequestInit) => (String(input).endsWith(`${MODULE}/@v/list`) ? new Promise<Response>(() => undefined) : routed(input, init)));
+  }
+  const goPasses = () => [line("Go", MODULE, "proceed", 30, "v1.2.0"), line("Go", `${MODULE}/other`, "proceed", 30, "v1.2.0", { go_module: MODULE }), line("Go", PATH, "proceed", 30, "v1.2.0", { go_module: MODULE })];
+
+  it("cut beside another item: the answer and its line name the module, and the module and its other paths are held", async () => {
+    slowGo();
+    put(...goPasses());
+    expect([bash(`go get ${MODULE}@v1.2.0`), bash(`go get ${MODULE}/other@v1.2.0`)]).toEqual(["", ""]);
+    process.env.FOURDA_CALL_BUDGET_MS = "3000";
+    const server = new LiveIntelligence(new Database(":memory:"));
+    const out = await runWithCallBudget(Date.now(), () => runDependencyCheck(noDb, { items: [{ ecosystem: "Go", package: PATH, to: "v1.2.0" }, { ecosystem: "npm", package: CLEAN, to: "2.1.3" }], response_format: "detailed" } as never, server));
+    const [cutItem] = (out as { results: Array<{ verdict: string; not_checked?: string; package: string; go_module?: string }> }).results;
+    expect(cutItem).toMatchObject({ package: PATH, verdict: "avoid", not_checked: "time_budget", go_module: MODULE });
+    await recordVerdicts([]);
+    expect(read().find((e) => e.package === PATH && e.verdict === "avoid")).toMatchObject({ version: "v1.2.0", go_module: MODULE, not_checked: "time_budget" });
+    for (const what of [PATH, MODULE, `${MODULE}/other`]) expect(bash(`go get ${what}@v1.2.0`), what).toContain("dependency_check answered avoid");
+  }, 20_000);
+
+  it("the only item, answered late: avoid by what was read about its module at that version, and the line names the module", async () => {
+    slowGo();
+    put(...goPasses());
+    process.env.FOURDA_CALL_BUDGET_MS = "2500";
+    setLiveIntelligence(new LiveIntelligence(new Database(":memory:")));
+    const result = await dispatchTool("dependency_check", null as never, { items: [{ ecosystem: "Go", package: PATH, to: "v1.2.0" }] }, { startedAt: Date.now() });
+    const answer = JSON.parse((result as { content: Array<{ text: string }> }).content[0].text) as { results: Array<{ verdict: string }>; _meta?: { call_budget_exceeded?: boolean } };
+    expect(answer._meta?.call_budget_exceeded).toBe(true);
+    expect(answer.results[0].verdict).toBe("avoid");
+    expect(read().find((e) => e.package === PATH && e.verdict === "avoid")).toMatchObject({ version: "v1.2.0", go_module: MODULE });
+    expect(bash(`go get ${MODULE}@v1.2.0`)).toContain("dependency_check answered avoid");
+  }, 20_000);
+});
+
+describe("an item written otherwise than the check reads it, answered late", () => {
+  it("build metadata on the version: the finding read for the release is found, and the release is held", async () => {
+    slowAvoid();
+    put(...passes());
+    process.env.FOURDA_CALL_BUDGET_MS = "2500";
+    setLiveIntelligence(new LiveIntelligence(new Database(":memory:")));
+    const result = await dispatchTool("dependency_check", null as never, { items: [{ ecosystem: "npm", package: ` "${SLOW}" `, to: "4.17.1+zqb" }] }, { startedAt: Date.now() });
+    const answer = JSON.parse((result as { content: Array<{ text: string }> }).content[0].text) as { results: Array<{ verdict: string }> };
+    expect(answer.results[0].verdict).toBe("avoid");
+    expect(read().find((e) => e.package === SLOW && e.verdict === "avoid")).toMatchObject({ version: "4.17.1+zqb", held: ["4.17.1"], not_checked: "time_budget" });
+    expect(bash(`npm i ${SLOW}@4.17.1`)).not.toBe("");
+  }, 20_000);
+
+  it("a finding is found by the keys an item is judged under, one after the other, and a module's name with them", async () => {
+    const got = await runWithCallBudget(Date.now(), async () => {
+      const [written, checked, module] = [callFindingKey("Go", "zq.example/m/cmd", "v1.2.0+zq"), callFindingKey("Go", "zq.example/m/cmd", "v1.2.0"), callFindingKey("Go", "zq.example/m", "v1.2.0")];
+      noteJudgedAs(written, checked);
+      noteJudgedAs(checked, module, "zq.example/m");
+      noteCallFinding(module, "avoid", "e", "v1.2.0");
+      // A key that is judged under itself goes nowhere, and one nothing was noted for has no finding.
+      noteJudgedAs(module, module, "zq.example/m");
+      return { finding: callFinding(written)?.verdict, name: judgedName(written), own: judgedName(module), other: callFinding(callFindingKey("Go", "zq.example/m/cmd", "v1.1.0")) };
+    });
+    expect(got).toEqual({ finding: "avoid", name: "zq.example/m", own: undefined, other: undefined });
+    expect(judgedName("outside a call")).toBeUndefined();
+  });
+});
+
+describe("the late answer's wait for its line", () => {
+  it("is no longer than its limit, whatever the disk does", async () => {
+    const started = Date.now();
+    await lateLineWritten(new Promise<void>(() => undefined), 40);
+    expect(Date.now() - started).toBeLessThan(2_000);
+    await lateLineWritten(Promise.resolve());
+    expect(LATE_LINE_WAIT_MS).toBeLessThanOrEqual(1_000);
+  }, 5_000);
 });

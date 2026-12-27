@@ -42,8 +42,14 @@ export const LEDGER_MAX_BYTES = 512 * 1024;
 const MAX_REASON = 400;
 /** The longest name, version or constraint kept (dependency_check bounds its own inputs below this). */
 const MAX_FIELD = 300;
-/** The most releases kept beside the one an entry records (`also`): what one write can install is two, and the releases a lockfile holds. */
-const MAX_ALSO = 20;
+/**
+ * The most releases kept beside the one an entry records (`also`): what one write can install is two, and the releases
+ * the project's lockfiles hold, of which one answer judges at most 32, so no answer's list is cut. It was 20: a pass
+ * for `^1.7` that judged 24 locked releases was written with `more`, which any later avoid for the crate holds, the
+ * `=1.5.4` answered `avoid` in the same call included, each time the call was made again (eighth pass of the hook's
+ * review, 2026-12-27, N2; 6.7.2 lets the edit through).
+ */
+export const MAX_ALSO = 40;
 /**
  * The most releases an entry lists as held (`held`). More than one answer judges: at most 32 that the project's lockfiles
  * hold (dependency-check.ts MAX_LOCKED_JUDGED) and those asked for, so the releases an answer held are always listed

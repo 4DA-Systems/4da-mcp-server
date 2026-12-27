@@ -61,7 +61,7 @@ import type { LiveIntelligence } from "../live/index.js";
 import type { CheckEcosystem } from "../live/release-metadata.js";
 import type { ResolvedDependency } from "../live/types.js";
 import { maxOf } from "../array-utils.js";
-import { callFinding, callFindingKey, carryCutFinding, noteCutFinding, noteJudgedAs, recordedCallHosts, secondsText, settleWithin, withinCallBudget } from "../call-budget.js";
+import { callFinding, callFindingKey, judgedName, noteCutFinding, noteJudgedAs, recordedCallHosts, secondsText, settleWithin, withinCallBudget } from "../call-budget.js";
 import { recordVerdicts } from "../check-ledger.js";
 import { isOfflineMode } from "../env-flags.js";
 import { advisoryAgeText, stampAdvisoryAges } from "./dependency-check-age.js";
@@ -268,9 +268,14 @@ async function checkWithinBudget(db: FourDADatabase | null, params: DependencyCh
  * is with no finding at all.
  */
 function timeBudgetResult(r: Requested, budgetMs: number): ItemResult {
-  const found = callFinding(callFindingKey(r.ecosystem, r.package, r.raw));
+  const key = callFindingKey(r.ecosystem, r.package, r.raw);
+  const found = callFinding(key);
   if (found) {
-    const result: ItemResult = { ...head(provisional(r)), verdict: findingVerdict(found), reason: findingReason(found, secondsText(budgetMs)), signals: [], not_checked: "time_budget" };
+    // A Go package path's finding is its module's: the answer says which module, so that its line holds the module and
+    // every path inside it, as the line of a finished check does (eighth pass of the hook's review, N1: the path alone
+    // was held, and a pass for the module at the same version went on counting).
+    const module = judgedName(key);
+    const result: ItemResult = { ...head(provisional(r)), verdict: findingVerdict(found), reason: findingReason(found, secondsText(budgetMs)), signals: [], not_checked: "time_budget", ...(module ? { go_module: module } : {}) };
     noteCutFinding(result, found);
     return result;
   }
@@ -376,6 +381,14 @@ async function checkDependencies(
   const startedMs = Date.now();
   const validated = validateItems(params.items);
   const asked = validated.filter((v): v is Requested => !isRefused(v));
+  // What is read about an item is kept under the item as the check reads it. The answer given when the whole call is out
+  // of time is built from the request as it was written, so each item's written form is told where its findings are.
+  (params.items as unknown[]).forEach((written, i) => {
+    const read = validated[i];
+    if (!read || isRefused(read) || written === null || typeof written !== "object") return;
+    const item = written as Record<string, unknown>;
+    noteJudgedAs(callFindingKey(item.ecosystem, typeof item.package === "string" ? unquotePackageName(item.package) : item.package, item.to), callFindingKey(read.ecosystem, read.package, read.raw));
+  });
   // The crates the lockfiles hold, read once for the whole call (locked-crates.ts).
   const lockedCrates = LockedCrates.of(asked.some((r) => r.ecosystem === "crates.io") ? liveIntel : null);
   const placesOf = (r: Requested): LockedPlaces => ({ heldIn: (version) => lockedCrates.heldIn(r.package, version), rootIsCargo: lockedCrates.rootIsCargo });
@@ -533,7 +546,7 @@ async function checkPassOnce(all: Requested[], liveIntel: LiveIntelligence | nul
       return m ? { ...r, package: m, notes: [...(r.notes ?? []), `${r.package} is a package of module ${m}: the module is what go downloads, so the module is judged at this version.`] } : r;
     });
   }
-  const answerFor = (results: ItemResult[]): ItemResult[] => (goModuleOf.size === 0 || results.length !== asked.length ? results : results.map((res, i) => (goModuleOf.has(i) ? carryCutFinding(res, { ...res, package: asked[i].package, go_module: goModuleOf.get(i)! }) : res)));
+  const answerFor = (results: ItemResult[]): ItemResult[] => (goModuleOf.size === 0 || results.length !== asked.length ? results : results.map((res, i) => (goModuleOf.has(i) ? { ...res, package: asked[i].package, go_module: goModuleOf.get(i)! } : res)));
   const ctx = passContext(liveIntel, requested, now);
   const lookups = await firstLookups(ctx);
   // Every stage from here reads release ages off this host's clock. The lookups above carried the

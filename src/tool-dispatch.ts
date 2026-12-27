@@ -151,6 +151,8 @@ const OWN_STORE_TOOLS = new Set(["decision_memory", "agent_memory", "check_decis
  */
 /** How long a late answer waits for its ledger line to be written. */
 export const LATE_LINE_WAIT_MS = 500;
+/** `written`, waited for no longer than `ms`: an answer that is already late is not held for a disk as well. */
+export const lateLineWritten = (written: Promise<void>, ms = LATE_LINE_WAIT_MS): Promise<void> => settleWithin(written, ms, () => undefined);
 
 export async function dispatchTool(
   name: string,
@@ -213,7 +215,7 @@ export async function dispatchTool(
       // ...and is written before the answer is given: it was started first and landed 2 to 48 ms after the answer
       // (seventh pass of the hook's review, 2026-12-27, L3). Not waited for past LATE_LINE_WAIT_MS: an answer that is
       // already late is not held for a disk as well.
-      if (late.line !== null) await settleWithin(late.line, LATE_LINE_WAIT_MS, () => undefined);
+      if (late.line !== null) await lateLineWritten(late.line);
       quotes = callQuotes();
       noteFinishedCall();
       return answer;
