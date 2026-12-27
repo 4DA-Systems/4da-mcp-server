@@ -130,6 +130,13 @@ describe("a member's folder is asked for the settings files it holds, and no oth
     const both = PrivatePackageRules.read([path.join(dir, "one")], HOME(), [path.join(dir, "one")]);
     put("one/.env", PRIVATE);
     expect(both.stale()).toBe(true);
+    // Asked of the disk for each settings file, never by the folder's listing: the look for one that is not there is made.
+    put("apps/own/package.json", "{}");
+    const own = path.join(dir, "apps/own");
+    expect(looked(() => PrivatePackageRules.read([own], HOME(), [own]))).toContain("apps/own/.npmrc");
+    // (A member that is no folder of the project is asked by its listing: the same look is not made.)
+    put("apps/other/package.json", "{}");
+    expect(looked(() => PrivatePackageRules.read([own], HOME(), [path.join(dir, "apps/other")]))).not.toContain("apps/other/.npmrc");
   });
 
   it("a member with a Pipfile.lock and no Pipfile: the .env beside it is pipenv's", () => {

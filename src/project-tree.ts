@@ -623,8 +623,17 @@ function below(base: string, rel: string): string {
  * that only sets `"type": "module"`) and a workspace member of a lockfile
  * above (`covers`) are not listed.
  */
+/**
+ * Whether `content` may write `word` as a key: it holds the word, or a backslash, with which a quoted key can spell it.
+ * The two readers below each parse the whole file, and both ran for every manifest that declares nothing: 40 such
+ * `Cargo.toml` files of 3.9 MB took the walk 10.4 s, its whole budget, where 6.7.2 took 4 to 7 s (review E1 of the
+ * round-3 fixes, E4). A manifest that cannot hold what a reader looks for is not parsed for it.
+ */
+const mayWrite = (content: string, word: RegExp): boolean => word.test(content) || content.includes("\\");
+
 /** Whether a Cargo.toml has a `workspace` table with anything in it, in any form TOML writes one. */
 const declaresCargoWorkspace = (content: string): boolean => {
+  if (!mayWrite(content, /workspace/)) return false;
   const { paths, unread } = tomlPaths(content);
   return unread === null && paths.some((p) => p.path[0] === "workspace" && p.path.length > 1);
 };
@@ -675,7 +684,8 @@ function unlockedManifestsIn(dir: string, rel: string, names: string[], covers: 
       else if (table === "package") crate ??= /^\s*name\s*=\s*"([^"]*)"/.exec(line)?.[1] ?? null;
     }
     // Dependencies in a spelling the lines above do not count (`[dependencies.<name>]`, `[dev_dependencies]`): F15.
-    if (!broken && count === 0) count = tomlDependencyEntries(content, "cargo");
+    // (That reader folds the case of a table's name, so the word is looked for in any case.)
+    if (!broken && count === 0 && mayWrite(content, /dependencies/i)) count = tomlDependencyEntries(content, "cargo");
     const covered = crate !== null && covers.some((c) => c.coversCrate(crate as string));
     if (!broken && count > 0 && !covered) out.push({ name: "Cargo.toml", ecosystem: "crates.io", dependencies: count });
     // A workspace root that declares nothing itself: its members' manifests say where their crates come from, and a
