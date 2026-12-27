@@ -11,9 +11,24 @@
  * may be a private one. A file that writes none of the names says nothing. The matcher takes more for an assignment
  * than any of the tools does: a name in the middle of a line, inside a quoted value, in any letter case (Windows
  * reads the environment that way). Only a line that is a comment, which none of them reads, is left out.
+ *
+ * "No name, no cost" holds for a file this server cannot parse too. Any project may have one, whatever package manager
+ * it uses: a `.env` encrypted by git-crypt, one only root may open, one with a key of 300 KB on a line. Each withheld
+ * every package of the project that is not installed yet (review C2 of 2026-12-27, F2; not in 6.7.2, which read no
+ * dotenv file). So (dotenvUnknown):
+ * - a file this server does not open says nothing. Bun 1.3.14 run by a user who may not open it installs from the
+ *   public registry, and pipenv 2026.17.4 stops there. A link into /dev, /proc or /sys is the one case where the tool
+ *   sees more than this server: both tools read a registry through a `.env -> /dev/shm/env` (CHANGELOG, known limits);
+ * - a file that was read and holds NUL characters, or a line past the bound, says nothing unless its bytes hold one of
+ *   the names. Bun took the registry of a line that came after NUL bytes, and of one after a line of 300 KB, and
+ *   pipenv the first of the two: then it is not known what the tool takes, and the names stay private;
+ * - a file past the size bound of a configuration file (4 MB, MAX_CONFIG_BYTES) was not looked through, so it is not
+ *   known what it holds: Bun took the registry of a line past 4 MB.
  */
 import { isPublicExtraPypiIndex, isPublicNpmRegistry, isPublicPypiIndex } from "./private-hosts.js";
 import { isPublicFindLinks } from "./private-configs.js";
+import { configTextBound } from "./config-limits.js";
+import type { RuleFileRead } from "./text-file.js";
 
 /** Whether a value written in the file is a public registry for the variable. */
 type Judge = (value: string) => boolean;
@@ -39,6 +54,20 @@ export const BUN_DOTENV: DotenvNames = { names: "BUN_CONFIG_REGISTRY|NPM_CONFIG_
 
 /** The dotenv files `bun install` loaded, in the folder of the project or of its workspace root (`.env.development`, `.env.test` and their `.local` files: not). */
 export const BUN_DOTENV_FILES: readonly string[] = [".env", ".env.local", ".env.production", ".env.production.local"];
+
+/**
+ * Why a dotenv file that is there leaves the tool's registry unknown, or null: it says nothing (the header), or its
+ * text can be judged (dotenvRegistry). NUL characters are taken out before the names are looked for, so that a file in
+ * UTF-16 whose encoding was not recognised is searched as well.
+ */
+export function dotenvUnknown(got: RuleFileRead, tool: DotenvNames): string | null {
+  if (got.state === "absent") return null;
+  if (got.state === "unreadable" && got.bytes === undefined) return got.unopened ? null : got.reason;
+  const why = got.state === "read" ? configTextBound(got.text) : got.reason;
+  if (why === null) return null;
+  const held = got.state === "read" ? got.text : (got.bytes as Buffer).toString("latin1").replaceAll("\0", "");
+  return new RegExp(tool.names, "i").test(held) ? why : null;
+}
 
 /** The longest value read: a longer one is not a registry written plainly. */
 const MAX_VALUE = 2_048;

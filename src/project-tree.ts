@@ -55,6 +55,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { IgnoreRules } from "./gitignore.js";
+import { holdsFile } from "./live/file-names.js";
 import { fileSignature } from "./live/file-signature.js";
 import { refusedLinkOnPath, type RefusedLink } from "./path-links.js";
 import { tomlSyntaxProblem } from "./live/lockfile-parsers.js";
@@ -240,9 +241,11 @@ const MAX_LISTED_SKIPS = 50;
 /**
  * Registry configuration files whose directory is recorded (`discovery.registryConfigDirs`). A Pipfile
  * too: one with a private `[[source]]` and no lockfile is no resolution group, and its packages are
- * private wherever they are named (R8, B4).
+ * private wherever they are named (R8, B4). So are Yarn 1's `.yarnrc` and the `.cargo` folder, which cargo looks for in
+ * the folder of a manifest and in every folder above it: beside a manifest with no lockfile neither was read, and the
+ * names of that manifest were looked up (review C2 of 2026-12-27, F3; in 6.7.2 too).
  */
-const REGISTRY_CONFIG_FILES = new Set([".npmrc", ".yarnrc.yml", "bunfig.toml", "Pipfile", "pnpm-workspace.yaml"]);
+const REGISTRY_CONFIG_FILES = new Set([".npmrc", ".yarnrc", ".yarnrc.yml", "bunfig.toml", "Pipfile", "pnpm-workspace.yaml", ".cargo"]);
 /**
  * The dotenv files Bun loads before `bun install` (live/dotenv-registry.ts BUN_DOTENV_FILES, which a test holds this
  * equal to): beside a package.json one of them is a registry configuration file too. A folder that held only those two
@@ -250,6 +253,10 @@ const REGISTRY_CONFIG_FILES = new Set([".npmrc", ".yarnrc.yml", "bunfig.toml", "
  * fix of the readers, 2026-12-27; in 6.7.2 too).
  */
 export const BUN_DOTENV_NAMES: ReadonlySet<string> = new Set([".env", ".env.local", ".env.production", ".env.production.local"]);
+/** Whether a folder with these entries holds a registry configuration file, as the file system finds one (live/file-names.ts). */
+export function holdsRegistrySettings(names: readonly string[], platform: NodeJS.Platform = process.platform): boolean {
+  return holdsFile(names, REGISTRY_CONFIG_FILES, platform) || (names.includes("package.json") && holdsFile(names, BUN_DOTENV_NAMES, platform));
+}
 /**
  * At most this many such directories are read for private scopes: the private-package rules' bound (MAX_RULE_DIRS).
  * Past it `registryConfigDirsTruncated` is set and the live layer withholds every name (one could be private by a
@@ -280,6 +287,12 @@ const MAX_LISTED_UNLOCKED = 25;
  * crate it takes from a private registry was looked up when asked about (the second review's end-to-end layouts 9 and
  * 13, 2026-12-27; in 6.7.2 none was read). Reading one is a file read and a parse; the bound is for the repository
  * that holds thousands.
+ *
+ * One that declares no dependency is among them, whatever an answer lists: it may name its dependencies in a table that
+ * is not counted (`peerDependencies`, which npm installs), the settings of its folder are asked through it, and one that
+ * declares nothing yet is where an agent adds the first dependency while the server runs (reviews C1 F2 and C2 F3 of
+ * 2026-12-27; in 6.7.2 too). Those take the places the others leave: thousands of `{ "type": "module" }` in a
+ * repository's examples push no manifest with a dependency past the bound.
  */
 export const UNLOCKED_READ = { bound: 512 };
 
@@ -344,7 +357,7 @@ export interface TreeDiscovery {
    */
   /** `unreadable`: the manifest could not be parsed, so what it declares is unknown. */
   unlockedManifests?: Array<{ path: string; ecosystem: string; dependencies: number; unreadable?: string }>;
-  /** The Cargo.toml and package.json among them that are read for the private sources they name (the first UNLOCKED_READ.bound; `unlockedManifests` lists fewer). */
+  /** Every Cargo.toml and package.json with no lockfile and in no group, one that declares nothing too, read for the private sources it names: UNLOCKED_READ.bound of them, those that declare a dependency first (`unlockedManifests` lists fewer). */
   unlockedForSources?: Array<{ path: string; ecosystem: string }>;
   /** Every such manifest found (`unlockedManifests` may list fewer). */
   unlockedManifestsCount?: number;
@@ -358,6 +371,8 @@ export interface TreeDiscovery {
   registryConfigDirs?: string[];
   /** Set when more folders hold such a settings file than are listed (SETTINGS_FOLDERS.bound): the rest go unread. */
   registryConfigDirsTruncated?: boolean;
+  /** Those of registryConfigDirs that hold no settings file but a dotenv file Bun loads: the live layer watches them as project folders, not every one on every call. */
+  dotenvOnlyDirs?: string[];
   /**
    * Every directory below the root holding a manifest or a lockfile (a group's directory, a workspace member's, an
    * unlocked manifest's), with a settings file or not, absolute: the places the live layer watches for a settings file
@@ -614,8 +629,11 @@ const declaresCargoWorkspace = (content: string): boolean => {
   return unread === null && paths.some((p) => p.path[0] === "workspace" && p.path.length > 1);
 };
 
-function unlockedManifestsIn(dir: string, rel: string, names: string[], covers: LockCover[]): Array<{ name: string; ecosystem: string; dependencies: number; unreadable?: string }> {
-  const out: Array<{ name: string; ecosystem: string; dependencies: number; unreadable?: string }> = [];
+/** A manifest no lockfile pins. `bare`: it declares no dependency that is counted, so it is read for its sources and never listed. */
+type UnlockedManifest = { name: string; ecosystem: string; dependencies: number; unreadable?: string; bare?: true };
+
+function unlockedManifestsIn(dir: string, rel: string, names: string[], covers: LockCover[]): UnlockedManifest[] {
+  const out: UnlockedManifest[] = [];
   /** A manifest that is there and is not read (past the size bound, or a link that is not followed): what it declares is not known. */
   const unread = (name: string, ecosystem: string, error: unknown) => {
     out.push({ name, ecosystem, dependencies: 0, unreadable: `it could not be read: ${error instanceof Error ? error.message.slice(0, 200) : "an error"}` });
@@ -629,20 +647,22 @@ function unlockedManifestsIn(dir: string, rel: string, names: string[], covers: 
     }
   };
   if (names.includes("package.json")) {
+    const text = read("package.json", "npm");
     try {
-      const pkg = JSON.parse(read("package.json", "npm") ?? "{}") as Record<string, unknown>;
+      const pkg = JSON.parse(text ?? "{}") as Record<string, unknown>;
       const count = ["dependencies", "devDependencies", "optionalDependencies"].reduce(
         (n, field) => n + (pkg[field] && typeof pkg[field] === "object" ? Object.keys(pkg[field] as object).length : 0),
         0,
       );
-      if (count > 0 && !covers.some((c) => c.coversPackageJson(below(c.rel, rel)))) out.push({ name: "package.json", ecosystem: "npm", dependencies: count });
+      if (text !== null && !covers.some((c) => c.coversPackageJson(below(c.rel, rel)))) out.push({ name: "package.json", ecosystem: "npm", dependencies: count, ...(count === 0 ? { bare: true as const } : {}) });
     } catch {
       // Not JSON: what it declares is unknown, which is not "nothing" (review 2026-11-24): listed, unread.
       if (!covers.some((c) => c.coversPackageJson(below(c.rel, rel)))) out.push({ name: "package.json", ecosystem: "npm", dependencies: 0, unreadable: "it is not valid JSON" });
     }
   }
   if (names.includes("Cargo.toml")) {
-    const content = read("Cargo.toml", "crates.io") ?? "";
+    const text = read("Cargo.toml", "crates.io");
+    const content = text ?? "";
     const broken = tomlSyntaxProblem(content);
     if (broken) out.push({ name: "Cargo.toml", ecosystem: "crates.io", dependencies: 0, unreadable: `it is not valid TOML: ${broken}` });
     let table = "";
@@ -656,12 +676,14 @@ function unlockedManifestsIn(dir: string, rel: string, names: string[], covers: 
     }
     // Dependencies in a spelling the lines above do not count (`[dependencies.<name>]`, `[dev_dependencies]`): F15.
     if (!broken && count === 0) count = tomlDependencyEntries(content, "cargo");
-    if (!broken && count > 0 && !(crate && covers.some((c) => c.coversCrate(crate as string)))) out.push({ name: "Cargo.toml", ecosystem: "crates.io", dependencies: count });
+    const covered = crate !== null && covers.some((c) => c.coversCrate(crate as string));
+    if (!broken && count > 0 && !covered) out.push({ name: "Cargo.toml", ecosystem: "crates.io", dependencies: count });
     // A workspace root that declares nothing itself: its members' manifests say where their crates come from, and a
     // member whose list could not be read, or one in a folder this walk does not enter (`vendor/`, `target/`), is
     // reached only through it. Listed, so that the private-source rules read it with its members (the lead's check
     // of 2026-12-27: such a root was read by nobody, and a private crate of a member was looked up).
     else if (!broken && count === 0 && declaresCargoWorkspace(content)) out.push({ name: "Cargo.toml", ecosystem: "crates.io", dependencies: 0 });
+    else if (!broken && count === 0 && !covered && text !== null) out.push({ name: "Cargo.toml", ecosystem: "crates.io", dependencies: 0, bare: true });
   }
   if (names.includes("pyproject.toml")) {
     try {
@@ -1003,14 +1025,26 @@ function walkProjectTree(
   let notCoveredCount = 0;
   const fixtures = { count: 0, dirs: [] as string[] };
   const unlocked: NonNullable<TreeDiscovery["unlockedManifests"]> = [];
-  const unlockedForSources: NonNullable<TreeDiscovery["unlockedForSources"]> = [];
+  const forSources: NonNullable<TreeDiscovery["unlockedForSources"]> = [];
+  /** The ones that declare no dependency: read in the places the others leave. */
+  const bareForSources: typeof forSources = [];
+  /** The two manifests in the folder of a project that is scanned: one with neither a lockfile of its kind nor a dependency makes no group. */
+  const noteBareInProject = (rel: string, names: string[], locks: string[], scan: ProjectScanResult) => {
+    for (const [name, language, ecosystem] of [["package.json", "npm", "npm"], ["Cargo.toml", "rust", "crates.io"]] as const) {
+      if (names.includes(name) && !scan.depsByEcosystem[language] && !locks.some((lock) => lockEcosystem(lock) === language)) bareForSources.push({ path: rel ? `${rel}/${name}` : name, ecosystem });
+    }
+  };
   let unlockedCount = 0;
   const gitignoredScanned: string[] = [];
   const registryConfigDirs: string[] = [];
+  const dotenvOnlyDirs: string[] = [];
   let registryConfigDirsTruncated = false;
   const noteRegistryConfig = (dir: string, names: string[]) => {
-    if (!names.some((n) => REGISTRY_CONFIG_FILES.has(n)) && !(names.includes("package.json") && names.some((n) => BUN_DOTENV_NAMES.has(n)))) return;
-    if (registryConfigDirs.length < SETTINGS_FOLDERS.bound) registryConfigDirs.push(dir);
+    if (!holdsRegistrySettings(names)) return;
+    if (registryConfigDirs.length < SETTINGS_FOLDERS.bound) {
+      registryConfigDirs.push(dir);
+      if (!holdsFile(names, REGISTRY_CONFIG_FILES)) dotenvOnlyDirs.push(dir);
+    }
     else registryConfigDirsTruncated = true;
   };
   const projectDirs: string[] = [];
@@ -1211,7 +1245,9 @@ function walkProjectTree(
       if (locks.length > 0) {
         const reason = depth > limits.maxDepth ? "depth" : entries.length >= limits.maxProjects ? "project_limit" : null;
         if (reason === null) {
-          entries.push({ dir: sub, scan: scanCurrentProject(sub) });
+          const scan = scanCurrentProject(sub);
+          entries.push({ dir: sub, scan });
+          noteBareInProject(childRel, names, locks, scan);
           for (const name of locks) if (ignore.ignores(`${childRel}/${name}`, false)) gitignoredScanned.push(`${childRel}/${name}`);
         } else {
           for (const name of locks) noteSkipped(`${childRel}/${name}`, reason);
@@ -1219,11 +1255,12 @@ function walkProjectTree(
       } else {
         // No lockfile here: a manifest is covered only when a lockfile above holds it as a workspace member.
         for (const manifest of unlockedManifestsIn(sub, childRel, names, here)) {
-          unlockedCount++;
           const readForSources = (name: string) => /(?:^|\/)(?:Cargo\.toml|package\.json)$/.test(name);
+          if (readForSources(manifest.name)) (manifest.bare ? bareForSources : forSources).push({ path: `${childRel}/${manifest.name}`, ecosystem: manifest.ecosystem });
+          if (manifest.bare) continue;
+          unlockedCount++;
           const listed = unlocked.filter((u) => readForSources(u.path) === readForSources(manifest.name)).length;
           if (listed < MAX_LISTED_UNLOCKED) unlocked.push({ path: `${childRel}/${manifest.name}`, ecosystem: manifest.ecosystem, dependencies: manifest.dependencies, ...(manifest.unreadable ? { unreadable: manifest.unreadable } : {}) });
-          if (readForSources(manifest.name) && unlockedForSources.length < UNLOCKED_READ.bound) unlockedForSources.push({ path: `${childRel}/${manifest.name}`, ecosystem: manifest.ecosystem });
         }
       }
       walk(sub, childRel, depth + 1, grandchildren, here, real);
@@ -1235,7 +1272,9 @@ function walkProjectTree(
   noteUnsupported(root, "", rootNames);
   const rootLocks = lockfilesIn(root, rootListing.map((d) => d.name));
   for (const name of rootLocks) if (ignore.ignores(name, false)) gitignoredScanned.push(name);
+  noteBareInProject("", rootNames, rootLocks, entries[0].scan);
   walk(root, "", 1, rootListing, rootLocks.length > 0 ? [new LockCover(root, "", rootLocks)] : [], realRoot);
+  const unlockedForSources = [...forSources, ...bareForSources].slice(0, UNLOCKED_READ.bound);
   const watchedSignatures = (): Record<string, string> => {
     const top = path.resolve(root);
     const out: Record<string, string> = {};
@@ -1267,6 +1306,7 @@ function walkProjectTree(
       ...(unlockedForSources.length > 0 ? { unlockedForSources } : {}),
       ...(gitignoredScanned.length > 0 ? { gitignoredScanned } : {}),
       ...(registryConfigDirs.length > 0 ? { registryConfigDirs } : {}),
+      ...(dotenvOnlyDirs.length > 0 ? { dotenvOnlyDirs } : {}),
       ...(registryConfigDirsTruncated ? { registryConfigDirsTruncated } : {}),
       ...(projectDirs.length > 0 ? { projectDirs } : {}),
       ...(options.signFolders ? { dirSignatures: watchedSignatures() } : {}),

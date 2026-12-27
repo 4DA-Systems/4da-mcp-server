@@ -172,8 +172,8 @@ describe("pipenv loads the .env beside the Pipfile", () => {
     expect(held("PyPI", { Pipfile: PIPFILE }, { PIPENV_DOTENV_LOCATION: at })).toContain("is on a network path, which this server never opens");
   });
 
-  it("a file past the reader's bound is not known, also beside a lock", () => {
-    expect(held("PyPI", { Pipfile: PIPFILE, ".env": `A=${"x".repeat(300 * 1024)}\n` })).toContain("which pipenv loads and may take a registry from, has a line longer than");
+  it("a file past the reader's bound that writes a name is not known, also beside a lock", () => {
+    expect(held("PyPI", { Pipfile: PIPFILE, ".env": `A=${"x".repeat(300 * 1024)}\nPIPENV_PYPI_MIRROR=${CORP_PY}\n` })).toContain("which pipenv loads and may take a registry from, has a line longer than");
   });
 
   it("a virtual environment named .env is no such file", () => {

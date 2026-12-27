@@ -201,12 +201,18 @@ export function readTextFile(file: string): string {
 /**
  * What reading one file that decides which package names are private gave: a lockfile, a registry
  * or index configuration, a manifest. `unreadable` is a file that is there and whose text is not
- * known; `reason` completes the sentence "<file> <reason>".
+ * known; `reason` completes the sentence "<file> <reason>". `unopened`: this server does not open the
+ * file at all (the user it runs as may not, a link on the way is not followed, it is no regular file).
+ * `bytes`: it was read whole, and its bytes decode to no text. A dotenv file is judged by the two
+ * (dotenv-registry.ts); for every other rule file an unreadable one is unreadable, whatever the cause.
  */
-export type RuleFileRead = { state: "absent" } | { state: "read"; text: string } | { state: "unreadable"; reason: string };
+export type RuleFileRead = { state: "absent" } | { state: "read"; text: string } | { state: "unreadable"; reason: string; unopened?: true; bytes?: Buffer };
 
 /** Error codes that say no file is at the path (a path that cannot name one included). */
 const NO_FILE = new Set(["ENOENT", "ENOTDIR", "ENAMETOOLONG", "EINVAL", "ERR_INVALID_ARG_VALUE"]);
+
+/** Error codes that say the user this server runs as may not open the file. */
+const NOT_ALLOWED = new Set(["EACCES", "EPERM"]);
 
 const errorCode = (error: unknown): string => {
   const code = (error as { code?: unknown } | null)?.code;
@@ -240,34 +246,40 @@ export function readRuleFile(file: string, limit?: { bytes: number; words: strin
     const reach = pathTextReach(file);
     if (reach) return { state: "unreadable", reason: notOpenedWords(reach)! };
     const folder = refusedLinkOnPath(path.dirname(file), { systemFiles: true });
-    if (folder) return systemLinkToNoFile(folder, file) ? { state: "absent" } : { state: "unreadable", reason: `is not read: ${refusedLinkWords(folder)}` };
+    if (folder) return systemLinkToNoFile(folder, file) ? { state: "absent" } : { state: "unreadable", reason: `is not read: ${refusedLinkWords(folder)}`, unopened: true };
     const own = fs.lstatSync(file);
     if (own.isSymbolicLink()) {
       const refused = refusedLinkOnPath(file, { below: path.dirname(file), systemFiles: true });
-      if (refused) return systemLinkToNoFile(refused, file) ? { state: "absent" } : { state: "unreadable", reason: `is not read: ${refusedLinkWords(refused)}` };
+      if (refused) return systemLinkToNoFile(refused, file) ? { state: "absent" } : { state: "unreadable", reason: `is not read: ${refusedLinkWords(refused)}`, unopened: true };
     }
     const stat = own.isSymbolicLink() ? fs.statSync(file) : own;
     if (!stat.isFile()) return { state: "absent" };
     size = stat.size;
   } catch (error) {
-    return NO_FILE.has(errorCode(error)) ? { state: "absent" } : { state: "unreadable", reason: `could not be read (${errorCode(error)})` };
+    return NO_FILE.has(errorCode(error)) ? { state: "absent" } : notReadFor(errorCode(error));
   }
   if (limit && size > limit.bytes) return { state: "unreadable", reason: limit.words };
   if (size > maxLockfileBytes()) return { state: "unreadable", reason: tooLargeText(size) };
-  let text: string;
+  let bytes: Buffer;
   try {
-    text = decodeText(readRegularFile(file, Math.min(limit?.bytes ?? Number.POSITIVE_INFINITY, maxLockfileBytes())));
+    bytes = readRegularFile(file, Math.min(limit?.bytes ?? Number.POSITIVE_INFINITY, maxLockfileBytes()));
   } catch (error) {
     // Gone between the stat and the read: absent now, and its signature says so at the next call.
     if (errorCode(error) === "ENOENT") return { state: "absent" };
     // A path stat said "regular file"; what was opened is not one (a named pipe of this machine): there, not read.
-    if (error instanceof NotRegularFileError) return { state: "unreadable", reason: "is not a regular file (a pipe, a socket or a device), so it is not read" };
+    if (error instanceof NotRegularFileError) return { state: "unreadable", reason: "is not a regular file (a pipe, a socket or a device), so it is not read", unopened: true };
     // Grown past the cap between the stat and the read.
     if (error instanceof FileTooLargeError) return { state: "unreadable", reason: limit && error.size > limit.bytes ? limit.words : tooLargeText(error.size) };
-    return { state: "unreadable", reason: `could not be read (${errorCode(error)})` };
+    return notReadFor(errorCode(error));
   }
-  if (text.includes("\0")) return { state: "unreadable", reason: "is not text this server can decode (it holds NUL characters)" };
+  const text = decodeText(bytes);
+  if (text.includes("\0")) return { state: "unreadable", reason: "is not text this server can decode (it holds NUL characters)", bytes };
   return { state: "read", text };
+}
+
+/** A rule file that is there and whose reading failed with `code`. */
+function notReadFor(code: string): RuleFileRead {
+  return { state: "unreadable", reason: `could not be read (${code})`, ...(NOT_ALLOWED.has(code) ? { unopened: true as const } : {}) };
 }
 
 /**
