@@ -235,14 +235,16 @@ export function cargoWorkspaceDeps(root: string, content: string): { deps: strin
   // still read from it, and with none the private-source rules read the same list with the same bounds, and withhold the
   // workspace's names with the reason (private-packages.ts manifestPrivateSources).
   let members: string[] = [];
+  const indirect = new Set<string>();
   try {
-    members = cargoMemberDirs(root, content);
+    members = cargoMemberDirs(root, content, { indirect });
   } catch (error) {
     if (!(error instanceof WorkspaceMembersNotRead)) throw error;
   }
   // `members = ["../outside/*"]` was followed out of the project: manifests outside it were read and their dependency
-  // names sent to the registries (audit 6.2.5 C-4). A member must resolve inside, through a link too.
-  for (const dir of members.filter((d) => confinedInclude(root, path.relative(root, d), root) !== null)) {
+  // names sent to the registries (audit 6.2.5 C-4). A member must resolve inside, through a link too: asked of the disk
+  // only for one whose path does not say it (two real paths for each of 2,048 members took 6 s).
+  for (const dir of members.filter((d) => !indirect.has(d) || confinedInclude(root, path.relative(root, d), root) !== null)) {
     let manifest: string;
     try {
       manifest = readTextFile(path.join(dir, "Cargo.toml"));

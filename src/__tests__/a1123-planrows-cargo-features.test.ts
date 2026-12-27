@@ -167,6 +167,30 @@ describe("upgrade_impact names the feature the target no longer offers", () => {
     expect(r.summary).toMatch(/This project enables feature "runtime-tokio-rustls" on sqlx, which sqlx 0\.9\.1 does not offer: cargo refuses the upgrade/);
   });
 
+  it("says how many of the manifests it read, when there are more than it reads, also when it found no feature", async () => {
+    const member = (i: number, features: string) => {
+      fs.mkdirSync(path.join(root, "crates", `m${i}`), { recursive: true });
+      fs.writeFileSync(path.join(root, "crates", `m${i}`, "Cargo.toml"), `[package]\nname = "m${i}"\nversion = "0.1.0"\n[dependencies]\nsqlx = { version = "0.8", features = [${features}] }\n`);
+    };
+    const rootWith = (members: string) => fs.writeFileSync(path.join(root, "Cargo.toml"), `[workspace]\nmembers = [${members}]\n`);
+    rootWith('"crates/*"');
+    for (let i = 0; i < 63; i++) member(i, '"sqlite"');
+    const all = await run(true);
+    expect(all.your_code.cargo_features).toEqual(["sqlite"]);
+    expect(all.your_code.cargo_features_note).toBeUndefined();
+    for (let i = 63; i < 80; i++) member(i, '"sqlite"');
+    const part = await run(true);
+    expect(part.your_code.cargo_features).toEqual(["sqlite"]);
+    expect(part.your_code.cargo_features_note).toBe("the features were read from 64 of the project's 81 Cargo.toml files, the most this tool reads, so one enabled only in another is not listed");
+    expect((await run(false)).your_code.cargo_features_note).toMatch(/NOT CHECKED \(the crates\.io index could not be read\); the features were read from 64 of/);
+    // None found, and not all read: said, never left out.
+    rootWith('"crates/a**"');
+    const unknown = await run(true);
+    expect(unknown.your_code.cargo_features).toEqual([]);
+    expect(unknown.your_code).not.toHaveProperty("cargo_features_removed");
+    expect(unknown.your_code.cargo_features_note).toMatch(/^the members of a workspace were not read for features: the Cargo\.toml in .* has a `members` pattern cargo itself stops at/);
+  });
+
   it("is null, and says NOT CHECKED, when the index cannot be read", async () => {
     const r = await run(false);
     expect(r.your_code.cargo_features_removed).toBeNull();

@@ -191,6 +191,39 @@ export function existsBelow(p: string, root: string): boolean {
 }
 
 /**
+ * What is at `at`, in a folder already judged and no link itself: one lstat, which follows nothing. "link" is for the
+ * caller to judge (refusedLinkOnPath) before anything goes through it; null: nothing is there, or it is not readable.
+ * For a reader that goes down a tree part by part (cargo-members.ts): every part above `at` was judged on the way, and
+ * judging the whole path again for each part was most of what a look cost.
+ */
+export function lookInJudgedFolder(at: string): "dir" | "link" | "other" | null {
+  try {
+    const own = fs.lstatSync(at, { throwIfNoEntry: false });
+    return !own ? null : own.isSymbolicLink() ? "link" : own.isDirectory() ? "dir" : "other";
+  } catch {
+    return null;
+  }
+}
+
+/** The entries of a folder already judged, links not followed (null when it cannot be listed): the one call, with nothing judged again. */
+export function listJudgedFolder(dir: string): fs.Dirent[] | null {
+  try {
+    return fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+}
+
+/** Whether a link every hop of which was judged (refusedLinkOnPath gave null for it) leads to a folder: the one call that follows it. */
+export function judgedLinkIsFolder(at: string): boolean {
+  try {
+    return fs.statSync(at, { throwIfNoEntry: false })?.isDirectory() ?? false;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * The words for a refused link, completing "<what> is not read: ": the link and why its target is
  * not opened.
  */

@@ -59,6 +59,7 @@ import { fileSignature } from "./live/file-signature.js";
 import { refusedLinkOnPath, type RefusedLink } from "./path-links.js";
 import { tomlSyntaxProblem } from "./live/lockfile-parsers.js";
 import { goWorkFor, isRequirementsFileName } from "./live/lockfile-parsers-pygo.js";
+import { keepMemberPass, oneMemberPass } from "./live/cargo-members.js";
 import { readTextFile } from "./live/text-file.js";
 import { tomlDependencyEntries } from "./live/registry-spellings.js";
 import { parsePyprojectDependencies, tomlTable } from "./project-manifests.js";
@@ -920,6 +921,19 @@ export function scanProjectTree(
   root: string,
   limits: { maxDepth: number; maxProjects: number; maxExcludedDirs?: number } = { maxDepth: MAX_DEPTH, maxProjects: MAX_PROJECTS },
   options: { includeFixtures?: boolean; signFolders?: boolean } = {},
+): { entries: ProjectTreeEntry[]; discovery: TreeDiscovery } {
+  // One reading of each Cargo workspace's members for the walk, kept for the start of the live layer on what it gives.
+  return oneMemberPass(() => {
+    const tree = scanTree(root, limits, options);
+    keepMemberPass(tree.discovery);
+    return tree;
+  });
+}
+
+function scanTree(
+  root: string,
+  limits: { maxDepth: number; maxProjects: number; maxExcludedDirs?: number },
+  options: { includeFixtures?: boolean; signFolders?: boolean },
 ): { entries: ProjectTreeEntry[]; discovery: TreeDiscovery } {
   // Before any file of the project or of a folder above it (up to the repository's root, which the search for a
   // workspace reads) is opened: their links are judged by their targets' text (audit 2026-12-22, S6).

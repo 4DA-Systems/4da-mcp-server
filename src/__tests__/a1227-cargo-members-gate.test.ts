@@ -52,11 +52,16 @@ describe("one reading of a Cargo workspace's members", () => {
     expect(READS_MEMBERS.test(code("// the `members` of a workspace"))).toBe(false);
   });
 
+  it("the calls that take a folder as judged are cargo-members.ts's alone", () => {
+    expect(found(/\b(?:lookInJudgedFolder|listJudgedFolder|judgedLinkIsFolder)\b/)).toEqual(["live/cargo-members.ts", "path-links.ts"]);
+  });
+
   it("every caller of the module that lists members does so through cargoMemberDirs or the judge's expansion", () => {
     const callers = found(/from "(?:\.\.?\/)+(?:live\/)?cargo-members\.js"/);
     const uses = found(/\bcargoMemberDirs\(|\bnew MemberReading\(/);
     expect(uses).toEqual(["live/cargo-members.ts", "live/cargo-paths.ts", "live/cargo-precise.ts", "live/private-configs.ts", "project-manifests.ts", "tools/upgrade-impact-features.ts", "tools/upgrade-plan-runnable.ts", "tools/upgrade-planner-cargo-steps.ts"]);
     // private-packages.ts and resolution.ts take the reasons only: their members come from private-configs.ts.
-    expect(callers).toEqual([...uses.filter((f) => f !== "live/cargo-members.ts"), "live/private-packages.ts", "live/resolution.ts"].sort());
+    // project-tree.ts and index.ts open the pass their readers share.
+    expect(callers).toEqual([...uses.filter((f) => f !== "live/cargo-members.ts"), "live/private-packages.ts", "live/resolution.ts", "live/index.ts", "project-tree.ts"].sort());
   });
 });

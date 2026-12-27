@@ -131,7 +131,7 @@ five business days.
   when the tree is more than 512 folders deep, or when a workspace lists more
   than 2,048 different members patterns, one of more than 4,096 characters or
   512 parts or one cargo itself stops at, or its patterns take more than 200,000
-  steps to match (a name compared costs by its length, a look at the disk 16),
+  steps to match (a name compared costs by its length, a look at the disk 160),
   or it would load more than 1024 manifests or names more than 2,048 that are
   not there, and the scan then says it is not platform-filtered, and why. The
   list is of the paths cargo is known to open, no more.

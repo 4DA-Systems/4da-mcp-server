@@ -335,6 +335,15 @@ describe("the inventory's other sites: a path from a file's text, or a folder li
       expect(locks).toEqual({ value: [], calls: 0 });
     });
 
+    it("a workspace whose own folder is behind a link to a share: nothing below it is looked at, by any reader, for a pattern or a path", () => {
+      if (!link("far", SHARE, "dir")) return;
+      const ws = path.join(dir, "far", "ws");
+      for (const text of ['[workspace]\nmembers = ["*"]\n', '[workspace]\nmembers = ["a"]\n', '[workspace]\nmembers = ["a", "b", "c", "d", "e/f"]\n']) {
+        expect(counted(() => cargoWorkspaceDeps(ws, text)), text).toEqual({ value: { deps: [], devDeps: [] }, calls: 0 });
+        expect(counted(() => { try { return cargoWorkspaceManifests(ws, text); } catch (error) { return (error as Error).message; } }), text).toEqual({ value: expect.stringMatching(/was not listed .*so its members are not known/), calls: 0 });
+      }
+    });
+
     it("the private rules' Cargo members (cargo-members.ts, the one expansion; private-configs.ts cargoWorkspaceManifests)", () => {
       write("Cargo.toml", CARGO_WS);
       if (!members()) return;
