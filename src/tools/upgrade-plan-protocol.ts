@@ -24,6 +24,7 @@
 import * as path from "node:path";
 import { isShellSafeDir, isShellSafeName } from "../live/shell-safe.js";
 import { projectExists, projectReadFileSync } from "../project-fs.js";
+import { callMemo } from "../call-budget.js";
 
 export interface StepProtocol {
   /** Project-relative files the step changes. */
@@ -200,7 +201,8 @@ export function jsStepProtocol(root: string, dir: string, run: string): StepProt
     for (const d of upTo(root, path.resolve(root, dir))) for (const f of LOCKS[tool]) if (projectExists(path.join(d, f))) return rel(root, path.join(d, f));
     return joinRel(dir, LOCKS[tool][0]);
   };
-  const lock = lockOf();
+  // The lockfile a tool writes in a folder is the folder's, whatever the step: found once for the running tool call.
+  const lock = callMemo(`step lockfile\0${tool}\0${path.resolve(root)}\0${dir}`, lockOf);
   const where = isShellSafeDir(manifest) ? manifest : "the package.json of this step's directory";
 
   // An override or resolution chained to its install (Yarn classic resolutions; a pnpm override of

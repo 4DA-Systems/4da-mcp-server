@@ -1703,8 +1703,17 @@ function npmDirectRefresh(manager: NpmManager, name: string): string {
 /** How far up from a project directory a workspace lockfile is looked for (the app's MAX_LOCKFILE_ASCENT). */
 const MAX_LOCKFILE_ASCENT = 6;
 
-/** The npm-family tool whose lockfile holds the project at `dir`, nearest directory first (yarn, pnpm, npm, as the app). */
+/**
+ * The npm-family tool whose lockfile holds the project at `dir`, nearest directory first (yarn, pnpm, npm, as the app).
+ * Asked for every vulnerable direct dependency of a project, and the answer is the project's: worked out once for the
+ * running tool call (up to 21 existence checks and a read of yarn.lock each time; with 400 direct dependencies in 15
+ * projects that was 3 of the 13 s a plan took: review C2 of 2026-12-27, F6).
+ */
 function npmManager(dir: string): NpmManager | null {
+  return callMemo(`fix-paths npm manager\0${path.resolve(dir)}`, () => npmManagerNow(dir));
+}
+
+function npmManagerNow(dir: string): NpmManager | null {
   let here = path.resolve(dir);
   for (let i = 0; i <= MAX_LOCKFILE_ASCENT; i++) {
     if (projectExists(path.join(here, "yarn.lock"))) {

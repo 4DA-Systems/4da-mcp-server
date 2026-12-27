@@ -134,8 +134,15 @@ export function lockfileFormatOf(file: string): LockfileFormat | null {
 
 /** Entries (or lines) indexed between two yields to the event loop. */
 const INDEX_STEP = 2_000;
-/** Lockfiles whose index is kept; the least recently used is dropped past this. */
-const MAX_CACHED_INDEXES = 8;
+/**
+ * Lockfiles whose index is kept: the 8 most recently used whatever their size, and beyond those as many more as
+ * hold MAX_EXTRA_EDGES parent edges between them all, 64 indexes at most. The least recently used is dropped first.
+ * Eight alone was one fewer than a plan needs: a row names up to 10 projects, so with more than 8 lockfiles every
+ * row read and parsed its lockfiles again (review C2 of 2026-12-27, F6: 700 direct packages with an advisory each
+ * in 40 projects held a plan for 6.3 s). Many small lockfiles cost little to keep; a few very large ones are held
+ * to the 8 there were.
+ */
+export const INDEX_CACHE = { always: 8, most: 64, extraEdges: 400_000 };
 
 /** child key -> its parent edges, in the order the lockfile lists them; a yarn.lock's also resolves declarations (ParentIndex.resolve). */
 type EdgeMap = Map<string, ParentEdge[]> & { resolve?: ParentIndex["resolve"]; manifests?: ManifestStamp[] };
@@ -227,6 +234,8 @@ function startBuild(file: string): { format: LockfileFormat; build: IndexBuild }
 interface Cached {
   sig: string;
   index: ParentIndex | null;
+  /** The parent edges the index holds: what it weighs in the cache. */
+  edges: number;
 }
 const cache = new Map<string, Cached>();
 const building = new Map<string, { sig: string; done: Promise<ParentIndex | null> }>();
@@ -243,11 +252,36 @@ export function clearLockfileParentCache(): void {
   building.clear();
 }
 
-function remember(file: string, sig: string, index: ParentIndex | null): ParentIndex | null {
+function remember(file: string, sig: string, built: { index: ParentIndex; edges: number } | null): ParentIndex | null {
   cache.delete(file);
-  cache.set(file, { sig, index });
-  while (cache.size > MAX_CACHED_INDEXES) cache.delete(cache.keys().next().value!);
-  return index;
+  cache.set(file, { sig, index: built?.index ?? null, edges: built?.edges ?? 0 });
+  let held = 0;
+  for (const kept of cache.values()) held += kept.edges;
+  while (cache.size > INDEX_CACHE.most || (cache.size > INDEX_CACHE.always && held > INDEX_CACHE.extraEdges)) {
+    const oldest = cache.keys().next().value!;
+    held -= cache.get(oldest)!.edges;
+    cache.delete(oldest);
+  }
+  return built?.index ?? null;
+}
+
+/** How many lockfile indexes are kept now (tests). */
+export function cachedLockfileIndexes(): number {
+  return cache.size;
+}
+
+/** The parent edges the kept indexes hold between them (tests). */
+export function cachedLockfileEdges(): number {
+  let held = 0;
+  for (const kept of cache.values()) held += kept.edges;
+  return held;
+}
+
+/** An index with what it weighs. */
+function weighed(format: LockfileFormat, edges: EdgeMap): { index: ParentIndex; edges: number } {
+  let count = 0;
+  for (const list of edges.values()) count += list.length;
+  return { index: indexOf(format, edges), edges: count };
 }
 
 function cachedFor(file: string, sig: string): Cached | null {
@@ -277,15 +311,15 @@ export async function prepareLockfileParents(file: string): Promise<ParentIndex 
   if (running && running.sig === sig) return running.done;
   const done = (async () => {
     const started = startBuild(file);
-    let index: ParentIndex | null = null;
+    let built: { index: ParentIndex; edges: number } | null = null;
     if (started) {
       try {
-        index = indexOf(started.format, await runYielding(started.build));
+        built = weighed(started.format, await runYielding(started.build));
       } catch {
-        index = null;
+        built = null;
       }
     }
-    return remember(file, sig, index);
+    return remember(file, sig, built);
   })().finally(() => {
     if (building.get(file)?.done === done) building.delete(file);
   });
@@ -300,15 +334,15 @@ export function lockfileParentIndex(file: string): ParentIndex | null {
   const hit = cachedFor(file, sig);
   if (hit) return hit.index;
   const started = startBuild(file);
-  let index: ParentIndex | null = null;
+  let built: { index: ParentIndex; edges: number } | null = null;
   if (started) {
     try {
-      index = indexOf(started.format, runSync(started.build));
+      built = weighed(started.format, runSync(started.build));
     } catch {
-      index = null;
+      built = null;
     }
   }
-  return remember(file, sig, index);
+  return remember(file, sig, built);
 }
 
 /** The parents of `name@version` in one lockfile, or null when the file is unreadable or not supported. */
