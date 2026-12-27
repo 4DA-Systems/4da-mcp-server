@@ -277,7 +277,8 @@ function repositoriesAround(dir: string, home: string, p: typeof path.posix, dis
         const main = mainCheckout(folder, p, disk, platform);
         if ((!own && isHome(folder)) || (main !== null && isHome(main))) return { why: CARGO_PROJECT_IN_HOME };
         if (!isHome(folder)) around.add(folder);
-        if (main !== null) around.add(main);
+        // As it really is too: a worktree's `.git` may name the main checkout through a link (review G5 of 2026-12-28).
+        if (main !== null) for (const form of forms(main, p, real)) around.add(form);
         own = true;
       }
       const up = p.dirname(folder);

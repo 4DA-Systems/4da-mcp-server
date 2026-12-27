@@ -968,8 +968,10 @@ export interface CargoConfigFacts {
    */
   patchPlaces: Map<string, string>;
   patchPackages: Map<string, string>;
-  /** The folders it has cargo take a crate from, as written: a patch's `path`, and the `paths` list of overrides. */
+  /** The folders it has cargo take a crate from, as written: a patch's `path`. */
   folders: string[];
+  /** The `paths` list of overrides, as written: folders below which cargo looks for crates. */
+  overrides: string[];
   /** The net: any other key path naming a registry, an index or `replace-with` whose value is not crates.io. */
   net: TomlNetHit[];
   /**
@@ -1127,7 +1129,7 @@ const cratesIoLocation = (url: string): boolean => isPublicCratesSource(url) || 
  */
 export function cargoConfigFacts(content: string): CargoConfigFacts {
   const { paths, unread } = tomlPaths(content);
-  const facts: CargoConfigFacts = { sources: new Map(), registries: new Map(), patched: [], patchPlaces: new Map(), patchPackages: new Map(), folders: [], net: [], unread };
+  const facts: CargoConfigFacts = { sources: new Map(), registries: new Map(), patched: [], patchPlaces: new Map(), patchPackages: new Map(), folders: [], overrides: [], net: [], unread };
   if (unread) return facts;
   const handled = new Set<TomlPath>();
   const patches = new Map<string, { name: string; pkg: string | null; git: string | null; registry: string | null; local: string | null }>();
@@ -1165,7 +1167,7 @@ export function cargoConfigFacts(content: string): CargoConfigFacts {
       if (field === "package") patch.pkg ??= value();
     } else if (s[0] === "paths" && s.length === 1) {
       handled.add(p);
-      pushAll(facts.folders, tomlValueStrings(p.value));
+      pushAll(facts.overrides, tomlValueStrings(p.value));
     }
   }
   if (includeParts.length > 0) {

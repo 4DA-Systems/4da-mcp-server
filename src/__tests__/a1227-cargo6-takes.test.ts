@@ -1,0 +1,216 @@
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * What cargo takes from a folder beside the project, and no more (reviews G3 and G4 of 2026-12-28).
+ *
+ * G4: a project patched one crate of a vendored workspace, and the crate's dev-dependencies and workspace siblings were
+ * withheld, public crates that 6.7.2 looks up and that cargo would take from crates.io. G3 (in 6.7.2 too): a `paths`
+ * override may name a folder above the crate, and the private crate its manifest names was sent. Every row was run with
+ * cargo 1.97, offline.
+ *
+ * One rule is not cargo's: a crate that a manifest which is read says comes from another registry, or from git on a host
+ * of its own, is private even where cargo does not need it (a dev-dependency), and stays withheld.
+ */
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { callMark, LiveIntelligence, type ProjectWalk } from "../live/index.js";
+import { resetPrivateGuard } from "../live/private-guard.js";
+import { MAX_CARGO_CONFIGS_BYTES, PrivatePackageRules } from "../live/private-packages.js";
+import { RULES_READING } from "../live/text-file.js";
+import { scanProjectTree, treeResolutionGroups } from "../project-tree.js";
+
+let base: string;
+let dir: string;
+beforeEach(() => {
+  base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1227-cargo6-")));
+  dir = path.join(base, "p");
+  write(".git/HEAD", "x\n");
+  resetPrivateGuard();
+});
+afterEach(() => fs.rmSync(base, { recursive: true, force: true }));
+const at = (...rel: string[]) => path.join(dir, ...rel);
+const write = (rel: string, text: string) => {
+  fs.mkdirSync(path.dirname(at(rel)), { recursive: true });
+  fs.writeFileSync(at(rel), text);
+};
+const lay = (files: Record<string, string>) => {
+  for (const [rel, text] of Object.entries(files)) write(rel, text);
+};
+const pkg = (name: string, rest = "") => `[package]\nname = "${name}"\nversion = "1.0.0"\n${rest}`;
+const ZQ = 'zq-x = { version = "1", registry = "acme" }\n';
+const walk: ProjectWalk = () => {
+  const tree = scanProjectTree(dir);
+  return { groups: treeResolutionGroups(tree.entries), discovery: tree.discovery };
+};
+const started = () => {
+  const live = new LiveIntelligence(null);
+  expect(live.readProject(dir, walk)).toBe(true);
+  return live;
+};
+const why = (name: string) => started().lookupPrivateReason("crates.io", name);
+const rulesOf = (dirs = [dir]) => PrivatePackageRules.read(dirs, { HOME: path.join(base, "home"), USERPROFILE: path.join(base, "home") });
+const PUBLIC = "registry+https://github.com/rust-lang/crates.io-index";
+const locked = (name: string, source: string | null = PUBLIC) => `\n[[package]]\nname = "${name}"\nversion = "1.0.0"\n${source ? `source = "${source}"\n` : ""}`;
+
+/** The ways to have cargo take crate `a` from `folder`: the configuration, and what the project's manifest says. */
+const WAYS = {
+  "a configuration's [patch]": (folder: string) => ({ ".cargo/config.toml": `[patch.crates-io]\na = { path = "${folder}" }\n`, "Cargo.toml": pkg("app", '[dependencies]\na = "1"\n') }),
+  "[patch] in Cargo.toml": (folder: string) => ({ "Cargo.toml": pkg("app", `[workspace]\n[dependencies]\na = "1"\n[patch.crates-io]\na = { path = "${folder}" }\n`) }),
+  "[replace]": (folder: string) => ({ "Cargo.toml": pkg("app", `[dependencies]\na = "1"\n[replace]\n"a:1.0.0" = { path = "${folder}" }\n`) }),
+  "`paths`": (folder: string) => ({ ".cargo/config.toml": `paths = ["${folder}"]\n`, "Cargo.toml": pkg("app", '[dependencies]\na = "1"\n') }),
+  "a path dependency of a project with no workspace": (folder: string) => ({ "Cargo.toml": pkg("app", `[dependencies]\na = { path = "${folder}" }\n`) }),
+  "a path dependency the workspace excludes": (folder: string) => ({ "Cargo.toml": pkg("app", `[workspace]\nexclude = ["vendor"]\n[dependencies]\na = { path = "${folder}" }\n`) }),
+};
+const ways = Object.entries(WAYS);
+
+describe.each(ways)("%s", (_way, project) => {
+  it.each([
+    ["dependencies", true],
+    ["build-dependencies", true],
+    ['target."cfg(unix)".dependencies', true],
+    ["dev-dependencies", false],
+    ["dev_dependencies", false],
+    ['target."cfg(unix)".dev-dependencies', false],
+  ])("[%s] of the crate: taken %s", (table, taken) => {
+    lay({ ...project("vendor/a"), "vendor/a/Cargo.toml": pkg("a", `[${table}]\nsib = { version = "1", path = "../sib" }\nhub = { git = "https://github.com/x/hub" }\nzq-git = { git = "https://git.invalid/x" }\n${ZQ}`) });
+    const live = started();
+    for (const name of ["sib", "hub"]) expect(live.lookupPrivateReason("crates.io", name) !== null, name).toBe(taken);
+    for (const name of ["zq-x", "zq-git"]) expect(live.lookupPrivateReason("crates.io", name), name).not.toBeNull();
+  });
+
+  it("the members of its own workspace: one it depends on by a path, and nothing else of them", () => {
+    lay({
+      ...project("vendor/w/a"),
+      "vendor/w/Cargo.toml": `[workspace]\nmembers = ["a", "m", "beside", "dev"]\n[workspace.dependencies]\nother = { path = "other" }\nzq-other = { registry = "acme", version = "1" }\nzq-shared = { registry = "acme", version = "1", package = "zq-real" }\ndevshared = { path = "devshared" }\nn = { path = "n" }\n[patch.crates-io]\npatched = { path = "patched" }\n`,
+      "vendor/w/a/Cargo.toml": pkg("a", '[dependencies]\nm = { path = "../m" }\nzq-shared.workspace = true\nn = { workspace = true }\n[dev-dependencies]\ndev = { path = "../dev", version = "1" }\ndevshared.workspace = true\n'),
+      "vendor/w/m/Cargo.toml": pkg("m", `[dependencies]\n${ZQ}[dev-dependencies]\nmdev = { path = "../mdev" }\n`),
+      "vendor/w/n/Cargo.toml": pkg("n", '[dependencies]\nzq-n = { registry = "acme", version = "1" }\n'),
+      "vendor/w/beside/Cargo.toml": pkg("beside", '[dependencies]\nzq-beside = { registry = "acme", version = "1" }\n'),
+      "vendor/w/dev/Cargo.toml": pkg("dev", '[dependencies]\nzq-dev = { registry = "acme", version = "1" }\n'),
+    });
+    const live = started();
+    const withheld = (names: string[]) => names.filter((name) => live.lookupPrivateReason("crates.io", name) !== null);
+    const taken = ["zq-x", "m", "zq-shared", "zq-real", "n", "zq-n", "zq-other"];
+    expect(withheld(taken)).toEqual(taken);
+    // `paths` looks for crates in every folder a path names, so `dev`'s own dependencies may count there; its name does not.
+    expect(withheld(["beside", "dev", "zq-beside", "mdev", "other", "devshared", "patched"])).toEqual([]);
+    expect(withheld(["zq-dev"]).length).toBe(_way === "`paths`" ? 1 : 0);
+  });
+
+  it("in a project with a Cargo.lock too (review G4's own layout)", () => {
+    lay({
+      ...project("vendor/w/a"),
+      "Cargo.lock": `version = 4\n${locked("app", null)}${locked("bytes")}${locked("a", null)}`,
+      "vendor/w/Cargo.toml": '[workspace]\nmembers = ["a", "a-util", "a-stream"]\n',
+      "vendor/w/a/Cargo.toml": pkg("a", '[dependencies]\nbytes = "1"\n[dev-dependencies]\na-util = { version = "0.7", path = "../a-util" }\na-stream = { version = "0.1", path = "../a-stream" }\n'),
+      "vendor/w/a-util/Cargo.toml": pkg("a-util"),
+      "vendor/w/a-stream/Cargo.toml": pkg("a-stream"),
+    });
+    const live = started();
+    for (const name of ["a-util", "a-stream", "bytes"]) expect(live.lookupPrivateReason("crates.io", name), name).toBeNull();
+    expect(live.lookupPrivateReason("crates.io", "a")).not.toBeNull();
+  });
+});
+
+describe("a path dependency below the workspace's root is a member, and its dev-dependencies are taken", () => {
+  const DEV = pkg("a", '[dev-dependencies]\nzq-x = { path = "../x" }\n');
+  it.each<[string, Record<string, string>]>([
+    ["of the root package", { "Cargo.toml": pkg("app", '[workspace]\n[dependencies]\na = { path = "vendor/a" }\n') }],
+    ["of a member", { "Cargo.toml": '[workspace]\nmembers = ["m"]\n', "m/Cargo.toml": pkg("m", '[dependencies]\na = { path = "../vendor/a" }\n') }],
+    ["inherited from the root's table", { "Cargo.toml": pkg("app", '[workspace]\n[workspace.dependencies]\na = { path = "vendor/a" }\n[dependencies]\na.workspace = true\n') }],
+    ["patched as well, in the same manifest", { "Cargo.toml": pkg("app", '[workspace]\n[patch.crates-io]\na = { path = "vendor/a" }\n[dependencies]\na = { path = "vendor/a" }\n') }],
+  ])("%s", (_what, files) => {
+    lay({ ...files, "vendor/a/Cargo.toml": DEV });
+    expect(why("zq-x")).toContain("../x");
+  });
+
+  it("asked in the member, whose root is above it", () => {
+    lay({ "Cargo.toml": '[workspace]\nmembers = ["m"]\n', "m/Cargo.toml": pkg("m", '[dependencies]\na = { path = "../vendor/a" }\n'), "vendor/a/Cargo.toml": DEV, "m/Cargo.lock": "version = 4\n" });
+    expect(why("zq-x")).toContain("../x");
+  });
+});
+
+describe("a `paths` override above the crate (G3)", () => {
+  const TAKES = pkg("a", `[dependencies]\n${ZQ}`);
+  const given = (folder = "vendor") => lay({ ".cargo/config.toml": `paths = ["${folder}"]\n`, "Cargo.toml": pkg("app", '[workspace]\nexclude = ["vendor", ".h"]\n[dependencies]\na = "1"\n') });
+
+  it.each([
+    ["vendor/a", true],
+    ["vendor/x/y/z/a", true],
+    ["vendor/target/a", true],
+    ["vendor/node_modules/a", true],
+    ["vendor/p/tests/a", true],
+    ["vendor/p/target/a", false],
+    ["vendor/.hid/a", false],
+    ["vendor/sub/in/a", false],
+  ])("the crate in %s: taken %s", (folder, taken) => {
+    given();
+    lay({ "vendor/p/Cargo.toml": pkg("p"), "vendor/sub/.git/HEAD": "x\n", [`${folder}/Cargo.toml`]: TAKES });
+    expect(rulesOf().reasonFor("crates.io", "zq-x") !== null).toBe(taken);
+  });
+
+  it("the folder it names may start with a dot or hold a `.git`, and a link below it is not followed", () => {
+    given(".h");
+    lay({ ".h/.git/HEAD": "x\n", ".h/a/Cargo.toml": TAKES });
+    expect(rulesOf().reasonFor("crates.io", "zq-x")).toContain("acme");
+    given();
+    lay({ "real/b/Cargo.toml": pkg("b", '[dependencies]\nzq-b = { registry = "acme", version = "1" }\n'), "vendor/p/Cargo.toml": pkg("p") });
+    fs.symlinkSync(at("real"), at("vendor", "l"), "junction");
+    expect(rulesOf().reasonFor("crates.io", "zq-b")).toBeNull();
+  });
+
+  it("a crate added below it while the server runs is read at the next call", async () => {
+    given();
+    lay({ "vendor/x/p/Cargo.toml": pkg("p") });
+    const live = started();
+    expect(live.lookupPrivateReason("crates.io", "zq-x")).toBeNull();
+    write("vendor/x/a/Cargo.toml", TAKES);
+    await live.beginCall(callMark());
+    live.refreshIfLockfilesChanged();
+    expect(live.lookupPrivateReason("crates.io", "zq-x")).toContain("acme");
+  });
+
+  it("more folders than are read withhold the crates, with the reason", () => {
+    given();
+    for (let i = 0; i < 60; i++) for (let k = 0; k < 60; k++) fs.mkdirSync(at("vendor", `d${i}`, `e${k}`), { recursive: true });
+    expect(rulesOf().ecosystemWide("crates.io", dir, false)).toContain("takes crates from more folders than this server reads");
+  });
+});
+
+describe("what is said, and what the Cargo.lock decides, of such a crate", () => {
+  const PATCH = '[patch.crates-io]\na = { path = "vendor/a" }\n';
+  const SIBLING = pkg("a", '[dependencies]\nsib = { version = "1", path = "../sib" }\n');
+
+  it("a manifest that could not be read withholds every crate, with the file (review RF1, K5)", () => {
+    lay({ "Cargo.toml": pkg("app"), ".cargo/config.toml": PATCH, "vendor/a/Cargo.toml": `${pkg("a", `[dependencies]\n${ZQ}`)}[package.metadata]\nx = "${"a".repeat(300_000)}"\n` });
+    expect(rulesOf().ecosystemWide("crates.io", dir, false)).toContain(at("vendor", "a", "Cargo.toml"));
+  });
+
+  it.each(["\n", "\r\n"])("a crate the lock takes from crates.io is looked up, its lines ending in %j (K8)", (end) => {
+    lay({ ".cargo/config.toml": PATCH, "vendor/a/Cargo.toml": SIBLING });
+    expect(rulesOf().reasonFor("crates.io", "sib")).not.toBeNull();
+    write("Cargo.lock", `version = 4\n${locked("sib")}`.replaceAll("\n", end));
+    expect(rulesOf().reasonFor("crates.io", "sib")).toBeNull();
+  });
+
+  it("each lock takes its own size of what is read of them, and no settings file's (K1)", () => {
+    lay({ ".cargo/config.toml": PATCH, "vendor/a/Cargo.toml": SIBLING, "Cargo.lock": `version = 4\n${locked("other")}`, "q/Cargo.lock": `version = 4\n${locked("sib")}` });
+    expect(rulesOf([dir, at("q")]).reasonFor("crates.io", "sib")).toBeNull();
+    // Past the bound of all of them a lock is not read, and the crate stays withheld.
+    write("Cargo.lock", `version = 4\n${locked("other")}#`.padEnd(MAX_CARGO_CONFIGS_BYTES - 20, "x"));
+    expect(rulesOf([dir, at("q")]).reasonFor("crates.io", "sib")).not.toBeNull();
+  });
+
+  it("the lock is read though the settings files' own bound is smaller than it", () => {
+    lay({ ".cargo/config.toml": PATCH, "vendor/a/Cargo.toml": SIBLING, "Cargo.lock": `version = 4\n${locked("sib")}#${"x".repeat(2_000)}\n` });
+    const before = { ...RULES_READING };
+    try {
+      Object.assign(RULES_READING, { bytes: 1_000, floor: 0 });
+      expect(rulesOf().reasonFor("crates.io", "a")).not.toBeNull();
+      expect(rulesOf().reasonFor("crates.io", "sib")).toBeNull();
+    } finally {
+      Object.assign(RULES_READING, before);
+    }
+  });
+});
