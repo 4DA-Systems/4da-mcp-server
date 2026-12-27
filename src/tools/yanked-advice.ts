@@ -14,6 +14,7 @@
  */
 
 import * as path from "node:path";
+import { MAX_PROJECTS_NAMED, moreProjects } from "./project-list.js";
 import type { LiveIntelligence } from "../live/index.js";
 import { checkInstalledYanks, MAX_UNCACHED_READS, type YankCheck, type YankedCopy } from "../live/yanked-installed.js";
 import { isShellSafeDir } from "../live/shell-safe.js";
@@ -50,6 +51,8 @@ export interface YankedRow {
   is_direct: boolean | null;
   is_dev?: true;
   source_dirs: string[];
+  /** Set when more projects than the ten named hold this version: how many, and how to ask about one. */
+  source_dirs_note?: string;
 }
 
 export interface YankedBlock {
@@ -133,7 +136,8 @@ function rowOf(
   unworked?: string,
 ): YankedRow {
   const target = rc?.smallest_safe_upgrade ?? null;
-  const dirs = [...new Set(y.sourceDirs.map((d) => (path.relative(root, d) || ".").split(path.sep).join("/")))].sort();
+  const all = [...new Set(y.sourceDirs.map((d) => (path.relative(root, d) || ".").split(path.sep).join("/")))].sort();
+  const dirs = all.slice(0, MAX_PROJECTS_NAMED);
   const base = {
     ecosystem: y.ecosystem,
     package: y.name,
@@ -143,6 +147,7 @@ function rowOf(
     is_direct: y.isDirect,
     ...(y.isDev ? { is_dev: true as const } : {}),
     source_dirs: dirs,
+    ...(all.length > dirs.length ? { source_dirs_note: moreProjects(all.length - dirs.length) } : {}),
   };
   if (unworked) return { ...base, move_to: null, move_to_note: `The release to move to was ${unworked}.` };
   if (!rc) {

@@ -29,6 +29,7 @@ import { callMemo } from "../call-budget.js";
 import { readTextFile } from "./text-file.js";
 import { compareVersions } from "./version-compare.js";
 import { pushTo } from "./push-to.js";
+import { versionTooLong } from "./release-length.js";
 
 export type PythonLockFormat = "poetry" | "uv" | "compiled";
 
@@ -174,7 +175,7 @@ function poetryEdges(blocks: readonly LockedPackage[]): Map<string, PythonParent
       const specs = versions.map(poetryToPep440);
       // An array of entries, or one carrying `markers` / `python`, applies per environment.
       const gated = quoted === undefined && (versions.length > 1 || /\b(?:markers|python)\s*=/.test(value));
-      addTo(out, normalizePythonName(key), { parent: normalizePythonName(parent), parentVersion: version, specs: specs.some((s) => s === null) || specs.length === 0 ? null : (specs as string[]), ...(gated ? { gated: true } : {}) });
+      addTo(out, normalizePythonName(key), { parent: normalizePythonName(parent), parentVersion: versionTooLong(version) ? null : version, specs: specs.some((s) => s === null) || specs.length === 0 ? null : (specs as string[]), ...(gated ? { gated: true } : {}) });
     }
   }
   return out;
@@ -197,7 +198,7 @@ function uvEdges(blocks: readonly LockedPackage[]): Map<string, UvEdge[]> {
   for (const { text: block, name: parent, version } of blocks) {
     if (!parent) continue;
     const local = /^source\s*=\s*\{\s*(editable|virtual|directory)\s*=/m.test(block.split(/^\[/m)[0]);
-    const parentVersion = local ? null : version;
+    const parentVersion = local || versionTooLong(version) ? null : version;
     if (!local && !parentVersion) continue;
     const of = new Map<string, UvEdge>();
     for (const t of block.matchAll(/\{\s*name\s*=\s*"([^"]+)"([^}]*)\}/g)) {

@@ -339,6 +339,9 @@ export interface PlatformFilterReport {
   note: string;
 }
 
+/** The lockfiles `not_filtered` names; the note counts the rest. */
+const MAX_NOT_FILTERED = 10;
+
 export function platformFilterReport(lockfiles: string[], relative: (file: string) => string): PlatformFilterReport | null {
   const cargo = [...new Set(lockfiles.filter((f) => path.basename(f) === "Cargo.lock").map((f) => path.resolve(f)))];
   if (cargo.length === 0) return null;
@@ -353,12 +356,13 @@ export function platformFilterReport(lockfiles: string[], relative: (file: strin
   return {
     host,
     applied: missed.length === cargo.length ? "none" : "partly",
-    not_filtered: missed,
+    not_filtered: missed.slice(0, MAX_NOT_FILTERED),
     note:
       `NOT platform-filtered for ${missed.length} of ${cargo.length} Cargo.lock file${cargo.length === 1 ? "" : "s"}: every crate in ${missed.length === 1 ? "it" : "them"} counts as built on ${host ?? "this host"}, so advisories on crates this host never builds are counted with the rest, and a later call that can run \`cargo tree\` may list fewer. ` +
       (missed.every((m) => cargoTreeOff() !== null && m.why === cargoTreeOff())
         ? "Each entry says why."
-        : "Each entry says why; once cargo can resolve the lockfile offline (`cargo fetch` downloads its crates), call again."),
+        : "Each entry says why; once cargo can resolve the lockfile offline (`cargo fetch` downloads its crates), call again.") +
+      (missed.length > MAX_NOT_FILTERED ? ` The first ${MAX_NOT_FILTERED} are listed, and ${missed.length - MAX_NOT_FILTERED} more are not: ask with project_path for one of them.` : ""),
   };
 }
 

@@ -56,6 +56,7 @@ import {
 import { getOsvRecordFacts } from "../live/upgrade-sources.js";
 import { notPublishedText, targetFactsText } from "./upgrade-impact-refusals.js";
 import { unquotePackageName } from "./package-name.js";
+import { MAX_PROJECTS_NAMED, moreProjects } from "./project-list.js";
 import { parseGoMod } from "../live/lockfile-parsers-pygo.js";
 import { MAX_PAGES as RELEASE_PAGES } from "../live/github-releases.js";
 import { enrichGoVersions, goBasePath, goMajorPath, goPathMajor, goTagPrefix, goVersionMajor, type GoInfo } from "../live/upgrade-go.js";
@@ -121,7 +122,7 @@ function declaredRequirements(installed: InstalledDep[], name: string, eco: Upgr
     for (const dir of d.sourceDirs ?? []) dirs.add(root ? path.relative(root, dir).replace(/\\/g, "/") || "." : dir);
     byRange.set(d.declaredRange, dirs);
   }
-  return [...byRange].map(([requirement, dirs]) => ({ requirement: quoteThirdParty(requirement, 60), declared_in: [...dirs].sort() }));
+  return [...byRange].map(([requirement, dirs]) => ({ requirement: quoteThirdParty(requirement, 60), declared_in: placesNamed(dirs) }));
 }
 
 /**
@@ -141,7 +142,14 @@ function installedCopies(all: InstalledDep[], name: string, eco: UpgradeEcosyste
     byVersion.set(d.version, entry);
   }
   if (byVersion.size < 2) return null;
-  return [...byVersion.values()].map((c) => ({ version: c.version, direct: c.direct, pinned_in: [...c.dirs].sort() }));
+  return [...byVersion.values()].map((c) => ({ version: c.version, direct: c.direct, pinned_in: placesNamed(c.dirs) }));
+}
+
+/** The folders of one copy or requirement, sorted: ten at most, then one entry that counts the rest (project-list.ts). */
+function placesNamed(dirs: ReadonlySet<string>): string[] {
+  const all = [...dirs].sort();
+  const more = all.length - MAX_PROJECTS_NAMED;
+  return more > 0 ? [...all.slice(0, MAX_PROJECTS_NAMED), moreProjects(more)] : all;
 }
 
 /** Everything the analysis needs from outside; tests build one with a fake fetch. */

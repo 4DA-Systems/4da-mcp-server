@@ -23,7 +23,7 @@ import { computeSemverDistance } from "../live/semver-utils.js";
 import { compareVersions } from "../live/version-compare.js";
 import { goJointTargets, type GoJoint } from "./upgrade-plan-go-joint.js";
 import { pythonRelocks, type PyJoint, type PyRelock } from "./upgrade-plan-py-joint.js";
-import { moreRowsHint } from "./plan-row-limit.js";
+import { moreRowsHint, stepNumbers } from "./plan-row-limit.js";
 import { overrideCommandsOf } from "./upgrade-plan-overrides.js";
 import { peerConflictReader, type PeerContext } from "./upgrade-plan-peers.js";
 import { npmLockfileOf } from "./upgrade-planner-members.js";
@@ -327,6 +327,8 @@ export interface RunOrderOptions {
    * leaves it (upgrade-plan-introduced.ts, P7 D3): its other steps still run; the row is not counted as fixed.
    */
   leftOutRefreshes?: (row: SequencedRow) => number;
+  /** Projects that hold a row's copy and that the row leaves out (project-list.ts): its steps run, and it is not counted as fixed. */
+  projectsLeftOut?: (row: SequencedRow) => number;
   /**
    * The npm-family lockfile (absolute path) that holds the project at a step's directory; null when
    * none. Commands of one row on different lockfiles are not ordered against each other, and an
@@ -468,7 +470,9 @@ export function buildRunOrder(opts: RunOrderOptions): RunOrder {
   const moved = runnable.filter((r) => !peerBlocked.has(r) && (opts.withheldSteps?.(r) ?? 0) === 0 && (opts.leftOutRefreshes?.(r) ?? 0) === 0 && stepped.has(keyOf(r)));
   // A target an advisory with no fix still affects: the step stays (it clears the others), the row is not counted (audit 2026-12-11, C3).
   const counted = moved.filter((r) => !staysListed(r));
-  return { run_order: steps, run_order_note: note, peerBlocked, counted, stillListed: moved.filter(staysListed) };
+  // Nor is a row of a copy more projects hold than its steps reach (project-list.ts).
+  const whole = counted.filter((r) => (opts.projectsLeftOut?.(r) ?? 0) === 0);
+  return { run_order: steps, run_order_note: note, peerBlocked, counted: whole, stillListed: moved.filter(staysListed) };
 }
 
 /** One package a step moves across a major version. */
@@ -1138,6 +1142,8 @@ export interface SequenceContext {
   withheldSteps?: RunOrderOptions["withheldSteps"];
   /** RunOrderOptions.leftOutRefreshes. */
   leftOutRefreshes?: RunOrderOptions["leftOutRefreshes"];
+  /** RunOrderOptions.projectsLeftOut. */
+  projectsLeftOut?: RunOrderOptions["projectsLeftOut"];
   /** RunOrderOptions.cargoDependsOn. */
   cargoDependsOn?: RunOrderOptions["cargoDependsOn"];
   /** RunOrderOptions.extraSteps. */
@@ -1244,7 +1250,7 @@ export async function sequencePlan(rows: SequencedRow[], ctx: SequenceContext): 
   // packages/benchmarks: its `npm update tachometer` changes the root package-lock.json), so its steps are ordered
   // with that lockfile's (fix round a1201, R3B).
   const jsLockfileOf = peers ? (dir: string) => peers.lockfileFor(path.resolve(peers.root, dir)) ?? npmLockfileOf(path.resolve(peers.root, dir), peers.root) : undefined;
-  const result = buildRunOrder({ rows, totalRows: ctx.totalRows, heldUnclean: ctx.heldUnclean, goRequires, goJoint, ...(py ?? {}), peerConflict: peers ? peerConflictReader(peers) : undefined, declaredOperator: ctx.declaredOperator, withheldSteps: ctx.withheldSteps, leftOutRefreshes: ctx.leftOutRefreshes, cargoDependsOn: ctx.cargoDependsOn, extraSteps: ctx.extraSteps, settleCargo: ctx.settleCargo, jsLockfileOf, incomplete: ctx.incomplete });
+  const result = buildRunOrder({ rows, totalRows: ctx.totalRows, heldUnclean: ctx.heldUnclean, goRequires, goJoint, ...(py ?? {}), peerConflict: peers ? peerConflictReader(peers) : undefined, declaredOperator: ctx.declaredOperator, withheldSteps: ctx.withheldSteps, leftOutRefreshes: ctx.leftOutRefreshes, projectsLeftOut: ctx.projectsLeftOut, cargoDependsOn: ctx.cargoDependsOn, extraSteps: ctx.extraSteps, settleCargo: ctx.settleCargo, jsLockfileOf, incomplete: ctx.incomplete });
   for (const [row, why] of result.peerBlocked) if (!row.reasons.includes(why)) row.reasons.push(why);
   // Said on every row, so a pass that no longer counts a row takes the mark back (the planner sequences twice
   // when a row is judged again).
@@ -1304,7 +1310,7 @@ function runOrderNote(opts: RunOrderOptions, runnable: SequencedRow[], peerBlock
   if (majors.length > 0) {
     const one = majors.length === 1;
     parts.push(
-      `${one ? "Step" : "Steps"} ${andList(majors.map((s) => String(s.n)))} cross${one ? "es" : ""} a major version (crosses_major on the step): read upgrade_impact for ${one ? "it" : "each"} before running the script; the order is kept, since later steps can depend on ${one ? "it" : "them"}`,
+      `${one ? "Step" : "Steps"} ${stepNumbers(majors.map((s) => s.n))} cross${one ? "es" : ""} a major version (crosses_major on the step): read upgrade_impact for ${one ? "it" : "each"} before running the script; the order is kept, since later steps can depend on ${one ? "it" : "them"}`,
     );
   }
   // What is checked below a step, said as it is (review 21's last read, 2026-12-21: the sentence had claimed one
@@ -1323,6 +1329,11 @@ function runOrderNote(opts: RunOrderOptions, runnable: SequencedRow[], peerBlock
   if (leftOut.length > 0) {
     const one = leftOut.length === 1;
     parts.push(`${leftOut.length} row${one ? "" : "s"} here ${one ? "is" : "are"} not counted as fixed: a refresh ${one ? "it names was" : "they name were"} left out, read against the lockfile as it is rather than as the steps before ${one ? "it" : "them"} leave it (${named(leftOut)}; ${one ? "its reasons say" : "their reasons say"} which, and what to do after the run)`);
+  }
+  const wide = ran.filter((r) => (opts.projectsLeftOut?.(r) ?? 0) > 0);
+  if (wide.length > 0) {
+    const one = wide.length === 1;
+    parts.push(`${wide.length} row${one ? "" : "s"} here ${one ? "is" : "are"} not counted as fixed: more projects hold the copy than ${one ? "its" : "their"} steps reach (${named(wide)}; ${one ? "its reasons say" : "their reasons say"} how many): plan each of the others with project_path`);
   }
   const inScript = new Set(runnable);
   const withheld = (r: SequencedRow) => opts.withheldSteps?.(r) ?? 0;

@@ -26,6 +26,7 @@ import { expandWorkspaces, MAX_MEMBER_MANIFESTS, readManifestDeclarations, type 
 import { packageNameFromNodeModulesPath, parseCargoLockPackages, resolveInstallPath } from "./lockfile-parsers.js";
 import { projectReadFileSync, projectStatSync } from "../project-fs.js";
 import { pushTo } from "./push-to.js";
+import { cutText, MAX_NAME_LENGTH, nameTooLong, versionTooLong } from "./release-length.js";
 
 export type LockfileFormat = "package-lock" | "pnpm" | "yarn" | "yarn-berry" | "bun" | "cargo";
 
@@ -146,8 +147,15 @@ const childKey = (name: string, version: string) => `${name}\0${version}`;
 function push(map: EdgeMap, name: string, version: string, edge: ParentEdge): void {
   const key = childKey(name, version);
   const list = map.get(key);
-  if (list) list.push(edge);
-  else map.set(key, [edge]);
+  const read = readableParent(edge);
+  if (list) list.push(read);
+  else map.set(key, [read]);
+}
+
+/** A parent whose version no registry has (release-length.ts) is named without it, so nothing is looked up for it either. */
+function readableParent(edge: ParentEdge): ParentEdge {
+  if (!nameTooLong(edge.parent) && !versionTooLong(edge.parentVersion)) return edge;
+  return { ...edge, parent: cutText(edge.parent, MAX_NAME_LENGTH), parentVersion: null };
 }
 
 function indexOf(format: LockfileFormat, edges: EdgeMap): ParentIndex {

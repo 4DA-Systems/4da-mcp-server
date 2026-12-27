@@ -212,16 +212,26 @@ describe("vulnerability_scan: limit and offset", () => {
       return (await executeVulnerabilityScan(null as unknown as FourDADatabase, { project_path: dir, ...params }, li)) as Record<string, any>;
     }
 
-    it("detailed with no limit is the first 200 rows; limit and offset read on", async () => {
+    // A page of 200 of these rows is over 256 KB, the most one answer holds (a1227-answer-size): it shows the ones that
+    // fit, and `next_offset` reads on from there to the end.
+    it("detailed with no limit is the first rows that fit, 200 at most; limit and offset read on to the last", async () => {
       const first = await scan({ response_format: "detailed" });
-      expect(first.vulnerabilities).toHaveLength(200);
-      expect(first.truncated).toMatchObject({ shown: 200, total: 450, next_offset: 200 });
+      const n = first.vulnerabilities.length;
+      expect(n).toBeGreaterThan(100);
+      expect(n).toBeLessThanOrEqual(200);
+      expect(first.truncated).toMatchObject({ shown: n, total: 450, next_offset: n });
       expect(Object.values(first.by_severity as Record<string, number>).reduce((a, b) => a + b, 0)).toBe(450);
-      const rest = await scan({ response_format: "detailed", limit: 1_000, offset: 200 });
-      expect(rest.vulnerabilities).toHaveLength(250);
-      expect(rest.truncated).toMatchObject({ shown: 250, total: 450, offset: 200 });
-      expect(rest.truncated.next_offset).toBeUndefined();
-      expect(new Set([...first.vulnerabilities, ...rest.vulnerabilities].map((v: { vuln_id: string }) => v.vuln_id)).size).toBe(450);
+      const ids = (page: Record<string, any>) => (page.vulnerabilities as Array<{ vuln_id: string }>).map((v) => v.vuln_id);
+      const read = ids(first);
+      for (let at: number | undefined = first.truncated.next_offset; at !== undefined; ) {
+        const page = await scan({ response_format: "detailed", limit: 1_000, offset: at });
+        expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThanOrEqual(256 * 1024);
+        expect(page.truncated).toMatchObject({ shown: page.vulnerabilities.length, total: 450, offset: at });
+        read.push(...ids(page));
+        at = page.truncated.next_offset;
+      }
+      expect(read).toHaveLength(450);
+      expect(new Set(read).size).toBe(450);
     });
 
     it("the concise answer is not paged", async () => {
