@@ -353,6 +353,53 @@ describe("a Pipfile.lock with no Pipfile beside it (the lead's check of 2026-12-
   });
 });
 
+describe("pip's own settings beside a Pipfile.lock: pipenv installs with pip (reported by the second fix of the readers; in 6.7.2 too)", () => {
+  const files = { Pipfile: PIPFILE(PYPI, 'requests = "==1.0.0"'), "Pipfile.lock": PUBLIC_LOCK };
+  const PRIVATE = "https://pypi.zq-priv.invalid/simple";
+
+  it.each([
+    ["an extra index", { PIP_EXTRA_INDEX_URL: PRIVATE }, "PIP_EXTRA_INDEX_URL"],
+    ["a find-links location", { PIP_FIND_LINKS: "https://pypi.zq-priv.invalid/wheels" }, "PIP_FIND_LINKS"],
+    ["PIP_PYPI_URL, which pipenv's lock asks beside pypi.org", { PIP_PYPI_URL: PRIVATE }, "PIP_PYPI_URL"],
+  ])("%s in the environment: what the lock records as pypi.org's may have come from there, and is never sent", async (_name, env, variable) => {
+    const got = await ask({ files, env }, "PyPI", ["requests", "idna", "zq-new"]);
+    expect(got.sent).toEqual([]);
+    const why = reasonsOf(got.answers, "requests").join("\n");
+    expect(why).toContain("pipenv may install it from");
+    expect(why).toContain(variable);
+    expect(why).toContain("pipenv installs with pip, which asks it beside the index the lock records");
+    // The value is the user's own setting: its host is shown, never the whole of it.
+    expect(why).toContain("pypi.zq-priv.invalid");
+    // For a package the lock holds it is no default registry: the lock records another for it.
+    expect(why).not.toContain("default registry");
+    expect(why).toContain("a setting outside this project (the user's own configuration or this server's environment) names pypi.zq-priv.invalid, a registry this project may install from");
+  });
+
+  it("a project that is not pipenv's: uv asks none of pip's settings, and its lock's packages are looked up", async () => {
+    const uvLock = `version = 1\nrequires-python = ">=3.9"\n\n[[package]]\nname = "app"\nversion = "0.1.0"\nsource = { virtual = "." }\ndependencies = [\n    { name = "idna" },\n]\n\n[[package]]\nname = "idna"\nversion = "1.0.0"\nsource = { registry = "https://pypi.org/simple" }\n`;
+    const pyproject = `[project]\nname = "app"\nversion = "0.1.0"\ndependencies = ["idna"]\n`;
+    const got = await ask({ files: { "pyproject.toml": pyproject, "uv.lock": uvLock }, env: { PIP_EXTRA_INDEX_URL: PRIVATE } }, "PyPI", ["idna"]);
+    expect(got.naming("idna").length).toBeGreaterThan(0);
+  });
+
+  it.each([
+    ["a plain index-url, which pipenv does not take (it names its own)", { PIP_INDEX_URL: PRIVATE }],
+    ["an extra index that is public", { PIP_EXTRA_INDEX_URL: "https://download.pytorch.org/whl/cpu" }],
+    ["an extra index on a declared mirror", { PIP_EXTRA_INDEX_URL: PRIVATE, FOURDA_PUBLIC_MIRRORS: "pypi.zq-priv.invalid" }],
+    ["nothing", {}],
+  ])("%s: the lock's packages are looked up", async (_name, env) => {
+    const got = await ask({ files, env }, "PyPI", ["idna"]);
+    expect(got.naming("idna").length).toBeGreaterThan(0);
+    expect(got.naming("requests").length).toBeGreaterThan(0);
+  });
+
+  it("a constraints file the environment names that sets an extra index: the same", async () => {
+    const got = await ask({ files: { ...files, "c.txt": `--extra-index-url ${PRIVATE}\n` }, env: { PIP_CONSTRAINT: "c.txt" } }, "PyPI", ["idna"]);
+    expect(got.naming("idna")).toEqual([]);
+    expect(reasonsOf(got.answers, "idna").join("\n")).toContain("pipenv may install it from");
+  });
+});
+
 describe("PIPENV_PYPI_MIRROR beside a Pipfile.lock", () => {
   const files = { Pipfile: PIPFILE(PYPI, 'zq-lib = "==1.0.0"\nrequests = "==1.0.0"'), "Pipfile.lock": MIRROR_LOCK };
 

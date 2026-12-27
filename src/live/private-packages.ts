@@ -1803,6 +1803,16 @@ export class PrivatePackageRules {
   /** Packages a Pipfile with a source that is not public declares, PEP 503-normalised, with why. */
   private readonly pipfileNames = new Map<string, string>();
   /**
+   * What pip is told, outside the project, that pipenv was run with (2026.17.4, no network) and took a package from
+   * beside the index a Pipfile.lock records: an extra index or a find-links location, wherever pip reads one (`pipenv
+   * sync`), and PIP_PYPI_URL (`pipenv lock`). A plain index-url moved nothing: pipenv names its own. Beside a lock
+   * that records an index for every entry pip's settings are otherwise passed over, which is right for uv and Poetry
+   * and sent a pipenv project's names (the second fix of the readers reported it, 2026-12-27; in 6.7.2 too).
+   */
+  private pipenvPip: PrivateSetting | null = null;
+  /** The folders that hold a Pipfile or a Pipfile.lock. */
+  private readonly pipenvDirs = new Set<string>();
+  /**
    * Rule files that are there and could not be read (readRuleFile), each with the ecosystem whose
    * rules it holds and the directory it applies under. Such a file may map any name of that
    * ecosystem to a private registry, so none under it is shown public (ecosystemWide).
@@ -2056,6 +2066,9 @@ export class PrivatePackageRules {
     const extraPrivate = extra.filter((e) => !decide(e.url, isPublicExtraPypiIndex) && !decide(e.url, isMirror));
     this.pipExtra = [...new Set(extraPrivate.map((e) => pipLabel(e).url))];
     this.pipExtraFrom = extraPrivate.length > 0 ? pipLabel(extraPrivate[0]) : null;
+    // PIP_PYPI_URL and the prefixes pip takes for it (PIP_INDEX_URL and its own start with PIP_I).
+    const pypiUrl = pipEnv.index.find((s) => /^PIP_P/i.test(s.from) && s.url !== PIP_NO_INDEX_LABEL && !decide(s.url.trim(), isPublicPypiIndex) && !decide(s.url.trim(), isMirror));
+    this.pipenvPip = this.pipExtraFrom ?? (pypiUrl ? envSetting(pypiUrl.url.trim(), pypiUrl.from) : pipUnknown);
 
     // uv, Poetry, PDM, pipenv: every TOML file through the one TOML path reader, with a net (review 8, B5).
     // A variable's value is shown by its host only (review 5, the MAJOR); a local find-links folder by what it is.
@@ -2108,6 +2121,7 @@ export class PrivatePackageRules {
     // relative one from the folder pipenv is run in). Both are read: the install may run without the variable. That
     // PIPENV_DONT_LOAD_ENV is set here releases nothing for the same reason.
     const pipenvFolders = pipfiles.filter(({ file, scope }) => projectExists(file) || (scope !== null && projectExists(path.join(scope, "Pipfile.lock"))));
+    for (const { scope } of pipenvFolders) if (scope !== null) this.pipenvDirs.add(path.resolve(scope));
     const dotenvAt = env.PIPENV_DOTENV_LOCATION?.trim();
     for (const { scope } of pipenvFolders) {
       if (scope === null) continue;
@@ -2893,6 +2907,11 @@ export class PrivatePackageRules {
       if (this.pipExtraFrom) return `pip ${MAY_INSTALL_FROM} ${this.pipExtraFrom.url} (an extra index or find-links location, ${this.pipExtraFrom.from}), not pypi.org${hint(this.pipExtraFrom)}`;
       const python = this.pythonIndexFor(dir);
       if (python) return `uv, Poetry, PDM or pipenv ${MAY_INSTALL_FROM} ${python.url} (${python.from}), not pypi.org${hint(python)}`;
+    }
+    // pipenv installs with pip, which asks these beside the index a Pipfile.lock records for an entry (pipenvPip).
+    if (ecosystem === "PyPI" && indexRecorded && this.pipenvPip && dir !== null && this.pipenvDirs.has(path.resolve(dir))) {
+      if (this.pipenvPip.unread) return `the index pipenv installs it from is not known: ${this.pipenvPip.from}`;
+      return `pipenv ${MAY_INSTALL_FROM} ${this.pipenvPip.url} (${this.pipenvPip.from}; pipenv installs with pip, which asks it beside the index the lock records), not pypi.org${hint(this.pipenvPip)}`;
     }
     // A Pipfile.lock says pypi.org whatever index the `.env` beside it gave pipenv.
     const dotenv = ecosystem === "PyPI" ? settingFor(this.pythonIndexes.filter((s) => s.unlocked), dir) : null;

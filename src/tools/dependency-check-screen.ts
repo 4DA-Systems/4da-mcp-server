@@ -278,11 +278,13 @@ function privateResult(r: Requested, why: string, unreadFile: string | null, kin
       ? `this project installs from a registry 4DA does not know as public (${why})`
       : kind.maybe
         ? `a setting ${outside ? "outside this project (the user's own configuration or this server's environment)" : "of this project"} that this server does not read the way the package managers do names ${kind.host}, which 4DA does not know as public, and it is taken as a registry the project may install from (${why})`
-        : outside
-          ? `a setting outside this project (the user's own configuration or this server's environment) makes ${kind.host} its default registry, which 4DA does not know as public (${why})`
-          : why.includes(MAY_INSTALL_FROM)
-            ? // A source a manifest lists beside pypi.org, or an extra index, is no default registry (second conformance check of 2026-12-27).
-              `a registry this project may install from is ${kind.host}, which 4DA does not know as public (${why})`
+        : why.includes(MAY_INSTALL_FROM)
+          ? // A source a manifest lists beside pypi.org, or an extra index, is no default registry (second conformance check of 2026-12-27).
+            outside
+            ? `a setting outside this project (the user's own configuration or this server's environment) names ${kind.host}, a registry this project may install from, which 4DA does not know as public (${why})`
+            : `a registry this project may install from is ${kind.host}, which 4DA does not know as public (${why})`
+          : outside
+            ? `a setting outside this project (the user's own configuration or this server's environment) makes ${kind.host} its default registry, which 4DA does not know as public (${why})`
             : `this project's default registry is ${kind.host}, which 4DA does not know as public (${why})`;
     // The remedy follows the reason (private-packages.ts settingHint; review 9, F6). Declaring a mirror is advised
     // where the reason itself says the setting may name one, and for any registry with a host whose reason gives
