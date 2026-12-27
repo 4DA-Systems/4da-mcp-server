@@ -61,6 +61,7 @@ describe("the inherited private crate is never sent", () => {
     ["a root eight folders up", { "Cargo.toml": `[workspace]\nmembers = ["a/b/c/d/e/f/g/m"]\n${ROOT}`, "a/b/c/d/e/f/g/m/Cargo.toml": MEMBER }, "a/b/c/d/e/f/g/m"],
     ["the member is a repository of its own", { "Cargo.toml": `[workspace]\nmembers = ["m"]\n${ROOT}`, "m/Cargo.toml": MEMBER, "m/.git/HEAD": "ref: refs/heads/main\n" }],
     ["a nearer workspace excludes the member: cargo goes on up", { "Cargo.toml": `[workspace]\nmembers = ["near/m"]\n${ROOT}`, "near/Cargo.toml": `[workspace]\nexclude = ["m"]\n${WRONG}`, "near/m/Cargo.toml": MEMBER }, "near/m"],
+    ["an ancestor package names another root with package.workspace: cargo follows it, not the workspace above", { "Cargo.toml": `[workspace]\nmembers = ["a/m"]\n${WRONG}`, "ws/Cargo.toml": `[workspace]\nmembers = ["../a", "../a/m"]\n${ROOT}`, "a/Cargo.toml": pkg("a", "", 'workspace = "../ws"'), "a/m/Cargo.toml": MEMBER }, "a/m"],
     ["excluded and named by a pattern: a member", { "Cargo.toml": `[workspace]\nmembers = ["m"]\nexclude = ["m"]\n${ROOT}`, "m/Cargo.toml": MEMBER }],
     ["dotted, in a target's dev table", { "Cargo.toml": `[ workspace ]\n${ROOT}`, "m/Cargo.toml": pkg("m", '[target."cfg(unix)".dev-dependencies]\nzq-x.workspace = true\n[dependencies]\nzq-own = "1"\n') }],
     ["the member is its own root", { "Cargo.toml": `[workspace]\nmembers = ["m"]\n${WRONG}`, "m/Cargo.toml": `${MEMBER}[workspace]\n${ROOT}` }],
@@ -111,7 +112,7 @@ describe("a root that cannot be found or read: the inherited names only, with wh
     ["the only workspace above excludes it", { "Cargo.toml": `[workspace]\nexclude = ["m"]\n${WRONG}`, "m/Cargo.toml": MEMBER }, /no folder above it holds/],
     ["not TOML", { "Cargo.toml": `${WRONG}[workspace\n`, "m/Cargo.toml": MEMBER }, /\.\.\/Cargo\.toml is not TOML this server reads: repair that file/],
     ["a value that never closes", { "Cargo.toml": `${WRONG}[ workspace ]\nmembers = [\n`, "m/Cargo.toml": MEMBER }, /\.\.\/Cargo\.toml has a value that is not closed/],
-    ["past the size bound", { "Cargo.toml": `[workspace]\n${WRONG}#${"x".repeat(5_000_000)}\n`, "m/Cargo.toml": MEMBER }, /\.\.\/Cargo\.toml [^:]+: repair that file/],
+    ["past the size bound", { "Cargo.toml": `[ workspace ]\n${WRONG}#${"x".repeat(5_000_000)}\n`, "m/Cargo.toml": MEMBER }, /\.\.\/Cargo\.toml [^:]+: repair that file/],
     ["bytes that are no text", { "Cargo.toml": `[workspace]\n${WRONG}\0\0\0\0`, "m/Cargo.toml": MEMBER }, /\.\.\/Cargo\.toml [^:]+: make that file readable/],
     ["package.workspace names a folder with no manifest", { "Cargo.toml": `[workspace]\nmembers = ["m"]\n${WRONG}`, "m/Cargo.toml": pkg("m", INHERITS, 'workspace = "../none"') }, /the Cargo\.toml in `\.\.\/none`, which `package\.workspace` names, is not there or has no workspace table/],
     ["package.workspace names a manifest that is no root", { "Cargo.toml": `[workspace]\nmembers = ["m"]\n${WRONG}`, "o/Cargo.toml": pkg("o"), "m/Cargo.toml": pkg("m", INHERITS, 'workspace = "../o"') }, /is not there or has no workspace table/],
@@ -129,7 +130,7 @@ describe("a root that cannot be found or read: the inherited names only, with wh
   it.each(["[ workspace ]\n", "workspace = {}\n"])("the nearest workspace is the root even when it is empty and a farther one has the dependency: %j", (near) => {
     // cargo 1.97 stops ("`workspace.dependencies` was not defined"): the farther table is not this member's.
     const { found, looked } = readIn("near/m", { "Cargo.toml": `[ workspace ]\n${ROOT}`, "near/Cargo.toml": near, "near/m/Cargo.toml": MEMBER });
-    expect(found.map((p) => p.name)).toEqual(["zqp-m"]);
+    expect(found.map((p) => [p.name, p.unknownSource])).toEqual([["zqp-m", undefined], ["zq-x", true]]);
     expect(looked).toEqual(["near/Cargo.toml"]);
   });
 
@@ -150,24 +151,99 @@ describe("a root that cannot be found or read: the inherited names only, with wh
   it("a network path is not even looked at", () => {
     const { found, looked } = readIn("m", { "m/Cargo.toml": pkg("m", INHERITS, 'workspace = "//198.51.100.7/zq"') });
     expect(found.find((p) => p.name === "zq-x")?.unknownSource).toBe(true);
-    expect(looked).toEqual([]);
+    expect(looked.filter((file) => file.includes("198.51.100.7"))).toEqual([]);
   });
 });
 
 describe("what is public stays looked up", () => {
-  it("a public dependency inherited from a root that holds a private one this member does not inherit", async () => {
+  it("a public dependency inherited from a root that holds a private one", async () => {
     const files = { "Cargo.toml": `[ workspace ]\n${ROOT}`, "m/Cargo.toml": pkg("m", "[dependencies]\nzq-pub = { workspace = true }\n") };
-    const asked = await ask({ files, start: "m" }, "crates.io", ["zq-pub", "zq-x"]);
+    const asked = await ask({ files, start: "m" }, "crates.io", ["zq-pub"]);
     expect(asked.naming("zq-pub").length).toBeGreaterThan(0);
-    // Not this member's: nothing it reads says where it comes from.
+  });
+
+  it("a public dependency of the root an ancestor package names, when the workspace above has a private one", async () => {
+    const files = { "Cargo.toml": `[workspace]\nmembers = ["a/m"]\n${ROOT}`, "ws/Cargo.toml": `[workspace]\nmembers = ["../a", "../a/m"]\n${WRONG}`, "a/Cargo.toml": pkg("a", "", 'workspace = "../ws"'), "a/m/Cargo.toml": MEMBER };
+    const asked = await ask({ files, start: "a/m" }, "crates.io", ["zq-x"]);
     expect(asked.naming("zq-x").length).toBeGreaterThan(0);
   });
 
-  it("a manifest that inherits no dependency looks at no other file and gives no reason, with no root to find", () => {
+  it("a manifest that inherits no dependency gives no reason when there is no root to find", () => {
     const text = pkg("m", '[dependencies]\nzq-own = "1"\n[package.metadata.x]\nworkspace = true\n', 'license.workspace = true\nworkspace = "../none"');
-    const { found, looked } = readIn("m", { "m/Cargo.toml": text });
-    expect(found.map((p) => p.name)).toEqual(["zqp-m"]);
-    expect(looked).toEqual([]);
+    expect(readIn("m", { "m/Cargo.toml": text }).found.map((p) => p.name)).toEqual(["zqp-m"]);
+  });
+});
+
+describe("a crate the root does not define is not known: cargo stops there too", () => {
+  const OTHER = '[workspace.dependencies]\nzq-pub = "1"\n';
+  const undefinedIn: Array<[string, Record<string, string>, string, RegExp]> = [
+    ["the server started in the member", { "Cargo.toml": `[workspace]\nmembers = ["m"]\n${OTHER}`, "m/Cargo.toml": MEMBER }, "m", /from \.\.\/Cargo\.toml, whose/],
+    ["the server started in the root", { "Cargo.toml": `[workspace]\nmembers = ["m"]\n${OTHER}`, "m/Cargo.toml": MEMBER }, ".", /from \.\.\/Cargo\.toml, whose/],
+    ["the root has a Cargo.lock that does not hold the crate yet", { "Cargo.toml": `[workspace]\nmembers = ["m"]\n${OTHER}`, "Cargo.lock": 'version = 4\n\n[[package]]\nname = "zqp-m"\nversion = "0.1.0"\n', "m/Cargo.toml": MEMBER }, ".", /from \.\.\/Cargo\.toml, whose/],
+    ["the root package.workspace names", { "ws/Cargo.toml": `[workspace]\nmembers = ["../m"]\n${OTHER}`, "m/Cargo.toml": pkg("m", INHERITS, 'workspace = "../ws"') }, "m", /from the Cargo\.toml in `\.\.\/ws`, which `package\.workspace` names, whose/],
+    ["the member is its own root", { "m/Cargo.toml": `${MEMBER}[workspace]\n${OTHER}` }, "m", /from this file, whose/],
+    ["the root writes the name with an underscore, which cargo does not take for it", { "Cargo.toml": '[workspace]\nmembers = ["m"]\n[workspace.dependencies]\nzq_x = "1"\n', "m/Cargo.toml": MEMBER }, "m", /does not define it/],
+    ["only in [workspace.dev-dependencies], which cargo does not read", { "Cargo.toml": '[workspace]\nmembers = ["m"]\n[workspace.dev-dependencies]\nzq-x = "1"\n', "m/Cargo.toml": MEMBER }, "m", /does not define it/],
+  ];
+  it.each(undefinedIn)("%s", async (_label, files, start, reason) => {
+    const answers = await withheld(files, start);
+    expect(answers).toMatch(reason);
+    expect(answers).toMatch(/does not define it \(cargo stops there too: define it in the root, or write its version in this manifest, and ask again\)/);
+  });
+
+  it.each(["m", "."])("one the root defines, as an empty table too, is looked up as it was (started in %s)", async (start) => {
+    const files = { "Cargo.toml": '[workspace]\nmembers = ["m"]\n[workspace.dependencies]\nzq-x = "1"\n[workspace.dependencies.zq-own]\n', "m/Cargo.toml": pkg("m", "[dependencies]\nzq-x = { workspace = true }\nzq-own = { workspace = true }\n") };
+    const asked = await ask({ files, start }, "crates.io", ["zq-x", "zq-own"]);
+    expect(asked.naming("zq-x").length).toBeGreaterThan(0);
+    expect(asked.naming("zq-own").length).toBeGreaterThan(0);
+  });
+});
+
+describe("the workspace's own crates, and those its root patches, for a server started in a member", () => {
+  const PATCH = '[patch.crates-io]\nzq-y = { git = "https://git.zq.invalid/y.git" }\n[patch."sparse+https://zq.invalid/index/"]\nzq-z = { path = "z" }\n';
+  const member = { "m/Cargo.toml": pkg("m", '[dependencies]\nzq-y = "1"\nzq-own = "1"\n'), "sib/Cargo.toml": pkg("sib") };
+  const both = 'members = ["m", "sib"]\n';
+  const roots: Array<[string, string]> = [
+    ["[workspace] (the control)", `${pkg("r")}[workspace]\n${both}${PATCH}`],
+    ["[ workspace ]", `${pkg("r")}[ workspace ]\n${both}${PATCH}`],
+    ['["workspace"]', `${pkg("r")}["workspace"]\n${both}${PATCH}`],
+    ["workspace.members = [...]", `workspace.${both}${pkg("r")}${PATCH}`],
+    ["path dependencies of the root package, no pattern", `${pkg("r", '[dependencies]\nzqp-m = { path = "m" }\nzqp-sib = { path = "sib" }\n')}[workspace]\n${PATCH}`],
+  ];
+  it.each(roots)("%s", async (_label, root) => {
+    const names = ["zqp-r", "zqp-sib", "zq-y", "zq-z"];
+    const asked = await ask({ files: { ...member, "Cargo.toml": root }, start: "m" }, "crates.io", [...names, "zq-own"]);
+    expect(names.flatMap((name) => asked.naming(name))).toEqual([]);
+    expect(asked.naming("zq-own").length).toBeGreaterThan(0);
+    // A manifest above the folder the server was started in is named by the file, never by where it is.
+    expect(asked.answers).toMatch(/Cargo\.toml \(above the folder this server reads\) installs it from/);
+    expect(asked.answers.replaceAll("\\", "/").replace(/\/+/g, "/")).not.toContain(`${folder().replaceAll("\\", "/")}/Cargo.toml`);
+  });
+
+  it("a root that is not TOML, with a [workspace] line: no crate is taken for public, as before", async () => {
+    const asked = await ask({ files: { ...member, "Cargo.toml": `[workspace]\n${both}[patch\n` }, start: "m" }, "crates.io", ["zqp-sib", "zq-own"]);
+    expect([...asked.naming("zqp-sib"), ...asked.naming("zq-own")]).toEqual([]);
+    expect(asked.answers).toMatch(/Cargo\.toml \(above the folder this server reads\)/);
+  });
+
+  it("a workspace above whose member is behind a link that is not followed: said, without the folders outside the project", (ctx) => {
+    fs.mkdirSync(folder(), { recursive: true });
+    try {
+      fs.symlinkSync(process.platform === "win32" ? "\\\\.\\pipe\\zq-a1227" : "/proc/zq-a1227", path.join(folder(), "far"), "dir");
+    } catch {
+      ctx.skip(); // This account may not make a link.
+    }
+    const { found } = readIn("m", { "Cargo.toml": '[ workspace ]\nmembers = ["m", "far"]\n', "m/Cargo.toml": pkg("m") });
+    const unread = found.filter((p) => p.unread !== undefined);
+    expect(unread.map((p) => p.shown)).toEqual(["Cargo.toml (above the folder this server reads)"]);
+    expect(unread[0].unread).toMatch(/behind a link this server does not follow/);
+    expect(unread[0].unread).not.toContain(folder());
+  });
+
+  it("a manifest on the way up that cannot be read does not hide the workspace above it", () => {
+    const { found } = readIn("a/m", { "Cargo.toml": '[workspace]\nmembers = ["a/m", "sib"]\n', "a/Cargo.toml": "[package\n", "a/m/Cargo.toml": MEMBER, "sib/Cargo.toml": pkg("sib") });
+    expect(found.map((p) => p.name)).toContain("zqp-sib");
+    expect(found.filter((p) => p.name === "zq-x").some((p) => p.registry.includes("../Cargo.toml is not TOML"))).toBe(true);
   });
 });
 

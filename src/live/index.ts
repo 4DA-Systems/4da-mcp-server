@@ -44,6 +44,7 @@ import {
   insideDir,
   lockEntryReason,
   lockfileRegistryWide,
+  entryFile,
   manifestPrivateSources,
   normName,
   npmLockPrivateSourcesSteps,
@@ -811,7 +812,7 @@ export class LiveIntelligence {
       }
       // One that was not read: what its folder installs from is not known, for any name of the ecosystem (registryPrivate).
       const unread = new Map<string, { why: string; file: string }>();
-      for (const { ecosystem, entry } of read.unread) if (!unread.has(ecosystem)) unread.set(ecosystem, { why: unreadRuleReason(entry.file, entry.unread ?? "could not be read", ecosystem), file: entry.file });
+      for (const { ecosystem, entry } of read.unread) if (!unread.has(ecosystem)) unread.set(ecosystem, { why: unreadRuleReason(entryFile(entry), entry.unread ?? "could not be read", ecosystem), file: entryFile(entry) });
       return { index, unread, signatures, root, manifests: listed, known };
     } catch {
       return null;
@@ -901,7 +902,7 @@ export class LiveIntelligence {
     const cargoRoots: CargoRootsRead = new Map();
     const cargoManifests: CargoManifestsRead = new Map();
     // A lockfile says where a crate comes from: one whose workspace root was not read is then known.
-    const lockSays = (r: GroupResolution, p: PrivateIndexEntry) => p.unknownSource === true && r.source?.kind === "lockfile" && r.audit.some((d) => normName(d.ecosystem, d.name) === normName(d.ecosystem, p.name));
+    const lockSays = (r: GroupResolution, p: PrivateIndexEntry) => p.unknownSource === true && r.source?.kind === "lockfile" && r.audit.some((d) => d.version !== null && normName(d.ecosystem, d.name) === normName(d.ecosystem, p.name));
     const memberPass = this.memberPass;
     this.memberPass = null;
     this.manifestPrivate = oneMemberPass(
@@ -1221,7 +1222,7 @@ export class LiveIntelligence {
     // whose text names a source that is not public makes the names private, not merely unread.
     const unread = fromLockfile.find((p) => p.unread !== undefined);
     const seen = fromLockfile.some((p) => p.privateSeen);
-    return why === null ? null : unread && !seen ? { why, unreadFile: unread.file, from: fromLockfile[0].file } : { why, from: fromLockfile[0].file };
+    return why === null ? null : unread && !seen ? { why, unreadFile: entryFile(unread), from: fromLockfile[0].file } : { why, from: fromLockfile[0].file };
   }
 
   /**
