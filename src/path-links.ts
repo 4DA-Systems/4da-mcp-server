@@ -23,8 +23,8 @@ export interface RefusedLink {
   /** Its target as readlink gives it ("" when it could not be read). */
   target: string;
   reach: PathReach | null;
-  /** Set when `reach` is null: the link could not be read, or it is one link more than MAX_LINK_HOPS. */
-  why?: "unreadable" | "too_many_links";
+  /** Set when `reach` is null: the link could not be read, it is one link more than MAX_LINK_HOPS, or its target may be taken from more folders than MAX_LINK_READINGS. */
+  why?: "unreadable" | "too_many_links" | "too_many_readings";
 }
 
 /** Links followed on one path before the path is refused (Linux stops at 40, Windows at 63). */
@@ -93,65 +93,177 @@ export function linkTargetForm(target: string, platform: NodeJS.Platform = proce
 /**
  * The first link on the way to `p` that is not followed, or null when every link on the way has a
  * local target (or there is none). Components at or above `below` are not looked at: they are the
- * folders the caller already stands in (a project's root, the user's own folders above it). Each
- * component below is lstat'ed; a link's target is read (readlink) and judged by pathReach, and only
- * a local one is followed to judge what lies past it. A component that is not there ends the walk
- * (nothing is followed through it). Opens nothing through a refused link.
+ * folders the caller already stands in (a project's root, the user's own folders above it), unless a
+ * link below takes a relative target from them (see Place: then where `below` really is is found, its
+ * own links judged like any other). Each component below is lstat'ed; a link's target is read (readlink)
+ * and judged by pathReach, and only a local one is followed to judge what lies past it, in every folder
+ * the system may take it from. A component that is not there ends the walk (nothing is followed through
+ * it). Opens nothing through a link, refused or not: lstat and readlink only.
  */
-export function refusedLinkOnPath(p: string, options: ReachOptions & { below?: string; systemFiles?: boolean } = {}): RefusedLink | null {
+export function refusedLinkOnPath(p: string, options: LinkOptions = {}): RefusedLink | null {
+  const ends = linkPlaces(p, options);
+  return isRefusedLink(ends) ? ends : null;
+}
+
+type LinkOptions = ReachOptions & { below?: string; systemFiles?: boolean };
+
+/**
+ * A folder a walk is in.
+ *
+ * A link's relative target is taken from a folder, and which folder is not always the one the link lies in:
+ * - with `below`, the walk starts in the caller's own text for a folder, and that text may lead through a symbolic
+ *   link: `r/s -> q/m`, `q/m/lock -> ../x`. The system takes `../x` from `q/m`, where the link really is (`q/x`); judged
+ *   from the text it was `r/x`, and a file link past a linked folder was followed to a place nothing had judged
+ *   (projectFileStat asks exactly this; the lead's own check of 2026-12-27, out/pl/symlink-parent.mjs: "may be
+ *   followed" for a link that led to a share, and on POSIX the same way reaches /proc);
+ * - Windows, past a JUNCTION, takes a relative target from the path as it was written through the junction, not from
+ *   where the junction leads: `r\l` a junction to `m`, `m\x -> ..\y` opens `r\y` (fixer C4, 2026-12-27; measured again
+ *   by the lead, with `realpathSync.native` saying the same). Past a symbolic link it takes it from where the link leads.
+ *   A junction cannot be told from a symbolic link with an absolute target here, so both are taken as either.
+ * So a place has every spelling the target may be taken from, and every reading is judged before the link is followed.
+ */
+interface Place {
+  /** A path the system resolves to the folder, with no link on it, or the caller's own text for it (`callers`). */
+  at: string;
+  /** Other spellings of the folder: the paths it was written by through links that may be junctions (Windows). */
+  names: readonly string[];
+  /** `at` is the caller's own text (`below`): where it really is is found, its links judged, when a relative target needs it. */
+  callers: boolean;
+}
+
+/** One call's walk: the links read so far over all its readings, and what does not change. */
+interface LinkWalk {
+  hops: number;
+  readonly now: number;
+  readonly options: LinkOptions;
+  /** Whether a folder keeps the paths it was written by (Windows; the platform is a parameter so that the rule has a test on every system). */
+  readonly keepsNames: boolean;
+}
+
+/** The readings of one link's target, and the places a path may be in at once, past which it is not followed. */
+export const MAX_LINK_READINGS = 8;
+
+const NO_NAMES: readonly string[] = [];
+const NOWHERE: readonly Place[] = [];
+const isRefusedLink = (got: readonly Place[] | RefusedLink): got is RefusedLink => !Array.isArray(got);
+const pushNew = (list: string[], item: string): void => {
+  if (!list.includes(item)) list.push(item);
+};
+
+/** `place` added to `list`: one entry for each folder, with every spelling it was given. */
+function addPlace(list: Place[], place: Place): void {
+  const at = list.findIndex((p) => p.at === place.at && p.callers === place.callers);
+  const names = at < 0 ? [] : [...list[at]!.names];
+  for (const name of place.names) if (name !== place.at) pushNew(names, name);
+  if (at < 0) list.push({ at: place.at, names, callers: place.callers });
+  else list[at] = { at: place.at, names, callers: place.callers };
+}
+
+/** Every place `p` may be once each link on every way to it has been judged (none when nothing is there), or the first link that is not followed. */
+function linkPlaces(p: string, options: LinkOptions): readonly Place[] | RefusedLink {
   const abs = path.resolve(p);
-  let current: string;
-  let rest: string[];
+  const walk: LinkWalk = { hops: 0, now: Date.now(), options, keepsNames: (options.platform ?? process.platform) === "win32" };
   if (options.below !== undefined && lexicallyWithin(path.resolve(options.below), abs)) {
-    current = path.resolve(options.below);
-    rest = path.relative(current, abs).split(/[\\/]+/).filter(Boolean);
-  } else {
-    ({ root: current, parts: rest } = split(abs));
+    const below = path.resolve(options.below);
+    return placesPast({ at: below, names: NO_NAMES, callers: true }, path.relative(below, abs).split(/[\\/]+/).filter(Boolean), 0, walk);
   }
-  let hops = 0;
-  const now = Date.now();
-  while (rest.length > 0) {
-    const next = path.join(current, rest.shift()!);
+  const whole = split(abs);
+  return placesPast({ at: whole.root, names: NO_NAMES, callers: false }, whole.parts, 0, walk);
+}
+
+/** Tests only: where `p` may be, by this module's reading of its links (to hold against where the system says it is). */
+export function _linkPlacesForTests(p: string, options: LinkOptions = {}): string[] | RefusedLink {
+  const ends = linkPlaces(p, options);
+  return isRefusedLink(ends) ? ends : ends.map((place) => place.at);
+}
+
+/** The places `parts[from..]` lead to from `start`, each link on the way judged before it is followed. */
+function placesPast(start: Place, parts: readonly string[], from: number, walk: LinkWalk): readonly Place[] | RefusedLink {
+  let { at, names, callers } = start;
+  for (let i = from; i < parts.length; i++) {
+    const part = parts[i]!;
+    const next = path.join(at, part);
     // A folder that was lately seen to be no link (only folders are remembered: a file link is always looked at).
-    if ((plainFolders.get(folderKey(next)) ?? 0) > now) {
-      current = next;
-      continue;
-    }
-    let stat: fs.Stats | undefined;
-    try {
-      stat = fs.lstatSync(next, { throwIfNoEntry: false });
-    } catch {
-      return null; // Not readable: nothing is followed through it here, and the caller's own call fails the same way.
-    }
-    if (!stat) return null;
-    if (!stat.isSymbolicLink()) {
+    if (!((plainFolders.get(folderKey(next)) ?? 0) > walk.now)) {
+      let stat: fs.Stats | undefined;
+      try {
+        stat = fs.lstatSync(next, { throwIfNoEntry: false });
+      } catch {
+        return NOWHERE; // Not readable: nothing is followed through it here, and the caller's own call fails the same way.
+      }
+      if (!stat) return NOWHERE;
+      if (stat.isSymbolicLink()) {
+        const ends = placesOfLink({ at, names, callers }, part, next, walk);
+        if (isRefusedLink(ends)) return ends;
+        if (ends.length === 0) return NOWHERE;
+        if (ends.length === 1) {
+          ({ at, names } = ends[0]!);
+          callers = false;
+          continue;
+        }
+        // It may lead to more than one place: what is left of the path is judged from each of them.
+        const out: Place[] = [];
+        for (const end of ends) {
+          const past = placesPast(end, parts, i + 1, walk);
+          if (isRefusedLink(past)) return past;
+          for (const place of past) addPlace(out, place);
+        }
+        return out.length > MAX_LINK_READINGS ? { link: next, target: "", reach: null, why: "too_many_readings" } : out;
+      }
       if (stat.isDirectory()) {
         if (plainFolders.size >= MAX_PLAIN_FOLDERS) plainFolders.clear();
-        plainFolders.set(folderKey(next), now + PLAIN_FOLDER_MS);
+        plainFolders.set(folderKey(next), walk.now + PLAIN_FOLDER_MS);
       }
-      current = next;
-      continue;
     }
-    if (++hops > MAX_LINK_HOPS) return { link: next, target: "", reach: null, why: "too_many_links" };
-    let target: string;
-    try {
-      target = fs.readlinkSync(next);
-    } catch {
-      return { link: next, target: "", reach: null, why: "unreadable" };
-    }
-    const reach = pathReach(target, options);
-    if (reach.kind !== "local") return { link: next, target, reach };
-    // readlink gives a link to `\\?\Volume{GUID}\x` back as `\??\Volume{GUID}\x` (review B, O1): resolved as the `\\?\`
-    // form it names, so what lies past it is judged on that volume, not under a folder named `??`.
-    const resolved = path.resolve(path.dirname(next), linkTargetForm(target));
-    // `systemFiles` (a reader of a project file): on POSIX a link into /proc, /sys or /dev is not followed either.
-    const tree = options.systemFiles && process.platform !== "win32" ? systemTree(resolved) : null;
-    if (tree) return { link: next, target, reach: { kind: "device", name: tree } };
-    const after = split(resolved);
-    current = after.root;
-    rest = [...after.parts, ...rest];
+    at = next;
+    if (names.length > 0) names = names.map((name) => path.join(name, part));
   }
-  return null;
+  return [{ at, names, callers }];
+}
+
+/** The places the link `next` (the entry `part` of the folder `place`) may lead to: its target judged, then every reading of it. */
+function placesOfLink(place: Place, part: string, next: string, walk: LinkWalk): readonly Place[] | RefusedLink {
+  if (++walk.hops > MAX_LINK_HOPS) return { link: next, target: "", reach: null, why: "too_many_links" };
+  let target: string;
+  try {
+    target = fs.readlinkSync(next);
+  } catch {
+    return { link: next, target: "", reach: null, why: "unreadable" };
+  }
+  const reach = pathReach(target, walk.options);
+  if (reach.kind !== "local") return { link: next, target, reach };
+  // The folders the target may be taken from: where the link's folder really is, then the paths it was written by.
+  const bases: string[] = [];
+  if (place.callers) {
+    const whole = split(place.at);
+    const real = placesPast({ at: whole.root, names: NO_NAMES, callers: false }, whole.parts, 0, walk);
+    if (isRefusedLink(real)) return real;
+    for (const found of real) {
+      pushNew(bases, found.at);
+      for (const name of found.names) pushNew(bases, name);
+    }
+  }
+  pushNew(bases, place.at);
+  for (const name of place.names) pushNew(bases, name);
+  // readlink gives a link to `\\?\Volume{GUID}\x` back as `\??\Volume{GUID}\x` (review B, O1): resolved as the `\\?\`
+  // form it names, so what lies past it is judged on that volume, not under a folder named `??`.
+  const form = linkTargetForm(target);
+  const readings: string[] = [];
+  for (const base of bases) pushNew(readings, path.resolve(base, form));
+  if (readings.length > MAX_LINK_READINGS) return { link: next, target, reach: null, why: "too_many_readings" };
+  // The link's own spellings: past it, a relative target may be taken from any of them (see Place).
+  const written = walk.keepsNames ? [next, ...place.names.map((name) => path.join(name, part))] : NO_NAMES;
+  const ends: Place[] = [];
+  for (const reading of readings) {
+    // `systemFiles` (a reader of a project file): on POSIX a link into /proc, /sys or /dev is not followed either.
+    const tree = walk.options.systemFiles && process.platform !== "win32" ? systemTree(reading) : null;
+    if (tree) return { link: next, target, reach: { kind: "device", name: tree } };
+    const own = split(reading);
+    const past = placesPast({ at: own.root, names: NO_NAMES, callers: false }, own.parts, 0, walk);
+    if (isRefusedLink(past)) return past;
+    for (const end of past) addPlace(ends, written.length > 0 ? { at: end.at, names: [...end.names, ...written], callers: false } : end);
+  }
+  return ends.length > MAX_LINK_READINGS ? { link: next, target, reach: null, why: "too_many_readings" } : ends;
 }
 
 /**
@@ -240,7 +352,9 @@ export function refusedLinkWords(refused: RefusedLink): string {
   if (refused.reach === null) {
     return refused.why === "too_many_links"
       ? `the link ${refused.link} leads through more than ${MAX_LINK_HOPS} links, so it is not followed`
-      : `the link ${refused.link} could not be read, so it is not followed`;
+      : refused.why === "too_many_readings"
+        ? `the link ${refused.link} lies past so many other links that where it leads can be read in more than ${MAX_LINK_READINGS} ways, so it is not followed`
+        : `the link ${refused.link} could not be read, so it is not followed`;
   }
   const why =
     refused.reach.kind === "network"
