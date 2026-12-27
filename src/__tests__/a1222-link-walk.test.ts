@@ -202,7 +202,7 @@ describe("S6: the readers of a project file never follow a file link to a networ
     expect(said.readTextFile).toMatch(words);
     expect(said.readManifestText).toMatch(words);
     expect(said.projectFileStat).toMatch(words);
-    expect(said.readRuleFile).toEqual({ state: "unreadable", reason: expect.stringMatching(/^is not read: the link .* leads to ".*", a network path on another machine/) });
+    expect(said.readRuleFile).toEqual({ state: "unreadable", reason: expect.stringMatching(/^is not read: the link .* leads to ".*", a network path on another machine/), unopened: true });
     expect(said.fileSignature).toBe(`link:${SHARE}`);
     expect(said.isProjectDir).toBe(false);
   });

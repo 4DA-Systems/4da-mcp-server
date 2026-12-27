@@ -115,7 +115,7 @@ import {
   yarnReading,
 } from "./registry-env.js";
 import { iniEntries, type LineSet, physicalLines, rawRegistryUrls, registryLikeKey, registryNetHits, tomlPaths, tomlStringValue, yamlUnescape, yarn1RcEntries, type IniEntry, type NetCandidate, type TomlPath, type Yarn1Entry } from "./registry-spellings.js";
-import { BUN_DOTENV, BUN_DOTENV_FILES, dotenvRegistry, PIPENV_DOTENV } from "./dotenv-registry.js";
+import { BUN_DOTENV, BUN_DOTENV_FILES, dotenvRegistry, dotenvUnknown, PIPENV_DOTENV } from "./dotenv-registry.js";
 import { envFileVariables } from "./yarn-env-files.js";
 import { requirementIndexOptions } from "./lockfile-parsers-pygo.js";
 import { projectExists, projectRealpathSync } from "../project-fs.js";
@@ -2122,12 +2122,13 @@ export class PrivatePackageRules {
     const readDotenv = (kind: "pipenvDotenv" | "bunDotenv", file: string, scope: string, shown: string = file): ScopedSetting | null => {
       const [ecosystem, tool, setting] = kind === "bunDotenv" ? (["npm", "bun install", "a registry that may not be public"] as const) : (["PyPI", "pipenv", "an index that may not be public"] as const);
       this.inputs.set(file, fileSignature(file, true));
-      const text = read(file, ecosystem, scope, shown);
-      const name = text === null ? null : guard([ecosystem], shown, null, () => CONFIG_READERS[kind](text, isMirror));
+      const got = readRuleFile(file, { bytes: MAX_CONFIG_BYTES, words: BOUND_WORDS.size });
+      // One that cannot be parsed counts only when it may write one of the names (dotenv-registry.ts): any project may have one.
+      const unknown = dotenvUnknown(got, kind === "bunDotenv" ? BUN_DOTENV : PIPENV_DOTENV);
+      const name = unknown !== null || got.state !== "read" ? null : guard([ecosystem], shown, null, () => CONFIG_READERS[kind](got.text, isMirror));
       const found = { url: setting, scope, host: null, maybe: true as const };
       if (name !== null) return { ...found, from: `${shownVariables([name])} in ${shown}, which ${tool} loads; its value is not a public one written plainly, and is not shown`, remedy: `write a public URL there, or remove the line; ${PUBLIC_MIRRORS_HINT}` };
-      const unread = text === null ? this.unreadable.find((u) => u.ecosystem === ecosystem && u.file === shown) : undefined;
-      return unread ? { ...found, from: unreadDotenvWords(shown, unread.reason, tool), unread: true } : null;
+      return unknown !== null ? { ...found, from: unreadDotenvWords(shown, reasonAs(unknown, file, shown), tool), unread: true } : null;
     };
     // pipenv loads the `.env` beside the Pipfile over its environment, or the file PIPENV_DOTENV_LOCATION names (a
     // relative one from the folder pipenv is run in). Both are read: the install may run without the variable. That
