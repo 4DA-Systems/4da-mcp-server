@@ -22,7 +22,8 @@ import { scanProjectTree, treeResolutionGroups } from "../../project-tree.js";
 const TOOL_VARIABLES = /^(?:npm_config_|pnpm_config_|yarn_|bun_config_|pip_|pipenv_|pdm_|uv_|cargo_|goproxy$|goprivate$|gonosumdb$|gonoproxy$|prefix$|virtual_env$|xdg_config|fourda_public_mirrors$|fourda_private_packages$|fourda_offline$)/i;
 
 export interface Layout {
-  files: Record<string, string>;
+  /** A file's text, or its bytes where the encoding is the point. */
+  files: Record<string, string | Buffer>;
   home?: Record<string, string>;
   env?: Record<string, string>;
   /** The folder the server is started in, from the project's own; the project's own when not given. */
@@ -81,7 +82,7 @@ export function requestsOfLayouts(): { ask(layout: Layout, ecosystem: "npm" | "P
       // Windows: a cache database may still be open; left for the OS temp cleaner.
     }
   });
-  const write = (root: string, files: Record<string, string>) => {
+  const write = (root: string, files: Record<string, string | Buffer>) => {
     for (const [file, text] of Object.entries(files)) {
       fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
       fs.writeFileSync(path.join(root, file), text);

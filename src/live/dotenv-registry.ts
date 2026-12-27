@@ -25,7 +25,11 @@
  *   the names. Bun took the registry of a line that came after NUL bytes, and of one after a line of 300 KB, and
  *   pipenv the first of the two: then it is not known what the tool takes, and the names stay private;
  * - a file past the size bound of a configuration file (4 MB, MAX_CONFIG_BYTES) was not looked through, so it is not
- *   known what it holds: Bun took the registry of a line past 4 MB.
+ *   known what it holds: Bun took the registry of a line past 4 MB;
+ * - a file in two encodings is not known either. One that begins in UTF-16 (a redirect in Windows PowerShell writes
+ *   that) and goes on as plain text (a line some tool appended) is decoded as UTF-16 whole, its plain part reads as
+ *   other characters, and no name is found there. Bun took the private registry of that part, and the name was sent
+ *   (review E2 of 2026-12-27, F9). Such a file counts when the bytes of that part hold one of the names.
  */
 import { isPublicExtraPypiIndex, isPublicNpmRegistry, isPublicPypiIndex } from "./private-hosts.js";
 import { isPublicFindLinks } from "./private-configs.js";
@@ -65,10 +69,36 @@ export const BUN_DOTENV_FILES: readonly string[] = [".env", ".env.local", ".env.
 export function dotenvUnknown(got: RuleFileRead, tool: DotenvNames): string | null {
   if (got.state === "absent") return null;
   if (got.state === "unreadable" && got.bytes === undefined) return got.unopened ? null : got.reason;
+  const names = new RegExp(tool.names, "i");
   const why = got.state === "read" ? configTextBound(got.text) : got.reason;
-  if (why === null) return null;
+  if (why === null) return got.state === "read" && hiddenByEncoding(got.text, names) ? TWO_ENCODINGS : null;
   const held = got.state === "read" ? got.text : (got.bytes as Buffer).toString("latin1").replaceAll("\0", "");
-  return new RegExp(tool.names, "i").test(held) ? why : null;
+  return names.test(held) ? why : null;
+}
+
+/** Why a file in two encodings leaves the registry unknown (dotenvUnknown). */
+export const TWO_ENCODINGS = "is written in two encodings (it begins as UTF-16 and holds one of these settings as plain text after that), so it is not known what the tool takes from it";
+
+/**
+ * Whether a part of `text` that was plain text in the file, decoded with the rest as UTF-16, holds one of the names.
+ * Two bytes of plain text became one character past Latin-1 each. Every character is looked at as the two bytes it
+ * was, in either order (the file may have begun in either byte order): a character of the UTF-16 part gives a NUL
+ * beside its byte, which no name holds, so only the plain part can spell one. A file that is one encoding throughout
+ * has no such part: its names are in `text`, and judged there.
+ */
+function hiddenByEncoding(text: string, names: RegExp): boolean {
+  // Plain text throughout holds no character past Latin-1: nothing to look through.
+  if (!/[\u0100-\uffff]/.test(text)) return false;
+  const low: string[] = [];
+  const high: string[] = [];
+  for (let i = 0; i < text.length; i++) {
+    const unit = text.charCodeAt(i);
+    const a = String.fromCharCode(unit & 0xff);
+    const b = String.fromCharCode(unit >> 8);
+    low.push(a, b);
+    high.push(b, a);
+  }
+  return names.test(low.join("")) || names.test(high.join(""));
 }
 
 /** The longest value read: a longer one is not a registry written plainly. */

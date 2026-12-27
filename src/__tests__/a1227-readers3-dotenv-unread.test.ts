@@ -18,9 +18,9 @@ import { createRequire, syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { MAX_CONFIG_BYTES } from "../live/config-limits.js";
-import { BUN_DOTENV, dotenvUnknown, PIPENV_DOTENV } from "../live/dotenv-registry.js";
+import { BUN_DOTENV, dotenvUnknown, PIPENV_DOTENV, TWO_ENCODINGS } from "../live/dotenv-registry.js";
 import { PrivatePackageRules } from "../live/private-packages.js";
-import { NotRegularFileError, readRuleFile } from "../live/text-file.js";
+import { decodeText, NotRegularFileError, readRuleFile } from "../live/text-file.js";
 import { setPathReachPlatformForTests } from "../path-reach.js";
 import { requestsOfLayouts } from "./helpers/requests-of-layout.js";
 
@@ -102,6 +102,48 @@ describe("one that writes a name keeps the project private: what the tool takes 
     const got = await ask({ files: { ...PIPENV, ".env": text } }, "PyPI", ["idna", "zq-new"]);
     expect(got.sent).toEqual([]);
     expect(got.answers).toContain(why);
+  });
+});
+
+describe("a dotenv file in two encodings: the plain part is read by the tool, and it is not known what it takes", () => {
+  // Review E2 of 2026-12-27, F9: real Bun 1.3.14 took the registry of the plain part, and the name was sent.
+  const utf16le = (text: string) => Buffer.from(`\ufeff${text}`, "utf16le");
+  const utf16be = (text: string) => Buffer.from(`\ufeff${text}`, "utf16le").swap16();
+  const MIXED: Array<[string, (plain: string) => Buffer]> = [
+    ["UTF-16 with its mark, then plain text", (plain) => Buffer.concat([utf16le("A=1\n"), Buffer.from(`\n${plain}`)])],
+    ["UTF-16 in the other byte order, then plain text", (plain) => Buffer.concat([utf16be("A=1\n"), Buffer.from(`\n${plain}`)])],
+    ["the plain part beginning in the middle of a pair", (plain) => Buffer.concat([utf16le("A=1\n"), Buffer.from(`#\n${plain}`)])],
+  ];
+
+  it.each(MIXED)("Bun: %s", async (_name, file) => {
+    const got = await ask({ files: { ...NPM, ".env": file(PRIVATE_NPM) } }, "npm", ["zq-new"]);
+    expect(got.sent).toEqual([]);
+    expect(got.answers).toContain("is written in two encodings");
+    expect(got.answers).not.toContain("zq-priv");
+  });
+
+  it.each(MIXED)("pipenv, beside a Pipfile.lock: %s", async (_name, file) => {
+    const got = await ask({ files: { ...PIPENV, ".env": file(PRIVATE_PY) } }, "PyPI", ["idna", "zq-new"]);
+    expect(got.sent).toEqual([]);
+    expect(got.answers).toContain("is written in two encodings");
+  });
+
+  it("a file that is one encoding throughout is judged by what it says, and a plain part with none of the names costs nothing", async () => {
+    const read = (bytes: Buffer) => ({ state: "read" as const, text: decodeText(bytes) });
+    // UTF-16 throughout: the name is in the text, and the reader of the text judges its value.
+    expect(dotenvUnknown(read(utf16le(PRIVATE_NPM)), BUN_DOTENV)).toBeNull();
+    expect(decodeText(utf16le(PRIVATE_NPM))).toContain("BUN_CONFIG_REGISTRY");
+    // UTF-8 with characters past Latin-1 beside a name, and beside none.
+    expect(dotenvUnknown(read(Buffer.from(`# 設定\n${PRIVATE_NPM}`)), BUN_DOTENV)).toBeNull();
+    expect(dotenvUnknown(read(Buffer.from("# 設定\nGREETING=こんにちは\n")), BUN_DOTENV)).toBeNull();
+    // Two encodings, and the plain part writes another tool's name, or none.
+    expect(dotenvUnknown(read(MIXED[0][1](PRIVATE_PY)), BUN_DOTENV)).toBeNull();
+    expect(dotenvUnknown(read(MIXED[0][1](PRIVATE_PY)), PIPENV_DOTENV)).toBe(TWO_ENCODINGS);
+    expect(dotenvUnknown(read(MIXED[0][1]("DEBUG=1\n")), BUN_DOTENV)).toBeNull();
+    for (const [, file] of MIXED) expect(dotenvUnknown(read(file(PRIVATE_NPM)), BUN_DOTENV)).toBe(TWO_ENCODINGS);
+    // And through a project: a file in two encodings with none of the names withholds nothing.
+    const got = await ask({ files: { ...NPM, ".env": MIXED[0][1]("DEBUG=1\n") } }, "npm", ["semver"]);
+    expect(got.naming("semver").length).toBeGreaterThan(0);
   });
 });
 
