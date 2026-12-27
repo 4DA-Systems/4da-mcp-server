@@ -16,7 +16,7 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { callMark, LiveIntelligence, type ProjectWalk } from "../live/index.js";
 import { resetPrivateGuard } from "../live/private-guard.js";
-import { MAX_CARGO_CONFIGS_BYTES, PrivatePackageRules } from "../live/private-packages.js";
+import { manifestPrivateSources, MAX_CARGO_CONFIGS_BYTES, PrivatePackageRules } from "../live/private-packages.js";
 import { RULES_READING } from "../live/text-file.js";
 import { scanProjectTree, treeResolutionGroups } from "../project-tree.js";
 
@@ -128,6 +128,20 @@ describe("a path dependency below the workspace's root is a member, and its dev-
   it("asked in the member, whose root is above it", () => {
     lay({ "Cargo.toml": '[workspace]\nmembers = ["m"]\n', "m/Cargo.toml": pkg("m", '[dependencies]\na = { path = "../vendor/a" }\n'), "vendor/a/Cargo.toml": DEV, "m/Cargo.lock": "version = 4\n" });
     expect(why("zq-x")).toContain("../x");
+  });
+});
+
+describe.each([["members", "[workspace]\n"], ["no members", ""]])("crates taken by a path that are %s", (_what, workspace) => {
+  it("each is read once, by two links to it too, and two that take each other end", () => {
+    lay({
+      "Cargo.toml": pkg("app", `${workspace}[dependencies]\nx = { path = "j/c" }\ny = { path = "k/c" }\na = { path = "vendor/a" }\n`),
+      "m/c/Cargo.toml": pkg("c", '[dependencies]\nzq-c = { version = "1", registry = "acme" }\n'),
+      "vendor/a/Cargo.toml": pkg("a", `[dependencies]\nb = { path = "../b" }\n${ZQ}`),
+      "vendor/b/Cargo.toml": pkg("b", '[dependencies]\na = { path = "../a" }\n'),
+    });
+    for (const l of ["j", "k"]) fs.symlinkSync(at("m"), at(l), "junction");
+    const names = manifestPrivateSources(dir, "crates.io").map((entry) => entry.name);
+    expect(names.filter((name) => name.startsWith("zq-")).sort()).toEqual(["zq-c", "zq-x"]);
   });
 });
 
