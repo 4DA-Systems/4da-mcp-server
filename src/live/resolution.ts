@@ -167,6 +167,9 @@ function specWords(kind: "git" | "url" | "file" | "local" | "catalog" | "ambiguo
  * `"vendor/x-1.0.0.tgz"` and a workspace member declared `^1.0.0` reached registry.npmjs.org,
  * api.npmjs.org and hn.algolia.com by name (review 2026-11-24).
  */
+/** An alias key, or a catalog entry that could not be read: an entry that does not say where its name comes from. */
+const saysNoSource = (d: NotRegistryDependency): boolean => d.aliasKey === true || d.unknownSource === true;
+
 function nonRegistryDirect(dir: string, read: VersionSource, watched: Set<string>, aliases: Map<string, string>, catalogProblems: Array<{ file: string; why: string; names: string[] }> = [], pass?: WorkspacePass): NotRegistryDependency[] {
   const out = new Map<string, NotRegistryDependency>();
   const catalogsByDir = new Map<string, ReturnType<typeof lazyNpmCatalogs>>();
@@ -177,8 +180,14 @@ function nonRegistryDirect(dir: string, read: VersionSource, watched: Set<string
     if (!c) catalogsByDir.set(base, (c = lazyNpmCatalogs(base, catalogFiles)));
     return c;
   };
+  // The first entry for a name stands, except that one which does not say where the name comes from gives way to one
+  // that does. An alias key stays inside its project and is left out of the reading of the manifests with no lockfile,
+  // as is a catalog entry that could not be read: kept as the first, it hid the path or git source another member, or
+  // another table of the same manifest, gives for the name, and the name was looked up (the lead's own reading of the
+  // round-4 fixes, 2026-12-27: `{ "x": "npm:other@1" }` in one member and `{ "x": "file:../x" }` in the next).
   const add = (d: NotRegistryDependency) => {
-    if (!out.has(d.name)) out.set(d.name, d);
+    const had = out.get(d.name);
+    if (!had || (saysNoSource(had) && !saysNoSource(d))) out.set(d.name, d);
   };
   const manifestFile = path.join(dir, "package.json");
   const root = readManifestDeclarations(manifestFile);
@@ -745,16 +754,23 @@ export function unlockedManifestSources(root: string, manifests: ReadonlyArray<{
         if (own.state === "unreadable") notRead(ecosystem, { name: "", version: null, registry: "a file that could not be read", file: path.join(dir, base), unread: own.reason });
         const none: VersionSource = { versions: new Map(), instances: [], source: null, kind: null };
         const direct = nonRegistryDirect(dir, none, new Set(), new Map(), [], workspaces);
-        // Its workspace root's answer follows the first member that names the root, once (as each member's answer held it).
-        const above = workspaces.rootOf.get(dir);
-        const fromRoot = above !== undefined && !rootsGiven.has(above) ? (workspaces.roots.get(above) ?? []) : [];
-        if (above !== undefined) rootsGiven.add(above);
-        for (const d of fromRoot.length > 0 ? [...direct, ...fromRoot] : direct) {
-          if (d.aliasKey || d.unknownSource) continue;
-          const once = `${d.name}\0${d.file}\0${d.from}`;
-          if (npmGiven.has(once)) continue;
-          npmGiven.add(once);
-          out.entries.push({ ecosystem, entry: { name: d.name, version: null, registry: d.from, file: d.file, local: true, ...(d.at ? { at: d.at } : {}) } });
+        // Its workspace root's answer follows the first member that names the root, once (as each member's answer held
+        // it), and after that the answer of the root that root is itself a member of: a workspace inside a workspace,
+        // whose own manifest need not be among those read here (it was not followed at first, and a name the outer
+        // root takes from a path was looked up: the lead's own reading of the round-4 fixes, 2026-12-27).
+        const answers: Array<readonly NotRegistryDependency[]> = [direct];
+        for (let above = workspaces.rootOf.get(dir); above !== undefined && !rootsGiven.has(above); above = workspaces.rootOf.get(above)) {
+          rootsGiven.add(above);
+          answers.push(workspaces.roots.get(above) ?? []);
+        }
+        for (const answer of answers) {
+          for (const d of answer) {
+            if (saysNoSource(d)) continue;
+            const once = `${d.name}\0${d.file}\0${d.from}`;
+            if (npmGiven.has(once)) continue;
+            npmGiven.add(once);
+            out.entries.push({ ecosystem, entry: { name: d.name, version: null, registry: d.from, file: d.file, local: true, ...(d.at ? { at: d.at } : {}) } });
+          }
         }
       }
     } catch {
