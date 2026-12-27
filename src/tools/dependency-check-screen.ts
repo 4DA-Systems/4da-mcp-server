@@ -12,7 +12,7 @@ import type { CheckEcosystem } from "../live/release-metadata.js";
 import { PYPI_NAME } from "../live/upgrade-pypi.js";
 import { credentialShape } from "./briefing-task-screen.js";
 import { isNpmPackageName, quoteThirdParty } from "../untrusted-text.js";
-import { AMBIGUOUS_SPEC_MARK, NOT_REGISTRY_MARK, UNREAD_CATALOG_MARK, unreadFileKind, PUBLIC_MIRRORS_HINT, MAY_INSTALL_FROM, VENV_ELSEWHERE_REMEDY, NPM_GLOBAL_ELSEWHERE_REMEDY } from "../live/private-packages.js";
+import { AMBIGUOUS_SPEC_MARK, NOT_REGISTRY_MARK, UNREAD_CATALOG_MARK, unreadFileKind, PUBLIC_MIRRORS_HINT, MAY_INSTALL_FROM, unreadRuleDetail, VENV_ELSEWHERE_REMEDY, NPM_GLOBAL_ELSEWHERE_REMEDY } from "../live/private-packages.js";
 import { cachedAdvisoryNotes } from "./dependency-check-offline.js";
 import { head, provisional, type ItemResult, type Requested } from "./dependency-check-items.js";
 
@@ -216,10 +216,16 @@ export const INDEX_NOT_KNOWN_START = "NOT CHECKED (private): not checked: the in
 function privateResult(r: Requested, why: string, unreadFile: string | null, kind: { rule: string; dir?: string | null; host: string | null; maybe?: true } | null = null, indexNotRead = false): ItemResult {
   if (unreadFile) {
     const kind = unreadFileKind(unreadFile);
+    // What was wrong with the file, where the rules say more than that it could not be read (a workspace root whose
+    // members are past a bound, or that has a pattern cargo stops at): "repair or regenerate" alone sent the reader
+    // looking for damage in a file that has none. Never the rules' own closing words, which speak of a private
+    // registry: this answer says the file was not read, and does not call the package private.
+    const detail = unreadRuleDetail(why, unreadFile);
+    const said = detail === null || /^could not be read\b/.test(detail) ? "" : ` (it ${detail})`;
     return {
       ...head(provisional(r)),
       verdict: "unknown",
-      reason: `NOT CHECKED (unreadable ${kind}): ${unreadFile} could not be read, so where ${r.package} would be installed from is not known (${why}). It was withheld as possibly private: nothing about it was sent to OSV.dev or a registry, and nothing about ${provisional(r).to} is known. This is not a clean result: repair or regenerate the ${kind} (reinstall), then call dependency_check again.`,
+      reason: `NOT CHECKED (unreadable ${kind}): ${unreadFile} could not be read${said}, so where ${r.package} would be installed from is not known. It was withheld as possibly private: nothing about it was sent to OSV.dev or a registry, and nothing about ${provisional(r).to} is known. This is not a clean result: repair or regenerate the ${kind} (reinstall), then call dependency_check again.`,
       signals: [],
       not_checked: "private",
       unreadable_file: unreadFile,

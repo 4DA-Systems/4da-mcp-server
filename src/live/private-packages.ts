@@ -4126,7 +4126,18 @@ export function indexNotReadLabel(registry: string): boolean {
  * not known. `reason` completes "<file> <reason>" (readRuleFile).
  */
 export function unreadRuleReason(file: string, reason: string, ecosystem: string): string {
-  return `${file} ${reason}: it may name a private registry or source for any ${ecosystem} package here, so none is treated as public`;
+  return `${file} ${reason}${UNREAD_RULE_TAIL}${ecosystem} package here, so none is treated as public`;
+}
+const UNREAD_RULE_TAIL = ": it may name a private registry or source for any ";
+
+/**
+ * What an unreadRuleReason sentence about `file` says was wrong with it ("has a `members` pattern cargo itself stops
+ * at ..."), for an answer that says a file could not be read and must not call the package private; null when `why`
+ * is no such sentence.
+ */
+export function unreadRuleDetail(why: string, file: string): string | null {
+  const end = why.indexOf(UNREAD_RULE_TAIL);
+  return why.startsWith(`${file} `) && end > file.length ? why.slice(file.length + 1, end) : null;
 }
 
 /**

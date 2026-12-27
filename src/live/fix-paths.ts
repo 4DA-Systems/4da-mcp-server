@@ -26,7 +26,8 @@
 
 import { NotFoundMemory } from "./npm-packument.js";
 import { refreshForm } from "./js-command-effects.js";
-import { withinCallBudget } from "../call-budget.js";
+import { callMemo, withinCallBudget } from "../call-budget.js";
+import { pushTo } from "./push-to.js";
 import { isShellSafeCargoTarget, isShellSafeDir, isShellSafeName, isShellSafeVersion, unsafeDirLabel } from "./shell-safe.js";
 import type { LiveCache } from "./cache.js";
 import type { RateLimiter } from "./rate-limiter.js";
@@ -1724,22 +1725,48 @@ function npmManager(dir: string): NpmManager | null {
   return null;
 }
 
+/**
+ * A manifest's text, read once for the running tool call (callMemo; outside a call, each time). A fix is worked out
+ * for each vulnerable dependency a manifest declares, and each one read the manifest again and parsed the whole of
+ * it again (parsedOnce): 8,000 crates declared in one Cargo.toml, every one vulnerable, kept the server from
+ * answering a ping for 24 s (found beside the answer bound, 2026-12-27; in 6.7.2 too). One call describes one
+ * version of a file.
+ */
 function readText(file: string): string | null {
-  try {
-    return projectReadFileSync(file, "utf-8");
-  } catch {
-    return null;
-  }
+  return callMemo(`fix-paths text\0${file}`, () => {
+    try {
+      return projectReadFileSync(file, "utf-8");
+    } catch {
+      return null;
+    }
+  });
 }
+
+/** `parse(text)`, once for the running tool call for each text of one `kind` (outside a call, each time). */
+function parsedOnce<T>(kind: string, text: string, parse: (text: string) => T): T {
+  const memo = callMemo(`fix-paths parsed ${kind}`, () => new Map<string, { value: T }>());
+  let got = memo.get(text);
+  if (!got) {
+    got = { value: parse(text) };
+    memo.set(text, got);
+  }
+  return got.value;
+}
+
+/** A package.json as JSON, or null when it is none. */
+const packageJsonOnce = (packageJson: string): Record<string, Record<string, unknown> | undefined> | null =>
+  parsedOnce("package.json", packageJson, (text) => {
+    try {
+      return JSON.parse(text) as Record<string, Record<string, unknown> | undefined> | null;
+    } catch {
+      return null;
+    }
+  });
 
 /** The spec `name` is declared with, when exactly one of dependencies / devDependencies / optionalDependencies holds it. */
 export function npmDeclared(packageJson: string, name: string): string | null {
-  let pkg: Record<string, Record<string, unknown> | undefined>;
-  try {
-    pkg = JSON.parse(packageJson);
-  } catch {
-    return null;
-  }
+  const pkg = packageJsonOnce(packageJson);
+  if (pkg === null) return null;
   const found = ["dependencies", "devDependencies", "optionalDependencies"]
     .map((s) => pkg?.[s]?.[name])
     .filter((v): v is string => typeof v === "string");
@@ -1824,9 +1851,19 @@ function cargoTable(header: string): { kind: CargoDecl["kind"]; target: string |
 
 /** Every declaration of `crate` in a Cargo.toml (by crate name, so a renamed dependency is found through `package = ...`). */
 export function cargoDeclarations(manifest: string, crate: string): CargoDecl[] {
-  const want = crateKey(crate);
+  return parsedOnce("Cargo.toml", manifest, cargoDeclarationIndex).get(crateKey(crate)) ?? [];
+}
+
+/**
+ * Every declaration of a Cargo.toml, by the crate it declares, in the order written: one pass over the text, and each
+ * entry found by its table and key in one step. Read line by line for each crate asked, with a search of what was
+ * found so far for each line, a manifest of N dependencies cost N squared for one crate and N cubed for a scan.
+ */
+function cargoDeclarationIndex(manifest: string): Map<string, CargoDecl[]> {
   type Fields = { req: string | null; pkg: string | null; workspace: boolean; otherSource: boolean };
-  const found: Array<{ kind: CargoDecl["kind"]; target: string | null; key: string; f: Fields }> = [];
+  type Slot = { kind: CargoDecl["kind"]; target: string | null; key: string; f: Fields };
+  const found: Slot[] = [];
+  const slots = new Map<string, Slot>();
   let table: ReturnType<typeof cargoTable> = null;
   const set = (f: Fields, field: string, value: string) => {
     if (field === "version") f.req = unquote(value);
@@ -1859,10 +1896,12 @@ export function cargoDeclarations(manifest: string, crate: string): CargoDecl[] 
         field = null;
       }
     }
-    let slot = found.find((d) => d.kind === table!.kind && d.target === table!.target && d.key === key);
+    const at = `${table.kind}\0${table.target ?? ""}\0${table.target === null ? 0 : 1}\0${key}`;
+    let slot = slots.get(at);
     if (!slot) {
       slot = { kind: table.kind, target: table.target, key, f: { req: null, pkg: null, workspace: false, otherSource: false } };
       found.push(slot);
+      slots.set(at, slot);
     }
     if (field !== null) set(slot.f, field, v);
     else if (v.trimStart().startsWith("{")) {
@@ -1873,9 +1912,9 @@ export function cargoDeclarations(manifest: string, crate: string): CargoDecl[] 
       }
     } else slot.f.req = unquote(v);
   }
-  return found
-    .filter((d) => crateKey(d.f.pkg ?? d.key) === want)
-    .map((d) => ({ kind: d.kind, target: d.target, key: d.key, req: d.f.req, workspace: d.f.workspace, otherSource: d.f.otherSource }));
+  const byCrate = new Map<string, CargoDecl[]>();
+  for (const d of found) pushTo(byCrate, crateKey(d.f.pkg ?? d.key), { kind: d.kind, target: d.target, key: d.key, req: d.f.req, workspace: d.f.workspace, otherSource: d.f.otherSource });
+  return byCrate;
 }
 
 /** The fix for one Cargo declaration. */
@@ -2201,12 +2240,8 @@ function yarnMemberFix(projectDir: string, manager: "yarn1" | "yarn-berry", name
  * it rewrites the members' declarations too).
  */
 function berryAddFlag(packageJson: string, name: string): string | null {
-  let pkg: Record<string, Record<string, unknown> | undefined>;
-  try {
-    pkg = JSON.parse(packageJson);
-  } catch {
-    return null;
-  }
+  const pkg = packageJsonOnce(packageJson);
+  if (pkg === null) return null;
   if (typeof pkg?.peerDependencies?.[name] !== "string") return "";
   return typeof pkg?.devDependencies?.[name] === "string" ? " --dev" : null;
 }
@@ -2218,7 +2253,7 @@ function berryAddFlag(packageJson: string, name: string): string | null {
  */
 function hasWorkspaces(packageJson: string): boolean {
   try {
-    const w = (JSON.parse(packageJson) as { workspaces?: unknown }).workspaces;
+    const w = (packageJsonOnce(packageJson) as { workspaces?: unknown } | null)?.workspaces;
     return Array.isArray(w) ? w.length > 0 : Array.isArray((w as { packages?: unknown } | null)?.packages);
   } catch {
     return false;

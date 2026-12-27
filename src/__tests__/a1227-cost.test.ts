@@ -35,6 +35,7 @@ const { clearLockfileParentCache, lockfileParentIndex } = await import("../live/
 const { declaredInstalled } = await import("../tools/upgrade-plan-peers.js");
 const { withLockstepFamilies } = await import("../tools/upgrade-planner-lockstep.js");
 const { pinFilesOf } = await import("../live/requirements-read.js");
+const { cargoDeclarations, directFix, npmDeclared } = await import("../live/fix-paths.js");
 const { finishSteps, mapSteps, runSteps } = await import("../live/yield-point.js");
 const { MAX_PLAN_ROWS, moreRowsHint, planRowLimit } = await import("../tools/plan-row-limit.js");
 const { executeUpgradePlanner, upgradePlannerTool } = await import("../tools/upgrade-planner.js");
@@ -290,6 +291,102 @@ describe("D1's class: what the plan asks per declared package is read once per c
     const [few, many] = [await lookups(10), await lookups(40)];
     // In proportion to the scope: 4 times the packages, about 4 times the lookups (16 times when each asks for all).
     expect(many).toBeLessThan(5 * few);
+  });
+});
+
+describe("a manifest is read and parsed once per call, however many of its dependencies a fix is worked out for", () => {
+  // Found beside the answer bound (2026-12-27; in 6.7.2 too): 8,000 crates declared in one Cargo.toml, every one
+  // vulnerable, kept the server from answering a ping for 24 s. A fix read the manifest again for each of them, and
+  // found the crate's declaration by going through every line with a search of what it had found so far.
+  const cargo = (n: number) => `[package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\n${Array.from({ length: n }, (_, i) => `zq-c${i} = "1.0.0"`).join("\n")}\n`;
+  const npm = (n: number) => JSON.stringify({ name: "app", version: "1.0.0", dependencies: Object.fromEntries(Array.from({ length: n }, (_, i) => [`zq-n${i}`, "^1.0.0"])) });
+  const opensFor = async (file: string, text: string, ecosystem: string, names: string[]) => {
+    fs.writeFileSync(path.join(dir, file), text);
+    touched.opens.clear();
+    const fixes = await runWithCallBudget(Date.now(), async () => names.map((name) => directFix(dir, ecosystem, name, "1.0.0", "1.0.5")));
+    return { opens: touched.opens.get(file) ?? 0, fixes };
+  };
+
+  it("a Cargo.toml is opened as often for 60 fixes as for 6: once", async () => {
+    const few = await opensFor("Cargo.toml", cargo(60), "crates.io", Array.from({ length: 6 }, (_, i) => `zq-c${i}`));
+    const many = await opensFor("Cargo.toml", cargo(60), "crates.io", Array.from({ length: 60 }, (_, i) => `zq-c${i}`));
+    expect(few.opens).toBe(1);
+    expect(many.opens).toBe(1);
+    // The same fix as ever for each.
+    expect(many.fixes.map((f) => f?.command)).toEqual(Array.from({ length: 60 }, (_, i) => `cargo update -p zq-c${i}@1.0.0 --precise 1.0.5`));
+  });
+
+  it("a package.json the same, and it is parsed once", async () => {
+    fs.writeFileSync(path.join(dir, "package-lock.json"), JSON.stringify({ name: "app", version: "1.0.0", lockfileVersion: 3, packages: {} }));
+    const parse = JSON.parse;
+    let parsed = 0;
+    JSON.parse = ((text: string, ...rest: unknown[]) => {
+      if (typeof text === "string" && text.includes('"zq-n0"')) parsed++;
+      return (parse as (...a: unknown[]) => unknown)(text, ...rest);
+    }) as typeof JSON.parse;
+    try {
+      const many = await opensFor("package.json", npm(60), "npm", Array.from({ length: 60 }, (_, i) => `zq-n${i}`));
+      expect(many.opens).toBe(1);
+      expect(parsed).toBe(1);
+      expect(many.fixes.every((f) => f?.command === "npm update " + many.fixes.indexOf(f).toString().replace(/^/, "zq-n"))).toBe(true);
+    } finally {
+      JSON.parse = parse;
+    }
+  });
+
+  it("a manifest is read again by the next call, and outside a call each time", async () => {
+    await opensFor("Cargo.toml", cargo(6), "crates.io", ["zq-c0"]);
+    fs.writeFileSync(path.join(dir, "Cargo.toml"), cargo(6).replace('zq-c0 = "1.0.0"', 'zq-c0 = "=1.0.0"'));
+    const next = await runWithCallBudget(Date.now(), async () => directFix(dir, "crates.io", "zq-c0", "1.0.0", "1.0.5"));
+    expect(next?.command).not.toBe("cargo update -p zq-c0@1.0.0 --precise 1.0.5");
+    touched.opens.clear();
+    directFix(dir, "crates.io", "zq-c0", "1.0.0", "1.0.5");
+    directFix(dir, "crates.io", "zq-c1", "1.0.0", "1.0.5");
+    expect(touched.opens.get("Cargo.toml")).toBe(2);
+  });
+
+  it("two manifests in one call are two texts", async () => {
+    const other = path.join(dir, "other");
+    fs.mkdirSync(other);
+    fs.writeFileSync(path.join(dir, "Cargo.toml"), cargo(3));
+    fs.writeFileSync(path.join(other, "Cargo.toml"), cargo(3).replace(/zq-c/g, "zq-o"));
+    const [here, there, wrong] = await runWithCallBudget(Date.now(), async () => [directFix(dir, "crates.io", "zq-c1", "1.0.0", "1.0.5"), directFix(other, "crates.io", "zq-o1", "1.0.0", "1.0.5"), directFix(other, "crates.io", "zq-c1", "1.0.0", "1.0.5")]);
+    expect(here?.command).toBe("cargo update -p zq-c1@1.0.0 --precise 1.0.5");
+    expect(there?.command).toBe("cargo update -p zq-o1@1.0.0 --precise 1.0.5");
+    expect(wrong).toBeNull();
+  });
+
+  it("the declarations of a Cargo.toml are found in one pass: no search of what was found, for any line", () => {
+    const text = cargo(3_000);
+    const find = Array.prototype.find;
+    let searches = 0;
+    Array.prototype.find = function (this: unknown[], ...args: unknown[]) {
+      searches++;
+      return (find as (...a: unknown[]) => unknown).apply(this, args);
+    } as typeof find;
+    let found;
+    try {
+      found = cargoDeclarations(text, "zq-c2999");
+    } finally {
+      Array.prototype.find = find;
+    }
+    expect(found).toEqual([{ kind: "normal", target: null, key: "zq-c2999", req: "1.0.0", workspace: false, otherSource: false }]);
+    expect(searches).toBeLessThan(10);
+  });
+
+  it("what a manifest declares is read as before: a table of its own, a rename, a target, the same key in two tables", () => {
+    const text = `[dependencies]\nplain = "1.2"\nrenamed = { package = "zq-real", version = "2" }\n\n[dependencies.own-table]\nversion = "3"\nregistry = "zq"\n\n[dev-dependencies]\nplain = "9"\n\n[target.'cfg(windows)'.dependencies]\nplain = { workspace = true }\n`;
+    expect(cargoDeclarations(text, "plain")).toEqual([
+      { kind: "normal", target: null, key: "plain", req: "1.2", workspace: false, otherSource: false },
+      { kind: "dev", target: null, key: "plain", req: "9", workspace: false, otherSource: false },
+      { kind: "normal", target: "cfg(windows)", key: "plain", req: null, workspace: true, otherSource: false },
+    ]);
+    expect(cargoDeclarations(text, "zq_real")).toEqual([{ kind: "normal", target: null, key: "renamed", req: "2", workspace: false, otherSource: false }]);
+    expect(cargoDeclarations(text, "own-table")).toEqual([{ kind: "normal", target: null, key: "own-table", req: "3", workspace: false, otherSource: true }]);
+    expect(cargoDeclarations(text, "absent")).toEqual([]);
+    expect(npmDeclared('{"dependencies":{"a":"^1"},"devDependencies":{"a":"^2"}}', "a")).toBeNull();
+    expect(npmDeclared('{"dependencies":{"a":"^1"}}', "a")).toBe("^1");
+    expect(npmDeclared("not json", "a")).toBeNull();
   });
 });
 
