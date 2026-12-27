@@ -61,8 +61,8 @@ import type { LiveIntelligence } from "../live/index.js";
 import type { CheckEcosystem } from "../live/release-metadata.js";
 import type { ResolvedDependency } from "../live/types.js";
 import { maxOf } from "../array-utils.js";
-import { callFinding, callFindingKey, recordedCallHosts, secondsText, settleWithin, withinCallBudget } from "../call-budget.js";
-import { recordVerdicts } from "../check-ledger.js";
+import { callFinding, callFindingKey, recordedCallHosts, secondsText, settleWithin, withinCallBudget, type CallFinding } from "../call-budget.js";
+import { recordVerdicts, type CheckedItem } from "../check-ledger.js";
 import { isOfflineMode } from "../env-flags.js";
 import { advisoryAgeText, stampAdvisoryAges } from "./dependency-check-age.js";
 import { findingReason, findingVerdict } from "../late-answer.js";
@@ -198,7 +198,7 @@ export async function checkAndRecord(db: FourDADatabase | null, params: Dependen
   // rules themselves (check-ledger.ts withheldKind); otherwise "local_source", which the hook holds.
   // An item refused as written (round 7c, F6: a `!`-escaped Go path) was never checked: nothing is recorded for it,
   // as for the briefing's refused entries; the hook holds an unanswered item the same way.
-  void recordVerdicts(answer.results.filter((r) => !SECRET_REFUSED.has(r) && r.not_checked !== "input"), {
+  void recordVerdicts(answer.results.filter((r) => !SECRET_REFUSED.has(r) && r.not_checked !== "input").map(withCutFinding), {
     privateRule: liveIntel?.privateRegistryRuleCovers ? (eco, name) => liveIntel.privateRegistryRuleCovers(eco, name) : null,
     privateScope: liveIntel?.privateRecordScope ? (eco, name) => liveIntel.privateRecordScope(eco, name) : null,
   });
@@ -270,7 +270,9 @@ async function checkWithinBudget(db: FourDADatabase | null, params: DependencyCh
 function timeBudgetResult(r: Requested, budgetMs: number): ItemResult {
   const found = callFinding(callFindingKey(r.ecosystem, r.package, r.raw));
   if (found) {
-    return { ...head(provisional(r)), verdict: findingVerdict(found), reason: findingReason(found, secondsText(budgetMs)), signals: [], not_checked: "time_budget" };
+    const result: ItemResult = { ...head(provisional(r)), verdict: findingVerdict(found), reason: findingReason(found, secondsText(budgetMs)), signals: [], not_checked: "time_budget" };
+    CUT_FINDINGS.set(result, found);
+    return result;
   }
   return {
     ...head(provisional(r)),
@@ -587,6 +589,16 @@ function isRefused(v: Requested | Refused): v is Refused {
 class SecretVersionError extends Error {}
 /** Answers for items refused over a credential-shaped version: kept out of the check ledger. */
 const SECRET_REFUSED = new WeakSet<object>();
+/**
+ * The finding of an item cut by the call's time (timeBudgetResult), by its answer: the answer names the releases the
+ * finding is about in its reason alone, and its ledger line lists them (check-ledger.ts cutHold). Kept beside the answer,
+ * as SECRET_REFUSED is: the answer itself does not change.
+ */
+const CUT_FINDINGS = new WeakMap<object, CallFinding>();
+const withCutFinding = (r: ItemResult): CheckedItem => {
+  const found = CUT_FINDINGS.get(r);
+  return found ? { ...r, finding: found } : r;
+};
 
 function validateItems(raw: unknown): Array<Requested | Refused> {
   if (!Array.isArray(raw) || raw.length < 1 || raw.length > MAX_ITEMS) {

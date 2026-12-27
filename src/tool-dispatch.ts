@@ -16,7 +16,8 @@ import { assertToolPermission } from "./auth-context.js";
 import { checkBuildStaleness } from "./build-staleness.js";
 import { cleanStrings } from "./tool-args.js";
 import { callQuotes, raceCallBudget, runWithCallBudget } from "./call-budget.js";
-import { lateAnswer } from "./late-answer.js";
+import { recordVerdicts } from "./check-ledger.js";
+import { lateAnswer, lateHolds } from "./late-answer.js";
 import { withRegistryQuotes, withUntrustedTextNote } from "./untrusted-text.js";
 import { TOOL_REGISTRY } from "./schema-registry.js";
 
@@ -195,7 +196,11 @@ export async function dispatchTool(
   let result: unknown;
   try {
     result = await runWithCallBudget(options.startedAt ?? Date.now(), async () => {
-      const answer = await raceCallBudget(run(), (budgetMs) => lateAnswer(name, toolArgs, budgetMs));
+      const answer = await raceCallBudget(run(), (budgetMs) => {
+        // What the late answer says avoid is in the check ledger before the answer is (late-answer.ts lateHolds).
+        if (name === "dependency_check") void recordVerdicts(lateHolds(toolArgs));
+        return lateAnswer(name, toolArgs, budgetMs);
+      });
       quotes = callQuotes();
       noteFinishedCall();
       return answer;

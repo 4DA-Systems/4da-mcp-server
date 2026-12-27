@@ -12,6 +12,7 @@
  */
 
 import { callFinding, callFindingKey, secondsText, type CallFinding } from "./call-budget.js";
+import type { CheckedItem } from "./check-ledger.js";
 import { unquotePackageName } from "./tools/package-name.js";
 
 const AGAIN = "The lookups it started keep running and their answers are cached: make the same call again.";
@@ -49,6 +50,35 @@ export function lateAnswer(tool: string, args: Record<string, unknown>, budgetMs
   }
   const message = `NOT CHECKED: ${tool} did not finish within ${spent}, so this call verified nothing; the absence of findings here is not a clean result. ${AGAIN}`;
   return { error: message, summary: message, call_budget_exceeded: true, call_budget_ms: budgetMs };
+}
+
+/**
+ * The items a late dependency_check answer says `avoid`, as the check ledger takes them, each with the releases its
+ * finding names. The tool's own run records its verdicts when it ends, and that is after the answer: until then (for
+ * good, when the process ends first) the ledger held no line for an avoid the caller had been given, and the pass an
+ * earlier call gave the same request went on counting for the guard hook (the class of K1, sixth pass of the hook's
+ * review, 2026-12-27; a call with one item is never cut item by item, so this answer is the one it gets).
+ */
+export function lateHolds(args: Record<string, unknown>): CheckedItem[] {
+  if (!Array.isArray(args.items)) return [];
+  const out: CheckedItem[] = [];
+  for (const i of args.items as unknown[]) {
+    if (i === null || typeof i !== "object") continue;
+    const item = i as Record<string, unknown>;
+    const name = typeof item.package === "string" ? unquotePackageName(item.package) : "";
+    const found = callFinding(callFindingKey(item.ecosystem, name, item.to));
+    if (!name || found?.verdict !== "avoid") continue;
+    out.push({
+      ecosystem: text(item.ecosystem).trim(),
+      package: name.slice(0, 256),
+      to: text(item.to).trim(),
+      verdict: "avoid",
+      reason: found.evidence.join(" | "),
+      not_checked: "time_budget",
+      finding: found,
+    });
+  }
+  return out;
 }
 
 /**

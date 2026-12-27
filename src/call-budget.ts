@@ -68,7 +68,18 @@ export interface CallFinding {
   verdict: "avoid" | "review";
   /** In this server's words; at most a few findings, each with its source. */
   evidence: string[];
+  /**
+   * The releases an avoid finding was read for, each once, in the order read (at most MAX_FINDING_RELEASES). An answer
+   * that ran out of time judged no release to the end, so its ledger line lists these as the ones it holds
+   * (check-ledger.ts cutHold; sixth pass of the hook's review, K1).
+   */
+  releases: string[];
+  /** Set when an avoid finding was read for a release `releases` does not hold: noted with none, or past the bound. */
+  more?: true;
 }
+
+/** How many releases one item's finding keeps by name: more than a ledger line lists (check-ledger.ts MAX_ALSO), and bounded. */
+export const MAX_FINDING_RELEASES = 64;
 
 /**
  * The key a finding is kept under: the item as the caller wrote it, the name as its registry
@@ -83,14 +94,24 @@ export function callFindingKey(ecosystem: unknown, pkg: unknown, to: unknown): s
 }
 
 /** Keep a finding for this call; the worse verdict stands, and evidence accumulates (deduplicated). */
-export function noteCallFinding(key: string, verdict: CallFinding["verdict"], evidence: string): void {
+export function noteCallFinding(key: string, verdict: CallFinding["verdict"], evidence: string, release?: string): void {
   const findings = current.getStore()?.findings;
   if (!findings) return;
   const had = findings.get(key);
   const worst = had?.verdict === "avoid" || verdict === "avoid" ? "avoid" : "review";
   const all = [...(had?.evidence ?? [])];
   if (!all.includes(evidence)) all.push(evidence);
-  findings.set(key, { verdict: worst, evidence: all.slice(0, 4) });
+  // The releases an avoid was read for (a review-level finding holds nothing).
+  const releases = [...(had?.releases ?? [])];
+  let more = had?.more === true;
+  if (verdict === "avoid") {
+    if (release === undefined) more = true;
+    else if (!releases.includes(release)) {
+      if (releases.length < MAX_FINDING_RELEASES) releases.push(release);
+      else more = true;
+    }
+  }
+  findings.set(key, { verdict: worst, evidence: all.slice(0, 4), releases, ...(more ? { more: true as const } : {}) });
 }
 
 /** Keep third-party words for this call's top-level `quoted_from_registry` (first words kept per key). */

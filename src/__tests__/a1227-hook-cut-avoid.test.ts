@@ -1,0 +1,321 @@
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Sixth pass of the hook's review, 2026-12-27 (K1; in 6.7.2 too): an avoid given when the call's time ran out holds.
+ *
+ * A call that runs out of its time answers `avoid` for an item when a finding against it was already read. That answer
+ * resolved nothing, so its ledger line records what was asked as `version`, with no `requested`. The hook read `version`
+ * as the request on `unknown` lines only: the avoid for `^1` or `latest` was an answer for no reading at all, and the
+ * pass an earlier call had given the same range went on counting. With two real lines of the server in the ledger, a real
+ * Claude Code wrote `tokio = "^1"` within the hour of an avoid for it.
+ *
+ * Two things of the same class, found while fixing it. The line did not list the releases its finding names (they stood
+ * in its reason alone), so an earlier pass for one of them, asked as an exact version, was not held. And a call with one
+ * item is never cut item by item: its late answer is the dispatcher's, and the ledger held nothing for it until the
+ * tool's own run ended, which is after the answer, or never when the process ends first.
+ */
+
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { respond } from "../../plugin/hooks/manifest-edit.mjs";
+import { callFinding, callFindingKey, MAX_FINDING_RELEASES, noteCallFinding, runWithCallBudget } from "../call-budget.js";
+import { LEDGER_FILE, ledgerEntries, recordVerdicts, type CheckedItem, type LedgerEntry } from "../check-ledger.js";
+import type { FourDADatabase } from "../db.js";
+import { lateHolds } from "../late-answer.js";
+import { LiveIntelligence } from "../live/index.js";
+import { getLiveIntelligence, setLiveIntelligence } from "../live-singleton.js";
+import { dispatchTool } from "../tool-dispatch.js";
+import { noteListFacts, noteRegistryFacts, noteScanFacts } from "../tools/dependency-check-facts.js";
+import { runDependencyCheck } from "../tools/dependency-check.js";
+import { advisory, emptyNet, npmDoc, onlineForTests, stubNet, type Net } from "./helpers/a1119-check-net.js";
+import Database from "./helpers/sqlite-database.js";
+// The hook's PATH lookups see a stub for each manager and runner word, whatever the machine (Windows).
+import "./helpers/a1125-manager-stubs.js";
+
+const noDb = null as unknown as FourDADatabase;
+const daysAgo = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString();
+const root = mkdtempSync(join(realpathSync(tmpdir()), "a1227-cut-avoid-"));
+const home = join(root, "data");
+const project = join(root, "project");
+const KEYS = ["FOURDA_MCP_HOME", "FOURDA_CALL_BUDGET_MS", "FOURDA_PROJECT_DIR"] as const;
+const saved: Record<string, string | undefined> = {};
+let restore: () => void;
+let priorLive: ReturnType<typeof getLiveIntelligence>;
+let net: Net;
+beforeAll(() => {
+  restore = onlineForTests();
+  priorLive = getLiveIntelligence();
+});
+afterAll(() => {
+  restore();
+  setLiveIntelligence(priorLive as LiveIntelligence);
+  rmSync(root, { recursive: true, force: true });
+});
+beforeEach(() => {
+  rmSync(home, { recursive: true, force: true });
+  for (const dir of [home, project]) mkdirSync(dir, { recursive: true });
+  for (const key of KEYS) saved[key] = process.env[key];
+  process.env.FOURDA_MCP_HOME = home;
+  process.env.FOURDA_PROJECT_DIR = project;
+  net = emptyNet();
+  stubNet(net);
+});
+afterEach(async () => {
+  await recordVerdicts([]);
+  vi.unstubAllGlobals();
+  for (const key of KEYS) {
+    if (saved[key] === undefined) delete process.env[key];
+    else process.env[key] = saved[key];
+  }
+});
+
+const read = (): LedgerEntry[] =>
+  readFileSync(join(home, LEDGER_FILE), "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((l) => JSON.parse(l) as LedgerEntry);
+/** The denial's own text, or "" when the call goes ahead. */
+const ask = (tool_name: string, tool_input: Record<string, unknown>): string => {
+  const out = respond({ hook_event_name: "PreToolUse", cwd: project, tool_name, tool_input }, { FOURDA_MCP_HOME: home }, Date.now(), 60_000);
+  return out === "" ? "" : (JSON.parse(out) as { hookSpecificOutput: { permissionDecisionReason: string } }).hookSpecificOutput.permissionDecisionReason;
+};
+const bash = (command: string) => ask("Bash", { command });
+const put = (...lines: object[]) => writeFileSync(join(home, LEDGER_FILE), lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
+const line = (ecosystem: string, name: string, verdict: string, age: number, version: string, extra: Record<string, unknown> = {}) => ({
+  sv: "6.7.3",
+  t: new Date(Date.now() - age * 60_000).toISOString(),
+  ecosystem,
+  package: name,
+  version,
+  verdict,
+  ...extra,
+});
+/** The line of an answer that ran out of time, as the server writes it: what was asked is its `version`. */
+const cut = (ecosystem: string, name: string, age: number, asked: string, extra: Record<string, unknown> = {}, verdict = "avoid") =>
+  line(ecosystem, name, verdict, age, asked, { not_checked: "time_budget", ...extra });
+
+// ecosystem, name, the command, what was asked, the release the earlier pass picked
+const RANGES: Array<[string, string, string, string, string]> = [
+  ["npm", "zqp", "npm i zqp@^2", "^2", "2.0.0"],
+  ["npm", "zqp", "npm i zqp", "latest", "2.0.0"],
+  ["PyPI", "zqp", 'pip install "zqp>=2,<3"', ">=2,<3", "2.0.0"],
+  ["crates.io", "zqp", "cargo add zqp@^2", "^2", "2.0.0"],
+  ["Go", "zq.example/p", "go get zq.example/p@v1", "v1", "v1.2.0"],
+  ["Go", "zq.example/p", "go get zq.example/p", "latest", "v1.2.0"],
+];
+
+describe("K1, line by line: a hold that records what was asked as its version", () => {
+  it.each(RANGES)("%s %s, `%s`: a pass for %s, then an avoid for it given when the time ran out, holds the command", (eco, name, command, asked, pick) => {
+    const pass = line(eco, name, "proceed", 20, pick, { requested: asked });
+    put(pass);
+    expect(bash(command)).toBe("");
+    put(pass, cut(eco, name, 5, asked));
+    expect(bash(command)).toContain("dependency_check answered avoid");
+    // A `wait` written the same way holds too.
+    put(pass, cut(eco, name, 5, asked, {}, "wait"));
+    expect(bash(command)).not.toBe("");
+    // The request is asked again and passes: the newer pass decides, as for every hold.
+    put(pass, cut(eco, name, 5, asked), line(eco, name, "proceed", 1, pick, { requested: asked }));
+    expect(bash(command)).toBe("");
+  });
+
+  it("an avoid for another range is no answer for this one, and an unknown line still decides nothing", () => {
+    const pass = line("npm", "zqp", "proceed", 20, "2.0.0", { requested: "^2" });
+    put(pass, cut("npm", "zqp", 5, "^3"));
+    expect(bash("npm i zqp@^2")).toBe("");
+    put(pass, cut("npm", "zqp", 5, "^2", {}, "unknown"));
+    expect(bash("npm i zqp@^2")).toBe("");
+  });
+
+  it("a pass is not read that way: one for the exact release is no pass for the bare crates.io requirement of the same text", () => {
+    // `=2.0.0` was passed (its line has no `requested`); a bare 2.0.0 is ^2.0.0, another reading, and was never asked.
+    put(line("crates.io", "zqp", "proceed", 5, "2.0.0"));
+    expect(bash("cargo add zqp@=2.0.0")).toBe("");
+    expect(bash("cargo add zqp@2.0.0")).not.toBe("");
+  });
+});
+
+describe("the releases a hold given out of time names", () => {
+  it("an earlier pass for a release the line lists as held is held; one for another release is not", () => {
+    const exact = (v: string, age: number) => line("npm", "zqp", "proceed", age, v);
+    put(exact("2.0.0", 20), exact("2.0.1", 20), cut("npm", "zqp", 5, "^2", { held: ["2.0.0"] }));
+    const held = bash("npm i zqp@2.0.0");
+    expect(held).toContain('dependency_check answered avoid for the release "2.0.0" (asked as "^2")');
+    expect(bash("npm i zqp@2.0.1")).toBe("");
+    // Asked again by itself and passed: it goes ahead.
+    put(exact("2.0.0", 20), cut("npm", "zqp", 5, "^2", { held: ["2.0.0"] }), exact("2.0.0", 1));
+    expect(bash("npm i zqp@2.0.0")).toBe("");
+  });
+
+  it("a line that says there were more than it lists holds every release passed before it", () => {
+    const exact = (v: string, age: number) => line("npm", "zqp", "proceed", age, v);
+    put(exact("2.0.0", 20), exact("2.0.1", 20), cut("npm", "zqp", 5, "^2", { more: true }));
+    expect(bash("npm i zqp@2.0.0")).not.toBe("");
+    expect(bash("npm i zqp@2.0.1")).not.toBe("");
+    put(exact("2.0.0", 20), cut("npm", "zqp", 5, "^2", { more: true }), exact("2.0.0", 1));
+    expect(bash("npm i zqp@2.0.0")).toBe("");
+  });
+});
+
+describe("the ledger line of a hold given when the time ran out", () => {
+  const item = (to: string, finding: CheckedItem["finding"], verdict = "avoid"): CheckedItem => ({ ecosystem: "npm", package: "zqp", to, verdict, reason: "r", not_checked: "time_budget", ...(finding ? { finding } : {}) });
+  const only = (i: CheckedItem) => {
+    const [entry] = ledgerEntries([i]);
+    return { version: entry.version, requested: entry.requested, held: entry.held, more: entry.more, not_checked: entry.not_checked };
+  };
+
+  it("lists the releases its finding names as held, and keeps what was asked as its version", () => {
+    expect(only(item("^2", { releases: ["2.0.0", "2.0.1", "2.0.0"] }))).toEqual({ version: "^2", requested: undefined, held: ["2.0.0", "2.0.1"], more: undefined, not_checked: "time_budget" });
+    expect(only(item("latest", { releases: ["2.0.0"] }))).toMatchObject({ version: "latest", held: ["2.0.0"] });
+  });
+
+  it("says there were more when they cannot be listed whole: more than the finding kept, none named, more than a line lists", () => {
+    expect(only(item("^2", { releases: ["2.0.0"], more: true }))).toMatchObject({ held: undefined, more: true });
+    expect(only(item("^2", { releases: [] }))).toMatchObject({ held: undefined, more: true });
+    const many = Array.from({ length: 21 }, (_, i) => `2.0.${i}`);
+    expect(only(item("^2", { releases: many }))).toMatchObject({ held: undefined, more: true });
+    expect(only(item("^2", { releases: many.slice(0, 20) })).held).toHaveLength(20);
+  });
+
+  it("adds nothing for an exact version whose finding names that version alone, for an item with no finding, and for one that is no hold", () => {
+    expect(only(item("2.0.0", { releases: ["2.0.0"] }))).toEqual({ version: "2.0.0", requested: undefined, held: undefined, more: undefined, not_checked: "time_budget" });
+    expect(only(item("^2", undefined))).toMatchObject({ held: undefined, more: undefined });
+    expect(only(item("^2", { releases: ["2.0.0"], more: true }, "unknown"))).toMatchObject({ held: undefined, more: undefined });
+    // An exact version beside another release the finding names: both are listed.
+    expect(only(item("2.0.0", { releases: ["2.0.0", "2.0.1"] })).held).toEqual(["2.0.0", "2.0.1"]);
+  });
+});
+
+describe("a call's finding keeps the releases an avoid was read for", () => {
+  const key = callFindingKey("npm", "zqp", "^2");
+  const found = () => callFinding(key);
+
+  it("each once, in the order read; a review-level finding names none; one noted with no release says there were more", async () => {
+    await runWithCallBudget(Date.now(), async () => {
+      noteCallFinding(key, "review", "low", "2.0.9");
+      expect(found()).toMatchObject({ verdict: "review", releases: [] });
+      expect(found()?.more).toBeUndefined();
+      noteCallFinding(key, "avoid", "a", "2.0.0");
+      noteCallFinding(key, "avoid", "b", "2.0.1");
+      noteCallFinding(key, "avoid", "c", "2.0.0");
+      expect(found()).toMatchObject({ verdict: "avoid", releases: ["2.0.0", "2.0.1"] });
+      expect(found()?.more).toBeUndefined();
+      noteCallFinding(key, "avoid", "d");
+      expect(found()).toMatchObject({ releases: ["2.0.0", "2.0.1"], more: true });
+    });
+  });
+
+  it("at most MAX_FINDING_RELEASES by name, and then it says there were more", async () => {
+    await runWithCallBudget(Date.now(), async () => {
+      for (let i = 0; i < MAX_FINDING_RELEASES; i++) noteCallFinding(key, "avoid", "a", `2.0.${i}`);
+      expect(found()?.releases).toHaveLength(MAX_FINDING_RELEASES);
+      expect(found()?.more).toBeUndefined();
+      noteCallFinding(key, "avoid", "a", "2.0.0");
+      expect(found()?.more).toBeUndefined();
+      noteCallFinding(key, "avoid", "a", "2.1.0");
+      expect(found()?.releases).toHaveLength(MAX_FINDING_RELEASES);
+      expect(found()?.more).toBe(true);
+    });
+  });
+
+  it("every fact that is an avoid is noted with its release: withdrawn, malware and an advisory of the list, malware and a high advisory of the scan", async () => {
+    const r = { ecosystem: "npm", package: "zqp", raw: "^2" };
+    const releases = async (note: () => void) => runWithCallBudget(Date.now(), async () => (note(), { releases: found()?.releases, more: found()?.more, verdict: found()?.verdict }));
+    expect(await releases(() => noteRegistryFacts(r, "2.0.0", { version: "2.0.0", publishedAt: null, withdrawn: "unpublished" } as never))).toEqual({ releases: ["2.0.0"], more: undefined, verdict: "avoid" });
+    const listed = (malware: boolean) => [{ id: "GHSA-zq-0000-0001", spans: [], versions: ["2.0.1"], ...(malware ? { malware: true } : {}) }] as never;
+    expect(await releases(() => noteListFacts(r, "2.0.1", listed(true)))).toEqual({ releases: ["2.0.1"], more: undefined, verdict: "avoid" });
+    expect(await releases(() => noteListFacts(r, "2.0.1", listed(false)))).toEqual({ releases: ["2.0.1"], more: undefined, verdict: "avoid" });
+    const scanned = (extra: object) => [{ vulnId: "GHSA-zq-0000-0002", summary: "", severity: "low", ...extra }] as never;
+    expect(await releases(() => noteScanFacts(r, "2.0.2", scanned({ malware: true })))).toEqual({ releases: ["2.0.2"], more: undefined, verdict: "avoid" });
+    expect(await releases(() => noteScanFacts(r, "2.0.3", scanned({ severity: "high" })))).toEqual({ releases: ["2.0.3"], more: undefined, verdict: "avoid" });
+    // A low advisory asks for review at most: no release is held for it.
+    expect(await releases(() => noteScanFacts(r, "2.0.4", scanned({})))).toEqual({ releases: [], more: undefined, verdict: "review" });
+  });
+});
+
+/** `latest` is 4.17.1, with a high advisory; it brings in a dependency whose first-publish date is never answered. */
+const SLOW = "fixture-cut-avoid";
+const CLEAN = "fixture-no-advisory";
+const NEW_DEP = "fixture-new-dependency";
+function slowAvoid(): void {
+  net.npm[SLOW] = npmDoc(SLOW, { "4.17.0": { at: daysAgo(950) }, "4.17.1": { at: daysAgo(900), dependencies: { [NEW_DEP]: "^1.0.0" } } });
+  net.npm[NEW_DEP] = npmDoc(NEW_DEP, { "1.0.0": { at: daysAgo(700) } });
+  net.npm[CLEAN] = npmDoc(CLEAN, { "2.1.2": { at: daysAgo(900) }, "2.1.3": { at: daysAgo(800) } });
+  net.osv.push(advisory("GHSA-high-0000-0001", "npm", SLOW, "4.19.0", { severity: "HIGH" }));
+  const routed = globalThis.fetch;
+  const fullPackument = (init?: RequestInit) => (init?.headers as Record<string, string> | undefined)?.Accept === "application/json";
+  vi.stubGlobal("fetch", (input: string | URL, init?: RequestInit) =>
+    String(input) === `https://registry.npmjs.org/${NEW_DEP}` && fullPackument(init) ? new Promise<Response>(() => undefined) : routed(input, init),
+  );
+}
+const passes = () => [
+  line("npm", SLOW, "proceed", 30, "4.17.1", { requested: "latest" }),
+  line("npm", SLOW, "proceed", 30, "4.17.1"),
+  line("npm", SLOW, "proceed", 30, "4.17.0"),
+];
+
+describe("through dependency_check: the time runs out with an avoid already read", () => {
+  it("two items: the cut one answers avoid, its line lists the release, and the range and that release are held on earlier passes", async () => {
+    slowAvoid();
+    put(...passes());
+    expect([bash(`npm i ${SLOW}`), bash(`npm i ${SLOW}@4.17.1`), bash(`npm i ${SLOW}@4.17.0`)]).toEqual(["", "", ""]);
+    process.env.FOURDA_CALL_BUDGET_MS = "3000";
+    const server = new LiveIntelligence(new Database(":memory:"));
+    const out = await runWithCallBudget(Date.now(), () =>
+      runDependencyCheck(noDb, { items: [{ ecosystem: "npm", package: SLOW, to: "latest" }, { ecosystem: "npm", package: CLEAN, to: "2.1.3" }], response_format: "detailed" } as never, server),
+    );
+    const [slow, done] = (out as { results: Array<{ verdict: string; not_checked?: string; to: string }> }).results;
+    expect(done.verdict).toBe("proceed");
+    expect(slow).toMatchObject({ verdict: "avoid", not_checked: "time_budget", to: "latest" });
+    // The answer itself is as it was: the releases are in its reason, and no field of it lists them.
+    expect(Object.keys(slow)).not.toContain("finding");
+    await recordVerdicts([]);
+    const written = read().find((e) => e.package === SLOW && e.verdict === "avoid");
+    expect(written).toMatchObject({ version: "latest", verdict: "avoid", held: ["4.17.1"], not_checked: "time_budget" });
+    expect(written?.requested).toBeUndefined();
+    expect(bash(`npm i ${SLOW}`)).toContain("dependency_check answered avoid");
+    expect(bash(`npm i ${SLOW}@4.17.1`)).toContain('dependency_check answered avoid for the release "4.17.1" (asked as "latest")');
+    // The finding says nothing of 4.17.0, and its own pass still counts.
+    expect(bash(`npm i ${SLOW}@4.17.0`)).toBe("");
+  }, 20_000);
+
+  it("one item, answered late by the dispatcher: the avoid is in the ledger with the answer, before the tool's own run has ended", async () => {
+    slowAvoid();
+    put(...passes());
+    process.env.FOURDA_CALL_BUDGET_MS = "2500";
+    setLiveIntelligence(new LiveIntelligence(new Database(":memory:")));
+    const result = await dispatchTool("dependency_check", null as never, { items: [{ ecosystem: "npm", package: SLOW, to: "latest" }] }, { startedAt: Date.now() });
+    const answer = JSON.parse((result as { content: Array<{ text: string }> }).content[0].text) as { results: Array<{ verdict: string }>; _meta?: { call_budget_exceeded?: boolean } };
+    expect(answer._meta?.call_budget_exceeded).toBe(true);
+    expect(answer.results[0].verdict).toBe("avoid");
+    await recordVerdicts([]);
+    // The tool's run is still waiting for the request that never answers: this line is the late answer's.
+    const written = read().filter((e) => e.package === SLOW && e.verdict === "avoid");
+    expect(written).toHaveLength(1);
+    expect(written[0]).toMatchObject({ ecosystem: "npm", version: "latest", held: ["4.17.1"], not_checked: "time_budget" });
+    expect(written[0].reason).toContain("GHSA-high-0000-0001");
+    expect(bash(`npm i ${SLOW}`)).toContain("dependency_check answered avoid");
+    expect(bash(`npm i ${SLOW}@4.17.1`)).not.toBe("");
+    expect(bash(`npm i ${SLOW}@4.17.0`)).toBe("");
+  }, 20_000);
+});
+
+describe("the avoids of a late answer, as the ledger takes them", () => {
+  it("only the items with an avoid in hand, by the name as it is compared, with what was asked and the releases", async () => {
+    const holds = await runWithCallBudget(Date.now(), async () => {
+      noteCallFinding(callFindingKey("npm", "zqp", "^2"), "avoid", "GHSA-zq affects zqp 2.0.0 (OSV.dev)", "2.0.0");
+      noteCallFinding(callFindingKey("npm", "zq-low", "^1"), "review", "GHSA-zq-low affects zq-low 1.0.0 (OSV.dev)", "1.0.0");
+      return lateHolds({ items: [{ ecosystem: "npm", package: ' "zqp" ', to: " ^2 " }, { ecosystem: "npm", package: "zq-low", to: "^1" }, { ecosystem: "npm", package: "zq-none", to: "1.0.0" }, null, "text", { ecosystem: "npm", to: "^2" }] });
+    });
+    expect(holds).toEqual([{ ecosystem: "npm", package: "zqp", to: "^2", verdict: "avoid", reason: "GHSA-zq affects zqp 2.0.0 (OSV.dev)", not_checked: "time_budget", finding: { verdict: "avoid", evidence: ["GHSA-zq affects zqp 2.0.0 (OSV.dev)"], releases: ["2.0.0"] } }]);
+    expect(ledgerEntries(holds)[0]).toMatchObject({ package: "zqp", version: "^2", verdict: "avoid", held: ["2.0.0"], not_checked: "time_budget" });
+  });
+
+  it("none outside a call, and none for arguments that hold no list of items", async () => {
+    expect(lateHolds({ items: [{ ecosystem: "npm", package: "zqp", to: "^2" }] })).toEqual([]);
+    expect(await runWithCallBudget(Date.now(), async () => lateHolds({ items: "zqp" }))).toEqual([]);
+  });
+});

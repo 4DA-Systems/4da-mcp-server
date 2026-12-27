@@ -11269,7 +11269,11 @@ function byPackage(ledger) {
     // Round 48: a hold whose answer judged more releases than the line lists (`more`), and which does not list those it
     // held, is about every release of the package. (Read on a hold only, as `hk` is: a pass speaks for its `rk`.)
     e.every = e.more === true && !e.held;
-    e.ak = (typeof e.requested === "string" ? e.requested : e.verdict === "unknown" ? e.version : "").replace(/\s+/g, "");
+    // Sixth pass of the hook's review (K1, 2026-12-27; in 6.7.2 too): an answer that could not resolve what was asked
+    // records the constraint itself as `version`, with no `requested`, and so does an avoid given when the call's time ran
+    // out with a finding already read. Read as the request on `unknown` lines alone, that avoid for `^1` or `latest` was an
+    // answer for no reading at all, and the pass an earlier call gave the same range went on counting.
+    e.ak = (typeof e.requested === "string" ? e.requested : e.verdict === "unknown" || HOLDS.has(e.verdict) ? e.version : "").replace(/\s+/g, "");
     const list = index.get(key);
     if (list) list.push(e);
     else index.set(key, [e]);

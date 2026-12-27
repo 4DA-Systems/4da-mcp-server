@@ -107,7 +107,8 @@ export interface LedgerEntry {
    * `wait`, `version` included when it is one. Always whole: with more than MAX_ALSO it is left out. The hook holds a range for these alone: an avoid for a
    * bare crates.io 1.0.0 with advisories says nothing against the release a fresh resolve installs. Absent when none
    * has such a verdict of its own (a finding against the package): every release the line names is then held, and with
-   * `more` every release of the package (an `unknown` line without it holds nothing).
+   * `more` every release of the package (an `unknown` line without it holds nothing). On an `avoid` given when the call's
+   * time ran out, whose `version` is what was asked: the releases the finding already read names (cutHold).
    */
   held?: string[];
   /** The server's one-line reason, single-line and capped. */
@@ -163,6 +164,11 @@ export interface CheckedItem {
   unreadable_file?: string | null;
   /** Go: the module that contains the package path asked (F3). */
   go_module?: string;
+  /**
+   * An answer given when the call's time ran out, with an avoid finding already read: the releases that finding names
+   * (call-budget.ts CallFinding), and whether there were more than it kept. Not part of the answer: see cutHold.
+   */
+  finding?: { releases: readonly string[]; more?: boolean };
 }
 
 /**
@@ -227,6 +233,22 @@ function heldReleases(item: CheckedItem): string[] {
   return held.length > MAX_ALSO ? [] : held;
 }
 
+/**
+ * What the line of a hold given when the call's time ran out adds (sixth pass of the hook's review, 2026-12-27, K1). Such
+ * an answer judged no release to the end: its line records what was asked as `version`, and the releases its finding is
+ * about stood in its reason alone, so a pass for one of them, asked as an exact version, went on counting. They are
+ * listed as `held`. When they cannot be listed whole (more than MAX_ALSO, more than the finding kept, none named) the
+ * line says `more`, and the hook holds every release of the package until it is checked again. Nothing is added when the
+ * finding names the line's own version alone (an exact version that ran out of time), nor for any other item.
+ */
+function cutHold(item: CheckedItem, version: string): { held?: string[]; more?: true } {
+  const finding = item.finding;
+  if (!finding || (item.verdict !== "avoid" && item.verdict !== "wait")) return {};
+  const named = releaseList(finding.releases.map((release) => ({ version: release })));
+  if (finding.more || named.length === 0 || named.length > MAX_ALSO) return { more: true };
+  return named.length === 1 && named[0] === version ? {} : { held: named };
+}
+
 /** The ledger lines for one answer's items. Items without a name, version or verdict are left out. */
 export function ledgerEntries(items: readonly CheckedItem[], at: Date = new Date(), privateRule: PrivateRule | null = null, privateScope: PrivateScope | null = null): LedgerEntry[] {
   const t = at.toISOString();
@@ -241,6 +263,7 @@ export function ledgerEntries(items: readonly CheckedItem[], at: Date = new Date
     const others = releaseList(item.resolution?.judged ?? [], version);
     const also = others.slice(0, MAX_ALSO);
     const held = heldReleases(item);
+    const cut = cutHold(item, version);
     out.push({
       t,
       sv: LEDGER_SERVER_VERSION,
@@ -250,6 +273,8 @@ export function ledgerEntries(items: readonly CheckedItem[], at: Date = new Date
       verdict: oneLine(item.verdict, 20),
       ...(typeof item.to_requested === "string" && item.to_requested ? { requested: oneLine(item.to_requested, MAX_FIELD) } : {}),
       ...(also.length > 0 ? { also } : {}),
+      // (An answer cut by time judged no release to the end, so the two lines below add nothing to what this one adds.)
+      ...cut,
       ...(others.length > also.length ? { more: true as const } : {}),
       ...(held.length > 0 ? { held } : {}),
       ...(typeof item.reason === "string" && item.reason ? { reason: oneLine(item.reason, MAX_REASON) } : {}),
