@@ -209,10 +209,14 @@ describe("the bound of the settings files is one for all of them, with a floor f
     for (const name of ["a", "b", "c", "d"]) put(`py/${name}/Pipfile`, `[[source]]\nurl = "https://pypi.org/simple"\nverify_ssl = true\nname = "pypi"\n${"# a line of the Pipfile that says nothing\n".repeat(20)}`);
     const app = path.join(dir, "app");
     put("app/package.json", "{}");
-    put("app/.npmrc", "registry=https://registry.npmjs.org/\n");
-    // Room for one Pipfile and ten bytes: less than the .npmrc needs.
+    // The .npmrc is larger than the whole bound, so that this row does not hang on which other settings files a machine
+    // reads before it. A one-line .npmrc did: GitHub's Ubuntu runners hold an /etc/pip.conf, which is read first and
+    // took the room the first Pipfile was to fill; no Pipfile was read then, and the .npmrc still fitted (CI on 885d695).
+    put("app/.npmrc", `registry=https://registry.npmjs.org/\n${"# a line of the .npmrc that says nothing\n".repeat(30)}`);
+    // Room for one Pipfile and ten bytes; a floor that holds the .npmrc, and two Pipfiles but not three.
     const room = fs.statSync(path.join(folders[0], "Pipfile")).size + 10;
-    Object.assign(RULES_READING, { bytes: room, floor: 300 });
+    expect(fs.statSync(path.join(app, ".npmrc")).size).toBeGreaterThan(room);
+    Object.assign(RULES_READING, { bytes: room, floor: 2_048 });
     const rules = PrivatePackageRules.read([app, ...folders], HOME(), []);
     // The Pipfiles past the bound are not read, and say so; npm's own file is, though the bound was used up before it.
     expect(folders.map((folder) => rules.ecosystemWide("PyPI", folder, false)).filter((why) => why?.includes(PAST_RULES_READING)).length).toBeGreaterThanOrEqual(2);
