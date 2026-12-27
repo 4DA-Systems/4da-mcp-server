@@ -16,7 +16,7 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { BOOLEAN_ENV_FLAGS, cargoTreeMode, flagWarning } from "../env-flags.js";
-import {
+import { CARGO_HOME_IS_PROJECT,
   _lastCargoChildForTests,
   _resetCargoPlatformCache,
   _setCargoCommandForTests,
@@ -46,7 +46,7 @@ const setSwitch = (value: string | undefined) => {
 
 beforeEach(() => {
   saved = process.env.FOURDA_CARGO_TREE;
-  dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1227-cargo-switch-")));
+  dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1227-cargo-switch-")));
   write(dir, "Cargo.toml", '[package]\nname = "app"\nversion = "0.1.0"\nedition = "2021"\n');
   write(dir, "Cargo.lock", 'version = 4\n\n[[package]]\nname = "app"\nversion = "0.1.0"\n');
   write(dir, "src/main.rs", "fn main() {}\n");
@@ -169,7 +169,7 @@ describe("which cargo is started (B3)", () => {
   const program = (root: string, rel: string) => write(root, rel, "", 0o755);
   const home = () => ({ HOME: path.join(tools, "home"), USERPROFILE: path.join(tools, "home") });
   beforeEach(() => {
-    tools = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1227-cargo-tools-")));
+    tools = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1227-cargo-tools-")));
     fs.mkdirSync(path.join(dir, ".git"));
   });
   afterEach(() => fs.rmSync(tools, { recursive: true, force: true }));
@@ -237,16 +237,18 @@ describe("which cargo is started (B3)", () => {
     expect(findCargo(dir, { ...home(), Path: path.join(tools, "good") })).toEqual({ why: "cargo could not be started (is it installed and on PATH?)" });
   });
 
-  it("a home folder kept in git is the user's own: cargo below it is taken for a project with no repository of its own", () => {
+  it("a home folder kept in git: no cargo for a project there with no repository of its own, which may be the home's; the user's for one that has its own", () => {
     const homeDir = path.join(tools, "home");
     fs.mkdirSync(path.join(homeDir, ".git"), { recursive: true });
     program(homeDir, `.cargo/bin/${NAME}`);
     const project = path.join(homeDir, "work", "proj");
     write(project, "Cargo.toml", '[package]\nname = "p"\nversion = "0.1.0"\n');
     const env = { HOME: homeDir, USERPROFILE: homeDir, PATH: path.join(homeDir, ".cargo", "bin") };
-    expect(findCargo(project, env)).toHaveProperty("file", path.join(homeDir, ".cargo", "bin", NAME));
+    // The lead's decision on review E1 of 2026-12-27 (a1227-cargo4-home.test.ts); until then ~/.cargo/bin was taken.
+    expect(findCargo(project, env)).toEqual({ why: CARGO_HOME_IS_PROJECT });
     // And a repository below that home keeps its own folders out.
     fs.mkdirSync(path.join(project, ".git"));
+    expect(findCargo(project, env)).toHaveProperty("file", path.join(homeDir, ".cargo", "bin", NAME));
     program(project, `bin/${NAME}`);
     expect(findCargo(project, { ...env, PATH: path.join(project, "bin") })).toHaveProperty("why");
   });

@@ -52,7 +52,8 @@ import { shutdownSignal } from "../shutdown.js";
 import { cargoPathProblem } from "./cargo-paths.js";
 import { fileSignature } from "./file-signature.js";
 import { projectExists, projectRealpathNative } from "../project-fs.js";
-import { homeAtOrBelow, isInside, setupProject, type RealPath } from "../repository-top.js";
+import { homeAtOrBelow, isInside, realThroughExisting, type RealPath } from "../repository-top.js";
+import { readRuleFile } from "./text-file.js";
 
 /** Rust target triple for the current host, or null for a platform we do not map. */
 export function hostTriple(): string | null {
@@ -170,18 +171,6 @@ export function cargoTreeOff(env: NodeJS.ProcessEnv = process.env): string | nul
 }
 
 /**
- * The cargo to start for the workspace at `dir`, by its absolute path, with the PATH its own children get; or why none
- * is started.
- *
- * cargo was started by name, on the PATH this server inherited. Started through npx in a project folder, that PATH
- * begins with the PROJECT's `node_modules/.bin` and every parent's (npm puts them there for the package's command),
- * so a repository holding `node_modules/.bin/cargo(.exe)` beside a Cargo.lock had its own program run by the first
- * vulnerability_scan, past every judged manifest (review of 2026-12-27, B3; in 6.7.2 too). cargo is now taken only
- * from a PATH folder that is absolute, local, holds no `node_modules` part, and is not at or below the workspace's
- * repository; the child's own PATH is those folders, so what cargo starts by name (rustc) comes from them too.
- * On Windows only `cargo.exe` is taken (rustup installs it; a `.cmd` cannot be started without a shell).
- */
-/**
  * The names under which `env` holds the variable programs are looked up on. Windows reads `PATH` in any case, and
  * Node gives it under the name it was set with (`Path`); every other system reads `PATH` as written, and a variable
  * named `Path` there is another variable (review of 2026-12-27, MINOR 8: folded on every system, `Path=/nonexistent`
@@ -203,41 +192,128 @@ export function cargoChildEnv(base: NodeJS.ProcessEnv, targetDir: string, search
   return childEnv;
 }
 
+/** A path with its links resolved, or null. The home folder is compared by its text and by this: reached through a link it is the user's own all the same. */
+const realOf: RealPath = (file) => {
+  try {
+    return projectRealpathNative(file);
+  } catch {
+    return null;
+  }
+};
+
+/** The home folder cargo and rustup take. */
+const homeOf = (env: NodeJS.ProcessEnv, p: typeof path.posix): string => (p === path.win32 ? env.USERPROFILE : env.HOME)?.trim() || os.homedir();
+
+/** Where the `.git` FILE in `folder` says its repository is (a submodule, a linked worktree); null for a folder, or no such line. */
+function gitFileTarget(folder: string, p: typeof path.posix): string | null {
+  const got = readRuleFile(p.join(folder, ".git"), { bytes: 4_096, words: "is too long" });
+  const said = got.state === "read" ? /^gitdir:[ \t]*(.+?)\s*$/m.exec(got.text)?.[1] : undefined;
+  return said === undefined ? null : p.resolve(folder, said);
+}
+
+const RUNS_A_PROGRAM = "a `.cargo/config.toml` or a `rust-toolchain.toml` there can name a program that cargo runs";
+/** Why cargo is not started where the home folder may be the repository. */
+export const CARGO_HOME_IS_PROJECT =
+  "`cargo tree` was not run: this project is your home folder, or lies in a home folder kept in git with no repository of its own, so the home folder may be the repository itself (`HOME=/app` in a container), " +
+  `and ${RUNS_A_PROGRAM}: set HOME (on Windows USERPROFILE) for this server to a folder outside the repository to have it run`;
+/** Why cargo is not started where a folder it takes its configuration or its programs from is in the repository. */
+export const cargoPlaceInside = (what: string, variable: string): string =>
+  `\`cargo tree\` was not run: ${what} is inside the repository around this project, and ${RUNS_A_PROGRAM}: set ${variable} for this server to a folder outside the repository to have it run`;
+
+/**
+ * `file` as it is written and as it really is, through what of it exists: cargo asks where it runs with links resolved. A
+ * Windows short name (`C:\Users\RUNNER~1`, how a temp folder is often written) is another spelling in the same way.
+ */
+const forms = (file: string, p: typeof path.posix, real: RealPath): string[] => [file, realThroughExisting(file, p, real) ?? file];
+
+/**
+ * The repositories around the project in `dir`: its own folder, and each folder from it up that holds a `.git`, however
+ * far up. Null where the home folder may be the repository (the project is the home folder or one above it, or lies in a
+ * home kept in git and has no repository of its own): nothing there tells the repository's files from the user's. A home
+ * kept in git is not around a project with a repository of its own, unless that one is part of it: a submodule, whose
+ * `.git` is a file that leads into the home's.
+ */
+function repositoriesAround(dir: string, home: string, p: typeof path.posix, real: RealPath): Set<string> | null {
+  const at = p.resolve(dir);
+  if (homeAtOrBelow(at, home, p, real)) return null;
+  const around = new Set<string>();
+  for (const start of new Set(forms(at, p, real))) {
+    around.add(start);
+    let own = false;
+    const parts: string[] = [];
+    for (let folder = start, level = 0; level < 128; level++) {
+      if (projectExists(p.join(folder, ".git"))) {
+        const ofHome = homeAtOrBelow(folder, home, p, real);
+        if (!ofHome || !own || parts.some((target) => forms(p.join(folder, ".git"), p, real).some((git) => isInside(target, git, p)))) {
+          if (ofHome && homeAtOrBelow(home, folder, p, real)) return null;
+          around.add(folder);
+        }
+        own = true;
+        const target = gitFileTarget(folder, p);
+        if (target !== null) for (const form of forms(target, p, real)) parts.push(form);
+      }
+      const up = p.dirname(folder);
+      if (up === folder) break;
+      folder = up;
+    }
+  }
+  return around;
+}
+
+/**
+ * Why cargo is not started for the workspace at `dir` because of where it would run, or null.
+ *
+ * cargo takes its configuration from the folder it runs in and every folder above it, and from CARGO_HOME; rustup looks
+ * for `rust-toolchain.toml` the same way, and takes the toolchain from RUSTUP_HOME. This server runs it in its own data
+ * folder, which is below the home: with `HOME=/app`, the repository in `/app` and the project in `/app/svc`, the
+ * repository's own `/app/.cargo/config.toml` was above it, and the program its `[build] rustc` names was run (review E1
+ * of 2026-12-27; in 6.7.2 too). So cargo is not started where the home may be the repository, nor where one of those
+ * folders is inside a repository around the project (repositoriesAround). A repository that holds no `.git` (an image
+ * built from a copy) cannot be told: CHANGELOG.md, known limits.
+ */
+export function cargoPlaceProblem(dir: string, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, cwd: string = cargoTreeInvocation(dir).cwd, real: RealPath = realOf): string | null {
+  const p = platform === "win32" ? path.win32 : path.posix;
+  const home = homeOf(env, p);
+  const around = repositoriesAround(dir, home, p, real);
+  if (around === null) return CARGO_HOME_IS_PROJECT;
+  const places: Array<[string, string, string]> = [
+    [cwd, "the folder it would run in (in this server's data folder)", "FOURDA_MCP_HOME"],
+    [p.resolve(cwd, env.CARGO_HOME?.trim() || p.join(home, ".cargo")), "CARGO_HOME", "CARGO_HOME"],
+    [p.resolve(cwd, env.RUSTUP_HOME?.trim() || p.join(home, ".rustup")), "RUSTUP_HOME", "RUSTUP_HOME"],
+  ];
+  for (const [folder, what, variable] of places) if (forms(folder, p, real).some((form) => [...around].some((top) => isInside(form, top, p)))) return cargoPlaceInside(what, variable);
+  return null;
+}
+
+/**
+ * The cargo to start for the workspace at `dir`, by its absolute path, with the PATH its own children get; or why none
+ * is started.
+ *
+ * cargo was started by name, on the PATH this server inherited. Started through npx in a project folder, that PATH
+ * begins with the PROJECT's `node_modules/.bin` and every parent's (npm puts them there for the package's command),
+ * so a repository holding `node_modules/.bin/cargo(.exe)` beside a Cargo.lock had its own program run by the first
+ * vulnerability_scan, past every judged manifest (review of 2026-12-27, B3; in 6.7.2 too). cargo is now taken only
+ * from a PATH folder that is absolute, local, holds no `node_modules` part, and is in no repository around the
+ * workspace; the child's own PATH is those folders, so what cargo starts by name (rustc) comes from them too.
+ * None is taken where cargo would read the repository's own configuration (cargoPlaceProblem), which is also where the home
+ * folder may be the repository and its `bin/cargo` the repository's (review C1 of 2026-12-27, M5).
+ * On Windows only `cargo.exe` is taken (rustup installs it; a `.cmd` cannot be started without a shell).
+ */
 export function findCargo(dir: string, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): { file: string; searchPath: string } | { why: string } {
   const p = platform === "win32" ? path.win32 : path.posix;
-  // The home folder by its text and by where it really is: a home reached through a link is the user's own all the same.
-  const real: RealPath = (file) => {
-    try {
-      return projectRealpathNative(file);
-    } catch {
-      return null;
-    }
-  };
-  // The project the server reads, as setup and the launcher take it: none in the home folder or above it. Taken for a
-  // project there, the home folder passed `~/.cargo/bin` over, and a Cargo project that IS the home folder got no cargo
-  // (second review of the readers, 2026-12-27).
-  const home = (platform === "win32" ? env.USERPROFILE : env.HOME)?.trim() || os.homedir();
-  const top = setupProject(dir, p, home, undefined, real);
-  // But the home may BE the repository (HOME=/app in a container, its `bin/` on PATH), and nothing tells its programs from
-  // the user's own. Where the project is the home folder, or one above it, or a folder of a home kept in git that has no
-  // repository of its own, a PATH folder inside it gives cargo only when it is CARGO_HOME's `bin`, where rustup puts it
-  // (the lead's decision on review C1's M5, 2026-12-27: the repository's `bin/cargo` was started there).
-  const homeProject = top === null ? p.resolve(dir) : !projectExists(p.join(top, ".git")) && projectExists(p.join(home, ".git")) && homeAtOrBelow(home, top, p, real) ? home : null;
-  const cargoBin = p.join(env.CARGO_HOME?.trim() || p.join(home, ".cargo"), "bin");
-  // The project, the home in it and that `bin`, each as written and as it really is. The PATH folder by its text alone:
-  // resolving every one of them would wait on a mapped drive that is gone (CHANGELOG.md, known limits).
-  const forms = (...folders: string[]) => folders.flatMap((folder) => [folder, real(folder) ?? folder]);
-  const project = homeProject === null ? [] : forms(homeProject, home);
-  const cargoBins = homeProject === null ? [] : forms(cargoBin);
-  const passedOver = (folder: string) => project.some((at) => isInside(folder, at, p)) && !cargoBins.some((bin) => p.relative(bin, folder) === "");
+  const place = cargoPlaceProblem(dir, env, platform);
+  if (place !== null) return { why: place };
+  // By the PATH folder's text alone, against a repository's as written and as it really is: resolving every one of them would
+  // wait on a mapped drive that is gone. One in a third spelling (a short name, a link of its own) is not known for the
+  // repository's (CHANGELOG.md, known limits).
+  const around = [...(repositoriesAround(dir, homeOf(env, p), p, realOf) ?? [])];
   const kept: string[] = [];
   let refused: string | null = null;
   const raw = env[pathVariableNames(env, platform)[0] ?? "PATH"] ?? "";
   for (const entry of raw.split(p.delimiter)) {
     const folder = entry.trim().replace(/^"(.*)"$/, "$1");
     if (!folder) continue;
-    const inProject = top !== null && p.isAbsolute(folder) && isInside(folder, top, p);
-    if (!p.isAbsolute(folder) || inProject || folder.toLowerCase().split(/[\\/]+/).includes("node_modules") || pathReach(folder, { platform, env }).kind !== "local" || passedOver(folder)) {
+    if (!p.isAbsolute(folder) || around.some((top) => isInside(folder, top, p)) || folder.toLowerCase().split(/[\\/]+/).includes("node_modules") || pathReach(folder, { platform, env }).kind !== "local") {
       refused ??= folder;
       continue;
     }
@@ -425,6 +501,12 @@ function ask(key: string, signature: string, boundMs?: number): void {
   if (boundMs === undefined && Date.now() - gaveUpAt < GIVE_UP_PAUSE_MS) return;
   const waitMs = boundMs ?? withinCallBudget(cargoTreeWaitMs(), CALL_RESERVE_MS);
   if (waitMs <= 0) return;
+  // Where cargo would read the repository's own configuration it is not started (cargoPlaceProblem says why to the scan).
+  const place = cargoPlaceProblem(key);
+  if (place !== null) {
+    cache.set(key, { signature, crates: null, why: place });
+    return;
+  }
   // Audit 2026-12-22, S3: cargo opens every manifest the workspace names on its own (a path dependency on
   // `//host/share/x` made it connect to that host over SMB). Every path it would open is judged first
   // (cargo-paths.ts); when one is refused cargo is not started, and the scan says why it is not platform-filtered.

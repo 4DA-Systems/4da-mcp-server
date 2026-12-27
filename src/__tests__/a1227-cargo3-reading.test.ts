@@ -32,7 +32,7 @@ import type { PrivateIndexEntry } from "../live/private-packages.js";
 
 let dir: string;
 beforeEach(() => {
-  dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1227-cargo3-")));
+  dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1227-cargo3-")));
   reads.clear();
   resetPrivateGuard();
 });
@@ -92,7 +92,8 @@ describe("a member's manifest edited while the server runs (F2)", () => {
       manifestPrivateSources(at(r), "crates.io", { within: dir, manifests, inputs: given });
       return [...given.keys()].sort();
     });
-    expect(inputs).toEqual([[at("m/x/Cargo.toml"), at("m/y/Cargo.toml")], []]);
+    // And the folder their pattern is matched in, where a new one would appear (review E2).
+    expect(inputs).toEqual([[at("m"), at("m/x/Cargo.toml"), at("m/y/Cargo.toml")], []]);
   });
 });
 

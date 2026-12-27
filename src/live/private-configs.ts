@@ -20,7 +20,7 @@ import { configTextBound, MAX_CONFIG_CHAIN } from "./config-limits.js";
 import { writtenLabel, type Located } from "./env-text.js";
 import { iniEntries, tomlPaths, tomlStringValue, tomlValueStrings, type TomlPath } from "./registry-spellings.js";
 import { readRuleFile } from "./text-file.js";
-import { cargoMemberDirs, fromDriveFolder, WorkspaceMembersNotRead } from "./cargo-members.js";
+import { cargoMemberDirs, fromDriveFolder, WorkspaceMembersNotRead, type MemberHooks } from "./cargo-members.js";
 import { pipOptionWords, stripPipComment } from "./requirements-lines.js";
 import { npm10Reading, NPMRC_READERS, scopeRegistryPublic, YARNRC_READERS } from "./registry-env.js";
 import {
@@ -886,22 +886,28 @@ export function goProxyPrivate(value: string | undefined, mirrors: ReadonlySet<s
  * (cargo-members.ts: the expansion and its bounds). `within` is the folder this server reads: a member above the root
  * (`../shared`) and inside that folder is read, one outside it is not. Throws WorkspaceMembersNotRead with the reason
  * when the members are not known: the caller treats the workspace's names as it treats any manifest it could not read.
+ * `met` is given the manifest each member that is reached through a link really has, and what else the list rests on.
  */
-export function cargoWorkspaceManifests(dir: string, rootContent: string, within: string = dir): string[] {
+export function cargoWorkspaceManifests(dir: string, rootContent: string, within: string = dir, met: { places?: Map<string, string>; watch?: MemberHooks["watch"] } = {}): string[] {
   // A place where a member may be and this server does not look (behind a link it does not follow, in a folder it
   // does not list) is a member that was not read. Passed over without a word, its private sources read as none.
   const notKnown = (why: string): never => {
     throw new WorkspaceMembersNotRead(why);
   };
-  const hooks = {
+  const manifestIn = (d: string) => (d.endsWith(path.sep) ? `${d}Cargo.toml` : `${d}${path.sep}Cargo.toml`);
+  const places = new Map<string, string>();
+  const hooks: MemberHooks = {
+    watch: met.watch,
     // Only where a pattern names it: a link the pattern does not match is no member (the judge before cargo looks at
     // every entry, because cargo's glob does; that is about what cargo opens, not about which crates are members).
-    link: (link: { link: string }, named: boolean) => {
+    link: (link, named) => {
       if (named) notKnown(`has a member, or a folder its \`members\` list, behind a link this server does not follow (${link.link}), so its members are not known`);
     },
-    unlisted: (why: string) => notKnown(`names a folder in \`members\` that was not listed (${why}), so its members are not known`),
+    unlisted: (why) => notKnown(`names a folder in \`members\` that was not listed (${why}), so its members are not known`),
   };
-  return cargoMemberDirs(dir, rootContent, { within, hooks }).map((d) => (d.endsWith(path.sep) ? `${d}Cargo.toml` : `${d}${path.sep}Cargo.toml`));
+  const manifests = cargoMemberDirs(dir, rootContent, { within, hooks, places }).map(manifestIn);
+  for (const [d, real] of places) met.places?.set(manifestIn(d), manifestIn(real));
+  return manifests;
 }
 
 /** Cargo's configuration files for a directory: `.cargo/config` and `.cargo/config.toml` there and above, then CARGO_HOME's. */
@@ -955,6 +961,13 @@ export interface CargoConfigFacts {
   registries: Map<string, string>;
   /** The crates a `[patch.*]` table takes from a folder, git or another registry. */
   patched: Array<{ name: string; registry: string }>;
+  /**
+   * The halves of a `[patch.<source>] <key>` table: where the crate comes from with no `package` beside it, and a
+   * `package` with no such place, each by the entry's own key. cargo merges the tables of all its configuration files,
+   * a nearer file's value first (1.97, run offline), so the two may stand in two files (patchesOverFiles).
+   */
+  patchPlaces: Map<string, string>;
+  patchPackages: Map<string, string>;
   /** The net: any other key path naming a registry, an index or `replace-with` whose value is not crates.io. */
   net: TomlNetHit[];
   /**
@@ -1112,10 +1125,10 @@ const cratesIoLocation = (url: string): boolean => isPublicCratesSource(url) || 
  */
 export function cargoConfigFacts(content: string): CargoConfigFacts {
   const { paths, unread } = tomlPaths(content);
-  const facts: CargoConfigFacts = { sources: new Map(), registries: new Map(), patched: [], net: [], unread };
+  const facts: CargoConfigFacts = { sources: new Map(), registries: new Map(), patched: [], patchPlaces: new Map(), patchPackages: new Map(), net: [], unread };
   if (unread) return facts;
   const handled = new Set<TomlPath>();
-  const patches = new Map<string, { name: string; git: string | null; registry: string | null; local: string | null }>();
+  const patches = new Map<string, { name: string; pkg: string | null; git: string | null; registry: string | null; local: string | null }>();
   const includeParts: TomlPath[] = [];
   for (const p of paths) {
     const s = p.path;
@@ -1142,23 +1155,25 @@ export function cargoConfigFacts(content: string): CargoConfigFacts {
     } else if (s[0] === "patch" && s.length === 4) {
       handled.add(p);
       const key = `${s[1]}\0${s[2]}`;
-      const patch = patches.get(key) ?? { name: s[2], git: null, registry: null, local: null };
+      const patch = patches.get(key) ?? { name: s[2], pkg: null, git: null, registry: null, local: null };
       patches.set(key, patch);
       if (field === "git") patch.git ??= value();
       if (field === "path") patch.local ??= value();
       if (field === "registry" || field === "registry-index") patch.registry ??= value();
-      if (field === "package") patch.name = value() ?? patch.name;
+      if (field === "package") patch.pkg ??= value();
     }
   }
   if (includeParts.length > 0) {
     facts.includes = cargoIncludes(includeParts);
     facts.includesNotRead = CARGO_INCLUDE_NOT_FOLLOWED;
   }
-  for (const patch of patches.values()) {
+  for (const [key, patch] of patches) {
     // A folder wins over a `registry` beside it, and one with `git` too is where cargo stops (1.97, run offline). Left out,
     // the crate was sent to crates.io and OSV.dev while cargo built it from the folder (review C1 of 2026-12-27, F3; in 6.7.2 too).
-    if (patch.local) facts.patched.push({ name: patch.name, registry: `the local path ${patch.local.slice(0, 200)}` });
-    else if (patch.git || (patch.registry && patch.registry !== "crates-io")) facts.patched.push({ name: patch.name, registry: patch.git ? sourceLabel(patch.git) : `the "${patch.registry}" registry` });
+    const registry = patch.local ? `the local path ${patch.local.slice(0, 200)}` : patch.git ? sourceLabel(patch.git) : patch.registry && patch.registry !== "crates-io" ? `the "${patch.registry}" registry` : null;
+    if (registry !== null) facts.patched.push({ name: patch.pkg ?? patch.name, registry });
+    if (registry !== null && patch.pkg === null) facts.patchPlaces.set(key, registry);
+    if (registry === null && patch.pkg !== null) facts.patchPackages.set(key, patch.pkg);
   }
   pushAll(facts.net, tomlNet(paths, handled, cratesIoLocation, () => false));
   // `replace-with` anywhere but `[source.<name>]`: cargo does not read it there; taken as a replacement (one-sided).
@@ -1167,6 +1182,25 @@ export function cargoConfigFacts(content: string): CargoConfigFacts {
     for (const name of tomlValueStrings(p.value)) facts.net.push({ url: `the source "${name.slice(0, 80)}"`, setting: p.path.join(".") });
   }
   return facts;
+}
+
+/**
+ * The crates a `[patch]` entry split over two files takes from elsewhere: the `package` one file writes for the place
+ * another gives under the same key. Read each alone, `path` in `a/.cargo/config.toml` and `package = "x"` in the
+ * `.cargo/config.toml` above it left `x` public, while cargo built it from the folder (review E6 of 2026-12-27; in 6.7.2
+ * too). Which files cargo merges depends on the folder it runs in, and a `package` with no place in any of them is where
+ * it stops: so the halves are put together over every file, which can only add a private name.
+ */
+export function patchesOverFiles(files: ReadonlyArray<{ file: string; facts: CargoConfigFacts }>): Array<{ name: string; registry: string; file: string }> {
+  const places = new Map<string, { file: string; registry: string }>();
+  for (const { file, facts } of files) for (const [key, registry] of facts.patchPlaces) if (!places.has(key)) places.set(key, { file, registry });
+  if (places.size === 0) return [];
+  return files.flatMap(({ facts }) =>
+    [...facts.patchPackages].flatMap(([key, name]) => {
+      const place = places.get(key);
+      return place ? [{ name, ...place }] : [];
+    }),
+  );
 }
 
 /**

@@ -17,7 +17,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { launcherSource } from "../launcher.js";
-import { findCargo } from "../live/cargo-platform.js";
+import { CARGO_HOME_IS_PROJECT, findCargo } from "../live/cargo-platform.js";
 import { homeAtOrBelow, projectPlace, realThroughExisting, repositoryTop, setupProject, type RealPath } from "../repository-top.js";
 import { judgeNode, type NodeContext, type NodeFiles } from "../setup-node.js";
 import { installLauncher, runSetup, type SetupContext } from "../setup.js";
@@ -174,7 +174,7 @@ describe("on this disk", () => {
     expect(fs.existsSync(path.join(project, "data"))).toBe(false);
   });
 
-  it("cargo below a home kept in git is taken for a project in it, whichever name the home has", () => {
+  it("cargo below a home kept in git is taken for a repository in it, whichever name the home has, and none for a folder with none of its own", () => {
     const NAME = process.platform === "win32" ? "cargo.exe" : "cargo";
     const bin = path.join(home, ".cargo", "bin");
     fs.mkdirSync(bin, { recursive: true });
@@ -183,20 +183,23 @@ describe("on this disk", () => {
     const project = path.join(home, "work", "app");
     fs.mkdirSync(project, { recursive: true });
     const env = { HOME: link, USERPROFILE: link, PATH: bin };
-    expect(findCargo(project, env)).toHaveProperty("file", path.join(bin, NAME));
-    expect(findCargo(path.join(link, "work", "app"), { ...env, HOME: home, USERPROFILE: home })).toHaveProperty("file", path.join(bin, NAME));
+    const both = () => [findCargo(project, env), findCargo(path.join(link, "work", "app"), { ...env, HOME: home, USERPROFILE: home })];
+    // The home may be the repository there (the lead's decision on review E1 of 2026-12-27; until then cargo was taken).
+    expect(both()).toEqual([{ why: CARGO_HOME_IS_PROJECT }, { why: CARGO_HOME_IS_PROJECT }]);
+    fs.mkdirSync(path.join(project, ".git"));
+    for (const got of both()) expect(got).toHaveProperty("file", path.join(bin, NAME));
   });
 
-  it("cargo is found for a server started in the home folder itself, or above it: there is no project there for it to be inside", () => {
+  it("no cargo for a server started in the home folder itself, or above it, whichever name the two have: the home may be the repository (review E1)", () => {
     const NAME = process.platform === "win32" ? "cargo.exe" : "cargo";
     const bin = path.join(home, ".cargo", "bin");
     fs.mkdirSync(bin, { recursive: true });
     fs.writeFileSync(path.join(bin, NAME), "#!/bin/sh\n", { mode: 0o755 });
     for (const [started, named] of [[home, home], [link, link], [home, link], [link, home], [base, home]]) {
       const env = { HOME: named, USERPROFILE: named, PATH: bin };
-      expect(findCargo(started, env), `${started} with the home as ${named}`).toHaveProperty("file", path.join(bin, NAME));
+      expect(findCargo(started, env), `${started} with the home as ${named}`).toEqual({ why: CARGO_HOME_IS_PROJECT });
     }
-    // A project below the home is still one: a PATH folder inside it is passed over.
+    // For a project below the home it is, and a PATH folder inside it is passed over.
     const project = path.join(home, "work", "app");
     const planted = path.join(project, "tools");
     fs.mkdirSync(planted, { recursive: true });
