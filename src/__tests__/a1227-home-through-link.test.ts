@@ -187,6 +187,25 @@ describe("on this disk", () => {
     expect(findCargo(path.join(link, "work", "app"), { ...env, HOME: home, USERPROFILE: home })).toHaveProperty("file", path.join(bin, NAME));
   });
 
+  it("cargo is found for a server started in the home folder itself, or above it: there is no project there for it to be inside", () => {
+    const NAME = process.platform === "win32" ? "cargo.exe" : "cargo";
+    const bin = path.join(home, ".cargo", "bin");
+    fs.mkdirSync(bin, { recursive: true });
+    fs.writeFileSync(path.join(bin, NAME), "#!/bin/sh\n", { mode: 0o755 });
+    for (const [started, named] of [[home, home], [link, link], [home, link], [link, home], [base, home]]) {
+      const env = { HOME: named, USERPROFILE: named, PATH: bin };
+      expect(findCargo(started, env), `${started} with the home as ${named}`).toHaveProperty("file", path.join(bin, NAME));
+    }
+    // A project below the home is still one: a PATH folder inside it is passed over.
+    const project = path.join(home, "work", "app");
+    const planted = path.join(project, "tools");
+    fs.mkdirSync(planted, { recursive: true });
+    fs.mkdirSync(path.join(project, ".git"));
+    fs.writeFileSync(path.join(planted, NAME), "#!/bin/sh\n", { mode: 0o755 });
+    expect(findCargo(project, { HOME: home, USERPROFILE: home, PATH: planted })).toHaveProperty("why");
+    expect(findCargo(project, { HOME: home, USERPROFILE: home, PATH: [planted, bin].join(path.delimiter) })).toHaveProperty("file", path.join(bin, NAME));
+  });
+
   it("the launcher: npx below a home kept in git is found from a project in it", () => {
     const WINDOWS = process.platform === "win32";
     const bin = path.join(home, ".versions", "bin");

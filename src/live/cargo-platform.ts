@@ -52,7 +52,7 @@ import { shutdownSignal } from "../shutdown.js";
 import { cargoPathProblem } from "./cargo-paths.js";
 import { fileSignature } from "./file-signature.js";
 import { projectExists, projectRealpathNative } from "../project-fs.js";
-import { isInside, repositoryTop, type RealPath } from "../repository-top.js";
+import { isInside, setupProject, type RealPath } from "../repository-top.js";
 
 /** Rust target triple for the current host, or null for a platform we do not map. */
 export function hostTriple(): string | null {
@@ -213,14 +213,17 @@ export function findCargo(dir: string, env: NodeJS.ProcessEnv = process.env, pla
       return null;
     }
   };
-  const top = repositoryTop(dir, p, (platform === "win32" ? env.USERPROFILE : env.HOME)?.trim() || os.homedir(), undefined, real);
+  // The project the server reads, as setup and the launcher take it: none in the home folder or above it, where every
+  // PATH folder below is the user's own. Taken for a project there, the home folder passed `~/.cargo/bin` over, and a
+  // Cargo project that IS the home folder got no cargo (second review of the readers, 2026-12-27).
+  const top = setupProject(dir, p, (platform === "win32" ? env.USERPROFILE : env.HOME)?.trim() || os.homedir(), undefined, real);
   const kept: string[] = [];
   let refused: string | null = null;
   const raw = env[pathVariableNames(env, platform)[0] ?? "PATH"] ?? "";
   for (const entry of raw.split(p.delimiter)) {
     const folder = entry.trim().replace(/^"(.*)"$/, "$1");
     if (!folder) continue;
-    const inProject = p.isAbsolute(folder) && isInside(folder, top, p);
+    const inProject = top !== null && p.isAbsolute(folder) && isInside(folder, top, p);
     if (!p.isAbsolute(folder) || inProject || folder.toLowerCase().split(/[\\/]+/).includes("node_modules") || pathReach(folder, { platform, env }).kind !== "local") {
       refused ??= folder;
       continue;
