@@ -22,6 +22,7 @@ import { resetPrivateGuard } from "../live/private-guard.js";
 import { PrivatePackageRules } from "../live/private-packages.js";
 import { holdsPlainTextBesideUtf16, PAST_RULES_READING, readRuleFile, readTextFile, RULES_READING, TWO_ENCODINGS_FILE } from "../live/text-file.js";
 import { conflictSides, mayHoldOptions, mayNameIndex, unreadPart } from "../live/unread-file.js";
+import { unreadPyprojectSources } from "../live/unread-pyproject.js";
 import { lockfileProblemNotes, scanProjectTree, treeResolutionGroups } from "../project-tree.js";
 import { executeDependencyCheck } from "../tools/dependency-check.js";
 import Database from "./helpers/sqlite-database.js";
@@ -369,6 +370,15 @@ describe("H3: a pyproject.toml of a subfolder with no lockfile, that was not rea
     expect(held("PyPI", "zq-lib")).toEqual([true]);
   });
 
+  it("one that reads by the time it is looked at (edited after the walk) is judged by its text", () => {
+    put("sub/pyproject.toml", `${PLAIN}${INDEX}`);
+    expect(unreadPyprojectSources(at("sub/pyproject.toml")).unread?.unread).toBe("names https://pypi.zq-priv.invalid");
+    put("sub/pyproject.toml", PLAIN);
+    expect(unreadPyprojectSources(at("sub/pyproject.toml"))).toEqual({ entries: [expect.objectContaining({ name: "zq-own", local: true })], unread: null });
+    fs.rmSync(at("sub/pyproject.toml"));
+    expect(unreadPyprojectSources(at("sub/pyproject.toml"))).toEqual({ entries: [], unread: null });
+  });
+
   it("one whose bytes are not had withholds, a folder of that name does not and is not named", () => {
     process.env.FOURDA_MAX_LOCKFILE_BYTES = "4000";
     put("sub/pyproject.toml", `${PLAIN}${"# nothing\n".repeat(500)}`);
@@ -459,6 +469,9 @@ describe("H4: a lockfile that was not read, in a merge under way", () => {
     put("Cargo.lock", lock(conflict(crate("serde", "1.0.1", CRATES) + crate("serde", "1.0.9", git), crate("serde", "1.0.2", CRATES))));
     expect(held("crates.io", "serde", "zq-dep")).toEqual([false, true]);
     put("Cargo.lock", lock(conflict(crate("serde", "1.0.9", git), crate("serde", "1.0.2", CRATES))));
+    expect(held("crates.io", "serde", "zq-dep")).toEqual([false, true]);
+    // Beside its fork on the one side that has it at all: the lockfile installs the public one too.
+    put("Cargo.lock", lock(conflict(crate("serde", "1.0.1", CRATES) + crate("serde", "1.0.9", git), "")));
     expect(held("crates.io", "serde", "zq-dep")).toEqual([false, true]);
     // Both sides from git, or one from a private registry: withheld, as the merged file does.
     put("Cargo.lock", lock(conflict(crate("serde", "1.0.9", git), crate("serde", "1.0.8", git))));
