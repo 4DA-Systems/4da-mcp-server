@@ -992,7 +992,13 @@ async function executeBriefing(
   // PyPI's `==2.32.3` is the release 2.32.3 (round 10, #71: the declared row keeps its basis).
   const rowKey = (ecosystem: string, name: string, version: string | undefined) => `${ecosystem}\0${ecosystemKey(name, ecosystem as CheckEcosystem)}\0${(ecosystem === "PyPI" && /^==[^,*=]+$/.test(version ?? "") ? version!.slice(2) : version ?? "latest").toLowerCase()}`;
   const declaredRows = new Set([...declaredNew.map((p) => rowKey(p.ecosystem, p.name, p.version)), ...declaredWanted.map((r) => rowKey(r.ecosystem, r.name, r.to))]);
-  const ownNamed = lookedUp.filter((p) => !declaredRows.has(rowKey(p.ecosystem, p.name, p.version))).map(closedFor);
+  // Twelfth pass of the hook's review (D3, 2026-12-28; in 6.7.2 too): an npm alias's own name is the project's word for the
+  // package the alias installs (`"lodash-es": "npm:lodash@4"`), and no package to look up. Named in the task's prose beside
+  // its declaration, it was asked of the registry and of OSV.dev as a package. (A version the task itself writes for
+  // that name, `npm install lodash-es@4.17.21`, is a registry install of the package of that name, and is checked.)
+  const aliasNames = new Set(declaredPublic.filter((d) => d.ecosystem === "npm" && /^npm:/i.test((d.version ?? "").trim())).map((d) => ecosystemKey(d.name, "npm")));
+  const ownWord = (p: { ecosystem: string; name: string }): boolean => p.ecosystem === "npm" && aliasNames.has(ecosystemKey(p.name, "npm"));
+  const ownNamed = lookedUp.filter((p) => !ownWord(p) && !declaredRows.has(rowKey(p.ecosystem, p.name, p.version))).map(closedFor);
   // The briefing's own rows first: they are never degraded by how many entries the caller declared (C4, I1).
   const named = [...ownNamed.slice(0, MAX_NEW_PACKAGES), ...declaredNew.map(closedFor)];
   const newPackages = [...(await checkNewPackages(liveIntel, named, undefined, recordDeclared))];

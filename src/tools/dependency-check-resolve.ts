@@ -175,6 +175,37 @@ export async function judgeReleaseContents(ctx: PassContext, lookups: Lookups, i
   return items;
 }
 
+/** The identifiers of a version's build metadata. */
+const labelOf = (version: string): string[] => version.slice(version.indexOf("+") + 1).split(".");
+
+/**
+ * Build metadata in the order of the semver crate, which cargo sorts its candidates by: identifier by identifier, a
+ * number by its value and below a word, and the shorter list below the longer one it begins.
+ */
+function byLabel(a: string, b: string): number {
+  const x = labelOf(a);
+  const y = labelOf(b);
+  for (let i = 0; i < x.length && i < y.length; i++) {
+    const p = x[i] ?? "";
+    const q = y[i] ?? "";
+    const n = /^\d+$/.test(p) ? Number(p) : null;
+    const m = /^\d+$/.test(q) ? Number(q) : null;
+    const order = n !== null && m !== null ? n - m : n !== null ? -1 : m !== null ? 1 : p < q ? -1 : p > q ? 1 : 0;
+    if (order !== 0) return order;
+  }
+  return x.length - y.length;
+}
+
+/**
+ * The published crate that is `version` before its build metadata. Where several are (releases that differ in the
+ * label alone), the one cargo takes for `=<version>`: one that is not yanked before one that is, then the highest label.
+ */
+function labelledRelease(index: PackageReleaseIndex, version: string): string | undefined {
+  const same = Object.values(index.releases).filter((x) => x.version.startsWith(`${version}+`));
+  const live = same.filter((x) => !x.withdrawn);
+  return (live.length > 0 ? live : same).map((x) => x.version).sort(byLabel).at(-1);
+}
+
 /**
  * One version per item: an exact `to` (Go: `+incompatible` when that is how
  * the proxy lists it), "latest" (newest stable, not withdrawn), or the
@@ -189,10 +220,15 @@ export function resolveTarget(
   /** PyPI: the Python versions the project declares; a release that does not support them is no safe pick. */
   projectPython: ProjectPython | null = null,
 ): Resolved {
-  const base = provisional(r);
-  if (lookup.status !== "ok") return base;
+  const asked = provisional(r);
+  if (lookup.status !== "ok") return asked;
   const index = lookup.data;
   const target = r.target;
+  // The installed version of a crate likewise (labelledRelease, below): written without the registry's label it was
+  // "not listed on the registry", and the new release was compared with nothing: no trust baseline, no list of the
+  // dependencies it adds.
+  const installed = asked.from !== undefined && r.ecosystem === "crates.io" && !index.releases[asked.from] ? labelledRelease(index, asked.from) : undefined;
+  const base = installed === undefined ? asked : { ...asked, from: installed };
 
   if (target.kind === "exact") {
     let version = target.version;
@@ -202,6 +238,13 @@ export function resolveTarget(
     if (r.ecosystem === "PyPI" && !index.releases[version]) {
       version = Object.keys(index.releases).find((v) => compareIn("PyPI", v, version) === 0) ?? version;
     }
+    // A crate's published version may carry build metadata (`2.0.16+zstd.1.5.7`). Cargo passes over the label when it
+    // matches a requirement, and what was asked comes here without it (validateItem), so the release asked for is the
+    // published one that is this version before its label: the registry's own text, never a caller's. Looked up by the
+    // text without it, no such release was found: `zstd-sys` `=2.0.16+zstd.1.5.7`, and `=2.0.16`, answered unknown,
+    // "not a published version on crates.io", and the bare requirement with them (twelfth pass of the hook's review,
+    // D2, 2026-12-28; in 6.7.2 too).
+    if (r.ecosystem === "crates.io" && !index.releases[version]) version = labelledRelease(index, version) ?? version;
     return { ...base, to: version, ...(version !== target.version ? { requested: r.raw } : {}) };
   }
   if (target.kind === "latest") {

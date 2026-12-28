@@ -297,10 +297,14 @@ interface LinkWalk {
   owed: number;
   /** The most parts that waited at one time while the link being read was read: its target's, with `owed`. */
   peak: number;
-  /** The links being read, the outermost first: one met again while it is read leads back to itself. */
+  /** The links being read, the outermost first, each by what its reading goes by (placesOfLink): one met again so while it is read leads back to itself. */
   open: string[];
-  /** A ring was met in this judging: no way of it is a place to stop at, so no link read in it is kept. */
+  /** A ring was met and the link it began in is still being read: no way that ends now is a place to stop at, so no link read inside that one is kept. */
   looped: boolean;
+  /** The outermost link of `open` that a ring met so far leads back to: the ring is whole inside it. */
+  loopAt: number;
+  /** The link a ring began in has just been read: said once, to the place that reads it (placesPast). */
+  closed: boolean;
   readonly now: number;
   readonly options: LinkOptions;
   /** Whether a folder keeps the paths it was written by (Windows; the platform is a parameter so that the rule has a test on every system). */
@@ -358,7 +362,7 @@ function addPlace(list: Place[], place: Place): void {
 /** Every place `p` may be once each link on every way to it has been judged (none when nothing is there), or the first link that is not followed. */
 function linkPlaces(p: string, options: LinkOptions, seen?: { several: boolean }): readonly Place[] | RefusedLink {
   const abs = path.resolve(p);
-  const walk: LinkWalk = { hops: 0, steps: 0, least: ALWAYS, now: Date.now(), options, keepsNames: (options.platform ?? process.platform) === "win32", stops: null, spared: { hops: 0, steps: 0 }, several: false, owed: 0, peak: 0, open: [], looped: false };
+  const walk: LinkWalk = { hops: 0, steps: 0, least: ALWAYS, now: Date.now(), options, keepsNames: (options.platform ?? process.platform) === "win32", stops: null, spared: { hops: 0, steps: 0 }, several: false, owed: 0, peak: 0, open: [], looped: false, loopAt: Number.POSITIVE_INFINITY, closed: false };
   const places = (() => {
     if (options.below !== undefined && textWithin(path.resolve(options.below), abs)) {
       const below = path.resolve(options.below);
@@ -521,8 +525,19 @@ function placesPast(start: Place, parts: readonly string[], from: number, walk: 
           // Kept when it was followed and every way of its target stopped at a place that is known (a way with none:
           // a folder behind a caller's own text). What it is good until: the earliest of what its reading went by and
           // of what is known of its stops.
-          const stopped = stops.filter((s): s is Stop => s !== null);
-          const whole = !isRefusedLink(ends) && stopped.length > 0 && stopped.length === stops.length;
+          // A link that leads nowhere through a ring is kept as that, with no stop: the ring is link texts alone, which
+          // are believed for the two seconds, and nothing of it is there to look at again. Two kinds: the link a ring
+          // began in, once its reading is over (the ring is whole inside it: what it leads to does not depend on the
+          // links around it), and a link whose one way ended at such a link (stop() gave it nothing). Not a link whose
+          // target was taken more than one way: a reading of it that leads nowhere by a name that is not there is
+          // looked for again. Round 6 kept nothing of a judging that met a ring: 200 links to a chain of 36 links
+          // that ends in a ring read all 37 for every one of the times each is judged, and a ping waited 27 s on
+          // Windows and 7.9 s on Linux with 600 lockfiles (fifth review of the judge, 2026-12-28, J2; 6.7.2: 0.9 and 2.5 s).
+          const ringed = walk.closed;
+          walk.closed = false;
+          const dead = !isRefusedLink(ends) && ends.length === 0 && !several && !walk.looped && (ringed || stops.length === 0);
+          const stopped = dead ? [] : stops.filter((s): s is Stop => s !== null);
+          const whole = dead || (!isRefusedLink(ends) && stopped.length > 0 && stopped.length === stops.length);
           if (whole && told.written.length === 0) through = { stops: stopped, next: i + 1, hops: walk.hops - spared.hops, steps: walk.steps - spared.steps };
           if (key !== null && whole) {
             const keptUntil = Math.min(good, ...stopped.map((s) => s.from.until ?? 0));
@@ -624,17 +639,34 @@ function placesOfKept(kept: KeptLink, next: string, walk: LinkWalk): readonly Pl
  * followed, and the walk of a project stops at a link that is not followed (project-tree.ts), so a project that held a
  * ring in a folder the walk reads was not read at all, every package NOT CHECKED, where 6.7.2 reads it (the lead's own
  * probe, 2026-12-28, out/pl/loop-probe.mjs; new in 6.7.3). A chain that is no ring is still not followed past 40 links.
+ *
+ * "Again" is by what its reading goes by beside the files: its path, and the spellings of its folder, from each
+ * of which a relative target is taken where folders keep the paths they were written by.
+ * Round 6 went by the path alone. With `a\b\l` and `a\k` junctions to `m` and `m\x -> ..\..\k\x`, Windows asked for
+ * `a\b\l\x` goes to `a\k\x`, the same link by another spelling, and from there to `k\x`: no ring. The judge said
+ * "nowhere", and a link to a share at `k\x` was followed unjudged (fifth review of the judge, 2026-12-28, J1; new in
+ * round 6, never published). A ring whose spellings grow at each turn is not seen as one, and ends at the 40 links.
  */
 function placesOfLink(place: Place, part: string, next: string, walk: LinkWalk, told: { target: string; written: readonly string[] }): readonly Place[] | RefusedLink {
-  if (walk.open.includes(next)) {
+  const id = [next, ...place.names].join("\0");
+  const met = walk.open.indexOf(id);
+  if (met >= 0) {
     walk.looped = true;
+    walk.loopAt = Math.min(walk.loopAt, met);
     return NOWHERE;
   }
-  walk.open.push(next);
+  walk.open.push(id);
   try {
     return linkRead(place, part, next, walk, told);
   } finally {
     walk.open.pop();
+    // The ring is whole inside the link it began in. Once that link has been read, what is read after it is no part
+    // of the ring, and the link itself leads nowhere whatever is around it (placesPast keeps it as that).
+    if (walk.looped && walk.loopAt >= walk.open.length) {
+      walk.looped = false;
+      walk.loopAt = Number.POSITIVE_INFINITY;
+      walk.closed = true;
+    }
   }
 }
 
@@ -789,6 +821,12 @@ export function existsBelow(p: string, root: string, reach: ReachOptions = {}): 
   const seen = { several: false };
   const folder = linkPlaces(path.dirname(p), { ...reach, below: root, systemFiles: true }, seen);
   if (isRefusedLink(folder)) return false;
+  // Nowhere, by the judge: nothing is below it, and the system is not asked. Asked by the path as it is written, it
+  // walks a chain of links that ends in a ring to its own limit for every name: 92 ms a name on Windows (J2).
+  if (folder.length === 0) {
+    askedOfTheSystem = [];
+    return false;
+  }
   // The folder is judged; the name itself is looked at once, without following it. A name that is not there (the usual
   // answer: the venv scan asks it of every folder beside the project) or that is no link costs this one call, where
   // judging it whole and then asking existsSync cost three (audit 2026-12-22: the rules read took 52 ms, 29 before).

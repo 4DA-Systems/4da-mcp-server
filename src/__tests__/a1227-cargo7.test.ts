@@ -126,6 +126,8 @@ describe("a crate cargo does not take, by its own `publish`", () => {
   it("a manifest that cannot be parsed still says it", () => {
     sibling('publish = ["acme"]\nx = [\n');
     expect(why("zq-x")).toContain("publishes it to");
+    // And nothing else is withheld for it: it is no workspace root.
+    expect(all()).toBeNull();
   });
 
   it("a crate below a `paths` folder too", () => {
@@ -254,12 +256,97 @@ describe("a crate the project's own Cargo.lock takes from crates.io (review 4, I
     expect(asked()).toContain("util-x");
   });
 
+  it("a workspace root goes by its own lock, not by one of a root above it (A4)", () => {
+    project({ "../Cargo.toml": '[workspace]\nmembers = []\n', "../Cargo.lock": locked("util-x", CRATES_IO), "Cargo.toml": `${APP}[workspace]\n`, "vendor/w/u/Cargo.toml": pkg("util-x", "", 'publish = ["acme"]\n') });
+    expect(names()).toContain("util-x");
+  });
+
+  it("a dash in the one and an underscore in the other are one crate (A2)", () => {
+    project({ "vendor/w/u/Cargo.toml": pkg("util_x", "", 'publish = ["acme"]\n'), "Cargo.lock": locked("util-x", CRATES_IO) });
+    expect(names()).not.toContain("util_x");
+  });
+
+  it("where the project's root is on a network path no lock is asked: cargo's is the one beside that root (A3)", () => {
+    project({ "Cargo.toml": APP.replace("[dependencies]", 'workspace = "//192.0.2.1/s/w"\n[dependencies]'), "vendor/w/u/Cargo.toml": pkg("util-x", "", 'publish = ["acme"]\n'), "Cargo.lock": locked("util-x", CRATES_IO) });
+    expect(names()).toContain("util-x");
+  });
+
+  it("the vendored workspace's own lock decides nothing, for a configuration's patch (A1)", () => {
+    lay({ ...patched("vendor/w/a"), "vendor/w/Cargo.toml": WS, "vendor/w/a/Cargo.toml": pkg("a"), "vendor/w/b/Cargo.toml": pkg("b"), "vendor/w/u/Cargo.toml": pkg("util-x", "", 'publish = ["acme"]\n'), "vendor/w/Cargo.lock": locked("util-x", CRATES_IO) });
+    expect(why("util-x")).toContain("publishes it to");
+  });
+
   it("two projects of one reading over the same folder each go by their own lock", () => {
     const app = (name: string) => pkg(name, `[workspace]\n[dependencies]\nm = { path = "../vendor/w/a" }\n`);
     lay({ "p1/Cargo.toml": app("p1"), "p2/Cargo.toml": app("p2"), "p1/Cargo.lock": locked("util-x", CRATES_IO), "vendor/w/Cargo.toml": WS, "vendor/w/a/Cargo.toml": pkg("a"), "vendor/w/b/Cargo.toml": pkg("b"), "vendor/w/u/Cargo.toml": pkg("util-x", "", 'publish = ["acme"]\n') });
     const shared = { within: dir, manifests: new Map(), given: new Set<never>() };
     expect(manifestPrivateSources(at("p1"), "crates.io", shared).map((entry) => entry.name)).not.toContain("util-x");
     expect(manifestPrivateSources(at("p2"), "crates.io", shared).map((entry) => entry.name)).toContain("util-x");
+  });
+});
+
+describe("a private crate cargo takes from the folder, and a Cargo.lock older than that (review 5, J3)", () => {
+  const CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index";
+  const entry = (name: string, version: string, source = "") => `\n[[package]]\nname = "${name}"\nversion = "${version}"\n${source && `source = "${source}"\n`}`;
+  const STALE = `version = 4\n${entry("app", "1.0.0")}${entry("zq-x", "1.0.0", CRATES_IO)}`;
+  /** cargo 1.97, offline, writes this where another crate needs 0.5 from crates.io: it builds both. */
+  const BOTH = `version = 4\n${entry("app", "1.0.0")}${entry("zq-x", "0.5.0", CRATES_IO)}${entry("zq-x", "1.0.0")}`;
+  const WS = '[workspace]\nmembers = ["a", "b", "x"]\n';
+  const NEEDS = '[dependencies]\nzq-x = { version = "1", path = "../x", registry = "acme" }\n';
+  const PLAIN = '[dependencies]\nzq-x = { version = "1", path = "../x" }\n';
+  const PUB = 'publish = ["acme"]\n';
+  /** Each was run with cargo 1.97, offline: it takes the crate from the folder and writes the lock anew. */
+  const LAYOUTS: Array<[string, Record<string, string>]> = [
+    ["the patched crate needs it by a path, and it says where it is published", { "vendor/w/a/Cargo.toml": pkg("a", PLAIN), "vendor/w/x/Cargo.toml": pkg("zq-x", "", PUB) }],
+    ["the patched crate names the registry beside the path", { "vendor/w/a/Cargo.toml": pkg("a", NEEDS) }],
+    ["two paths down", { "vendor/w/a/Cargo.toml": pkg("a", '[dependencies]\nb = { path = "../b" }\n'), "vendor/w/b/Cargo.toml": pkg("b", NEEDS), "vendor/w/x/Cargo.toml": pkg("zq-x", "", PUB) }],
+    ["its workspace says where it is published", { "vendor/w/Cargo.toml": `${WS}[workspace.package]\n${PUB}`, "vendor/w/a/Cargo.toml": pkg("a", PLAIN), "vendor/w/x/Cargo.toml": pkg("zq-x", "", "publish.workspace = true\n") }],
+    ["the root that says where it is published was not read", { "vendor/w/a/Cargo.toml": pkg("a", PLAIN), "vendor/w/x/Cargo.toml": pkg("zq-x", "", 'workspace = "../none"\npublish.workspace = true\n') }],
+    ["the patched crate inherits it from the workspace's table", { "vendor/w/Cargo.toml": `${WS}[workspace.dependencies]\nzq-x = { version = "1", path = "x", registry = "acme" }\n`, "vendor/w/a/Cargo.toml": pkg("a", "[dependencies]\nzq-x.workspace = true\n") }],
+    ["it is the patched crate itself", { "vendor/w/a/Cargo.toml": pkg("zq-x", "", PUB) }],
+  ];
+  const project = (more: Record<string, string>, lock: string) => lay({ "vendor/w/Cargo.toml": WS, "vendor/w/a/Cargo.toml": pkg("a"), "vendor/w/b/Cargo.toml": pkg("b"), "vendor/w/x/Cargo.toml": pkg("zq-x"), "Cargo.lock": lock, ...more });
+  const APP = pkg("app", '[dependencies]\na = "1"\n');
+  /** The names given as private whatever the registry holds: a local copy alone leaves the registry's to be checked. */
+  const names = () => manifestPrivateSources(dir, "crates.io", { within: dir }).filter((found) => !found.local).map((found) => found.name);
+
+  it.each(LAYOUTS)("[patch] in Cargo.toml, %s: withheld, and checked where the lock holds both", (_what, more) => {
+    project({ ...more, "Cargo.toml": `${APP}[patch.crates-io]\na = { path = "vendor/w/a" }\n` }, STALE);
+    expect(names()).toContain("zq-x");
+    lay({ "Cargo.lock": BOTH });
+    expect(names()).not.toContain("zq-x");
+  });
+
+  it.each(LAYOUTS)("a configuration's [patch], %s: the same", (_what, more) => {
+    project({ ...more, "Cargo.toml": APP, ".cargo/config.toml": '[patch.crates-io]\nother = { path = "vendor/w/a" }\n' }, STALE);
+    // (The own name of the crate a configuration patches is the patch's to withhold.)
+    expect(why("zq-x")).not.toBeNull();
+    lay({ "Cargo.lock": BOTH });
+    expect(why("zq-x")).toBeNull();
+  });
+
+  it("a crate below a `paths` folder is checked: cargo writes that it comes from crates.io, and the lock is not old", () => {
+    project({ "vendor/w/a/Cargo.toml": pkg("a", NEEDS), "vendor/w/x/Cargo.toml": pkg("zq-x", "", PUB), "Cargo.toml": APP, ".cargo/config.toml": 'paths = ["vendor"]\n' }, STALE);
+    expect(why("zq-x")).toBeNull();
+  });
+
+  it("one the taken crate needs from another registry, with no path", () => {
+    const more = { "vendor/w/a/Cargo.toml": pkg("a", ZQ) };
+    project({ ...more, "Cargo.toml": `${APP}[patch.crates-io]\na = { path = "vendor/w/a" }\n` }, STALE);
+    expect(names()).toContain("zq-x");
+    fs.rmSync(at("Cargo.toml"));
+    lay({ "Cargo.toml": APP, ".cargo/config.toml": '[patch.crates-io]\na = { path = "vendor/w/a" }\n' });
+    expect(why("zq-x")).toContain("acme");
+  });
+
+  it("a crate the lock takes from crates.io and the taken crate has by a path alone is checked, a configuration's too", () => {
+    project({ "vendor/w/a/Cargo.toml": pkg("a", PLAIN), "Cargo.toml": APP, ".cargo/config.toml": '[patch.crates-io]\na = { path = "vendor/w/a" }\n' }, STALE);
+    expect(why("zq-x")).toBeNull();
+  });
+
+  it("a broken manifest of a taken crate still says where it is published", () => {
+    project({ "vendor/w/a/Cargo.toml": pkg("a", PLAIN), "vendor/w/x/Cargo.toml": pkg("zq-x", "", `${PUB}x = [\n`), "Cargo.toml": `${APP}[patch.crates-io]\na = { path = "vendor/w/a" }\n` }, STALE);
+    expect(names()).toContain("zq-x");
   });
 });
 
