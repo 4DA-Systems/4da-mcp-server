@@ -294,7 +294,8 @@ const MAX_LISTED_UNLOCKED = 25;
  * is not counted (`peerDependencies`, which npm installs), the settings of its folder are asked through it, and one that
  * declares nothing yet is where an agent adds the first dependency while the server runs (reviews C1 F2 and C2 F3 of
  * 2026-12-27; in 6.7.2 too). Those take the places the others leave: thousands of `{ "type": "module" }` in a
- * repository's examples push no manifest with a dependency past the bound.
+ * repository's examples push no manifest with a dependency past the bound. So does the pyproject.toml of a project that a
+ * uv.lock above holds, which is read for its sources alone.
  */
 export const UNLOCKED_READ = { bound: 512 };
 
@@ -611,6 +612,11 @@ class LockCover {
     }
     return this.python.has(name.trim().toLowerCase().replace(/[-_.]+/g, "-"));
   }
+
+  /** coversPythonProject, where a uv.lock is among the directory's lockfiles. */
+  coversUvProject(name: string): boolean {
+    return this.locks.includes("uv.lock") && this.coversPythonProject(name);
+  }
 }
 
 /** The path of `rel` below `base` (both relative to the walk's root). */
@@ -640,7 +646,7 @@ const declaresCargoWorkspace = (content: string): boolean => {
   return unread === null && paths.some((p) => p.path[0] === "workspace" && p.path.length > 1);
 };
 
-/** A manifest no lockfile pins. `bare`: it declares no dependency that is counted, so it is read for its sources and never listed. */
+/** A manifest no lockfile pins. `bare`: it declares no dependency that is counted, or it is the pyproject.toml of a project a uv.lock above holds, so it is read for its sources and never listed. */
 type UnlockedManifest = { name: string; ecosystem: string; dependencies: number; unreadable?: string; bare?: true };
 
 /** Whether nothing that is a file stands at the path whose reading threw `error` (a folder of that name): no tool takes anything from it. */
@@ -713,6 +719,9 @@ function unlockedManifestsIn(dir: string, rel: string, names: string[], covers: 
       const count = declared.deps.length + declared.devDeps.length || tomlDependencyEntries(content, "pyproject");
       const project = /^name\s*=\s*["']([^"']+)["']/m.exec(tomlTable(content, "project") ?? tomlTable(content, "tool.poetry") ?? "")?.[1] ?? null;
       if (count > 0 && !(project && covers.some((c) => c.coversPythonProject(project)))) out.push({ name: "pyproject.toml", ecosystem: "PyPI", dependencies: count });
+      // A uv workspace member: its own `[tool.uv.sources]` say where a dependency comes from that the lock does not hold yet,
+      // and nobody read them beside a lock that lists the member (fifth review of the readers, U1, 2026-12-29; in 6.7.2 too).
+      else if (project && covers.some((c) => c.coversUvProject(project))) out.push({ name: "pyproject.toml", ecosystem: "PyPI", dependencies: count, bare: true });
     } catch {
       // unreadable: nothing can be said about it
     }
@@ -1273,8 +1282,9 @@ function walkProjectTree(
         // No lockfile here: a manifest is covered only when a lockfile above holds it as a workspace member.
         for (const manifest of unlockedManifestsIn(sub, childRel, names, here)) {
           const readForSources = (name: string) => /(?:^|\/)(?:Cargo\.toml|package\.json)$/.test(name);
-          // (A pyproject.toml that reads is a group of its own; one that does not may still hide a private index: third review, H3.)
-          if (readForSources(manifest.name) || manifest.unreadable !== undefined) (manifest.bare ? bareForSources : forSources).push({ path: `${childRel}/${manifest.name}`, ecosystem: manifest.ecosystem });
+          // (A pyproject.toml that reads is a group of its own; one that does not may still hide a private index: third review, H3;
+          // and one a uv.lock covers is no group, so its sources are read here: U1.)
+          if (readForSources(manifest.name) || manifest.unreadable !== undefined || manifest.bare) (manifest.bare ? bareForSources : forSources).push({ path: `${childRel}/${manifest.name}`, ecosystem: manifest.ecosystem });
           if (manifest.bare) continue;
           unlockedCount++;
           const listed = unlocked.filter((u) => readForSources(u.path) === readForSources(manifest.name)).length;

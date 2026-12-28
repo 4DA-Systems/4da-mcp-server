@@ -599,8 +599,10 @@ function tomlNet(paths: readonly TomlPath[], handled: ReadonlySet<TomlPath>, ser
     if (handled.has(p) || skip(p.path.map(keyNorm))) continue;
     const { location, links } = locationPath(p.path);
     if (!location) continue;
-    for (const value of tomlValueStrings(p.value)) {
-      const v = value.trim();
+    // An environment variable lists its indexes in one string (`PIP_EXTRA_INDEX_URL = "<url> <url>"`), and uv names one
+    // `name=<url>`: each URL is judged by itself (fifth review of the readers, X1).
+    for (const value of tomlValueStrings(p.value).flatMap((x) => x.trim().split(/[\s,;]+(?=(?:[\w.-]+=)?[a-z][a-z0-9+.-]*:\/\/)/i))) {
+      const v = value.trim().replace(/^[\w.-]+=(?=[a-z][a-z0-9+.-]*:\/\/)/i, "");
       if (isUrlText(v) && !/^file:/i.test(v)) {
         if (!servesPublic(v)) out.push({ url: v, setting: p.path.join(".") });
       } else if (links && isLocalText(v)) out.push({ url: findLinksLabel(v), setting: p.path.join(".") });

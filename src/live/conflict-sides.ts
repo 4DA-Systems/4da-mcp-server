@@ -232,9 +232,9 @@ export const isLeftOut = (file: string): boolean => reading?.unlooked.has(file) 
 /** Whether the reading that is open looks at the raw text of such a file now: once, in its second pass. */
 export const showsRawText = (file: string): boolean => !reading || (reading.pass === 1 && !reading.unlooked.has(file));
 
-/** The text of `file` to the reading that is open: null when none is, or the text holds no marker; `unread` when it is not known to it. */
+/** The text of `file` to the reading that is open: null when none is, or the text holds no start or end of a conflict (a divider alone is the underline of a title in a whole file); `unread` when it is not known to it. */
 export function sideOf(file: string, text: string): { text: string } | { unread: true } | null {
-  if (!reading || !holdsConflictMarker(text)) return null;
+  if (!reading || !holdsConflictEnd(text)) return null;
   const known = reading.met.get(file);
   // The second reading takes what the first found, so that the two agree on the files past a bound.
   const lock = LOCKFILE.test(file);

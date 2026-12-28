@@ -802,7 +802,8 @@ export interface UnlockedManifestSources {
  * public: a broken manifest in some folder of a repository, which cargo cannot read either, does not withhold a whole
  * ecosystem by itself (CHANGELOG.md, known limits).
  *
- * A pyproject.toml is here only when it was not read: one that reads is a group of its own (unreadPyprojectSources).
+ * A pyproject.toml is here when it was not read, or when a uv.lock above holds its project: any other that reads is a
+ * group of its own (unreadPyprojectSources).
  *
  * `inputs` is given the other files read on the way (the workspace root a Cargo.toml inherits from) with their signatures.
  */
@@ -882,7 +883,7 @@ function unlockedSourcesOnce(root: string, manifests: ReadonlyArray<{ path: stri
           else if (entry.name) out.entries.push({ ecosystem, entry });
         }
       } else if (ecosystem === "PyPI") {
-        // One that reads is a group (unlockedPythonGroups); this one did not when the project was walked.
+        // One that reads is a group (unlockedPythonGroups); this one did not when the project was walked, or a uv.lock holds its project.
         const { entries, unread } = unreadPyprojectSources(path.join(dir, base));
         for (const entry of entries) out.entries.push({ ecosystem, entry });
         if (unread) notRead(ecosystem, unread);
