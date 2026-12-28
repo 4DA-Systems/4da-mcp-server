@@ -37,7 +37,7 @@ import { stripTrailingCommas } from "./bun-lockfile.js";
 import { ABSENT, addSignatures, anySignatureChanged, fileSignature, signatureMap, type FileSignature } from "./file-signature.js";
 import { pushAll } from "../array-utils.js";
 import { exactVersion, MAX_LOCKFILE_LINE, parsePnpmKey, textLines } from "./js-lockfile-readers.js";
-import { bothSides } from "./conflict-sides.js";
+import { bothSides, notAllRead } from "./conflict-sides.js";
 import { pipfileSources } from "./pipfile-sources.js";
 import { noteRead, tooManyReads, WATCHED_READS, withReadsNoted } from "./reads-seen.js";
 import { asOneRuleReading, readRuleFile, type RuleFileRead } from "./text-file.js";
@@ -1951,8 +1951,9 @@ export class PrivatePackageRules {
   /** How a file reached through a `${NAME}` is named (S4), by the path it was read from: held words name it so too (review A, 2026-12-22). */
   private readonly shownAs = new Map<string, string>();
   /**
-   * What the settings files say when each one in a merge conflict is read as its other side: asked after this reading's
-   * own rules, by every question (an answer of either is in force). Null for a project with no such file.
+   * What the settings files say when those in a merge conflict are read by other sides (bothSides), each reading holding
+   * the next: asked after this reading's own rules, by every question (an answer of any is in force). Null for a project
+   * with no such file.
    */
   private theirs: PrivatePackageRules | null = null;
   /** The settings files in a merge conflict: read by their sides (`whole`), or not known (`open`). */
@@ -2002,15 +2003,18 @@ export class PrivatePackageRules {
       const own = () => asOneRuleReading(() => this.readRules(dirs, env, memberDirs, mirrors));
       if (options.side) own();
       else {
-        let ours = true;
+        let last: PrivatePackageRules | null = null;
         const seen = new Map<string, FileSignature>();
-        const { conflicts } = withReadsNoted(seen, () => bothSides(() => {
-          if (ours) own();
-          else this.theirs = new PrivatePackageRules(dirs, env, memberDirs, { side: true });
-          ours = false;
-        }, false));
-        this.conflicts = conflicts;
-        for (const [file, signature] of this.theirs?.inputs ?? []) if (!this.inputs.has(file)) this.inputs.set(file, signature);
+        const read = withReadsNoted(seen, () => bothSides(() => {
+          if (last === null) own();
+          else last.theirs = new PrivatePackageRules(dirs, env, memberDirs, { side: true });
+          last = last?.theirs ?? this;
+        }));
+        this.conflicts = read.conflicts;
+        // (One that was not looked at withholds its ecosystem by itself: noteUnreadable.)
+        const partly = notAllRead({ unlooked: 0, uncrossed: read.uncrossed });
+        if (partly) this.failures.push({ ecosystems: RULE_ECOSYSTEMS, where: "this project's registry configuration", what: partly });
+        for (const other of this.otherSides()) for (const [file, signature] of other.inputs) if (!this.inputs.has(file)) this.inputs.set(file, signature);
         // What was looked for beside the settings files themselves (the folders that may be virtual environments, the
         // manifests a rule depends on): watched by the record of the reading (reads-seen.ts).
         this.folderInputs = new Set([...this.folderInputs, ...[...seen.keys()].filter((p) => !this.inputs.has(p))]);
@@ -2885,7 +2889,7 @@ export class PrivatePackageRules {
 
   /** True when a file the rules came from, or the environment behind them, has changed since. */
   stale(env: NodeJS.ProcessEnv = this.env): boolean {
-    return this.retry || this.theirs?.retry === true || envKeyOf(env, this.consulted) !== this.envKey || anySignatureChanged(this.inputs);
+    return this.retry || this.otherSides().some((other) => other.retry) || envKeyOf(env, this.consulted) !== this.envKey || anySignatureChanged(this.inputs);
   }
 
   /**
@@ -2898,12 +2902,19 @@ export class PrivatePackageRules {
     return this.held.length === 0 ? own : JSON.stringify([own, this.held.map((h) => [h.missing, h.rules.fingerprintParts()])]);
   }
 
+  /** The readings by other sides that this one holds (theirs). */
+  private otherSides(): PrivatePackageRules[] {
+    const out: PrivatePackageRules[] = [];
+    for (let at = this.theirs; at !== null; at = at.theirs) out.push(at);
+    return out;
+  }
+
   /** What this read says, part by part (fingerprint; saysMoreThan): its own rules, never the held ones. */
   private fingerprintParts(): string[][] {
     const own = this.ownFingerprintParts();
-    const theirs = this.theirs?.ownFingerprintParts();
+    const others = this.otherSides().map((other) => other.ownFingerprintParts());
     // The conflicts too: they are said, whatever the two sides agree on.
-    return [...(theirs ? own.map((part, i) => [...new Set([...part, ...theirs[i]])]) : own), [...this.conflicts].map(([file, kind]) => `${file}|${kind}`).sort()];
+    return [...(others.length > 0 ? own.map((part, i) => [...new Set([...part, ...others.flatMap((other) => other[i])])]) : own), [...this.conflicts].map(([file, kind]) => `${file}|${kind}`).sort()];
   }
 
   private ownFingerprintParts(): string[][] {
@@ -3327,7 +3338,7 @@ export class PrivatePackageRules {
   /** Which file maps `scope` (`@acme`) to a private registry, or null. */
   privateScopeFile(scope: string): string | null {
     const key = scope.toLowerCase();
-    const ofRules = (r: PrivatePackageRules) => r.npmScopes.get(key) ?? r.theirs?.npmScopes.get(key) ?? null;
+    const ofRules = (r: PrivatePackageRules): string | null => [r, ...r.otherSides()].map((side) => side.npmScopes.get(key)).find((file) => file !== undefined) ?? null;
     return ofRules(this) ?? this.fromHeld(ofRules, (file, kept) => `${file} (${kept(file)})`);
   }
 

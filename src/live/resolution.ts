@@ -36,13 +36,13 @@ import { cargoPlatformRecheckDue, cargoPlatformStatus } from "./cargo-platform.j
 import { parsePyprojectDependencies } from "../project-manifests.js";
 import { scanCurrentProject } from "../project-scanner.js";
 import { workspaceSearchDirs } from "../project-tree.js";
-import { NOT_TOML, oneMemberPass } from "./cargo-members.js";
+import { NOT_TOML, oneMemberPass, type MemberPass } from "./cargo-members.js";
 import { cutText, MAX_VERSION_LENGTH, nameTooLong, withoutUnreadableReleases } from "./release-length.js";
 import { FileTooLargeError, projectBytesRead, readManifestText, readRuleFile, readTextFile } from "./text-file.js";
 import { readPackageDeclarations, readPackageManifests } from "./unread-package.js";
 import { unreadPyprojectSources } from "./unread-pyproject.js";
 import { unreadFileEntry } from "./unread-file.js";
-import { bothSides } from "./conflict-sides.js";
+import { bothSidesSteps, keptForSides, notAllRead } from "./conflict-sides.js";
 import { notingReads, tooManyReads, WATCHED_READS, withReadsNoted } from "./reads-seen.js";
 import { runSteps, type Steps } from "./yield-point.js";
 import type { InstallDriftRecord, ResolutionSourceRecord, ResolvedDependency } from "./types.js";
@@ -144,7 +144,7 @@ function workspaceMemberDirs(dir: string, workspaces: string[]): string[] {
   }
   if (patterns.length === 0) return [];
   try {
-    return expandWorkspaces(dir, patterns).dirs;
+    return keptForSides([dir, ...patterns].join("\0"), () => expandWorkspaces(dir, patterns)).dirs;
   } catch {
     return [];
   }
@@ -539,8 +539,9 @@ export function* resolveGroupSteps(group: ResolutionGroup, onStep: (step: InitSt
   // a1201 (A3): every other ecosystem's names its lockfile installs only from git, a URL or an archive
   // (lockOnlyNotRegistry) join the same list, so they stay withheld here and in other projects.
   // Each file in a merge conflict (package.json, pnpm-workspace.yaml) by its sides: what either gives is in force.
+  yield;
   const over: MembersRead = { tooMany: 0, signatures: reads, digests: new Map() };
-  const direct = ecosystem === "npm" ? withReadsNoted(reads, () => bothSides(() => nonRegistryDirect(group.dir, read, watched, manifestAliases, catalogProblems, undefined, over))) : null;
+  const direct = ecosystem === "npm" ? yield* notingReads(reads, bothSidesSteps(() => nonRegistryDirect(group.dir, read, watched, manifestAliases, catalogProblems, undefined, over))) : null;
   const notRegistry = direct ? (direct.answers.length > 1 ? distinct(direct.answers.flat()) : direct.answers[0]) : lockNotRegistryEntries(read, ecosystem);
   const aliasOf = (name: string) => read.aliases?.get(name) ?? manifestAliases.get(name) ?? name;
   const real = (names: string[]) => (read.aliases || manifestAliases.size > 0 ? [...new Set(names.map(aliasOf))] : names);
@@ -552,8 +553,8 @@ export function* resolveGroupSteps(group: ResolutionGroup, onStep: (step: InitSt
       ? tooManyReads(reads.size)
       : over.tooMany > 0
         ? `belongs to a workspace of ${over.tooMany.toLocaleString("en-US")} members whose package.json files are more than the ${MEMBER_READING.most / 1048576} MB this server reads of them together, so what they take from where is not known`
-        : (direct?.unlooked ?? 0) > 0
-          ? unlookedReason(direct!.unlooked)
+        : direct
+          ? notAllRead(direct)
           : null;
   // A package.json and a folder can change with nothing read from them changing (inputDigest).
   const added = new Map([...reads].slice(0, WATCHED_READS.most).filter(([file]) => !signatures.has(file)));
@@ -663,9 +664,6 @@ export function* resolveGroupSteps(group: ResolutionGroup, onStep: (step: InitSt
 
 /** Each entry once: both sides of a merge conflict give what they agree on. */
 const distinct = (entries: NotRegistryDependency[]): NotRegistryDependency[] => [...new Map(entries.map((e) => [JSON.stringify(e), e])).values()];
-
-/** Why, completing "<file> ...", when files in a merge conflict were not looked at (CONFLICT_READING.raw). */
-const unlookedReason = (count: number): string => `belongs to a project with more text in unresolved merge conflicts than this server looks at (${count.toLocaleString("en-US")} ${count === 1 ? "file was" : "files were"} not looked at), so what it takes from where is not known (resolve the conflicts)`;
 
 /** Whether a signature is a folder's: only those have the change time here (fileSignature). */
 const isFolderSignature = (signature: FileSignature): boolean => signature.split(":").length === 4;
@@ -807,22 +805,27 @@ export interface UnlockedManifestSources {
  *
  * `inputs` is given the other files read on the way (the workspace root a Cargo.toml inherits from) with their signatures.
  */
-export function unlockedManifestSources(root: string, manifests: ReadonlyArray<{ path: string; ecosystem: string }>, known: ReadonlyArray<ResolutionGroup>, inputs?: Map<string, FileSignature>): UnlockedManifestSources {
+export const unlockedManifestSources = (root: string, manifests: ReadonlyArray<{ path: string; ecosystem: string }>, known: ReadonlyArray<ResolutionGroup>, inputs?: Map<string, FileSignature>): UnlockedManifestSources => runSteps(unlockedManifestSourcesSteps(root, manifests, known, inputs));
+
+/** The same as steps, pausing between the readings of files in a merge conflict. `pass`: the Cargo members the walk has read. */
+export function* unlockedManifestSourcesSteps(root: string, manifests: ReadonlyArray<{ path: string; ecosystem: string }>, known: ReadonlyArray<ResolutionGroup>, inputs?: Map<string, FileSignature>, pass?: MemberPass): Steps<UnlockedManifestSources> {
   const reads = new Map<string, FileSignature>();
   let ours = true;
   // Each file in a merge conflict by its sides. The second reading has a pass of its own: what the first parsed is the other side's.
-  const { answers, conflicts, unlooked } = withReadsNoted(reads, () =>
-    bothSides(() => {
-      const read = () => unlockedSourcesOnce(root, manifests, known, inputs);
-      if (!ours) return oneMemberPass(read, new Map());
+  const read = yield* notingReads(
+    reads,
+    bothSidesSteps(() => {
+      const own = ours ? pass : new Map();
       ours = false;
-      return read();
+      return oneMemberPass(() => unlockedSourcesOnce(root, manifests, known, inputs), own);
     }),
   );
+  const { answers, conflicts } = read;
   const out: UnlockedManifestSources = { entries: answers.flatMap((a) => a.entries), unread: answers.flatMap((a) => a.unread), files: answers[0].files, ...(conflicts.size > 0 ? { conflicts } : {}) };
   if (inputs) addSignatures(inputs, new Map([...reads].slice(0, WATCHED_READS.most)));
   if (reads.size > WATCHED_READS.most) for (const ecosystem of new Set(manifests.map((m) => m.ecosystem))) out.unread.push({ ecosystem, entry: unreadFileEntry(path.resolve(root, manifests[0].path), tooManyReads(reads.size)) });
-  if (unlooked > 0) for (const ecosystem of new Set(manifests.map((m) => m.ecosystem))) out.unread.push({ ecosystem, entry: unreadFileEntry(path.resolve(root, manifests[0].path), unlookedReason(unlooked)) });
+  const partly = notAllRead(read);
+  if (partly) for (const ecosystem of new Set(manifests.map((m) => m.ecosystem))) out.unread.push({ ecosystem, entry: unreadFileEntry(path.resolve(root, manifests[0].path), partly) });
   return out;
 }
 

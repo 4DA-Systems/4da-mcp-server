@@ -15,7 +15,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { pathTextReach, refusedLinkOnPath, refusedLinkWords, type RefusedLink } from "../path-links.js";
 import { notOpenedWords, pathReachPlatform } from "../path-reach.js";
-import { holdsConflictEnd, isLeftOut, keptSide, openConflictReason, sideOf } from "./conflict-sides.js";
+import { countRead, holdsConflictEnd, isLeftOut, keptSide, openConflictReason, sideOf } from "./conflict-sides.js";
 import { noteRead } from "./reads-seen.js";
 import { maxLockfileBytes, tooLargeText } from "./bounded-read.js";
 
@@ -277,6 +277,7 @@ function readText(file: string): { text: string; side?: true } {
   const size = projectFileStat(file).size;
   if (size > maxLockfileBytes(file)) throw new FileTooLargeError(file, size);
   const bytes = readRegularFile(file, maxLockfileBytes(file));
+  countRead(bytes.length);
   const text = decodeText(bytes);
   // What this server does not decode as the tools do is not read, and that is said: a file in UTF-32 (pip reads it by
   // its mark; decoded here as UTF-16 it is NUL characters and nothing else), and one in two encodings (the same look as
@@ -427,6 +428,7 @@ export function readRuleFile(file: string, limit?: { bytes: number; words: strin
   if (text.includes("\0")) return { state: "unreadable", reason: UNDECODED_TEXT, bytes };
   // Two encodings in one file: the part a tool reads is not the part this decoding shows (holdsPlainTextBesideUtf16).
   if (holdsPlainTextBesideUtf16(bytes)) return { state: "unreadable", reason: TWO_ENCODINGS_FILE, bytes };
+  countRead(bytes.length);
   const side = sideOf(file, text);
   if (side && "unread" in side) return { state: "unreadable", reason: openConflictReason(path.basename(file)), bytes };
   return { state: "read", text: side ? side.text : text };
@@ -526,7 +528,10 @@ export function readManifestText(file: string): string {
     return readTextFile(file);
   }
   const hit = manifestMemo.get(file);
-  if (hit && hit.key === key) return hit.text;
+  if (hit && hit.key === key) {
+    countRead(hit.text.length);
+    return hit.text;
+  }
   const read = readText(file);
   const text = read.text;
   // The text of the side this reading reads is no other reading's.

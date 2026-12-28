@@ -12,7 +12,7 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { MOST_BYTES } from "../live/bounded-read.js";
 import { bothSides, CONFLICT_READING } from "../live/conflict-sides.js";
-import { LiveIntelligence } from "../live/index.js";
+import { callMark, LiveIntelligence } from "../live/index.js";
 import { requirementIndexOptions } from "../live/lockfile-parsers-pygo.js";
 import { looseJson } from "../live/loose-json.js";
 import { resetPrivateGuard } from "../live/private-guard.js";
@@ -104,12 +104,34 @@ describe("two files in one merge", () => {
     put("package.json", conflict('{"name":"r","workspaces":["p/*"]}\n', '{"name":"r"}\n'));
     expect([why("npm", "zq-a"), why("npm", "zq-b")].map((w) => w !== null)).toEqual([true, true]);
   });
-  it("up to so many files, past which each is read by its sides alone: twice, not four times", () => {
-    for (const f of ["a", "b"]) put(f, conflict("1\n", "2\n"));
-    const read = () => bothSides(() => readTextFile(at("a")).trim() + readTextFile(at("b")).trim()).answers;
-    expect(read()).toEqual(["11", "22", "12", "21"]);
+  it("as long as that reads no more than so much again: past it by the sides alone, and what they say together is not known", () => {
+    for (const f of ["a", "sub/b"]) put(f, conflict("1\n", "2\n"));
+    put("whole", "x".repeat(10_000));
+    const read = () => bothSides(() => readTextFile(at("whole")).length + readTextFile(at("a")).trim() + readTextFile(at("sub/b")).trim());
+    expect(read()).toMatchObject({ answers: ["1000011", "1000022", "1000012", "1000021"], uncrossed: 0 });
+    // Two readings more, each of the whole file and of two that count as 4 KB.
+    CONFLICT_READING.crossed = 2 * (10_000 + 2 * 4_096);
+    expect(read().uncrossed).toBe(0);
+    CONFLICT_READING.crossed--;
+    expect(read()).toMatchObject({ answers: ["1000011", "1000022"], unlooked: 0, uncrossed: 2 });
+  });
+  const PAST: Array<[string, string, string, Record<string, string>]> = [
+    ["npm, beside a lockfile", "npm", "lodash", { "package.json": conflict('{"name":"r","workspaces":["p/*"]}\n', '{"name":"r"}\n'), "p/a/package.json": conflict('{"name":"zq-a"}\n', '{"name":"zq-b"}\n'), "package-lock.json": J({ name: "r", lockfileVersion: 3, packages: { "": { name: "r" }, "node_modules/ms": { version: "2.1.3" } } }) }],
+    ["npm, with no lockfile", "npm", "lodash", { "s/package.json": conflict('{"name":"r","workspaces":["p/*"]}\n', '{"name":"r"}\n'), "s/p/a/package.json": conflict('{"name":"zq-a"}\n', '{"name":"zq-b"}\n') }],
+    ["Go", "Go", "golang.org/x/text", { "go.work": conflict("go 1.22\n\nuse ./a\n", "go 1.21\n\nuse ./a\n"), "a/go.mod": conflict("module example.com/zq/a\n\ngo 1.22\n", "module example.com/a\n\ngo 1.22\n") }],
+    ["settings", "npm", "lodash", { "package.json": '{"name":"x"}\n', ".npmrc": conflict("fund=false\n", "fund=true\n"), "bunfig.toml": conflict("[install]\nexact = true\n", "[install]\nexact = false\n") }],
+  ];
+  it.each(PAST)("%s: past it a name that is not installed is not looked up, and is again once the merge is resolved", async (_id, ecosystem, open, files) => {
+    for (const [f, body] of Object.entries(files)) put(f, body);
+    expect(why(ecosystem, open)).toBeNull();
     CONFLICT_READING.crossed = 1;
-    expect(read()).toEqual(["11", "22"]);
+    const live = project();
+    expect(live.lookupPrivateReason(ecosystem, open)).toContain("for each way those may be merged, so what it takes from where is not known (resolve the conflicts)");
+    if (files["package-lock.json"]) expect(live.lookupPrivateReason("npm", "ms")).toBeNull();
+    for (const [f, body] of Object.entries(files)) if (body.startsWith("<<<<<<<")) put(f, body.slice(body.indexOf("=======\n") + 8, body.indexOf(">>>>>>>")));
+    await live.beginCall(callMark());
+    live.refreshIfLockfilesChanged();
+    expect(live.lookupPrivateReason(ecosystem, open)).toBeNull();
   });
 });
 

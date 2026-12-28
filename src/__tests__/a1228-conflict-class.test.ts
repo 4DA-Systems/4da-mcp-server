@@ -18,7 +18,7 @@ import * as path from "node:path";
 import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { LiveIntelligence } from "../live/index.js";
-import { bothSides, CONFLICT_READING, sideOf } from "../live/conflict-sides.js";
+import { bothSides, bothSidesSteps, CONFLICT_READING, keptForSides, sideOf } from "../live/conflict-sides.js";
 import { resetPrivateGuard } from "../live/private-guard.js";
 import { PrivatePackageRules } from "../live/private-packages.js";
 import { readRuleFile, readTextFile } from "../live/text-file.js";
@@ -114,10 +114,10 @@ describe("the reading by sides", () => {
     const at = (n: string) => path.join(dir, n);
     let runs = 0;
     const read = () => bothSides(() => (runs++, readTextFile(at("a"))));
-    expect(read()).toEqual({ answers: ["x\n"], conflicts: new Map(), unlooked: 0 });
+    expect(read()).toEqual({ answers: ["x\n"], conflicts: new Map(), unlooked: 0, uncrossed: 0 });
     expect(runs).toBe(1);
     fs.writeFileSync(at("a"), "<<<<<<< o\n1\n=======\n2\n>>>>>>> t\n");
-    expect(read()).toEqual({ answers: ["1\n", "2\n"], conflicts: new Map([[at("a"), "whole"]]), unlooked: 0 });
+    expect(read()).toEqual({ answers: ["1\n", "2\n"], conflicts: new Map([[at("a"), "whole"]]), unlooked: 0, uncrossed: 0 });
     // Outside such a reading a rule file is its whole text, and a reading inside one is part of it.
     expect(readRuleFile(at("a"))).toMatchObject({ state: "read", text: expect.stringContaining("<<<<<<<") });
     expect(bothSides(() => bothSides(() => readRuleFile(at("a"))).answers.length).answers).toEqual([1, 1]);
@@ -159,6 +159,94 @@ describe("the reading by sides", () => {
     fs.writeFileSync(path.join(dir, ".npmrc"), merged("fund=false\n", "fund=true\n", `registry=${NPM}\n`));
     expect(rules.stale()).toBe(true);
     expect(rules.reread().fingerprint()).not.toBe(before);
+  });
+});
+
+/**
+ * What two files of one merge say only together: the private fact stands in one side of each. A merge may keep any side of
+ * any of them, so whichever side holds it in each file, the name is withheld. The third file and the fourth are in the same
+ * merge and say nothing of it: until 2026-12-28 the first file met was read from the one side and all others from the other,
+ * and a third file took the place of the one that mattered (a pnpm workspace whose root package.json, pnpm-workspace.yaml
+ * and two members were in one merge had a member's name looked up).
+ */
+type Together = { id: string; eco: string; name: string; files: Record<string, [string, string]>; beside?: Record<string, string> };
+const TOGETHER = ((): Together[] => {
+  const J = (x: unknown) => `${JSON.stringify(x)}\n`;
+  const GIT = "git+https://git.zq-priv.invalid/l.git";
+  const lock = { "pnpm-lock.yaml": "lockfileVersion: '9.0'\nimporters:\n  .: {}\n  p/a: {}\n  p/b: {}\n" };
+  const idle: Record<string, [string, string]> = { "package.json": [J({ name: "r" }), J({ name: "r2" })], "p/a/package.json": [J({ name: "a" }), J({ name: "b" })] };
+  const list = (dir: string, more = ""): string => `packages:\n  - "${dir}/*"\n${more}`;
+  const cat = (v: string) => list("p", `catalog:\n  zq-lib: ${v}\n`);
+  const uses: [string, string] = [J({ name: "m", dependencies: { "zq-lib": "catalog:" } }), J({ name: "m", dependencies: { "zq-lib": "^1.0.0" } })];
+  return [
+    { id: "a pnpm list and a member's name", eco: "npm", name: "zq-m", files: { ...idle, "pnpm-workspace.yaml": [list("p"), list("q")], "p/b/package.json": [J({ name: "zq-m" }), J({ name: "m" })] }, beside: lock },
+    { id: "a pnpm catalog and a member that takes from it", eco: "npm", name: "zq-lib", files: { ...idle, "pnpm-workspace.yaml": [cat(GIT), cat("^1.0.0")], "p/b/package.json": uses }, beside: lock },
+    { id: "a pnpm catalog and the root that takes from it", eco: "npm", name: "zq-lib", files: { ...idle, "pnpm-workspace.yaml": [cat(GIT), cat("^1.0.0")], "package.json": uses }, beside: lock },
+    { id: "an npm list and a member's name", eco: "npm", name: "zq-m", files: { "p/a/package.json": idle["p/a/package.json"], "package.json": [J({ name: "r", workspaces: ["p/*"] }), J({ name: "r" })], "p/b/package.json": [J({ name: "zq-m" }), J({ name: "m" })] }, beside: { "package-lock.json": J({ name: "r", lockfileVersion: 3, packages: { "": { name: "r" } } }) } },
+    { id: "a go.work and the module it uses", eco: "Go", name: "example.com/zq/lib", files: { "go.work": ["go 1.22\n\nuse (\n\t./a\n\t./lib\n)\n", "go 1.22\n\nuse ./a\n"], "a/go.mod": ["module example.com/a\n\ngo 1.22\n", "module example.com/a\n\ngo 1.21\n"], "lib/go.mod": ["module example.com/zq/lib\n\ngo 1.22\n", "module example.com/l\n\ngo 1.22\n"] } },
+    { id: "an .npmrc and the file its userconfig names", eco: "npm", name: "zq-lib", files: { ".npmrc": ["userconfig=./a.npmrc\n", "fund=false\n"], "a.npmrc": [`registry=${NPM}\n`, "fund=false\n"], "bunfig.toml": ["[install]\nexact = true\n", "[install]\nexact = false\n"] }, beside: { "package.json": PKG } },
+    { id: "a .yarnrc.yml and the variables of .env.yarn", eco: "npm", name: "zq-lib", files: { ".yarnrc.yml": ['npmRegistryServer: "${ZQ_REGISTRY:-https://registry.npmjs.org}"\n', 'npmRegistryServer: "https://registry.npmjs.org"\n'], ".env.yarn": [`ZQ_REGISTRY=${NPM}\n`, "ZQ_REGISTRY=https://registry.npmjs.org\n"], ".npmrc": ["fund=false\n", "fund=true\n"] }, beside: { "package.json": PKG } },
+  ];
+})();
+const block = (ours: string, theirs: string) => `<<<<<<< HEAD\n${ours}=======\n${theirs}>>>>>>> feature/x\n`;
+
+describe.each(TOGETHER)("$id, in one merge with others", ({ eco, name, files, beside }) => {
+  const at = Object.keys(files);
+  const held = (texts: string[]) => {
+    write({ ...beside, ...Object.fromEntries(at.map((f, i) => [f, texts[i]])) });
+    return project().lookupPrivateReason(eco, name) !== null;
+  };
+  it("whichever side of each holds it, the name is withheld", () => {
+    expect(held(at.map((f) => files[f][0])), "whole").toBe(true);
+    expect(held(at.map((f) => files[f][1])), "whole, the public sides").toBe(false);
+    for (let mask = 0; mask < 1 << at.length; mask++) {
+      expect(held(at.map((f, i) => ((mask >> i) & 1 ? block(files[f][1], files[f][0]) : block(files[f][0], files[f][1])))), at.filter((_, i) => (mask >> i) & 1).join(", ")).toBe(true);
+    }
+  });
+});
+
+describe("the readings of several files in one merge", () => {
+  const at = (n: string) => path.join(dir, ...n.split("/"));
+  const inConflict = (...names: string[]) => write(Object.fromEntries(names.map((n) => [n, block("0\n", "1\n")])));
+  const steps = (names: string[]) => {
+    const run = bothSidesSteps(() => names.map((n) => readTextFile(at(n)).trim()).join(""));
+    let pauses = 0;
+    for (;;) {
+      const step = run.next();
+      if (step.done) return { answers: step.value.answers, pauses };
+      pauses++;
+    }
+  };
+
+  it("take every two files of different places all four ways, with a pause between two readings", () => {
+    const names = ["b/x.txt", "a.txt", "x.txt", "b/c/x.txt", "b/a.txt"];
+    inConflict(...names);
+    const { answers, pauses } = steps(names);
+    // Five places: three bits, two readings each, beside the two of one side alone.
+    expect(answers).toHaveLength(8);
+    expect(answers.slice(0, 2)).toEqual(["00000", "11111"]);
+    expect(pauses).toBe(7);
+    for (let i = 0; i < names.length; i++) for (let j = 0; j < i; j++) expect(new Set(answers.map((a) => a[i] + a[j])), `${names[i]} ${names[j]}`).toEqual(new Set(["00", "01", "10", "11"]));
+  });
+
+  it("are two for the same file of neighbours, and four with one above them, however many there are", () => {
+    const members = Array.from({ length: 9 }, (_, i) => `p/m${i}/package.json`);
+    inConflict("package.json", ...members);
+    expect(steps(members).answers).toHaveLength(2);
+    expect(steps(["package.json", ...members]).answers).toEqual(["0".repeat(10), "1".repeat(10), `0${"1".repeat(9)}`, `1${"0".repeat(9)}`]);
+  });
+
+  it("read a file in no conflict once, and each side of one that is", () => {
+    write({ "a.txt": block("0\n", "1\n"), "b.txt": block("0\n", "1\n"), "c.txt": "whole\n" });
+    const read: string[] = [];
+    const get = (n: string) =>
+      keptForSides(at(n), () => {
+        const text = readTextFile(at(n)).trim();
+        read.push(`${n} ${text}`);
+        return text;
+      });
+    expect(bothSides(() => ["a.txt", "b.txt", "c.txt"].map(get).join(" ")).answers).toEqual(["0 0 whole", "1 1 whole", "0 1 whole", "1 0 whole"]);
+    expect(read).toEqual(["a.txt 0", "b.txt 0", "c.txt whole", "a.txt 1", "b.txt 1"]);
   });
 });
 

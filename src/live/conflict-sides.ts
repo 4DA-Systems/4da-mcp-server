@@ -8,6 +8,16 @@
  * Any other marked text was not read, and its raw text is still looked at.
  */
 
+import * as path from "node:path";
+import { runSteps, type Steps } from "./yield-point.js";
+
+/** Why, completing "<file> ...", when files in a merge conflict were not all looked at, or not each way they may be merged; null when they were. */
+export function notAllRead({ unlooked, uncrossed }: { unlooked: number; uncrossed: number }): string | null {
+  if (unlooked > 0) return `belongs to a project with more text in unresolved merge conflicts than this server looks at (${unlooked.toLocaleString("en-US")} ${unlooked === 1 ? "file was" : "files were"} not looked at), so what it takes from where is not known (resolve the conflicts)`;
+  if (uncrossed > 0) return `belongs to a project with ${uncrossed.toLocaleString("en-US")} files in unresolved merge conflicts beside more files than this server reads again for each way those may be merged, so what it takes from where is not known (resolve the conflicts)`;
+  return null;
+}
+
 /** Whether `line` is git's marker of seven `sign`s: alone, or followed by a blank and a label. */
 function isMarker(line: string, sign: string): boolean {
   if (!line.startsWith(sign.repeat(7))) return false;
@@ -75,27 +85,33 @@ export const openConflictReason = (name: string): string => `holds git merge-con
  * that a test can lower them). Each side is parsed by itself, so a conflict costs what two files do. Past either a file is
  * as one that is no whole conflict. `lock`: of one lockfile, which are larger and read by a few plain expressions. `raw`: of
  * all the files that are no whole conflict, whose raw text is looked at; past it one is not looked at either, and the
- * reading says so (SidesRead.unlooked). `crossed`: the most files read each way they may be merged (bothSides): 500
- * members in conflict took 4.5 s so, and 2.3 s by their sides alone, which is what more files than these are read by.
+ * reading says so (SidesRead.unlooked). `crossed`: the most that the readings of each way the files
+ * may be merged read again, all of them together (crossings): a file in no conflict counts in each, and a small one as 4 KB,
+ * for the looks at the disk it costs. Past it the files are read by their sides alone, and the reading says so
+ * (SidesRead.uncrossed). It is weighed by bytes and not by how many files are in conflict: 60 of them beside 540 whole
+ * members of 28 KB cost 15 s in all, and 500 with no other member 6 s.
  */
-export const CONFLICT_READING = { file: 1024 * 1024, lock: 6 * 1024 * 1024, all: 1024 * 1024, raw: 2 * 1024 * 1024, crossed: 64 };
+export const CONFLICT_READING = { file: 1024 * 1024, lock: 6 * 1024 * 1024, all: 1024 * 1024, raw: 2 * 1024 * 1024, crossed: 8 * 1024 * 1024 };
 
 /** A lockfile's name: one has the bound of its own. */
 const LOCKFILE = /(?:\.lock|-lock\.json|-lock\.yaml|npm-shrinkwrap\.json)$/;
 
 /** What a reading is of the conflicted files it meets: which side it reads, and which files those were. */
 interface SideReading {
-  /** The side of the first file met (`pivot`), and of every other. */
-  first: 0 | 1;
-  side: 0 | 1;
-  pivot: string | null;
+  /** Its number (bothSides): 0 reads the first side of every file, 1 the second, and each pair of numbers after them one side of some files with the other of the rest. */
+  pass: number;
+  sideFor: (file: string) => 0 | 1;
   met: Map<string, "whole" | "open">;
   /** The two sides of each whole one, taken apart once for all the readings: at most CONFLICT_READING.all of text, and the lockfiles. */
   sides: Map<string, [string, string]>;
-  spent: number;
-  /** The bytes of the raw texts looked at, and the files past them. */
-  raw: number;
+  /** Of all the readings together: the bytes taken apart (`spent`), and those of the raw texts looked at. */
+  total: { spent: number; raw: number };
+  /** The files past the raw text that is looked at. */
   unlooked: Set<string>;
+  /** The bytes its files hold (countRead), those read before included. */
+  bytes: number;
+  /** What was read of a file, or found of a folder, for the readings after it (keptForSides). */
+  answers: Map<string, unknown>;
 }
 let reading: SideReading | null = null;
 
@@ -106,6 +122,8 @@ export interface SidesRead<T> {
   conflicts: ReadonlyMap<string, "whole" | "open">;
   /** How many of them were not looked at at all: what those take from where is not known, whatever else names it. */
   unlooked: number;
+  /** How many files were read by their sides and not each way they may be merged: what two of them say together is not known. */
+  uncrossed: number;
 }
 
 /**
@@ -114,36 +132,94 @@ export interface SidesRead<T> {
  * in the first (its reader's own answer for a file that could not be read), and shows its raw text in the second.
  * A reading inside a reading is part of it.
  *
- * With two files in a conflict or more, two readings more take the first one met (a workspace's root) from the one side and
- * the others from the other: the merge may keep the member list of the one with the member's name of the other. (Not for
- * the settings files, `cross` false: each says what it says by itself.)
+ * With two files in a conflict or more, the merge may keep the member list of the one side with the member's name of the
+ * other. So for any two of them that can make a name private together there is a reading of each way to merge the two:
+ * see crossings. (Until 2026-12-28 the first file met was read from the one side and all others from the other. That file
+ * was the package.json of a workspace's root, or a member's, so in a pnpm workspace with pnpm-workspace.yaml in the same
+ * merge, its list was never read beside the other side's name of a member, which was looked up.)
  */
-export function bothSides<T>(read: () => T, cross = true): SidesRead<T> {
-  if (reading) return { answers: [read()], conflicts: new Map(), unlooked: 0 };
+export const bothSides = <T>(read: () => T): SidesRead<T> => runSteps(bothSidesSteps(read));
+
+/** bothSides with a pause point between two readings: each of them holds the server no longer than one of a project in no conflict. */
+export function* bothSidesSteps<T>(read: () => T): Steps<SidesRead<T>> {
+  if (reading) return { answers: [read()], conflicts: new Map(), unlooked: 0, uncrossed: 0 };
   const met: SideReading["met"] = new Map();
   const unlooked = new Set<string>();
   const sides: SideReading["sides"] = new Map();
-  const at = (first: 0 | 1, side: 0 | 1 = first): T => {
-    reading = { first, side, pivot: [...met.keys()][0] ?? null, met, sides, spent: 0, raw: 0, unlooked };
+  const total = { spent: 0, raw: 0 };
+  let work = 0;
+  const kept: SideReading["answers"] = new Map();
+  const at = (pass: number, sideFor: SideReading["sideFor"]): T => {
+    reading = { pass, sideFor, met, sides, total, unlooked, bytes: 0, answers: kept };
     try {
       return read();
     } finally {
+      if (pass === 0) work = reading.bytes;
       reading = null;
     }
   };
-  const first = at(0);
-  const answers = met.size > 0 ? [first, at(1)] : [first];
-  if (cross && sides.size > 1 && sides.size <= CONFLICT_READING.crossed && unlooked.size === 0) answers.push(at(0, 1), at(1, 0));
-  return { answers, conflicts: met, unlooked: unlooked.size };
+  const answers = [at(0, () => 0)];
+  if (met.size > 0) {
+    yield;
+    answers.push(at(1, () => 1));
+  }
+  const ways = unlooked.size === 0 ? crossings([...sides.keys()]) : [];
+  const uncrossed = ways.length * work > CONFLICT_READING.crossed ? sides.size : 0;
+  if (uncrossed === 0) {
+    for (const sideFor of ways) {
+      yield;
+      answers.push(at(answers.length, sideFor));
+    }
+  }
+  return { answers, conflicts: met, unlooked: unlooked.size, uncrossed };
+}
+
+/**
+ * The ways to take a side of each file beside "all of the one": with them every two files of a different place are read in
+ * all four ways. A place is how deep a file's folder is, and its name: what one file says of another is said of one above
+ * it or beside it (a workspace's list and a member, a catalog and the package.json that takes from it, an .npmrc and the
+ * file its `userconfig` names), and never of the same file of a neighbour. The places are numbered, and each bit of the
+ * number gives two readings: 2 places take two, 3 or 4 take four, 5 to 8 take six.
+ */
+function crossings(files: readonly string[]): Array<(file: string) => 0 | 1> {
+  const placeOf = (file: string) => `${String(file.split(/[\\/]/).length).padStart(4, "0")} ${path.basename(file)}`;
+  const places = new Map([...new Set(files.map(placeOf))].sort().map((place, i) => [place, i]));
+  const out: Array<(file: string) => 0 | 1> = [];
+  for (let bit = 1; bit < places.size; bit *= 2) {
+    const has = (file: string) => ((places.get(placeOf(file)) ?? 0) & bit) !== 0;
+    out.push((file) => (has(file) ? 1 : 0), (file) => (has(file) ? 0 : 1));
+  }
+  return out;
+}
+
+/**
+ * `read` (what `file` says), once for all the readings of one bothSides that read the same text of it: a file in no
+ * conflict is the same file in each, and without this 540 whole members of 28 KB beside 60 in a conflict were parsed
+ * eight times over and held the server for 9 s. The answer is shared, so nobody writes to it.
+ */
+export function keptForSides<T>(file: string, read: () => T): T {
+  if (!reading) return read();
+  const { answers, met } = reading;
+  // Which text it is: the whole file, a side of it, or no text and its raw one.
+  const key = () => `${file}\0${met.get(file) === undefined ? "" : met.get(file) === "whole" ? reading!.sideFor(file) : showsRawText(file)}`;
+  if (answers.has(key())) return answers.get(key()) as T;
+  const answer = read();
+  answers.set(key(), answer);
+  return answer;
 }
 
 /** Whether the reading that is open has found `file` to be no whole conflict, or one past its bound: it is not taken apart again. */
 export const isOpenConflict = (file: string): boolean => reading?.met.get(file) === "open";
 
+/** Count a file read for the reading that is open, whether from the disk or from what was kept of it. */
+export function countRead(bytes: number): void {
+  if (reading) reading.bytes += Math.max(bytes, 4_096);
+}
+
 /** The side of `file` the reading that is open reads, when an earlier pass of it has taken the file apart: it is not opened again. */
 export function keptSide(file: string): string | null {
   const sides = reading?.sides.get(file);
-  return reading && sides ? sides[file === reading.pivot ? reading.first : reading.side] : null;
+  return reading && sides ? sides[reading.sideFor(file)] : null;
 }
 
 /** Whether what the reading that is open gives for `file` is one side of it: a side that does not parse makes the whole of it unknown. */
@@ -153,7 +229,7 @@ export const isConflictSide = (file: string): boolean => reading?.met.get(file) 
 export const isLeftOut = (file: string): boolean => reading?.unlooked.has(file) === true;
 
 /** Whether the reading that is open looks at the raw text of such a file now: once, in its second pass. */
-export const showsRawText = (file: string): boolean => !reading || (reading.first === 1 && reading.side === 1 && !reading.unlooked.has(file));
+export const showsRawText = (file: string): boolean => !reading || (reading.pass === 1 && !reading.unlooked.has(file));
 
 /** The text of `file` to the reading that is open: null when none is, or the text holds no marker; `unread` when it is not known to it. */
 export function sideOf(file: string, text: string): { text: string } | { unread: true } | null {
@@ -161,17 +237,17 @@ export function sideOf(file: string, text: string): { text: string } | { unread:
   const known = reading.met.get(file);
   // The second reading takes what the first found, so that the two agree on the files past a bound.
   const lock = LOCKFILE.test(file);
-  const fits = known !== undefined ? known === "whole" : lock ? text.length <= CONFLICT_READING.lock : text.length <= CONFLICT_READING.file && reading.spent + text.length <= CONFLICT_READING.all;
+  const fits = known !== undefined ? known === "whole" : lock ? text.length <= CONFLICT_READING.lock : text.length <= CONFLICT_READING.file && reading.total.spent + text.length <= CONFLICT_READING.all;
   const sides = fits ? (reading.sides.get(file) ?? conflictSides(text)) : null;
   reading.met.set(file, sides ? "whole" : "open");
   if (!sides && known === undefined) {
-    if (reading.raw + text.length > CONFLICT_READING.raw && !lock) reading.unlooked.add(file);
-    else reading.raw += text.length;
+    if (reading.total.raw + text.length > CONFLICT_READING.raw && !lock) reading.unlooked.add(file);
+    else reading.total.raw += text.length;
   }
   if (sides) {
-    if (known === undefined && !lock) reading.spent += text.length;
+    if (known === undefined && !lock) reading.total.spent += text.length;
     reading.sides.set(file, sides);
-    return { text: sides[file === reading.pivot ? reading.first : reading.side] };
+    return { text: sides[reading.sideFor(file)] };
   }
-  return reading.first === 0 || reading.side === 0 || reading.unlooked.has(file) ? { unread: true } : { text: withoutMarkers(text) };
+  return showsRawText(file) ? { text: withoutMarkers(text) } : { unread: true };
 }
