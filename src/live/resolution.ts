@@ -507,7 +507,8 @@ export function* resolveGroupSteps(group: ResolutionGroup, onStep: (step: InitSt
   // The include files read for their index options (PyPI), there or not: an edit that adds an index
   // to one, or a missing one created, changes which names are private, so it re-resolves the group.
   // Unwatched, a project read as public stayed public until a restart (audit 2026-12-20).
-  for (const file of read.inputs ?? []) if (!signatures.has(file)) signatures.set(file, fileSignature(file));
+  // (With the signature from before it was read, where it was noted: an edit between the two is a change.)
+  for (const file of read.inputs ?? []) if (!signatures.has(file)) signatures.set(file, reads.get(path.resolve(file)) ?? fileSignature(file));
   // A manifest that cannot be parsed, whatever the lockfile beside it: named as unreadable, never
   // "nothing declared" (review 2026-11-24: beside a readable lockfile it read as complete and clean).
   const manifestNamed = manifest !== null && (read.problems ?? []).some((p) => path.resolve(p.file) === path.resolve(manifest));
@@ -545,7 +546,7 @@ export function* resolveGroupSteps(group: ResolutionGroup, onStep: (step: InitSt
   const notRegistry = direct ? (direct.answers.length > 1 ? distinct(direct.answers.flat()) : direct.answers[0]) : lockNotRegistryEntries(read, ecosystem);
   const aliasOf = (name: string) => read.aliases?.get(name) ?? manifestAliases.get(name) ?? name;
   const real = (names: string[]) => (read.aliases || manifestAliases.size > 0 ? [...new Set(names.map(aliasOf))] : names);
-  for (const file of watched) if (!signatures.has(file)) signatures.set(file, signatureMap([file]).get(file) ?? "absent");
+  for (const file of watched) if (!signatures.has(file)) signatures.set(file, reads.get(path.resolve(file)) ?? fileSignature(file));
   // A project with no pin at all: the lockfiles looked for above it are watched with the rest.
   const declaredOnly = ecosystem === "PyPI" && !read.source ? withReadsNoted(reads, () => pyprojectUnpinned(group.dir, read.uncheckable ?? [])) : [];
   const unwatched =

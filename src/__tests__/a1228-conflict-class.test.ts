@@ -159,6 +159,17 @@ describe("the reading by sides", () => {
     fs.writeFileSync(path.join(dir, ".npmrc"), merged("fund=false\n", "fund=true\n", `registry=${NPM}\n`));
     expect(rules.stale()).toBe(true);
     expect(rules.reread().fingerprint()).not.toBe(before);
+    // The first side says nothing of its own: what only the second one says is asked, and seen to change.
+    const second = (line: string) => {
+      write({ "package.json": PKG, ".npmrc": merged("fund=false\n", "fund=true\n", line) });
+      return PrivatePackageRules.read([dir], process.env, []);
+    };
+    const scope = second(`@zqorg:registry=${NPM}\n`);
+    expect(scope.privateScopeFile("@zqorg")).toContain(".npmrc");
+    expect(scope.registryRuleCovers("npm", "@zqorg/a")).toBe(true);
+    const wideRules = second(`registry=${NPM}\n`);
+    expect(wideRules.registryConfigured("npm", dir)).toBe(true);
+    expect(wideRules.fingerprint()).not.toBe(scope.fingerprint());
   });
 });
 

@@ -19,6 +19,7 @@ import { resetPrivateGuard } from "../live/private-guard.js";
 import { MEMBER_READING } from "../live/resolution.js";
 import { readRuleFile, readTextFile } from "../live/text-file.js";
 import { mayHoldOptions } from "../live/unread-file.js";
+import { unknownPackageJson } from "../live/unread-package.js";
 import { scanCurrentProject } from "../project-scanner.js";
 import { scanProjectTree, treeResolutionGroups } from "../project-tree.js";
 
@@ -271,7 +272,10 @@ describe("rules the fourth review found no test for", () => {
     };
     put("package.json", '<<<<<<< HEAD\n{"name":"x","dependencies":{"ms":"^2.0.0"}}\n');
     expect(why("npm", "lodash")).toContain("could not be read as two whole files");
+    expect(unknownPackageJson(dir)).toHaveLength(1);
     put(lockfile, LOCKS[lockfile] ?? J({ name: "x", lockfileVersion: 3, packages: { "": { name: "x" }, "node_modules/ms": { version: "2.1.3" } } }));
     expect(why("npm", "lodash")).toBeNull();
+    // One that pins nothing yet is there all the same.
+    expect(unknownPackageJson(dir)).toEqual([]);
   });
 });

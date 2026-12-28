@@ -14,7 +14,7 @@ import { createRequire, syncBuiltinESMExports } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import type { FileSignature } from "../live/file-signature.js";
+import { ABSENT, addSignatures, anySignatureChanged, type FileSignature } from "../live/file-signature.js";
 import { callMark, LiveIntelligence } from "../live/index.js";
 import { resetPrivateGuard } from "../live/private-guard.js";
 import { WATCHED_READS } from "../live/reads-seen.js";
@@ -168,6 +168,40 @@ describe("a file that changes while the server runs", () => {
       fs.writeFileSync(file, after);
       expect(await next(live, row), which).toBe(true);
     }
+  });
+
+  it("a requirements file in a folder the record leaves out, and a module only the go.work names", async () => {
+    const of = (id: string) => INPUTS.find((r) => r.id === id)!;
+    write({ ".git/HEAD": "ref: refs/heads/main\n", "requirements.txt": "-r node_modules/zq/base.txt\nidna==3.0\n", "node_modules/zq/base.txt": "six==1.16.0\n" });
+    const py = await running();
+    expect(await next(py, of("requirements index"))).toBe(false);
+    write({ "node_modules/zq/base.txt": "--index-url https://pypi.zq-priv.invalid/simple\nsix==1.16.0\n" });
+    expect(await next(py, of("requirements index"))).toBe(true);
+
+    fs.rmSync(dir, { recursive: true, force: true });
+    write({ ".git/HEAD": "ref: refs/heads/main\n", "go.work": "go 1.22\n\nuse (\n\t./a\n\t./.lib\n)\n", "a/go.mod": "module example.com/a\n\ngo 1.22\n", ".lib/go.mod": "module example.com/other\n" });
+    const go = await running();
+    expect(await next(go, of("go.work replace"))).toBe(false);
+    write({ ".lib/go.mod": "module example.com/zq/lib\n" });
+    expect(await next(go, of("go.work replace"))).toBe(true);
+  });
+
+  it("names looked for in one folder cost one look at it, and one that appeared before the folder was signed is a change", () => {
+    write({ "s/here": "x\n", "t/x": "x\n" });
+    const at = (n: string) => path.join(dir, ...n.split("/"));
+    const absent = new Map(["s/a", "s/b", "s/c", "t/a"].map((n) => [at(n), ABSENT] as const));
+    const kept = new Map<string, FileSignature>();
+    expect(addSignatures(kept, absent)).toBe(2);
+    expect(anySignatureChanged(kept)).toBe(false);
+    touched.paths.clear();
+    touched.on = true;
+    anySignatureChanged(kept);
+    touched.on = false;
+    expect([...touched.paths].map((p) => path.relative(dir, p)).sort()).toEqual(["s", "t"]);
+    write({ "s/a": "x\n" });
+    const late = new Map<string, FileSignature>();
+    addSignatures(late, new Map([[at("s/a"), ABSENT]]));
+    expect(anySignatureChanged(late)).toBe(true);
   });
 
   it("a folder that becomes a virtual environment, in two steps", async () => {
