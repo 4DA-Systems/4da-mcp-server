@@ -49,7 +49,8 @@ describe("D1: dependency_health on a project that was not read", () => {
       return { groups: treeResolutionGroups(tree.entries), discovery: tree.discovery };
     });
     expect(read).toBe(false);
-    expect(live.initFailure()).toMatch(/holds a link \(a junction or symbolic link\) whose target is a network path/);
+    // The link is named, from the project's folder (2026-12-29).
+    expect(live.initFailure()).toMatch(/holds a link \(a junction or symbolic link: vendor-shared\) whose target is a network path/);
     const answer = (await executeDependencyHealth(null, {}, live)) as unknown as Record<string, unknown>;
     const text = JSON.stringify(answer);
     expect(text).toMatch(/NOT CHECKED: this project could not be read/);
