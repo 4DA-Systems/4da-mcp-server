@@ -167,6 +167,15 @@ describe("the reading by sides", () => {
     const scope = second(`@zqorg:registry=${NPM}\n`);
     expect(scope.privateScopeFile("@zqorg")).toContain(".npmrc");
     expect(scope.registryRuleCovers("npm", "@zqorg/a")).toBe(true);
+    // Rules that only the second side holds are rules: a project of none skips the check of each name.
+    // (Read with an environment of its own: pnpm gives every script it runs a scope of its own.)
+    const home = path.join(dir, "home");
+    const empty = (theirs: string) => {
+      write({ ".npmrc": merged("fund=false\n", "fund=true\n", theirs) });
+      return PrivatePackageRules.read([dir], { HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home, ProgramData: home, XDG_CONFIG_DIRS: home, GOENV: "off" }, []).empty;
+    };
+    expect(empty("audit=false\n")).toBe(true);
+    expect(empty(`@zqorg:registry=${NPM}\n`)).toBe(false);
     const wideRules = second(`registry=${NPM}\n`);
     expect(wideRules.registryConfigured("npm", dir)).toBe(true);
     // (npm's registry is asked of both sides by itself; the other ecosystems' is not.)
@@ -350,7 +359,7 @@ const SITES: Array<[string, number, string[] | string]> = [
   ["live/private-packages.ts readRules.read", 1, ["npmrc registry", "npmrc scope", "npmrc userconfig", "yarnrc registry", "yarnrc.yml npmRegistryServer", "yarnrc.yml npmScopes", "yarn environment file", "bunfig registry", "bunfig scope", "pnpm-workspace registries", "pnpm-workspace registry of a scope", "uv.toml index-url", "uv.toml index", "pyproject uv index, at the root", "pyproject Poetry source, at the root", "pyproject PDM source, at the root", "pip.conf of a virtual environment"]],
   ["live/private-packages.ts readRules.readCargoFile", 1, ["Cargo configuration source", "Cargo configuration patch"]],
   ["live/private-packages.ts readRules.readDotenv", 1, ["bun dotenv", "pipenv dotenv"]],
-  ["live/private-packages.ts readRules.readPipfile", 1, ["Pipfile source", "Pipfile git"]],
+  ["live/private-packages.ts readRules.readPipfile", 1, ["Pipfile source", "Pipfile git", "Pipfile path", "Pipfile file"]],
   ["live/project-python.ts read", 1, "the Python version the project declares"],
   ["live/pygo-parents.ts read", 1, "what requires a package that is already in the dependency set"],
   ["live/pypi-direct.ts uvRequirements", 1, "which packages of a set already judged are direct"],
@@ -364,7 +373,7 @@ const SITES: Array<[string, number, string[] | string]> = [
   ["live/text-file.ts readManifestText", 1, "the reader itself, by readTextFile"],
   ["live/unread-file.ts tablelessLockSources", 1, ["uv.lock", "poetry.lock", "Cargo.lock"]],
   ["live/unread-package.ts readPackageManifests", 1, ["package.json dependency, at the root", "package.json dependency, below the root", "package.json overrides, at the root", "package.json workspaces, at the root", "package.json catalog, at the root", "package.json of a member, beside a lockfile", "package.json beside a lockfile"]],
-  ["live/unread-pyproject.ts unreadPyprojectSources", 1, ["pyproject uv index, below the root", "pyproject Poetry source, below the root", "pyproject PDM source, below the root", "pyproject direct reference, below the root", "pyproject uv source, below the root", "pyproject Poetry dependency, below the root"]],
+  ["live/unread-pyproject.ts unreadPyprojectSources", 1, ["pyproject uv index, below the root", "pyproject Poetry source, below the root", "pyproject PDM source, below the root", "pyproject direct reference, below the root", "pyproject uv source, below the root", "pyproject Poetry dependency, below the root", "pyproject uv source, of a member beside a uv.lock", "pyproject direct reference, of a member beside a uv.lock", "pyproject uv index, of a member beside a uv.lock"]],
   ["project-manifests.ts cargoWorkspaceDeps", 1, "the names a scan lists, each judged before it is sent"],
   ["project-manifests.ts declaredRequirements.read", 1, "the names a scan lists, each judged before it is sent"],
   ["project-manifests.ts requirementNamesWithIncludes", 1, "the names a scan lists, each judged before it is sent"],

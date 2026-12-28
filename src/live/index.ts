@@ -889,7 +889,7 @@ export class LiveIntelligence {
   private *readUnlockedSources(root: string, manifests: ReadonlyArray<{ path: string; ecosystem: string }>, known: ResolutionGroup[], pass?: MemberPass): Steps<LiveIntelligence["unlockedSources"]> {
     try {
       // Signatures first: a write that lands while a manifest is read still reads as a change.
-      // A pyproject.toml that reads is a group, whose rules are read as a group's: only one that was not read is here.
+      // A pyproject.toml that reads is a group, whose rules are read as a group's: only one that was not read is here, or one a uv.lock covers.
       const python = new Set(known.filter((g) => mapEcosystem(g.language) === "PyPI").map((g) => path.resolve(g.dir)));
       const listed = manifests.filter((m) => {
         const base = path.basename(m.path);
@@ -1298,7 +1298,9 @@ export class LiveIntelligence {
     // an extra one (for what a requirements file installs), uv's, Poetry's, npm's default registry,
     // GOPROXY, a Cargo source replacement (PrivatePackageRules.ecosystemWide), a requirements option,
     // a lockfile that installs everything from one private host (groupRegistryReason).
-    const wide = mapEcosystem(r.group.language) === ecosystem ? (this.groupWide.get(r) ?? null) : null;
+    // Where the lock records each package's index, that says nothing of a name it does not hold: a dependency just added to
+    // pyproject.toml is judged as any new name is (fifth review of the readers, V1, 2026-12-29; in 6.7.2 too).
+    const wide = mapEcosystem(r.group.language) === ecosystem ? (this.groupWide.get(r) ?? (r.indexRecorded && version === null && !this.lockedNamesOf(r).has(normName(ecosystem, name)) ? (this.groupRegistryReason(r, false)?.why ?? null) : null)) : null;
     if (fromLock?.wide) return { why: requirementsWideReason(fromLock.file, fromLock.wide, fromLock.registry, fromLock.indexUnknown), kind: "registry" };
     if (fromLock) return { why: lockEntryReason(fromLock), kind: wide && !fromLock.local ? "registry" : "name" };
     if (wide) {

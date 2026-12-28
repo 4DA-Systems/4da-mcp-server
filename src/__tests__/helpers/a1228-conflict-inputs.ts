@@ -30,6 +30,8 @@ export interface Input {
 }
 /** A setting that stands for every package of the project: no other name is looked up beside it. */
 const wide = null;
+/** A uv workspace whose lock lists the member `a` and holds nothing it adds. */
+const UV_BESIDE = { "pyproject.toml": '[project]\nname = "x"\nversion = "1"\ndependencies = ["idna"]\n[tool.uv.workspace]\nmembers = ["w/*"]\n', "uv.lock": 'version = 1\n\n[[package]]\nname = "x"\nversion = "1"\nsource = { editable = "." }\n\n[[package]]\nname = "a"\nversion = "1"\nsource = { editable = "w/a" }\n\n[[package]]\nname = "idna"\nversion = "3.0"\nsource = { registry = "https://pypi.org/simple" }\n' };
 const lock = { npm: J({ name: "x", lockfileVersion: 3, packages: { "": { name: "x" } } }) };
 
 export const INPUTS: Input[] = [
@@ -85,6 +87,11 @@ export const INPUTS: Input[] = [
   }),
   { id: "Pipfile source", eco: "PyPI", file: "Pipfile", text: (v) => `[[source]]\nname = "c"\nurl = "${v}"\nverify_ssl = true\n[packages]\nflask = "*"\n`, priv: PYPI, pub: ["https://pypi.org/simple", "https://pypi.org/simple/"], open: wide },
   { id: "Pipfile git", eco: "PyPI", file: "Pipfile", text: (v) => `[[source]]\nname = "pypi"\nurl = "https://pypi.org/simple"\nverify_ssl = true\n[packages]\nzq-lib = ${v}\n`, priv: '{ git = "https://git.zq-priv.invalid/l.git" }', pub: ['"*"', '"==1.0.0"'], open: "requests" },
+  { id: "Pipfile path", eco: "PyPI", file: "Pipfile", text: (v) => `[[source]]\nname = "pypi"\nurl = "https://pypi.org/simple"\nverify_ssl = true\n[packages]\nzq-lib = ${v}\n`, priv: '{ path = "../zq" }', pub: ['"*"', '"==1.0.0"'], open: "requests" },
+  { id: "Pipfile file", eco: "PyPI", file: "Pipfile", text: (v) => `[[source]]\nname = "pypi"\nurl = "https://pypi.org/simple"\nverify_ssl = true\n[packages]\nzq-lib = ${v}\n`, priv: '{ file = "../zq-1.0.0-py3-none-any.whl" }', pub: ['"*"', '"==1.0.0"'], open: "requests" },
+  { id: "pyproject uv source, of a member beside a uv.lock", eco: "PyPI", file: "w/a/pyproject.toml", text: (v) => `[project]\nname = "a"\nversion = "1"\ndependencies = ["zq-lib"]\n[tool.uv.sources]\nzq-lib = { ${v} }\n[[tool.uv.index]]\nname = "pypi"\nurl = "https://pypi.org/simple"\nexplicit = true\n`, priv: 'git = "https://git.zq-priv.invalid/l.git"', pub: ['index = "pypi"', "index = 'pypi'"], beside: UV_BESIDE, open: "requests" },
+  { id: "pyproject direct reference, of a member beside a uv.lock", eco: "PyPI", file: "w/a/pyproject.toml", text: (v) => `[project]\nname = "a"\nversion = "1"\ndependencies = ["zq-lib${v}"]\n`, priv: ` @ ${GIT}`, pub: [">=1", ">=2"], beside: UV_BESIDE, open: "requests" },
+  { id: "pyproject uv index, of a member beside a uv.lock", eco: "PyPI", file: "w/a/pyproject.toml", text: (v) => `[project]\nname = "a"\nversion = "1"\ndependencies = ["idna"]\n[[tool.uv.index]]\nname = "c"\nurl = "${v}"\ndefault = true\n`, priv: PYPI, pub: ["https://pypi.org/simple", "https://pypi.org/simple/"], beside: UV_BESIDE, open: wide },
   { id: "pipenv dotenv", eco: "PyPI", file: ".env", text: (v) => `PIPENV_PYPI_MIRROR=${v}\n`, priv: PYPI, pub: ["https://pypi.org/simple", "https://pypi.org/simple/"], beside: { Pipfile: '[packages]\nflask = "*"\n' }, open: wide },
   { id: "pip.conf of a virtual environment", eco: "PyPI", file: process.platform === "win32" ? ".venv/pip.ini" : ".venv/pip.conf", text: (v) => `[global]\nindex-url = ${v}\n`, priv: PYPI, pub: ["https://pypi.org/simple", "https://pypi.org/simple/"], beside: { "requirements.txt": "flask==3.0.0\n", ".venv/pyvenv.cfg": "home = /x\n" }, open: wide },
   { id: "requirements index", eco: "PyPI", file: "requirements.txt", text: (v) => `--index-url ${v}\nflask==3.0.0\n`, priv: PYPI, pub: ["https://pypi.org/simple", "https://pypi.org/simple/"], open: wide },
