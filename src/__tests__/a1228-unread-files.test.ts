@@ -304,17 +304,18 @@ describe("H2: a requirements file that was not read withholds only what it may h
 
 describe("H5: a file past the size cap", () => {
   it("a requirements file withholds the project's names, with the way out; a lockfile of the four likewise", () => {
-    process.env.FOURDA_MAX_LOCKFILE_BYTES = "4000";
-    const filler = "# a line that says nothing\n".repeat(200);
+    // (Above the 4 KB a folder itself has on Linux: a cap below it takes the folder for a file past it.)
+    process.env.FOURDA_MAX_LOCKFILE_BYTES = "20480";
+    const filler = "# a line that says nothing\n".repeat(900);
     put("requirements.txt", `--index-url ${PRIVATE_INDEX}\nzq-lib==1.0.0\n${filler}`);
     const [why] = whys("PyPI", "zq-lib");
-    expect(why).toContain("over the 4 KB this server reads");
+    expect(why).toContain("over the 20 KB this server reads");
     expect(why).toContain("split requirements.txt into files within that size, then ask again");
     fs.rmSync(at("requirements.txt"));
     put("uv.lock", filler);
-    expect(whys("PyPI", "zq-lib")[0]).toContain("uv.lock is 5 KB, over the 4 KB");
+    expect(whys("PyPI", "zq-lib")[0]).toContain("uv.lock is 24 KB, over the 20 KB");
     put("svc/Cargo.lock", filler);
-    expect(whys("crates.io", "zq-lib")[0]).toContain("Cargo.lock is 5 KB, over the 4 KB");
+    expect(whys("crates.io", "zq-lib")[0]).toContain("Cargo.lock is 24 KB, over the 20 KB");
     expect(held("npm", "zq-lib")).toEqual([false]);
     // An include past the cap, too.
     fs.rmSync(at("uv.lock"));
@@ -380,8 +381,8 @@ describe("H3: a pyproject.toml of a subfolder with no lockfile, that was not rea
   });
 
   it("one whose bytes are not had withholds, a folder of that name does not and is not named", () => {
-    process.env.FOURDA_MAX_LOCKFILE_BYTES = "4000";
-    put("sub/pyproject.toml", `${PLAIN}${"# nothing\n".repeat(500)}`);
+    process.env.FOURDA_MAX_LOCKFILE_BYTES = "20480";
+    put("sub/pyproject.toml", `${PLAIN}${"# nothing\n".repeat(2_500)}`);
     expect(held("PyPI", "zq-lib")).toEqual([true]);
     fs.rmSync(at("sub/pyproject.toml"));
     fs.mkdirSync(at("sub/pyproject.toml"));
