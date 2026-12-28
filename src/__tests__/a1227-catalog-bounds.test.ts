@@ -161,8 +161,9 @@ describe("the reading of the manifests with no lockfile reads up to a bound, whi
     const manifests = [0, 1, 2, 3].map((i) => ({ path: `f${i}/package.json`, ecosystem: "npm" }));
     UNLOCKED_READING.bytes = 12 * 1024;
     const read = unlockedManifestSources(dir, manifests, []);
-    // The first is there and is not text; the bound is met by reading it, and none after it is read.
-    expect(read.unread.map((u) => [path.basename(path.dirname(u.entry.file)), u.entry.unread === PAST_UNLOCKED_READING])).toEqual([["f0", false], ["f1", true], ["f2", true], ["f3", true]]);
+    // The first holds NUL characters in a text, where every package manager stops, so it hides nothing (third review, P7b);
+    // the bound is met by reading it, and none after it is read.
+    expect(read.unread.map((u) => [path.basename(path.dirname(u.entry.file)), u.entry.unread === PAST_UNLOCKED_READING])).toEqual([["f1", true], ["f2", true], ["f3", true]]);
     expect(read.entries).toEqual([]);
   });
 
