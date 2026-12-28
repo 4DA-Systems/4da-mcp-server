@@ -215,6 +215,15 @@ describe("D1: only the divider of a conflict left, and both sides still in the f
     expect(isWholeToml(path.join(root, "Cargo.toml"), 'a = "1"\n=======\na = "2"\n')).toBe(false);
   });
 
+  // Asked through lockfile-parsers.ts, the test for whole TOML made a ring of imports (the reader of sides, the lockfile
+  // readers, the reader of text files, and round again): the server started, and seven rows of three other files that
+  // count the reads of a file counted none (the whole suite on Windows, 2026-12-29).
+  it("the reader of sides imports no reader of files, and the test for whole TOML imports nothing", () => {
+    const imports = (file: string) => [...fs.readFileSync(new URL(`../live/${file}`, import.meta.url), "utf8").matchAll(/^import [^;]* from "([^"]+)";$/gm)].map((m) => m[1]).sort();
+    expect(imports("toml-syntax.ts")).toEqual([]);
+    expect(imports("conflict-sides.ts")).toEqual(["./toml-syntax.js", "./yield-point.js", "node:path"]);
+  });
+
   // No whole YAML holds such a line: the file is what a conflict left, and says so (it was read as a whole file for one
   // round, the fifth review's T1, with a fixture no YAML parser takes).
   it.each(WHOLE.filter(([, , , file]) => file.endsWith(".yaml")))("%s: a bare `=======` line makes it a file in a conflict, and the names not installed are NOT CHECKED", async (_what, eco, pub, file, text, beside) => {

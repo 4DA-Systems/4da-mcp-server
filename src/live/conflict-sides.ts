@@ -10,7 +10,7 @@
 
 import * as path from "node:path";
 import { runSteps, type Steps } from "./yield-point.js";
-import { tomlSyntaxProblem } from "./lockfile-parsers.js";
+import { tomlSyntaxProblem } from "./toml-syntax.js";
 
 /** Why, completing "<file> ...", when files in a merge conflict were not all looked at, or not each way they may be merged; null when they were. */
 export function notAllRead({ unlooked, uncrossed }: { unlooked: number; uncrossed: number }): string | null {
