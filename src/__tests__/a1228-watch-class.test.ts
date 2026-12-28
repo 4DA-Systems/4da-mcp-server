@@ -15,8 +15,9 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { FileSignature } from "../live/file-signature.js";
-import { LiveIntelligence } from "../live/index.js";
+import { callMark, LiveIntelligence } from "../live/index.js";
 import { resetPrivateGuard } from "../live/private-guard.js";
+import { WATCHED_READS } from "../live/reads-seen.js";
 import { scanProjectTree, treeResolutionGroups } from "../project-tree.js";
 import { INPUTS, merged } from "./helpers/a1228-conflict-inputs.js";
 
@@ -125,6 +126,73 @@ describe("every path read or looked for is watched", () => {
       const live = project();
       expect(touched.paths.size).toBeGreaterThan(5);
       expect(missed(live)).toEqual([]);
+    }
+  });
+});
+
+describe("a file that changes while the server runs", () => {
+  /** A running project whose walk is made again when a watched folder changes, as the server's is. */
+  const running = async () => {
+    resetPrivateGuard();
+    const live = new LiveIntelligence(null);
+    const walk = () => {
+      const { entries, discovery } = scanProjectTree(dir);
+      return { groups: treeResolutionGroups(entries), discovery };
+    };
+    await live.readProjectYielding(dir, walk);
+    return live;
+  };
+  /** What the next tool call finds (main.ts, then the tool). */
+  const next = async (live: LiveIntelligence, row: (typeof INPUTS)[number]) => {
+    await live.beginCall(callMark());
+    live.refreshIfLockfilesChanged();
+    return live.lookupPrivateReason(row.eco, row.name ?? "zq-lib") !== null;
+  };
+
+  it.each(INPUTS.map((row) => [row.id, row] as const))("%s: public, then in a conflict with a private side, first or last; not there, then private", async (_id, row) => {
+    const at = row.text;
+    const file = path.join(dir, ...row.file.split("/"));
+    const open = at(row.pub[0]);
+    const states: Array<[string, string | null, string]> = [
+      ["conflict, private first", open, merged(at(row.pub[1]), at(row.priv), open)],
+      ["conflict, private last", open, merged(at(row.pub[1]), open, at(row.priv))],
+      ["private", open, at(row.priv)],
+      ["created", null, at(row.priv)],
+    ];
+    for (const [which, before, after] of states) {
+      fs.rmSync(dir, { recursive: true, force: true });
+      write({ ".git/HEAD": "ref: refs/heads/main\n", ...row.beside, ...(before === null ? {} : { [row.file]: before }) });
+      const live = await running();
+      if (before !== null) expect(await next(live, row), `${which}: before`).toBe(false);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, after);
+      expect(await next(live, row), which).toBe(true);
+    }
+  });
+
+  it("a folder that becomes a virtual environment, in two steps", async () => {
+    write({ ".git/HEAD": "ref: refs/heads/main\n", "requirements.txt": "flask==3.0.0\n", "tools/x.txt": "x\n" });
+    const live = await running();
+    const row = INPUTS.find((r) => r.id === "requirements index")!;
+    expect(await next(live, row)).toBe(false);
+    write({ "tools/pip.ini": "[global]\nindex-url = https://pypi.zq-priv.invalid/simple\n", "tools/pip.conf": "[global]\nindex-url = https://pypi.zq-priv.invalid/simple\n" });
+    expect(await next(live, row)).toBe(false);
+    write({ "tools/pyvenv.cfg": "home = /x\n" });
+    expect(await next(live, row)).toBe(true);
+  });
+
+  it("past the paths a project is watched by, a name that is not installed is not looked up", async () => {
+    const kept = WATCHED_READS.most;
+    try {
+      write({ "package.json": J({ name: "r", workspaces: ["p/*"] }), "package-lock.json": J({ name: "r", lockfileVersion: 3, packages: { "": { name: "r" }, "node_modules/ms": { version: "2.1.3" } } }), "p/a/package.json": member("a"), "p/b/package.json": member("b"), "p/c/package.json": member("c") });
+      expect((await running()).lookupPrivateReason("npm", "lodash")).toBeNull();
+      WATCHED_READS.most = 5;
+      const live = await running();
+      expect(live.lookupPrivateReason("npm", "lodash")).toContain("more than the 5 this server watches for a change");
+      // What the lockfile installs from the registry is looked up all the same.
+      expect(live.lookupPrivateReason("npm", "ms")).toBeNull();
+    } finally {
+      WATCHED_READS.most = kept;
     }
   });
 });

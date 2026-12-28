@@ -18,13 +18,14 @@
  * when a signature moves. Stat calls only: no timers, no watchers.
  */
 
+import { createHash } from "node:crypto";
 import * as os from "node:os";
 import * as path from "node:path";
 import { oversize, tooLargeText } from "./bounded-read.js";
-import { addSignatures, anySignatureChanged, fileSignature, signatureMap, signatureMtime, type FileSignature } from "./file-signature.js";
+import { addSignatures, anySignatureChanged, fileSignature, signatureSize, signatureMap, signatureMtime, type FileSignature } from "./file-signature.js";
 import { normalizePythonName, pastSizeCap, requirementFiles } from "./lockfile-parsers-pygo.js";
 import { checkInstallState } from "./install-state.js";
-import { expandWorkspaces, memberNamesOf, pnpmYamlList, readManifestDeclarations } from "./js-manifests.js";
+import { expandWorkspaces, pnpmYamlList, readManifestDeclarations } from "./js-manifests.js";
 import { CATALOGS_PAST_BOUND, lazyNpmCatalogs, type CatalogMemo } from "./npm-catalog.js";
 import { classifyNpmSpec } from "./npm-spec.js";
 import { AMBIGUOUS_SPEC_MARK, AMBIGUOUS_SPEC_START, NOT_PARSED, UNREAD_CATALOG_MARK, cargoTextNamesPrivate, manifestPrivateSources, type CargoManifestsRead, type CargoRootsRead } from "./private-packages.js";
@@ -179,7 +180,23 @@ function specWords(kind: "git" | "url" | "file" | "local" | "catalog" | "ambiguo
 /** An alias key, or a catalog entry that could not be read: an entry that does not say where its name comes from. */
 const saysNoSource = (d: NotRegistryDependency): boolean => d.aliasKey === true || d.unknownSource === true;
 
-function nonRegistryDirect(dir: string, read: VersionSource, watched: Set<string>, aliases: Map<string, string>, catalogProblems: Array<{ file: string; why: string; names: string[] }> = [], pass?: WorkspacePass): NotRegistryDependency[] {
+/**
+ * The most bytes of its members' package.json files one reading of a workspace reads (a field, so that a test can lower
+ * it): they are read in one go. Past it no name that is not installed is treated as public (the group's `unwatched`).
+ */
+export const MEMBER_READING = { most: 16 * 1024 * 1024 };
+
+/** What one group's reading of a workspace keeps beside its answer. */
+interface MembersRead {
+  /** Set to how many members there are when they were not all read (MEMBER_READING). */
+  tooMany: number;
+  /** The signatures taken before the files were read: they hold their sizes. */
+  signatures: ReadonlyMap<string, FileSignature>;
+  /** The digest of each member's manifest that is one JSON text (manifestDigest): it is not read a second time for it. */
+  digests: Map<string, string>;
+}
+
+function nonRegistryDirect(dir: string, read: VersionSource, watched: Set<string>, aliases: Map<string, string>, catalogProblems: Array<{ file: string; why: string; names: string[] }> = [], pass?: WorkspacePass, kept?: MembersRead): NotRegistryDependency[] {
   const out = new Map<string, NotRegistryDependency>();
   // With a pass, what its catalogs could not answer is kept for the pass: a root's too, which no member's caller sees.
   if (pass) catalogProblems = pass.problems;
@@ -206,11 +223,21 @@ function nonRegistryDirect(dir: string, read: VersionSource, watched: Set<string
   const root = readPackageDeclarations(manifestFile);
   const manifests: Array<{ file: string; base: string; declared: NonNullable<typeof root>["declared"] }> = root ? [{ file: manifestFile, base: dir, declared: root.declared }] : [];
   const members = root ? workspaceMemberDirs(dir, root.workspaces) : [];
+  // Each member is read once here: what it declares, and the name it gives itself.
+  const memberNames: Array<{ rel: string; names: string[] }> = [];
+  let bytes = 0;
   for (const rel of members) {
     const base = path.join(dir, rel);
     const file = path.join(base, "package.json");
+    if (kept && (bytes += signatureSize(kept.signatures.get(file))) > MEMBER_READING.most) {
+      kept.tooMany = members.length;
+      break;
+    }
     const member = readPackageDeclarations(file);
-    if (member) manifests.push({ file, base, declared: member.declared });
+    if (!member) continue;
+    if (kept && !member.notJson) kept.digests.set(file, manifestDigest(member.manifests[0]));
+    manifests.push({ file, base, declared: member.declared });
+    memberNames.push({ rel, names: member.names });
   }
   for (const m of manifests) {
     for (const d of m.declared) {
@@ -248,11 +275,9 @@ function nonRegistryDirect(dir: string, read: VersionSource, watched: Set<string
       if (target) add({ name: target, file: m.file, from: `named in an npm: alias npm refuses to install (${d.spec.trim().slice(0, 120)})` });
     }
   }
-  if (members.length > 0) {
-    const names = memberNamesOf(dir, members).names;
-    for (const rel of members) {
-      const member = readPackageDeclarations(path.join(dir, rel, "package.json"));
-      for (const name of member?.names ?? []) if (name && (names.has(name) || member?.notJson)) add({ name, file: manifestFile, from: `a workspace member (${rel.split(path.sep).join("/")})`, at: path.join(dir, rel) });
+  {
+    for (const { rel, names } of memberNames) {
+      for (const name of names) if (name) add({ name, file: manifestFile, from: `a workspace member (${rel.split(path.sep).join("/")})`, at: path.join(dir, rel) });
     }
   }
   // An override, resolution or pnpm override that forces a dependency to local code, git or a URL
@@ -448,7 +473,7 @@ export function* resolveGroupSteps(group: ResolutionGroup, onStep: (step: InitSt
   // so the group is resolved again once the file changes.
   const past = [...signatures.keys()].flatMap((file) => {
     const size = oversize(file);
-    return size === null ? [] : [{ file, reason: tooLargeText(size), error: new FileTooLargeError(file, size) }];
+    return size === null ? [] : [{ file, reason: tooLargeText(size, file), error: new FileTooLargeError(file, size) }];
   });
   const tooLarge: LockfileProblem[] = past.map(({ file, reason }) => ({ file, error: reason, ecosystem }));
   if (tooLarge.length > 0) {
@@ -514,19 +539,27 @@ export function* resolveGroupSteps(group: ResolutionGroup, onStep: (step: InitSt
   // a1201 (A3): every other ecosystem's names its lockfile installs only from git, a URL or an archive
   // (lockOnlyNotRegistry) join the same list, so they stay withheld here and in other projects.
   // Each file in a merge conflict (package.json, pnpm-workspace.yaml) by its sides: what either gives is in force.
-  const direct = ecosystem === "npm" ? withReadsNoted(reads, () => bothSides(() => nonRegistryDirect(group.dir, read, watched, manifestAliases, catalogProblems))) : null;
+  const over: MembersRead = { tooMany: 0, signatures: reads, digests: new Map() };
+  const direct = ecosystem === "npm" ? withReadsNoted(reads, () => bothSides(() => nonRegistryDirect(group.dir, read, watched, manifestAliases, catalogProblems, undefined, over))) : null;
   const notRegistry = direct ? direct.answers.flat() : lockNotRegistryEntries(read, ecosystem);
   const aliasOf = (name: string) => read.aliases?.get(name) ?? manifestAliases.get(name) ?? name;
   const real = (names: string[]) => (read.aliases || manifestAliases.size > 0 ? [...new Set(names.map(aliasOf))] : names);
   for (const file of watched) if (!signatures.has(file)) signatures.set(file, signatureMap([file]).get(file) ?? "absent");
   // A project with no pin at all: the lockfiles looked for above it are watched with the rest.
   const declaredOnly = ecosystem === "PyPI" && !read.source ? withReadsNoted(reads, () => pyprojectUnpinned(group.dir, read.uncheckable ?? [])) : [];
-  const unwatched = reads.size > WATCHED_READS.most ? tooManyReads(reads.size) : null;
+  const unwatched =
+    reads.size > WATCHED_READS.most
+      ? tooManyReads(reads.size)
+      : over.tooMany > 0
+        ? `belongs to a workspace of ${over.tooMany.toLocaleString("en-US")} members whose package.json files are more than the ${MEMBER_READING.most / 1048576} MB this server reads of them together, so what they take from where is not known`
+        : (direct?.unlooked ?? 0) > 0
+          ? unlookedReason(direct!.unlooked)
+          : null;
   // A package.json and a folder can change with nothing read from them changing (inputDigest).
   const added = new Map([...reads].slice(0, WATCHED_READS.most).filter(([file]) => !signatures.has(file)));
   addSignatures(signatures, added);
   for (const [file, signature] of added) {
-    if (isFolderSignature(signature) || path.basename(file) === "package.json") digests.push({ file, digest: inputDigest(file, group.dir) });
+    if (isFolderSignature(signature) || path.basename(file) === "package.json") digests.push({ file, digest: over.digests.get(file) ?? inputDigest(file, group.dir) });
   }
   const elsewhere = new Set(notRegistry.map((d) => d.name));
   // a1201 (A3): the same for the other ecosystems' lockfiles: a declared name the lockfile installs
@@ -628,6 +661,9 @@ export function* resolveGroupSteps(group: ResolutionGroup, onStep: (step: InitSt
   };
 }
 
+/** Why, completing "<file> ...", when files in a merge conflict were not looked at (CONFLICT_READING.raw). */
+const unlookedReason = (count: number): string => `belongs to a project with more text in unresolved merge conflicts than this server looks at (${count.toLocaleString("en-US")} ${count === 1 ? "file was" : "files were"} not looked at), so what it takes from where is not known (resolve the conflicts)`;
+
 /** Whether a signature is a folder's: only those have the change time here (fileSignature). */
 const isFolderSignature = (signature: FileSignature): boolean => signature.split(":").length === 4;
 
@@ -642,6 +678,9 @@ function foldersIn(dir: string): string[] {
 
 /** The package.json fields a resolution reads; any other field (scripts, metadata) can change freely. */
 const MANIFEST_FIELDS = ["name", "dependencies", "devDependencies", "optionalDependencies", "peerDependencies", "bundleDependencies", "bundledDependencies", "workspaces", "overrides", "resolutions", "pnpm", "catalog", "catalogs", "packageManager"];
+
+/** What a resolution reads of a package.json, in a word. */
+const manifestDigest = (record: Record<string, unknown>): string => `json:${createHash("sha1").update(JSON.stringify(MANIFEST_FIELDS.map((k) => record[k] ?? null))).digest("base64")}`;
 
 /**
  * What a resolution read from `file`, as a string that changes when that does: the dependency fields
@@ -667,7 +706,7 @@ function inputDigest(file: string, groupDir: string): string {
     const parsed: unknown = JSON.parse(text);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return `text:${text}`;
     const record = parsed as Record<string, unknown>;
-    return `json:${JSON.stringify(MANIFEST_FIELDS.map((k) => record[k] ?? null))}`;
+    return manifestDigest(record);
   } catch {
     return `text:${text}`;
   }
@@ -769,7 +808,7 @@ export function unlockedManifestSources(root: string, manifests: ReadonlyArray<{
   const reads = new Map<string, FileSignature>();
   let ours = true;
   // Each file in a merge conflict by its sides. The second reading has a pass of its own: what the first parsed is the other side's.
-  const { answers, conflicts } = withReadsNoted(reads, () =>
+  const { answers, conflicts, unlooked } = withReadsNoted(reads, () =>
     bothSides(() => {
       const read = () => unlockedSourcesOnce(root, manifests, known, inputs);
       if (!ours) return oneMemberPass(read, new Map());
@@ -780,6 +819,7 @@ export function unlockedManifestSources(root: string, manifests: ReadonlyArray<{
   const out: UnlockedManifestSources = { entries: answers.flatMap((a) => a.entries), unread: answers.flatMap((a) => a.unread), files: answers[0].files, ...(conflicts.size > 0 ? { conflicts } : {}) };
   if (inputs) addSignatures(inputs, new Map([...reads].slice(0, WATCHED_READS.most)));
   if (reads.size > WATCHED_READS.most) for (const ecosystem of new Set(manifests.map((m) => m.ecosystem))) out.unread.push({ ecosystem, entry: unreadFileEntry(path.resolve(root, manifests[0].path), tooManyReads(reads.size)) });
+  if (unlooked > 0) for (const ecosystem of new Set(manifests.map((m) => m.ecosystem))) out.unread.push({ ecosystem, entry: unreadFileEntry(path.resolve(root, manifests[0].path), unlookedReason(unlooked)) });
   return out;
 }
 

@@ -17,7 +17,7 @@ import { declarationsOf, type ManifestDeclarations } from "./js-manifests.js";
 import { looseJson, LooseDepthError } from "./loose-json.js";
 import type { PrivateIndexEntry } from "./private-packages.js";
 import { readManifestText } from "./text-file.js";
-import { holdsConflictMarker, openConflictReason, withoutMarkers } from "./conflict-sides.js";
+import { holdsConflictMarker, isOpenConflict, openConflictReason, showsRawText, withoutMarkers } from "./conflict-sides.js";
 import { unreadFileEntry, unreadPart } from "./unread-file.js";
 
 /** The manifests a package.json is to a package manager: one, the two sides of a conflict, or none. */
@@ -65,11 +65,12 @@ function shownIn(raw: string): Record<string, unknown> {
 /** The package.json at `file` as the package managers read it. */
 export function readPackageManifests(file: string): PackageReading {
   // Not known, for any name; what its text shows is withheld beside a lockfile that reads too.
-  const open = (raw: string): PackageReading => ({ manifests: [shownIn(raw)], notJson: true, unknown: openConflictReason(path.basename(file)) });
+  const open = (raw: string): PackageReading => ({ manifests: showsRawText(file) ? [shownIn(raw)] : [], notJson: true, unknown: openConflictReason(path.basename(file)) });
   let texts: readonly string[];
   let conflict = false;
   try {
     const text = readManifestText(file);
+    if (isOpenConflict(file)) return open(text);
     try {
       const read: unknown = JSON.parse(text);
       return { manifests: isObject(read) ? [read] : [] };

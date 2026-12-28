@@ -15,7 +15,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { pathTextReach, refusedLinkOnPath, refusedLinkWords, type RefusedLink } from "../path-links.js";
 import { notOpenedWords, pathReachPlatform } from "../path-reach.js";
-import { holdsConflictEnd, openConflictReason, sideOf } from "./conflict-sides.js";
+import { holdsConflictEnd, isLeftOut, openConflictReason, sideOf } from "./conflict-sides.js";
 import { noteRead } from "./reads-seen.js";
 import { maxLockfileBytes, tooLargeText } from "./bounded-read.js";
 
@@ -210,7 +210,7 @@ export class FileTooLargeError extends Error {
     readonly file: string,
     readonly size: number,
   ) {
-    super(`${file} ${tooLargeText(size)}`);
+    super(`${file} ${tooLargeText(size, file)}`);
   }
 }
 
@@ -271,9 +271,10 @@ export function readTextFile(file: string): string {
 
 /** readTextFile; `side`: the text is one side of a merge conflict, or the raw text of one, for the reading that is open (bothSides). */
 function readText(file: string): { text: string; side?: true } {
+  if (isLeftOut(file)) throw new MergeConflictError(file);
   const size = projectFileStat(file).size;
-  if (size > maxLockfileBytes()) throw new FileTooLargeError(file, size);
-  const bytes = readRegularFile(file, maxLockfileBytes());
+  if (size > maxLockfileBytes(file)) throw new FileTooLargeError(file, size);
+  const bytes = readRegularFile(file, maxLockfileBytes(file));
   const text = decodeText(bytes);
   // What this server does not decode as the tools do is not read, and that is said: a file in UTF-32 (pip reads it by
   // its mark; decoded here as UTF-16 it is NUL characters and nothing else), and one in two encodings (the same look as
@@ -403,17 +404,17 @@ export function readRuleFile(file: string, limit?: { bytes: number; words: strin
   const ecosystem = limit?.ecosystem ?? "";
   if (counted && limit && size <= limit.bytes && size > counted.left && (counted.taken.get(ecosystem) ?? 0) + size > RULES_READING.floor) return { state: "unreadable", reason: PAST_RULES_READING };
   if (limit && size > limit.bytes) return { state: "unreadable", reason: limit.words };
-  if (size > maxLockfileBytes()) return { state: "unreadable", reason: tooLargeText(size) };
+  if (size > maxLockfileBytes(file)) return { state: "unreadable", reason: tooLargeText(size, file) };
   let bytes: Buffer;
   try {
-    bytes = readRegularFile(file, Math.min(limit?.bytes ?? Number.POSITIVE_INFINITY, maxLockfileBytes()));
+    bytes = readRegularFile(file, Math.min(limit?.bytes ?? Number.POSITIVE_INFINITY, maxLockfileBytes(file)));
   } catch (error) {
     // Gone between the stat and the read: absent now, and its signature says so at the next call.
     if (errorCode(error) === "ENOENT") return { state: "absent" };
     // A path stat said "regular file"; what was opened is not one (a named pipe of this machine): there, not read.
     if (error instanceof NotRegularFileError) return { state: "unreadable", reason: "is not a regular file (a pipe, a socket or a device), so it is not read", unopened: true };
     // Grown past the cap between the stat and the read.
-    if (error instanceof FileTooLargeError) return { state: "unreadable", reason: limit && error.size > limit.bytes ? limit.words : tooLargeText(error.size) };
+    if (error instanceof FileTooLargeError) return { state: "unreadable", reason: limit && error.size > limit.bytes ? limit.words : tooLargeText(error.size, file) };
     return notReadFor(errorCode(error));
   }
   if (counted) {

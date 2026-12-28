@@ -78,6 +78,8 @@ describe.each(INPUTS)("$id", (row) => {
   const [priv, pubA, pubB] = [row.priv, ...row.pub].map(row.text);
 
   it("whole: the private value withholds the name, and no other", () => {
+    // The row stands for its line: with a public value there the name is looked up.
+    for (const pub of [pubA, pubB]) expect(ask(pub).held).toBe(false);
     const got = ask(priv);
     expect(got.held).toBe(true);
     expect(got.open).toBeNull();
@@ -112,10 +114,10 @@ describe("the reading by sides", () => {
     const at = (n: string) => path.join(dir, n);
     let runs = 0;
     const read = () => bothSides(() => (runs++, readTextFile(at("a"))));
-    expect(read()).toEqual({ answers: ["x\n"], conflicts: new Map() });
+    expect(read()).toEqual({ answers: ["x\n"], conflicts: new Map(), unlooked: 0 });
     expect(runs).toBe(1);
     fs.writeFileSync(at("a"), "<<<<<<< o\n1\n=======\n2\n>>>>>>> t\n");
-    expect(read()).toEqual({ answers: ["1\n", "2\n"], conflicts: new Map([[at("a"), "whole"]]) });
+    expect(read()).toEqual({ answers: ["1\n", "2\n"], conflicts: new Map([[at("a"), "whole"]]), unlooked: 0 });
     // Outside such a reading a rule file is its whole text, and a reading inside one is part of it.
     expect(readRuleFile(at("a"))).toMatchObject({ state: "read", text: expect.stringContaining("<<<<<<<") });
     expect(bothSides(() => bothSides(() => readRuleFile(at("a"))).answers.length).answers).toEqual([1, 1]);
@@ -202,7 +204,7 @@ const SITES: Array<[string, number, string[] | string]> = [
   ["live/index.ts takesFromNowhere", 1, "passes over a manifest that declares nothing; one that does not parse is not passed over"],
   ["live/js-manifests.ts readManifestDeclarations", 1, "what a lockfile is compared with; the private sources are read by readPackageDeclarations"],
   ["live/lockfile-parsers-pygo.ts constraintPins", 1, "the pins of a constraints file; its index options are requirementIndexOptions's"],
-  ["live/lockfile-parsers-pygo.ts goWorkFor", 1, ["go.work use"]],
+  ["live/lockfile-parsers-pygo.ts goWorkFor", 1, ["go.work replace"]],
   ["live/lockfile-parsers-pygo.ts includedIndexOptions", 1, ["requirements include", "requirements constraint"]],
   ["live/lockfile-parsers-pygo.ts includesRequirements", 1, ["requirements index"]],
   ["live/lockfile-parsers-pygo.ts readRequirementsFile", 1, ["requirements reference", "requirements index"]],
@@ -231,7 +233,7 @@ const SITES: Array<[string, number, string[] | string]> = [
   ["live/private-configs.ts npmGlobalConfigFiles", 1, "npm's own builtin file in its installation, outside the project"],
   ["live/private-packages.ts constructor", 1, ["Cargo.toml registry", "Cargo.toml patch", "Cargo.toml of a member", "Cargo.toml below the root"]],
   ["live/private-packages.ts cratesFromCratesIo", 1, ["Cargo configuration patch"]],
-  ["live/private-packages.ts goWorkModules", 2, ["go.work use"]],
+  ["live/private-packages.ts goWorkModules", 2, ["go.work replace"]],
   ["live/private-packages.ts manifestPrivateSources.textOf", 1, ["pyproject direct reference, at the root", "pyproject uv source, at the root", "pyproject Poetry dependency, at the root"]],
   ["live/private-packages.ts npmLockPrivateSourcesSteps.textOf", 1, ["package-lock.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock"]],
   ["live/private-packages.ts pipOptionFile", 1, "a file the user's pip configuration or environment names; read for its options by requirementIndexOptions"],

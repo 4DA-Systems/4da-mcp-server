@@ -20,7 +20,7 @@ function isMarker(line: string, sign: string): boolean {
  * divider alone may be the underline of a title in a description, in a lockfile too.)
  */
 export function holdsConflictEnd(text: string): boolean {
-  return /<{7}|>{7}/.test(text) && text.split("\n").some((line) => isMarker(line, "<") || isMarker(line, ">"));
+  return /(?:^|\n)(?:<{7}|>{7})(?:[ \t\r\n]|$)/.test(text);
 }
 
 /** Whether `line` divides the two parts of a block: seven `=` and nothing else. */
@@ -28,7 +28,7 @@ const divides = (line: string): boolean => line === "=======" || line === "=====
 
 /** Whether `text` holds a line git marks a conflict with (a start, a divider or an end), whether or not the blocks are whole. */
 export function holdsConflictMarker(text: string): boolean {
-  return /[<=>]{7}/.test(text) && text.split("\n").some((line) => isMarker(line, "<") || isMarker(line, ">") || divides(line));
+  return holdsConflictEnd(text) || /(?:^|\n)={7}\r?(?:\n|$)/.test(text);
 }
 
 /**
@@ -73,9 +73,11 @@ export const openConflictReason = (name: string): string => `holds git merge-con
 /**
  * The most one reading reads of files in a whole conflict, in bytes: of one file, and of all of them together (fields, so
  * that a test can lower them). Each side is parsed by itself, so a conflict costs what two files do. Past either a file is
- * as one that is no whole conflict. `lock`: of one lockfile, which are larger and read by a few plain expressions.
+ * as one that is no whole conflict. `lock`: of one lockfile, which are larger and read by a few plain expressions. `raw`: of
+ * all the files that are no whole conflict, whose raw text is looked at; past it one is not looked at either, and the
+ * reading says so (SidesRead.unlooked).
  */
-export const CONFLICT_READING = { file: 1024 * 1024, lock: 8 * 1024 * 1024, all: 4 * 1024 * 1024 };
+export const CONFLICT_READING = { file: 1024 * 1024, lock: 8 * 1024 * 1024, all: 2 * 1024 * 1024, raw: 2 * 1024 * 1024 };
 
 /** A lockfile's name: one has the bound of its own. */
 const LOCKFILE = /(?:\.lock|-lock\.json|-lock\.yaml|npm-shrinkwrap\.json)$/;
@@ -85,6 +87,9 @@ interface SideReading {
   side: 0 | 1;
   met: Map<string, "whole" | "open">;
   spent: number;
+  /** The bytes of the raw texts looked at, and the files past them. */
+  raw: number;
+  unlooked: Set<string>;
 }
 let reading: SideReading | null = null;
 
@@ -93,6 +98,8 @@ export interface SidesRead<T> {
   answers: T[];
   /** The files in a conflict that were met: read by their sides (`whole`), or not known (`open`). */
   conflicts: ReadonlyMap<string, "whole" | "open">;
+  /** How many of them were not looked at at all: what those take from where is not known, whatever else names it. */
+  unlooked: number;
 }
 
 /**
@@ -102,10 +109,11 @@ export interface SidesRead<T> {
  * A reading inside a reading is part of it.
  */
 export function bothSides<T>(read: () => T): SidesRead<T> {
-  if (reading) return { answers: [read()], conflicts: new Map() };
+  if (reading) return { answers: [read()], conflicts: new Map(), unlooked: 0 };
   const met: SideReading["met"] = new Map();
+  const unlooked = new Set<string>();
   const at = (side: 0 | 1): T => {
-    reading = { side, met, spent: 0 };
+    reading = { side, met, spent: 0, raw: 0, unlooked };
     try {
       return read();
     } finally {
@@ -113,8 +121,18 @@ export function bothSides<T>(read: () => T): SidesRead<T> {
     }
   };
   const first = at(0);
-  return { answers: met.size > 0 ? [first, at(1)] : [first], conflicts: met };
+  const answers = met.size > 0 ? [first, at(1)] : [first];
+  return { answers, conflicts: met, unlooked: unlooked.size };
 }
+
+/** Whether the reading that is open has found `file` to be no whole conflict, or one past its bound: it is not taken apart again. */
+export const isOpenConflict = (file: string): boolean => reading?.met.get(file) === "open";
+
+/** Whether the reading that is open has left `file` out, past the raw text it looks at (CONFLICT_READING.raw): it is not opened again. */
+export const isLeftOut = (file: string): boolean => reading?.unlooked.has(file) === true;
+
+/** Whether the reading that is open looks at the raw text of such a file now: once, in its second pass. */
+export const showsRawText = (file: string): boolean => !reading || (reading.side === 1 && !reading.unlooked.has(file));
 
 /** The text of `file` to the reading that is open: null when none is, or the text holds no marker; `unread` when it is not known to it. */
 export function sideOf(file: string, text: string): { text: string } | { unread: true } | null {
@@ -125,9 +143,13 @@ export function sideOf(file: string, text: string): { text: string } | { unread:
   const fits = known !== undefined ? known === "whole" : lock ? text.length <= CONFLICT_READING.lock : text.length <= CONFLICT_READING.file && reading.spent + text.length <= CONFLICT_READING.all;
   const sides = fits ? conflictSides(text) : null;
   reading.met.set(file, sides ? "whole" : "open");
+  if (!sides && known === undefined) {
+    if (reading.raw + text.length > CONFLICT_READING.raw && !lock) reading.unlooked.add(file);
+    else reading.raw += text.length;
+  }
   if (sides) {
     if (known === undefined && !lock) reading.spent += text.length;
     return { text: sides[reading.side] };
   }
-  return reading.side === 0 ? { unread: true } : { text: withoutMarkers(text) };
+  return reading.side === 0 || reading.unlooked.has(file) ? { unread: true } : { text: withoutMarkers(text) };
 }

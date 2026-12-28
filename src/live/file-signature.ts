@@ -46,6 +46,12 @@ export function fileSignature(filePath: string, withChange = false): FileSignatu
   }
 }
 
+/** The size a signature recorded; 0 for an absent file or a link that is not followed. */
+export function signatureSize(signature: FileSignature | undefined): number {
+  const size = Number(signature?.split(":")[1]);
+  return Number.isFinite(size) ? size : 0;
+}
+
 /** The modification time a signature recorded, or null for an absent file. */
 export function signatureMtime(signature: FileSignature | undefined): number | null {
   if (!signature || signature === ABSENT) return null;

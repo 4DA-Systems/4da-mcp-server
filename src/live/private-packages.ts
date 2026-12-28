@@ -1630,6 +1630,7 @@ function pipOptionFile(written: string, from: string, dirs: readonly string[], w
     pushAll(indexes, options.settings.filter((s) => s.option === "--index-url").map((s) => s.value));
     pushAll(extra, options.extra);
     const first = options.unread[0];
+    if (first?.own) return { file: label(file), indexes, extra, unknown: unknown(file, first.why) };
     if (first) return { file: label(file), indexes, extra, unknown: unknown(file, `includes \`${first.include}\`, which was not read (it ${first.why})`) };
   }
   return { file: label(candidates[0] ?? value), indexes, extra, unknown: read === 0 ? unknown(candidates[0] ?? value, "was not found") : null };

@@ -9,7 +9,7 @@
  */
 
 import { decodeText, FileTooLargeError, isMergeConflictError, NotRegularFileError, readRuleFile, UndecodedFileError } from "./text-file.js";
-import { conflictSides, CONFLICT_READING } from "./conflict-sides.js";
+import { conflictSides, CONFLICT_READING, isOpenConflict } from "./conflict-sides.js";
 import type { PrivateIndexEntry } from "./private-packages.js";
 
 /**
@@ -28,7 +28,7 @@ export function unreadPart(error: unknown, most = CONFLICT_READING.file): Unread
   if (error instanceof UndecodedFileError) return { kind: "bytes", bytes: error.bytes };
   if (isMergeConflictError(error) && error.bytes) {
     // Past the bound of what is parsed twice it is as a conflict that is not whole (conflict-sides.ts).
-    const sides = error.bytes.length <= most ? conflictSides(decodeText(error.bytes)) : null;
+    const sides = error.bytes.length <= most && !isOpenConflict(error.file) ? conflictSides(decodeText(error.bytes)) : null;
     return sides ? { kind: "sides", sides, bytes: error.bytes } : { kind: "bytes", bytes: error.bytes };
   }
   return { kind: "unknown" };
