@@ -810,11 +810,9 @@ describe("what the twelfth pass of the hook's review found", () => {
     expect(bash("npm i zqp@2.0.0+zq.7")).toBe("");
     put(line("npm", "zqp", "proceed", 20, "2.0.0"), line("npm", "zqp", "avoid", 5, "2.0.0"));
     expect(bash("npm i zqp@2.0.0+zq.7")).toContain("dependency_check answered avoid");
-    // A Python local label names another build, and Go's `+incompatible` is part of the version: neither is dropped.
+    // A Python local label names another build: it is not dropped. (Go's `+incompatible`: the thirteenth pass, below.)
     put(line("PyPI", "zqp", "proceed", 5, "1.0.0"));
     expect(bash('pip install "zqp==1.0.0+zq.5"')).not.toBe("");
-    put(line("Go", "zq.example/p", "proceed", 5, "v2.0.0"));
-    expect(bash("go get zq.example/p@v2.0.0+incompatible")).not.toBe("");
   });
 
   // What the server judges of a text with a label is asked of the server itself, so that the two readings cannot part.
@@ -869,6 +867,141 @@ describe("what the twelfth pass of the hook's review found", () => {
     expect(net.requests.some((r) => r.includes(SLOW))).toBe(true);
   }, 30_000);
 });
+
+// Thirteenth pass of the hook's review (2026-12-28). E1: a Go release listed as `+incompatible`, asked for without the
+// suffix, was never cleared; E2: a label after a letter; E3: a name a command installs beside an alias of that name; E4:
+// the words of a hold whose line records no text of what was asked; and the rules of the round before that no row
+// held (a wildcard written `*` or `X` or twice, every label of a range, the order of the clauses, `NPM:`, another
+// ecosystem's package of an alias's name).
+describe("what the thirteenth pass of the hook's review found", () => {
+  it("Go: a release listed as +incompatible is one release, asked for with the suffix or without", () => {
+    const M = "zq.example/p";
+    // As the server writes it for `go get zq.example/p@v2.2.1`: the release with its suffix, what was asked beside it.
+    const pass = line("Go", M, "proceed", 5, "v2.2.1+incompatible", { requested: "v2.2.1" });
+    put(line("npm", "zqp", "proceed", 5, "2.0.0"));
+    expect(bash(`go get ${M}@v2.2.1`)).not.toBe("");
+    put(pass);
+    expect(bash(`go get ${M}@v2.2.1`)).toBe("");
+    expect(bash(`go get ${M}@v2.2.1+incompatible`)).toBe("");
+    // A line that names it without the suffix (an older server's, or one written for the suffixed text) counts too.
+    put(line("Go", M, "proceed", 5, "v2.2.1"));
+    expect(bash(`go get ${M}@v2.2.1+incompatible`)).toBe("");
+    // An avoid for it holds both forms, whichever way its line names the release.
+    for (const hold of [line("Go", M, "avoid", 1, "v2.2.1+incompatible", { requested: "v2.2.1" }), line("Go", M, "avoid", 1, "v2.2.1+incompatible"), line("Go", M, "avoid", 1, "v2.2.1")]) {
+      put(pass, hold);
+      expect(bash(`go get ${M}@v2.2.1`), JSON.stringify(hold)).toContain("dependency_check answered avoid");
+      expect(bash(`go get ${M}@v2.2.1+incompatible`), JSON.stringify(hold)).toContain("dependency_check answered avoid");
+    }
+    // Another release is another release. Any other text after the `+` is no Go version: the server refuses to check
+    // it (a1228-crate-build-labels), and the call stays held.
+    put(pass);
+    expect(bash(`go get ${M}@v2.2.2`)).not.toBe("");
+    expect(bash(`go get ${M}@v2.2.1+zq.5`)).not.toBe("");
+  });
+
+  // What the server judges of a text with a label is asked of the server itself, so that the two readings cannot part.
+  // ecosystem, the command, what is written, the release a pass names
+  const LETTERS: Array<[string, string, string, string]> = [
+    ["crates.io", "cargo add zqp@=1.0.0-alpha+b5", "=1.0.0-alpha+b5", "1.0.0-alpha"],
+    ["crates.io", "cargo add zqp@1.0.0-alpha+b5", "1.0.0-alpha+b5", "1.0.0-alpha"],
+    ["npm", "npm i zqp@1.0.0-beta+b5", "1.0.0-beta+b5", "1.0.0-beta"],
+    // Every label of a range is dropped, not the first alone.
+    ["npm", "npm i 'zqp@>=1.0.0+zq.1 <2.0.0+zq.2'", ">=1.0.0+zq.1 <2.0.0+zq.2", "1.5.0"],
+  ];
+  it.each(LETTERS)("%s, `%s`: a label after a letter, and every label of a range: a line for what the server reads of %s clears the call", (eco, command, written, pick) => {
+    const read = validateItem({ ecosystem: eco, package: "zqp", to: written }, 0);
+    expect(read.raw).not.toContain("+");
+    const pass = line(eco, "zqp", "proceed", 20, pick, { requested: read.raw });
+    put(pass);
+    expect(bash(command)).toBe("");
+    put(pass, line(eco, "zqp", "avoid", 5, pick, { requested: read.raw }));
+    expect(bash(command)).toContain("dependency_check answered avoid");
+  });
+
+  // npm 10.9.2's own parser, asked on 2026-12-28: `zqp@1.2.3+zq` is a version and `zqp@^1.2.3+zq` a range, the label
+  // ignored; `zqp@1+zq.9`, `zqp@latest+zq`, `zqp@1.x+zq` and `zqp@^1+zq` are refused as tag names. pnpm, Yarn and Bun
+  // parse for themselves, and a tag is a name that a publish token moves at will, so a text that is no version is never
+  // read as the version or the tag it begins with: the wider label expression changes nothing here.
+  it.each([
+    ["1", "1.9.0", "npm i zqp@1", "npm i zqp@1+zq.9"],
+    ["latest", "2.0.0", "npm i zqp", "npm i zqp@latest+zq"],
+    ["1.x", "1.9.0", "npm i zqp@1.x", "npm i 'zqp@1.x+zq'"],
+    ["^1", "1.9.0", "npm i 'zqp@^1'", "npm i 'zqp@^1+zq'"],
+  ])("npm, a pass for %s: `%s` goes ahead, and `%s`, which is no version, stays held", (requested, pick, plain, plus) => {
+    put(line("npm", "zqp", "proceed", 5, pick, { requested }));
+    expect(bash(plain)).toBe("");
+    expect(bash(plus)).not.toBe("");
+  });
+
+  it("a hold whose line records no text of what was asked holds the caret requirement of its version, and says what it records", () => {
+    // One call asked `^1.6.0` and `=1.6.0`: the range passed with another release, the exact release was an avoid.
+    const pass = line("crates.io", "zqp", "proceed", 20, "1.16.7", { requested: "^1.6.0" });
+    const exact = line("crates.io", "zqp", "avoid", 5, "1.6.0");
+    put(pass, exact);
+    const denied = bash("cargo add zqp@^1.6.0");
+    expect(denied).toContain('dependency_check answered avoid (recorded for "1.6.0", which is another spelling of this request)');
+    expect(denied).not.toContain("asked as");
+    expect(denied).toContain('Check "^1.6.0" with dependency_check');
+    // The bare requirement is held by the release itself, as it always was. The call the denial names lifts the hold.
+    expect(bash("cargo add zqp@1.6.0")).toContain("dependency_check answered avoid");
+    put(pass, exact, line("crates.io", "zqp", "proceed", 1, "1.16.7", { requested: "^1.6.0" }));
+    expect(bash("cargo add zqp@^1.6.0")).toBe("");
+    // The same kind of line is what a request that named no release leaves (a name the registry no longer serves, asked
+    // as `^1`). Read as an exact release alone, it would not hold the entry `1`.
+    const range = line("crates.io", "zqp", "proceed", 20, "1.4.0", { requested: "1" });
+    put(range, line("crates.io", "zqp", "avoid", 5, "^1"));
+    expect(bash("cargo add zqp@1")).toContain('dependency_check answered avoid (recorded for "^1", which is another spelling of this request)');
+    // One cut by time records what was asked, and says so.
+    put(range, cut("crates.io", "zqp", 5, "^1"));
+    expect(bash("cargo add zqp@1")).toContain('dependency_check answered avoid (asked as "^1", another spelling of this request)');
+  });
+
+  // ecosystem, name, the command, the request as this hook reads it, the release a pass for it named, the request spelled otherwise
+  const WIDER: Array<[string, string, string, string, string, string]> = [
+    ["npm", "zqp", "npm i zqp@4", "4", "4.0.0", "4.x.x"],
+    ["npm", "zqp", "npm i zqp@4", "4", "4.0.0", "4.*"],
+    ["npm", "zqp", "npm i zqp@4", "4", "4.0.0", "4.X"],
+    ["Go", "zq.example/p", "go get zq.example/p@v0", "v0", "v0.2.0", "v0.*"],
+    // The clauses are brought to one spelling before they are put in order: `^1` sorts after `<1.5`, and `1` before it.
+    ["crates.io", "zqp", "cargo add 'zqp@1,<1.5'", "1,<1.5", "1.4.0", "^1,<1.5"],
+  ];
+  it.each(WIDER)("%s %s, `%s`: passed as %s (release %s), then held as %s, until a pass for the reading itself", (eco, name, command, reading, pick, other) => {
+    const pass = line(eco, name, "proceed", 20, pick, { requested: reading });
+    const worse = pick.replace(/\d+$/, (d) => String(Number(d) + 1));
+    put(pass);
+    expect(bash(command)).toBe("");
+    put(pass, line(eco, name, "avoid", 5, worse, { requested: other }));
+    expect(bash(command)).toContain(`dependency_check answered avoid (asked as ${JSON.stringify(other)}, another spelling of this request)`);
+    put(pass, line(eco, name, "avoid", 5, worse, { requested: other }), line(eco, name, "proceed", 1, pick, { requested: reading }));
+    expect(bash(command)).toBe("");
+  });
+
+  it("through what_should_i_know: a name a command installs is looked up, whatever a declaration calls an alias", async () => {
+    net.npm[SLOW] = npmDoc(SLOW, { "4.17.0": { at: daysAgo(950) }, "4.17.1": { at: daysAgo(900) } });
+    // The requests that name `word` after a briefing for `task` beside the declaration of `word` as an alias (or of nothing).
+    const asked = async (word: string, task: string, version: string | null = `npm:${SLOW}@4.17.1`): Promise<string[]> => {
+      net.requests.length = 0;
+      const packages = version === null ? [] : [{ ecosystem: "npm", name: word, version, public: true }];
+      await runWithCallBudget(Date.now(), () => executeWhatShouldIKnow(noDb, { task, project_path: project, packages } as never, new LiveIntelligence(new Database(":memory:"))));
+      await recordVerdicts([]);
+      return net.requests.filter((r) => r.includes(word));
+    };
+    // Each name is asked about once in this file: an answer is kept for the process.
+    // The control: with no declaration, a name in the task's prose is looked up.
+    expect((await asked("date-fns", "add date-fns to package.json", null)).length).toBeGreaterThan(0);
+    // Declared as an alias, the name in prose is the project's own word. One declared with `NPM:`, which the check takes
+    // for no alias and refuses, is asked of nobody either.
+    expect(await asked("lodash-es", "add lodash-es to package.json")).toEqual([]);
+    expect(await asked("just-clone", "add just-clone to package.json", `NPM:${SLOW}@4.17.1`)).toEqual([]);
+    // A command with no version installs the registry's package of that name: looked up.
+    expect((await asked("flatmap-stream", "Run `npm install flatmap-stream`")).length).toBeGreaterThan(0);
+    // A command that installs nothing names the project's word and no package to fetch: asked of nobody.
+    expect(await asked("is-odd", "Run `npm uninstall is-odd`")).toEqual([]);
+    // Another ecosystem's package of that name is no alias of npm's.
+    expect((await asked("ordered-set", "Run `pip install ordered-set`")).some((r) => /pypi/i.test(r))).toBe(true);
+  }, 90_000);
+});
+
 
 describe("the late answer's wait for its line", () => {
   it("is no longer than its limit, whatever the disk does", async () => {

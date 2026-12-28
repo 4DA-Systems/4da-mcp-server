@@ -400,7 +400,9 @@ async function checkDependencies(
     // The caret check keeps the raw `to`, so what it finds is kept under the item as asked (r7 facts).
     if (bare) {
       // And the other releases of ^X.Y.Z that the project's lockfiles hold: one of those is what Cargo keeps (R4 F2).
-      const others = lockedCrates.versionsIn(r.package, `^${bare}`).filter((version) => version !== bare);
+      // (A lockfile names a release as the registry does, with its build metadata: `0.9.10+spec-1.1.0` is the release
+      // asked for as 0.9.10, not another one. It was said to be another, named, and judged twice: thirteenth pass, E5.)
+      const others = lockedCrates.versionsIn(r.package, `^${bare}`).filter((version) => version.split("+")[0] !== bare);
       if (others.length > MAX_LOCKED_JUDGED) return { bare: null, partial: `^${bare}`, pastBound: others.length, asked: r, checks: [] as Requested[] };
       return { bare, partial: null, pastBound: 0, asked: r, checks: [r, { ...r, target: { kind: "range" as const, range: `^${bare}` } }, ...others.map((version) => ({ ...r, target: { kind: "exact" as const, version } }))] };
     }
@@ -672,6 +674,12 @@ export function validateItem(r: unknown, i: number): Requested {
   if (hasCredentialShape(givenTo) || (typeof o.from === "string" && hasCredentialShape(o.from))) {
     throw new SecretVersionError(`${where}.${hasCredentialShape(givenTo) ? "to" : "from"}: ${CREDENTIAL_REFUSAL("version")} (a secret in a version label: write the version without it)`);
   }
+  // Go takes no version with text after a `+` but `+incompatible`, so any other is a caller's own: the item is refused
+  // and nothing of it is sent (it went to the module proxy and to OSV.dev as written; thirteenth pass, E2).
+  if (ecosystem === "Go") {
+    const labelled = ([["to", givenTo], ["from", typeof o.from === "string" ? o.from.trim() : ""]] as const).find(([, v]) => v.includes("+") && v.slice(v.indexOf("+")) !== "+incompatible");
+    if (labelled) throw new Error(`${where}.${labelled[0]}: a Go version takes no text after "+" but "+incompatible"; write the version without it. Nothing was sent`);
+  }
   // A PyPI exact pin with a local label (`==1.0.0+corp.5`) is that one build: read as the version it names, so the
   // label is set aside the same way whichever way the pin is written (round 8, reviewer 6's ledger-cmp #74).
   const pinned = ecosystem === "PyPI" && /^==\s*[^,*=\s][^,*\s]*\+[^,*\s]+$/.test(givenTo) ? givenTo.replace(/^==\s*/, "") : givenTo;
@@ -731,8 +739,14 @@ function fieldNote(name: string): string {
   return ` (a known field written ${lead && trail ? "with a leading and a trailing blank" : lead ? "with a leading blank" : "with a trailing blank"})`;
 }
 
-/** A version's build metadata or local label (`+build.5`) after its last digit. Linear: one character class each side. */
-const CARGO_BUILD_METADATA = /(\d)\+[0-9A-Za-z.-]*/g;
+/**
+ * A version's build metadata or local label (`+build.5`), after the digit or the letter it follows. Linear: one character
+ * class each side. Read after a digit alone, the label of a pre-release that ends in a letter (`1.0.0-alpha+corp.5`,
+ * PyPI's `1.0rc+corp.5`) went to OSV.dev as it was written, in `to` and in `from`; and one written with an underscore,
+ * which PEP 440 allows (`1.0.0+corp_rc1`), was cut in the middle and its end checked as part of the version
+ * (thirteenth pass of the hook's review, E2 and E7, 2026-12-28; in 6.7.2 too).
+ */
+const CARGO_BUILD_METADATA = /([0-9A-Za-z])\+[0-9A-Za-z._-]*/g;
 
 const EXAMPLES: Record<CheckEcosystem, string> = {
   npm: '"7.x" or "^1.20.0"',

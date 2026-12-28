@@ -11233,17 +11233,25 @@ function nameKey(ecosystem, name) {
 
 /**
  * A version's build metadata (`+zstd.1.5.7`), by the expression the server drops it with from what it is asked
- * (CARGO_BUILD_METADATA, dependency-check.ts): cargo and npm pass over it when they resolve.
+ * (CARGO_BUILD_METADATA, dependency-check.ts): cargo and npm pass over it when they resolve. After a digit or a letter:
+ * a pre-release may end in one (`1.0.0-alpha+b5`), and read after a digit alone the label of such a version stayed in
+ * the entry's text while the server's line had none (thirteenth pass of the hook's review, E2, 2026-12-28).
  */
-const BUILD_LABEL = /(\d)\+[0-9A-Za-z.-]*/g;
+const BUILD_LABEL = /([0-9A-Za-z])\+[0-9A-Za-z._-]*/g;
 
 /**
- * A version as dependency_check records it: Go keeps (or gains) its `v`; PyPI trailing `.0`s and case folded; a Cargo
- * version without its build metadata.
+ * A version as dependency_check records it: Go keeps (or gains) its `v` and is compared without `+incompatible`; PyPI
+ * trailing `.0`s and case folded; a Cargo version without its build metadata.
  */
 function versionKey(ecosystem, version) {
   let v = String(version).trim();
-  if (ecosystem === "Go") return v.startsWith("v") ? v : `v${v}`;
+  // Thirteenth pass of the hook's review (E1, 2026-12-28; the 6.7.2 hook too): a module of major version 2 or more that
+  // has no go.mod is listed as `v2.2.1+incompatible`, `go get <module>@v2.2.1` takes that release, and the server
+  // answers for it and records it so, with what was asked beside it. One module path holds no release in both forms,
+  // so they are one release here. Compared with the suffix, no line counted for a call written without it: an avoid
+  // just given was not shown, and no answer cleared the call. (Any other text after a `+` is no Go version: it stays,
+  // the server refuses to check it, and the call is held.)
+  if (ecosystem === "Go") return (v.startsWith("v") ? v : `v${v}`).replace(/\+incompatible$/, "");
   v = v.replace(/^={1,3}\s*/, "").replace(/^v(?=\d)/i, "");
   if (ecosystem === "PyPI") {
     v = v.toLowerCase();
@@ -11583,8 +11591,8 @@ function judge(index, given) {
   // Twelfth pass of the hook's review (D2, 2026-12-28; the 6.7.2 hook too): cargo and npm pass over build metadata when
   // they resolve, and the server drops it from what it is asked before it judges and records (`2.0.16` for
   // `zstd-sys = "2.0.16+zstd.1.5.7"`). Compared with the label, no line counted for the entry: an avoid just given
-  // was not shown, and no answer cleared it. (Go's `+incompatible` is part of the version, and a Python local label
-  // names another build: both stay.)
+  // was not shown, and no answer cleared it. (Go's `+incompatible` stays in the call's text and is compared without it,
+  // versionKey; a Python local label names another build and stays.)
   const c = eco === "crates.io" || eco === "npm" ? { ...given, spec: String(given.spec).replace(BUILD_LABEL, "$1") } : given;
   const forPackage = index.get(`${eco}\0${nameKey(eco, c.name)}`) ?? [];
   const exactVersion = exactReading(eco, c.spec);
@@ -11795,9 +11803,14 @@ function denialFor(introduced, ledger, dir, what) {
       continue;
     }
     // Eleventh pass (C1): a hold asked in another spelling of the request says so, and names the call that lifts it.
+    // Thirteenth pass (E4): a line that records no text of what was asked, and was not cut by time, names a release
+    // (`=1.6.0` was asked) or the text of a request that named none (a name the registry no longer serves, asked as
+    // `1.6.0`): the two are one line. It holds the entry `^1.6.0` either way, as it holds the bare `1.6.0`, and the
+    // denial said "asked as "1.6.0"" of a call that asked `=1.6.0`. It now says what the line records.
     if (spelled) {
+      const how = typeof entry.requested === "string" || entry.not_checked === "time_budget" ? `asked as ${quoted(entry.requested ?? entry.version)}, another spelling of this request` : `recorded for ${quoted(entry.version)}, which is another spelling of this request`;
       lines.push(
-        `- ${quotedChange(c)}: dependency_check answered ${entry.verdict} (asked as ${quoted(entry.requested ?? entry.version)}, another spelling of this request) at ${when(entry)}, recorded reason ${entry.reason ? quoted(serverText(entry.reason), 420) : "(none)"}. Check ${quoted(callTarget(c.ecosystem, c.spec))} with dependency_check: this ${what} goes ahead once that answers proceed or review. Otherwise write a version it answers proceed for.`,
+        `- ${quotedChange(c)}: dependency_check answered ${entry.verdict} (${how}) at ${when(entry)}, recorded reason ${entry.reason ? quoted(serverText(entry.reason), 420) : "(none)"}. Check ${quoted(callTarget(c.ecosystem, c.spec))} with dependency_check: this ${what} goes ahead once that answers proceed or review. Otherwise write a version it answers proceed for.`,
       );
       continue;
     }

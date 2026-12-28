@@ -10,7 +10,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import Database from "./helpers/sqlite-database.js";
 import { LiveIntelligence } from "../live/index.js";
-import { executeDependencyCheck } from "../tools/dependency-check.js";
+import { executeDependencyCheck, validateItem } from "../tools/dependency-check.js";
 import type { FourDADatabase } from "../db.js";
 import { emptyNet, onlineForTests, stubNet, type Net } from "./helpers/a1119-check-net.js";
 
@@ -115,6 +115,12 @@ describe("a crate published with build metadata in its version is checked by tha
       expect(JSON.stringify(r.signals.find((s) => s.id === "new_dependencies")?.value), from).toContain("zq-added");
       expect(JSON.stringify(r), from).not.toContain("is not listed on the registry");
     }
+    // For a range and for the newest release too: the baseline and what the new release adds are those of that release.
+    for (const to of ["^1", "latest"]) {
+      const r = (await executeDependencyCheck(noDb, { items: [{ ecosystem: "crates.io", package: "zq-base", from: "1.0.0", to }] }, new LiveIntelligence(new Database(":memory:")), { now: NOW })).results[0];
+      expect([to, r.from, r.to]).toEqual([to, "1.0.0+zq.1", "1.1.0+zq.2"]);
+      expect(JSON.stringify(r.signals.find((s) => s.id === "new_dependencies")?.value), to).toContain("zq-added");
+    }
     // One that no release is, is still said not to be listed.
     const none = (await executeDependencyCheck(noDb, { items: [{ ecosystem: "crates.io", package: "zq-base", from: "0.9.0", to: "=1.1.0" }] }, new LiveIntelligence(new Database(":memory:")), { now: NOW })).results[0];
     expect(none.from).toBe("0.9.0");
@@ -125,5 +131,62 @@ describe("a crate published with build metadata in its version is checked by tha
     await check("=2.0.16+zqprivate.build.9");
     expect(net.requests.filter((q) => q.includes("zqprivate"))).toEqual([]);
     expect(net.requests.some((q) => q.includes("2.0.16+zq.1.5.7"))).toBe(true);
+  });
+
+  // Thirteenth pass of the hook's review (2026-12-28), E2 and E7 (in 6.7.2 too): a label was dropped after a digit alone.
+  it("a pre-release that ends in a letter: published with a label it is found, and a caller's label after the letter is sent nowhere", async () => {
+    publish("zq-alpha", ["1.0.0-alpha+zq.1"]);
+    const r = await check("=1.0.0-alpha+zqprivate.build", "zq-alpha");
+    expect(r.to).toBe("1.0.0-alpha+zq.1");
+    expect(r.reason).not.toMatch(NOT_PUBLISHED);
+    expect(net.requests.filter((q) => q.includes("zqprivate"))).toEqual([]);
+  });
+
+  it("what an item is read as holds no label of the caller's: after a letter, on each bound of a range, with an underscore, in `from`", () => {
+    const WRITTEN: Array<[string, string, string]> = [
+      ["crates.io", "=1.0.0-alpha+zqlab.a1", "0.9.0-beta+zqlab.old"],
+      ["crates.io", "1.0.0-alpha+zqlab.a1", "0.9.0+zqlab.old"],
+      ["npm", "1.0.0-beta+zqlab.b1", "0.9.0-rc+zqlab.old"],
+      ["npm", ">=1.0.0-rc+zqlab.1 <2.0.0+zqlab.2", "0.9.0+zqlab.old"],
+      ["PyPI", "==1.0rc1+zqlab.c1", "0.9+zqlab.old"],
+      ["PyPI", "==1.0.0+zqlab_tail9", "0.9+zqlab_old"],
+      ["PyPI", "==1.0.0+zqlab-tail9", "0.9+zqlab-old"],
+    ];
+    for (const [ecosystem, to, from] of WRITTEN) {
+      const read = validateItem({ ecosystem, package: "zqp", to, from }, 0);
+      const sent = JSON.stringify([read.raw, read.target, read.from]);
+      expect(sent, `${ecosystem} ${to}`).not.toContain("zqlab");
+      // Nor a piece of it: `1.0.0+zqlab_tail9` was checked as `1.0.0_tail9`.
+      expect(sent, `${ecosystem} ${to}`).not.toMatch(/tail9|old/);
+      // The answer's note shows that a label was written, not the label.
+      expect((read.notes ?? []).join(" "), `${ecosystem} ${to}`).not.toContain("zqlab");
+    }
+  });
+
+  it("Go takes no text after a + but +incompatible: such an item is refused, its text unsaid, and nothing is sent", async () => {
+    const item = (to: string, from?: string) => ({ ecosystem: "Go", package: "zq.example/p", to, ...(from === undefined ? {} : { from }) });
+    for (const [to, from, field] of [["v1.0.0+zqlab.g1", undefined, "to"], ["v1.0.0", "v0.9.0+zqlab.g0", "from"], ["v2.0.0+incompatible.zqlab", undefined, "to"]] as const) {
+      let said = "";
+      try {
+        validateItem(item(to, from), 0);
+      } catch (error) {
+        said = String(error);
+      }
+      expect(said, to).toContain(`items[0].${field}: a Go version takes no text after "+" but "+incompatible"`);
+      expect(said, to).not.toContain("zqlab");
+    }
+    // Through the tool: the call is refused, as for every item that cannot be read, and no request is made for it.
+    await expect(executeDependencyCheck(noDb, { items: [item("v1.0.0+zqlab.g1")] }, new LiveIntelligence(new Database(":memory:")), { now: NOW })).rejects.toThrow(/a Go version takes no text after/);
+    expect(net.requests.filter((q) => q.includes("zqlab") || q.includes("zq.example"))).toEqual([]);
+    // A release listed as +incompatible is read as it always was, in `to` and in `from`.
+    const read = validateItem(item("v3.0.0+incompatible", "v2.0.0+incompatible"), 0);
+    expect([read.target, read.from]).toEqual([{ kind: "exact", version: "v3.0.0+incompatible" }, "v2.0.0+incompatible"]);
+  });
+
+  it("a release published as the version itself and as that version with a label: the one without is judged (cargo takes the other: a known limit)", async () => {
+    publish("zq-both", ["1.0.0"], ["1.0.0+zq.1"], ["1.1.0"]);
+    expect((await check("=1.0.0", "zq-both")).to).toBe("1.0.0");
+    const r = (await executeDependencyCheck(noDb, { items: [{ ecosystem: "crates.io", package: "zq-both", from: "1.0.0", to: "=1.1.0" }] }, new LiveIntelligence(new Database(":memory:")), { now: NOW })).results[0];
+    expect([r.from, r.to]).toEqual(["1.0.0", "1.1.0"]);
   });
 });

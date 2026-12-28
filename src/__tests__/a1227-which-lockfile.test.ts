@@ -143,6 +143,21 @@ describe("one project, one Cargo.lock: the words it always had", () => {
     expect(r.reason).toMatch(/ \| Your Cargo\.lock holds another release that \^0\.5\.8 admits, and Cargo keeps a locked release: 0\.5\.12 is affected by GHSA-zqzq-lock-zqzq \(avoid\)\. The worse verdict stands\. \| Run cargo update -p zq-chan@0\.5\.12 \(or write "0\.5\.17"\): a fresh resolve of this requirement installs 0\.5\.17 \(proceed\)\. A copy that a requirement of this project or of another crate in the lockfile holds at an older release stays, so scan again afterwards\.$/);
   });
 
+  // Thirteenth pass of the hook's review (E5, 2026-12-28): a lockfile names a release as the registry does, with its
+  // build metadata. Asked for by its version, that release was said to be "another release" the lockfile holds, named
+  // beside itself and judged twice (`toml` is published as 0.9.10+spec-1.1.0, so the sentence showed for many projects
+  // once such a release could be checked by its version at all).
+  it("the locked release that is the one asked for, named with the registry's build metadata, is no other release", async () => {
+    crate("zq-lab", ["0.5.8+zq.1", "0.5.12+zq.9", "0.5.17"]);
+    const same = await ask(repo({ "": ["0.5.8+zq.1"] }, "zq-lab"), "0.5.8", "zq-lab");
+    expect(same.reason).not.toMatch(/another release|other releases/);
+    expect((same.resolution?.judged ?? []).filter((j) => j.version.startsWith("0.5.8")).length).toBeLessThanOrEqual(1);
+    // One that is another release is still said, with its label as the lockfile writes it.
+    const other = await ask(repo({ "": ["0.5.12+zq.9"] }, "zq-lab"), "0.5.8", "zq-lab");
+    expect(other.reason).toMatch(/Your Cargo\.lock holds another release that \^0\.5\.8 admits, and Cargo keeps a locked release: 0\.5\.12\+zq\.9: proceed\. /);
+  });
+
+
   it("a locked release that is clear needs no advice", async () => {
     for (const to of ["^0.5", "0.5.8"]) {
       const r = await ask(repo({ "": ["0.5.15"], "tools/old": ["0.5.17"] }), to);
