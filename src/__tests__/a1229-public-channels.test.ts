@@ -88,6 +88,8 @@ interface Layout {
   files?: Record<string, string>;
   homeFiles?: Record<string, string>;
   env?: Record<string, string>;
+  /** pip's configuration file, named by PIP_CONFIG_FILE: read on every system (the per-user file's place is the system's own). */
+  pipConfig?: string;
 }
 let n = 0;
 /** What the rules say of every PyPI name of a project with these files: null when they are checked. */
@@ -102,7 +104,8 @@ function wide(c: Layout): string | null {
       fs.writeFileSync(path.join(root, f), t);
     }
   }
-  const env = { HOME: home, USERPROFILE: home, APPDATA: path.join(home, "AppData", "Roaming"), LOCALAPPDATA: path.join(home, "AppData", "Local"), CARGO_HOME: path.join(home, ".cargo"), XDG_CONFIG_DIRS: path.join(home, "none"), ProgramData: path.join(home, "pd"), GOENV: "off", ...(c.env ?? {}) };
+  if (c.pipConfig !== undefined) fs.writeFileSync(path.join(home, "pip-zq.ini"), c.pipConfig);
+  const env = { HOME: home, USERPROFILE: home, APPDATA: path.join(home, "AppData", "Roaming"), LOCALAPPDATA: path.join(home, "AppData", "Local"), CARGO_HOME: path.join(home, ".cargo"), XDG_CONFIG_DIRS: path.join(home, "none"), ProgramData: path.join(home, "pd"), GOENV: "off", ...(c.pipConfig !== undefined ? { PIP_CONFIG_FILE: path.join(home, "pip-zq.ini") } : {}), ...(c.env ?? {}) };
   const why = PrivatePackageRules.read([dir], env).ecosystemWide("PyPI", dir, false);
   return why === null ? null : JSON.stringify(why);
 }
@@ -135,7 +138,9 @@ describe("the real repositories' tables: the nightly index keeps no package from
   });
 
   it("pip's own files and variables, as an added index: checked", () => {
-    expect(wide({ name: "pip.ini", homeFiles: { "AppData/Roaming/pip/pip.ini": `[global]\nextra-index-url = ${NIGHTLY}\n` } })).toBeNull();
+    expect(wide({ name: "pip.ini", pipConfig: `[global]\nextra-index-url = ${NIGHTLY}\n` })).toBeNull();
+    // The same file with somebody's own channel: withheld, so the file above was read.
+    expect(wide({ name: "pip.ini, other", pipConfig: `[global]\nextra-index-url = ${OTHER}\n` })).toContain("pypi.anaconda.org");
     expect(wide({ name: "env", env: { PIP_EXTRA_INDEX_URL: NIGHTLY } })).toBeNull();
     expect(wide({ name: "uv env", env: { UV_INDEX: `sp=${NIGHTLY}`, UV_EXTRA_INDEX_URL: ARROW } })).toBeNull();
   });
@@ -153,7 +158,7 @@ describe("in pypi.org's place the nightly index still withholds: its builds are 
   const REPLACING: Layout[] = [
     { name: "uv's index-url", files: { "pyproject.toml": `${PROJECT}[tool.uv]\nindex-url = "${NIGHTLY}"\n` } },
     { name: "a uv index marked default", files: { "pyproject.toml": `${PROJECT}[[tool.uv.index]]\nname = "sp"\nurl = "${NIGHTLY}"\ndefault = true\n` } },
-    { name: "pip.ini's index-url", homeFiles: { "AppData/Roaming/pip/pip.ini": `[global]\nindex-url = ${NIGHTLY}\n` } },
+    { name: "pip.ini's index-url", pipConfig: `[global]\nindex-url = ${NIGHTLY}\n` },
     { name: "PIP_INDEX_URL", env: { PIP_INDEX_URL: NIGHTLY } },
     { name: "UV_DEFAULT_INDEX", env: { UV_DEFAULT_INDEX: NIGHTLY } },
   ];
