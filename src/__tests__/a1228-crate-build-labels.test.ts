@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Twelfth pass of the hook's review, D2 (2026-12-28; in 6.7.2 too): a crate is published with build metadata in its
+ * version (`zstd-sys` is `2.0.16+zstd.1.5.7`). Cargo passes over the label when it matches a requirement, and this
+ * server drops it from what a caller asks, so the release asked for was looked up by a text the registry does not
+ * list: the check of such a release by its version answered unknown, "not a published version on crates.io", however
+ * it was written, and the bare requirement with it. The release asked for is the published one that is that version
+ * before its label; where several differ in the label alone, the one cargo takes.
+ */
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import Database from "./helpers/sqlite-database.js";
+import { LiveIntelligence } from "../live/index.js";
+import { executeDependencyCheck } from "../tools/dependency-check.js";
+import type { FourDADatabase } from "../db.js";
+import { emptyNet, onlineForTests, stubNet, type Net } from "./helpers/a1119-check-net.js";
+
+const noDb = null as unknown as FourDADatabase;
+const NOW = new Date("2026-12-28T00:00:00Z");
+const daysAgo = (n: number) => new Date(NOW.getTime() - n * 86_400_000).toISOString();
+const N = "zq-sys";
+const NOT_PUBLISHED = /is not a published version on crates\.io/;
+
+let net: Net;
+let restore: () => void;
+beforeAll(() => {
+  restore = onlineForTests();
+});
+afterAll(() => restore());
+beforeEach(() => {
+  net = emptyNet();
+  stubNet(net);
+});
+afterEach(() => vi.unstubAllGlobals());
+
+/** The crate as the registry lists it: each version, oldest first, and whether it is yanked. */
+const publish = (name: string, ...versions: Array<[version: string, yanked?: boolean]>) => {
+  net.crates[name] = {
+    versions: versions.map(([num, yanked], i) => ({ num, created_at: daysAgo(900 - i * 50), ...(yanked ? { yanked: true } : {}) })),
+    sparse: versions.map(([vers, yanked]) => ({ name, vers, deps: [], cksum: "0", features: {}, yanked: yanked === true })),
+  };
+};
+const check = async (to: string, name = N) => (await executeDependencyCheck(noDb, { items: [{ ecosystem: "crates.io", package: name, to }] }, new LiveIntelligence(new Database(":memory:")), { now: NOW })).results[0];
+
+describe("a crate published with build metadata in its version is checked by that version", () => {
+  it.each(["=2.0.16+zq.1.5.7", "=2.0.16", "2.0.16+zq.1.5.7", "2.0.16", "=2.0.16+another.label", "v2.0.16"])("asked as %s: the published release is judged", async (to) => {
+    publish(N, ["2.0.15+zq.1.5.6"], ["2.0.16+zq.1.5.7"]);
+    const r = await check(to);
+    expect(r.to).toBe("2.0.16+zq.1.5.7");
+    expect(r.reason).not.toMatch(NOT_PUBLISHED);
+    expect(r.verdict).toBe("proceed");
+  });
+
+  it("the older release likewise, and a pre-release with a label", async () => {
+    publish("zq-pre", ["2.0.15+zq.1.5.6"], ["2.0.16+zq.1.5.7"], ["3.0.0-rc.1+zq.2"]);
+    expect((await check("=2.0.15", "zq-pre")).to).toBe("2.0.15+zq.1.5.6");
+    const pre = await check("=3.0.0-rc.1", "zq-pre");
+    expect(pre.to).toBe("3.0.0-rc.1+zq.2");
+    expect(pre.reason).not.toMatch(NOT_PUBLISHED);
+  });
+
+  it("a version that no release is stays unpublished: one that another begins with, one beside, one with a label alone", async () => {
+    publish(N, ["2.0.15+zq.1.5.6"], ["2.0.16+zq.1.5.7"]);
+    for (const to of ["=2.0.1", "=2.0.17", "=2.0.16-rc.1", "=2.0.1+zq.1.5.7"]) {
+      const r = await check(to);
+      expect([to, r.verdict], to).toEqual([to, "unknown"]);
+      expect(r.reason, to).toMatch(NOT_PUBLISHED);
+    }
+  });
+
+  it("a release published without a label is found as it always was, beside one of another version that has one", async () => {
+    publish("zq-plain", ["1.0.0"], ["1.0.1+zq.3"]);
+    const r = await check("=1.0.0", "zq-plain");
+    expect([r.to, r.verdict]).toEqual(["1.0.0", "proceed"]);
+  });
+
+  it("several that differ in the label alone: the one cargo takes, which is not yanked and has the highest label", async () => {
+    // Numbers by their value (10 above 9), a number below a word, the shorter label below the longer.
+    const layouts: Array<[name: string, taken: string, versions: Array<[string, boolean?]>]> = [
+      ["zq-m1", "1.0.0+zq.10", [["1.0.0+zq.9"], ["1.0.0+zq.10"], ["1.0.0+zq.20", true]]],
+      ["zq-m2", "1.0.0+zq.10", [["1.0.0+zq.10"], ["1.0.0+zq.9"]]],
+      ["zq-m3", "1.0.0+b", [["1.0.0+7"], ["1.0.0+b"]]],
+      ["zq-m4", "1.0.0+b", [["1.0.0+b"], ["1.0.0+7"]]],
+      ["zq-m5", "1.0.0+zq.1.2", [["1.0.0+zq.1.2"], ["1.0.0+zq.1"]]],
+      ["zq-m6", "1.0.0+zq.1.2", [["1.0.0+zq.1"], ["1.0.0+zq.1.2"]]],
+      ["zq-m7", "1.0.0+zq.b", [["1.0.0+zq.b"], ["1.0.0+zq.a"]]],
+      ["zq-m8", "1.0.0+zq.b", [["1.0.0+zq.a"], ["1.0.0+zq.b"]]],
+    ];
+    for (const [name, taken, versions] of layouts) {
+      publish(name, ...versions);
+      expect([name, (await check("=1.0.0", name)).to]).toEqual([name, taken]);
+    }
+  });
+
+  it("every one of them yanked: the release is named and judged as yanked, never as unpublished", async () => {
+    publish("zq-gone", ["1.0.0+zq.1", true], ["1.0.1+zq.2"]);
+    const r = await check("=1.0.0", "zq-gone");
+    expect(r.to).toBe("1.0.0+zq.1");
+    expect(r.reason).not.toMatch(NOT_PUBLISHED);
+    expect(r.verdict).not.toBe("proceed");
+  });
+
+  it("the installed version likewise: the release it is, is what the new one is compared with", async () => {
+    const dep = (name: string, req: string) => ({ name, req, features: [], optional: false, default_features: true, target: null, kind: "normal" });
+    net.crates["zq-base"] = {
+      versions: [{ num: "1.0.0+zq.1", created_at: daysAgo(900) }, { num: "1.1.0+zq.2", created_at: daysAgo(400) }],
+      sparse: [
+        { name: "zq-base", vers: "1.0.0+zq.1", deps: [], cksum: "0", features: {}, yanked: false },
+        { name: "zq-base", vers: "1.1.0+zq.2", deps: [dep("zq-added", "^1")], cksum: "0", features: {}, yanked: false },
+      ],
+    };
+    net.crates["zq-added"] = { versions: [{ num: "1.0.0", created_at: daysAgo(800) }], sparse: [{ name: "zq-added", vers: "1.0.0", deps: [], cksum: "0", features: {}, yanked: false }] };
+    for (const from of ["1.0.0", "1.0.0+zq.1", "1.0.0+another.label"]) {
+      const r = (await executeDependencyCheck(noDb, { items: [{ ecosystem: "crates.io", package: "zq-base", from, to: "=1.1.0" }] }, new LiveIntelligence(new Database(":memory:")), { now: NOW })).results[0];
+      expect([from, r.from, r.to]).toEqual([from, "1.0.0+zq.1", "1.1.0+zq.2"]);
+      expect(JSON.stringify(r.signals.find((s) => s.id === "new_dependencies")?.value), from).toContain("zq-added");
+      expect(JSON.stringify(r), from).not.toContain("is not listed on the registry");
+    }
+    // One that no release is, is still said not to be listed.
+    const none = (await executeDependencyCheck(noDb, { items: [{ ecosystem: "crates.io", package: "zq-base", from: "0.9.0", to: "=1.1.0" }] }, new LiveIntelligence(new Database(":memory:")), { now: NOW })).results[0];
+    expect(none.from).toBe("0.9.0");
+  });
+
+  it("the label a caller writes reaches neither the registry nor OSV.dev, and the registry's own does", async () => {
+    publish(N, ["2.0.15+zq.1.5.6"], ["2.0.16+zq.1.5.7"]);
+    await check("=2.0.16+zqprivate.build.9");
+    expect(net.requests.filter((q) => q.includes("zqprivate"))).toEqual([]);
+    expect(net.requests.some((q) => q.includes("2.0.16+zq.1.5.7"))).toBe(true);
+  });
+});

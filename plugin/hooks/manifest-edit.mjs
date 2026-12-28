@@ -110,7 +110,8 @@
  * counting against any earlier pass, a hold for a Go module or for a path in
  * it counting for the module and each path in it, as the lines' go_module fields say, not for a nested
  * module that has a pass of its own, while a pass counts for its own path, and releases being compared as versionKey spells them, which
- * takes some spellings of one release (build metadata, a zero epoch, an implicit post-release) for
+ * drops the build metadata of a Cargo version (a crate is published with it, and a line names such a release with it or without; judge drops it from the text of a call as the server drops it from what it is asked, which neither does for Go or PyPI) and
+ * takes some spellings of one release (a local label of a Python version, a zero epoch, an implicit post-release) for
  * two (judge) [test: a1125-w2-hook-round22, a1125-w2-hook-round20,
  * a651-hook-ranges, a1125-w2-hook-contract, a1227-hook-range-window, a1227-hook-recorded-release,
  * a1227-hook-judged-releases, a1227-hook-newest-answer, a1227-hook-cut-avoid]. P3: an answer counts for
@@ -11230,7 +11231,16 @@ function nameKey(ecosystem, name) {
   return name;
 }
 
-/** A version as dependency_check records it: Go keeps (or gains) its `v`; PyPI trailing `.0`s and case folded. */
+/**
+ * A version's build metadata (`+zstd.1.5.7`), by the expression the server drops it with from what it is asked
+ * (CARGO_BUILD_METADATA, dependency-check.ts): cargo and npm pass over it when they resolve.
+ */
+const BUILD_LABEL = /(\d)\+[0-9A-Za-z.-]*/g;
+
+/**
+ * A version as dependency_check records it: Go keeps (or gains) its `v`; PyPI trailing `.0`s and case folded; a Cargo
+ * version without its build metadata.
+ */
 function versionKey(ecosystem, version) {
   let v = String(version).trim();
   if (ecosystem === "Go") return v.startsWith("v") ? v : `v${v}`;
@@ -11252,6 +11262,11 @@ function versionKey(ecosystem, version) {
       v = release.join(".") + rest;
     }
     v += local;
+  } else if (ecosystem === "crates.io") {
+    // Twelfth pass of the hook's review (D2, 2026-12-28): a crate is published with build metadata in its version
+    // (`2.0.16+zstd.1.5.7`), and a line names such a release as the registry writes it or, where the caller's text
+    // was recorded, without the label. One release in both.
+    v = v.replace(BUILD_LABEL, "$1");
   }
   return v;
 }
@@ -11517,32 +11532,60 @@ function exactReading(eco, spec) {
   return exactFor(eco, s);
 }
 
-/** PyPI's series written without an operator (`2.*`, `2.x`), which the server reads as `==2.*`. */
-const PYPI_SERIES = /^v?(\d+(?:\.\d+)*)\.[xX*]$/;
+/** PyPI's series (`2.*`, `2.31.x`), with `==` before it or with nothing: the server reads each as `==2.*`. */
+const PYPI_SERIES = /^(?:==)?(\d+(?:\.\d+)*)\.[xX*]$/;
 /**
- * Eleventh pass of the hook's review (C1, 2026-12-28; the 6.7.2 hook too): one text for the spellings of a request that
- * this hook or the server reads as one request, for an avoid or wait alone (judge). The server records a request as it
- * was written, and a line counted only for the text this hook reads the entry as: an avoid asked as `*` did not hold an
- * entry `*`, which is the reading latest here, beside an earlier pass for latest; nor one asked as PyPI `2.*` the entry
- * `==2.*` (the server reads the first as the second), nor one asked as crates.io `v1.0.200` the entry `1.0.200`.
- * The spellings: latest in any letter case, a request that bounds nothing (boundsNothing), PyPI's series without an
- * operator, and a `v` before the first number. A pass is NOT read this way: `*` is judged as a range and latest as the
- * one release the tag names, so a pass counts for the text it was asked as and for no other.
+ * Eleventh and twelfth pass of the hook's review (C1 and D1, 2026-12-28; the 6.7.2 hook too): one text for the spellings
+ * of a request that this hook or the server reads as one request, for an avoid or wait alone (judge). The server records
+ * a request as it was written, and a line counted only for the text this hook reads the entry as: an avoid asked as `*`
+ * did not hold an entry `*`, which is the reading latest here, beside an earlier pass for latest; nor one asked as PyPI
+ * `2.*` the entry `==2.*` (the server reads the first as the second), nor one asked as crates.io `v1.0.200` the entry
+ * `1.0.200`; and a Poetry entry `>=2.30,` is asked for here as `>=2.30`, so an avoid for the entry's own text did not hold it.
+ *
+ * The spellings: latest in any letter case; a request that bounds nothing (boundsNothing); the clauses that commas
+ * join in any order, an empty one left out, and the alternatives that `||` joins in any order; and in each clause
+ * (sameClause) a `v` before the number, PyPI's series with `==` or without, Cargo's `^` before a bare version, and a
+ * wildcard part at the end of an npm or Go version. Two ranges that mean the same and are written otherwise
+ * (`>=1.0.0 <2.0.0` and `^1.0.0`) stay two requests: an avoid for one holds the other through the releases it names.
+ *
+ * A pass is NOT read this way: `*` is judged as a range and latest as the one release the tag names, so a pass counts
+ * for the text it was asked as and for no other.
  */
 function sameAsk(eco, text) {
   const s = String(text);
   // A line that records no text of what was asked is an answer for no request (an empty text bounds nothing).
   if (s === "") return s;
   if (s.toLowerCase() === LATEST || boundsNothing(s)) return LATEST;
+  // (A text past the bound of a requirement is compared as it is: nothing of it is taken apart.)
+  if (s.length > MAX_CONSTRAINT_CHARS) return s;
+  return s
+    .split("||")
+    .map((alternative) => alternative.split(",").filter(Boolean).map((clause) => sameClause(eco, clause)).sort().join(","))
+    .sort()
+    .join("||");
+}
+/** One clause of a request, in the spelling clauses are compared by (sameAsk). */
+function sameClause(eco, clause) {
+  // A `v` before the number, after an operator or with none: `v1.0.200`, `>=v2.30`, `^v4.17.0`.
+  const c = clause.replace(/^([~^<>=!]{0,3})v(?=\d)/, "$1");
   if (eco === "PyPI") {
-    const m = s.length <= 64 ? PYPI_SERIES.exec(s) : null;
-    return m ? `==${m[1]}.*` : s;
+    const m = c.length <= 64 ? PYPI_SERIES.exec(c) : null;
+    return m ? `==${m[1]}.*` : c;
   }
-  return s.replace(/^v(?=\d)/, "");
+  // Cargo reads a bare version as the caret requirement of it: `^1.0` is `1.0`. (Its `1.2.*` is not its `1.2`.)
+  if (eco === "crates.io") return c.replace(/^\^(?=\d)/, "");
+  // npm, and Go as the server reads it: a wildcard part at the end stands for every number, so `4.x` is `4`.
+  return c.replace(/(\d)(?:\.[xX*])+$/, "$1");
 }
 
-function judge(index, c) {
-  const eco = c.ecosystem;
+function judge(index, given) {
+  const eco = given.ecosystem;
+  // Twelfth pass of the hook's review (D2, 2026-12-28; the 6.7.2 hook too): cargo and npm pass over build metadata when
+  // they resolve, and the server drops it from what it is asked before it judges and records (`2.0.16` for
+  // `zstd-sys = "2.0.16+zstd.1.5.7"`). Compared with the label, no line counted for the entry: an avoid just given
+  // was not shown, and no answer cleared it. (Go's `+incompatible` is part of the version, and a Python local label
+  // names another build: both stay.)
+  const c = eco === "crates.io" || eco === "npm" ? { ...given, spec: String(given.spec).replace(BUILD_LABEL, "$1") } : given;
   const forPackage = index.get(`${eco}\0${nameKey(eco, c.name)}`) ?? [];
   const exactVersion = exactReading(eco, c.spec);
   const constraint = exactVersion ? null : callTarget(eco, c.spec).replace(/\s+/g, "");

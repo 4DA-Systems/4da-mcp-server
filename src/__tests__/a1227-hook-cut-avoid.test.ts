@@ -30,7 +30,7 @@ import { LiveIntelligence } from "../live/index.js";
 import { getLiveIntelligence, setLiveIntelligence } from "../live-singleton.js";
 import { dispatchTool, LATE_LINE_WAIT_MS, lateLineWritten } from "../tool-dispatch.js";
 import { noteListFacts, noteRegistryFacts, noteScanFacts } from "../tools/dependency-check-facts.js";
-import { MAX_LOCKED_JUDGED, runDependencyCheck } from "../tools/dependency-check.js";
+import { MAX_LOCKED_JUDGED, runDependencyCheck, validateItem } from "../tools/dependency-check.js";
 import { executeWhatShouldIKnow } from "../tools/what-should-i-know.js";
 import { advisory, emptyNet, npmDoc, onlineForTests, stubNet, type Net } from "./helpers/a1119-check-net.js";
 import Database from "./helpers/sqlite-database.js";
@@ -714,6 +714,160 @@ describe("an avoid or wait asked in another spelling of the request", () => {
     put(pass, line("npm", "zqp", "avoid", 5, ""));
     expect(bash("npm i zqp")).toBe("");
   });
+});
+
+
+// Twelfth pass of the hook's review (2026-12-28). D1: more spellings of one request (an entry's own text among them);
+// D2: a Cargo requirement with build metadata was never cleared; D3: an alias's own name in a task's prose was asked of
+// the registry; and the rules of the round before that no row held (W2, W3, W4, W6).
+describe("what the twelfth pass of the hook's review found", () => {
+  // ecosystem, name, the command, the request as this hook reads it, the release a pass for it named, the request spelled otherwise
+  const MORE: Array<[string, string, string, string, string, string]> = [
+    // An empty clause, which Poetry allows: the hook asks for the requirement without it, the entry's own text has it.
+    ["PyPI", "zqp", 'pip install "zqp>=2.30"', ">=2.30", "2.30.0", ">=2.30,"],
+    ["PyPI", "zqp", 'pip install "zqp>=2.30"', ">=2.30", "2.30.0", ">=v2.30"],
+    ["PyPI", "zqp", 'pip install "zqp>=2.30,<3"', ">=2.30,<3", "2.30.0", "<3,>=2.30"],
+    // PyPI's series in every form the server reads as one.
+    ["PyPI", "zqp", 'pip install "zqp==2.*"', "==2.*", "2.0.0", "==v2.*"],
+    ["PyPI", "zqp", 'pip install "zqp==2.*"', "==2.*", "2.0.0", "v2.*"],
+    ["PyPI", "zqp", 'pip install "zqp==2.*"', "==2.*", "2.0.0", "==2.X"],
+    ["PyPI", "zqp", 'pip install "zqp==2.31.*"', "==2.31.*", "2.31.0", "2.31.*"],
+    ["PyPI", "zqp", 'pip install "zqp==2.31.*"', "==2.31.*", "2.31.0", "2.31.x"],
+    ["npm", "zqp", "npm i zqp@^4.17.0", "^4.17.0", "4.17.0", "^v4.17.0"],
+    ["npm", "zqp", "npm i zqp@4", "4", "4.0.0", "4.x"],
+    ["npm", "zqp", "npm i zqp@4.x", "4.x", "4.0.0", "4"],
+    ["npm", "zqp", "npm i 'zqp@^1||^2'", "^1||^2", "2.0.0", "^2||^1"],
+    ["crates.io", "zqp", "cargo add zqp@1.0", "1.0", "1.0.200", "^1.0"],
+    ["crates.io", "zqp", "cargo add zqp@^1.0.200", "^1.0.200", "1.0.200", "1.0.200"],
+    ["Go", "zq.example/p", "go get zq.example/p@v0", "v0", "v0.2.0", "v0.x"],
+  ];
+  it.each(MORE)("%s %s, `%s`: passed as %s (release %s), then held as %s, until a pass for the reading itself", (eco, name, command, reading, pick, other) => {
+    const pass = line(eco, name, "proceed", 20, pick, { requested: reading });
+    const worse = pick.replace(/\d+$/, (d) => String(Number(d) + 1));
+    put(pass);
+    expect(bash(command)).toBe("");
+    for (const hold of [line(eco, name, "avoid", 5, worse, { requested: other }), cut(eco, name, 5, other)]) {
+      put(pass, hold);
+      const denied = bash(command);
+      expect(denied).toContain(`dependency_check answered avoid (asked as ${JSON.stringify(other)}, another spelling of this request)`);
+      expect(denied).toContain(`Check ${JSON.stringify(reading)} with dependency_check`);
+      put(pass, hold, line(eco, name, "proceed", 1, pick, { requested: reading }));
+      expect(bash(command)).toBe("");
+      put(pass, hold, line(eco, name, "proceed", 1, pick, { requested: other }));
+      expect(bash(command)).not.toBe("");
+    }
+  });
+
+  it("two ranges that mean the same and are written otherwise are two requests, and Cargo's `1.2.*` is not its `1.2`", () => {
+    const pass = line("npm", "zqp", "proceed", 20, "1.0.0", { requested: "^1.0.0" });
+    put(pass, line("npm", "zqp", "avoid", 5, "1.0.1", { requested: ">=1.0.0 <2.0.0" }));
+    expect(bash("npm i zqp@^1.0.0")).toBe("");
+    put(line("crates.io", "zqp", "proceed", 20, "1.2.0", { requested: "1.2" }), line("crates.io", "zqp", "avoid", 5, "1.2.1", { requested: "1.2.*" }));
+    expect(bash("cargo add zqp@1.2")).toBe("");
+  });
+
+  it("the denial names the call as the server takes it, not the entry's own text", () => {
+    // Poetry's caret is asked of the server as the two bounds it stands for (the server refuses `^2.19` for PyPI).
+    const manifest = { file_path: join(project, "pyproject.toml"), content: '[tool.poetry]\nname = "zq-app"\n[tool.poetry.dependencies]\nzqp = "^2.19"\n' };
+    const pass = line("PyPI", "zqp", "proceed", 20, "2.19.0", { requested: ">=2.19,<3" });
+    put(pass);
+    expect(ask("Write", manifest)).toBe("");
+    put(pass, line("PyPI", "zqp", "avoid", 5, "2.20.0", { requested: "<3,>=2.19" }));
+    const denied = ask("Write", manifest);
+    expect(denied).toContain('dependency_check answered avoid (asked as "<3,>=2.19", another spelling of this request)');
+    expect(denied).toContain('Check ">=2.19,<3" with dependency_check');
+  });
+
+  it("a Cargo or npm version with build metadata is compared without it, in the call and in the ledger's lines", () => {
+    const [name, written] = ["zq-sys", "2.0.16+zq.1.5.7"];
+    const manifest = { file_path: join(project, "Cargo.toml"), content: `[package]\nname = "zq-app"\nversion = "0.1.0"\n[dependencies]\n${name} = "${written}"\n` };
+    // The server's line for the bare requirement: asked without the label, the release as the registry publishes it.
+    const pass = line("crates.io", name, "proceed", 20, written, { requested: "2.0.16" });
+    put(pass);
+    expect(bash(`cargo add ${name}@${written}`)).toBe("");
+    expect(ask("Write", manifest)).toBe("");
+    put(pass, line("crates.io", name, "avoid", 5, written, { requested: "2.0.16" }));
+    expect(bash(`cargo add ${name}@${written}`)).toContain("dependency_check answered avoid");
+    expect(ask("Write", manifest)).toContain("dependency_check answered avoid");
+    // The exact form: its line names the published release, asked as the version without the label.
+    put(line("crates.io", name, "proceed", 5, written, { requested: "=2.0.16" }));
+    expect(bash(`cargo add ${name}@=${written}`)).toBe("");
+    expect(bash(`cargo add ${name}@=2.0.16`)).toBe("");
+    // A line an older server wrote (the release without its label), and a release that was never asked about.
+    put(line("crates.io", name, "proceed", 5, "2.0.16"));
+    expect(bash(`cargo add ${name}@=${written}`)).toBe("");
+    expect(bash(`cargo add ${name}@=2.0.17+zq.1.5.7`)).not.toBe("");
+    // One release, whichever way a line names it: a hold without the label holds a range's pass that names it with one,
+    // and a hold with the label one that names it without.
+    put(line("crates.io", name, "proceed", 20, written, { requested: "^2" }));
+    expect(bash(`cargo add ${name}@^2`)).toBe("");
+    put(line("crates.io", name, "proceed", 20, written, { requested: "^2" }), line("crates.io", name, "avoid", 5, "2.0.16"));
+    expect(bash(`cargo add ${name}@^2`)).toContain("dependency_check answered avoid");
+    put(line("crates.io", name, "proceed", 20, "2.0.16", { requested: "^2" }), line("crates.io", name, "avoid", 5, written, { requested: "=2.0.16" }));
+    expect(bash(`cargo add ${name}@^2`)).toContain("dependency_check answered avoid");
+    // npm passes over the label too, and the server records the version without it.
+    put(line("npm", "zqp", "proceed", 5, "2.0.0"));
+    expect(bash("npm i zqp@2.0.0+zq.7")).toBe("");
+    put(line("npm", "zqp", "proceed", 20, "2.0.0"), line("npm", "zqp", "avoid", 5, "2.0.0"));
+    expect(bash("npm i zqp@2.0.0+zq.7")).toContain("dependency_check answered avoid");
+    // A Python local label names another build, and Go's `+incompatible` is part of the version: neither is dropped.
+    put(line("PyPI", "zqp", "proceed", 5, "1.0.0"));
+    expect(bash('pip install "zqp==1.0.0+zq.5"')).not.toBe("");
+    put(line("Go", "zq.example/p", "proceed", 5, "v2.0.0"));
+    expect(bash("go get zq.example/p@v2.0.0+incompatible")).not.toBe("");
+  });
+
+  // What the server judges of a text with a label is asked of the server itself, so that the two readings cannot part.
+  const LABELLED: Array<[string, string, string]> = [
+    ["crates.io", "cargo add zqp@1.0.0-rc.1+b5", "1.0.0-rc.1+b5"],
+    ["crates.io", "cargo add zqp@=1.0.0-rc.1+b5", "=1.0.0-rc.1+b5"],
+    ["npm", "npm i zqp@^2.0.0+zq.7", "^2.0.0+zq.7"],
+    ["npm", "npm i zqp@1.0.0-rc.1+b5", "1.0.0-rc.1+b5"],
+  ];
+  it.each(LABELLED)("%s, `%s`: a line for what the server reads of %s clears the call, and an avoid for it holds it", (eco, command, written) => {
+    const read = validateItem({ ecosystem: eco, package: "zqp", to: written }, 0);
+    expect(read.raw).not.toContain("+");
+    const version = read.target.kind === "exact" ? read.target.version : "2.0.1";
+    const pass = line(eco, "zqp", "proceed", 20, version, { requested: read.raw });
+    put(pass);
+    expect(bash(command)).toBe("");
+    put(pass, line(eco, "zqp", "avoid", 5, version, { requested: read.raw }));
+    expect(bash(command)).toContain("dependency_check answered avoid");
+  });
+
+  it("through dependency_check: a crate published with build metadata is checked by its version, and its lines clear the entry", async () => {
+    const name = "zq-sys";
+    const published = ["2.0.15+zq.1.5.6", "2.0.16+zq.1.5.7"];
+    net.crates[name] = { versions: published.map((num, i) => ({ num, created_at: daysAgo(900 - i * 100) })), sparse: published.map((vers) => ({ name, vers, deps: [], cksum: "0", features: {}, yanked: false })) };
+    const manifest = { file_path: join(project, "Cargo.toml"), content: `[package]\nname = "zq-app"\nversion = "0.1.0"\n[dependencies]\n${name} = "2.0.16+zq.1.5.7"\n` };
+    // With a ledger that holds no answer for the crate, the entry is held.
+    put(line("npm", "zqp", "proceed", 5, "2.0.0"));
+    expect(ask("Write", manifest)).toContain("no dependency_check verdict");
+    const server = new LiveIntelligence(new Database(":memory:"));
+    const out = (await runDependencyCheck(noDb, { items: [{ ecosystem: "crates.io", package: name, to: "=2.0.16+zq.1.5.7" }, { ecosystem: "crates.io", package: name, to: "2.0.16+zq.1.5.7" }], response_format: "detailed" } as never, server)) as { results: Array<{ verdict: string; to: string }> };
+    expect(out.results.map((r) => [r.verdict, r.to])).toEqual([["proceed", "2.0.16+zq.1.5.7"], ["proceed", "2.0.16+zq.1.5.7"]]);
+    await recordVerdicts([]);
+    expect(read().filter((e) => e.package === name).map((e) => [e.verdict, e.version, e.requested])).toEqual([["proceed", "2.0.16+zq.1.5.7", "=2.0.16"], ["proceed", "2.0.16+zq.1.5.7", "2.0.16"]]);
+    // As a command writes each form, and as Cargo.toml does.
+    expect(bash(`cargo add ${name}@=2.0.16+zq.1.5.7`)).toBe("");
+    expect(bash(`cargo add ${name}@2.0.16+zq.1.5.7`)).toBe("");
+    expect(bash(`cargo add ${name}@=2.0.16`)).toBe("");
+    expect(ask("Write", manifest)).toBe("");
+  }, 20_000);
+
+  it("through what_should_i_know: a declared alias's own name, named in the task's prose, is asked of nobody", async () => {
+    // `lodash-es` here is the project's word for the package the alias installs: read in prose, it was looked up as a package.
+    const ALIAS = "lodash-es";
+    net.npm[SLOW] = npmDoc(SLOW, { "4.17.0": { at: daysAgo(950) }, "4.17.1": { at: daysAgo(900) } });
+    const server = new LiveIntelligence(new Database(":memory:"));
+    await runWithCallBudget(Date.now(), () =>
+      executeWhatShouldIKnow(noDb, { task: `add ${ALIAS} to package.json`, project_path: project, packages: [{ ecosystem: "npm", name: ALIAS, version: `npm:${SLOW}@4.17.1`, public: true }] } as never, server),
+    );
+    await recordVerdicts([]);
+    expect(net.requests.filter((r) => r.includes(ALIAS))).toEqual([]);
+    // What the alias installs is asked about.
+    expect(net.requests.some((r) => r.includes(SLOW))).toBe(true);
+  }, 30_000);
 });
 
 describe("the late answer's wait for its line", () => {
