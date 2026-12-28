@@ -106,7 +106,7 @@ describe("a crate a configuration takes from a folder (F3)", () => {
 
   it("a crate the Cargo.lock takes from crates.io is looked up, though the folder's manifest has it by a path; one it does not hold is not", () => {
     write(".cargo/config.toml", PATCH("vendor/a"));
-    write("vendor/a/Cargo.toml", pkg("a", '[dev-dependencies]\na-derive = { version = "1", path = "../a-derive" }\nzq-l = { path = "../l" }\n'));
+    write("vendor/a/Cargo.toml", pkg("a", '[dependencies]\na-derive = { version = "1", path = "../a-derive" }\nzq-l = { path = "../l" }\n'));
     write("Cargo.lock", LOCK("a-derive"));
     const rules = rulesOf();
     expect(rules.reasonFor("crates.io", "a-derive")).toBeNull();

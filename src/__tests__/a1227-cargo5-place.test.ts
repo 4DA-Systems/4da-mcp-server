@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 import { CARGO_HOME_IN_PROJECT, CARGO_HOME_IS_PROJECT, CARGO_PROJECT_IN_HOME, CARGO_REPOSITORY_NOT_KNOWN, cargoPlaceInside, cargoPlaceProblem, MAX_REPOSITORY_FOLDERS } from "../live/cargo-platform.js";
 
 /** `repos`: the folders that hold a `.git`, "" for a folder, else the text of the file. Paths are POSIX; on Windows they are on C:. */
-const asked = (platform: NodeJS.Platform, repos: Record<string, string>, at: { project: string; home: string; data?: string; env?: NodeJS.ProcessEnv }) => {
+const asked = (platform: NodeJS.Platform, repos: Record<string, string>, at: { project: string; home: string; data?: string; env?: NodeJS.ProcessEnv; links?: Record<string, string> }) => {
   const win = platform === "win32";
   const p = win ? path.win32 : path.posix;
   const own = (file: string) => (win ? `C:${file.replaceAll("/", "\\")}` : file);
@@ -17,6 +17,8 @@ const asked = (platform: NodeJS.Platform, repos: Record<string, string>, at: { p
   // No path on another machine is asked about: resolving one would open it.
   const real = (file: string) => {
     if (/^[\\/]{2}/.test(file)) throw new Error(`asked about ${file}`);
+    // `links`: a folder, and where it really is.
+    for (const [link, to] of Object.entries(at.links ?? {})) if (file === own(link) || file.startsWith(own(link) + p.sep)) return own(to) + file.slice(own(link).length);
     return file;
   };
   const disk = { real, exists: (file: string) => git.has(file), text: (file: string) => git.get(file) || null };
@@ -44,6 +46,15 @@ describe.each(["win32", "linux"] as const)("read as on %s", (platform) => {
     // A repository kept elsewhere has no checkout beside it, and a text that names another machine names nothing.
     expect(ask({ "/wt": "gitdir: /srv/x.git/worktrees/w\n" }, { project: "/wt", home: "/h", data: "/srv/.data" })).toBeNull();
     if (platform === "win32") expect(ask({ "/wt": "gitdir: //192.0.2.96/s/.git/worktrees/w\n" }, { project: "/wt", home: "/h" })).toBeNull();
+  });
+
+  it("a worktree whose `.git` names the main checkout through a link (review G5)", () => {
+    const text = platform === "win32" ? "gitdir: C:/lnk/.git/worktrees/w\n" : "gitdir: /lnk/.git/worktrees/w\n";
+    const at = { project: "/wt/a", home: "/h", links: { "/lnk": "/main" } };
+    expect(ask({ "/wt": text }, { ...at, data: "/main/.data" })).toBe(IN_DATA);
+    expect(ask({ "/wt": text }, { ...at, data: "/lnk/.data" })).toBe(IN_DATA);
+    expect(ask({ "/wt": text }, { ...at, home: "/main" })).toBe(CARGO_PROJECT_IN_HOME);
+    expect(ask({ "/wt": text }, at)).toBeNull();
   });
 
   it("a repository many folders up is found, and past the bound the answer is not known", () => {
