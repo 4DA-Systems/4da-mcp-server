@@ -93,18 +93,21 @@ export function* rawReadings(bytes: Buffer): Generator<string> {
   yield utf32Text(bytes, true);
 }
 
-/** The line ends pip knows (Python's str.splitlines). */
-const PIP_LINE_ENDS = new Set("\n\r\v\f\u001c\u001d\u001e\u0085\u2028\u2029");
+/** Whether the character code is a line end to pip (Python's str.splitlines). */
+const endsLine = (c: number): boolean => (c >= 0x0a && c <= 0x0d) || (c >= 0x1c && c <= 0x1e) || c === 0x85 || c === 0x2028 || c === 0x2029;
 
-/** Whether a line of `text` begins, after blanks, with `-`: an option line of a requirements file. */
+/**
+ * Whether a line of `text` begins, after blanks, with `-`: an option line of a requirements file. By character code, and
+ * past a line's first character only for its end: five readings of a file of 60 MB took 4.7 s character by character.
+ */
 function hasOptionLine(text: string): boolean {
   let begins = true;
   for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (PIP_LINE_ENDS.has(c)) begins = true;
-    else if (begins && c === "-") return true;
+    const c = text.charCodeAt(i);
+    if (endsLine(c)) begins = true;
+    else if (begins && c === 0x2d) return true;
     // (A NUL is passed over as a blank is: what is left of a UTF-16 line end before a part written as plain text.)
-    else if (begins && c !== "\0" && c.trim() !== "") begins = false;
+    else if (begins && c !== 0 && text[i].trim() !== "") begins = false;
   }
   return false;
 }
