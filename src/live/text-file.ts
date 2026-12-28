@@ -15,7 +15,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { pathTextReach, refusedLinkOnPath, refusedLinkWords, type RefusedLink } from "../path-links.js";
 import { notOpenedWords, pathReachPlatform } from "../path-reach.js";
-import { holdsConflictEnd, isLeftOut, openConflictReason, sideOf } from "./conflict-sides.js";
+import { holdsConflictEnd, isLeftOut, keptSide, openConflictReason, sideOf } from "./conflict-sides.js";
 import { noteRead } from "./reads-seen.js";
 import { maxLockfileBytes, tooLargeText } from "./bounded-read.js";
 
@@ -272,6 +272,8 @@ export function readTextFile(file: string): string {
 /** readTextFile; `side`: the text is one side of a merge conflict, or the raw text of one, for the reading that is open (bothSides). */
 function readText(file: string): { text: string; side?: true } {
   if (isLeftOut(file)) throw new MergeConflictError(file);
+  const kept = keptSide(file);
+  if (kept !== null) return { text: kept, side: true };
   const size = projectFileStat(file).size;
   if (size > maxLockfileBytes(file)) throw new FileTooLargeError(file, size);
   const bytes = readRegularFile(file, maxLockfileBytes(file));
@@ -514,6 +516,8 @@ const MANIFEST_MEMO_ENTRIES = 4_000;
  * file reads against 6.5.0's 801). Throws as readTextFile does.
  */
 export function readManifestText(file: string): string {
+  const side = keptSide(file);
+  if (side !== null) return side;
   let key: string;
   try {
     const st = projectFileStat(file);
@@ -523,9 +527,10 @@ export function readManifestText(file: string): string {
   }
   const hit = manifestMemo.get(file);
   if (hit && hit.key === key) return hit.text;
-  const { text, side } = readText(file);
+  const read = readText(file);
+  const text = read.text;
   // The text of the side this reading reads is no other reading's.
-  if (side) return text;
+  if (read.side) return text;
   manifestMemo.delete(file);
   manifestMemo.set(file, { key, text });
   if (manifestMemo.size > MANIFEST_MEMO_ENTRIES) manifestMemo.delete(manifestMemo.keys().next().value as string);

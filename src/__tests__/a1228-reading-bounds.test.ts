@@ -11,7 +11,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { MOST_BYTES } from "../live/bounded-read.js";
-import { CONFLICT_READING } from "../live/conflict-sides.js";
+import { bothSides, CONFLICT_READING } from "../live/conflict-sides.js";
 import { LiveIntelligence } from "../live/index.js";
 import { requirementIndexOptions } from "../live/lockfile-parsers-pygo.js";
 import { looseJson } from "../live/loose-json.js";
@@ -103,6 +103,13 @@ describe("two files in one merge", () => {
     expect([why("npm", "zq-a"), why("npm", "zq-b"), why("npm", "lodash")].map((w) => w !== null)).toEqual([true, true, false]);
     put("package.json", conflict('{"name":"r","workspaces":["p/*"]}\n', '{"name":"r"}\n'));
     expect([why("npm", "zq-a"), why("npm", "zq-b")].map((w) => w !== null)).toEqual([true, true]);
+  });
+  it("up to so many files, past which each is read by its sides alone: twice, not four times", () => {
+    for (const f of ["a", "b"]) put(f, conflict("1\n", "2\n"));
+    const read = () => bothSides(() => readTextFile(at("a")).trim() + readTextFile(at("b")).trim()).answers;
+    expect(read()).toEqual(["11", "22", "12", "21"]);
+    CONFLICT_READING.crossed = 1;
+    expect(read()).toEqual(["11", "22"]);
   });
 });
 
