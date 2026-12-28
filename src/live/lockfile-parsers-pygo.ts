@@ -1048,7 +1048,7 @@ function requirementsIn(content: string, file: string, visited: Set<string>, roo
       // Recorded for a file read before, too: who includes a file decides what its pins are for.
       extras?.includes?.push({ from: path.resolve(file), to: path.resolve(included) });
       pushAll(out, readRequirementsFile(included, visited, root, problems, extras, `\`-r ${written.slice(0, 200)}\` in ${path.basename(file)}`, includeUnreadAs(file, target)) ?? []);
-    } else for (const pin of parseRequirements(safeRead(included))) constraints.set(pin.name, pin.version);
+    } else for (const pin of constraintPins(included, includeUnreadAs(file, target), problems)) constraints.set(pin.name, pin.version);
   }
   if (constraints.size > 0) {
     const pinned = new Set(out.map((p) => p.name));
@@ -1236,11 +1236,16 @@ function overlongRequirementLines(content: string): number {
   return logicalRequirementLines(content).filter((line) => line.length > MAX_REQUIREMENT_LINE).length;
 }
 
-function safeRead(file: string): string {
+/** The pins of a constraints file: in a merge conflict those both sides hold, and the conflict is said (until 2026-12-28 no answer named the file). */
+function constraintPins(file: string, unreadAs: string | undefined, problems: LockfileProblem[]): Array<{ name: string; version: string }> {
   try {
-    return readTextFile(file);
-  } catch {
-    return "";
+    return parseRequirements(readTextFile(file));
+  } catch (error) {
+    if (!isMergeConflictError(error)) return [];
+    const part = unreadPart(error);
+    const [ours, theirs] = part.kind === "sides" ? part.sides.map(parseRequirements) : [[], []];
+    problems.push({ file: unreadAs ?? path.resolve(file), mergeConflict: true, error: "it holds git merge-conflict markers, so only what both sides constrain alike was used: resolve the conflict, then scan again" });
+    return ours.filter((p) => theirs.some((q) => q.name === p.name && q.version === p.version));
   }
 }
 

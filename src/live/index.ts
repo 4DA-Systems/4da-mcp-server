@@ -29,6 +29,7 @@ import { FixPathSources } from "./fix-paths.js";
 import type { CheckEcosystem, ReleaseMetadataSource } from "./release-metadata.js";
 import { fetchRegistryHealthFor } from "./registry-health.js";
 import { commonPathRoot, dedupeDependencies, dedupeDependenciesSteps, emptyVulnResult } from "./dependency-set.js";
+import { unknownPackageJson } from "./unread-package.js";
 import { groupIsStale, resolveGroup, resolveGroupSteps, unlockedManifestSources, unlockedPythonGroups, withDeclaredNames, type GroupResolution, type ResolutionGroup } from "./resolution.js";
 import { runSteps, runStepsYielding, STEP_MASK, type Steps, yieldIfDue } from "./yield-point.js";
 import { mapEcosystem } from "./version-resolver.js";
@@ -971,7 +972,7 @@ export class LiveIntelligence {
       () =>
         new Map(
           this.groupResults
-            .map((r): [GroupResolution, PrivateIndexEntry[]] => [r, [...manifestPrivateSources(r.group.dir, mapEcosystem(r.group.language), { within: r.group.scanRoot, roots: cargoRoots, manifests: cargoManifests, inputs: r.signatures }).filter((p) => !lockSays(r, p)), ...npmNotRegistry(r)]])
+            .map((r): [GroupResolution, PrivateIndexEntry[]] => [r, [...manifestPrivateSources(r.group.dir, mapEcosystem(r.group.language), { within: r.group.scanRoot, roots: cargoRoots, manifests: cargoManifests, inputs: r.signatures }).filter((p) => !lockSays(r, p)), ...npmNotRegistry(r), ...(mapEcosystem(r.group.language) === "npm" ? unknownPackageJson(r.group.dir) : [])]])
             .filter(([, list]) => list.length > 0),
         ),
       memberPass,
