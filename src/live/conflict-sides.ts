@@ -10,6 +10,7 @@
 
 import * as path from "node:path";
 import { runSteps, type Steps } from "./yield-point.js";
+import { tomlSyntaxProblem } from "./lockfile-parsers.js";
 
 /** Why, completing "<file> ...", when files in a merge conflict were not all looked at, or not each way they may be merged; null when they were. */
 export function notAllRead({ unlooked, uncrossed }: { unlooked: number; uncrossed: number }): string | null {
@@ -232,9 +233,20 @@ export const isLeftOut = (file: string): boolean => reading?.unlooked.has(file) 
 /** Whether the reading that is open looks at the raw text of such a file now: once, in its second pass. */
 export const showsRawText = (file: string): boolean => !reading || (reading.pass === 1 && !reading.unlooked.has(file));
 
-/** The text of `file` to the reading that is open: null when none is, or the text holds no start or end of a conflict (a divider alone is the underline of a title in a whole file); `unread` when it is not known to it. */
+/**
+ * Whether a TOML file is whole: a divider in it then stands in a string (the underline of a title in a readme written
+ * into a manifest), and the file is no conflict. In no whole YAML, JSON or .npmrc is a divider a line of its own, so
+ * there, and in a TOML file that is not whole, a divider alone is what is left of a conflict somebody resolved by half.
+ * Both sides are then still in the file, and where both set one key the reader of a whole file takes one of them: a
+ * company's registry on the other side was lost, and the names it serves were looked up, by dependency_health and
+ * upgrade_planner with nobody asking (the last look of the review of the readers, D1, 2026-12-29: Cargo's configuration
+ * and .yarnrc.yml, where 6.7.2 and the candidate before the fifth review's fixes withheld them).
+ */
+export const isWholeToml = (file: string, text: string): boolean => /(?:\.toml|[\\/]Pipfile|[\\/]\.cargo[\\/]config)$/i.test(file) && tomlSyntaxProblem(text) === null;
+
+/** The text of `file` to the reading that is open: null when none is, or the text holds no line of a conflict (a divider alone in a whole TOML file is the underline of a title, and none); `unread` when it is not known to it. */
 export function sideOf(file: string, text: string): { text: string } | { unread: true } | null {
-  if (!reading || !holdsConflictEnd(text)) return null;
+  if (!reading || !(holdsConflictEnd(text) || (holdsConflictMarker(text) && !isWholeToml(file, text)))) return null;
   const known = reading.met.get(file);
   // The second reading takes what the first found, so that the two agree on the files past a bound.
   const lock = LOCKFILE.test(file);

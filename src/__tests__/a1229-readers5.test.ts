@@ -2,8 +2,10 @@
 /**
  * The fifth review of the file readers and the private-name rules (2026-12-29): T1, V1, U1 and X1.
  *
- * - T1: a whole file that holds one `=======` line (the underline of a seven-letter title in a readme written into a
- *   manifest) is no file in a merge conflict, and its ecosystem's public names are checked.
+ * - T1: a whole TOML file that holds one `=======` line (the underline of a seven-letter title in a readme written into
+ *   a manifest) is no file in a merge conflict, and its ecosystem's public names are checked.
+ * - D1 (the last look at these fixes): a file that is not whole with only a `=======` line left is what remains of a
+ *   conflict resolved by half, and is read as one: what either side makes private stays private.
  * - V1: a dependency just added to pyproject.toml, which uv.lock or poetry.lock does not hold yet, is judged as any new
  *   name is: where an index of the project serves any name, no tool sends it (dependency_health and upgrade_planner did,
  *   with nobody naming it; in 6.7.2 too).
@@ -17,6 +19,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { FourDADatabase } from "../db.js";
+import { isWholeToml } from "../live/conflict-sides.js";
 import { callMark, LiveIntelligence } from "../live/index.js";
 import { resetPrivateGuard } from "../live/private-guard.js";
 import { clearLiveIntelligence, setLiveIntelligence } from "../live-singleton.js";
@@ -125,7 +128,8 @@ const WHOLE: Whole[] = [
 const PRIVATE: Record<string, string> = { "pyproject.toml": `"zq-lib @ git+${GIT}"`, "Cargo.toml": `zq-lib = { git = "${GIT}" }\n`, "pnpm-workspace.yaml": `overrides:\n  zq-lib: git+${GIT}\n` };
 
 describe("T1: a whole file with one `=======` line is read as the whole file it is", () => {
-  it.each(WHOLE)("%s: a title of seven letters keeps no public name from being checked", async (_what, eco, pub, file, text, beside) => {
+  // TOML only: there such a line can stand in a string. A YAML file with a bare `=======` line is no YAML at all (D1 below).
+  it.each(WHOLE.filter(([, , , file]) => file.endsWith(".toml")))("%s: a title of seven letters keeps no public name from being checked", async (_what, eco, pub, file, text, beside) => {
     const more = PRIVATE[path.posix.basename(file)];
     for (const notes of [TITLE, TITLE.replaceAll("\n", "\r\n")]) {
       const live = project({ ...beside, [file]: text(notes) });
@@ -163,6 +167,60 @@ describe("T1: a whole file with one `=======` line is read as the whole file it 
       expect(live.lookupPrivateReason(eco, pub)).not.toBeNull();
       expect(await asked(eco, pub)).toEqual([]);
     }
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------- D1
+
+const CORP = "sparse+https://cargo.zq-priv.invalid/index/";
+const NPM_CORP = "https://npm.zq-priv.invalid/";
+const D = "=======\n";
+const CRATE = { "Cargo.toml": '[package]\nname = "x"\nversion = "0.1.0"\n[dependencies]\nserde = "1"\nzq-lib = "1"\n', "src/lib.rs": "" };
+const PYP = { "pyproject.toml": '[project]\nname = "x"\nversion = "1"\ndependencies = ["idna", "zq-lib"]\n' };
+const PKG = { "package.json": '{"name":"x","dependencies":{"ms":"^2","zq-lib":"^1"}}\n' };
+/** [what, ecosystem, the files]: the start and the end line of a conflict taken out, the divider and both sides left. */
+const HALF: Array<[string, string, Record<string, string>]> = [
+  ["Cargo's configuration, a source's registry: public | company", "crates.io", { ...CRATE, ".cargo/config.toml": `[source.crates-io]\nreplace-with = "m"\n[source.m]\nregistry = "sparse+https://index.crates.io/"\n${D}registry = "${CORP}"\n` }],
+  ["Cargo's configuration, replace-with: public | company", "crates.io", { ...CRATE, ".cargo/config.toml": `[source.pub]\nregistry = "sparse+https://index.crates.io/"\n[source.corp]\nregistry = "${CORP}"\n[source.crates-io]\nreplace-with = "pub"\n${D}replace-with = "corp"\n` }],
+  ["Cargo's configuration, another table | the company's source", "crates.io", { ...CRATE, ".cargo/config.toml": `[net]\nretry = 3\n${D}[source.crates-io]\nreplace-with = "corp"\n[source.corp]\nregistry = "${CORP}"\n` }],
+  ["uv.toml, index-url: company | pypi.org", "PyPI", { ...PYP, "uv.toml": `index-url = "${INDEX}"\n${D}index-url = "https://pypi.org/simple"\n` }],
+  ["uv.toml, [[index]] url: company | pypi.org", "PyPI", { ...PYP, "uv.toml": `[[index]]\nname = "c"\nurl = "${INDEX}"\n${D}url = "https://pypi.org/simple"\n` }],
+  [".yarnrc.yml, npmRegistryServer: company | yarnpkg", "npm", { ...PKG, ".yarnrc.yml": `npmRegistryServer: "${NPM_CORP}"\n${D}npmRegistryServer: "https://registry.yarnpkg.com"\n` }],
+  [".yarnrc.yml, another setting | company", "npm", { ...PKG, ".yarnrc.yml": `nodeLinker: pnp\n${D}npmRegistryServer: "${NPM_CORP}"\n` }],
+  ["pnpm-workspace.yaml, registries: npmjs | company", "npm", { ...PKG, "pnpm-workspace.yaml": `packages:\n  - "p"\nregistries:\n  default: https://registry.npmjs.org/\n${D}  default: ${NPM_CORP}\n`, "p/package.json": '{"name":"p"}' }],
+  ["pnpm-workspace.yaml, catalog: ^1 | git", "npm", { "package.json": '{"name":"x","dependencies":{"zq-lib":"catalog:"}}', "pnpm-workspace.yaml": `packages:\n  - "p"\ncatalog:\n  ms: ^2\n  zq-lib: ^1\n${D}  zq-lib: git+${GIT}\n`, "p/package.json": '{"name":"p"}' }],
+  ["pyproject.toml, a uv index's url: company | pypi.org", "PyPI", { "pyproject.toml": `${PYP["pyproject.toml"]}[[tool.uv.index]]\nname = "c"\nurl = "${INDEX}"\n${D}url = "https://pypi.org/simple"\n` }],
+  ["pyproject.toml, the company's index | another table", "PyPI", { "pyproject.toml": `${PYP["pyproject.toml"]}[[tool.uv.index]]\nname = "c"\nurl = "${INDEX}"\n${D}[tool.ruff]\nline-length = 100\n` }],
+];
+
+describe("D1: only the divider of a conflict left, and both sides still in the file", () => {
+  it.each(HALF)("%s: the name the company's side makes private is sent by no tool, asked or not", async (_what, eco, files) => {
+    for (const crlf of [false, true]) {
+      const live = project(Object.fromEntries(Object.entries(files).map(([file, text]) => [file, crlf ? text.replaceAll("\n", "\r\n") : text])));
+      expect(live.lookupPrivateReason(eco, "zq-lib"), crlf ? "CRLF" : "LF").not.toBeNull();
+      sent = [];
+      await call("vulnerability_scan", {});
+      await call("dependency_health", {});
+      await call("upgrade_planner", {});
+      expect(sent.filter((s) => s.includes("zq-lib")), "unasked").toEqual([]);
+      expect(await asked(eco, "zq-lib"), "asked").toEqual([]);
+    }
+  });
+
+  it("only a file that is TOML by its name is asked whether it is whole, and one with the divider between two settings is not", () => {
+    const title = 'description = """\nLicense\n=======\nMIT\n"""\n';
+    for (const file of ["pyproject.toml", "Cargo.toml", "uv.toml", "Pipfile", ".cargo/config", ".cargo/config.toml"]) expect(isWholeToml(path.join(root, file), title), file).toBe(true);
+    // The same text under another kind of name: a divider alone there is what a conflict left.
+    for (const file of [".yarnrc.yml", "pnpm-workspace.yaml", ".npmrc", ".env", "package.json", "requirements.txt", "yarn.lock", "Pipfile.lock"]) expect(isWholeToml(path.join(root, file), title), file).toBe(false);
+    expect(isWholeToml(path.join(root, "Cargo.toml"), 'a = "1"\n=======\na = "2"\n')).toBe(false);
+  });
+
+  // No whole YAML holds such a line: the file is what a conflict left, and says so (it was read as a whole file for one
+  // round, the fifth review's T1, with a fixture no YAML parser takes).
+  it.each(WHOLE.filter(([, , , file]) => file.endsWith(".yaml")))("%s: a bare `=======` line makes it a file in a conflict, and the names not installed are NOT CHECKED", async (_what, eco, pub, file, text, beside) => {
+    const live = project({ ...beside, [file]: text(TITLE) });
+    expect(live.lookupPrivateReason(eco, pub)).not.toBeNull();
+    expect(await asked(eco, pub)).toEqual([]);
   });
 });
 
