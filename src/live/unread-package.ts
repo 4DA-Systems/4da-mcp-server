@@ -13,6 +13,7 @@
 
 import * as path from "node:path";
 import { projectExists } from "../project-fs.js";
+import { oversize } from "./bounded-read.js";
 import { declarationsOf, type ManifestDeclarations } from "./js-manifests.js";
 import { looseJson, LooseDepthError } from "./loose-json.js";
 import type { PrivateIndexEntry } from "./private-packages.js";
@@ -130,10 +131,18 @@ function packageDeclarations(file: string): PackageDeclarations | null {
 
 const NPM_LOCKFILES = ["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock"];
 
-/** The entry of the package.json in `dir` when any npm name may be private by it and no lockfile beside it says otherwise; else none. */
+/**
+ * The entry of the package.json in `dir` when any npm name may be private by it and no lockfile beside it says otherwise;
+ * else none. One past the bound of its kind (bounded-read.ts) counts beside a lockfile too. A project whose own
+ * package.json is not read is not resolved at all, its lockfile included, so no lockfile says anything; and the bound is
+ * new: 6.7.2 read such a file and withheld a dependency it takes from git that the lockfile does not hold yet. With
+ * nothing said here, that name was looked up when asked about (the documents review of 2026-12-29, against the
+ * changelog's "the names it could hide are withheld"; every kind of npm lockfile). Its size alone is asked first: beside
+ * a lockfile no package.json is read here that was not read before.
+ */
 export function unknownPackageJson(dir: string): PrivateIndexEntry[] {
   const file = path.join(dir, "package.json");
-  if (NPM_LOCKFILES.some((name) => projectExists(path.join(dir, name)))) return [];
+  if (NPM_LOCKFILES.some((name) => projectExists(path.join(dir, name))) && oversize(file) === null) return [];
   const { unknown } = readPackageManifests(file);
   return unknown === undefined ? [] : [unreadFileEntry(file, unknown)];
 }

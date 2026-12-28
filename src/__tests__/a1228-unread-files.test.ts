@@ -633,9 +633,35 @@ describe("P7b: a package.json that was not read as JSON", () => {
       put("package.json", body);
       expect(held("npm", "ms", "debug", "zq-dep", "zq-lib")).toEqual([false, false, true, true]);
     }
-    process.env.FOURDA_MAX_LOCKFILE_BYTES = "20480";
-    put("package.json", pkg({}, { x: "a".repeat(25_000) }));
+    // One that is no JSON at all says nothing beside a lockfile, as in 6.7.2.
+    put("package.json", `// x\n{ "a": ${"[".repeat(1_100)}`);
     expect(held("npm", "zq-other")).toEqual([false]);
+  });
+
+  // 6.7.2 read a package.json of any size up to its one cap, and withheld a git dependency the lockfile did not hold yet.
+  // With the bound of its kind (2 MB) the file is not read, and beside a lockfile nothing was said for it: the name was
+  // looked up when asked about (the documents review of 2026-12-29; every kind of npm lockfile).
+  it.each([
+    ["package-lock.json", NPM({ "node_modules/ms": { version: "2.0.0", resolved: "https://registry.npmjs.org/ms/-/ms-2.0.0.tgz" } })],
+    ["npm-shrinkwrap.json", NPM({ "node_modules/ms": { version: "2.0.0", resolved: "https://registry.npmjs.org/ms/-/ms-2.0.0.tgz" } })],
+    ["yarn.lock", '# yarn lockfile v1\n\n\nms@^2.0.0:\n  version "2.0.0"\n  resolved "https://registry.yarnpkg.com/ms/-/ms-2.0.0.tgz#5608aeadfc00be6c2901df5f9861788de0d597c8"\n'],
+    ["pnpm-lock.yaml", "lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    dependencies:\n      ms:\n        specifier: ^2.0.0\n        version: 2.0.0\n\npackages:\n\n  ms@2.0.0:\n    resolution: {integrity: sha512-x}\n\nsnapshots:\n\n  ms@2.0.0: {}\n"],
+    ["bun.lock", '{\n  "lockfileVersion": 1,\n  "workspaces": { "": { "name": "x", "dependencies": { "ms": "^2.0.0" } } },\n  "packages": { "ms": ["ms@2.0.0", "", {}, "sha512-x"] }\n}\n'],
+  ])("one past the size cap beside %s withholds every npm name with the file named, and reads again once it is within the cap", (lock, body) => {
+    put(lock, body);
+    put("package.json", pkg({ ms: "^2.0.0", "zq-lib": GIT }));
+    expect(held("npm", "zq-lib", "zq-other", "ms"), "read").toEqual([true, false, false]);
+    process.env.FOURDA_MAX_LOCKFILE_BYTES = "20480";
+    put("package.json", pkg({ ms: "^2.0.0", "zq-lib": GIT }, { x: "a".repeat(25_000) }));
+    const { live } = project();
+    const why = live.lookupPrivateReason("npm", "zq-lib");
+    expect(why).toContain("package.json is 25 KB, over the 20 KB this server reads");
+    expect(live.withheldUnreadableFile(why!)).toBe(path.join(dir, "package.json"));
+    expect(held("npm", "zq-lib", "zq-other")).toEqual([true, true]);
+    // Another ecosystem's names are not this file's to say.
+    expect(live.lookupPrivateReason("PyPI", "zq-any")).toBeNull();
+    put("package.json", pkg({ ms: "^2.0.0", "zq-lib": GIT }));
+    expect(held("npm", "zq-lib", "zq-other", "ms"), "read again").toEqual([true, false, false]);
   });
 
   it("conflict markers that make no two whole manifests: every npm name of the folder is unknown, and the way out is the conflict", () => {
