@@ -14,7 +14,8 @@ import { tomlTable } from "../project-manifests.js";
 import { hostOf } from "./private-hosts.js";
 import { pyprojectManifestPrivate, type PrivateIndexEntry } from "./private-packages.js";
 import { isMergeConflictError, readTextFile } from "./text-file.js";
-import { mayNameIndex, openConflictReason, unreadFileEntry, unreadPart } from "./unread-file.js";
+import { openConflictReason } from "./conflict-sides.js";
+import { mayNameIndex, unreadFileEntry, unreadPart } from "./unread-file.js";
 
 /** What one whole text of a pyproject.toml makes private: names, and an index any name may come from (as an answer shows it). Null when it is not read whole. */
 function manifestSources(file: string, text: string): { entries: PrivateIndexEntry[]; index: string | null } | null {

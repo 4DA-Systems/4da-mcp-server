@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * A file git left in a merge conflict, taken apart. Text only: nothing here opens a file.
+ *
+ * The one rule for every file a privacy decision is read from (fourth review of the readers, 2026-12-28, I1 and I2): a
+ * whole conflict is two files, each read BY ITSELF by the reader that reads the whole one. One reading through the markers
+ * finds a key that both sides write twice in one table, and which of the two it takes depends on which side stands lower.
+ * Any other marked text was not read, and its raw text is still looked at.
+ */
+
+/** Whether `line` is git's marker of seven `sign`s: alone, or followed by a blank and a label. */
+function isMarker(line: string, sign: string): boolean {
+  if (!line.startsWith(sign.repeat(7))) return false;
+  const next = line[7];
+  return next === undefined || next === " " || next === "\t" || next === "\r";
+}
+
+/** Whether `line` divides the two parts of a block: seven `=` and nothing else. */
+const divides = (line: string): boolean => line === "=======" || line === "=======\r";
+
+/** Whether `text` holds a line git marks a conflict with (a start, a divider or an end), whether or not the blocks are whole. */
+export function holdsConflictMarker(text: string): boolean {
+  return /[<=>]{7}/.test(text) && text.split("\n").some((line) => isMarker(line, "<") || isMarker(line, ">") || divides(line));
+}
+
+/**
+ * The two files a merge conflict was made of, when every block of it is closed: the text with each block replaced by its
+ * first part, and by its last. What stands between `|||||||` and `=======` (the version both sides began from) belongs
+ * to neither. Null for text whose markers are not in that order, or stand outside a block: which side a line is on is
+ * then not known. One pass over the lines.
+ */
+export function conflictSides(text: string): [string, string] | null {
+  const ours: string[] = [];
+  const theirs: string[] = [];
+  let part: "both" | "ours" | "base" | "theirs" = "both";
+  let blocks = 0;
+  for (const line of text.split("\n")) {
+    if (isMarker(line, "<")) {
+      if (part !== "both") return null;
+      part = "ours";
+      blocks++;
+    } else if (part === "ours" && isMarker(line, "|")) part = "base";
+    else if (divides(line)) {
+      if (part !== "ours" && part !== "base") return null;
+      part = "theirs";
+    } else if (isMarker(line, ">")) {
+      if (part !== "theirs") return null;
+      part = "both";
+    } else {
+      if (part === "both" || part === "ours") ours.push(line);
+      if (part === "both" || part === "theirs") theirs.push(line);
+    }
+  }
+  return part === "both" && blocks > 0 ? [ours.join("\n"), theirs.join("\n")] : null;
+}
+
+/** `text` without its marker lines: what a file that is no whole conflict shows, for a look at its raw text. */
+export function withoutMarkers(text: string): string {
+  return text.split("\n").filter((line) => !isMarker(line, "<") && !isMarker(line, "|") && !divides(line) && !isMarker(line, ">")).join("\n");
+}
+
+/** Why a file whose conflict cannot be taken apart into two is not known (completing "<file> ..."). */
+export const openConflictReason = (name: string): string => `holds git merge-conflict markers and could not be read as two whole files, so what it takes from where is not known (resolve the conflict in ${name})`;
+
+/**
+ * The most one reading reads of files in a whole conflict, in bytes: of one file, and of all of them together (fields, so
+ * that a test can lower them). Each side is parsed by itself, so a conflict costs what two files do. Past either a file is
+ * as one that is no whole conflict. `lock`: of one lockfile, which are larger and read by a few plain expressions.
+ */
+export const CONFLICT_READING = { file: 1024 * 1024, lock: 8 * 1024 * 1024, all: 4 * 1024 * 1024 };
+
+/** What a reading is of the conflicted files it meets: which side it reads, and which files those were. */
+interface SideReading {
+  side: 0 | 1;
+  met: Map<string, "whole" | "open">;
+  spent: number;
+}
+let reading: SideReading | null = null;
+
+/** What readings by bothSides gave: `read` once for a project with no conflict, else once for each side. */
+export interface SidesRead<T> {
+  answers: T[];
+  /** The files in a conflict that were met: read by their sides (`whole`), or not known (`open`). */
+  conflicts: ReadonlyMap<string, "whole" | "open">;
+}
+
+/**
+ * `read` (synchronous), with every file in a whole conflict as its first side, and again as its second when one was met.
+ * What either answer makes private is in force: the caller unites them. A marked file that is no whole conflict is not read
+ * in the first (its reader's own answer for a file that could not be read), and shows its raw text in the second.
+ * A reading inside a reading is part of it.
+ */
+export function bothSides<T>(read: () => T): SidesRead<T> {
+  if (reading) return { answers: [read()], conflicts: new Map() };
+  const met: SideReading["met"] = new Map();
+  const at = (side: 0 | 1): T => {
+    reading = { side, met, spent: 0 };
+    try {
+      return read();
+    } finally {
+      reading = null;
+    }
+  };
+  const first = at(0);
+  return { answers: met.size > 0 ? [first, at(1)] : [first], conflicts: met };
+}
+
+/** The text of `file` to the reading that is open: null when none is, or the text holds no marker; `unread` when it is not known to it. */
+export function sideOf(file: string, text: string): { text: string } | { unread: true } | null {
+  if (!reading || !holdsConflictMarker(text)) return null;
+  const known = reading.met.get(file);
+  // The second reading takes what the first found, so that the two agree on the files past a bound.
+  const fits = known !== undefined ? known === "whole" : text.length <= CONFLICT_READING.file && reading.spent + text.length <= CONFLICT_READING.all;
+  const sides = fits ? conflictSides(text) : null;
+  reading.met.set(file, sides ? "whole" : "open");
+  if (sides) {
+    if (known === undefined) reading.spent += text.length;
+    return { text: sides[reading.side] };
+  }
+  return reading.side === 0 ? { unread: true } : { text: withoutMarkers(text) };
+}

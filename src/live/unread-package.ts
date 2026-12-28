@@ -17,7 +17,8 @@ import { declarationsOf, type ManifestDeclarations } from "./js-manifests.js";
 import { looseJson, LooseDepthError } from "./loose-json.js";
 import type { PrivateIndexEntry } from "./private-packages.js";
 import { readManifestText } from "./text-file.js";
-import { holdsConflictMarker, openConflictReason, unreadFileEntry, unreadPart } from "./unread-file.js";
+import { holdsConflictMarker, openConflictReason, withoutMarkers } from "./conflict-sides.js";
+import { unreadFileEntry, unreadPart } from "./unread-file.js";
 
 /** The manifests a package.json is to a package manager: one, the two sides of a conflict, or none. */
 export interface PackageReading {
@@ -39,9 +40,32 @@ function valueIn(text: string): unknown {
   }
 }
 
+/** Fields of a package.json whose text value is a path or an address and names no dependency. */
+const NOT_DEPENDENCIES = new Set(["name", "version", "description", "homepage", "url", "repository", "bugs", "license", "main", "module", "browser", "types", "typings", "type", "bin", "man", "exports", "import", "require", "default", "node", "author", "email", "directory", "$schema", "funding", "packageManager"]);
+/** A spec that names a place other than the registry by its own words: a scheme, or a relative path. */
+const PLACE = /^(?:git(?:\+[a-z]+)?:|git@|ssh:|github:|gitlab:|bitbucket:|gist:|https?:\/\/|file:|link:|portal:|workspace:|\.{1,2}\/)\S*$|^[\w.-]+\/[\w.-]+(?:#\S*)?$/i;
+
+/**
+ * What the raw text of a package.json that is no whole conflict shows: the names it gives a source other than the
+ * registry. Without its marker lines it may be a manifest again; if not, every `"name": "spec"` in it is looked at.
+ */
+function shownIn(raw: string): Record<string, unknown> {
+  const text = withoutMarkers(raw);
+  try {
+    const read = valueIn(text);
+    if (isObject(read)) return read;
+  } catch {
+    // Nested past what is followed: the pairs below.
+  }
+  const dependencies: Record<string, string> = {};
+  for (const m of text.matchAll(/"([^"\\\n]{1,214})"[ \t]{0,8}:[ \t]{0,8}"([^"\\\n]{1,1000})"/g)) if (!NOT_DEPENDENCIES.has(m[1]) && PLACE.test(m[2])) dependencies[m[1]] = m[2];
+  return { dependencies };
+}
+
 /** The package.json at `file` as the package managers read it. */
 export function readPackageManifests(file: string): PackageReading {
-  const open: PackageReading = { manifests: [], notJson: true, unknown: openConflictReason(path.basename(file)) };
+  // Not known, for any name; what its text shows is withheld beside a lockfile that reads too.
+  const open = (raw: string): PackageReading => ({ manifests: [shownIn(raw)], notJson: true, unknown: openConflictReason(path.basename(file)) });
   let texts: readonly string[];
   let conflict = false;
   try {
@@ -63,11 +87,11 @@ export function readPackageManifests(file: string): PackageReading {
     conflict = part.kind === "sides";
     texts = part.kind === "sides" ? part.sides : part.kind === "bytes" ? [part.bytes.toString("utf8")] : [];
   }
-  if (!conflict && texts.some(holdsConflictMarker)) return open;
+  if (!conflict && texts.some(holdsConflictMarker)) return open(texts[0]);
   try {
     const read = texts.map(valueIn);
     // A side that is no manifest (and not empty): as a block that is not whole.
-    if (conflict && read.some((v, i) => v === undefined && texts[i].trim() !== "")) return open;
+    if (conflict && read.some((v, i) => v === undefined && texts[i].trim() !== "")) return open(texts.join("\n"));
     return { manifests: read.filter(isObject), notJson: true };
   } catch (error) {
     if (error instanceof LooseDepthError) return { manifests: [], notJson: true, unknown: "is not valid JSON and nests deeper than this server follows" };

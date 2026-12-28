@@ -15,6 +15,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { pathTextReach, refusedLinkOnPath, refusedLinkWords, type RefusedLink } from "../path-links.js";
 import { notOpenedWords, pathReachPlatform } from "../path-reach.js";
+import { openConflictReason, sideOf } from "./conflict-sides.js";
+import { noteRead } from "./reads-seen.js";
 import { maxLockfileBytes, tooLargeText } from "./bounded-read.js";
 
 /** Bytes sampled to recognise UTF-16 that carries no byte-order mark. */
@@ -170,6 +172,7 @@ export function isMergeConflictError(error: unknown): error is MergeConflictErro
  * whose message names the file and why it is not read.
  */
 export function projectFileStat(file: string): fs.Stats {
+  noteRead(file);
   // The path's own text first: a path that is itself a share would be opened by the lstat below.
   const reach = pathTextReach(file);
   if (reach) throw new Error(`${file} ${notOpenedWords(reach)}`);
@@ -263,6 +266,11 @@ export function readRegularFile(file: string, max = Number.POSITIVE_INFINITY, he
  * and the conflict check.
  */
 export function readTextFile(file: string): string {
+  return readText(file).text;
+}
+
+/** readTextFile; `side`: the text is one side of a merge conflict, or the raw text of one, for the reading that is open (bothSides). */
+function readText(file: string): { text: string; side?: true } {
   const size = projectFileStat(file).size;
   if (size > maxLockfileBytes()) throw new FileTooLargeError(file, size);
   const bytes = readRegularFile(file, maxLockfileBytes());
@@ -279,8 +287,11 @@ export function readTextFile(file: string): string {
   // comment of 80 Chinese characters, which pip reads, was refused (third review, H1). readRuleFile looks at both: npm
   // reads an .npmrc as UTF-8 whatever its mark says.
   if (utf16TextStart(bytes) !== 2 && holdsPlainTextBesideUtf16(bytes)) throw new UndecodedFileError(file, bytes, TWO_ENCODINGS_FILE);
-  if (hasMergeConflict(text)) throw new MergeConflictError(file, bytes);
-  return text;
+  // In a reading by sides (bothSides) a conflicted file is one of its sides; one that is no whole conflict is not read.
+  const side = sideOf(file, text);
+  if (side && "text" in side) return { text: side.text, side: true };
+  if (side || hasMergeConflict(text)) throw new MergeConflictError(file, bytes);
+  return { text };
 }
 
 /**
@@ -356,6 +367,7 @@ const errorCode = (error: unknown): string => {
 export function readRuleFile(file: string, limit?: { bytes: number; words: string; ecosystem?: string; uncounted?: true }): RuleFileRead {
   // `PIP_CONFIG_FILE=nul` (and npm's, uv's, Go's, Yarn's): how a configuration file is switched off on Windows. It is
   // empty, not unreadable; read as a device it withheld every name of its ecosystem (over-blocking matrix C27, build D).
+  noteRead(file);
   const nul = windowsNullSpelling(file);
   if (nul === "device") return { state: "absent" };
   // `\??\C:\dir\pip.ini`, the NT form of a path: Python, Go and Rust open the file it names, and Node, which this
@@ -411,7 +423,9 @@ export function readRuleFile(file: string, limit?: { bytes: number; words: strin
   if (text.includes("\0")) return { state: "unreadable", reason: UNDECODED_TEXT, bytes };
   // Two encodings in one file: the part a tool reads is not the part this decoding shows (holdsPlainTextBesideUtf16).
   if (holdsPlainTextBesideUtf16(bytes)) return { state: "unreadable", reason: TWO_ENCODINGS_FILE, bytes };
-  return { state: "read", text };
+  const side = sideOf(file, text);
+  if (side && "unread" in side) return { state: "unreadable", reason: openConflictReason(path.basename(file)), bytes };
+  return { state: "read", text: side ? side.text : text };
 }
 
 /** A rule file that is there and whose reading failed with `code`. */
@@ -507,7 +521,9 @@ export function readManifestText(file: string): string {
   }
   const hit = manifestMemo.get(file);
   if (hit && hit.key === key) return hit.text;
-  const text = readTextFile(file);
+  const { text, side } = readText(file);
+  // The text of the side this reading reads is no other reading's.
+  if (side) return text;
   manifestMemo.delete(file);
   manifestMemo.set(file, { key, text });
   if (manifestMemo.size > MANIFEST_MEMO_ENTRIES) manifestMemo.delete(manifestMemo.keys().next().value as string);
