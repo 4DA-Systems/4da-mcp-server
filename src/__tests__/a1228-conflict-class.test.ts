@@ -249,6 +249,11 @@ describe("the readings of several files in one merge", () => {
     inConflict("package.json", ...members);
     expect(steps(members).answers).toHaveLength(2);
     expect(steps(["package.json", ...members]).answers).toEqual(["0".repeat(10), "1".repeat(10), `0${"1".repeat(9)}`, `1${"0".repeat(9)}`]);
+    // Past eight files too, two in one folder are read beside either side of each other, and of a member below.
+    inConflict("pnpm-workspace.yaml", "package.json", ...members);
+    const three = steps(["pnpm-workspace.yaml", "package.json", ...members]).answers;
+    expect(three).toHaveLength(6);
+    for (const [i, j] of [[0, 1], [0, 2], [1, 2]]) expect(new Set(three.map((x) => x[i] + x[j])), `${i} ${j}`).toEqual(new Set(["00", "01", "10", "11"]));
   });
 
   it("read a file in no conflict once, and each side of one that is", () => {

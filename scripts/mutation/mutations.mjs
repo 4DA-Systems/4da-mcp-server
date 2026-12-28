@@ -13354,7 +13354,7 @@ export const mutations = [
     tests: ["src/__tests__/a1228-conflict-class.test.ts"] },
   { id: "UF106", area: "audit-1228-class", file: "src/live/text-file.ts",
     find: "  if (side && \"text\" in side) return { text: side.text, side: true };\n",
-    replace: "  if (side && \"unread\" in side) return { state: \"read\", text };\n",
+    replace: "",
     intent: "a manifest in a conflict is not read by its sides",
     tests: ["src/__tests__/a1228-conflict-class.test.ts"] },
   { id: "UF107", area: "audit-1228-class", file: "src/live/text-file.ts",
