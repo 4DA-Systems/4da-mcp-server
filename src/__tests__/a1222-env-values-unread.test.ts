@@ -46,7 +46,7 @@ afterAll(() => {
 const asText = (v: unknown) => JSON.stringify(v, (k, x: unknown) => (k === "inputs" ? undefined : x instanceof Map ? [...x.entries()] : x));
 
 describe("S4: an include read through a variable that could not be read is named as written, the error without the path", () => {
-  it("a folder where the file would be: EISDIR, by its code, in both readers", () => {
+  it("a folder where the file would be: EISDIR, by its code, for the pins; for the index options it hides nothing (third review of 2026-12-28, H2)", () => {
     fs.mkdirSync(path.join(scratch, `d-${CANARY}`));
     process.env[VAR] = `d-${CANARY}`;
     fs.writeFileSync(path.join(scratch, "requirements.txt"), `-r \${${VAR}}\nsix==1.16.0\n`);
@@ -54,8 +54,7 @@ describe("S4: an include read through a variable that could not be read is named
     const problem = (got.problems ?? []).find((p) => /EISDIR/.test(p.error));
     expect(problem?.error).toBe(`\`-r \${${VAR}}\` in requirements.txt could not be read (EISDIR), so the pins in it were not checked`);
     expect(problem?.file).toBe(path.resolve(scratch, `\${${VAR}}`));
-    const options = requirementIndexOptions(path.join(scratch, "requirements.txt"), scratch);
-    expect(options.unread.map((u) => [u.include, u.why])).toEqual([[`-r \${${VAR}}`, "could not be read (EISDIR)"]]);
+    expect(requirementIndexOptions(path.join(scratch, "requirements.txt"), scratch).unread).toEqual([]);
   });
   it("a file past the size bound: what this server's error says after the file's name, never the name", () => {
     process.env.FOURDA_MAX_LOCKFILE_BYTES = "64";
@@ -70,9 +69,10 @@ describe("S4: an include read through a variable that could not be read is named
     expect(options.unread.map((u) => u.why)).toEqual([expect.stringMatching(/^could not be read: it is \d+ (?:bytes?|KB), over the \d+ (?:bytes?|KB) this server reads/)]);
   });
   it("control: an include written with no variable keeps the error's own words (the path is the file's own text)", () => {
-    fs.mkdirSync(path.join(scratch, "d"));
-    fs.writeFileSync(path.join(scratch, "requirements.txt"), "-r d\nsix==1.16.0\n");
+    process.env.FOURDA_MAX_LOCKFILE_BYTES = "64";
+    fs.writeFileSync(path.join(scratch, "big.txt"), "# filler\n".repeat(40));
+    fs.writeFileSync(path.join(scratch, "requirements.txt"), "-r big.txt\nsix==1.16.0\n");
     const options = requirementIndexOptions(path.join(scratch, "requirements.txt"), scratch);
-    expect(options.unread.map((u) => u.why)).toEqual([expect.stringMatching(/^could not be read \(EISDIR: /)]);
+    expect(options.unread.map((u) => u.why)).toEqual([expect.stringMatching(/^could not be read \(.*big\.txt is \d+ KB, over the /)]);
   });
 });

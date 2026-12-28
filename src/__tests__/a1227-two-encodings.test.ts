@@ -302,8 +302,10 @@ describe("every text file is read by one decoder, which refuses what it does not
       expect(answer.reason).toContain(why);
     });
 
-    it("any requirements file that is there and could not be read says the same; one that reads, and names no index, withholds nothing", async () => {
-      fs.writeFileSync(path.join(h.dir, "requirements.txt"), "<<<<<<< ours\nzq-a==1.0.0\n=======\nzq-a==1.1.0\n>>>>>>> theirs\n");
+    // (Of any such file until the third review, H2: a1228-unread-files.test.ts holds what each state withholds.)
+    it("a conflict that is not whole says the same when it holds an option; a file that reads, and names no index, withholds nothing", async () => {
+      fs.writeFileSync(path.join(h.dir, "requirements.txt"), "-r base.txt\n<<<<<<< ours\nzq-a==1.0.0\n=======\nzq-a==1.1.0\n");
+      fs.appendFileSync(path.join(h.dir, "requirements.txt"), ">>>>>>> theirs\n<<<<<<< ours\n");
       const conflicted = await ask("zq-lib");
       expect(conflicted.sent).toBe(0);
       expect(conflicted.answer.reason).toContain("the index this project installs zq-lib from is not known");

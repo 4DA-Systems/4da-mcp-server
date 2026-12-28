@@ -62,6 +62,7 @@ import { tomlSyntaxProblem } from "./live/lockfile-parsers.js";
 import { goWorkFor, isRequirementsFileName } from "./live/lockfile-parsers-pygo.js";
 import { keepMemberPass, oneMemberPass } from "./live/cargo-members.js";
 import { readTextFile } from "./live/text-file.js";
+import { unreadPart } from "./live/unread-file.js";
 import { tomlDependencyEntries, tomlPaths } from "./live/registry-spellings.js";
 import { parsePyprojectDependencies, tomlTable } from "./project-manifests.js";
 import { scanCurrentProject, type ProjectScanResult } from "./project-scanner.js";
@@ -642,6 +643,9 @@ const declaresCargoWorkspace = (content: string): boolean => {
 /** A manifest no lockfile pins. `bare`: it declares no dependency that is counted, so it is read for its sources and never listed. */
 type UnlockedManifest = { name: string; ecosystem: string; dependencies: number; unreadable?: string; bare?: true };
 
+/** Whether nothing that is a file stands at the path whose reading threw `error` (a folder of that name): no tool takes anything from it. */
+const noFileThere = (error: unknown): boolean => unreadPart(error).kind === "nothing";
+
 function unlockedManifestsIn(dir: string, rel: string, names: string[], covers: LockCover[]): UnlockedManifest[] {
   const out: UnlockedManifest[] = [];
   /** A manifest that is there and is not read (past the size bound, or a link that is not followed): what it declares is not known. */
@@ -652,7 +656,7 @@ function unlockedManifestsIn(dir: string, rel: string, names: string[], covers: 
     try {
       return readTextFile(path.join(dir, name));
     } catch (error) {
-      if (ecosystem !== undefined && (error as { code?: unknown }).code !== "ENOENT") unread(name, ecosystem, error);
+      if (ecosystem !== undefined && (error as { code?: unknown }).code !== "ENOENT" && !(ecosystem === "PyPI" && noFileThere(error))) unread(name, ecosystem, error);
       return null;
     }
   };
@@ -698,7 +702,7 @@ function unlockedManifestsIn(dir: string, rel: string, names: string[], covers: 
   }
   if (names.includes("pyproject.toml")) {
     try {
-      const content = read("pyproject.toml") ?? "";
+      const content = read("pyproject.toml", "PyPI") ?? "";
       const broken = tomlSyntaxProblem(content);
       if (broken) {
         out.push({ name: "pyproject.toml", ecosystem: "PyPI", dependencies: 0, unreadable: `it is not valid TOML: ${broken}` });
@@ -1267,7 +1271,8 @@ function walkProjectTree(
         // No lockfile here: a manifest is covered only when a lockfile above holds it as a workspace member.
         for (const manifest of unlockedManifestsIn(sub, childRel, names, here)) {
           const readForSources = (name: string) => /(?:^|\/)(?:Cargo\.toml|package\.json)$/.test(name);
-          if (readForSources(manifest.name)) (manifest.bare ? bareForSources : forSources).push({ path: `${childRel}/${manifest.name}`, ecosystem: manifest.ecosystem });
+          // (A pyproject.toml that reads is a group of its own; one that does not may still hide a private index: third review, H3.)
+          if (readForSources(manifest.name) || manifest.unreadable !== undefined) (manifest.bare ? bareForSources : forSources).push({ path: `${childRel}/${manifest.name}`, ecosystem: manifest.ecosystem });
           if (manifest.bare) continue;
           unlockedCount++;
           const listed = unlocked.filter((u) => readForSources(u.path) === readForSources(manifest.name)).length;
@@ -1345,7 +1350,7 @@ export function discoveryFor(root: string): TreeDiscovery {
 }
 
 /** A lockfile problem as the notes read it (lockfile-types.ts LockfileProblem). */
-export type LockfileProblemLike = { file: string; error: string; skipped?: number; partial?: true; conflict?: true; refused?: true; notCrossChecked?: true; mergeConflict?: true; behindManifest?: true; interior?: true };
+export type LockfileProblemLike = { file: string; error: string; skipped?: number; partial?: true; conflict?: true; refused?: true; notCrossChecked?: true; mergeConflict?: true; agreed?: number; behindManifest?: true; interior?: true };
 
 /**
  * The kinds, kept apart: a file that could not be read (UNREADABLE), one read
@@ -1397,8 +1402,12 @@ export function isLockfileName(file: string): boolean {
  */
 export function lockfileProblemNotes(problems: LockfileProblemLike[], show: (file: string) => string = (f) => f): string[] {
   const listed = (ps: LockfileProblemLike[]) => `${ps.slice(0, 3).map((p) => `${show(p.file)} (${p.error})`).join("; ")}${ps.length > 3 ? "; ..." : ""}`;
-  const { unreadable, partial, refused, conflicts, uncrossed, mergeConflicts } = splitLockfileProblems(problems);
+  const { unreadable, partial, refused, conflicts, uncrossed, mergeConflicts: conflicted } = splitLockfileProblems(problems);
   const notes: string[] = [];
+  // A requirements file whose sides pin something alike was read as far as they agree.
+  const agreed = conflicted.filter((p) => p.agreed);
+  const mergeConflicts = conflicted.filter((p) => !p.agreed);
+  if (agreed.length > 0) notes.push(`NOT CHECKED (merge conflict): ${listed(agreed)}.`);
   if (mergeConflicts.length > 0) {
     const n = mergeConflicts.length;
     const files = `${mergeConflicts.slice(0, 3).map((p) => show(p.file)).join(", ")}${n > 3 ? ", ..." : ""}`;

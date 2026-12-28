@@ -22,7 +22,9 @@ import { pdmDevRequirements, pyprojectRequirements, uvOverrideRequirements } fro
 import { inlineTableKeys, poetryLockedNames, poetryRequirements } from "./poetry-requirements.js";
 import { tomlHeader, tomlKeyValue, tomlLines, tomlString } from "./private-hosts.js";
 import { danglingDamage, INTERIOR_DAMAGE, manifestAheadProblem, manifestAheadText, notComparedProblem } from "./lockfile-parsers-rbphp.js";
-import { isMergeConflictError, readTextFile } from "./text-file.js";
+import { isMergeConflictError, readTextFile, type FileTooLargeError } from "./text-file.js";
+import { mayHoldOptions, tablelessLockSources, unreadFileEntry, unreadLockSources, unreadPart, unreadRemedy } from "./unread-file.js";
+import { tomlSyntaxProblem } from "./lockfile-parsers.js";
 import { insideDir, isPublicExtraPypiIndex, isPublicPypiIndex, PIPENV_MIRROR, PIPFILE_LOCK_SOURCE, sourceLabel, type PrivateIndexEntry } from "./private-packages.js";
 import { pushAll } from "../array-utils.js";
 import { refusedLinkOnPath } from "../path-links.js";
@@ -106,8 +108,15 @@ function includesRequirements(file: string): boolean {
   try {
     const stat = projectStatSync(file);
     if (!stat.isFile() || stat.size > MAX_SNIFF_BYTES) return false;
-    const content = readTextFile(file);
-    return /^[ \t]*(?:-r|--requirement)[ \t=]+(?![ \t=])\S+\.txt[ \t\r]*$/m.test(content) && parseRequirements(content).length > 0;
+    let texts: readonly string[] = [];
+    try {
+      texts = [readTextFile(file)];
+    } catch (error) {
+      // In a merge conflict it is one when either side is (its reader reads the sides: agreedRequirements).
+      const part = unreadPart(error);
+      if (part.kind === "sides") texts = part.sides;
+    }
+    return texts.some((content) => /^[ \t]*(?:-r|--requirement)[ \t=]+(?![ \t=])\S+\.txt[ \t\r]*$/m.test(content) && parseRequirements(content).length > 0);
   } catch {
     return false;
   }
@@ -225,6 +234,7 @@ export function resolvePython(cwd: string, scanRoot: string = cwd): VersionSourc
       if (read.instances.size === 0) {
         // Nothing was read and the file says why: named here, never taken for a project with no dependencies.
         if (damage) damaged.push({ file: lockPath, error: `${damage.reason}; no package version could be read from it` });
+        if (read.uncheckable.length === 0 && read.privateIndex.length === 0) pushAll(privateIndex, tablelessLockSources(lockPath, content));
         continue;
       }
       for (const i of read.instances.toArray()) take(i.name, i.version, i.dev);
@@ -232,8 +242,14 @@ export function resolvePython(cwd: string, scanRoot: string = cwd): VersionSourc
       lockfile = true;
       if (damage) damaged.push(partialRead(lockPath, damage.reason, damage.missing, damage.behindManifest === true ? true : damage.interior === true ? "interior" : false));
     } catch (error) {
-      // Unreadable: the next source (resolveVersionSource names this one and why).
+      // Unreadable: the next source (resolveVersionSource names this one and why). What it could make private is withheld.
       if (isMergeConflictError(error)) conflictedLock = true;
+      pushAll(privateIndex, unreadLockSources(lockPath, error, (text) => {
+        if (tomlSyntaxProblem(text) !== null) return null;
+        const { instances: held, privateIndex: own } = readTomlPackageLock(text);
+        const elsewhere = new Set(own.map((p) => `${p.name}\0${p.version}`));
+        return { entries: own.map((p) => ({ ...p, file: lockPath })), fromPublic: held.toArray().filter((i) => !elsewhere.has(`${i.name}\0${i.version}`)).map((i) => i.name) };
+      }));
     }
   }
 
@@ -248,11 +264,17 @@ export function resolvePython(cwd: string, scanRoot: string = cwd): VersionSourc
    */
   let lockListed: string | null = null;
   if (projectExists(pipfileLock)) {
+    /** What the lock sets for a package that is not in it: of a conflicted one, what either side does. */
+    const noteWide = (read: PipfileLockRead) => {
+      pipenvMirror ??= read.mirror;
+      if (read.listed !== null && !projectExists(path.join(cwd, "Pipfile"))) lockListed ??= read.listed;
+    };
+    let lockText = "";
     try {
-      const lockJson = JSON.parse(readTextFile(pipfileLock)) as unknown;
+      lockText = readTextFile(pipfileLock);
+      const lockJson = JSON.parse(lockText) as unknown;
       const read = readPipfileLock(lockJson, pipfileLock);
-      pipenvMirror = read.mirror;
-      if (read.listed !== null && !projectExists(path.join(cwd, "Pipfile"))) lockListed = read.listed;
+      noteWide(read);
       pushAll(uncheckable, read.uncheckable);
       pushAll(privateIndex, read.privateIndex);
       for (const pin of read.pins) take(pin.name, pin.version, pin.dev);
@@ -292,15 +314,26 @@ export function resolvePython(cwd: string, scanRoot: string = cwd): VersionSourc
         damaged.push(read.problem ? { ...problem, error: `${read.problem}; also, ${problem.error}`, skipped: (problem.skipped ?? 0) + read.malformed } : problem);
       } else if (read.problem) damaged.push({ file: pipfileLock, error: read.problem, ...(read.pins.length > 0 && read.malformed > 0 ? { skipped: read.malformed } : {}) });
     } catch (error) {
-      // Unreadable or not JSON: resolveVersionSource names it and why.
+      // Unreadable or not JSON: resolveVersionSource names it and why. What it could make private is withheld (an empty file hides nothing).
       if (isMergeConflictError(error)) conflictedLock = true;
+      if (!(error instanceof SyntaxError && lockText.trim() === "")) {
+        pushAll(privateIndex, unreadLockSources(pipfileLock, error, (text) => {
+          const side = readPipfileLock(JSON.parse(text), pipfileLock);
+          if (side.problem !== null) return null;
+          noteWide(side);
+          const elsewhere = new Set(side.privateIndex.map((p) => p.name));
+          return { entries: side.privateIndex, fromPublic: side.pins.map((p) => p.name).filter((name) => !elsewhere.has(name)) };
+        }));
+      }
     }
   }
 
   const collected: LockfileProblem[] = [];
   const origins: NonNullable<RequirementExtras["origins"]> = [];
   const includes: NonNullable<RequirementExtras["includes"]> = [];
-  const extras: RequirementExtras = { unpinned: [], uncheckable: [], directPrivate: [], origins, includes };
+  /** The requirements files that were not read, each with what its reading threw. */
+  const failures = new Map<string, unknown>();
+  const extras: RequirementExtras = { unpinned: [], uncheckable: [], directPrivate: [], origins, includes, failures };
   const extraIndexes: Array<{ file: string; index: string }> = [];
   const registryWide: NonNullable<VersionSource["registryWide"]> = pipenvMirror ? [{ file: pipfileLock, registry: pipenvMirror, setting: PIPENV_MIRROR }] : [];
   if (lockListed !== null) registryWide.push({ file: pipfileLock, registry: lockListed, setting: PIPFILE_LOCK_SOURCE, unrecordedOnly: true });
@@ -316,20 +349,23 @@ export function resolvePython(cwd: string, scanRoot: string = cwd): VersionSourc
     const problemsBefore = collected.length;
     const pins = readRequirementsFile(file, new Set(), cwd, collected, extras);
     if (pins === null) {
-      // Unreadable: readRequirementsFile named it in `collected`. Its index options are as unknown as its pins, and pip
-      // takes any package of the install from an index the file names: the same kind of reason as an include that was
-      // not read. Until 2026-12-28 nothing was said of the index: a requirements file this server could not decode
-      // (two encodings, UTF-32) named a private index that real pip took, and the project's names were looked up
-      // (second review of the readers, G4; in 6.7.2 too, for any requirements file it could not read).
-      const why = collected[problemsBefore]?.error;
-      if (why !== undefined && why !== REQUIREMENTS_NOT_FOUND) {
-        registryWide.push({ file, registry: INDEX_NOT_KNOWN, setting: path.basename(file), indexUnknown: `${file} ${why}. pip reads the index options of a requirements file and applies them to the whole install, so the index this project installs from is not known: make the file readable for this server (or remove it), then ask again` });
-      }
+      // Unreadable: readRequirementsFile named it in `collected`. pip takes any package of the install from an index the
+      // file names, the same kind of reason as an include that was not read. Until 2026-12-28 nothing was said of the
+      // index: a requirements file this server could not decode (two encodings, UTF-32) named a private index that real
+      // pip took, and the project's names were looked up (second review of the readers, G4; in 6.7.2 too). Said only of
+      // a file that may name one (indexMayBeHidden): said of every file, a folder named requirements.txt or a binary
+      // file beside a good one withheld every package of the project (third review, H2).
+      const error = failures.get(path.resolve(file));
+      if (indexMayBeHidden(error)) registryWide.push(unreadRequirementsIndex(file, error));
       continue;
     }
-    indexUnrecorded = true;
-    pushAll(requirementPins, pins);
-    sources.push(file);
+    // A merge conflict whose sides pin nothing alike gave nothing: its options count, and it is no source of a version.
+    const conflicted = collected.slice(problemsBefore).some((p) => p.mergeConflict && p.file === path.resolve(file));
+    if (!conflicted || pins.length > 0) {
+      indexUnrecorded = true;
+      pushAll(requirementPins, pins);
+      sources.push(file);
+    }
     // `--index-url` / `-i` replaces pypi.org for every pin of the file: private when it is not a
     // public index (pre-publish audit 2026-11-13, S4). `--extra-index-url` adds one beside pypi.org,
     // and pip takes each package from whichever index has the newest release, so any pin may come
@@ -372,9 +408,13 @@ export function resolvePython(cwd: string, scanRoot: string = cwd): VersionSourc
     // named once, as written (both labels are the written text since S4).
     const listed = options.extra.filter((index) => !decide(index, isPublicPypiIndex));
     const twins = new Set(listed.flatMap((index) => (typeof index === "string" ? [] : [index.written])));
+    const named = new Set<string>();
     for (const index of listed) {
       if (typeof index === "string" && twins.has(index)) continue;
-      extraIndexes.push({ file, index: locatedLabel(index) });
+      const label = locatedLabel(index);
+      // Both sides of a merge conflict name it: once.
+      if (!named.has(label)) extraIndexes.push({ file, index: label });
+      named.add(label);
     }
   }
   // A pin is dev-only when every file that pins it is installed for development only
@@ -922,11 +962,55 @@ export function readRequirementsFile(
   try {
     content = readTextFile(file);
   } catch (error) {
+    const part = unreadPart(error);
+    if (part.kind === "sides") return agreedRequirements(part.sides, file, visited, root, problems, extras, unreadAs);
+    extras?.failures?.set(path.resolve(file), error);
     const absent = (error as NodeJS.ErrnoException | null)?.code === "ENOENT";
     const why = absent ? REQUIREMENTS_NOT_FOUND : unreadAs !== undefined ? unreadableByCode(error, file) : unreadableReason(error);
     problems.push({ file: unreadAs ?? path.resolve(file), error: includedBy ? `${includedBy} ${why}, so the pins in it were not checked` : why });
     return null;
   }
+  return requirementsIn(content, file, visited, root, problems, extras);
+}
+
+/**
+ * The pins of a requirements file in a merge conflict whose every block is closed: each side is read as a file of its
+ * own, its includes with it, and the pins both agree on are the file's. What either side takes from a private location is
+ * private; what the sides pin differently is named as not checked.
+ */
+function agreedRequirements(sides: readonly [string, string], file: string, visited: Set<string>, root: string, problems: LockfileProblem[], extras: RequirementExtras | undefined, unreadAs: string | undefined): Array<{ name: string; version: string }> {
+  const read = sides.map((text) => {
+    const own: RequirementExtras = { unpinned: [], uncheckable: [], directPrivate: [], origins: [], includes: [], failures: extras?.failures };
+    const seen = new Set(visited);
+    return { pins: requirementsIn(text, file, seen, root, problems, own), own, seen };
+  });
+  const id = (p: { name: string; version: string }) => `${p.name}\0${p.version}`;
+  const [ours, theirs] = read.map((r) => new Set(r.pins.map(id)));
+  const agreed = read[0].pins.filter((p) => theirs.has(id(p)));
+  // A file only one side includes was not taken from here: a later include of it is read.
+  for (const key of read[0].seen) if (read[1].seen.has(key)) visited.add(key);
+  if (extras) {
+    for (const { own } of read) {
+      pushAll(extras.unpinned, own.unpinned);
+      pushAll(extras.uncheckable, own.uncheckable);
+      pushAll(extras.directPrivate, own.directPrivate);
+      if (extras.includes && own.includes) pushAll(extras.includes, own.includes);
+      if (extras.origins && own.origins) pushAll(extras.origins, own.origins.filter((p) => ours.has(id(p)) && theirs.has(id(p))));
+    }
+  }
+  const differ = [...new Set(read.flatMap((r) => r.pins).filter((p) => !ours.has(id(p)) || !theirs.has(id(p))).map((p) => p.name))].sort();
+  const names = `${differ.slice(0, 5).join(", ")}${differ.length > 5 ? ", ..." : ""}`;
+  problems.push({
+    file: unreadAs ?? path.resolve(file),
+    mergeConflict: true,
+    ...(agreed.length > 0 ? { agreed: agreed.length } : {}),
+    error: `it holds git merge-conflict markers, so only what both sides pin alike was checked${differ.length > 0 ? ` (they differ on ${names})` : ""}: resolve the conflict, then scan again`,
+  });
+  return agreed;
+}
+
+/** readRequirementsFile for a file's text (`file`: where it is; it is in `visited`). */
+function requirementsIn(content: string, file: string, visited: Set<string>, root: string, problems: LockfileProblem[], extras?: RequirementExtras): Array<{ name: string; version: string }> {
   const dir = path.dirname(file);
   const out = parseRequirements(content);
   if (extras?.origins) for (const pin of out) extras.origins.push({ file: path.resolve(file), ...pin });
@@ -1300,7 +1384,55 @@ export const INCLUDE_CLOCK = { now: (): number => performance.now() };
  * is added to `inputs`: what is private changes when one of them does (resolveGroupSteps watches them).
  */
 export function requirementIndexOptions(file: string, root: string, inputs: Set<string> = new Set()): IndexOptions {
-  return includedIndexOptions(file, safeRead(file), root, new Set([fileIdentity(file)]), { files: 1, until: INCLUDE_CLOCK.now() + INCLUDE_READ_MS }, inputs);
+  let texts: readonly string[] = [""];
+  try {
+    texts = [readTextFile(file)];
+  } catch (error) {
+    const part = unreadPart(error);
+    if (part.kind === "sides") texts = part.sides;
+  }
+  return sidesIndexOptions(file, texts, root, new Set([fileIdentity(file)]), { files: 1, until: INCLUDE_CLOCK.now() + INCLUDE_READ_MS }, inputs);
+}
+
+/** includedIndexOptions of each of `texts` (the two sides of a merge conflict, or the one text of a file): what any of them names is in force. */
+function sidesIndexOptions(file: string, texts: readonly string[], root: string, visited: Set<string>, budget: { files: number; until: number }, inputs: Set<string>): IndexOptions {
+  const out: IndexOptions = { index: null, extra: [], settings: [], unread: [] };
+  for (const text of texts) {
+    const one = includedIndexOptions(file, text, root, visited, budget, inputs);
+    // A replacing index that is not public wins over a public one, whichever side it is on.
+    if (one.index && (!out.index || decide(out.index, isPublicPypiIndex))) out.index = one.index;
+    pushAll(out.extra, one.extra);
+    pushAll(out.settings, one.settings);
+    // Both sides name it: once.
+    pushAll(out.unread, one.unread.filter((u) => !out.unread.some((o) => o.from === u.from && o.include === u.include)));
+  }
+  return out;
+}
+
+/** Whether a requirements file whose reading threw `error` may name an index pip would take and this server does not see. */
+function indexMayBeHidden(error: unknown): boolean {
+  const part = unreadPart(error);
+  return part.kind === "bytes" ? mayHoldOptions(part.bytes) : part.kind === "unknown";
+}
+
+/** The registry-wide reason of a requirements file that was not read and may name an index (VersionSource.registryWide). */
+function unreadRequirementsIndex(file: string, error: unknown): NonNullable<VersionSource["registryWide"]>[number] {
+  const remedy = unreadRemedy(error, path.basename(file), "make the file readable for this server (or remove it)");
+  return { file, registry: INDEX_NOT_KNOWN, setting: path.basename(file), indexUnknown: `${file} ${unreadableReason(error)}. pip reads the index options of a requirements file and applies them to the whole install, so the index this project installs from is not known: ${remedy}, then ask again` };
+}
+
+/**
+ * What the Python files of a folder could make private that are past the size cap (resolveGroupSteps reads none of the
+ * folder then): a requirements file may name an index, a lockfile a private source. Until 2026-12-28 nothing was said of
+ * either, and a requirements.txt over the cap whose first line names a private index had its project's names looked up
+ * (third review, H5; in 6.7.2 too).
+ */
+export function pastSizeCap(files: ReadonlyArray<{ file: string; error: FileTooLargeError; reason: string }>): Required<Pick<VersionSource, "privateIndex" | "registryWide">> {
+  const isLock = (file: string) => file.endsWith(".lock");
+  return {
+    privateIndex: files.filter(({ file }) => isLock(file)).map(({ file, reason }) => unreadFileEntry(file, reason)),
+    registryWide: files.filter(({ file }) => file.endsWith(".txt")).map(({ file, error }) => unreadRequirementsIndex(file, error)),
+  };
 }
 
 /**
@@ -1387,22 +1519,28 @@ function includedIndexOptions(file: string, content: string, root: string, visit
       notRead(`was not reached: reading the includes took longer than ${INCLUDE_READ_MS / 1000} s`, "include fewer files, or write what it sets in a file nearer the top");
       continue;
     }
-    let text: string;
+    let texts: readonly string[] = [];
     try {
-      text = readTextFile(included);
+      texts = [readTextFile(included)];
     } catch (error) {
+      const part = unreadPart(error);
+      if (part.kind === "sides") texts = part.sides;
       const absent = (error as NodeJS.ErrnoException | null)?.code === "ENOENT";
       if (compiledInput && absent) continue;
+      // One that names no index hides nothing (as a requirements file itself: resolvePython). One that is not there is said.
+      if (!absent && part.kind !== "sides" && !indexMayBeHidden(error)) continue;
       // A `file:` URL is opened by pip from the folder it runs in; here it was taken from this file's folder.
       // One read through a variable is named as written, and the system's message (which names the path) by its code (S4).
       const unreadAs = includeUnreadAs(file, include.target);
       const where = "fileUrl" in include && include.fileUrl ? `names ${unreadAs ?? included} as a file: URL, which was not found there (pip opens it from the folder it runs in)` : "was not found";
-      notRead(absent ? where : unreadAs !== undefined ? unreadableByCode(error, included) : unreadableReason(error), absent ? "restore the file, or remove the line" : "make the file readable");
-      continue;
+      if (part.kind !== "sides") {
+        notRead(absent ? where : unreadAs !== undefined ? unreadableByCode(error, included) : unreadableReason(error), absent ? "restore the file, or remove the line" : unreadRemedy(error, unreadAs !== undefined ? "that file" : path.basename(included), "make the file readable"));
+        continue;
+      }
     }
     visited.add(key);
     budget.files++;
-    const nested = includedIndexOptions(included, text, root, visited, budget, inputs);
+    const nested = sidesIndexOptions(included, texts, root, visited, budget, inputs);
     // A replacing index that is not public wins over a public one, wherever it is.
     if (nested.index && (!index || decide(index, isPublicPypiIndex))) index = nested.index;
     pushAll(extra, nested.extra);
@@ -1721,6 +1859,8 @@ export interface RequirementExtras {
   origins?: Array<{ file: string; name: string; version: string }>;
   /** When set: every `-r` include followed, as the including and the included file (absolute). */
   includes?: Array<{ from: string; to: string }>;
+  /** When set: every requirements file that was not read (absolute), with what its reading threw. */
+  failures?: Map<string, unknown>;
 }
 
 /**
