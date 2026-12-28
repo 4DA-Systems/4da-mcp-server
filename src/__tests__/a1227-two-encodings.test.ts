@@ -234,8 +234,11 @@ describe("the bound of the settings files is one for all of them, with a floor f
     }
     const app = path.join(dir, "app");
     put("app/package.json", "{}");
-    put("app/.npmrc", "registry=https://registry.npmjs.org/\n");
-    Object.assign(RULES_READING, { bytes: fs.statSync(path.join(folders[0], "uv.toml")).size + 10, floor: 300 });
+    // Larger than the whole bound, for the reason given above: with an /etc/pip.conf a small one fitted whoever counted it.
+    put("app/.npmrc", `registry=https://registry.npmjs.org/\n${"# a line of the .npmrc that says nothing\n".repeat(30)}`);
+    const room = fs.statSync(path.join(folders[0], "uv.toml")).size + 10;
+    expect(fs.statSync(path.join(app, ".npmrc")).size).toBeGreaterThan(room);
+    Object.assign(RULES_READING, { bytes: room, floor: 1_500 });
     const rules = PrivatePackageRules.read([app, ...folders], HOME(), []);
     expect(folders.map((folder) => rules.ecosystemWide("PyPI", folder, false)).filter((why) => why?.includes(PAST_RULES_READING)).length).toBeGreaterThanOrEqual(1);
     expect(rules.ecosystemWide("npm", app, true)).toBeNull();
