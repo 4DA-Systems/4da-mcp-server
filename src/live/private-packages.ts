@@ -124,6 +124,7 @@ import { pathReachPlatform } from "../path-reach.js";
 import { isInside, repositoryTop } from "../repository-top.js";
 import { chargePass, inPassOf, LINK_STEPS, LIST_STEPS, MAX_PASS_STEPS, memberExcluder, memberLists, NOT_TOML, PASS_SPENT, passMemo, whereFolderIs, WorkspaceMembersNotRead } from "./cargo-members.js";
 import { tomlStringValues } from "./toml-strings.js";
+import { withoutTail } from "../text-runs.js";
 
 export { isPublicCratesSource, isPublicExtraPypiIndex, isPublicNpmRegistry, isPublicPypiIndex, sourceLabel } from "./private-hosts.js";
 
@@ -4563,7 +4564,7 @@ function goWorkDirectives(content: string): { uses: string[]; replaced: Array<{ 
   const unquote = (s: string) => s.replace(/^["`]|["`]$/g, "");
   let block: "use" | "replace" | null = null;
   for (const raw of textLines(content)) {
-    const line = raw.replace(/\/\/.*$/, "").trim();
+    const line = withoutTail(raw, /\/\//g).trim();
     if (!line) continue;
     if (block && line === ")") {
       block = null;
@@ -4574,7 +4575,7 @@ function goWorkDirectives(content: string): { uses: string[]; replaced: Array<{ 
       block = opener[1] as "use" | "replace";
       continue;
     }
-    const single = /^(use|replace)\s+(.+)$/.exec(line);
+    const single = /^(use|replace)\s+(?!\s)(.+)$/.exec(line);
     const kind = single ? single[1] : block;
     const rest = single ? single[2] : line;
     if (kind === "use") uses.push(unquote(rest.trim()));

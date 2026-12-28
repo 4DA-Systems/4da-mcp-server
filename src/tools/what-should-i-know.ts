@@ -746,7 +746,7 @@ async function executeBriefing(
       const key = w.word.toLowerCase();
       const had = prose.get(key);
       // Go only for a word shaped like a module path (a domain first): "qzframe" is no Go module.
-      const goShaped = /^[^/]*\.[^/]+\//.test(w.word);
+      const goShaped = /^[^/.]*\.[^/]+\//.test(w.word);
       const ecos = [...new Set([...(had ? had.read_as.split(" or ") : []), ...w.read_as.split(" or "), ...uses.filter((e) => e !== "Go" || goShaped)])];
       if (had) {
         had.read_as = ecos.join(" or ");

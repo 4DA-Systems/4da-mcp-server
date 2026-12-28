@@ -41,6 +41,6 @@ export async function noteNewerRust(results: ItemResult[], projectRoot: string |
     const needs = sparse?.rustVersions?.[r.to];
     if (!needs || rustNewer(needs, declared.version) !== true) continue;
     r.needs_newer_rust = { needs, declared: declared.version, manifest: declared.manifest };
-    r.reason = `${r.reason.replace(/[.\s]+$/, "")}. Caveat: ${r.package} ${r.to} needs Rust ${needs} (its rust-version on crates.io), and this project declares rust-version ${declared.version}: installing it makes the build fail on Rust ${declared.version}; raise rust-version first, or pick a release that declares ${declared.version} or lower.`;
+    r.reason = `${r.reason.replace(/(?<![.\s])[.\s]+$/, "")}. Caveat: ${r.package} ${r.to} needs Rust ${needs} (its rust-version on crates.io), and this project declares rust-version ${declared.version}: installing it makes the build fail on Rust ${declared.version}; raise rust-version first, or pick a release that declares ${declared.version} or lower.`;
   }
 }

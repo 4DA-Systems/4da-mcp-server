@@ -15,8 +15,9 @@ import { pushTo } from "../live/push-to.js";
 import { listedProjects, MAX_PROJECTS_NAMED, moreProjects } from "./project-list.js";
 import { isActionableVulnerability } from "../live/maintenance.js";
 import type { InstallDriftRecord, VulnerabilityEntry, VulnerabilityScanResult } from "../live/types.js";
+import { withoutEnd } from "../text-runs.js";
 
-const norm = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+const norm = (p: string) => withoutEnd(p.replace(/\\/g, "/"), "/").toLowerCase();
 
 /** A relative directory label for a sentence: the scan root reads as words, not ".". */
 export function placeLabel(label: string): string {

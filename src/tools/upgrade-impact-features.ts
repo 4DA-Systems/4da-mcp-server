@@ -19,6 +19,7 @@ import { WorkspaceMembersNotRead, cargoMemberDirs } from "../live/cargo-members.
 import { projectFileStat } from "../live/text-file.js";
 import type { UpgradeNet } from "../live/upgrade-sources.js";
 import { projectReadFileSync } from "../project-fs.js";
+import { between } from "../text-runs.js";
 
 /** Manifests read per call: the root, the pinning directories and workspace members. */
 const MAX_MANIFESTS = 64;
@@ -35,8 +36,8 @@ function stringsOf(arrayBody: string): string[] {
 
 /** `features = [...]` of one dependency's table body (inline or `[dependencies.x]`). */
 function featuresIn(body: string): string[] {
-  const m = /(?<![\w-])features\s*=\s*\[([^\]]*)\]/.exec(body);
-  return m ? stringsOf(m[1]) : [];
+  const list = between(body, /(?<![\w-])features\s*=\s*\[/, /\]/g);
+  return list !== undefined ? stringsOf(list) : [];
 }
 
 /**
@@ -50,7 +51,8 @@ export function cargoFeaturesInManifest(content: string, crate: string): string[
   const name = escapeRegex(crate);
   const dashOrUnderscore = name.replace(/[-_]/g, "[-_]");
   // Inline tables: `reqwest = { ... }` (TOML 1.1 allows them across lines).
-  for (const m of content.matchAll(/^[ \t]*("?)([A-Za-z0-9_-]+)\1[ \t]*=[ \t]*\{([^}]*)\}/gm)) {
+  for (const m of content.matchAll(/^[ \t]*("?)([A-Za-z0-9_-]+)\1[ \t]*=[ \t]*\{([^}]*)(\}?)/gm)) {
+    if (!m[4]) break;
     const key = m[2];
     const body = m[3];
     const renamed = /(?<![\w-])package\s*=\s*["']([^"']+)["']/.exec(body)?.[1];
@@ -58,7 +60,7 @@ export function cargoFeaturesInManifest(content: string, crate: string): string[
     for (const f of featuresIn(body)) out.add(f);
   }
   // Table form: `[dependencies.reqwest]` / `[target.'cfg(x)'.dependencies.reqwest]`.
-  const header = new RegExp(String.raw`^[ \t]*\[[^\]\n]*dependencies\.["']?${dashOrUnderscore}["']?[ \t]*\][ \t]*$`, "gm");
+  const header = new RegExp(String.raw`^[ \t]*\[[^\]\n\r\u2028\u2029]*dependencies\.["']?${dashOrUnderscore}["']?[ \t]*\][ \t]*$`, "gm");
   for (const m of content.matchAll(header)) {
     const start = (m.index ?? 0) + m[0].length;
     const next = content.slice(start).search(/^[ \t]*\[/m);
@@ -147,7 +149,7 @@ export function cargoFeaturesInDir(dir: string, root: string | null, crate: stri
   if (content === null) return null;
   const out = new Set(cargoFeaturesInManifest(content, crate));
   const name = escapeRegex(crate).replace(/[-_]/g, "[-_]");
-  const inherits = new RegExp(String.raw`^[ \t]*"?${name}"?[ \t]*(?:=[ \t]*\{[^}]*(?<![\w-])workspace\s*=\s*true|\.workspace\s*=\s*true)`, "m").test(content);
+  const inherits = new RegExp(String.raw`^[ \t]*"?${name}"?[ \t]*(?:=[ \t]*\{[^}]{0,4000}(?<![\w-])workspace\s*=\s*true|\.workspace\s*=\s*true)`, "m").test(content);
   if (inherits && root && path.resolve(root) !== path.resolve(dir)) {
     const rootContent = readManifest(root);
     if (rootContent === null) return null;

@@ -14,6 +14,7 @@ import { pushAll } from "../array-utils.js";
 import { existsBelow, refusedLinkOnPath } from "../path-links.js";
 import { readManifestText } from "./text-file.js";
 import { projectReaddirSync, projectStatSync } from "../project-fs.js";
+import { withoutEnd, withoutTail } from "../text-runs.js";
 
 export const DEPENDENCY_SECTIONS = ["dependencies", "optionalDependencies", "peerDependencies", "devDependencies"] as const;
 export type DependencySection = (typeof DEPENDENCY_SECTIONS)[number];
@@ -157,7 +158,7 @@ export function pnpmYamlList(content: string, key: string): string[] {
   let inside = false;
   for (const line of content.split(/\r?\n/)) {
     if (line.length > MAX_PATTERN_LENGTH * 8) continue;
-    const text = line.replace(/\s#.*$/, "");
+    const text = withoutTail(line, /\s#/g);
     if (/^\S/.test(text)) {
       inside = false;
       if (!text.startsWith(`${key}:`)) continue;
@@ -166,7 +167,7 @@ export function pnpmYamlList(content: string, key: string): string[] {
       else if (rest.startsWith("[") && rest.endsWith("]")) rest.slice(1, -1).split(",").forEach(add);
       continue;
     }
-    const item = inside ? /^\s*-\s*(.*?)\s*$/.exec(text) : null;
+    const item = inside ? /^\s*-\s*((?:\S.*)?)$/.exec(text.trimEnd()) : null;
     if (item) add(item[1]);
   }
   return items;
@@ -287,7 +288,7 @@ export function expandWorkspaces(cwd: string, patterns: string[]): WorkspaceMemb
   }
   for (const raw of expandedPatterns) {
     const negated = raw.startsWith("!");
-    const pattern = raw.replace(/^!/, "").replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");
+    const pattern = withoutEnd(raw.replace(/^!/, "").replace(/\\/g, "/").replace(/^\.\//, ""), "/");
     // Character classes are not expanded: say the member list may be short, never guess.
     if (/[{}[\]]/.test(pattern) || path.isAbsolute(pattern)) {
       complete = false;

@@ -21,6 +21,7 @@ import { parsePnpmKey } from "../live/js-lockfile-readers.js";
 import { lockfileParentIndex } from "../live/lockfile-parents.js";
 import { requirementAdmits } from "../live/refresh-rule.js";
 import { projectReadFileSync } from "../project-fs.js";
+import { withoutTail } from "../text-runs.js";
 
 export interface PeerHolder {
   holder: string;
@@ -83,7 +84,7 @@ function pnpmPeers(content: string): PeerIndex {
       inPeers = field[1] === "peerDependencies";
       continue;
     }
-    const item = /^ {6}('[^']+'|"[^"]+"|[^\s:]+):\s*(.+)$/.exec(line);
+    const item = /^ {6}('[^']+'|"[^"]+"|[^\s:]+):\s*(?!\s)(.+)$/.exec(line);
     if (item && inPeers && entry) push(index, unquote(item[1]), { holder: entry[0], holderVersion: entry[1], range: unquote(item[2]) });
   }
   return index;
@@ -95,10 +96,10 @@ function berryPeers(content: string): PeerIndex {
   for (const block of content.split(/\r?\n(?=\S)/)) {
     const resolution = /^ {2}resolution: "?((?:@[^\s/@"]+\/)?[^\s/@"]+)@npm:([^"\s]+)"?/m.exec(block);
     if (!resolution) continue;
-    const peers = /^ {2}peerDependencies:\r?\n((?: {4}.*\r?\n?)+)/m.exec(block);
+    const peers = /^ {2}peerDependencies:\r?\n((?: {4}.*\r?\n)*(?: {4}.*)?)/m.exec(block);
     if (!peers) continue;
     for (const line of peers[1].split(/\r?\n/)) {
-      const item = /^ {4}('[^']+'|"[^"]+"|[^\s:]+):\s*(.+)$/.exec(line);
+      const item = /^ {4}('[^']+'|"[^"]+"|[^\s:]+):\s*(?!\s)(.+)$/.exec(line);
       if (item) push(index, unquote(item[1]), { holder: resolution[1], holderVersion: resolution[2], range: unquote(item[2]) });
     }
   }
@@ -210,15 +211,15 @@ function pnpmImporters(content: string): Map<string, Map<string, string>> {
       dep = null;
       continue;
     }
-    const d = /^ {6}('[^']+'|"[^"]+"|[^\s:]+):\s*(.*)$/.exec(line);
+    const d = /^ {6}('[^']+'|"[^"]+"|[^\s:]+):\s*(?!\s)(.*)$/.exec(line);
     if (d) {
       dep = unquote(d[1]);
       // pnpm v5: `name: version` on one line.
-      if (d[2].trim() && !/^\{/.test(d[2].trim())) set(unquote(d[2]).replace(/\(.*$/, "").replace(/_.*$/, ""));
+      if (d[2].trim() && !/^\{/.test(d[2].trim())) set(withoutTail(withoutTail(unquote(d[2]), /\(/g), /_/g));
       continue;
     }
-    const v = /^ {8}version:\s*(.+)$/.exec(line);
-    if (v) set(unquote(v[1]).replace(/\(.*$/, ""));
+    const v = /^ {8}version:\s*(?!\s)(.+)$/.exec(line);
+    if (v) set(withoutTail(unquote(v[1]), /\(/g));
   }
   return out;
 }
@@ -304,7 +305,7 @@ function ownPeerConflict(lockfile: string, projectDir: string, pkg: string, vers
     // copy there that another package requires outside the peer range cannot be replaced: ERESOLVE.
     const hoisted = npmHoisted(lockfile, projectDir, name);
     if (hoisted === null || requirementAdmits({ parent: pkg, text: range, dialect: "npm" }, hoisted) !== false) continue;
-    const probes = [...range.matchAll(/\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?/g)].map((m) => m[0]).filter((p) => requirementAdmits({ parent: pkg, text: range, dialect: "npm" }, p) === true);
+    const probes = [...range.matchAll(/(?<!\d)\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?/g)].map((m) => m[0]).filter((p) => requirementAdmits({ parent: pkg, text: range, dialect: "npm" }, p) === true);
     const blocker = (lockfileParentIndex(lockfile)?.parents(name, hoisted) ?? []).find(
       (e) => !e.local && e.range !== null && probes.length > 0 && probes.every((p) => requirementAdmits({ parent: e.parent, text: e.range!, dialect: "npm" }, p) === false),
     );

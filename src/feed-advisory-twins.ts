@@ -13,6 +13,7 @@
  * GHSA-6gq8-jgmh-3ffp" is another advisory. The item kept has the strongest provenance (the
  * first at a tie) and takes the place of the first of its twins.
  */
+import { withoutEnd } from "./text-runs.js";
 
 /** Feed sources whose items are advisory records. */
 const FEED_ADVISORY_SOURCES = new Set(["osv", "cve"]);
@@ -58,7 +59,7 @@ function urlId(url: string | null): string | null {
   } catch {
     return null;
   }
-  const last = parsed.pathname.replace(/\/+$/, "").split("/").pop() ?? "";
+  const last = withoutEnd(parsed.pathname, "/").split("/").pop() ?? "";
   return advisoryId(last.replace(/\.(?:html|json)$/i, "")) ?? advisoryId(parsed.searchParams.get("id"));
 }
 

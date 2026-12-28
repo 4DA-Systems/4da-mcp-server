@@ -36,6 +36,7 @@ import { unofferedReleases, withdrawalText, withheldNote } from "../live/withdra
 import { quoteThirdParty } from "../untrusted-text.js";
 import type { HoldRelease, Tri } from "./dependency-check-hold.js";
 import { pushTo } from "../live/push-to.js";
+import { withoutEnd } from "../text-runs.js";
 
 export type Target =
   | { kind: "exact"; version: string }
@@ -341,7 +342,7 @@ function rangeCandidates(
 export function rangeNamesPrerelease(ecosystem: CheckEcosystem, range: string): boolean {
   const tokens = range.match(/v?\d[0-9A-Za-z.+!_-]*/g) ?? [];
   return tokens.some((t) => {
-    const version = t.replace(/[.,]+$/, "").replace(/\.[xX*]$/, "");
+    const version = withoutEnd(t, ".,").replace(/\.[xX*]$/, "");
     if (ecosystem === "PyPI") return Boolean(parsePep440(version)) && isPrereleaseIn("PyPI", version);
     return /-[0-9A-Za-z]/.test(version) && isPrereleaseIn(ecosystem, ecosystem === "Go" ? goVersion(version) : version);
   });

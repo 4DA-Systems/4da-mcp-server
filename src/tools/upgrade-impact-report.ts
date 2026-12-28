@@ -109,7 +109,7 @@ export function distinctiveName(n: string): boolean {
  */
 export function codeFormattedNames(text: string): string[] {
   const out = new Set<string>();
-  for (const m of text.matchAll(/`+([^`\n]{1,120})`+/g)) {
+  for (const m of text.matchAll(/(?<!`)`+([^`\n]{1,120})`+/g)) {
     const id = /([A-Za-z_]\w{3,40})\s*(?:\(\s*\))?\s*$/.exec(m[1].trim());
     if (id) out.add(id[1]);
   }
@@ -185,7 +185,7 @@ export function shapeChangelog(
   const key = (text: string) =>
     text
       .toLowerCase()
-      .replace(/\s+by @[\w.-]+(?:\[bot\])?\s+in\s+https?:\/\/\S+/g, "")
+      .replace(/(?<!\s)\s+by @[\w.-]+(?:\[bot\])?\s+in\s+https?:\/\/\S+/g, "")
       .replace(/https?:\/\/\S+/g, "")
       .replace(/^\W*(?:feat|fix|chore|docs|refactor|perf|test|build|ci|style|deps)(?:\([^)]*\))?!?:\s*/, "")
       .replace(/\(\[?#\d+\]?\)|\[#\d+\]|#\d+/g, "")

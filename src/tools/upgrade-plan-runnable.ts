@@ -36,6 +36,7 @@ import { isShellSafeDir, unsafeDirWords } from "../live/shell-safe.js";
 import { compareVersions } from "../live/version-compare.js";
 import { overrideCommandsOf, recordOverrideCommands } from "./upgrade-plan-overrides.js";
 import { projectReadFileSync, projectReaddirSync } from "../project-fs.js";
+import { between, withoutEnd } from "../text-runs.js";
 
 /** "^" or "~" when `dir`/package.json declares `name` with that operator on a plain version, "" for an exact pin; null otherwise. */
 export function declaredNpmOperator(root: string, dir: string, name: string): string | null {
@@ -104,11 +105,11 @@ function memberDirs(root: string, patterns: string[], exclude: string[], file: s
     }
   };
   for (const p of patterns) {
-    const segments = p.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "").split("/").filter((s) => s !== "" && s !== ".");
+    const segments = withoutEnd(p.replace(/\\/g, "/").replace(/^\.\//, ""), "/").split("/").filter((s) => s !== "" && s !== ".");
     if (segments.length > 0) walk("", segments, 0, 0);
   }
   const excluded = (rel: string) => exclude.some((e) => {
-    const ex = e.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "").split("/");
+    const ex = withoutEnd(e.replace(/\\/g, "/").replace(/^\.\//, ""), "/").split("/");
     const have = rel.split("/");
     return ex.length <= have.length && ex.every((seg, i) => wildcardMatch(seg, have[i]));
   });
@@ -271,7 +272,7 @@ export function withoutOwnPackageUpgrades(rows: RunnableRow[], own: Map<string, 
   }
 }
 
-const UV_PIN = /^uv lock --upgrade-package (\S+)==(\S+)$/;
+const UV_PIN = /^uv lock --upgrade-package ([^\s=]+)==(\S+)$/;
 
 /** The project's declared Python support beside `dir`: uv.lock's `requires-python`, else pyproject.toml's `[project] requires-python`. */
 function projectPython(dir: string): { spec: string; from: string } | null {
@@ -337,7 +338,7 @@ function uvOwnPackages(dir: string): Map<string, string | null> {
   for (const block of lock.split(/^\[\[package\]\]\s*$/m).slice(1)) {
     const body = block.split(/^\[(?!\[package\]\])/m)[0];
     const name = /^name\s*=\s*"([^"]+)"/m.exec(body)?.[1];
-    const source = /^source\s*=\s*\{([^}]*)\}/m.exec(body)?.[1] ?? "";
+    const source = between(body, /^source\s*=\s*\{/m, /\}/g) ?? "";
     if (!name || !/\b(?:editable|virtual)\s*=/.test(source)) continue;
     out.set(normalizePythonName(name), /^version\s*=\s*"([^"]+)"/m.exec(body)?.[1] ?? null);
   }
@@ -428,11 +429,11 @@ export async function withoutSelfRequiringTargets(rows: RunnableRow[], projectRo
 export function pythonMarkerHolds(marker: string, python: string): boolean | null {
   const text = marker.trim();
   if (text === "") return true;
-  const ors = text.split(/\s+or\s+/);
+  const ors = text.split(/(?<!\s)\s+or\s+/);
   let any = false;
   for (const or of ors) {
     let all = true;
-    for (const clause of or.split(/\s+and\s+/)) {
+    for (const clause of or.split(/(?<!\s)\s+and\s+/)) {
       const m = /^\(?\s*python(?:_full)?_version\s*(<=|>=|==|!=|<|>|~=)\s*["']([0-9.*]+)["']\s*\)?$/.exec(clause.trim());
       if (!m) return null;
       const admits = pythonSpecAdmits(`${m[1]}${m[2]}`, python);

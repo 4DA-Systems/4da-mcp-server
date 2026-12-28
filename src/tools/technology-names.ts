@@ -147,7 +147,7 @@ export function namesInProse(text: string, name: string): boolean {
     // With its capital, before a suffix that still speaks of it: "a React-based dashboard", "Go-only".
     if (!single) tests.push(new RegExp(`${LEFT}${withCapital}-(?:${NAME_SUFFIXES})\\b`));
     // "Go is what we should use": the sentence's subject, before a verb no imperative "go" takes ("Go ahead", "Go to the settings" name nothing).
-    if (name === "go") tests.push(/(?:^|[.!?;:]\s+|\n\s*)Go\s+(?:is|isn't|was|wasn't|has|would|should|could|might|may|can|cannot|can't|offers|gives|fits|suits|seems|looks|compiles|handles|makes|does|doesn't)\b/);
+    if (name === "go") tests.push(/(?:^|[.!?;:]\s+|\n[^\S\n]*)Go\s+(?:is|isn't|was|wasn't|has|would|should|could|might|may|can|cannot|can't|offers|gives|fits|suits|seems|looks|compiles|handles|makes|does|doesn't)\b/);
     // "Use R for the statistics": a letter after "use", where the clause ends or goes on like one about a tool.
     if (single) tests.push(new RegExp(`\\b(?:[Uu]se[sd]?|[Aa]dopt)\\s+${withCapital}${RIGHT}${CLAUSE_END}`));
     proseTests.set(name, tests);

@@ -446,7 +446,7 @@ function cargoDependencyTable(line: string): { dev: boolean; target: string | nu
   let target: string | null = null;
   if (rest.startsWith("target.")) {
     const after = rest.slice("target.".length);
-    const quoted = /^(['"])(.*?)\1\s*\.(.*)$/.exec(after);
+    const quoted = /^(['"])(.*?)\1\s*\.([^]*)$/.exec(after);
     if (quoted) {
       target = quoted[2];
       rest = quoted[3];
@@ -457,7 +457,7 @@ function cargoDependencyTable(line: string): { dev: boolean; target: string | nu
       rest = after.slice(dot + 1);
     }
   }
-  const table = /^(dependencies|dev-dependencies|build-dependencies)(?:\s*\.\s*(.+))?$/.exec(rest.trim());
+  const table = /^(dependencies|dev-dependencies|build-dependencies)(?:\s*\.\s*(?!\s)(.+))?$/.exec(rest.trim());
   if (!table) return null;
   const key = table[2] ? CRATE_KEY.exec(table[2].trim()) : null;
   if (table[2] && !key) return null;

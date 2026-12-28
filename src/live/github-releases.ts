@@ -33,6 +33,7 @@ import { MAX_FILE_BYTES } from "./package-archive.js";
 import type { ChangelogResult } from "./upgrade-sources.js";
 import { pushAll } from "../array-utils.js";
 import { githubApi, githubRaw, GithubUnavailable, type GithubSession } from "./github-client.js";
+import { lastLineEndIn } from "../text-runs.js";
 
 export const GITHUB_CHANGELOG_ENV = "FOURDA_GITHUB_CHANGELOG";
 const CACHE_SOURCE = "upgrade-impact";
@@ -55,7 +56,7 @@ export function parseGithubRepo(url: string | null | undefined): { owner: string
   const raw = url.trim();
   const m =
     /^(?:github:)?([\w.-]+)\/([\w.-]+)$/.exec(raw) ??
-    /github\.com[/:]([\w.-]+)\/([\w.-]+?)(?:\.git)?(?:[/#?].*)?$/i.exec(raw);
+    /github\.com[/:]([\w.-]+)\/([\w.-]+?)(?:\.git)?(?=[/#?]|$)/i.exec(raw.slice(lastLineEndIn(raw) + 1));
   if (!m) return null;
   const repo = m[2].replace(/\.git$/, "");
   if (!repo || m[1] === "." || repo === "." || repo === "..") return null;

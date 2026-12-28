@@ -34,6 +34,7 @@ import { POPULAR_PYPI } from "../live/popular-pypi.js";
 import type { CheckEcosystem } from "../live/release-metadata.js";
 import { checkableSpec, closestPopularPypi, normalizePypiName } from "./briefing-names.js";
 import { nearMissOf } from "./dependency-check-nearmiss.js";
+import { withoutEnd } from "../text-runs.js";
 
 /**
  * The longest word read from a task. npm allows 214 characters, crates.io 64, PyPI no more in
@@ -206,7 +207,7 @@ function operandName(spec: string): string | null {
  * spelling stays masked whole). Slack is digit-first (real ones xoxb-<digits>-...): with its old body ("xox?-" and six
  * word characters) it matched generated words even at a boundary ("xoxe-...").
  */
-const ANYWHERE_SHAPES: readonly string[] = [
+const PREFIXED_SHAPES: readonly string[] = [
   "gh[pousr]_[A-Za-z0-9]{36,}",
   "github_pat_\\w{22,}",
   "(?:AKIA|ASIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA)[A-Z0-9]{12,}",
@@ -223,8 +224,10 @@ const ANYWHERE_SHAPES: readonly string[] = [
   "SG\\.[\\w-]{10,}\\.[\\w-]{10,}",
   "shp(?:at|ss|ca|pa)_[a-fA-F0-9]{32,}",
   "dop_v1_[a-f0-9]{64,}",
-  "eyJ[\\w-]{8,}\\.[\\w-]{8,}(?:\\.[\\w-]*)?",
 ];
+/** A JWT: read by position in a word (holdsJwt). */
+const JWT_SHAPE = "eyJ[\\w-]{8,}\\.[\\w-]{8,}(?:\\.[\\w-]*)?";
+const ANYWHERE_SHAPES: readonly string[] = [...PREFIXED_SHAPES, JWT_SHAPE];
 /** Round 16b: the shapes whose prefix is ordinary text: matched only at a word boundary (\b before the prefix). */
 export const BOUNDARY_SHAPES: readonly string[] = ["[rs]k_(?:live|test)_\\w{6,}", "sk-(?:proj|ant|svcacct|admin)-[\\w-]{6,}", "sk-[A-Za-z0-9]{20,}"];
 const SECRET_SHAPES = new RegExp(`(?:${[...ANYWHERE_SHAPES, ...BOUNDARY_SHAPES.map((x) => `\\b${x}`)].join("|")})`, "g");
@@ -234,7 +237,19 @@ const SECRET_SHAPES = new RegExp(`(?:${[...ANYWHERE_SHAPES, ...BOUNDARY_SHAPES.m
  */
 export const CREDENTIAL_SHAPES: RegExp = SECRET_SHAPES;
 /** Round 19: one compiled, non-global copy for the per-word tests (a RegExp was built for every word). */
-const SECRET_TEST = new RegExp(SECRET_SHAPES.source);
+const OTHER_SECRETS = new RegExp(`(?:${[...PREFIXED_SHAPES, ...BOUNDARY_SHAPES.map((x) => `\\b${x}`)].join("|")})`);
+/** The JWT shape of ANYWHERE_SHAPES by position, from each dot: `eyJ` and no dot (200,000 characters) was read again from every `eyJ`. */
+function holdsJwt(text: string): boolean {
+  for (let dot = text.indexOf("."); dot >= 0; dot = text.indexOf(".", dot + 1)) {
+    if (!/^[\w-]{8}/.test(text.slice(dot + 1, dot + 9))) continue;
+    let from = dot;
+    while (from > 0 && /[\w-]/.test(text[from - 1])) from--;
+    const head = text.indexOf("eyJ", from);
+    if (head >= 0 && head + 11 <= dot) return true;
+  }
+  return false;
+}
+const SECRET_TEST = { test: (text: string): boolean => OTHER_SECRETS.test(text) || holdsJwt(text) };
 /** The value of an assignment to a credential-named setting: `GITHUB_TOKEN=...`, `_authToken=...`, `"api_key": "..."`. */
 const SECRET_ASSIGNMENT = /(?:\b[A-Za-z][\w.-]{0,60}?(?:token|secret|passw(?:or)?d|pwd|api[_-]?key|access[_-]?key|private[_-]?key|auth)\w{0,30}|\b_auth)(?:["'`]\s{0,4}:|\s{0,4}=)\s{0,4}["'`]?([^\s"'`]{4,})/gi;
 /** A value that is a version or a version constraint (`=3.2.0` after `oauthlib=`, `8.5.1`, `^4.10`, `>=2,<3`, `~=1.4`): an entry, not a secret. */
@@ -363,7 +378,7 @@ export function screenTask(task: string, isDependency?: (name: string) => boolea
     if (free(m.index!, m.index! + m[0].length)) hold("a word with a shell expansion in it", `not read: its value is not in the task; ${NOT_SENT}`, m.index!, m.index! + m[0].length, true);
   }
   for (const m of task.matchAll(/\S{1,300}/g)) {
-    const inner = m[0].replace(/^["'`([{*]+/, "").replace(/["'`)\]}.,;:!?*]+$/, "");
+    const inner = withoutEnd(m[0].replace(/^["'`([{*]+/, ""), "\"'`)]}.,;:!?*");
     if (/\$[A-Za-z_{(]|%[A-Za-z_]\w*%/.test(inner) && free(m.index!, m.index! + m[0].length)) {
       hold("a word with a shell expansion in it", `not read: its value is not in the task; ${NOT_SENT}`, m.index!, m.index! + m[0].length, true);
     }
@@ -461,7 +476,8 @@ export function screenTask(task: string, isDependency?: (name: string) => boolea
       // redirection, a comment, a new line, a parenthesis, a lone dash (an em dash folded), `$(`, a backtick.
       if (/^(?:[&|<>#(]|\d?>|\/\/|-$|\$\()/.test(w) || /\n/.test(task.slice(words[j - 1].end, words[j].start))) break;
       last = j;
-      if (/[,()]["')]*$/.test(w)) break;
+      const open = withoutEnd(w, "\"')");
+      if (w.includes(")", open.length) || /[,(]$/.test(open)) break;
       // A sentence or clause ends with this word ("x.", "x;", "x`").
       if (/[;!?`]["')]*$/.test(w) || /[A-Za-z0-9"'`)]\.["')]*$/.test(w)) break;
     }

@@ -88,7 +88,7 @@ export function lineRelation(line: VersionLine, span: UpgradeSpan): "crossed" | 
  */
 export function arrivalLine(text: string): VersionLine | null {
   const lower = text.toLowerCase();
-  const m = /(?:^|[^a-z0-9.])v?(\d{1,3})(?:\.(?:\d{1,3}|x))*\s*(?:[-_ ]+to[-_ ]+|\s*(?:->|=>|\u2192)\s*)v?(\d{1,3})(?:\.(\d{1,3}|x))?/.exec(lower);
+  const m = /(?:^|[^a-z0-9.])v?(\d{1,3})(?:\.(?:\d{1,3}|x))*(?:\s*(?:[-_][-_ ]*|(?<= ))to[-_ ]+|\s*(?:->|=>|\u2192)\s*)v?(\d{1,3})(?:\.(\d{1,3}|x))?/.exec(lower);
   if (!m) return null;
   return { major: Number(m[2]), minor: m[3] === undefined || m[3] === "x" ? null : Number(m[3]) };
 }
@@ -171,11 +171,12 @@ const RST_ADORN = /^([=\-~^"'`#*+:._])\1{2,}\s*$/;
 /** Markdown/MDX inline markup to plain text: links to their text, tags and anchors dropped. */
 function mdInline(text: string): string {
   return text
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    // (Each closing bracket is optional and looked at after: with none left, no later opening is closed either.)
+    .replace(/!\[[^\]]*(?:\](?:\([^)]*(\)?))?)?/g, (all, closed?: string) => (closed ? "" : all))
+    .replace(/\[([^\]]+)(?:\](?:\([^)]*(\)?))?)?/g, (all, words: string, closed?: string) => (closed ? words : all))
     .replace(/\{#[\w-]+\}/g, "")
     .replace(/<\/?[A-Za-z][^<>]*>/g, " ")
-    .replace(/\{\/\*.*?\*\/\}/g, "")
+    .replace(/\{\/\*(?:(?!\*\/\}).)*(\*\/\})?/g, (all, closed?: string) => (closed ? "" : all))
     .replace(/\*\*([^*]+)\*\*/g, "$1")
     .replace(/[ \t]+/g, " ")
     .trim();
@@ -186,9 +187,9 @@ function rstInline(text: string): string {
   return text
     // A role's text: its explicit title (`Title <target>`), else the target without Sphinx's module-alias
     // prefix (:class:`_orm.DeclarativeBase` -> `DeclarativeBase`), the last part only after `~`.
-    .replace(/:[\w.:+-]+:`(~?)\.?(?:_[A-Za-z]+\.)?([^`<]+?)(?:\s*<[^>]*>)?`/g, (_all, tilde: string, target: string) => `\`${tilde ? (target.split(".").pop() ?? target) : target}\``)
+    .replace(/:[\w.:+-]{1,200}:`(~?)\.?(?:_[A-Za-z]+\.)?([^`<]*[^`<\s])\s*(?:<[^>`]*>)?`/g, (_all, tilde: string, target: string) => `\`${tilde ? (target.split(".").pop() ?? target) : target}\``)
     .replace(/``([^`]+)``/g, "`$1`")
-    .replace(/`([^`<]+?)\s*<[^>]+>`__?/g, "$1")
+    .replace(/`([^`<]*[^`<\s])\s*<[^>`]+>`__?/g, "$1")
     .replace(/\*\*([^*]+)\*\*/g, "$1")
     .replace(/[ \t]+/g, " ")
     .trim();
@@ -283,7 +284,7 @@ export function parseRstSections(text: string): DocSection[] {
       continue;
     }
     if (/^\s*\.\.\s+_[\w\s-]+:\s*$/.test(line)) continue;
-    const directive = /^(\s*)\.\.\s+([\w:-]+)::(.*)$/.exec(line);
+    const directive = /^(\s*)\.\.\s+([\w:-]{1,200})::(.*)$/.exec(line);
     if (directive) {
       const name = directive[2].toLowerCase();
       // Admonitions hold prose; everything else (code, includes, tables of contents) is skipped.

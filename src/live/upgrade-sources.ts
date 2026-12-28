@@ -36,6 +36,7 @@ import { looksLikeZip, readZipRootTextFiles, readZipTextFiles } from "./zip-arch
 import { loadPypiIndex, normalizePypiName, PYPI_NAME } from "./upgrade-pypi.js";
 import { GO_MODULE, goZipUrl, loadGoIndex } from "./upgrade-go.js";
 import { heldSpecsOf } from "./held-dependencies.js";
+import { lastLineEndIn } from "../text-runs.js";
 
 export type UpgradeEcosystem = "npm" | "crates.io" | "PyPI" | "Go";
 export const UPGRADE_ECOSYSTEMS: readonly UpgradeEcosystem[] = ["npm", "crates.io", "PyPI", "Go"];
@@ -774,7 +775,7 @@ export function releaseNotesUrl(repository: string | null): string | null {
   if (!repository) return null;
   const raw = repository.trim();
   const shorthand = /^(?:github:)?([\w.-]+)\/([\w.-]+)$/.exec(raw);
-  const gh = shorthand ?? /github\.com[/:]([\w.-]+)\/([\w.-]+?)(?:\.git)?(?:[/#?].*)?$/i.exec(raw);
+  const gh = shorthand ?? /github\.com[/:]([\w.-]+)\/([\w.-]+?)(?:\.git)?(?=[/#?]|$)/i.exec(raw.slice(lastLineEndIn(raw) + 1));
   if (gh) return thirdPartyUrl(`https://github.com/${gh[1]}/${gh[2].replace(/\.git$/, "")}/releases`);
   const https = raw.replace(/^git\+/, "");
   // Held to a URL's shape and length like every third-party URL (r7).

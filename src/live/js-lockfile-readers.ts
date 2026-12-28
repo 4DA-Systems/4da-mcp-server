@@ -472,7 +472,7 @@ export function* readPnpmLockSteps(content: string, versions: Map<string, string
         // Every parent of one copy writes the same line for it: each distinct line is parsed once.
         let target = targetOfLine.get(text);
         if (target === undefined) {
-          const dep = line.length > MAX_LOCKFILE_LINE ? null : /^(?:'([^']+)'|"([^"]+)"|([^\s:'"]+)):[ ]+(.+)$/.exec(text);
+          const dep = line.length > MAX_LOCKFILE_LINE ? null : /^(?:'([^']+)'|"([^"]+)"|([^\s:'"]+)):[ ]+(?! )(.+)$/.exec(text);
           // A dependency line that cannot be read is an edge that cannot be followed.
           if (!dep) graphWhole = false;
           target = dep ? pointsAt(dep[1] ?? dep[2] ?? dep[3], dep[4]) : null;
@@ -496,7 +496,7 @@ export function* readPnpmLockSteps(content: string, versions: Map<string, string
 
     if (indent === blockIndent + 2) {
       pending = null;
-      const entry = /^(?:'([^']+)'|"([^"]+)"|([^\s:'"]+)):(?:\s+(.*))?$/.exec(text);
+      const entry = /^(?:'([^']+)'|"([^"]+)"|([^\s:'"]+)):(?:\s+(?!\s)(.*))?$/.exec(text);
       if (!entry) continue;
       const name = entry[1] ?? entry[2] ?? entry[3];
       if (blockIndent === 0 || rootImporter) rootNames.add(name);
@@ -713,7 +713,7 @@ export function* pnpmLockDamageSteps(content: string, missingDirect: string[] = 
     } else if (indent === 4) {
       inDependencies = text === "dependencies:";
     } else if (indent === 6 && inDependencies) {
-      const dep = /^(?:'([^']+)'|"([^"]+)"|([^\s:'"]+)):[ ]+(.+)$/.exec(text);
+      const dep = /^(?:'([^']+)'|"([^"]+)"|([^\s:'"]+)):[ ]+(?! )(.+)$/.exec(text);
       if (!dep) continue;
       const name = dep[1] ?? dep[2] ?? dep[3];
       const value = unquote(dep[4].trim());

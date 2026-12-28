@@ -32,6 +32,7 @@ import {
   sourceLabel,
   tomlStrings,
 } from "./private-hosts.js";
+import { withoutEnd, withoutTail } from "../text-runs.js";
 
 /** A registry, index or proxy that is not public, and the file or variable that names it. */
 export interface PrivateSetting {
@@ -149,7 +150,7 @@ export function publicMirrorHosts(env: NodeJS.ProcessEnv): Set<string> {
   for (const raw of (env.FOURDA_PUBLIC_MIRRORS ?? "").split(/[,\s]+/)) {
     const entry = raw.trim();
     if (!entry) continue;
-    const host = /:\/\//.test(entry) ? hostOf(entry) : entry.toLowerCase().replace(/[:/].*$/, "");
+    const host = /:\/\//.test(entry) ? hostOf(entry) : withoutTail(entry.toLowerCase(), /[:/]/g);
     if (host) out.add(host);
   }
   return out;
@@ -1110,7 +1111,7 @@ export function cratesIoUrl(url: string): boolean {
   if (!URL.canParse(text)) return false;
   const parsed = new URL(text);
   if (!["https:", "http:", "ssh:", "git:"].includes(parsed.protocol)) return false;
-  const host = parsed.hostname.toLowerCase().replace(/\.+$/, "");
+  const host = withoutEnd(parsed.hostname.toLowerCase(), ".");
   if (host === "index.crates.io") return true;
   return host === "github.com" && /^\/rust-lang\/crates\.io-index(?:\.git)?\/?$/i.test(parsed.pathname);
 }

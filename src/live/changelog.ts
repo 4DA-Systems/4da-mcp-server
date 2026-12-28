@@ -131,9 +131,9 @@ export function parseVersionHeading(raw: string): { version: string; date: strin
   const text = raw
     // A reStructuredText link as the title (PyJWT: `` `v2.4.0 <https://github.com/.../compare/2.3.0...2.4.0>`__ ``):
     // its text is the heading; the whole CHANGELOG.rst read as having no versions until this (H3).
-    .replace(/`([^`<]+?)\s*<[^<>`]*>`_{1,2}/g, "$1")
+    .replace(/`([^`<]*[^`<\s])\s*<[^<>`]*>`_{1,2}/g, "$1")
     // "[0.18.0, 2023-10-23]" (ruamel.yaml CHANGES) and "[2.0.0 Rc0]" (diesel): a bracketed version with a date or a spaced pre-release (H4).
-    .replace(/^\[\s*(v?\d+\.\d+(?:\.\d+)?)\s*,\s*([^\]]*)\]/, "$1 ($2)")
+    .replace(/^\[\s*(v?\d+\.\d+(?:\.\d+)?)\s*,\s*(?!\s)([^\]]*)\]/, "$1 ($2)")
     .replace(/^\[?\s*(v?\d+\.\d+(?:\.\d+)?)\s+(rc|beta|alpha|pre)\.?\s*(\d+)\s*\]?/i, (_m, v: string, tag: string, n: string) => `${v}-${tag.toLowerCase()}.${n}`)
     .replace(/<\/?[A-Za-z][^<>]*>/g, " ")
     .trim()
@@ -148,8 +148,9 @@ export function parseVersionHeading(raw: string): { version: string; date: strin
   // A free-form name prefix needs a full x.y.z — "Rust 1.70" is prose, not a release.
   if (namePrefix && !keyword && !/^\d+\.\d+\.\d+/.test(version)) return null;
   const trailer = rest
-    .replace(/\]?\([^)]*\)/g, " ")
-    .replace(/\[[^\]]*\]/g, " ")
+    // (The closing bracket is optional and looked at after: with none left, no later opening is closed either.)
+    .replace(/\]?\([^)]*(\)?)/g, (all, closed: string) => (closed ? " " : all))
+    .replace(/\[[^\]]*(\]?)/g, (all, closed: string) => (closed ? " " : all))
     .replace(ISO_DATE, " ")
     .replace(MONTH_DATE, " ")
     .replace(/\b(?:yanked|unreleased|released|latest|stable|on)\b/gi, " ")
@@ -192,7 +193,7 @@ const MAX_LINE = 4096;
 const SETEXT_RULE = /^\s*(=+|-+|~{3,}|\^{3,}|\*{3,}|\+{3,}|#{3,}|"{3,}|'{3,})\s*$/;
 /** `Released 2023-09-30`, `Released on 2024-01-01`, `Release date: ...`, `Unreleased`: a date line under an RST heading. */
 const RELEASED_LINE = /^\s*(?:\*{0,2}(?:released|release date|date)\*{0,2}(?:\s+on)?\s*:?\s*(.*)|unreleased|\(unreleased\))\s*$/i;
-const BULLET = /^(\s*)(?:[-*+•]|\d+[.)])\s+(.*)$/;
+const BULLET = /^(\s*)(?:[-*+•]|\d+[.)])\s+(?!\s)(.*)$/;
 const LINK_DEF = /^\s*\[[^\]]+\]:\s*\S+/;
 const FENCE = /^\s*(```|~~~)/;
 const RULE = /^\s*(?:[-=*_]\s*){3,}$/;
@@ -506,7 +507,7 @@ export function parseChangelogWithin(text: string, budgetMs: number = PARSE_BUDG
       continue;
     }
     // History.md style without an underline: `1.2.3 / 2020-01-01` alone on a line.
-    const history = new RegExp(String.raw`^v?(${VERSION})\s+/\s+(.+)$`).exec(line.trim());
+    const history = new RegExp(String.raw`^v?(${VERSION})\s+/\s+(?!\s)(.+)$`).exec(line.trim());
     if (history && extractDate(history[2])) {
       openSection(state, { version: history[1], date: extractDate(history[2]) }, 2);
       continue;

@@ -30,6 +30,7 @@ import { readTextFile } from "./text-file.js";
 import { compareVersions } from "./version-compare.js";
 import { pushTo } from "./push-to.js";
 import { versionTooLong } from "./release-length.js";
+import { between, betweenAll } from "../text-runs.js";
 
 export type PythonLockFormat = "poetry" | "uv" | "compiled";
 
@@ -127,7 +128,7 @@ export function pythonSpecAdmits(spec: string, version: string): boolean | null 
  */
 export function parsePep508(requirement: string): { name: string; spec: string; extra: boolean; marker: boolean } | null {
   const [head, marker = ""] = requirement.split(";");
-  const m = /^\s*([A-Za-z0-9][A-Za-z0-9._-]*)(?:\s*\[[^\]]*\])?\s*(.*)$/.exec(head);
+  const m = /^\s*([A-Za-z0-9][A-Za-z0-9._-]*)(?![A-Za-z0-9._-])(?:\s*\[[^\]]*\])?\s*(?!\s)(.*)$/.exec(head);
   if (!m) return null;
   if (m[2].trim().startsWith("@")) return null; // a direct URL reference: no specifier to read
   const spec = m[2].trim().replace(/^\(\s*/, "").replace(/(?<!\s)\s*\)$/, "").replace(/\s+/g, "");
@@ -343,8 +344,8 @@ export function uvManifestNames(content: string): Set<string> {
   const rest = content.slice(at).replace(/^\[manifest\][ \t]*\r?\n/, "");
   const end = rest.search(/^\[/m);
   const table = end < 0 ? rest : rest.slice(0, end);
-  for (const list of table.matchAll(/^(?:constraints|overrides)\s*=\s*\[([\s\S]*?)\][ \t\r]*$/gm)) {
-    for (const n of list[1].matchAll(/\bname\s*=\s*"([^"]+)"/g)) out.add(normalizePythonName(n[1]));
+  for (const list of betweenAll(table, /^(?:constraints|overrides)\s*=\s*\[/gm, /\][ \t\r]*$/gm)) {
+    for (const n of list.matchAll(/\bname\s*=\s*"([^"]+)"/g)) out.add(normalizePythonName(n[1]));
   }
   return out;
 }
@@ -389,7 +390,7 @@ export function lockedVersions(lockfile: string, name: string): string[] {
 /** The dependencies a uv.lock records for `name@version` (its `dependencies = [...]`), normalised names. */
 export function lockedDependencies(lockfile: string, name: string, version: string): string[] {
   const block = pythonLock(lockfile)?.of(name).find((b) => b.version === version)?.text;
-  const list = block ? /^dependencies\s*=\s*\[([\s\S]*?)^\]/m.exec(block.split(/^\[package\./m)[0])?.[1] : undefined;
+  const list = block ? between(block.split(/^\[package\./m)[0], /^dependencies\s*=\s*\[/m, /^\]/gm) : undefined;
   return list ? [...list.matchAll(/\{\s*name\s*=\s*"([^"]+)"/g)].map((m) => normalizePythonName(m[1])) : [];
 }
 

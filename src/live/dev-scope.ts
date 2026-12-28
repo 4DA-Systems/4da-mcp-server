@@ -21,6 +21,7 @@
 
 import type { SqliteDatabase } from "../sqlite-driver.js";
 import type { ResolvedDependency } from "./types.js";
+import { withoutEnd } from "../text-runs.js";
 
 interface InstanceScope {
   known: boolean;
@@ -37,7 +38,7 @@ const DETERMINED_SCOPES = new Set(["runtime", "dev", "build"]);
  * app, or the lookup misses every row.
  */
 export function canonicalStoragePath(p: string): string {
-  const forward = p.replace(/\\/g, "/").replace(/\/+$/, "");
+  const forward = withoutEnd(p.replace(/\\/g, "/"), "/");
   return process.platform === "win32" ? forward.toLowerCase() : forward;
 }
 

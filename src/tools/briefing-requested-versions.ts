@@ -45,6 +45,7 @@ import { boundWords, knownPublicName, offlineNearMiss, screenedOut, spansHolding
 import { executeDependencyCheck } from "./dependency-check.js";
 import { isNameFinding } from "./dependency-check-reason.js";
 import { compareIn } from "./dependency-check-versions.js";
+import { withoutEnd } from "../text-runs.js";
 
 export interface RequestedVersion {
   name: string;
@@ -128,7 +129,7 @@ const DEPENDENCY_VERBS = new Set([
  * backspace characters for its word boundaries and so matched no task: "lodash in package.json to
  * 4.17.20" left 4.17.20 unread when lodash was not installed (round 5 audits).
  */
-const DEPENDENCY_TASK = /\b(?:package(?:-lock)?\.json|cargo\.(?:toml|lock)|requirements(?:-[\w-]+)?\.txt|pyproject\.toml|poetry\.lock|uv\.lock|pipfile|go\.(?:mod|sum)|pnpm-lock\.yaml|yarn\.lock|dependenc(?:y|ies)|packages?|librar(?:y|ies)|crates?|npm|pnpm|yarn|pip|pypi|cargo)\b/i;
+const DEPENDENCY_TASK = /\b(?:package(?:-lock)?\.json|cargo\.(?:toml|lock)|requirements(?:-[\w-]{1,300})?\.txt|pyproject\.toml|poetry\.lock|uv\.lock|pipfile|go\.(?:mod|sum)|pnpm-lock\.yaml|yarn\.lock|dependenc(?:y|ies)|packages?|librar(?:y|ies)|crates?|npm|pnpm|yarn|pip|pypi|cargo)\b/i;
 const PYPI_SPEC = /^([A-Za-z0-9][A-Za-z0-9._-]*)((?:===?|~=|>=|<=|!=|>|<)[^\s]+)$/;
 /**
  * Verbs that only ever mean a dependency change. "set", "change" and "use" also set config values
@@ -168,8 +169,7 @@ const EMAIL_DOMAIN = /^[a-z][\w-]*(?:\.[\w-]+)*\.[a-z]{2,}$/i;
 /** A token as a name: quotes, brackets, trailing punctuation and a possessive `'s` removed. */
 function cleanToken(t: string): string {
   // `"node":` loses its colon and both quotes: a manifest key read as `node"` was taken for a package.
-  return t
-    .replace(/[`'"),.;:]+$/, "")
+  return withoutEnd(t, "`'\"),.;:")
     .replace(/^[`'"(]+/, "")
     .replace(/'s$/i, "");
 }
@@ -181,7 +181,7 @@ function nameFor(
   explicit = false,
   stated: CheckEcosystem | null = null,
 ): { name: string; ecosystem: CheckEcosystem; guessed?: true } | null {
-  const bare = cleanToken(token).replace(/[!?]+$/, "");
+  const bare = withoutEnd(cleanToken(token), "!?");
   const lower = bare.toLowerCase();
   if (VERBS.has(lower) || CONNECTORS.has(lower) || RUNTIMES.has(lower) || isManifestFile(bare)) return null;
   const norm = (s: string) => s.toLowerCase().replace(/[-_.]+/g, "-");
@@ -362,7 +362,7 @@ export function gateTaskNames<
   const decided = new Set<CheckEcosystem>([...projectEcosystems(deps), ...items.fixed.map((f) => f.ecosystem)]);
   const lowered = screen.text.toLowerCase();
   if (/\bpackage(?:-lock)?\.json\b|\bpnpm-lock\.yaml\b|\byarn\.lock\b/.test(lowered)) decided.add("npm");
-  if (/\brequirements[\w.-]*\.txt\b|\bpyproject\.toml\b|\bpipfile\b|\bsetup\.py\b/.test(lowered)) decided.add("PyPI");
+  if (/\brequirements[\w.-]{0,300}\.txt\b|\bpyproject\.toml\b|\bpipfile\b|\bsetup\.py\b/.test(lowered)) decided.add("PyPI");
   if (/\bcargo\.(?:toml|lock)\b/.test(lowered)) decided.add("crates.io");
   if (/\bgo\.(?:mod|sum)\b/.test(lowered)) decided.add("Go");
   const held: TaskWordWithheld[] = [];

@@ -22,6 +22,7 @@ import * as path from "node:path";
 import { normalizePypiName } from "../live/upgrade-pypi.js";
 import { goBasePath, goPathMajor } from "../live/upgrade-go.js";
 import { projectExists, projectReadFileSync, projectReaddirSync } from "../project-fs.js";
+import { betweenAll, withoutTail } from "../text-runs.js";
 
 // ---------------------------------------------------------------- Python
 
@@ -194,14 +195,14 @@ export function scanPythonSource(source: string, names: string[], symbols: Set<s
     if (!names.some((n) => underModule(m[1], n))) continue;
     matches++;
     for (const part of m[2].replace(/[()]/g, "").split(",")) {
-      const name = part.trim().split(/\s+as\s+/)[0].trim();
+      const name = part.trim().split(/(?<!\s)\s+as\s+/)[0].trim();
       if (/^[A-Za-z_]\w*$/.test(name)) symbols.add(name);
     }
   }
   const importRe = /^[ \t]*import[ \t]+([^\n#]+)/gm;
   for (const m of text.matchAll(importRe)) {
     for (const part of m[1].split(",")) {
-      const [mod, alias] = part.trim().split(/\s+as\s+/).map((s) => s.trim());
+      const [mod, alias] = part.trim().split(/(?<!\s)\s+as\s+/).map((s) => s.trim());
       if (!mod || !names.some((n) => underModule(mod, n))) continue;
       matches++;
       bindings.push(alias ?? mod);
@@ -242,9 +243,9 @@ export function scanGoSource(source: string, mod: string, symbols: Set<string>):
   const spec = /^\s*(?:([A-Za-z_]\w*|\.|_)\s+)?"([^"]+)"/;
   // Line-leading blanks only (never `\s`, which restarts the match on every blank line) and a
   // bounded block (an unbounded one runs to the end of a file that has no closing parenthesis).
-  for (const m of source.matchAll(/^[ \t]*import[ \t]*\(([\s\S]{0,20000}?)\)/gm)) {
-    for (const line of m[1].split("\n")) {
-      const s = spec.exec(line.replace(/\/\/.*$/, ""));
+  for (const block of betweenAll(source, /^[ \t]*import[ \t]*\(/gm, /\)/g, 20_000)) {
+    for (const line of block.split("\n")) {
+      const s = spec.exec(withoutTail(line, /\/\//g));
       if (s) specs.push({ alias: s[1] ?? null, path: s[2] });
     }
   }

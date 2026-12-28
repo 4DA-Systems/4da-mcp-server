@@ -214,7 +214,7 @@ function read(root: string, name: string): string | null {
 }
 
 /** TOML table headers (`[a.b]`, `[[a]]`), with where each starts. */
-const HEADER = /^[ \t]*(\[\[?)[ \t]*([A-Za-z0-9_.\-" ]+?)[ \t]*\]\]?[ \t]*(?:#.*)?$/gm;
+const HEADER = /^[ \t]*(\[\[?)[ \t]*([A-Za-z0-9_.\-"](?:[A-Za-z0-9_.\-" ]*[A-Za-z0-9_.\-"])?)[ \t]*\]\]?[ \t]*(?:#.*)?$/gm;
 
 /** The body of TOML table `[name]` up to the next header; for "" the lines before the first header. */
 function tomlTable(content: string, name: string): string | null {

@@ -23,6 +23,8 @@ import { sanitizeThirdParty } from "../untrusted-text.js";
 export type EntryKind = "breaking" | "deprecation" | "security" | "change";
 
 export const MAX_ENTRY_CHARS = 400;
+/** How much of an entry is read for its kind: several of the expressions here take time in the square of a long line. */
+export const MAX_CLASSIFIED_CHARS = 4_096;
 
 /** The shared third-party cleaning (untrusted-text.ts sanitizeThirdParty), capped for an entry. */
 export function sanitizeEntry(text: string, cap: number = MAX_ENTRY_CHARS): string {
@@ -131,7 +133,7 @@ const CODE_RENAME =
  * "Bug Fixes", which reading vitest's entity-written headings made a fixes context).
  */
 const REMOVED_EXPORT =
-  /^\W*(?:\*\*[^*]{1,40}\*\*:?\s*)?remove[sd]?\s+(?:the\s+)?(?:\x60[^\x60]+\x60|[\w$.-]+)(?:\s*(?:,|and)\s*(?:\x60[^\x60]+\x60|[\w$.-]+))*\s+(?:re-?)?exports?\b/i;
+  /^\W*(?:\*\*[^*]{1,40}\*\*:?\s*)?remove[sd]?\s+(?:the\s+)?(?:\x60[^\x60]+\x60|[\w$.-]+)(?:(?:\s*,\s*|(?:\s+|(?<=\x60))and\s*)(?:\x60[^\x60]+\x60|[\w$.-]+))*\s+(?:re-?)?exports?\b/i;
 /**
  * Inline labels that say an entry is NOT a breaking change (axum's
  * `**fixed:** Removed the warning about breaking changes from README`,
@@ -313,7 +315,8 @@ const API_CHANGE = new RegExp(
  * bare URLs dropped (a `go.dev/doc/go1.21` link made "Drop support for Go 1.21"
  * read as a docs change), GitHub's "by @user in <PR url>" suffix dropped.
  */
-export function classificationText(text: string): string {
+export function classificationText(whole: string): string {
+  const text = whole.length > MAX_CLASSIFIED_CHARS ? whole.slice(0, MAX_CLASSIFIED_CHARS) : whole;
   return dropLinkTargets(decodeEntities(text).replace(/``/g, "`"))
     .replace(/\bby @[\w-]+(?:\[bot\])? in\s+\S+/g, " ")
     .replace(/https?:\/\/\S+/g, " ");

@@ -385,7 +385,7 @@ export function withCargoKeptCopies(rows: CargoStepRow[], root: string, applies:
   }
 }
 
-const WORKSPACE_TABLE = /^\s*\[workspace\]\s*(?:#.*)?$/m;
+const WORKSPACE_TABLE = /^[^\S\n\r\u2028\u2029]*\[workspace\][^\S\n\r\u2028\u2029]*(?:#.*)?$/m;
 
 /**
  * Why the Cargo.lock nearest a step's directory is not the one cargo uses there, or null when it is

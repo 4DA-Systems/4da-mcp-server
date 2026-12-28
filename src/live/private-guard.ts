@@ -30,6 +30,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 
 import { normName, pep503 } from "./private-packages.js";
 import { projectExists } from "../project-fs.js";
+import { withoutEnd, withoutTail } from "../text-runs.js";
 
 /** What one live layer says is private: why a name is, or null. */
 export interface PrivateNameSource {
@@ -564,7 +565,7 @@ function computeNameForms(name: string): string[] {
     next(n.replace(/[#?][^]*$/, ""));
     next(n.replace(/\.git\/*$/i, ""));
     next(n.replace(/(?<!\/)\/+(?:-\/+)?(?:tree|blob|commits?|releases\/tag|src)\/[^]*$/i, ""));
-    const repo = /^[a-z][a-z0-9+.-]*:\/\/(?:[^@/]*@)?([^/:@]+)(?::\d*)?\/+(.+)$/i.exec(n);
+    const repo = /^[a-z][a-z0-9+.-]*:\/\/(?:[^@/]*@)?([^/:@]+)(?::\d*)?\/+(?!\/)(.+)$/i.exec(n);
     if (repo) next(`${repo[1].toLowerCase()}/${repo[2]}`);
     // The module proxy's case-encoding (`github.com/!acme!org/core` is `github.com/AcmeOrg/core`):
     // sent to OSV.dev for a GOPRIVATE module (R8).
@@ -798,7 +799,7 @@ export function purlName(purl: string): [string | null, string] | null {
   if (!m) return null;
   // The version follows the last segment's `@` (`pkg:npm/@acme/api@1.0.0`: the scope's `@` is not one).
   const parts = m[2].split("/");
-  parts[parts.length - 1] = parts[parts.length - 1].replace(/(?<=.)@.*$/, "");
+  parts[parts.length - 1] = withoutTail(parts[parts.length - 1], /(?<=.)@/g);
   let name: string;
   try {
     name = parts.map((s) => decodeURIComponent(s)).join("/");
@@ -835,7 +836,7 @@ export function namesInRequest(url: string, body: unknown): Array<[string | null
   });
   const out: Array<[string | null, string]> = [];
   // `registry.npmjs.org.` is the same host.
-  const host = u.hostname.toLowerCase().replace(/\.+$/, "");
+  const host = withoutEnd(u.hostname.toLowerCase(), ".");
   if (host === "registry.npmjs.org" || host === "registry.npmjs.com" || host === "registry.yarnpkg.com") {
     // `/@scope%2fname`, `/@scope/name/1.0.0`, `/name/-/name-1.0.0.tgz`
     // Folded first: `/＠acme/ui` is the scope `@acme` and its package, not a package named `＠acme`.
@@ -864,13 +865,13 @@ export function namesInRequest(url: string, body: unknown): Array<[string | null
     if (m) out.push(["PyPI", m[1]]);
   } else if (host === "proxy.golang.org" || host === "sum.golang.org") {
     const path = goUnescape(segments.join("/"));
-    const module = path.replace(/\/@(v|latest)(\/.*)?$/, "").replace(/^lookup\//, "").replace(/\/+$/, "");
-    if (module) out.push(["Go", module.replace(/@.*$/, "")]);
+    const module = withoutEnd(withoutTail(path, /\/@(?:v|latest)(?=\/|$)/g).replace(/^lookup\//, ""), "/");
+    if (module) out.push(["Go", withoutTail(module, /@/g)]);
   } else if (host === "rubygems.org" || host === "index.rubygems.org") {
     // /api/v1/gems/<name>.json, /api/v1/versions/<name>.json, /gems/<name>-<v>.gem, /info/<name>
     const at = segments.findIndex((s) => s === "gems" || s === "versions" || s === "info");
     const raw = at >= 0 ? segments[at + 1] : undefined;
-    if (raw) out.push(["RubyGems", raw.replace(/\.json$/, "").replace(/-\d[^/]*\.gem$/, "")]);
+    if (raw) out.push(["RubyGems", raw.endsWith(".gem") ? raw.slice(0, -4).replace(/-\d[^]*$/, "") + (/-\d/.test(raw.slice(0, -4)) ? "" : ".gem") : raw.replace(/\.json$/, "")]);
   } else if (host === "repo.packagist.org" || host === "packagist.org") {
     // /p2/<vendor>/<name>.json, /packages/<vendor>/<name>.json
     const at = segments.findIndex((s) => s === "p2" || s === "p" || s === "packages");

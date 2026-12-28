@@ -7,6 +7,7 @@
 
 import type { ResolvedDependency, VulnerabilityScanResult } from "./types.js";
 import { runSteps, STEP_MASK, type Steps } from "./yield-point.js";
+import { withoutEnd } from "../text-runs.js";
 
 /**
  * Deepest common ancestor of a set of directories (segment-wise, both slash
@@ -14,7 +15,7 @@ import { runSteps, STEP_MASK, type Steps } from "./yield-point.js";
  */
 export function commonPathRoot(dirs: string[]): string | null {
   if (dirs.length === 0) return null;
-  const split = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "").split("/");
+  const split = (p: string) => withoutEnd(p.replace(/\\/g, "/"), "/").split("/");
   let common = split(dirs[0]);
   for (const dir of dirs.slice(1)) {
     const parts = split(dir);
