@@ -107,6 +107,7 @@ const LAYOUTS: Record<string, Record<string, string>> = {
   "a Python project": { "requirements.txt": "-r requirements/base.txt\n-c requirements/pins/constraints.txt\nflask==3.0.0\n", "requirements/base.txt": "-r more/deep.txt\nidna==3.0\n", "requirements/more/deep.txt": "six==1.16.0\n", "requirements/pins/constraints.txt": "idna==3.0\n", "pyproject.toml": '[project]\nname = "x"\nversion = "0.1.0"\ndependencies = ["flask"]\n', "sub/pyproject.toml": '[project]\nname = "y"\nversion = "0.1.0"\ndependencies = ["requests"]\n' },
   "a uv workspace": { "pyproject.toml": '[project]\nname = "x"\nversion = "0.1.0"\ndependencies = ["idna"]\n[tool.uv.workspace]\nmembers = ["w/*"]\n', "w/a/pyproject.toml": '[project]\nname = "a"\nversion = "0.1.0"\ndependencies = ["idna"]\n', "uv.lock": 'version = 1\n\n[[package]]\nname = "idna"\nversion = "3.0"\nsource = { registry = "https://pypi.org/simple" }\n' },
   "a Go workspace": { "go.work": "go 1.22\n\nuse (\n\t./a\n\t./deep/b\n)\n", "a/go.mod": "module example.com/a\n\ngo 1.22\n\nrequire golang.org/x/text v0.3.0\n", "deep/b/go.mod": "module example.com/b\n\ngo 1.22\n\nreplace example.com/c => ../../apart/c\n", "apart/c/go.mod": "module example.com/c\n" },
+  "a Go workspace with a module the walk does not list": { "go.work": "go 1.22\n\nuse (\n\t./a\n\t./fixtures/lib\n)\n", "a/go.mod": "module example.com/a\n\ngo 1.22\n", "fixtures/lib/go.mod": "module example.com/other\n" },
 };
 
 describe("every path read or looked for is watched", () => {
@@ -179,10 +180,10 @@ describe("a file that changes while the server runs", () => {
     expect(await next(py, of("requirements index"))).toBe(true);
 
     fs.rmSync(dir, { recursive: true, force: true });
-    write({ ".git/HEAD": "ref: refs/heads/main\n", "go.work": "go 1.22\n\nuse (\n\t./a\n\t./.lib\n)\n", "a/go.mod": "module example.com/a\n\ngo 1.22\n", ".lib/go.mod": "module example.com/other\n" });
+    write({ ".git/HEAD": "ref: refs/heads/main\n", "go.work": "go 1.22\n\nuse (\n\t./a\n\t./fixtures/lib\n)\n", "a/go.mod": "module example.com/a\n\ngo 1.22\n", "fixtures/lib/go.mod": "module example.com/other\n" });
     const go = await running();
     expect(await next(go, of("go.work replace"))).toBe(false);
-    write({ ".lib/go.mod": "module example.com/zq/lib\n" });
+    write({ "fixtures/lib/go.mod": "module example.com/zq/lib\n" });
     expect(await next(go, of("go.work replace"))).toBe(true);
   });
 
