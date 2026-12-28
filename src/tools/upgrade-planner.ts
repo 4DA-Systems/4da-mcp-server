@@ -1647,7 +1647,7 @@ export function unpinnedInMergedUvLock(rows: UpgradeRecommendation[], runOrder: 
     const others = (step.run.match(/--upgrade-package /g) ?? []).length - 1;
     const said = `${UNPINNED_UV_START}${r.package} in run_order's step ${step.n}: it runs in one \`uv lock\` with ${others} other upgrade${others === 1 ? "" : "s"}, where the resolver decides the version it lands on and can stop below what a refresh on its own reaches (another package's pin can cap it); vulnerability_scan after the run says where it landed, and upgrade_planner plans again from there`;
     r.reasons = r.reasons.map((x) =>
-      x.replace(/ \(a refresh resolves it to ([^)]+)\)/g, " (on its own, a refresh resolves it to $1; in run_order the resolver decides, see below)").replace(/ \(a fresh resolve picks ([^)]+)\)/g, " (on its own, a fresh resolve picks $1; in run_order the resolver decides, see below)"),
+      x.replace(/ \(a refresh resolves it to ([^)]{1,300})\)/g, " (on its own, a refresh resolves it to $1; in run_order the resolver decides, see below)").replace(/ \(a fresh resolve picks ([^)]{1,300})\)/g, " (on its own, a fresh resolve picks $1; in run_order the resolver decides, see below)"),
     );
     if (!r.reasons.includes(said)) r.reasons.push(said);
   }

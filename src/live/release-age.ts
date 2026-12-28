@@ -37,6 +37,7 @@ import { compareVersions } from "./version-compare.js";
 import { isPreRelease } from "./semver-utils.js";
 import { projectReadFileSync, projectStatSync } from "../project-fs.js";
 import { pushTo } from "./push-to.js";
+import { withoutTail } from "../text-runs.js";
 
 /** The package managers whose gate this module reads. */
 export type GateTool = "pnpm" | "npm" | "yarn" | "uv" | "bun";
@@ -122,7 +123,7 @@ function yamlScalar(text: string, key: string): string | null {
   const head = `${key}:`;
   for (const line of text.split(/\r?\n/)) {
     if (!line.startsWith(head)) continue;
-    return line.slice(head.length).replace(/\s#.*$/, "").trim().replace(/^'([^']*)'$|^"([^"]*)"$/, "$1$2");
+    return withoutTail(line.slice(head.length), /\s#/g).trim().replace(/^'([^']*)'$|^"([^"]*)"$/, "$1$2");
   }
   return null;
 }
@@ -134,7 +135,7 @@ function npmrc(text: string): { values: Map<string, string>; lists: Map<string, 
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim();
     if (line === "" || line.startsWith("#") || line.startsWith(";")) continue;
-    const m = /^([A-Za-z0-9._-]+)(\[\])?\s*=\s*(.*)$/.exec(line);
+    const m = /^([A-Za-z0-9._-]+)(\[\])?\s*=\s*(?!\s)(.*)$/.exec(line);
     if (!m) continue;
     const value = m[3].trim().replace(/^"([^"]*)"$|^'([^']*)'$/, "$1$2");
     if (m[2]) pushTo(lists, m[1], value);
@@ -148,14 +149,14 @@ function tomlTable(text: string, table: string): Map<string, string> {
   const out = new Map<string, string>();
   let at = "";
   for (const raw of text.split(/\r?\n/)) {
-    const line = raw.replace(/\s#.*$/, "").trim();
+    const line = withoutTail(raw, /\s#/g).trim();
     const head = /^\[([^\]]+)\]$/.exec(line);
     if (head) {
       at = head[1].trim();
       continue;
     }
     if (at !== table) continue;
-    const m = /^([A-Za-z0-9_."-]+)\s*=\s*(.+)$/.exec(line);
+    const m = /^([A-Za-z0-9_."-]+)\s*=\s*(?!\s)(.+)$/.exec(line);
     if (m) out.set(m[1].replace(/^"|"$/g, ""), m[2].trim());
   }
   return out;
@@ -167,7 +168,7 @@ const tomlString = (v: string | undefined) => (v === undefined ? null : (/^"([^"
 function durationMinutes(raw: string, bareUnit: "minutes" | "seconds"): number | null {
   const s = raw.trim();
   if (/^\d+(?:\.\d+)?$/.test(s)) return bareUnit === "minutes" ? Number(s) : Number(s) / 60;
-  const short = /^(\d*\.?\d+)\s*(ms|s|m|h|d|w)$/.exec(s);
+  const short = /^(\d+(?:\.\d+)?|\.\d+)\s*(ms|s|m|h|d|w)$/.exec(s);
   if (short) return Number(short[1]) * { ms: 1 / 60_000, s: 1 / 60, m: 1, h: 60, d: 1440, w: 10_080 }[short[2] as "ms"];
   const friendly = /^(\d+(?:\.\d+)?)\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?)$/i.exec(s);
   if (friendly) {
@@ -271,7 +272,7 @@ const GATE_SPECS: Record<GateTool, GateSpec> = {
       if (!raw) return null;
       const packages = tomlTable(text, table === "" ? "exclude-newer-package" : "tool.uv.exclude-newer-package");
       const inline = settings.get("exclude-newer-package");
-      if (inline?.startsWith("{")) for (const m of inline.matchAll(/([A-Za-z0-9._-]+)\s*=\s*(false|"[^"]*")/g)) packages.set(m[1], m[2]);
+      if (inline?.startsWith("{")) for (const m of inline.matchAll(/(?<![A-Za-z0-9._-])([A-Za-z0-9._-]+)\s*=\s*(false|"[^"]*")/g)) packages.set(m[1], m[2]);
       // Exempted outright (`false`); a package given its own date is read as exempt too (its date is its own gate).
       const excludes = [...packages.keys()];
       const cutoff = absolute(raw);

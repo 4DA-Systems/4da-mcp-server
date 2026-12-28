@@ -44,12 +44,12 @@ function read(file: string): string {
 export function cargoLocalNames(manifest: string, crate: string): string[] {
   const out = new Set<string>();
   const esc = crate.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  for (const m of manifest.matchAll(new RegExp(String.raw`^\s*([A-Za-z0-9_-]+)\s*=\s*\{[^}\n]*\bpackage\s*=\s*"${esc}"`, "gm"))) out.add(m[1]);
+  for (const m of manifest.matchAll(new RegExp(String.raw`^[^\S\n\r\u2028\u2029]*([A-Za-z0-9_-]+)\s*=\s*\{[^}\n\r\u2028\u2029]*\bpackage\s*=\s*"${esc}"`, "gm"))) out.add(m[1]);
   // `[dependencies.gst]` with `package = "gstreamer"` on a following line.
   for (const m of manifest.matchAll(/^\[(?:[\w.-]+\.)?(?:dev-|build-)?dependencies\.([A-Za-z0-9_-]+)\]\s*\n((?:(?!\[)[^\n]*\n?)*)/gm)) {
-    if (new RegExp(String.raw`^\s*package\s*=\s*"${esc}"`, "m").test(m[2])) out.add(m[1]);
+    if (new RegExp(String.raw`^[^\S\n\r\u2028\u2029]*package\s*=\s*"${esc}"`, "m").test(m[2])) out.add(m[1]);
   }
-  if (new RegExp(String.raw`^\s*${esc}\s*(?:=|\.workspace\s*=)`, "m").test(manifest) || new RegExp(String.raw`^\[(?:[\w.-]+\.)?(?:dev-|build-)?dependencies\.${esc}\]`, "m").test(manifest)) out.add(crate);
+  if (new RegExp(String.raw`^[^\S\n\r\u2028\u2029]*${esc}\s*(?:=|\.workspace\s*=)`, "m").test(manifest) || new RegExp(String.raw`^\[(?:[\w.-]+\.)?(?:dev-|build-)?dependencies\.${esc}\]`, "m").test(manifest)) out.add(crate);
   return [...out];
 }
 
@@ -61,7 +61,7 @@ export function cargoLocalNames(manifest: string, crate: string): string[] {
 export function cargoRowsAsBuilt(installed: InstalledDep[], crate: string): InstalledDep[] {
   const rows = installed.filter((d) => d.ecosystem === "crates.io");
   const dirs = [...new Set(rows.flatMap((d) => d.sourceDirs ?? []).map((d) => path.resolve(d)))];
-  const workspaceRoots = dirs.filter((d) => /^\s*\[workspace\]/m.test(read(path.join(d, "Cargo.toml"))));
+  const workspaceRoots = dirs.filter((d) => /^[^\S\n\r\u2028\u2029]*\[workspace\]/m.test(read(path.join(d, "Cargo.toml"))));
   const shadowed = (d: string) => workspaceRoots.some((w) => w !== d && d.startsWith(w + path.sep));
   const declared = cargoManifests(dirs).some((f) => cargoLocalNames(read(f), crate).length > 0);
   return installed.flatMap((d) => {

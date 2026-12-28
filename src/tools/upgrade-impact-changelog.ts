@@ -35,6 +35,7 @@ import { guideRank, type UpgradeSpan } from "../live/upgrade-guides.js";
 import { getArchiveDocs, isPrerelease, type ChangelogResult, type PublishedVersion, type RegistryIndex, type UpgradeNet } from "../live/upgrade-sources.js";
 import type { GuideDoc } from "./upgrade-impact-guides.js";
 import { findNotesPointer, pointedSection, readPointed, saysRewrite } from "../live/notes-pointer.js";
+import { withoutTail } from "../text-runs.js";
 
 export interface ResolvedChangelog {
   /**
@@ -179,7 +180,7 @@ export function crossedMajorStarts(span: UpgradeSpan, to: string, published?: st
   return out;
 }
 
-const baseOf = (version: string) => version.replace(/^(v?\d+(?:\.\d+)*).*$/, "$1");
+const baseOf = (version: string) => version.replace(/^(v?\d+(?:\.\d+)*)[^]*$/, "$1");
 
 /** A section belongs to X.0.0 when it is X.0.0 or one of its pre-releases. */
 function belongsTo(version: string, start: string, order: VersionOrder): boolean {
@@ -208,7 +209,7 @@ export async function resolveChangelog(req: ChangelogRequest): Promise<ResolvedC
   /** Where the release sits in its repository, and the listing there (one api.github.com request). */
   const locateAndList = async (s: GithubSession, r: { owner: string; repo: string }, vcs: { sha: string; dir: string } | null): Promise<{ where: RepoWhere; listing: Awaited<ReturnType<typeof listRepository>> }> => {
     const facts = req.facts ? await req.facts().catch(() => null) : null;
-    const opts = { sha: req.sha ?? facts?.sha ?? vcs?.sha ?? null, dir: (req.dir ?? facts?.dir ?? vcs?.dir ?? "").replace(/^\/+|\/+$/g, ""), pkg: req.index.name, version: req.to, ecosystem: req.index.ecosystem, tagPrefix: req.tagPrefix ?? null };
+    const opts = { sha: req.sha ?? facts?.sha ?? vcs?.sha ?? null, dir: (req.dir ?? facts?.dir ?? vcs?.dir ?? "").replace(/^\/+|(?<!\/)\/+$/g, ""), pkg: req.index.name, version: req.to, ecosystem: req.index.ecosystem, tagPrefix: req.tagPrefix ?? null };
     let where = await locateRelease(s, r, opts);
     let listing = await listRepository(s, r, where);
     // A recorded commit GitHub does not have (published from an unpushed checkout): the release's tag instead.
@@ -327,7 +328,7 @@ export async function resolveChangelog(req: ChangelogRequest): Promise<ResolvedC
     // a repository's shared notes, which may describe its other packages.
     if (gh.found && gh.sections) {
       // A pre-release tag spelled differently from the registry (v4.0.0-beta vs 4.0.0-beta.1) counts when the registry has its X.Y.Z line.
-      const base = (v: string) => v.replace(/^v/, "").replace(/[-+].*$/, "");
+      const base = (v: string) => withoutTail(v.replace(/^v/, ""), /[-+]/g);
       const bare = (v: string) => v.replace(/^v/, "").replace(/\+incompatible$/, "");
       // Go: the old module's versions count too (fiber v2.52.x beside /v3), and a tag spells v25.0.13 for v25.0.13+incompatible.
       const all = [...req.index.versions.map((x) => x.version), ...(req.knownVersions ?? [])];

@@ -28,6 +28,7 @@ import {
 import { readTextFile } from "./live/text-file.js";
 import { pushAll } from "./array-utils.js";
 import { WorkspaceMembersNotRead, cargoMemberDirs } from "./live/cargo-members.js";
+import { withoutTail } from "./text-runs.js";
 
 /** The body of a TOML table (`[name]`) up to the next table header, or null. */
 export function tomlTable(content: string, name: string): string | null {
@@ -59,8 +60,10 @@ function tomlKeys(body: string | null): string[] {
  */
 function requirementNames(arrayBody: string): string[] {
   const names: string[] = [];
-  for (const m of arrayBody.matchAll(/"((?:[^"\\]|\\.)*)"|'([^']*)'/g)) {
-    const name = /^\s*([A-Za-z0-9][A-Za-z0-9._-]*)/.exec(m[1] ?? m[2] ?? "");
+  for (const m of arrayBody.matchAll(/"((?:[^"\\]|\\.)*)("?)|'([^']*)('?)/g)) {
+    // Closed by nothing: neither is a quote of its kind after it.
+    if (!(m[2] || m[4])) continue;
+    const name = /^\s*([A-Za-z0-9][A-Za-z0-9._-]*)/.exec(m[1] ?? m[3] ?? "");
     if (name) names.push(name[1]);
   }
   return names;
@@ -74,7 +77,7 @@ function requirementNames(arrayBody: string): string[] {
  */
 function tomlArray(body: string | null, key: string): string {
   if (!body) return "";
-  const start = new RegExp(`^\\s*${key}\\s*=\\s*\\[`, "m").exec(body);
+  const start = new RegExp(`^[^\\S\\n\\r\\u2028\\u2029]*${key}\\s*=\\s*\\[`, "m").exec(body);
   if (!start) return "";
   let depth = 1;
   let quote: string | null = null;
@@ -109,7 +112,7 @@ export function parsePyprojectDependencies(content: string): { deps: string[]; d
 
   add(deps, requirementNames(tomlArray(tomlTable(content, "project"), "dependencies")));
   const optional = tomlTable(content, "project.optional-dependencies");
-  if (optional) add(deps, requirementNames(optional.replace(/^\s*[A-Za-z0-9_.-]+\s*=/gm, "")));
+  if (optional) add(deps, requirementNames(optional.replace(/^[^\S\n\r\u2028\u2029]*[A-Za-z0-9_.-]+\s*=/gm, "")));
 
   add(deps, tomlKeys(tomlTable(content, "tool.poetry.dependencies")));
   add(devDeps, tomlKeys(tomlTable(content, "tool.poetry.dev-dependencies")));
@@ -119,7 +122,7 @@ export function parsePyprojectDependencies(content: string): { deps: string[]; d
 
   add(devDeps, requirementNames(tomlArray(tomlTable(content, "tool.uv"), "dev-dependencies")));
   const groups = tomlTable(content, "dependency-groups");
-  if (groups) add(devDeps, requirementNames(groups.replace(/^\s*[A-Za-z0-9_.-]+\s*=/gm, "")));
+  if (groups) add(devDeps, requirementNames(groups.replace(/^[^\S\n\r\u2028\u2029]*[A-Za-z0-9_.-]+\s*=/gm, "")));
 
   for (const name of deps) devDeps.delete(name);
   return { deps: [...deps], devDeps: [...devDeps] };
@@ -129,12 +132,12 @@ export function parsePyprojectDependencies(content: string): { deps: string[]; d
 export function parseRequirementNames(content: string): string[] {
   const names: string[] = [];
   for (const raw of content.replace(/\\\r?\n/g, " ").split(/\r?\n/)) {
-    const line = raw.replace(/(^|\s)#.*$/, "").trim();
+    const line = withoutTail(raw, /(^|\s)#/g).trim();
     if (!line || line.startsWith("-")) continue;
     // A URL (`https://host/x-1.0.tar.gz`) or a path (`vendor/x.whl`) names no package: it is not
     // `https` or `vendor` (privacy review 2026-11-24: pypi.org/pypi/https/json was asked).
     if (/^[a-z][a-z0-9+.-]*:/i.test(line)) continue;
-    const m = /^([A-Za-z0-9][A-Za-z0-9._-]*)(?![A-Za-z0-9._-]*[\\/])/.exec(line);
+    const m = /^([A-Za-z0-9][A-Za-z0-9._-]*)(?![A-Za-z0-9._\\/-])/.exec(line);
     if (m) names.push(normalizePythonName(m[1]));
   }
   return [...new Set(names)];

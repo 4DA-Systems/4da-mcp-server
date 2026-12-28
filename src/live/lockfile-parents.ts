@@ -27,6 +27,7 @@ import { packageNameFromNodeModulesPath, parseCargoLockPackages, resolveInstallP
 import { projectReadFileSync, projectStatSync } from "../project-fs.js";
 import { pushTo } from "./push-to.js";
 import { cutText, MAX_NAME_LENGTH, nameTooLong, versionTooLong } from "./release-length.js";
+import { withoutEnd } from "../text-runs.js";
 
 export type LockfileFormat = "package-lock" | "pnpm" | "yarn" | "yarn-berry" | "bun" | "cargo";
 
@@ -554,7 +555,7 @@ function* pnpmIndex(content: string): IndexBuild {
       } else if (indent === 4 && parent) {
         inDeps = /^(?:dependencies|optionalDependencies):$/.test(text);
       } else if (indent === 6 && parent && inDeps) {
-        const m = /^(?:'([^']+)'|"([^"]+)"|([^\s:'"]+)):\s*(.+)$/.exec(text);
+        const m = /^(?:'([^']+)'|"([^"]+)"|([^\s:'"]+)):\s*(?!\s)(.+)$/.exec(text);
         if (m) add(installs(m[1] ?? m[2] ?? m[3], m[4]), { parent: parent[0], parentVersion: parent[1], range: null, local: false });
       }
       continue;
@@ -576,7 +577,7 @@ function* pnpmIndex(content: string): IndexBuild {
     if (!inDeps || importer === null) continue;
     // A dependency of the project itself: v5 `name: 1.2.3`, v6/v9 `name:` + `specifier:` + `version:`.
     if (indent === depIndent + 2) {
-      const m = /^(?:'([^']+)'|"([^"]+)"|([^\s:'"]+)):(?:\s+(.*))?$/.exec(text);
+      const m = /^(?:'([^']+)'|"([^"]+)"|([^\s:'"]+)):(?:\s+(?!\s)(.*))?$/.exec(text);
       pendingDep = m ? m[1] ?? m[2] ?? m[3] : null;
       importerSpecifier = null;
       if (pendingDep && m?.[4]) {
@@ -584,9 +585,9 @@ function* pnpmIndex(content: string): IndexBuild {
         pendingDep = null;
       }
     } else if (indent === depIndent + 4 && pendingDep) {
-      const spec = /^specifier:\s*(.+)$/.exec(text);
+      const spec = /^specifier:\s*(?!\s)(.+)$/.exec(text);
       if (spec) importerSpecifier = spec[1].replace(/^['"]|['"]$/g, "");
-      const ver = /^version:\s*(.+)$/.exec(text);
+      const ver = /^version:\s*(?!\s)(.+)$/.exec(text);
       if (ver) {
         add(installs(pendingDep, ver[1]), { parent: importer, parentVersion: null, range: importerSpecifier, local: true, dir: importer, section: importerSection });
         pendingDep = null;
@@ -755,7 +756,7 @@ function yarnManifests(dir: string, blocks: YarnBlock[], stamps: ManifestStamp[]
   const dirs = berry.length > 0 ? berry : expandWorkspaces(dir, root.workspaces).dirs;
   const out = [{ rel: ".", manifest: root }];
   for (const raw of [...new Set(dirs)].slice(0, MAX_MEMBER_MANIFESTS)) {
-    const rel = raw.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");
+    const rel = withoutEnd(raw.replace(/\\/g, "/").replace(/^\.\//, ""), "/");
     if (rel === "" || rel === "." || path.isAbsolute(rel) || /^[A-Za-z]:/.test(rel) || rel.split("/").includes("..")) continue;
     const memberFile = path.join(dir, rel, "package.json");
     stamps.push({ file: memberFile, hash: manifestHash(memberFile) });

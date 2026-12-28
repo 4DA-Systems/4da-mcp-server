@@ -63,7 +63,7 @@ const SCHEME = /^(?:git\+)?[a-z][a-z0-9+.-]*:/i;
 /** npm-package-arg's isFileType: a tarball file name. */
 const TARBALL_FILE = /\.(?:tgz|tar\.gz|tar)$/i;
 /** hosted-git-info's GitHub shorthand: `org/repo`, `org/repo#ref` (nothing that starts like a path). */
-const GITHUB_SHORTHAND = /^[^:@%/\\\s.~-][^:@%/\\\s]*\/[^:@\s/\\%]+(?:#.*)?$/;
+const GITHUB_SHORTHAND = /^[^:@%/\\\s.~-][^:@%/\\\s]*\/[^:@\s/\\%][^:@\s/\\%#]*(?:#.*)?$/;
 const GIT_SCHEME = /^(?:git\+[a-z]+|git|ssh|github|gitlab|bitbucket|gist):/i;
 const LOCAL_SCHEME = /^(?:link|workspace|portal|exec):/i;
 const CODE_HOST = /^(?:codeload\.github\.com|github\.com|api\.github\.com|raw\.githubusercontent\.com|gist\.github\.com|gitlab\.com|bitbucket\.org)$/i;
@@ -110,19 +110,23 @@ const IDS = /[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*/.source;
 /** node-semver's partial: `1`, `1.x`, `1.2.3-rc.1+b`, with an optional leading `v`. */
 const PARTIAL = `v?${XR}(?:\\.${XR}(?:\\.${XR}(?:-${IDS})?(?:\\+${IDS})?)?)?`;
 /** One comparator: a partial with an operator, `~`, `~>` or `^`. */
-const COMPARATOR = `(?:<=|>=|<|>|=|~>?|\\^)?\\s*${PARTIAL}`;
+const COMPARATOR = `(?:(?:<=|>=|<|>|=|~>?|\\^)\\s*)?${PARTIAL}`;
 /** One range: a hyphen range, or comparators separated by spaces. */
 const ONE_RANGE = `(?:${PARTIAL}\\s+-\\s+${PARTIAL}|${COMPARATOR}(?:\\s+${COMPARATOR})*)`;
-/** The whole string is a node-semver range set (`||`-separated; an empty side is `*`). */
-const SEMVER_RANGE = new RegExp(`^\\s*(?:${ONE_RANGE})?\\s*(?:\\|\\|\\s*(?:${ONE_RANGE})?\\s*)*$`);
+/** One side of a range set, its blanks taken off: a range, or nothing (`*`). */
+const RANGE_SIDE = new RegExp(`^(?:${ONE_RANGE})?$`);
 /** A full version: `1.2.3`, `1.2.3-rc.1+b`. */
 const FULL_VERSION = new RegExp(`^v?(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)(?:-${IDS})?(?:\\+${IDS})?$`);
 /** Dist-tags in common use: in npm `npm:latest` aliases a package called `latest`, in Yarn it is the key's own tag. */
 const COMMON_TAGS = new Set(["latest", "next", "beta", "alpha", "canary", "rc", "dev", "nightly", "experimental", "stable", "insiders", "preview", "legacy"]);
 
-/** Whether the whole of `text` is a semver version or range, by node-semver's grammar. */
+/**
+ * Whether the whole of `text` is a semver version or range set (`||`-separated), by node-semver's grammar. Each side is
+ * read by itself: one expression for the whole had a `\s*` on either side of an empty range, and an `npm:` alias of twenty
+ * `||` between blanks and a `!` (81 characters) took 116 s, each `||` more several times that (2026-12-28; in 6.7.2 too).
+ */
 export function isSemverRange(text: string): boolean {
-  return text.length <= 256 && SEMVER_RANGE.test(text);
+  return text.length <= 256 && text.split("||").every((side) => RANGE_SIDE.test(side.trim()));
 }
 
 /** A plain version, range or dist-tag: a registry spec with no protocol of its own. */

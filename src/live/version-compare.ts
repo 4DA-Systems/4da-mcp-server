@@ -139,7 +139,7 @@ interface ComposerVersion {
 }
 
 const COMPOSER =
-  /^v?(\d+(?:\.\d+){0,3})(?:[._-]?(stable|beta|b|alpha|a|rc|patch|pl|p)((?:[.-]?\d+)*))?(?:[.-]?(dev))?(?:\+[0-9a-z.-]+)?$/i;
+  /^v?(\d+(?:\.\d+){0,3})(?:[._-]?(stable|beta|b|alpha|a|rc|patch|pl|p)((?:[.-]\d|\d)*))?(?:[.-]?(dev))?(?:\+[0-9a-z.-]+)?$/i;
 
 const COMPOSER_RANK: Record<string, number> = { alpha: 1, a: 1, beta: 2, b: 2, rc: 3, stable: 4, patch: 5, pl: 5, p: 5 };
 

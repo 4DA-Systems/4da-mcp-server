@@ -16,6 +16,7 @@ import type { CheckEcosystem } from "../live/release-metadata.js";
 import type { ResolvedDependency } from "../live/types.js";
 import { editDistance } from "./dependency-check-malicious.js";
 import { parseTarget } from "./dependency-check-versions.js";
+import { withoutEnd } from "../text-runs.js";
 
 const POPULAR_PYPI_SET = new Set(POPULAR_PYPI);
 
@@ -188,7 +189,7 @@ export function normalizeVersionSyntax(task: string): string {
       .replace(TOML_VERSION_ENTRY, (m, pre: string, name: string, _q, spec: string) =>
         NOT_DEPENDENCY_FIELDS.has(name.toLowerCase()) || (!toml && !/\d\.\d/.test(spec)) ? m : `${pre}${TOML_MARK}${name}@${joinSpec(spec)}`,
       )
-      .replace(/((?:^|[\s`'"(])@?[\w.~-]+(?:\/[\w.~-]+)?)@npm:(?=@?[\w.~-])/gi, (_m, pre: string) => pre.replace(/@?[\w.~-]+(?:\/[\w.~-]+)?$/, ""))
+      .replace(/(^|[\s`'"(])@?[\w.~-]+(?:\/[\w.~-]+)?@npm:(?=@?[\w.~-])/gi, "$1")
       // `minimist@'>=1.2.5 <1.2.6'`, `lodash@"4.17.20"`.
       .replace(/@(["'])([^"'\n]+?)\1/g, (m, _q, spec: string) => (/\d/.test(spec) && QUOTED_SPEC_ONLY.test(spec) ? `@${joinSpec(spec)}` : m))
       // A constraint written in prose is one constraint (r8, B2): `minimist <1.2.6`, `chalk to >=5.6.1
@@ -197,7 +198,7 @@ export function normalizeVersionSyntax(task: string): string {
       .replace(PROSE_CHAIN, (m) => joinSpec(m))
       // "chalk 5.6.1/debug 4.4.2": after a version, "/" separates two items, never a path. With spaces
       // around it too: "bump chalk to 5.6.1 / debug to 4.4.2" judged chalk at debug's 4.4.2 (round 10, W3).
-      .replace(/(?<![\w/.-])((?:[<>=~^]=?)?v?\d+\.\d[\w.+-]*)[ \t]*\/[ \t]*(?=@?[A-Za-z])/g, "$1, ")
+      .replace(/(?<![\w/.-])((?:[<>=~^]=?)?v?\d+\.\d[\w.+-]{0,300})[ \t]*\/[ \t]*(?=@?[A-Za-z])/g, "$1, ")
   );
 }
 
@@ -224,8 +225,8 @@ function joinSpec(spec: string): string {
   return spec
     .trim()
     .replace(/([<>=~^!]=?)\s+(?=v?\d)/g, "$1")
-    .replace(/\s*\|\|\s*/g, JOIN_OR)
-    .replace(/\s*,\s*/g, JOIN_COMMA)
+    .replace(/(?<!\s)\s*\|\|\s*|\|\|\s*/g, JOIN_OR)
+    .replace(/(?<!\s)\s*,\s*|,\s*/g, JOIN_COMMA)
     .replace(/\s+/g, JOIN_SPACE);
 }
 
@@ -311,7 +312,7 @@ const NOT_DEPENDENCY_FIELDS: ReadonlySet<string> = new Set([
 
 /** A manifest or lockfile name, bare or with a directory ("web/package.json"), quotes and trailing punctuation aside. */
 export function isManifestFile(token: string): boolean {
-  const bare = token.replace(/^[`'"(]+/, "").replace(/[`'"),.;:!?]+$/, "");
+  const bare = withoutEnd(token.replace(/^[`'"(]+/, ""), "`'\"),.;:!?");
   return MANIFEST_FILE.test(bare.split(/[\\/]/).pop() ?? "");
 }
 

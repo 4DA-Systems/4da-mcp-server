@@ -67,6 +67,7 @@ import { parsePyprojectDependencies, tomlTable } from "./project-manifests.js";
 import { scanCurrentProject, type ProjectScanResult } from "./project-scanner.js";
 import { startWalkBudget, walkBudgetNote } from "./walk-budget.js";
 import { projectExists, projectReaddirSync, projectRealpathNative, projectStatSync } from "./project-fs.js";
+import { withoutEnd } from "./text-runs.js";
 
 const LOCK_MARKERS = [
   "package-lock.json",
@@ -464,7 +465,7 @@ function segmentMatches(pattern: string, text: string): boolean {
 
 /** A workspace glob (`packages/*`, `apps/**`, `tools/cli`) against a `/`-separated relative path: `**` spans directories. */
 export function workspaceGlobMatches(pattern: string, relPath: string): boolean {
-  const want = pattern.replace(/^\.\//, "").replace(/\/+$/, "").split("/").filter(Boolean);
+  const want = withoutEnd(pattern.replace(/^\.\//, ""), "/").split("/").filter(Boolean);
   const have = relPath.split("/").filter(Boolean);
   // reachable[j]: the pattern so far can end at have[0..j).
   let reachable = new Array<boolean>(have.length + 1).fill(false);
@@ -536,7 +537,7 @@ class LockCover {
       for (const line of this.read("pnpm-workspace.yaml").split(/\r?\n/)) {
         if (/^\S/.test(line)) inPackages = /^packages:\s*$/.test(line);
         else if (inPackages) {
-          const item = /^\s*-\s*(?:'([^']*)'|"([^"]*)"|(\S.*?))\s*$/.exec(line);
+          const item = /^\s*-\s*(?:'([^']*)'|"([^"]*)"|(\S.*))$/.exec(line.trimEnd());
           const value = item ? (item[1] ?? item[2] ?? item[3]) : null;
           if (value) patterns.push(value);
         }
@@ -561,7 +562,7 @@ class LockCover {
       if (!this.locks.includes(name)) continue;
       try {
         const packages = (JSON.parse(this.read(name) || "{}") as { packages?: Record<string, unknown> }).packages ?? {};
-        for (const key of Object.keys(packages)) if (key && !key.includes("node_modules")) dirs.add(key.replace(/\/+$/, ""));
+        for (const key of Object.keys(packages)) if (key && !key.includes("node_modules")) dirs.add(withoutEnd(key, "/"));
       } catch {
         // unreadable: resolveNpm reports it
       }
@@ -573,7 +574,7 @@ class LockCover {
         else if (inImporters) {
           const key = /^ {2}(?:'([^']+)'|"([^"]+)"|([^\s:'"][^:]*)):\s*$/.exec(line);
           const dir = key ? (key[1] ?? key[2] ?? key[3]) : null;
-          if (dir && dir !== ".") dirs.add(dir.replace(/^\.\//, "").replace(/\/+$/, ""));
+          if (dir && dir !== ".") dirs.add(withoutEnd(dir.replace(/^\.\//, ""), "/"));
         }
       }
     }
@@ -768,7 +769,7 @@ export function workspaceSearchDirs(dir: string): string[] {
 /** The `[package] name` of the Cargo.toml in `dir`, or null. */
 function crateNameIn(dir: string): string | null {
   try {
-    return /^\s*name\s*=\s*"([^"]+)"/m.exec(tomlTable(readTextFile(path.join(dir, "Cargo.toml")), "package") ?? "")?.[1] ?? null;
+    return /^[^\S\n\r\u2028\u2029]*name\s*=\s*"([^"]+)"/m.exec(tomlTable(readTextFile(path.join(dir, "Cargo.toml")), "package") ?? "")?.[1] ?? null;
   } catch {
     return null;
   }

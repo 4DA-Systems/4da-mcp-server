@@ -20,6 +20,7 @@ import path from "node:path";
 
 import type { ReportSection } from "./upgrade-impact-report.js";
 import { projectReadFile, projectStat } from "../project-fs.js";
+import { between } from "../text-runs.js";
 
 /** Punctuation that makes a fragment syntax rather than a name. */
 const SYNTAX_CHARS = /[/:*{}?$%@#<>]/g;
@@ -37,8 +38,8 @@ const WORD_OR_RAW = /r#[A-Za-z_]\w*|[A-Za-z_][\w-]*/g;
  * string in the project (audit 2026-10-12, B-7).
  */
 function oldSide(text: string): string {
-  const fromTo = /\bfrom\b([\s\S]*?)\bto\b/i.exec(text);
-  if (fromTo) return fromTo[1];
+  const fromTo = between(text, /\bfrom\b/i, /\bto\b/gi);
+  if (fromTo !== undefined) return fromTo;
   const insteadOf = /\binstead of\b([\s\S]*)$/i.exec(text);
   if (insteadOf) return insteadOf[1];
   const cut = /;|\binstead\b|\buse\b|\bin favou?r of\b|\breplaced? (?:by|with)\b|->|→|\bnow\b/i.exec(text);
@@ -80,8 +81,9 @@ export function oldSyntaxShapes(entryText: string): RegExp[] {
     let pattern = "";
     let last = 0;
     for (const m of fragment.matchAll(WORD_OR_RAW)) {
+      // (Bounded: tried from each letter of a long word in a literal, an unbounded one reads the word again from each.)
       // A Rust raw identifier keeps its `r#`: `{r#type}` is not any `{x#y}`.
-      const placeholder = m[0].startsWith("r#") ? "r#[A-Za-z_]\\w*" : "[A-Za-z_][\\w-]*";
+      const placeholder = m[0].startsWith("r#") ? "r#[A-Za-z_]\\w{0,200}" : "[A-Za-z_][\\w-]{0,200}";
       pattern += escapeRegex(fragment.slice(last, m.index)) + placeholder;
       last = (m.index ?? 0) + m[0].length;
     }
@@ -91,7 +93,30 @@ export function oldSyntaxShapes(entryText: string): RegExp[] {
   return shapes;
 }
 
-const STRING_LITERAL = /"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`/g;
+/** What a quote of each kind opens, up to the quote that closes it or to where no such literal goes on. */
+const LITERAL_BODY: Record<string, RegExp> = { '"': /"(?:[^"\\\n]|\\.)*/y, "'": /'(?:[^'\\\n]|\\.)*/y, "`": /`(?:[^`\\]|\\.)*/y };
+/**
+ * Every string literal as written, with where it starts. A quote that nothing closes is remembered with the place it was
+ * read to: a later one of its kind before that place is an escaped one of the same text, so it closes nowhere either (one
+ * expression read on from each: 80,000 characters of `\"` took seconds).
+ */
+export function* literalsIn(source: string): Generator<{ index: number; text: string }> {
+  const openTo: Record<string, number> = { '"': 0, "'": 0, "`": 0 };
+  const quote = /["'`]/g;
+  for (let m = quote.exec(source); m; m = quote.exec(source)) {
+    const [q, index] = [m[0], m.index];
+    if (index < openTo[q]) continue;
+    const body = LITERAL_BODY[q];
+    body.lastIndex = index;
+    const end = index + body.exec(source)![0].length;
+    if (source[end] !== q) {
+      openTo[q] = end;
+      continue;
+    }
+    yield { index, text: source.slice(index, end + 1) };
+    quote.lastIndex = end + 1;
+  }
+}
 
 /** String literals of one source file, with their line numbers. */
 export function stringLiterals(source: string): Array<{ text: string; line: number }> {
@@ -99,11 +124,11 @@ export function stringLiterals(source: string): Array<{ text: string; line: numb
   // Line numbers are counted forward from the previous literal: one pass over the file, not one per literal.
   let line = 1;
   let counted = 0;
-  for (const m of source.matchAll(STRING_LITERAL)) {
-    const start = m.index ?? 0;
+  for (const m of literalsIn(source)) {
+    const start = m.index;
     for (let i = source.indexOf("\n", counted); i !== -1 && i < start; i = source.indexOf("\n", i + 1)) line++;
     counted = start;
-    out.push({ text: m[0].slice(1, -1), line });
+    out.push({ text: m.text.slice(1, -1), line });
   }
   return out;
 }

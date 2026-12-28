@@ -3,6 +3,7 @@
  * The public registries and indexes, and the small TOML reader the private-name rules share
  * (private-packages.ts, private-configs.ts). No dependency on either, so both can import it.
  */
+import { withoutEnd } from "../text-runs.js";
 
 const PUBLIC_NPM_HOSTS = new Set(["registry.npmjs.org", "registry.npmjs.com", "registry.yarnpkg.com", "registry.npmmirror.com"]);
 const PUBLIC_PYPI_HOSTS = new Set(["pypi.org", "pypi.python.org", "files.pythonhosted.org", "test.pypi.org"]);
@@ -59,7 +60,7 @@ export function isPublicExtraPypiIndex(url: string): boolean {
 
 /** Whether a Cargo.lock `source` is crates.io. */
 export function isPublicCratesSource(source: string): boolean {
-  const bare = (s: string) => s.trim().replace(/\/+$/, "").toLowerCase();
+  const bare = (s: string) => withoutEnd(s.trim(), "/").toLowerCase();
   return [...PUBLIC_CRATES_SOURCES].some((s) => bare(s) === bare(source));
 }
 
@@ -79,7 +80,7 @@ export function sourceLabel(source: string): string {
   if (!hasScheme(m?.[2] ?? source)) return `${prefix}${UNREADABLE_URL}`;
   try {
     const u = new URL(m?.[2] ?? source);
-    return `${prefix}${u.protocol}//${u.host}${u.pathname}`.replace(/\/+$/, "");
+    return withoutEnd(`${prefix}${u.protocol}//${u.host}${u.pathname}`, "/");
   } catch {
     return `${prefix}${UNREADABLE_URL}`;
   }
@@ -202,7 +203,7 @@ export const tomlHeader = (line: string): { name: string; array: boolean } | nul
 
 /** `key = value` of one TOML line (comments stripped), or null. */
 export const tomlKeyValue = (line: string): { key: string; value: string } | null => {
-  const m = /^("(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_.-]+)\s*=\s*(.+)$/.exec(line);
+  const m = /^("(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_.-]+)\s*=\s*(?!\s)(.+)$/.exec(line);
   return m ? { key: tomlString(m[1]) ?? m[1], value: m[2].trim() } : null;
 };
 

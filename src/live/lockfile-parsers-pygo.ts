@@ -22,7 +22,7 @@ import { pdmDevRequirements, pyprojectRequirements, uvOverrideRequirements } fro
 import { inlineTableKeys, poetryLockedNames, poetryRequirements } from "./poetry-requirements.js";
 import { tomlHeader, tomlKeyValue, tomlLines, tomlString } from "./private-hosts.js";
 import { danglingDamage, INTERIOR_DAMAGE, manifestAheadProblem, manifestAheadText, notComparedProblem } from "./lockfile-parsers-rbphp.js";
-import { isMergeConflictError, lastLineEndIn, readTextFile } from "./text-file.js";
+import { isMergeConflictError, readTextFile } from "./text-file.js";
 import { insideDir, isPublicExtraPypiIndex, isPublicPypiIndex, PIPENV_MIRROR, PIPFILE_LOCK_SOURCE, sourceLabel, type PrivateIndexEntry } from "./private-packages.js";
 import { pushAll } from "../array-utils.js";
 import { refusedLinkOnPath } from "../path-links.js";
@@ -30,6 +30,7 @@ import { declaredMirror, envSetting, findLinksLabel, isPublicFindLinks, locatedL
 import { decide, derived, EnvExpanded, ReadTexts, shownVariables, type Located } from "./env-text.js";
 import { pipLogicalLines, requirementsIndexNet, shlexSplit } from "./requirements-lines.js";
 import { projectExists, projectReaddirSync, projectRealpathSync, projectStatSync } from "../project-fs.js";
+import { between, lastLineEndIn, withoutEnd, withoutTail } from "../text-runs.js";
 
 // =============================================================================
 // Python: every lockfile and requirements file in the directory, merged
@@ -46,6 +47,14 @@ const PYTHON_TOML_LOCKS = ["poetry.lock", "uv.lock", "pdm.lock"];
 /** A Sublime Text syntax test file, by the name that convention requires. */
 const isSyntaxTestName = (name: string): boolean => /^syntax_test_/i.test(name);
 
+/** `/requirements[\w.-]*\.txt$/i`: the last run of name characters holds "requirements" and ends in ".txt" (read once, from the end). */
+export function namesRequirements(name: string): boolean {
+  if (!/\.txt$/i.test(name)) return false;
+  let from = name.length - 4;
+  while (from > 0 && /[\w.-]/.test(name[from - 1])) from--;
+  return /requirements/i.test(name.slice(from, -4));
+}
+
 /**
  * Python requirement files by name: requirements.txt, requirements-dev.txt, dev_requirements.txt,
  * _test_minimum_requirements.txt. Never a Sublime Text syntax test: every such file is named
@@ -53,7 +62,7 @@ const isSyntaxTestName = (name: string): boolean => /^syntax_test_/i.test(name);
  * `syntax_test_requirements.txt`, whose `gopher://` index line read as a private package).
  */
 export function isRequirementsFileName(name: string): boolean {
-  return /requirements[\w.-]*\.txt$/i.test(name) && !isSyntaxTestName(name);
+  return namesRequirements(name) && !isSyntaxTestName(name);
 }
 
 /**
@@ -93,12 +102,12 @@ const MAX_SNIFF_BYTES = 256 * 1024;
  * then pytest==5.4.2 and 21 more pins, 6 advisories pip-audit reports).
  */
 function includesRequirements(file: string): boolean {
-  if (!/\.txt$/i.test(file) || /requirements[\w.-]*\.txt$/i.test(file) || isSyntaxTestName(path.basename(file))) return false;
+  if (!/\.txt$/i.test(file) || namesRequirements(file) || isSyntaxTestName(path.basename(file))) return false;
   try {
     const stat = projectStatSync(file);
     if (!stat.isFile() || stat.size > MAX_SNIFF_BYTES) return false;
     const content = readTextFile(file);
-    return /^[ \t]*(?:-r|--requirement)[ \t=]+\S+\.txt[ \t\r]*$/m.test(content) && parseRequirements(content).length > 0;
+    return /^[ \t]*(?:-r|--requirement)[ \t=]+(?![ \t=])\S+\.txt[ \t\r]*$/m.test(content) && parseRequirements(content).length > 0;
   } catch {
     return false;
   }
@@ -678,9 +687,9 @@ function pdmLockGraph(content: string): { names: Set<string>; dangling: string[]
   const dangling = new Set<string>();
   for (const body of blocks) {
     // One line (`dependencies = ["a", "b[x]"]`) or one requirement per line up to a `]` of its own.
-    const list = /^dependencies\s*=\s*\[(.*)\][ \t]*\r?$/m.exec(body)?.[1] ?? /^dependencies\s*=\s*\[[ \t]*\r?\n([^]*?)^\]/m.exec(body)?.[1] ?? "";
-    for (const m of list.matchAll(/"((?:[^"\\]|\\.)*)"/g)) {
-      if (m[1].includes(";")) continue;
+    const list = /^dependencies\s*=\s*\[(.*)\][ \t]*\r?$/m.exec(body)?.[1] ?? between(body, /^dependencies\s*=\s*\[[ \t]*\r?\n/m, /^\]/gm) ?? "";
+    for (const m of list.matchAll(/"((?:[^"\\]|\\.)*)("?)/g)) {
+      if (!m[2] || m[1].includes(";")) continue;
       const dep = requirementName(m[1]);
       if (dep && !names.has(dep)) dangling.add(dep);
     }
@@ -751,7 +760,7 @@ function projectName(pyproject: string): string | null {
  */
 /** A requirement a lockfile always holds an entry for: no environment marker, no direct reference (`name @ location`), a name. */
 const lockedRequirementName = (text: string): string | null =>
-  text.includes(";") || /^[^@]*@/.test(text.replace(/\[[^\]]*\]/, "")) ? null : requirementName(text);
+  text.includes(";") || /^[^@]*@/.test(text.replace(/\[[^\]]*(\]?)/, (all, closed: string) => (closed ? "" : all))) ? null : requirementName(text);
 
 /**
  * `[project]` requirements (and PDM's `[tool.pdm.dev-dependencies]`) by the group they belong to:
@@ -788,7 +797,7 @@ interface Declared {
  */
 function pdmDeclared(pyproject: string, lock: string): Declared {
   const meta = /^\[metadata\][ \t]*\r?$([^]*?)(?=^\[|(?![^]))/m.exec(lock)?.[1] ?? "";
-  const listed = /^groups\s*=\s*\[([^\]]*)\]/m.exec(meta)?.[1];
+  const listed = between(meta, /^groups\s*=\s*\[/m, /\]/g);
   const locked = listed === undefined ? new Set(["default"]) : new Set([...listed.matchAll(/"([^"]*)"/g)].map((m) => m[1]));
   const names: string[] = [];
   const notCompared: string[] = [];
@@ -1039,7 +1048,7 @@ function includeNotReadWhy(include: RequirementInclude): string {
  */
 function includeShown(include: RequirementInclude): string {
   if (!include.remote) return include.written.slice(0, 200);
-  const shown = include.written.includes("${") ? include.written.replace(/^([a-z][a-z+]*:\/\/)[^/]*@/i, "$1").replace(/[?#].*$/, "") : sourceLabel(include.written);
+  const shown = include.written.includes("${") ? withoutTail(include.written.replace(/^([a-z][a-z+]*:\/\/)[^/]*@/i, "$1"), /[?#]/g) : sourceLabel(include.written);
   return shown.slice(0, 200);
 }
 
@@ -1582,7 +1591,7 @@ function viaRead(compiled: CompiledRequirements, name: string): { indirect: bool
     const entries = all.filter((e) => !/^-c\s/.test(e));
     read = {
       indirect: entries.length > 0 && entries.every(viaIsPackage),
-      requiredBy: all.filter(viaIsPackage).map((e) => normalizePythonName(e.replace(/\[.*$/, ""))),
+      requiredBy: all.filter(viaIsPackage).map((e) => normalizePythonName(withoutTail(e, /\[/g))),
     };
     reads.set(key, read);
   }
@@ -1625,7 +1634,7 @@ function viaAnnotations(lines: string[]): Map<string, string[]> {
       if (current && inline) for (const e of inline[1].split(",")) add(e);
       continue;
     }
-    const via = /^#\s*via\b\s*(.*)$/.exec(line);
+    const via = /^#\s*via\b\s*(?!\s)(.*)$/.exec(line);
     if (via) {
       listing = via[1].trim() === "";
       if (!listing) add(via[1]);
@@ -1736,7 +1745,7 @@ export function unpinnedRequirements(content: string): {
   const references: Array<{ name: string; location: string }> = [];
   const kindOf = (location: string): "git" | "url" => (/^git\+|\.git(?:[@#]|$)/i.test(location) ? "git" : "url");
   for (const raw of requirementLines(content)) {
-    const line = raw.replace(/(^|\s)#.*$/, "").trim();
+    const line = withoutTail(raw, /(^|\s)#/g).trim();
     if (!line) continue;
     // `-e git+https://host/repo.git#egg=name` / `--editable <url>`: the egg fragment names it. A local path is the project's own code.
     const editable = /^(?:-e|--editable)[\s=]+(\S+)/.exec(raw.trim());
@@ -1766,7 +1775,7 @@ export function unpinnedRequirements(content: string): {
       references.push({ name: normalizePythonName(archiveName(spec)), location: spec });
       continue;
     }
-    const m = /^([A-Za-z0-9][A-Za-z0-9._-]*)(?:\s*\[[^\]]*\])?\s*(.*)$/.exec(spec);
+    const m = /^([A-Za-z0-9][A-Za-z0-9._-]*)(?![A-Za-z0-9._-])(?:\s*\[[^\]]*\])?\s*(?!\s)(.*)$/.exec(spec);
     if (!m) continue;
     // PEP 508 direct reference: `name @ https://…` or `name @ git+https://…`.
     const reference = /^@\s*(\S+)/.exec(m[2]);
@@ -1784,8 +1793,8 @@ export function unpinnedRequirements(content: string): {
 
 /** The package name an archive or repository URL ends in: `…/requests-2.25.0-py3-none-any.whl` -> requests, `…/repo.git@v1` -> repo. */
 function archiveName(url: string): string {
-  const last = url.split(/[?#]/)[0].replace(/\/+$/, "").split("/").pop() ?? url;
-  const stem = last.replace(/\.git(?:@.*)?$/i, "").replace(/@.*$/, "").replace(/\.(?:whl|zip|tar\.gz|tgz|tar\.bz2|tar)$/i, "");
+  const last = withoutEnd(url.split(/[?#]/)[0], "/").split("/").pop() ?? url;
+  const stem = withoutTail(withoutTail(last, /\.git(?=@|$)/gi), /@/g).replace(/\.(?:whl|zip|tar\.gz|tgz|tar\.bz2|tar)$/i, "");
   return /^([A-Za-z0-9][A-Za-z0-9._]*?)(?:-\d.*)?$/.exec(stem)?.[1] ?? stem;
 }
 
@@ -1964,12 +1973,12 @@ export function parseRequirements(content: string): Array<{ name: string; versio
   const logical = requirementLines(content);
   for (const raw of logical) {
     // A `#` starts a comment at line start or after whitespace (PEP 508 URLs may contain `#`).
-    const line = raw.replace(/(^|\s)#.*$/, "").trim();
+    const line = withoutTail(raw, /(^|\s)#/g).trim();
     if (!line || line.startsWith("-")) continue;
     // Per-requirement options (pip-compile writes `--hash=sha256:...` on
     // continuation lines) follow the specifier; they are not part of it.
     const spec = line.split(";")[0].replace(REQUIREMENT_OPTION, "").trim();
-    const match = /^([A-Za-z0-9][A-Za-z0-9._-]*)(?:\s*\[[^\]]*\])?\s*(.*)$/.exec(spec);
+    const match = /^([A-Za-z0-9][A-Za-z0-9._-]*)(?![A-Za-z0-9._-])(?:\s*\[[^\]]*\])?\s*(?!\s)(.*)$/.exec(spec);
     const version = match ? exactClause(match[2]) : null;
     if (!match || version === null) continue;
     out.push({ name: normalizePythonName(match[1]), version });
@@ -1984,7 +1993,7 @@ export function parseRequirements(content: string): Array<{ name: string; versio
 /** A full Go module version: release, prerelease, pseudo-version, `+incompatible`. */
 const GO_VERSION = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 /** One go.sum line: module, version (`/go.mod` for the go.mod hash), and its `h1:` hash. */
-const GO_SUM_LINE = /^\S+\s+v\d+\.\d+\.\d+\S*\s+h\d+:[A-Za-z0-9+/=]+$/;
+const GO_SUM_LINE = /^\S+\s+v\d+\.\d+\.\d+(?!\d)\S*\s+h\d+:[A-Za-z0-9+/=]+$/;
 
 export function resolveGo(cwd: string): VersionSource {
   const goModPath = path.join(cwd, "go.mod");

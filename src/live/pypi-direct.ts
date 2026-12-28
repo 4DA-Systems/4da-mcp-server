@@ -18,7 +18,7 @@
 import * as path from "node:path";
 import { callMemo } from "../call-budget.js";
 import { normalizePythonName } from "./lockfile-parsers-pygo.js";
-import { pythonSpecAdmits } from "./pygo-parents.js";
+import { pythonSpecAdmits, uvEntries } from "./pygo-parents.js";
 import { escapedNameLabel, isPlainName, isShellSafeName, isShellSafeVersion } from "./shell-safe.js";
 import { readTextFile } from "./text-file.js";
 import { projectExists } from "../project-fs.js";
@@ -56,9 +56,9 @@ function subTable(block: string, header: string): string | null {
 type SpecifiersByName = Map<string, string[] | null>;
 function specifiersOf(text: string): SpecifiersByName {
   const out: SpecifiersByName = new Map();
-  for (const m of text.matchAll(/\{\s*name\s*=\s*"([^"]+)"([^}]*)\}/g)) {
-    const name = normalizePythonName(m[1]);
-    const specifier = /\bspecifier\s*=\s*"([^"]*)"/.exec(m[2])?.[1];
+  for (const m of uvEntries(text)) {
+    const name = normalizePythonName(m.name);
+    const specifier = /\bspecifier\s*=\s*"([^"]*)"/.exec(m.rest)?.[1];
     const had = out.get(name);
     if (specifier === undefined) out.set(name, null);
     else if (had) had.push(specifier);

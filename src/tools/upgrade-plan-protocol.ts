@@ -106,9 +106,9 @@ function cargoRestore(manifest: string | null, section: string, key: string): st
       continue;
     }
     if (table !== want) continue;
-    const m = /^\s*"?([A-Za-z0-9_-]+)"?\s*=\s*(.*?)\s*(?:#.*)?$/.exec(line);
+    const m = /^\s*"?([A-Za-z0-9_-]+)"?\s*=([^#]*)/.exec(line);
     if (!m || m[1] !== key) continue;
-    const value = m[2];
+    const value = m[2].trim();
     const simple = /^"([^"]*)"$/.exec(value);
     if (simple) return PLAIN_REQ.test(simple[1]) ? `set the line back to \`${key} = "${simple[1]}"\` in [${section}]` : null;
     const inline = /\bversion\s*=\s*"([^"]*)"/.exec(value);

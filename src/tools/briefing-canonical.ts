@@ -29,6 +29,7 @@ import type { CheckEcosystem } from "../live/release-metadata.js";
 import { checkableSpec } from "./briefing-names.js";
 import { credentialShape, looksLikeSecret } from "./briefing-task-screen.js";
 import { nameProblem } from "./dependency-check-screen.js";
+import { withoutEnd, withoutTail } from "../text-runs.js";
 
 type Manager = "npm" | "pnpm" | "yarn" | "bun" | "pip" | "uv" | "poetry" | "cargo" | "go" | "pipx";
 const ECOSYSTEM: Record<Manager, CheckEcosystem> = { npm: "npm", pnpm: "npm", yarn: "npm", bun: "npm", pip: "PyPI", uv: "PyPI", poetry: "PyPI", cargo: "crates.io", go: "Go", pipx: "PyPI" };
@@ -173,7 +174,7 @@ export function plainOperand(ecosystem: CheckEcosystem, raw: string): { name: st
   if (nameProblem(ecosystem, name) !== null || credentialShape(name) || looksLikeSecret(name) || looksLikeSecret(name.replace(/^@[^/]+\//, ""))) return null;
   // npm names are lower case (the registry takes no new name with capitals); a Go module path starts with a domain.
   if (ecosystem === "npm" && /[A-Z]/.test(name)) return null;
-  if (ecosystem === "Go" && (!/^[^/]*\.[^/]+\//.test(name) || name.endsWith("/") || name.includes("//"))) return null;
+  if (ecosystem === "Go" && (!/^[^/.]*\.[^/]+\//.test(name) || name.endsWith("/") || name.includes("//"))) return null;
   if (spec !== undefined && !(/^latest$/i.test(spec) || checkableSpec(ecosystem, spec) !== null)) return null;
   return { name, ...(spec !== undefined ? { spec } : {}) };
 }
@@ -248,7 +249,7 @@ function readAt(tokens: string[], m: number): { command: CanonicalCommand; end: 
     k = m + 2;
   } else {
     manager = managerOf(first);
-    const base = first.replace(/^[`"'(]+/, "").replace(/^.*[\\/]/, "").replace(/\.(?:cmd|exe|bat|ps1)$/i, "").replace(/[`"')]+$/, "");
+    const base = withoutEnd(first.replace(/^[`"'(]+/, "").replace(/^.*[\\/]/, "").replace(/\.(?:cmd|exe|bat|ps1)$/i, ""), "`\"')");
     if (!manager && RUNNER_WORDS.has(base)) runnerWord = base;
     const foreign = !manager && !runnerWord ? Object.hasOwn(FOREIGN, base.toLowerCase()) : false;
     if (foreign && /^(?:install|add|sync|update|upgrade|lock)$/.test(clean(tokens[m + 1] ?? "").toLowerCase())) {
@@ -278,7 +279,7 @@ function readAt(tokens: string[], m: number): { command: CanonicalCommand; end: 
     // named when a verb follows that word.
     if (!clean(tokens[v + 1] ?? "-").startsWith("-") && ADDING[manager!].has(clean(tokens[v + 2] ?? ""))) v++;
   }
-  let verb = clean(tokens[v] ?? "").replace(/[.!?]+$/, "");
+  let verb = withoutEnd(clean(tokens[v] ?? ""), ".!?");
   // `uv pip install`, `uv tool install`, `yarn global add`, `yarn workspace <name> add`.
   if (manager === "uv" && (verb === "pip" || verb === "tool") && clean(tokens[v + 1] ?? "") === "install") {
     verb = `${verb} install`;
@@ -326,7 +327,7 @@ function readAt(tokens: string[], m: number): { command: CanonicalCommand; end: 
     if (rawTok.includes("$(") || rawTok.includes("${") || (rawTok.startsWith("`") && j > m)) return { command: notWhole(manager!, verb, ecosystem, "a command substitution among its words", tokens, m, end), end };
     if (/,$/.test(t) || (t.includes(",") && ecosystem !== "PyPI")) return { command: notWhole(manager!, verb, ecosystem, "a comma in its list of packages", tokens, m, end), end };
     if (t.startsWith("-")) {
-      const flag = t.replace(/=.*$/, "");
+      const flag = withoutTail(t, /=/g);
       if (SWITCHES[manager!].has(t)) continue;
       if (ARITY[manager!].has(flag)) {
         const value = t.includes("=") ? t.slice(t.indexOf("=") + 1) : tokens[++j];

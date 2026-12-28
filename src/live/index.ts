@@ -74,6 +74,7 @@ import { isOfflineMode } from "../env-flags.js";
 import { errorKind, initFailureReason, noProjectReason, type InitStep } from "./init-failure.js";
 import { projectExists } from "../project-fs.js";
 import { readManifestText } from "./text-file.js";
+import { withoutEnd } from "../text-runs.js";
 
 /**
  * How a project is listed again when a failed init is retried (LiveIntelligence.retryInit): its resolution groups
@@ -1985,7 +1986,7 @@ export class LiveIntelligence {
   ): Promise<VulnerabilityScanResult> {
     // Asked about the workspace member the walk was started in: the answer is about the workspace root it read.
     const ws = this.discovery?.workspace;
-    const norm = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+    const norm = (p: string) => withoutEnd(p.replace(/\\/g, "/"), "/").toLowerCase();
     const reported = ws && norm(projectPath) === norm(ws.startedIn) ? ws.root : projectPath;
     // FAILED: nothing is scanned, and the result is no clean one (offline, with why).
     if (this.failure) return emptyVulnResult(reported, true, { count: 0, reason: this.failure.reason });

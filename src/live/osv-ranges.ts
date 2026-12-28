@@ -20,6 +20,7 @@ import { isMalwareRecord } from "./malware.js";
 import { pushAll } from "../array-utils.js";
 import { thirdPartyTimestamp } from "../untrusted-text.js";
 import { pushAllTo, pushTo } from "./push-to.js";
+import { MAX_VERSION_LENGTH } from "./release-length.js";
 
 /**
  * One affected span: [introduced, fixed), or [introduced, lastAffected]
@@ -222,7 +223,8 @@ const LOOSE_SEMVER = /^(v?)(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:([-+])?([0-9A-Za-z][0
  */
 export function coerceBound(bound: string, ecosystem: string): string {
   if (bound === "0" || !SEMVER_FAMILY.has(ecosystem) || isComparable(bound, ecosystem)) return bound;
-  const m = LOOSE_SEMVER.exec(bound.trim());
+  // (No release is longer than this: release-length.ts. The expression tries a run of digits in every place it can end.)
+  const m = bound.length > MAX_VERSION_LENGTH ? null : LOOSE_SEMVER.exec(bound.trim());
   if (!m) return bound;
   const [, v, major, minor, patch, sep, rest] = m;
   const core = `${v}${major}.${minor ?? "0"}.${patch ?? "0"}`;

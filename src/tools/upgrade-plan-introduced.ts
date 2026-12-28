@@ -100,7 +100,7 @@ const UNSCOPED = /^npm pkg set "(?:resolutions|overrides|pnpm\.overrides)\.([^"=
  * its census fails when a new template site appears. The planner writes no Bun command that sets a version (a Bun
  * step is `bun install`, or an override chained to it), so none is read here.
  */
-const SET_HEAD = /^(?:npm install|pnpm up|pnpm add(?: -[DO])?|yarn (?:upgrade|up|add)|yarn workspace \S+ add)((?: "?(?:@[^/\s"@]+\/)?[^@\s"-][^@\s"]*@[^"\s]+"?)+)((?: --?\S+)*)$/;
+const SET_HEAD = /^(?:npm install|pnpm up|pnpm add(?: -[DO])?|yarn (?:upgrade|up|add)|yarn workspace \S+ add)((?: "?(?:@[^/\s"@]+\/)?[^@\s"-][^@\s"]*@[^"\s]+"?)+)((?: -\S+)*)$/;
 const SPEC = /"?((?:@[^/\s"@]+\/)?[^@\s"]+)@([=^~]?)([^"\s]+)"?/g;
 /** An override or resolution an `npm pkg set` writes: `overrides.x`, `overrides.p.x`, `pnpm.overrides.p>x`, `resolutions.p/x`, `pnpm.overrides[x@1.0.0]`. */
 const SET_OVERRIDE = /npm pkg set "(overrides\.|pnpm\.overrides\.|pnpm\.overrides\[|resolutions\.)([^"=]+)=([^"]+)"/g;
@@ -355,7 +355,7 @@ function installedVersions(lockfile: string): Map<string, Set<string>> | Unsuppo
       readBunLock(text, new Map(), set);
       instances(set);
     } else if (base === "pnpm-lock.yaml") {
-      for (const m of text.matchAll(/^ {2}(\S[^\n]*?):\s*$/gm)) {
+      for (const m of text.matchAll(/^ {2}(\S[^\n\r\u2028\u2029]*?):\s*$/gm)) {
         const p = parsePnpmKey(m[1]);
         if (p) add(p[0], p[1]);
       }

@@ -25,6 +25,7 @@ import { quoteThirdParty } from "../untrusted-text.js";
 import { forbiddenKey } from "./briefing-confirm.js";
 import { FUNCTION_WORDS } from "./briefing-names.js";
 import { pushTo } from "../live/push-to.js";
+import { withoutEnd } from "../text-runs.js";
 
 /** A dependency the task names, with every installed copy. */
 export interface TaskPackage {
@@ -59,7 +60,7 @@ const VERSION_TOKEN = /^v?\d+(?:\.(?:\d+|x|\*))*(?:\.\d+)?(?:-[\w.]+)?$/i;
 
 /** Lowercased word-ish tokens, keeping package punctuation (@scope/name, a-b_c.d). */
 function tokenize(text: string): string[] {
-  return (text.match(/[@A-Za-z0-9][\w./@*-]*/g) ?? []).map((t) => t.replace(/[.,;:)]+$/, "").toLowerCase());
+  return (text.match(/[@A-Za-z0-9][\w./@*-]*/g) ?? []).map((t) => withoutEnd(t, ".,;:)").toLowerCase());
 }
 
 /**

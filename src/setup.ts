@@ -65,6 +65,7 @@ import { claudeAddLines, claudeCodeReport, claudeConfigDir, exeEnvOf, NO_EXE_ENV
 import { projectPlace, setupProject } from "./repository-top.js";
 import { DISK, setupNode, type NodeContext } from "./setup-node.js";
 import { NPX_ENV, PACKAGE, pinnedNpx, readPackageVersion } from "./usage.js";
+import { withoutTail } from "./text-runs.js";
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -482,7 +483,7 @@ function readConfig(filePath: string): ConfigRead {
 function backupPath(filePath: string): string {
   const plain = `${filePath}.bak`;
   if (!existsSync(plain)) return plain;
-  const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\..*$/, "");
+  const stamp = withoutTail(new Date().toISOString().replace(/[-:]/g, ""), /\./g);
   for (let n = 0; ; n++) {
     const candidate = `${filePath}.${stamp}${n === 0 ? "" : `-${n}`}.bak`;
     if (!existsSync(candidate)) return candidate;

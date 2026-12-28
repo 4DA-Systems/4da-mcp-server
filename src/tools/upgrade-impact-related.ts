@@ -102,7 +102,7 @@ export function shapeRelated(found: ResolvedRelated, symbols: string[], projectN
       continue;
     }
     const starts = span ? crossedMajorStarts(span, r.to, r.index.versions.filter((v) => (order(v.version, r.from) ?? 0) > 0 && (order(v.version, r.to) ?? 1) <= 0).map((v) => v.version)) : [];
-    const majorStart = (v: string) => starts.some((x) => order(v, x) === 0 || order(v.replace(/^(v?\d+(?:\.\d+)*).*$/, "$1"), x) === 0);
+    const majorStart = (v: string) => starts.some((x) => order(v, x) === 0 || order(v.replace(/^(v?\d+(?:\.\d+)*)[^]*$/, "$1"), x) === 0);
     const shaped = shapeChangelog(resolved.range.sections, symbols, "concise", [], {
       pkg: r.index.name,
       majorStart,

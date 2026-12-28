@@ -76,6 +76,7 @@ import { executeDependencyCheck } from "./dependency-check.js";
 import { isKnownSwitch, MAX_TASK_WORD, optionTakesValue, pathLikeOperand, screenedOut, screenTask, type TaskScreen } from "./briefing-task-screen.js";
 import { nearMissOf } from "./dependency-check-nearmiss.js";
 import { checkNameOnly, type NameOnlyAnswer } from "./briefing-task-name-check.js";
+import { withoutEnd, withoutTail } from "../text-runs.js";
 
 export interface NewPackage {
   name: string;
@@ -140,7 +141,7 @@ export function nameClean(signals: Signals): boolean {
  * that ecosystem's answer is not an answer for the name ("No published, non-withdrawn release of rsa
  * matches 4.7" outranked PyPI's proceed; pre-publish round 10, W16).
  */
-export const NO_SUCH_RELEASE = /is not a published version on|a hallucinated package|No published, non-withdrawn release of .+ matches /;
+export const NO_SUCH_RELEASE = /is not a published version on|a hallucinated package|No published, non-withdrawn release of .{1,900} matches /;
 
 /** What the name check found for one package a task adds. */
 export interface NewPackageFinding extends NewPackage {
@@ -283,11 +284,11 @@ const MANAGERS: Record<string, Manager> = {
 
 /** A token as a package name of the ecosystem (a trailing `@version` / `==version` dropped), or null. */
 export function asName(token: string, ecosystem: CheckEcosystem): string | null {
-  let name = token.replace(/[),.;:!?'"]+$/, "");
+  let name = withoutEnd(token, "),.;:!?'\"");
   const at = name.indexOf("@", 1);
   // `go get mod@v1.2.3` too: the version is not part of the module path (live/go-path.ts).
   if (at > 0) name = name.slice(0, at);
-  name = name.replace(/(?:[=~<>!]=?|\^).*$/, "");
+  name = withoutTail(name, /(?:[=~<>!]=?|\^)/g);
   if (name.length < 2 || VERSION_ONLY.test(name) || NOT_A_NAME.has(name.toLowerCase()) || PACKAGE_WORDS.has(name.toLowerCase())) return null;
   switch (ecosystem) {
     case "npm":
@@ -527,7 +528,7 @@ export function readTaskItems(task: string, deps: readonly ResolvedDependency[])
   const tokens = [...task.matchAll(TOKEN)];
   const raw = tokens.map((t) => t[0]);
   const starts = tokens.map((t) => t.index ?? 0);
-  const words = raw.map((t) => t.replace(/[.,;:)]+$/, "").toLowerCase());
+  const words = raw.map((t) => withoutEnd(t, ".,;:)").toLowerCase());
   const fallback = proseEcosystem(words, deps);
   const stated = statedEcosystem(words);
   // A TOML manifest entry is Cargo's or Poetry's, filed as the version reader files it (round 10, W3).
@@ -585,7 +586,7 @@ export function readTaskItems(task: string, deps: readonly ResolvedDependency[])
     return found[at];
   };
   /** The span of token `k` in the task, trailing punctuation aside. */
-  const span = (k: number): TaskSpan => ({ start: starts[k], end: starts[k] + raw[k].replace(/[.,;:)]+$/, "").length });
+  const span = (k: number): TaskSpan => ({ start: starts[k], end: starts[k] + withoutEnd(raw[k], ".,;:)").length });
   /** What separates token `k` from the next: a list separator, a clause break, or nothing. */
   const separatorAfter = (k: number): "list" | "clause" | null => {
     const gap = task.slice(span(k).end, k + 1 < raw.length ? starts[k + 1] : task.length);
@@ -595,7 +596,7 @@ export function readTaskItems(task: string, deps: readonly ResolvedDependency[])
   };
   /** The version token `k` carries itself: `axios@0.21.0`, `requests==2.19.0`, `django>=2,<3`. */
   const inlineVersion = (k: number, ecosystem?: CheckEcosystem): string | null => {
-    const token = raw[k].replace(/[.,;:)]+$/, "");
+    const token = withoutEnd(raw[k], ".,;:)");
     const at = token.indexOf("@", 1);
     const spec = at > 0 ? token.slice(at + 1) : (/^[A-Za-z0-9][\w.-]*((?:===?|~=|>=|<=|!=|>|<)\S+)$/.exec(token)?.[1] ?? null);
     return spec && isVersionSpec(spec) ? taskVersionText(spec, ecosystem) : null;
@@ -610,7 +611,7 @@ export function readTaskItems(task: string, deps: readonly ResolvedDependency[])
     if (separatorAfter(k) !== null) return null;
     while (v < words.length && VERSION_LEADS.has(words[v]) && separatorAfter(v) === null) v++;
     if (v >= words.length) return null;
-    const token = raw[v].replace(/[.,;:)]+$/, "");
+    const token = withoutEnd(raw[v], ".,;:)");
     if (!isVersionSpec(token) || (!bareNumbers && !/\d\.(?:\d|x|\*)|[<>~^!=-]/i.test(token))) return null;
     return { version: taskVersionText(token, ecosystem), at: v };
   };
@@ -718,7 +719,7 @@ export function readTaskItems(task: string, deps: readonly ResolvedDependency[])
           }
           foreign.push({ ...span(j), name: "", registry: manager.registry ?? word });
           if (!words[j].startsWith("-") && !isVersionSpec(words[j]) && !LIST_WORDS.has(words[j]) && words[j - 1] !== "-v" && words[j - 1] !== "--version") {
-            const name = raw[j].replace(/[),.;:!?'"]+$/, "").replace(/(?:[=~<>!]=?|[:@]).*$/, "");
+            const name = withoutTail(withoutEnd(raw[j], "),.;:!?'\""), /(?:[=~<>!]=?|[:@])/g);
             if (/^[a-z0-9][\w./-]*$/i.test(name) && !NOT_A_NAME.has(name.toLowerCase())) foreign[foreign.length - 1].name = name;
           }
           if (separatorAfter(j) === "clause") break;
@@ -760,7 +761,7 @@ export function readTaskItems(task: string, deps: readonly ResolvedDependency[])
           // option is known to take no value (`-D`, `-U`); after any other option it may be that option's
           // value, so it is not read, and is named as not read unless the option is known to take one
           // (re-check of the 2026-11-25 fixes, item 2). A long blank is a value the screen withheld.
-          const flag = task.slice(ws, we).replace(/[.,;:)`'"]+$/, "");
+          const flag = withoutEnd(task.slice(ws, we), ".,;:)`'\"");
           // `npm install prisma --save-dev` and ...: a closing backtick ends the command at its option (round 6, o31).
           if (/[`;]["')]*$/.test(task.slice(ws, we))) {
             while (j + 1 < raw.length && starts[j + 1] < we) j++;
@@ -773,8 +774,8 @@ export function readTaskItems(task: string, deps: readonly ResolvedDependency[])
           const gap = j + 1 < raw.length ? task.slice(we, starts[j + 1]) : "";
           // `cargo add hyper --vers 0.14.9`: the version of the crate before it, never a crate called "vers"
           // (third blind check, item 5).
-          if (ecosystem === "crates.io" && (flag === "--vers" || flag === "--version") && lastAdded && j + 1 < raw.length && /^[ \t]{1,3}$/.test(gap) && isVersionSpec(raw[j + 1].replace(/[.,;:)]+$/, ""))) {
-            const version = taskVersionText(raw[j + 1].replace(/[.,;:)]+$/, ""), ecosystem);
+          if (ecosystem === "crates.io" && (flag === "--vers" || flag === "--version") && lastAdded && j + 1 < raw.length && /^[ \t]{1,3}$/.test(gap) && isVersionSpec(withoutEnd(raw[j + 1], ".,;:)"))) {
+            const version = taskVersionText(withoutEnd(raw[j + 1], ".,;:)"), ecosystem);
             lastAdded.version = version;
             bound.push({ name: lastAdded.name, version, ...span(j + 1) });
             j++;
@@ -812,7 +813,7 @@ export function readTaskItems(task: string, deps: readonly ResolvedDependency[])
         }
         // A scoped npm name is lower case by npm's rule: one with capitals (`@x/aB3dE9fG`) is no package name,
         // and is never lower-cased into one (third blind check).
-        if (ecosystem === "npm" && raw[j].startsWith("@") && /[A-Z]/.test(raw[j].replace(/(?<=.)@.*$/, ""))) {
+        if (ecosystem === "npm" && raw[j].startsWith("@") && /[A-Z]/.test(withoutTail(raw[j], /(?<=.)@/g))) {
           unreadWords.push({ shown: `${raw[j].slice(0, 4)}...`, reason: "not read: npm package names are lower case, so this is no package name" });
           if (separatorAfter(j) === "clause") break;
           continue;
@@ -824,7 +825,7 @@ export function readTaskItems(task: string, deps: readonly ResolvedDependency[])
         fixed.push({ ...span(j), ecosystem });
         // After `@`: a version or range; for npm a dist-tag kept as written (`zustand@next`); anything else
         // (`zustand@<uuid>`) is a version that could not be read, never replaced by latest (third blind check, item 5).
-        const after = raw[j].indexOf("@", 1) > 0 ? raw[j].replace(/[.,;:)]+$/, "").slice(raw[j].indexOf("@", 1) + 1) : "";
+        const after = raw[j].indexOf("@", 1) > 0 ? withoutEnd(raw[j], ".,;:)").slice(raw[j].indexOf("@", 1) + 1) : "";
         const inline = inlineVersion(j, ecosystem);
         const tag = !inline && ecosystem === "npm" && NPM_TAG.test(after) && !/^[a-f\d]{7,}$/i.test(after) ? after : null;
         const pkg = add(name, ecosystem, false, false, inline ?? tag);
@@ -941,7 +942,7 @@ export function readTaskItems(task: string, deps: readonly ResolvedDependency[])
       const pepEcosystem = (): CheckEcosystem | null => {
         if (tomlEntry || raw[k].includes("@") || !PEP440_INLINE.test(raw[k])) return null;
         if (stated) return stated;
-        const bare = raw[k].replace(/(?:[=~<>!]=?).*$/, "").toLowerCase();
+        const bare = withoutTail(raw[k], /(?:[=~<>!]=?)/g).toLowerCase();
         const other = deps.find((d) => d.name.toLowerCase() === bare && d.ecosystem !== "PyPI");
         return other && !have.has(haveKey("PyPI", bare)) ? null : "PyPI";
       };
@@ -1048,7 +1049,7 @@ export function readTaskItems(task: string, deps: readonly ResolvedDependency[])
       // "add event-stream==3.3.6" in an npm project was judged on PyPI alone (no such name: unknown),
       // hiding npm's malware. npm is judged too with the same constraint, and the worst answer stands; in a
       // project that uses PyPI, only when PyPI has no such name or release (pre-publish round 10, W16).
-      const pepAlternatives: CheckEcosystem[] = pep === "PyPI" && !stated && asName(raw[k].replace(/(?:[=~<>!]=?).*$/, ""), "npm") !== null ? ["npm"] : [];
+      const pepAlternatives: CheckEcosystem[] = pep === "PyPI" && !stated && asName(withoutTail(raw[k], /(?:[=~<>!]=?)/g), "npm") !== null ? ["npm"] : [];
       const pepFallbackOnly = pepAlternatives.length > 0 && projectEcosystems(deps).includes("PyPI");
       if (pep) fixed.push({ ...span(k), ecosystem: pep, ...(pepAlternatives.length > 0 ? { alternatives: pepAlternatives } : {}), ...(pepFallbackOnly ? { fallbackOnly: true as const } : {}) });
       const pkg = tomlEntry || pep ? add(name, itemEcosystem, false, false, version) : add(name, fallback, true, !strong && !installing, version, LOOSE_VERBS.has(word));
@@ -1060,7 +1061,7 @@ export function readTaskItems(task: string, deps: readonly ResolvedDependency[])
       }
       if (pkg) listed.push({ pkg, strong });
       if (pkg && strong) listedStrong = true;
-      if (after) bound.push({ name: raw[k].replace(/[.,;:)]+$/, ""), version: after.version, ...span(after.at) });
+      if (after) bound.push({ name: withoutEnd(raw[k], ".,;:)"), version: after.version, ...span(after.at) });
       // "the lodahs package, and expres": a package word may close the item.
       if (PACKAGE_WORDS.has(words[next] ?? "") && separatorAfter(next - 1) === null) next++;
       // The next item: after a comma, "and", "&", "+" or "plus"; a clause break or a new verb ends the list

@@ -53,6 +53,7 @@ import { namesAnotherPackage } from "./document-name.js";
 import { compareVersions } from "./version-compare.js";
 import { escapeGoPath } from "./upgrade-go.js";
 import type { PackageReleaseIndex, RegistryLookup, ReleaseMetadataSource, ReleaseRecord, ReleaseRequirement, ReleaseRequirements } from "./release-metadata.js";
+import { withoutTail } from "../text-runs.js";
 
 const GO_PROXY = "https://proxy.golang.org";
 const TIMEOUT_MS = 15_000;
@@ -99,7 +100,7 @@ export function parseRetractions(goMod: string): Retraction[] {
   const entry = (text: string) => {
     const [body, ...comment] = text.split("//");
     const rationale = sanitizeThirdParty(comment.join("//")) || null;
-    const interval = /^\s*\[\s*(v\S+?)\s*,\s*(v\S+?)\s*\]\s*$/.exec(body);
+    const interval = /^\s*\[\s*(v[^\s,]+)\s*,\s*(v[^\s\]]+)\s*\]\s*$/.exec(body);
     if (interval) out.push({ low: interval[1], high: interval[2], rationale });
     else {
       const single = /^\s*(v\S+)\s*$/.exec(body);
@@ -108,7 +109,7 @@ export function parseRetractions(goMod: string): Retraction[] {
   };
   const lines = goModLines(goMod);
   for (let i = 0; i < lines.length; i++) {
-    const m = /^\s*retract\s+(.*)$/.exec(lines[i]);
+    const m = /^\s*retract\s+(?!\s)(.*)$/.exec(lines[i]);
     if (!m) continue;
     if (m[1].trim().startsWith("(")) {
       for (i++; i < lines.length && !/^\s*\)/.test(lines[i]); i++) entry(lines[i]);
@@ -133,15 +134,15 @@ export function parseModuleDeprecation(goMod: string): string | null {
   if (at < 0) return null;
   const comments: string[] = [];
   for (let i = at - 1; i >= 0 && /^\s*\/\//.test(lines[i]); i--) comments.unshift(lines[i].trim().slice(2).trim());
-  const suffix = /\/\/(.*)$/.exec(lines[at]);
-  if (suffix) comments.push(suffix[1].trim());
+  const code = withoutTail(lines[at], /\/\//g).length;
+  if (code < lines[at].length) comments.push(lines[at].slice(code + 2).trim());
   const m = /(?:^|\n\n)Deprecated: *([\s\S]*?)(?:$|\n\n)/.exec(comments.join("\n"));
   const message = m ? sanitizeThirdParty(m[1].replace(/\s+/g, " ").trim()) : "";
   return message ? message : null;
 }
 
 /** A module path as go.mod writes one: path elements of letters, digits and `. _ ~ -`, the first with a dot (a host). */
-const GO_MODULE_PATH = /^[A-Za-z0-9][A-Za-z0-9._~-]*\.[A-Za-z0-9._~-]+(?:\/[A-Za-z0-9._~-]+)*$/;
+const GO_MODULE_PATH = /^(?=[^./]+\.[^/])[A-Za-z0-9][A-Za-z0-9._~-]*(?:\/[A-Za-z0-9._~-]+)*$/;
 const GO_MODULE_PATH_MAX = 255;
 
 /**
@@ -152,7 +153,7 @@ const GO_MODULE_PATH_MAX = 255;
 export function goModModulePath(goMod: string): string | null {
   const lines = goModLines(goMod);
   for (let i = 0; i < lines.length; i++) {
-    const m = /^\s*module(?=[\s("`])\s*(.*)$/.exec(lines[i]);
+    const m = /^\s*module(?=[\s("`])\s*(?!\s)(.*)$/.exec(lines[i]);
     if (!m) continue;
     let rest = m[1].split("//")[0].trim();
     if (rest.startsWith("(")) {
@@ -209,7 +210,7 @@ export function parseGoRequires(goMod: string): ReleaseRequirements {
   };
   const lines = goModLines(goMod);
   for (let i = 0; i < lines.length; i++) {
-    const m = /^\s*require\b\s*(.*)$/.exec(lines[i]);
+    const m = /^\s*require\b\s*(?!\s)(.*)$/.exec(lines[i]);
     if (!m) continue;
     if (m[1].trim().startsWith("(")) {
       for (i++; i < lines.length && !/^\s*\)/.test(lines[i]); i++) entry(lines[i]);

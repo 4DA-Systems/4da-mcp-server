@@ -28,6 +28,7 @@ import { credentialShape, looksLikeSecret } from "./briefing-task-screen.js";
 import { pep508, readSnippets, type SnippetRead } from "./briefing-snippets.js";
 import { readingStopped } from "../call-budget.js";
 import { projectReadFileSync, projectRealpathNative, projectStatSync } from "../project-fs.js";
+import { withoutEnd, withoutTail } from "../text-runs.js";
 export { pep508 };
 
 export interface InstallCommand {
@@ -73,7 +74,7 @@ export function operandName(operand: string): string {
   const scoped = operand.startsWith("@");
   const at = operand.indexOf("@", scoped ? 1 : 0);
   const head = at > 0 ? operand.slice(0, at) : operand;
-  return head.replace(/\[.*$/, "").replace(/(?:===?|~=|>=|<=|!=|>|<|\^|~).*$/, "");
+  return withoutTail(withoutTail(head, /\[/g), /(?:===?|~=|>=|<=|!=|>|<|\^|~)/g);
 }
 
 /** A spec of release numbers and operators only: no pre-release or build label, no tag (what the detector may send). */
@@ -88,7 +89,8 @@ export function operandSpec(operand: string, ecosystem: CheckEcosystem): string 
     return spec && !/^npm:/i.test(spec) ? spec : undefined;
   }
   if (ecosystem !== "PyPI") return undefined;
-  const m = /(?:===?|~=|>=|<=|!=|>|<)[^;\s]*$/.exec(operand.replace(/^[^[]*\[[^\]]*\]/, (x) => x.replace(/\[[^\]]*\]$/, "")));
+  const last = /(?<![^;\s])[^;\s]*$/.exec(operand.replace(/^[^[]*\[[^\]]*\]/, (x) => x.slice(0, x.indexOf("["))))?.[0] ?? "";
+  const m = /(?:===?|~=|>=|<=|!=|>|<)[^]*$/.exec(last);
   if (!m) return undefined;
   // `==3.2.0` is the release 3.2.0, as the reader writes it; a range keeps its operators.
   return /^===?[^=<>!~,]+$/.test(m[0]) ? m[0].replace(/^===?/, "") : m[0];
@@ -229,7 +231,7 @@ export function strictEvidence(task: string): StrictEvidence {
   const requireBlock = /\brequire[ \t]*\(/.test(text);
   // F8, F9 (round 14): nothing of a command not read whole, or of a command of a manager this briefing does not read,
   // is offered or looked up: every word of it is consumed, wherever the readers would find it.
-  for (const c of commands) if (!c.canonical) for (const w of c.text.toLowerCase().split(/[^\p{L}\p{N}@._/-]+/u)) if (w) wordWide.add(w.replace(/[.]+$/, ""));
+  for (const c of commands) if (!c.canonical) for (const w of c.text.toLowerCase().split(/[^\p{L}\p{N}@._/-]+/u)) if (w) wordWide.add(withoutEnd(w, "."));
   for (const w of unreadCommands(text).words) wordWide.add(w);
   const allHere = (map: Map<string, number>, w: string) => (map.get(w) ?? 0) > 0 && (map.get(w) ?? 0) >= (inTask.get(w) ?? 0);
   const consumedHere = (word: string) => {
@@ -257,7 +259,7 @@ export function strictEvidence(task: string): StrictEvidence {
     if (fits.length === 0) return;
     if (!formPairs.some((f) => f.name === name && f.spec === spec)) formPairs.push({ name, spec, ecosystems: ecosystems ? fits : null });
   };
-  if (go()) for (const m of text.matchAll(/(?<![\w@\/.-])([a-z0-9.-]+\.[a-z]{2,}\/[^\s@`'"]+)@(v[^\s,;`'")\]]+)/gi)) addForm(m[1], m[2], ["Go"]);
+  if (go()) for (const m of text.matchAll(/(?<![\w@\/.-])([a-z0-9.-]+\.[a-z]{2,}\/[^\s@`'"]{1,300})@(v[^\s,;`'")\]]+)/gi)) addForm(m[1], m[2], ["Go"]);
   // Forms that tie a version to a name, for example (round 11, P1: best effort, never a complete list): name@spec,
   // the spec bare or quoted (blanks and `||` inside quotes); `alias@npm:name@spec` (tied to name); PEP 440 operators,
   // compact or with blanks; `name = "spec"`; `"name": "spec"`; `"alias": "npm:name@spec"`.
@@ -346,7 +348,7 @@ export function unreadCommands(task: string): { names: string[]; words: Set<stri
   const names: string[] = [];
   const words = new Set<string>();
   const take = (segment: readonly string[]) => {
-    for (const t of segment) for (const w of t.toLowerCase().split(/[^\p{L}\p{N}@._/-]+/u)) if (w) words.add(w.replace(/[.]+$/, ""));
+    for (const t of segment) for (const w of t.toLowerCase().split(/[^\p{L}\p{N}@._/-]+/u)) if (w) words.add(withoutEnd(w, "."));
   };
   for (const raw0 of task.slice(0, 200_000).normalize("NFKC").split(/\r?\n/).slice(0, 20_000)) {
     if (!MANAGER_NAME.test(raw0)) continue;
@@ -415,7 +417,7 @@ export function bareName(word: string): string {
   let w = word.trim().replace(/^["'`(]+/, "");
   const at = w.indexOf("@", w.startsWith("@") ? 1 : 0);
   if (at > 0) w = w.slice(0, at);
-  w = w.replace(/\[.*$/, "").replace(/(?:===?|~=|!=|>=|<=|[<>^~]).*$/, "").replace(/["'`),.;:!?]+$/, "");
+  w = withoutEnd(withoutTail(withoutTail(w, /\[/g), /(?:===?|~=|!=|>=|<=|[<>^~])/g), "\"'`),.;:!?");
   return w;
 }
 
@@ -481,7 +483,7 @@ export function requirementsPairs(root: string, files: readonly string[], read: 
         continue;
       }
       line += raw;
-      const l = line.replace(/(?:^|[ \t])#.*$/, "").trim();
+      const l = withoutTail(line, /(?:^|[ \t])#/g).trim();
       line = "";
       const nested = /^-(?:r|c|-requirement|-constraint)(?:[ \t]+|=)(\S+)$/.exec(l);
       if (nested) {

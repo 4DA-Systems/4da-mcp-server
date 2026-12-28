@@ -8,6 +8,7 @@
 
 import type { SqliteStatement } from "../sqlite-driver.js";
 import type { FourDADatabase } from "../db.js";
+import { withoutEnd } from "../text-runs.js";
 
 /** `stmt.all(...)`, or [] when the statement cannot run: a read here never throws out of the tool. */
 export function allRows<T>(stmt: SqliteStatement, ...args: unknown[]): T[] {
@@ -20,7 +21,7 @@ export function allRows<T>(stmt: SqliteStatement, ...args: unknown[]): T[] {
 
 /** Lowercase, forward slashes, no trailing slash (`knowledge_decay::normalize_project_path`). */
 export function normPath(p: string): string {
-  return p.replace(/\\/g, "/").toLowerCase().replace(/\/+$/, "");
+  return withoutEnd(p.replace(/\\/g, "/").toLowerCase(), "/");
 }
 
 /**

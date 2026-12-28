@@ -62,6 +62,7 @@ import { isOsvAdvisoryId, osvAdvisoryId, quoteThirdParty, registryQuote } from "
 import type { OsvEcosystem, OsvVulnerability } from "./types.js";
 import { osvCacheKey } from "./osv-scanner.js";
 import { projectExists, projectReadFileSync } from "../project-fs.js";
+import { withoutEnd } from "../text-runs.js";
 
 const TIMEOUT_MS = 15_000;
 const ADVISORY_TTL = 6 * 3600;
@@ -1828,12 +1829,12 @@ interface CargoDecl {
   otherSource: boolean;
 }
 
-const unquote = (s: string) => s.trim().replace(/^["']+|["']+$/g, "");
+const unquote = (s: string) => s.trim().replace(/^["']+|(?<!["'])["']+$/g, "");
 const crateKey = (name: string) => name.trim().toLowerCase().replace(/_/g, "-");
 
 /** `[dependencies]`, `[dev-dependencies.foo]`, `[target.'cfg(unix)'.build-dependencies]`, ... */
 function cargoTable(header: string): { kind: CargoDecl["kind"]; target: string | null; key: string | null } | null {
-  const inner = header.replace(/^\[+/, "").replace(/\]+$/, "").trim();
+  const inner = withoutEnd(header.replace(/^\[+/, ""), "]").trim();
   let target: string | null = null;
   let rest = inner;
   if (inner.startsWith("target.")) {
@@ -1969,7 +1970,7 @@ const MAX_MEMBERS_NAMED = 4;
  * manifest is not a workspace root, no member declares this copy, or a requirement could not be read.
  */
 function cargoWorkspaceFix(rootDir: string, rootManifest: string, crate: string, installed: string, target: string): DirectFix | null {
-  if (!/^\s*\[workspace\]\s*(?:#.*)?$/m.test(rootManifest)) return null;
+  if (!/^[^\S\n\r\u2028\u2029]*\[workspace\][^\S\n\r\u2028\u2029]*(?:#.*)?$/m.test(rootManifest)) return null;
   const holding: Array<{ dir: string; req: string; admitsTarget: boolean }> = [];
   let memberManifests: string[];
   try {
@@ -2133,7 +2134,7 @@ function pypiPinEdit(head: string, tail: string, file: string, name: string, ins
   const marker = comment < 0 ? tail : tail.slice(0, comment);
   // The marker is quoted as written, blanks before the `;` included: the app and this server share
   // the rule vector for this sentence (fc-050), and a quoted line the user can find is the point.
-  const markerText = marker.trim() === "" ? "" : plainMarker(marker) ? marker.replace(/[ \t]+$/, "") : null;
+  const markerText = marker.trim() === "" ? "" : plainMarker(marker) ? withoutEnd(marker, " \t") : null;
   const keep = comment >= 0 ? " (keep the comment that follows it on that line)" : "";
   if (PEP508_HEAD.test(requirement) && markerText !== null) {
     return `change \`${requirement}==${installed}${markerText}\` to \`${requirement}==${target}${markerText}\` in ${where}${keep}`;

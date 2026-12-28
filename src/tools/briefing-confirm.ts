@@ -246,7 +246,7 @@ export function readDeclarations(raw: unknown): { entries: DeclaredPackage[]; re
     }
     const problem = declarationProblem(item);
     if (problem) {
-      const credential = /credential.s shape is not an? ([^;]+);/.exec(problem);
+      const credential = /credential.s shape is not an? ([^;]{1,300});/.exec(problem);
       refused.push({ shown: where, reason: credential ? CREDENTIAL_REFUSAL(credential[1]) : `refused: ${problem}; nothing in it was sent` });
       const o = (item ?? {}) as Record<string, unknown>;
       // A refused entry that says private (`false`, or the string "false": round 7, C9c) still forbids its name.
@@ -358,7 +358,9 @@ export function readNotPackages(raw: unknown): { words: string[]; refused: NotRe
 export function forbiddenKey(name: string): string {
   // A Go module's major-version suffix names the same private path: example.com/zqx/lib/v2 is example.com/zqx/lib.
   // An npm alias or an ecosystem prefix (`npm:x`) names the same package (fourth check, f-alias2).
-  return baseName(name).replace(/!/g, "").replace(/^(.+\/.+)\/v\d+$/, "$1").replace(/[-_.]+/g, "-");
+  const plain = baseName(name).replace(/!/g, "");
+  const suffix = /\/v\d+$/.exec(plain);
+  return (suffix && /.\/./.test(plain.slice(0, suffix.index)) ? plain.slice(0, suffix.index) : plain).replace(/[-_.]+/g, "-");
 }
 
 /**

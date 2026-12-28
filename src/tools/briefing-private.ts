@@ -14,6 +14,7 @@ import { AMBIGUOUS_SPEC_MARK, NOT_REGISTRY_MARK, UNREAD_CATALOG_MARK } from "../
 import type { ResolvedDependency } from "../live/types.js";
 import { detectTaskPackages } from "./briefing-task-scope.js";
 import { boundWords, MAX_TASK_WORD } from "./briefing-task-screen.js";
+import { withoutEnd } from "../text-runs.js";
 
 export interface PrivateTaskPackage {
   package: string;
@@ -84,7 +85,7 @@ export function privateTaskPackages(task: string, files: string[], live: Private
   }
   // A private dependency named by its short name: "upgrade telemetry-x to 3.1" for @sigma/telemetry-x,
   // "update secret-go" for github.com/acmecorp/secret-go (blind audit round 3).
-  const words = new Set((task.match(NAME_TOKEN) ?? []).map((t) => t.replace(/[.,;:]+$/, "").toLowerCase()));
+  const words = new Set((task.match(NAME_TOKEN) ?? []).map((t) => withoutEnd(t, ".,;:").toLowerCase()));
   // A short name the project also installs publicly (`react` beside a private `@acme/react`) is that public package.
   const publicNames = new Set((live.getAuditDeps?.() ?? []).map((d) => d.name.toLowerCase()));
   for (const p of live.getPrivateDependencies?.() ?? []) {
@@ -111,7 +112,7 @@ export function privateTaskPackages(task: string, files: string[], live: Private
     for (const token of new Set(task.match(NAME_TOKEN) ?? [])) {
       if (token.length > MAX_TASK_WORD) continue;
       if (++asked > MAX_PRIVATE_WORDS) break;
-      const name = token.replace(/[.,;:]+$/, "");
+      const name = withoutEnd(token, ".,;:");
       for (const asked of ECOSYSTEMS) {
         // The ecosystem that makes it private, not the first one asked (blind audit round 5, 5).
         const reason = live.privateReason(asked, name);

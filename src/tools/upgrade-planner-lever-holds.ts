@@ -162,6 +162,6 @@ async function liftedRelease(
 
 /** A reason with the rejected lever release's install command taken out and its advice turned into a warning. */
 function withoutCommand(reason: string, name: string, to: string): string {
-  const quoted = reason.replace(/\s*\(`[^`]*`\)/g, (m) => (m.includes(`${name}@${to}`) ? "" : m));
+  const quoted = reason.replace(/(?<!\s)\s*\(`[^`]*`\)/g, (m) => (m.includes(`${name}@${to}`) ? "" : m));
   return quoted.replace(/ \(a major upgrade\)/, "").replace(`upgrade ${name} to ${to}`, `upgrading ${name} to ${to} would drop it, but ${to} is NOT a clean fix (see below), so no command is given`);
 }

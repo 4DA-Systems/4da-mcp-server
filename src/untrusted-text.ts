@@ -145,7 +145,7 @@ export function quoteThirdParty(text: unknown, max: number = QUOTE_MAX): string 
   if (flat.length <= max) return flat;
   const cut = flat.slice(0, max);
   const atWord = cut.lastIndexOf(" ");
-  return `${cut.slice(0, atWord >= max / 2 ? atWord : max).replace(/[\s,;:.]+$/, "")}...`;
+  return `${cut.slice(0, atWord >= max / 2 ? atWord : max).replace(/(?<![\s,;:.])[\s,;:.]+$/, "")}...`;
 }
 
 /** npm's package-name grammar (validate-npm-package-name), legacy capitals included. */

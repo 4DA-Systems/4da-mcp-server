@@ -17,6 +17,7 @@ import { callMemo } from "../call-budget.js";
 import { projectExists, projectReadFileSync } from "../project-fs.js";
 import { compiledRequirements, confinedInclude, parseRequirements, requirementFiles, requirementOptions, type CompiledRequirements } from "./lockfile-parsers-pygo.js";
 import { readTextFile } from "./text-file.js";
+import { withoutTail } from "../text-runs.js";
 
 /** Requirements files looked at for one folder's pins: the ones the scan reads, then their `-r` includes. */
 const MAX_FILES = 32;
@@ -95,7 +96,7 @@ export function editName(name: string): string {
 function requirementCount(body: string): number {
   let n = 0;
   for (const raw of body.replace(/\\\r?\n/g, " ").split(/\r?\n/)) {
-    const line = raw.replace(/(^|\s)#.*$/, "").trim();
+    const line = withoutTail(raw, /(^|\s)#/g).trim();
     if (line && !line.startsWith("-") && /^[A-Za-z0-9]/.test(line)) n++;
   }
   return n;

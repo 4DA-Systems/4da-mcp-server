@@ -78,6 +78,7 @@ import { recordedCallHosts, withinCallBudget } from "../call-budget.js";
 import { heldAffectedRows, heldImpactText, judgeTargetHeld, type HeldContext, type HeldImpact } from "./upgrade-impact-held.js";
 import { escapeUnsafeDirs, liveUnsafeDirs } from "../live/shell-safe.js";
 import { projectReadFileSync } from "../project-fs.js";
+import { withoutTail } from "../text-runs.js";
 
 export interface UpgradeImpactParams {
   package: string;
@@ -540,7 +541,7 @@ export async function analyzeUpgradeImpact(
   const upType = upgradeType(semverish(from, eco), semverish(to, eco));
   // A major upgrade looks for migration guides, crossed X.0.0 notes and same-repository packages.
   // A pre-release target on a later major (diesel 1.4.8 -> 2.0.0-rc.0; H4) crosses that major too.
-  const crossesMajor = upType === "major" || (upType === "prerelease" && majorsCrossed(semverish(from, eco).replace(/-.*$/, ""), semverish(to, eco).replace(/-.*$/, "")) > 0);
+  const crossesMajor = upType === "major" || (upType === "prerelease" && majorsCrossed(withoutTail(semverish(from, eco), /-/g), withoutTail(semverish(to, eco), /-/g)) > 0);
   const span = crossesMajor ? parseSpan(semverish(from, eco), semverish(to, eco)) : null;
   // Where reading GitHub releases may stop: the earliest registry publish time in (from, to], pre-releases included.
   const publishedInRange = [
@@ -638,7 +639,7 @@ export async function analyzeUpgradeImpact(
   const shaped = shapeChangelog(range.sections, symbolsAll, format, features, {
     pkg: index.name,
     ...(span !== null ? { calledNames: projectNames } : {}),
-    majorStart: (v) => starts.some((x) => order(v, x) === 0 || order(v.replace(/^(v?\d+(?:\.\d+)*).*$/, "$1"), x) === 0),
+    majorStart: (v) => starts.some((x) => order(v, x) === 0 || order(v.replace(/^(v?\d+(?:\.\d+)*)[^]*$/, "$1"), x) === 0),
     prerelease: (v) => isPrerelease(v, eco),
     supplemented: new Set(resolved.supplemented),
   });

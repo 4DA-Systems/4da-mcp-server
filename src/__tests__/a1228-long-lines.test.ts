@@ -339,6 +339,33 @@ describe("a line is read once, and as the expression it replaces read it", () =>
   });
 });
 
+describe("the prose that names an unsafe directory builds no expression from the names", () => {
+  // Counted, not timed: the old expression of 8,000 characters of names cost 4 to 22 s on one machine and under 2.5 s in a container.
+  it("the longest expression built for a path of 6,000 characters is a short one", () => {
+    const real = globalThis.RegExp;
+    let longest = 0;
+    let built = 0;
+    const measured = (args: unknown[]) => {
+      const source = args[0] instanceof real ? args[0].source : String(args[0]);
+      built++;
+      longest = Math.max(longest, source.length);
+      return args as ConstructorParameters<typeof RegExp>;
+    };
+    globalThis.RegExp = new Proxy(real, { construct: (_t, args) => new real(...measured(args)), apply: (_t, _self, args) => real(...measured(args)) });
+    try {
+      new RegExp("counted");
+      const dir = `a$(x)/${"b/".repeat(3_000)}`;
+      const dirs = liveUnsafeDirs({ getLockfileProblems: () => [{ file: `${dir}req.txt` }] });
+      const out = escapeUnsafeDirs({ reasons: [`${dir}req.txt was not found`, "in a$(x) too"] }, dirs);
+      expect(out.reasons[1]).toBe(`in ${unsafeDirLabel("a$(x)")} too`);
+    } finally {
+      globalThis.RegExp = real;
+    }
+    expect(built).toBeGreaterThan(0);
+    expect(longest).toBeLessThan(1_000);
+  });
+});
+
 describe("a long line is read in a time no reader in the square comes near", () => {
   let dir: string;
   beforeEach(() => {
@@ -439,12 +466,12 @@ describe("a long line is read in a time no reader in the square comes near", () 
     }, 20_000);
 
     it("a yarn.lock whose __metadata table names no version is read one way", () => {
-      // Thirteen such lines took the old expression 2 s and each one more four times that: 2 KB of them never ended.
-      fs.writeFileSync(path.join(dir, "yarn.lock"), `__metadata:\n${"    a\n".repeat(13)}`);
+      // Fifteen such lines took the old expression 30 s and each one more four times that: 2 KB of them never ended.
+      fs.writeFileSync(path.join(dir, "yarn.lock"), `__metadata:\n${"    a\n".repeat(15)}`);
       const started = performance.now();
       expect(projectYarn(dir, dir)).toEqual({ version: null, lockfileFormat: null });
       expect(performance.now() - started).toBeLessThan(500);
-      fs.writeFileSync(path.join(dir, "yarn.lock"), `__metadata:\n${"    a\n".repeat(13)}  version: 6\n`);
+      fs.writeFileSync(path.join(dir, "yarn.lock"), `__metadata:\n${"    a\n".repeat(15)}  version: 6\n`);
       expect(projectYarn(dir, dir)?.lockfileFormat).toBe(6);
     }, 20_000);
 
@@ -466,7 +493,7 @@ describe("a long line is read in a time no reader in the square comes near", () 
         ["poetry.lock", poetry('zq-b = ">=1"', `3${blanks}x`)],
         ["poetry.lock", poetry(`zq-b = ">=1"\n${"a\r".repeat(N / 2)}`)],
         ["poetry.lock", poetry('zq-b = ">=1"').replace("[metadata]\n", "[metadata]\r".repeat(N / 3)).replace("python-versions", "python")],
-        ["uv.lock", `version = 1\n\n[[package]]\nname = "zq-a"\nversion = "1.0.0"\ndependencies = [${'{ name = "zq-b" }, '.repeat(2)}${'{name="c"'.repeat(N / 9)}\n`],
+        ["uv.lock", `version = 1\n\n[[package]]\nname = "zq-a"\nversion = "1.0.0"\ndependencies = [${'{ name = "zq-b" }, '.repeat(2)}${'{name="c"'.repeat(N / 3)}\n`],
       ];
       files.forEach(([name, text], i) => {
         const at = path.join(dir, String(i));
@@ -478,8 +505,8 @@ describe("a long line is read in a time no reader in the square comes near", () 
     }, 20_000);
 
     it("a go.mod's module and require lines", () => {
-      // Twenty-eight segments and a word after them took the old expression 10 s, and each segment more twice that.
-      quick(() => expect(parseGoMod(`module a${"/a".repeat(28)} x\n`).module).toBeNull());
+      // Thirty-one segments and a word after them took the old expression 80 s, and each segment more twice that.
+      quick(() => expect(parseGoMod(`module a${"/a".repeat(31)} x\n`).module).toBeNull());
       quick(() => expect(parseGoMod(`module a${"/a".repeat(N / 2)} x\nmodule zq.example/m\n`).module).toBe("zq.example/m"));
       for (const line of [`require${blanks}x\ry`, `replace${blanks}x\ry`, `${"/".repeat(N)}\rx`, `${"// indirect ".repeat(N / 12)}\rx`, `module${blanks}"`]) quick(() => expect(parseGoMod(`${line}\nrequire zq.example/b v1.0.0\n`).requires).toHaveLength(1), line.slice(0, 12));
     }, 20_000);

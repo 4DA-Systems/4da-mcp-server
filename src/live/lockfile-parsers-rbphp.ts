@@ -17,6 +17,7 @@ import { publicMirrorHosts } from "./private-configs.js";
 import { sourceLabel, type PrivateIndexEntry } from "./private-packages.js";
 import { readTextFile } from "./text-file.js";
 import { projectExists } from "../project-fs.js";
+import { withoutEnd } from "../text-runs.js";
 
 /** The public RubyGems hosts a `GEM` section's `remote:` may name. */
 const PUBLIC_GEM_HOSTS = new Set(["rubygems.org", "index.rubygems.org", "gems.rubygems.org", "api.rubygems.org"]);
@@ -26,7 +27,7 @@ const PUBLIC_COMPOSER_HOSTS = new Set(["repo.packagist.org", "packagist.org", "a
 const hostOf = (url: unknown): string | null => {
   if (typeof url !== "string") return null;
   try {
-    return new URL(url).hostname.toLowerCase().replace(/\.+$/, "");
+    return withoutEnd(new URL(url).hostname.toLowerCase(), ".");
   } catch {
     return null;
   }
@@ -393,7 +394,7 @@ interface ComposerRepository {
   type: string;
 }
 
-const normaliseRepoUrl = (url: string) => url.trim().toLowerCase().replace(/\.git$/, "").replace(/\/+$/, "");
+const normaliseRepoUrl = (url: string) => withoutEnd(url.trim().toLowerCase().replace(/\.git$/, ""), "/");
 
 /**
  * What stands for the repositories of a composer.json that is there and could not be read: which ones it declares is

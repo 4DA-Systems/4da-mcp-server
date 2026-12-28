@@ -20,6 +20,7 @@ import { refusedLinkOnPath, refusedLinkWords } from "../path-links.js";
 import { pathReach } from "../path-reach.js";
 import { nearestProjectAbove, scanProjectTree, treeResolutionGroups } from "../project-tree.js";
 import { projectRealpathNative, projectStatSync } from "../project-fs.js";
+import { withoutEnd } from "../text-runs.js";
 
 /** Files that make a directory a project (manifests and lockfiles of the supported ecosystems). */
 const PROJECT_MARKERS = [
@@ -67,7 +68,7 @@ export function isProjectDir(dir: string): boolean {
 
 /** Lowercased, forward slashes, no trailing slash: the form the app's plan stores project paths in. */
 export function normalizeProjectPath(p: string): string {
-  return path.resolve(p).replace(/\\/g, "/").toLowerCase().replace(/\/+$/, "");
+  return withoutEnd(path.resolve(p).replace(/\\/g, "/").toLowerCase(), "/");
 }
 
 /** True when `candidate` is `root` or inside it. */
@@ -169,9 +170,9 @@ export function serverDirectoryRefusal(refused: string): string {
 
 /** The POSIX path inside a WSL distribution that `\\wsl$\<distro>\x` or `\\wsl.localhost\<distro>\x` names; null for any other path. */
 function wslPosixPath(dir: string): string | null {
-  const m = /^[\\/]{2}(?:wsl\$|wsl\.localhost)[\\/]+[^\\/]+(?:[\\/]+(.*))?$/i.exec(dir);
+  const m = /^[\\/]{2}(?:wsl\$|wsl\.localhost)[\\/]+[^\\/]+(?:[\\/]+(?![\\/])(.*))?$/i.exec(dir);
   if (!m) return null;
-  const rest = (m[1] ?? "").replace(/\\/g, "/").replace(/\/+$/, "");
+  const rest = withoutEnd((m[1] ?? "").replace(/\\/g, "/"), "/");
   return `/${rest}`;
 }
 
@@ -211,7 +212,7 @@ function lexicalSystemDirectoryProblem(dir: string, options: { platform?: NodeJS
   if (!p.isAbsolute(dir)) return null;
   const caseless = platform === "win32" || platform === "darwin";
   const norm = (x: string) => {
-    const clean = p.normalize(x).replace(/[\\/]+$/, "");
+    const clean = withoutEnd(p.normalize(x), "\\/");
     return caseless ? clean.toLowerCase() : clean;
   };
   const at = norm(dir);

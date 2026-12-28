@@ -23,7 +23,8 @@
 
 import * as path from "node:path";
 import { callMemo } from "../call-budget.js";
-import { lastLineEndIn, readTextFile } from "./text-file.js";
+import { readTextFile } from "./text-file.js";
+import { lastLineEndIn } from "../text-runs.js";
 import type { LockfileFormat } from "./lockfile-parents.js";
 import { projectExists } from "../project-fs.js";
 

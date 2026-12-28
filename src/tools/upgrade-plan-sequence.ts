@@ -242,7 +242,7 @@ export function parseCommand(run: string): Parsed {
   if (precise) return { kind: "precise", pkg: precise[1], from: precise[2], to: precise[3] };
   const pre = /^cargo update((?: -p \S+)+)$/.exec(run);
   if (pre) return { kind: "pre", specs: pre[1].trim().split(/\s+/).filter((s) => s !== "-p") };
-  const goget = /^go get (\S+@\S+(?: \S+@\S+)*)$/.exec(run);
+  const goget = /^go get ([^\s@]+@\S+(?: [^\s@]+@\S+)*)$/.exec(run);
   if (goget) return { kind: "goget", mods: goget[1].split(" ").map((a) => ({ module: a.slice(0, a.lastIndexOf("@")), version: a.slice(a.lastIndexOf("@") + 1) })) };
   if (run === "go mod tidy") return { kind: "tidy" };
   if (run === "go mod vendor") return { kind: "vendor" };
@@ -516,7 +516,7 @@ export function stepCrossings(step: { dir: string; run: string; fixes: string[] 
     if (reinstall && !r.commands.some((c) => c.dir === step.dir && setsAVersion(c.run))) {
       // Unless package.json asks for more than the lockfile holds (pnpm, Yarn, Bun then resolve it again; npm ci refuses):
       // the reinstall then installs within that requirement, across a major when its floor is on another line (review A).
-      const floor = r.reinstallResolvesTo === undefined ? null : /\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/.exec(r.reinstallResolvesTo)?.[0];
+      const floor = r.reinstallResolvesTo === undefined ? null : /(?<!\d)\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/.exec(r.reinstallResolvesTo)?.[0];
       if (r.currentVersion && floor && !out.some((c) => c.package === r.package && c.from === r.currentVersion) && computeSemverDistance(r.currentVersion, floor)?.label === "major") {
         out.push({ package: r.package, from: r.currentVersion, to: floor });
       }
@@ -670,7 +670,7 @@ function joinGroup(groups: string[][], [a, b]: [string, string]): void {
  * in anything but the spec (`npm install a@1 --save-exact` beside `npm install "b@^2"`).
  */
 export function combineRuns(runs: string[]): string | null {
-  const parts = runs.map((r) => /^(.*?) ("?(?:@[^/\s"@]+\/)?[^@\s"]+@[^"\s]+"?)((?: --?\S+)*)$/.exec(r));
+  const parts = runs.map((r) => /^(.*?) ("?(?:@[^/\s"@]+\/)?[^@\s"]+@[^"\s]+"?)((?: -\S+)*)$/.exec(r));
   if (parts.some((p) => !p)) return null;
   const [first] = parts as RegExpExecArray[];
   if (!(parts as RegExpExecArray[]).every((p) => p[1] === first[1] && p[3] === first[3])) return null;

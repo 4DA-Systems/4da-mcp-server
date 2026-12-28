@@ -52,6 +52,7 @@ import { isPublicCratesSource, rememberNpmLockLocationsSteps, sourceLabel, UNUSE
 import type { OsvEcosystem } from "./types.js";
 import { projectExists } from "../project-fs.js";
 import { pushTo } from "./push-to.js";
+import { between } from "../text-runs.js";
 
 export type { PackageInstance, VersionSource } from "./lockfile-types.js";
 
@@ -1087,8 +1088,8 @@ export function parseCargoLockPackages(content: string, table: "package" | "patc
     const name = field("name");
     const version = field("version");
     if (!name || !version) continue;
-    const depsMatch = /^dependencies\s*=\s*\[([\s\S]*?)\]/m.exec(body);
-    const dependencies = depsMatch ? [...depsMatch[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]) : [];
+    const listed = between(body, /^dependencies\s*=\s*\[/m, /\]/g);
+    const dependencies = listed !== undefined ? [...listed.matchAll(/"([^"]+)"/g)].map((m) => m[1]) : [];
     packages.push({ name, version, source: field("source"), dependencies });
   }
   return packages;
@@ -1414,7 +1415,7 @@ function manifestRanges(cwd: string): Array<[string, string]> {
  */
 function extractVersionFromSpec(spec: string): string | null {
   if (!spec) return null;
-  const match = spec.match(/(\d+\.\d+\.\d+(?:-[\w.]+)?)/);
+  const match = spec.match(/(?<!\d)(\d+\.\d+\.\d+(?:-[\w.]+)?)/);
   return match ? match[1] : null;
 }
 
