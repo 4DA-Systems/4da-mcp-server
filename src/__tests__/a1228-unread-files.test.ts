@@ -716,6 +716,12 @@ describe("P7b: a package.json that was not read as JSON", () => {
     put("c.txt", `idna==3.0\n${conflict("flask==3.0.0\n", "flask==3.1.0\n")}`);
     expect(pins()).toEqual(["idna==3.0"]);
     expect(resolvePython(dir).problems).toEqual([expect.objectContaining({ file: at("c.txt"), mergeConflict: true })]);
+    // The answer says what was used, never that neither side was read (it said so while it used the pin).
+    expect(lockfileProblemNotes(resolvePython(dir).problems!)).toEqual([expect.stringMatching(/^NOT CHECKED \(merge conflict\): .*c\.txt \(it holds git merge-conflict markers, so only what both sides constrain alike was used/)]);
+    // Where the sides hold nothing alike, nothing of the file was used, and the answer says that.
+    put("c.txt", conflict("flask==3.0.0\n", "flask==3.1.0\n"));
+    expect(pins()).toEqual([]);
+    expect(lockfileProblemNotes(resolvePython(dir).problems!)).toEqual([expect.stringMatching(/c\.txt\), so neither side was read and nothing it pins or declares was checked/)]);
     put("c.txt", "idna==3.0\n<<<<<<< a\n=======\n>>>>>>> b\n<<<<<<< c\n");
     expect(pins()).toEqual([]);
     expect(resolvePython(dir).problems).toHaveLength(1);

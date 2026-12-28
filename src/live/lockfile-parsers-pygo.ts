@@ -1260,8 +1260,11 @@ function constraintPins(file: string, unreadAs: string | undefined, problems: Lo
     if (!isMergeConflictError(error)) return [];
     const part = unreadPart(error);
     const [ours, theirs] = part.kind === "sides" ? part.sides.map(parseRequirements) : [[], []];
-    problems.push({ file: unreadAs ?? path.resolve(file), mergeConflict: true, error: "it holds git merge-conflict markers, so only what both sides constrain alike was used: resolve the conflict, then scan again" });
-    return ours.filter((p) => theirs.some((q) => q.name === p.name && q.version === p.version));
+    const agreed = ours.filter((p) => theirs.some((q) => q.name === p.name && q.version === p.version));
+    // With `agreed` the answer says this sentence; without it, that neither side was read. Until the documents review of
+    // 2026-12-29 it was never set here, and a pin both sides hold was used under an answer that said nothing was read.
+    problems.push({ file: unreadAs ?? path.resolve(file), mergeConflict: true, ...(agreed.length > 0 ? { agreed: agreed.length } : {}), error: "it holds git merge-conflict markers, so only what both sides constrain alike was used: resolve the conflict, then scan again" });
+    return agreed;
   }
 }
 
