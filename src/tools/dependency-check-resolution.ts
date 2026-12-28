@@ -246,6 +246,19 @@ function updateAdvice(locked: MergeItem[], fresh: MergeItem, places: LockedPlace
 }
 
 /**
+ * A locked release's verdict as it is said where no advisory names it. One that is not `proceed` says why, in its own
+ * answer's words: a release that was yanked, or one too new to trust. It said "1.0.229: avoid" and no more, of a release
+ * the registry had withdrawn (the uv repository's own Cargo.lock, the matrix of 2026-12-29).
+ */
+export function verdictSaid(l: Pick<MergeItem, "verdict" | "reason">): string {
+  if (l.verdict === "proceed") return l.verdict;
+  const why = l.reason.replaceAll(" | ", "; ").replace(/\.$/, "").slice(0, LOCKED_WHY_MOST);
+  return why === "" ? l.verdict : `${l.verdict} (${why})`;
+}
+/** The most characters of a locked release's own reason that are said beside its verdict. */
+const LOCKED_WHY_MOST = 240;
+
+/**
  * A bare crates.io version's answer (mergeCargoBare) with the OTHER releases of its caret range that the project's
  * lockfiles hold, each judged exactly: where the lock holds one of those, that is the release Cargo keeps, not the
  * one written and not the newest (R4 F2, the same gap for `tokio = "1.40.0"` over a locked 1.45.0).
@@ -262,7 +275,7 @@ export function addLockedReleases(item: MergeItem, locked: MergeItem[], req: str
     verdict = worseVerdict(verdict, v);
     const ids = advisoriesOf(l);
     const at = onlyRoot(dirs) ? l.to : `${l.to} in ${lockfilesText(places.heldIn(l.to))}`;
-    said.push(unjudged ? `${at} could not be checked: ${l.reason}` : ids.length > 0 ? `${at} is affected by ${ids.join(", ")} (${l.verdict})` : `${at}: ${l.verdict}`);
+    said.push(unjudged ? `${at} could not be checked: ${l.reason}` : ids.length > 0 ? `${at} is affected by ${ids.join(", ")} (${l.verdict})` : `${at}: ${verdictSaid(l)}`);
     judged.push({ version: l.to, installed_when: heldWhen(l.to, places), verdict: v, advisories: ids, signals: l.signals });
   }
   const holder = onlyRoot(dirs) ? "Your Cargo.lock holds" : "This project's lockfiles hold";
@@ -390,7 +403,7 @@ export function mergeCargoPartial(range: MergeItem, locked: MergeItem[], raw: st
     verdict = worseVerdict(verdict, v);
     const ids = advisoriesOf(l);
     const at = `${l.to} in ${lockfilesText(places.heldIn(l.to))}`;
-    said.push(unjudged ? `${at} could not be checked: ${l.reason}` : ids.length > 0 ? `${at} is affected by ${ids.join(", ")} (${l.verdict})` : `${at}: ${l.verdict}`);
+    said.push(unjudged ? `${at} could not be checked: ${l.reason}` : ids.length > 0 ? `${at} is affected by ${ids.join(", ")} (${l.verdict})` : `${at}: ${verdictSaid(l)}`);
     judged.push({ version: l.to, installed_when: heldWhen(l.to, places), verdict: v, advisories: ids, signals: l.signals });
   }
   if (!range.not_checked && !judgedNothing(range)) {

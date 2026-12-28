@@ -20,6 +20,7 @@ import type { FourDADatabase } from "../db.js";
 import { LiveIntelligence } from "../live/index.js";
 import { scanProjectTree, treeResolutionGroups } from "../project-tree.js";
 import { runDependencyCheck } from "../tools/dependency-check.js";
+import { verdictSaid } from "../tools/dependency-check-resolution.js";
 import { LockedCrates, lockfilesText } from "../tools/locked-crates.js";
 import { advisory, emptyNet, onlineForTests, stubNet, type Net } from "./helpers/a1119-check-net.js";
 import Database from "./helpers/sqlite-database.js";
@@ -291,5 +292,41 @@ describe("the command the advice names moves the release that is to move", () =>
     const r = await ask(repo({ "": ["0.5.12"] }), "^0.5");
     expect(r.reason).toMatch(/: a fresh resolve of this requirement installs 0\.5\.17 \(proceed\)\. A copy that a requirement of this project or of another crate in the lockfile holds at an older release stays, so scan again afterwards\.$/);
     expect(r.reason).not.toMatch(/moves to/);
+  });
+});
+
+// The matrix of 2026-12-29, the uv repository: its Cargo.lock held serde 1.0.229, which the registry had withdrawn. The
+// answer for "1.0.210" was avoid, and of the locked release it said "1.0.229: avoid" and no more.
+describe("a locked release that is not clear, and that no advisory names, says why", () => {
+  const yank = (version: string) => {
+    for (const s of net.crates["zq-chan"].sparse) if (typeof s !== "string" && s.vers === version) s.yanked = true;
+    for (const v of net.crates["zq-chan"].versions) if (v.num === version) v.yanked = true;
+  };
+
+  it("a bare version over a locked release that was yanked", async () => {
+    yank("0.5.15");
+    const r = await ask(repo({ "": ["0.5.15"] }), "0.5.8");
+    expect(r.verdict).toBe("avoid");
+    expect(r.reason).toContain("Your Cargo.lock holds another release that ^0.5.8 admits, and Cargo keeps a locked release: 0.5.15: avoid (yanked_or_deprecated: 0.5.15 was yanked from the registry). The worse verdict stands.");
+  });
+
+  it("a range over a locked release that was yanked", async () => {
+    yank("0.5.15");
+    const r = await ask(repo({ "": ["0.5.15"] }), "^0.5");
+    expect(r.verdict).toBe("avoid");
+    expect(r.reason).toContain("0.5.15 in your Cargo.lock: avoid (yanked_or_deprecated: 0.5.15 was yanked from the registry)");
+  });
+
+  it("a locked release that is clear is said with its verdict alone", async () => {
+    const r = await ask(repo({ "": ["0.5.15"] }), "0.5.8");
+    expect(r.reason).toContain("Cargo keeps a locked release: 0.5.15: proceed. ");
+  });
+
+  it("what is said: the release's own reason on one line, without its last full stop, and no more than 240 characters of it", () => {
+    expect(verdictSaid({ verdict: "proceed", reason: "No advisory or age concern found." })).toBe("proceed");
+    expect(verdictSaid({ verdict: "avoid", reason: "yanked_or_deprecated: 0.5.15 was yanked from the registry." })).toBe("avoid (yanked_or_deprecated: 0.5.15 was yanked from the registry)");
+    expect(verdictSaid({ verdict: "review", reason: "age: published 2 hours ago. | trust: a new maintainer." })).toBe("review (age: published 2 hours ago.; trust: a new maintainer)");
+    expect(verdictSaid({ verdict: "review", reason: "" })).toBe("review");
+    expect(verdictSaid({ verdict: "review", reason: `age: ${"zq ".repeat(200)}` })).toHaveLength("review ()".length + 240);
   });
 });
