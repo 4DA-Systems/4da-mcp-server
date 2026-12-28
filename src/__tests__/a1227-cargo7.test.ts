@@ -168,6 +168,9 @@ describe("what could not be read of a taken crate withholds, with the file", () 
   it("a root that `package.workspace` names in another folder", () => {
     lay({ ...patched("vendor/a"), "vendor/a/Cargo.toml": pkg("a", "", 'workspace = "../root"\n'), "vendor/root/Cargo.toml": `[workspace]\nmembers = ["../a"]\n${LONG}` });
     expect(all()).toContain(at("vendor", "root", "Cargo.toml"));
+    // Its first line does not show that it is a root.
+    lay({ "vendor/root/Cargo.toml": `[ workspace ]\nmembers = ["../a"]\n${LONG}` });
+    expect(all()).toContain(at("vendor", "root", "Cargo.toml"));
   });
 
   it("a root on a network path in Windows' own form, which nothing asks (review 4, I5)", () => {
@@ -243,10 +246,11 @@ describe("a crate the project's own Cargo.lock takes from crates.io (review 4, I
     const asked = () => manifestPrivateSources(at("app"), "crates.io", { within: dir }).map((entry) => entry.name);
     lay({ "app/Cargo.lock": locked("util-x", CRATES_IO) });
     expect(asked()).toContain("util-x");
+    fs.rmSync(at("app", "Cargo.lock"));
     lay({ "Cargo.lock": locked("util-x", CRATES_IO) });
     expect(asked()).not.toContain("util-x");
     // A manifest on the way to the root that is not read: which lock cargo takes is not known.
-    lay({ "Cargo.toml": `[workspace]\nmembers = ["app"]\nexclude = ["vendor"]\n${LONG}` });
+    lay({ "app/Cargo.lock": locked("util-x", CRATES_IO), "Cargo.toml": `[workspace]\nmembers = ["app"]\nexclude = ["vendor"]\n${LONG}` });
     expect(asked()).toContain("util-x");
   });
 
