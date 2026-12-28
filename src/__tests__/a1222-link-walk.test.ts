@@ -432,3 +432,44 @@ describe("S6 through the tools: NOT CHECKED, saying why", () => {
     expect(JSON.stringify(scan!)).not.toMatch(/"(?:vulnerable|totalScanned)":\s*0/);
   });
 });
+
+// The lead's own probe of 2026-12-28 (out/pl/loop-probe.mjs; new in 6.7.3). A link that leads back to itself was read 40
+// times and then not followed, and the walk stops at a link that is not followed: a project that held one in a folder
+// the walk reads was not read at all, every package NOT CHECKED, where 6.7.2 reads it.
+describe("a ring of links leads nowhere, and the project is read", () => {
+  it.each([
+    ["a link to itself", [["self", "self"]]],
+    ["two links in a ring", [["a", "b"], ["b", "a"]]],
+    ["a link whose target goes through itself", [["x", "x/y"]]],
+    ["a ring in a member's folder", [["packages/a/loop", "loop"]]],
+  ] as Array<[string, Array<[string, string]>]>)("%s", (_label, made) => {
+    write("packages/a/package.json", PKG);
+    write("packages/a/package-lock.json", LOCK);
+    for (const [rel, target] of made) if (!link(rel, target.split("/").join(path.sep), "dir")) return;
+    const { entries } = scanProjectTree(dir);
+    expect(entries.map((e) => path.relative(dir, e.dir)).sort()).toEqual(["", path.join("packages", "a")]);
+  });
+
+  it("through the tools: the scan reads the project and its one dependency", async () => {
+    if (!link("self", "self", "dir")) return;
+    const scan = (await executeVulnerabilityScan(null, { project_path: dir }, new LiveIntelligence(null))) as Record<string, any>;
+    expect(scan.summary).not.toContain("could not be read");
+    expect(scan.summary).toMatch(/1 of 1 dependenc/);
+  });
+});
+
+describe("a link the judge gives up on stops the walk, and the reason says that", () => {
+  it("a chain of 42 links: not judged, and no word of a network path", async () => {
+    write("real/x", "");
+    for (let i = 41; i >= 0; i--) if (!link(`l${i}`, i === 41 ? "real" : `l${i + 1}`, "dir")) return;
+    const { error } = walkThrows();
+    expect(error).toBeInstanceOf(LinkNotFollowedError);
+    expect((error as LinkNotFollowedError).refused).toMatchObject({ reach: null, why: "too_many_links" });
+    expect((error as Error).name).toBe("LinkNotJudged");
+    const scan = (await executeVulnerabilityScan(null, { project_path: dir }, new LiveIntelligence(null))) as Record<string, any>;
+    expect(scan.summary).toBe(`NOT CHECKED: ${initFailureReason("walking the project tree", "LinkNotJudged")}.`);
+    expect(scan.summary).toMatch(/could not judge: it could not be read, or it leads through more links, or more names, than this server walks/);
+    expect(scan.summary).not.toMatch(/network path|sign in/);
+    expect(JSON.stringify(scan)).not.toMatch(/"(?:vulnerable|totalScanned)":\s*0/);
+  });
+});

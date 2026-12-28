@@ -24,7 +24,7 @@ export interface RefusedLink {
   target: string;
   reach: PathReach | null;
   /** Set when `reach` is null: the link could not be read, it is one link more than MAX_LINK_HOPS, its target may be taken from more folders than MAX_LINK_READINGS, or the way to it is longer than LINK_STEPS. */
-  why?: "unreadable" | "too_many_links" | "too_many_readings" | "too_long_a_way";
+  why?: "unreadable" | "too_many_links" | "too_many_readings" | "too_long_a_way" | "too_long_a_target";
 }
 
 /** Links followed on one path before the path is refused (Linux stops at 40, Windows at 63). */
@@ -124,6 +124,8 @@ interface KeptLink {
   /** The links and parts its reading cost, without those walked past its stops, which every use walks again. */
   hops: number;
   steps: number;
+  /** The most parts its reading had waiting at one time, beyond those that waited around it (LINK_STEPS.waiting). */
+  waited: number;
   until: number;
 }
 /** A link a way went through, for a way that ends past it: the link's stops, the part after it, and the counts then. */
@@ -134,6 +136,23 @@ interface Through {
   steps: number;
 }
 const dirLinks = new Map<string, KeptLink>();
+/**
+ * The parts the stops of all kept links may hold together: past it every kept link is forgotten (the count is of what
+ * was kept since then, so a link kept again counts again). A link to a file holds one part, the file's name, and none
+ * holds more than a way may have waiting (LINK_STEPS.waiting) for each reading of its target. Before that bound, 36
+ * dead links whose targets were each 2,000 parts long made every link to their chain hold 72,000, and 1,000 such
+ * links took the judge to 726 MB (fourth review of the judge, 2026-12-28, I2). A field, so that a test can lower it.
+ */
+export const KEPT_PARTS = { most: 262_144 };
+let keptParts = 0;
+const forgetLinks = (): void => {
+  dirLinks.clear();
+  keptParts = 0;
+};
+/** Tests only: the parts the stops of all kept links hold. */
+export function _keptPartsForTests(): number {
+  return keptParts;
+}
 /** The key of a link by its own path, for a walk that came to it with no other spelling of its folder; null when its judging is not kept. */
 function linkKey(next: string, callers: boolean, names: readonly string[], walk: LinkWalk): string | null {
   if (names.length > 0 || walk.options.env !== undefined) return null;
@@ -144,7 +163,7 @@ function linkKey(next: string, callers: boolean, names: readonly string[], walk:
 export function _forgetPlainFoldersForTests(): void {
   plainFolders.clear();
   plainWays.clear();
-  dirLinks.clear();
+  forgetLinks();
 }
 
 /**
@@ -153,11 +172,24 @@ export function _forgetPlainFoldersForTests(): void {
  * `..` end the run: they are walked (`..` is the folder above the place reached, which the text does not say). The
  * three longest runs are asked: to the last part, which is a file or a link more often than a folder, and to the two
  * folders above it (a walk down a tree has seen the folder above what it asks about, or the one above that).
+ *
+ * Nothing is put together before the first part is seen to be a known way, and no run is longer than AHEAD_MOST
+ * parts: a run of 72,000 names (the parts that 36 long link targets left to be walked), whose first was not there,
+ * was joined as text three times at every look, with no step charged (fourth review of the judge, 2026-12-28, I2).
  */
+const AHEAD_MOST = 512;
+/** Tests only: the parts knownAhead has put together so far (what a look costs is counted, never timed). */
+let aheadJoined = 0;
+export function _linkAheadForTests(): number {
+  return aheadJoined;
+}
 function knownAhead(at: string, parts: readonly string[], from: number, now: number): { at: string; next: number; until: number } | null {
+  if (from >= parts.length || parts[from] === "." || parts[from] === ".." || !((plainWays.get(path.join(at, parts[from]!)) ?? 0) > now)) return null;
   let end = from;
-  while (end < parts.length && parts[end] !== "." && parts[end] !== "..") end++;
+  const most = Math.min(parts.length, from + AHEAD_MOST);
+  while (end < most && parts[end] !== "." && parts[end] !== "..") end++;
   for (let cut = end; cut >= from + 2 && cut >= end - 2; cut--) {
+    aheadJoined += cut - from;
     const to = path.join(at, ...parts.slice(from, cut));
     const until = plainWays.get(to) ?? 0;
     if (until > now) return { at: to, next: cut, until };
@@ -261,6 +293,14 @@ interface LinkWalk {
   spared: { hops: number; steps: number };
   /** A link's target was taken more than one way in this judging: one place found is then not the one place possible. */
   several: boolean;
+  /** The parts that the ways around the link being read still hold, to be walked once it is read (LINK_STEPS.waiting). */
+  owed: number;
+  /** The most parts that waited at one time while the link being read was read: its target's, with `owed`. */
+  peak: number;
+  /** The links being read, the outermost first: one met again while it is read leads back to itself. */
+  open: string[];
+  /** A ring was met in this judging: no way of it is a place to stop at, so no link read in it is kept. */
+  looped: boolean;
   readonly now: number;
   readonly options: LinkOptions;
   /** Whether a folder keeps the paths it was written by (Windows; the platform is a parameter so that the rule has a test on every system). */
@@ -274,8 +314,16 @@ export const MAX_LINK_READINGS = 8;
  * project is some tens of parts and a link or two; 40 links whose targets are each written from the root of a deep
  * tree are tens of thousands, for every one of the many times a path is judged (review F1 of 2026-12-27, F4). A field,
  * so that a test can lower it.
+ *
+ * `waiting`: the parts that may wait to be walked at one time behind a link: its target's own, and those the ways
+ * around it still hold (the rest of each target it was reached through, and of the path that is judged). They are
+ * text, of which a link can hold 4,095 bytes and a chain of links 40 times that, and they are split, copied and
+ * joined whether or not anything is there to walk: 36 links `j1 -> j2/a/a/...` of 2,000 parts each, the last one
+ * leading to nothing, held a ping for 9 to 23 s with 200 links to the chain (fourth review of the judge, 2026-12-28,
+ * I2; 0.04 s in 6.7.2, which judges no link). A link past the bound is not followed, kept or not (a kept link keeps
+ * what its reading needed: KeptLink.waited). The path of a project file is some tens of parts.
  */
-export const LINK_STEPS = { most: 20_000 };
+export const LINK_STEPS = { most: 20_000, waiting: 1_024 };
 /** Tests only: the parts every judging has walked so far (what a judging costs is counted, never timed). */
 let stepsWalked = 0;
 export function _linkStepsForTests(): number {
@@ -310,7 +358,7 @@ function addPlace(list: Place[], place: Place): void {
 /** Every place `p` may be once each link on every way to it has been judged (none when nothing is there), or the first link that is not followed. */
 function linkPlaces(p: string, options: LinkOptions, seen?: { several: boolean }): readonly Place[] | RefusedLink {
   const abs = path.resolve(p);
-  const walk: LinkWalk = { hops: 0, steps: 0, least: ALWAYS, now: Date.now(), options, keepsNames: (options.platform ?? process.platform) === "win32", stops: null, spared: { hops: 0, steps: 0 }, several: false };
+  const walk: LinkWalk = { hops: 0, steps: 0, least: ALWAYS, now: Date.now(), options, keepsNames: (options.platform ?? process.platform) === "win32", stops: null, spared: { hops: 0, steps: 0 }, several: false, owed: 0, peak: 0, open: [], looped: false };
   const places = (() => {
     if (options.below !== undefined && textWithin(path.resolve(options.below), abs)) {
       const below = path.resolve(options.below);
@@ -346,8 +394,14 @@ function placesPast(start: Place, parts: readonly string[], from: number, walk: 
   // counted. A way that ends past such a link stops where the link stops, so a chain of links to a file is used in one
   // step however long it is: each of 2,802 judgings of a lockfile link walked the 36 kept links of its chain again.
   let via: Through | null = null;
+  // Past a link whose target was taken more than one way nothing is a place to stop at. One of its readings may have
+  // led to nothing and been dropped, and that is the reading the system takes once the name is there: a stop past the
+  // link would never look for it again. (Fourth review of the judge, 2026-12-28, I3: `p\l` a junction to `m`,
+  // `m\x -> ..\y`, `p\z -> l\x`. `p\z` was judged and kept with its stop at `y`; a link to a share put at
+  // `p\y`, where Windows takes `x` from, was followed for up to two seconds.)
+  let blind = false;
   const know = (next: number): void => {
-    if (!(until > walk.now)) return;
+    if (blind || !(until > walk.now)) return;
     knownAt = { at, names, callers, until };
     knownNext = next;
     knownHops = walk.hops;
@@ -358,6 +412,11 @@ function placesPast(start: Place, parts: readonly string[], from: number, walk: 
   /** This way ends here: what a link that is being read keeps of it. */
   const stop = (): void => {
     if (walk.stops === null) return;
+    // (A judging that met a ring: a link kept from it would lead back into the ring at each use, and never out.)
+    if (walk.looped) {
+      walk.stops.push(null);
+      return;
+    }
     if (via !== null) {
       for (const s of via.stops) walk.stops.push({ from: s.from, rest: [...s.rest, ...parts.slice(via.next)] });
       walk.spared.hops += walk.hops - via.hops;
@@ -407,15 +466,26 @@ function placesPast(start: Place, parts: readonly string[], from: number, walk: 
       // This link's own stops, when a way that ends past it may stop there: not when the link gives the places it leads
       // to a spelling (a junction), which only its own use puts back on them.
       let through: Through | null = null;
+      // Whether a target of this link was taken more than one way, by this reading or when it was kept.
+      let taken = false;
+      // The parts of this way after the link wait while what the link leads to is walked.
+      const waiting = parts.length - i - 1;
       if (kept !== undefined && kept.until > walk.now) {
         walk.hops += kept.hops;
         walk.steps += kept.steps;
         walk.least = Math.min(walk.least, kept.until);
         if (walk.hops > MAX_LINK_HOPS) return { link: next, target: "", reach: null, why: "too_many_links" };
         if (walk.steps > LINK_STEPS.most) return { link: next, target: "", reach: null, why: "too_long_a_way" };
+        // What its reading had waiting, with what waits around it here: the answer a reading would give now.
+        const need = walk.owed + waiting + kept.waited;
+        if (need > LINK_STEPS.waiting) return { link: next, target: kept.target, reach: null, why: "too_long_a_target" };
+        walk.peak = Math.max(walk.peak, need);
         if (kept.several) walk.several = true;
+        taken = kept.several;
         if (kept.written.length === 0) through = { stops: kept.stops, next: i + 1, hops: walk.hops, steps: walk.steps };
+        walk.owed += waiting;
         ends = placesOfKept(kept, next, walk);
+        walk.owed -= waiting;
       } else {
         let stat: fs.Stats | undefined;
         try {
@@ -429,18 +499,25 @@ function placesPast(start: Place, parts: readonly string[], from: number, walk: 
           return NOWHERE;
         }
         if (stat.isSymbolicLink()) {
-          const before = { hops: walk.hops, steps: walk.steps, least: walk.least, stops: walk.stops, spared: walk.spared, several: walk.several };
+          const before = { hops: walk.hops, steps: walk.steps, least: walk.least, stops: walk.stops, spared: walk.spared, several: walk.several, peak: walk.peak };
           walk.stops = [];
           walk.spared = { hops: 0, steps: 0 };
           walk.several = false;
+          walk.peak = 0;
           walk.least = walk.now + PLAIN_FOLDER_MS;
           const told: { target: string; written: readonly string[] } = { target: "", written: NO_NAMES };
+          walk.owed += waiting;
           ends = placesOfLink({ at, names, callers, ...(until > walk.now ? { until } : {}) }, part, next, walk, told);
-          const [good, stops, spared, several] = [walk.least, walk.stops, walk.spared, walk.several];
+          walk.owed -= waiting;
+          const [good, stops, spared, several, peak] = [walk.least, walk.stops, walk.spared, walk.several, walk.peak];
+          taken = several;
+          // Beyond what waited around it: what a use of the kept link adds to what waits there.
+          const waited = Math.max(0, peak - walk.owed - waiting);
           walk.least = Math.min(before.least, good);
           walk.stops = before.stops;
           walk.spared = before.spared;
           walk.several = before.several || several;
+          walk.peak = Math.max(before.peak, peak);
           // Kept when it was followed and every way of its target stopped at a place that is known (a way with none:
           // a folder behind a caller's own text). What it is good until: the earliest of what its reading went by and
           // of what is known of its stops.
@@ -450,8 +527,10 @@ function placesPast(start: Place, parts: readonly string[], from: number, walk: 
           if (key !== null && whole) {
             const keptUntil = Math.min(good, ...stopped.map((s) => s.from.until ?? 0));
             if (keptUntil > walk.now) {
-              if (dirLinks.size >= MAX_PLAIN_FOLDERS) dirLinks.clear();
-              dirLinks.set(key, { stops: stopped, target: told.target, written: told.written, several, hops: walk.hops - before.hops - spared.hops, steps: walk.steps - before.steps - spared.steps, until: keptUntil });
+              const held = stopped.reduce((n, s) => n + s.rest.length, 0);
+              if (dirLinks.size >= MAX_PLAIN_FOLDERS || keptParts + held > KEPT_PARTS.most) forgetLinks();
+              keptParts += held;
+              dirLinks.set(key, { stops: stopped, target: told.target, written: told.written, several, hops: walk.hops - before.hops - spared.hops, steps: walk.steps - before.steps - spared.steps, waited, until: keptUntil });
             }
           }
         } else if (stat.isDirectory()) {
@@ -462,7 +541,8 @@ function placesPast(start: Place, parts: readonly string[], from: number, walk: 
       }
       if (ends !== undefined) {
         if (isRefusedLink(ends)) return ends;
-        if (through !== null) via = through;
+        if (through !== null && !blind) via = through;
+        if (taken) blind = true;
         if (ends.length === 0) {
           stop();
           return NOWHERE;
@@ -536,8 +616,30 @@ function placesOfKept(kept: KeptLink, next: string, walk: LinkWalk): readonly Pl
   return ends.length > MAX_LINK_READINGS ? { link: next, target: kept.target, reach: null, why: "too_many_readings" } : ends;
 }
 
-/** The places the link `next` (the entry `part` of the folder `place`) may lead to: its target judged, then every reading of it. */
+/**
+ * The places the link `next` (the entry `part` of the folder `place`) may lead to: its target judged, then every reading of it.
+ *
+ * A link met again while it is being read leads back to itself: a ring (`x -> x`, `a -> b -> a`, `x -> x/y`). The
+ * system follows such a link until it gives up, and opens nothing: nothing is there. It was read 40 times and then not
+ * followed, and the walk of a project stops at a link that is not followed (project-tree.ts), so a project that held a
+ * ring in a folder the walk reads was not read at all, every package NOT CHECKED, where 6.7.2 reads it (the lead's own
+ * probe, 2026-12-28, out/pl/loop-probe.mjs; new in 6.7.3). A chain that is no ring is still not followed past 40 links.
+ */
 function placesOfLink(place: Place, part: string, next: string, walk: LinkWalk, told: { target: string; written: readonly string[] }): readonly Place[] | RefusedLink {
+  if (walk.open.includes(next)) {
+    walk.looped = true;
+    return NOWHERE;
+  }
+  walk.open.push(next);
+  try {
+    return linkRead(place, part, next, walk, told);
+  } finally {
+    walk.open.pop();
+  }
+}
+
+/** placesOfLink, for a link that is not being read already. */
+function linkRead(place: Place, part: string, next: string, walk: LinkWalk, told: { target: string; written: readonly string[] }): readonly Place[] | RefusedLink {
   if (++walk.hops > MAX_LINK_HOPS) return { link: next, target: "", reach: null, why: "too_many_links" };
   let target: string;
   linksRead++;
@@ -565,6 +667,11 @@ function placesOfLink(place: Place, part: string, next: string, walk: LinkWalk, 
   const form = linkTargetForm(target);
   const walks = targetWalks(place, real, form, walk.keepsNames);
   if (walks.length > MAX_LINK_READINGS) return { link: next, target, reach: null, why: "too_many_readings" };
+  // The parts this target puts on the way, with those the ways around the link still hold (LINK_STEPS.waiting).
+  let need = walk.owed;
+  for (const one of walks) need = Math.max(need, walk.owed + one.parts.length);
+  if (need > LINK_STEPS.waiting) return { link: next, target, reach: null, why: "too_long_a_target" };
+  walk.peak = Math.max(walk.peak, need);
   if (walks.length > 1) walk.several = true;
   // The link's own spellings: past it, a relative target may be taken from any of them (see Place), a caller's folder
   // by the places it really is in too (the name the system holds once it has followed the links of that folder).
@@ -777,6 +884,8 @@ export function refusedLinkWords(refused: RefusedLink): string {
         ? `the link ${refused.link} lies past so many other links that where it leads can be read in more than ${MAX_LINK_READINGS} ways, so it is not followed`
         : refused.why === "too_long_a_way"
           ? `the way to ${refused.link} leads through links and more than ${LINK_STEPS.most.toLocaleString("en-US")} folders in all, so it is not followed`
+        : refused.why === "too_long_a_target"
+          ? `the link ${refused.link} and the links around it hold more than ${LINK_STEPS.waiting.toLocaleString("en-US")} names still to be walked, so it is not followed`
         : `the link ${refused.link} could not be read, so it is not followed`;
   }
   const why =

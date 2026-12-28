@@ -18,13 +18,15 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { LINK_STEPS, MAX_LINK_HOPS, MAX_LINK_READINGS, _existsBelowAskedForTests, _forgetPlainFoldersForTests, _linkPlacesForTests, _linkReadsForTests, _linkStepsForTests, existsBelow, pathParts, refusedLinkOnPath, refusedLinkWords } from "../path-links.js";
+import { KEPT_PARTS, LINK_STEPS, MAX_LINK_HOPS, MAX_LINK_READINGS, _existsBelowAskedForTests, _forgetPlainFoldersForTests, _keptPartsForTests, _linkAheadForTests, _linkPlacesForTests, _linkReadsForTests, _linkStepsForTests, existsBelow, pathParts, refusedLinkOnPath, refusedLinkWords } from "../path-links.js";
 import { projectFileStat } from "../live/text-file.js";
 
 const SHARE = "\\\\192.0.2.95\\share";
 const WIN = { platform: "win32" as const };
 const POSIX = { platform: "linux" as const };
 const stepsBound = LINK_STEPS.most;
+const waitingBound = LINK_STEPS.waiting;
+const keptBound = KEPT_PARTS.most;
 /** A target as it is written, part by part (path.join would take `l/..` out of it). */
 const written = (...parts: string[]) => parts.join(path.sep);
 let dir: string;
@@ -167,6 +169,12 @@ describe("a link's target is walked as the system walks it", () => {
     // A dot part and a separator at the end change nothing, in either.
     expect(_linkPlacesForTests(at("t2"), POSIX)).toEqual([at("q", "plain")]);
     expect(_linkPlacesForTests(at("t2"), WIN)).toEqual([at("plain")]);
+    // The same with a known folder before the link: the run of names that is put together begins there, and ends at the dots.
+    folder("a", "plain");
+    if (!link(at("q", "m"), at("a", "l"), "dir") || !link(written("a", "l", "..", "plain"), at("t4"), "dir")) ctx.skip();
+    expect(_linkPlacesForTests(at("a", "plain"))).toEqual([at("a", "plain")]);
+    expect(_linkPlacesForTests(at("t4"), POSIX)).toEqual([at("q", "plain")]);
+    expect(_linkPlacesForTests(at("t4"), WIN)).toEqual([at("a", "plain")]);
     // An absolute target is walked from the root, with its own `..` the same way. (Not on a Windows host: Windows
     // takes the dots out of an absolute target when the link is made, so there is none to walk.)
     if (process.platform !== "win32") {
@@ -318,6 +326,8 @@ describe("folders lately known to be reached by no link are taken in one step", 
     // Asked from inside the link, as a caller that stands in it: what lies below the caller's own text is not known to
     // be reached by no link (the text is not judged), so the same path from the root still asks about the link.
     _forgetPlainFoldersForTests();
+    // (The way to this folder from the root is known again: only from a known way is anything taken in one step.)
+    expect(refusedLinkOnPath(dir)).toBeNull();
     expect(_linkPlacesForTests(at("l", "in", "f.txt"), { below: at("l") })).toEqual([at("l", "in", "f.txt")]);
     expect(_linkPlacesForTests(at("l", "in", "f.txt"))).toEqual([at("real", "in", "f.txt")]);
     // The folder itself replaced by a link to a share: what was seen of it is believed for two seconds, as before; forgotten, it is refused.
@@ -592,6 +602,8 @@ describe("where a link leads is believed as long as a plain folder is, and what 
       expect(_linkPlacesForTests(at("l"))).toEqual([at("real")]);
       // Asked steadily, what is believed is not believed for longer: the two seconds run from when it was SEEN.
       clock += 200;
+      // (A folder beside them is seen anew, so the way down to this folder is known again and a run may be taken from it.)
+      expect(_linkPlacesForTests(at("real2"))).toEqual([at("real2")]);
       expect(_linkPlacesForTests(at("a", "b", "c", "f.txt"))).toEqual([at("other", "c", "f.txt")]);
       expect(_linkPlacesForTests(at("l"))).toEqual([at("real2")]);
     });
@@ -733,5 +745,216 @@ describe("a name is asked of the system where its folder really is", () => {
     expect(_existsBelowAskedForTests()).toEqual([at("plain", "package.json")]);
     expect(existsBelow(at("plain", "none.json"), dir)).toBe(false);
     expect(existsBelow(at("nowhere", "package.json"), dir)).toBe(false);
+  });
+});
+
+// Fourth review of the judge (2026-12-28). I3: past a link whose target was taken more than one way, a way stopped at
+// the one place found, and the reading that had led to nothing was not looked at again while the link around it was
+// kept. I2: 36 dead links whose targets were each 2,000 parts long were read, and their parts put together, at every
+// judging. And three rules of round 5 that no row held (the reviewer's V5, V11 and V6).
+describe("what the fourth review of the judge found", () => {
+  afterEach(() => {
+    LINK_STEPS.waiting = waitingBound;
+    KEPT_PARTS.most = keptBound;
+  });
+  const reads = (file: string, options: Parameters<typeof refusedLinkOnPath>[1] = {}) => {
+    const before = _linkReadsForTests();
+    const places = _linkPlacesForTests(file, options);
+    return { places, read: _linkReadsForTests() - before };
+  };
+  const many = (n: number, name = "a") => Array<string>(n).fill(name);
+
+  describe("a reading that led to nothing is looked at again, also past a link more", () => {
+    /** `p/l` may be a junction to `m`, `m/x -> ../y`, `y` beside `m`; `p/y` is not there: where Windows takes `x` from past the junction. */
+    const layout = (): boolean => {
+      for (const name of ["m", "p", "y"]) folder(name);
+      folder("y", "d");
+      return junction(at("m"), at("p", "l")) && link(written("..", "y"), at("m", "x"), "dir");
+    };
+    it.each([
+      ["a link to the link past the junction", ["l", "x"], ["z", "f"]],
+      ["the same, and the path goes on through a folder", ["l", "x"], ["z", "d", "f"]],
+      ["a link whose target goes on through a folder", ["l", "x", "d"], ["z", "f"]],
+    ])("%s: a link to a share put where the other reading leads is found at once", (_name, target, asked) => {
+      if (!layout() || !link(written(...target), at("p", "z"), "dir")) return;
+      const file = at("p", ...asked);
+      for (const options of [WIN, { below: dir, ...WIN }, { below: at("p"), ...WIN }]) {
+        _forgetPlainFoldersForTests();
+        fs.rmSync(at("p", "y"), { recursive: true, force: true });
+        // Three judgings: the links are kept by the last of them.
+        for (let i = 0; i < 3; i++) expect(refusedLinkOnPath(file, options), JSON.stringify(options)).toBeNull();
+        if (!link(SHARE, at("p", "y"), "dir")) return;
+        expect(refusedLinkOnPath(file, options), JSON.stringify(options)).toMatchObject({ link: at("p", "y"), reach: { kind: "network" } });
+      }
+    });
+
+    it("a link past the one whose target was taken two ways does not become the place the way stops at", (ctx) => {
+      // `p/z -> l/x/k`, and `y/k -> f` is a link to a file: its stops lie past `x`, and a way that stopped there would
+      // not come to `p/y` again.
+      if (!layout()) ctx.skip();
+      fs.writeFileSync(at("y", "f"), "x");
+      if (!link("f", at("y", "k"), "file") || !link(written("l", "x", "k"), at("p", "z"), "file")) ctx.skip();
+      for (let i = 0; i < 3; i++) expect(refusedLinkOnPath(at("p", "z"), WIN)).toBeNull();
+      if (!link(SHARE, at("p", "y"), "dir")) ctx.skip();
+      expect(refusedLinkOnPath(at("p", "z"), WIN)).toMatchObject({ link: at("p", "y"), reach: { kind: "network" } });
+    });
+  });
+
+  describe("what a way holds to be walked is bounded", () => {
+    it("a link is not followed when more parts would wait behind it than the bound, and the answer is the same kept or not", (ctx) => {
+      // `j1 -> j2/a*40`, `j2 -> j3/a*40`, `j3 -> zq-none`: no target is long by itself.
+      if (!link("zq-none", at("j3"), "file") || !link(written("j3", ...many(40)), at("j2"), "file") || !link(written("j2", ...many(40)), at("j1"), "file")) ctx.skip();
+      for (const name of ["j1", "j2", "j3"]) expect(refusedLinkOnPath(at(name)), name).toBeNull();
+      _forgetPlainFoldersForTests();
+      LINK_STEPS.waiting = 60;
+      // One target of 41 parts waits: inside the bound. (The link is kept by this.)
+      expect(refusedLinkOnPath(at("j2"))).toBeNull();
+      for (const forgotten of [false, true]) {
+        if (forgotten) _forgetPlainFoldersForTests();
+        // Two targets wait together when the second link is met in the first one's target: 40 and 41.
+        const refused = refusedLinkOnPath(at("j1"));
+        expect(refused, String(forgotten)).toMatchObject({ link: at("j2"), reach: null, why: "too_long_a_target" });
+        expect(refusedLinkWords(refused!)).toContain("more than 60 names still to be walked");
+        // The parts of the path that is judged wait as a target's do: 30 and 41.
+        expect(refusedLinkOnPath(at("j2", ...many(30, "b"))), String(forgotten)).toMatchObject({ link: at("j2"), why: "too_long_a_target" });
+      }
+    });
+
+    it("a kept link keeps the most that waited while it was read, the links inside it counted", (ctx) => {
+      if (!link("zq-none", at("j3"), "file") || !link(written("j3", ...many(40)), at("j2"), "file") || !link(written("j2", ...many(40)), at("j1"), "file")) ctx.skip();
+      LINK_STEPS.waiting = 100;
+      // Read whole: 41 wait at `j1`, 81 at `j2` and at `j3`. Inside the bound, and kept.
+      expect(refusedLinkOnPath(at("j1"))).toBeNull();
+      expect(reads(at("j1")).read).toBe(0);
+      // With 30 parts more behind it, 111 would wait at `j2`: not followed, kept or read.
+      expect(refusedLinkOnPath(at("j1", ...many(30, "b")))).toMatchObject({ why: "too_long_a_target" });
+      _forgetPlainFoldersForTests();
+      expect(refusedLinkOnPath(at("j1", ...many(30, "b")))).toMatchObject({ link: at("j2"), why: "too_long_a_target" });
+      // And with 19 more, 100 wait: followed both ways.
+      expect(refusedLinkOnPath(at("j1", ...many(19, "b")))).toBeNull();
+      expect(refusedLinkOnPath(at("j1", ...many(19, "b")))).toBeNull();
+    });
+
+    it("the bound is one that no path of a project comes near, and a link that is not followed is not kept", (ctx) => {
+      expect(LINK_STEPS.waiting).toBe(1_024);
+      // The review's layout with shorter targets: 36 links, each `j<i> -> j<i+1>/a*1500`, the last leading to nothing.
+      if (!link("zq-none", at("j36"), "file")) ctx.skip();
+      for (let i = 35; i >= 1; i--) if (!link(written(`j${i + 1}`, ...many(1500)), at(`j${i}`), "file")) ctx.skip();
+      const before = _linkReadsForTests();
+      expect(refusedLinkOnPath(at("j1"))).toMatchObject({ link: at("j1"), why: "too_long_a_target" });
+      // The first link is read and not followed; the same the next time.
+      expect(_linkReadsForTests() - before).toBe(1);
+      expect(refusedLinkOnPath(at("j1"))).toMatchObject({ why: "too_long_a_target" });
+      expect(_linkReadsForTests() - before).toBe(2);
+      expect(_keptPartsForTests()).toBe(0);
+      // A target of 1,000 names is followed: it leads to nothing here.
+      if (!link(written("zq-none", ...many(999)), at("long"), "file")) ctx.skip();
+      expect(refusedLinkOnPath(at("long"))).toBeNull();
+    });
+
+    it("all kept links together hold a bounded number of parts: past it every one is forgotten", (ctx) => {
+      for (const name of ["k1", "k2", "k3"]) if (!link(written("zq-none", ...many(11)), at(name), "file")) ctx.skip();
+      KEPT_PARTS.most = 30;
+      expect(reads(at("k1")).read).toBe(1);
+      expect(_keptPartsForTests()).toBe(12);
+      expect(reads(at("k2")).read).toBe(1);
+      expect(_keptPartsForTests()).toBe(24);
+      expect(reads(at("k1")).read).toBe(0);
+      // The third does not fit beside the two: they are forgotten, and it is kept.
+      expect(reads(at("k3")).read).toBe(1);
+      expect(_keptPartsForTests()).toBe(12);
+      expect(reads(at("k3")).read).toBe(0);
+      expect(reads(at("k1")).read).toBe(1);
+    });
+
+    it("a run of names is put together only when its first name is a known way, and then no more than its first 512", () => {
+      folder("a");
+      const far = (first: string) => at(first, ...many(3000, "zq"));
+      // The folder `a` is seen: a known way.
+      expect(refusedLinkOnPath(at("a", "x"))).toBeNull();
+      let before = _linkAheadForTests();
+      // 3,001 names below the caller's folder, of which the first is not there: nothing is put together.
+      expect(refusedLinkOnPath(far("zq-none"), { below: dir })).toBeNull();
+      expect(_linkAheadForTests() - before).toBe(0);
+      before = _linkAheadForTests();
+      // The first is there: three runs are asked, none longer than the bound.
+      expect(refusedLinkOnPath(far("a"), { below: dir })).toBeNull();
+      const joined = _linkAheadForTests() - before;
+      expect(joined).toBeGreaterThan(0);
+      expect(joined).toBeLessThanOrEqual(3 * 512);
+    });
+  });
+
+  describe("rules of the kept stops that no row held", () => {
+    it.each([
+      ["read with the link around it", false],
+      ["kept before the link around it is read", true],
+    ])("the parts after a link that leads to nothing are walked when the name appears (%s)", (_name, first) => {
+      // `k -> n` leads to nothing, and `o -> k/more`. Then `n/more` is made: `o` leads there, and nowhere else.
+      if (!link("n", at("k"), "dir") || !link(written("k", "more"), at("o"), "dir")) return;
+      if (first) expect(_linkPlacesForTests(at("k"))).toEqual([]);
+      expect(_linkPlacesForTests(at("o"))).toEqual([]);
+      expect(_linkPlacesForTests(at("o"))).toEqual([]);
+      folder("n", "more");
+      expect(_linkPlacesForTests(at("o"))).toEqual([at("n", "more")]);
+    });
+
+    it.skipIf(process.platform === "win32")("a kept link's end is asked again whether it lies in a system tree", (ctx) => {
+      // `j -> /tmp`, `k -> j/../dev/shm/<name>`: by its text the target is in this folder, and nothing is at its end yet.
+      const shm = "/dev/shm";
+      const name = `zq-4da-link-${process.pid}-${Date.now()}`;
+      try {
+        fs.accessSync(shm, fs.constants.W_OK);
+        if (fs.lstatSync(shm).isSymbolicLink() || fs.lstatSync("/tmp").isSymbolicLink()) ctx.skip();
+      } catch {
+        ctx.skip();
+      }
+      if (!link("/tmp", at("j"), "dir") || !link(written("j", "..", "dev", "shm", name), at("k"), "file")) ctx.skip();
+      try {
+        expect(refusedLinkOnPath(at("k"), { systemFiles: true })).toBeNull();
+        expect(reads(at("k"), { systemFiles: true }).read).toBe(0);
+        fs.writeFileSync(path.join(shm, name), "x");
+        expect(refusedLinkOnPath(at("k"), { systemFiles: true })).toMatchObject({ link: at("k"), reach: { kind: "device", name: "/dev" } });
+      } finally {
+        fs.rmSync(path.join(shm, name), { force: true });
+      }
+    });
+  });
+});
+
+// The lead's own probe of 2026-12-28 (out/pl/loop-probe.mjs; new in 6.7.3, 6.7.2 judges no link). A link that leads back
+// to itself was read 40 times and then not followed. The walk of a project stops at a link that is not followed, so a
+// project that held such a link in a folder the walk reads was not read at all: every package NOT CHECKED.
+describe("a link that leads back to itself leads nowhere", () => {
+  const reads = (file: string, options: Parameters<typeof refusedLinkOnPath>[1] = {}) => {
+    const before = _linkReadsForTests();
+    const places = _linkPlacesForTests(file, options);
+    return { places, read: _linkReadsForTests() - before };
+  };
+  it.each([
+    ["a link to itself", [["self", "self"]], "self"],
+    ["two links in a ring", [["a", "b"], ["b", "a"]], "a"],
+    ["a link whose target goes through itself", [["x", "x/y"]], "x"],
+    ["a ring reached through a link outside it", [["a", "b"], ["b", "a"], ["in", "a"]], "in"],
+  ] as Array<[string, Array<[string, string]>, string]>)("%s: it is not refused, nothing is there, and it is read anew each time", (_name, made, asked) => {
+    for (const [name, target] of made) if (!link(written(...target.split("/")), at(name), "dir")) return;
+    for (const system of [POSIX, WIN]) {
+      _forgetPlainFoldersForTests();
+      expect(refusedLinkOnPath(at(asked), system)).toBeNull();
+      expect(refusedLinkOnPath(at(asked, "f"), { below: dir, ...system })).toBeNull();
+      const first = reads(at(asked), system);
+      expect(first.places).toEqual([]);
+      // Each link of the ring is read once, and the one met again is not read a second time.
+      expect(first.read).toBe(made.length);
+      // Nothing of a ring is kept: a kept link would lead back into it at each use.
+      expect(reads(at(asked), system)).toEqual({ places: [], read: made.length });
+    }
+    expect(_keptPartsForTests()).toBe(0);
+  });
+
+  it("a chain of links that is no ring is still not followed past the bound", () => {
+    for (let i = MAX_LINK_HOPS + 1; i >= 0; i--) if (!link(i === MAX_LINK_HOPS + 1 ? "zq-none" : `c${i + 1}`, at(`c${i}`), "dir")) return;
+    expect(refusedLinkOnPath(at("c0"))).toMatchObject({ reach: null, why: "too_many_links" });
+    expect(refusedLinkOnPath(at("c2"))).toBeNull();
   });
 });

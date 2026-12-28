@@ -283,7 +283,7 @@ const ALLOWED: Array<[string, string]> = [
   ['src/main.ts (module): readFileSync(join(__dirname, "..", "package.json"), "utf8")', OWN],
   ["src/node-gate.ts write: writeSync(fd, text)", STDERR],
   ["src/path-links.ts placesPast: fs.lstatSync(next, { throwIfNoEntry: false })", JUDGE],
-  ["src/path-links.ts placesOfLink: fs.readlinkSync(next)", JUDGE],
+  ["src/path-links.ts linkRead: fs.readlinkSync(next)", JUDGE],
   ["src/path-links.ts lookInJudgedFolder: fs.lstatSync(at, { throwIfNoEntry: false })", MEMBERS],
   ["src/path-links.ts listJudgedFolder: fs.readdirSync(dir, { withFileTypes: true })", MEMBERS],
   ["src/path-links.ts judgedLinkIsFolder: fs.statSync(at, { throwIfNoEntry: false })", "follows a link only after refusedLinkOnPath judged every hop of it and gave null (cargo-members.ts, where the folder is listed)"],

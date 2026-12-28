@@ -956,8 +956,10 @@ export function nearestProjectAbove(dir: string): string | null {
  */
 export class LinkNotFollowedError extends Error {
   constructor(readonly refused: RefusedLink) {
-    super("a link whose target is a network path or a device was not followed");
-    this.name = "LinkNotFollowed";
+    super(refused.reach === null ? "a link that could not be judged was not followed" : "a link whose target is a network path or a device was not followed");
+    // Where the judge gave up (the link could not be read, or leads through more links or names than are walked), the
+    // reason says that, and not where the link leads (init-failure.ts).
+    this.name = refused.reach === null ? "LinkNotJudged" : "LinkNotFollowed";
   }
 }
 

@@ -53,10 +53,22 @@ export function initFailureReason(step: InitStep, kind: string): string {
   if (kind === "LinkNotFollowed") {
     return (
       `${INIT_FAILED_START}: a folder of it (or one above it, up to the repository's root) holds a link (a junction or symbolic link) ` +
-      "whose target is a network path on another machine or a Windows device path, or a link that could not be read. Following it " +
+      "whose target is a network path on another machine or a Windows device path. Following it " +
       "would make Windows connect to that machine and sign in with your Windows credentials, so it is not followed and the project is " +
       "not read: no package of any ecosystem is treated as public, nothing about any of them is sent and nothing is checked. Remove " +
       "the link (or point it at a folder on this machine); the server reads the project again on every call"
+    );
+  }
+  // The lead's probe of 2026-12-28: the judge gave up on the link (path-links.ts: it could not be read, or it leads through
+  // more links, readings or names than are walked). Said as that: the sentence above told a user whose repository holds
+  // a long chain of links that a network path was the matter.
+  if (kind === "LinkNotJudged") {
+    return (
+      `${INIT_FAILED_START}: a folder of it (or one above it, up to the repository's root) holds a link (a junction or symbolic link) ` +
+      "that this server could not judge: it could not be read, or it leads through more links, or more names, than this server walks. " +
+      "Where it leads is therefore not known, so it is not followed and the project is not read: no package of any ecosystem is " +
+      "treated as public, nothing about any of them is sent and nothing is checked. Remove the link (or point it at a folder on this " +
+      "machine); the server reads the project again on every call"
     );
   }
   return (
