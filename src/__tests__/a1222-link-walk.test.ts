@@ -486,8 +486,10 @@ describe("a ring of links in a folder the walk reads stops the walk", () => {
     if (!link("packages/a/loop", "loop", "dir")) return;
     const scan = (await executeVulnerabilityScan(null, { project_path: dir }, new LiveIntelligence(null))) as Record<string, any>;
     expect(scan.summary).toBe(`NOT CHECKED: ${initFailureReason("walking the project tree", "LinkNotJudged", "packages/a/loop")}.`);
-    // Never the whole path, which holds the user's own folders.
-    expect(scan.summary).not.toContain(path.basename(path.dirname(dir)));
+    // Never the whole path, which holds the user's own folders: neither as the system writes it nor with forward slashes.
+    // (The first form of this row looked for the NAME of the folder above the project; on macOS that name is "T".)
+    expect(scan.summary).not.toContain(dir);
+    expect(scan.summary).not.toContain(dir.split(path.sep).join("/"));
   });
 
   it("a link whose name a shell would read is named escaped", async () => {
