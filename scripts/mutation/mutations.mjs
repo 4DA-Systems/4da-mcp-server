@@ -13551,4 +13551,15 @@ export const mutations = [
     replace: "        if (kept.several) walk.several = true;",
     intent: "a use of a kept link does not tell the link around it what waited: that link is kept as needing less than its reading did, and a use of it is followed where a reading is refused",
     tests: ["src/__tests__/a1227-link-readings.test.ts"] },
+  // 2026-12-28, two rules of round 6 that nothing held (the fifth review's T4 and T10).
+  { id: "PL76", area: "audit-1227-link-readings", file: "src/path-links.ts",
+    find: "        walk.owed += waiting;\n        ends = placesOfKept(kept, next, walk);\n        walk.owed -= waiting;",
+    replace: "        ends = placesOfKept(kept, next, walk);",
+    intent: "what waits behind a kept link is not counted while what it leads to is walked again: a file there that became a link with a long target is followed where a judge that remembers nothing refuses it",
+    tests: ["src/__tests__/a1227-link-readings.test.ts"] },
+  { id: "PL77", area: "audit-1227-link-readings", file: "src/path-links.ts",
+    find: "  for (const one of walks) need = Math.max(need, walk.owed + one.parts.length);",
+    replace: "  need = Math.max(need, walk.owed + (walks[0]?.parts.length ?? 0));",
+    intent: "only the first way a target is taken counts for what waits: a target that is every part from the root by the path it was written through is followed past the bound",
+    tests: ["src/__tests__/a1227-link-readings.test.ts"] },
 ];

@@ -957,6 +957,7 @@ describe("a link that leads back to itself leads nowhere", () => {
     expect(refusedLinkOnPath(at("c0"))).toMatchObject({ reach: null, why: "too_many_links" });
     expect(refusedLinkOnPath(at("c2"))).toBeNull();
   });
+});
 
 // Fifth review of the judge (2026-12-28). The ring rule of round 6 opened two faults: a link met again by ANOTHER
 // spelling of its folder was taken for a ring (J1: Windows goes on from there, and a link to a share past it was
@@ -1074,5 +1075,44 @@ describe("what the fifth review of the judge found", () => {
       LINK_STEPS.waiting = waitingBound;
     }
   });
-});
+
+  it("T4: what waits behind a kept link is counted while what it leads to is walked again", () => {
+    // `K -> d/f`, kept while `f` is a file (its stop is `d`, and `f` is looked at each time). Then `f` becomes a link
+    // with a target of five parts, and three parts are asked for behind `K`.
+    folder("d", "a1", "b1", "c1", "e1", "g1");
+    if (!link(written("d", "f"), at("K"), "file")) return;
+    const long = at("K", "p1", "p2", "p3");
+    const refused = { link: at("d", "f"), reach: null, why: "too_long_a_target" };
+    for (const system of [POSIX, WIN]) {
+      LINK_STEPS.waiting = 7;
+      fs.rmSync(at("d", "f"), { force: true });
+      fs.writeFileSync(at("d", "f"), "x");
+      _forgetPlainFoldersForTests();
+      expect(refusedLinkOnPath(at("K"), system)).toBeNull();
+      expect(refusedLinkOnPath(long, system)).toBeNull();
+      fs.rmSync(at("d", "f"));
+      if (!link(written("a1", "b1", "c1", "e1", "g1"), at("d", "f"), "dir")) return;
+      // With `K` kept: three wait behind it, and the new link's five make eight.
+      expect(refusedLinkOnPath(long, system)).toMatchObject(refused);
+      // And read whole, by a judge that remembers nothing.
+      _forgetPlainFoldersForTests();
+      expect(refusedLinkOnPath(long, system)).toMatchObject(refused);
+      LINK_STEPS.waiting = waitingBound;
+    }
+  });
+
+  it("T10: every way a target is taken counts for what waits, not the first alone", () => {
+    // `J` leads to `m` by an absolute target, and `m/x -> y`. Taken from `m` the target is one part; taken from `J`,
+    // the path it was written by, it is every part from the root.
+    folder("m", "y");
+    if (!junction(at("m"), at("J")) || !link("y", at("m", "x"), "dir")) return;
+    const fromRoot = pathParts(at("J", "y").slice(path.parse(dir).root.length)).length;
+    LINK_STEPS.waiting = fromRoot - 1;
+    _forgetPlainFoldersForTests();
+    expect(refusedLinkOnPath(at("J", "x"), WIN)).toMatchObject({ link: at("m", "x"), reach: null, why: "too_long_a_target" });
+    // One more, and it is followed: the bound was what stopped it.
+    LINK_STEPS.waiting = fromRoot;
+    _forgetPlainFoldersForTests();
+    expect(refusedLinkOnPath(at("J", "x"), WIN)).toBeNull();
+  });
 });
