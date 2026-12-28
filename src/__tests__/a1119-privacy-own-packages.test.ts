@@ -160,6 +160,86 @@ describe("Cargo: the project's own crates are not dependencies", () => {
   });
 });
 
+// The sixth pass of the first review of the fixes (K4, 2026-12-29; in 6.7.2 too). A dependency just added by its `path`,
+// which the lockfile does not hold yet because the package manager has not run since: the state in which an agent asks.
+// A manifest's local entry is passed over in a group that has a lockfile, so that a registry copy the lockfile installs
+// is still checked. It was passed over also where the lockfile holds no copy of the name at all: the name then counted
+// as one this project installs from the registry, and dependency_health and upgrade_planner asked the registry about it
+// with nobody naming it.
+describe("a local dependency that the lockfile does not hold yet is asked of no registry (K4)", () => {
+  const LOCK = cargoLock(SERDE, 'name = "zqown-app"\nversion = "0.1.0"\ndependencies = [\n "serde",\n]');
+  const cargo = (dep: string, lock = LOCK): Record<string, string> => ({
+    "project/Cargo.toml": `[package]\nname = "zqown-app"\nversion = "0.1.0"\n\n[dependencies]\nserde = "1.0.200"\n${dep}`,
+    "project/src/main.rs": "",
+    "project/Cargo.lock": lock,
+    "project/zqnew/Cargo.toml": '[package]\nname = "zqnew"\nversion = "0.1.0"\npublish = false\n',
+    "project/zqnew/src/lib.rs": "",
+  });
+  const everyTool = async (ecosystem: string, name: string) => {
+    for (const tool of ["vulnerability_scan", "dependency_health", "upgrade_planner"]) await call(tool, {});
+    await call("what_should_i_know", { task: "fix a bug in the parser" });
+    await call("dependency_check", { items: [{ ecosystem, package: name, to: "0.1.0" }] });
+    await call("upgrade_impact", { package: name, ecosystem, from_version: "0.1.0", to_version: "0.2.0" });
+  };
+
+  it.each([
+    ["by its path alone", 'zqnew = { path = "zqnew" }\n'],
+    ["by its path and a version", 'zqnew = { path = "zqnew", version = "0.1" }\n'],
+    ["optional", 'zqnew = { path = "zqnew", optional = true }\n'],
+    ["a dev-dependency", '[dev-dependencies]\nzqnew = { path = "zqnew" }\n'],
+    ["written with an underscore", 'zq_new = { path = "zqnew", package = "zqnew" }\n'],
+  ])("Cargo, a crate just added %s: no tool sends its name, asked about or not, and the lockfile's crates are checked", async (_what, dep) => {
+    project(cargo(dep));
+    await everyTool("crates.io", "zqnew");
+    expect(sentAbout(/zqnew|zq_new/)).toEqual([]);
+    expect(sentAbout(/serde/).length).toBeGreaterThan(0);
+  });
+
+  it("Cargo, a crate in a folder beside the project: the same", async () => {
+    project({ ...cargo('zqnew = { path = "../zqbeside" }\n'), "zqbeside/Cargo.toml": '[package]\nname = "zqnew"\nversion = "0.1.0"\n' });
+    await everyTool("crates.io", "zqnew");
+    expect(sentAbout(/zqnew/)).toEqual([]);
+  });
+
+  it("a registry release of that name that the lockfile does hold is still a dependency, and is checked", async () => {
+    const copy = 'name = "zqnew"\nversion = "0.9.0"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\nchecksum = "cc"';
+    project(cargo('zqnew = { path = "zqnew" }\n', cargoLock(SERDE, copy, 'name = "zqown-app"\nversion = "0.1.0"\ndependencies = [\n "serde",\n "zqnew",\n]')));
+    await call("vulnerability_scan", { force_refresh: true });
+    expect(sentAbout(/"name":"zqnew","ecosystem":"crates.io"\},"version":"0\.9\.0"/).length).toBe(1);
+  });
+
+  it("the lockfile's copy is found by its name as the registry compares names: an underscore and a dash are one crate", async () => {
+    const copy = 'name = "zq_new"\nversion = "0.9.0"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\nchecksum = "cc"';
+    project({ ...cargo('zq_new = { path = "zqnew" }\n', cargoLock(SERDE, copy, 'name = "zqown-app"\nversion = "0.1.0"\ndependencies = [\n "serde",\n "zq_new",\n]')), "project/zqnew/Cargo.toml": '[package]\nname = "zq_new"\nversion = "0.1.0"\n' });
+    await call("vulnerability_scan", { force_refresh: true });
+    expect(sentAbout(/"name":"zq[-_]new","ecosystem":"crates.io"\},"version":"0\.9\.0"/).length).toBe(1);
+  });
+
+  it("uv, a path source that uv.lock does not hold yet: the same", async () => {
+    project({
+      "project/pyproject.toml": '[project]\nname = "zqown-app"\nversion = "1.0.0"\ndependencies = ["idna==3.7", "zqnew"]\n\n[tool.uv.sources]\nzqnew = { path = "zqnew" }\n',
+      "project/zqnew/pyproject.toml": '[project]\nname = "zqnew"\nversion = "1.0.0"\n',
+      "project/uv.lock": 'version = 1\nrequires-python = ">=3.12"\n\n[[package]]\nname = "zqown-app"\nversion = "1.0.0"\nsource = { virtual = "." }\ndependencies = [\n    { name = "idna" },\n]\n\n[[package]]\nname = "idna"\nversion = "3.7"\nsource = { registry = "https://pypi.org/simple" }\n',
+    });
+    await everyTool("PyPI", "zqnew");
+    expect(sentAbout(/zqnew/)).toEqual([]);
+    expect(sentAbout(/idna/).length).toBeGreaterThan(0);
+  });
+
+  // Not run by the review; asked by the lead on 2026-12-29: 5 requests named it before the rule. (PDM and Go withheld already.)
+  it("Poetry, a path dependency that poetry.lock does not hold yet: the same", async () => {
+    project({
+      "project/pyproject.toml": '[tool.poetry]\nname = "zqown-app"\nversion = "1.0.0"\n\n[tool.poetry.dependencies]\npython = "^3.12"\nidna = "3.7"\nzqnew = { path = "zqnew" }\n',
+      "project/zqnew/pyproject.toml": '[tool.poetry]\nname = "zqnew"\nversion = "1.0.0"\n',
+      "project/poetry.lock": '[[package]]\nname = "idna"\nversion = "3.7"\ndescription = ""\noptional = false\npython-versions = ">=3.5"\nfiles = []\n\n[metadata]\nlock-version = "2.0"\npython-versions = "^3.12"\ncontent-hash = "aa"\n',
+    });
+    await everyTool("PyPI", "zqnew");
+    expect(sentAbout(/zqnew/)).toEqual([]);
+    expect(sentAbout(/idna/).length).toBeGreaterThan(0);
+  });
+});
+
+
 describe("Go: a go.work module is the project's own, never a proxy release", () => {
   const goSum = "golang.org/x/net v0.0.1 h1:cccc=\ngolang.org/x/net v0.0.1/go.mod h1:dddd=\n";
   const tree = {

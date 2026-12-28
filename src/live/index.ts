@@ -1223,12 +1223,25 @@ export class LiveIntelligence {
    * Why a dependency of this group is private, and the kind of reason, or null: its lockfile's
    * source, then a source that serves any name, then the name rules.
    */
+  /** The names a group's lockfile holds at a version, as their registries compare names: read once for a resolution. */
+  private lockedNamesOf(r: GroupResolution): ReadonlySet<string> {
+    let names = this.lockedNames.get(r);
+    if (!names) this.lockedNames.set(r, (names = new Set(r.audit.filter((dep) => dep.version !== null).map((dep) => normName(dep.ecosystem, dep.name)))));
+    return names;
+  }
+  private readonly lockedNames = new WeakMap<GroupResolution, ReadonlySet<string>>();
+
   private privateReasonIn(r: GroupResolution, ecosystem: string, name: string, version: string | null): { why: string; kind: PrivateKind; unreadable_file?: string; wideOnly?: true } | null {
     const fromLock = this.lockPrivateIndex(r, ecosystem)
       .get(normName(ecosystem, name))
       // A local entry a manifest names (no version) says nothing about a registry copy a lockfile
       // installs; a go.work module does: the workspace's copy is built whatever version is required.
-      ?.find((p) => (p.version === null || version === null || p.version === version) && !(p.local && p.version === null && !p.workspace && r.source?.kind === "lockfile"));
+      // Passed over ONLY where the lockfile holds a copy of that name: a dependency just added by its `path`, which the
+      // lockfile does not hold yet because the package manager has not run since, is local code and nothing else.
+      // Passed over there too, its name counted as one this project installs from the registry, and dependency_health
+      // and upgrade_planner asked the registry about it with nobody naming it (sixth pass of the first review of the
+      // fixes, K4, 2026-12-29; in 6.7.2 too; Cargo `path` crates and uv `path` sources).
+      ?.find((p) => (p.version === null || version === null || p.version === version) && !(p.local && p.version === null && !p.workspace && r.source?.kind === "lockfile" && this.lockedNamesOf(r).has(normName(ecosystem, name))));
     // A registry, index or proxy that is not public and serves any name: pip's configured index or
     // an extra one (for what a requirements file installs), uv's, Poetry's, npm's default registry,
     // GOPROXY, a Cargo source replacement (PrivatePackageRules.ecosystemWide), a requirements option,
