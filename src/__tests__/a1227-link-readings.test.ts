@@ -20,6 +20,7 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { KEPT_PARTS, LINK_STEPS, MAX_LINK_HOPS, MAX_LINK_READINGS, _existsBelowAskedForTests, _forgetPlainFoldersForTests, _keptPartsForTests, _linkAheadForTests, _linkPlacesForTests, _linkReadsForTests, _linkStepsForTests, existsBelow, pathParts, refusedLinkOnPath, refusedLinkWords } from "../path-links.js";
 import { projectFileStat } from "../live/text-file.js";
+import { refusedLinkAmong } from "../project-tree.js";
 
 const SHARE = "\\\\192.0.2.95\\share";
 const WIN = { platform: "win32" as const };
@@ -922,34 +923,52 @@ describe("what the fourth review of the judge found", () => {
   });
 });
 
-// The lead's own probe of 2026-12-28 (out/pl/loop-probe.mjs; new in 6.7.3, 6.7.2 judges no link). A link that leads back
-// to itself was read 40 times and then not followed. The walk of a project stops at a link that is not followed, so a
-// project that held such a link in a folder the walk reads was not read at all: every package NOT CHECKED.
-describe("a link that leads back to itself leads nowhere", () => {
-  const reads = (file: string, options: Parameters<typeof refusedLinkOnPath>[1] = {}) => {
+// Round 8 of the judge (2026-12-29). Rounds 6 and 7 said of a link met again while it is being read that it "leads
+// nowhere, as for the system, so it may be followed", and in two reviews that was wrong on Windows with a link to a share
+// behind it (J1, K1 below). Nothing is inferred from a ring now: it is read to the bound of MAX_LINK_HOPS links and not followed.
+describe("a link that leads back to itself is read to the bound, and is not followed", () => {
+  const reads = (ask: () => unknown) => {
     const before = _linkReadsForTests();
-    const places = _linkPlacesForTests(file, options);
-    return { places, read: _linkReadsForTests() - before };
+    const got = ask();
+    return { got, read: _linkReadsForTests() - before };
   };
   it.each([
     ["a link to itself", [["self", "self"]], "self"],
     ["two links in a ring", [["a", "b"], ["b", "a"]], "a"],
     ["a link whose target goes through itself", [["x", "x/y"]], "x"],
     ["a ring reached through a link outside it", [["a", "b"], ["b", "a"], ["in", "a"]], "in"],
-  ] as Array<[string, Array<[string, string]>, string]>)("%s: it is not refused, nothing is there, and it is kept as leading nowhere", (_name, made, asked) => {
+    ["a chain of six links that ends in a ring", [["c1", "c2"], ["c2", "c3"], ["c3", "c4"], ["c4", "c5"], ["c5", "c6"], ["c6", "c6"]], "c1"],
+  ] as Array<[string, Array<[string, string]>, string]>)("%s: refused, whole and below a folder, and one judging reads no more links than the bound", (_name, made, asked) => {
     for (const [name, target] of made) if (!link(written(...target.split("/")), at(name), "dir")) return;
     for (const system of [POSIX, WIN]) {
       _forgetPlainFoldersForTests();
-      const first = reads(at(asked), system);
-      expect(first.places).toEqual([]);
-      // Each link of the ring is read once, and the one met again is not read a second time.
-      expect(first.read).toBe(made.length);
-      expect(refusedLinkOnPath(at(asked), system)).toBeNull();
-      expect(refusedLinkOnPath(at(asked, "f"), { below: dir, ...system })).toBeNull();
-      // The link the ring began in, and a link that leads to it, are kept as leading nowhere: no stop to walk again.
-      expect(reads(at(asked), system)).toEqual({ places: [], read: 0 });
+      // Twice: read, and with what the first judging may have kept (nothing of a ring is).
+      for (let i = 0; i < 2; i++) {
+        for (const [file, options] of [[at(asked), {}], [at(asked, "f"), {}], [at(asked), { below: dir }], [at(asked, "f"), { below: dir }]] as const) {
+          const { got, read } = reads(() => refusedLinkOnPath(file, { ...options, ...system }));
+          expect(got).toMatchObject({ reach: null, why: "too_many_links" });
+          expect(read).toBe(MAX_LINK_HOPS);
+        }
+      }
+      // Every link of the ring by itself too, and a name behind it is not said to be there.
+      for (const [name] of made) expect(refusedLinkOnPath(at(name), system), name).toMatchObject({ why: "too_many_links" });
+      expect(existsBelow(at(asked, "pyvenv.cfg"), dir, system)).toBe(false);
     }
     expect(_keptPartsForTests()).toBe(0);
+    expect(refusedLinkWords(refusedLinkOnPath(at(asked))!)).toContain(`leads through more than ${MAX_LINK_HOPS} links`);
+  });
+
+  it("K5: a ring whose path grows at every turn costs no more, and is refused", () => {
+    // `a/j` leads to `a` by an absolute target (a junction), and `a/x -> j/x`.
+    folder("a");
+    if (!junction(at("a"), at("a", "j")) || !link(written("j", "x"), at("a", "x"), "dir")) return;
+    for (const options of [WIN, { below: dir, ...WIN }, { below: at("a"), ...WIN }, POSIX]) {
+      _forgetPlainFoldersForTests();
+      const { got, read } = reads(() => refusedLinkOnPath(at("a", "x"), options));
+      expect(got, JSON.stringify(options)).toMatchObject({ reach: null, why: "too_many_links" });
+      expect(read).toBeLessThanOrEqual(MAX_LINK_HOPS);
+    }
+    expect(refusedLinkAmong(at("a"), fs.readdirSync(at("a"), { withFileTypes: true }))).toMatchObject({ link: at("a", "x"), why: "too_many_links" });
   });
 
   it("a chain of links that is no ring is still not followed past the bound", () => {
@@ -959,21 +978,15 @@ describe("a link that leads back to itself leads nowhere", () => {
   });
 });
 
-// Fifth review of the judge (2026-12-28). The ring rule of round 6 opened two faults: a link met again by ANOTHER
-// spelling of its folder was taken for a ring (J1: Windows goes on from there, and a link to a share past it was
-// followed unjudged), and nothing of a judging that met a ring was kept (J2: every link to a chain that ends in a ring
-// read the whole chain again, and a ping waited 27 s). And two rules of round 6 that no row held (T1, T5).
-describe("what the fifth review of the judge found", () => {
+// Fifth and sixth review of the judge (2026-12-28 and 2026-12-29). Rounds 6 and 7 took a link met again while it was
+// being read for a ring that leads nowhere. Windows goes on where the same link is met by another spelling of its
+// folder (J1), and one SET of spellings can stand for two paths (K1): a link to a share past it was followed unjudged.
+// And rules of round 6 that no row held (T1, T4, T5, T10).
+describe("what the fifth and the sixth review of the judge found", () => {
   afterEach(() => {
     LINK_STEPS.waiting = waitingBound;
   });
-  const reads = (file: string, options: Parameters<typeof refusedLinkOnPath>[1] = {}) => {
-    const before = _linkReadsForTests();
-    const places = _linkPlacesForTests(file, options);
-    return { places, read: _linkReadsForTests() - before };
-  };
-
-  it("J1: a link met again by another spelling of its folder is no ring, and what lies past it is judged", () => {
+  it("J1: a link met again by another spelling of its folder is read again, and what lies past it is judged", () => {
     // `w/a/b/l` and `w/a/k` lead to `w/m` by absolute targets (junctions), and `w/m/x -> ../../k/x`. Where folders keep
     // the paths they were written by, `w/a/b/l/x` is taken from `w/a/b/l`: that is `w/a/k/x`, the same link by another
     // spelling, and from there it is `w/k/x`, which leads to a share.
@@ -989,7 +1002,7 @@ describe("what the fifth review of the judge found", () => {
     }
   });
 
-  it("T1: a way that goes through one link twice reads it twice, and is no ring", () => {
+  it("T1: a way that goes through one link twice reads it twice", () => {
     // Where a target is walked part by part: `z -> l/../l/x` with `l -> q`. (With `env` nothing is kept, so the second
     // time through `l` it is read again.)
     folder("q");
@@ -1000,61 +1013,79 @@ describe("what the fifth review of the judge found", () => {
     expect(_linkReadsForTests() - before).toBe(3);
   });
 
-  it("J2: a chain of links that ends in a ring is read once, and every link to it leads nowhere by what was kept", () => {
-    // c1 -> c2 -> ... -> c6 -> c6, and two links to c1.
-    for (let i = 6; i >= 1; i--) if (!link(i === 6 ? "c6" : `c${i + 1}`, at(`c${i}`), "dir")) return;
-    if (!link("c1", at("u"), "dir") || !link("c1", at("v"), "dir")) return;
-    for (const system of [POSIX, WIN]) {
-      _forgetPlainFoldersForTests();
-      expect(reads(at("u"), system)).toEqual({ places: [], read: 7 });
-      // The chain is kept as leading nowhere: another link to it is read, and nothing else.
-      expect(reads(at("v"), system)).toEqual({ places: [], read: 1 });
-      expect(reads(at("u"), system)).toEqual({ places: [], read: 0 });
-      expect(reads(at("c3"), system)).toEqual({ places: [], read: 0 });
-      expect(refusedLinkOnPath(at("v", "f"), { below: dir, ...system })).toBeNull();
-      // The same answer from a judge that remembers nothing.
-      _forgetPlainFoldersForTests();
-      expect(reads(at("v"), system)).toEqual({ places: [], read: 7 });
+  /** The layouts of K1: a link met again with the same set of spellings, written another way each time. `end` is where Windows arrives. */
+  const K1 = [
+    {
+      name: "one turn",
+      folders: ["c1", "m", "z/G", "r/x/y"],
+      junctions: [["c1/ja", "m"], ["g", "z/G"]],
+      links: [["m/x", "../r/x/y"], ["c1/r", "../g/h"], ["z/G/h", "../i"], ["i", "m"], ["z/i", "../c1/ja"]],
+      end: "r/x/y/y",
+    },
+    {
+      name: "one turn more, which the walk's own call met",
+      folders: ["c1", "c2", "m", "z/G", "r/x/y/y"],
+      junctions: [["c1/ja", "m"], ["c2/jb", "m"], ["g", "z/G"]],
+      links: [["m/x", "../r/x/y"], ["c1/r", "../c2/jb"], ["c2/r", "../g/h"], ["z/G/h", "../i"], ["i", "m"], ["z/i", "../c2/jb"]],
+      end: "r/x/y/y/y",
+    },
+  ];
+  const of = (rel: string) => at(...rel.split("/"));
+  const lay = (one: (typeof K1)[number]): boolean => {
+    for (const f of one.folders) folder(...f.split("/"));
+    return one.junctions.every(([where, to]) => junction(of(to!), of(where!))) && one.links.every(([where, to]) => link(written(...to!.split("/")), of(where!), "dir"));
+  };
+  it.each(K1.map((one) => [one.name, one] as const))("K1 (%s): it is refused, whole and with `below`", (_name, one) => {
+    if (!lay(one) || !link(SHARE, of(one.end), "dir")) return;
+    const asked = of("c1/ja/x");
+    for (const options of [{}, { below: dir }, { below: path.dirname(asked) }]) {
+      for (const file of [asked, path.join(asked, "f")]) {
+        _forgetPlainFoldersForTests();
+        // Read, and then with what the first judging kept.
+        for (let i = 0; i < 2; i++) {
+          const before = _linkReadsForTests();
+          expect(refusedLinkOnPath(file, { ...options, ...WIN }), JSON.stringify(options)).not.toBeNull();
+          expect(_linkReadsForTests() - before).toBeLessThanOrEqual(MAX_LINK_HOPS);
+        }
+      }
     }
-    // A link that leads nowhere holds no stop to walk again.
-    expect(_keptPartsForTests()).toBe(0);
+    expect(existsBelow(path.join(asked, "f"), dir, WIN)).toBe(false);
   });
 
-  it("a link inside a ring is not kept by the reading of the ring: asked by itself, it is read", () => {
-    if (!link("b", at("a"), "dir") || !link("a", at("b"), "dir")) return;
-    for (const system of [POSIX, WIN]) {
-      _forgetPlainFoldersForTests();
-      expect(reads(at("a"), system)).toEqual({ places: [], read: 2 });
-      // `a` is the link the ring began in; `b` led nowhere only because `a` was being read around it.
-      expect(reads(at("b"), system)).toEqual({ places: [], read: 1 });
-      expect(reads(at("a"), system)).toEqual({ places: [], read: 0 });
-    }
+  it.runIf(process.platform === "win32").each(K1.map((one) => [one.name, one] as const))("K1 (%s), Windows: the call the walk makes refuses it, and the system does go there", (_name, one) => {
+    if (!lay(one)) return;
+    // Where the system goes: asked with a plain folder of this machine at the end.
+    folder(...one.end.split("/"));
+    expect(fs.realpathSync.native(of("c1/ja/x"))).toBe(of(one.end));
+    fs.rmdirSync(of(one.end));
+    if (!link(SHARE, of(one.end), "dir")) return;
+    _forgetPlainFoldersForTests();
+    expect(refusedLinkAmong(of("c1/ja"), fs.readdirSync(of("m"), { withFileTypes: true }))).not.toBeNull();
   });
 
-  it("a link that leads nowhere by a ring AND by a name that is not there is not kept: the name is looked for again", () => {
+  it("a link one of whose ways ends in a ring and the other at a name that is not there is refused", () => {
     // `X -> p/J/y`, `p/J` leads to `m` by an absolute target, and `m/y -> ../t`. Taken from `m` that is `t`, which is
-    // not there; taken from `p/J` it is `p/t -> ../X`, a ring. Kept as leading nowhere, `X` would not see `t` appear.
+    // not there; taken from `p/J` it is `p/t -> ../X`, a ring.
     folder("m");
     folder("p");
     if (!junction(at("m"), at("p", "J")) || !link(written("..", "t"), at("m", "y"), "file") || !link(written("..", "X"), at("p", "t"), "file") || !link(written("p", "J", "y"), at("X"), "file")) return;
-    for (let i = 0; i < 2; i++) expect(refusedLinkOnPath(at("X"), WIN)).toBeNull();
-    if (!link(`${SHARE}\\f`, at("t"), "file")) return;
-    expect(refusedLinkOnPath(at("X"), WIN)).toMatchObject({ link: at("t"), reach: { kind: "network" } });
+    for (let i = 0; i < 2; i++) expect(refusedLinkOnPath(at("X"), WIN)).toMatchObject({ reach: null, why: "too_many_links" });
   });
 
-  it("J2: below a folder the judge found nowhere, the system is asked nothing", () => {
-    if (!link("ring", at("ring"), "dir")) return;
-    for (const reach of [POSIX, WIN]) {
-      _forgetPlainFoldersForTests();
-      expect(existsBelow(at("ring", "pyvenv.cfg"), dir, reach)).toBe(false);
-      expect(_existsBelowAskedForTests()).toEqual([]);
-    }
-    // A folder that is not there, the same; and one that is, is asked as before.
+  it("below a folder the judge found nowhere, the system is asked nothing", () => {
+    // A link to a name that is not there, and a folder that is not there.
+    if (!link("zq-none", at("gone"), "dir")) return;
     folder("there");
-    expect(existsBelow(at("there", "pyvenv.cfg"), dir)).toBe(false);
-    expect(_existsBelowAskedForTests()).toEqual([at("there", "pyvenv.cfg")]);
-    expect(existsBelow(at("none", "pyvenv.cfg"), dir)).toBe(false);
-    expect(_existsBelowAskedForTests()).toEqual([]);
+    for (const reach of [POSIX, WIN]) {
+      for (const nowhere of ["gone", "none"]) {
+        _forgetPlainFoldersForTests();
+        // A folder that is there is asked, as before.
+        expect(existsBelow(at("there", "pyvenv.cfg"), dir, reach)).toBe(false);
+        expect(_existsBelowAskedForTests()).toEqual([at("there", "pyvenv.cfg")]);
+        expect(existsBelow(at(nowhere, "pyvenv.cfg"), dir, reach)).toBe(false);
+        expect(_existsBelowAskedForTests()).toEqual([]);
+      }
+    }
   });
 
   it("T5: a link kept through a kept link needs what that one needed: a use of it is refused where a reading is", () => {
