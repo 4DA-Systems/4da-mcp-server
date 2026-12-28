@@ -503,7 +503,7 @@ export function* resolveGroupSteps(group: ResolutionGroup, onStep: (step: InitSt
   /** Every path the readers below open or look for, watched with the rest (reads-seen.ts). */
   const reads = new Map<string, FileSignature>();
   // An entry whose version or name is too long to be any registry's release is not read, whichever reader gave it (release-length.ts).
-  const { read, names: skippedNames } = withoutUnreadableReleases(yield* notingReads(reads, resolveVersionSourceSteps(group.dir, ecosystem, group.scanRoot)), ecosystem);
+  const { read, names: skippedNames } = withoutUnreadableReleases(yield* notingReads(group.dir, reads, resolveVersionSourceSteps(group.dir, ecosystem, group.scanRoot)), ecosystem);
   // The include files read for their index options (PyPI), there or not: an edit that adds an index
   // to one, or a missing one created, changes which names are private, so it re-resolves the group.
   // Unwatched, a project read as public stayed public until a restart (audit 2026-12-20).
@@ -542,13 +542,13 @@ export function* resolveGroupSteps(group: ResolutionGroup, onStep: (step: InitSt
   // Each file in a merge conflict (package.json, pnpm-workspace.yaml) by its sides: what either gives is in force.
   yield;
   const over: MembersRead = { tooMany: 0, signatures: reads, digests: new Map() };
-  const direct = ecosystem === "npm" ? yield* notingReads(reads, bothSidesSteps(() => nonRegistryDirect(group.dir, read, watched, manifestAliases, catalogProblems, undefined, over))) : null;
+  const direct = ecosystem === "npm" ? yield* notingReads(group.dir, reads, bothSidesSteps(() => nonRegistryDirect(group.dir, read, watched, manifestAliases, catalogProblems, undefined, over))) : null;
   const notRegistry = direct ? (direct.answers.length > 1 ? distinct(direct.answers.flat()) : direct.answers[0]) : lockNotRegistryEntries(read, ecosystem);
   const aliasOf = (name: string) => read.aliases?.get(name) ?? manifestAliases.get(name) ?? name;
   const real = (names: string[]) => (read.aliases || manifestAliases.size > 0 ? [...new Set(names.map(aliasOf))] : names);
   for (const file of watched) if (!signatures.has(file)) signatures.set(file, reads.get(path.resolve(file)) ?? fileSignature(file));
   // A project with no pin at all: the lockfiles looked for above it are watched with the rest.
-  const declaredOnly = ecosystem === "PyPI" && !read.source ? withReadsNoted(reads, () => pyprojectUnpinned(group.dir, read.uncheckable ?? [])) : [];
+  const declaredOnly = ecosystem === "PyPI" && !read.source ? withReadsNoted(group.dir, reads, () => pyprojectUnpinned(group.dir, read.uncheckable ?? [])) : [];
   const unwatched =
     reads.size > WATCHED_READS.most
       ? tooManyReads(reads.size)
@@ -814,6 +814,7 @@ export function* unlockedManifestSourcesSteps(root: string, manifests: ReadonlyA
   let ours = true;
   // Each file in a merge conflict by its sides. The second reading has a pass of its own: what the first parsed is the other side's.
   const read = yield* notingReads(
+    root,
     reads,
     bothSidesSteps(() => {
       const own = ours ? pass : new Map();

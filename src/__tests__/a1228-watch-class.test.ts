@@ -17,6 +17,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { ABSENT, addSignatures, anySignatureChanged, type FileSignature } from "../live/file-signature.js";
 import { callMark, LiveIntelligence } from "../live/index.js";
 import { resetPrivateGuard } from "../live/private-guard.js";
+import { PrivatePackageRules } from "../live/private-packages.js";
 import { WATCHED_READS } from "../live/reads-seen.js";
 import { scanProjectTree, treeResolutionGroups } from "../project-tree.js";
 import { INPUTS, merged } from "./helpers/a1228-conflict-inputs.js";
@@ -185,6 +186,38 @@ describe("a file that changes while the server runs", () => {
     expect(await next(go, of("go.work replace"))).toBe(false);
     write({ "fixtures/lib/go.mod": "module example.com/zq/lib\n" });
     expect(await next(go, of("go.work replace"))).toBe(true);
+  });
+
+  it("a member's manifest in a project that lies in a node_modules folder itself", async () => {
+    const top = dir;
+    dir = path.join(top, "node_modules", "x");
+    try {
+      write({ ".git/HEAD": "ref: refs/heads/main\n", "package.json": J({ name: "r", workspaces: ["m"] }), "package-lock.json": J({ name: "r", lockfileVersion: 3, packages: { "": { name: "r" } } }), "m/package.json": member("m") });
+      const live = await running();
+      const row = INPUTS.find((r) => r.id === "package.json of a member, beside a lockfile")!;
+      expect(await next(live, row)).toBe(false);
+      write({ "m/package.json": member("m", { "zq-lib": row.priv }) });
+      expect(await next(live, row)).toBe(true);
+    } finally {
+      dir = top;
+    }
+  });
+
+  it.each([
+    [".env", "BUN_CONFIG_REGISTRY=https://registry.npmjs.org/", "BUN_CONFIG_REGISTRY=https://npm.zq-priv.invalid/", {}],
+    [".env.yarn", "ZQ_REGISTRY=https://registry.npmjs.org/", "ZQ_REGISTRY=https://npm.zq-priv.invalid/", { ".yarnrc.yml": 'npmRegistryServer: "${ZQ_REGISTRY:-https://registry.npmjs.org}"\n' }],
+  ])("a %s whose edit keeps its size and its time of writing", (file, open, priv, beside) => {
+    const put = (line: string) => {
+      write({ [file]: `${line}\n`.padEnd(200, "#") });
+      fs.utimesSync(path.join(dir, file), 1_700_000_000, 1_700_000_000);
+    };
+    write({ "package.json": J({ name: "x" }), ...beside });
+    put(open);
+    const rules = PrivatePackageRules.read([dir], process.env, []);
+    expect([rules.stale(), rules.ecosystemWide("npm", dir, false)]).toEqual([false, null]);
+    put(priv);
+    expect(rules.stale()).toBe(true);
+    expect(rules.reread().ecosystemWide("npm", dir, false)).not.toBeNull();
   });
 
   it("names looked for in one folder cost one look at it, and one that appeared before the folder was signed is a change", () => {

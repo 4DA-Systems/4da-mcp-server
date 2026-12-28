@@ -2005,7 +2005,7 @@ export class PrivatePackageRules {
       else {
         let last: PrivatePackageRules | null = null;
         const seen = new Map<string, FileSignature>();
-        const read = withReadsNoted(seen, () => bothSides(() => {
+        const read = withReadsNoted(dirs[0] ?? "", seen, () => bothSides(() => {
           if (last === null) own();
           else last.theirs = new PrivatePackageRules(dirs, env, memberDirs, { side: true });
           last = last?.theirs ?? this;

@@ -834,7 +834,7 @@ export class LiveIntelligence {
 
   /** `read`, with every path it opens or looks for among those the group watches (reads-seen.ts). Cargo's reader names its own. */
   private noted<T>(r: GroupResolution, read: () => T): T {
-    return mapEcosystem(r.group.language) === "crates.io" ? read() : withReadsNoted(r.signatures, read);
+    return mapEcosystem(r.group.language) === "crates.io" ? read() : withReadsNoted(r.group.dir, r.signatures, read);
   }
 
   /**
@@ -893,7 +893,7 @@ export class LiveIntelligence {
       if (listed.length === 0) return null;
       const signatures = signatureMap(listed.map((m) => path.resolve(root, m.path)));
       const looked = new Map<string, FileSignature>();
-      const sourced = withReadsNoted(looked, () => listed.filter((m) => !takesFromNowhere(root, m.path)));
+      const sourced = withReadsNoted(root, looked, () => listed.filter((m) => !takesFromNowhere(root, m.path)));
       addSignatures(signatures, looked);
       const read = yield* unlockedManifestSourcesSteps(root, sourced, known, signatures, pass);
       const index = new Map<string, PrivateIndexEntry>();
