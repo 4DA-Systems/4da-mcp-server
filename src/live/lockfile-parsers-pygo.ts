@@ -33,6 +33,7 @@ import { decide, derived, EnvExpanded, ReadTexts, shownVariables, type Located }
 import { pipLogicalLines, requirementsIndexNet, shlexSplit } from "./requirements-lines.js";
 import { projectExists, projectReaddirSync, projectRealpathSync, projectStatSync } from "../project-fs.js";
 import { between, lastLineEndIn, withoutEnd, withoutTail } from "../text-runs.js";
+import { isPublicPinsOnlyUrl } from "./private-hosts.js";
 
 // =============================================================================
 // Python: every lockfile and requirements file in the directory, merged
@@ -1503,6 +1504,9 @@ function includedIndexOptions(file: string, content: string, root: string, visit
     // as before (it is not an include pip reads: a stated limit).
     const compiledInput = "compiledInput" in include;
     const notRead = (why: string, remedy: string) => unread.push({ from: path.resolve(file), include: `-${include.option} ${includeShown(include)}`, why, remedy });
+    // Apache Airflow's published constraints, given by their URL as Amazon MWAA requires: pins alone, so the
+    // index is known without them (isPublicPinsOnlyUrl). Their pins stay unread, which the pins' reader says.
+    if (include.remote && include.option === "c" && include.unset.length === 0 && typeof include.target === "string" && isPublicPinsOnlyUrl(include.target)) continue;
     if (include.remote || include.unset.length > 0) {
       notRead(includeNotReadWhy(include), include.remote ? "save that file in the folder this server reads and include it by its path" : `start this server with ${include.unset.join(" and ")} set as ${include.unset.length === 1 ? "it is" : "they are"} where pip runs`);
       continue;

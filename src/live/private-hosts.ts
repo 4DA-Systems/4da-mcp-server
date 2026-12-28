@@ -82,6 +82,33 @@ export function isPublicPypiIndex(url: string): boolean {
   return host !== null && PUBLIC_PYPI_HOSTS.has(host);
 }
 
+/**
+ * Apache Airflow's published constraints files: `/apache/airflow/constraints-<release>/constraints-<python>.txt`
+ * (and its `no-providers` and `source-providers` lists) on raw.githubusercontent.com. Each is a generated list of
+ * pins on a ref that only Airflow's committers can make, and holds no index option.
+ */
+const AIRFLOW_CONSTRAINTS_PATH = /^\/apache\/airflow\/constraints-[0-9A-Za-z][0-9A-Za-z._-]*\/constraints-(?:no-providers-|source-providers-)?[0-9][0-9.]*\.txt$/;
+
+/**
+ * Whether a URL that a requirements file gives as its constraints names a public file of pins alone, so that the
+ * index the install uses is known though the file is never fetched. One kind: Apache Airflow's constraints.
+ * Amazon MWAA requires `--constraint "https://raw.githubusercontent.com/apache/airflow/constraints-2.10.3/constraints-3.12.txt"`
+ * at the top of every requirements.txt (Airflow 2.7.2 and later), and Airflow's own install pages give the
+ * same line. A URL include is not read, and pip applies the index options of every file it includes, so every
+ * package of such a file was NOT CHECKED, where 6.7.2 checks them (the matrix of 2026-12-22, C22; new in 6.7.3).
+ * Known by its scheme, its host and the whole shape of its path, with no query and no `%` or backslash in it.
+ * Any other URL include stays unread and leaves the index unknown: a file on a public host can name a private index.
+ */
+export function isPublicPinsOnlyUrl(url: string): boolean {
+  if (!hasScheme(url) || /[%\\]/.test(url)) return false;
+  try {
+    const u = new URL(url.trim());
+    return u.protocol === "https:" && u.hostname.toLowerCase() === "raw.githubusercontent.com" && u.username === "" && u.password === "" && u.search === "" && u.hash === "" && AIRFLOW_CONSTRAINTS_PATH.test(u.pathname);
+  } catch {
+    return false;
+  }
+}
+
 /** Whether an extra index (beside pypi.org) is pypi.org or a well-known public wheel index. */
 export function isPublicExtraPypiIndex(url: string): boolean {
   const host = hostOf(url);
