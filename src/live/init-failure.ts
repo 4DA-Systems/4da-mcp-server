@@ -46,13 +46,19 @@ export function noProjectReason(step: InitStep, kind: string, folder: string): s
   );
 }
 
-/** Why every name is withheld while the layer is FAILED: the step and the kind of error, and what happens next. */
-export function initFailureReason(step: InitStep, kind: string): string {
+/**
+ * Why every name is withheld while the layer is FAILED: the step and the kind of error, and what happens next.
+ * `link`: for a walk stopped at a link, the link as it may be named (from the project's folder, a name a shell would read
+ * escaped). The sentence told a user to remove "the link" and not which; since a ring of links stops the walk too
+ * (2026-12-29), more projects meet it.
+ */
+export function initFailureReason(step: InitStep, kind: string, link: string | null = null): string {
+  const named = link === null ? "" : `: ${link}`;
   // Audit 2026-12-22, S6: the walk stopped at a link it does not follow (project-tree.ts, LinkNotFollowedError). Not
   // an error to report: the project holds it, and it is said as what it is.
   if (kind === "LinkNotFollowed") {
     return (
-      `${INIT_FAILED_START}: a folder of it (or one above it, up to the repository's root) holds a link (a junction or symbolic link) ` +
+      `${INIT_FAILED_START}: a folder of it (or one above it, up to the repository's root) holds a link (a junction or symbolic link${named}) ` +
       "whose target is a network path on another machine or a Windows device path. Following it " +
       "would make Windows connect to that machine and sign in with your Windows credentials, so it is not followed and the project is " +
       "not read: no package of any ecosystem is treated as public, nothing about any of them is sent and nothing is checked. Remove " +
@@ -64,7 +70,7 @@ export function initFailureReason(step: InitStep, kind: string): string {
   // a long chain of links that a network path was the matter.
   if (kind === "LinkNotJudged") {
     return (
-      `${INIT_FAILED_START}: a folder of it (or one above it, up to the repository's root) holds a link (a junction or symbolic link) ` +
+      `${INIT_FAILED_START}: a folder of it (or one above it, up to the repository's root) holds a link (a junction or symbolic link${named}) ` +
       "that this server could not judge: it could not be read, or it leads through more links, or more names, than this server walks. " +
       "Where it leads is therefore not known, so it is not followed and the project is not read: no package of any ecosystem is " +
       "treated as public, nothing about any of them is sent and nothing is checked. Remove the link (or point it at a folder on this " +

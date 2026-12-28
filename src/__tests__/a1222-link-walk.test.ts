@@ -428,8 +428,8 @@ describe("S6 through the tools: NOT CHECKED, saying why", () => {
       seam.restore();
     }
     expect(seam.calls).toEqual([]);
-    expect(scan!.summary).toBe(`NOT CHECKED: ${initFailureReason("walking the project tree", "LinkNotFollowed")}.`);
-    expect(scan!.summary).toMatch(/holds a link \(a junction or symbolic link\) whose target is a network path on another machine or a Windows device path/);
+    expect(scan!.summary).toBe(`NOT CHECKED: ${initFailureReason("walking the project tree", "LinkNotFollowed", "vendor-shared")}.`);
+    expect(scan!.summary).toMatch(/holds a link \(a junction or symbolic link: vendor-shared\) whose target is a network path on another machine or a Windows device path/);
     expect(JSON.stringify(scan!)).not.toMatch(/"(?:vulnerable|totalScanned)":\s*0/);
   });
 });
@@ -474,8 +474,27 @@ describe("a ring of links in a folder the walk reads stops the walk", () => {
   it("through the tools: NOT CHECKED, and the reason is that a link could not be judged", async () => {
     if (!link("self", "self", "dir")) return;
     const scan = (await executeVulnerabilityScan(null, { project_path: dir }, new LiveIntelligence(null))) as Record<string, any>;
-    expect(scan.summary).toBe(`NOT CHECKED: ${initFailureReason("walking the project tree", "LinkNotJudged")}.`);
+    expect(scan.summary).toBe(`NOT CHECKED: ${initFailureReason("walking the project tree", "LinkNotJudged", "self")}.`);
+    expect(scan.summary).toContain("holds a link (a junction or symbolic link: self) that this server could not judge");
     expect(JSON.stringify(scan)).not.toMatch(/"(?:vulnerable|totalScanned)":\s*0/);
+  });
+
+  // The sentence said "Remove the link" and not which (the sixth and seventh reviews of the judge, 2026-12-29).
+  it("the link is named from the project's folder: one in a member's folder with that folder", async () => {
+    write("packages/a/package.json", PKG);
+    write("packages/a/package-lock.json", LOCK);
+    if (!link("packages/a/loop", "loop", "dir")) return;
+    const scan = (await executeVulnerabilityScan(null, { project_path: dir }, new LiveIntelligence(null))) as Record<string, any>;
+    expect(scan.summary).toBe(`NOT CHECKED: ${initFailureReason("walking the project tree", "LinkNotJudged", "packages/a/loop")}.`);
+    // Never the whole path, which holds the user's own folders.
+    expect(scan.summary).not.toContain(path.basename(path.dirname(dir)));
+  });
+
+  it("a link whose name a shell would read is named escaped", async () => {
+    if (!link("x$(zq)", "x$(zq)", "dir")) return;
+    const scan = (await executeVulnerabilityScan(null, { project_path: dir }, new LiveIntelligence(null))) as Record<string, any>;
+    expect(scan.summary).toContain("[unsafe directory name, escaped: x\\u0024\\u0028zq\\u0029]");
+    expect(JSON.stringify(scan)).not.toContain("$(zq)");
   });
 });
 
@@ -488,7 +507,8 @@ describe("a link the judge gives up on stops the walk, and the reason says that"
     expect((error as LinkNotFollowedError).refused).toMatchObject({ reach: null, why: "too_many_links" });
     expect((error as Error).name).toBe("LinkNotJudged");
     const scan = (await executeVulnerabilityScan(null, { project_path: dir }, new LiveIntelligence(null))) as Record<string, any>;
-    expect(scan.summary).toBe(`NOT CHECKED: ${initFailureReason("walking the project tree", "LinkNotJudged")}.`);
+    // The link named is the entry of the folder the walk was reading (l0), not the one the judge stopped at, forty links on.
+    expect(scan.summary).toBe(`NOT CHECKED: ${initFailureReason("walking the project tree", "LinkNotJudged", "l0")}.`);
     expect(scan.summary).toMatch(/could not judge: it could not be read, or it leads through more links, or more names, than this server walks/);
     expect(scan.summary).not.toMatch(/network path|sign in/);
     expect(JSON.stringify(scan)).not.toMatch(/"(?:vulnerable|totalScanned)":\s*0/);

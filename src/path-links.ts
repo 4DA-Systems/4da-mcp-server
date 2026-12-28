@@ -25,6 +25,8 @@ export interface RefusedLink {
   reach: PathReach | null;
   /** Set when `reach` is null: the link could not be read, it is one link more than MAX_LINK_HOPS, its target may be taken from more folders than MAX_LINK_READINGS, or the way to it is longer than LINK_STEPS. */
   why?: "unreadable" | "too_many_links" | "too_many_readings" | "too_long_a_way" | "too_long_a_target";
+  /** Set by the walk of a project (project-tree.ts, refusedLinkAmong): the entry of the folder it was reading that led here. `link` is where the judge stopped, which may be many links further on; this is the one a user finds in the project. */
+  met?: string;
 }
 
 /** Links followed on one path before the path is refused (Linux stops at 40, Windows at 63). */

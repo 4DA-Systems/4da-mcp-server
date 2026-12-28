@@ -968,7 +968,7 @@ export function refusedLinkAmong(dir: string, children: readonly fs.Dirent[]): R
   for (const child of children) {
     if (!child.isSymbolicLink()) continue;
     const refused = refusedLinkOnPath(path.join(dir, child.name), { below: dir });
-    if (refused) return refused;
+    if (refused) return { ...refused, met: path.join(dir, child.name) };
   }
   return null;
 }

@@ -76,6 +76,7 @@ import type {
 } from "./types.js";
 import { isOfflineMode } from "../env-flags.js";
 import { errorKind, initFailureReason, noProjectReason, type InitStep } from "./init-failure.js";
+import { unsafeDirLabel } from "./shell-safe.js";
 import { projectExists } from "../project-fs.js";
 import { readManifestText } from "./text-file.js";
 import { withoutEnd } from "../text-runs.js";
@@ -481,7 +482,11 @@ export class LiveIntelligence {
     const dirs = [...new Set([...(root ? [root] : []), ...(this.projectRoot ? [this.projectRoot] : []), ...groups.map((g) => g.dir), ...this.groupResults.map((r) => r.group.dir)])];
     // Through the one reading (PrivatePackageRules.reread): a failure keeps every directory known and the last rules read.
     this.privateRules = this.privateRules.reread(process.env, { dirs, memberDirs, failure: error });
-    this.failure = { reason: initFailureReason(this.initStep, errorKind(error)), at: callMark(), step: this.initStep, kind: errorKind(error) };
+    // A walk stopped at a link names the link it met, from the project's folder (init-failure.ts).
+    const met = (error as { refused?: { met?: unknown } } | null)?.refused?.met;
+    const from = root ?? this.projectRoot;
+    const link = typeof met === "string" && from ? unsafeDirLabel(path.relative(from, met).split(path.sep).join("/") || ".") : null;
+    this.failure = { reason: initFailureReason(this.initStep, errorKind(error), link), at: callMark(), step: this.initStep, kind: errorKind(error) };
     this.initialized = false;
     if (root) this.projectRoot = root;
     this.groupResults = [];
@@ -1266,10 +1271,6 @@ export class LiveIntelligence {
     return entries.some((p) => p.at !== undefined && this.insideProject(r, p.at));
   }
 
-  /**
-   * Why a dependency of this group is private, and the kind of reason, or null: its lockfile's
-   * source, then a source that serves any name, then the name rules.
-   */
   /** The names a group's lockfile holds at a version, as their registries compare names: read once for a resolution. */
   private lockedNamesOf(r: GroupResolution): ReadonlySet<string> {
     let names = this.lockedNames.get(r);
@@ -1278,6 +1279,10 @@ export class LiveIntelligence {
   }
   private readonly lockedNames = new WeakMap<GroupResolution, ReadonlySet<string>>();
 
+  /**
+   * Why a dependency of this group is private, and the kind of reason, or null: its lockfile's
+   * source, then a source that serves any name, then the name rules.
+   */
   private privateReasonIn(r: GroupResolution, ecosystem: string, name: string, version: string | null): { why: string; kind: PrivateKind; unreadable_file?: string; wideOnly?: true } | null {
     const fromLock = this.lockPrivateIndex(r, ecosystem)
       .get(normName(ecosystem, name))
