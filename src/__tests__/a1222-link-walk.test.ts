@@ -16,6 +16,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
+import { MAX_LINK_HOPS, _forgetPlainFoldersForTests, _linkReadsForTests } from "../path-links.js";
 import { setPathReachPlatformForTests } from "../path-reach.js";
 import { LinkNotFollowedError, lockfilesIn, scanProjectTree } from "../project-tree.js";
 import { fileSignature } from "../live/file-signature.js";
@@ -433,10 +434,9 @@ describe("S6 through the tools: NOT CHECKED, saying why", () => {
   });
 });
 
-// The lead's own probe of 2026-12-28 (out/pl/loop-probe.mjs; new in 6.7.3). A link that leads back to itself was read 40
-// times and then not followed, and the walk stops at a link that is not followed: a project that held one in a folder
-// the walk reads was not read at all, every package NOT CHECKED, where 6.7.2 reads it.
-describe("a ring of links leads nowhere, and the project is read", () => {
+// Round 8 of the judge (2026-12-29): nothing is inferred from a link that leads back to itself. It is read to the bound
+// of MAX_LINK_HOPS links and not followed, so the project is not read (a known limit: 6.7.2 reads it).
+describe("a ring of links in a folder the walk reads stops the walk", () => {
   it.each([
     ["a link to itself", [["self", "self"]]],
     ["two links in a ring", [["a", "b"], ["b", "a"]]],
@@ -446,15 +446,36 @@ describe("a ring of links leads nowhere, and the project is read", () => {
     write("packages/a/package.json", PKG);
     write("packages/a/package-lock.json", LOCK);
     for (const [rel, target] of made) if (!link(rel, target.split("/").join(path.sep), "dir")) return;
-    const { entries } = scanProjectTree(dir);
-    expect(entries.map((e) => path.relative(dir, e.dir)).sort()).toEqual(["", path.join("packages", "a")]);
+    const { error, calls } = walkThrows();
+    expect(calls).toBe(0);
+    expect(error).toBeInstanceOf(LinkNotFollowedError);
+    expect((error as LinkNotFollowedError).refused).toMatchObject({ reach: null, why: "too_many_links" });
+    expect((error as Error).name).toBe("LinkNotJudged");
   });
 
-  it("through the tools: the scan reads the project and its one dependency", async () => {
+  it("many links to a chain that ends in a ring: the walk stops at the first of them", () => {
+    // c0 -> c1 -> ... -> c35 -> c35 in a folder below, and 200 links to c0 (the fifth review's layout, J2: 27 s of a ping).
+    for (let i = 35; i >= 0; i--) if (!link(`z/c${i}`, i === 35 ? "c35" : `c${i + 1}`, "dir")) return;
+    for (let i = 0; i < 200; i++) if (!link(`r${i}`, path.join("z", "c0"), "dir")) return;
+    _forgetPlainFoldersForTests();
+    const before = _linkReadsForTests();
+    const { error } = walkThrows();
+    expect((error as Error).name).toBe("LinkNotJudged");
+    // One judging, and no more links read than the bound of one.
+    expect(_linkReadsForTests() - before).toBe(MAX_LINK_HOPS);
+  });
+
+  it("a ring in an ignored folder is listed by name, and the project is read", async () => {
+    if (!link("node_modules/pkg/self", "self", "dir")) return;
+    const { entries } = scanProjectTree(dir);
+    expect(entries.map((e) => path.relative(dir, e.dir))).toEqual([""]);
+  });
+
+  it("through the tools: NOT CHECKED, and the reason is that a link could not be judged", async () => {
     if (!link("self", "self", "dir")) return;
     const scan = (await executeVulnerabilityScan(null, { project_path: dir }, new LiveIntelligence(null))) as Record<string, any>;
-    expect(scan.summary).not.toContain("could not be read");
-    expect(scan.summary).toMatch(/1 of 1 dependenc/);
+    expect(scan.summary).toBe(`NOT CHECKED: ${initFailureReason("walking the project tree", "LinkNotJudged")}.`);
+    expect(JSON.stringify(scan)).not.toMatch(/"(?:vulnerable|totalScanned)":\s*0/);
   });
 });
 
