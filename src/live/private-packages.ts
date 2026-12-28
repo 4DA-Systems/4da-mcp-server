@@ -3866,6 +3866,13 @@ export function cargoManifestPrivate(content: string, toml: TomlRead = tomlPaths
 }
 
 /**
+ * The registry a manifest names, or null where that is crates.io. One named by its index URL (`registry-index`) that is
+ * crates.io's own index is crates.io: the bare URL is no entry of the list of sources as a lockfile writes them, and such
+ * a crate was called private.
+ */
+const otherRegistry = (registry: string | null): string | null => (registry && registry !== "crates-io" && !isPublicCratesSource(registry) && !cratesIoUrl(registry) ? registry : null);
+
+/**
  * cargoManifestPrivate, each with the `key` it is written under and the table it is in: `dep` (a dependency, a build
  * dependency), `dev`, `shared` (`[workspace.dependencies]`) or `patch` (`[patch]`, `[replace]`). `elsewhere`: the registry
  * other than crates.io that the entry names, also beside a `path` or a `git`, where cargo builds from those.
@@ -3881,10 +3888,6 @@ function cargoManifestSources(toml: TomlRead): Array<{ name: string; registry: s
     if (local) return `the local path ${local}`;
     return otherRegistry(registry);
   };
-  const otherRegistry = (registry: string | null): string | null =>
-    // A registry named by its index URL (`registry-index`) that is crates.io's own index is crates.io: the bare URL
-    // is no entry of the list of sources as a lockfile writes them, and such a crate was called private.
-    registry && registry !== "crates-io" && !isPublicCratesSource(registry) && !cratesIoUrl(registry) ? registry : null;
   // One entry per dependency key of each table, in the order the file first names it.
   const entries = new Map<string, { key: string; table: "dep" | "dev" | "shared" | "patch"; pkg: string | null; registry: string | null; git: string | null; local: string | null }>();
   for (const p of paths) {
@@ -4008,13 +4011,16 @@ export const NOT_PARSED = "could not be parsed";
 /**
  * Whether the raw text of a Cargo.toml no reader could parse names a source that is not public: a `registry` or
  * `registry-index` other than crates.io, or a `git` location that is not on a public host. One pass, in any spelling
- * that keeps the key and its value on one line.
+ * that keeps the key and its value on one line. In the text of a workspace root also a `publish` list that names registries
+ * and not crates.io: its members may take it, and which these are is not known (review 4 of 2026-12-28, I4). A crate's own
+ * list is read with the crate (cargoOwnEntries).
  */
 export function cargoTextNamesPrivate(text: string): boolean {
   for (const m of text.matchAll(/(?<![\w-])(registry|registry-index|git)["']?[ \t]*=[ \t]*["']{1,3}([^"'\n]{1,2000})/gi)) {
     const value = m[2].trim();
     if (m[1].toLowerCase() === "git" ? !CODE_HOSTS.test(hostOf(value) ?? "") : value !== "crates-io" && !isPublicCratesSource(value) && !cratesIoUrl(value)) return true;
   }
+  if (/\[[ \t]*workspace(?![\w-])/.test(text)) for (const m of text.matchAll(/(?<![\w-])publish["']?[ \t]*=[ \t]*\[([^[\]]{0,500})/g)) if (publishedElsewhere(tomlValueStrings(m[1])) !== null) return true;
   return false;
 }
 
@@ -4071,9 +4077,11 @@ interface CargoOwnEntries {
   unread: string | null;
   /**
    * Of the entries those cargo takes with the crate when it is no member of the project's workspace: no dev-dependency,
-   * none that only its workspace's table or a patch names. And, whatever the table, those of `named`.
+   * none that only its workspace's table or a patch names.
    */
   taken: PrivateIndexEntry[];
+  /** Those of `named` that cargo does not take with it. */
+  aside: PrivateIndexEntry[];
   /**
    * Those the file itself says are private, whether or not cargo needs them here: taken from another registry than crates.io
    * (also with a `path` beside it, as a workspace that publishes to its own registry writes them) or from git on a host
@@ -4138,14 +4146,16 @@ class CargoManifestRead {
   }
 }
 
-const NO_ENTRIES: CargoOwnEntries = { entries: [], unread: null, taken: [], named: [], publishInherited: false, publishShared: null, dev: [], shared: new Map(), patches: new Set() };
+const NO_ENTRIES: CargoOwnEntries = { entries: [], unread: null, taken: [], aside: [], named: [], publishInherited: false, publishShared: null, dev: [], shared: new Map(), patches: new Set() };
 
 /** The first registry that the `publish` below `table` names, where crates.io is none of them; null for `false`, `true` and an empty list, which name none. */
 function cargoPublishesTo(paths: readonly TomlPath[], table: readonly string[]): string | null {
   const list = paths.find(({ path: s }) => s.length === table.length + 1 && s[table.length] === "publish" && table.every((key, i) => s[i] === key))?.value ?? "";
-  const names = list.startsWith("[") ? tomlValueStrings(list) : [];
-  return names.includes("crates-io") ? null : (names[0] ?? null);
+  return publishedElsewhere(list.startsWith("[") ? tomlValueStrings(list) : []);
 }
+
+/** The first of the registries a `publish` list names, where none of them is crates.io, each judged as a dependency's is. */
+const publishedElsewhere = (names: readonly string[]): string | null => (names.every((name) => otherRegistry(name) !== null) ? (names[0] ?? null) : null);
 
 /** The crate `name` as private by where the manifest in `file` publishes it. */
 const publishedEntry = (name: string, registry: string, file: string): PrivateIndexEntry => ({ name, version: null, registry: `the "${registry}" registry`, file, published: true });
@@ -4164,6 +4174,7 @@ function cargoOwnEntries(file: string, text: string, toml: TomlRead): CargoOwnEn
   try {
     const entries: PrivateIndexEntry[] = [];
     const taken: PrivateIndexEntry[] = [];
+    const aside: PrivateIndexEntry[] = [];
     const named: PrivateIndexEntry[] = [];
     const dev: PrivateIndexEntry[] = [];
     const shared = new Map<string, PrivateIndexEntry[]>();
@@ -4177,7 +4188,7 @@ function cargoOwnEntries(file: string, text: string, toml: TomlRead): CargoOwnEn
       const said = p.path === undefined && !CODE_HOSTS.test(hostOf(p.registry.replace(/^[a-z]+\+/i, "")) ?? "") ? entry : p.elsewhere !== null ? from(p.elsewhere) : null;
       if (said) named.push(said);
       if (p.table === "dep") taken.push(entry);
-      else if (said) taken.push(said);
+      else if (said) aside.push(said);
       if (p.table === "dep") continue;
       if (p.table === "dev") dev.push(entry);
       else if (p.table === "patch") patches.add(entry);
@@ -4189,11 +4200,11 @@ function cargoOwnEntries(file: string, text: string, toml: TomlRead): CargoOwnEn
     }
     pushAll(entries, own);
     pushAll(taken, own);
-    pushAll(taken, published);
+    pushAll(aside, published);
     pushAll(named, published);
-    return { entries, unread: null, taken, named, ...publish, dev, shared, patches };
+    return { entries, unread: null, taken, aside, named, ...publish, dev, shared, patches };
   } catch (error) {
-    return { ...NO_ENTRIES, ...publish, entries: own, taken: [...own, ...published], named: published, unread: parseProblem(error) };
+    return { ...NO_ENTRIES, ...publish, entries: own, taken: own, aside: published, named: published, unread: parseProblem(error) };
   }
 }
 
@@ -4222,7 +4233,8 @@ function cargoRootOf(dir: string, pointer: string | null, read: (file: string) =
   const named = (folder: string, written: string, by: string) => {
     const shown = `the Cargo.toml in \`${writtenLabel(written)}\`, which \`package.workspace\`${by} names,`;
     // A network path is never opened, nor asked about (on Windows that connection sends the user's NTLM hash).
-    if (/^[\\/]{2}/.test(written)) {
+    // Windows' own form of one (`\??\UNC\host\share`) begins with one separator.
+    if (/^[\\/](?:[\\/]|\?\?[\\/])/.test(written)) {
       unknown ??= `${shown} is on a network path, which this server never opens: name the root by a path on this machine`;
       refused = true;
       return null;
@@ -4492,14 +4504,39 @@ function cargoPrivateSources(dir: string, options: ManifestSourceOptions & { man
       return listed;
     };
     const project = options.within ?? dir;
+    let locked: ReadonlySet<string> | null = null;
+    /**
+     * What the project's own Cargo.lock takes from crates.io: the lock beside the workspace root, or beside the project where
+     * there is none. Nothing where a manifest on the way to that root was not read: which lock cargo takes is not known.
+     */
+    const lockedNames = (): ReadonlySet<string> => {
+      if (locked !== null) return locked;
+      const above = workspace.root ? null : cargoRootOf(dir, workspace.pointer, manifestOf);
+      if (above !== null && (above.refused || above.unread.length > 0)) return (locked = new Set());
+      const at = above?.root?.dir ?? dir;
+      const lock = path.join(at, "Cargo.lock");
+      if (options.inputs && !options.inputs.has(lock)) options.inputs.set(lock, fileSignature(lock, true));
+      return (locked = passMemo(`cargo-locked\0${at}`, () => cratesFromCratesIo([at])));
+    };
+    /**
+     * Names that only a manifest cargo does not take says are private, or a crate's own `publish`: not one that the project's
+     * Cargo.lock takes from crates.io, which is what cargo builds the project with. A locked public crate was left out of the
+     * advisory lookup because a sibling of a patched crate is published elsewhere under its name (review I1 of 2026-12-28).
+     * (For a configuration's crates readCargoFolders asks the lock, of every name.)
+     */
+    const givenUnlessLocked = (entries: readonly PrivateIndexEntry[]): void => {
+      if (entries.length === 0 || options.taken !== undefined) return given(entries);
+      const kept = entries.filter((entry) => !lockedNames().has(normName("crates.io", entry.name)));
+      given(kept.length === entries.length ? entries : kept);
+    };
     /** The own name of the crate in `file` where its workspace says that it is published elsewhere (`publish.workspace = true`). */
     const publishedBy = (file: string, manifest: CargoManifestRead, above: ReturnType<typeof cargoRootOf> | null): void => {
       const name = manifest.own.publishInherited ? manifest.own.entries.find((entry) => entry.ownCrate)?.name : undefined;
       if (name === undefined) return;
       const root = manifest.workspace.root ? manifest : above?.root ? manifestOf(path.join(above.root.dir, "Cargo.toml")) : null;
       const home = root?.own.publishShared ?? null;
-      if (home !== null) given([{ ...publishedEntry(name, home, file), ...(isInside(file, project, path) ? {} : { shown: ABOVE_PROJECT }) }]);
-      else if (above !== null && above.unknown !== null) notKnown(file, [name], `published where its workspace's root says (\`publish.workspace = true\`), which was not read (${above.unknown})`);
+      if (home !== null) givenUnlessLocked([{ ...publishedEntry(name, home, file), ...(isInside(file, project, path) ? {} : { shown: ABOVE_PROJECT }) }]);
+      else if (above !== null && above.unknown !== null) notKnown(file, options.taken === undefined && lockedNames().has(normName("crates.io", name)) ? [] : [name], `published where its workspace's root says (\`publish.workspace = true\`), which was not read (${above.unknown})`);
     };
     // The crates that are no members, each once, and none that was read as a member.
     const done = crates.length > 0 ? new Set(files.map((known) => places.get(known) ?? known)) : null;
@@ -4509,6 +4546,7 @@ function cargoPrivateSources(dir: string, options: ManifestSourceOptions & { man
       done!.add(at);
       const manifest = manifestOf(file);
       given(manifest.own.taken);
+      givenUnlessLocked(manifest.own.aside);
       if (manifest.own.unread !== null) noteUnread(file, manifest.own.unread);
       for (const entry of manifest.own.taken) follow(entry, "crate");
       if (options.taken === "nested") for (const entry of manifest.own.dev) follow(entry, "crate");
@@ -4534,7 +4572,7 @@ function cargoPrivateSources(dir: string, options: ManifestSourceOptions & { man
       const manifest = manifestOf(file);
       const { own: said, text } = manifest;
       const outside = !isInside(file, project, path);
-      given(outside ? said.named.map((p) => ({ ...p, shown: ABOVE_PROJECT })) : said.named);
+      givenUnlessLocked(outside ? said.named.map((p) => ({ ...p, shown: ABOVE_PROJECT })) : said.named);
       if (said.publishInherited) publishedBy(file, manifest, manifest.workspace.root ? null : cargoRootOf(path.dirname(file), manifest.workspace.pointer, manifestOf));
       if (said.unread !== null && !unread.has(file) && (said.unread !== NOT_PARSED || cargoTextNamesPrivate(text))) unread.set(file, outside ? { ...unreadEntry(file, reasonAs(said.unread, file, ABOVE_PROJECT)), shown: ABOVE_PROJECT } : unreadEntry(file, said.unread));
       for (const entry of said.entries) follow(entry, "beside");
