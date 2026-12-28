@@ -115,6 +115,7 @@ describe("a crate cargo does not take, by its own `publish`", () => {
     ["`false`, which names no registry", "publish = false\n", ""],
     ["an empty list, which is the same", "publish = []\n", ""],
     ["a list that holds crates.io", 'publish = ["acme", "crates-io"]\n', ""],
+    ["a list that holds crates.io's index", 'publish = ["acme", "https://index.crates.io/"]\n', ""],
     ["its workspace's `false`", "publish.workspace = true\n", "[workspace.package]\npublish = false\n"],
     ["its workspace's list, which it does not take", "", '[workspace.package]\npublish = ["acme"]\n'],
   ])("%s: looked up", (_what, publish, root) => {
@@ -164,6 +165,30 @@ describe("what could not be read of a taken crate withholds, with the file", () 
     expect(all()).toContain("is in a workspace whose root was not read");
   });
 
+  it("a root that `package.workspace` names in another folder", () => {
+    lay({ ...patched("vendor/a"), "vendor/a/Cargo.toml": pkg("a", "", 'workspace = "../root"\n'), "vendor/root/Cargo.toml": `[workspace]\nmembers = ["../a"]\n${LONG}` });
+    expect(all()).toContain(at("vendor", "root", "Cargo.toml"));
+  });
+
+  it("a root on a network path in Windows' own form, which nothing asks (review 4, I5)", () => {
+    for (const written of ["\\??\\UNC\\192.0.2.1\\s", "/??/UNC/192.0.2.1/s", "\\\\?\\UNC\\192.0.2.1\\s", "\\\\192.0.2.1\\s"]) {
+      lay({ ...patched("vendor/a"), "vendor/a/Cargo.toml": pkg("a", "", `workspace = '${written}'\n`) });
+      expect(all(), written).toContain("is on a network path, which this server never opens");
+    }
+  });
+
+  it("a root that cannot be parsed and names only where its members are published (review 4, I4)", () => {
+    const root = (rest: string) => lay({ ...patched("vendor/w/a"), "vendor/w/a/Cargo.toml": pkg("a"), "vendor/w/b/Cargo.toml": pkg("zq-x", "", "publish.workspace = true\n"), "vendor/w/Cargo.toml": `[workspace]\nmembers = ["a", "b"]\nx = \n${rest}` });
+    root('[workspace.package]\npublish = ["acme"]\n');
+    expect(all()).toContain(at("vendor", "w", "Cargo.toml"));
+    root('[workspace.package]\npublish = [\n  "acme",\n]\n');
+    expect(all()).toContain(at("vendor", "w", "Cargo.toml"));
+    for (const none of ["", "[workspace.package]\npublish = false\n", '[workspace.package]\npublish = ["acme", "crates-io"]\n']) {
+      root(none);
+      expect(all(), none).toBeNull();
+    }
+  });
+
   it("where its workspace publishes it, when the root is not read", () => {
     lay({ ...patched("vendor/w/a"), "vendor/w/Cargo.toml": '[workspace]\nmembers = ["a", "b"]\n', "vendor/w/a/Cargo.toml": pkg("a"), "vendor/w/b/Cargo.toml": pkg("zq-x", "", 'workspace = "../none"\npublish.workspace = true\n') });
     expect(why("zq-x")).toContain("published where its workspace's root says");
@@ -177,7 +202,73 @@ describe("what could not be read of a taken crate withholds, with the file", () 
   });
 });
 
+describe("a crate the project's own Cargo.lock takes from crates.io (review 4, I1)", () => {
+  const CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index";
+  const locked = (name: string, source: string) => `version = 4\n\n[[package]]\nname = "${name}"\nversion = "1.0.0"\nsource = "${source}"\n`;
+  const APP = pkg("app", '[dependencies]\na = "1"\nutil-x = "1"\n[patch.crates-io]\na = { path = "vendor/w/a" }\n');
+  const WS = '[workspace]\nmembers = ["a", "b", "u"]\n';
+  /** What a manifest that cargo does not take says of `util-x`. */
+  const SAYS: Array<[string, Record<string, string>]> = [
+    ["a member's own `publish`", { "vendor/w/u/Cargo.toml": pkg("util-x", "", 'publish = ["acme"]\n') }],
+    ["its workspace's `publish`", { "vendor/w/Cargo.toml": `${WS}[workspace.package]\npublish = ["acme"]\n`, "vendor/w/u/Cargo.toml": pkg("util-x", "", "publish.workspace = true\n") }],
+    ["the `publish` of a root that was not read", { "vendor/w/u/Cargo.toml": pkg("util-x", "", 'workspace = "../none"\npublish.workspace = true\n') }],
+    ["a third member's registry", { "vendor/w/b/Cargo.toml": pkg("b", '[dependencies]\nutil-x = { version = "1", registry = "acme" }\n') }],
+    ["a third member's registry beside a path", { "vendor/w/b/Cargo.toml": pkg("b", '[dependencies]\nutil-x = { version = "1", path = "../u", registry = "acme" }\n') }],
+    ["a dev-dependency of the patched crate", { "vendor/w/a/Cargo.toml": pkg("a", '[dev-dependencies]\nutil-x = { version = "1", registry = "acme" }\n') }],
+  ];
+  const project = (more: Record<string, string>) => lay({ "Cargo.toml": APP, "vendor/w/Cargo.toml": WS, "vendor/w/a/Cargo.toml": pkg("a"), "vendor/w/b/Cargo.toml": pkg("b"), "vendor/w/u/Cargo.toml": pkg("util-x"), ...more });
+  const names = (inputs?: Map<string, never>) => manifestPrivateSources(dir, "crates.io", { within: dir, inputs }).map((entry) => entry.name);
+
+  it.each(SAYS)("%s: the lock decides", (_what, more) => {
+    project({ ...more, "Cargo.lock": locked("util_x", CRATES_IO) });
+    const inputs = new Map<string, never>();
+    expect(names(inputs)).not.toContain("util-x");
+    expect([...inputs.keys()]).toContain(at("Cargo.lock"));
+    // From another registry, or with no lock, the file's word stands.
+    lay({ "Cargo.lock": locked("util-x", "sparse+https://acme.invalid/i/") });
+    expect(names()).toContain("util-x");
+    fs.rmSync(at("Cargo.lock"));
+    expect(names()).toContain("util-x");
+  });
+
+  it("what cargo takes from the folder stays withheld: the crate, one it needs by a path and one it needs from a registry", () => {
+    const need = '[dependencies]\nutil-x = { version = "1", path = "../u" }\nzq-x = { version = "1", registry = "acme" }\n';
+    project({ "vendor/w/a/Cargo.toml": pkg("a", need), "Cargo.lock": ["a", "util-x", "zq-x"].map((name) => locked(name, CRATES_IO)).join("\n") });
+    expect(names()).toEqual(expect.arrayContaining(["a", "util-x", "zq-x"]));
+  });
+
+  it("the lock is the workspace root's: asked in a member, and never one that lies in the member", () => {
+    const member = pkg("app", '[dependencies]\nm = { path = "../vendor/w/a" }\n');
+    lay({ "Cargo.toml": '[workspace]\nmembers = ["app"]\nexclude = ["vendor"]\n', "app/Cargo.toml": member, "vendor/w/Cargo.toml": WS, "vendor/w/a/Cargo.toml": pkg("a"), "vendor/w/b/Cargo.toml": pkg("b"), "vendor/w/u/Cargo.toml": pkg("util-x", "", 'publish = ["acme"]\n') });
+    const asked = () => manifestPrivateSources(at("app"), "crates.io", { within: dir }).map((entry) => entry.name);
+    lay({ "app/Cargo.lock": locked("util-x", CRATES_IO) });
+    expect(asked()).toContain("util-x");
+    lay({ "Cargo.lock": locked("util-x", CRATES_IO) });
+    expect(asked()).not.toContain("util-x");
+    // A manifest on the way to the root that is not read: which lock cargo takes is not known.
+    lay({ "Cargo.toml": `[workspace]\nmembers = ["app"]\nexclude = ["vendor"]\n${LONG}` });
+    expect(asked()).toContain("util-x");
+  });
+
+  it("two projects of one reading over the same folder each go by their own lock", () => {
+    const app = (name: string) => pkg(name, `[workspace]\n[dependencies]\nm = { path = "../vendor/w/a" }\n`);
+    lay({ "p1/Cargo.toml": app("p1"), "p2/Cargo.toml": app("p2"), "p1/Cargo.lock": locked("util-x", CRATES_IO), "vendor/w/Cargo.toml": WS, "vendor/w/a/Cargo.toml": pkg("a"), "vendor/w/b/Cargo.toml": pkg("b"), "vendor/w/u/Cargo.toml": pkg("util-x", "", 'publish = ["acme"]\n') });
+    const shared = { within: dir, manifests: new Map(), given: new Set<never>() };
+    expect(manifestPrivateSources(at("p1"), "crates.io", shared).map((entry) => entry.name)).not.toContain("util-x");
+    expect(manifestPrivateSources(at("p2"), "crates.io", shared).map((entry) => entry.name)).toContain("util-x");
+  });
+});
+
 describe("which folders are read", () => {
+  it("a manifest above the project that was not read is not read for what it makes private", () => {
+    const NAMES = '[package]\nx = [\n[dependencies]\nzq = { registry = "acme" }\n';
+    // By a configuration, named by the crate; and above a project whose manifest takes the crate by its path.
+    lay({ ...patched("vendor/a"), "vendor/a/Cargo.toml": pkg("a", "", 'workspace = "../../../outer"\n'), "../outer/Cargo.toml": NAMES });
+    expect(all()).toBeNull();
+    lay({ "Cargo.toml": pkg("app", '[dependencies]\na = { path = "vendor/a" }\n'), "vendor/a/Cargo.toml": pkg("a"), "../Cargo.toml": NAMES });
+    expect(manifestPrivateSources(dir, "crates.io", { within: dir }).filter((entry) => entry.unread !== undefined)).toEqual([]);
+  });
+
   it("none outside the folder this server reads, whatever a taken crate's `path` says (Y10)", () => {
     lay({ ...patched("vendor/a"), "vendor/a/Cargo.toml": pkg("a", '[dependencies]\nout = { path = "../../../out" }\nin = { path = "../in" }\n'), "vendor/in/Cargo.toml": pkg("in", '[dependencies]\nzq-in = { registry = "acme" }\n'), "../out/Cargo.toml": pkg("out", ZQ) });
     const inputs = new Map();
