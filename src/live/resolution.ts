@@ -22,7 +22,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { oversize, tooLargeText } from "./bounded-read.js";
 import { anySignatureChanged, fileSignature, signatureMap, signatureMtime, type FileSignature } from "./file-signature.js";
-import { normalizePythonName, requirementFiles } from "./lockfile-parsers-pygo.js";
+import { normalizePythonName, pastSizeCap, requirementFiles } from "./lockfile-parsers-pygo.js";
 import { checkInstallState } from "./install-state.js";
 import { expandWorkspaces, memberNamesOf, pnpmYamlList, readManifestDeclarations } from "./js-manifests.js";
 import { CATALOGS_PAST_BOUND, lazyNpmCatalogs, type CatalogMemo } from "./npm-catalog.js";
@@ -37,7 +37,8 @@ import { scanCurrentProject } from "../project-scanner.js";
 import { workspaceSearchDirs } from "../project-tree.js";
 import { NOT_TOML } from "./cargo-members.js";
 import { cutText, MAX_VERSION_LENGTH, nameTooLong, withoutUnreadableReleases } from "./release-length.js";
-import { projectBytesRead, readManifestText, readRuleFile, readTextFile } from "./text-file.js";
+import { FileTooLargeError, projectBytesRead, readManifestText, readRuleFile, readTextFile } from "./text-file.js";
+import { unreadPyprojectSources } from "./unread-pyproject.js";
 import { runSteps, type Steps } from "./yield-point.js";
 import type { InstallDriftRecord, ResolutionSourceRecord, ResolvedDependency } from "./types.js";
 import type { LockfileProblem, UncheckableDependency, UnpinnedRequirements, VersionSource } from "./lockfile-types.js";
@@ -441,11 +442,14 @@ export function* resolveGroupSteps(group: ResolutionGroup, onStep: (step: InitSt
   // A lockfile or manifest over the size cap is not read (bounded-read.ts): the group resolves to
   // nothing and says why, so its dependencies are reported as not checked. Its signature is kept,
   // so the group is resolved again once the file changes.
-  const tooLarge: LockfileProblem[] = [...signatures.keys()].flatMap((file) => {
+  const past = [...signatures.keys()].flatMap((file) => {
     const size = oversize(file);
-    return size === null ? [] : [{ file, error: tooLargeText(size), ecosystem }];
+    return size === null ? [] : [{ file, reason: tooLargeText(size), error: new FileTooLargeError(file, size) }];
   });
+  const tooLarge: LockfileProblem[] = past.map(({ file, reason }) => ({ file, error: reason, ecosystem }));
   if (tooLarge.length > 0) {
+    // What the names of the folder come from is not known where such a file could say so (npm's lockfiles are read for it by themselves).
+    const hidden = ecosystem === "PyPI" || ecosystem === "crates.io" ? pastSizeCap(past) : { privateIndex: [], registryWide: [] };
     return {
       group,
       resolved: [],
@@ -457,9 +461,9 @@ export function* resolveGroupSteps(group: ResolutionGroup, onStep: (step: InitSt
       problems: tooLarge,
       // Nothing was read, so nothing is known to be uncheckable or unpinned: the problem says it was not checked.
       uncheckable: [],
-      privateIndex: [],
+      privateIndex: hidden.privateIndex,
       extraIndexes: [],
-      registryWide: [],
+      registryWide: hidden.registryWide,
       unpinned: [],
       signatures,
       resolvedAt,
@@ -723,6 +727,8 @@ export interface UnlockedManifestSources {
  * public: a broken manifest in some folder of a repository, which cargo cannot read either, does not withhold a whole
  * ecosystem by itself (CHANGELOG.md, known limits).
  *
+ * A pyproject.toml is here only when it was not read: one that reads is a group of its own (unreadPyprojectSources).
+ *
  * `inputs` is given the other files read on the way (the workspace root a Cargo.toml inherits from) with their signatures.
  */
 export function unlockedManifestSources(root: string, manifests: ReadonlyArray<{ path: string; ecosystem: string }>, known: ReadonlyArray<ResolutionGroup>, inputs?: Map<string, FileSignature>): UnlockedManifestSources {
@@ -755,7 +761,7 @@ export function unlockedManifestSources(root: string, manifests: ReadonlyArray<{
   const given = new Set<readonly PrivateIndexEntry[]>();
   for (const m of manifests) {
     const base = path.basename(m.path);
-    const ecosystem = m.ecosystem === "crates.io" && base === "Cargo.toml" ? "crates.io" : m.ecosystem === "npm" && base === "package.json" ? "npm" : null;
+    const ecosystem = m.ecosystem === "crates.io" && base === "Cargo.toml" ? "crates.io" : m.ecosystem === "npm" && base === "package.json" ? "npm" : m.ecosystem === "PyPI" && base === "pyproject.toml" ? "PyPI" : null;
     if (!ecosystem) continue;
     const dir = path.resolve(root, path.dirname(m.path));
     if (taken.has(key(ecosystem, dir))) continue;
@@ -775,6 +781,11 @@ export function unlockedManifestSources(root: string, manifests: ReadonlyArray<{
           if (entry.unread !== undefined) notRead(ecosystem, entry);
           else if (entry.name) out.entries.push({ ecosystem, entry });
         }
+      } else if (ecosystem === "PyPI") {
+        // One that reads is a group (unlockedPythonGroups); this one did not when the project was walked.
+        const { entries, unread } = unreadPyprojectSources(path.join(dir, base));
+        for (const entry of entries) out.entries.push({ ecosystem, entry });
+        if (unread) notRead(ecosystem, unread);
       } else {
         const own = readRuleFile(path.join(dir, base));
         if (own.state === "unreadable") notRead(ecosystem, { name: "", version: null, registry: "a file that could not be read", file: path.join(dir, base), unread: own.reason });

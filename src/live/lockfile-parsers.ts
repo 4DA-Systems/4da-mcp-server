@@ -48,6 +48,7 @@ import { runSteps, STEP_MASK, type Steps } from "./yield-point.js";
 import { emptySource, found, InstanceSet, partialRead, unreadableReason, type DeclaredDependency, type LockfileProblem, type PackageInstance, type VersionSource } from "./lockfile-types.js";
 import { resolvePhp, resolveRuby } from "./lockfile-parsers-rbphp.js";
 import { isMergeConflictError, readManifestText, readTextFile } from "./text-file.js";
+import { tablelessLockSources, unreadLockSources, type LockSide } from "./unread-file.js";
 import { isPublicCratesSource, rememberNpmLockLocationsSteps, sourceLabel, UNUSED_PATCH, type PrivateIndexEntry } from "./private-packages.js";
 import type { OsvEcosystem } from "./types.js";
 import { projectExists } from "../project-fs.js";
@@ -1270,6 +1271,31 @@ function cargoLockMissingDeclared(cwd: string, packages: CargoPackage[]): string
   return cargoDeclaredPackages(manifest).filter((name) => !locked.has(foldCrateName(name))).sort();
 }
 
+/** A crate from a registry other than crates.io, or from git, as a private entry; null for one from crates.io. */
+function cargoPrivateEntry(pkg: CargoPackage, lockPath: string): PrivateIndexEntry | null {
+  // Local code is no crates.io release: its name is never sent either (R8: a path workspace member
+  // went to crates.io and OSV.dev from dependency_check, upgrade_impact and the briefing).
+  if (pkg.source === null) return { name: pkg.name, version: pkg.version, registry: "local code (a workspace member or path dependency)", file: lockPath, local: true };
+  return isPublicCratesSource(pkg.source) ? null : { name: pkg.name, version: pkg.version, registry: sourceLabel(pkg.source), file: lockPath };
+}
+
+/**
+ * A patch cargo recorded as not used is the project's own crate all the same, from a folder, git or another registry
+ * (review E1's M1, 2026-12-27; in 6.7.2 too). Local code, so a crate the lockfile installs under that name stays looked up.
+ */
+function unusedPatchEntries(content: string, lockPath: string): PrivateIndexEntry[] {
+  if (!content.includes("[[patch.unused]]")) return [];
+  return parseCargoLockPackages(content, "patch.unused").map(({ name }) => ({ name, version: null, registry: UNUSED_PATCH, file: lockPath, local: true as const }));
+}
+
+/** One side of a Cargo.lock in a merge conflict, read as a Cargo.lock of its own; null when it is not one. */
+function cargoLockSide(content: string, lockPath: string): LockSide | null {
+  const packages = parseCargoLockPackages(content);
+  if (packages.length === 0 || tomlSyntaxProblem(content) !== null) return null;
+  const entries = packages.map((pkg) => cargoPrivateEntry(pkg, lockPath));
+  return { entries: [...entries.filter((e): e is PrivateIndexEntry => e !== null), ...unusedPatchEntries(content, lockPath)], fromPublic: packages.filter((_, i) => entries[i] === null).map((pkg) => pkg.name) };
+}
+
 function resolveRust(cwd: string): VersionSource {
   const lockPath = path.join(cwd, "Cargo.lock");
   if (!projectExists(lockPath)) {
@@ -1286,7 +1312,8 @@ function resolveRust(cwd: string): VersionSource {
     if (packages.length === 0) {
       // Cargo writes at least the project's own package: a lockfile with none was not read at all.
       const error = describeParseError(lockPath, null) ?? "it holds no [[package]] table, and cargo always writes at least the project's own: it is truncated or not a Cargo.lock";
-      return { ...emptySource(), problems: [{ file: lockPath, error }] };
+      const hidden = tablelessLockSources(lockPath, content);
+      return { ...emptySource(), problems: [{ file: lockPath, error }], ...(hidden.length > 0 ? { privateIndex: hidden } : {}) };
     }
     const damage = cargoLockDamage(content, packages, cargoLockMissingDeclared(cwd, packages));
     if (damage) problems.push(partialRead(lockPath, damage.reason, damage.missing, damage.behindManifest === true));
@@ -1300,21 +1327,15 @@ function resolveRust(cwd: string): VersionSource {
     // stops at a registry dependency written with no `source` ("no matching package").
     const isLocal = (pkg: CargoPackage) => pkg.source === null;
     for (const pkg of packages) {
-      // Local code is no crates.io release: its name is never sent either (R8: a path workspace member
-      // went to crates.io and OSV.dev from dependency_check, upgrade_impact and the briefing).
-      if (isLocal(pkg)) {
-        privateIndex.push({ name: pkg.name, version: pkg.version, registry: "local code (a workspace member or path dependency)", file: lockPath, local: true });
-        continue;
-      }
       // From a registry other than crates.io, or from git: private (private-packages.ts). Kept as
       // an instance so the set is whole; the live layer leaves it out of every lookup.
-      if (pkg.source && !isPublicCratesSource(pkg.source)) privateIndex.push({ name: pkg.name, version: pkg.version, registry: sourceLabel(pkg.source), file: lockPath });
+      const own = cargoPrivateEntry(pkg, lockPath);
+      if (own) privateIndex.push(own);
+      if (isLocal(pkg)) continue;
       instances.add(pkg.name, pkg.version);
       pushTo(versionsByName, pkg.name, pkg.version);
     }
-    // A patch cargo recorded as not used is the project's own crate all the same, from a folder, git or another registry
-    // (review E1's M1, 2026-12-27; in 6.7.2 too). Local code, so a crate the lockfile installs under that name stays looked up.
-    if (content.includes("[[patch.unused]]")) for (const { name } of parseCargoLockPackages(content, "patch.unused")) privateIndex.push({ name, version: null, registry: UNUSED_PATCH, file: lockPath, local: true });
+    pushAll(privateIndex, unusedPatchEntries(content, lockPath));
     // The version a direct dependency resolves to: the one a workspace member
     // names. Cargo writes "name version" when two versions coexist, else "name".
     for (const member of packages.filter(isLocal)) {
@@ -1330,8 +1351,9 @@ function resolveRust(cwd: string): VersionSource {
       if (!versions.has(name)) versions.set(name, list[0]);
     }
   } catch (error) {
-    // Present and not read: it is the source of nothing, and the answer says why.
-    return { ...emptySource(), problems: [{ file: lockPath, error: describeParseError(lockPath, error) ?? "could not be parsed" }] };
+    // Present and not read: it is the source of nothing, and the answer says why. What it could make private is withheld.
+    const hidden = unreadLockSources(lockPath, error, (text) => cargoLockSide(text, lockPath));
+    return { ...emptySource(), problems: [{ file: lockPath, error: describeParseError(lockPath, error) ?? "could not be parsed" }], ...(hidden.length > 0 ? { privateIndex: hidden } : {}) };
   }
 
   return found(versions, instances, lockPath, "lockfile", {

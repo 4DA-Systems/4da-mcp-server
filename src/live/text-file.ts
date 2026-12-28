@@ -127,11 +127,29 @@ export function hasMergeConflict(text: string): boolean {
   return false;
 }
 
-/** Thrown by readTextFile for a file that holds a merge conflict: neither side is known to be what is installed. */
+/**
+ * Thrown by readTextFile for a file that holds a merge conflict: neither side is known to be what is installed. `bytes`:
+ * the file's, so that what its sides say can still be looked at (unread-file.ts).
+ */
 export class MergeConflictError extends Error {
-  constructor(readonly file: string) {
+  constructor(
+    readonly file: string,
+    readonly bytes?: Buffer,
+  ) {
     super(`${file} holds git merge-conflict markers`);
     this.name = "MergeConflictError";
+  }
+}
+
+/** Thrown by readTextFile for bytes this server does not decode as the tools do (`why` completes "<file> "). */
+export class UndecodedFileError extends Error {
+  constructor(
+    readonly file: string,
+    readonly bytes: Buffer,
+    why: string,
+  ) {
+    super(`${file} ${why}`);
+    this.name = "UndecodedFileError";
   }
 }
 
@@ -167,7 +185,7 @@ export function projectFileStat(file: string): fs.Stats {
     stat = fs.statSync(file);
   }
   // A folder in a file's place is left to the read, which fails with EISDIR as it always did (the answer quotes the code).
-  if (!stat.isFile() && !stat.isDirectory()) throw new Error(`${file} is not a regular file (a pipe, a socket or a device), so it is not read`);
+  if (!stat.isFile() && !stat.isDirectory()) throw new NotRegularFileError(file);
   return stat;
 }
 
@@ -246,7 +264,7 @@ export function readRegularFile(file: string, max = Number.POSITIVE_INFINITY, he
  */
 export function readTextFile(file: string): string {
   const size = projectFileStat(file).size;
-  if (size > maxLockfileBytes()) throw new Error(`${file} ${tooLargeText(size)}`);
+  if (size > maxLockfileBytes()) throw new FileTooLargeError(file, size);
   const bytes = readRegularFile(file, maxLockfileBytes());
   const text = decodeText(bytes);
   // What this server does not decode as the tools do is not read, and that is said: a file in UTF-32 (pip reads it by
@@ -255,9 +273,13 @@ export function readTextFile(file: string): string {
   // files named a private index that real pip took, the server read no index from them, and the name was looked up
   // (second review of the readers, 2026-12-28, G4; in 6.7.2 too). Every reader of a text file now fails the same way
   // as for a file it cannot open.
-  if (text.includes("\0")) throw new Error(`${file} ${UNDECODED_TEXT}`);
-  if (holdsPlainTextBesideUtf16(bytes)) throw new Error(`${file} ${TWO_ENCODINGS_FILE}`);
-  if (hasMergeConflict(text)) throw new MergeConflictError(file);
+  if (text.includes("\0")) throw new UndecodedFileError(file, bytes, UNDECODED_TEXT);
+  // Only a file with NO mark: one that has a UTF-16 mark is decoded whole by the tools that read UTF-16 at all, as here,
+  // so nothing in it is hidden, and Chinese text gives such a run of bytes by chance: a requirements.txt in UTF-16 with a
+  // comment of 80 Chinese characters, which pip reads, was refused (third review, H1). readRuleFile looks at both: npm
+  // reads an .npmrc as UTF-8 whatever its mark says.
+  if (utf16TextStart(bytes) !== 2 && holdsPlainTextBesideUtf16(bytes)) throw new UndecodedFileError(file, bytes, TWO_ENCODINGS_FILE);
+  if (hasMergeConflict(text)) throw new MergeConflictError(file, bytes);
   return text;
 }
 

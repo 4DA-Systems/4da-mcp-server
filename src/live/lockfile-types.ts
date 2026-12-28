@@ -159,10 +159,15 @@ export interface LockfileProblem {
   /** Set for a requirements include refused because it points outside the project (B-11): a policy, not damage. */
   refused?: true;
   /**
-   * Set when the file holds git merge-conflict markers: it was not read at all, and coverage lists
+   * Set when the file holds git merge-conflict markers: it was not read (but see `agreed`), and coverage lists
    * it as not scanned (reason `merge_conflict`), never as unreadable or partial.
    */
   mergeConflict?: true;
+  /**
+   * Set with `mergeConflict` for a requirements file whose sides were read each by itself: how many pins both agree on.
+   * Those were checked, and what the sides pin differently was not (`error` names it).
+   */
+  agreed?: number;
   /**
    * Set when the file was read whole but not compared with the package.json files that declare
    * its dependencies (a declared name with no entry may be a workspace member, and the member list

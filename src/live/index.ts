@@ -854,7 +854,12 @@ export class LiveIntelligence {
   private readUnlockedSources(root: string, manifests: ReadonlyArray<{ path: string; ecosystem: string }>, known: ResolutionGroup[]): LiveIntelligence["unlockedSources"] {
     try {
       // Signatures first: a write that lands while a manifest is read still reads as a change.
-      const listed = manifests.filter((m) => (m.ecosystem === "crates.io" && path.basename(m.path) === "Cargo.toml") || (m.ecosystem === "npm" && path.basename(m.path) === "package.json"));
+      // A pyproject.toml that reads is a group, whose rules are read as a group's: only one that was not read is here.
+      const python = new Set(known.filter((g) => mapEcosystem(g.language) === "PyPI").map((g) => path.resolve(g.dir)));
+      const listed = manifests.filter((m) => {
+        const base = path.basename(m.path);
+        return (m.ecosystem === "crates.io" && base === "Cargo.toml") || (m.ecosystem === "npm" && base === "package.json") || (m.ecosystem === "PyPI" && base === "pyproject.toml" && !python.has(path.dirname(path.resolve(root, m.path))));
+      });
       if (listed.length === 0) return null;
       const signatures = signatureMap(listed.map((m) => path.resolve(root, m.path)));
       const read = unlockedManifestSources(root, listed.filter((m) => !takesFromNowhere(root, m.path)), known, signatures);

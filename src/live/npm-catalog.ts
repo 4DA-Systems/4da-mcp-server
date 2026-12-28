@@ -119,6 +119,43 @@ function isFile(file: string): boolean {
   return fileSize(file) !== null;
 }
 
+/** What each escape of one letter in a YAML double-quoted text stands for (YAML 1.2.2, 5.7). */
+const YAML_ESCAPES: Readonly<Record<string, string>> = { "0": "\0", a: "\x07", b: "\b", t: "\t", "\t": "\t", n: "\n", v: "\v", f: "\f", r: "\r", e: "\x1b", " ": " ", '"': '"', "/": "/", "\\": "\\", N: "\x85", _: "\xa0", L: "\u2028", P: "\u2029" };
+/** The digits a numbered escape takes. */
+const YAML_NUMBERED: Readonly<Record<string, number>> = { x: 2, u: 4, U: 8 };
+
+/** The inside of a YAML double-quoted text with its escapes read, or null when one is no escape YAML has. */
+function unescaped(body: string): string | null {
+  if (!body.includes("\\")) return body;
+  let out = "";
+  for (let i = 0; i < body.length; i++) {
+    if (body[i] !== "\\") {
+      out += body[i];
+      continue;
+    }
+    const c = body[++i] ?? "";
+    const digits = Object.hasOwn(YAML_NUMBERED, c) ? body.slice(i + 1, i + 1 + YAML_NUMBERED[c]) : null;
+    if (digits !== null) {
+      const code = digits.length === YAML_NUMBERED[c] && /^[0-9a-f]+$/i.test(digits) ? Number.parseInt(digits, 16) : Number.POSITIVE_INFINITY;
+      if (code > 0x10ffff) return null;
+      out += String.fromCodePoint(code);
+      i += digits.length;
+    } else if (Object.hasOwn(YAML_ESCAPES, c)) out += YAML_ESCAPES[c];
+    else return null;
+  }
+  return out;
+}
+
+/** Where the quoted text that begins `t` ends (its closing quote), -1 when nothing closes it. In double quotes a backslash takes the character after it. */
+function closingQuote(t: string): number {
+  if (t[0] === "'") return t.indexOf("'", 1);
+  for (let i = 1; i < t.length; i++) {
+    if (t[i] === "\\") i++;
+    else if (t[i] === '"') return i;
+  }
+  return -1;
+}
+
 const unquote = (v: string): string => {
   const t = v.trim();
   if (t.length >= 2 && ((t.startsWith("'") && t.endsWith("'")) || (t.startsWith('"') && t.endsWith('"')))) return t.slice(1, -1);
@@ -148,7 +185,8 @@ function scalar(value: string, anchors: Anchors = new Map()): string | null {
   if (anchor) t = t.slice(anchor[0].length).trim();
   if (t === "" || /^[{[|>&*!]/.test(t)) return null;
   if (/^['"]/.test(t) && (t.length < 2 || t[t.length - 1] !== t[0])) return null;
-  const out = unquote(t);
+  const out = t[0] === '"' ? unescaped(t.slice(1, -1)) : unquote(t);
+  if (out === null) return null;
   if (anchor && anchors.get(anchor[1]) !== ANCHOR_TWICE) anchors.set(anchor[1], out);
   return out;
 }
@@ -160,6 +198,7 @@ const stripComment = (line: string): string => {
     const c = line[i];
     if (quote) {
       if (c === quote) quote = null;
+      else if (c === "\\" && quote === '"') i++;
     } else if (c === "'" || c === '"') quote = c;
     else if (c === "#" && (i === 0 || /\s/.test(line[i - 1]))) return line.slice(0, i);
   }
@@ -188,9 +227,11 @@ function keyValue(text: string): { key: string; value: string } | null {
   let rest: string;
   if (t[0] === "'" || t[0] === '"') {
     // A quoted key ends at the next quote of its kind, and only blanks stand between it and the colon.
-    const close = t.indexOf(t[0], 1);
-    if (close < 0) return null;
-    key = t.slice(0, close + 1);
+    // (In double quotes with its escapes read: pnpm takes `"zq\x2da"` for zq-a, and the entry was not found here, in 6.7.2 too.)
+    const close = closingQuote(t);
+    const read = close < 0 ? null : t[0] === '"' ? unescaped(t.slice(1, close)) : t.slice(1, close);
+    if (read === null) return null;
+    key = read;
     rest = t.slice(close + 1).trimStart();
     if (rest[0] !== ":") return null;
     rest = rest.slice(1);
@@ -204,7 +245,7 @@ function keyValue(text: string): { key: string; value: string } | null {
   // After the colon: nothing, or a blank and the value (`a:b` is no key and value).
   if (rest !== "" && !/^\s/.test(rest)) return null;
   const value = rest.trim();
-  return LINE_END.test(value) ? null : { key: unquote(key), value };
+  return LINE_END.test(value) ? null : { key, value };
 }
 
 /** `{ a: b, 'c': "d" }` on one line; null when it is not a flat flow mapping. */
