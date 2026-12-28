@@ -37,7 +37,6 @@ const CHANGELOG_LINE = "Every line is cut to MAX_LINE (4,096 characters) before 
 const SNIPPET_LINE = "the line is refused above MAX_READ_LINE (2,000 characters, tools/briefing-snippets.ts)";
 const ENTRY = "An entry's text is cut to MAX_ENTRY_CHARS (400 characters, sanitizeEntry in live/changelog-classify.ts), and the heading it stands under is of a line cut to 4,096 (MAX_LINE, live/changelog.ts)";
 const GITDIR = "The .git file is read to 4,096 bytes (readRuleFile's bound in live/cargo-platform.ts)";
-const CARGO_ROUND = "NOT FIXED HERE: this file's readers are in another round (2026-12-28); a line is at most MAX_CONFIG_LINE (256 K characters, live/config-limits.ts), which does not make it quick";
 const SHAPES = "Read for its text only: output-screen.ts splits it into its alternatives and credentialSpans reads those by position; the test by word is OTHER_SECRETS, which is judged by itself, and holdsJwt (tools/briefing-task-screen.ts)";
 
 /** The judged expressions that stay, by file, kind and text: each with its reason. */
@@ -70,12 +69,6 @@ const LISTED: Array<[string, string]> = [
   ["live/private-guard.ts [run neighbours] /[-_]v?\\d+\\.\\d+[\\w.+!-]*$/", "The text is cut to its last run of `[\\w.+!-]` in the lines before, so the last class always reaches the end and the first try decides (withoutFileVersion, live/private-guard.ts)"],
   ["live/private-guard.ts [nested run] /@[a-z0-9][\\w.-]*\\/[a-z0-9][\\w.-]*|[a-z0-9][\\w.-]*(?:\\/[\\w.-]+)+|@?[a-z0-9][\\w.-]{2,}/gi", NAME_TOKEN],
   ["live/private-packages.ts [nested] /^(?:[&!]\\S*(?:\\s+|$))+/", "Each repetition begins with & or ! and ends in the blanks no `\\S*` takes"],
-  ["live/private-packages.ts [neighbours] /^\\s*([A-Z0-9_]+)\\s*=\\s*(.*)$/", CARGO_ROUND],
-  ["live/private-packages.ts [neighbours] /^([\\w.-]+)\\s*[=:]\\s*(.*)$/", CARGO_ROUND],
-  ["live/private-packages.ts [run] /\"((?:[^\"\\\\\\r\\n]|\\\\.)*)\"/g", CARGO_ROUND],
-  ["live/private-packages.ts [run] /[:@].*$/", CARGO_ROUND],
-  ["live/private-packages.ts [run] /^\\s*\\[workspace\\]/m", CARGO_ROUND],
-  ["live/private-packages.ts [neighbours] /^([A-Za-z-]+)\\s*=\\s*(.*)$/", CARGO_ROUND],
   ["live/pygo-parents.ts [nested] /^\\s*(>=|>|~=|==)\\s*(\\d+(?:\\.\\d+)*)(\\.\\*)?\\s*$/", DOTTED],
   ["live/pypi-advice.ts [nested] /^[A-Za-z0-9_][A-Za-z0-9_.-]*(?:\\/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$/", SLASHED],
   ["live/range-satisfies.ts [nested] /^(\\d+|[xX*])(?:\\.(\\d+|[xX*]))?(?:\\.(\\d+|[xX*]))?(?:-([0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*))?$/", DOTTED],

@@ -19,6 +19,7 @@ import { parseGithubRepo } from "../live/github-releases.js";
 import { parseMarkdownSections } from "../live/upgrade-guides.js";
 import { parseComposerVersion } from "../live/version-compare.js";
 import { between, betweenAll, lastLineEndIn, withoutEnd, withoutTail } from "../text-runs.js";
+import { _quotedReadForTests, quotedStrings } from "../live/private-packages.js";
 import { credentialShape } from "../tools/briefing-task-screen.js";
 import { baseName, forbiddenKey } from "../tools/briefing-confirm.js";
 import { withoutClauses } from "../tools/upgrade-impact-check.js";
@@ -86,6 +87,10 @@ const PAIRS: Array<[string, string, string, string?, string?]> = [
   ["live/version-compare.ts", "/^v?(\\d+(?:\\.\\d+){0,3})(?:[._-]?(stable|beta|b|alpha|a|rc|patch|pl|p)((?:[.-]?\\d+)*))?(?:[.-]?(dev))?(?:\\+[0-9a-z.-]+)?$/i", "/^v?(\\d+(?:\\.\\d+){0,3})(?:[._-]?(stable|beta|b|alpha|a|rc|patch|pl|p)((?:[.-]\\d|\\d)*))?(?:[.-]?(dev))?(?:\\+[0-9a-z.-]+)?$/i"],
   ["live/private-hosts.ts", "/^(\"(?:[^\"\\\\]|\\\\.)*\"|'[^']*'|[A-Za-z0-9_.-]+)\\s*=\\s*(.+)$/", "/^(\"(?:[^\"\\\\]|\\\\.)*\"|'[^']*'|[A-Za-z0-9_.-]+)\\s*=\\s*(?!\\s)(.+)$/", "", "blank"],
   ["live/private-packages.ts", "/^(use|replace)\\s+(.+)$/", "/^(use|replace)\\s+(?!\\s)(.+)$/", "", "blank"],
+  ["live/private-packages.ts", "/^\\s*([A-Z0-9_]+)\\s*=\\s*(.*)$/", "/^\\s*([A-Z0-9_]+)\\s*=\\s*(?!\\s)(.*)$/"],
+  ["live/private-packages.ts", "/^([\\w.-]+)\\s*[=:]\\s*(.*)$/", "/^([\\w.-]+)\\s*[=:]\\s*(?!\\s)(.*)$/"],
+  ["live/private-packages.ts", "/^([A-Za-z-]+)\\s*=\\s*(.*)$/", "/^([A-Za-z-]+)\\s*=\\s*(?!\\s)(.*)$/"],
+  ["live/private-packages.ts", "/^\\s*\\[workspace\\]/m", "/^[^\\S\\n\\r\\u2028\\u2029]*\\[workspace\\]/m", "test"],
   ["live/project-python.ts", "/^[ \\t]*(\\[\\[?)[ \\t]*([A-Za-z0-9_.\\-\" ]+?)[ \\t]*\\]\\]?[ \\t]*(?:#.*)?$/gm", "/^[ \\t]*(\\[\\[?)[ \\t]*([A-Za-z0-9_.\\-\"](?:[A-Za-z0-9_.\\-\" ]*[A-Za-z0-9_.\\-\"])?)[ \\t]*\\]\\]?[ \\t]*(?:#.*)?$/gm", "", "blank"],
   ["live/range-satisfies.ts", "/^(\\^|~>?|>=|<=|>|<|=)?\\s*(.*)$/", "/^(\\^|~>?|>=|<=|>|<|=)?\\s*(?!\\s)(.*)$/"],
   ["live/release-age.ts", "/^([A-Za-z0-9._-]+)(\\[\\])?\\s*=\\s*(.*)$/", "/^([A-Za-z0-9._-]+)(\\[\\])?\\s*=\\s*(?!\\s)(.*)$/"],
@@ -198,6 +203,17 @@ describe("a reader that is no expression any more answers as the expression it r
   it("withoutEnd, for each set of characters a caller gives it", () => {
     for (const chars of ends) same(4_000, [...chars, "a", " ", "\n", chars], 9, (t) => withoutEnd(t, chars), (t) => t.replace(new RegExp(`[${chars.replace(/[\]\\^-]/g, "\\$&")}]+$`), ""));
   }, 60_000);
+
+  it("the quoted strings of a text that is no valid JSON", () => {
+    const old = (text: string) => [...text.matchAll(/"((?:[^"\\\r\n]|\\.)*)"/g)].map((m) => m[1]);
+    same(60_000, ['"', '"', '\\"', "\\\\", "\\", "a", "b:", " ", "\n", "\r", "\u2028", "/", "https://zq.example/x"], 14, (t) => [...quotedStrings(t)], old);
+    expect([...quotedStrings('{"a": "b\\"c", "d": "e')]).toEqual(["a", 'b\\"c', "d"]);
+    // A line of escaped quotes that nothing closes is read once: begun again at each, it was read in the square.
+    const line = `"${'\\"'.repeat(20_000)}`;
+    const before = _quotedReadForTests();
+    expect([...quotedStrings(`${line}\n"x"`)]).toEqual(["x"]);
+    expect(_quotedReadForTests() - before).toBeLessThan(2 * line.length);
+  });
 
   it("between and betweenAll", () => {
     const parts = ["a = [", "a = [", "]", "]", "x", "\n", " ", "[", "] ", "\r"];

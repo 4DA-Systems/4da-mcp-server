@@ -1162,7 +1162,7 @@ function goEnvPath(env: NodeJS.ProcessEnv): string | null {
 function goEnvPairs(text: string): Record<string, string> {
   const out: Record<string, string> = {};
   for (const line of text.split(/\r?\n/)) {
-    const m = /^\s*([A-Z0-9_]+)\s*=\s*(.*)$/.exec(line);
+    const m = /^\s*([A-Z0-9_]+)\s*=\s*(?!\s)(.*)$/.exec(line);
     if (m) out[m[1]] = m[2].trim();
   }
   return out;
@@ -1559,7 +1559,7 @@ export function pipConfigIndexes(content: string): { index: string | null; index
     }
     level = indent;
     flush();
-    const kv = /^([\w.-]+)\s*[=:]\s*(.*)$/.exec(raw.trim());
+    const kv = /^([\w.-]+)\s*[=:]\s*(?!\s)(.*)$/.exec(raw.trim());
     if (!kv) continue;
     // pip's own key normalisation (Configuration._normalized_keys): lower case, `_` as `-`, the leading `--`
     // taken off, so `--index-url = <url>` is index-url (review 8, B8; pip 25.0.1 installed from it).
@@ -3370,9 +3370,9 @@ export function* npmLockPrivateSourcesSteps(dir: string, mirrorHosts: ReadonlySe
   // with one exception: a merge conflict whose every block is closed holds both sides whole, so the
   // locations in its text are all of them. Then only a location that is not public (or a value that
   // cannot be read) makes the names unknown; none means the file names no private source.
-  const notJson = (file: string, text: string, values: RegExp, keys: RegExp | null) => {
+  const notJson = (file: string, text: string, values: RegExp | ((text: string) => Iterable<string>), keys: RegExp | null) => {
     if (wholeMergeConflict(text)) {
-      const found = [...text.matchAll(values)].map((m) => jsonString(m[1]));
+      const found = (typeof values === "function" ? [...values(text)] : [...text.matchAll(values)].map((m) => m[1])).map((body) => jsonString(body));
       const complete = keys === null || [...text.matchAll(keys)].length === found.length;
       if (complete && !found.some((value) => value === null || privateLocation(value))) return;
       // Its text names a source that is not public: the reason is that source, not the file being unread.
@@ -3437,7 +3437,7 @@ export function* npmLockPrivateSourcesSteps(dir: string, mirrorHosts: ReadonlySe
         take(bunFile, spec.slice(0, at), spec.slice(at + 1) || null, value[1]);
       }
     } catch {
-      notJson(bunFile, bunText, QUOTED_STRING, null);
+      notJson(bunFile, bunText, quotedStrings, null);
     }
   }
   const pnpm = path.join(dir, "pnpm-lock.yaml");
@@ -3544,8 +3544,40 @@ const NOT_JSON = "is not valid JSON";
 const RESOLVED_VALUE = /"resolved"\s*:\s*"((?:[^"\\\r\n]|\\.)*)"/g;
 /** Every `"resolved"` key: one whose value RESOLVED_VALUE cannot read leaves the locations incomplete. */
 const RESOLVED_KEY = /"resolved"/g;
-/** Every quoted string on one line, in bun.lock text (its `packages` values carry the registry or tarball URL). */
-const QUOTED_STRING = /"((?:[^"\\\r\n]|\\.)*)"/g;
+/** Tests only: the characters and escapes quotedStrings has read so far (what a text costs is counted, never timed). */
+let quotedRead = 0;
+export function _quotedReadForTests(): number {
+  return quotedRead;
+}
+
+/**
+ * Every quoted string on one line, in bun.lock text (its `packages` values carry the registry or tarball URL): what
+ * stands between a `"` and the next `"` that no backslash escapes, with no line end between.
+ *
+ * Read by position, once. It was `/"((?:[^"\\\r\n]|\\.)*)"/g`, which began again at every quote of a line whose first
+ * quote nothing closes: a line of `\"` pairs was read in the square (the gate of long texts, 2026-12-28; in 6.7.2 too).
+ * The same strings: when a quote is not closed on its line, every quote after it on that line is the second half of an
+ * escape, and a reading begun there reads the same characters to the same end, so the line's rest holds no string.
+ */
+export function* quotedStrings(text: string): Generator<string> {
+  for (let at = text.indexOf('"'); at >= 0; at = text.indexOf('"', at)) {
+    let end = at + 1;
+    for (; ; quotedRead++) {
+      const c = text[end];
+      if (c === undefined || c === '"' || c === "\r" || c === "\n") break;
+      if (c !== "\\") end++;
+      // An escape is the backslash and one character that is no line end (`.` reads none of the four).
+      else if (end + 1 < text.length && !/[\n\r\u2028\u2029]/.test(text[end + 1])) end += 2;
+      else break;
+    }
+    if (text[end] !== '"') {
+      at = end;
+      continue;
+    }
+    yield text.slice(at + 1, end);
+    at = end + 1;
+  }
+}
 
 /** A JSON string's body (`https:\/\/x`) as the string it stands for, or null when it is not one. */
 function jsonString(body: string): string | null {
@@ -3804,7 +3836,7 @@ const cargoDependencyAt = (s: readonly string[]): number => (isCargoDeps(s[0]) ?
 const isDevTable = (s: readonly string[], at: number): boolean => tomlSegment(s[at - 1]).startsWith("dev-");
 
 /** The crate a key of `[replace]` names: what is after the source's `#`, without its version. */
-const replacedCrate = (id: string): string => id.replace(/^.*#/, "").replace(/[:@].*$/, "");
+const replacedCrate = (id: string): string => withoutTail(id.replace(/^.*#/, ""), /[:@]/g);
 
 /**
  * Cargo.toml: dependencies a manifest takes from somewhere other than crates.io: another registry
@@ -4081,7 +4113,7 @@ class CargoManifestRead {
   }
   /** It is a workspace root. Of a text no TOML reader reads whole only its lines are left to say so (its names are then withheld as those of a manifest that was not read). */
   get root(): boolean {
-    return this.unknown === null ? this.workspace.root : /^\s*\[workspace\]/m.test(this.text);
+    return this.unknown === null ? this.workspace.root : /^[^\S\n\r\u2028\u2029]*\[workspace\]/m.test(this.text);
   }
 
   private whyUnknown(): string | null {
@@ -4532,7 +4564,7 @@ export function pythonLocalPackages(dir: string): PrivateIndexEntry[] {
         continue;
       }
       if (!pkg) continue;
-      const kv = /^([A-Za-z-]+)\s*=\s*(.*)$/.exec(line);
+      const kv = /^([A-Za-z-]+)\s*=\s*(?!\s)(.*)$/.exec(line);
       if (!kv) continue;
       const str = /^"([^"]*)"/.exec(kv[2])?.[1] ?? null;
       if (table === "[[package]]") {
