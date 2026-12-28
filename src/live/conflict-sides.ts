@@ -77,14 +77,17 @@ export const openConflictReason = (name: string): string => `holds git merge-con
  * all the files that are no whole conflict, whose raw text is looked at; past it one is not looked at either, and the
  * reading says so (SidesRead.unlooked).
  */
-export const CONFLICT_READING = { file: 1024 * 1024, lock: 8 * 1024 * 1024, all: 2 * 1024 * 1024, raw: 2 * 1024 * 1024 };
+export const CONFLICT_READING = { file: 1024 * 1024, lock: 8 * 1024 * 1024, all: 1024 * 1024, raw: 2 * 1024 * 1024 };
 
 /** A lockfile's name: one has the bound of its own. */
 const LOCKFILE = /(?:\.lock|-lock\.json|-lock\.yaml|npm-shrinkwrap\.json)$/;
 
 /** What a reading is of the conflicted files it meets: which side it reads, and which files those were. */
 interface SideReading {
+  /** The side of the first file met (`pivot`), and of every other. */
+  first: 0 | 1;
   side: 0 | 1;
+  pivot: string | null;
   met: Map<string, "whole" | "open">;
   spent: number;
   /** The bytes of the raw texts looked at, and the files past them. */
@@ -107,13 +110,17 @@ export interface SidesRead<T> {
  * What either answer makes private is in force: the caller unites them. A marked file that is no whole conflict is not read
  * in the first (its reader's own answer for a file that could not be read), and shows its raw text in the second.
  * A reading inside a reading is part of it.
+ *
+ * With two files in a conflict or more, two readings more take the first one met (a workspace's root) from the one side and
+ * the others from the other: the merge may keep the member list of the one with the member's name of the other. (Not for
+ * the settings files, `cross` false: each says what it says by itself.)
  */
-export function bothSides<T>(read: () => T): SidesRead<T> {
+export function bothSides<T>(read: () => T, cross = true): SidesRead<T> {
   if (reading) return { answers: [read()], conflicts: new Map(), unlooked: 0 };
   const met: SideReading["met"] = new Map();
   const unlooked = new Set<string>();
-  const at = (side: 0 | 1): T => {
-    reading = { side, met, spent: 0, raw: 0, unlooked };
+  const at = (first: 0 | 1, side: 0 | 1 = first): T => {
+    reading = { first, side, pivot: [...met.keys()][0] ?? null, met, spent: 0, raw: 0, unlooked };
     try {
       return read();
     } finally {
@@ -122,17 +129,21 @@ export function bothSides<T>(read: () => T): SidesRead<T> {
   };
   const first = at(0);
   const answers = met.size > 0 ? [first, at(1)] : [first];
+  if (cross && [...met.values()].filter((kind) => kind === "whole").length > 1) answers.push(at(0, 1), at(1, 0));
   return { answers, conflicts: met, unlooked: unlooked.size };
 }
 
 /** Whether the reading that is open has found `file` to be no whole conflict, or one past its bound: it is not taken apart again. */
 export const isOpenConflict = (file: string): boolean => reading?.met.get(file) === "open";
 
+/** Whether what the reading that is open gives for `file` is one side of it: a side that does not parse makes the whole of it unknown. */
+export const isConflictSide = (file: string): boolean => reading?.met.get(file) === "whole";
+
 /** Whether the reading that is open has left `file` out, past the raw text it looks at (CONFLICT_READING.raw): it is not opened again. */
 export const isLeftOut = (file: string): boolean => reading?.unlooked.has(file) === true;
 
 /** Whether the reading that is open looks at the raw text of such a file now: once, in its second pass. */
-export const showsRawText = (file: string): boolean => !reading || (reading.side === 1 && !reading.unlooked.has(file));
+export const showsRawText = (file: string): boolean => !reading || (reading.first === 1 && reading.side === 1 && !reading.unlooked.has(file));
 
 /** The text of `file` to the reading that is open: null when none is, or the text holds no marker; `unread` when it is not known to it. */
 export function sideOf(file: string, text: string): { text: string } | { unread: true } | null {
@@ -149,7 +160,7 @@ export function sideOf(file: string, text: string): { text: string } | { unread:
   }
   if (sides) {
     if (known === undefined && !lock) reading.spent += text.length;
-    return { text: sides[reading.side] };
+    return { text: sides[file === reading.pivot ? reading.first : reading.side] };
   }
-  return reading.side === 0 || reading.unlooked.has(file) ? { unread: true } : { text: withoutMarkers(text) };
+  return reading.first === 0 || reading.side === 0 || reading.unlooked.has(file) ? { unread: true } : { text: withoutMarkers(text) };
 }

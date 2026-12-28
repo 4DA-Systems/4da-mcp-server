@@ -31,15 +31,14 @@ const MB = 1024 * KB;
  * The files whose reader parses them in one go, each with a bound of its own: at it the reading holds the server for
  * about a second (measured 2026-12-28 with files made of nothing but entries, the densest there can be), where one of
  * 10 MB held it for 6 s and more. The largest of each kind in 23 checked-out repositories beside it. The npm lockfiles
- * are read in steps and keep the bound above. (Fields, so that a test can lower one.)
+ * are read in steps and keep the bound above, and so does a Cargo.toml, whose reader counts its steps
+ * (private-packages.ts). (Fields, so that a test can lower one.)
  */
 export const MOST_BYTES = {
   /** requirements and constraints files: 1.7 KB; one that pins 2,000 packages with 12 hashes each is about 2 MB. */
   requirements: 2 * MB,
   /** poetry.lock, uv.lock, pdm.lock, Pipfile.lock, Cargo.lock: 1.1 MB (InvokeAI's uv.lock). */
   lock: 6 * MB,
-  /** Cargo.toml: 28 KB (pnpm's). */
-  cargo: 256 * KB,
   /** pyproject.toml and Pipfile: 57 KB (InvokeAI's). */
   python: 512 * KB,
   /** package.json: 19 KB (a Babel package). */
@@ -50,7 +49,6 @@ export const MOST_BYTES = {
 const KIND: ReadonlyArray<[RegExp, keyof typeof MOST_BYTES]> = [
   [/\.(?:txt|in)$/i, "requirements"],
   [/^(?:poetry|uv|pdm|Pipfile|Cargo)\.lock$/i, "lock"],
-  [/^Cargo\.toml$/i, "cargo"],
   [/^(?:pyproject\.toml|Pipfile)$/i, "python"],
   [/^package\.json$/i, "npm"],
   [/^go\.(?:mod|work)$/i, "go"],

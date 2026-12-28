@@ -17,7 +17,7 @@ import { declarationsOf, type ManifestDeclarations } from "./js-manifests.js";
 import { looseJson, LooseDepthError } from "./loose-json.js";
 import type { PrivateIndexEntry } from "./private-packages.js";
 import { readManifestText } from "./text-file.js";
-import { holdsConflictMarker, isOpenConflict, openConflictReason, showsRawText, withoutMarkers } from "./conflict-sides.js";
+import { holdsConflictMarker, isConflictSide, isOpenConflict, openConflictReason, showsRawText, withoutMarkers } from "./conflict-sides.js";
 import { unreadFileEntry, unreadPart } from "./unread-file.js";
 
 /** The manifests a package.json is to a package manager: one, the two sides of a conflict, or none. */
@@ -76,6 +76,7 @@ export function readPackageManifests(file: string): PackageReading {
       return { manifests: isObject(read) ? [read] : [] };
     } catch {
       texts = [text];
+      if (isConflictSide(file) && text.trim() !== "" && valueIn(text) === undefined) return open(text);
     }
   } catch (error) {
     const part = unreadPart(error);

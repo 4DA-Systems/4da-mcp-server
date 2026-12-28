@@ -1444,13 +1444,14 @@ function unreadRequirementsIndex(file: string, error: unknown): NonNullable<Vers
 }
 
 /**
- * What the Python files of a folder could make private that are past the size cap (resolveGroupSteps reads none of the
+ * What the files of a folder could make private that are past the size cap (resolveGroupSteps reads none of the
  * folder then): a requirements file may name an index, a lockfile a private source. Until 2026-12-28 nothing was said of
  * either, and a requirements.txt over the cap whose first line names a private index had its project's names looked up
  * (third review, H5; in 6.7.2 too).
  */
 export function pastSizeCap(files: ReadonlyArray<{ file: string; error: FileTooLargeError; reason: string }>): Required<Pick<VersionSource, "privateIndex" | "registryWide">> {
-  const isLock = (file: string) => file.endsWith(".lock");
+  // A go.mod too: what it replaces by a folder is this project's own code.
+  const isLock = (file: string) => file.endsWith(".lock") || path.basename(file) === "go.mod";
   return {
     privateIndex: files.filter(({ file }) => isLock(file)).map(({ file, reason }) => unreadFileEntry(file, reason)),
     registryWide: files.filter(({ file }) => file.endsWith(".txt")).map(({ file, error }) => unreadRequirementsIndex(file, error)),

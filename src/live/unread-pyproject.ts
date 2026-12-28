@@ -14,7 +14,7 @@ import { tomlTable } from "../project-manifests.js";
 import { hostOf } from "./private-hosts.js";
 import { pyprojectManifestPrivate, type PrivateIndexEntry } from "./private-packages.js";
 import { isMergeConflictError, readTextFile } from "./text-file.js";
-import { openConflictReason } from "./conflict-sides.js";
+import { isConflictSide, isOpenConflict, openConflictReason } from "./conflict-sides.js";
 import { mayNameIndex, unreadFileEntry, unreadPart } from "./unread-file.js";
 
 /** What one whole text of a pyproject.toml makes private: names, and an index any name may come from (as an answer shows it). Null when it is not read whole. */
@@ -53,7 +53,8 @@ export function unreadPyprojectSources(file: string): { entries: PrivateIndexEnt
     // It reads now (it was edited since the walk listed it): one text, judged the same way until the next walk makes it a group.
     texts = [readTextFile(file)];
     bytes = Buffer.from(texts[0], "utf8");
-    why = "is not TOML this server reads";
+    open = isConflictSide(file) || isOpenConflict(file);
+    why = open ? "holds git merge-conflict markers" : "is not TOML this server reads";
   } catch (error) {
     const part = unreadPart(error);
     if (part.kind === "nothing") return nothing;
@@ -67,7 +68,7 @@ export function unreadPyprojectSources(file: string): { entries: PrivateIndexEnt
   const read = texts.map((text) => manifestSources(file, text));
   if (read.length > 0 && read.every((r) => r !== null)) {
     const index = read.find((r) => r.index !== null)?.index ?? null;
-    const says = read.length > 1 ? `${why}, and one of its sides names ${index}` : `names ${index}`;
+    const says = read.length > 1 || open ? `${why}, and one of its sides names ${index}` : `names ${index}`;
     return { entries: read.flatMap((r) => r.entries), unread: index === null ? null : unreadFileEntry(file, says) };
   }
   if (open) return { entries: [], unread: unreadFileEntry(file, openConflictReason("pyproject.toml")) };

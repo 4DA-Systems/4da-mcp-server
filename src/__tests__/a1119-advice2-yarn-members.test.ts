@@ -174,7 +174,9 @@ describe("a Yarn workspace member's dependency moves in that member", () => {
     stubOsv([MINIMIST], { minimist: MINIMIST_DOC });
     const dir = project(CLASSIC);
     const live = liveFor(dir);
-    // The member's manifest became unreadable after the scan read it.
+    // The member's manifest became unreadable after this call read the project (a change before it is seen since
+    // 2026-12-28: the member's manifest is watched, and the project is resolved again as at a start).
+    vi.spyOn(live, "refreshIfLockfilesChanged").mockReturnValue(false);
     fs.writeFileSync(path.join(dir, "packages", "api", "package.json"), "{ not json");
     const api = rowOf(await plan(dir, live), "0.0.8");
     expect(api.scope).toBe("direct");

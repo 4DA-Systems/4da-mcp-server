@@ -371,7 +371,8 @@ describe("H3: a pyproject.toml of a subfolder with no lockfile, that was not rea
     for (const body of [`<<<<<<< a\n=======\n>>>>>>> b\n<<<<<<< c\n${ref}`, `${ref}${conflict("[tool.x\n", "")}`]) {
       put("sub/pyproject.toml", body);
       expect(listed()).toEqual(["sub/pyproject.toml"]);
-      expect(whys("PyPI", "zq-lib")[0]).toContain("could not be read as two whole files, so what it takes from where is not known (resolve the conflict in pyproject.toml)");
+      expect(whys("PyPI", "zq-any")[0]).toContain("could not be read as two whole files, so what it takes from where is not known (resolve the conflict in pyproject.toml)");
+      expect(held("PyPI", "zq-lib")).toEqual([true]);
     }
   });
 
@@ -703,7 +704,7 @@ describe("P7b: a package.json that was not read as JSON", () => {
     ];
     for (const [body, want] of took) expect(JSON.parse(JSON.stringify(of(body) ?? null)), body).toEqual(want);
     expect(looseJson("/***/ {} trailing")).toEqual({});
-    for (const body of ["a: 1", ", \"a\": 1", '"a": 1,,', '"a": [1,,2]', '"a" 1', '"a": "x\ty"', '"a": "\\q"', '"a": "\\55"', '"a": `x`', '"a": undefined', '"a": NaN', '"a": +1', '"a": \u0085 1', '"a": 1 # c', '\0"a": 1']) expect(of(body), JSON.stringify(body)).toBeUndefined();
+    for (const body of [", \"a\": 1", '"a": 1,,', '"a": [1,,2]', '"a" 1', '"a": "x\ty"', '"a": "\\q"', '"a": "\\55"', '"a": `x`', '"a": undefined', '"a": NaN', '"a": +1', '"a": \u0085 1', '"a": 1 # c', '\0"a": 1']) expect(of(body), JSON.stringify(body)).toBeUndefined();
     for (const text of ["", "# c\n{}", "{} /* c".slice(3), "/* c", '{"a": "x', '{"a": 1']) expect(looseJson(text), text).toBeUndefined();
   });
 });

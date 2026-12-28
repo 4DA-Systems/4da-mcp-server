@@ -1996,7 +1996,7 @@ export class PrivatePackageRules {
           if (ours) own();
           else this.theirs = new PrivatePackageRules(dirs, env, memberDirs, { side: true });
           ours = false;
-        }));
+        }, false));
         this.conflicts = conflicts;
         for (const [file, signature] of this.theirs?.inputs ?? []) if (!this.inputs.has(file)) this.inputs.set(file, signature);
         // What was looked for beside the settings files themselves (the folders that may be virtual environments, the

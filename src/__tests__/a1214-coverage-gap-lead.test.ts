@@ -214,7 +214,7 @@ describe("controls: no NOT CHECKED lead where no dependency is known to have gon
 
   it("a manifest beside a lockfile that could not be read is not said to have no lockfile, and the briefing stays unknown", async () => {
     h.write("package.json", JSON.stringify({ name: "x", version: "1.0.0", dependencies: { ms: "^2.1.0" } }));
-    h.write("package-lock.json", "<<<<<<< HEAD\nnot json\n");
+    h.write("package-lock.json", "not json\n");
     h.write("requirements.txt", "six==1.17.0\n");
     const scan = await h.scan();
     // The file that could not be read leads, as before; the sentence about a missing lockfile would be false.

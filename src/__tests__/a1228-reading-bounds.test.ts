@@ -19,6 +19,7 @@ import { resetPrivateGuard } from "../live/private-guard.js";
 import { MEMBER_READING } from "../live/resolution.js";
 import { readRuleFile, readTextFile } from "../live/text-file.js";
 import { mayHoldOptions } from "../live/unread-file.js";
+import { scanCurrentProject } from "../project-scanner.js";
 import { scanProjectTree, treeResolutionGroups } from "../project-tree.js";
 
 let dir: string;
@@ -56,35 +57,72 @@ const J = (x: unknown) => `${JSON.stringify(x, null, 2)}\n`;
 const GIT = "git+https://git.zq-priv.invalid/l.git";
 
 describe("a file past the bytes read of its kind", () => {
-  const KINDS: Array<[string, keyof typeof MOST_BYTES, string, string, string, Record<string, string>?]> = [
+  const KINDS: Array<[string, keyof typeof MOST_BYTES, string, string | null, string, Record<string, string>?]> = [
     ["requirements.txt", "requirements", "PyPI", "idna", "idna==3.0\n"],
     ["uv.lock", "lock", "PyPI", "idna", 'version = 1\n\n[[package]]\nname = "idna"\nversion = "3.0"\nsource = { registry = "https://pypi.org/simple" }\n', { "pyproject.toml": '[project]\nname = "x"\nversion = "0.1.0"\n' }],
     ["Cargo.lock", "lock", "crates.io", "serde", 'version = 3\n\n[[package]]\nname = "serde"\nversion = "1.0.200"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\nchecksum = "aa"\n', { "Cargo.toml": '[package]\nname = "x"\nversion = "0.1.0"\n[dependencies]\nserde = "1"\n', "src/lib.rs": "" }],
-    ["Cargo.toml", "cargo", "crates.io", "serde", '[package]\nname = "x"\nversion = "0.1.0"\n[dependencies]\nserde = "=1.0.200"\n', { "src/lib.rs": "" }],
+    ["pyproject.toml", "python", "PyPI", null, '[project]\nname = "x"\nversion = "0.1.0"\ndependencies = ["idna>=3"]\n'],
+    ["s/pyproject.toml", "python", "PyPI", null, '[project]\nname = "x"\nversion = "0.1.0"\ndependencies = ["idna>=3"]\n', { "package.json": '{"name":"r"}' }],
+    ["Pipfile", "python", "PyPI", null, '[packages]\nidna = "*"\n'],
+    ["package.json", "npm", "npm", null, '{"name":"x","dependencies":{"ms":"^2.0.0"}}\n'],
+    ["s/package.json", "npm", "npm", null, '{"name":"x","dependencies":{"ms":"^2.0.0"}}\n', { "Cargo.toml": '[package]\nname = "x"\nversion = "0.1.0"\n', "src/lib.rs": "" }],
+    ["go.mod", "go", "Go", "golang.org/x/text", "module example.com/x\n\ngo 1.22\n\nrequire golang.org/x/text v0.3.0\n"],
   ];
   it.each(KINDS)("%s is not parsed, no name is looked up, and the answer says it with both sizes", (file, kind, ecosystem, name, body, beside) => {
     for (const [f, text] of Object.entries(beside ?? {})) put(f, text);
     put(file, body);
     MOST_BYTES[kind] = Buffer.byteLength(body);
     expect(why(ecosystem, "zq-new")).toBeNull();
-    expect(scanned(project())).toContain(name);
+    if (name) expect(scanned(project())).toContain(name);
+    // Another time of writing: a text read before is not read again.
+    fs.utimesSync(at(file), 1, 1);
     MOST_BYTES[kind]--;
     const live = project();
     expect(scanned(live)).toEqual([]);
     expect(live.lookupPrivateReason(ecosystem, "zq-new")).not.toBeNull();
-    expect(live.getLockfileProblems().map((p) => [path.basename(p.file), p.error.includes("over the") && p.error.includes("in one file of its kind")])).toContainEqual([file, true]);
+    expect([...live.getLockfileProblems(), ...(live.getDiscovery()?.unlockedManifests ?? []).map((m) => ({ file: m.path, error: m.unreadable ?? "" }))].map((p) => `${p.file} ${p.error}`).concat(live.lookupPrivateReason(ecosystem, "zq-new") ?? "").some((said) => said.includes(path.basename(file)) && said.includes("over the") && said.includes("in one file of its kind"))).toBe(true);
     expect(() => readTextFile(at(file))).toThrow("in one file of its kind");
     expect(readRuleFile(at(file))).toMatchObject({ state: "unreadable" });
   });
 
   it("the bounds stand well above real files, and an npm lockfile, read in steps, keeps the one of 64 MB", () => {
-    // The largest of 23 checked-out repositories, in KB: a requirements file 2, a lockfile of the five 1,119, a Cargo.toml 28, a pyproject.toml 56, a package.json 19, a go.mod 9.
-    for (const [kind, largest] of [["requirements", 2], ["lock", 1_119], ["cargo", 28], ["python", 56], ["npm", 19], ["go", 9]] as const) expect(MOST_BYTES[kind], kind).toBeGreaterThanOrEqual(5 * largest * 1024);
+    // The largest of 23 checked-out repositories, in KB: a requirements file 2, a lockfile of the five 1,119, a pyproject.toml 56, a package.json 19, a go.mod 9.
+    for (const [kind, largest] of [["requirements", 2], ["lock", 1_119], ["python", 56], ["npm", 19], ["go", 9]] as const) expect(MOST_BYTES[kind], kind).toBeGreaterThanOrEqual(5 * largest * 1024);
     const locks = J({ name: "x", lockfileVersion: 3, packages: { "": { name: "x" }, "node_modules/ms": { version: "2.1.3" } } });
     for (const k of Object.keys(MOST_BYTES) as Array<keyof typeof MOST_BYTES>) MOST_BYTES[k] = 60;
     put("package.json", '{"name":"x"}');
     put("package-lock.json", locks);
     expect(scanned(project())).toEqual(["ms"]);
+  });
+});
+
+describe("two files in one merge", () => {
+  it("are read each way they may be merged: the member list of one side with the member's name of the other", () => {
+    put("package.json", conflict('{"name":"r"}\n', '{"name":"r","workspaces":["p/*"]}\n'));
+    put("p/a/package.json", conflict('{"name":"zq-a"}\n', '{"name":"zq-b"}\n'));
+    expect([why("npm", "zq-a"), why("npm", "zq-b"), why("npm", "lodash")].map((w) => w !== null)).toEqual([true, true, false]);
+    put("package.json", conflict('{"name":"r","workspaces":["p/*"]}\n', '{"name":"r"}\n'));
+    expect([why("npm", "zq-a"), why("npm", "zq-b")].map((w) => w !== null)).toEqual([true, true]);
+  });
+});
+
+describe("a Cargo.toml of very many dependencies", () => {
+  it("is read by looks into sets, not through the list once for each", () => {
+    put("Cargo.toml", `[package]\nname = "x"\nversion = "0.1.0"\n[dependencies]\n${Array.from({ length: 400 }, (_, i) => `zq-d${i} = "1"\n`).join("")}zq-d7 = "2"\n[workspace]\n[workspace.dependencies]\n${Array.from({ length: 400 }, (_, i) => `zq-w${i} = "1"\n`).join("")}`);
+    const includes = Array.prototype.includes;
+    let long = 0;
+    Array.prototype.includes = function (this: unknown[], ...args: [unknown, number?]) {
+      if (this.length > 100) long++;
+      return includes.apply(this, args);
+    };
+    try {
+      const scan = scanCurrentProject(dir);
+      expect(new Set(scan.depsByEcosystem.rust?.deps).size).toBe(scan.depsByEcosystem.rust?.deps.length);
+      expect(scan.depsByEcosystem.rust?.deps.length).toBeGreaterThanOrEqual(400);
+    } finally {
+      Array.prototype.includes = includes;
+    }
+    expect(long).toBeLessThan(20);
   });
 });
 

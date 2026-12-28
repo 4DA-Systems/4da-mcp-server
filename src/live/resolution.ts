@@ -478,7 +478,7 @@ export function* resolveGroupSteps(group: ResolutionGroup, onStep: (step: InitSt
   const tooLarge: LockfileProblem[] = past.map(({ file, reason }) => ({ file, error: reason, ecosystem }));
   if (tooLarge.length > 0) {
     // What the names of the folder come from is not known where such a file could say so (npm's lockfiles are read for it by themselves).
-    const hidden = ecosystem === "PyPI" || ecosystem === "crates.io" ? pastSizeCap(past) : { privateIndex: [], registryWide: [] };
+    const hidden = ecosystem === "PyPI" || ecosystem === "crates.io" || ecosystem === "Go" ? pastSizeCap(past) : { privateIndex: [], registryWide: [] };
     return {
       group,
       resolved: [],
@@ -541,7 +541,7 @@ export function* resolveGroupSteps(group: ResolutionGroup, onStep: (step: InitSt
   // Each file in a merge conflict (package.json, pnpm-workspace.yaml) by its sides: what either gives is in force.
   const over: MembersRead = { tooMany: 0, signatures: reads, digests: new Map() };
   const direct = ecosystem === "npm" ? withReadsNoted(reads, () => bothSides(() => nonRegistryDirect(group.dir, read, watched, manifestAliases, catalogProblems, undefined, over))) : null;
-  const notRegistry = direct ? direct.answers.flat() : lockNotRegistryEntries(read, ecosystem);
+  const notRegistry = direct ? (direct.answers.length > 1 ? distinct(direct.answers.flat()) : direct.answers[0]) : lockNotRegistryEntries(read, ecosystem);
   const aliasOf = (name: string) => read.aliases?.get(name) ?? manifestAliases.get(name) ?? name;
   const real = (names: string[]) => (read.aliases || manifestAliases.size > 0 ? [...new Set(names.map(aliasOf))] : names);
   for (const file of watched) if (!signatures.has(file)) signatures.set(file, signatureMap([file]).get(file) ?? "absent");
@@ -660,6 +660,9 @@ export function* resolveGroupSteps(group: ResolutionGroup, onStep: (step: InitSt
     resolvedAt,
   };
 }
+
+/** Each entry once: both sides of a merge conflict give what they agree on. */
+const distinct = (entries: NotRegistryDependency[]): NotRegistryDependency[] => [...new Map(entries.map((e) => [JSON.stringify(e), e])).values()];
 
 /** Why, completing "<file> ...", when files in a merge conflict were not looked at (CONFLICT_READING.raw). */
 const unlookedReason = (count: number): string => `belongs to a project with more text in unresolved merge conflicts than this server looks at (${count.toLocaleString("en-US")} ${count === 1 ? "file was" : "files were"} not looked at), so what it takes from where is not known (resolve the conflicts)`;

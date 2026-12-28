@@ -339,7 +339,7 @@ describe("dependency_health — an unreadable lockfile withholds the score (M5)"
 
   // A conflicted lockfile is not read, and package.json's pins are not read in its place: nothing is scored.
   it("merge-conflict markers: no score, no counts, NOT CHECKED for the lockfile", async () => {
-    const result = await executeDependencyHealth(noDb, {}, conflicted(`{\n<<<<<<< HEAD\n  "lockfileVersion": 3,\n=======\n  "lockfileVersion": 2,\n>>>>>>> branch\n}\n`));
+    const result = await executeDependencyHealth(noDb, {}, conflicted(`{\n<<<<<<< HEAD\n  "lockfileVersion": 3,\n=======\n  "lockfileVersion": 2,\n>>>>>>> branch\n  "packages": {}\n}\n`));
     expect(result.healthScore).toBeNull();
     expect(result.healthScoreBasis).toBeUndefined();
     expect(result.vulnerableCount).toBeNull();
@@ -429,7 +429,7 @@ describe("dependency_health — why a score is withheld, and what a partial one 
     (li as unknown as { lastVulnScan: VulnerabilityScanResult }).lastVulnScan = makeScan([makeEntry({ package: "requests", ecosystem: "PyPI", currentVersion: "2.19.0", vulnId: "GHSA-req", severity: "high" })]);
     return { li, dir };
   };
-  const conflicted = `{\n<<<<<<< HEAD\n  "lockfileVersion": 3,\n=======\n  "lockfileVersion": 2,\n>>>>>>> branch\n}\n`;
+  const conflicted = `{\n<<<<<<< HEAD\n  "lockfileVersion": 3,\n=======\n  "lockfileVersion": 2,\n>>>>>>> branch\n  "packages": {}\n}\n`;
 
   // A merge-conflicted lockfile is not this case any more (it is not read, and nothing stands in for it).
   it("an unreadable lockfile: withheldReason lockfile_unreadable", async () => {
