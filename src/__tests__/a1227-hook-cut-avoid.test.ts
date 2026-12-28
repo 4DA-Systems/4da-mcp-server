@@ -593,6 +593,26 @@ describe("an item written otherwise than the check reads it, answered late", () 
     expect(bash(`npm i ${ALIAS}@npm:${CLEAN}`)).toBe("");
   }, 20_000);
 
+  // Eleventh pass of the hook's review (rules no test held, V3 and V4): the line of the tenth pass's fix had no row for
+  // an alias to the package's own name, nor for one to a scoped package; either could have kept its whole text.
+  it("an npm alias to its own name, and one to a scoped package: asked as the requirement, as every alias is", async () => {
+    const ALIAS = "zq-alias-of-it";
+    const SCOPED = "@fixture-scope/no-advisory";
+    net.npm[SLOW] = npmDoc(SLOW, { "4.17.0": { at: daysAgo(950) }, "4.17.1": { at: daysAgo(900) } });
+    net.npm[SCOPED] = npmDoc(SCOPED, { "2.1.2": { at: daysAgo(900) }, "2.1.3": { at: daysAgo(800) } });
+    net.osv.push(advisory("GHSA-high-0000-0001", "npm", SLOW, "4.19.0", { severity: "HIGH" }));
+    const server = new LiveIntelligence(new Database(":memory:"));
+    const out = (await runDependencyCheck(noDb, { items: [{ ecosystem: "npm", package: SLOW, to: `npm:${SLOW}@^4.17.0` }, { ecosystem: "npm", package: ALIAS, to: `npm:${SCOPED}@^2.1.0` }], response_format: "detailed" } as never, server)) as { results: Array<{ verdict: string; package: string; to_requested?: string }> };
+    expect(out.results.map((r) => [r.package, r.verdict, r.to_requested])).toEqual([[SLOW, "avoid", "^4.17.0"], [SCOPED, "proceed", "^2.1.0"]]);
+    await recordVerdicts([]);
+    expect(read().map((e) => [e.package, e.verdict, e.requested])).toEqual([[SLOW, "avoid", "^4.17.0"], [SCOPED, "proceed", "^2.1.0"]]);
+    // Through the hook, as a command writes each: the avoid holds the entry, the pass clears it.
+    expect(bash(`npm i ${SLOW}@npm:${SLOW}@^4.17.0`)).toContain("dependency_check answered avoid");
+    expect(bash(`npm i ${ALIAS}@npm:${SCOPED}@^2.1.0`)).toBe("");
+    // The alias's own name is no package: nothing was asked of the registry about it.
+    expect(net.requests.filter((r) => r.includes(ALIAS))).toEqual([]);
+  }, 20_000);
+
   it("a finding is found by the keys an item is judged under, one after the other, and a module's name with them", async () => {
     const got = await runWithCallBudget(Date.now(), async () => {
       const [written, checked, module] = [callFindingKey("Go", "zq.example/m/cmd", "v1.2.0+zq"), callFindingKey("Go", "zq.example/m/cmd", "v1.2.0"), callFindingKey("Go", "zq.example/m", "v1.2.0")];
@@ -605,6 +625,94 @@ describe("an item written otherwise than the check reads it, answered late", () 
     });
     expect(got).toEqual({ finding: "avoid", name: "zq.example/m", own: undefined, other: undefined });
     expect(judgedName("outside a call")).toBeUndefined();
+  });
+});
+
+// Eleventh pass of the hook's review, C0 (in 6.7.2 too): the briefing kept the answers of the packages a task declares by
+// the name the check gave them. An alias is answered under the package it installs, so its answer was no declared item's:
+// the briefing said avoid, nothing was recorded, and the hook let the entry through on an earlier pass.
+describe("through what_should_i_know: a declared npm alias", () => {
+  it("its avoid is recorded as dependency_check records it and holds the entry over an earlier pass; its pass clears the entry it was asked for", async () => {
+    const [ONE, TWO] = ["zq-alias-of-it", "zq-other-alias"];
+    net.npm[SLOW] = npmDoc(SLOW, { "4.17.0": { at: daysAgo(950) }, "4.17.1": { at: daysAgo(900) } });
+    net.npm[CLEAN] = npmDoc(CLEAN, { "2.1.2": { at: daysAgo(900) }, "2.1.3": { at: daysAgo(800) } });
+    net.osv.push(advisory("GHSA-high-0000-0001", "npm", SLOW, "4.19.0", { severity: "HIGH" }));
+    // An earlier pass for the release the first alias installs, planted: the entry goes ahead on it. The second has none.
+    put(line("npm", SLOW, "proceed", 30, "4.17.1"));
+    expect(bash(`npm i ${ONE}@npm:${SLOW}@4.17.1`)).toBe("");
+    expect(bash(`npm i ${TWO}@npm:${CLEAN}@^2.1.0`)).not.toBe("");
+    const server = new LiveIntelligence(new Database(":memory:"));
+    await runWithCallBudget(Date.now(), () =>
+      executeWhatShouldIKnow(
+        noDb,
+        { task: "add the two dependencies", project_path: project, packages: [{ ecosystem: "npm", name: ONE, version: `npm:${SLOW}@4.17.1`, public: true }, { ecosystem: "npm", name: TWO, version: `npm:${CLEAN}@^2.1.0`, public: true }] } as never,
+        server,
+      ),
+    );
+    await recordVerdicts([]);
+    const fresh = read().filter((e) => e.t > new Date(Date.now() - 60_000).toISOString());
+    expect(fresh.map((e) => [e.package, e.verdict, e.requested ?? null])).toContainEqual([SLOW, "avoid", null]);
+    expect(fresh.find((e) => e.package === SLOW)).toMatchObject({ version: "4.17.1" });
+    expect(fresh.map((e) => [e.package, e.verdict, e.requested ?? null])).toContainEqual([CLEAN, "proceed", "^2.1.0"]);
+    // No line is written under an alias's own name, and one line for each declared entry.
+    expect(fresh.map((e) => e.package).sort()).toEqual([CLEAN, SLOW].sort());
+    expect(bash(`npm i ${ONE}@npm:${SLOW}@4.17.1`)).toContain("dependency_check answered avoid");
+    expect(bash(`npm i ${TWO}@npm:${CLEAN}@^2.1.0`)).toBe("");
+    // An alias's own name is no package: nothing was asked of the registry or of OSV.dev about either.
+    expect(net.requests.filter((r) => r.includes(ONE) || r.includes(TWO))).toEqual([]);
+  }, 30_000);
+});
+
+// Eleventh pass of the hook's review, C1 (the 6.7.2 hook too): the server records a request as it was written, and a line
+// counted only for the text the hook reads the entry as. An avoid asked as `*` did not hold an entry `*`, which is the
+// reading latest here, beside an earlier pass for latest.
+describe("an avoid or wait asked in another spelling of the request", () => {
+  // ecosystem, name, the command, the request as this hook reads it, the release a pass for it named, the request spelled otherwise
+  const SPELLED: Array<[string, string, string, string, string, string]> = [
+    ["npm", "zqp", "npm i zqp", "latest", "2.0.0", "*"],
+    ["npm", "zqp", "npm i zqp", "latest", "2.0.0", "Latest"],
+    ["npm", "zqp", "npm i zqp", "latest", "2.0.0", ">=0.0.0"],
+    ["npm", "zqp", "npm i 'zqp@*'", "*", "2.0.0", "latest"],
+    ["npm", "zqp", "npm i zqp@2", "2", "2.0.0", "v2"],
+    ["crates.io", "zqp", "cargo add zqp", "latest", "2.0.0", "*"],
+    ["crates.io", "zqp", "cargo add zqp@1.0.200", "1.0.200", "1.0.200", "v1.0.200"],
+    ["PyPI", "zqp", 'pip install "zqp==2.*"', "==2.*", "2.0.0", "2.*"],
+    ["PyPI", "zqp", 'pip install "zqp==2.*"', "==2.*", "2.0.0", "2.x"],
+    ["PyPI", "zqp", "pip install zqp", "latest", "2.0.0", "*"],
+    ["Go", "zq.example/p", "go get zq.example/p@v1", "v1", "v1.2.0", "1"],
+  ];
+  it.each(SPELLED)("%s %s, `%s`: passed as %s (release %s), then held as %s, until a pass for the reading itself", (eco, name, command, reading, pick, other) => {
+    const pass = line(eco, name, "proceed", 20, pick, { requested: reading });
+    // The release the hold names is another than the pass's, so no rule about releases holds the call.
+    const worse = pick.replace(/\d+$/, (d) => String(Number(d) + 1));
+    put(pass);
+    expect(bash(command)).toBe("");
+    // As a finished answer records it, as one out of time does (what was asked is its version), and a wait.
+    for (const hold of [line(eco, name, "avoid", 5, worse, { requested: other }), cut(eco, name, 5, other), line(eco, name, "wait", 5, worse, { requested: other })]) {
+      put(pass, hold);
+      const denied = bash(command);
+      expect(denied).toContain(`dependency_check answered ${hold.verdict} (asked as ${JSON.stringify(other)}, another spelling of this request)`);
+      expect(denied).toContain(`Check ${JSON.stringify(reading)} with dependency_check`);
+      // Asked again as the denial says, and passed: the newer answer decides.
+      put(pass, hold, line(eco, name, "proceed", 1, pick, { requested: reading }));
+      expect(bash(command)).toBe("");
+      // A pass asked in the other spelling is none for this reading (`*` is judged as a range, latest as one release).
+      put(pass, hold, line(eco, name, "proceed", 1, pick, { requested: other }));
+      expect(bash(command)).not.toBe("");
+    }
+    // Nor does such a pass clear anything by itself, as before.
+    put(line(eco, name, "proceed", 5, pick, { requested: other }));
+    expect(bash(command)).not.toBe("");
+  });
+
+  it("a request that is another one is no spelling of this one, and a hold that records no text of what was asked is an answer for no request", () => {
+    const pass = line("npm", "zqp", "proceed", 20, "2.0.0", { requested: "latest" });
+    for (const other of ["^2", "2.x", "next", "v2"]) {
+      put(pass, line("npm", "zqp", "avoid", 5, "2.0.1", { requested: other }));
+      expect(bash("npm i zqp"), other).toBe("");
+    }
+    put(pass, line("npm", "zqp", "avoid", 5, ""));
+    expect(bash("npm i zqp")).toBe("");
   });
 });
 

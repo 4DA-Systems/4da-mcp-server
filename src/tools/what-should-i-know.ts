@@ -968,7 +968,12 @@ async function executeBriefing(
       if (typeof r.package !== "string") return [];
       // Round 7, C6: only an item sent for a declaration, exactly as dependency_check would be given it.
       if (!sent[k]?.declared) return [];
-      const key = `${r.ecosystem}\0${ecosystemKey(r.package, r.ecosystem as CheckEcosystem)}`;
+      // Kept by the declared entry it was sent for, whatever name the engine gives its answer: an npm alias is answered
+      // under the package it installs (`lodash` for a declared `lodash-es` at `npm:lodash@4.17.20`). Kept by that name,
+      // the answer was no declared item's: the briefing said avoid and recorded nothing, and the guard hook let the entry
+      // through on an earlier pass (eleventh pass of the hook's review, 2026-12-28, C0; in 6.7.2 too). (declaredName holds
+      // the name of every item that was sent as declared, so the test below is a second guard.)
+      const key = `${r.ecosystem}\0${ecosystemKey(sent[k]!.name, r.ecosystem as CheckEcosystem)}`;
       if (!declaredName.has(key)) return [];
       const line = `${key}\0${r.to}\0${r.to_requested ?? ""}\0${r.verdict}`;
       if (recorded.has(line)) return [];

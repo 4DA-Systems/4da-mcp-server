@@ -94,7 +94,9 @@
  * a651-hook-ledger-order, a1125-w2-hook-ledger-unknown, a1125-w2-hook-forms, a1125-w2-hook-round20,
  * a1125-w2-hook-round37, a1125-w2-hook-round40]. P3: an answer counts
  * for a reading when it was recorded for that reading; besides, a latest answer counts for the
- * release it records, an avoid or wait answer for a release also counts for a Cargo bare version of
+ * release it records, an avoid or wait answer recorded for the same request in another spelling
+ * (sameAsk) counts for it until a proceed or review answer for the reading itself is recorded, an
+ * avoid or wait answer for a release also counts for a Cargo bare version of
  * it (which Cargo reads as a range that a lockfile holding the release keeps), and where no proceed
  * or review answer counts for a range, an avoid or wait answer for the release its inclusive upper
  * bound names holds it when its other bounds are lower bounds, while a proceed or review answer for
@@ -111,7 +113,7 @@
  * takes some spellings of one release (build metadata, a zero epoch, an implicit post-release) for
  * two (judge) [test: a1125-w2-hook-round22, a1125-w2-hook-round20,
  * a651-hook-ranges, a1125-w2-hook-contract, a1227-hook-range-window, a1227-hook-recorded-release,
- * a1227-hook-judged-releases, a1227-hook-newest-answer]. P3: an answer counts for
+ * a1227-hook-judged-releases, a1227-hook-newest-answer, a1227-hook-cut-avoid]. P3: an answer counts for
  * LEDGER_WINDOW_MS (24 hours) after it was recorded, except that a proceed or review answer for the
  * reading latest, for a range or for an exact PyPI release counts for LATEST_WINDOW_MS (1 hour),
  * and where the newest of the answers for a reading is such a one past its hour, the call is denied
@@ -3647,6 +3649,28 @@ function requirementsTextBad(text) {
   return null;
 }
 /**
+ * Whether `tail` is --hash options and nothing else, as /^(?:--hash(?:=|\s+)\S+\s*)+$/ answered, read word by word.
+ * That expression took time that doubled with every two options written with no blank between them when something
+ * else followed: 24 of them took 1 s, 27 the hook's whole limit (the lead's hook round of 2026-12-28; in 6.7.2 too).
+ *
+ * `ready`: an option may begin with the next word. `owed`: the word before was `--hash`, or ended in it, and the next
+ * word is its value. Both can hold at once, since a word that ends in `--hash` is a value whole, or a value and then an
+ * option whose value is the next word: the expression took either, and so does this.
+ */
+export function hashOptionsOnly(tail) {
+  if (/^\s/.test(tail)) return false;
+  const words = tail.split(/\s+/).filter(Boolean);
+  let ready = true;
+  let owed = false;
+  for (const w of words) {
+    const option = ready && w.startsWith("--hash=") && w.length > 7;
+    const thenOption = w.endsWith("--hash") && w.length > 6;
+    [ready, owed] = [owed || option, (ready && w === "--hash") || (owed && thenOption) || (option && thenOption && w.length > 13)];
+    if (!ready && !owed) return false;
+  }
+  return words.length > 0 && ready;
+}
+/**
  * Round 44 (S10): the requirements file whose lines are being judged when they are read from disk (an included file, a
  * file a command names), or null for the call's own text. A denial never repeats a line read from disk.
  */
@@ -3687,7 +3711,7 @@ function requirementLine(line) {
   // Round 34 (B2): after the specifier a line holds only a closing `)`, a marker (`; ...`), --hash
   // options, or nothing (the comment is taken out above); anything else is not read.
   const tail = rest.slice(spec[0].length).replace(/^\s*\)?\s*/, "");
-  if (tail !== "" && !tail.startsWith(";") && !/^(?:--hash(?:=|\s+)\S+\s*)+$/.test(tail)) return notRead();
+  if (tail !== "" && !tail.startsWith(";") && !hashOptionsOnly(tail)) return notRead();
   return { name: nameKey("PyPI", m[1]), spec: spec[1].replace(/\s+/g, "") };
 }
 /** Y1 b: the requirements line forms that name no registry release: a path, a local archive, git, file:. */
@@ -11274,6 +11298,8 @@ function byPackage(ledger) {
     // out with a finding already read. Read as the request on `unknown` lines alone, that avoid for `^1` or `latest` was an
     // answer for no reading at all, and the pass an earlier call gave the same range went on counting.
     e.ak = (typeof e.requested === "string" ? e.requested : e.verdict === "unknown" || HOLDS.has(e.verdict) ? e.version : "").replace(/\s+/g, "");
+    // Eleventh pass (C1): what an avoid or wait was asked for, in the one spelling this hook compares such requests by.
+    e.nk = HOLDS.has(e.verdict) ? sameAsk(eco, e.ak) : null;
     const list = index.get(key);
     if (list) list.push(e);
     else index.set(key, [e]);
@@ -11491,11 +11517,38 @@ function exactReading(eco, spec) {
   return exactFor(eco, s);
 }
 
+/** PyPI's series written without an operator (`2.*`, `2.x`), which the server reads as `==2.*`. */
+const PYPI_SERIES = /^v?(\d+(?:\.\d+)*)\.[xX*]$/;
+/**
+ * Eleventh pass of the hook's review (C1, 2026-12-28; the 6.7.2 hook too): one text for the spellings of a request that
+ * this hook or the server reads as one request, for an avoid or wait alone (judge). The server records a request as it
+ * was written, and a line counted only for the text this hook reads the entry as: an avoid asked as `*` did not hold an
+ * entry `*`, which is the reading latest here, beside an earlier pass for latest; nor one asked as PyPI `2.*` the entry
+ * `==2.*` (the server reads the first as the second), nor one asked as crates.io `v1.0.200` the entry `1.0.200`.
+ * The spellings: latest in any letter case, a request that bounds nothing (boundsNothing), PyPI's series without an
+ * operator, and a `v` before the first number. A pass is NOT read this way: `*` is judged as a range and latest as the
+ * one release the tag names, so a pass counts for the text it was asked as and for no other.
+ */
+function sameAsk(eco, text) {
+  const s = String(text);
+  // A line that records no text of what was asked is an answer for no request (an empty text bounds nothing).
+  if (s === "") return s;
+  if (s.toLowerCase() === LATEST || boundsNothing(s)) return LATEST;
+  if (eco === "PyPI") {
+    const m = s.length <= 64 ? PYPI_SERIES.exec(s) : null;
+    return m ? `==${m[1]}.*` : s;
+  }
+  return s.replace(/^v(?=\d)/, "");
+}
+
 function judge(index, c) {
   const eco = c.ecosystem;
   const forPackage = index.get(`${eco}\0${nameKey(eco, c.name)}`) ?? [];
   const exactVersion = exactReading(eco, c.spec);
   const constraint = exactVersion ? null : callTarget(eco, c.spec).replace(/\s+/g, "");
+  // Eleventh pass (C1): an avoid or wait asked in another spelling of this request is an answer for it too (sameAsk).
+  const asked = constraint === null ? null : sameAsk(eco, constraint);
+  const otherwise = (e) => asked !== null && e.ak !== constraint && e.nk === asked;
   const want = exactVersion ? versionKey(eco, exactVersion) : null;
   // An answer for a constraint records it as `requested` (its pick as `version`); one that could
   // not resolve it records the constraint itself as `version`, with no pick.
@@ -11513,7 +11566,7 @@ function judge(index, c) {
   // older line (a proceed for the ceiling's release, a private record) then let the held range through.
   // Round 44 (F7): and a pass for an exact PyPI release: a publish token can add a file to a release that exists.
   const expired = (e) => (constraint !== null || eco === "PyPI") && PASSES.has(e.verdict) && e.at < ledgerReadAt - LATEST_WINDOW_MS;
-  const answers = forPackage.filter((e) => !isWithheld(e) && (exactVersion ? e.vk === want && exactEntry(e) : e.ak === constraint));
+  const answers = forPackage.filter((e) => !isWithheld(e) && (exactVersion ? e.vk === want && exactEntry(e) : e.ak === constraint || otherwise(e)));
   // The newest answer for this reading, whatever it says and however old: what a private record is measured against.
   const last = answers.at(-1);
   // The last decisive answer decides, whatever unknown answers came after it: an avoid or wait
@@ -11528,7 +11581,7 @@ function judge(index, c) {
     pool = [...new Set([...pool, ...holds])].sort((x, y) => forPackage.indexOf(x) - forPackage.indexOf(y));
   }
   const own = standingHold(pool, (e) => HOLDS.has(e.verdict), (e) => PASSES.has(e.verdict));
-  if (own) return { deny: own };
+  if (own) return otherwise(own) ? { deny: own, spelled: true } : { deny: own };
   // No hold stands, so the newest of them is a pass, or there is none.
   const decisive = pool.at(-1);
   // Round 44 (F3): the newest decisive answer is a pass past its hour: the call is held and to be checked again. No
@@ -11665,7 +11718,7 @@ function denialFor(introduced, ledger, dir, what) {
       if (verdict.deny) held.push({ c, entry: verdict.deny });
       continue;
     }
-    if (verdict.deny) held.push({ c, entry: verdict.deny, pass: verdict.pass, release: verdict.release });
+    if (verdict.deny) held.push({ c, entry: verdict.deny, pass: verdict.pass, release: verdict.release, spelled: verdict.spelled });
     else if (verdict.unreadable) unreadable.push({ c, entry: verdict.unreadable });
     else if (verdict.localSource) local.push({ c, entry: verdict.localSource });
     else if (verdict.registryWide) registryWide.push({ c, entry: verdict.registryWide });
@@ -11677,7 +11730,7 @@ function denialFor(introduced, ledger, dir, what) {
   }
   if (held.length === 0 && unreadable.length === 0 && local.length === 0 && unchecked.length === 0 && tagged.length === 0 && urls.length === 0 && registryWide.length === 0 && foreign.length === 0 && bounded.length === 0) return null;
   const lines = [`4DA guard: this ${what} was stopped before it ran.`];
-  for (const { c, entry, pass, release } of held.slice(0, 10)) {
+  for (const { c, entry, pass, release, spelled } of held.slice(0, 10)) {
     // Round 47: the range itself was answered with a pass; the hold is a later answer about the release it was given for.
     // Round 48: or an answer that judged more releases than its line lists (`release` null), which counts for each release.
     if (pass) {
@@ -11695,6 +11748,13 @@ function denialFor(introduced, ledger, dir, what) {
       const under = c.ecosystem !== "Go" || entry.package === c.name ? "" : module === c.name ? ` of ${quoted(entry.package)}, a path in this module` : entry.package === module ? ` of ${quoted(module)}, the module this path is in` : ` of ${quoted(entry.package)}, in the module ${quoted(module)} that this path is in`;
       lines.push(
         `- ${quotedChange(c)}: dependency_check ${answered} (asked as ${quoted(entry.requested ?? entry.version)}${under}) at ${when(entry)}, recorded reason ${entry.reason ? quoted(serverText(entry.reason), 420) : "(none)"}. ${why} Check ${quoted(c.spec)} again with dependency_check: this ${what} goes ahead once that answers proceed or review. Otherwise write a version it answers proceed for.`,
+      );
+      continue;
+    }
+    // Eleventh pass (C1): a hold asked in another spelling of the request says so, and names the call that lifts it.
+    if (spelled) {
+      lines.push(
+        `- ${quotedChange(c)}: dependency_check answered ${entry.verdict} (asked as ${quoted(entry.requested ?? entry.version)}, another spelling of this request) at ${when(entry)}, recorded reason ${entry.reason ? quoted(serverText(entry.reason), 420) : "(none)"}. Check ${quoted(callTarget(c.ecosystem, c.spec))} with dependency_check: this ${what} goes ahead once that answers proceed or review. Otherwise write a version it answers proceed for.`,
       );
       continue;
     }

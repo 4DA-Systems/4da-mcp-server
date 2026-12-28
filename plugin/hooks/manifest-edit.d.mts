@@ -23,6 +23,8 @@ export function simpleCommands(
 export function detectsInstall(text: string): boolean;
 export function dataDir(env?: Record<string, string | undefined>, platform?: string, home?: string): string;
 export function poetryToPep440(spec: string): string;
+/** Whether the text after a requirement's specifier is `--hash` options and nothing else, read word by word (hook round of 2026-12-28). */
+export function hashOptionsOnly(tail: string): boolean;
 /** Round 14 (R1): the options each manager may carry beside a named package, each with its reason. */
 export const NAMED_OPTIONS: Record<string, Array<[string, string]>>;
 /** Round 14 (R7): the first pnpm-workspace.yaml line that is not plain YAML, or null. */
