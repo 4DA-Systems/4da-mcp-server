@@ -13341,7 +13341,7 @@ export const mutations = [
     find: "  return showsRawText(file) ? { text: withoutMarkers(text) } : { unread: true };",
     replace: "  return { unread: true };",
     intent: "the raw text of a file with a block left open is not looked at",
-    tests: ["src/__tests__/a1228-conflict-class.test.ts"] },
+    tests: ["src/__tests__/a1228-unread-files.test.ts"] },
   { id: "UF104", area: "audit-1228-class", file: "src/live/text-file.ts",
     find: "  if (side && \"unread\" in side) return { state: \"unreadable\", reason: openConflictReason(path.basename(file)), bytes };\n",
     replace: "  if (side && \"unread\" in side) return { state: \"read\", text };\n",

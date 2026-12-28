@@ -169,6 +169,9 @@ describe("the reading by sides", () => {
     expect(scope.registryRuleCovers("npm", "@zqorg/a")).toBe(true);
     const wideRules = second(`registry=${NPM}\n`);
     expect(wideRules.registryConfigured("npm", dir)).toBe(true);
+    // (npm's registry is asked of both sides by itself; the other ecosystems' is not.)
+    write({ "pyproject.toml": '[project]\nname = "x"\nversion = "0.1.0"\n', "uv.toml": merged("offline = false\n", "offline = true\n", 'index-url = "https://pypi.zq-priv.invalid/simple"\n') });
+    expect(PrivatePackageRules.read([dir], process.env, []).registryConfigured("PyPI", dir)).toBe(true);
     expect(wideRules.fingerprint()).not.toBe(scope.fingerprint());
   });
 });
