@@ -89,22 +89,49 @@ const plainWays = new Map<string, number>();
 const ALWAYS = Number.POSITIVE_INFINITY;
 
 /**
- * Links lately read that lead to folders alone: where each leads, what reading it cost, and until when that holds,
- * which is the earliest moment anything the reading went by stops holding (the link and every link past it were read
- * at that reading; every folder on their ways is believed as long as plainFolders believes it). So nothing is believed
- * longer here than a plain folder is, and what is believed is the same kind of thing: what a folder's name leads to.
- * A link that leads to a FILE is never kept: a lockfile that became a link is read as one every time.
+ * Links lately read: where each leads, what reading it cost, and until when that holds, which is the earliest moment
+ * anything the reading went by stops holding (the link and every link past it were read at that reading; every folder on
+ * their ways is believed as long as plainFolders believes it). So nothing is believed longer here than a plain folder
+ * is, and what is believed is the same kind of thing: what a name leads to.
+ *
+ * What is kept of a link is not where it ends but its STOPS: for each way its target was walked, the last place the
+ * whole way to which was known to hold no link, and the parts walked on from there. Those parts are walked again at
+ * every use. So a link that leads to a folder costs nothing more (it stops at the folder), and one that leads to a file,
+ * or to a name that is not there, has that last name looked at every time: a lockfile that became a link, and a file
+ * put where a link pointed at nothing, are seen at once. What is believed for the two seconds is the link's own text.
  *
  * Each link was judged about four times in one reading of a project (the walk's own look, the look before the real
  * path is asked for, and two for a virtual environment), with every link past it read again each time: 200 links to
  * one chain of 36 links held a ping on Windows for 5.9 s, and through junctions for 9.7 s (second review of the
- * judge, 2026-12-28, G2; 0.5 s in 6.7.2, which judges none). Kept, the chain is read once in two seconds.
+ * judge, 2026-12-28, G2; 0.5 s in 6.7.2, which judges none). Kept, the chain is read once in two seconds. Until the
+ * third review (H2) only a link that led to folders alone was kept: 200 projects whose lockfile is a link to one chain
+ * of 36 links that ends in a file held a ping for 6.2 s, and 600 for 12.7 s (6.7.2: 1.6 and 3.0 s).
  */
+interface Stop {
+  /** A folder the whole way to which is known to hold no link (`until` says how long). */
+  from: Place;
+  /** The parts the way went on by from there: none when it ends in that folder. */
+  rest: readonly string[];
+}
 interface KeptLink {
-  ends: readonly Place[];
+  stops: readonly Stop[];
+  /** The target as it was read, for the words of a refusal. */
+  target: string;
+  /** The spellings the link gives every place it leads to (placesOfLink). */
+  written: readonly string[];
+  /** One of its targets was taken more than one way. */
+  several: boolean;
+  /** The links and parts its reading cost, without those walked past its stops, which every use walks again. */
   hops: number;
   steps: number;
   until: number;
+}
+/** A link a way went through, for a way that ends past it: the link's stops, the part after it, and the counts then. */
+interface Through {
+  stops: readonly Stop[];
+  next: number;
+  hops: number;
+  steps: number;
 }
 const dirLinks = new Map<string, KeptLink>();
 /** The key of a link by its own path, for a walk that came to it with no other spelling of its folder; null when its judging is not kept. */
@@ -225,6 +252,15 @@ interface LinkWalk {
   steps: number;
   /** The earliest moment anything this walk went by stops holding (a folder believed plain, a link read): what a kept link's judging is good until. */
   least: number;
+  /**
+   * While a link is read: the stops of the ways its target is walked (null for a way with no known place to stop at,
+   * which leaves the link unkept). Null when no link is being read, and while what a kept link leads to is looked at again.
+   */
+  stops: Array<Stop | null> | null;
+  /** The links read and parts walked past those stops: a kept link does not charge them, they are walked again. */
+  spared: { hops: number; steps: number };
+  /** A link's target was taken more than one way in this judging: one place found is then not the one place possible. */
+  several: boolean;
   readonly now: number;
   readonly options: LinkOptions;
   /** Whether a folder keeps the paths it was written by (Windows; the platform is a parameter so that the rule has a test on every system). */
@@ -272,15 +308,19 @@ function addPlace(list: Place[], place: Place): void {
 }
 
 /** Every place `p` may be once each link on every way to it has been judged (none when nothing is there), or the first link that is not followed. */
-function linkPlaces(p: string, options: LinkOptions): readonly Place[] | RefusedLink {
+function linkPlaces(p: string, options: LinkOptions, seen?: { several: boolean }): readonly Place[] | RefusedLink {
   const abs = path.resolve(p);
-  const walk: LinkWalk = { hops: 0, steps: 0, least: ALWAYS, now: Date.now(), options, keepsNames: (options.platform ?? process.platform) === "win32" };
-  if (options.below !== undefined && textWithin(path.resolve(options.below), abs)) {
-    const below = path.resolve(options.below);
-    return placesPast({ at: below, names: NO_NAMES, callers: true }, pathParts(abs.slice(below.length)), 0, walk);
-  }
-  const whole = split(abs);
-  return placesPast({ at: whole.root, names: NO_NAMES, callers: false, until: ALWAYS }, whole.parts, 0, walk);
+  const walk: LinkWalk = { hops: 0, steps: 0, least: ALWAYS, now: Date.now(), options, keepsNames: (options.platform ?? process.platform) === "win32", stops: null, spared: { hops: 0, steps: 0 }, several: false };
+  const places = (() => {
+    if (options.below !== undefined && textWithin(path.resolve(options.below), abs)) {
+      const below = path.resolve(options.below);
+      return placesPast({ at: below, names: NO_NAMES, callers: true }, pathParts(abs.slice(below.length)), 0, walk);
+    }
+    const whole = split(abs);
+    return placesPast({ at: whole.root, names: NO_NAMES, callers: false, until: ALWAYS }, whole.parts, 0, walk);
+  })();
+  if (seen) seen.several = walk.several;
+  return places;
 }
 
 /** Tests only: where `p` may be, by this module's reading of its links (to hold against where the system says it is). */
@@ -296,6 +336,39 @@ function placesPast(start: Place, parts: readonly string[], from: number, walk: 
   let until = callers ? 0 : (start.until ?? 0);
   // Whether the parts ahead are yet to be asked of plainWays: at the start, and again from each new place (past a link, above by `..`).
   let ask = true;
+  // The last place on this way the whole way to which is known, the part after it, and what had been read and walked by then.
+  let knownAt: Place | null = null;
+  let knownNext = from;
+  let knownHops = walk.hops;
+  let knownSteps = walk.steps;
+  // The last link this way went through that led to no place known so (to a file, or to nothing), when that link has
+  // stops of its own: those, the part after the link, and what had been read and walked once its kept part was
+  // counted. A way that ends past such a link stops where the link stops, so a chain of links to a file is used in one
+  // step however long it is: each of 2,802 judgings of a lockfile link walked the 36 kept links of its chain again.
+  let via: Through | null = null;
+  const know = (next: number): void => {
+    if (!(until > walk.now)) return;
+    knownAt = { at, names, callers, until };
+    knownNext = next;
+    knownHops = walk.hops;
+    knownSteps = walk.steps;
+    via = null;
+  };
+  know(from);
+  /** This way ends here: what a link that is being read keeps of it. */
+  const stop = (): void => {
+    if (walk.stops === null) return;
+    if (via !== null) {
+      for (const s of via.stops) walk.stops.push({ from: s.from, rest: [...s.rest, ...parts.slice(via.next)] });
+      walk.spared.hops += walk.hops - via.hops;
+      walk.spared.steps += walk.steps - via.steps;
+      return;
+    }
+    walk.stops.push(knownAt === null ? null : { from: knownAt, rest: parts.slice(knownNext) });
+    if (knownAt === null) return;
+    walk.spared.hops += walk.hops - knownHops;
+    walk.spared.steps += walk.steps - knownSteps;
+  };
   for (let i = from; i < parts.length; i++) {
     const part = parts[i]!;
     stepsWalked++;
@@ -306,6 +379,7 @@ function placesPast(start: Place, parts: readonly string[], from: number, walk: 
       at = path.dirname(at);
       if (names.length > 0) names = names.map((name) => path.dirname(name));
       ask = true;
+      know(i + 1);
       continue;
     }
     if (ask) {
@@ -317,47 +391,67 @@ function placesPast(start: Place, parts: readonly string[], from: number, walk: 
         ({ at, until } = ahead);
         walk.least = Math.min(walk.least, until);
         i = ahead.next - 1;
+        know(ahead.next);
         continue;
       }
     }
     const next = path.join(at, part);
-    // A folder that was lately seen to be no link (only folders are remembered: a file link is always looked at).
+    // A folder that was lately seen to be no link (only folders are remembered: a file is always looked at).
     let plainUntil = plainFolders.get(folderKey(next)) ?? 0;
     if (!(plainUntil > walk.now)) {
       plainUntil = 0;
-      // A link lately read that leads to folders alone (dirLinks): what it leads to, with what its reading cost.
+      // A link lately read (dirLinks): its stops, with what its reading cost.
       const key = linkKey(next, callers, names, walk);
       const kept = key === null ? undefined : dirLinks.get(key);
       let ends: readonly Place[] | RefusedLink | undefined;
+      // This link's own stops, when a way that ends past it may stop there: not when the link gives the places it leads
+      // to a spelling (a junction), which only its own use puts back on them.
+      let through: Through | null = null;
       if (kept !== undefined && kept.until > walk.now) {
         walk.hops += kept.hops;
         walk.steps += kept.steps;
         walk.least = Math.min(walk.least, kept.until);
         if (walk.hops > MAX_LINK_HOPS) return { link: next, target: "", reach: null, why: "too_many_links" };
         if (walk.steps > LINK_STEPS.most) return { link: next, target: "", reach: null, why: "too_long_a_way" };
-        ends = kept.ends;
+        if (kept.several) walk.several = true;
+        if (kept.written.length === 0) through = { stops: kept.stops, next: i + 1, hops: walk.hops, steps: walk.steps };
+        ends = placesOfKept(kept, next, walk);
       } else {
         let stat: fs.Stats | undefined;
         try {
           stat = fs.lstatSync(next, { throwIfNoEntry: false });
         } catch {
+          stop();
           return NOWHERE; // Not readable: nothing is followed through it here, and the caller's own call fails the same way.
         }
-        if (!stat) return NOWHERE;
+        if (!stat) {
+          stop();
+          return NOWHERE;
+        }
         if (stat.isSymbolicLink()) {
-          const before = { hops: walk.hops, steps: walk.steps, least: walk.least };
+          const before = { hops: walk.hops, steps: walk.steps, least: walk.least, stops: walk.stops, spared: walk.spared, several: walk.several };
+          walk.stops = [];
+          walk.spared = { hops: 0, steps: 0 };
+          walk.several = false;
           walk.least = walk.now + PLAIN_FOLDER_MS;
-          ends = placesOfLink({ at, names, callers, ...(until > walk.now ? { until } : {}) }, part, next, walk);
-          const good = walk.least;
+          const told: { target: string; written: readonly string[] } = { target: "", written: NO_NAMES };
+          ends = placesOfLink({ at, names, callers, ...(until > walk.now ? { until } : {}) }, part, next, walk, told);
+          const [good, stops, spared, several] = [walk.least, walk.stops, walk.spared, walk.several];
           walk.least = Math.min(before.least, good);
-          // Kept when it leads somewhere, and every place it leads to is a folder the way to which is known to hold no
-          // link. A place with nothing known of its way (a file; a folder behind a caller's own text) holds until no
-          // moment at all, so such a link is read again each time, and so is one that leads nowhere.
-          if (key !== null && !isRefusedLink(ends) && ends.length > 0) {
-            const keptUntil = Math.min(good, ...ends.map((end) => end.until ?? 0));
+          walk.stops = before.stops;
+          walk.spared = before.spared;
+          walk.several = before.several || several;
+          // Kept when it was followed and every way of its target stopped at a place that is known (a way with none:
+          // a folder behind a caller's own text). What it is good until: the earliest of what its reading went by and
+          // of what is known of its stops.
+          const stopped = stops.filter((s): s is Stop => s !== null);
+          const whole = !isRefusedLink(ends) && stopped.length > 0 && stopped.length === stops.length;
+          if (whole && told.written.length === 0) through = { stops: stopped, next: i + 1, hops: walk.hops - spared.hops, steps: walk.steps - spared.steps };
+          if (key !== null && whole) {
+            const keptUntil = Math.min(good, ...stopped.map((s) => s.from.until ?? 0));
             if (keptUntil > walk.now) {
               if (dirLinks.size >= MAX_PLAIN_FOLDERS) dirLinks.clear();
-              dirLinks.set(key, { ends, hops: walk.hops - before.hops, steps: walk.steps - before.steps, until: keptUntil });
+              dirLinks.set(key, { stops: stopped, target: told.target, written: told.written, several, hops: walk.hops - before.hops - spared.hops, steps: walk.steps - before.steps - spared.steps, until: keptUntil });
             }
           }
         } else if (stat.isDirectory()) {
@@ -368,22 +462,37 @@ function placesPast(start: Place, parts: readonly string[], from: number, walk: 
       }
       if (ends !== undefined) {
         if (isRefusedLink(ends)) return ends;
-        if (ends.length === 0) return NOWHERE;
+        if (through !== null) via = through;
+        if (ends.length === 0) {
+          stop();
+          return NOWHERE;
+        }
         if (ends.length === 1) {
           ({ at, names } = ends[0]!);
           callers = false;
           until = ends[0]!.until ?? 0;
           ask = true;
+          know(i + 1);
           continue;
         }
-        // It may lead to more than one place: what is left of the path is judged from each of them.
+        // It may lead to more than one place: what is left of the path is judged from each of them. Of this way a
+        // link that is being read keeps one stop, before this link, and what is walked from here on is walked again.
+        walk.several = true;
+        const collecting = walk.stops;
+        walk.stops = null;
         const out: Place[] = [];
-        for (const end of ends) {
-          const past = placesPast(end, parts, i + 1, walk);
-          if (isRefusedLink(past)) return past;
-          for (const place of past) addPlace(out, place);
+        try {
+          for (const end of ends) {
+            const past = placesPast(end, parts, i + 1, walk);
+            if (isRefusedLink(past)) return past;
+            for (const place of past) addPlace(out, place);
+          }
+        } finally {
+          walk.stops = collecting;
         }
-        return out.length > MAX_LINK_READINGS ? { link: next, target: "", reach: null, why: "too_many_readings" } : out;
+        if (out.length > MAX_LINK_READINGS) return { link: next, target: "", reach: null, why: "too_many_readings" };
+        stop();
+        return out;
       }
     }
     at = next;
@@ -394,13 +503,41 @@ function placesPast(start: Place, parts: readonly string[], from: number, walk: 
     if (until > walk.now) {
       if (plainWays.size >= MAX_PLAIN_FOLDERS) plainWays.clear();
       plainWays.set(at, until);
+      know(i + 1);
     }
   }
+  stop();
   return [{ at, names, callers, ...(until > walk.now ? { until } : {}) }];
 }
 
+/**
+ * The places a kept link leads to now: from each of its stops the parts its reading walked on by are walked again
+ * (a file is looked at, a name that was not there is looked for, a link among them is read and judged), and what
+ * placesOfLink asks of every place a link leads to is asked again.
+ */
+function placesOfKept(kept: KeptLink, next: string, walk: LinkWalk): readonly Place[] | RefusedLink {
+  const ends: Place[] = [];
+  // What is walked again here is no stop of a link that is being read around this one: that way stops where it does.
+  const collecting = walk.stops;
+  walk.stops = null;
+  try {
+    for (const stop of kept.stops) {
+      const past = stop.rest.length === 0 ? [stop.from] : placesPast(stop.from, stop.rest, 0, walk);
+      if (isRefusedLink(past)) return past;
+      for (const end of past) {
+        const reached = walk.options.systemFiles && process.platform !== "win32" ? systemTree(end.at) : null;
+        if (reached) return { link: next, target: kept.target, reach: { kind: "device", name: reached } };
+        addPlace(ends, kept.written.length > 0 ? { at: end.at, names: [...end.names, ...kept.written], callers: false, ...known(end.until) } : end);
+      }
+    }
+  } finally {
+    walk.stops = collecting;
+  }
+  return ends.length > MAX_LINK_READINGS ? { link: next, target: kept.target, reach: null, why: "too_many_readings" } : ends;
+}
+
 /** The places the link `next` (the entry `part` of the folder `place`) may lead to: its target judged, then every reading of it. */
-function placesOfLink(place: Place, part: string, next: string, walk: LinkWalk): readonly Place[] | RefusedLink {
+function placesOfLink(place: Place, part: string, next: string, walk: LinkWalk, told: { target: string; written: readonly string[] }): readonly Place[] | RefusedLink {
   if (++walk.hops > MAX_LINK_HOPS) return { link: next, target: "", reach: null, why: "too_many_links" };
   let target: string;
   linksRead++;
@@ -415,7 +552,11 @@ function placesOfLink(place: Place, part: string, next: string, walk: LinkWalk):
   let real: readonly Place[] = [place];
   if (place.callers) {
     const whole = split(place.at);
+    // (No way of the target: where it ends is no stop of this link.)
+    const collecting = walk.stops;
+    walk.stops = null;
     const found = placesPast({ at: whole.root, names: NO_NAMES, callers: false, until: ALWAYS }, whole.parts, 0, walk);
+    walk.stops = collecting;
     if (isRefusedLink(found)) return found;
     if (found.length > 0) real = found;
   }
@@ -424,6 +565,7 @@ function placesOfLink(place: Place, part: string, next: string, walk: LinkWalk):
   const form = linkTargetForm(target);
   const walks = targetWalks(place, real, form, walk.keepsNames);
   if (walks.length > MAX_LINK_READINGS) return { link: next, target, reach: null, why: "too_many_readings" };
+  if (walks.length > 1) walk.several = true;
   // The link's own spellings: past it, a relative target may be taken from any of them (see Place), a caller's folder
   // by the places it really is in too (the name the system holds once it has followed the links of that folder).
   // Only a link with an absolute target: a junction has no other, and a link with a relative one is a symbolic link,
@@ -439,6 +581,8 @@ function placesOfLink(place: Place, part: string, next: string, walk: LinkWalk):
       }
     }
   }
+  told.target = target;
+  told.written = written;
   const ends: Place[] = [];
   for (const { start, parts, reading } of walks) {
     // `systemFiles` (a reader of a project file): on POSIX a link into /proc, /sys or /dev is not followed either.
@@ -535,7 +679,8 @@ export function pathTextReach(p: string, options: ReachOptions = {}): PathReach 
  */
 export function existsBelow(p: string, root: string, reach: ReachOptions = {}): boolean {
   if (pathTextReach(p, reach) !== null) return false;
-  const folder = linkPlaces(path.dirname(p), { ...reach, below: root, systemFiles: true });
+  const seen = { several: false };
+  const folder = linkPlaces(path.dirname(p), { ...reach, below: root, systemFiles: true }, seen);
   if (isRefusedLink(folder)) return false;
   // The folder is judged; the name itself is looked at once, without following it. A name that is not there (the usual
   // answer: the venv scan asks it of every folder beside the project) or that is no link costs this one call, where
@@ -543,7 +688,10 @@ export function existsBelow(p: string, root: string, reach: ReachOptions = {}): 
   // It is asked where the folder really is, when the judge found that to be one place: asked by the path as it is
   // written, the system walks every link of the way again for each name, and three names of each of 200 folders that
   // are links to one chain of 36 links cost 3 s on Windows by themselves (second review of the judge, 2026-12-28, G2).
-  const asked = onePlace(folder, path.basename(p)) ?? p;
+  // Only when no target on the way was taken more than one way: one place FOUND is not the one place possible when a
+  // reading that leads nowhere was dropped, and that may be the one the system takes (third review, H3: past a
+  // junction a name was said to be there that the system does not find).
+  const asked = (seen.several ? null : onePlace(folder, path.basename(p))) ?? p;
   askedOfTheSystem = [asked];
   let own: fs.Stats | undefined;
   try {
@@ -553,16 +701,18 @@ export function existsBelow(p: string, root: string, reach: ReachOptions = {}): 
   }
   if (!own) return false;
   if (!own.isSymbolicLink()) return true;
-  // The name is itself a link: every link past it judged, and then whether anything is where it leads (asked there,
-  // when that is one place, for the same reason).
-  const ends = linkPlaces(p, { ...reach, below: root, systemFiles: true });
-  if (isRefusedLink(ends)) return false;
-  askedOfTheSystem.push(onePlace(ends) ?? p);
-  return fs.existsSync(askedOfTheSystem[1]!);
+  // The name is itself a link: every link past it judged, and then whether the system finds anything through it. Asked
+  // through the link, as a reader will open it: asked where the link leads, a directory link to a FILE was said to be
+  // there on Windows, which opens nothing through one (third review of the judge, 2026-12-28).
+  if (isRefusedLink(linkPlaces(p, { ...reach, below: root, systemFiles: true }))) return false;
+  askedOfTheSystem.push(p);
+  return fs.existsSync(p);
 }
 
 /** The one place a judged path is in, with `name` in it when one is given; null when it may be in several, or nowhere the judge found, or is the caller's own text. */
 function onePlace(places: readonly Place[], name?: string): string | null {
+  // (More than one place: a second guard. A path is in several places only past a target taken more than one way,
+  // and existsBelow does not ask here then.)
   if (places.length !== 1 || places[0]!.callers) return null;
   return name === undefined ? places[0]!.at : path.join(places[0]!.at, name);
 }

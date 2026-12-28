@@ -396,7 +396,7 @@ describe("a path is below a folder by the text of the two, with no letter case f
 });
 
 // Second review of the judge (2026-12-28), G2 and its rule W1: what is believed, and for how long.
-describe("where a link to folders leads is believed as long as a plain folder is, and a link to a file is read every time", () => {
+describe("where a link leads is believed as long as a plain folder is, and what it leads to that is no folder is looked at every time", () => {
   const reads = (file: string, options: Parameters<typeof refusedLinkOnPath>[1] = {}) => {
     const before = _linkReadsForTests();
     const places = _linkPlacesForTests(file, options);
@@ -422,18 +422,111 @@ describe("where a link to folders leads is believed as long as a plain folder is
     expect(reads(at("r1"), system).read).toBe(7);
   });
 
-  it("a link to a file is read every time, and so is one that leads nowhere", (ctx) => {
+  it("a link to a file, or to nothing, is read once, and what it leads to is looked at every time", (ctx) => {
     fs.writeFileSync(at("one.json"), "{}");
     fs.writeFileSync(at("two.json"), "{}");
     if (!link("one.json", at("lock.json"), "file") || !link("gone", at("dangling"), "dir")) ctx.skip();
-    expect(reads(at("lock.json"))).toEqual({ places: [at("one.json")], read: 1 });
-    expect(reads(at("lock.json")).read).toBe(1);
-    // Turned to another file, with no wait: seen at once.
-    fs.rmSync(at("lock.json"));
-    if (!link("two.json", at("lock.json"), "file")) ctx.skip();
-    expect(reads(at("lock.json"))).toEqual({ places: [at("two.json")], read: 1 });
-    expect(reads(at("dangling")).read).toBe(1);
-    expect(reads(at("dangling")).read).toBe(1);
+    expect(reads(at("lock.json"), WIN)).toEqual({ places: [at("one.json")], read: 1 });
+    expect(reads(at("lock.json"), WIN)).toEqual({ places: [at("one.json")], read: 0 });
+    // The file it leads to becomes a link to a share, with no wait (the text alone is judged): refused at once.
+    fs.rmSync(at("one.json"));
+    if (!link(`${SHARE}\\x.json`, at("one.json"), "file")) ctx.skip();
+    expect(refusedLinkOnPath(at("lock.json"), WIN)).toMatchObject({ link: at("one.json"), reach: { kind: "network" } });
+    // Gone: nothing is there. Back: it is.
+    fs.rmSync(at("one.json"));
+    expect(reads(at("lock.json"), WIN)).toEqual({ places: [], read: 0 });
+    fs.writeFileSync(at("one.json"), "{}");
+    expect(reads(at("lock.json"), WIN)).toEqual({ places: [at("one.json")], read: 0 });
+    // A link to another file in its place: read and judged at once.
+    fs.rmSync(at("one.json"));
+    if (!link("two.json", at("one.json"), "file")) ctx.skip();
+    expect(reads(at("lock.json"), WIN)).toEqual({ places: [at("two.json")], read: 1 });
+    // A name that was not there is looked for every time, and found when it is put there.
+    expect(reads(at("dangling"))).toEqual({ places: [], read: 1 });
+    expect(reads(at("dangling"))).toEqual({ places: [], read: 0 });
+    folder("gone");
+    expect(reads(at("dangling"))).toEqual({ places: [at("gone")], read: 0 });
+  });
+
+  it.each([["POSIX", POSIX], ["Windows", WIN]])("%s: a chain of links that ends in a file is read once, whichever link to it is asked about", (_name, system) => {
+    // Third review of the judge (H2): 200 projects whose lockfile is a link to one chain of 36 held a ping for 6.2 s.
+    folder("deep");
+    fs.writeFileSync(at("deep", "end.json"), "{}");
+    if (!chain("k", 6, "end.json", "deep")) return;
+    for (const name of ["a.json", "b.json", "c.json"]) if (!link(written("deep", "k0"), at(name), "file")) return;
+    expect(reads(at("a.json"), system)).toEqual({ places: [at("deep", "end.json")], read: 7 });
+    expect(reads(at("a.json"), system)).toEqual({ places: [at("deep", "end.json")], read: 0 });
+    expect(reads(at("b.json"), system)).toEqual({ places: [at("deep", "end.json")], read: 1 });
+    // What a use walks is the link's own name and the last name of the chain, not the chain.
+    const before = _linkStepsForTests();
+    expect(reads(at("c.json"), { ...system, below: dir })).toEqual({ places: [at("deep", "end.json")], read: 1 });
+    expect(reads(at("c.json"), { ...system, below: dir }).read).toBe(0);
+    expect(_linkStepsForTests() - before).toBeLessThanOrEqual(2 * pathParts(dir).length + 12);
+  });
+
+  it("the links a kept link's last name stands for are counted once at each use, not twice", () => {
+    // `x -> c/y0`, and y0 the first of 30 links that end in a file, each by an absolute target (which may be a junction,
+    // so its use is its own): 31 links, inside the bound of 40.
+    folder("c");
+    fs.writeFileSync(at("c", "f.json"), "{}");
+    for (let i = 0; i < 30; i++) if (!link(at("c", i === 29 ? "f.json" : `y${i + 1}`), at("c", `y${i}`), "file")) return;
+    if (!link(written("c", "y0"), at("x"), "file")) return;
+    expect(_linkPlacesForTests(at("c", "y0"), WIN)).toEqual([at("c", "f.json")]);
+    // Read while the chain is kept, x stops before the chain's first link, and that link's 30 are not x's own.
+    expect(_linkPlacesForTests(at("x"), WIN)).toEqual([at("c", "f.json")]);
+    expect(_linkPlacesForTests(at("x"), WIN)).toEqual([at("c", "f.json")]);
+    expect(refusedLinkOnPath(at("x"), WIN)).toBeNull();
+  });
+
+  it.each([["POSIX", POSIX], ["Windows", WIN]])("%s: a kept link to a chain that ends in a file is used in one step, however long the chain", (_name, system) => {
+    folder("c");
+    fs.writeFileSync(at("c", "f.json"), "{}");
+    if (!chain("z", 30, "f.json", "c") || !link(written("c", "z0"), at("x"), "file")) return;
+    expect(_linkPlacesForTests(at("x"), system)).toEqual([at("c", "f.json")]);
+    const before = _linkStepsForTests();
+    expect(reads(at("x"), system)).toEqual({ places: [at("c", "f.json")], read: 0 });
+    expect(reads(at("c", "z0"), system)).toEqual({ places: [at("c", "f.json")], read: 0 });
+    expect(reads(at("c", "z17"), system)).toEqual({ places: [at("c", "f.json")], read: 0 });
+    // Three uses: each walks down to the link (the folders above it in one step or two) and the chain's last name.
+    expect(_linkStepsForTests() - before).toBeLessThanOrEqual(15);
+    // The 31 links are still counted: with a bound of 30 the path is one link too many, kept or not.
+    expect(MAX_LINK_HOPS).toBe(40);
+    for (let i = 0; i < 10; i++) if (!link(i === 9 ? "x" : `w${i + 1}`, at(`w${i}`), "file")) return;
+    expect(refusedLinkOnPath(at("w0"), system)).toMatchObject({ reach: null, why: "too_many_links" });
+    expect(refusedLinkOnPath(at("w1"), system)).toBeNull();
+  });
+
+  it.each([["kept before the link to it is read", true], ["read with the link to it", false]])("a link that gives the places it leads to a spelling is not passed through (%s): put there later, its folder has the spelling", (_name, first) => {
+    // `x -> J`, and J may be a junction to `t/later`, which is not there yet. Then it is, with `L -> ../y` in it: `t/y` from
+    // where the junction leads, `y` by the path it was written through.
+    for (const parts of [["t", "y"], ["y"]]) folder(...parts);
+    if (!junction(at("t", "later"), at("J")) || !link("J", at("x"), "dir")) return;
+    if (first) expect(_linkPlacesForTests(at("J"), WIN)).toEqual([]);
+    expect(_linkPlacesForTests(at("x"), WIN)).toEqual([]);
+    expect(_linkPlacesForTests(at("x"), WIN)).toEqual([]);
+    folder("t", "later");
+    if (!link(written("..", "y"), at("t", "later", "L"), "dir")) return;
+    expect((_linkPlacesForTests(at("x", "L"), WIN) as string[]).sort()).toEqual([at("t", "y"), at("y")].sort());
+  });
+
+  it.each([["POSIX", POSIX], ["Windows", WIN]])("%s: a link that the last name of a kept chain became is counted once at each use", (_name, system) => {
+    // 37 links that end in a file, kept; then that file becomes a link to another file. `w -> x -> c/v0`: 40 links, the bound.
+    folder("c");
+    fs.writeFileSync(at("c", "f.json"), "{}");
+    fs.writeFileSync(at("c", "g.json"), "{}");
+    if (!chain("v", 37, "f.json", "c")) return;
+    expect(_linkPlacesForTests(at("c", "v0"), system)).toEqual([at("c", "f.json")]);
+    fs.rmSync(at("c", "f.json"));
+    if (!link("g.json", at("c", "f.json"), "file") || !link(written("c", "v0"), at("x"), "file") || !link("x", at("w"), "file")) return;
+    for (let use = 0; use < 3; use++) expect(_linkPlacesForTests(at("w"), system), `use ${use}`).toEqual([at("c", "g.json")]);
+  });
+
+  it.skipIf(process.platform === "win32")("a link kept for a reader that does not ask about system files is judged anew for one that does", (ctx) => {
+    // Its text names /proc, and where it ends does not (`/proc/self/root` is the root folder).
+    if (!link("/proc/self/root/tmp", at("p"), "dir")) ctx.skip();
+    expect(refusedLinkOnPath(at("p"))).toBeNull();
+    expect(refusedLinkOnPath(at("p"))).toBeNull();
+    expect(refusedLinkOnPath(at("p"), { systemFiles: true })).toMatchObject({ link: at("p"), reach: { kind: "device" } });
   });
 
   it("what a kept link cost to read counts again each time it is used: the bounds on links and on folders hold", () => {
@@ -462,6 +555,14 @@ describe("where a link to folders leads is believed as long as a plain folder is
     expect(refusedLinkOnPath(through)).toBeNull();
     LINK_STEPS.most = _linkStepsForTests() - before + 10;
     expect(refusedLinkOnPath(through)).toMatchObject({ reach: null, why: "too_long_a_way" });
+    LINK_STEPS.most = stepsBound;
+    // A kept link that is the path's LAST part: the folders it stands for are charged at once, with no part after it to notice.
+    const last = at("c", "s0");
+    expect(refusedLinkOnPath(last)).toBeNull();
+    const at2 = _linkStepsForTests();
+    expect(refusedLinkOnPath(last)).toBeNull();
+    LINK_STEPS.most = _linkStepsForTests() - at2 + 5;
+    expect(refusedLinkOnPath(last)).toMatchObject({ link: last, reach: null, why: "too_long_a_way" });
     LINK_STEPS.most = stepsBound;
   });
 
@@ -493,6 +594,19 @@ describe("where a link to folders leads is believed as long as a plain folder is
       clock += 200;
       expect(_linkPlacesForTests(at("a", "b", "c", "f.txt"))).toEqual([at("other", "c", "f.txt")]);
       expect(_linkPlacesForTests(at("l"))).toEqual([at("real2")]);
+    });
+
+    it("where a link to a file leads is believed for two seconds: the link turned to another file is seen after them, not before", (ctx) => {
+      fs.writeFileSync(at("one.json"), "{}");
+      fs.writeFileSync(at("two.json"), "{}");
+      if (!link("one.json", at("lock.json"), "file")) ctx.skip();
+      expect(_linkPlacesForTests(at("lock.json"))).toEqual([at("one.json")]);
+      fs.rmSync(at("lock.json"));
+      if (!link("two.json", at("lock.json"), "file")) ctx.skip();
+      clock += 1_900;
+      expect(_linkPlacesForTests(at("lock.json"))).toEqual([at("one.json")]);
+      clock += 200;
+      expect(_linkPlacesForTests(at("lock.json"))).toEqual([at("two.json")]);
     });
 
     it.each([
@@ -537,6 +651,8 @@ describe("where a link to folders leads is believed as long as a plain folder is
     // By its own path the link leads to one place (kept); through the junction to two: the kept answer is not the junction's.
     expect(_linkPlacesForTests(at("t", "real", "d1", "d2", "d3", "L"), WIN)).toEqual([at("t", "y")]);
     expect((_linkPlacesForTests(at("J", "d1", "d2", "d3", "L"), WIN) as string[]).sort()).toEqual([at("t", "y"), at("y")].sort());
+    // Asked again, the junction is a kept link: the folder it leads to still has the junction's spelling, so both readings are there.
+    expect((_linkPlacesForTests(at("J", "d1", "d2", "d3", "L"), WIN) as string[]).sort()).toEqual([at("t", "y"), at("y")].sort());
   });
 });
 
@@ -552,9 +668,12 @@ describe("a name is asked of the system where its folder really is", () => {
       expect(_existsBelowAskedForTests()).toEqual([at("real", "venv", name)]);
       expect(fs.existsSync(at("l0", "venv", name))).toBe(there);
     }
-    // The name that is itself the link: every link past it is judged, and what it leads to is asked about there.
+    // The name that is itself the link: every link past it is judged, and the system is asked through it.
     expect(existsBelow(at("l0"), dir)).toBe(true);
-    expect(_existsBelowAskedForTests()).toEqual([at("l0"), at("real")]);
+    expect(_existsBelowAskedForTests()).toEqual([at("l0"), at("l0")]);
+    // A link of the kind for folders that leads to a file: whatever this system finds through it (Windows nothing).
+    if (!link(written("real", "venv", "pyvenv.cfg"), at("odd"), "dir")) ctx.skip();
+    expect(existsBelow(at("odd"), dir)).toBe(fs.existsSync(at("odd")));
     // One that leads nowhere is asked by its own path (the judge found no place), and is not there.
     if (!link("gone", at("dangling"), "dir")) ctx.skip();
     expect(existsBelow(at("dangling"), dir)).toBe(false);
@@ -574,6 +693,37 @@ describe("a name is asked of the system where its folder really is", () => {
       expect(existsBelow(at("J", "d1", "L", name), dir, WIN), name).toBe(fs.existsSync(at("J", "d1", "L", name)));
       expect(_existsBelowAskedForTests()).toEqual([at("J", "d1", "L", name)]);
     }
+  });
+
+  it("one place found where two were possible: the name is asked by the path as it is written", (ctx) => {
+    // Third review of the judge (H3): `r/l` may be a junction to `m`, and `m/x -> ../y`. `y` is there beside `m` and not in `r`,
+    // which is where Windows takes it from past a junction: the one place found is not the one the system opens.
+    for (const parts of [["m"], ["r"], ["y"]]) folder(...parts);
+    fs.writeFileSync(at("y", "name.txt"), "x");
+    if (!junction(at("m"), at("r", "l")) || !link(written("..", "y"), at("m", "x"), "dir")) ctx.skip();
+    expect(_linkPlacesForTests(at("r", "l", "x"), WIN)).toEqual([at("y")]);
+    const asked = at("r", "l", "x", "name.txt");
+    expect(existsBelow(asked, dir, WIN)).toBe(fs.existsSync(asked));
+    expect(_existsBelowAskedForTests()).toEqual([asked]);
+    // Asked again, with the links kept: the same.
+    expect(existsBelow(asked, dir, WIN)).toBe(fs.existsSync(asked));
+    expect(_existsBelowAskedForTests()).toEqual([asked]);
+  });
+
+  it("a kept link past which a target was taken two ways says so at each use", (ctx) => {
+    // The layout above, reached through `o -> r/l/x`: read once, `o` stops at `y`, the one place found, and is kept. Used
+    // again, nothing past the junction is walked: that two places were possible is what the kept link itself says.
+    for (const parts of [["m"], ["r"], ["y"]]) folder(...parts);
+    fs.writeFileSync(at("y", "name.txt"), "x");
+    if (!junction(at("m"), at("r", "l")) || !link(written("..", "y"), at("m", "x"), "dir") || !link(written("r", "l", "x"), at("o"), "dir")) ctx.skip();
+    const asked = at("o", "name.txt");
+    expect(existsBelow(asked, dir, WIN)).toBe(fs.existsSync(asked));
+    expect(_existsBelowAskedForTests()).toEqual([asked]);
+    const before = _linkReadsForTests();
+    expect(existsBelow(asked, dir, WIN)).toBe(fs.existsSync(asked));
+    expect(_existsBelowAskedForTests()).toEqual([asked]);
+    // (Kept it was: the second use read no link.)
+    expect(_linkReadsForTests() - before).toBe(0);
   });
 
   it("in a plain folder the name is asked as it is written", () => {
