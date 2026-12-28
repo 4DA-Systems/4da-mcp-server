@@ -708,8 +708,16 @@ export interface PythonTomlSetting {
   maybe?: true;
 }
 
-/** Per-package sources (uv `[tool.uv.sources]`, Poetry and PEP 621 dependency tables): manifestPrivateSources reads those; the net leaves them. */
+/**
+ * Per-package sources (uv `[tool.uv.sources]`, Poetry and PEP 621 dependency tables): manifestPrivateSources reads those; the net leaves them.
+ * And the tables of links a project shows on its page, whose keys are labels a person chose (`[project.urls]` with the
+ * whole `[project]` table; Poetry's and flit's own): a label "Bug Index" or "Container Registry" names no index, and
+ * under `[tool.poetry.urls]` it withheld every PyPI package of the project (the lead's probe, 2026-12-29; the net is
+ * new in 6.7.3).
+ */
 const PER_PACKAGE = (s: string[]): boolean =>
+  (s[0] === "tool" && s[1] === "poetry" && s[2] === "urls") ||
+  (s[0] === "tool" && s[1] === "flit" && s[2] === "metadata" && s[3] === "urls") ||
   (s[0] === "tool" && s[1] === "uv" && s[2] === "sources") ||
   (s[0] === "tool" && s[1] === "poetry" && (s[2] === "dependencies" || s[2] === "dev-dependencies" || (s[2] === "group" && s[4] === "dependencies"))) ||
   (s[0] === "tool" && s[1] === "pdm" && s[2] === "dev-dependencies") ||

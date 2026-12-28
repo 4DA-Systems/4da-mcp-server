@@ -80,3 +80,28 @@ describe("dependency_check's words for each", () => {
     expect(net.reason).not.toContain("a setting of this project");
   });
 });
+
+// The lead's probe of 2026-12-29: the net reads a key that names an index or a registry in ANY table. The tables of
+// links a project shows on its page hold labels a person chose, and a label is no setting.
+describe("a label of a link is no index setting", () => {
+  const P = '[project]\nname = "zq-app"\nversion = "1.0"\ndependencies = ["requests==2.31.0"]\n\n';
+  it.each([
+    ["[project.urls]", '[project.urls]\n"Container Registry" = "https://ghcr.io/zq/app"\n"Docs Index" = "https://zq.example/genindex.html"\n'],
+    ["[tool.poetry.urls]", '[tool.poetry.urls]\n"Bug Index" = "https://github.com/zq/app/issues"\n"Container Registry" = "https://ghcr.io/zq/app"\n'],
+    ["[tool.flit.metadata.urls]", '[tool.flit.metadata.urls]\n"Package Index" = "https://zq.example/simple"\n'],
+  ])("%s: every PyPI package of the project is checked", (_name, table) => {
+    const { rules, dir } = rulesOf({ "pyproject.toml": P + table });
+    expect(rules.ecosystemWide("PyPI", dir, false)).toBeNull();
+  });
+
+  // The other direction: a key of that kind in a tool's own table is still taken for an index, whatever the tool
+  // (the net's rule, in the changelog under "Behaviour changes": the answer names the setting and how to release it).
+  it.each([
+    ["Poetry's own source beside its links", '[tool.poetry.urls]\n"Bug Index" = "https://github.com/zq/app/issues"\n\n[[tool.poetry.source]]\nname = "corp"\nurl = "https://pypi.zqcorp.example/simple"\n'],
+    ["a table named urls of another tool", '[tool.zqtool.urls]\nindex = "https://pypi.zqcorp.example/simple"\n'],
+    ["a registry key of a tool this server does not know", '[tool.zqdeploy]\nregistry = "https://ghcr.io"\n'],
+  ])("%s: withheld", (_name, table) => {
+    const { rules, dir } = rulesOf({ "pyproject.toml": P + table });
+    expect(rules.ecosystemWide("PyPI", dir, false)).not.toBeNull();
+  });
+});
