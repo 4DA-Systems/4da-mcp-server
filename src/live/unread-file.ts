@@ -130,9 +130,6 @@ export interface LockSide {
   fromPublic: readonly string[];
 }
 
-/** Git and local code: a source that is no registry says nothing of the registry's package of the name. */
-const isRegistrySource = (entry: PrivateIndexEntry): boolean => !entry.local && !/^git\b/i.test(entry.registry);
-
 /**
  * What a Cargo.lock, uv.lock, poetry.lock, pdm.lock or Pipfile.lock that was not read (`error`) could make private.
  *
@@ -140,7 +137,7 @@ const isRegistrySource = (entry: PrivateIndexEntry): boolean => !entry.local && 
  * shows be looked up when asked about (7 requests for a crate, 5 for a Python package; in 6.7.2 too), where an npm
  * lockfile in that state sent nothing. A conflict whose sides are both whole: what either side takes from a private
  * source, and no other name. A name the same side also installs from the public registry stays looked up, as it is with
- * the lockfile read; so does one that a side takes from git or a folder and the other from the public registry. Anything
+ * the lockfile read. Anything
  * else (`side` gives null for a side that does not parse): every name.
  */
 export function unreadLockSources(file: string, error: unknown, side: (text: string) => LockSide | null): PrivateIndexEntry[] {
@@ -159,7 +156,7 @@ export function unreadLockSources(file: string, error: unknown, side: (text: str
       const kept = new Map<string, PrivateIndexEntry>();
       read.forEach((r, i) => {
         for (const e of r.entries) {
-          if (known[i].has(e.name) || (!isRegistrySource(e) && known[1 - i].has(e.name))) continue;
+          if (known[i].has(e.name)) continue;
           kept.set(`${e.name}\0${e.version ?? ""}\0${e.registry}`, e);
         }
       });

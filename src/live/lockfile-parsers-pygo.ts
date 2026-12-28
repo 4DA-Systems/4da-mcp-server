@@ -22,7 +22,8 @@ import { pdmDevRequirements, pyprojectRequirements, uvOverrideRequirements } fro
 import { inlineTableKeys, poetryLockedNames, poetryRequirements } from "./poetry-requirements.js";
 import { tomlHeader, tomlKeyValue, tomlLines, tomlString } from "./private-hosts.js";
 import { danglingDamage, INTERIOR_DAMAGE, manifestAheadProblem, manifestAheadText, notComparedProblem } from "./lockfile-parsers-rbphp.js";
-import { isMergeConflictError, readTextFile, type FileTooLargeError } from "./text-file.js";
+import { decodeText, isMergeConflictError, readTextFile, type FileTooLargeError } from "./text-file.js";
+import { withoutMarkers } from "./conflict-sides.js";
 import { mayHoldOptions, tablelessLockSources, unreadFileEntry, unreadLockSources, unreadPart, unreadRemedy } from "./unread-file.js";
 import { tomlSyntaxProblem } from "./lockfile-parsers.js";
 import { insideDir, isPublicExtraPypiIndex, isPublicPypiIndex, PIPENV_MIRROR, PIPFILE_LOCK_SOURCE, sourceLabel, type PrivateIndexEntry } from "./private-packages.js";
@@ -965,6 +966,7 @@ export function readRequirementsFile(
     const part = unreadPart(error);
     if (part.kind === "sides") return agreedRequirements(part.sides, file, visited, root, problems, extras, unreadAs);
     extras?.failures?.set(path.resolve(file), error);
+    if (extras && part.kind === "bytes") pushAll(extras.directPrivate, shownReferences(part.bytes, file));
     const absent = nothingAt(error);
     const why = absent ? REQUIREMENTS_NOT_FOUND : unreadAs !== undefined ? unreadableByCode(error, file) : unreadableReason(error);
     problems.push({ file: unreadAs ?? path.resolve(file), error: includedBy ? `${includedBy} ${why}, so the pins in it were not checked` : why });
@@ -1009,6 +1011,22 @@ function agreedRequirements(sides: readonly [string, string], file: string, visi
   return agreed;
 }
 
+/** The direct references of a requirements file whose location is not public, as private entries. */
+function privateReferences(references: ReadonlyArray<{ name: string; location: string }>, file: string): PrivateIndexEntry[] {
+  // A git checkout or a local path is not a registry release (local); an archive on another host may be a private index's.
+  return references.filter((ref) => privateDirectReference(ref.location)).map((ref) => ({ name: ref.name, version: null, registry: /^file:/i.test(ref.location) ? `the local path ${ref.location.replace(/^file:/i, "")}` : /^git\+|\.git(?:[@#]|$)/i.test(ref.location) ? `git (${sourceLabel(ref.location.replace(/^git\+/i, ""))})` : sourceLabel(ref.location.replace(/^git\+/i, "")), file: path.resolve(file), ...(/^file:|^git\+|\.git(?:[@#]|$)/i.test(ref.location) ? { local: true as const } : {}) }));
+}
+
+/**
+ * The same, of the raw text of a requirements file that was not read (a conflict that is not whole, or one past the bound
+ * of what is parsed): of the lines that name a place, the rest is not looked at.
+ */
+function shownReferences(bytes: Buffer, file: string): PrivateIndexEntry[] {
+  const lines = withoutMarkers(decodeText(bytes)).split("\n").filter((line) => line.includes("@") || line.includes("://") || line.includes("egg="));
+  return privateReferences(unpinnedRequirements(lines.slice(0, MAX_SHOWN_LINES).join("\n")).references, file);
+}
+const MAX_SHOWN_LINES = 20_000;
+
 /** readRequirementsFile for a file's text (`file`: where it is; it is in `visited`). */
 function requirementsIn(content: string, file: string, visited: Set<string>, root: string, problems: LockfileProblem[], extras?: RequirementExtras): Array<{ name: string; version: string }> {
   const dir = path.dirname(file);
@@ -1019,10 +1037,7 @@ function requirementsIn(content: string, file: string, visited: Set<string>, roo
     const listed = unpinnedRequirements(content);
     for (const name of listed.names) extras.unpinned.push({ file: path.resolve(file), name });
     for (const other of listed.direct) extras.uncheckable.push({ ...other, version: null, file: path.resolve(file) });
-    for (const ref of listed.references) {
-      // A git checkout or a local path is not a registry release (local); an archive on another host may be a private index's.
-      if (privateDirectReference(ref.location)) extras.directPrivate.push({ name: ref.name, version: null, registry: /^file:/i.test(ref.location) ? `the local path ${ref.location.replace(/^file:/i, "")}` : /^git\+|\.git(?:[@#]|$)/i.test(ref.location) ? `git (${sourceLabel(ref.location.replace(/^git\+/i, ""))})` : sourceLabel(ref.location.replace(/^git\+/i, "")), file: path.resolve(file), ...(/^file:|^git\+|\.git(?:[@#]|$)/i.test(ref.location) ? { local: true as const } : {}) });
-    }
+    pushAll(extras.directPrivate, privateReferences(listed.references, file));
   }
   const overlong = overlongRequirementLines(content);
   if (overlong > 0) {

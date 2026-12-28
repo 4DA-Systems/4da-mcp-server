@@ -34,11 +34,12 @@ import type { Dirent } from "node:fs";
 import * as path from "node:path";
 
 import { stripTrailingCommas } from "./bun-lockfile.js";
-import { ABSENT, anySignatureChanged, fileSignature, signatureMap, type FileSignature } from "./file-signature.js";
+import { ABSENT, addSignatures, anySignatureChanged, fileSignature, signatureMap, type FileSignature } from "./file-signature.js";
 import { pushAll } from "../array-utils.js";
 import { exactVersion, MAX_LOCKFILE_LINE, parsePnpmKey, textLines } from "./js-lockfile-readers.js";
 import { bothSides } from "./conflict-sides.js";
 import { pipfileSources } from "./pipfile-sources.js";
+import { noteRead, tooManyReads, WATCHED_READS, withReadsNoted } from "./reads-seen.js";
 import { asOneRuleReading, readRuleFile, type RuleFileRead } from "./text-file.js";
 import { tomlTable } from "../project-manifests.js";
 import { runSteps, STEP_MASK, type Steps } from "./yield-point.js";
@@ -1450,7 +1451,12 @@ export function virtualenvConfigFiles(own: readonly string[], above: readonly st
   // target is a network path or a device is never looked into (audit 2026-12-22: a folder beside the project linked to
   // `\\host\share` made the existence check sign in to that host and wait 24 s; the walk judges links only in the
   // folders it reads, and this scan lists the folders above the project too).
-  const isVenv = (folder: string, dir: string) => existsBelow(path.join(dir, "pyvenv.cfg"), folder) || existsBelow(path.join(dir, "conda-meta"), folder);
+  // Each look is noted: a folder becomes an environment when the file is written into it, which changes no other watched path.
+  const there = (at: string, folder: string) => {
+    noteRead(at);
+    return existsBelow(at, folder);
+  };
+  const isVenv = (folder: string, dir: string) => there(path.join(dir, "pyvenv.cfg"), folder) || there(path.join(dir, "conda-meta"), folder);
   const ownSet = new Set(own.map((d) => path.resolve(d)));
   const temp = tempFolderKeys();
   for (const folder of new Set([...ownSet, ...above.map((d) => path.resolve(d))])) {
@@ -1475,7 +1481,7 @@ export function virtualenvConfigFiles(own: readonly string[], above: readonly st
     // projects spent a third of its settings step on them). A listed name is there, and is asked as before.
     for (const name of VENV_NAMES) {
       const dir = path.join(folder, name);
-      if (existsBelow(dir, folder) && isVenv(folder, dir)) found.push(path.join(dir, "pip.ini"), path.join(dir, "pip.conf"));
+      if (there(dir, folder) && isVenv(folder, dir)) found.push(path.join(dir, "pip.ini"), path.join(dir, "pip.conf"));
     }
     for (const name of names) {
       const dir = path.join(folder, name);
@@ -1942,7 +1948,7 @@ export class PrivatePackageRules {
   private lastRead: PrivatePackageRules | null = null;
   /** Set once more folders of the project hold settings than the rules read: every later reading closes with these words. */
   private closedFor: string | null = null;
-  /** The folders among the inputs (watched for new environments): a folder gone is no settings file gone. */
+  /** The inputs that are no settings file (folders, and what was looked for beside the settings files): one gone takes no rule with it. */
   private folderInputs: ReadonlySet<string> = new Set();
   private envKey = "";
   /** Every variable read while the rules were read (a registry setting's `${NAME}` among them): stale() compares them too. */
@@ -1984,13 +1990,19 @@ export class PrivatePackageRules {
       if (options.side) own();
       else {
         let ours = true;
-        const { conflicts } = bothSides(() => {
+        const seen = new Map<string, FileSignature>();
+        const { conflicts } = withReadsNoted(seen, () => bothSides(() => {
           if (ours) own();
           else this.theirs = new PrivatePackageRules(dirs, env, memberDirs, { side: true });
           ours = false;
-        });
+        }));
         this.conflicts = conflicts;
         for (const [file, signature] of this.theirs?.inputs ?? []) if (!this.inputs.has(file)) this.inputs.set(file, signature);
+        // What was looked for beside the settings files themselves (the folders that may be virtual environments, the
+        // manifests a rule depends on): watched by the record of the reading (reads-seen.ts).
+        this.folderInputs = new Set([...this.folderInputs, ...[...seen.keys()].filter((p) => !this.inputs.has(p))]);
+        const looks = addSignatures(this.inputs, seen);
+        if (looks > WATCHED_READS.most) this.failures.push({ ecosystems: RULE_ECOSYSTEMS, where: "this project's registry configuration", what: tooManyReads(looks) });
       }
     } catch (error) {
       this.failures.push({ ecosystems: RULE_ECOSYSTEMS, where: "this project's registry configuration", what: readerFailureWords(error) });

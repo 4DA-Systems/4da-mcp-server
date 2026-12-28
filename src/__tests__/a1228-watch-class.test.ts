@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * The gate for the files a privacy decision was read from (fourth review of the readers, 2026-12-28, I3): each one, and
+ * each place looked at where none was, is watched, so that a change to it while the server runs is seen by the next call.
+ * The manifests of npm workspace members were read and on no list of watched files; a private git dependency written into
+ * one was looked up until a restart.
+ *
+ * By observation, so that no reader has to be remembered here: every path under the project that is opened, listed or
+ * looked for while a project is resolved is recorded at node:fs, and has to be among the paths whose signature decides
+ * whether a later call reads again.
+ */
+import * as fs from "node:fs";
+import { createRequire, syncBuiltinESMExports } from "node:module";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import type { FileSignature } from "../live/file-signature.js";
+import { LiveIntelligence } from "../live/index.js";
+import { resetPrivateGuard } from "../live/private-guard.js";
+import { scanProjectTree, treeResolutionGroups } from "../project-tree.js";
+import { INPUTS, merged } from "./helpers/a1228-conflict-inputs.js";
+
+/** The paths given to node:fs while `on`. (Patched in place, named imports with it: a module mock does not reach every import of a built-in.) */
+const touched = { on: false, paths: new Set<string>() };
+const nodeFs = createRequire(import.meta.url)("node:fs") as Record<string, (...args: unknown[]) => unknown>;
+const NAMES = ["openSync", "readFileSync", "readdirSync", "opendirSync", "statSync", "lstatSync", "existsSync", "accessSync", "readlinkSync"];
+const real = Object.fromEntries(NAMES.map((n) => [n, nodeFs[n]]));
+beforeAll(() => {
+  for (const n of NAMES) {
+    nodeFs[n] = (...args) => {
+      if (touched.on && typeof args[0] === "string") touched.paths.add(args[0]);
+      return real[n](...args);
+    };
+  }
+  syncBuiltinESMExports();
+});
+afterAll(() => {
+  Object.assign(nodeFs, real);
+  syncBuiltinESMExports();
+});
+
+let dir: string;
+beforeEach(() => {
+  resetPrivateGuard();
+  dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "4da-a1228-watch-")));
+});
+afterEach(() => {
+  touched.on = false;
+  touched.paths.clear();
+  fs.rmSync(dir, { recursive: true, force: true });
+  resetPrivateGuard();
+});
+
+const J = (x: unknown) => `${JSON.stringify(x, null, 2)}\n`;
+const write = (files: Record<string, string>) => {
+  for (const [f, body] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true });
+    fs.writeFileSync(path.join(dir, f), body);
+  }
+};
+const project = () => {
+  const live = new LiveIntelligence(null);
+  const { entries, discovery } = scanProjectTree(dir);
+  touched.paths.clear();
+  touched.on = true;
+  live.initFromProjectTree(dir, treeResolutionGroups(entries), discovery);
+  touched.on = false;
+  return live;
+};
+interface Watched {
+  groupResults: Array<{ signatures: Map<string, FileSignature>; unwatched?: string | null }>;
+  unlockedSources: { signatures: Map<string, FileSignature> } | null;
+  privateRules: { inputs: Map<string, FileSignature> };
+}
+const key = (p: string) => (process.platform === "win32" ? path.resolve(p).toLowerCase() : path.resolve(p));
+const watchedBy = (live: LiveIntelligence): Set<string> => {
+  const at = live as unknown as Watched;
+  return new Set([...at.groupResults.flatMap((r) => [...r.signatures.keys()]), ...(at.unlockedSources?.signatures.keys() ?? []), ...at.privateRules.inputs.keys()].map(key));
+};
+/**
+ * What was touched under the project and is not watched, from the project's folder. A folder that only leads to a watched
+ * path is watched with it; a file that is not there is watched by the folder it would be in, whose signature a new name in
+ * it changes (the rules', which read again for any change of one).
+ */
+const missed = (live: LiveIntelligence): string[] => {
+  const watched = watchedBy(live);
+  const root = key(dir);
+  const folders = new Set([...(live as unknown as Watched).privateRules.inputs.keys()].map(key));
+  const leads = new Set<string>();
+  for (const p of watched) for (let d = path.dirname(p); d.startsWith(root); d = path.dirname(d)) leads.add(d);
+  return [...new Set([...touched.paths].map(key))]
+    .filter((p) => p.startsWith(root + path.sep) && !watched.has(p) && !leads.has(p) && (fs.existsSync(p) || !folders.has(path.dirname(p))) && !/[\\/](?:node_modules|\.git)(?:[\\/]|$)/.test(p))
+    .map((p) => path.relative(root, p).replace(/\\/g, "/"))
+    .sort();
+};
+
+const member = (name: string, deps: Record<string, string> = { ms: "^2.0.0" }) => J({ name, version: "1.0.0", dependencies: deps });
+const members = { "packages/a/package.json": member("a"), "packages/deep/b/package.json": member("b"), "apart/c/package.json": member("c") };
+const LAYOUTS: Record<string, Record<string, string>> = {
+  "an npm workspace": { "package.json": J({ name: "r", workspaces: ["packages/**"], dependencies: { a: "file:apart/c" } }), "package-lock.json": J({ name: "r", lockfileVersion: 3, packages: { "": { name: "r" }, "packages/a": { name: "a", version: "1.0.0" }, "packages/deep/b": { name: "b", version: "1.0.0" }, "node_modules/ms": { version: "2.1.3" } } }), ...members },
+  "a pnpm workspace": { "package.json": J({ name: "r" }), "pnpm-workspace.yaml": 'packages:\n  - "packages/**"\ncatalog:\n  ms: ^2.0.0\n', "pnpm-lock.yaml": "lockfileVersion: '9.0'\nimporters:\n  .: {}\n  packages/a:\n    dependencies:\n      ms:\n        specifier: ^2.0.0\n        version: 2.1.3\npackages:\n  ms@2.1.3:\n    resolution: {integrity: sha512-x}\nsnapshots:\n  ms@2.1.3: {}\n", ...members },
+  "a Yarn workspace": { "package.json": J({ name: "r", workspaces: { packages: ["packages/**"] } }), ".yarnrc.yml": "nodeLinker: node-modules\n", "yarn.lock": '__metadata:\n  version: 8\n\n"ms@npm:^2.0.0":\n  version: 2.1.3\n  resolution: "ms@npm:2.1.3"\n  checksum: 10/aa\n  languageName: node\n  linkType: hard\n', ...members },
+  "a Bun workspace": { "package.json": J({ name: "r", workspaces: { packages: ["packages/**"], catalog: { ms: "^2.0.0" } } }), "bun.lock": '{\n  "lockfileVersion": 1,\n  "workspaces": { "": { "name": "r" }, "packages/a": { "name": "a" } },\n  "packages": {\n    "ms": ["ms@2.1.3", "", {}, "sha512-x"],\n  }\n}\n', ...members },
+  "a workspace with no lockfile": { "package.json": J({ name: "r", workspaces: ["packages/**"] }), ...members },
+  "a Cargo workspace": { "Cargo.toml": '[workspace]\nmembers = ["m/*"]\n[workspace.dependencies]\nserde = "1"\n', "m/a/Cargo.toml": '[package]\nname = "a"\nversion = "0.1.0"\n[dependencies]\nserde = { workspace = true }\nb = { path = "../../apart/b" }\n', "m/a/src/lib.rs": "", "apart/b/Cargo.toml": '[package]\nname = "b"\nversion = "0.1.0"\n', "apart/b/src/lib.rs": "", "Cargo.lock": 'version = 3\n\n[[package]]\nname = "a"\nversion = "0.1.0"\ndependencies = ["b", "serde"]\n\n[[package]]\nname = "b"\nversion = "0.1.0"\n\n[[package]]\nname = "serde"\nversion = "1.0.200"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\nchecksum = "aa"\n' },
+  "a Python project": { "requirements.txt": "-r requirements/base.txt\n-c requirements/pins/constraints.txt\nflask==3.0.0\n", "requirements/base.txt": "-r more/deep.txt\nidna==3.0\n", "requirements/more/deep.txt": "six==1.16.0\n", "requirements/pins/constraints.txt": "idna==3.0\n", "pyproject.toml": '[project]\nname = "x"\nversion = "0.1.0"\ndependencies = ["flask"]\n', "sub/pyproject.toml": '[project]\nname = "y"\nversion = "0.1.0"\ndependencies = ["requests"]\n' },
+  "a uv workspace": { "pyproject.toml": '[project]\nname = "x"\nversion = "0.1.0"\ndependencies = ["idna"]\n[tool.uv.workspace]\nmembers = ["w/*"]\n', "w/a/pyproject.toml": '[project]\nname = "a"\nversion = "0.1.0"\ndependencies = ["idna"]\n', "uv.lock": 'version = 1\n\n[[package]]\nname = "idna"\nversion = "3.0"\nsource = { registry = "https://pypi.org/simple" }\n' },
+  "a Go workspace": { "go.work": "go 1.22\n\nuse (\n\t./a\n\t./deep/b\n)\n", "a/go.mod": "module example.com/a\n\ngo 1.22\n\nrequire golang.org/x/text v0.3.0\n", "deep/b/go.mod": "module example.com/b\n\ngo 1.22\n\nreplace example.com/c => ../../apart/c\n", "apart/c/go.mod": "module example.com/c\n" },
+};
+
+describe("every path read or looked for is watched", () => {
+  it.each(Object.entries(LAYOUTS))("in %s", (_name, files) => {
+    write({ ".git/HEAD": "ref: refs/heads/main\n", ...files });
+    const live = project();
+    expect(touched.paths.size).toBeGreaterThan(5);
+    expect(missed(live)).toEqual([]);
+  });
+
+  it.each(INPUTS.map((row) => [row.id, row] as const))("for %s, whole and in a conflict", (_id, row) => {
+    const at = row.text;
+    for (const body of [at(row.pub[0]), merged(at(row.pub[1]), at(row.pub[0]), at(row.priv))]) {
+      fs.rmSync(dir, { recursive: true, force: true });
+      write({ ".git/HEAD": "ref: refs/heads/main\n", ...row.beside, [row.file]: body });
+      resetPrivateGuard();
+      const live = project();
+      expect(touched.paths.size).toBeGreaterThan(5);
+      expect(missed(live)).toEqual([]);
+    }
+  });
+});

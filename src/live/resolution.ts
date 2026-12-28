@@ -21,7 +21,7 @@
 import * as os from "node:os";
 import * as path from "node:path";
 import { oversize, tooLargeText } from "./bounded-read.js";
-import { anySignatureChanged, fileSignature, signatureMap, signatureMtime, type FileSignature } from "./file-signature.js";
+import { addSignatures, anySignatureChanged, fileSignature, signatureMap, signatureMtime, type FileSignature } from "./file-signature.js";
 import { normalizePythonName, pastSizeCap, requirementFiles } from "./lockfile-parsers-pygo.js";
 import { checkInstallState } from "./install-state.js";
 import { expandWorkspaces, memberNamesOf, pnpmYamlList, readManifestDeclarations } from "./js-manifests.js";
@@ -519,11 +519,13 @@ export function* resolveGroupSteps(group: ResolutionGroup, onStep: (step: InitSt
   const aliasOf = (name: string) => read.aliases?.get(name) ?? manifestAliases.get(name) ?? name;
   const real = (names: string[]) => (read.aliases || manifestAliases.size > 0 ? [...new Set(names.map(aliasOf))] : names);
   for (const file of watched) if (!signatures.has(file)) signatures.set(file, signatureMap([file]).get(file) ?? "absent");
+  // A project with no pin at all: the lockfiles looked for above it are watched with the rest.
+  const declaredOnly = ecosystem === "PyPI" && !read.source ? withReadsNoted(reads, () => pyprojectUnpinned(group.dir, read.uncheckable ?? [])) : [];
   const unwatched = reads.size > WATCHED_READS.most ? tooManyReads(reads.size) : null;
   // A package.json and a folder can change with nothing read from them changing (inputDigest).
-  for (const [file, signature] of [...reads].slice(0, WATCHED_READS.most)) {
-    if (signatures.has(file)) continue;
-    signatures.set(file, signature);
+  const added = new Map([...reads].slice(0, WATCHED_READS.most).filter(([file]) => !signatures.has(file)));
+  addSignatures(signatures, added);
+  for (const [file, signature] of added) {
     if (isFolderSignature(signature) || path.basename(file) === "package.json") digests.push({ file, digest: inputDigest(file, group.dir) });
   }
   const elsewhere = new Set(notRegistry.map((d) => d.name));
@@ -592,7 +594,7 @@ export function* resolveGroupSteps(group: ResolutionGroup, onStep: (step: InitSt
   // only themselves. What they pull in is resolved nowhere, so it was never checked.
   const pinned = ranges ? read.instances.length : 0;
   const unresolved = ranges && read.source && ranges.size + pinned > 0 ? { manifest: read.source, ranges: ranges.size, pinned } : null;
-  const unpinned = [...(read.unpinned ?? []), ...(ecosystem === "PyPI" && !read.source ? pyprojectUnpinned(group.dir, read.uncheckable ?? []) : [])];
+  const unpinned = [...(read.unpinned ?? []), ...declaredOnly];
   // Resolved without the host-platform filter: resolved again once cargo is asked again (cargo-platform.ts), so
   // a failed `cargo tree` (crates not fetched yet after a pull) is not this lockfile's answer for the session.
   const platformUnfiltered = platformAtAudit !== null && !platformAtAudit.filtered && platformAtAudit.retryAt !== undefined;
@@ -776,7 +778,7 @@ export function unlockedManifestSources(root: string, manifests: ReadonlyArray<{
     }),
   );
   const out: UnlockedManifestSources = { entries: answers.flatMap((a) => a.entries), unread: answers.flatMap((a) => a.unread), files: answers[0].files, ...(conflicts.size > 0 ? { conflicts } : {}) };
-  for (const [file, signature] of [...reads].slice(0, WATCHED_READS.most)) if (inputs && !inputs.has(file)) inputs.set(file, signature);
+  if (inputs) addSignatures(inputs, new Map([...reads].slice(0, WATCHED_READS.most)));
   if (reads.size > WATCHED_READS.most) for (const ecosystem of new Set(manifests.map((m) => m.ecosystem))) out.unread.push({ ecosystem, entry: unreadFileEntry(path.resolve(root, manifests[0].path), tooManyReads(reads.size)) });
   return out;
 }

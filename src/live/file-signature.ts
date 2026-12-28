@@ -78,6 +78,31 @@ export function signatureMap(paths: Iterable<string>, withChange = false): Map<s
 }
 
 /**
+ * Adds `seen` (paths a reading opened or looked for, each with its signature from before) to `snapshot`, but for those it
+ * holds. One that was not there is watched by its folder's signature too, as in signatureMap: many names looked for in one
+ * folder cost one look at the disk. That signature is taken now, so the name is looked at once more after it: one that
+ * appeared meanwhile reads as a change. Gives how many looks they cost a later call.
+ */
+export function addSignatures(snapshot: Map<string, FileSignature>, seen: ReadonlyMap<string, FileSignature>): number {
+  const dirs = absentDirs.get(snapshot) ?? new Map<string, FileSignature>();
+  absentDirs.set(snapshot, dirs);
+  let looks = 0;
+  for (const [p, recorded] of seen) {
+    if (snapshot.has(p)) continue;
+    snapshot.set(p, recorded);
+    const dir = path.dirname(p);
+    if (recorded !== ABSENT) looks++;
+    else if (!dirs.has(dir)) {
+      looks++;
+      dirs.set(dir, fileSignature(dir));
+    }
+    // What is there after all has a signature of its own, which is not the recorded one: its folder's must not hide it.
+    if (recorded === ABSENT && fileSignature(p) !== ABSENT) dirs.set(dir, ABSENT);
+  }
+  return looks;
+}
+
+/**
  * True when any recorded file changed, appeared, or disappeared since its signature was taken. An
  * absent file whose directory signature (recorded with the snapshot) still holds is not stat'ed.
  */

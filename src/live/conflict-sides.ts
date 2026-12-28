@@ -15,6 +15,14 @@ function isMarker(line: string, sign: string): boolean {
   return next === undefined || next === " " || next === "\t" || next === "\r";
 }
 
+/**
+ * Whether `text` holds the start or the end of a conflict: enough for a file to be one git left, and no text of its own. (A
+ * divider alone may be the underline of a title in a description, in a lockfile too.)
+ */
+export function holdsConflictEnd(text: string): boolean {
+  return /<{7}|>{7}/.test(text) && text.split("\n").some((line) => isMarker(line, "<") || isMarker(line, ">"));
+}
+
 /** Whether `line` divides the two parts of a block: seven `=` and nothing else. */
 const divides = (line: string): boolean => line === "=======" || line === "=======\r";
 
@@ -69,6 +77,9 @@ export const openConflictReason = (name: string): string => `holds git merge-con
  */
 export const CONFLICT_READING = { file: 1024 * 1024, lock: 8 * 1024 * 1024, all: 4 * 1024 * 1024 };
 
+/** A lockfile's name: one has the bound of its own. */
+const LOCKFILE = /(?:\.lock|-lock\.json|-lock\.yaml|npm-shrinkwrap\.json)$/;
+
 /** What a reading is of the conflicted files it meets: which side it reads, and which files those were. */
 interface SideReading {
   side: 0 | 1;
@@ -110,11 +121,12 @@ export function sideOf(file: string, text: string): { text: string } | { unread:
   if (!reading || !holdsConflictMarker(text)) return null;
   const known = reading.met.get(file);
   // The second reading takes what the first found, so that the two agree on the files past a bound.
-  const fits = known !== undefined ? known === "whole" : text.length <= CONFLICT_READING.file && reading.spent + text.length <= CONFLICT_READING.all;
+  const lock = LOCKFILE.test(file);
+  const fits = known !== undefined ? known === "whole" : lock ? text.length <= CONFLICT_READING.lock : text.length <= CONFLICT_READING.file && reading.spent + text.length <= CONFLICT_READING.all;
   const sides = fits ? conflictSides(text) : null;
   reading.met.set(file, sides ? "whole" : "open");
   if (sides) {
-    if (known === undefined) reading.spent += text.length;
+    if (known === undefined && !lock) reading.spent += text.length;
     return { text: sides[reading.side] };
   }
   return reading.side === 0 ? { unread: true } : { text: withoutMarkers(text) };

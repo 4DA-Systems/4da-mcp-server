@@ -15,7 +15,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { pathTextReach, refusedLinkOnPath, refusedLinkWords, type RefusedLink } from "../path-links.js";
 import { notOpenedWords, pathReachPlatform } from "../path-reach.js";
-import { openConflictReason, sideOf } from "./conflict-sides.js";
+import { holdsConflictEnd, openConflictReason, sideOf } from "./conflict-sides.js";
 import { noteRead } from "./reads-seen.js";
 import { maxLockfileBytes, tooLargeText } from "./bounded-read.js";
 
@@ -290,7 +290,8 @@ function readText(file: string): { text: string; side?: true } {
   // In a reading by sides (bothSides) a conflicted file is one of its sides; one that is no whole conflict is not read.
   const side = sideOf(file, text);
   if (side && "text" in side) return { text: side.text, side: true };
-  if (side || hasMergeConflict(text)) throw new MergeConflictError(file, bytes);
+  // (One start or end is enough: half a conflict is a file no tool reads, and what it pins was not checked.)
+  if (side || holdsConflictEnd(text) || hasMergeConflict(text)) throw new MergeConflictError(file, bytes);
   return { text };
 }
 

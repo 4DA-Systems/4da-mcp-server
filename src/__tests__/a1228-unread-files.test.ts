@@ -483,13 +483,14 @@ describe("H4: a lockfile that was not read, in a merge under way", () => {
     });
   });
 
-  it("a public crate stays looked up in a whole conflict: installed beside its own fork, or taken from git by one side only", () => {
+  it("a public crate stays looked up in a whole conflict where a side installs it beside its own fork; one a side takes from git alone is withheld", () => {
     const git = "git+https://github.com/serde-rs/serde?branch=x#abc";
     const lock = (x: string) => `version = 3\n\n${crate("x", "0.1.0", null)}${x}${crate("zq-dep", "1.0.0", CORP)}`;
     put("Cargo.lock", lock(conflict(crate("serde", "1.0.1", CRATES) + crate("serde", "1.0.9", git), crate("serde", "1.0.2", CRATES))));
     expect(held("crates.io", "serde", "zq-dep")).toEqual([false, true]);
+    // What either side takes from somewhere other than the registry is in force (the fourth review's rule for the class).
     put("Cargo.lock", lock(conflict(crate("serde", "1.0.9", git), crate("serde", "1.0.2", CRATES))));
-    expect(held("crates.io", "serde", "zq-dep")).toEqual([false, true]);
+    expect(held("crates.io", "serde", "zq-dep")).toEqual([true, true]);
     // Beside its fork on the one side that has it at all: the lockfile installs the public one too.
     put("Cargo.lock", lock(conflict(crate("serde", "1.0.1", CRATES) + crate("serde", "1.0.9", git), "")));
     expect(held("crates.io", "serde", "zq-dep")).toEqual([false, true]);

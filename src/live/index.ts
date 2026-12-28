@@ -10,7 +10,7 @@
  * index, FOURDA_PRIVATE_PACKAGES). Set FOURDA_OFFLINE=true to disable all network calls.
  */
 
-import { anySignatureChanged, fileSignature, signatureMap, type FileSignature } from "./file-signature.js";
+import { addSignatures, anySignatureChanged, fileSignature, signatureMap, type FileSignature } from "./file-signature.js";
 import * as path from "node:path";
 import type { SqliteDatabase } from "../sqlite-driver.js";
 import { LiveCache } from "./cache.js";
@@ -38,7 +38,7 @@ import { mapEcosystem } from "./version-resolver.js";
 import { oneMemberPass, takeMemberPass, type MemberPass } from "./cargo-members.js";
 import type { CargoManifestsRead, CargoRootsRead } from "./private-packages.js";
 import { normalizePythonName } from "./lockfile-parsers-pygo.js";
-import { SETTINGS_FOLDERS, withMergeConflicts, type TreeDiscovery } from "../project-tree.js";
+import { isLockfileName, SETTINGS_FOLDERS, withMergeConflicts, type TreeDiscovery } from "../project-tree.js";
 import { applyInstanceDevScope } from "./dev-scope.js";
 import { isDevOnlyCopy } from "./severity-scope.js";
 import type { LockfileProblem, UncheckableDependency, UnpinnedRequirements } from "./lockfile-types.js";
@@ -50,6 +50,7 @@ import {
   entryFile,
   manifestPrivateSources,
   normName,
+  npmLockPrivateSources,
   npmLockPrivateSourcesSteps,
   onDeclaredMirror,
   PrivatePackageRules,
@@ -893,7 +894,10 @@ export class LiveIntelligence {
       });
       if (listed.length === 0) return null;
       const signatures = signatureMap(listed.map((m) => path.resolve(root, m.path)));
-      const read = unlockedManifestSources(root, listed.filter((m) => !takesFromNowhere(root, m.path)), known, signatures);
+      const looked = new Map<string, FileSignature>();
+      const sourced = withReadsNoted(looked, () => listed.filter((m) => !takesFromNowhere(root, m.path)));
+      addSignatures(signatures, looked);
+      const read = unlockedManifestSources(root, sourced, known, signatures);
       const index = new Map<string, PrivateIndexEntry>();
       for (const { ecosystem, entry } of read.entries) {
         const key = `${ecosystem}\0${normName(ecosystem, entry.name)}`;
@@ -981,7 +985,10 @@ export class LiveIntelligence {
     this.npmLockPrivate = new Map();
     for (const r of this.groupResults) {
       if (mapEcosystem(r.group.language) !== "npm") continue;
-      this.npmLockPrivate.set(r, yield* npmLockPrivateSourcesSteps(r.group.dir, this.privateRules.publicMirrors));
+      const found = yield* npmLockPrivateSourcesSteps(r.group.dir, this.privateRules.publicMirrors);
+      // A lockfile in a merge conflict is read by its sides too: an entry both sides write has the place of the last one in the whole text.
+      const conflicted = (r.problems ?? []).some((p) => p.mergeConflict && isLockfileName(p.file));
+      this.npmLockPrivate.set(r, conflicted ? [...found, ...bothSides(() => npmLockPrivateSources(r.group.dir, this.privateRules.publicMirrors)).answers.flat()] : found);
     }
     yield;
     // A private registry or index the manifest itself names (Cargo `registry =`, uv `index =`,
