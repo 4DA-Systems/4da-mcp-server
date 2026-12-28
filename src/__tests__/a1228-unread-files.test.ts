@@ -638,7 +638,7 @@ describe("P7b: a package.json that was not read as JSON", () => {
     const text = pkg({ ms: "^2.0.0" });
     const forms: Array<[string, string]> = [
       ["a start alone", `<<<<<<< HEAD\n${text}`], ["an end alone", `${text}>>>>>>> feature\n`], ["a divider alone", text.replace("{\n", "{\n=======\r\n")],
-      ["a whole block and an open one", `${sides(text, text)}<<<<<<< HEAD\n`], ["a side that is no manifest", sides(text, "{ cut")], ["NUL characters after it", `<<<<<<< HEAD\n${text}\0`],
+      ["a whole block and an open one", `${sides(text, text)}<<<<<<< HEAD\n`], ["a side that is no manifest", sides(text, "{ cut\n")], ["NUL characters after it", `<<<<<<< HEAD\n${text}\0`],
     ];
     for (const folder of ["", "sub/"]) {
       if (folder) put("package.json", '{"name":"r"}');
