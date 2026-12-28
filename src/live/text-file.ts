@@ -277,8 +277,8 @@ function readText(file: string): { text: string; side?: true } {
   const size = projectFileStat(file).size;
   if (size > maxLockfileBytes(file)) throw new FileTooLargeError(file, size);
   const bytes = readRegularFile(file, maxLockfileBytes(file));
-  countRead(bytes.length);
   const text = decodeText(bytes);
+  countRead(bytes.length);
   // What this server does not decode as the tools do is not read, and that is said: a file in UTF-32 (pip reads it by
   // its mark; decoded here as UTF-16 it is NUL characters and nothing else), and one in two encodings (the same look as
   // readRuleFile's). A requirements file's `--index-url` was read through this reader with neither look: three such
