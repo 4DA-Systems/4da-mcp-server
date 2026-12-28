@@ -149,3 +149,18 @@ describe("the included files are files of the rules", () => {
     expect(cargoConfigFacts(`[net]\nretry = 3\n`).includesNotRead).toBeUndefined();
   });
 });
+
+describe("an included file that is edited in place", () => {
+  it("is read again, also when the edit keeps its size and its time of writing (a restore, a tool that sets the time back)", () => {
+    const extra = path.join(project(), ".cargo", "extra.toml");
+    const put = (text: string) => {
+      write({ "proj/.cargo/extra.toml": text.padEnd(200, "#") });
+      fs.utimesSync(extra, 1_700_000_000, 1_700_000_000);
+    };
+    put(MIRROR);
+    const rules = rulesOf({ "proj/.cargo/config.toml": 'include = ["extra.toml"]\n' });
+    expect(rules.stale()).toBe(false);
+    put(PRIVATE);
+    expect(rules.stale()).toBe(true);
+  });
+});

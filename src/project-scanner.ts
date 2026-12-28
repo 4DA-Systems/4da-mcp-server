@@ -243,12 +243,16 @@ export function scanCurrentProject(cwd: string): ProjectScanResult {
       // A workspace root declares dependencies for its members; a virtual one
       // (no [package]) declares nothing else, and was scanned as empty.
       const workspace = cargoWorkspaceDeps(cwd, content);
+      const known = new Set(rustDeps);
       for (const dep of workspace.deps) {
-        if (!rustDeps.includes(dep)) rustDeps.push(dep);
+        if (!known.has(dep)) rustDeps.push(dep);
+        known.add(dep);
         if (Object.hasOwn(RUST_FRAMEWORK_MAP, dep)) fwSet.add(RUST_FRAMEWORK_MAP[dep]);
       }
+      for (const dep of rustDevDeps) known.add(dep);
       for (const dep of workspace.devDeps) {
-        if (!rustDeps.includes(dep) && !rustDevDeps.includes(dep)) rustDevDeps.push(dep);
+        if (!known.has(dep)) rustDevDeps.push(dep);
+        known.add(dep);
       }
 
       // Add to flat arrays for backward compat
@@ -480,9 +484,14 @@ function parseCargoDependencies(
   frameworkMap: Record<string, string>,
 ): void {
   let table: ReturnType<typeof cargoDependencyTable> = null;
+  // Asked of a set: 30,000 dependencies looked for in the list, one after another, held the server for 5 s.
+  const listed = { deps: new Set(deps), dev: new Set(devDeps) };
   const add = (name: string, dev: boolean, target: string | null) => {
-    const list = dev ? devDeps : deps;
-    if (!list.includes(name)) list.push(name);
+    const known = dev ? listed.dev : listed.deps;
+    if (!known.has(name)) {
+      known.add(name);
+      (dev ? devDeps : deps).push(name);
+    }
     // Defined, not assigned: a dependency named `__proto__` is a key like any other (review 9, F1).
     if (target) Object.defineProperty(depTargets, name, { value: target, enumerable: true, writable: true, configurable: true });
     if (Object.hasOwn(frameworkMap, name)) frameworkSet.add(frameworkMap[name]);

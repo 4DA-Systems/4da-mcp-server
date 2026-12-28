@@ -9,6 +9,7 @@
  */
 
 import { decodeText, FileTooLargeError, isMergeConflictError, NotRegularFileError, readRuleFile, UndecodedFileError } from "./text-file.js";
+import { conflictSides, CONFLICT_READING, isOpenConflict } from "./conflict-sides.js";
 import type { PrivateIndexEntry } from "./private-packages.js";
 
 /**
@@ -21,65 +22,17 @@ export type UnreadPart = { kind: "nothing" } | { kind: "sides"; sides: readonly 
 /** Error codes that say nothing, or a folder, is at the path. */
 const HOLDS_NOTHING = new Set(["ENOENT", "ENOTDIR", "EISDIR"]);
 
-/** What is left of the file whose reading threw `error` (readTextFile). */
-export function unreadPart(error: unknown): UnreadPart {
+/** What is left of the file whose reading threw `error` (readTextFile). `most`: the bytes of a conflict whose sides are parsed. */
+export function unreadPart(error: unknown, most = CONFLICT_READING.file): UnreadPart {
   if (error instanceof NotRegularFileError || HOLDS_NOTHING.has(String((error as { code?: unknown } | null)?.code))) return { kind: "nothing" };
   if (error instanceof UndecodedFileError) return { kind: "bytes", bytes: error.bytes };
   if (isMergeConflictError(error) && error.bytes) {
-    const sides = conflictSides(decodeText(error.bytes));
+    // Past the bound of what is parsed twice it is as a conflict that is not whole (conflict-sides.ts).
+    const sides = error.bytes.length <= most && !isOpenConflict(error.file) ? conflictSides(decodeText(error.bytes)) : null;
     return sides ? { kind: "sides", sides, bytes: error.bytes } : { kind: "bytes", bytes: error.bytes };
   }
   return { kind: "unknown" };
 }
-
-/** Whether `line` is git's marker of seven `sign`s: alone, or followed by a blank and a label. */
-function isMarker(line: string, sign: string): boolean {
-  if (!line.startsWith(sign.repeat(7))) return false;
-  const next = line[7];
-  return next === undefined || next === " " || next === "\t" || next === "\r";
-}
-
-/**
- * The two files a merge conflict was made of, when every block of it is closed: the text with each block replaced by its
- * first part, and by its last. What stands between `|||||||` and `=======` (the version both sides began from) belongs
- * to neither. Null for text whose markers are not in that order, or stand outside a block: which side a line is on is
- * then not known. One pass over the lines.
- */
-export function conflictSides(text: string): [string, string] | null {
-  const ours: string[] = [];
-  const theirs: string[] = [];
-  let part: "both" | "ours" | "base" | "theirs" = "both";
-  let blocks = 0;
-  for (const line of text.split("\n")) {
-    if (isMarker(line, "<")) {
-      if (part !== "both") return null;
-      part = "ours";
-      blocks++;
-    } else if (part === "ours" && isMarker(line, "|")) part = "base";
-    else if (divides(line)) {
-      if (part !== "ours" && part !== "base") return null;
-      part = "theirs";
-    } else if (isMarker(line, ">")) {
-      if (part !== "theirs") return null;
-      part = "both";
-    } else {
-      if (part === "both" || part === "ours") ours.push(line);
-      if (part === "both" || part === "theirs") theirs.push(line);
-    }
-  }
-  return part === "both" && blocks > 0 ? [ours.join("\n"), theirs.join("\n")] : null;
-}
-
-/** Whether a line of `text` divides the two parts of a block: seven `=` and nothing else. */
-const divides = (line: string): boolean => line === "=======" || line === "=======\r";
-
-/** Whether `text` holds a line git marks a conflict with (a start, a divider or an end), whether or not the blocks are whole. */
-export function holdsConflictMarker(text: string): boolean {
-  return /[<=>]{7}/.test(text) && text.split("\n").some((line) => isMarker(line, "<") || isMarker(line, ">") || divides(line));
-}
-
-/** Why a file whose conflict cannot be taken apart into two is not known (completing "<file> ..."). */
-export const openConflictReason = (name: string): string => `holds git merge-conflict markers and could not be read as two whole files, so what it takes from where is not known (resolve the conflict in ${name})`;
 
 /** UTF-32 in either byte order as text; a character past the first 65,536 (no setting is written with one) as U+FFFD. */
 function utf32Text(bytes: Buffer, bigEndian: boolean): string {
@@ -177,9 +130,6 @@ export interface LockSide {
   fromPublic: readonly string[];
 }
 
-/** Git and local code: a source that is no registry says nothing of the registry's package of the name. */
-const isRegistrySource = (entry: PrivateIndexEntry): boolean => !entry.local && !/^git\b/i.test(entry.registry);
-
 /**
  * What a Cargo.lock, uv.lock, poetry.lock, pdm.lock or Pipfile.lock that was not read (`error`) could make private.
  *
@@ -187,11 +137,11 @@ const isRegistrySource = (entry: PrivateIndexEntry): boolean => !entry.local && 
  * shows be looked up when asked about (7 requests for a crate, 5 for a Python package; in 6.7.2 too), where an npm
  * lockfile in that state sent nothing. A conflict whose sides are both whole: what either side takes from a private
  * source, and no other name. A name the same side also installs from the public registry stays looked up, as it is with
- * the lockfile read; so does one that a side takes from git or a folder and the other from the public registry. Anything
+ * the lockfile read. Anything
  * else (`side` gives null for a side that does not parse): every name.
  */
 export function unreadLockSources(file: string, error: unknown, side: (text: string) => LockSide | null): PrivateIndexEntry[] {
-  const part = unreadPart(error);
+  const part = unreadPart(error, CONFLICT_READING.lock);
   if (part.kind === "nothing") return [];
   if (part.kind === "sides") {
     const read = part.sides.map((text) => {
@@ -206,7 +156,7 @@ export function unreadLockSources(file: string, error: unknown, side: (text: str
       const kept = new Map<string, PrivateIndexEntry>();
       read.forEach((r, i) => {
         for (const e of r.entries) {
-          if (known[i].has(e.name) || (!isRegistrySource(e) && known[1 - i].has(e.name))) continue;
+          if (known[i].has(e.name)) continue;
           kept.set(`${e.name}\0${e.version ?? ""}\0${e.registry}`, e);
         }
       });

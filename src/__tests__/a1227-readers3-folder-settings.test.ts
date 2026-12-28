@@ -115,7 +115,8 @@ describe("which manifests with no lockfile are read for their sources", () => {
     // Every member is still known as a local package, through the root.
     expect(live.lookupPrivateReason("npm", "zq-m7")).toContain("a workspace member");
     live.dispose();
-    expect(asked).toBeLessThan(N * 12);
+    // Seven looks for each; nine when each is read for its own sources too (2026-12-28: a file read in one reading is kept for all of it).
+    expect(asked).toBeLessThan(N * 8);
   });
 
   it("a server started in such a member knows the others by the workspace root above it", () => {

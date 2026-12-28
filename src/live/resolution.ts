@@ -18,13 +18,14 @@
  * when a signature moves. Stat calls only: no timers, no watchers.
  */
 
+import { createHash } from "node:crypto";
 import * as os from "node:os";
 import * as path from "node:path";
 import { oversize, tooLargeText } from "./bounded-read.js";
-import { anySignatureChanged, fileSignature, signatureMap, signatureMtime, type FileSignature } from "./file-signature.js";
+import { addSignatures, anySignatureChanged, fileSignature, signatureSize, signatureMap, signatureMtime, type FileSignature } from "./file-signature.js";
 import { normalizePythonName, pastSizeCap, requirementFiles } from "./lockfile-parsers-pygo.js";
 import { checkInstallState } from "./install-state.js";
-import { expandWorkspaces, memberNamesOf, pnpmYamlList, readManifestDeclarations } from "./js-manifests.js";
+import { expandWorkspaces, pnpmYamlList, readManifestDeclarations } from "./js-manifests.js";
 import { CATALOGS_PAST_BOUND, lazyNpmCatalogs, type CatalogMemo } from "./npm-catalog.js";
 import { classifyNpmSpec } from "./npm-spec.js";
 import { AMBIGUOUS_SPEC_MARK, AMBIGUOUS_SPEC_START, NOT_PARSED, UNREAD_CATALOG_MARK, cargoTextNamesPrivate, manifestPrivateSources, type CargoManifestsRead, type CargoRootsRead } from "./private-packages.js";
@@ -35,18 +36,20 @@ import { cargoPlatformRecheckDue, cargoPlatformStatus } from "./cargo-platform.j
 import { parsePyprojectDependencies } from "../project-manifests.js";
 import { scanCurrentProject } from "../project-scanner.js";
 import { workspaceSearchDirs } from "../project-tree.js";
-import { NOT_TOML } from "./cargo-members.js";
+import { NOT_TOML, oneMemberPass, type MemberPass } from "./cargo-members.js";
 import { cutText, MAX_VERSION_LENGTH, nameTooLong, withoutUnreadableReleases } from "./release-length.js";
 import { FileTooLargeError, projectBytesRead, readManifestText, readRuleFile, readTextFile } from "./text-file.js";
 import { readPackageDeclarations, readPackageManifests } from "./unread-package.js";
 import { unreadPyprojectSources } from "./unread-pyproject.js";
 import { unreadFileEntry } from "./unread-file.js";
+import { bothSidesSteps, keptForSides, notAllRead } from "./conflict-sides.js";
+import { notingReads, tooManyReads, WATCHED_READS, withReadsNoted } from "./reads-seen.js";
 import { runSteps, type Steps } from "./yield-point.js";
 import type { InstallDriftRecord, ResolutionSourceRecord, ResolvedDependency } from "./types.js";
 import type { LockfileProblem, UncheckableDependency, UnpinnedRequirements, VersionSource } from "./lockfile-types.js";
 import type { PrivateIndexEntry } from "./private-packages.js";
 import type { InitStep } from "./init-failure.js";
-import { projectExists, projectStatSync } from "../project-fs.js";
+import { projectExists, projectReaddirSync, projectStatSync } from "../project-fs.js";
 
 /** The inputs of one resolution, kept so the same resolution can be re-run. */
 export interface ResolutionGroup {
@@ -106,6 +109,10 @@ export interface GroupResolution {
    * as a digest. When only these moved and the digest holds, the group is not re-resolved.
    */
   digests?: Array<{ file: string; digest: string }>;
+  /** Files in a merge conflict that say where packages come from: read by their sides (`whole`), or not known (`open`). */
+  conflicts?: ReadonlyMap<string, "whole" | "open">;
+  /** Why no name that is not installed is treated as public: more was read for this group than is watched (WATCHED_READS). */
+  unwatched?: string;
   /** Cargo: resolved while cargo had not said which crates this host builds (it failed, or had not answered yet). */
   platformUnfiltered?: true;
   resolvedAt: string;
@@ -137,7 +144,7 @@ function workspaceMemberDirs(dir: string, workspaces: string[]): string[] {
   }
   if (patterns.length === 0) return [];
   try {
-    return expandWorkspaces(dir, patterns).dirs;
+    return keptForSides([dir, ...patterns].join("\0"), () => expandWorkspaces(dir, patterns)).dirs;
   } catch {
     return [];
   }
@@ -173,7 +180,23 @@ function specWords(kind: "git" | "url" | "file" | "local" | "catalog" | "ambiguo
 /** An alias key, or a catalog entry that could not be read: an entry that does not say where its name comes from. */
 const saysNoSource = (d: NotRegistryDependency): boolean => d.aliasKey === true || d.unknownSource === true;
 
-function nonRegistryDirect(dir: string, read: VersionSource, watched: Set<string>, aliases: Map<string, string>, catalogProblems: Array<{ file: string; why: string; names: string[] }> = [], pass?: WorkspacePass): NotRegistryDependency[] {
+/**
+ * The most bytes of its members' package.json files one reading of a workspace reads (a field, so that a test can lower
+ * it): they are read in one go. Past it no name that is not installed is treated as public (the group's `unwatched`).
+ */
+export const MEMBER_READING = { most: 16 * 1024 * 1024 };
+
+/** What one group's reading of a workspace keeps beside its answer. */
+interface MembersRead {
+  /** Set to how many members there are when they were not all read (MEMBER_READING). */
+  tooMany: number;
+  /** The signatures taken before the files were read: they hold their sizes. */
+  signatures: ReadonlyMap<string, FileSignature>;
+  /** The digest of each member's manifest that is one JSON text (manifestDigest): it is not read a second time for it. */
+  digests: Map<string, string>;
+}
+
+function nonRegistryDirect(dir: string, read: VersionSource, watched: Set<string>, aliases: Map<string, string>, catalogProblems: Array<{ file: string; why: string; names: string[] }> = [], pass?: WorkspacePass, kept?: MembersRead): NotRegistryDependency[] {
   const out = new Map<string, NotRegistryDependency>();
   // With a pass, what its catalogs could not answer is kept for the pass: a root's too, which no member's caller sees.
   if (pass) catalogProblems = pass.problems;
@@ -200,11 +223,21 @@ function nonRegistryDirect(dir: string, read: VersionSource, watched: Set<string
   const root = readPackageDeclarations(manifestFile);
   const manifests: Array<{ file: string; base: string; declared: NonNullable<typeof root>["declared"] }> = root ? [{ file: manifestFile, base: dir, declared: root.declared }] : [];
   const members = root ? workspaceMemberDirs(dir, root.workspaces) : [];
+  // Each member is read once here: what it declares, and the name it gives itself.
+  const memberNames: Array<{ rel: string; names: string[] }> = [];
+  let bytes = 0;
   for (const rel of members) {
     const base = path.join(dir, rel);
     const file = path.join(base, "package.json");
+    if (kept && (bytes += signatureSize(kept.signatures.get(file))) > MEMBER_READING.most) {
+      kept.tooMany = members.length;
+      break;
+    }
     const member = readPackageDeclarations(file);
-    if (member) manifests.push({ file, base, declared: member.declared });
+    if (!member) continue;
+    if (kept && !member.notJson) kept.digests.set(file, manifestDigest(member.manifests[0]));
+    manifests.push({ file, base, declared: member.declared });
+    memberNames.push({ rel, names: member.names });
   }
   for (const m of manifests) {
     for (const d of m.declared) {
@@ -242,11 +275,9 @@ function nonRegistryDirect(dir: string, read: VersionSource, watched: Set<string
       if (target) add({ name: target, file: m.file, from: `named in an npm: alias npm refuses to install (${d.spec.trim().slice(0, 120)})` });
     }
   }
-  if (members.length > 0) {
-    const names = memberNamesOf(dir, members).names;
-    for (const rel of members) {
-      const member = readPackageDeclarations(path.join(dir, rel, "package.json"));
-      for (const name of member?.names ?? []) if (name && (names.has(name) || member?.notJson)) add({ name, file: manifestFile, from: `a workspace member (${rel.split(path.sep).join("/")})`, at: path.join(dir, rel) });
+  {
+    for (const { rel, names } of memberNames) {
+      for (const name of names) if (name) add({ name, file: manifestFile, from: `a workspace member (${rel.split(path.sep).join("/")})`, at: path.join(dir, rel) });
     }
   }
   // An override, resolution or pnpm override that forces a dependency to local code, git or a URL
@@ -442,12 +473,12 @@ export function* resolveGroupSteps(group: ResolutionGroup, onStep: (step: InitSt
   // so the group is resolved again once the file changes.
   const past = [...signatures.keys()].flatMap((file) => {
     const size = oversize(file);
-    return size === null ? [] : [{ file, reason: tooLargeText(size), error: new FileTooLargeError(file, size) }];
+    return size === null ? [] : [{ file, reason: tooLargeText(size, file), error: new FileTooLargeError(file, size) }];
   });
   const tooLarge: LockfileProblem[] = past.map(({ file, reason }) => ({ file, error: reason, ecosystem }));
   if (tooLarge.length > 0) {
     // What the names of the folder come from is not known where such a file could say so (npm's lockfiles are read for it by themselves).
-    const hidden = ecosystem === "PyPI" || ecosystem === "crates.io" ? pastSizeCap(past) : { privateIndex: [], registryWide: [] };
+    const hidden = ecosystem === "PyPI" || ecosystem === "crates.io" || ecosystem === "Go" ? pastSizeCap(past) : { privateIndex: [], registryWide: [] };
     return {
       group,
       resolved: [],
@@ -469,12 +500,15 @@ export function* resolveGroupSteps(group: ResolutionGroup, onStep: (step: InitSt
   }
 
   onStep("parsing a lockfile");
+  /** Every path the readers below open or look for, watched with the rest (reads-seen.ts). */
+  const reads = new Map<string, FileSignature>();
   // An entry whose version or name is too long to be any registry's release is not read, whichever reader gave it (release-length.ts).
-  const { read, names: skippedNames } = withoutUnreadableReleases(yield* resolveVersionSourceSteps(group.dir, ecosystem, group.scanRoot), ecosystem);
+  const { read, names: skippedNames } = withoutUnreadableReleases(yield* notingReads(group.dir, reads, resolveVersionSourceSteps(group.dir, ecosystem, group.scanRoot)), ecosystem);
   // The include files read for their index options (PyPI), there or not: an edit that adds an index
   // to one, or a missing one created, changes which names are private, so it re-resolves the group.
   // Unwatched, a project read as public stayed public until a restart (audit 2026-12-20).
-  for (const file of read.inputs ?? []) if (!signatures.has(file)) signatures.set(file, fileSignature(file));
+  // (With the signature from before it was read, where it was noted: an edit between the two is a change.)
+  for (const file of read.inputs ?? []) if (!signatures.has(file)) signatures.set(file, reads.get(path.resolve(file)) ?? fileSignature(file));
   // A manifest that cannot be parsed, whatever the lockfile beside it: named as unreadable, never
   // "nothing declared" (review 2026-11-24: beside a readable lockfile it read as complete and clean).
   const manifestNamed = manifest !== null && (read.problems ?? []).some((p) => path.resolve(p.file) === path.resolve(manifest));
@@ -505,10 +539,30 @@ export function* resolveGroupSteps(group: ResolutionGroup, onStep: (step: InitSt
   const catalogProblems: Array<{ file: string; why: string; names: string[] }> = [];
   // a1201 (A3): every other ecosystem's names its lockfile installs only from git, a URL or an archive
   // (lockOnlyNotRegistry) join the same list, so they stay withheld here and in other projects.
-  const notRegistry = ecosystem === "npm" ? nonRegistryDirect(group.dir, read, watched, manifestAliases, catalogProblems) : lockNotRegistryEntries(read, ecosystem);
+  // Each file in a merge conflict (package.json, pnpm-workspace.yaml) by its sides: what either gives is in force.
+  yield;
+  const over: MembersRead = { tooMany: 0, signatures: reads, digests: new Map() };
+  const direct = ecosystem === "npm" ? yield* notingReads(group.dir, reads, bothSidesSteps(() => nonRegistryDirect(group.dir, read, watched, manifestAliases, catalogProblems, undefined, over))) : null;
+  const notRegistry = direct ? (direct.answers.length > 1 ? distinct(direct.answers.flat()) : direct.answers[0]) : lockNotRegistryEntries(read, ecosystem);
   const aliasOf = (name: string) => read.aliases?.get(name) ?? manifestAliases.get(name) ?? name;
   const real = (names: string[]) => (read.aliases || manifestAliases.size > 0 ? [...new Set(names.map(aliasOf))] : names);
-  for (const file of watched) if (!signatures.has(file)) signatures.set(file, signatureMap([file]).get(file) ?? "absent");
+  for (const file of watched) if (!signatures.has(file)) signatures.set(file, reads.get(path.resolve(file)) ?? fileSignature(file));
+  // A project with no pin at all: the lockfiles looked for above it are watched with the rest.
+  const declaredOnly = ecosystem === "PyPI" && !read.source ? withReadsNoted(group.dir, reads, () => pyprojectUnpinned(group.dir, read.uncheckable ?? [])) : [];
+  const unwatched =
+    reads.size > WATCHED_READS.most
+      ? tooManyReads(reads.size)
+      : over.tooMany > 0
+        ? `belongs to a workspace of ${over.tooMany.toLocaleString("en-US")} members whose package.json files are more than the ${MEMBER_READING.most / 1048576} MB this server reads of them together, so what they take from where is not known`
+        : direct
+          ? notAllRead(direct)
+          : null;
+  // A package.json and a folder can change with nothing read from them changing (inputDigest).
+  const added = new Map([...reads].slice(0, WATCHED_READS.most).filter(([file]) => !signatures.has(file)));
+  addSignatures(signatures, added);
+  for (const [file, signature] of added) {
+    if (isFolderSignature(signature) || path.basename(file) === "package.json") digests.push({ file, digest: over.digests.get(file) ?? inputDigest(file, group.dir) });
+  }
   const elsewhere = new Set(notRegistry.map((d) => d.name));
   // a1201 (A3): the same for the other ecosystems' lockfiles: a declared name the lockfile installs
   // only from git, a URL or an archive (never a registry release of it) is not the registry package of
@@ -575,7 +629,7 @@ export function* resolveGroupSteps(group: ResolutionGroup, onStep: (step: InitSt
   // only themselves. What they pull in is resolved nowhere, so it was never checked.
   const pinned = ranges ? read.instances.length : 0;
   const unresolved = ranges && read.source && ranges.size + pinned > 0 ? { manifest: read.source, ranges: ranges.size, pinned } : null;
-  const unpinned = [...(read.unpinned ?? []), ...(ecosystem === "PyPI" && !read.source ? pyprojectUnpinned(group.dir, read.uncheckable ?? []) : [])];
+  const unpinned = [...(read.unpinned ?? []), ...declaredOnly];
   // Resolved without the host-platform filter: resolved again once cargo is asked again (cargo-platform.ts), so
   // a failed `cargo tree` (crates not fetched yet after a pull) is not this lockfile's answer for the session.
   const platformUnfiltered = platformAtAudit !== null && !platformAtAudit.filtered && platformAtAudit.retryAt !== undefined;
@@ -603,12 +657,32 @@ export function* resolveGroupSteps(group: ResolutionGroup, onStep: (step: InitSt
     signatures,
     digests,
     ...(platformUnfiltered ? { platformUnfiltered: true as const } : {}),
+    ...(direct && direct.conflicts.size > 0 ? { conflicts: direct.conflicts } : {}),
+    ...(unwatched ? { unwatched } : {}),
     resolvedAt,
   };
 }
 
+/** Each entry once: both sides of a merge conflict give what they agree on. */
+const distinct = (entries: NotRegistryDependency[]): NotRegistryDependency[] => [...new Map(entries.map((e) => [JSON.stringify(e), e])).values()];
+
+/** Whether a signature is a folder's: only those have the change time here (fileSignature). */
+const isFolderSignature = (signature: FileSignature): boolean => signature.split(":").length === 4;
+
+/** The names of the folders in `dir`: what a workspace pattern is matched against. */
+function foldersIn(dir: string): string[] {
+  try {
+    return projectReaddirSync(dir, { withFileTypes: true }).filter((d) => !d.isFile()).map((d) => d.name).sort();
+  } catch {
+    return [];
+  }
+}
+
 /** The package.json fields a resolution reads; any other field (scripts, metadata) can change freely. */
 const MANIFEST_FIELDS = ["name", "dependencies", "devDependencies", "optionalDependencies", "peerDependencies", "bundleDependencies", "bundledDependencies", "workspaces", "overrides", "resolutions", "pnpm", "catalog", "catalogs", "packageManager"];
+
+/** What a resolution reads of a package.json, in a word. */
+const manifestDigest = (record: Record<string, unknown>): string => `json:${createHash("sha1").update(JSON.stringify(MANIFEST_FIELDS.map((k) => record[k] ?? null))).digest("base64")}`;
 
 /**
  * What a resolution read from `file`, as a string that changes when that does: the dependency fields
@@ -618,7 +692,7 @@ const MANIFEST_FIELDS = ["name", "dependencies", "devDependencies", "optionalDep
 function inputDigest(file: string, groupDir: string): string {
   try {
     const st = projectStatSync(file);
-    if (st.isDirectory()) return `dir:${requirementFiles(groupDir).join("|")}`;
+    if (st.isDirectory()) return `dir:${requirementFiles(groupDir).join("|")}\0${foldersIn(file).join("/")}`;
   } catch {
     return "absent";
   }
@@ -634,7 +708,7 @@ function inputDigest(file: string, groupDir: string): string {
     const parsed: unknown = JSON.parse(text);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return `text:${text}`;
     const record = parsed as Record<string, unknown>;
-    return `json:${JSON.stringify(MANIFEST_FIELDS.map((k) => record[k] ?? null))}`;
+    return manifestDigest(record);
   } catch {
     return `text:${text}`;
   }
@@ -704,6 +778,8 @@ export interface UnlockedManifestSources {
   /** The manifests that were not read (each entry's `file` and `unread`): what their folders install from is not known. */
   unread: Array<{ ecosystem: string; entry: PrivateIndexEntry }>;
   files: string[];
+  /** Files in a merge conflict met on the way: read by their sides, or not known. */
+  conflicts?: ReadonlyMap<string, "whole" | "open">;
 }
 
 /**
@@ -730,7 +806,32 @@ export interface UnlockedManifestSources {
  *
  * `inputs` is given the other files read on the way (the workspace root a Cargo.toml inherits from) with their signatures.
  */
-export function unlockedManifestSources(root: string, manifests: ReadonlyArray<{ path: string; ecosystem: string }>, known: ReadonlyArray<ResolutionGroup>, inputs?: Map<string, FileSignature>): UnlockedManifestSources {
+export const unlockedManifestSources = (root: string, manifests: ReadonlyArray<{ path: string; ecosystem: string }>, known: ReadonlyArray<ResolutionGroup>, inputs?: Map<string, FileSignature>): UnlockedManifestSources => runSteps(unlockedManifestSourcesSteps(root, manifests, known, inputs));
+
+/** The same as steps, pausing between the readings of files in a merge conflict. `pass`: the Cargo members the walk has read. */
+export function* unlockedManifestSourcesSteps(root: string, manifests: ReadonlyArray<{ path: string; ecosystem: string }>, known: ReadonlyArray<ResolutionGroup>, inputs?: Map<string, FileSignature>, pass?: MemberPass): Steps<UnlockedManifestSources> {
+  const reads = new Map<string, FileSignature>();
+  let ours = true;
+  // Each file in a merge conflict by its sides. The second reading has a pass of its own: what the first parsed is the other side's.
+  const read = yield* notingReads(
+    root,
+    reads,
+    bothSidesSteps(() => {
+      const own = ours ? pass : new Map();
+      ours = false;
+      return oneMemberPass(() => unlockedSourcesOnce(root, manifests, known, inputs), own);
+    }),
+  );
+  const { answers, conflicts } = read;
+  const out: UnlockedManifestSources = { entries: answers.flatMap((a) => a.entries), unread: answers.flatMap((a) => a.unread), files: answers[0].files, ...(conflicts.size > 0 ? { conflicts } : {}) };
+  if (inputs) addSignatures(inputs, new Map([...reads].slice(0, WATCHED_READS.most)));
+  if (reads.size > WATCHED_READS.most) for (const ecosystem of new Set(manifests.map((m) => m.ecosystem))) out.unread.push({ ecosystem, entry: unreadFileEntry(path.resolve(root, manifests[0].path), tooManyReads(reads.size)) });
+  const partly = notAllRead(read);
+  if (partly) for (const ecosystem of new Set(manifests.map((m) => m.ecosystem))) out.unread.push({ ecosystem, entry: unreadFileEntry(path.resolve(root, manifests[0].path), partly) });
+  return out;
+}
+
+function unlockedSourcesOnce(root: string, manifests: ReadonlyArray<{ path: string; ecosystem: string }>, known: ReadonlyArray<ResolutionGroup>, inputs?: Map<string, FileSignature>): UnlockedManifestSources {
   const out: UnlockedManifestSources = { entries: [], unread: [], files: [] };
   // What the manifests of each ecosystem have had read for them so far (UNLOCKED_READING).
   const readFor = new Map<string, number>();

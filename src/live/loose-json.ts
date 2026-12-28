@@ -6,7 +6,9 @@
  * is passed over). Bun 1.3.14 stops at the same encodings and reads more: comments, a comma before a closing bracket, text
  * in single quotes, any Unicode blank, `\x` and `\v` escapes, a number for a key, and whatever follows the first value
  * (each run with no network, 2026-12-28). A dependency it takes from git in such a file is one this server's JSON reader
- * does not see. A key written twice is kept as Bun keeps it, by its first value, with the entries of both tables.
+ * does not see. At a bare word for a key it prints "Expected string" and goes on with what it can. Of a name written twice
+ * in one table it asked the host of the git source in both orders, so a value that says a source other than the registry
+ * stands, whichever comes first.
  */
 
 /** Deeper than this a value is not followed: the text is then not known. */
@@ -20,9 +22,12 @@ const NOTHING = Symbol("no value");
 type Table = Record<string, unknown>;
 const isTable = (v: unknown): v is Table => typeof v === "object" && v !== null && !Array.isArray(v);
 
-/** Keep `value` under `key`: the first value stands, and a second table adds what the first does not hold. */
+/** A spec that says a place: a scheme, a path, or `owner/name`; never a version, a range or a tag (nor an alias of a registry package). */
+const saysPlace = (v: unknown): boolean => typeof v === "string" && !/^\s*(?:npm|jsr|catalog):/i.test(v) && /[/:\\]/.test(v);
+
+/** Keep `value` under `key`: the first value stands but for one that says a place, and a second table adds its entries. */
 function keep(table: Table, key: string, value: unknown): void {
-  if (!Object.hasOwn(table, key)) table[key] = value;
+  if (!Object.hasOwn(table, key) || (saysPlace(value) && !saysPlace(table[key]) && !isTable(table[key]))) table[key] = value;
   else if (isTable(table[key]) && isTable(value)) for (const [k, v] of Object.entries(value)) keep(table[key] as Table, k, v);
 }
 
@@ -76,6 +81,14 @@ export function looseJson(text: string): unknown {
     const read = text.slice(from, at);
     return /^(?:\.?\d|true$|false$|null$)/.test(read);
   };
+  /** A key with no quotes: a number, or a word (Bun complains of it and reads on). */
+  const bare = (): boolean => {
+    const from = at;
+    if (word()) return true;
+    at = from;
+    while (at < text.length && /[\w$@/.-]/.test(text[at])) at++;
+    return at > from;
+  };
   const value = (depth: number): unknown => {
     if (depth > MAX_DEPTH) throw new LooseDepthError("nests too deep");
     skip();
@@ -95,7 +108,7 @@ export function looseJson(text: string): unknown {
         list.push(v);
       } else {
         const from = at;
-        const key = isQuote() ? quoted() : word() ? text.slice(from, at) : null;
+        const key = isQuote() ? quoted() : bare() ? text.slice(from, at) : null;
         skip();
         if (key === null || text[at++] !== ":") return NOTHING;
         const v = value(depth + 1);

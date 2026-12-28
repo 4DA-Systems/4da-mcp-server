@@ -10,7 +10,7 @@
  * index, FOURDA_PRIVATE_PACKAGES). Set FOURDA_OFFLINE=true to disable all network calls.
  */
 
-import { anySignatureChanged, fileSignature, signatureMap, type FileSignature } from "./file-signature.js";
+import { addSignatures, anySignatureChanged, fileSignature, signatureMap, type FileSignature } from "./file-signature.js";
 import * as path from "node:path";
 import type { SqliteDatabase } from "../sqlite-driver.js";
 import { LiveCache } from "./cache.js";
@@ -30,13 +30,15 @@ import type { CheckEcosystem, ReleaseMetadataSource } from "./release-metadata.j
 import { fetchRegistryHealthFor } from "./registry-health.js";
 import { commonPathRoot, dedupeDependencies, dedupeDependenciesSteps, emptyVulnResult } from "./dependency-set.js";
 import { unknownPackageJson } from "./unread-package.js";
-import { groupIsStale, resolveGroup, resolveGroupSteps, unlockedManifestSources, unlockedPythonGroups, withDeclaredNames, type GroupResolution, type ResolutionGroup } from "./resolution.js";
+import { bothSides, bothSidesSteps, notAllRead } from "./conflict-sides.js";
+import { withReadsNoted } from "./reads-seen.js";
+import { groupIsStale, resolveGroup, resolveGroupSteps, unlockedManifestSourcesSteps, unlockedPythonGroups, withDeclaredNames, type GroupResolution, type ResolutionGroup } from "./resolution.js";
 import { runSteps, runStepsYielding, STEP_MASK, type Steps, yieldIfDue } from "./yield-point.js";
 import { mapEcosystem } from "./version-resolver.js";
 import { oneMemberPass, takeMemberPass, type MemberPass } from "./cargo-members.js";
 import type { CargoManifestsRead, CargoRootsRead } from "./private-packages.js";
 import { normalizePythonName } from "./lockfile-parsers-pygo.js";
-import { SETTINGS_FOLDERS, withMergeConflicts, type TreeDiscovery } from "../project-tree.js";
+import { isLockfileName, SETTINGS_FOLDERS, withMergeConflicts, type TreeDiscovery } from "../project-tree.js";
 import { applyInstanceDevScope } from "./dev-scope.js";
 import { isDevOnlyCopy } from "./severity-scope.js";
 import type { LockfileProblem, UncheckableDependency, UnpinnedRequirements } from "./lockfile-types.js";
@@ -48,6 +50,7 @@ import {
   entryFile,
   manifestPrivateSources,
   normName,
+  npmLockPrivateSources,
   npmLockPrivateSourcesSteps,
   onDeclaredMirror,
   PrivatePackageRules,
@@ -276,7 +279,7 @@ export class LiveIntelligence {
    * from, and each manifest's signature as it was read (refreshUnlockedSources). Replaced whole, never changed in
    * place: the answers kept for a reading are kept for this object (keptMatches).
    */
-  private unlockedSources: { index: Map<string, PrivateIndexEntry>; unread: Map<string, { why: string; file: string }>; signatures: Map<string, FileSignature>; root: string; manifests: ReadonlyArray<{ path: string; ecosystem: string }>; known: ResolutionGroup[] } | null = null;
+  private unlockedSources: { index: Map<string, PrivateIndexEntry>; unread: Map<string, { why: string; file: string }>; signatures: Map<string, FileSignature>; root: string; manifests: ReadonlyArray<{ path: string; ecosystem: string }>; known: ResolutionGroup[]; conflicts?: ReadonlyMap<string, "whole" | "open"> } | null = null;
   /** Local code a group's go.work, uv.lock or poetry.lock names with its directory (PrivateIndexEntry.at). */
   private localPackages = new Map<GroupResolution, PrivateIndexEntry[]>();
   /** The project's own packages recognised in the dependency set, by `${ecosystem}\0${normalised name}`. */
@@ -726,9 +729,7 @@ export class LiveIntelligence {
     // index rules apply to its names and its dependencies are listed, never sent (pre-publish round 10, W4).
     const unlocked = unlockedPythonGroups(root, discovery?.unlockedManifests ?? [], groups);
     const all = unlocked.length > 0 ? [...groups, ...unlocked] : groups;
-    // Before the groups are applied: every answer kept for this reading sees them (F15).
-    this.noteUnlockedSources(root, discovery, all);
-    this.applyGroups(all, root, discovery?.registryConfigDirs ?? []);
+    this.applyGroups(all, root, discovery?.registryConfigDirs ?? [], this.noteUnlockedSources(root, discovery, all));
     this.discovery = discovery;
   }
 
@@ -746,9 +747,9 @@ export class LiveIntelligence {
     try {
       const unlocked = unlockedPythonGroups(root, discovery?.unlockedManifests ?? [], groups);
       const all = unlocked.length > 0 ? [...groups, ...unlocked] : groups;
-      this.noteUnlockedSources(root, discovery, all);
+      const unlockedSteps = this.noteUnlockedSources(root, discovery, all);
       run = ++this.initRun;
-      const steps = this.applyGroupsSteps(all, root, discovery?.registryConfigDirs ?? []);
+      const steps = this.applyGroupsSteps(all, root, discovery?.registryConfigDirs ?? [], unlockedSteps);
       const done = await runStepsYielding(steps, () => this.initRun === run, false);
       if (done) this.discovery = discovery;
       return done;
@@ -805,7 +806,35 @@ export class LiveIntelligence {
   getLockfileProblems(): LockfileProblem[] {
     const seen = new Set<string>();
     const key = (p: LockfileProblem) => `${p.file}\0${p.notCrossChecked ? "uncrossed" : "read"}`;
-    return this.groupResults.flatMap((r) => r.problems ?? []).filter((p) => !seen.has(key(p)) && (seen.add(key(p)), true));
+    const problems = this.groupResults.flatMap((r) => r.problems ?? []).filter((p) => !seen.has(key(p)) && (seen.add(key(p)), true));
+    return [...problems, ...this.conflictProblems(problems)];
+  }
+
+  /** The conflicts the readers of manifests met last (rebuildDependencySet). */
+  private manifestConflicts: ReadonlyArray<ReadonlyMap<string, "whole" | "open">> = [];
+
+  /**
+   * Every file of the project in a merge conflict that says where packages come from and that neither a group nor the
+   * walk names: a settings file (`.npmrc`, `.yarnrc.yml`, `uv.toml`, ...), a pnpm-workspace.yaml below the root.
+   */
+  private conflictProblems(named: readonly LockfileProblem[]): LockfileProblem[] {
+    const root = this.projectRoot;
+    if (root === null) return [];
+    const known = new Set([...named.map((p) => path.resolve(p.file)), ...(this.discovery?.unlockedManifests ?? []).filter((m) => m.unreadable).map((m) => path.resolve(root, m.path))]);
+    const met = [this.privateRules.conflicts, ...this.groupResults.flatMap((r) => (r.conflicts ? [r.conflicts] : [])), ...this.manifestConflicts, ...(this.unlockedSources?.conflicts ? [this.unlockedSources.conflicts] : [])];
+    const out = new Map<string, LockfileProblem>();
+    for (const [file, kind] of met.flatMap((m) => [...m])) {
+      const at = path.resolve(file);
+      if (known.has(at) || !insideDir(root, at)) continue;
+      const error = kind === "whole" ? "it holds git merge-conflict markers, so each of its two sides was read for where packages come from, and what either says is in force: resolve the conflict, then scan again" : "it holds git merge-conflict markers and could not be read as two whole files, so what it sets is not known: resolve the conflict, then scan again";
+      out.set(at, { file: at, mergeConflict: true, agreed: 1, error });
+    }
+    return [...out.values()];
+  }
+
+  /** `read`, with every path it opens or looks for among those the group watches (reads-seen.ts). Cargo's reader names its own. */
+  private noted<T>(r: GroupResolution, read: () => T): T {
+    return mapEcosystem(r.group.language) === "crates.io" ? read() : withReadsNoted(r.group.dir, r.signatures, read);
   }
 
   /**
@@ -841,18 +870,18 @@ export class LiveIntelligence {
     this.applyGroups(listed, root);
   }
 
-  /** Read where the dependencies of the manifests with no lockfile that are no group come from (unlockedManifestSources). Never throws. */
-  private noteUnlockedSources(root: string, discovery: TreeDiscovery | null, known: ResolutionGroup[]): void {
+  /** Read where the dependencies of the manifests with no lockfile that are no group come from (unlockedManifestSources), as steps. Never throws. */
+  private *noteUnlockedSources(root: string, discovery: TreeDiscovery | null, known: ResolutionGroup[]): Steps<void> {
     // The ones the walk gives to be read (more than it lists for an answer); a walk that gives none, the ones it lists.
     const manifests = discovery?.unlockedForSources ?? discovery?.unlockedManifests ?? [];
     this.memberPass = takeMemberPass(discovery) ?? new Map();
-    this.unlockedSources = manifests.length > 0 ? oneMemberPass(() => this.readUnlockedSources(root, manifests, known), this.memberPass) : null;
+    this.unlockedSources = manifests.length > 0 ? yield* this.readUnlockedSources(root, manifests, known, this.memberPass) : null;
   }
 
   /** The Cargo workspace members read for the start that is under way (the walk's reading of them), until the set is built. */
   private memberPass: MemberPass | null = null;
 
-  private readUnlockedSources(root: string, manifests: ReadonlyArray<{ path: string; ecosystem: string }>, known: ResolutionGroup[]): LiveIntelligence["unlockedSources"] {
+  private *readUnlockedSources(root: string, manifests: ReadonlyArray<{ path: string; ecosystem: string }>, known: ResolutionGroup[], pass?: MemberPass): Steps<LiveIntelligence["unlockedSources"]> {
     try {
       // Signatures first: a write that lands while a manifest is read still reads as a change.
       // A pyproject.toml that reads is a group, whose rules are read as a group's: only one that was not read is here.
@@ -863,7 +892,10 @@ export class LiveIntelligence {
       });
       if (listed.length === 0) return null;
       const signatures = signatureMap(listed.map((m) => path.resolve(root, m.path)));
-      const read = unlockedManifestSources(root, listed.filter((m) => !takesFromNowhere(root, m.path)), known, signatures);
+      const looked = new Map<string, FileSignature>();
+      const sourced = withReadsNoted(root, looked, () => listed.filter((m) => !takesFromNowhere(root, m.path)));
+      addSignatures(signatures, looked);
+      const read = yield* unlockedManifestSourcesSteps(root, sourced, known, signatures, pass);
       const index = new Map<string, PrivateIndexEntry>();
       for (const { ecosystem, entry } of read.entries) {
         const key = `${ecosystem}\0${normName(ecosystem, entry.name)}`;
@@ -872,7 +904,7 @@ export class LiveIntelligence {
       // One that was not read: what its folder installs from is not known, for any name of the ecosystem (registryPrivate).
       const unread = new Map<string, { why: string; file: string }>();
       for (const { ecosystem, entry } of read.unread) if (!unread.has(ecosystem)) unread.set(ecosystem, { why: unreadRuleReason(entryFile(entry), entry.unread ?? "could not be read", ecosystem), file: entryFile(entry) });
-      return { index, unread, signatures, root, manifests: listed, known };
+      return { index, unread, signatures, root, manifests: listed, known, ...(read.conflicts ? { conflicts: read.conflicts } : {}) };
     } catch {
       return null;
     }
@@ -882,21 +914,21 @@ export class LiveIntelligence {
   private refreshUnlockedSources(): void {
     const kept = this.unlockedSources;
     if (!kept || !anySignatureChanged(kept.signatures)) return;
-    this.unlockedSources = this.readUnlockedSources(kept.root, kept.manifests, kept.known);
+    this.unlockedSources = runSteps(this.readUnlockedSources(kept.root, kept.manifests, kept.known));
   }
 
-  private applyGroups(groups: ResolutionGroup[], projectRoot: string | null, memberConfigDirs: string[] = []): void {
+  private applyGroups(groups: ResolutionGroup[], projectRoot: string | null, memberConfigDirs: string[] = [], unlocked?: Steps<void>): void {
     this.initRun++;
     try {
-      runSteps(this.applyGroupsSteps(groups, projectRoot, memberConfigDirs));
+      runSteps(this.applyGroupsSteps(groups, projectRoot, memberConfigDirs, unlocked));
     } catch (error) {
       this.failClosed(projectRoot, groups, memberConfigDirs, error);
       throw error;
     }
   }
 
-  /** applyGroups as steps (runSteps / runStepsYielding, pre-publish round 10, W11); true when done. */
-  private *applyGroupsSteps(groups: ResolutionGroup[], projectRoot: string | null, memberConfigDirs: string[]): Steps<true> {
+  /** applyGroups as steps (runSteps / runStepsYielding, pre-publish round 10, W11); true when done. `unlocked`: noteUnlockedSources. */
+  private *applyGroupsSteps(groups: ResolutionGroup[], projectRoot: string | null, memberConfigDirs: string[], unlocked?: Steps<void>): Steps<true> {
     // No pause point before the rules are read. A project already read is walked again by the call that finds a watched
     // folder changed (walkAgain), and the walk records the new signatures: a second call that began in a turn given here
     // would find nothing changed and be answered from the rules of before the walk, though the walk had already found
@@ -905,6 +937,11 @@ export class LiveIntelligence {
     // (PrivatePackageRules.reread): every directory an earlier walk gave stays an input, and what the last rules said is
     // held while its source is missing. Built from nothing here, a re-walk forgot both (review 15, F1, F2).
     this.privateRules = this.privateRules.reread(process.env, { dirs: [...new Set([...(projectRoot ? [projectRoot] : []), ...groups.map((g) => g.dir)])], memberDirs: memberConfigDirs });
+    // Before the groups are applied: every answer kept for this reading sees them (F15).
+    if (unlocked) {
+      yield* unlocked;
+      yield;
+    }
     // A group read before that is no group now is kept, with the registry-wide reason its own files gave, while its folder
     // is away or the file that reason came from is missing (a requirements file deleted, or the folder now another
     // ecosystem's project: review 19, F4); one whose folder and file are there but is no group now was changed, and is
@@ -951,7 +988,10 @@ export class LiveIntelligence {
     this.npmLockPrivate = new Map();
     for (const r of this.groupResults) {
       if (mapEcosystem(r.group.language) !== "npm") continue;
-      this.npmLockPrivate.set(r, yield* npmLockPrivateSourcesSteps(r.group.dir, this.privateRules.publicMirrors));
+      const found = yield* npmLockPrivateSourcesSteps(r.group.dir, this.privateRules.publicMirrors);
+      // A lockfile in a merge conflict is read by its sides too: an entry both sides write has the place of the last one in the whole text.
+      const conflicted = (r.problems ?? []).some((p) => p.mergeConflict && isLockfileName(p.file));
+      this.npmLockPrivate.set(r, conflicted ? [...found, ...bothSides(() => npmLockPrivateSources(r.group.dir, this.privateRules.publicMirrors)).answers.flat()] : found);
     }
     yield;
     // A private registry or index the manifest itself names (Cargo `registry =`, uv `index =`,
@@ -962,32 +1002,36 @@ export class LiveIntelligence {
     // a registry copy of the same name elsewhere in the tree is still checked (review 2026-11-24).
     const npmNotRegistry = (r: GroupResolution): PrivateIndexEntry[] =>
       (r.notRegistry ?? []).map((d) => ({ name: d.name, version: null, registry: d.from, file: d.file, local: true as const, ...(d.at ? { at: d.at } : {}), ...(d.aliasKey ? { aliasKey: true as const } : {}), ...(d.unknownSource ? { unknownSource: true as const } : {}) }));
-    const cargoRoots: CargoRootsRead = new Map();
-    const cargoManifests: CargoManifestsRead = new Map();
     // A lockfile says where a crate comes from: one whose workspace root was not read is then known.
     const lockSays = (r: GroupResolution, p: PrivateIndexEntry) => p.unknownSource === true && r.source?.kind === "lockfile" && r.audit.some((d) => d.version !== null && normName(d.ecosystem, d.name) === normName(d.ecosystem, p.name));
     const memberPass = this.memberPass;
     this.memberPass = null;
-    this.manifestPrivate = oneMemberPass(
-      () =>
-        new Map(
-          this.groupResults
-            .map((r): [GroupResolution, PrivateIndexEntry[]] => [r, [...manifestPrivateSources(r.group.dir, mapEcosystem(r.group.language), { within: r.group.scanRoot, roots: cargoRoots, manifests: cargoManifests, inputs: r.signatures }).filter((p) => !lockSays(r, p)), ...npmNotRegistry(r), ...(mapEcosystem(r.group.language) === "npm" ? unknownPackageJson(r.group.dir) : [])]])
-            .filter(([, list]) => list.length > 0),
-        ),
-      memberPass,
+    // Each manifest in a merge conflict by its sides (conflict-sides.ts): the second reading shares nothing the first parsed.
+    let ours = true;
+    const manifests = yield* bothSidesSteps(() => {
+      const roots: CargoRootsRead = new Map();
+      const read: CargoManifestsRead = new Map();
+      const shared = ours ? memberPass : new Map();
+      ours = false;
+      return oneMemberPass(() => this.groupResults.map((r) => this.noted(r, () => manifestPrivateSources(r.group.dir, mapEcosystem(r.group.language), { within: r.group.scanRoot, roots, manifests: read, inputs: r.signatures }))), shared);
+    });
+    this.manifestPrivate = new Map(
+      this.groupResults
+        .map((r, i): [GroupResolution, PrivateIndexEntry[]] => [r, [...manifests.answers.flatMap((a) => a[i]).filter((p) => !lockSays(r, p)), ...npmNotRegistry(r), ...(mapEcosystem(r.group.language) === "npm" ? unknownPackageJson(r.group.dir) : [])]])
+        .filter(([, list]) => list.length > 0),
     );
     // go.work modules (never sent: the workspace's copy is built) and Python local packages, with
     // where each is, read inside the project only.
-    this.localPackages = new Map(
-      this.groupResults
-        .map((r) => {
-          const ecosystem = mapEcosystem(r.group.language);
-          const list = ecosystem === "Go" ? goWorkModules(r.group.dir, this.projectRoot ?? r.group.dir) : ecosystem === "PyPI" ? pythonLocalPackages(r.group.dir) : [];
-          return [r, list] as const;
-        })
-        .filter(([, list]) => list.length > 0),
+    const local = yield* bothSidesSteps(() =>
+      this.groupResults.map((r) => {
+        const ecosystem = mapEcosystem(r.group.language);
+        return ecosystem === "Go" ? this.noted(r, () => goWorkModules(r.group.dir, this.projectRoot ?? r.group.dir)) : ecosystem === "PyPI" ? this.noted(r, () => pythonLocalPackages(r.group.dir)) : [];
+      }),
     );
+    this.localPackages = new Map(this.groupResults.map((r, i) => [r, local.answers.flatMap((a) => a[i])] as const).filter(([, list]) => list.length > 0));
+    this.manifestConflicts = [manifests.conflicts, local.conflicts];
+    // (npm's manifests are read, and judged so, with their group: resolveGroupSteps.)
+    const partly = notAllRead(manifests) ?? notAllRead(local);
     // A name this project takes from a path, git, a URL or its workspace is withheld when another
     // project is asked about it (a briefing for project B named it: privacy review 2026-11-24,
     // cross-lock3), while this project still declares it so: the list is replaced on every rebuild.
@@ -1032,6 +1076,9 @@ export class LiveIntelligence {
       const forNewFound = this.groupRegistryReason(r, false);
       const forNew = forNewFound?.why;
       if (forNew && !this.registryWide.has(ecosystem)) this.registryWide.set(ecosystem, forNew);
+      // More was read for the group than is watched: a name it does not install may be one a file names by now.
+      const notKnown = r.unwatched ?? (ecosystem === "npm" ? null : partly);
+      if (notKnown && !this.registryWide.has(ecosystem)) this.registryWide.set(ecosystem, unreadRuleReason(r.group.dir, notKnown, ecosystem));
       if (forNewFound?.unreadFile) this.unreadReasons.set(forNewFound.why, forNewFound.unreadFile);
       const found = this.groupRegistryReason(r, Boolean(r.indexRecorded));
       if (!found) continue;

@@ -21,9 +21,11 @@ import { npmCatalogsFor } from "../live/npm-catalog.js";
 import { resetPrivateGuard } from "../live/private-guard.js";
 import { PrivatePackageRules } from "../live/private-packages.js";
 import { holdsPlainTextBesideUtf16, PAST_RULES_READING, readRuleFile, readTextFile, RULES_READING, TWO_ENCODINGS_FILE } from "../live/text-file.js";
-import { conflictSides, mayHoldOptions, mayNameIndex, unreadPart } from "../live/unread-file.js";
+import { conflictSides } from "../live/conflict-sides.js";
+import { mayHoldOptions, mayNameIndex, unreadPart } from "../live/unread-file.js";
 import { looseJson } from "../live/loose-json.js";
 import { groupIsStale, resolveGroup } from "../live/resolution.js";
+import { readPackageDeclarations, readPackageManifests } from "../live/unread-package.js";
 import { unreadPyprojectSources } from "../live/unread-pyproject.js";
 import { lockfileProblemNotes, scanProjectTree, treeResolutionGroups } from "../project-tree.js";
 import { executeDependencyCheck } from "../tools/dependency-check.js";
@@ -370,7 +372,8 @@ describe("H3: a pyproject.toml of a subfolder with no lockfile, that was not rea
     for (const body of [`<<<<<<< a\n=======\n>>>>>>> b\n<<<<<<< c\n${ref}`, `${ref}${conflict("[tool.x\n", "")}`]) {
       put("sub/pyproject.toml", body);
       expect(listed()).toEqual(["sub/pyproject.toml"]);
-      expect(whys("PyPI", "zq-lib")[0]).toContain("could not be read as two whole files, so what it takes from where is not known (resolve the conflict in pyproject.toml)");
+      expect(whys("PyPI", "zq-any")[0]).toContain("could not be read as two whole files, so what it takes from where is not known (resolve the conflict in pyproject.toml)");
+      expect(held("PyPI", "zq-lib")).toEqual([true]);
     }
   });
 
@@ -482,13 +485,14 @@ describe("H4: a lockfile that was not read, in a merge under way", () => {
     });
   });
 
-  it("a public crate stays looked up in a whole conflict: installed beside its own fork, or taken from git by one side only", () => {
+  it("a public crate stays looked up in a whole conflict where a side installs it beside its own fork; one a side takes from git alone is withheld", () => {
     const git = "git+https://github.com/serde-rs/serde?branch=x#abc";
     const lock = (x: string) => `version = 3\n\n${crate("x", "0.1.0", null)}${x}${crate("zq-dep", "1.0.0", CORP)}`;
     put("Cargo.lock", lock(conflict(crate("serde", "1.0.1", CRATES) + crate("serde", "1.0.9", git), crate("serde", "1.0.2", CRATES))));
     expect(held("crates.io", "serde", "zq-dep")).toEqual([false, true]);
+    // What either side takes from somewhere other than the registry is in force (the fourth review's rule for the class).
     put("Cargo.lock", lock(conflict(crate("serde", "1.0.9", git), crate("serde", "1.0.2", CRATES))));
-    expect(held("crates.io", "serde", "zq-dep")).toEqual([false, true]);
+    expect(held("crates.io", "serde", "zq-dep")).toEqual([true, true]);
     // Beside its fork on the one side that has it at all: the lockfile installs the public one too.
     put("Cargo.lock", lock(conflict(crate("serde", "1.0.1", CRATES) + crate("serde", "1.0.9", git), "")));
     expect(held("crates.io", "serde", "zq-dep")).toEqual([false, true]);
@@ -701,7 +705,7 @@ describe("P7b: a package.json that was not read as JSON", () => {
     ];
     for (const [body, want] of took) expect(JSON.parse(JSON.stringify(of(body) ?? null)), body).toEqual(want);
     expect(looseJson("/***/ {} trailing")).toEqual({});
-    for (const body of ["a: 1", ", \"a\": 1", '"a": 1,,', '"a": [1,,2]', '"a" 1', '"a": "x\ty"', '"a": "\\q"', '"a": "\\55"', '"a": `x`', '"a": undefined', '"a": NaN', '"a": +1', '"a": \u0085 1', '"a": 1 # c', '\0"a": 1']) expect(of(body), JSON.stringify(body)).toBeUndefined();
+    for (const body of [", \"a\": 1", '"a": 1,,', '"a": [1,,2]', '"a" 1', '"a": "x\ty"', '"a": "\\q"', '"a": "\\55"', '"a": `x`', '"a": undefined', '"a": NaN', '"a": +1', '"a": \u0085 1', '"a": 1 # c', '\0"a": 1']) expect(of(body), JSON.stringify(body)).toBeUndefined();
     for (const text of ["", "# c\n{}", "{} /* c".slice(3), "/* c", '{"a": "x', '{"a": 1']) expect(looseJson(text), text).toBeUndefined();
   });
 });
@@ -750,5 +754,59 @@ describe("the floor of the settings bound counts each kind of file for its own e
     const both = size("app/.cargo/config.toml") + size(".cargo/config.toml");
     expect(wide("crates.io", "app", both - 1)).toContain(PAST_RULES_READING);
     expect(wide("crates.io", "app", both + 8_000)).toBeNull();
+  });
+});
+
+/**
+ * The readers by themselves, outside a reading by sides (bothSides): what a caller gets that asks one file once (the
+ * catalogs a plan looks up, the rebuild of the set). A conflicted file is then both its sides together.
+ */
+describe("a conflicted file read once, by no reading by sides", () => {
+  const GIT = "git+https://git.zq-priv.invalid/l.git";
+  const J = (x: unknown) => `${JSON.stringify(x)}\n`;
+  it("a package.json gives the names, workspaces and dependencies of both", () => {
+    put("package.json", conflict(J({ name: "zq-a", workspaces: ["a"], dependencies: { "zq-x": GIT } }), J({ name: "zq-b", workspaces: ["b"], dependencies: { "zq-y": GIT } })));
+    const read = readPackageDeclarations(at("package.json"));
+    expect([read?.names, read?.workspaces, read?.declared.map((d) => d.name)]).toEqual([["zq-a", "zq-b"], ["a", "b"], ["zq-x", "zq-y"]]);
+  });
+  it("a side that is empty says nothing, and one that is no manifest makes the file unknown", () => {
+    put("package.json", conflict("", J({ name: "zq-b" })));
+    expect(readPackageManifests(at("package.json"))).toEqual({ manifests: [{ name: "zq-b" }], notJson: true });
+    put("package.json", conflict("{\n", J({ name: "zq-b" })));
+    expect(readPackageManifests(at("package.json")).unknown).toContain("could not be read as two whole files");
+  });
+  it("a pyproject.toml gives what either names, and withholds no other name", () => {
+    put("sub/pyproject.toml", conflict('[project]\nname = "x"\ndependencies = ["idna"]\n', `[project]\nname = "x"\ndependencies = ["zq-lib @ ${GIT}"]\n`));
+    const read = unreadPyprojectSources(at("sub/pyproject.toml"));
+    expect(read.unread).toBeNull();
+    expect(read.entries.map((e) => e.name)).toContain("zq-lib");
+  });
+  it("a Bun catalog gives an entry of either side that is no release, and says of no release that it is the one installed", () => {
+    const at2 = (ms: string, lib: string) => J({ name: "r", workspaces: { packages: [], catalog: { ms, "zq-lib": lib } } });
+    put("package.json", conflict(at2("1.0.0", "^1.0.0"), at2("2.0.0", GIT)));
+    const catalogs = npmCatalogsFor(dir);
+    expect([catalogs.lookup("default", "zq-lib"), catalogs.lookup("default", "ms")]).toEqual([GIT, undefined]);
+  });
+});
+
+describe("a workspace beside its lockfile", () => {
+  const GIT = "git+https://git.zq-priv.invalid/l.git";
+  const J = (x: unknown) => `${JSON.stringify(x)}\n`;
+  it("takes what a member that only Bun reads declares for the group's own", () => {
+    put("package.json", J({ name: "r", workspaces: ["m"] }));
+    put("package-lock.json", J({ name: "r", lockfileVersion: 3, packages: { "": { name: "r" } } }));
+    put("m/package.json", `{"name":"zq-m","dependencies":{"zq-lib":"${GIT}",},}`);
+    const group = resolveGroup({ dir, language: "npm", deps: [], devDeps: [], targets: {} });
+    expect(group.notRegistry?.map((d) => d.name).sort()).toEqual(["zq-lib", "zq-m"]);
+  });
+  it("a pnpm-workspace.yaml with a block left open still shows its members and overrides", () => {
+    put("package.json", J({ name: "r" }));
+    put("pnpm-lock.yaml", "lockfileVersion: '9.0'\nimporters:\n  .: {}\n");
+    put("p/package.json", J({ name: "zq-p" }));
+    put("pnpm-workspace.yaml", `<<<<<<< HEAD\npackages:\n  - "p"\noverrides:\n  zq-over: ${GIT}\n`);
+    const { live } = project();
+    const from = (name: string) => live.lookupPrivateReason("npm", name);
+    expect(from("zq-p")).toContain("a workspace member (p)");
+    expect(from("zq-over")).toContain("git+https://git.zq-priv.invalid/l.git");
   });
 });

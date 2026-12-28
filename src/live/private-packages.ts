@@ -34,9 +34,12 @@ import type { Dirent } from "node:fs";
 import * as path from "node:path";
 
 import { stripTrailingCommas } from "./bun-lockfile.js";
-import { ABSENT, anySignatureChanged, fileSignature, signatureMap, type FileSignature } from "./file-signature.js";
+import { ABSENT, addSignatures, anySignatureChanged, fileSignature, signatureMap, type FileSignature } from "./file-signature.js";
 import { pushAll } from "../array-utils.js";
 import { exactVersion, MAX_LOCKFILE_LINE, parsePnpmKey, textLines } from "./js-lockfile-readers.js";
+import { bothSides, notAllRead } from "./conflict-sides.js";
+import { pipfileSources } from "./pipfile-sources.js";
+import { noteRead, tooManyReads, WATCHED_READS, withReadsNoted } from "./reads-seen.js";
 import { asOneRuleReading, readRuleFile, type RuleFileRead } from "./text-file.js";
 import { tomlTable } from "../project-manifests.js";
 import { runSteps, STEP_MASK, type Steps } from "./yield-point.js";
@@ -1448,7 +1451,12 @@ export function virtualenvConfigFiles(own: readonly string[], above: readonly st
   // target is a network path or a device is never looked into (audit 2026-12-22: a folder beside the project linked to
   // `\\host\share` made the existence check sign in to that host and wait 24 s; the walk judges links only in the
   // folders it reads, and this scan lists the folders above the project too).
-  const isVenv = (folder: string, dir: string) => existsBelow(path.join(dir, "pyvenv.cfg"), folder) || existsBelow(path.join(dir, "conda-meta"), folder);
+  // Each look is noted: a folder becomes an environment when the file is written into it, which changes no other watched path.
+  const there = (at: string, folder: string) => {
+    noteRead(at);
+    return existsBelow(at, folder);
+  };
+  const isVenv = (folder: string, dir: string) => there(path.join(dir, "pyvenv.cfg"), folder) || there(path.join(dir, "conda-meta"), folder);
   const ownSet = new Set(own.map((d) => path.resolve(d)));
   const temp = tempFolderKeys();
   for (const folder of new Set([...ownSet, ...above.map((d) => path.resolve(d))])) {
@@ -1473,7 +1481,7 @@ export function virtualenvConfigFiles(own: readonly string[], above: readonly st
     // projects spent a third of its settings step on them). A listed name is there, and is asked as before.
     for (const name of VENV_NAMES) {
       const dir = path.join(folder, name);
-      if (existsBelow(dir, folder) && isVenv(folder, dir)) found.push(path.join(dir, "pip.ini"), path.join(dir, "pip.conf"));
+      if (there(dir, folder) && isVenv(folder, dir)) found.push(path.join(dir, "pip.ini"), path.join(dir, "pip.conf"));
     }
     for (const name of names) {
       const dir = path.join(folder, name);
@@ -1622,6 +1630,7 @@ function pipOptionFile(written: string, from: string, dirs: readonly string[], w
     pushAll(indexes, options.settings.filter((s) => s.option === "--index-url").map((s) => s.value));
     pushAll(extra, options.extra);
     const first = options.unread[0];
+    if (first?.own) return { file: label(file), indexes, extra, unknown: unknown(file, first.why) };
     if (first) return { file: label(file), indexes, extra, unknown: unknown(file, `includes \`${first.include}\`, which was not read (it ${first.why})`) };
   }
   return { file: label(candidates[0] ?? value), indexes, extra, unknown: read === 0 ? unknown(candidates[0] ?? value, "was not found") : null };
@@ -1845,6 +1854,8 @@ export class PrivatePackageRules {
   private readonly npmScopeDirs = new Map<string, string | null>();
   /** Round 23 (W3): which manager's configuration holds each npm scope rule (npm: an .npmrc or npm_config_*; yarn; bun; pnpm). */
   private readonly npmScopeOf = new Map<string, "npm" | "yarn" | "bun" | "pnpm">();
+  /** The packages a Pipfile takes from git, a folder or an address, with where: no private registry rule, and never looked up. */
+  private readonly pipfileElsewhere = new Map<string, string>();
   private readonly goPatterns: Array<{ key: string; value: string; from: string }> = [];
   private readonly listed: Array<{ ecosystem: string | null; pattern: string; re: NameMatcher; rePypi: NameMatcher; reCrates: NameMatcher }> = [];
   /** FOURDA_PUBLIC_MIRRORS: hosts the user declares mirror only the public registries; their packages are checked. */
@@ -1927,11 +1938,19 @@ export class PrivatePackageRules {
   private held: readonly HeldRules[] = [];
   /** How a file reached through a `${NAME}` is named (S4), by the path it was read from: held words name it so too (review A, 2026-12-22). */
   private readonly shownAs = new Map<string, string>();
+  /**
+   * What the settings files say when those in a merge conflict are read by other sides (bothSides), each reading holding
+   * the next: asked after this reading's own rules, by every question (an answer of any is in force). Null for a project
+   * with no such file.
+   */
+  private theirs: PrivatePackageRules | null = null;
+  /** The settings files in a merge conflict: read by their sides (`whole`), or not known (`open`). */
+  conflicts: ReadonlyMap<string, "whole" | "open"> = new Map();
   /** A failed reading's: the last rules that were read, which the next reading starts from (reread). */
   private lastRead: PrivatePackageRules | null = null;
   /** Set once more folders of the project hold settings than the rules read: every later reading closes with these words. */
   private closedFor: string | null = null;
-  /** The folders among the inputs (watched for new environments): a folder gone is no settings file gone. */
+  /** The inputs that are no settings file (folders, and what was looked for beside the settings files): one gone takes no rule with it. */
   private folderInputs: ReadonlySet<string> = new Set();
   private envKey = "";
   /** Every variable read while the rules were read (a registry setting's `${NAME}` among them): stale() compares them too. */
@@ -1948,7 +1967,7 @@ export class PrivatePackageRules {
     private readonly dirs: string[],
     private readonly env: NodeJS.ProcessEnv = process.env,
     private readonly memberDirs: string[] = [],
-    options: { failure?: unknown; where?: string } = {},
+    options: { failure?: unknown; where?: string; side?: true } = {},
   ) {
     let mirrors = new Set<string>();
     try {
@@ -1967,7 +1986,29 @@ export class PrivatePackageRules {
     // whole read is caught too: nothing that happens here may leave the server with fewer rules.
     try {
       // One reading: the settings files it reads are bounded together (text-file.ts RULES_READING).
-      asOneRuleReading(() => this.readRules(dirs, env, memberDirs, mirrors));
+      // A settings file in a merge conflict is read by its sides, each reading a whole one of its own (conflict-sides.ts): what
+      // either says is in force (theirs).
+      const own = () => asOneRuleReading(() => this.readRules(dirs, env, memberDirs, mirrors));
+      if (options.side) own();
+      else {
+        let last: PrivatePackageRules | null = null;
+        const seen = new Map<string, FileSignature>();
+        const read = withReadsNoted(dirs[0] ?? "", seen, () => bothSides(() => {
+          if (last === null) own();
+          else last.theirs = new PrivatePackageRules(dirs, env, memberDirs, { side: true });
+          last = last?.theirs ?? this;
+        }));
+        this.conflicts = read.conflicts;
+        // (One that was not looked at withholds its ecosystem by itself: noteUnreadable.)
+        const partly = notAllRead({ unlooked: 0, uncrossed: read.uncrossed });
+        if (partly) this.failures.push({ ecosystems: RULE_ECOSYSTEMS, where: "this project's registry configuration", what: partly });
+        for (const other of this.otherSides()) for (const [file, signature] of other.inputs) if (!this.inputs.has(file)) this.inputs.set(file, signature);
+        // What was looked for beside the settings files themselves (the folders that may be virtual environments, the
+        // manifests a rule depends on): watched by the record of the reading (reads-seen.ts).
+        this.folderInputs = new Set([...this.folderInputs, ...[...seen.keys()].filter((p) => !this.inputs.has(p))]);
+        const looks = addSignatures(this.inputs, seen);
+        if (looks > WATCHED_READS.most) this.failures.push({ ecosystems: RULE_ECOSYSTEMS, where: "this project's registry configuration", what: tooManyReads(looks) });
+      }
     } catch (error) {
       this.failures.push({ ecosystems: RULE_ECOSYSTEMS, where: "this project's registry configuration", what: readerFailureWords(error) });
       this.retry = true;
@@ -2294,6 +2335,8 @@ export class PrivatePackageRules {
       if (unread !== null && shown === file) this.noteUnreadable("PyPI", file, unread, scope);
       if (pipfile === null || unread !== null) return { unread: unread ?? "could not be read" };
       pipfileDeclares.set(scope, pipfile.declared);
+      // What it takes from git, a folder or an address, with a Pipfile.lock beside it or none (pipfile-sources.ts).
+      for (const p of guard(PYPI, shown, [], () => pipfileSources((got as { text: string }).text))) if (!this.pipfileElsewhere.has(pep503(p.name))) this.pipfileElsewhere.set(pep503(p.name), `${shown} takes it from ${p.registry}: ${NOT_REGISTRY_MARK}, so it was not looked up`);
       const index = pipfile.indexes.find((url) => !isMirror(url));
       const hit = pipfile.net.find((h) => !isMirror(h.url));
       if (!index && !hit) return { source: null };
@@ -2437,7 +2480,11 @@ export class PrivatePackageRules {
         npmDefaults.push({ url: "a registry a configuration file names may set", from: `${fileShown}: ${BOUND_WORDS.chain}`, scope, unread: true });
         break;
       }
-      if (!firstRead(file)) continue;
+      // One a file names is read for the folder of the file that names it, also when it is another folder's own: npm 10.9
+      // took the private registry of `userconfig=../b/.npmrc` in a, and the names of a were looked up (in 6.7.2 too).
+      const readFor = (dir: string | null) => `${fileKey(file)}\0${dir ?? ""}`;
+      if (depth > 0 ? seen.has(readFor(scope)) || seen.has(readFor(null)) : !firstRead(file)) continue;
+      seen.add(readFor(scope));
       const rc = readNpm("npmrc", file, scope, fileShown);
       if (!rc) continue;
       for (const s of rc.scopes) addScope(s, fileShown, ruleDir(file, scope), "npm");
@@ -2584,11 +2631,8 @@ export class PrivatePackageRules {
     // The dotenv files Bun loads in the folder of a package.json (in a workspace the root's, a folder above a member).
     for (const dir of scopeDirs) {
       if (!mayHold(dir, "package.json")) continue;
-      const manifest = path.join(dir, "package.json");
-      if (!projectExists(manifest)) {
-        this.inputs.set(manifest, fileSignature(manifest, true));
-        continue;
-      }
+      // (One that is not there is watched by the record of this look: reads-seen.ts.)
+      if (!projectExists(path.join(dir, "package.json"))) continue;
       for (const name of BUN_DOTENV_FILES) {
         if (!mayHold(dir, name)) continue;
         const found = readDotenv("bunDotenv", path.join(dir, name), dir);
@@ -2832,7 +2876,7 @@ export class PrivatePackageRules {
 
   /** True when a file the rules came from, or the environment behind them, has changed since. */
   stale(env: NodeJS.ProcessEnv = this.env): boolean {
-    return this.retry || envKeyOf(env, this.consulted) !== this.envKey || anySignatureChanged(this.inputs);
+    return this.retry || this.otherSides().some((other) => other.retry) || envKeyOf(env, this.consulted) !== this.envKey || anySignatureChanged(this.inputs);
   }
 
   /**
@@ -2845,8 +2889,22 @@ export class PrivatePackageRules {
     return this.held.length === 0 ? own : JSON.stringify([own, this.held.map((h) => [h.missing, h.rules.fingerprintParts()])]);
   }
 
+  /** The readings by other sides that this one holds (theirs). */
+  private otherSides(): PrivatePackageRules[] {
+    const out: PrivatePackageRules[] = [];
+    for (let at = this.theirs; at !== null; at = at.theirs) out.push(at);
+    return out;
+  }
+
   /** What this read says, part by part (fingerprint; saysMoreThan): its own rules, never the held ones. */
   private fingerprintParts(): string[][] {
+    const own = this.ownFingerprintParts();
+    const others = this.otherSides().map((other) => other.ownFingerprintParts());
+    // The conflicts too: they are said, whatever the two sides agree on.
+    return [...(others.length > 0 ? own.map((part, i) => [...new Set([...part, ...others.flatMap((other) => other[i])])]) : own), [...this.conflicts].map(([file, kind]) => `${file}|${kind}`).sort()];
+  }
+
+  private ownFingerprintParts(): string[][] {
     return [
       [...this.npmScopes.keys()].sort(),
       this.goPatterns.map((g) => `${g.key}=${g.value}`).sort(),
@@ -2863,6 +2921,7 @@ export class PrivatePackageRules {
       this.cargoConfigs.filter((c) => c.content).map((c) => `${c.scope ?? "*"}|${c.facts.includesNotRead ?? ""}|${c.digest}`),
       [...this.cargoPatched.keys()].sort(),
       [...this.pipfileNames.keys()].sort(),
+      [...this.pipfileElsewhere.keys()].sort(),
       this.unreadable.map((u) => `${u.ecosystem}|${u.scope ?? "*"}|${u.file}|${u.reason}`),
       this.failures.map((f) => `${f.ecosystems.join(",")}|${f.where}|${f.what}`),
     ];
@@ -2933,8 +2992,9 @@ export class PrivatePackageRules {
       ...this.cargoConfigs.filter((c) => c.content).map((c) => c.file),
       ...this.cargoPatched.values(),
       ...this.pipfileNames.values(),
+      ...this.pipfileElsewhere.values(),
     ];
-    return sources.some((s) => named.test(s));
+    return sources.some((s) => named.test(s)) || this.theirs?.cites(file) === true;
   }
 
   /** Whether this read has a rule, setting or failure `other` does not. */
@@ -3005,7 +3065,7 @@ export class PrivatePackageRules {
       // `maybe`: a setting only the net caught (audit 2026-12-22, F3): it names a host, and is no default registry.
       return { rule: "registry-wide", dir: typeof scoped === "string" ? path.resolve(scoped) : "environment", host: setting.written ? null : (setting.host ?? hostOf(setting.url)), ...(setting.maybe ? { maybe: true as const } : {}) };
     }
-    return { rule: "registry-wide", dir: null, host: null };
+    return this.theirs?.privateRuleKind(ecosystem, name, dirs) ?? { rule: "registry-wide", dir: null, host: null };
   }
 
   /** Q3: whether the user's own list (FOURDA_PRIVATE_PACKAGES) covers this name: private in every project. */
@@ -3019,7 +3079,7 @@ export class PrivatePackageRules {
 
   private registryRuleCoversOwn(ecosystem: string, name: string): boolean {
     try {
-      return this.registryRuleCoversOf(ecosystem, name);
+      return this.registryRuleCoversOf(ecosystem, name) || this.theirs?.registryRuleCoversOwn(ecosystem, name) === true;
     } catch {
       // A rule that cannot be applied covers the name: the closed answer (review 8, B7).
       return true;
@@ -3047,7 +3107,7 @@ export class PrivatePackageRules {
 
   private reasonForOwn(ecosystem: string, name: string): string | null {
     try {
-      return this.reasonForOf(ecosystem, name);
+      return this.reasonForOf(ecosystem, name) ?? this.theirs?.reasonForOwn(ecosystem, name) ?? null;
     } catch (error) {
       return readerFailureReason("the private-name rules", readerFailureWords(error), ecosystem);
     }
@@ -3072,7 +3132,7 @@ export class PrivatePackageRules {
       }
     }
     if (ecosystem === "crates.io" && this.cargoPatched.size > 0) return this.cargoPatched.get(normName("crates.io", name)) ?? null;
-    if (ecosystem === "PyPI" && this.pipfileNames.size > 0) return this.pipfileNames.get(pep503(name)) ?? null;
+    if (ecosystem === "PyPI") return this.pipfileNames.get(pep503(name)) ?? this.pipfileElsewhere.get(pep503(name)) ?? null;
     return null;
   }
 
@@ -3082,7 +3142,7 @@ export class PrivatePackageRules {
   }
 
   private npmRegistryForOwn(dir: string | null): PrivateSetting | null {
-    return settingFor(this.npmDefaults, dir);
+    return settingFor(this.npmDefaults, dir) ?? this.theirs?.npmRegistryForOwn(dir) ?? null;
   }
 
   /** The index uv, Poetry, PDM or pipenv consults for any name that is not public and applies to `dir`. */
@@ -3134,7 +3194,7 @@ export class PrivatePackageRules {
   private registryConfiguredOwn(ecosystem: string, dir: string | null): boolean {
     if (this.failureFor(ecosystem)) return true;
     try {
-      return this.registryConfiguredOf(ecosystem, dir);
+      return this.registryConfiguredOf(ecosystem, dir) || this.theirs?.registryConfiguredOwn(ecosystem, dir) === true;
     } catch {
       return true;
     }
@@ -3158,7 +3218,7 @@ export class PrivatePackageRules {
     const failed = this.failureFor(ecosystem);
     if (failed) return failed;
     try {
-      return this.ecosystemWideOf(ecosystem, dir, indexRecorded);
+      return this.ecosystemWideOf(ecosystem, dir, indexRecorded) ?? this.theirs?.ecosystemWideOwn(ecosystem, dir, indexRecorded) ?? null;
     } catch (error) {
       return readerFailureReason("this project's registry configuration", readerFailureWords(error), ecosystem);
     }
@@ -3265,7 +3325,8 @@ export class PrivatePackageRules {
   /** Which file maps `scope` (`@acme`) to a private registry, or null. */
   privateScopeFile(scope: string): string | null {
     const key = scope.toLowerCase();
-    return this.npmScopes.get(key) ?? this.fromHeld((r) => r.npmScopes.get(key) ?? null, (file, kept) => `${file} (${kept(file)})`);
+    const ofRules = (r: PrivatePackageRules): string | null => [r, ...r.otherSides()].map((side) => side.npmScopes.get(key)).find((file) => file !== undefined) ?? null;
+    return ofRules(this) ?? this.fromHeld(ofRules, (file, kept) => `${file} (${kept(file)})`);
   }
 
   /**
@@ -3273,7 +3334,7 @@ export class PrivatePackageRules {
    * dependency set is built with them (reasonFor, ecosystemWide), so the take-out this gates refuses nothing they add.
    */
   get empty(): boolean {
-    return this.npmScopes.size === 0 && this.goPatterns.length === 0 && this.listed.length === 0 && this.cargoPatched.size === 0 && this.pipfileNames.size === 0 && this.failures.length === 0;
+    return (this.theirs?.empty ?? true) && this.npmScopes.size === 0 && this.goPatterns.length === 0 && this.listed.length === 0 && this.cargoPatched.size === 0 && this.pipfileNames.size === 0 && this.pipfileElsewhere.size === 0 && this.failures.length === 0;
   }
 }
 

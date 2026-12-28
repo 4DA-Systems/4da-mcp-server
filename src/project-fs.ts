@@ -25,6 +25,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { pathTextReach, refusedLinkOnPath, refusedLinkWords } from "./path-links.js";
 import { notOpenedWords } from "./path-reach.js";
+import { noteRead } from "./live/reads-seen.js";
 import { NotRegularFileError, readRegularFile } from "./live/text-file.js";
 
 /** Thrown for a path that is not touched: its text, or a link on the way to it, leaves this machine or names a device. */
@@ -58,11 +59,13 @@ function judge(p: fs.PathLike, lastFollowed = true): void {
 
 /** fs.existsSync, judged: false for a path that is not touched. */
 export function projectExists(p: fs.PathLike): boolean {
+  noteRead(shown(p));
   return projectPathRefusal(p) === null && fs.existsSync(p);
 }
 
 /** fs.statSync, judged (with `throwIfNoEntry: false`, a path that is not touched gives undefined, as an absent one). */
 export const projectStatSync = ((p: fs.PathLike, options?: fs.StatSyncOptions) => {
+  noteRead(shown(p));
   if (options?.throwIfNoEntry === false && projectPathRefusal(p) !== null) return undefined;
   judge(p);
   return fs.statSync(p, options);
@@ -77,6 +80,7 @@ export const projectLstatSync = ((p: fs.PathLike, options?: fs.StatSyncOptions) 
 
 /** fs.readdirSync, judged (the folder and every link on the way; the entries listed are not followed by listing). */
 export const projectReaddirSync = ((p: fs.PathLike, options?: unknown) => {
+  noteRead(shown(p));
   judge(p);
   return (fs.readdirSync as (p: fs.PathLike, o?: unknown) => unknown)(p, options);
 }) as typeof fs.readdirSync;

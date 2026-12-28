@@ -164,8 +164,9 @@ export interface LockfileProblem {
    */
   mergeConflict?: true;
   /**
-   * Set with `mergeConflict` for a requirements file whose sides were read each by itself: how many pins both agree on.
-   * Those were checked, and what the sides pin differently was not (`error` names it).
+   * Set with `mergeConflict` where `error` says what was read of the file: for a requirements file whose sides were read each
+   * by itself, how many pins both agree on (those were checked, and what the sides pin differently was not); for a settings
+   * file, 1.
    */
   agreed?: number;
   /**

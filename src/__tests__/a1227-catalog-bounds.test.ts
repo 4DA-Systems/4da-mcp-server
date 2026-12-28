@@ -165,6 +165,12 @@ describe("the reading of the manifests with no lockfile reads up to a bound, whi
     // the bound is met by reading it, and none after it is read.
     expect(read.unread.map((u) => [path.basename(path.dirname(u.entry.file)), u.entry.unread === PAST_UNLOCKED_READING])).toEqual([["f1", true], ["f2", true], ["f3", true]]);
     expect(read.entries).toEqual([]);
+    // And one that is itself given as not read: a conflict with a block left open.
+    fs.writeFileSync(path.join(dir, "f0/package.json"), `<<<<<<< HEAD\n{"name":"zq-f0","x":"${"x".repeat(15_000)}"}\n`);
+    const open = unlockedManifestSources(dir, manifests, []);
+    expect(open.unread.filter((u) => u.entry.unread !== PAST_UNLOCKED_READING).map((u) => path.basename(path.dirname(u.entry.file)))).toContain("f0");
+    expect([...new Set(open.unread.filter((u) => u.entry.unread === PAST_UNLOCKED_READING).map((u) => path.basename(path.dirname(u.entry.file))))]).toEqual(["f1", "f2", "f3"]);
+    expect(open.entries.filter((e) => e.entry.name.startsWith("zq-local"))).toEqual([]);
   });
 
   /** `n` folders with a package.json that takes a name from a path, and a file of `kb` kilobytes that the readers of a workspace read. */

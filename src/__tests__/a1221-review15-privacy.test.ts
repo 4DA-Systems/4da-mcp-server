@@ -732,11 +732,12 @@ describe("round 8: one reading of a layer's rules after its first (PrivatePackag
       const rel = path.relative(SRC, file).replace(/\\/g, "/");
       for (const m of text.matchAll(/new PrivatePackageRules\(|PrivatePackageRules\.failed\(|PrivatePackageRules\.read\(/g)) sites.push(`${rel}: ${m[0]}`);
     }
-    // In the rules' own file: the constructor runs only inside read() and failed(), both static members.
+    // In the rules' own file: the constructor runs only inside read() and failed(), both static members, and for the other
+    // side of a settings file in a merge conflict, which is part of the reading it is made in.
     const own = fs.readFileSync(path.join(SRC, "live", "private-packages.ts"), "utf8");
     expect(own).toContain("  private constructor(");
     expect(own).toContain("  private static failed(");
-    expect(sites.filter((s) => s.startsWith("live/private-packages.ts")).sort()).toEqual(["live/private-packages.ts: PrivatePackageRules.failed(", "live/private-packages.ts: PrivatePackageRules.failed(", "live/private-packages.ts: PrivatePackageRules.failed(", "live/private-packages.ts: PrivatePackageRules.read(", "live/private-packages.ts: new PrivatePackageRules(", "live/private-packages.ts: new PrivatePackageRules("]);
+    expect(sites.filter((s) => s.startsWith("live/private-packages.ts")).sort()).toEqual(["live/private-packages.ts: PrivatePackageRules.failed(", "live/private-packages.ts: PrivatePackageRules.failed(", "live/private-packages.ts: PrivatePackageRules.failed(", "live/private-packages.ts: PrivatePackageRules.read(", "live/private-packages.ts: new PrivatePackageRules(", "live/private-packages.ts: new PrivatePackageRules(", "live/private-packages.ts: new PrivatePackageRules("]);
     // Everywhere else: one first reading, the live layer's constructor.
     expect(sites.filter((s) => !s.startsWith("live/private-packages.ts"))).toEqual(["live/index.ts: PrivatePackageRules.read("]);
     const layer = fs.readFileSync(path.join(SRC, "live", "index.ts"), "utf8");

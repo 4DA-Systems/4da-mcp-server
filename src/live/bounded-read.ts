@@ -19,13 +19,48 @@
  * FOURDA_MAX_LOCKFILE_BYTES overrides the default (tests).
  */
 
+import * as path from "node:path";
 import { projectStatSync } from "../project-fs.js";
 
 const DEFAULT_MAX_LOCKFILE_BYTES = 64 * 1024 * 1024;
 
-export function maxLockfileBytes(): number {
+const KB = 1024;
+const MB = 1024 * KB;
+
+/**
+ * The files whose reader parses them in one go, each with a bound of its own: at it the reading holds the server for
+ * about a second (measured 2026-12-28 with files made of nothing but entries, the densest there can be), where one of
+ * 10 MB held it for 6 s and more. The largest of each kind in 23 checked-out repositories beside it. The npm lockfiles
+ * are read in steps and keep the bound above, and so does a Cargo.toml, whose reader counts its steps
+ * (private-packages.ts). (Fields, so that a test can lower one.)
+ */
+export const MOST_BYTES = {
+  /** requirements and constraints files: 1.7 KB; one that pins 2,000 packages with 12 hashes each is about 2 MB. */
+  requirements: 2 * MB,
+  /** poetry.lock, uv.lock, pdm.lock, Pipfile.lock, Cargo.lock: 1.1 MB (InvokeAI's uv.lock). */
+  lock: 6 * MB,
+  /** pyproject.toml and Pipfile: 57 KB (InvokeAI's). */
+  python: 512 * KB,
+  /** package.json: 19 KB (a Babel package). */
+  npm: 2 * MB,
+  /** go.mod and go.work: 9 KB. */
+  go: MB,
+};
+const KIND: ReadonlyArray<[RegExp, keyof typeof MOST_BYTES]> = [
+  [/\.(?:txt|in)$/i, "requirements"],
+  [/^(?:poetry|uv|pdm|Pipfile|Cargo)\.lock$/i, "lock"],
+  [/^(?:pyproject\.toml|Pipfile)$/i, "python"],
+  [/^package\.json$/i, "npm"],
+  [/^go\.(?:mod|work)$/i, "go"],
+];
+
+/** The most bytes read of `file`, by its name. */
+export function maxLockfileBytes(file: string): number {
   const raw = Number(process.env.FOURDA_MAX_LOCKFILE_BYTES);
-  return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_MAX_LOCKFILE_BYTES;
+  const most = Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_MAX_LOCKFILE_BYTES;
+  const name = path.basename(file);
+  const kind = KIND.find(([pattern]) => pattern.test(name));
+  return kind ? Math.min(most, MOST_BYTES[kind[1]]) : most;
 }
 
 /** "81.2 MB", or kilobytes below one megabyte. */
@@ -34,15 +69,15 @@ function sizeText(bytes: number): string {
 }
 
 /** The words for a file over the cap, for a lockfile problem. */
-export function tooLargeText(bytes: number): string {
-  return `is ${sizeText(bytes)}, over the ${sizeText(maxLockfileBytes())} this server reads in one lockfile or manifest, so it was not read`;
+export function tooLargeText(bytes: number, file: string): string {
+  return `is ${sizeText(bytes)}, over the ${sizeText(maxLockfileBytes(file))} this server reads in one ${KIND.some(([pattern]) => pattern.test(path.basename(file))) ? "file of its kind" : "lockfile or manifest"}, so it was not read`;
 }
 
 /** The file's size when it is over the cap; null when it is within it or cannot be stat'ed. */
 export function oversize(file: string): number | null {
   try {
     const { size } = projectStatSync(file);
-    return size > maxLockfileBytes() ? size : null;
+    return size > maxLockfileBytes(file) ? size : null;
   } catch {
     return null;
   }

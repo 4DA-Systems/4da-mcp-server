@@ -22,7 +22,8 @@ import { pdmDevRequirements, pyprojectRequirements, uvOverrideRequirements } fro
 import { inlineTableKeys, poetryLockedNames, poetryRequirements } from "./poetry-requirements.js";
 import { tomlHeader, tomlKeyValue, tomlLines, tomlString } from "./private-hosts.js";
 import { danglingDamage, INTERIOR_DAMAGE, manifestAheadProblem, manifestAheadText, notComparedProblem } from "./lockfile-parsers-rbphp.js";
-import { isMergeConflictError, readTextFile, type FileTooLargeError } from "./text-file.js";
+import { decodeText, isMergeConflictError, readTextFile, type FileTooLargeError } from "./text-file.js";
+import { withoutMarkers } from "./conflict-sides.js";
 import { mayHoldOptions, tablelessLockSources, unreadFileEntry, unreadLockSources, unreadPart, unreadRemedy } from "./unread-file.js";
 import { tomlSyntaxProblem } from "./lockfile-parsers.js";
 import { insideDir, isPublicExtraPypiIndex, isPublicPypiIndex, PIPENV_MIRROR, PIPFILE_LOCK_SOURCE, sourceLabel, type PrivateIndexEntry } from "./private-packages.js";
@@ -966,6 +967,7 @@ export function readRequirementsFile(
     const part = unreadPart(error);
     if (part.kind === "sides") return agreedRequirements(part.sides, file, visited, root, problems, extras, unreadAs);
     extras?.failures?.set(path.resolve(file), error);
+    if (extras && part.kind === "bytes") pushAll(extras.directPrivate, shownReferences(part.bytes, file));
     const absent = nothingAt(error);
     const why = absent ? REQUIREMENTS_NOT_FOUND : unreadAs !== undefined ? unreadableByCode(error, file) : unreadableReason(error);
     problems.push({ file: unreadAs ?? path.resolve(file), error: includedBy ? `${includedBy} ${why}, so the pins in it were not checked` : why });
@@ -1010,6 +1012,22 @@ function agreedRequirements(sides: readonly [string, string], file: string, visi
   return agreed;
 }
 
+/** The direct references of a requirements file whose location is not public, as private entries. */
+function privateReferences(references: ReadonlyArray<{ name: string; location: string }>, file: string): PrivateIndexEntry[] {
+  // A git checkout or a local path is not a registry release (local); an archive on another host may be a private index's.
+  return references.filter((ref) => privateDirectReference(ref.location)).map((ref) => ({ name: ref.name, version: null, registry: /^file:/i.test(ref.location) ? `the local path ${ref.location.replace(/^file:/i, "")}` : /^git\+|\.git(?:[@#]|$)/i.test(ref.location) ? `git (${sourceLabel(ref.location.replace(/^git\+/i, ""))})` : sourceLabel(ref.location.replace(/^git\+/i, "")), file: path.resolve(file), ...(/^file:|^git\+|\.git(?:[@#]|$)/i.test(ref.location) ? { local: true as const } : {}) }));
+}
+
+/**
+ * The same, of the raw text of a requirements file that was not read (a conflict that is not whole, or one past the bound
+ * of what is parsed): of the lines that name a place, the rest is not looked at.
+ */
+function shownReferences(bytes: Buffer, file: string): PrivateIndexEntry[] {
+  const lines = withoutMarkers(decodeText(bytes)).split("\n").filter((line) => line.includes("@") || line.includes("://") || line.includes("egg="));
+  return privateReferences(unpinnedRequirements(lines.slice(0, MAX_SHOWN_LINES).join("\n")).references, file);
+}
+const MAX_SHOWN_LINES = 20_000;
+
 /** readRequirementsFile for a file's text (`file`: where it is; it is in `visited`). */
 function requirementsIn(content: string, file: string, visited: Set<string>, root: string, problems: LockfileProblem[], extras?: RequirementExtras): Array<{ name: string; version: string }> {
   const dir = path.dirname(file);
@@ -1020,10 +1038,7 @@ function requirementsIn(content: string, file: string, visited: Set<string>, roo
     const listed = unpinnedRequirements(content);
     for (const name of listed.names) extras.unpinned.push({ file: path.resolve(file), name });
     for (const other of listed.direct) extras.uncheckable.push({ ...other, version: null, file: path.resolve(file) });
-    for (const ref of listed.references) {
-      // A git checkout or a local path is not a registry release (local); an archive on another host may be a private index's.
-      if (privateDirectReference(ref.location)) extras.directPrivate.push({ name: ref.name, version: null, registry: /^file:/i.test(ref.location) ? `the local path ${ref.location.replace(/^file:/i, "")}` : /^git\+|\.git(?:[@#]|$)/i.test(ref.location) ? `git (${sourceLabel(ref.location.replace(/^git\+/i, ""))})` : sourceLabel(ref.location.replace(/^git\+/i, "")), file: path.resolve(file), ...(/^file:|^git\+|\.git(?:[@#]|$)/i.test(ref.location) ? { local: true as const } : {}) });
-    }
+    pushAll(extras.directPrivate, privateReferences(listed.references, file));
   }
   const overlong = overlongRequirementLines(content);
   if (overlong > 0) {
@@ -1358,6 +1373,8 @@ export interface UnreadInclude {
   why: string;
   /** What to do so that it is read, the clause that ends the reason. */
   remedy: string;
+  /** No include: what stands in the file itself. `why` completes "<file> ...". */
+  own?: true;
 }
 
 /**
@@ -1428,13 +1445,14 @@ function unreadRequirementsIndex(file: string, error: unknown): NonNullable<Vers
 }
 
 /**
- * What the Python files of a folder could make private that are past the size cap (resolveGroupSteps reads none of the
+ * What the files of a folder could make private that are past the size cap (resolveGroupSteps reads none of the
  * folder then): a requirements file may name an index, a lockfile a private source. Until 2026-12-28 nothing was said of
  * either, and a requirements.txt over the cap whose first line names a private index had its project's names looked up
  * (third review, H5; in 6.7.2 too).
  */
 export function pastSizeCap(files: ReadonlyArray<{ file: string; error: FileTooLargeError; reason: string }>): Required<Pick<VersionSource, "privateIndex" | "registryWide">> {
-  const isLock = (file: string) => file.endsWith(".lock");
+  // A go.mod too: what it replaces by a folder is this project's own code.
+  const isLock = (file: string) => file.endsWith(".lock") || path.basename(file) === "go.mod";
   return {
     privateIndex: files.filter(({ file }) => isLock(file)).map(({ file, reason }) => unreadFileEntry(file, reason)),
     registryWide: files.filter(({ file }) => file.endsWith(".txt")).map(({ file, error }) => unreadRequirementsIndex(file, error)),
@@ -1492,12 +1510,42 @@ export function contentIndexOptions(content: string): IndexOptions & { compiledI
 /** What stands for the written form of a location the net found only in a requirements file's expanded text (EnvExpanded.written). */
 const WRITTEN_WITH_A_VARIABLE = "a location its text writes with a variable";
 
+/** The codings whose text is this server's reading of it wherever an option can stand: UTF-8, ASCII and Latin-1, by Python's names. */
+const PLAIN_CODING = /^(?:utf-?8(?:-sig)?|u8|(?:us-)?ascii|646|latin-?1|l1|iso-?8859-?1|8859|cp819)$/;
+/** pip's look for a coding (req_file.py): in a comment on one of the first two lines. */
+const PIP_CODING = /coding[:=]\s{0,64}([-\w.]{1,64})/;
+
+/**
+ * What stands in a requirements file and may be an index option to pip where this server sees none (fourth review of the
+ * readers, 2026-12-28, I5, each run with pip): a file under a declared coding other than those, whose `--index-url` may be
+ * written `+AC0--index-url` (UTF-7), and a line that begins with a variable that is not set here, which holds the option
+ * where pip runs.
+ */
+function hiddenOptions(content: string, from: string): UnreadInclude[] {
+  const out: UnreadInclude[] = [];
+  for (const line of content.split("\n", 2)) {
+    const coding = line.startsWith("#") ? PIP_CODING.exec(line.slice(0, 1_000))?.[1] : undefined;
+    if (coding === undefined) continue;
+    if (!PLAIN_CODING.test(coding.toLowerCase().replaceAll("_", "-"))) out.push({ from, include: coding, own: true, why: `declares the coding ${coding}, in which this server does not read it`, remedy: `save ${path.basename(from)} in UTF-8 and take the declaration out` });
+    // pip takes the first.
+    break;
+  }
+  if (!content.includes("${")) return out;
+  for (const line of pipLogicalLines(content)) {
+    const name = /^\s*\$\{([A-Z0-9_]+)\}/.exec(line)?.[1];
+    if (name === undefined || process.env[name]) continue;
+    out.push({ from, include: `\${${name}}`, own: true, why: `has a line that begins with \${${name}}, which is not set in the environment this server was started in`, remedy: `start this server with ${name} set as it is where pip runs` });
+    break;
+  }
+  return out;
+}
+
 function includedIndexOptions(file: string, content: string, root: string, visited: Set<string>, budget: { files: number; until: number }, inputs: Set<string>): IndexOptions {
   const own = contentIndexOptions(content);
   let index = own.index;
   const extra = [...own.extra];
   const settings = [...own.settings];
-  const unread: UnreadInclude[] = [];
+  const unread: UnreadInclude[] = hiddenOptions(content, path.resolve(file));
   const compiledInputs = own.compiledInputs;
   for (const include of [...requirementIncludes(content), ...compiledInputs.map((input): RequirementInclude & { compiledInput: true } => ({ option: "r", target: input, written: input, unset: [], used: [], remote: false, compiledInput: true }))]) {
     // The input of a compiled file is read when it is there inside the folder; one that is not is passed by,
@@ -1567,6 +1615,7 @@ function includedIndexOptions(file: string, content: string, root: string, visit
 function indexUnknownReason(file: string, unread: readonly UnreadInclude[]): string {
   const first = unread[0];
   const where = first.from.toLowerCase() === path.resolve(file).toLowerCase() ? "" : ` (in ${path.relative(path.dirname(file), first.from).replace(/\\/g, "/")})`;
+  if (first.own) return `${file}${where} ${first.why}. pip applies the index options of a requirements file to the whole install, so the index ${path.basename(file)} installs from is not known: ${first.remedy}`;
   const more = unread.length > 1 ? `; ${unread.length - 1} more include${unread.length === 2 ? " was" : "s were"} not read either` : "";
   return `${file} includes \`${first.include}\`${where}, which was not read: it ${first.why}${more}. pip applies the index options of every file it includes to the whole install, so the index ${path.basename(file)} installs from is not known: ${first.remedy}`;
 }
