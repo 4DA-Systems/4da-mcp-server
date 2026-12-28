@@ -24,7 +24,7 @@ import { callMark, LiveIntelligence } from "../live/index.js";
 import { resetPrivateGuard } from "../live/private-guard.js";
 import { clearLiveIntelligence, setLiveIntelligence } from "../live-singleton.js";
 import { dispatchTool } from "../tool-dispatch.js";
-import { scanProjectTree, treeResolutionGroups } from "../project-tree.js";
+import { scanProjectTree, treeResolutionGroups, UNLOCKED_READ } from "../project-tree.js";
 import { merged } from "./helpers/a1228-conflict-inputs.js";
 
 vi.mock("../live/cargo-platform.js", async (importOriginal) => ({ ...(await importOriginal<typeof import("../live/cargo-platform.js")>()), activeCratesForHost: () => null }));
@@ -323,6 +323,20 @@ describe("U1: a uv workspace member's own sources are read beside a uv.lock that
     expect(discovery.unlockedForSources).toEqual([{ path: "w/a/pyproject.toml", ecosystem: "PyPI" }]);
   });
 
+  // The changelog states the order: the manifests that declare a dependency first, then these.
+  it("a member the lock lists takes its place among the 512 after a manifest that declares a dependency, though it is walked first", () => {
+    const bound = UNLOCKED_READ.bound;
+    UNLOCKED_READ.bound = 1;
+    try {
+      write({ "pyproject.toml": uvRoot(), "uv.lock": memberLock(), "w/a/pyproject.toml": py(["idna"], "", "a"), "z/package.json": J({ name: "z", dependencies: { "zq-lib": `git+${GIT}` } }) });
+      expect(walk().discovery.unlockedForSources).toEqual([{ path: "z/package.json", ecosystem: "npm" }]);
+      UNLOCKED_READ.bound = 2;
+      expect(walk().discovery.unlockedForSources).toEqual([{ path: "z/package.json", ecosystem: "npm" }, { path: "w/a/pyproject.toml", ecosystem: "PyPI" }]);
+    } finally {
+      UNLOCKED_READ.bound = bound;
+    }
+  });
+
   it("a folder that takes the name of a package the lock holds from pypi.org keeps that package checked", async () => {
     project({ "pyproject.toml": uvRoot(), "uv.lock": memberLock(), "vendored/pyproject.toml": py(["six"], "", "idna") });
     expect((await asked("PyPI", "idna")).length).toBeGreaterThan(0);
@@ -397,6 +411,14 @@ describe("X1: a list of indexes in one string is judged URL by URL", () => {
       expect(why(`corp=${INDEX}`)).toContain("pypi.zq-priv.invalid");
       expect(why(`sp=${NIGHTLY}`)).toBeNull();
       expect(why(`sp=${NIGHTLY} t=${TORCH}`)).toBeNull();
+      // A name with a dash or a dot, as uv allows: where the name is taken off, and where a list is divided (the last
+      // look at these fixes: no row held either, and without them such a private index was not seen).
+      for (const name of ["my-corp", "my.corp", "my_corp", "c-1.2"]) {
+        expect(why(`${name}=${INDEX}`), name).toContain("pypi.zq-priv.invalid");
+        expect(why(`sp=${NIGHTLY} ${name}=${INDEX}`), `after one, ${name}`).toContain("pypi.zq-priv.invalid");
+        expect(why(`${name}=${INDEX},sci-py=${NIGHTLY}`), `before one, ${name}`).toContain("pypi.zq-priv.invalid");
+        expect(why(`${name}=${NIGHTLY} py.torch=${TORCH}`), `public, ${name}`).toBeNull();
+      }
     });
   }
 
