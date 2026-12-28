@@ -220,6 +220,34 @@ describe("a file that changes while the server runs", () => {
     expect(rules.reread().ecosystemWide("npm", dir, false)).not.toBeNull();
   });
 
+  it("a package.json that appears in a folder above, beside a dotenv file Bun would then read", () => {
+    write({ "ws/p/package.json": J({ name: "p" }), "ws/.env": "BUN_CONFIG_REGISTRY=https://npm.zq-priv.invalid/\n" });
+    const at = path.join(dir, "ws", "p");
+    const rules = PrivatePackageRules.read([at], process.env, []);
+    expect([rules.stale(), rules.ecosystemWide("npm", at, false)]).toEqual([false, null]);
+    write({ "ws/package.json": J({ name: "ws", workspaces: ["p"] }) });
+    expect(rules.stale()).toBe(true);
+    expect(rules.reread().ecosystemWide("npm", at, false)).not.toBeNull();
+  });
+
+  it("the folders of the members are not among the looks that are bounded", () => {
+    const kept = WATCHED_READS.most;
+    const members = Array.from({ length: 30 }, (_, i) => path.join(dir, "p", `m${i}`));
+    write({ "package.json": J({ name: "r" }), ...Object.fromEntries(members.map((m) => [`${path.relative(dir, m)}/.npmrc`, "fund=false\n"])) });
+    const past = (n: number, most: number) => {
+      WATCHED_READS.most = most;
+      return PrivatePackageRules.read([dir], process.env, members.slice(0, n)).ecosystemWide("npm", dir, false) !== null;
+    };
+    try {
+      let most = 0;
+      while (past(1, most)) most++;
+      expect(most).toBeGreaterThan(0);
+      expect(past(30, most)).toBe(false);
+    } finally {
+      WATCHED_READS.most = kept;
+    }
+  });
+
   it("names looked for in one folder cost one look at it, and one that appeared before the folder was signed is a change", () => {
     write({ "s/here": "x\n", "t/x": "x\n" });
     const at = (n: string) => path.join(dir, ...n.split("/"));

@@ -2645,11 +2645,8 @@ export class PrivatePackageRules {
     // The dotenv files Bun loads in the folder of a package.json (in a workspace the root's, a folder above a member).
     for (const dir of scopeDirs) {
       if (!mayHold(dir, "package.json")) continue;
-      const manifest = path.join(dir, "package.json");
-      if (!projectExists(manifest)) {
-        this.inputs.set(manifest, fileSignature(manifest, true));
-        continue;
-      }
+      // (One that is not there is watched by the record of this look: reads-seen.ts.)
+      if (!projectExists(path.join(dir, "package.json"))) continue;
       for (const name of BUN_DOTENV_FILES) {
         if (!mayHold(dir, name)) continue;
         const found = readDotenv("bunDotenv", path.join(dir, name), dir);
