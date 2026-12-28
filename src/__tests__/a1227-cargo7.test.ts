@@ -188,6 +188,13 @@ describe("which folders are read", () => {
     expect([...inputs.keys()].filter((file) => file.startsWith(path.join(base, "out")))).toEqual([]);
   });
 
+  it("a workspace outside it, which a taken crate names as its own, is said without its folder", () => {
+    lay({ ...patched("vendor/a"), "vendor/a/Cargo.toml": pkg("a", "", 'workspace = "../../../outer"\n'), "../outer/Cargo.toml": '[workspace]\nmembers = ["m"]\n[workspace.dependencies]\nzq-t = { version = "1", registry = "acme" }\n', "../outer/m/Cargo.toml": pkg("zq-m", ZQ, 'publish.workspace = true\n') });
+    for (const name of ["zq-t", "zq-x"]) expect(why(name), name).toBe('Cargo.toml (above the folder this server reads) installs it from the "acme" registry, not the public registry');
+    lay({ "../outer/Cargo.toml": '[workspace]\nmembers = ["m"]\n[workspace.package]\npublish = ["acme"]\n' });
+    expect(why("zq-m")).toBe('Cargo.toml (above the folder this server reads) publishes it to the "acme" registry, not the public registry');
+  });
+
   it("one that a `[patch]` and `paths` both give is read as each of them (Y13)", () => {
     lay({ ...patched("vendor/a"), "vendor/a/Cargo.toml": pkg("a"), "vendor/a/deep/b/Cargo.toml": pkg("b", ZQ) });
     expect(why("zq-x")).toBeNull();
