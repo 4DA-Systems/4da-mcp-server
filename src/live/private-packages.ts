@@ -2494,7 +2494,11 @@ export class PrivatePackageRules {
         npmDefaults.push({ url: "a registry a configuration file names may set", from: `${fileShown}: ${BOUND_WORDS.chain}`, scope, unread: true });
         break;
       }
-      if (!firstRead(file)) continue;
+      // One a file names is read for the folder of the file that names it, also when it is another folder's own: npm 10.9
+      // took the private registry of `userconfig=../b/.npmrc` in a, and the names of a were looked up (in 6.7.2 too).
+      const readFor = (dir: string | null) => `${fileKey(file)}\0${dir ?? ""}`;
+      if (depth > 0 ? seen.has(readFor(scope)) || seen.has(readFor(null)) : !firstRead(file)) continue;
+      seen.add(readFor(scope));
       const rc = readNpm("npmrc", file, scope, fileShown);
       if (!rc) continue;
       for (const s of rc.scopes) addScope(s, fileShown, ruleDir(file, scope), "npm");

@@ -179,10 +179,11 @@ export function* bothSidesSteps<T>(read: () => T): Steps<SidesRead<T>> {
  * all four ways. A place is how deep a file's folder is, and its name: what one file says of another is said of one above
  * it or beside it (a workspace's list and a member, a catalog and the package.json that takes from it, an .npmrc and the
  * file its `userconfig` names), and never of the same file of a neighbour. The places are numbered, and each bit of the
- * number gives two readings: 2 places take two, 3 or 4 take four, 5 to 8 take six.
+ * number gives two readings: 2 places take two, 3 or 4 take four, 5 to 8 take six. Up to eight files each is a place of
+ * its own, neighbours too (an .npmrc may name the one of the next folder).
  */
 function crossings(files: readonly string[]): Array<(file: string) => 0 | 1> {
-  const placeOf = (file: string) => `${String(file.split(/[\\/]/).length).padStart(4, "0")} ${path.basename(file)}`;
+  const placeOf = (file: string) => files.length <= 8 ? file : `${String(file.split(/[\\/]/).length).padStart(4, "0")} ${path.basename(file)}`;
   const places = new Map([...new Set(files.map(placeOf))].sort().map((place, i) => [place, i]));
   const out: Array<(file: string) => 0 | 1> = [];
   for (let bit = 1; bit < places.size; bit *= 2) {
