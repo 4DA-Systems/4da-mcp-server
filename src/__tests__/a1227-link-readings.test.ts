@@ -623,10 +623,12 @@ describe("where a link leads is believed as long as a plain folder is, and what 
     });
 
     it.each([
-      ["a folder walked part by part", ["f2"], false, "a"],
-      ["folders taken in one step", ["f2", "x", "y"], true, "a"],
-      ["a folder that a link inside its reading went by", ["f2"], false, "top"],
-    ] as const)("a kept link is good no longer than the oldest thing its reading went by: %s", (_name, mid, again, asked) => {
+      ["a folder walked part by part", ["f2"], false, "a", false],
+      ["folders taken in one step", ["f2", "x", "y"], true, "a", false],
+      ["a folder that a link inside its reading went by", ["f2"], false, "top", false],
+      // The seventh pass of the first review (V9): the link inside is not read then, it is kept already.
+      ["a kept link that its reading used", ["f2"], false, "top", true],
+    ] as const)("a kept link is good no longer than the oldest thing its reading went by: %s", (_name, mid, again, asked, inner) => {
       // `top -> a`, `a -> <mid>/b`, and in <mid> the link `b -> <up>/f3/e`. The folders of <mid> are not on the way to
       // where the links end, and are the oldest thing their reading goes by:
       const up = mid.map(() => "..");
@@ -645,6 +647,7 @@ describe("where a link leads is believed as long as a plain folder is, and what 
       if (again) expect(_linkPlacesForTests(at(...mid, "none"))).toEqual([]);
       // at 3.0 s the link is read. Everything on the way to where it ends holds until 4.1 s, and <mid> until 3.5 s.
       clock += 500;
+      if (inner) expect(_linkPlacesForTests(at("a"))).toEqual([at("f3", "e")]);
       expect(_linkPlacesForTests(at(asked))).toEqual([at("f3", "e")]);
       // The first folder of <mid> becomes a link to a folder in which `b` leads elsewhere.
       folder("alt", ...mid.slice(1));
@@ -786,6 +789,21 @@ describe("what the fourth review of the judge found", () => {
         for (let i = 0; i < 3; i++) expect(refusedLinkOnPath(file, options), JSON.stringify(options)).toBeNull();
         if (!link(SHARE, at("p", "y"), "dir")) return;
         expect(refusedLinkOnPath(file, options), JSON.stringify(options)).toMatchObject({ link: at("p", "y"), reach: { kind: "network" } });
+      }
+    });
+
+    it("a link around a KEPT link whose target was taken two ways has no place to stop at either", (ctx) => {
+      // The seventh pass of the first review (V4): `p/w -> z -> l/x`, and `p/z` is kept before `p/w` is read. What
+      // `p/w` is kept with has to say that two places were possible, or a link put at `p/y`, where the other reading
+      // leads, is not seen. The target put there is a device name of Windows' that is not there: nothing is opened.
+      if (!layout() || !link(written("l", "x"), at("p", "z"), "dir") || !link("z", at("p", "w"), "dir")) ctx.skip();
+      for (const kept of [true, false]) {
+        _forgetPlainFoldersForTests();
+        fs.rmSync(at("p", "y"), { recursive: true, force: true });
+        if (kept) expect(refusedLinkOnPath(at("p", "z"), WIN)).toBeNull();
+        expect(refusedLinkOnPath(at("p", "w"), WIN)).toBeNull();
+        if (!link("\\\\.\\zq-none", at("p", "y"), "dir")) ctx.skip();
+        expect(refusedLinkOnPath(at("p", "w"), WIN), String(kept)).toMatchObject({ link: at("p", "y"), reach: { kind: "device" } });
       }
     });
 

@@ -11235,9 +11235,10 @@ function nameKey(ecosystem, name) {
  * A version's build metadata (`+zstd.1.5.7`), by the expression the server drops it with from what it is asked
  * (CARGO_BUILD_METADATA, dependency-check.ts): cargo and npm pass over it when they resolve. After a digit or a letter:
  * a pre-release may end in one (`1.0.0-alpha+b5`), and read after a digit alone the label of such a version stayed in
- * the entry's text while the server's line had none (thirteenth pass of the hook's review, E2, 2026-12-28).
+ * the entry's text while the server's line had none (thirteenth pass of the hook's review, E2, 2026-12-28). After a
+ * hyphen too, which may end a pre-release (`1.0.0-alpha-+b5`), and with every further `+` (fourteenth pass, F3).
  */
-const BUILD_LABEL = /([0-9A-Za-z])\+[0-9A-Za-z._-]*/g;
+const BUILD_LABEL = /([0-9A-Za-z-])\+[0-9A-Za-z._+-]*/g;
 
 /**
  * A version as dependency_check records it: Go keeps (or gains) its `v` and is compared without `+incompatible`; PyPI
@@ -11803,12 +11804,13 @@ function denialFor(introduced, ledger, dir, what) {
       continue;
     }
     // Eleventh pass (C1): a hold asked in another spelling of the request says so, and names the call that lifts it.
-    // Thirteenth pass (E4): a line that records no text of what was asked, and was not cut by time, names a release
-    // (`=1.6.0` was asked) or the text of a request that named none (a name the registry no longer serves, asked as
-    // `1.6.0`): the two are one line. It holds the entry `^1.6.0` either way, as it holds the bare `1.6.0`, and the
-    // denial said "asked as "1.6.0"" of a call that asked `=1.6.0`. It now says what the line records.
+    // Thirteenth and fourteenth pass (E4): a line that records no text of what was asked, and was not cut by time, names
+    // a release (`=1.6.0` was asked; asked as the bare `1.6.0`, a crates.io line always records `requested`) or holds the
+    // text of a request that named none (a name the registry no longer serves, asked as `^1`). Of the first the denial
+    // said "asked as "1.6.0"", and then that it is another spelling of the entry `^1.6.0`: it is another request, for a
+    // release the entry admits, and holds the entry as it holds the bare `1.6.0`. Each is now said for what it is.
     if (spelled) {
-      const how = typeof entry.requested === "string" || entry.not_checked === "time_budget" ? `asked as ${quoted(entry.requested ?? entry.version)}, another spelling of this request` : `recorded for ${quoted(entry.version)}, which is another spelling of this request`;
+      const how = typeof entry.requested === "string" || entry.not_checked === "time_budget" ? `asked as ${quoted(entry.requested ?? entry.version)}, another spelling of this request` : `recorded for ${quoted(entry.version)}, ${/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$/.test(entry.version) ? "a release this entry admits" : "which is another spelling of this request"}`;
       lines.push(
         `- ${quotedChange(c)}: dependency_check answered ${entry.verdict} (${how}) at ${when(entry)}, recorded reason ${entry.reason ? quoted(serverText(entry.reason), 420) : "(none)"}. Check ${quoted(callTarget(c.ecosystem, c.spec))} with dependency_check: this ${what} goes ahead once that answers proceed or review. Otherwise write a version it answers proceed for.`,
       );

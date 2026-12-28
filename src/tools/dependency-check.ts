@@ -401,8 +401,11 @@ async function checkDependencies(
     if (bare) {
       // And the other releases of ^X.Y.Z that the project's lockfiles hold: one of those is what Cargo keeps (R4 F2).
       // (A lockfile names a release as the registry does, with its build metadata: `0.9.10+spec-1.1.0` is the release
-      // asked for as 0.9.10, not another one. It was said to be another, named, and judged twice: thirteenth pass, E5.)
-      const others = lockedCrates.versionsIn(r.package, `^${bare}`).filter((version) => version.split("+")[0] !== bare);
+      // asked for as 0.9.10, not another one. It was said to be another, named, and judged twice: thirteenth pass, E5.
+      // Which published release the version asked for is, the exact check says: the locked one of that name is left out
+      // after the checks, below. Left out here by the text before its label, a locked `1.0.0+b.1` that is yanked was
+      // neither judged nor named where 1.0.0 is judged as `1.0.0+b.2`: fourteenth pass, F2.)
+      const others = lockedCrates.versionsIn(r.package, `^${bare}`).filter((version) => version !== bare);
       if (others.length > MAX_LOCKED_JUDGED) return { bare: null, partial: `^${bare}`, pastBound: others.length, asked: r, checks: [] as Requested[] };
       return { bare, partial: null, pastBound: 0, asked: r, checks: [r, { ...r, target: { kind: "range" as const, range: `^${bare}` } }, ...others.map((version) => ({ ...r, target: { kind: "exact" as const, version } }))] };
     }
@@ -445,7 +448,7 @@ async function checkDependencies(
     const rest = results.slice(next + 1, next + p.checks.length);
     next += p.checks.length;
     if (p.partial) merged.push(mergeCargoPartial(one, rest, p.checks[0].raw, p.partial, placesOf(p.asked)) as ItemResult);
-    else if (p.bare && two) merged.push(addLockedReleases(mergeCargoBare(one, two, p.checks[0].raw, p.bare), results.slice(next - p.checks.length + 2, next), `^${p.bare}`, two, placesOf(p.asked)) as ItemResult);
+    else if (p.bare && two) merged.push(addLockedReleases(mergeCargoBare(one, two, p.checks[0].raw, p.bare), results.slice(next - p.checks.length + 2, next).filter((locked) => locked.to !== one.to), `^${p.bare}`, two, placesOf(p.asked)) as ItemResult);
     else merged.push(one);
   }
   // The refused items in their places.
@@ -675,9 +678,11 @@ export function validateItem(r: unknown, i: number): Requested {
     throw new SecretVersionError(`${where}.${hasCredentialShape(givenTo) ? "to" : "from"}: ${CREDENTIAL_REFUSAL("version")} (a secret in a version label: write the version without it)`);
   }
   // Go takes no version with text after a `+` but `+incompatible`, so any other is a caller's own: the item is refused
-  // and nothing of it is sent (it went to the module proxy and to OSV.dev as written; thirteenth pass, E2).
+  // and nothing of it is sent (it went to the module proxy and to OSV.dev as written; thirteenth pass, E2). Each `+` is
+  // looked at, not the text after the first alone: a range that names such a release (`>=v2.0.0+incompatible <v3`) is
+  // read as it was (fourteenth pass, F7).
   if (ecosystem === "Go") {
-    const labelled = ([["to", givenTo], ["from", typeof o.from === "string" ? o.from.trim() : ""]] as const).find(([, v]) => v.includes("+") && v.slice(v.indexOf("+")) !== "+incompatible");
+    const labelled = ([["to", givenTo], ["from", typeof o.from === "string" ? o.from.trim() : ""]] as const).find(([, v]) => /\+(?!incompatible(?![0-9A-Za-z._+-]))/.test(v));
     if (labelled) throw new Error(`${where}.${labelled[0]}: a Go version takes no text after "+" but "+incompatible"; write the version without it. Nothing was sent`);
   }
   // A PyPI exact pin with a local label (`==1.0.0+corp.5`) is that one build: read as the version it names, so the
@@ -740,13 +745,15 @@ function fieldNote(name: string): string {
 }
 
 /**
- * A version's build metadata or local label (`+build.5`), after the digit or the letter it follows. Linear: one character
+ * A version's build metadata or local label (`+build.5`), after the digit, letter or hyphen it follows. Linear: one character
  * class each side. Read after a digit alone, the label of a pre-release that ends in a letter (`1.0.0-alpha+corp.5`,
  * PyPI's `1.0rc+corp.5`) went to OSV.dev as it was written, in `to` and in `from`; and one written with an underscore,
  * which PEP 440 allows (`1.0.0+corp_rc1`), was cut in the middle and its end checked as part of the version
- * (thirteenth pass of the hook's review, E2 and E7, 2026-12-28; in 6.7.2 too).
+ * (thirteenth pass of the hook's review, E2 and E7, 2026-12-28; in 6.7.2 too). Two forms were still sent (fourteenth
+ * pass, F3; in 6.7.2 too): a label after a hyphen, which may end a pre-release (`1.0.0-alpha-+corp.1`), and what stands
+ * after a second `+` (`1.0.0+a+corp.1`, `1.0.0++corp.1`, no valid versions), of which the answer said it was not sent.
  */
-const CARGO_BUILD_METADATA = /([0-9A-Za-z])\+[0-9A-Za-z._-]*/g;
+const CARGO_BUILD_METADATA = /([0-9A-Za-z-])\+[0-9A-Za-z._+-]*/g;
 
 const EXAMPLES: Record<CheckEcosystem, string> = {
   npm: '"7.x" or "^1.20.0"',

@@ -158,6 +158,32 @@ describe("one project, one Cargo.lock: the words it always had", () => {
     expect(other.reason).toMatch(/Your Cargo\.lock holds another release that \^0\.5\.8 admits, and Cargo keeps a locked release: 0\.5\.12\+zq\.9: proceed\. /);
   });
 
+  // Fourteenth pass (F2, 2026-12-29): the locked release was left out by the text before its label, so one that differs
+  // from the release judged in its label alone was neither judged nor named.
+  it("a locked release that differs from the one asked for in its label alone is judged, and named", async () => {
+    // Asked for as 1.0.0, the release judged is the one cargo takes: +zr.2, since +zr.1 is yanked.
+    crate("zq-twin", ["1.0.0+zr.1", "1.0.0+zr.2", "1.1.0"]);
+    const twin = net.crates["zq-twin"]!;
+    twin.versions[0]!.yanked = true;
+    (twin.sparse as Array<Record<string, unknown>>)[0]!.yanked = true;
+    const held = await ask(repo({ "": ["1.0.0+zr.1"] }, "zq-twin"), "1.0.0", "zq-twin");
+    expect(held.verdict).toBe("avoid");
+    expect(held.reason).toMatch(/Your Cargo\.lock holds another release that \^1\.0\.0 admits, and Cargo keeps a locked release: 1\.0\.0\+zr\.1/);
+    expect((held.resolution?.judged ?? []).map((j) => [j.version, j.verdict])).toEqual(expect.arrayContaining([["1.0.0+zr.1", "avoid"], ["1.0.0+zr.2", "proceed"]]));
+    expect(ledgerEntries([held])[0]).toMatchObject({ verdict: "avoid", held: ["1.0.0+zr.1"] });
+    // With the release that is judged in the lockfile, there is no other one, and it is judged once.
+    const same = await ask(repo({ "": ["1.0.0+zr.2"] }, "zq-twin"), "1.0.0", "zq-twin");
+    expect(same.verdict).toBe("proceed");
+    expect(same.reason).not.toMatch(/another release|other releases/);
+    expect((same.resolution?.judged ?? []).map((j) => j.version).sort()).toEqual(["1.0.0+zr.2", "1.1.0"]);
+  });
+
+  it("a locked release whose version begins with the one asked for is another release (0.5.12 beside 0.5.1)", async () => {
+    crate("zq-chan", ["0.5.1", "0.5.8", "0.5.12", "0.5.13", "0.5.15", "0.5.17"]);
+    const r = await ask(repo({ "": ["0.5.12"] }), "0.5.1");
+    expect(r.verdict).toBe("avoid");
+    expect(r.reason).toMatch(/holds another release that \^0\.5\.1 admits, and Cargo keeps a locked release: 0\.5\.12 is affected by GHSA-zqzq-lock-zqzq \(avoid\)/);
+  });
 
   it("a locked release that is clear needs no advice", async () => {
     for (const to of ["^0.5", "0.5.8"]) {

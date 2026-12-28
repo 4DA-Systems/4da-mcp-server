@@ -892,6 +892,9 @@ describe("what the thirteenth pass of the hook's review found", () => {
       expect(bash(`go get ${M}@v2.2.1`), JSON.stringify(hold)).toContain("dependency_check answered avoid");
       expect(bash(`go get ${M}@v2.2.1+incompatible`), JSON.stringify(hold)).toContain("dependency_check answered avoid");
     }
+    // Fourteenth pass (M2): so does a line whose version was written without its `v`, as one cut by time records it.
+    put(pass, cut("Go", M, 1, "2.2.1+incompatible"));
+    expect(bash(`go get ${M}@v2.2.1`)).toContain("dependency_check answered avoid");
     // Another release is another release. Any other text after the `+` is no Go version: the server refuses to check
     // it (a1228-crate-build-labels), and the call stays held.
     put(pass);
@@ -907,6 +910,12 @@ describe("what the thirteenth pass of the hook's review found", () => {
     ["npm", "npm i zqp@1.0.0-beta+b5", "1.0.0-beta+b5", "1.0.0-beta"],
     // Every label of a range is dropped, not the first alone.
     ["npm", "npm i 'zqp@>=1.0.0+zq.1 <2.0.0+zq.2'", ">=1.0.0+zq.1 <2.0.0+zq.2", "1.5.0"],
+    // Fourteenth pass (M3): a label holds hyphens, and the line names the release as the registry does, with its label.
+    ["crates.io", "cargo add zqp@=0.9.10+spec-1.1.0", "=0.9.10+spec-1.1.0", "0.9.10+spec-1.1.0"],
+    ["crates.io", "cargo add zqp@0.9.10+spec-1.1.0", "0.9.10+spec-1.1.0", "0.9.10+spec-1.1.0"],
+    // F3: a pre-release that ends in a hyphen.
+    ["crates.io", "cargo add zqp@=1.0.0-alpha-+b5", "=1.0.0-alpha-+b5", "1.0.0-alpha-"],
+    ["npm", "npm i zqp@1.0.0-beta-+b5", "1.0.0-beta-+b5", "1.0.0-beta-"],
   ];
   it.each(LETTERS)("%s, `%s`: a label after a letter, and every label of a range: a line for what the server reads of %s clears the call", (eco, command, written, pick) => {
     const read = validateItem({ ecosystem: eco, package: "zqp", to: written }, 0);
@@ -916,6 +925,19 @@ describe("what the thirteenth pass of the hook's review found", () => {
     expect(bash(command)).toBe("");
     put(pass, line(eco, "zqp", "avoid", 5, pick, { requested: read.raw }));
     expect(bash(command)).toContain("dependency_check answered avoid");
+  });
+
+  // Fourteenth pass (F3): of two labels, which make no valid version, the hook and the server read the same text. (A
+  // command that names one is held as not read, as before.)
+  it.each(["1.0.0+a+b5", "1.0.0++b5"])("a package.json entry %s is compared as the server judges it", (written) => {
+    const read = validateItem({ ecosystem: "npm", package: "zqp", to: written }, 0);
+    expect(read.raw).toBe("1.0.0");
+    const edit = () => ask("Write", { file_path: join(project, "package.json"), content: JSON.stringify({ dependencies: { zqp: written } }) });
+    put(line("npm", "zqp", "proceed", 20, "1.0.0"));
+    expect(edit()).toBe("");
+    put(line("npm", "zqp", "proceed", 20, "1.0.0"), line("npm", "zqp", "avoid", 5, "1.0.0"));
+    expect(edit()).toContain("dependency_check answered avoid");
+    expect(bash(`npm i zqp@${written}`)).not.toBe("");
   });
 
   // npm 10.9.2's own parser, asked on 2026-12-28: `zqp@1.2.3+zq` is a version and `zqp@^1.2.3+zq` a range, the label
@@ -939,8 +961,9 @@ describe("what the thirteenth pass of the hook's review found", () => {
     const exact = line("crates.io", "zqp", "avoid", 5, "1.6.0");
     put(pass, exact);
     const denied = bash("cargo add zqp@^1.6.0");
-    expect(denied).toContain('dependency_check answered avoid (recorded for "1.6.0", which is another spelling of this request)');
-    expect(denied).not.toContain("asked as");
+    expect(denied).toContain('dependency_check answered avoid (recorded for "1.6.0", a release this entry admits)');
+    // (Fourteenth pass, E4: `=1.6.0` is no other spelling of `^1.6.0`.)
+    expect(denied).not.toMatch(/asked as|another spelling/);
     expect(denied).toContain('Check "^1.6.0" with dependency_check');
     // The bare requirement is held by the release itself, as it always was. The call the denial names lifts the hold.
     expect(bash("cargo add zqp@1.6.0")).toContain("dependency_check answered avoid");
@@ -954,6 +977,16 @@ describe("what the thirteenth pass of the hook's review found", () => {
     // One cut by time records what was asked, and says so.
     put(range, cut("crates.io", "zqp", 5, "^1"));
     expect(bash("cargo add zqp@1")).toContain('dependency_check answered avoid (asked as "^1", another spelling of this request)');
+  });
+
+  // Fourteenth pass (F6): the README says which form is held for a crate published with build metadata.
+  it("an avoid for the exact release of a crate published with a label holds the bare requirement, and not the caret one", () => {
+    // As the server writes them: the release found is not the text asked for, so the line says what was asked.
+    const exact = line("crates.io", "zqp", "avoid", 5, "2.0.16+zq.1", { requested: "=2.0.16" });
+    put(line("crates.io", "zqp", "proceed", 20, "2.0.17+zq.2", { requested: "2.0.16" }), exact);
+    expect(bash("cargo add zqp@2.0.16")).toContain("dependency_check answered avoid");
+    put(line("crates.io", "zqp", "proceed", 20, "2.0.17+zq.2", { requested: "^2.0.16" }), exact);
+    expect(bash("cargo add zqp@^2.0.16")).toBe("");
   });
 
   // ecosystem, name, the command, the request as this hook reads it, the release a pass for it named, the request spelled otherwise
@@ -1000,6 +1033,70 @@ describe("what the thirteenth pass of the hook's review found", () => {
     // Another ecosystem's package of that name is no alias of npm's.
     expect((await asked("ordered-set", "Run `pip install ordered-set`")).some((r) => /pypi/i.test(r))).toBe(true);
   }, 90_000);
+
+  // Fourteenth pass (M7, M8): what counts as installed with no version is an npm command that names none.
+  it.each([
+    ["a name installed with a version", "Run `npm install lodash-es@=4.17.21`"],
+    ["beside another ecosystem's command that names none", "Run `npm install lodash-es@=4.17.21` and `pip install lodash-es`"],
+  ])("through what_should_i_know: %s is judged at that version, and not once more as a package the task adds", async (_what, task) => {
+    net.npm[SLOW] = npmDoc(SLOW, { "4.17.1": { at: daysAgo(900) } });
+    net.npm["lodash-es"] = npmDoc("lodash-es", { "4.17.20": { at: daysAgo(950) }, "4.17.21": { at: daysAgo(900) } });
+    const packages = [{ ecosystem: "npm", name: "lodash-es", version: `npm:${SLOW}@4.17.1`, public: true }];
+    const answer = await runWithCallBudget(Date.now(), () => executeWhatShouldIKnow(noDb, { task, project_path: project, packages } as never, new LiveIntelligence(new Database(":memory:"))));
+    await recordVerdicts([]);
+    expect(answer.requested_versions?.map((r) => r.to)).toEqual(expect.arrayContaining(["=4.17.21", `npm:${SLOW}@4.17.1`]));
+    expect((answer.new_packages ?? []).map((p) => p.name)).toEqual([]);
+  }, 60_000);
+});
+
+// Fourteenth pass of the hook's review (F1, 2026-12-29). THESE ROWS PIN A KNOWN LIMIT (CHANGELOG.md, 6.7.3; in 6.7.2 too),
+// not a wish: a change that closes it changes them on purpose. The second row is what such a change must not break.
+describe("a finding against a package's name, and an earlier pass for another request of it", () => {
+  const CRATE = "fixture-name-finding";
+  /** The lines the server's own check writes for one item, `age` minutes ago. */
+  const lines = async (ecosystem: string, name: string, to: string, age: number): Promise<LedgerEntry[]> => {
+    const answer = await runDependencyCheck(noDb, { items: [{ ecosystem, package: name, to }], response_format: "detailed" } as never, new LiveIntelligence(new Database(":memory:")));
+    await recordVerdicts([]);
+    return ledgerEntries(answer.results as unknown as CheckedItem[], new Date(Date.now() - age * 60_000));
+  };
+
+  it("KNOWN LIMIT: a malware record on the name, answered for ^1, holds ^1 and not the =1.5.0 that passed before it", async () => {
+    const versions = ["1.5.0", "1.6.0", "1.7.0"];
+    net.crates[CRATE] = {
+      versions: versions.map((num, i) => ({ num, created_at: daysAgo(900 - i * 50) })),
+      sparse: versions.map((vers) => ({ name: CRATE, vers, deps: [], cksum: "0", features: {}, yanked: false })),
+    };
+    const passed = await lines("crates.io", CRATE, "=1.5.0", 300);
+    expect(passed).toMatchObject([{ version: "1.5.0", verdict: "proceed" }]);
+    net.osv = [advisory("MAL-2026-0002", "crates.io", CRATE, null, { severity: "CRITICAL" })];
+    const malware = await lines("crates.io", CRATE, "^1", 5);
+    expect(malware).toMatchObject([{ version: "1.7.0", requested: "^1", verdict: "avoid", reason: expect.stringContaining("the name itself, not one release of it") }]);
+    // What the hook would need to hold more is not in the line.
+    expect(malware[0]).not.toHaveProperty("more");
+    put(...passed, ...malware);
+    expect(bash(`cargo add ${CRATE}@^1`)).toContain("dependency_check answered avoid");
+    // The same request written another way, and the release the line names, are held too.
+    expect(bash(`cargo add ${CRATE}@1`)).toContain("dependency_check answered avoid");
+    // The limit: let through until it is checked again.
+    expect(bash(`cargo add ${CRATE}@=1.5.0`)).toBe("");
+    put(...passed, ...malware, ...(await lines("crates.io", CRATE, "=1.5.0", 1)));
+    expect(bash(`cargo add ${CRATE}@=1.5.0`)).toContain("dependency_check answered avoid");
+  }, 60_000);
+
+  it("a malware record on ONE release leaves the pass for another release good", async () => {
+    // The signal of such an answer holds `malicious_package` as the one against a name does (chalk 5.6.1): a rule that
+    // read that field alone as a finding against the name would hold 5.6.0 here.
+    const name = "fixture-one-release";
+    net.npm[name] = npmDoc(name, { "5.6.0": { at: daysAgo(400) }, "5.6.1": { at: daysAgo(60) }, "5.6.2": { at: daysAgo(59) } });
+    net.osv = [advisory("MAL-2026-0009", "npm", name, "5.6.2", { introduced: "5.6.1", severity: "CRITICAL" })];
+    const passed = await lines("npm", name, "5.6.0", 300);
+    expect(passed).toMatchObject([{ version: "5.6.0", verdict: "proceed" }]);
+    const malware = await lines("npm", name, "5.6.1", 5);
+    expect(malware).toMatchObject([{ version: "5.6.1", verdict: "avoid", reason: expect.stringContaining("5.6.1 is a malicious release") }]);
+    put(...passed, ...malware);
+    expect(bash(`npm i ${name}@5.6.0`)).toBe("");
+    expect(bash(`npm i ${name}@5.6.1`)).toContain("dependency_check answered avoid");
+  }, 60_000);
 });
 
 

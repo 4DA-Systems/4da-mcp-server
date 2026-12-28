@@ -215,6 +215,28 @@ describe("a local dependency that the lockfile does not hold yet is asked of no 
     expect(sentAbout(/"name":"zq[-_]new","ecosystem":"crates.io"\},"version":"0\.9\.0"/).length).toBe(1);
   });
 
+  // The seventh pass of the first review (N6): only a LOCAL entry is passed over. One that names a private registry says
+  // where the name is taken from, and a lockfile that says crates.io is older than it.
+  it.each([
+    ["the project itself takes", { "project/Cargo.toml": '[package]\nname = "zqown-app"\nversion = "0.1.0"\n\n[dependencies]\nserde = "1.0.200"\nzqnew = { version = "1", registry = "acme" }\n' }],
+    ["a patched crate of the project takes", {
+      "project/Cargo.toml": '[package]\nname = "zqown-app"\nversion = "0.1.0"\n\n[dependencies]\nserde = "1.0.200"\nzqpatched = "1"\n\n[patch.crates-io]\nzqpatched = { path = "vendor/zqpatched" }\n',
+      "project/vendor/zqpatched/Cargo.toml": '[package]\nname = "zqpatched"\nversion = "1.0.0"\n\n[dependencies]\nzqnew = { version = "1", registry = "acme" }\n',
+      "project/vendor/zqpatched/src/lib.rs": "",
+    }],
+  ])("Cargo, a crate that %s from a private registry, beside a lockfile that says crates.io: no tool sends its name", async (_who, files) => {
+    const copy = 'name = "zqnew"\nversion = "1.0.0"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\nchecksum = "cc"';
+    project({
+      "project/.cargo/config.toml": '[registries.acme]\nindex = "sparse+https://acme.invalid/index/"\n',
+      "project/src/main.rs": "",
+      "project/Cargo.lock": cargoLock(SERDE, copy, 'name = "zqown-app"\nversion = "0.1.0"\ndependencies = [\n "serde",\n "zqnew",\n]'),
+      ...(files as Record<string, string>),
+    });
+    await everyTool("crates.io", "zqnew");
+    expect(sentAbout(/zqnew/)).toEqual([]);
+    expect(sentAbout(/serde/).length).toBeGreaterThan(0);
+  });
+
   it("uv, a path source that uv.lock does not hold yet: the same", async () => {
     project({
       "project/pyproject.toml": '[project]\nname = "zqown-app"\nversion = "1.0.0"\ndependencies = ["idna==3.7", "zqnew"]\n\n[tool.uv.sources]\nzqnew = { path = "zqnew" }\n',
