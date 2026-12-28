@@ -8,6 +8,9 @@
  * records its index is withheld, as before). dependency_check said "this project's default registry is
  * pypi.anaconda.org": none of the tools that install the project reads that table (quantumlib/qsim, nipreps/fmriprep,
  * skrub-data/skrub). The withholding stays; the words say what the server knows.
+ *
+ * Since 2026-12-29 that one index is known as a public channel and withholds nothing (a1229-public-channels.test.ts).
+ * The rows here stand on somebody's own channel of the same host, which the net still takes for an index.
  */
 import { afterAll, describe, expect, it } from "vitest";
 import * as fs from "node:fs";
@@ -29,10 +32,10 @@ function rulesOf(files: Record<string, string>): { rules: PrivatePackageRules; d
   return { rules: PrivatePackageRules.read([dir], env), dir };
 }
 
-const NIGHTLY = "https://pypi.anaconda.org/scientific-python-nightly-wheels/simple";
+const NIGHTLY = "https://pypi.anaconda.org/zqcorp/simple";
 
 describe("the rules say which withholding comes from a setting only the net caught", () => {
-  it("a nightly index in [tool.cibuildwheel] environment: registry-wide, its host, and marked as a net hit", () => {
+  it("an index of somebody's own channel in [tool.cibuildwheel] environment: registry-wide, its host, and marked as a net hit", () => {
     const { rules, dir } = rulesOf({ "pyproject.toml": `[project]\nname = "p"\nversion = "1.0"\n\n[tool.cibuildwheel]\nenvironment = { PIP_EXTRA_INDEX_URL = "${NIGHTLY}" }\n` });
     expect(rules.ecosystemWide("PyPI", dir, false)).not.toBeNull();
     expect(rules.privateRuleKind("PyPI", "numpy", [dir])).toEqual({ rule: "registry-wide", dir, host: "pypi.anaconda.org", maybe: true });

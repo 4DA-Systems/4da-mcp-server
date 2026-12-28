@@ -17,6 +17,36 @@ const PUBLIC_GO_PROXY_HOSTS = new Set(["proxy.golang.org", "goproxy.io", "goprox
  * NOT CHECKED. Never a replacement for pypi.org: as `--index-url` they still replace it.
  */
 const PUBLIC_EXTRA_PYPI_HOSTS = new Set(["download.pytorch.org", "pypi.nvidia.com", "pypi.ngc.nvidia.com", "data.pyg.org"]);
+/**
+ * Public wheel indexes on a host that other people's channels share: the Scientific Python project's nightly
+ * wheels (SPEC 4: numpy, scipy, pandas, scikit-learn and the others upload there) and Apache Arrow's nightly
+ * pyarrow. Each is known by its host AND the first part of its path, as written, and never by the host alone:
+ * anyone can open a channel on pypi.anaconda.org or pypi.fury.io, a private one too, and a channel read with a
+ * token (`/t/<token>/<channel>/`) is not one of these.
+ * Without them every PyPI package of a project with no lockfile was NOT CHECKED when a CI tool's table of its
+ * pyproject.toml (cibuildwheel's `environment`, tox's `set_env`, a pixi feature's `pypi-options`, a Hatch
+ * environment) named the nightly index: fmriprep, qsim and skrub among 21 real repositories, where 6.7.2
+ * checks them (the net that reads those tables is new in 6.7.3), and h5py's `[[tool.uv.index]]` in 6.7.2 too.
+ */
+const PUBLIC_EXTRA_PYPI_CHANNELS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ["pypi.anaconda.org", new Set(["scientific-python-nightly-wheels"])],
+  ["pypi.fury.io", new Set(["arrow-nightlies"])],
+]);
+
+/**
+ * Whether a URL is one of the public channels above: its host, and the first part of its path exactly, as the URL
+ * parser gives it (so a `..` is gone before it is compared). A text with a `%` or a backslash is none: an installer
+ * and this parser need not read an encoded dot or slash alike, and no one writes these two that way.
+ */
+function isPublicPypiChannel(url: string): boolean {
+  if (!hasScheme(url) || /[%\\]/.test(url)) return false;
+  try {
+    const u = new URL(url.trim().replace(/^["']|["']$/g, ""));
+    return PUBLIC_EXTRA_PYPI_CHANNELS.get(u.hostname.toLowerCase())?.has(u.pathname.split("/")[1] ?? "") ?? false;
+  } catch {
+    return false;
+  }
+}
 /** Code hosts: a repository or archive there is publicly addressable (its git or URL dependency is reported as not checkable). */
 export const CODE_HOSTS = /^(?:github\.com|codeload\.github\.com|api\.github\.com|raw\.githubusercontent\.com|gitlab\.com|bitbucket\.org)$/i;
 
@@ -55,7 +85,7 @@ export function isPublicPypiIndex(url: string): boolean {
 /** Whether an extra index (beside pypi.org) is pypi.org or a well-known public wheel index. */
 export function isPublicExtraPypiIndex(url: string): boolean {
   const host = hostOf(url);
-  return isPublicPypiIndex(url) || (host !== null && PUBLIC_EXTRA_PYPI_HOSTS.has(host));
+  return isPublicPypiIndex(url) || (host !== null && PUBLIC_EXTRA_PYPI_HOSTS.has(host)) || isPublicPypiChannel(url);
 }
 
 /** Whether a Cargo.lock `source` is crates.io. */
