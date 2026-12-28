@@ -195,16 +195,15 @@ function nonRegistryDirect(dir: string, read: VersionSource, watched: Set<string
     if (!had || (saysNoSource(had) && !saysNoSource(d))) out.set(d.name, d);
   };
   const manifestFile = path.join(dir, "package.json");
-  // One in a merge conflict, or one only Bun reads, is what a package manager takes it for (unread-package.ts); where a
-  // lockfile was read it is as before, since that says where each package comes from.
-  const jsonOnly = read.kind === "lockfile";
-  const root = readPackageDeclarations(manifestFile, jsonOnly);
+  // One in a merge conflict, or one only Bun reads, is what a package manager takes it for (unread-package.ts), beside a
+  // lockfile too: a git dependency one side added is not in the lockfile yet.
+  const root = readPackageDeclarations(manifestFile);
   const manifests: Array<{ file: string; base: string; declared: NonNullable<typeof root>["declared"] }> = root ? [{ file: manifestFile, base: dir, declared: root.declared }] : [];
   const members = root ? workspaceMemberDirs(dir, root.workspaces) : [];
   for (const rel of members) {
     const base = path.join(dir, rel);
     const file = path.join(base, "package.json");
-    const member = readPackageDeclarations(file, jsonOnly);
+    const member = readPackageDeclarations(file);
     if (member) manifests.push({ file, base, declared: member.declared });
   }
   for (const m of manifests) {
@@ -246,7 +245,7 @@ function nonRegistryDirect(dir: string, read: VersionSource, watched: Set<string
   if (members.length > 0) {
     const names = memberNamesOf(dir, members).names;
     for (const rel of members) {
-      const member = readPackageDeclarations(path.join(dir, rel, "package.json"), jsonOnly);
+      const member = readPackageDeclarations(path.join(dir, rel, "package.json"));
       for (const name of member?.names ?? []) if (name && (names.has(name) || member?.notJson)) add({ name, file: manifestFile, from: `a workspace member (${rel.split(path.sep).join("/")})`, at: path.join(dir, rel) });
     }
   }

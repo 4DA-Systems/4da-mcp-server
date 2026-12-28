@@ -13,8 +13,8 @@ import { declaredMirror, publicMirrorHosts, pythonTomlSettings } from "./private
 import { tomlTable } from "../project-manifests.js";
 import { hostOf } from "./private-hosts.js";
 import { pyprojectManifestPrivate, type PrivateIndexEntry } from "./private-packages.js";
-import { readTextFile } from "./text-file.js";
-import { mayNameIndex, unreadFileEntry, unreadPart } from "./unread-file.js";
+import { isMergeConflictError, readTextFile } from "./text-file.js";
+import { mayNameIndex, openConflictReason, unreadFileEntry, unreadPart } from "./unread-file.js";
 
 /** What one whole text of a pyproject.toml makes private: names, and an index any name may come from (as an answer shows it). Null when it is not read whole. */
 function manifestSources(file: string, text: string): { entries: PrivateIndexEntry[]; index: string | null } | null {
@@ -37,14 +37,17 @@ function manifestSources(file: string, text: string): { entries: PrivateIndexEnt
 
 /**
  * What the pyproject.toml `file` makes private: `entries`, the names; `unread`, set when any PyPI name may be. A merge
- * conflict whose blocks are all closed is read as two manifests, and what either names is in force. Any other file that
- * was not read withholds when its raw bytes hold a word an index is named by, or when this server does not have them.
+ * conflict whose blocks are all closed is read as two manifests, and what either names is in force. One that cannot be taken
+ * apart so makes every name unknown, as a package.json does: a direct reference in it (`name @ git+https://...`) is named by
+ * no word an index is. Any other file that was not read withholds when its raw bytes hold such a word, or when this
+ * server does not have them.
  */
 export function unreadPyprojectSources(file: string): { entries: PrivateIndexEntry[]; unread: PrivateIndexEntry | null } {
   const nothing = { entries: [], unread: null };
   let texts: readonly string[];
   let bytes: Buffer;
   let why: string;
+  let open = false;
   try {
     // It reads now (it was edited since the walk listed it): one text, judged the same way until the next walk makes it a group.
     texts = [readTextFile(file)];
@@ -55,6 +58,7 @@ export function unreadPyprojectSources(file: string): { entries: PrivateIndexEnt
     if (part.kind === "nothing") return nothing;
     const message = error instanceof Error ? error.message : "";
     why = message.startsWith(`${file} `) ? message.slice(file.length + 1) : "could not be read";
+    if (isMergeConflictError(error)) open = true;
     if (part.kind === "unknown") return { entries: [], unread: unreadFileEntry(file, why) };
     bytes = part.bytes;
     texts = part.kind === "sides" ? part.sides : [];
@@ -65,5 +69,6 @@ export function unreadPyprojectSources(file: string): { entries: PrivateIndexEnt
     const says = read.length > 1 ? `${why}, and one of its sides names ${index}` : `names ${index}`;
     return { entries: read.flatMap((r) => r.entries), unread: index === null ? null : unreadFileEntry(file, says) };
   }
+  if (open) return { entries: [], unread: unreadFileEntry(file, openConflictReason("pyproject.toml")) };
   return mayNameIndex(bytes) ? { entries: [], unread: unreadFileEntry(file, why) } : nothing;
 }

@@ -6,8 +6,9 @@
  * dependency of a package.json in a merge conflict was looked up when asked about (6 requests, in 6.7.2 too). A conflict
  * whose blocks are all closed is two manifests, and what either says is in force. Any other form counts when a package
  * manager reads it: of npm, pnpm, Yarn and Bun only Bun reads one that is no JSON in UTF-8 (loose-json.ts), and what it
- * takes from one is looked at as it takes it. UTF-16, UTF-32, two encodings, an open block or a cut file stop all four,
- * so such a file hides nothing. One whose bytes are not had may say anything.
+ * takes from one is looked at as it takes it. UTF-16, UTF-32, two encodings or a cut file stop all four, so such a file
+ * hides nothing. One whose bytes are not had may say anything, and so may one with conflict markers that is no two whole
+ * manifests: it is on its way to a file a tool reads, and which of its lines will be in it is not known.
  */
 
 import * as path from "node:path";
@@ -15,8 +16,8 @@ import { projectExists } from "../project-fs.js";
 import { declarationsOf, type ManifestDeclarations } from "./js-manifests.js";
 import { looseJson, LooseDepthError } from "./loose-json.js";
 import type { PrivateIndexEntry } from "./private-packages.js";
-import { isMergeConflictError, readManifestText } from "./text-file.js";
-import { unreadFileEntry, unreadPart } from "./unread-file.js";
+import { readManifestText } from "./text-file.js";
+import { holdsConflictMarker, openConflictReason, unreadFileEntry, unreadPart } from "./unread-file.js";
 
 /** The manifests a package.json is to a package manager: one, the two sides of a conflict, or none. */
 export interface PackageReading {
@@ -29,20 +30,20 @@ export interface PackageReading {
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
-/** `text` as JSON, else as Bun reads it; nothing when neither gives a table. */
-function manifestIn(text: string): Array<Record<string, unknown>> {
-  let read: unknown;
+/** `text` as JSON, else as Bun reads it; undefined when it is neither. */
+function valueIn(text: string): unknown {
   try {
-    read = JSON.parse(text);
+    return JSON.parse(text);
   } catch {
-    read = looseJson(text);
+    return looseJson(text);
   }
-  return isObject(read) ? [read] : [];
 }
 
 /** The package.json at `file` as the package managers read it. */
 export function readPackageManifests(file: string): PackageReading {
+  const open: PackageReading = { manifests: [], notJson: true, unknown: openConflictReason(path.basename(file)) };
   let texts: readonly string[];
+  let conflict = false;
   try {
     const text = readManifestText(file);
     try {
@@ -59,10 +60,15 @@ export function readPackageManifests(file: string): PackageReading {
       return { manifests: [], notJson: true, unknown: message.startsWith(`${file} `) ? message.slice(file.length + 1) : `could not be read${typeof code === "string" ? ` (${code})` : ""}` };
     }
     // Bytes that are no text here: Bun passes over what follows the manifest, NUL characters too.
-    texts = part.kind === "sides" ? part.sides : part.kind === "bytes" && !isMergeConflictError(error) ? [part.bytes.toString("utf8")] : [];
+    conflict = part.kind === "sides";
+    texts = part.kind === "sides" ? part.sides : part.kind === "bytes" ? [part.bytes.toString("utf8")] : [];
   }
+  if (!conflict && texts.some(holdsConflictMarker)) return open;
   try {
-    return { manifests: texts.flatMap(manifestIn), notJson: true };
+    const read = texts.map(valueIn);
+    // A side that is no manifest (and not empty): as a block that is not whole.
+    if (conflict && read.some((v, i) => v === undefined && texts[i].trim() !== "")) return open;
+    return { manifests: read.filter(isObject), notJson: true };
   } catch (error) {
     if (error instanceof LooseDepthError) return { manifests: [], notJson: true, unknown: "is not valid JSON and nests deeper than this server follows" };
     throw error;
@@ -77,10 +83,10 @@ export interface PackageDeclarations extends ManifestDeclarations {
   notJson: boolean;
 }
 
-/** The declarations of the package.json at `file`. `jsonOnly`: only when it is one JSON text (a lockfile beside it says where each package comes from). */
-export function readPackageDeclarations(file: string, jsonOnly = false): PackageDeclarations | null {
+/** The declarations of the package.json at `file`. */
+export function readPackageDeclarations(file: string): PackageDeclarations | null {
   const { manifests, notJson } = readPackageManifests(file);
-  if (manifests.length === 0 || (jsonOnly && notJson)) return null;
+  if (manifests.length === 0) return null;
   const all = manifests.map(declarationsOf);
   return {
     name: all[0].name,
