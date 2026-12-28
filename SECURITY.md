@@ -156,8 +156,13 @@ five business days.
 - **Network:** nothing is sent when the server starts or lists its tools; when
   a tool needs it, package names and versions go to OSV.dev and the public
   package registries (npm, crates.io, PyPI, the Go proxy), and `ecosystem_pulse`
-  sends a few dependency names to the Hacker News search API. A private
-  package's name is never sent: a scope your `.npmrc` maps to a private
+  sends a few dependency names to the Hacker News search API. `upgrade_impact`
+  also reads the public GitHub repository that a package's registry entry names
+  (api.github.com, raw.githubusercontent.com), without credentials unless
+  `FOURDA_GITHUB_CHANGELOG=true`; `FOURDA_GITHUB_CHANGELOG=false` turns that off.
+  A private package's name is never sent, as far as your machine's configuration
+  shows it to be private (the README's "What is not read" and the changelog's
+  Known limits name what is not seen): a scope your `.npmrc` maps to a private
   registry, a module matching `GOPRIVATE`, a package your lockfile installs
   from a private registry or index (npm `resolved`, Cargo `source`, uv /
   poetry / Pipfile index; for Cargo, git too), and anything in

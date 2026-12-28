@@ -260,7 +260,7 @@ export function verdictSaid(l: Pick<MergeItem, "verdict" | "reason">): string {
   const why = whole.length <= LOCKED_WHY_MOST ? whole : `${whole.slice(0, at > 0 ? at : LOCKED_WHY_MOST)} ...`;
   return why === "" ? l.verdict : `${l.verdict} (${why})`;
 }
-/** The most characters of a locked release's own reason that are said beside its verdict (the whole of it is in the answer's `resolution`). */
+/** The most characters of a locked release's own reason that are said beside its verdict (the whole evidence is in the detailed answer's `resolution.judged[].signals`). */
 const LOCKED_WHY_MOST = 1000;
 
 /**
