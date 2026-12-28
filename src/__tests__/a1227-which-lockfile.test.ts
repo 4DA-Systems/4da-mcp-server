@@ -348,11 +348,47 @@ describe("a locked release that is not clear, and that no advisory names, says w
     expect(r.reason).toContain("Cargo keeps a locked release: 0.5.15: proceed. ");
   });
 
-  it("what is said: the release's own reason on one line, without its last full stop, and no more than 240 characters of it", () => {
+  it("what is said: the release's own reason on one line, without its last full stop; one past 1,000 characters is cut at a word and said to be cut", () => {
     expect(verdictSaid({ verdict: "proceed", reason: "No advisory or age concern found." })).toBe("proceed");
     expect(verdictSaid({ verdict: "avoid", reason: "yanked_or_deprecated: 0.5.15 was yanked from the registry." })).toBe("avoid (yanked_or_deprecated: 0.5.15 was yanked from the registry)");
     expect(verdictSaid({ verdict: "review", reason: "age: published 2 hours ago. | trust: a new maintainer." })).toBe("review (age: published 2 hours ago.; trust: a new maintainer)");
     expect(verdictSaid({ verdict: "review", reason: "" })).toBe("review");
-    expect(verdictSaid({ verdict: "review", reason: `age: ${"zq ".repeat(200)}` })).toHaveLength("review ()".length + 240);
+    // 1,000 characters are said whole; one more and the text is cut at the last word that fits, with the sign that it was.
+    const words = (n: number) => Array.from({ length: n }, () => "zqword").join(" ");
+    expect(verdictSaid({ verdict: "review", reason: `${words(142)} zqends.` })).toBe(`review (${words(142)} zqends)`);
+    expect(`${words(142)} zqends`).toHaveLength(1000);
+    const cut = verdictSaid({ verdict: "review", reason: `${words(142)} zqendss. ${words(40)}.` });
+    expect(cut).toBe(`review (${words(142)} ...)`);
+    // A text with no blank to cut at is cut at the bound.
+    expect(verdictSaid({ verdict: "review", reason: "z".repeat(1500) })).toBe(`review (${"z".repeat(1000)} ...)`);
+  });
+
+  // The last look at the commit that made a locked release say why (2026-12-29): beside a bare version a release that
+  // is inside the hold for new releases says so, to its end (about 700 characters; "It clears the hold at ..." and what
+  // follows it were cut off at 240).
+  it("a locked release published a day ago: wait, with the whole reason and when the hold clears", async () => {
+    for (const v of net.crates["zq-chan"].versions) if (v.num === "0.5.15") v.created_at = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
+    const r = await ask(repo({ "": ["0.5.15"] }), "0.5.8");
+    expect(r.verdict).toBe("wait");
+    expect(r.reason).toMatch(/Cargo keeps a locked release: 0\.5\.15: wait \(release_age: 0\.5\.15 was published /);
+    expect(r.reason).toContain("It clears the hold at ");
+    expect(r.reason).toMatch(/wait until 0\.5\.15[^|]*\)\. The worse verdict stands\./);
+    expect(r.reason).not.toContain(" ...)");
+  });
+
+  it("a locked release that is also the newest one is still said to be the one the lockfile holds", async () => {
+    const r = await ask(repo({ "": ["0.5.17"] }), "0.5.8");
+    expect(r.reason).toContain("Your Cargo.lock holds another release that ^0.5.8 admits, and Cargo keeps a locked release: 0.5.17: proceed.");
+    expect(r.resolution?.judged.map((j) => [j.version, j.installed_when])).toEqual(expect.arrayContaining([["0.5.17", "your Cargo.lock holds 0.5.17"]]));
+  });
+
+  it("a yanked locked release that is the one asked for is judged once, and is no other release", async () => {
+    crate("zq-lab", ["0.5.8+zq.1", "0.5.17"]);
+    for (const s of net.crates["zq-lab"].sparse) if (typeof s !== "string" && s.vers === "0.5.8+zq.1") s.yanked = true;
+    for (const v of net.crates["zq-lab"].versions) if (v.num === "0.5.8+zq.1") v.yanked = true;
+    const r = await ask(repo({ "": ["0.5.8+zq.1"] }, "zq-lab"), "0.5.8", "zq-lab");
+    expect(r.verdict).toBe("avoid");
+    expect(r.reason).not.toMatch(/another release|other releases/);
+    expect((r.resolution?.judged ?? []).filter((j) => j.version.startsWith("0.5.8")).length).toBeLessThanOrEqual(1);
   });
 });

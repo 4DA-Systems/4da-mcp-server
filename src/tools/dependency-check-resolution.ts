@@ -252,11 +252,16 @@ function updateAdvice(locked: MergeItem[], fresh: MergeItem, places: LockedPlace
  */
 export function verdictSaid(l: Pick<MergeItem, "verdict" | "reason">): string {
   if (l.verdict === "proceed") return l.verdict;
-  const why = l.reason.replaceAll(" | ", "; ").replace(/\.$/, "").slice(0, LOCKED_WHY_MOST);
+  const whole = l.reason.replaceAll(" | ", "; ").replace(/\.$/, "");
+  // A longer reason is cut at a word and said to be cut. Cut at 240 characters wherever that fell, the reason of a release
+  // inside the 3-day hold ended in the middle of a word, with nothing to show it, and lost its end, "It clears the hold
+  // at ..." (the last look at this commit, 2026-12-29, G1). Such a reason is about 700 characters and is said whole.
+  const at = whole.lastIndexOf(" ", LOCKED_WHY_MOST);
+  const why = whole.length <= LOCKED_WHY_MOST ? whole : `${whole.slice(0, at > 0 ? at : LOCKED_WHY_MOST)} ...`;
   return why === "" ? l.verdict : `${l.verdict} (${why})`;
 }
-/** The most characters of a locked release's own reason that are said beside its verdict. */
-const LOCKED_WHY_MOST = 240;
+/** The most characters of a locked release's own reason that are said beside its verdict (the whole of it is in the answer's `resolution`). */
+const LOCKED_WHY_MOST = 1000;
 
 /**
  * A bare crates.io version's answer (mergeCargoBare) with the OTHER releases of its caret range that the project's
