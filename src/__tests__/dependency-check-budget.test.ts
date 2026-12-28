@@ -67,10 +67,14 @@ describe("a call that runs out of budget keeps what finished", () => {
   it("3 of 25 items hang: 22 real verdicts and 3 unknown (time_budget), inside the budget", async () => {
     const live = new LiveIntelligence(new Database(":memory:"));
     const started = Date.now();
+    // How long the call took is read from the clock that only runs forward. The wall clock of a virtual machine is set
+    // while it runs: in a Linux container on a loaded host it moved 1.6 s ahead inside this call, and the difference of
+    // two Date.now() readings said 4,136 ms for a call that took 2,526 (the whole suite of 2026-12-28).
+    const clock = performance.now();
     const out = await runWithCallBudget(started, () =>
       executeDependencyCheck(noDb, { items: NAMES.map((name) => ({ ecosystem: "npm", package: name, to: "1.0.0" })) }, live, { now: NOW }),
     );
-    const ms = Date.now() - started;
+    const ms = performance.now() - clock;
     expect(ms).toBeLessThan(4000);
     expect(out.results.map((r) => r.package)).toEqual(NAMES);
     const timedOut = out.results.filter((r) => r.not_checked === "time_budget");
