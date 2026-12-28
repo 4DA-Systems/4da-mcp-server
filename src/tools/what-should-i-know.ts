@@ -996,9 +996,11 @@ async function executeBriefing(
   // package the alias installs (`"lodash-es": "npm:lodash@4"`), and no package to look up. Named in the task's prose beside
   // its declaration, it was asked of the registry and of OSV.dev as a package. (A version the task itself writes for
   // that name, `npm install lodash-es@4.17.21`, is a registry install of the package of that name, and is checked.)
-  // Thirteenth pass (E3, new with that rule, never published): so is `npm install lodash-es` with no version: a command
-  // installs the registry's package of that name whatever the project calls an alias. The name was passed over there
-  // too, and a malware name that a declaration used as an alias was installed with no word said.
+  // Thirteenth pass (E3, new with that rule, never published): `npm install lodash-es` with no version may be one too. It
+  // is where the manifest does not hold the alias yet, and with Bun also where it does; npm and pnpm keep an alias the
+  // manifest holds and install the package it names (npm 10.9.2, pnpm 10.34.6, bun 1.3.14: fourteenth pass, F4). The
+  // name was passed over there too, and a malware name that a declaration used as an alias was installed with no word
+  // said. (What is looked up is a name the briefing knows from its bundled lists: any other is a known limit.)
   const aliasNames = new Set(declaredPublic.filter((d) => d.ecosystem === "npm" && /^npm:/i.test((d.version ?? "").trim())).map((d) => ecosystemKey(d.name, "npm")));
   const installedBare = (name: string): boolean => evidence.pairs.some((x) => x.ecosystem === "npm" && !x.version && sameName(x.name, name, "npm"));
   const ownWord = (p: { ecosystem: string; name: string }): boolean => p.ecosystem === "npm" && aliasNames.has(ecosystemKey(p.name, "npm")) && !installedBare(p.name);

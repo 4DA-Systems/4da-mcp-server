@@ -12,7 +12,7 @@ import Database from "./helpers/sqlite-database.js";
 import { LiveIntelligence } from "../live/index.js";
 import { executeDependencyCheck, validateItem } from "../tools/dependency-check.js";
 import type { FourDADatabase } from "../db.js";
-import { emptyNet, onlineForTests, stubNet, type Net } from "./helpers/a1119-check-net.js";
+import { emptyNet, npmDoc, onlineForTests, stubNet, type Net } from "./helpers/a1119-check-net.js";
 
 const noDb = null as unknown as FourDADatabase;
 const NOW = new Date("2026-12-28T00:00:00Z");
@@ -181,6 +181,53 @@ describe("a crate published with build metadata in its version is checked by tha
     // A release listed as +incompatible is read as it always was, in `to` and in `from`.
     const read = validateItem(item("v3.0.0+incompatible", "v2.0.0+incompatible"), 0);
     expect([read.target, read.from]).toEqual([{ kind: "exact", version: "v3.0.0+incompatible" }, "v2.0.0+incompatible"]);
+  });
+
+  // Fourteenth pass (F3, 2026-12-29; in 6.7.2 too): a pre-release may end in a hyphen, and of two labels only the first
+  // was dropped, while the answer said that the metadata "was not sent".
+  it.each([
+    ["crates.io", "=1.0.0-alpha-+zqlab.1", undefined],
+    ["crates.io", "1.0.0-alpha-+zqlab.1", undefined],
+    ["crates.io", "=1.0.0", "1.0.0-alpha-+zqlab.1"],
+    ["npm", "1.0.0-alpha-+zqlab.1", undefined],
+    ["npm", "1.0.0", "1.0.0-alpha-+zqlab.1"],
+    ["npm", "1.0.0+zqa+zqlab.1", undefined],
+    ["npm", "1.0.0", "1.0.0+zqa+zqlab.1"],
+    ["npm", "1.0.0++zqlab.1", undefined],
+    ["PyPI", "1.0.0+zqa+zqlab.1", undefined],
+    ["PyPI", "==1.0.0+zqa+zqlab.1", undefined],
+  ] as const)("%s, to %s, from %s: no label is in any request, and none in the answer as what was checked", async (ecosystem, to, from) => {
+    const name = "fixture-labels";
+    publish(name, ["1.0.0-alpha-"], ["1.0.0"]);
+    net.npm[name] = npmDoc(name, { "1.0.0-alpha-": { at: daysAgo(900) }, "1.0.0": { at: daysAgo(850) } });
+    net.pypi[name] = { releases: { "1.0.0": [{ upload_time_iso_8601: daysAgo(850) }] } };
+    const r = (await executeDependencyCheck(noDb, { items: [{ ecosystem, package: name, to, ...(from === undefined ? {} : { from }) }] }, new LiveIntelligence(new Database(":memory:")), { now: NOW })).results[0];
+    // (Something was asked, so that "nothing holds the label" says something.)
+    expect(net.requests.some((q) => q.includes("querybatch") && q.includes(name))).toBe(true);
+    expect(net.requests.filter((q) => /zq/.test(decodeURIComponent(q)))).toEqual([]);
+    expect(r.to).toBe(to.includes("alpha") ? "1.0.0-alpha-" : "1.0.0");
+    if (from !== undefined) expect(r.from).toBe(from.includes("alpha") ? "1.0.0-alpha-" : "1.0.0");
+    if (to.includes("+")) expect(r.reason).toMatch(ecosystem === "PyPI" ? /checked 1\.0\.0, and the label was not sent/ : /checked =?1\.0\.0(-alpha-)?, and the metadata was not sent/);
+    expect(JSON.stringify(r)).not.toMatch(/zq/);
+  });
+
+  // Fourteenth pass (F7): the refusal looked at the text after the first `+` alone, which in a range is the rest of the range.
+  it("Go: each + is looked at: a range that names a +incompatible release is read, and a label anywhere is refused", async () => {
+    const item = (to: string, from?: string) => ({ ecosystem: "Go", package: "zq.example/p", to, ...(from === undefined ? {} : { from }) });
+    // As 644328a and the published 6.7.2 read them.
+    for (const to of [">=v2.0.0+incompatible <v3", ">=v2.0.0+incompatible, <v3", ">=v2.0.0+incompatible,<v3.0.0+incompatible", "v2.0.0+incompatible || v3", "v2.0.0+incompatible - v3"]) {
+      const read = validateItem(item(to), 0);
+      expect([read.raw, read.target], to).toEqual([to, { kind: "range", range: to }]);
+    }
+    for (const version of ["v2.0.0+incompatible", "v0.0.0-20210101000000-abcdef123456", "v2.0.1-0.20210101000000-abcdef123456+incompatible"]) {
+      expect(validateItem(item(version, version), 0)).toMatchObject({ target: { kind: "exact", version }, from: version });
+    }
+    for (const text of ["v2.0.0+corp+incompatible", "v2.0.0+incompatible.zq", "v2.0.0+incompatible+zq", "v2.0.0+zq.1", "v2.0.0+incompatible-zq", "v2.0.0+incompatible_zq", "v2.0.0+incompatiblezq", ">=v2.0.0+incompatible <v3.0.0+zq.1"]) {
+      for (const [to, from, field] of [[text, undefined, "to"], ["v3.0.0", text, "from"]] as const) {
+        await expect(executeDependencyCheck(noDb, { items: [item(to, from)] }, new LiveIntelligence(new Database(":memory:")), { now: NOW }), `${field} ${text}`).rejects.toThrow(`items[0].${field}: a Go version takes no text after "+" but "+incompatible"`);
+      }
+    }
+    expect(net.requests).toEqual([]);
   });
 
   it("a release published as the version itself and as that version with a label: the one without is judged (cargo takes the other: a known limit)", async () => {
