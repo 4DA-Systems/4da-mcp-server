@@ -56,6 +56,23 @@ describe("S4: an include read through a variable that could not be read is named
     expect(problem?.file).toBe(path.resolve(scratch, `\${${VAR}}`));
     expect(requirementIndexOptions(path.join(scratch, "requirements.txt"), scratch).unread).toEqual([]);
   });
+  it("a path under a file: not found, to both readers and on every system (ENOTDIR on POSIX, ENOENT on Windows)", () => {
+    // CI on Linux, 2026-12-28: since the third review's rule (a file that hides nothing withholds nothing) the include was
+    // passed over there as a file that names no index, and said on Windows, where the system says it is not found.
+    fs.writeFileSync(path.join(scratch, "base.txt"), "six==1.16.0\n");
+    process.env[VAR] = `base.txt/${CANARY}.txt`;
+    fs.writeFileSync(path.join(scratch, "requirements.txt"), `-r \${${VAR}}\nsix==1.16.0\n`);
+    const got = resolvePython(scratch);
+    const options = requirementIndexOptions(path.join(scratch, "requirements.txt"), scratch);
+    expect(asText(got)).not.toContain(CANARY);
+    expect(asText(options)).not.toContain(CANARY);
+    expect((got.problems ?? []).map((p) => p.error)).toContainEqual(`\`-r \${${VAR}}\` in requirements.txt was not found, so the pins in it were not checked`);
+    expect(options.unread.map((u) => u.why)).toEqual(["was not found"]);
+    // Written with no variable: the same.
+    fs.writeFileSync(path.join(scratch, "requirements.txt"), "-r base.txt/more.txt\nsix==1.16.0\n");
+    expect(requirementIndexOptions(path.join(scratch, "requirements.txt"), scratch).unread.map((u) => u.why)).toEqual(["was not found"]);
+    expect((resolvePython(scratch).problems ?? []).map((p) => p.error)).toContainEqual("`-r base.txt/more.txt` in requirements.txt was not found, so the pins in it were not checked");
+  });
   it("a file past the size bound: what this server's error says after the file's name, never the name", () => {
     process.env.FOURDA_MAX_LOCKFILE_BYTES = "64";
     process.env[VAR] = `big-${CANARY}.txt`;

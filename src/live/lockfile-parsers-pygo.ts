@@ -965,7 +965,7 @@ export function readRequirementsFile(
     const part = unreadPart(error);
     if (part.kind === "sides") return agreedRequirements(part.sides, file, visited, root, problems, extras, unreadAs);
     extras?.failures?.set(path.resolve(file), error);
-    const absent = (error as NodeJS.ErrnoException | null)?.code === "ENOENT";
+    const absent = nothingAt(error);
     const why = absent ? REQUIREMENTS_NOT_FOUND : unreadAs !== undefined ? unreadableByCode(error, file) : unreadableReason(error);
     problems.push({ file: unreadAs ?? path.resolve(file), error: includedBy ? `${includedBy} ${why}, so the pins in it were not checked` : why });
     return null;
@@ -1530,7 +1530,7 @@ function includedIndexOptions(file: string, content: string, root: string, visit
     } catch (error) {
       const part = unreadPart(error);
       if (part.kind === "sides") texts = part.sides;
-      const absent = (error as NodeJS.ErrnoException | null)?.code === "ENOENT";
+      const absent = nothingAt(error);
       if (compiledInput && absent) continue;
       // One that names no index hides nothing (as a requirements file itself: resolvePython). One that is not there is said.
       if (!absent && part.kind !== "sides" && !indexMayBeHidden(error)) continue;
@@ -1569,6 +1569,18 @@ function indexUnknownReason(file: string, unread: readonly UnreadInclude[]): str
 
 /** What readRequirementsFile says of a file that is not there (and resolvePython reads back: nothing is unknown about a file that does not exist). */
 const REQUIREMENTS_NOT_FOUND = "was not found";
+
+/**
+ * Whether the system says that nothing is at the path a reading threw `error` for: ENOENT, and ENOTDIR, which is its
+ * word on POSIX for a path under a file (`base.txt/more.txt`; Windows says ENOENT). One answer on every system: the
+ * rule of the third review of the readers (a file that hides nothing withholds nothing) sorted the second with a
+ * folder, which names no index, and an include that is not there was said on Windows and passed over elsewhere (CI on
+ * Linux, 2026-12-28).
+ */
+function nothingAt(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  return code === "ENOENT" || code === "ENOTDIR";
+}
 
 /** The registry a requirements file whose include was not read installs from (PrivateIndexEntry.registry): no host, never a declared mirror. */
 const INDEX_NOT_KNOWN = "an index that was not read";
