@@ -58,8 +58,11 @@ export function readManifestDeclarations(file: string): ManifestDeclarations | n
   } catch {
     return null;
   }
-  if (!pkg || typeof pkg !== "object" || Array.isArray(pkg)) return null;
-  const record = pkg as Record<string, unknown>;
+  return !pkg || typeof pkg !== "object" || Array.isArray(pkg) ? null : declarationsOf(pkg as Record<string, unknown>);
+}
+
+/** The declarations of a parsed package.json. */
+export function declarationsOf(record: Record<string, unknown>): ManifestDeclarations {
   const declared: DeclaredSpec[] = [];
   for (const section of DEPENDENCY_SECTIONS) {
     const entries = record[section];

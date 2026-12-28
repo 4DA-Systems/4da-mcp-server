@@ -22,6 +22,8 @@ import { resetPrivateGuard } from "../live/private-guard.js";
 import { PrivatePackageRules } from "../live/private-packages.js";
 import { holdsPlainTextBesideUtf16, PAST_RULES_READING, readRuleFile, readTextFile, RULES_READING, TWO_ENCODINGS_FILE } from "../live/text-file.js";
 import { conflictSides, mayHoldOptions, mayNameIndex, unreadPart } from "../live/unread-file.js";
+import { looseJson } from "../live/loose-json.js";
+import { groupIsStale, resolveGroup } from "../live/resolution.js";
 import { unreadPyprojectSources } from "../live/unread-pyproject.js";
 import { lockfileProblemNotes, scanProjectTree, treeResolutionGroups } from "../project-tree.js";
 import { executeDependencyCheck } from "../tools/dependency-check.js";
@@ -334,7 +336,6 @@ describe("H3: a pyproject.toml of a subfolder with no lockfile, that was not rea
   it.each([
     ["UTF-32", (text: string) => utf32(text)],
     ["two encodings", TWO],
-    ["a conflict that is not whole", (text: string) => plain(`<<<<<<< a\n=======\n>>>>>>> b\n<<<<<<< c\n${text}`)],
   ])("%s: named in the answer, and the names withheld only when it may name an index", (_name, form) => {
     put("sub/pyproject.toml", form(`${PLAIN}${INDEX}`));
     expect(listed()).toEqual(["sub/pyproject.toml"]);
@@ -364,11 +365,13 @@ describe("H3: a pyproject.toml of a subfolder with no lockfile, that was not rea
     expect(held("PyPI", "zq-lib", "idna")).toEqual([false, false]);
   });
 
-  it("a side that is not TOML: the words of the whole text decide", () => {
-    put("sub/pyproject.toml", `${PLAIN}${conflict("[tool.x\n", "")}`);
-    expect(held("PyPI", "zq-lib")).toEqual([false]);
-    put("sub/pyproject.toml", `${PLAIN}${conflict("[tool.x\n", "")}${INDEX}`);
-    expect(held("PyPI", "zq-lib")).toEqual([true]);
+  it("a conflict that is not whole, or a side that is not TOML: every name is unknown, a direct reference in it is seen by nobody", () => {
+    const ref = PLAIN.replace("idna>=3", "zq-lib @ git+https://git.zq-priv.invalid/l.git");
+    for (const body of [`<<<<<<< a\n=======\n>>>>>>> b\n<<<<<<< c\n${ref}`, `${ref}${conflict("[tool.x\n", "")}`]) {
+      put("sub/pyproject.toml", body);
+      expect(listed()).toEqual(["sub/pyproject.toml"]);
+      expect(whys("PyPI", "zq-lib")[0]).toContain("could not be read as two whole files, so what it takes from where is not known (resolve the conflict in pyproject.toml)");
+    }
   });
 
   it("one that reads by the time it is looked at (edited after the walk) is judged by its text", () => {
@@ -389,6 +392,21 @@ describe("H3: a pyproject.toml of a subfolder with no lockfile, that was not rea
     expect(listed()).toEqual([]);
     expect(held("PyPI", "zq-lib")).toEqual([false]);
   });
+});
+
+it("a pyproject.toml at the root in a whole conflict: what either side names is in force, and nothing else is withheld", () => {
+  const head = '[project]\nname = "x"\ndependencies = ["idna>=3"]\n';
+  put("pyproject.toml", `${head}${conflict('version = "1"\n', 'version = "2"\n')}`);
+  expect(held("PyPI", "zq-lib", "idna")).toEqual([false, false]);
+  for (const [ours, theirs] of [[`[[tool.uv.index]]\nurl = "${PRIVATE_INDEX}"\n`, ""], ["", `[[tool.uv.index]]\nurl = "${PRIVATE_INDEX}"\n`]]) {
+    put("pyproject.toml", `${head}${conflict(ours, theirs)}`);
+    expect(held("PyPI", "zq-lib")).toEqual([true]);
+  }
+  const own = `[tool.uv.sources]\nzq-lib = { index = "corp" }\n[[tool.uv.index]]\nname = "corp"\nurl = "${PRIVATE_INDEX}"\nexplicit = true\n`;
+  for (const [ours, theirs] of [[own, ""], ["", own]]) {
+    put("pyproject.toml", `${head}${conflict(ours, theirs)}`);
+    expect(held("PyPI", "zq-lib", "idna")).toEqual([true, false]);
+  }
 });
 
 describe("H4: a lockfile that was not read, in a merge under way", () => {
@@ -527,6 +545,164 @@ describe("H6: a double-quoted key or value of a pnpm catalog, with escapes", () 
       expect(got.error, bad).toContain("could not be parsed (line 4)");
     }
     expect(read('catalog:\n  zq-a: "1.0.\\q"\n').error).toContain("could not be parsed (line 4)");
+  });
+});
+
+describe("P7b: a package.json that was not read as JSON", () => {
+  const GIT = "git+https://git.zq-priv.invalid/l.git";
+  const pkg = (deps: Record<string, string>, more: Record<string, unknown> = {}) => `${JSON.stringify({ name: "x", version: "1.0.0", dependencies: deps, ...more }, null, 2)}\n`;
+  /** The two manifests with their conflict around the lines that differ, as git writes it for two whole files. */
+  const sides = (ours: string, theirs: string) => conflict(ours, theirs);
+  const listed = () => (project().discovery?.unlockedManifests ?? []).filter((m) => m.unreadable).map((m) => m.path);
+  const NPM = (packages: Record<string, unknown>) => JSON.stringify({ name: "x", lockfileVersion: 3, packages: { "": { name: "x" }, ...packages } });
+
+  describe.each([["at the root", ""], ["in a subfolder", "sub/"]])("%s", (_where, at) => {
+    beforeEach(() => {
+      if (at) put("package.json", '{"name":"r"}');
+    });
+    it("a whole conflict: what either side takes from elsewhere is withheld, in every spelling, and nothing else", () => {
+      for (const spec of [GIT, "github:zq-org/zq-lib", "zq-org/zq-lib", "file:../zq-lib", "link:../zq-lib", "workspace:*", "https://files.zq-priv.invalid/zq-lib-1.0.0.tgz", "../zq-lib"]) {
+        for (const [ours, theirs] of [[pkg({ "zq-lib": spec, ms: "^2.0.0" }), pkg({ ms: "^2.1.0" })], [pkg({ ms: "^2.0.0" }), pkg({ "zq-lib": spec, ms: "^2.1.0" })], [pkg({ "zq-lib": "^1.0.0" }), pkg({ "zq-lib": spec })]]) {
+          put(`${at}package.json`, sides(ours, theirs));
+          expect(held("npm", "zq-lib", "ms", "zq-other"), spec).toEqual([true, false, false]);
+        }
+      }
+      put(`${at}package.json`, sides(pkg({ "zq-lib": GIT }), pkg({})));
+      expect(whys("npm", "zq-lib")[0]).toContain(`package.json installs it from git (${GIT}): not a registry release`);
+      if (at) expect(listed()).toEqual(["sub/package.json"]);
+      else expect(resolveVersionSource(dir, "npm").problems).toEqual([expect.objectContaining({ file: path.join(dir, "package.json"), mergeConflict: true })]);
+    });
+    it("an override either side has counts, and a source both sides have from the registry does not", () => {
+      put(`${at}package.json`, sides(pkg({ ms: "^2.0.0" }), pkg({ ms: "^2.0.0" }, { overrides: { "zq-deep": GIT } })));
+      expect(held("npm", "zq-deep", "ms")).toEqual([true, false]);
+    });
+    it("a member of a workspace a side lists is the project's own, by the name either side gives it", () => {
+      put(`${at}package.json`, sides(pkg({}), pkg({}, { workspaces: ["packages/*"] })));
+      put(`${at}packages/a/package.json`, sides('{"name":"zq-a"}\n', '{"name":"zq-b"}\n'));
+      expect(held("npm", "zq-a", "zq-b", "ms")).toEqual([true, true, false]);
+    });
+    it("what Bun alone reads is taken as Bun takes it", () => {
+      const text = pkg({ "zq-lib": GIT, ms: "^2.0.0" });
+      const forms: Array<[string, string]> = [
+        ["a comment", `// a comment\n${text}`],
+        ["a comma before the bracket", text.replace(/"\^2.0.0"/, '"^2.0.0",')],
+        ["NUL characters after the end", `${text}\0\0`],
+        ["a NUL character in a comment", `/* a\0b */${text}`],
+      ];
+      for (const [name, body] of forms) {
+        put(`${at}package.json`, body);
+        expect(held("npm", "zq-lib", "ms"), name).toEqual([true, false]);
+        if (at) expect(listed(), name).toEqual(["sub/package.json"]);
+      }
+    });
+    it("what no package manager reads hides nothing", () => {
+      const text = pkg({ "zq-lib": GIT });
+      const forms: Array<[string, Buffer]> = [
+        ["UTF-32", utf32(text)],
+        ["two encodings", Buffer.concat([bare("// a note about this file, with some words\n".repeat(14)), plain(`\n${text}`)])],
+        ["cut short", plain(text.slice(0, -6))],
+      ];
+      for (const [name, body] of forms) {
+        put(`${at}package.json`, body);
+        expect(held("npm", "zq-lib"), name).toEqual([false]);
+        if (at) expect(listed(), name).toEqual(["sub/package.json"]);
+        else expect(resolveVersionSource(dir, "npm").problems, name).toHaveLength(1);
+      }
+    });
+    it("one past the size cap, or nested past what is followed, withholds every npm name with the reason", () => {
+      put(`${at}package.json`, `// x\n{ "a": ${"[".repeat(1_100)}`);
+      expect(whys("npm", "zq-any")[0]).toContain("package.json is not valid JSON and nests deeper than this server follows");
+      process.env.FOURDA_MAX_LOCKFILE_BYTES = "20480";
+      put(`${at}package.json`, pkg({ "zq-lib": GIT }, { x: "a".repeat(25_000) }));
+      const { live } = project();
+      const why = live.lookupPrivateReason("npm", "zq-any");
+      expect(why).toContain("package.json is 25 KB, over the 20 KB this server reads");
+      expect(live.withheldUnreadableFile(why!)).toBe(path.join(dir, `${at}package.json`));
+      expect(live.lookupPrivateReason("PyPI", "zq-any")).toBeNull();
+    });
+  });
+
+  it("beside a lockfile that reads what a side takes from elsewhere is in force too, and what the lockfile installs from the registry is looked up", () => {
+    put("package-lock.json", NPM({ "node_modules/ms": { version: "2.0.0", resolved: "https://registry.npmjs.org/ms/-/ms-2.0.0.tgz" }, "node_modules/zq-dep": { version: "1.0.0", resolved: "git+ssh://git@git.zq-priv.invalid/d.git#abc" } }));
+    // zq-lib is in no lockfile yet: one side added it. debug is on both sides, from the registry, and not locked either.
+    for (const body of [sides(pkg({ ms: "^2.0.0", debug: "^4.0.0" }), pkg({ ms: "^2.0.0", debug: "^4.1.0", "zq-lib": GIT })), sides(pkg({ "zq-lib": GIT, debug: "^4.0.0" }), pkg({ ms: "github:zq-org/ms", debug: "^4.0.0" })), `// a comment\n${pkg({ "zq-lib": GIT, debug: "^4.0.0" })}`]) {
+      put("package.json", body);
+      expect(held("npm", "ms", "debug", "zq-dep", "zq-lib")).toEqual([false, false, true, true]);
+    }
+    process.env.FOURDA_MAX_LOCKFILE_BYTES = "20480";
+    put("package.json", pkg({}, { x: "a".repeat(25_000) }));
+    expect(held("npm", "zq-other")).toEqual([false]);
+  });
+
+  it("conflict markers that make no two whole manifests: every npm name of the folder is unknown, and the way out is the conflict", () => {
+    const text = pkg({ ms: "^2.0.0" });
+    const forms: Array<[string, string]> = [
+      ["a start alone", `<<<<<<< HEAD\n${text}`], ["an end alone", `${text}>>>>>>> feature\n`], ["a divider alone", text.replace("{\n", "{\n=======\r\n")],
+      ["a whole block and an open one", `${sides(text, text)}<<<<<<< HEAD\n`], ["a side that is no manifest", sides(text, "{ cut\n")], ["NUL characters after it", `<<<<<<< HEAD\n${text}\0`],
+    ];
+    for (const folder of ["", "sub/"]) {
+      if (folder) put("package.json", '{"name":"r"}');
+      for (const [name, body] of forms) {
+        put(`${folder}package.json`, body);
+        const { live } = project();
+        const why = live.lookupPrivateReason("npm", "zq-any");
+        expect(why, name).toContain("package.json holds git merge-conflict markers and could not be read as two whole files");
+        expect(why, name).toContain("(resolve the conflict in package.json)");
+        expect(live.withheldUnreadableFile(why!), name).toBe(at(`${folder}package.json`));
+        expect(live.lookupPrivateReason("PyPI", "zq-any"), name).toBeNull();
+      }
+    }
+    // Seven signs inside a line are no marker, and neither are eight; an empty side is a side that says nothing.
+    for (const body of ['{ "a": "x =======", // <<<<<<< HEAD\n "b": 1,\n }', "// a\n//=======\n{}\n========\n", sides(text, "")]) {
+      put("sub/package.json", body);
+      expect(held("npm", "zq-any"), body).toEqual([false]);
+    }
+  });
+
+  it("a workspace member in conflict below a root that reads, and a catalog of Bun's in a root that does not", () => {
+    put("package.json", pkg({}, { workspaces: ["packages/*"] }));
+    put("packages/a/package.json", sides(pkg({ "zq-lib": GIT }), pkg({ ms: "^2.0.0" })));
+    expect(held("npm", "zq-lib", "ms")).toEqual([true, false]);
+    // By the group of the root itself, as for a member that reads.
+    expect(resolveGroup({ dir, language: "javascript", deps: [], devDeps: [], targets: {} }).notRegistry?.map((d) => d.name)).toEqual(["zq-lib", "x"]);
+    put("package.json", '{"name":"r"}');
+    const root = (entry: string) => pkg({}, { catalog: { "zq-cat": entry, ms: "^2.0.0" } });
+    put("mono/package.json", sides(root("^1.0.0"), root(GIT)));
+    put("mono/packages/a/package.json", pkg({ "zq-cat": "catalog:", ms: "catalog:" }));
+    expect(held("npm", "zq-cat", "ms")).toEqual([true, false]);
+    expect(npmCatalogsFor(path.join(dir, "mono")).error).toContain("not one JSON text");
+  });
+
+  it("an edit to a side is seen: the group is resolved again", () => {
+    put("package.json", sides(pkg({ ms: "^2.0.0" }), pkg({})));
+    const group = resolveGroup({ dir, language: "javascript", deps: [], devDeps: [], targets: {} });
+    expect(groupIsStale(group)).toBe(false);
+    put("package.json", sides(pkg({ "zq-lib": GIT }), pkg({})));
+    expect(groupIsStale(group)).toBe(true);
+  });
+
+  it("a constraints file in conflict is named, and what both sides hold alike is used", () => {
+    put("requirements.txt", "-c c.txt\nidna\nflask\n");
+    put("c.txt", `idna==3.0\n${conflict("flask==3.0.0\n", "flask==3.1.0\n")}`);
+    expect(pins()).toEqual(["idna==3.0"]);
+    expect(resolvePython(dir).problems).toEqual([expect.objectContaining({ file: at("c.txt"), mergeConflict: true })]);
+    put("c.txt", "idna==3.0\n<<<<<<< a\n=======\n>>>>>>> b\n<<<<<<< c\n");
+    expect(pins()).toEqual([]);
+    expect(resolvePython(dir).problems).toHaveLength(1);
+  });
+
+  // Each as Bun 1.3.14 answered with no network (the audit's fix-p7/w/pkgforms.txt and pkgforms2.txt); the other five stopped at all of them.
+  it("the loose reading takes what Bun took, and stops where Bun stopped", () => {
+    const of = (body: string) => looseJson(`{${body}}`);
+    const took: Array<[string, unknown]> = [
+      ['"a": 1, /* c */ // d\r "b": "x",', { a: null, b: "x" }], ["'a': 'it', 1: true", { a: "it", 1: null }], ['"zq\\x2da": "\\u0041\\v"', { "zq-a": "A\v" }],
+      ['"a": [1, .5, 5., 0x10, 1_000, - 1, 1e5, null,]', { a: [null, null, null, null, null, null, null, null] }], ['\u00a0"a"\u3000:\ufeff{}', { a: {} }],
+      ['"a": { "x": "1" }, "a": { "x": "2", "y": "3" }', { a: { x: "1", y: "3" } }],
+    ];
+    for (const [body, want] of took) expect(JSON.parse(JSON.stringify(of(body) ?? null)), body).toEqual(want);
+    expect(looseJson("/***/ {} trailing")).toEqual({});
+    for (const body of ["a: 1", ", \"a\": 1", '"a": 1,,', '"a": [1,,2]', '"a" 1', '"a": "x\ty"', '"a": "\\q"', '"a": "\\55"', '"a": `x`', '"a": undefined', '"a": NaN', '"a": +1', '"a": \u0085 1', '"a": 1 # c', '\0"a": 1']) expect(of(body), JSON.stringify(body)).toBeUndefined();
+    for (const text of ["", "# c\n{}", "{} /* c".slice(3), "/* c", '{"a": "x', '{"a": 1']) expect(looseJson(text), text).toBeUndefined();
   });
 });
 

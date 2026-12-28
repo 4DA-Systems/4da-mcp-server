@@ -51,13 +51,12 @@ export function conflictSides(text: string): [string, string] | null {
   let part: "both" | "ours" | "base" | "theirs" = "both";
   let blocks = 0;
   for (const line of text.split("\n")) {
-    const divides = line.startsWith("=======") && (line.length === 7 || line === "=======\r");
     if (isMarker(line, "<")) {
       if (part !== "both") return null;
       part = "ours";
       blocks++;
     } else if (part === "ours" && isMarker(line, "|")) part = "base";
-    else if (divides) {
+    else if (divides(line)) {
       if (part !== "ours" && part !== "base") return null;
       part = "theirs";
     } else if (isMarker(line, ">")) {
@@ -70,6 +69,17 @@ export function conflictSides(text: string): [string, string] | null {
   }
   return part === "both" && blocks > 0 ? [ours.join("\n"), theirs.join("\n")] : null;
 }
+
+/** Whether a line of `text` divides the two parts of a block: seven `=` and nothing else. */
+const divides = (line: string): boolean => line === "=======" || line === "=======\r";
+
+/** Whether `text` holds a line git marks a conflict with (a start, a divider or an end), whether or not the blocks are whole. */
+export function holdsConflictMarker(text: string): boolean {
+  return /[<=>]{7}/.test(text) && text.split("\n").some((line) => isMarker(line, "<") || isMarker(line, ">") || divides(line));
+}
+
+/** Why a file whose conflict cannot be taken apart into two is not known (completing "<file> ..."). */
+export const openConflictReason = (name: string): string => `holds git merge-conflict markers and could not be read as two whole files, so what it takes from where is not known (resolve the conflict in ${name})`;
 
 /** UTF-32 in either byte order as text; a character past the first 65,536 (no setting is written with one) as U+FFFD. */
 function utf32Text(bytes: Buffer, bigEndian: boolean): string {

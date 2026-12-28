@@ -38,7 +38,9 @@ import { workspaceSearchDirs } from "../project-tree.js";
 import { NOT_TOML } from "./cargo-members.js";
 import { cutText, MAX_VERSION_LENGTH, nameTooLong, withoutUnreadableReleases } from "./release-length.js";
 import { FileTooLargeError, projectBytesRead, readManifestText, readRuleFile, readTextFile } from "./text-file.js";
+import { readPackageDeclarations, readPackageManifests } from "./unread-package.js";
 import { unreadPyprojectSources } from "./unread-pyproject.js";
+import { unreadFileEntry } from "./unread-file.js";
 import { runSteps, type Steps } from "./yield-point.js";
 import type { InstallDriftRecord, ResolutionSourceRecord, ResolvedDependency } from "./types.js";
 import type { LockfileProblem, UncheckableDependency, UnpinnedRequirements, VersionSource } from "./lockfile-types.js";
@@ -193,13 +195,15 @@ function nonRegistryDirect(dir: string, read: VersionSource, watched: Set<string
     if (!had || (saysNoSource(had) && !saysNoSource(d))) out.set(d.name, d);
   };
   const manifestFile = path.join(dir, "package.json");
-  const root = readManifestDeclarations(manifestFile);
+  // One in a merge conflict, or one only Bun reads, is what a package manager takes it for (unread-package.ts), beside a
+  // lockfile too: a git dependency one side added is not in the lockfile yet.
+  const root = readPackageDeclarations(manifestFile);
   const manifests: Array<{ file: string; base: string; declared: NonNullable<typeof root>["declared"] }> = root ? [{ file: manifestFile, base: dir, declared: root.declared }] : [];
   const members = root ? workspaceMemberDirs(dir, root.workspaces) : [];
   for (const rel of members) {
     const base = path.join(dir, rel);
     const file = path.join(base, "package.json");
-    const member = readManifestDeclarations(file);
+    const member = readPackageDeclarations(file);
     if (member) manifests.push({ file, base, declared: member.declared });
   }
   for (const m of manifests) {
@@ -241,19 +245,13 @@ function nonRegistryDirect(dir: string, read: VersionSource, watched: Set<string
   if (members.length > 0) {
     const names = memberNamesOf(dir, members).names;
     for (const rel of members) {
-      const member = readManifestDeclarations(path.join(dir, rel, "package.json"));
-      if (member?.name && names.has(member.name)) add({ name: member.name, file: manifestFile, from: `a workspace member (${rel.split(path.sep).join("/")})`, at: path.join(dir, rel) });
+      const member = readPackageDeclarations(path.join(dir, rel, "package.json"));
+      for (const name of member?.names ?? []) if (name && (names.has(name) || member?.notJson)) add({ name, file: manifestFile, from: `a workspace member (${rel.split(path.sep).join("/")})`, at: path.join(dir, rel) });
     }
   }
   // An override, resolution or pnpm override that forces a dependency to local code, git or a URL
   // (privacy review 2026-11-24: with no lockfile all three names went to the registry and HN).
   if (root) {
-    let manifest: unknown = null;
-    try {
-      manifest = JSON.parse(readManifestText(manifestFile));
-    } catch {
-      manifest = null;
-    }
     const yamlFile = path.join(dir, "pnpm-workspace.yaml");
     let yaml: string | null = null;
     try {
@@ -264,7 +262,7 @@ function nonRegistryDirect(dir: string, read: VersionSource, watched: Set<string
     } catch {
       yaml = null;
     }
-    for (const o of allOverrideSpecs(manifest, yaml)) {
+    for (const o of root.manifests.flatMap((manifest) => allOverrideSpecs(manifest, yaml))) {
       const spec = classifyNpmSpec(o.name, o.spec, catalogsFor(dir));
       const file = o.where.includes("pnpm-workspace.yaml") ? yamlFile : manifestFile;
       if (spec.kind === "registry") {
@@ -401,7 +399,7 @@ function enclosingNpmWorkspace(dir: string, watched: Set<string>, pass?: Workspa
     const yaml = path.join(ancestor, "pnpm-workspace.yaml");
     let known = pass?.ancestors.get(ancestor);
     if (!known) {
-      known = { hasYaml: projectExists(yaml), declared: readManifestDeclarations(manifest), members: null };
+      known = { hasYaml: projectExists(yaml), declared: readPackageDeclarations(manifest), members: null };
       pass?.ancestors.set(ancestor, known);
     }
     const { hasYaml, declared } = known;
@@ -628,7 +626,8 @@ function inputDigest(file: string, groupDir: string): string {
   try {
     text = readManifestText(file);
   } catch {
-    return "unreadable";
+    // By its signature: what a side of a merge conflict declares is in force, and an edit to one is a change.
+    return `unreadable:${fileSignature(file)}`;
   }
   if (path.basename(file) !== "package.json") return `text:${text}`;
   try {
@@ -787,8 +786,8 @@ export function unlockedManifestSources(root: string, manifests: ReadonlyArray<{
         for (const entry of entries) out.entries.push({ ecosystem, entry });
         if (unread) notRead(ecosystem, unread);
       } else {
-        const own = readRuleFile(path.join(dir, base));
-        if (own.state === "unreadable") notRead(ecosystem, { name: "", version: null, registry: "a file that could not be read", file: path.join(dir, base), unread: own.reason });
+        const { unknown } = readPackageManifests(path.join(dir, base));
+        if (unknown !== undefined) notRead(ecosystem, unreadFileEntry(path.join(dir, base), unknown));
         const none: VersionSource = { versions: new Map(), instances: [], source: null, kind: null };
         const direct = nonRegistryDirect(dir, none, new Set(), new Map(), [], workspaces);
         // Its workspace root's answer follows the first member that names the root, once (as each member's answer held

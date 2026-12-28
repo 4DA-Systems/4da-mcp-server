@@ -20,6 +20,8 @@
 import * as path from "node:path";
 import { readTextFile } from "./text-file.js";
 import { projectStatSync } from "../project-fs.js";
+import { classifyNpmSpec } from "./npm-spec.js";
+import { readPackageManifests } from "./unread-package.js";
 
 /** What a directory's `catalog:` dependencies resolve to. */
 export interface NpmCatalogs {
@@ -368,14 +370,18 @@ function readPnpmCatalogs(file: string): NpmCatalogs {
 /** Bun's catalogs in a root package.json, or null when this package.json declares none (or there is none). */
 function readBunCatalogs(file: string): NpmCatalogs | null {
   if (!isFile(file)) return null;
-  let pkg: unknown;
-  try {
-    pkg = JSON.parse(readTextFile(file));
-  } catch {
-    return null;
-  }
-  if (!pkg || typeof pkg !== "object" || Array.isArray(pkg)) return null;
-  const record = pkg as Record<string, unknown>;
+  const { manifests, notJson } = readPackageManifests(file);
+  if (!notJson) return manifests.length > 0 ? bunCatalogsIn(file, manifests[0]) : null;
+  // In a merge conflict, or read by Bun alone: an entry that is no registry release on any side is in force. Which release
+  // the others are is not known, and that is said.
+  const sides = manifests.map((record) => bunCatalogsIn(file, record)).filter((c) => c !== null);
+  if (sides.length === 0) return null;
+  const elsewhere = (catalog: string, name: string) => sides.map((c) => c.lookup(catalog, name)).find((spec) => spec !== undefined && classifyNpmSpec(name, spec).kind !== "registry");
+  return { ...none(file, "it is not one JSON text (a merge conflict, or JSON only Bun reads)"), lookup: elsewhere };
+}
+
+/** The catalogs a parsed package.json declares, or null when it declares none. */
+function bunCatalogsIn(file: string, record: Record<string, unknown>): NpmCatalogs | null {
   const ws = record.workspaces && typeof record.workspaces === "object" && !Array.isArray(record.workspaces) ? (record.workspaces as Record<string, unknown>) : {};
   const single = ws.catalog ?? record.catalog;
   const named = ws.catalogs ?? record.catalogs;
