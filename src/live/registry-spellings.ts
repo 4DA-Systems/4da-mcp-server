@@ -484,9 +484,6 @@ export function tomlPaths(content: string, kind?: SettingsKind): TomlRead {
   return read.unread !== null && kind !== undefined && !read.bounded && !mayNameSource(content, kind) ? { ...read, unread: null } : read;
 }
 
-/** A part of a key that says where packages come from, for Bun, whose parser takes a key written twice. */
-const DECIDES = /^(?:registry|scopes|url)$/;
-
 function readToml(content: string, bun: boolean): TomlRead {
   const paths: TomlPath[] = [];
   const tables: string[][] = [];
@@ -508,9 +505,9 @@ function readToml(content: string, bun: boolean): TomlRead {
     // of the two, and where that was the public one the company's was not seen: its crate was looked up with nobody asking,
     // where 6.7.2 withheld it (the last look at the check, F3, 2026-12-30). No tool reads a key written twice.
     const key = inTable + path.slice(table.length).map((part) => `\0${part}\u0001`).join("");
-    // The same value twice hides nothing. Bun reads a file that writes a key twice: there only two registries are two.
+    // (The same value twice hides nothing.)
     const before = written.get(key) ?? (opened.has(key) ? "[" : undefined);
-    if (before !== undefined && before !== value && (!bun || path.some((part) => DECIDES.test(part)))) unread ??= `writes a key twice (line ${line + 1}), so it was not read`;
+    if (before !== undefined && before !== value) unread ??= `writes a key twice (line ${line + 1}), so it was not read`;
     written.set(key, value);
     if (value.startsWith("{")) tables.push(path);
     if (value.startsWith("{")) {
@@ -541,7 +538,7 @@ function readToml(content: string, bun: boolean): TomlRead {
       }
       inTable = elementOf(header.segments, arrays, n);
       const name = `${elementOf(header.segments.slice(0, -1), arrays, n)}\0${header.segments[header.segments.length - 1]}\u0001`;
-      if (written.has(name) && (!bun || header.segments.some((part) => DECIDES.test(part)))) unread ??= `writes a key twice (line ${n + 1}), so it was not read`;
+      if (written.has(name)) unread ??= `writes a key twice (line ${n + 1}), so it was not read`;
       opened.add(name);
       tables.push(table);
       continue;

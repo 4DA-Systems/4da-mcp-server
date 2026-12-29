@@ -6,8 +6,10 @@
  * as a broken settings file it withheld every new PyPI name of the repository. Counted on 124 real files that are no TOML,
  * from public repositories, in several template languages, each put into a whole public project: a new name was withheld by
  * 6.7.2 in none, by the candidate of 29 December in 60, and is now in 7, six of which name a folder, an archive or a
- * company's index. The other way: of 60,435 broken forms of files that make a package private the test clears
- * 3,389, most of them cut off before the line that does, and in none of those is a name sent that 6.7.2 withholds.
+ * company's index. The other way: of 110,465 broken forms of 97 files that make a package private the test
+ * clears 8,012, most of them cut off before the line that does, and in none of those is a name sent that 6.7.2 withholds.
+ * (Its first version cleared a workspace member, `find-links` and an index on gitlab.com, and the 49 layouts of that hour
+ * did not show it: the other 48 are of every kind of source the readers know, on hosts that serve code and packages.)
  *
  * Nothing is sent: no request is made here. Made-up names carry `zq`.
  */
@@ -104,6 +106,22 @@ describe("a text that could name a source is one that was not read", () => {
     ["a pin to an index named elsewhere", `[tool.uv.sources]\nzz-new = { index = "corp" }\n`],
     ["a Poetry pin", `[tool.poetry.dependencies]\nzz-new = { version = "1", source = "corp" }\n`],
     ["a git source on a public host", `[tool.uv.sources]\nzz-new = { git = "https://github.com/a/b" }\n`],
+    ["a workspace member", `[tool.uv.sources]\nzz-new = { workspace = true }\n`],
+    ["no index at all", `[tool.uv]\nno-index = true\n`],
+    ["a folder of wheels", `[tool.uv]\nfind-links = ["./wheels"]\n`],
+    ["one on a line of its own", `[tool.uv]\nfind-links = [\n  "wheels",\n]\n`],
+    ["an index that is a variable, in a list", `[tool.uv]\nextra-index-url = ["\${CORP}"]\n`],
+    ["one with no scheme", `[tool.uv]\nextra-index-url = ["pypi.zq-priv.invalid/simple"]\n`],
+    ["a public and a private one in a list", `[tool.uv]\nextra-index-url = ["https://pypi.org/simple", "./x"]\n`],
+    ["a package registry on a code host", `[[tool.uv.index]]\nurl = "https://gitlab.com/api/v4/projects/1/packages/pypi/simple"\n`],
+    ["one that is called pypi", `[[tool.poetry.source]]\nname = "pypi"\nurl = "https://gitlab.com/api/v4/projects/1/packages/pypi/simple"\n`],
+    ["an index in a folder, in braces", `[tool.uv]\nindex = [{ url = "./pkgs", default = true }]\n`],
+    ["one with a name alone, in braces", `[tool.pdm]\nsource = [\n  { name = "corp", verify_ssl = true },\n]\n`],
+    ["an index with two names, a header lost between them", `[[tool.uv.index]]\nname = "corp"\nname = "torch"\nurl = "https://download.pytorch.org/whl/cpu"\n`],
+    ["an archive a code host makes", `[tool.uv.sources]\nzz-new = { url = "https://github.com/a/b/zipball/main" }\n`],
+    ["a page of a code host as a package's address", `[tool.uv.sources]\nzz-new = { url = "https://github.com/a/b" }\n`],
+    ["many blanks before the sign", `[tool.uv.sources]\nzz-new = { path${" ".repeat(60)}= "../zz" }\n`],
+    ["a variable with no quotes", `[tool.uv]\nurl = {{ cookiecutter.index }}\n`],
     ["a folder", `[tool.uv.sources]\nzz-new = { path = "../zz" }\n`],
     ["a direct reference to an archive", `[x]\ndependencies = ["zz-new @ https://github.com/a/b/archive/main.zip"]\n`],
     ["one to git", `[x]\ndependencies = ["zz-new @ git+https://github.com/a/b"]\n`],
@@ -116,7 +134,7 @@ describe("a text that could name a source is one that was not read", () => {
     expect(mayNameSource(BROKEN + text, "python")).toBe(true);
     expect(tomlPaths(BROKEN + text, "python").unread).not.toBeNull();
     expect(mayNameSource((BROKEN + text).replaceAll("\n", "\r\n"), "python"), "CRLF").toBe(true);
-    if (!text.includes("file = ")) expect(repository({ "s/pyproject.toml": BROKEN + text }).lookupPrivateReason("PyPI", "zz-new")).not.toBeNull();
+    if (!/file = |A_LINE|url = \{\{|github\.com\/a\/b" \}/.test(text)) expect(repository({ "s/pyproject.toml": BROKEN + text }).lookupPrivateReason("PyPI", "zz-new")).not.toBeNull();
   });
 
   it.each([
@@ -128,6 +146,12 @@ describe("a text that could name a source is one that was not read", () => {
     ["what a coverage tool calls a source", '[tool.coverage.run]\nsource = ["src"]\n[tool.x]\nsource = "src"\npath = "src"\nurl = "x"\n'],
     ["files of the project", 'readme = { file = "README.md" }\nlicense = {file = "LICENSE"}\n[tool.hatch.version]\npath = "src/x.py"\n'],
     ["the public index, in its several names", '[[source]]\nname = "pypi"\nurl = "https://pypi.python.org/simple"\n[packages]\nzz = {version = "*", index = "pypi"}\n[[tool.uv.index]]\nurl = "https://download.pytorch.org/whl/cpu"\n'],
+    ["PyTorch's index as uv's documents write it, and a pin to it", '[tool.uv.sources]\ntorch = [\n  { index = "pytorch-cpu", marker = "sys_platform == \'linux\'" },\n]\n[[tool.uv.index]]\nname = "pytorch-cpu"\nurl = "https://download.pytorch.org/whl/cpu"\nexplicit = true\n'],
+    ["that in braces, and in a Pipfile", '[tool.uv]\nindex = [{ name = "torch", url = "https://download.pytorch.org/whl/cpu" }]\n[[source]]\nname = "t2"\nurl = "https://download.pytorch.org/whl/cu121"\n[packages]\ntorch = {version = "*", index = "t2"}\nx = {index = "torch"}\n'],
+    ["TestPyPI as uv's guide writes it", '[[tool.uv.index]]\nname = "testpypi"\nurl = "https://test.pypi.org/simple/"\npublish-url = "https://test.pypi.org/legacy/"\nexplicit = true\n'],
+    ["a link with a variable, and a table of links", 'documentation = "https://{{ cookiecutter.slug }}.readthedocs.io"\nurls = { Homepage = "https://zq.invalid" }\nauthors = [{ name = "A", email = "a@zq.invalid" }]\n'],
+    ["a changelog tool's sentence", 'body = """\n{{ commit.message }} by @{{ commit.author }}\n"""\n{% if cookiecutter.source == "x" %}\n'],
+    ["a version read from a file", '[tool.pdm]\nversion = { source = "file", path = "src/x.py" }\n'],
     ["the project itself", '[packages]\n"{{ slug }}" = {editable = true, path = "."}\n'],
     ["nothing", ""],
   ])("and one that could not is not: %s", (_what, text) => {
@@ -146,7 +170,7 @@ describe("a text that could name a source is one that was not read", () => {
   it("Cargo's configuration: any source, registry, patch or folder; a build or an alias is none", () => {
     const at = (text: string) => mayNameSource(`[build\n${text}`, "cargo");
     for (const text of ['[registries]\ncorp = { index = "sparse+https://cargo.zq-priv.invalid/" }\n', '[source.crates-io]\nreplace-with = "m"\n', 'paths = ["../zz"]\n', "[patch.crates-io]\nzz = 1\n", 'include = "other.toml"\n']) expect(at(text), text).toBe(true);
-    for (const text of ['[alias]\nx = "run --index y"\n', '[target.x86_64-pc-windows-msvc]\nlinker = "x"\n[net]\ngit-fetch-with-cli = true\n', "[build]\njobs = 4\n"]) expect(at(text), text).toBe(false);
+    for (const text of ['[alias]\nx = "run --index y"\n', '[registries.crates-io]\nprotocol = "sparse"\n[target.x86_64-pc-windows-msvc]\nlinker = "x"\n[net]\ngit-fetch-with-cli = true\n', "[build]\njobs = 4\n"]) expect(at(text), text).toBe(false);
   });
 
   it("past a bound the text is not looked at, and the file is not read; a hostile text is looked through in time", () => {

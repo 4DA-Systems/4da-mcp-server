@@ -94,7 +94,7 @@ describe("an include that is not followed leaves crates.io not known, with why",
     ["a plain string (cargo stops)", { "proj/.cargo/config.toml": `include = "extra.toml"\n`, "proj/.cargo/extra.toml": `[net]\nretry = 3\n` }, /in a form this server does not follow/],
     ["another spelling of the key", { "proj/.cargo/config.toml": `Include = ["extra.toml"]\n`, "proj/.cargo/extra.toml": `[net]\nretry = 3\n` }, /in a form this server does not follow/],
     ["files that name each other (cargo stops)", { "proj/.cargo/config.toml": `include = ["a.toml"]\n`, "proj/.cargo/a.toml": `include = ["config.toml"]\n` }, /name each other/],
-    ["a file that is no TOML", { "proj/.cargo/config.toml": `include = ["a.toml"]\n`, "proj/.cargo/a.toml": `[net]\nretry = """never\nclosed\n` }, /names a file that /],
+    ["a file that is no TOML", { "proj/.cargo/config.toml": `include = ["a.toml"]\n`, "proj/.cargo/a.toml": `[registries]\ncorp = { index = """never\nclosed\n` }, /names a file that /],
     ["a file of the user's configuration outside the home folder", { "home/.cargo/config.toml": `include = ["../../corp.toml"]\n`, "corp.toml": `[net]\nretry = 3\n` }, /names a file outside your home folder/],
   ])("%s", (_name, files, said) => {
     const reason = why(files);

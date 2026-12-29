@@ -20,26 +20,31 @@ import { isPublicExtraPypiIndex, isPublicNpmRegistry } from "./private-hosts.js"
 
 export type SettingsKind = "python" | "bun" | "cargo";
 
-/** Keys that give a package or an index its place. */
+/** Keys that give a package or an index its place, with what stands behind each (looked at, not used up: `index = [{ url = "./x" }]` has two). */
 const PLACE: Record<SettingsKind, RegExp> = {
-  python: /(?<![\w-])["']?(index|default-index|index-url|extra-index-url|find-links|source|git|hg|svn|path|url|file)["']?\s{0,20}[=:]\s{0,20}([^,}#]{0,200})/gi,
-  bun: /(?<![\w-])["']?(registry|url)["']?\s{0,20}[=:]\s{0,20}([^,}#]{0,200})/gi,
-  cargo: /(?<![\w-])["']?(registry|registry-index|index|replace-with|directory|local-registry|git|path|paths|include)["']?\s{0,20}[=:]\s{0,20}([^,}#]{0,200})/gi,
+  python: /(?<![\w-])(index|source|git|hg|svn|path|url|file)["']? ?(?:=(?!=)|:(?= ?["']))(?= ?([^,}#]{0,200}))/gi,
+  bun: /(?<![\w-])(registry|url)["']? ?(?:=(?!=)|:(?= ?["']))(?= ?([^,}#]{0,200}))/gi,
+  cargo: /(?<![\w-])(registry|registry-index|index|replace-with|directory|local-registry|git|path|paths|include)["']? ?(?:=(?!=)|:(?= ?["']))(?= ?([^,}#]{0,200}))/gi,
 };
+/** Keys that say, whatever their value, that packages do not all come from the public index; harmless with public addresses alone on their line. */
+const ELSEWHERE = /(?<![\w-])(?:workspace|no-index|find-links|index-url|extra-index-url|default-index)["']? ?=(?!=)/i;
 /** Tables no package comes from: the links of a project, a build, and in a pyproject.toml every tool but those that install packages. */
 const QUIET: Record<SettingsKind, RegExp> = {
-  python: /^(?:project\.(?:urls|scripts|gui-scripts|entry-points)|build-system|scripts|requires|tool\.poetry\.(?:urls|scripts|plugins)|tool\.hatch\.(?:version|build)|tool\.pdm\.(?:version|build|scripts)|tool\.(?!(?:uv|poetry|pdm|hatch|pip|rye|pixi|pipenv)(?:\.|$))[\w-]+)(?:\.|$)/i,
+  python: /^(?:project\.(?:urls|scripts|gui-scripts|entry-points)|build-system|scripts|requires|tool\.poetry\.(?:urls|scripts|plugins)|tool\.hatch\.(?:version|build|metadata)|tool\.pdm\.(?:version|build|scripts)|tool\.(?!(?:uv|poetry|pdm|hatch|pip|rye|pixi|pipenv)(?:\.|$))[\w-]+)(?:\.|$)/i,
   bun: /^(?:run|test|serve|debug|define|loader)(?:\.|$)/i,
   cargo: /^(?:alias|build|target|profile|net|http|term|env|doc|cargo-new|future-incompat-report|unstable)(?:\.|$)/i,
 };
 const PUBLIC: Record<SettingsKind, (url: string) => boolean> = { python: isPublicExtraPypiIndex, bun: isPublicNpmRegistry, cargo: () => false };
-/** One setting that is a link of the project and nothing else on its line. */
-const LINK = /^["']?(?:home-?page|documentation|docs|repository|repo|changelog|change log|release notes|issues?|bug tracker|bugs|tracker|source(?: code)?|download|funding|website|\$schema)["']?\s{0,20}=\s{0,20}["']https?:[^"'\s]*["']\s{0,20},?$/i;
+/** One setting that is a link of the project and nothing else on its line, or a table of such links, or a version read from a file. */
+const LINK = /^["']?(?:home-?page|documentation|docs|repository|repo|changelog|change log|release notes|issues?|bug tracker|bugs|tracker|source(?: code)?|download|funding|website|\$schema)["']? ?= ?["']https?:[^"']*["'] ?,?$/i;
+const HARMLESS_TABLE = /^(?:urls|version) ?= ?\{[^{}]*\}$/;
 /** A header of plain names, whole on its line. Any other line that begins with a bracket may be one that is broken. */
-const HEADER = /^\[\[?\s{0,20}([\w-]+(?:\s{0,20}\.\s{0,20}[\w-]+)*)\s{0,20}\]\]?$/;
-/** A package by its place: a version control address, a file, a folder, an archive, one that begins with a variable. */
-const REFERENCE = /(?<!\w)(?:git@[\w.-]|(?:git|hg|svn|bzr)\+|(?:ssh|git|svn|file):\/\/|-e\s{1,20}(?:file:|https?:|\.))|@\s{0,20}(?:file:|\$?\{|\.{0,2}\/)/i;
-const ARCHIVE = /\.(?:git|whl|zip|tgz|tar\.\w{1,4})(?:[@#?"'\s,}\]]|$)/i;
+const HEADER = /^\[\[? ?([\w-]+(?: ?\. ?[\w-]+)*) ?\]\]?$/;
+/** A package by its place: a version control address, a file, a folder, one that begins with a variable (at the head of a string: `by @{{ user }}` in a sentence is none). */
+const REFERENCE = /(?<!\w)(?:git@[\w.-]|(?:git|hg|svn|bzr)\+|(?:ssh|git|svn|file):\/\/|-e (?:file:|https?:|\.))|@ ?file:|["'] ?[\w.-]{1,100} ?(?:\[[^\]]{0,100}\])? ?@ ?(?:\$?\{|\.{0,2}\/)/i;
+const ARCHIVE = /\.(?:git|whl|zip|tgz|tar\.\w{1,4})(?:[@#?"'\s,}\]]|$)|\/(?:zip|tar)ball\//i;
+/** A page of the one code host that serves no packages of these tools; under a key that gives a place it is one all the same. */
+const CODE = /^https?:\/\/github\.com\//i;
 /** The most characters of a line that is looked through; a longer one may hold anything. */
 const MOST_OF_A_LINE = 8_192;
 
@@ -68,44 +73,98 @@ function addresses(line: string): Array<{ url: string; behind: string }> {
   return out;
 }
 
+const unquoted = (value: string): string => value.trim().replace(/^["']{1,3}/, "").replace(/["']{1,3}$/, "").trim();
+/** The public index by its name, or the project's own folder. */
+const OURS = /^(?:pypi|crates-io|\.|\.\/)$/i;
+
+/**
+ * The indexes a text names, and the pins to them. A pin is harmless where the text gives that name one public address:
+ * PyTorch's index, as uv's documents write it. A name with no address, or with two, may be anyone's.
+ */
+class Names {
+  private readonly open = new Set<string>();
+  private readonly pins: string[] = [];
+  private table: { names: string[]; urls: number } | null = null;
+
+  /** A table begins; `named`: it is an index or a source. False when the one before it has a name that may be anyone's. */
+  begin(named: boolean): boolean {
+    const last = this.table;
+    this.table = named ? { names: [], urls: 0 } : null;
+    if (!last || last.names.every((name) => OURS.test(name))) return true;
+    if (last.names.length !== 1 || last.urls !== 1) return false;
+    this.open.add(last.names[0].toLowerCase());
+    return true;
+  }
+  /** A line of the table that is open: its name, and how many (public) addresses. */
+  line(name: string | null, urls: number): void {
+    if (!this.table) return;
+    if (name !== null) this.table.names.push(name);
+    this.table.urls += urls;
+  }
+  inline(name: string): void {
+    this.open.add(name.toLowerCase());
+  }
+  pin(name: string): void {
+    this.pins.push(name.toLowerCase());
+  }
+  /** Whether each index and each pin is public, at the end of the text. */
+  done(): boolean {
+    return this.begin(false) && this.pins.every((name) => this.open.has(name));
+  }
+}
+
 export function mayNameSource(text: string, kind: SettingsKind): boolean {
+  const names = new Names();
   let quiet = false;
-  /** The table is an index or a source: one with a name of its own may have its address in the user's settings, or lost here. */
-  let named = false;
+  let table = "";
   for (const full of text.split(/\r\n|\r|\n/)) {
     if (full.length > MOST_OF_A_LINE) return true;
-    const line = withoutProse(full).trim();
-    if (line === "") continue;
+    const line = withoutProse(full).replace(/\s+/g, " ").trim();
+    if (line === "" || HARMLESS_TABLE.test(line)) continue;
     const header = HEADER.exec(line);
     if (header) {
-      const table = header[1].replace(/\s/g, "");
-      if (kind === "cargo" && /^(?:registry|registries|source|patch)(?:\.|$)/i.test(table)) return true;
+      table = header[1].replaceAll(" ", "");
+      if (kind === "cargo" && /^(?:(?:registry|registries)(?!\.crates-io$)|source|patch)(?:\.|$)/i.test(table)) return true;
       quiet = QUIET[kind].test(table);
-      named = /(?:^|\.)(?:index|source)$/i.test(table);
-    } else if (/^\[(?!%)/.test(line) || (/[\w"'-]\s{0,20}\]\]?$/.test(line) && !/[=,({]/.test(line))) quiet = false;
-    if (named && /^["']?name["']?\s{0,20}=/.test(line) && !/=\s{0,20}["']?pypi(?:\.org)?["']?,?$/i.test(line)) return true;
-    const urls = addresses(line);
+      if (!names.begin(/(?:^|\.)(?:index|source)$/i.test(table))) return true;
+      continue;
+    }
+    if (/^\[(?!%)/.test(line) || (/[\w"'-] ?\]\]?$/.test(line) && !/[=,({]/.test(line))) {
+      quiet = false;
+      table = "";
+      if (!names.begin(false)) return true;
+    }
     if (REFERENCE.test(line)) return true;
-    const link = LINK.test(line.replace(/^#\s{0,20}/, ""));
-    if (urls.some(({ url }) => ARCHIVE.test(url) && !link && !PUBLIC[kind](url))) return true;
-    if (quiet) continue;
-    // An address is a value behind a quote, an equals sign or a comma; behind a word or a round bracket it is prose. (Several may stand in one string.)
-    const value = urls.some(({ behind }) => behind === "" || "\"'=@,{[+".includes(behind));
-    if (value && !link && urls.some(({ url }) => !PUBLIC[kind](url) && !/^https?:\/\/(?:github|gitlab)\.com\//i.test(url))) return true;
+    const urls = addresses(line);
+    const link = LINK.test(line.replace(/^# ?/, ""));
+    if (!link && urls.some(({ url }) => ARCHIVE.test(url) && !PUBLIC[kind](url))) return true;
+    if (quiet || link) continue;
+    // An address is a value behind a quote, an equals sign or a comma, or alone; behind a word or a round bracket it is prose. (Several may stand in one string.)
+    if (urls.some(({ behind }) => "\"'=@,{[+".includes(behind)) && urls.some(({ url }) => !PUBLIC[kind](url) && !(CODE.test(url) && !line.match(PLACE[kind])))) return true;
+    if (kind === "python" && ELSEWHERE.test(line) && (urls.length === 0 || (line.match(/["']/g) ?? []).length !== 2 * urls.length)) return true;
+    names.line(/^["']?name["']? ?=/.test(line) ? unquoted(line.slice(line.indexOf("=") + 1).replace(/,$/, "")) : null, /^["']?url["']? ?=/.test(line) ? urls.length : 0);
+    // An index in one pair of braces.
+    if (kind === "python") for (const [braces] of line.matchAll(/\{[^{}]*\}/g)) {
+      const name = /(?<![\w-])name["']? ?= ?["']([^"']{1,200})["']/.exec(braces)?.[1];
+      if (name === undefined || OURS.test(name)) continue;
+      if (addresses(braces).length === 1) names.inline(name);
+      else if (!table.startsWith("project") && !/(?<![\w-])email["']? ?=/.test(braces)) return true;
+    }
     for (const [, key, raw] of line.matchAll(PLACE[kind])) {
-      const said = raw.trim().replace(/^["']{1,3}/, "").replace(/["']{1,3}$/, "").trim();
-      // Nothing, the public index by its name, the project's own folder; a list or a table, whose own lines are looked at
+      const said = unquoted(raw);
+      // Nothing, the public index, the project's own folder; a list or a table, whose own keys and lines are looked at
       // (not a `{{ variable }}`, and not in Cargo's configuration, where `paths` and `include` are lists).
-      if (said === "" || /^(?:pypi|crates-io|\.|\.\/)$/i.test(said) || (kind !== "cargo" && /^(?:\[|\{(?![{%]))/.test(raw.trim()))) continue;
+      if (said === "" || OURS.test(said) || (kind !== "cargo" && /^(?:\[|\{(?![{%]))/.test(raw.trim()))) continue;
       const lower = key.toLowerCase();
       // An address was judged above; what is taken from a repository comes from no registry, wherever that is.
       if (/^[\w+.-]{1,20}:\/\//.test(said) && !["git", "hg", "svn"].includes(lower)) continue;
       // `license = { file = "LICENSE" }`.
       if (lower === "file" && !ARCHIVE.test(said)) continue;
-      return true;
+      if (kind !== "python" || (lower !== "index" && lower !== "source")) return true;
+      names.pin(unquoted(said));
     }
     // A scope or a registry of a bunfig.toml may be a variable.
-    if (kind === "bun" && /\$\{?\w/.test(line) && !/(?:token|username|password|email)["']?\s{0,20}[=:]/i.test(line)) return true;
+    if (kind === "bun" && /\$\{?\w/.test(line) && !/(?:token|username|password|email)["']? ?[=:]/i.test(line)) return true;
   }
-  return false;
+  return !names.done();
 }

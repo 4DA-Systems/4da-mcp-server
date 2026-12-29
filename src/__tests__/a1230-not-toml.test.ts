@@ -261,12 +261,12 @@ describe("a bunfig.toml Bun reads though TOML has no such spelling", () => {
     expect(live.lookupPrivateReason("npm", "lodash")).toBeNull();
   });
 
-  it("a scope with no quotes and one key twice: read, and only in a bunfig.toml", () => {
-    for (const text of ['[install.scopes]\n@acme = "https://npm.acme.invalid/"\n', '[install.scopes.@acme]\nexact = true\n', 'install = { scopes = { @acme = { url = "x" } } }\n', "[install]\nexact = true\n[install]\nexact = false\n"]) {
+  it("a scope with no quotes: read, and only in a bunfig.toml", () => {
+    for (const text of ['[install.scopes]\n@acme = "https://npm.acme.invalid/"\n', '[install.scopes.@acme]\nexact = true\n', 'install = { scopes = { @acme = { url = "x" } } }\n']) {
       expect(tomlPaths(text, "bun").unread, text).toBeNull();
       expect(tomlPaths(text).unread, text).not.toBeNull();
     }
-    // Two registries are two, for Bun too; one value twice is one, for all.
+    // A key written twice stops Bun too ("Cannot redefine key"); one value twice hides nothing.
     expect(tomlPaths('[install]\nregistry = "https://a.invalid/"\nregistry = "https://b.invalid/"\n', "bun").unread).toContain("writes a key twice");
     expect(tomlPaths("a = 1\na = 1\n").unread).toBeNull();
     // In the settings of the others such a sign is a slip: `url:` is no `url`.

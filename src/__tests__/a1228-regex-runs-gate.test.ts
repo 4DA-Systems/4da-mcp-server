@@ -55,7 +55,7 @@ const LISTED: Array<[string, string]> = [
   ["live/github-releases.ts [neighbours] /^\\W*[A-Za-z][\\w -]{0,30}?\\W*:\\W*$/", "The text is the `\\S.{0,200}` of the line above it: at most 201 characters (listItems, live/github-releases.ts)"],
   ["live/go-releases.ts [nested] /^(?=[^./]+\\.[^/])[A-Za-z0-9][A-Za-z0-9._~-]*(?:\\/[A-Za-z0-9._~-]+)*$/", SLASHED],
   ["live/held-dependencies.ts [nested] /^=?\\s*v?(\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?)(?:\\+[0-9A-Za-z.-]+)?$/", DOTTED],
-  ["live/hidden-source.ts [nested] /^\\[\\[?\\s{0,20}([\\w-]+(?:\\s{0,20}\\.\\s{0,20}[\\w-]+)*)\\s{0,20}\\]\\]?$/", "Each repetition begins with a dot, which no name takes, and a line is looked through up to 8,192 characters (mayNameSource)"],
+  ["live/hidden-source.ts [nested] /^\\[\\[? ?([\\w-]+(?: ?\\. ?[\\w-]+)*) ?\\]\\]?$/", "Each repetition begins with a dot, which no name takes, and a line is looked through up to 8,192 characters (mayNameSource)"],
   ["live/lockfile-parsers-pygo.ts [run] /\"((?:[^\"\\\\]|\\\\.)*)(\"?)/g", QUOTED],
   ["live/lockfile-parsers-pygo.ts [run neighbours] /\\s#\\s*via\\s+(.+)$/", "The line is passed over above MAX_REQUIREMENT_LINE (4,096 characters) at the top of the loop (viaAnnotations, live/lockfile-parsers-pygo.ts)"],
   ["live/lockfile-parsers.ts [run] /(?:^|\\.)(?:dev-|build-)?dependencies(?:\\.(.+))?$/", "The line is passed over above MAX_LOCKFILE_LINE (4,096 characters) at the top of the loop (live/lockfile-parsers.ts)"],
