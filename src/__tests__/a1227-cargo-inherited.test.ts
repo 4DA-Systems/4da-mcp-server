@@ -110,7 +110,7 @@ describe("a root that cannot be found or read: the inherited names only, with wh
   const unread: Array<[string, Record<string, string>, RegExp]> = [
     ["no workspace above", { "Cargo.toml": pkg("r"), "m/Cargo.toml": MEMBER }, /no folder above it holds a Cargo\.toml with a workspace table that does not exclude it: add one/],
     ["the only workspace above excludes it", { "Cargo.toml": `[workspace]\nexclude = ["m"]\n${WRONG}`, "m/Cargo.toml": MEMBER }, /no folder above it holds/],
-    ["not TOML", { "Cargo.toml": `${WRONG}[workspace\n`, "m/Cargo.toml": MEMBER }, /\.\.\/Cargo\.toml is not TOML this server reads: repair that file/],
+    ["not TOML", { "Cargo.toml": `${WRONG}[workspace\n`, "m/Cargo.toml": MEMBER }, /\.\.\/Cargo\.toml has a table header that is not valid \(line 3\), so it was not read: repair that file/],
     ["a value that never closes", { "Cargo.toml": `${WRONG}[ workspace ]\nmembers = [\n`, "m/Cargo.toml": MEMBER }, /\.\.\/Cargo\.toml has a value that is not closed/],
     ["past the size bound", { "Cargo.toml": `[ workspace ]\n${WRONG}#${"x".repeat(5_000_000)}\n`, "m/Cargo.toml": MEMBER }, /\.\.\/Cargo\.toml [^:]+: repair that file/],
     ["bytes that are no text", { "Cargo.toml": `[workspace]\n${WRONG}\0\0\0\0`, "m/Cargo.toml": MEMBER }, /\.\.\/Cargo\.toml [^:]+: make that file readable/],
@@ -243,7 +243,7 @@ describe("the workspace's own crates, and those its root patches, for a server s
   it("a manifest on the way up that cannot be read does not hide the workspace above it", () => {
     const { found } = readIn("a/m", { "Cargo.toml": '[workspace]\nmembers = ["a/m", "sib"]\n', "a/Cargo.toml": "[package\n", "a/m/Cargo.toml": MEMBER, "sib/Cargo.toml": pkg("sib") });
     expect(found.map((p) => p.name)).toContain("zqp-sib");
-    expect(found.filter((p) => p.name === "zq-x").some((p) => p.registry.includes("../Cargo.toml is not TOML"))).toBe(true);
+    expect(found.filter((p) => p.name === "zq-x").some((p) => p.registry.includes("../Cargo.toml has a table header that is not valid (line 1)"))).toBe(true);
   });
 });
 

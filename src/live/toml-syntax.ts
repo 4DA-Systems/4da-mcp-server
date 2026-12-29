@@ -50,6 +50,13 @@ export function tomlSyntaxProblem(content: string): string | null {
       if (end < 0) continue;
       line = line.slice(end);
       multiline = null;
+    } else if (line === "=======") {
+      // The divider of a merge conflict, outside a string: no TOML holds that line, inside an array or an inline table
+      // that spans lines either. There a line's form was not looked at, so a conflict resolved by half inside such a
+      // value read as a whole file, and the reader dropped the element after the divider: a company's index in
+      // `index = [...]` was lost and its packages were looked up with nobody asking (the last look at the six commits,
+      // F1, 2026-12-29; new in this release for uv's `index` and two forms of `[tool.uv.sources]`).
+      return `line ${i + 1} is the divider of a merge conflict`;
     } else if (depth === 0) {
       const t = line.trim();
       if (t === "" || t.startsWith("#")) continue;

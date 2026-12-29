@@ -6,6 +6,8 @@
  *   a manifest) is no file in a merge conflict, and its ecosystem's public names are checked.
  * - D1 (the last look at these fixes): a file that is not whole with only a `=======` line left is what remains of a
  *   conflict resolved by half, and is read as one: what either side makes private stays private.
+ * - The last look at D1's fix and at five more commits (2026-12-29): the divider inside an array or an inline table that
+ *   spans lines (F1), a table header with a bracket missing (F2), and a Pipfile alone below the root that is not read (F3).
  * - V1: a dependency just added to pyproject.toml, which uv.lock or poetry.lock does not hold yet, is judged as any new
  *   name is: where an index of the project serves any name, no tool sends it (dependency_health and upgrade_planner did,
  *   with nobody naming it; in 6.7.2 too).
@@ -22,6 +24,8 @@ import { FourDADatabase } from "../db.js";
 import { isWholeToml } from "../live/conflict-sides.js";
 import { callMark, LiveIntelligence } from "../live/index.js";
 import { resetPrivateGuard } from "../live/private-guard.js";
+import { tomlPaths } from "../live/registry-spellings.js";
+import { tomlSyntaxProblem } from "../live/toml-syntax.js";
 import { clearLiveIntelligence, setLiveIntelligence } from "../live-singleton.js";
 import { dispatchTool } from "../tool-dispatch.js";
 import { scanProjectTree, treeResolutionGroups, UNLOCKED_READ } from "../project-tree.js";
@@ -230,6 +234,101 @@ describe("D1: only the divider of a conflict left, and both sides still in the f
     const live = project({ ...beside, [file]: text(TITLE) });
     expect(live.lookupPrivateReason(eco, pub)).not.toBeNull();
     expect(await asked(eco, pub)).toEqual([]);
+  });
+});
+
+// ------------------------------------------------------------------------------------------------- F1, F2 and F3
+
+const UV_IDX = (url: string) => `  { name = "c", url = "${url}" },\n`;
+/** [what, the files]: a conflict resolved by half INSIDE a value that spans lines; the company's side below the divider, where the reader of a whole file dropped it. */
+const INSIDE: Array<[string, Record<string, string>]> = [
+  ["pyproject.toml, [tool.uv] index = [...]", { "pyproject.toml": `${PYP["pyproject.toml"]}[tool.uv]\nindex = [\n${UV_IDX("https://pypi.org/simple")}${D}${UV_IDX(INDEX)}]\n` }],
+  ["uv.toml, index = [...]", { ...PYP, "uv.toml": `index = [\n${UV_IDX("https://pypi.org/simple")}${D}${UV_IDX(INDEX)}]\n` }],
+  ["pyproject.toml, a source written as a list, git after the divider", { "pyproject.toml": `${PYP["pyproject.toml"]}[tool.uv.sources]\nzq-lib = [\n${D}  { git = "${GIT}" },\n]\n` }],
+  ["pyproject.toml, a source as an inline table over lines, its index after the divider", { "pyproject.toml": `${PYP["pyproject.toml"]}[[tool.uv.index]]\nname = "corp"\nurl = "${INDEX}"\nexplicit = true\n[tool.uv.sources]\nzq-lib = {\n${D}  index = "corp" }\n` }],
+];
+/** [what, ecosystem, the files]: a table header with a bracket missing, above the company's index. */
+const HEADER: Array<[string, Record<string, string>]> = [
+  ["pyproject.toml, [[tool.uv.index]", { "pyproject.toml": `${PYP["pyproject.toml"]}[[tool.uv.index]\nname = "c"\nurl = "${INDEX}"\n` }],
+  ["uv.toml, [[index]", { ...PYP, "uv.toml": `[[index]\nname = "c"\nurl = "${INDEX}"\n` }],
+  ["pyproject.toml, [[tool.poetry.source]", { "pyproject.toml": `[tool.poetry]\nname = "x"\nversion = "1"\n[tool.poetry.dependencies]\nidna = "3.0"\nzq-lib = "*"\n[[tool.poetry.source]\nname = "c"\nurl = "${INDEX}"\n` }],
+  ["a Pipfile at the root, [[source]", { Pipfile: `[[source]\nname = "c"\nurl = "${INDEX}"\nverify_ssl = true\n[packages]\nidna = "==3.0"\nzq-lib = "*"\n` }],
+  ["that Pipfile beside a requirements file", { Pipfile: `[[source]\nname = "c"\nurl = "${INDEX}"\nverify_ssl = true\n[packages]\nzq-lib = "*"\n`, "requirements.txt": "idna==3.0\nzq-lib\n" }],
+  ["pyproject.toml, [tool.uv.sources with an explicit index", { "pyproject.toml": `${PYP["pyproject.toml"]}[[tool.uv.index]]\nname = "corp"\nurl = "${INDEX}"\nexplicit = true\n[tool.uv.sources\nzq-lib = { index = "corp" }\n` }],
+];
+const SUB_SOURCE = `[[source]]\nname = "c"\nurl = "${INDEX}"\nverify_ssl = true\n`;
+/** [what, the Pipfile's text]: a Pipfile alone in a folder below the root, there and not read. */
+const SUB_PIPFILE: Array<[string, string]> = [
+  ["past the bound of its kind", `# ${"x".repeat(600_000)}\n${SUB_SOURCE}[packages]\nzq-lib = "*"\n`],
+  ["a value left open", `${SUB_SOURCE}[packages]\nzq-lib = "*"\nextra = [\n`],
+  ["a header with a bracket missing", `[[source]\nname = "c"\nurl = "${INDEX}"\nverify_ssl = true\n[packages]\nzq-lib = "*"\n`],
+  ["only the divider of a conflict left", `[[source]]\nname = "c"\nurl = "${INDEX}"\n${D}name = "pypi"\nurl = "https://pypi.org/simple"\n[packages]\nzq-lib = "*"\n`],
+];
+
+describe("the last look: a divider inside a value that spans lines, a header with a bracket missing, a Pipfile alone below the root", () => {
+  const nobodySends = async (label: string) => {
+    sent = [];
+    await call("vulnerability_scan", {});
+    await call("dependency_health", {});
+    await call("upgrade_planner", {});
+    expect(sent.filter((s) => s.includes("zq-lib")), `${label}, unasked`).toEqual([]);
+    expect(await asked("PyPI", "zq-lib"), `${label}, asked`).toEqual([]);
+  };
+
+  it.each(INSIDE)("F1, %s: the file is no whole TOML, and no tool sends the name the company's side makes private", async (_what, files) => {
+    for (const crlf of [false, true]) {
+      const live = project(Object.fromEntries(Object.entries(files).map(([file, text]) => [file, crlf ? text.replaceAll("\n", "\r\n") : text])));
+      expect(live.lookupPrivateReason("PyPI", "zq-lib"), crlf ? "CRLF" : "LF").not.toBeNull();
+      await nobodySends(crlf ? "CRLF" : "LF");
+    }
+  });
+
+  it("F1: a divider outside a string is no TOML at any depth, and one inside a string is text", () => {
+    expect(tomlSyntaxProblem('a = [\n  "x",\n=======\n  "y",\n]\n')).toBe("line 3 is the divider of a merge conflict");
+    expect(tomlSyntaxProblem('a = { b = 1,\n=======\n c = 2 }\n')).toBe("line 2 is the divider of a merge conflict");
+    expect(tomlSyntaxProblem('a = [\r\n=======\r\n]\r\n')).toBe("line 2 is the divider of a merge conflict");
+    for (const quote of ['"""', "'''"]) expect(tomlSyntaxProblem(`a = [\n  ${quote}\nLicense\n=======\nMIT\n${quote},\n]\nb = ${quote}\n=======\n${quote}\n`), quote).toBeNull();
+    // Eight signs, or a blank before them, are no divider of git's: such a line inside an array is passed over as before.
+    expect(tomlSyntaxProblem('a = [\n========\n]\n')).toBeNull();
+    expect(tomlSyntaxProblem('a = [\n =======\n]\n')).toBeNull();
+  });
+
+  it.each(HEADER)("F2, %s: the file is not read, and no tool sends the name its index serves", async (_what, files) => {
+    const live = project(files);
+    expect(live.lookupPrivateReason("PyPI", "zq-lib")).not.toBeNull();
+    await nobodySends("a bracket missing");
+  });
+
+  it("F2: a line that begins with a bracket and is no header makes the file one that was not read; every header TOML has, and a value that spans lines, do not", () => {
+    expect(tomlPaths('[[a]\nb = 1\n').unread).toBe("has a table header that is not valid (line 1), so it was not read");
+    expect(tomlPaths('x = 1\n\n[a.b\nc = 2\n').unread).toBe("has a table header that is not valid (line 3), so it was not read");
+    expect(tomlPaths('[a]]\nb = 1\n').unread).toContain("table header that is not valid (line 1)");
+    expect(tomlPaths('[]\nb = 1\n').unread).toContain("table header that is not valid (line 1)");
+    const headers = ["[a]", "[[a]]", "[ a . b ]", '[a."b.c"]', "[a.'b]c']", "[[a.b]] # a comment", '["a]b"]', "[a-b_c.1]", "[a] #c", '[ "a # b" ]', '[a."b\\"c"]', "[[ tool . uv . index ]]", "\t[a]\t"];
+    for (const header of headers) expect(tomlPaths(`${header}\nk = 1\n`).unread, header).toBeNull();
+    // What a value that spans lines holds never reaches that line of the reader: a list of lists, a readme.
+    expect(tomlPaths('m = [\n[1, 2],\n[3, 4],\n]\nn = [\n  ["a", "b"],\n]\n').unread).toBeNull();
+    expect(tomlPaths('d = """\n[link](https://example.invalid)\n[tool.x\n"""\ne = \'\'\'\n[[y]\n\'\'\'\n').unread).toBeNull();
+    // A line that is neither, and begins with no bracket, is passed over as before (the raw net reads it).
+    expect(tomlPaths("just words\nk = 1\n").unread).toBeNull();
+  });
+
+  it.each(SUB_PIPFILE)("F3, a Pipfile alone below the root, %s: a PyPI name asked about is NOT CHECKED with the file named, and what the root installs is still checked", async (_what, text) => {
+    for (const beside of [{ "package.json": J({ name: "r" }) }, { "requirements.txt": "idna==3.0\n" }] as Array<Record<string, string>>) {
+      const live = project({ ...beside, "s/Pipfile": text });
+      for (const name of ["zq-lib", "zq-other"]) expect(live.lookupPrivateReason("PyPI", name), name).toContain("Pipfile");
+      expect(await asked("PyPI", "zq-lib")).toEqual([]);
+      // Another ecosystem's names are not that file's to say.
+      expect(live.lookupPrivateReason("npm", "zq-any")).toBeNull();
+      if ("requirements.txt" in beside) expect((await asked("PyPI", "idna")).length, "the root's own pin").toBeGreaterThan(0);
+    }
+  });
+
+  it("F3: a Pipfile below the root that reads keeps only its own packages private, as before", async () => {
+    const live = project({ "package.json": J({ name: "r" }), "s/Pipfile": `${SUB_SOURCE}[packages]\nzq-lib = "*"\n` });
+    expect(live.lookupPrivateReason("PyPI", "zq-lib")).not.toBeNull();
+    expect(live.lookupPrivateReason("PyPI", "zq-other")).toBeNull();
+    expect((await asked("PyPI", "requests")).length).toBeGreaterThan(0);
   });
 });
 

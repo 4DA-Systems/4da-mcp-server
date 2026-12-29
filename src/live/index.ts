@@ -1730,6 +1730,8 @@ export class LiveIntelligence {
         if (why) break;
       }
     }
+    // A Pipfile alone in a folder below the root, there and not read (PrivatePackageRules.unreadPipfile).
+    why ??= this.privateRules.unreadPipfile(ecosystem);
     this.dirsWide.byEcosystem.set(ecosystem, why);
     return why;
   }

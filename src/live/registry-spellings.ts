@@ -452,7 +452,7 @@ export interface TomlRead {
   tables: string[][];
   /** Lines that are no header, no `key = value`, no comment and not blank: the raw net reads them. */
   ignored: number[];
-  /** Set when the file is past a bound (config-limits.ts BOUND_WORDS), or a value in it never closes: it was not read whole. */
+  /** Set when the file is past a bound (config-limits.ts BOUND_WORDS), a value in it never closes, or a table header is not valid: it was not read whole. */
   unread: string | null;
 }
 
@@ -511,6 +511,12 @@ export function tomlPaths(content: string): TomlRead {
     }
     const eq = tomlKeyEnd(trimmed);
     if (eq <= 0) {
+      // A table header that is not one (`[[tool.uv.index]`, a bracket missing): the keys below it were read into the
+      // table before it, so the index it names was not seen, and its packages were looked up with nobody asking (the
+      // last look at the six commits, F2, 2026-12-29; new in this release: 6.7.2 withheld them). No tool reads such a
+      // file, and it is on its way to one that does: it is not read, and its ecosystem fails closed. A value that spans
+      // lines never comes here (it is joined above), so in a file that is TOML no line here begins with a bracket.
+      if (trimmed.startsWith("[")) unread = `has a table header that is not valid (line ${n + 1}), so it was not read`;
       ignored.push(n);
       continue;
     }

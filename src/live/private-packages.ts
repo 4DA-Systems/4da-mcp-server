@@ -3229,6 +3229,21 @@ export class PrivatePackageRules {
     return this.dirs;
   }
 
+  /**
+   * Why any PyPI name may be private by a Pipfile that is there and was not read, wherever its folder lies; null when
+   * every Pipfile was read. A Pipfile with no Pipfile.lock beside it, in a folder below the root, is no group and no
+   * manifest of the walk's lists, so its folder is asked by nobody (LiveIntelligence.knownDirsWide asks this instead).
+   * While it reads, the packages it declares are private wherever they are named (pipfileNames); when it does not,
+   * which they are is not known. Such a file past the bound of its kind, or with a value left open, had its package
+   * looked up when asked about, where 6.7.2 read it and withheld (the last look at the six commits, F3, 2026-12-29).
+   * For a name that is not installed only: what a lockfile or a requirements file elsewhere installs is judged there.
+   */
+  unreadPipfile(ecosystem: string): string | null {
+    if (ecosystem !== "PyPI") return null;
+    const unread = this.unreadable.find((u) => u.ecosystem === "PyPI" && u.scope !== null && path.basename(u.file) === "Pipfile");
+    return unread ? unreadRuleReason(unread.file, unread.reason, "PyPI") : null;
+  }
+
   /** Why every name is withheld past the bound of folders the layer watches (reread's closeFor), or null. */
   closedReason(): string | null {
     return this.closedFor;
