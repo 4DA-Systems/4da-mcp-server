@@ -238,7 +238,8 @@ describe("the check: a text that is no TOML is refused, one that is TOML is not"
   });
 
   it("a key or a header of a million parts is refused, and nothing is thrown", () => {
-    const parts = "a.".repeat(1_000_000);
+    // (Node 22's engine ran out of its stack between 1 MB and 4 MB of them.)
+    const parts = "a.".repeat(2_000_000);
     for (const text of [`[${parts}`, `${parts}`, `x = { ${parts} }`]) expect(tomlSyntaxProblem(text)).toContain("line 1");
   });
 });
@@ -285,6 +286,8 @@ describe("F3: a name in the text of a Pipfile that was not read is private where
     for (const at of ["t/requirements.txt", "requirements.txt"]) {
       const live = project({ "package.json": J({ name: "r" }), "s/Pipfile": pipfile, [at]: "idna==3.0\nzq-lib==1.0.0\n" });
       expect(live.lookupPrivateReason("PyPI", "zq-lib"), at).toContain("Pipfile");
+      // No rule is recorded to cover it, as for every name an unread file withholds: once the file reads, it is judged again.
+      expect(live.privateRegistryRuleCovers("PyPI", "zq-lib"), at).toBe(false);
       expect(await requests("PyPI", "zq-lib"), at).toEqual(NONE);
       const { unasked, asked } = await requests("PyPI", "idna");
       expect([unasked.length > 0, asked.length > 0], at).toEqual([true, true]);

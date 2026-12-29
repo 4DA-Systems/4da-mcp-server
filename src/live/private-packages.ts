@@ -1929,6 +1929,7 @@ export class PrivatePackageRules {
    * another folder, or listed by a Pipfile.lock that names pypi.org alone, was looked up with nobody asking, where 6.7.2
    * read what it could of the file and withheld it (the last look at ten commits, F3, 2026-12-29). A name it does not
    * hold is judged where it is installed; so is every name for a Pipfile past the bound of its kind, whose text is not read.
+   * No rule covers such a name (registryRuleCovers): the file is to be repaired, as for every file that was not read.
    */
   private readonly pipfileUnreadNames = new Map<string, string>();
   /**
@@ -3132,7 +3133,7 @@ export class PrivatePackageRules {
       if (this.npmScopes.has(scope)) return true;
     }
     if (ecosystem === "Go" && this.goPatterns.some((g) => goPrivateMatch(g.value, name))) return true;
-    return ecosystem === "PyPI" && (this.pipfileNames.has(pep503(name)) || this.pipfileUnreadNames.has(pep503(name)));
+    return ecosystem === "PyPI" && this.pipfileNames.has(pep503(name));
   }
 
   /** Why this name is private, or null when nothing says it is. Never throws: a rule that cannot be applied makes the name private. */
