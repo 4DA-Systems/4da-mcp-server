@@ -242,6 +242,8 @@ describe("include forms where cargo stops: what they name is not known", () => {
     ["a table with no path", '[[include]]\noptional = true\n[[include]]\npath = "i.toml"\n'],
     ["an inline table with no path", 'include = [{ optional = true }, "i.toml"]\n'],
     ["an `optional` that is no boolean", '[[include]]\npath = "i.toml"\noptional = "yes"\n'],
+    ["an item that is no string", 'include = [7, "i.toml"]\n'],
+    ["an item that is an empty string", 'include = ["", "i.toml"]\n'],
   ])("%s", (_name, text) => {
     expect(why({ "proj/.cargo/config.toml": text, "proj/.cargo/i.toml": HARMLESS, "proj/.cargo/j.toml": HARMLESS })).toMatch(/in a form this server does not follow/);
   });

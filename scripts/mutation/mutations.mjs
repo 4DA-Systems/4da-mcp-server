@@ -11363,6 +11363,7 @@ export const mutations = [
     find: "(tomlStringValues(this.text) === null ? \"is not TOML this server reads\" : null);",
     replace: "(tomlStringValues(this.text) === null ? null : null);",
     intent: "a manifest above that is not TOML is passed over, or read in part",
+    equivalent: "a second watch: the reader of paths refuses every text this one refuses (363,414 changed manifests it accepts, none refused here only, 2026-12-30); kept because memberLists reads by this one",
     tests: ["src/__tests__/a1227-cargo7.test.ts", "src/__tests__/a1227-cargo-inherited.test.ts"] },
   { id: "WS11", area: "audit-1227-workspace", file: "src/live/private-packages.ts",
     find: "    const problem = this.toml ?? (",
