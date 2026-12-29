@@ -136,7 +136,8 @@ export function mayNameSource(text: string, kind: SettingsKind): boolean {
     }
     if (/^\[(?!%)/.test(line) || (/[\w"'-] ?\]\]?$/.test(line) && !/[=,({]/.test(line))) {
       quiet = false;
-      table = "";
+      // Bun's scopes below a header with a bracket lost are scopes.
+      table = kind === "bun" && /install ?\. ?scopes/i.test(line) ? "install.scopes" : "";
       if (!names.begin(false)) return true;
     }
     if (REFERENCE.test(line)) return true;

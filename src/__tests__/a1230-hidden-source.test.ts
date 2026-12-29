@@ -166,7 +166,7 @@ describe("a text that could name a source is one that was not read", () => {
 
   it("a bunfig.toml: a registry or a scope of its own, or a variable; a token is none", () => {
     const at = (text: string) => mayNameSource(`[install] exact = true\n${text}`, "bun");
-    for (const text of ['[install.scopes]\n@zq = "https://npm.zq-priv.invalid/"\n', "[install.scopes]\n@zq = $ZQ_REGISTRY\n", 'registry = "corp"\n', '[install.scopes]\n"@zq" = "localhost:4873"\n', '[install.scopes]\ndocs = "https://npm.zq-priv.invalid/"\n', '[install]\nscopes = { zq = "//npm.zq-priv.invalid/" }\n']) expect(at(text), text).toBe(true);
+    for (const text of ['[install.scopes]\n@zq = "https://npm.zq-priv.invalid/"\n', "[install.scopes]\n@zq = $ZQ_REGISTRY\n", 'registry = "corp"\n', '[install.scopes]\n"@zq" = "localhost:4873"\n', '[install.scopes]\ndocs = "https://npm.zq-priv.invalid/"\n', '[install]\nscopes = { zq = "//npm.zq-priv.invalid/" }\n', '[install.scopes\n"@zq" = "localhost:4873"\n', 'install.scopes]\n"@zq" = "localhost:4873"\n', '"@zq" = "$ZQ_REGISTRY"\n']) expect(at(text), text).toBe(true);
     for (const text of ['registry = "https://registry.npmjs.org/"\ntoken = $NPM_TOKEN\n', '[install.scopes]\nzq = "https://registry.npmjs.org/"\n', "[install.cache]\ndir = \"x\"\n", '[run]\nx = "https://zq.invalid"\n']) expect(at(text), text).toBe(false);
     const live = repository({ "bunfig.toml": "; a comment Bun takes\n[install] exact = true\n" });
     for (const name of ["zz-new", "ms"]) expect(live.lookupPrivateReason("npm", name), name).toBeNull();

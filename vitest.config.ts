@@ -14,5 +14,7 @@ export default defineConfig({
     // Rust in parallel (15 cargo/rustc processes, 2026-10-02) the same tests
     // took 5-9 s and tripped the 5 s default. Contention, not a hang.
     testTimeout: 20_000,
+    // A hook that deletes a file's thousands of small folders took more than the default 10 s on a macOS runner (2026-12-29).
+    hookTimeout: 60_000,
   },
 });
