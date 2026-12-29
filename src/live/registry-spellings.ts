@@ -481,7 +481,9 @@ export interface TomlRead {
  */
 export function tomlPaths(content: string, kind?: SettingsKind): TomlRead {
   const read = readToml(content, kind === "bun");
-  return read.unread !== null && kind !== undefined && !read.bounded && !mayNameSource(content, kind) ? { ...readToml(content, kind === "bun", true), unread: null } : read;
+  if (read.unread === null || kind === undefined || read.bounded || mayNameSource(content, kind)) return read;
+  const again = readToml(content, kind === "bun", true);
+  return again.bounded ? again : { ...again, unread: null };
 }
 
 /**
@@ -534,7 +536,8 @@ function readToml(content: string, bun: boolean, recover = false): TomlRead {
     const raw = lines[n];
     const trimmed = raw.trim();
     if (!trimmed || trimmed.startsWith("#")) continue;
-    const header = tomlHeaderLine(trimmed);
+    const uneven = recover ? /^(\[\[?)([A-Za-z0-9_. \t-]+)\]\]?(?:[ \t]*#.*)?$/.exec(trimmed) : null;
+    const header = tomlHeaderLine(trimmed) ?? (uneven && uneven[2].trim() ? { segments: tomlKeySegments(uneven[2].trim()), array: uneven[1] === "[[" } : null);
     if (header) {
       table = header.segments;
       if (header.array) {

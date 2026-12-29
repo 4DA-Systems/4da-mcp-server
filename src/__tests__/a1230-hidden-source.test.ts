@@ -167,7 +167,7 @@ describe("a text that could name a source is one that was not read", () => {
   it("a bunfig.toml: a registry or a scope of its own, or a variable; a token is none", () => {
     const at = (text: string) => mayNameSource(`[install] exact = true\n${text}`, "bun");
     for (const text of ['[install.scopes]\n@zq = "https://npm.zq-priv.invalid/"\n', "[install.scopes]\n@zq = $ZQ_REGISTRY\n", 'registry = "corp"\n', '[install.scopes]\n"@zq" = "localhost:4873"\n', '[install.scopes]\ndocs = "https://npm.zq-priv.invalid/"\n', '[install]\nscopes = { zq = "//npm.zq-priv.invalid/" }\n', '[install.scopes\n"@zq" = "localhost:4873"\n', 'install.scopes]\n"@zq" = "localhost:4873"\n', '"@zq" = "$ZQ_REGISTRY"\n']) expect(at(text), text).toBe(true);
-    for (const text of ['registry = "https://registry.npmjs.org/"\ntoken = $NPM_TOKEN\n', '[install.scopes]\nzq = "https://registry.npmjs.org/"\n', "[install.cache]\ndir = \"x\"\n", '[run]\nx = "https://zq.invalid"\n']) expect(at(text), text).toBe(false);
+    for (const text of ['registry = "https://registry.npmjs.org/"\ntoken = $NPM_TOKEN\n', '[install.scopes]\nzq = "https://registry.npmjs.org/"\n', '[install.scopes]\n"@zq" = "https://registry.npmjs.org/"\n', '[install.scopes]\n"@zq" = { token = "$T", url = "https://registry.npmjs.org/" }\n', '[install.scopes.zq]\ntoken = "$T"\nurl = "https://registry.npmjs.org/"\n', "[install.cache]\ndir = \"x\"\n", '[run]\nx = "https://zq.invalid"\n']) expect(at(text), text).toBe(false);
     const live = repository({ "bunfig.toml": "; a comment Bun takes\n[install] exact = true\n" });
     for (const name of ["zz-new", "ms"]) expect(live.lookupPrivateReason("npm", name), name).toBeNull();
     expect(repository({ "bunfig.toml": '; a comment Bun takes\n[install]\nregistry = "https://npm.zq-priv.invalid/"\n' }).lookupPrivateReason("npm", "zz-new")).not.toBeNull();
@@ -187,6 +187,16 @@ describe("a text that could name a source is one that was not read", () => {
     const text = `${HEAD}dependencies = ["idna"\n\n[tool.uv.sources]\nzz-new = { path = "." }\n`;
     expect(mayNameSource(text, "python")).toBe(false);
     expect(repository({ "s/pyproject.toml": text }).lookupPrivateReason("PyPI", "zz-new")).not.toBeNull();
+  });
+
+  it("a header with one bracket too many or too few is the header it was; a bound that only this reading meets is one", () => {
+    for (const header of ["[tool.uv.sources]]", "[ tool.uv.sources ]] # ours", "[[tool.uv.sources]"]) {
+      const paths = tomlPaths(`${HEAD}{% if a %}\n${header}\nzz = { path = "." }\n`, "python").paths.map(({ path: p }) => p.join("."));
+      expect(paths.some((p) => /^tool\.uv\.sources\.(?:\[0\]\.)?zz\.path$/.test(p)), header).toBe(true);
+    }
+    const deep = `${HEAD}description = """x\n[tool.x]\nk = ${"[".repeat(400)}\n`;
+    expect(mayNameSource(deep, "python")).toBe(false);
+    expect(tomlPaths(deep, "python").unread).not.toBeNull();
   });
 
   it("Cargo's configuration: any source, registry, patch or folder; a build or an alias is none", () => {

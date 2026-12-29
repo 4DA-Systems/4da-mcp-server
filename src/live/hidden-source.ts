@@ -15,7 +15,8 @@
  * had a fault for each language, and three of those sent a private name.
  *
  * It means to err one way: what it does not know to be harmless is a source. What it misses all the same is left to the
- * reader, which ends a value left open at the next table header (registry-spellings.ts), so that one slip hides one value.
+ * reader, which ends a value left open at the next table header (registry-spellings.ts), so that one slip hides no more than
+ * the rest of its table.
  */
 import { isPublicExtraPypiIndex, isPublicNpmRegistry } from "./private-hosts.js";
 
@@ -150,8 +151,9 @@ export function mayNameSource(text: string, kind: SettingsKind): boolean {
     const elsewhere = ELSEWHERE[kind]?.test(line) === true || (kind === "bun" && /^install\.scopes(?:\.|$)/i.test(table) && line.includes("="));
     const page = !elsewhere && urls.length > 0 && line.search(PLACE[kind]) < 0;
     if (urls.some(({ behind }) => "\"'=@,{[+".includes(behind)) && urls.some(({ url }) => !PUBLIC[kind](url) && !(page && CODE.test(url)))) return true;
-    // A list that goes on below may hold anything there.
-    if (elsewhere && (urls.length === 0 || line.endsWith(",") || line.lastIndexOf("[") > line.lastIndexOf("]") || (line.match(/["']/g) ?? []).length !== 2 * urls.length)) return true;
+    // A list that goes on below may hold anything there. (A scope's quoted name and its token are no addresses.)
+    const values = kind === "bun" ? line.replace(/(?<![\w-])["']?(?:token|username|password|email)["']? ?= ?(?:"[^"]*"|'[^']*'|\$\w+)/gi, "").replace(/(?:"[^"]*"|'[^']*') ?=/g, "x=") : line;
+    if (elsewhere && (kind !== "bun" || values.includes("=")) && (urls.length === 0 || line.endsWith(",") || line.lastIndexOf("[") > line.lastIndexOf("]") || (values.match(/["']/g) ?? []).length !== 2 * urls.length)) return true;
     names.line(/^["']?name["']? ?=/.test(line) ? unquoted(line.slice(line.indexOf("=") + 1).replace(/,$/, "")) : null, /^["']?url["']? ?=/.test(line) ? urls.length : 0);
     // An index in one pair of braces.
     if (kind === "python") for (const [braces] of line.matchAll(/\{[^{}]*\}/g)) {
