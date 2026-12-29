@@ -620,7 +620,7 @@ function tomlNet(paths: readonly TomlPath[], handled: ReadonlySet<TomlPath>, ser
  * `net`: any other location setting that is not public; `unread`: the file was not read whole.
  */
 export function pipfilePrivate(content: string): { indexes: string[]; names: string[]; declared: string[]; net: TomlNetHit[]; unread: string | null } {
-  const { paths, unread } = tomlPaths(content);
+  const { paths, unread } = tomlPaths(content, "python");
   if (unread) return { indexes: [], names: [], declared: [], net: [], unread };
   const sources = new Map<string, { name: string | null; url: string | null }>();
   const declared = new Map<string, string | null>();
@@ -744,7 +744,7 @@ const PER_PACKAGE = (s: string[]): boolean =>
  * read whole (a bound, a value never closed), and the caller fails closed.
  */
 export function pythonTomlSettings(content: string, kind: "pyproject" | "uv.toml"): { settings: PythonTomlSetting[]; unread: string | null } {
-  const { paths, unread } = tomlPaths(content);
+  const { paths, unread } = tomlPaths(content, "python");
   if (unread) return { settings: [], unread };
   const out: PythonTomlSetting[] = [];
   const handled = new Set<TomlPath>();
@@ -1154,7 +1154,7 @@ const cratesIoLocation = (url: string): boolean => isPublicCratesSource(url) || 
  * or a `replace-with` anywhere else.
  */
 export function cargoConfigFacts(content: string): CargoConfigFacts {
-  const { paths, unread } = tomlPaths(content);
+  const { paths, unread } = tomlPaths(content, "cargo");
   const facts: CargoConfigFacts = { sources: new Map(), registries: new Map(), patched: [], patchPlaces: new Map(), patchPackages: new Map(), folders: [], overrides: [], net: [], unread };
   if (unread) return facts;
   const handled = new Set<TomlPath>();

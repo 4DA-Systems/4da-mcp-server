@@ -5,15 +5,16 @@
  * lockfile-parsers.ts it made a ring of imports, and seven rows that count the reads of a file counted none).
  */
 
-/**
- * A TOML key on the left of `=`: bare, quoted, or dotted parts of either. A bare part may hold the three signs Bun's parser
- * takes in one: `@acme = "https://..."` under `[install.scopes]` is a scope a working bunfig.toml maps, with no quotes, and
- * the file was refused for it (the last look at the check, 2026-12-30). The other tools stop at such a key; it hides nothing.
- */
-const TOML_KEY = /^\s*(?:[A-Za-z0-9_$@:-]+|"(?:[^"\\]|\\.)*"|'[^']*')(?:\s*\.\s*(?:[A-Za-z0-9_$@:-]+|"(?:[^"\\]|\\.)*"|'[^']*'))*\s*=/;
+/** A TOML key on the left of `=`: bare, quoted, or dotted parts of either. */
+const TOML_KEY = /^\s*(?:[A-Za-z0-9_-]+|"(?:[^"\\]|\\.)*"|'[^']*')(?:\s*\.\s*(?:[A-Za-z0-9_-]+|"(?:[^"\\]|\\.)*"|'[^']*'))*\s*=/;
 /** A table header on one line: `[a.b]`, `[[a]]`, `[a."b c"]`, with an optional comment. As many brackets close it as open it. */
-const TOML_HEADER = /^\s*(\[\[?)\s*(?:[A-Za-z0-9_$@:-]+|"(?:[^"\\]|\\.)*"|'[^']*')(?:\s*\.\s*(?:[A-Za-z0-9_$@:-]+|"(?:[^"\\]|\\.)*"|'[^']*'))*\s*(\]\]?)\s*(?:#.*)?$/;
-/** As Bun's parser takes one, in a bunfig.toml: any word is the string it spells (`linker = isolated`, `token = $NPM_TOKEN`), and Bun says nothing of it. */
+const TOML_HEADER = /^\s*(\[\[?)\s*(?:[A-Za-z0-9_-]+|"(?:[^"\\]|\\.)*"|'[^']*')(?:\s*\.\s*(?:[A-Za-z0-9_-]+|"(?:[^"\\]|\\.)*"|'[^']*'))*\s*(\]\]?)\s*(?:#.*)?$/;
+/**
+ * What Bun's parser takes in a bunfig.toml, and says nothing of: `@acme = "https://..."` under `[install.scopes]`, a scope with
+ * no quotes, and any word as the string it spells (`linker = isolated`, `token = $NPM_TOKEN`). In the files of the other
+ * tools, which stop at both, such a sign is a slip, and hid a source when it was let pass (the look at 6eee327).
+ */
+const withoutBunSigns = (key: string): string => key.replace(/[$@:]/g, "_");
 const BUN_VALUE = /(?:[$A-Za-z_][\w$-]*|[+-]?(?:inf|nan)|[+-]?\d[\w.:+-]*(?: \d\d:[\w.:+-]*)?)(?=[\s,\]}#]|$)/y;
 /**
  * The most characters looked at for one key or one table header. A key of a million parts (`a.a.a...`) ran the engine
@@ -75,8 +76,13 @@ function multilineClose(line: string, from: number, triple: string): number {
  * `shown` false: without the text of the line, which in a settings file may hold a registry's address and its token.
  * `bun`: the text is a bunfig.toml (BUN_VALUE).
  */
-export function tomlSyntaxProblem(content: string, how: { shown?: false; bun?: true } = {}): string | null {
+export function tomlSyntaxProblem(content: string, how: { shown?: false; bun?: boolean } = {}): string | null {
   const BARE = how.bun ? BUN_VALUE : BARE_VALUE;
+  /** The part of `line` a key or a header is looked for in, from `at`. */
+  const keyPart = (line: string, at = 0): string => {
+    const part = line.slice(at, at + MOST_OF_A_KEY);
+    return how.bun ? withoutBunSigns(part) : part;
+  };
   const excerpt = (line: string): string => (how.shown !== false ? ` (${line.slice(0, 60)})` : "");
   /** The brackets that are open now. */
   const open: string[] = [];
@@ -104,11 +110,11 @@ export function tomlSyntaxProblem(content: string, how: { shown?: false; bun?: t
       const t = line.trim();
       if (t === "" || t.startsWith("#")) continue;
       if (t.startsWith("[")) {
-        const header = TOML_HEADER.exec(t.slice(0, MOST_OF_A_KEY));
+        const header = TOML_HEADER.exec(keyPart(t));
         if (!header || header[1].length !== header[2].length) return `line ${i + 1} is a table header that is not closed or not valid${excerpt(t)}`;
         continue;
       }
-      const key = TOML_KEY.exec(line.slice(0, MOST_OF_A_KEY));
+      const key = TOML_KEY.exec(keyPart(line));
       if (!key) return `line ${i + 1} is neither a table header nor \`key = value\`${excerpt(t)}`;
       line = line.slice(key[0].length);
       want = "value";
@@ -130,7 +136,7 @@ export function tomlSyntaxProblem(content: string, how: { shown?: false; bun?: t
         continue;
       }
       if (want === "key") {
-        const key = TOML_KEY.exec(line.slice(j, j + MOST_OF_A_KEY));
+        const key = TOML_KEY.exec(keyPart(line, j));
         if (!key) return notOne;
         j += key[0].length - 1;
         want = "value of a key";

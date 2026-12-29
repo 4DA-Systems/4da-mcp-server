@@ -26,7 +26,7 @@
 import { BOUND_WORDS, configTextBound, isJsSpace, MAX_CONFIG_NESTING, urlTokens, withoutPublishWords } from "./config-limits.js";
 import { judgeRegistry, literalReading, type RegistryJudgement, type RegistryReader } from "./registry-env.js";
 import { isPublicNpmRegistry, stripComment } from "./private-hosts.js";
-import { templateReadings } from "./template-text.js";
+import { mayNameSource, type SettingsKind } from "./hidden-source.js";
 import { multilineEnd, tomlSyntaxProblem } from "./toml-syntax.js";
 
 /** Physical lines, every line end the tools split on (CRLF, CR alone, LF). */
@@ -461,6 +461,8 @@ export interface TomlRead {
   ignored: number[];
   /** Set when the file is past a bound (config-limits.ts BOUND_WORDS) or is not TOML (toml-syntax.ts): it was not read whole. */
   unread: string | null;
+  /** `unread` is a bound: what the text holds was not looked at. */
+  bounded?: true;
 }
 
 /**
@@ -474,49 +476,42 @@ export interface TomlRead {
  * for every registry setting the rules read: bunfig.toml, pyproject.toml, uv.toml, Pipfile and
  * `.cargo/config.toml` (review 8, B5).
  *
- * A text that is no TOML and is a template of one (template-text.ts) is read as each of its readings, and says what any of
- * them says; where two of them say two things of where packages come from (decides), which is in force is not known, and
- * the file is not read. `bun`: a bunfig.toml, by what Bun's parser takes.
+ * `kind`: whose settings these are. A text that is not TOML and that could name no source of packages (hidden-source.ts) is
+ * read as far as it goes, and is not `unread`; with no kind every such text is. For Bun, by what its parser takes.
  */
-export function tomlPaths(content: string, how: { bun?: true } = {}): TomlRead {
-  const read = readToml(content, how, false);
-  const readings = read.unread === null ? null : templateReadings(content);
-  if (readings === null) return read;
-  const all = readings.map((text) => readToml(text, how, true));
-  if (all.some((one) => one.unread !== null)) return read;
-  const said = new Map<string, string>();
-  for (const one of all) {
-    const mine = new Map(one.paths.map((p) => [p.path.join("\0"), p] as const));
-    for (const [key, p] of mine) {
-      if (decides(p.path) && (said.get(key) ?? p.value) !== p.value) return read;
-      said.set(key, p.value);
-    }
-  }
-  const once = <T>(values: T[]): T[] => [...new Map(values.map((v) => [JSON.stringify(v), v])).values()];
-  return { paths: once(all.flatMap((one) => one.paths)), tables: once(all.flatMap((one) => one.tables)), ignored: once(all.flatMap((one) => one.ignored)), unread: null };
+export function tomlPaths(content: string, kind?: SettingsKind): TomlRead {
+  const read = readToml(content, kind === "bun");
+  return read.unread !== null && kind !== undefined && !read.bounded && !mayNameSource(content, kind) ? { ...read, unread: null } : read;
 }
 
-/** A part of a key that says where packages come from, for uv, Poetry, PDM, pipenv, Bun and Cargo; and the tables of a pyproject.toml whose tools install packages (a coverage tool has a `source` too). */
-const DECIDES = /^(?:(?:extra-|default-)?index(?:-url)?|sources?|registry|registries|scopes|replace-with|find-links|paths|patch)$/;
-const INSTALLS = /^(?:uv|poetry|pdm|hatch|pip|rye|pixi)$/;
-const decides = (path: readonly string[]): boolean => (path[0] !== "tool" || INSTALLS.test(path[1] ?? "")) && path.some((part) => DECIDES.test(part));
+/** A part of a key that says where packages come from, for Bun, whose parser takes a key written twice. */
+const DECIDES = /^(?:registry|scopes|url)$/;
 
-/** tomlPaths for one text. `template`: a key may be written twice (under `{% if a %}`, and again under `{% if not a %}`). */
-function readToml(content: string, how: { bun?: true }, template: boolean): TomlRead {
+function readToml(content: string, bun: boolean): TomlRead {
   const paths: TomlPath[] = [];
   const tables: string[][] = [];
   const ignored: number[] = [];
   const bound = configTextBound(content);
-  if (bound) return { paths, tables, ignored, unread: bound };
+  if (bound) return { paths, tables, ignored, unread: bound, bounded: true };
   const lines = physicalLines(content);
   let table: string[] = [];
   const arrays = new Map<string, number>();
   let unread: string | null = null;
   /** The keys written so far, each by the table it is in: which element of an array of tables that is counts too. */
-  const written = new Set<string>();
+  const written = new Map<string, string>();
+  /** The names tables were opened by: one that is a key as well is written twice (`index = [ ... ]` and `[[tool.uv.index]]`). */
+  const opened = new Set<string>();
   let inTable = "";
   const add = (path: string[], valueText: string, line: number) => {
     const value = valueText.trim();
+    // Both sides of a conflict kept, no marker line left: `registry = "https://..."` twice in one table. Each reader takes one
+    // of the two, and where that was the public one the company's was not seen: its crate was looked up with nobody asking,
+    // where 6.7.2 withheld it (the last look at the check, F3, 2026-12-30). No tool reads a key written twice.
+    const key = inTable + path.slice(table.length).map((part) => `\0${part}\u0001`).join("");
+    // The same value twice hides nothing. Bun reads a file that writes a key twice: there only two registries are two.
+    const before = written.get(key) ?? (opened.has(key) ? "[" : undefined);
+    if (before !== undefined && before !== value && (!bun || path.some((part) => DECIDES.test(part)))) unread ??= `writes a key twice (line ${line + 1}), so it was not read`;
+    written.set(key, value);
     if (value.startsWith("{")) tables.push(path);
     if (value.startsWith("{")) {
       for (const pair of inlinePairs(bracketBody(value))) {
@@ -525,12 +520,6 @@ function readToml(content: string, how: { bun?: true }, template: boolean): Toml
       }
       return;
     }
-    // Both sides of a conflict kept, no marker line left: `registry = "https://..."` twice in one table. Each reader takes one
-    // of the two, and where that was the public one the company's was not seen: its crate was looked up with nobody asking,
-    // where 6.7.2 withheld it (the last look at the check, F3, 2026-12-30). No tool reads a key written twice.
-    const key = inTable + path.slice(table.length).map((part) => `\0${part}\u0001`).join("");
-    if (written.has(key) && !template) unread ??= `writes a key twice (line ${line + 1}), so it was not read`;
-    written.add(key);
     paths.push({ path, value, line });
     if (value.startsWith("[")) {
       const elements = inlinePairs(bracketBody(value));
@@ -551,6 +540,9 @@ function readToml(content: string, how: { bun?: true }, template: boolean): Toml
         table = [...table, `[${k}]`];
       }
       inTable = elementOf(header.segments, arrays, n);
+      const name = `${elementOf(header.segments.slice(0, -1), arrays, n)}\0${header.segments[header.segments.length - 1]}\u0001`;
+      if (written.has(name) && (!bun || header.segments.some((part) => DECIDES.test(part)))) unread ??= `writes a key twice (line ${n + 1}), so it was not read`;
+      opened.add(name);
       tables.push(table);
       continue;
     }
@@ -570,7 +562,7 @@ function readToml(content: string, how: { bun?: true }, template: boolean): Toml
     let value = scanTomlLine(trimmed.slice(eq + 1), scan);
     const start = n;
     while (tomlValueOpen(scan) && n + 1 < lines.length) value += ` ${scanTomlLine(lines[++n].trim(), scan)}`;
-    if (scan.deepest > MAX_CONFIG_NESTING) return { paths, tables, ignored, unread: BOUND_WORDS.nesting };
+    if (scan.deepest > MAX_CONFIG_NESTING) return { paths, tables, ignored, unread: BOUND_WORDS.nesting, bounded: true };
     if (tomlValueOpen(scan)) unread = `has a value that is not closed (line ${start + 1}), so it was not read`;
     // The other half of the same slip: `zq-lib =  index = "corp" }`, the opening brace lost. The value read as a plain
     // one, the pin to the company's index was not seen, and the package was looked up with nobody asking (the lead's
@@ -582,7 +574,7 @@ function readToml(content: string, how: { bun?: true }, template: boolean): Toml
   // comma that is not there, a header with a bracket lost. It reads what it can and asks the one check of the package
   // whether that was TOML (toml-syntax.ts); a file that is not is not read, whatever was broken in it. Three reviews in
   // a row had each found one more such slip, and each sent a private name with nobody asking (2026-12-29).
-  const problem = unread === null ? tomlSyntaxProblem(content, { shown: false, ...how }) : null;
+  const problem = unread === null ? tomlSyntaxProblem(content, { shown: false, bun }) : null;
   if (problem !== null) unread = `is not TOML (${problem}), so it was not read`;
   return { paths, tables, ignored, unread };
 }

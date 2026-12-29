@@ -932,7 +932,7 @@ export function bunfigRegistries(content: string, env: NodeJS.ProcessEnv = proce
   const defaults: BunfigRegistries["defaults"] = [];
   const handled = new Set<number>();
   const handledPaths = new Set<TomlPath>();
-  const { paths, ignored, unread } = tomlPaths(content, { bun: true });
+  const { paths, ignored, unread } = tomlPaths(content, "bun");
   const readings = (value: string): Array<string | null> => {
     const decoded = tomlStringValue(value, true);
     const written = tomlStringValue(value, false);
@@ -3285,13 +3285,13 @@ export class PrivatePackageRules {
   }
 
   /**
-   * The Pipfile that could not be read when `why` (a reason of these rules, a held set's words after it) is that alone,
-   * else null. Such a name is not known to be private: it is withheld while the file does not read and is never remembered
+   * The Pipfile that could not be read when `why` is that alone, else null. `gone`: a held set's words stand after it, the
+   * file is no longer there and nobody can repair it. Such a name is not known to be private: it is withheld while the file does not read and is never remembered
    * past it. Remembered, a public package in the text of a broken Pipfile stayed withheld after the file was repaired,
    * until the server was started again (the look at 28cf791, 2026-12-30).
    */
-  unreadPipfileIn(why: string): string | null {
-    for (const rules of [this, ...this.otherSides(), ...this.held.map((h) => h.rules)]) for (const [said, file] of rules.pipfileUnreadFiles) if (why.startsWith(said)) return file;
+  unreadPipfileIn(why: string): { file: string; gone: boolean } | null {
+    for (const rules of [this, ...this.otherSides(), ...this.held.map((h) => h.rules)]) for (const [said, file] of rules.pipfileUnreadFiles) if (why.startsWith(said)) return { file, gone: why !== said };
     return null;
   }
 
@@ -4065,7 +4065,7 @@ function cargoManifestSources(toml: TomlRead): Array<{ name: string; registry: s
  * not read (manifestPrivateSources).
  */
 export function pyprojectManifestPrivate(content: string): Array<{ name: string; registry: string; local?: true }> {
-  const { paths, unread } = tomlPaths(content);
+  const { paths, unread } = tomlPaths(content, "python");
   if (unread) throw new Error(unread);
   const blocks = new Map<string, { kind: "uv" | "poetry"; name: string | null; url: string | null }>();
   /** One per-package source table: a dependency's own table, or one element of its list. */

@@ -1159,7 +1159,7 @@ export class LiveIntelligence {
     for (const p of this.privateDeps) {
       const unreadPipfile = this.privateRules.unreadPipfileIn(p.why);
       // In other projects too while this one's file does not read, as for a lockfile that was not read (below).
-      if (unreadPipfile) nonRegistryEntries.push({ ecosystem: p.ecosystem, name: p.name, why: p.why, unreadFile: unreadPipfile });
+      if (unreadPipfile) nonRegistryEntries.push({ ecosystem: p.ecosystem, name: p.name, why: p.why, ...(unreadPipfile.gone ? {} : { unreadFile: unreadPipfile.file }) });
       else if (p.why.includes(NOT_REGISTRY_MARK)) nonRegistryEntries.push({ ecosystem: p.ecosystem, name: p.name, why: `${NOT_REGISTRY_MARK}: in ${nonRegistryRoot}, ${p.name}: ${p.why}` });
       // With this project's root when its own lockfile showed the private host: its lockfile gone and its manifest still
       // naming the package, the name is no public package of it (rememberedPrivate; privacy round 9, found by the oracle).
@@ -1314,7 +1314,7 @@ export class LiveIntelligence {
     if (!byName) return null;
     // By the text of a Pipfile that was not read: withheld with the file named, and not remembered past it.
     const unread = this.privateRules.unreadPipfileIn(byName);
-    return unread ? { why: byName, kind: "registry", unreadable_file: unread, wideOnly: true } : { why: byName, kind: "name" };
+    return unread ? { why: byName, kind: "registry", ...(unread.gone ? {} : { unreadable_file: unread.file }), wideOnly: true } : { why: byName, kind: "name" };
   }
 
   /**
@@ -1678,7 +1678,8 @@ export class LiveIntelligence {
    */
   withheldUnreadableFile(why: string): string | null {
     const unlocked = [...(this.unlockedSources?.unread.values() ?? [])].find((u) => u.why === why);
-    return this.unreadReasons.get(why) ?? unlocked?.file ?? this.privateRules.unreadPipfileIn(why) ?? unreadFileElsewhere(why);
+    const pipfile = this.privateRules.unreadPipfileIn(why);
+    return this.unreadReasons.get(why) ?? unlocked?.file ?? (pipfile && !pipfile.gone ? pipfile.file : null) ?? unreadFileElsewhere(why);
   }
 
   /**

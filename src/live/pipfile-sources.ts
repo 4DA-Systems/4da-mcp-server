@@ -14,7 +14,7 @@ const NO_PACKAGES = new Set(["source", "requires", "pipenv", "scripts"]);
 
 /** Each package a Pipfile does not take from an index, with where it comes from. Throws for a text not read whole, as the reader of a pyproject.toml does. */
 export function pipfileSources(content: string): Array<{ name: string; registry: string; local?: true; path?: string }> {
-  const { paths, unread } = tomlPaths(content);
+  const { paths, unread } = tomlPaths(content, "python");
   if (unread) throw new Error(unread);
   const out: Array<{ name: string; registry: string; local?: true; path?: string }> = [];
   for (const { path: at, value } of paths) {

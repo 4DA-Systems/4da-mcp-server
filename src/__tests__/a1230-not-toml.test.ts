@@ -230,7 +230,6 @@ describe("the check: a text that is no TOML is refused, one that is TOML is not"
     ["headers", '[a]\n[[ b . "c]" ]] # ]\n\t[d.\'e#\']\t#x\n'],
     ["TOML 1.1: lines, comments and a last comma in an inline table, a time without seconds, two escapes", 'a = {\n  b = 1, # x\n  c = 2,\n}\nd = 07:32\ne = 1979-05-27 07:32Z\nf = "\\e\\x41"\n'],
     ["line ends of Windows, a byte-order mark, no line end at the end", "\ufeff[a]\r\nb = [\r\n  1,\r\n]\r\nc = 2"],
-    ["a scope with no quotes, as Bun takes it", '[install.scopes]\n@acme = "https://npm.acme.invalid/"\n[install.scopes.@other]\nexact = true\n[install]\nscopes = { @third = { url = "x" } }\n'],
     ["a CR alone for a line end, as Bun takes it", "[install]\rexact = true\r# x\r[run]\rbun = true\r"],
     ["strings that look like something else", 'a = "[["\nb = \'}\'\nc = "\\"]"\nd = \'c:\\\'\ne = """\n[x\n,,\n\\"""\n"""\n'],
     ["nothing at all", ""],
@@ -262,10 +261,22 @@ describe("a bunfig.toml Bun reads though TOML has no such spelling", () => {
     expect(live.lookupPrivateReason("npm", "lodash")).toBeNull();
   });
 
+  it("a scope with no quotes and one key twice: read, and only in a bunfig.toml", () => {
+    for (const text of ['[install.scopes]\n@acme = "https://npm.acme.invalid/"\n', '[install.scopes.@acme]\nexact = true\n', 'install = { scopes = { @acme = { url = "x" } } }\n', "[install]\nexact = true\n[install]\nexact = false\n"]) {
+      expect(tomlPaths(text, "bun").unread, text).toBeNull();
+      expect(tomlPaths(text).unread, text).not.toBeNull();
+    }
+    // Two registries are two, for Bun too; one value twice is one, for all.
+    expect(tomlPaths('[install]\nregistry = "https://a.invalid/"\nregistry = "https://b.invalid/"\n', "bun").unread).toContain("writes a key twice");
+    expect(tomlPaths("a = 1\na = 1\n").unread).toBeNull();
+    // In the settings of the others such a sign is a slip: `url:` is no `url`.
+    for (const sign of ["$", "@", ":"]) expect(project({ "pyproject.toml": `${PY}\n[[tool.uv.index]]\nname = "c"\nurl${sign} = "${INDEX}"\n` }).lookupPrivateReason("PyPI", "zq-lib"), sign).not.toBeNull();
+  });
+
   it("words with no quotes: read, and only in a bunfig.toml", () => {
     const text = '[install]\nlinker = isolated\nlogLevel = warn\n[install.cache]\ndisable = false\n';
     expect(project({ ...NPM, "bunfig.toml": text }).lookupPrivateReason("npm", "lodash")).toBeNull();
-    expect(tomlPaths(text, { bun: true }).unread).toBeNull();
+    expect(tomlPaths(text, "bun").unread).toBeNull();
     expect(tomlPaths(text).unread).toContain("line 2 has a value that is not one TOML value");
   });
 
@@ -287,6 +298,9 @@ describe("a key written twice in one table: both sides of a conflict kept, and n
     ["Cargo's configuration, the company's first", "crates.io", "zq-crate", { ...CARGO, ".cargo/config.toml": `[source.crates-io]\nreplace-with = "corp"\n[source.corp]\nregistry = "${CLOSED}"\nregistry = "${OPEN}"\n` }],
     ["the company's last", "crates.io", "zq-crate", { ...CARGO, ".cargo/config.toml": `[source.crates-io]\nreplace-with = "corp"\n[source.corp]\nregistry = "${OPEN}"\nregistry = "${CLOSED}"\n` }],
     ["an inline table of uv", "PyPI", "zq-lib", { "pyproject.toml": `${PY}\n[tool.uv]\nindex = [ { name = "c", url = "${INDEX}", url = "${PYPI}" } ]\n` }],
+    ["uv's indexes as an array and as tables", "PyPI", "zq-lib", { "pyproject.toml": `${PY}\n[tool.uv]\nindex = [ { name = "c", url = "${INDEX}" } ]\n[[tool.uv.index]]\nname = "pypi"\nurl = "${PYPI}"\n` }],
+    ["as tables and as an array", "PyPI", "zq-lib", { "pyproject.toml": `${PY}\n[[tool.uv.index]]\nname = "c"\nurl = "${INDEX}"\n[tool.uv]\nindex = [ { name = "pypi", url = "${PYPI}" } ]\n` }],
+    ["two pins of one package, each an inline table", "PyPI", "zq-lib", { "pyproject.toml": `${PY}${EXPLICIT}zq-lib = { index = "corp" }\nzq-lib = { url = "https://files.pythonhosted.org/x.whl" }\n` }],
     ["a source of PDM", "PyPI", "zq-lib", { "pyproject.toml": `${PY}\n[[tool.pdm.source]]\nname = "pypi"\nurl = "${INDEX}"\nurl = "${PYPI}"\n` }],
   ] as Array<[string, string, string, Files]>)("%s: the file is not read, and no tool sends the name", async (_what, ecosystem, name, files) => {
     const live = project(files);
@@ -299,7 +313,7 @@ describe("a key written twice in one table: both sides of a conflict kept, and n
     expect(tomlPaths("a = { k = 1, k = 2 }\n").unread).toBe("writes a key twice (line 1), so it was not read");
     expect(tomlPaths("a.k = 1\n[a]\nk = 2\n").unread).toContain("writes a key twice");
     const deep = (last: string) => `[${Array.from({ length: 40 }, (_, i) => `d${i}`).join(".")}.${last}]\nk = 1\n`;
-    for (const text of ["[a]\nk = 1\n[b]\nk = 1\n", "[[a]]\nk = 1\n[a.b]\nk = 1\n[[a]]\nk = 2\n[a.b]\nk = 2\n", "[[a.b]]\nk = 1\n[[a.b.c]]\nk = 1\n[[a.b.c]]\nk = 1\n[[a.b]]\nk = 1\n[[a.b.c]]\nk = 1\n", "a = [ { k = 1 }, { k = 2 } ]\n", "a = { b = { k = 1 }, k = 2 }\n", deep("x") + deep("y")]) expect(tomlPaths(text).unread, text.slice(0, 60)).toBeNull();
+    for (const text of ["[a]\nk = 1\n[b]\nk = 1\n", "[[a]]\nk = 1\n[a.b]\nk = 1\n[[a]]\nk = 2\n[a.b]\nk = 2\n", "[[a.b]]\nk = 1\n[[a.b.c]]\nk = 1\n[[a.b.c]]\nk = 1\n[[a.b]]\nk = 1\n[[a.b.c]]\nk = 1\n", "a = [ { k = 1 }, { k = 2 } ]\n", "[[a]]\n[a.b]\nk = 1\n[[a]]\nb = 1\n", "[a]\nk = 1\n[a.b]\nk = 1\n", "[a.b]\nk = 1\n[a]\nk = 1\n", "a = { b = { k = 1 }, k = 2 }\n", deep("x") + deep("y")]) expect(tomlPaths(text).unread, text.slice(0, 60)).toBeNull();
   });
 });
 
@@ -387,7 +401,7 @@ describe("F3: a name in the text of a Pipfile that was not read is private where
   // The names in its text are not known to be private. Remembered as private ones are, a public package stayed withheld
   // for the life of the process, in every project (the look at 28cf791).
   it("once the file is repaired, a public name of its text is checked again", async () => {
-    const open = `[[source]]\nname = "pypi"\nurl = "${PYPI}"\nverify_ssl = true\n[packages]\nzq-was-public = "*"\n`;
+    const open = `[[source]]\nname = "pypi"\nurl = "${PYPI}"\nverify_ssl = true\n[packages]\nzq-was-public = "*"\nother = { git = "https://github.com/a/b" }\n`;
     const live = project({ "package.json": J({ name: "r" }), "requirements.txt": "zq-was-public==1.0.0\n", "s/Pipfile": open.replace("[[source]]", "[[source]") });
     expect(await requests("PyPI", "zq-was-public")).toEqual(NONE);
     write({ "s/Pipfile": open });
@@ -409,7 +423,7 @@ describe("F3: a name in the text of a Pipfile that was not read is private where
   });
 
   it("the broken file goes away and comes back whole: its public name is withheld in between, and checked again", async () => {
-    const open = `[[source]]\nname = "pypi"\nurl = "${PYPI}"\nverify_ssl = true\n[packages]\nzq-was-public = "*"\n`;
+    const open = `[[source]]\nname = "pypi"\nurl = "${PYPI}"\nverify_ssl = true\n[packages]\nzq-was-public = "*"\nother = { git = "https://github.com/a/b" }\n`;
     const live = project({ "package.json": J({ name: "r" }), "requirements.txt": "zq-was-public==1.0.0\n", "s/Pipfile": open.replace("[[source]]", "[[source]") });
     const next = async () => {
       await live.beginCall(callMark());
@@ -417,7 +431,10 @@ describe("F3: a name in the text of a Pipfile that was not read is private where
       return live.lookupPrivateReason("PyPI", "zq-was-public");
     };
     fs.rmSync(path.join(root, "s", "Pipfile"));
-    expect(await next()).toContain("Pipfile");
+    const why = await next();
+    expect(why).toContain("is no longer there");
+    // Nobody can repair a file that is gone: the answer does not say so.
+    expect(live.withheldUnreadableFile(why!)).toBeNull();
     write({ "s/Pipfile": open });
     expect(await next()).toBeNull();
     // Not remembered from the time in between either: nothing pins it now, and it is still a public name.
@@ -459,6 +476,12 @@ describe("F3: a name in the text of a Pipfile that was not read is private where
     expect(batches).toContain('"url","ecosystem":"crates.io"');
     // The name of the company's package is withheld under every ecosystem that does not install it itself.
     expect(live.lookupPrivateReason("npm", "zq-lib")).not.toBeNull();
+  });
+
+  it("a Pipfile that was not read and names no source of its own withholds nothing, while it is broken too", async () => {
+    const live = project({ "package.json": J({ name: "r" }), "requirements.txt": "idna==3.0\n", "s/Pipfile": `[[source]\nname = "pypi"\nurl = "${PYPI}"\n[packages]\nidna = "*"\n` });
+    for (const name of ["idna", "requests"]) expect(live.lookupPrivateReason("PyPI", name), name).toBeNull();
+    expect((await requests("PyPI", "idna")).unasked.length).toBeGreaterThan(0);
   });
 
   it("a Pipfile that reads is asked for its own packages only, as before", () => {
