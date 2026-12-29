@@ -14,7 +14,8 @@
  * leaves seven of 124, six of which name a folder, an archive or a company's index. A reader of template languages was tried first: it
  * had a fault for each language, and three of those sent a private name.
  *
- * It errs one way: what it does not know to be harmless is a source.
+ * It means to err one way: what it does not know to be harmless is a source. What it misses all the same is left to the
+ * reader, which ends a value left open at the next table header (registry-spellings.ts), so that one slip hides one value.
  */
 import { isPublicExtraPypiIndex, isPublicNpmRegistry } from "./private-hosts.js";
 
@@ -26,8 +27,12 @@ const PLACE: Record<SettingsKind, RegExp> = {
   bun: /(?<![\w-])(registry|url)["']? ?(?:=(?!=)|:(?= ?["']))(?= ?([^,}#]{0,200}))/gi,
   cargo: /(?<![\w-])(registry|registry-index|index|replace-with|directory|local-registry|git|path|paths|include)["']? ?(?:=(?!=)|:(?= ?["']))(?= ?([^,}#]{0,200}))/gi,
 };
-/** Keys that say, whatever their value, that packages do not all come from the public index; harmless with public addresses alone on their line. */
-const ELSEWHERE = /(?<![\w-])(?:workspace|no-index|find-links|index-url|extra-index-url|default-index)["']? ?=(?!=)/i;
+/** Keys that say, whatever their value, that packages do not all come from the public index; harmless with public addresses alone, on one line. */
+const ELSEWHERE: Record<SettingsKind, RegExp | null> = {
+  python: /(?<![\w-])(?:workspace|no[-_]index|find[-_]links|(?:extra[-_])?index[-_]urls?|default[-_]index)["']? ?=(?!=)/i,
+  bun: /(?<![\w-])scopes["']? ?=(?!=)/i,
+  cargo: null,
+};
 /** Tables no package comes from: the links of a project, a build, and in a pyproject.toml every tool but those that install packages. */
 const QUIET: Record<SettingsKind, RegExp> = {
   python: /^(?:project\.(?:urls|scripts|gui-scripts|entry-points)|build-system|scripts|requires|tool\.poetry\.(?:urls|scripts|plugins)|tool\.hatch\.(?:version|build|metadata)|tool\.pdm\.(?:version|build|scripts)|tool\.(?!(?:uv|poetry|pdm|hatch|pip|rye|pixi|pipenv)(?:\.|$))[\w-]+)(?:\.|$)/i,
@@ -136,12 +141,16 @@ export function mayNameSource(text: string, kind: SettingsKind): boolean {
     }
     if (REFERENCE.test(line)) return true;
     const urls = addresses(line);
-    const link = LINK.test(line.replace(/^# ?/, ""));
+    // (A scope of a bunfig.toml may be called `docs`.)
+    const link = kind !== "bun" && LINK.test(line.replace(/^# ?/, ""));
     if (!link && urls.some(({ url }) => ARCHIVE.test(url) && !PUBLIC[kind](url))) return true;
     if (quiet || link) continue;
     // An address is a value behind a quote, an equals sign or a comma, or alone; behind a word or a round bracket it is prose. (Several may stand in one string.)
-    if (urls.some(({ behind }) => "\"'=@,{[+".includes(behind)) && urls.some(({ url }) => !PUBLIC[kind](url) && !(CODE.test(url) && !line.match(PLACE[kind])))) return true;
-    if (kind === "python" && ELSEWHERE.test(line) && (urls.length === 0 || (line.match(/["']/g) ?? []).length !== 2 * urls.length)) return true;
+    const elsewhere = ELSEWHERE[kind]?.test(line) === true || (kind === "bun" && /^install\.scopes(?:\.|$)/i.test(table) && line.includes("="));
+    const page = !elsewhere && urls.length > 0 && line.search(PLACE[kind]) < 0;
+    if (urls.some(({ behind }) => "\"'=@,{[+".includes(behind)) && urls.some(({ url }) => !PUBLIC[kind](url) && !(page && CODE.test(url)))) return true;
+    // A list that goes on below may hold anything there.
+    if (elsewhere && (urls.length === 0 || line.endsWith(",") || line.lastIndexOf("[") > line.lastIndexOf("]") || (line.match(/["']/g) ?? []).length !== 2 * urls.length)) return true;
     names.line(/^["']?name["']? ?=/.test(line) ? unquoted(line.slice(line.indexOf("=") + 1).replace(/,$/, "")) : null, /^["']?url["']? ?=/.test(line) ? urls.length : 0);
     // An index in one pair of braces.
     if (kind === "python") for (const [braces] of line.matchAll(/\{[^{}]*\}/g)) {

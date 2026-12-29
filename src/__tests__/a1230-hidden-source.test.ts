@@ -7,7 +7,7 @@
  * from public repositories, in several template languages, each put into a whole public project: a new name was withheld by
  * 6.7.2 in none, by the candidate of 29 December in 60, and is now in 7, six of which name a folder, an archive or a
  * company's index. The other way: of 110,465 broken forms of 97 files that make a package private the test
- * clears 8,012, most of them cut off before the line that does, and in none of those is a name sent that 6.7.2 withholds.
+ * clears 7,973, most of them cut off before the line that does, and in none of those is a name sent that 6.7.2 withholds.
  * (Its first version cleared a workspace member, `find-links` and an index on gitlab.com, and the 49 layouts of that hour
  * did not show it: the other 48 are of every kind of source the readers know, on hosts that serve code and packages.)
  *
@@ -124,6 +124,10 @@ describe("a text that could name a source is one that was not read", () => {
     ["a page of a code host as a package's address", `[tool.uv.sources]\nzz-new = { url = "https://github.com/a/b" }\n`],
     ["many blanks before the sign", `[tool.uv.sources]\nzz-new = { path${" ".repeat(60)}= "../zz" }\n`],
     ["a variable with no quotes", `[tool.uv]\nurl = {{ cookiecutter.index }}\n`],
+    ["a page of a code host that lists wheels", `[tool.uv]\nfind-links = ["https://github.com/zq-corp/wheels/releases/expanded_assets/v1"]\n`],
+    ["one as an index", `[tool.uv]\nindex-url = "https://github.com/zq-corp/wheels"\n`],
+    ["a public page first, a folder on the next line", `[tool.uv]\nfind-links = ["https://download.pytorch.org/whl/torch_stable.html",\n  "./wheels"]\n`],
+    ["that, each on a line of its own", `[tool.uv]\nextra-index-url = ["https://pypi.org/simple"\n  , "corp/simple"]\n`],
     ["a folder", `[tool.uv.sources]\nzz-new = { path = "../zz" }\n`],
     ["a direct reference to an archive", `[x]\ndependencies = ["zz-new @ https://github.com/a/b/archive/main.zip"]\n`],
     ["one to git", `[x]\ndependencies = ["zz-new @ git+https://github.com/a/b"]\n`],
@@ -162,11 +166,27 @@ describe("a text that could name a source is one that was not read", () => {
 
   it("a bunfig.toml: a registry or a scope of its own, or a variable; a token is none", () => {
     const at = (text: string) => mayNameSource(`[install] exact = true\n${text}`, "bun");
-    for (const text of ['[install.scopes]\n@zq = "https://npm.zq-priv.invalid/"\n', "[install.scopes]\n@zq = $ZQ_REGISTRY\n", 'registry = "corp"\n']) expect(at(text), text).toBe(true);
-    for (const text of ['registry = "https://registry.npmjs.org/"\ntoken = $NPM_TOKEN\n', "[install.cache]\ndir = \"x\"\n", '[run]\nx = "https://zq.invalid"\n']) expect(at(text), text).toBe(false);
+    for (const text of ['[install.scopes]\n@zq = "https://npm.zq-priv.invalid/"\n', "[install.scopes]\n@zq = $ZQ_REGISTRY\n", 'registry = "corp"\n', '[install.scopes]\n"@zq" = "localhost:4873"\n', '[install.scopes]\ndocs = "https://npm.zq-priv.invalid/"\n', '[install]\nscopes = { zq = "//npm.zq-priv.invalid/" }\n']) expect(at(text), text).toBe(true);
+    for (const text of ['registry = "https://registry.npmjs.org/"\ntoken = $NPM_TOKEN\n', '[install.scopes]\nzq = "https://registry.npmjs.org/"\n', "[install.cache]\ndir = \"x\"\n", '[run]\nx = "https://zq.invalid"\n']) expect(at(text), text).toBe(false);
     const live = repository({ "bunfig.toml": "; a comment Bun takes\n[install] exact = true\n" });
     for (const name of ["zz-new", "ms"]) expect(live.lookupPrivateReason("npm", name), name).toBeNull();
     expect(repository({ "bunfig.toml": '; a comment Bun takes\n[install]\nregistry = "https://npm.zq-priv.invalid/"\n' }).lookupPrivateReason("npm", "zz-new")).not.toBeNull();
+  });
+
+  it("a value left open ends at the next table header: what stands below it is read, whatever the text test knows of it", () => {
+    const read = (text: string) => tomlPaths(text, "python");
+    const below = (text: string) => read(text).paths.map(({ path: p }) => p.join("."));
+    for (const open of ['dependencies = ["idna"', "dependencies = [\n  \"idna\",", 'authors = [{ name = "A"', 'description = """x']) {
+      const text = `${HEAD}${open}\n\n[tool.uv]  # settings\nmanaged = true\n\n[[tool.x."y z"]]\nk = 1\n`;
+      expect(read(text).unread, open).toBeNull();
+      expect(below(text), open).toEqual(expect.arrayContaining(["tool.uv.managed", "tool.x.y z.[0].k"]));
+    }
+    // An element of a list is no header.
+    expect(below(`${HEAD}{% if a %}\nx = [\n  ["a"],\n  [1, 2],\n]\ny = 1\n`)).toEqual(expect.arrayContaining(["project.x", "project.y"]));
+    // The text test takes the folder `.` for the project's own; the reader sees whose it is.
+    const text = `${HEAD}dependencies = ["idna"\n\n[tool.uv.sources]\nzz-new = { path = "." }\n`;
+    expect(mayNameSource(text, "python")).toBe(false);
+    expect(repository({ "s/pyproject.toml": text }).lookupPrivateReason("PyPI", "zz-new")).not.toBeNull();
   });
 
   it("Cargo's configuration: any source, registry, patch or folder; a build or an alias is none", () => {
@@ -179,7 +199,7 @@ describe("a text that could name a source is one that was not read", () => {
     expect(tomlPaths(`${"# x\n".repeat(1_100_000)}{% if a %}\n`, "python").unread).not.toBeNull();
     const line = (unit: string) => unit.repeat(Math.floor(8_000 / unit.length));
     const slow: string[] = [];
-    for (const unit of ["a", "index ", "://", "a://", '"', "'#", "[", "@ ", "git", "=", "file = ", "name", ". "]) {
+    for (const unit of ["a", "index ", "://", "a://", '"', "'#", "[", "@ ", "git", "=", "file = ", "name", ". ", "https://github.com/ "]) {
       const text = `{% if a %}\n[x]\n${`${line(unit)}\n`.repeat(120)}`;
       const start = performance.now();
       for (const kind of ["python", "bun", "cargo"] as const) mayNameSource(text, kind);

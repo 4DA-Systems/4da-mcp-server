@@ -481,10 +481,17 @@ export interface TomlRead {
  */
 export function tomlPaths(content: string, kind?: SettingsKind): TomlRead {
   const read = readToml(content, kind === "bun");
-  return read.unread !== null && kind !== undefined && !read.bounded && !mayNameSource(content, kind) ? { ...read, unread: null } : read;
+  return read.unread !== null && kind !== undefined && !read.bounded && !mayNameSource(content, kind) ? { ...readToml(content, kind === "bun", true), unread: null } : read;
 }
 
-function readToml(content: string, bun: boolean): TomlRead {
+/**
+ * A header of plain names, alone on its line: it ends a value that a slip left open, in a file that is no TOML and is read as
+ * far as it goes. Else one bracket lost took the rest of the file for a list, and a source below it that the text test did not
+ * know was sent with nobody asking (review of 2026-12-30, F1; 6.7.2 ended the value there too).
+ */
+const PLAIN_HEADER = /^\[\[?[ \t]*[A-Za-z0-9_-][A-Za-z0-9_."'@ \t-]*\]\]?(?:[ \t]*#.*)?$/;
+
+function readToml(content: string, bun: boolean, recover = false): TomlRead {
   const paths: TomlPath[] = [];
   const tables: string[][] = [];
   const ignored: number[] = [];
@@ -558,7 +565,7 @@ function readToml(content: string, bun: boolean): TomlRead {
     const scan: TomlScan = { mode: TomlMode.Normal, depth: 0, deepest: 0 };
     let value = scanTomlLine(trimmed.slice(eq + 1), scan);
     const start = n;
-    while (tomlValueOpen(scan) && n + 1 < lines.length) value += ` ${scanTomlLine(lines[++n].trim(), scan)}`;
+    while (tomlValueOpen(scan) && n + 1 < lines.length && !(recover && PLAIN_HEADER.test(lines[n + 1].trim()))) value += ` ${scanTomlLine(lines[++n].trim(), scan)}`;
     if (scan.deepest > MAX_CONFIG_NESTING) return { paths, tables, ignored, unread: BOUND_WORDS.nesting, bounded: true };
     if (tomlValueOpen(scan)) unread = `has a value that is not closed (line ${start + 1}), so it was not read`;
     // The other half of the same slip: `zq-lib =  index = "corp" }`, the opening brace lost. The value read as a plain
