@@ -3028,7 +3028,6 @@ export class PrivatePackageRules {
       ...this.cargoPatched.values(),
       ...this.pipfileNames.values(),
       ...this.pipfileElsewhere.values(),
-      ...this.pipfileUnreadNames.values(),
     ];
     return sources.some((s) => named.test(s)) || this.theirs?.cites(file) === true;
   }

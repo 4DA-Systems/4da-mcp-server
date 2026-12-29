@@ -308,6 +308,30 @@ describe("F3: a name in the text of a Pipfile that was not read is private where
     await live.beginCall(callMark());
     live.refreshIfLockfilesChanged();
     expect(live.lookupPrivateReason("PyPI", "zq-lib")).toContain("Pipfile");
+    // And by the tools that send what the project installs: that set is made again.
+    expect((live as unknown as { auditDeps: Array<{ name: string }> }).auditDeps.map((d) => d.name)).toEqual(["idna"]);
+  });
+
+  it("the first scan of all leaves it out and checks the rest: no batch is refused for its sake", async () => {
+    project({ "package.json": J({ name: "r" }), "s/Pipfile": BROKEN, "requirements.txt": "six==1.16.0\nzq-lib==1.0.0\n" }); // (A name no row above has an answer for.)
+    sent = [];
+    await call("vulnerability_scan", {});
+    const batches = sent.filter((s) => s.includes("querybatch"));
+    expect(batches.some((s) => s.includes("six"))).toBe(true);
+    expect(batches.filter((s) => s.includes("zq-lib"))).toEqual([]);
+  });
+
+  it("an npm lockfile that holds a package of the same name: it is left out of the batch, and the batch is sent", async () => {
+    const locked = (name: string, version: string) => ({ [`node_modules/${name}`]: { version, resolved: `https://registry.npmjs.org/${name}/-/${name}-${version}.tgz`, integrity: "sha512-x" } });
+    project({
+      "package.json": J({ name: "r", dependencies: { "left-pad": "1.3.0", "zq-lib": "1.0.0" } }),
+      "package-lock.json": J({ name: "r", lockfileVersion: 3, packages: { "": { name: "r", dependencies: { "left-pad": "1.3.0", "zq-lib": "1.0.0" } }, ...locked("left-pad", "1.3.0"), ...locked("zq-lib", "1.0.0") } }),
+      "s/Pipfile": BROKEN,
+    });
+    sent = [];
+    await call("vulnerability_scan", {});
+    expect(sent.some((s) => s.includes("querybatch") && s.includes("left-pad"))).toBe(true);
+    expect(sent.filter((s) => s.includes("zq-lib"))).toEqual([]);
   });
 
   it("a Pipfile that reads is asked for its own packages only, as before", () => {
