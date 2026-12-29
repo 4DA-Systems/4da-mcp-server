@@ -279,6 +279,8 @@ interface TomlScan {
   mode: TomlMode;
   depth: number;
   deepest: number;
+  /** Set when a bracket closed that none had opened: the value is no TOML. */
+  stray?: true;
 }
 
 /**
@@ -306,7 +308,10 @@ function scanTomlLine(text: string, scan: TomlScan): string {
         } else if (c === "[" || c === "{") {
           scan.depth++;
           if (scan.depth > scan.deepest) scan.deepest = scan.depth;
-        } else if (c === "]" || c === "}") scan.depth = Math.max(0, scan.depth - 1);
+        } else if (c === "]" || c === "}") {
+          if (scan.depth === 0) scan.stray = true;
+          else scan.depth--;
+        }
         break;
       case TomlMode.Basic:
         if (c === "\\") i++;
@@ -452,7 +457,7 @@ export interface TomlRead {
   tables: string[][];
   /** Lines that are no header, no `key = value`, no comment and not blank: the raw net reads them. */
   ignored: number[];
-  /** Set when the file is past a bound (config-limits.ts BOUND_WORDS), a value in it never closes, or a table header is not valid: it was not read whole. */
+  /** Set when the file is past a bound (config-limits.ts BOUND_WORDS), a value in it never closes or closes a bracket it never opened, or a table header is not valid: it was not read whole. */
   unread: string | null;
 }
 
@@ -527,6 +532,10 @@ export function tomlPaths(content: string): TomlRead {
     while (tomlValueOpen(scan) && n + 1 < lines.length) value += ` ${scanTomlLine(lines[++n].trim(), scan)}`;
     if (scan.deepest > MAX_CONFIG_NESTING) return { paths, tables, ignored, unread: BOUND_WORDS.nesting };
     if (tomlValueOpen(scan)) unread = `has a value that is not closed (line ${start + 1}), so it was not read`;
+    // The other half of the same slip: `zq-lib =  index = "corp" }`, the opening brace lost. The value read as a plain
+    // one, the pin to the company's index was not seen, and the package was looked up with nobody asking (the lead's
+    // sweep of broken files, 2026-12-29: of 3,822 forms, one of the three that this release sent and 6.7.2 withheld).
+    else if (scan.stray) unread = `has a bracket that closes nothing (line ${start + 1}), so it was not read`;
     add([...table, ...tomlKeySegments(trimmed.slice(0, eq))], value, start);
   }
   return { paths, tables, ignored, unread };

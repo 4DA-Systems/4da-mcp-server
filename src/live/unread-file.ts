@@ -81,8 +81,13 @@ export function mayHoldOptions(bytes: Buffer): boolean {
   return false;
 }
 
-/** The words a private index or source of a pyproject.toml is named by (uv, Poetry, PDM, pip's settings of other tools). */
-const INDEX_WORD = /index|source|find-links|registry|repositor/i;
+/**
+ * The words a private index or source of a pyproject.toml is named by (uv, Poetry, PDM, pip's settings of other tools),
+ * and what a direct reference is written with (`name @ git+https://...`, `name @ https://...`): that one is named by no
+ * word an index is, and in a pyproject.toml below the root whose bytes are no text its package was looked up when
+ * asked about, where 6.7.2 read through the bytes and withheld it (the lead's sweep of broken files, 2026-12-29).
+ */
+const INDEX_WORD = /index|source|find-links|registry|repositor|git\+|@\s{0,8}(?:https?|file|ssh):/i;
 
 /** Whether a pyproject.toml that was not read may name an index: one of its readings holds a word one is named by. */
 export function mayNameIndex(bytes: Buffer): boolean {

@@ -8,6 +8,8 @@
  *   conflict resolved by half, and is read as one: what either side makes private stays private.
  * - The last look at D1's fix and at five more commits (2026-12-29): the divider inside an array or an inline table that
  *   spans lines (F1), a table header with a bracket missing (F2), and a Pipfile alone below the root that is not read (F3).
+ * - The lead's sweep (out\sweep of the audit: 53 whole layouts that each make one name private, the private-making file
+ *   broken in every simple way, 3,822 forms, this build beside 6.7.2): the three forms this build sent and 6.7.2 withheld.
  * - V1: a dependency just added to pyproject.toml, which uv.lock or poetry.lock does not hold yet, is judged as any new
  *   name is: where an index of the project serves any name, no tool sends it (dependency_health and upgrade_planner did,
  *   with nobody naming it; in 6.7.2 too).
@@ -328,6 +330,53 @@ describe("the last look: a divider inside a value that spans lines, a header wit
     const live = project({ "package.json": J({ name: "r" }), "s/Pipfile": `${SUB_SOURCE}[packages]\nzq-lib = "*"\n` });
     expect(live.lookupPrivateReason("PyPI", "zq-lib")).not.toBeNull();
     expect(live.lookupPrivateReason("PyPI", "zq-other")).toBeNull();
+    expect((await asked("PyPI", "requests")).length).toBeGreaterThan(0);
+  });
+});
+
+// ------------------------------------------------------------------------------------------------------ the sweep
+
+const EXPLICIT = `[[tool.uv.index]]\nname = "corp"\nurl = "${INDEX}"\nexplicit = true\n\n[tool.uv.sources]\n`;
+
+describe("the sweep of broken files: what this build sent and 6.7.2 withheld", () => {
+  it.each([
+    ["the pin to an explicit index", 'zq-lib =  index = "corp" }\n'],
+    ["a git source", `zq-lib =  git = "${GIT}" }\n`],
+    ["a pin in a list of sources", 'zq-lib =  { index = "corp" } ]\n'],
+  ])("an inline table whose opening bracket is lost, %s: the file is not read, at the root and below it, and no tool sends the name", async (_what, line) => {
+    const text = `${PYP["pyproject.toml"]}${EXPLICIT}${line}`;
+    const live = project({ "pyproject.toml": text });
+    expect(live.lookupPrivateReason("PyPI", "zq-lib")).toContain("has a bracket that closes nothing (line 11), so it was not read");
+    sent = [];
+    await call("vulnerability_scan", {});
+    await call("dependency_health", {});
+    await call("upgrade_planner", {});
+    expect(sent.filter((s) => s.includes("zq-lib")), "unasked").toEqual([]);
+    expect(await asked("PyPI", "zq-lib"), "asked").toEqual([]);
+    const below = project({ "package.json": J({ name: "r" }), "s/pyproject.toml": text });
+    expect(below.lookupPrivateReason("PyPI", "zq-lib"), "below the root").not.toBeNull();
+    expect(await asked("PyPI", "zq-lib"), "below the root, asked").toEqual([]);
+  });
+
+  it("a bracket that closes nothing makes a TOML settings file one that was not read; a bracket in a string or a comment does not", () => {
+    expect(tomlPaths('a =  b = 1 }\n').unread).toBe("has a bracket that closes nothing (line 1), so it was not read");
+    expect(tomlPaths('x = 1\ny = 2 ]\n').unread).toBe("has a bracket that closes nothing (line 2), so it was not read");
+    expect(tomlPaths('a = [1, 2]]\n').unread).toContain("closes nothing (line 1)");
+    for (const whole of ['a = "}"\n', "a = '}]'\n", 'a = """\n}\n]\n"""\n', 'a = [ "]", "}" ]\n', "a = 1 # }\n", 'a = { b = [ { c = "]" } ] }\n', "a = [\n  [1, 2],\n  [3],\n]\n"]) expect(tomlPaths(whole).unread, whole).toBeNull();
+  });
+
+  it.each([
+    ["git", `zq-lib @ git+${GIT}`],
+    ["an archive at an address", "zq-lib @ https://files.zq-priv.invalid/zq_lib-1.0.0-py3-none-any.whl"],
+    ["a file", "zq-lib @ file:///opt/zq/zq_lib-1.0.0.tar.gz"],
+  ])("a pyproject.toml below the root whose bytes are no text, with a direct reference to %s: a PyPI name asked about is NOT CHECKED", async (_what, reference) => {
+    const live = project({ "package.json": J({ name: "r" }), "s/pyproject.toml": `[project]\nname = "x"\nversion = "1"\ndependencies = [\n  "idna",\n  "${reference}",\n]\n\0` });
+    expect(live.lookupPrivateReason("PyPI", "zq-lib")).not.toBeNull();
+    expect(await asked("PyPI", "zq-lib")).toEqual([]);
+  });
+
+  it("such a file that names no index, no source and no direct reference hides nothing: a public name is checked", async () => {
+    project({ "package.json": J({ name: "r" }), "s/pyproject.toml": '[project]\nname = "x"\nversion = "1"\ndependencies = [\n  "idna",\n]\n\0' });
     expect((await asked("PyPI", "requests")).length).toBeGreaterThan(0);
   });
 });
