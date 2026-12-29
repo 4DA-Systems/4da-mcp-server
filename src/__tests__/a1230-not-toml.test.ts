@@ -312,7 +312,7 @@ describe("a key written twice in one table: both sides of a conflict kept, and n
     expect(tomlPaths("[a]\nk = 1\nk = 2\n").unread).toBe("writes a key twice (line 3), so it was not read");
     expect(tomlPaths("a = { k = 1, k = 2 }\n").unread).toBe("writes a key twice (line 1), so it was not read");
     expect(tomlPaths("a.k = 1\n[a]\nk = 2\n").unread).toContain("writes a key twice");
-    const deep = (last: string) => `[${Array.from({ length: 40 }, (_, i) => `d${i}`).join(".")}.${last}]\nk = 1\n`;
+    const deep = (last: string) => `[${Array.from({ length: 40 }, (_, i) => `d${i}`).join(".")}.${last}]\nk = "${last}"\n`;
     for (const text of ["[a]\nk = 1\n[b]\nk = 1\n", "[[a]]\nk = 1\n[a.b]\nk = 1\n[[a]]\nk = 2\n[a.b]\nk = 2\n", "[[a.b]]\nk = 1\n[[a.b.c]]\nk = 1\n[[a.b.c]]\nk = 1\n[[a.b]]\nk = 1\n[[a.b.c]]\nk = 1\n", "a = [ { k = 1 }, { k = 2 } ]\n", "[[a]]\n[a.b]\nk = 1\n[[a]]\nb = 1\n", "[a]\nk = 1\n[a.b]\nk = 1\n", "[a.b]\nk = 1\n[a]\nk = 1\n", "a = { b = { k = 1 }, k = 2 }\n", deep("x") + deep("y")]) expect(tomlPaths(text).unread, text.slice(0, 60)).toBeNull();
   });
 });

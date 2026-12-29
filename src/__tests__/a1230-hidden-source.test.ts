@@ -97,6 +97,8 @@ describe("a text that could name a source is one that was not read", () => {
     ["the second address of one string", `[tool.x.env]\n[tool.uv.env]\nUV_INDEX = "https://pypi.org/simple ${INDEX}"\n`],
     ["an address with its quotes lost", `[tool.uv]\nindex-url = ${INDEX}\n`],
     ["an address a slip commented out", `[tool.uv]\nindex-url = #"${INDEX}"\n`],
+    ["the address of a table commented out", `[[tool.uv.index]]\nurl = #"${INDEX}"\n`],
+    ["that with its quotes lost", `[[tool.uv.index]]\nurl = ${INDEX}\n`],
     ["an address on a line of its own", `[tool.uv]\nindex-url = """\n${INDEX}"""\n`],
     ["an index below a header with a bracket lost, under a quiet table", `[tool.black]\nline-length = 100\n[[tool.uv.index]\nurl = "${INDEX}"\n`],
     ["one below a header with both its opening brackets lost", `[tool.black]\nline-length = 100\ntool.uv.index]]\nurl = "${INDEX}"\n`],

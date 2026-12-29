@@ -156,8 +156,8 @@ export function mayNameSource(text: string, kind: SettingsKind): boolean {
       // (not a `{{ variable }}`, and not in Cargo's configuration, where `paths` and `include` are lists).
       if (said === "" || OURS.test(said) || (kind !== "cargo" && /^(?:\[|\{(?![{%]))/.test(raw.trim()))) continue;
       const lower = key.toLowerCase();
-      // An address was judged above; what is taken from a repository comes from no registry, wherever that is.
-      if (/^[\w+.-]{1,20}:\/\//.test(said) && !["git", "hg", "svn"].includes(lower)) continue;
+      // An address was judged above (under one of these keys no host but the public index's is passed over).
+      if (/^[\w+.-]{1,20}:\/\//.test(said)) continue;
       // `license = { file = "LICENSE" }`.
       if (lower === "file" && !ARCHIVE.test(said)) continue;
       if (kind !== "python" || (lower !== "index" && lower !== "source")) return true;
