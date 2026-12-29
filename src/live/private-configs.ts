@@ -864,12 +864,20 @@ export function privateDirectReference(location: string): boolean {
   return !publicLocation(location.trim());
 }
 
-/** `name @ location` in any string of a pyproject.toml (PEP 621 dependencies, optional ones, groups). */
+/**
+ * `name @ location` in any string of a pyproject.toml (PEP 621 dependencies, optional ones, groups). A location may
+ * begin with a field Hatch fills in (`zq-lib @ {root:uri}/../zq`, its documented way to name a package in a folder
+ * beside the project): it has no scheme of its own, was not seen, and the local package's name was looked up with
+ * nobody asking (the last look at ten commits, F4, 2026-12-29; in 6.7.2 too). Such a location is never a public one.
+ * PDM writes an editable one as pip does, the name after it: `-e file:///${PROJECT_ROOT}/../zq#egg=zq-lib`.
+ */
 export function pep508DirectReferences(content: string): Array<{ name: string; location: string }> {
   const out: Array<{ name: string; location: string }> = [];
   for (const s of tomlStrings(content)) {
-    const m = /^\s*([A-Za-z0-9][A-Za-z0-9._-]*)(?:\s*\[[^\]]*\])?\s*@\s*((?:git\+)?[a-z][a-z0-9+.-]*:\S+)/i.exec(s);
+    const m = /^\s*([A-Za-z0-9][A-Za-z0-9._-]*)(?:\s*\[[^\]]*\])?\s*@\s*((?:git\+)?[a-z][a-z0-9+.-]*:\S+|\{\S+)/i.exec(s);
     if (m) out.push({ name: m[1], location: m[2] });
+    const editable = /^\s*(?:-e|--editable)[\s=]\s*([^\s#]+)#(?:[^\s#]*&)?egg=([A-Za-z0-9][A-Za-z0-9._-]*)/.exec(s);
+    if (editable) out.push({ name: editable[2], location: editable[1] });
   }
   return out;
 }

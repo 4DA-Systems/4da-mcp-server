@@ -26,6 +26,7 @@
 import { BOUND_WORDS, configTextBound, isJsSpace, MAX_CONFIG_NESTING, urlTokens, withoutPublishWords } from "./config-limits.js";
 import { judgeRegistry, literalReading, type RegistryJudgement, type RegistryReader } from "./registry-env.js";
 import { isPublicNpmRegistry, stripComment } from "./private-hosts.js";
+import { multilineEnd, tomlSyntaxProblem } from "./toml-syntax.js";
 
 /** Physical lines, every line end the tools split on (CRLF, CR alone, LF). */
 export const physicalLines = (content: string): string[] => {
@@ -324,13 +325,13 @@ function scanTomlLine(text: string, scan: TomlScan): string {
         if (c === "\\") i++;
         else if (text.startsWith('"""', i)) {
           scan.mode = TomlMode.Normal;
-          i += 2;
+          i = multilineEnd(text, i) - 1;
         }
         break;
       case TomlMode.MultiLiteral:
         if (text.startsWith("'''", i)) {
           scan.mode = TomlMode.Normal;
-          i += 2;
+          i = multilineEnd(text, i) - 1;
         }
         break;
     }
@@ -382,13 +383,13 @@ function tomlStringEnd(text: string, i: number): number {
   if (text.startsWith('"""', i)) {
     for (let j = i + 3; j < text.length; j++) {
       if (text[j] === "\\") j++;
-      else if (text.startsWith('"""', j)) return j + 3;
+      else if (text.startsWith('"""', j)) return multilineEnd(text, j);
     }
     return text.length;
   }
   if (text.startsWith("'''", i)) {
     const close = text.indexOf("'''", i + 3);
-    return close < 0 ? text.length : close + 3;
+    return close < 0 ? text.length : multilineEnd(text, close);
   }
   if (text[i] === '"') {
     const end = basicStringEnd(text, i);
@@ -457,7 +458,7 @@ export interface TomlRead {
   tables: string[][];
   /** Lines that are no header, no `key = value`, no comment and not blank: the raw net reads them. */
   ignored: number[];
-  /** Set when the file is past a bound (config-limits.ts BOUND_WORDS), a value in it never closes or closes a bracket it never opened, or a table header is not valid: it was not read whole. */
+  /** Set when the file is past a bound (config-limits.ts BOUND_WORDS) or is not TOML (toml-syntax.ts): it was not read whole. */
   unread: string | null;
 }
 
@@ -538,6 +539,12 @@ export function tomlPaths(content: string): TomlRead {
     else if (scan.stray) unread = `has a bracket that closes nothing (line ${start + 1}), so it was not read`;
     add([...table, ...tomlKeySegments(trimmed.slice(0, eq))], value, start);
   }
+  // What this reader passes over is no longer passed over in silence: a line it could not place, an element behind a
+  // comma that is not there, a header with a bracket lost. It reads what it can and asks the one check of the package
+  // whether that was TOML (toml-syntax.ts); a file that is not is not read, whatever was broken in it. Three reviews in
+  // a row had each found one more such slip, and each sent a private name with nobody asking (2026-12-29).
+  const problem = unread === null ? tomlSyntaxProblem(content, false) : null;
+  if (problem !== null) unread = `is not TOML (${problem}), so it was not read`;
   return { paths, tables, ignored, unread };
 }
 

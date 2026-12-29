@@ -290,9 +290,8 @@ describe("the last look: a divider inside a value that spans lines, a header wit
     expect(tomlSyntaxProblem('a = { b = 1,\n=======\n c = 2 }\n')).toBe("line 2 is the divider of a merge conflict");
     expect(tomlSyntaxProblem('a = [\r\n=======\r\n]\r\n')).toBe("line 2 is the divider of a merge conflict");
     for (const quote of ['"""', "'''"]) expect(tomlSyntaxProblem(`a = [\n  ${quote}\nLicense\n=======\nMIT\n${quote},\n]\nb = ${quote}\n=======\n${quote}\n`), quote).toBeNull();
-    // Eight signs, or a blank before them, are no divider of git's: such a line inside an array is passed over as before.
-    expect(tomlSyntaxProblem('a = [\n========\n]\n')).toBeNull();
-    expect(tomlSyntaxProblem('a = [\n =======\n]\n')).toBeNull();
+    // Eight signs, or a blank before them, are no divider of git's, and no TOML value either.
+    for (const line of ["========", " ======="]) expect(tomlSyntaxProblem(`a = [\n${line}\n]\n`), line).toContain("line 2 has a value that is not one TOML value");
   });
 
   it.each(HEADER)("F2, %s: the file is not read, and no tool sends the name its index serves", async (_what, files) => {
@@ -311,8 +310,8 @@ describe("the last look: a divider inside a value that spans lines, a header wit
     // What a value that spans lines holds never reaches that line of the reader: a list of lists, a readme.
     expect(tomlPaths('m = [\n[1, 2],\n[3, 4],\n]\nn = [\n  ["a", "b"],\n]\n').unread).toBeNull();
     expect(tomlPaths('d = """\n[link](https://example.invalid)\n[tool.x\n"""\ne = \'\'\'\n[[y]\n\'\'\'\n').unread).toBeNull();
-    // A line that is neither, and begins with no bracket, is passed over as before (the raw net reads it).
-    expect(tomlPaths("just words\nk = 1\n").unread).toBeNull();
+    // A line that is neither, and begins with no bracket, was passed over in silence: `tool.uv.index]]`, both brackets lost.
+    expect(tomlPaths("just words\nk = 1\n").unread).toBe("is not TOML (line 1 is neither a table header nor `key = value`), so it was not read");
   });
 
   it.each(SUB_PIPFILE)("F3, a Pipfile alone below the root, %s: a PyPI name asked about is NOT CHECKED with the file named, and what the root installs is still checked", async (_what, text) => {

@@ -1321,6 +1321,16 @@ function trimSlashes(text: string): string {
 export const pep503 = (name: string) => name.toLowerCase().replace(/[-_.]+/g, "-");
 
 /**
+ * Every name a text could hold, as pypi.org writes one: each run of a package name's characters, and each piece of one
+ * between dots (`[packages.zq-lib]`). For a file that could not be read as what it is (pipfileUnreadNames).
+ */
+function namesInText(text: string): ReadonlySet<string> {
+  const names = new Set<string>();
+  for (const run of text.match(/[A-Za-z0-9._-]+/g) ?? []) for (const name of [run, ...run.split(".")]) names.add(pep503(name));
+  return names;
+}
+
+/**
  * A package name as its registry compares it, so every spelling of a private name is caught
  * (review of #64, X1: `acme_core` and `Acme-Core` reached crates.io and OSV for the private
  * `acme-core`). PyPI: PEP 503. crates.io: case-insensitive, `_` and `-` the same crate. npm,
@@ -1913,6 +1923,15 @@ export class PrivatePackageRules {
   /** Packages a Pipfile with a source that is not public declares, PEP 503-normalised, with why. */
   private readonly pipfileNames = new Map<string, string>();
   /**
+   * The names the text of a Pipfile holds that is there and could not be read as one, each with the reason. While it
+   * reads, what it declares under a source of its own is private wherever it is named (pipfileNames). When it does not,
+   * whether such a name comes from that source is not known, and one of its packages pinned by a requirements file in
+   * another folder, or listed by a Pipfile.lock that names pypi.org alone, was looked up with nobody asking, where 6.7.2
+   * read what it could of the file and withheld it (the last look at ten commits, F3, 2026-12-29). A name it does not
+   * hold is judged where it is installed; so is every name for a Pipfile past the bound of its kind, whose text is not read.
+   */
+  private readonly pipfileUnreadNames = new Map<string, string>();
+  /**
    * What pip is told, outside the project, that pipenv was run with (2026.17.4, no network) and took a package from
    * beside the index a Pipfile.lock records: an extra index or a find-links location, wherever pip reads one (`pipenv
    * sync`), and PIP_PYPI_URL (`pipenv lock`). A plain index-url moved nothing: pipenv names its own. Beside a lock
@@ -2342,6 +2361,11 @@ export class PrivatePackageRules {
       const pipfile = got.state === "unreadable" ? null : guard(PYPI, shown, null, () => CONFIG_READERS.pipfile(got.text));
       const unread = got.state === "unreadable" ? reasonAs(got.reason, file, shown) : (pipfile?.unread ?? null);
       if (unread !== null && shown === file) this.noteUnreadable("PyPI", file, unread, scope);
+      if (unread !== null && shown === file) {
+        // (Bytes that are no text: a file in UTF-16 with no mark holds each letter beside a NUL.)
+        const text = got.state === "read" ? got.text : (got.bytes?.toString("latin1").replaceAll("\0", "") ?? "");
+        for (const name of namesInText(text)) if (!this.pipfileUnreadNames.has(name)) this.pipfileUnreadNames.set(name, unreadRuleReason(file, unread, "PyPI"));
+      }
       if (pipfile === null || unread !== null) return { unread: unread ?? "could not be read" };
       pipfileDeclares.set(scope, pipfile.declared);
       // What it takes from git, a folder or an address, with a Pipfile.lock beside it or none (pipfile-sources.ts).
@@ -2931,6 +2955,7 @@ export class PrivatePackageRules {
       [...this.cargoPatched.keys()].sort(),
       [...this.pipfileNames.keys()].sort(),
       [...this.pipfileElsewhere.keys()].sort(),
+      [...this.pipfileUnreadNames.keys()].sort(),
       this.unreadable.map((u) => `${u.ecosystem}|${u.scope ?? "*"}|${u.file}|${u.reason}`),
       this.failures.map((f) => `${f.ecosystems.join(",")}|${f.where}|${f.what}`),
     ];
@@ -3002,6 +3027,7 @@ export class PrivatePackageRules {
       ...this.cargoPatched.values(),
       ...this.pipfileNames.values(),
       ...this.pipfileElsewhere.values(),
+      ...this.pipfileUnreadNames.values(),
     ];
     return sources.some((s) => named.test(s)) || this.theirs?.cites(file) === true;
   }
@@ -3106,7 +3132,7 @@ export class PrivatePackageRules {
       if (this.npmScopes.has(scope)) return true;
     }
     if (ecosystem === "Go" && this.goPatterns.some((g) => goPrivateMatch(g.value, name))) return true;
-    return ecosystem === "PyPI" && this.pipfileNames.has(pep503(name));
+    return ecosystem === "PyPI" && (this.pipfileNames.has(pep503(name)) || this.pipfileUnreadNames.has(pep503(name)));
   }
 
   /** Why this name is private, or null when nothing says it is. Never throws: a rule that cannot be applied makes the name private. */
@@ -3141,7 +3167,7 @@ export class PrivatePackageRules {
       }
     }
     if (ecosystem === "crates.io" && this.cargoPatched.size > 0) return this.cargoPatched.get(normName("crates.io", name)) ?? null;
-    if (ecosystem === "PyPI") return this.pipfileNames.get(pep503(name)) ?? this.pipfileElsewhere.get(pep503(name)) ?? null;
+    if (ecosystem === "PyPI") return this.pipfileNames.get(pep503(name)) ?? this.pipfileElsewhere.get(pep503(name)) ?? this.pipfileUnreadNames.get(pep503(name)) ?? null;
     return null;
   }
 
@@ -3245,7 +3271,8 @@ export class PrivatePackageRules {
    * While it reads, the packages it declares are private wherever they are named (pipfileNames); when it does not,
    * which they are is not known. Such a file past the bound of its kind, or with a value left open, had its package
    * looked up when asked about, where 6.7.2 read it and withheld (the last look at the six commits, F3, 2026-12-29).
-   * For a name that is not installed only: what a lockfile or a requirements file elsewhere installs is judged there.
+   * For a name that is not installed: what a lockfile or a requirements file elsewhere installs is judged there, unless
+   * the text of that Pipfile holds its name (pipfileUnreadNames).
    */
   unreadPipfile(ecosystem: string): string | null {
     if (ecosystem !== "PyPI") return null;
@@ -3358,7 +3385,7 @@ export class PrivatePackageRules {
    * dependency set is built with them (reasonFor, ecosystemWide), so the take-out this gates refuses nothing they add.
    */
   get empty(): boolean {
-    return (this.theirs?.empty ?? true) && this.npmScopes.size === 0 && this.goPatterns.length === 0 && this.listed.length === 0 && this.cargoPatched.size === 0 && this.pipfileNames.size === 0 && this.pipfileElsewhere.size === 0 && this.failures.length === 0;
+    return (this.theirs?.empty ?? true) && this.npmScopes.size === 0 && this.goPatterns.length === 0 && this.listed.length === 0 && this.cargoPatched.size === 0 && this.pipfileNames.size === 0 && this.pipfileElsewhere.size === 0 && this.pipfileUnreadNames.size === 0 && this.failures.length === 0;
   }
 }
 
