@@ -122,6 +122,9 @@ describe("a virtual workspace root in a subfolder, with no lockfile", () => {
       put("b/Cargo.toml", `workspace.members = ["x"]\n`);
       put("c/Cargo.toml", `[package]\nname = "zqp-c"\nversion = "0.1.0"\n`);
       put("d/Cargo.toml", `[workspace]\n`);
+      // The word is there and a table is, and neither is a workspace table: a comment, and a package's `workspace` key.
+      put("e/Cargo.toml", `# not a workspace\n[package]\nname = "zqp-e"\nversion = "0.1.0"\n`);
+      put("f/Cargo.toml", `[package]\nname = "zqp-f"\nversion = "0.1.0"\nworkspace = "../a"\n`);
       const listed = (scanProjectTree(dir).discovery?.unlockedManifests ?? []).map((m) => `${m.path}:${m.dependencies}`).sort();
       expect(listed).toEqual(["a/Cargo.toml:0", "b/Cargo.toml:0"]);
     } finally {

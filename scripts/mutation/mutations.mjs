@@ -7323,11 +7323,10 @@ export const mutations = [
     replace: "",
     intent: "a Cargo.toml written into a folder a pattern matched already is not noticed",
     tests: ["src/__tests__/a1227-cargo4-members.test.ts"] },
-  { id: "CV18", area: "audit-1227-cargo4", file: "src/live/cargo-members.ts",
-    find: "        this.watch(at, hooks, signature);\n",
-    replace: "",
-    intent: "another folder put in a followed link's place is not noticed",
-    tests: ["src/__tests__/a1227-cargo4-members.test.ts"] },
+  // CV18 (another folder put in a followed link's place is not noticed) was taken out on 2026-12-29: its line is a second watch of a path that is watched already, since the
+  // round that made every path a reading opens or looks for a watched one (af64745). Found by the mutation run on 6e4d84b and by
+  // a bisect: killed by its named test at 0ae20d2, survives the whole suite from af64745 on; the row that held the rule still
+  // passes without the line. No mutant can be killed there.
   { id: "CV19", area: "audit-1227-cargo4", file: "src/live/cargo-members.ts",
     find: "    else if (\"watch\" in one) hooks.watch?.(one.watch, one.signature);\n",
     replace: "    else if (\"watch\" in one) continue;\n",
@@ -7508,21 +7507,19 @@ export const mutations = [
     replace: "          const within = roots.find((root) => root !== top) ?? roots[0];\n",
     intent: "a configuration leads the server out of the project",
     tests: ["src/__tests__/a1227-cargo5-patch.test.ts"] },
-  { id: "CD09", area: "audit-1227-cargo5", file: "src/live/private-packages.ts",
-    find: "    if (!this.inputs.has(manifest)) this.inputs.set(manifest, fileSignature(manifest, true));\n    return",
-    replace: "    return",
-    intent: "the manifest a configuration leads to is not watched: a private crate written into it is sent",
-    tests: ["src/__tests__/a1227-cargo5-patch.test.ts"] },
+  // CD09 (the manifest a configuration leads to is not watched) was taken out on 2026-12-29: its line is a second watch of a path that is watched already, since the
+  // round that made every path a reading opens or looks for a watched one (af64745). Found by the mutation run on 6e4d84b and by
+  // a bisect: killed by its named test at 0ae20d2, survives the whole suite from af64745 on; the row that held the rule still
+  // passes without the line. No mutant can be killed there.
   { id: "CD10", area: "audit-1227-cargo5", file: "src/live/private-packages.ts",
     find: "if (!locked.has(name) && !this.cargoPatched.has(name)) this.cargoPatched.set(name, why);",
     replace: "if (locked.size >= 0 && !this.cargoPatched.has(name)) this.cargoPatched.set(name, why);",
     intent: "a published crate the Cargo.lock holds is withheld, because a patched folder has it by a path (P5)",
     tests: ["src/__tests__/a1227-cargo5-patch.test.ts"] },
-  { id: "CD11", area: "audit-1227-cargo5", file: "src/live/private-packages.ts",
-    find: "    for (const root of roots) this.inputs.set(path.join(root, \"Cargo.lock\"), fileSignature(path.join(root, \"Cargo.lock\"), true));\n",
-    replace: "",
-    intent: "the Cargo.lock that has such a crate looked up is not watched",
-    tests: ["src/__tests__/a1227-cargo5-patch.test.ts"] },
+  // CD11 (the Cargo.lock that has such a crate looked up is not watched) was taken out on 2026-12-29: its line is a second watch of a path that is watched already, since the
+  // round that made every path a reading opens or looks for a watched one (af64745). Found by the mutation run on 6e4d84b and by
+  // a bisect: killed by its named test at 0ae20d2, survives the whole suite from af64745 on; the row that held the rule still
+  // passes without the line. No mutant can be killed there.
   { id: "CD12", area: "audit-1227-cargo5", file: "src/live/private-packages.ts",
     find: "    const own: CargoRootsRead = new Map(roots.flatMap(ancestorsOf).map((d) => [d, { entries: [] }]));",
     replace: "    const own: CargoRootsRead = new Map();",
@@ -7683,11 +7680,10 @@ export const mutations = [
     replace: "",
     intent: "a repository below an override is read, where cargo passes it over",
     tests: ["src/__tests__/a1227-cargo6-takes.test.ts"] },
-  { id: "CF21", area: "audit-1227-cargo6", file: "src/live/private-packages.ts",
-    find: "if (watched++ < MAX_MEMBER_PLACES_WATCHED && !this.inputs.has(dir)) this.inputs.set(dir, fileSignature(dir));",
-    replace: "watched++;",
-    intent: "a crate added below an override while the server runs is not noticed",
-    tests: ["src/__tests__/a1227-cargo6-takes.test.ts"] },
+  // CF21 (a crate added below an override while the server runs is not noticed) was taken out on 2026-12-29: its line is a second watch of a path that is watched already, since the
+  // round that made every path a reading opens or looks for a watched one (af64745). Found by the mutation run on 6e4d84b and by
+  // a bisect: killed by its named test at 0ae20d2, survives the whole suite from af64745 on; the row that held the rule still
+  // passes without the line. No mutant can be killed there.
   { id: "CF22", area: "audit-1227-cargo6", file: "src/live/private-packages.ts",
     find: "if (raw?.state !== \"read\" || cargoTextNamesPrivate(raw.text)) this.noteUnreadable",
     replace: "if (raw?.state === \"read\" && cargoTextNamesPrivate(raw.text)) this.noteUnreadable",
@@ -7886,8 +7882,8 @@ export const mutations = [
   { id: "CS11", area: "audit-1227-cargo-switch", file: "src/repository-top.ts",
     find: "    if (homeAtOrBelow(at, home, p, real)) break;\n",
     replace: "",
-    intent: "a home folder kept in git is taken for the project's repository: the user's own ~/.cargo/bin is passed over and no cargo is found",
-    tests: ["src/__tests__/a1227-cargo-switch.test.ts"] },
+    intent: "a home folder kept in git is taken for the repository of a project below it (setup's project, and the folders a Cargo include may lead to); findCargo asks its own rule since the fourth Cargo round",
+    tests: ["src/__tests__/a1227-home-through-link.test.ts"] },
   { id: "CS12", area: "audit-1227-cargo-switch", file: "src/live/cargo-platform.ts",
     find: "  childEnv.PATH = searchPath;",
     replace: "  childEnv.PATH = base.PATH ?? \"\";",
@@ -11367,7 +11363,7 @@ export const mutations = [
     find: "(tomlStringValues(this.text) === null ? \"is not TOML this server reads\" : null);",
     replace: "(tomlStringValues(this.text) === null ? null : null);",
     intent: "a manifest above that is not TOML is passed over, or read in part",
-    tests: ["src/__tests__/a1227-cargo-inherited.test.ts"] },
+    tests: ["src/__tests__/a1227-cargo7.test.ts", "src/__tests__/a1227-cargo-inherited.test.ts"] },
   { id: "WS11", area: "audit-1227-workspace", file: "src/live/private-packages.ts",
     find: "    const problem = this.toml ?? (",
     replace: "    const problem = (",

@@ -31,6 +31,12 @@ describe("a lockfile of local crates only", () => {
     const asked = await ask({ files: { "Cargo.toml": pkg("zq-fresh"), "Cargo.lock": head + locked("zq-fresh"), "src/main.rs": "fn main() {}\n" } }, "crates.io", ["zq-fresh"]);
     expect(asked.sent).toEqual([]);
     expect(asked.answers).toContain("zq-fresh");
+    // And it is the project's own crate, not a dependency that was withheld: the scan of a new project is a clean one.
+    // (Taken for a dependency it is sent nowhere either, since the manifests' own names are local code, but the scan
+    // then answered NOT CHECKED (private) for a project with no dependency at all: the mutant on this reader survived
+    // the whole suite until this line, in the mutation run of 2026-12-29.)
+    expect(asked.answers).not.toContain("NOT CHECKED (private)");
+    expect(asked.answers).toContain(String.raw`\"own_packages\":1`);
   });
 
   it("a workspace whose crates use only each other: no member's name is sent", async () => {
@@ -42,6 +48,20 @@ describe("a lockfile of local crates only", () => {
     };
     const asked = await ask({ files }, "crates.io", ["zq-own", "zq-lib"]);
     expect(asked.sent).toEqual([]);
+    expect(asked.answers).not.toContain("NOT CHECKED (private)");
+  });
+
+  // Here only the lockfile knows the crate: it is a dependency of a crate that lies outside the folder the server reads.
+  it("a crate only the lockfile names, a dependency of a path crate outside the project: its name is in no request", async () => {
+    const files = {
+      "Cargo.toml": pkg("zq-app", '[dependencies]\nzq-out = { path = "../zq-out" }\n'),
+      "Cargo.lock": `${HEAD}version = 4\n${locked("zq-app", ["zq-out"])}${locked("zq-deep")}${locked("zq-out", ["zq-deep"])}`,
+      "src/main.rs": "fn main() {}\n",
+    };
+    const asked = await ask({ files }, "crates.io", ["zq-deep"]);
+    expect(asked.sent).toEqual([]);
+    // One dependency is not the project's own: the crate it takes by a path. The project itself and what only the lockfile names are none.
+    expect(asked.answers).toContain("1 dependency is private (zq-out)");
   });
 
   it("the crates of crates.io beside a local one are looked up as before", async () => {
