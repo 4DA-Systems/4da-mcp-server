@@ -133,8 +133,18 @@ describe(`review 8: about 1 MB of every adversarial shape, through every reader,
     fs.mkdirSync(other, { recursive: true });
     const otherUnit = "//registry.npmjs.org/:_authToken=${NPM_TOKEN}\nfund=false\nsave-exact=true\n";
     fs.writeFileSync(path.join(other, ".npmrc"), otherUnit.repeat(Math.floor((MB - 4096) / otherUnit.length)));
-    const otherMs = ms(() => PrivatePackageRules.read([other], env));
-    expect(registryMs).toBeLessThan(Math.max(4 * otherMs, 150));
+    // The two in turn, and the best of each: a burst of other work on the machine then falls on both. Measured with the
+    // best of two each, one after the other: 1.4 times apart on a quiet Windows machine and 6.7 to 7.3 times with every
+    // value judged again; 4.03 times once on GitHub's macOS runner (275.5 ms against 68.3 ms, 2026-12-29), where the
+    // bound was four times and the row failed. Whether that was the runner's own ratio or other work is not known,
+    // so the bound is five times: above the one, below the other.
+    let registryBest = registryMs;
+    let otherBest = Infinity;
+    for (let turn = 0; turn < 3; turn++) {
+      otherBest = Math.min(otherBest, ms(() => PrivatePackageRules.read([other], env)));
+      if (turn < 2) registryBest = Math.min(registryBest, ms(() => PrivatePackageRules.read([dir], env)));
+    }
+    expect(registryBest).toBeLessThan(Math.max(5 * otherBest, 150));
   });
 });
 
