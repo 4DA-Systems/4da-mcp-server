@@ -121,7 +121,7 @@ import { iniEntries, type LineSet, physicalLines, rawRegistryUrls, registryLikeK
 import { BUN_DOTENV, BUN_DOTENV_FILES, dotenvRegistry, dotenvUnknown, PIPENV_DOTENV } from "./dotenv-registry.js";
 import { envFileVariables } from "./yarn-env-files.js";
 import { requirementIndexOptions } from "./lockfile-parsers-pygo.js";
-import { projectExists, projectReaddirSync, projectRealpathSync } from "../project-fs.js";
+import { projectExists, projectReaddirSync, projectRealpathNative, projectRealpathSync } from "../project-fs.js";
 import { fileNameKey } from "./file-names.js";
 import { pathReachPlatform } from "../path-reach.js";
 import { isInside, repositoryTop } from "../repository-top.js";
@@ -1499,16 +1499,25 @@ export function virtualenvConfigFiles(own: readonly string[], above: readonly st
 /** virtualenvConfigFiles' findings in each folder above a project, with the folder's signature then. */
 const venvsAbove = new Map<string, { signature: string; files: string[] }>();
 
-/** The system's temporary folder as written and as the file system names it (a short name, a link). */
+/**
+ * The system's temporary folder as written and as the file system names it (a link, a short name).
+ * Node's own resolving follows a link and keeps a Windows short name as written, and Windows itself writes TEMP that
+ * way for a user name past eight characters (`C:\Users\RUNNER~1\AppData\Local\Temp`); only the system's resolving
+ * gives the long name, which is the one a project's folder is known by. With the first alone, the temporary folder of
+ * such a user was read as a folder above the project: its first folders were looked at again on every change in it
+ * (audit 2026-12-29).
+ */
 function tempFolderKeys(): Set<string> {
   const tmp = os.tmpdir();
-  let real = tmp;
-  try {
-    real = projectRealpathSync(tmp);
-  } catch {
-    // Not there: its name as written.
+  const keys = new Set([fileKey(tmp)]);
+  for (const resolved of [projectRealpathSync, projectRealpathNative]) {
+    try {
+      keys.add(fileKey(resolved(tmp)));
+    } catch {
+      // Not there, or not to be resolved: its name as written.
+    }
   }
-  return new Set([fileKey(tmp), fileKey(real)]);
+  return keys;
 }
 
 /**

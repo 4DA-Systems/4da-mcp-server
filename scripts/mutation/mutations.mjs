@@ -14442,4 +14442,17 @@ export const mutations = [
     replace: "const INDEX_WORD = /index|source|find-links|registry|repositor/i;",
     intent: "a pyproject.toml whose bytes are no text and that holds only a direct reference hides nothing",
     tests: ["src/__tests__/a1229-readers5.test.ts"] },
+  // The temporary folder (audit 2026-12-29). A third mutant, the system's resolving taken out of tempFolderKeys, is not
+  // here: only a machine whose temporary folder has a short name or stands behind a drive letter can kill it (GitHub's
+  // Windows runner does, by the third row of the test file), and this list is judged on Linux.
+  { id: "TF01", area: "audit-1229-temp-folder", file: "src/live/private-packages.ts",
+    find: "    if (!scanned && (path.dirname(folder) === folder || temp.has(fileKey(folder)))) continue;",
+    replace: "    if (!scanned && path.dirname(folder) === folder) continue;",
+    intent: "the system's temporary folder is read as a folder above a project: the folders other processes keep in it are looked at for a virtual environment",
+    tests: ["src/__tests__/a1229-temp-folder.test.ts"] },
+  { id: "TF02", area: "audit-1229-temp-folder", file: "src/live/private-packages.ts",
+    find: "  const keys = new Set([fileKey(tmp)]);",
+    replace: "  const keys = new Set<string>();",
+    intent: "the temporary folder is known by the name it resolves to only: a project reached through the link the system names it by has it read as a folder above",
+    tests: ["src/__tests__/a1229-temp-folder.test.ts"] },
 ];
