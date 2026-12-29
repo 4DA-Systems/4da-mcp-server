@@ -932,7 +932,7 @@ export function bunfigRegistries(content: string, env: NodeJS.ProcessEnv = proce
   const defaults: BunfigRegistries["defaults"] = [];
   const handled = new Set<number>();
   const handledPaths = new Set<TomlPath>();
-  const { paths, ignored, unread } = tomlPaths(content);
+  const { paths, ignored, unread } = tomlPaths(content, { bun: true });
   const readings = (value: string): Array<string | null> => {
     const decoded = tomlStringValue(value, true);
     const written = tomlStringValue(value, false);
@@ -1932,6 +1932,8 @@ export class PrivatePackageRules {
    * No rule covers such a name (registryRuleCovers): the file is to be repaired, as for every file that was not read.
    */
   private readonly pipfileUnreadNames = new Map<string, string>();
+  /** The file of each reason pipfileUnreadNames gives (unreadPipfileIn). */
+  private readonly pipfileUnreadFiles = new Map<string, string>();
   /**
    * What pip is told, outside the project, that pipenv was run with (2026.17.4, no network) and took a package from
    * beside the index a Pipfile.lock records: an extra index or a find-links location, wherever pip reads one (`pipenv
@@ -2363,9 +2365,11 @@ export class PrivatePackageRules {
       const unread = got.state === "unreadable" ? reasonAs(got.reason, file, shown) : (pipfile?.unread ?? null);
       if (unread !== null && shown === file) this.noteUnreadable("PyPI", file, unread, scope);
       if (unread !== null && shown === file) {
-        // (Bytes that are no text: a file in UTF-16 with no mark holds each letter beside a NUL.)
+        // (Bytes that are no text, or in two encodings: read letter by letter, for the names alone.)
         const text = got.state === "read" ? got.text : (got.bytes?.toString("latin1").replaceAll("\0", "") ?? "");
-        for (const name of namesInText(text)) if (!this.pipfileUnreadNames.has(name)) this.pipfileUnreadNames.set(name, unreadRuleReason(file, unread, "PyPI"));
+        const why = unreadRuleReason(file, unread, "PyPI");
+        this.pipfileUnreadFiles.set(why, file);
+        for (const name of namesInText(text)) if (!this.pipfileUnreadNames.has(name)) this.pipfileUnreadNames.set(name, why);
       }
       if (pipfile === null || unread !== null) return { unread: unread ?? "could not be read" };
       pipfileDeclares.set(scope, pipfile.declared);
@@ -3280,6 +3284,17 @@ export class PrivatePackageRules {
     return unread ? unreadRuleReason(unread.file, unread.reason, "PyPI") : null;
   }
 
+  /**
+   * The Pipfile that could not be read when `why` (a reason of these rules, a held set's words after it) is that alone,
+   * else null. Such a name is not known to be private: it is withheld while the file does not read and is never remembered
+   * past it. Remembered, a public package in the text of a broken Pipfile stayed withheld after the file was repaired,
+   * until the server was started again (the look at 28cf791, 2026-12-30).
+   */
+  unreadPipfileIn(why: string): string | null {
+    for (const rules of [this, ...this.otherSides(), ...this.held.map((h) => h.rules)]) for (const [said, file] of rules.pipfileUnreadFiles) if (why.startsWith(said)) return file;
+    return null;
+  }
+
   /** Why every name is withheld past the bound of folders the layer watches (reread's closeFor), or null. */
   closedReason(): string | null {
     return this.closedFor;
@@ -3385,7 +3400,7 @@ export class PrivatePackageRules {
    * dependency set is built with them (reasonFor, ecosystemWide), so the take-out this gates refuses nothing they add.
    */
   get empty(): boolean {
-    return (this.theirs?.empty ?? true) && this.npmScopes.size === 0 && this.goPatterns.length === 0 && this.listed.length === 0 && this.cargoPatched.size === 0 && this.pipfileNames.size === 0 && this.pipfileElsewhere.size === 0 && this.pipfileUnreadNames.size === 0 && this.failures.length === 0;
+    return (this.theirs?.empty ?? true) && this.npmScopes.size === 0 && this.goPatterns.length === 0 && this.listed.length === 0 && this.cargoPatched.size === 0 && this.pipfileNames.size === 0 && this.pipfileElsewhere.size === 0 && this.failures.length === 0;
   }
 }
 

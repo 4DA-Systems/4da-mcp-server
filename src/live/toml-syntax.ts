@@ -5,17 +5,23 @@
  * lockfile-parsers.ts it made a ring of imports, and seven rows that count the reads of a file counted none).
  */
 
-/** A TOML key on the left of `=`: bare, quoted, or dotted parts of either. */
-const TOML_KEY = /^\s*(?:[A-Za-z0-9_-]+|"(?:[^"\\]|\\.)*"|'[^']*')(?:\s*\.\s*(?:[A-Za-z0-9_-]+|"(?:[^"\\]|\\.)*"|'[^']*'))*\s*=/;
+/**
+ * A TOML key on the left of `=`: bare, quoted, or dotted parts of either. A bare part may hold the three signs Bun's parser
+ * takes in one: `@acme = "https://..."` under `[install.scopes]` is a scope a working bunfig.toml maps, with no quotes, and
+ * the file was refused for it (the last look at the check, 2026-12-30). The other tools stop at such a key; it hides nothing.
+ */
+const TOML_KEY = /^\s*(?:[A-Za-z0-9_$@:-]+|"(?:[^"\\]|\\.)*"|'[^']*')(?:\s*\.\s*(?:[A-Za-z0-9_$@:-]+|"(?:[^"\\]|\\.)*"|'[^']*'))*\s*=/;
 /** A table header on one line: `[a.b]`, `[[a]]`, `[a."b c"]`, with an optional comment. As many brackets close it as open it. */
-const TOML_HEADER = /^\s*(\[\[?)\s*(?:[A-Za-z0-9_-]+|"(?:[^"\\]|\\.)*"|'[^']*')(?:\s*\.\s*(?:[A-Za-z0-9_-]+|"(?:[^"\\]|\\.)*"|'[^']*'))*\s*(\]\]?)\s*(?:#.*)?$/;
+const TOML_HEADER = /^\s*(\[\[?)\s*(?:[A-Za-z0-9_$@:-]+|"(?:[^"\\]|\\.)*"|'[^']*')(?:\s*\.\s*(?:[A-Za-z0-9_$@:-]+|"(?:[^"\\]|\\.)*"|'[^']*'))*\s*(\]\]?)\s*(?:#.*)?$/;
+/** As Bun's parser takes one, in a bunfig.toml: any word is the string it spells (`linker = isolated`, `token = $NPM_TOKEN`), and Bun says nothing of it. */
+const BUN_VALUE = /(?:[$A-Za-z_][\w$-]*|[+-]?(?:inf|nan)|[+-]?\d[\w.:+-]*(?: \d\d:[\w.:+-]*)?)(?=[\s,\]}#]|$)/y;
 /**
  * The most characters looked at for one key or one table header. A key of a million parts (`a.a.a...`) ran the engine
  * out of its stack, and the check threw instead of answering (2026-12-29; in 6.7.2 too). The longest header in 5,272
  * real files, a `[target.'cfg(...)'.dependencies]`, has 838.
  */
 const MOST_OF_A_KEY = 16_384;
-/** A value that is no string and no bracket: a boolean, a number, a date or a time (a date and a time may stand a blank apart). */
+/** A value that is no string and no bracket: a boolean, a number, a date or a time (a date and a time may stand a blank apart). No other word: a name whose quotes were lost is a pin or an index the reader would not see. */
 const BARE_VALUE = /(?:true|false|[+-]?(?:inf|nan)|[+-]?\d[\w.:+-]*(?: \d\d:[\w.:+-]*)?)(?=[\s,\]}#]|$)/y;
 
 /**
@@ -62,20 +68,23 @@ function multilineClose(line: string, from: number, triple: string): number {
  * `{ marker = "..." index = "corp" }`. The brackets balanced, the file read as public, and the package was looked up
  * with nobody asking, where 6.7.2 withheld it (the last look at ten commits, F1, 2026-12-29).
  *
- * What it passes though TOML forbids it, because it changes nothing of what a file says: a bad escape inside a string,
- * a table or a key written twice, a number such as `1.`. A line break and a last comma inside an inline table are
+ * What it passes though TOML forbids it: a bad escape inside a string, a table written twice, a number such as `1.`, which
+ * change nothing of what a file says, and a key written twice, which the reader of settings refuses itself (tomlPaths). A line break and a last comma inside an inline table are
  * TOML since 1.1. Judged against Python's parser on every one-character break of the private-making settings files.
  *
  * `shown` false: without the text of the line, which in a settings file may hold a registry's address and its token.
+ * `bun`: the text is a bunfig.toml (BUN_VALUE).
  */
-export function tomlSyntaxProblem(content: string, shown = true): string | null {
-  const excerpt = (line: string): string => (shown ? ` (${line.slice(0, 60)})` : "");
+export function tomlSyntaxProblem(content: string, how: { shown?: false; bun?: true } = {}): string | null {
+  const BARE = how.bun ? BUN_VALUE : BARE_VALUE;
+  const excerpt = (line: string): string => (how.shown !== false ? ` (${line.slice(0, 60)})` : "");
   /** The brackets that are open now. */
   const open: string[] = [];
   /** What may stand next in a value: a value, a key of an inline table, that key's value, or what follows a value (a comma, a closing bracket). */
   let want: "value" | "key" | "value of a key" | "after" = "value";
   let multiline: string | null = null;
-  const lines = content.split(/\r?\n/);
+  // A CR alone ends a line too: Bun reads such a bunfig.toml, and the reader of settings splits so (physicalLines).
+  const lines = content.split(/\r\n|\r|\n/);
   for (let i = 0; i < lines.length; i++) {
     let line = lines[i];
     if (multiline) {
@@ -150,8 +159,8 @@ export function tomlSyntaxProblem(content: string, shown = true): string | null 
         j = k;
         continue;
       }
-      BARE_VALUE.lastIndex = j;
-      const bare = BARE_VALUE.exec(line);
+      BARE.lastIndex = j;
+      const bare = BARE.exec(line);
       if (!bare) return notOne;
       j += bare[0].length - 1;
     }

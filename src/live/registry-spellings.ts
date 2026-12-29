@@ -26,6 +26,7 @@
 import { BOUND_WORDS, configTextBound, isJsSpace, MAX_CONFIG_NESTING, urlTokens, withoutPublishWords } from "./config-limits.js";
 import { judgeRegistry, literalReading, type RegistryJudgement, type RegistryReader } from "./registry-env.js";
 import { isPublicNpmRegistry, stripComment } from "./private-hosts.js";
+import { templateReadings } from "./template-text.js";
 import { multilineEnd, tomlSyntaxProblem } from "./toml-syntax.js";
 
 /** Physical lines, every line end the tools split on (CRLF, CR alone, LF). */
@@ -472,8 +473,36 @@ export interface TomlRead {
  * whose last value never closes, is `unread` and its ecosystem fails closed. This is the one TOML reader
  * for every registry setting the rules read: bunfig.toml, pyproject.toml, uv.toml, Pipfile and
  * `.cargo/config.toml` (review 8, B5).
+ *
+ * A text that is no TOML and is a template of one (template-text.ts) is read as each of its readings, and says what any of
+ * them says; where two of them say two things of where packages come from (decides), which is in force is not known, and
+ * the file is not read. `bun`: a bunfig.toml, by what Bun's parser takes.
  */
-export function tomlPaths(content: string): TomlRead {
+export function tomlPaths(content: string, how: { bun?: true } = {}): TomlRead {
+  const read = readToml(content, how, false);
+  const readings = read.unread === null ? null : templateReadings(content);
+  if (readings === null) return read;
+  const all = readings.map((text) => readToml(text, how, true));
+  if (all.some((one) => one.unread !== null)) return read;
+  const said = new Map<string, string>();
+  for (const one of all) {
+    const mine = new Map(one.paths.map((p) => [p.path.join("\0"), p] as const));
+    for (const [key, p] of mine) {
+      if (decides(p.path) && (said.get(key) ?? p.value) !== p.value) return read;
+      said.set(key, p.value);
+    }
+  }
+  const once = <T>(values: T[]): T[] => [...new Map(values.map((v) => [JSON.stringify(v), v])).values()];
+  return { paths: once(all.flatMap((one) => one.paths)), tables: once(all.flatMap((one) => one.tables)), ignored: once(all.flatMap((one) => one.ignored)), unread: null };
+}
+
+/** A part of a key that says where packages come from, for uv, Poetry, PDM, pipenv, Bun and Cargo; and the tables of a pyproject.toml whose tools install packages (a coverage tool has a `source` too). */
+const DECIDES = /^(?:(?:extra-|default-)?index(?:-url)?|sources?|registry|registries|scopes|replace-with|find-links|paths|patch)$/;
+const INSTALLS = /^(?:uv|poetry|pdm|hatch|pip|rye|pixi)$/;
+const decides = (path: readonly string[]): boolean => (path[0] !== "tool" || INSTALLS.test(path[1] ?? "")) && path.some((part) => DECIDES.test(part));
+
+/** tomlPaths for one text. `template`: a key may be written twice (under `{% if a %}`, and again under `{% if not a %}`). */
+function readToml(content: string, how: { bun?: true }, template: boolean): TomlRead {
   const paths: TomlPath[] = [];
   const tables: string[][] = [];
   const ignored: number[] = [];
@@ -483,6 +512,9 @@ export function tomlPaths(content: string): TomlRead {
   let table: string[] = [];
   const arrays = new Map<string, number>();
   let unread: string | null = null;
+  /** The keys written so far, each by the table it is in: which element of an array of tables that is counts too. */
+  const written = new Set<string>();
+  let inTable = "";
   const add = (path: string[], valueText: string, line: number) => {
     const value = valueText.trim();
     if (value.startsWith("{")) tables.push(path);
@@ -493,6 +525,12 @@ export function tomlPaths(content: string): TomlRead {
       }
       return;
     }
+    // Both sides of a conflict kept, no marker line left: `registry = "https://..."` twice in one table. Each reader takes one
+    // of the two, and where that was the public one the company's was not seen: its crate was looked up with nobody asking,
+    // where 6.7.2 withheld it (the last look at the check, F3, 2026-12-30). No tool reads a key written twice.
+    const key = inTable + path.slice(table.length).map((part) => `\0${part}\u0001`).join("");
+    if (written.has(key) && !template) unread ??= `writes a key twice (line ${line + 1}), so it was not read`;
+    written.add(key);
     paths.push({ path, value, line });
     if (value.startsWith("[")) {
       const elements = inlinePairs(bracketBody(value));
@@ -512,6 +550,7 @@ export function tomlPaths(content: string): TomlRead {
         arrays.set(key, k + 1);
         table = [...table, `[${k}]`];
       }
+      inTable = elementOf(header.segments, arrays, n);
       tables.push(table);
       continue;
     }
@@ -543,9 +582,25 @@ export function tomlPaths(content: string): TomlRead {
   // comma that is not there, a header with a bracket lost. It reads what it can and asks the one check of the package
   // whether that was TOML (toml-syntax.ts); a file that is not is not read, whatever was broken in it. Three reviews in
   // a row had each found one more such slip, and each sent a private name with nobody asking (2026-12-29).
-  const problem = unread === null ? tomlSyntaxProblem(content, false) : null;
+  const problem = unread === null ? tomlSyntaxProblem(content, { shown: false, ...how }) : null;
   if (problem !== null) unread = `is not TOML (${problem}), so it was not read`;
   return { paths, tables, ignored, unread };
+}
+
+/**
+ * Which table a header opens: its name, and for each array of tables on the way (`[[a]]`, then `[a.b]`) the element that is
+ * open now, so that `[a.b]` below two elements of `a` is two tables. A name of more parts than any setting has is a table of its own (`line`): the work
+ * for one header is the square of its parts.
+ */
+function elementOf(segments: string[], arrays: ReadonlyMap<string, number>, line: number): string {
+  if (segments.length > 32) return `\u0001${line}`;
+  let at = "";
+  let prefix = "";
+  for (const [i, segment] of segments.entries()) {
+    prefix = i === 0 ? segment : `${prefix}\0${segment}`;
+    at += `\0${segment}\u0001${arrays.get(prefix) ?? ""}`;
+  }
+  return at;
 }
 
 /**
@@ -580,7 +635,7 @@ export function tomlDependencyEntries(content: string, kind: "cargo" | "pyprojec
   return seen.size;
 }
 
-/** A TOML string's text: a basic string with its escapes read, a literal or multi-line one as written; null for no string. */
+/** A TOML string's text: a basic string with its escapes read, a literal or multi-line one as written; `$NAME` with no quotes as itself; null for no string. */
 export function tomlStringValue(value: string, decode: boolean): string | null {
   const v = value.trim();
   const triple = /^("""|''')([\s\S]*?)\1/.exec(v);
@@ -588,7 +643,9 @@ export function tomlStringValue(value: string, decode: boolean): string | null {
   const basic = /^"((?:[^"\\]|\\.)*)"/.exec(v);
   if (basic) return decode ? tomlUnescape(basic[1]) : basic[1];
   const literal = /^'([^']*)'/.exec(v);
-  return literal ? literal[1] : null;
+  if (literal) return literal[1];
+  // `url = $REGISTRY` in a bunfig.toml: Bun reads the string "$REGISTRY" and expands it, as it does the quoted one.
+  return /^\$[A-Za-z_]\w*$/.test(v) ? v : null;
 }
 
 const TOML_ESCAPES: Record<string, string> = { b: "\b", t: "\t", n: "\n", f: "\f", r: "\r", e: "\x1b", '"': '"', "\\": "\\" };

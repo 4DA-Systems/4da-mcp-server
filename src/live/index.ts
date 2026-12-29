@@ -1157,7 +1157,10 @@ export class LiveIntelligence {
     // A private-registry name is private for the rest of the process; a name the lockfile installs from
     // a path, git or a URL joins this project's non-registry list instead (replaced on every rebuild).
     for (const p of this.privateDeps) {
-      if (p.why.includes(NOT_REGISTRY_MARK)) nonRegistryEntries.push({ ecosystem: p.ecosystem, name: p.name, why: `${NOT_REGISTRY_MARK}: in ${nonRegistryRoot}, ${p.name}: ${p.why}` });
+      const unreadPipfile = this.privateRules.unreadPipfileIn(p.why);
+      // In other projects too while this one's file does not read, as for a lockfile that was not read (below).
+      if (unreadPipfile) nonRegistryEntries.push({ ecosystem: p.ecosystem, name: p.name, why: p.why, unreadFile: unreadPipfile });
+      else if (p.why.includes(NOT_REGISTRY_MARK)) nonRegistryEntries.push({ ecosystem: p.ecosystem, name: p.name, why: `${NOT_REGISTRY_MARK}: in ${nonRegistryRoot}, ${p.name}: ${p.why}` });
       // With this project's root when its own lockfile showed the private host: its lockfile gone and its manifest still
       // naming the package, the name is no public package of it (rememberedPrivate; privacy round 9, found by the oracle).
       // Not one private only because this project's registry serves any name (its pip index, its npm registry=) or
@@ -1308,7 +1311,10 @@ export class LiveIntelligence {
       return unread ? { why: wide, kind: "registry", unreadable_file: unread, wideOnly: true } : { why: wide, kind: "registry", wideOnly: true };
     }
     const byName = this.privateRules.reasonFor(ecosystem, name);
-    return byName ? { why: byName, kind: "name" } : null;
+    if (!byName) return null;
+    // By the text of a Pipfile that was not read: withheld with the file named, and not remembered past it.
+    const unread = this.privateRules.unreadPipfileIn(byName);
+    return unread ? { why: byName, kind: "registry", unreadable_file: unread, wideOnly: true } : { why: byName, kind: "name" };
   }
 
   /**
@@ -1490,8 +1496,10 @@ export class LiveIntelligence {
     // under every ecosystem: there the name itself is the secret.
     // Judged for the one form whose reason matched, never for the name as a whole: `minimist zqgitsecret`
     // is several forms, and the public one must not lift the withholding of the other.
+    // Nor does a name in the text of a Pipfile that was not read say anything of an npm package or a crate this project
+    // installs from its public registry: `url` stands in every Pipfile.
     const notThisPackage = (eco: string, form: string, why: string) =>
-      eco !== ecosystem && why.includes(NOT_REGISTRY_MARK) && this.installsPublicly(ecosystem, form);
+      eco !== ecosystem && (why.includes(NOT_REGISTRY_MARK) || this.privateRules.unreadPipfileIn(why) !== null) && this.installsPublicly(ecosystem, form);
     for (const eco of [ecosystem, ...ALL_PRIVATE_ECOSYSTEMS.filter((e) => e !== ecosystem)]) {
       for (const form of forms) {
         const why = this.privateReasonExact(eco, form) ?? this.privateSetReason(eco, form);
@@ -1670,7 +1678,7 @@ export class LiveIntelligence {
    */
   withheldUnreadableFile(why: string): string | null {
     const unlocked = [...(this.unlockedSources?.unread.values() ?? [])].find((u) => u.why === why);
-    return this.unreadReasons.get(why) ?? unlocked?.file ?? unreadFileElsewhere(why);
+    return this.unreadReasons.get(why) ?? unlocked?.file ?? this.privateRules.unreadPipfileIn(why) ?? unreadFileElsewhere(why);
   }
 
   /**

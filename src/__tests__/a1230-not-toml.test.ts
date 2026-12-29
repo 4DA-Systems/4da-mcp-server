@@ -230,6 +230,8 @@ describe("the check: a text that is no TOML is refused, one that is TOML is not"
     ["headers", '[a]\n[[ b . "c]" ]] # ]\n\t[d.\'e#\']\t#x\n'],
     ["TOML 1.1: lines, comments and a last comma in an inline table, a time without seconds, two escapes", 'a = {\n  b = 1, # x\n  c = 2,\n}\nd = 07:32\ne = 1979-05-27 07:32Z\nf = "\\e\\x41"\n'],
     ["line ends of Windows, a byte-order mark, no line end at the end", "\ufeff[a]\r\nb = [\r\n  1,\r\n]\r\nc = 2"],
+    ["a scope with no quotes, as Bun takes it", '[install.scopes]\n@acme = "https://npm.acme.invalid/"\n[install.scopes.@other]\nexact = true\n[install]\nscopes = { @third = { url = "x" } }\n'],
+    ["a CR alone for a line end, as Bun takes it", "[install]\rexact = true\r# x\r[run]\rbun = true\r"],
     ["strings that look like something else", 'a = "[["\nb = \'}\'\nc = "\\"]"\nd = \'c:\\\'\ne = """\n[x\n,,\n\\"""\n"""\n'],
     ["nothing at all", ""],
   ])("not refused: %s", (_what, text) => {
@@ -241,6 +243,63 @@ describe("the check: a text that is no TOML is refused, one that is TOML is not"
     // (Node 22's engine ran out of its stack between 1 MB and 4 MB of them.)
     const parts = "a.".repeat(2_000_000);
     for (const text of [`[${parts}`, `${parts}`, `x = { ${parts} }`]) expect(tomlSyntaxProblem(text)).toContain("line 1");
+  });
+});
+
+describe("a bunfig.toml Bun reads though TOML has no such spelling", () => {
+  const NPM = { "package.json": J({ name: "x", dependencies: { ms: "2.1.3", "@zq/ui": "1.0.0" } }) };
+  it.each([
+    ["a scope with no quotes", '[install.scopes]\n@zq = "https://npm.zq-priv.invalid/"\n'],
+    ["one as a header", '[install.scopes.@zq]\nurl = "https://npm.zq-priv.invalid/"\ntoken = $ZQ_TOKEN\n'],
+    ["one dotted", 'install.scopes.@zq = "https://npm.zq-priv.invalid/"\n'],
+    ["its address a variable with no quotes", "[install.scopes]\n@zq = $ZQ_REGISTRY\n"],
+    ["that in a table", "[install.scopes]\nzq = { url = $ZQ_REGISTRY, token = $ZQ_TOKEN }\n"],
+  ])("%s: the scope is private, and a public package is checked", async (_what, text) => {
+    vi.stubEnv("ZQ_REGISTRY", "https://npm.zq-priv.invalid/");
+    const live = project({ ...NPM, "bunfig.toml": text });
+    expect(live.lookupPrivateReason("npm", "@zq/ui")).not.toBeNull();
+    expect(await requests("npm", "@zq/ui")).toEqual(NONE);
+    expect(live.lookupPrivateReason("npm", "lodash")).toBeNull();
+  });
+
+  it("words with no quotes: read, and only in a bunfig.toml", () => {
+    const text = '[install]\nlinker = isolated\nlogLevel = warn\n[install.cache]\ndisable = false\n';
+    expect(project({ ...NPM, "bunfig.toml": text }).lookupPrivateReason("npm", "lodash")).toBeNull();
+    expect(tomlPaths(text, { bun: true }).unread).toBeNull();
+    expect(tomlPaths(text).unread).toContain("line 2 has a value that is not one TOML value");
+  });
+
+  it("the default registry as a variable with no quotes: the public one is, the company's is not", () => {
+    const why = (url: string) => {
+      vi.stubEnv("ZQ_REGISTRY", url);
+      return project({ ...NPM, "bunfig.toml": "[install]\nregistry = $ZQ_REGISTRY\n" }).lookupPrivateReason("npm", "lodash");
+    };
+    expect(why("https://npm.zq-priv.invalid/")).not.toBeNull();
+    expect(why("https://registry.npmjs.org/")).toBeNull();
+  });
+});
+
+describe("a key written twice in one table: both sides of a conflict kept, and no marker line left", () => {
+  const CARGO = { "Cargo.toml": '[package]\nname = "x"\nversion = "0.1.0"\n[dependencies]\nzq-crate = "1"\n', "src/lib.rs": "" };
+  const OPEN = "https://github.com/rust-lang/crates.io-index";
+  const CLOSED = "sparse+https://cargo.zq-priv.invalid/index/";
+  it.each([
+    ["Cargo's configuration, the company's first", "crates.io", "zq-crate", { ...CARGO, ".cargo/config.toml": `[source.crates-io]\nreplace-with = "corp"\n[source.corp]\nregistry = "${CLOSED}"\nregistry = "${OPEN}"\n` }],
+    ["the company's last", "crates.io", "zq-crate", { ...CARGO, ".cargo/config.toml": `[source.crates-io]\nreplace-with = "corp"\n[source.corp]\nregistry = "${OPEN}"\nregistry = "${CLOSED}"\n` }],
+    ["an inline table of uv", "PyPI", "zq-lib", { "pyproject.toml": `${PY}\n[tool.uv]\nindex = [ { name = "c", url = "${INDEX}", url = "${PYPI}" } ]\n` }],
+    ["a source of PDM", "PyPI", "zq-lib", { "pyproject.toml": `${PY}\n[[tool.pdm.source]]\nname = "pypi"\nurl = "${INDEX}"\nurl = "${PYPI}"\n` }],
+  ] as Array<[string, string, string, Files]>)("%s: the file is not read, and no tool sends the name", async (_what, ecosystem, name, files) => {
+    const live = project(files);
+    expect(live.lookupPrivateReason(ecosystem, name)).not.toBeNull();
+    expect(await requests(ecosystem, name)).toEqual(NONE);
+  });
+
+  it("the same key in two tables, in two elements of an array of tables, and below each of them, is no key written twice", () => {
+    expect(tomlPaths("[a]\nk = 1\nk = 2\n").unread).toBe("writes a key twice (line 3), so it was not read");
+    expect(tomlPaths("a = { k = 1, k = 2 }\n").unread).toBe("writes a key twice (line 1), so it was not read");
+    expect(tomlPaths("a.k = 1\n[a]\nk = 2\n").unread).toContain("writes a key twice");
+    const deep = (last: string) => `[${Array.from({ length: 40 }, (_, i) => `d${i}`).join(".")}.${last}]\nk = 1\n`;
+    for (const text of ["[a]\nk = 1\n[b]\nk = 1\n", "[[a]]\nk = 1\n[a.b]\nk = 1\n[[a]]\nk = 2\n[a.b]\nk = 2\n", "[[a.b]]\nk = 1\n[[a.b.c]]\nk = 1\n[[a.b.c]]\nk = 1\n[[a.b]]\nk = 1\n[[a.b.c]]\nk = 1\n", "a = [ { k = 1 }, { k = 2 } ]\n", "a = { b = { k = 1 }, k = 2 }\n", deep("x") + deep("y")]) expect(tomlPaths(text).unread, text.slice(0, 60)).toBeNull();
   });
 });
 
@@ -282,11 +341,15 @@ describe("F3: a name in the text of a Pipfile that was not read is private where
     ["its package written as a table", BROKEN.replace('zq-lib = "*"', "").replace("[packages]", '[packages.zq-lib]\nversion = "*"')],
     ["its package in another spelling", BROKEN.replace("zq-lib", "ZQ_Lib")],
     ["in UTF-16 with no mark", UTF16(BROKEN)],
+    ["with a NUL in it: no text at all", BROKEN + String.fromCharCode(0)],
   ] as Array<[string, string | Buffer]>)("%s: pinned in another folder and at the root, it is not sent; a name the Pipfile does not hold is checked", async (_what, pipfile) => {
     for (const at of ["t/requirements.txt", "requirements.txt"]) {
       const live = project({ "package.json": J({ name: "r" }), "s/Pipfile": pipfile, [at]: "idna==3.0\nzq-lib==1.0.0\n" });
       expect(live.lookupPrivateReason("PyPI", "zq-lib"), at).toContain("Pipfile");
-      // No rule is recorded to cover it, as for every name an unread file withholds: once the file reads, it is judged again.
+      // The answer says to repair that file, and no rule is recorded to cover the name.
+      expect(live.withheldUnreadableFile(live.lookupPrivateReason("PyPI", "zq-lib")!), at).toContain("Pipfile");
+      const listed = (live as unknown as { privateDeps: Array<{ name: string; unreadable_file?: string }> }).privateDeps.find((d) => d.name === "zq-lib");
+      expect(listed?.unreadable_file, at).toContain("Pipfile");
       expect(live.privateRegistryRuleCovers("PyPI", "zq-lib"), at).toBe(false);
       expect(await requests("PyPI", "zq-lib"), at).toEqual(NONE);
       const { unasked, asked } = await requests("PyPI", "idna");
@@ -321,17 +384,81 @@ describe("F3: a name in the text of a Pipfile that was not read is private where
     expect(batches.filter((s) => s.includes("zq-lib"))).toEqual([]);
   });
 
-  it("an npm lockfile that holds a package of the same name: it is left out of the batch, and the batch is sent", async () => {
+  // The names in its text are not known to be private. Remembered as private ones are, a public package stayed withheld
+  // for the life of the process, in every project (the look at 28cf791).
+  it("once the file is repaired, a public name of its text is checked again", async () => {
+    const open = `[[source]]\nname = "pypi"\nurl = "${PYPI}"\nverify_ssl = true\n[packages]\nzq-was-public = "*"\n`;
+    const live = project({ "package.json": J({ name: "r" }), "requirements.txt": "zq-was-public==1.0.0\n", "s/Pipfile": open.replace("[[source]]", "[[source]") });
+    expect(await requests("PyPI", "zq-was-public")).toEqual(NONE);
+    write({ "s/Pipfile": open });
+    await live.beginCall(callMark());
+    live.refreshIfLockfilesChanged();
+    expect(live.lookupPrivateReason("PyPI", "zq-was-public")).toBeNull();
+    const { unasked, asked } = await requests("PyPI", "zq-was-public");
+    expect([unasked.length > 0, asked.length > 0]).toEqual([true, true]);
+    // Nor when nothing pins it any more, or from another project of this process.
+    write({ "requirements.txt": "idna==3.0\n" });
+    await live.beginCall(callMark());
+    live.refreshIfLockfilesChanged();
+    expect(live.lookupPrivateReason("PyPI", "zq-was-public")).toBeNull();
+  });
+
+  it("a name nothing pins: withheld, and the answer says to repair the file", () => {
+    const live = project({ "package.json": J({ name: "r" }), "s/Pipfile": BROKEN });
+    expect(live.withheldUnreadableFile(live.lookupPrivateReason("PyPI", "zq-lib")!)).toContain("Pipfile");
+  });
+
+  it("the broken file goes away and comes back whole: its public name is withheld in between, and checked again", async () => {
+    const open = `[[source]]\nname = "pypi"\nurl = "${PYPI}"\nverify_ssl = true\n[packages]\nzq-was-public = "*"\n`;
+    const live = project({ "package.json": J({ name: "r" }), "requirements.txt": "zq-was-public==1.0.0\n", "s/Pipfile": open.replace("[[source]]", "[[source]") });
+    const next = async () => {
+      await live.beginCall(callMark());
+      live.refreshIfLockfilesChanged();
+      return live.lookupPrivateReason("PyPI", "zq-was-public");
+    };
+    fs.rmSync(path.join(root, "s", "Pipfile"));
+    expect(await next()).toContain("Pipfile");
+    write({ "s/Pipfile": open });
+    expect(await next()).toBeNull();
+    // Not remembered from the time in between either: nothing pins it now, and it is still a public name.
+    write({ "requirements.txt": "idna==3.0\n" });
+    expect(await next()).toBeNull();
+  });
+
+  it("while it does not read, its names are withheld from another project's questions too", () => {
+    const live = project({ "package.json": J({ name: "r" }), "requirements.txt": "zq-lib==1.0.0\n", "s/Pipfile": BROKEN });
+    expect(live.lookupPrivateReason("PyPI", "zq-lib")).not.toBeNull();
+    const elsewhere = path.join(scratch, "elsewhere");
+    fs.mkdirSync(path.join(elsewhere, ".git"), { recursive: true });
+    fs.writeFileSync(path.join(elsewhere, ".git", "HEAD"), "ref: refs/heads/main\n");
+    fs.writeFileSync(path.join(elsewhere, "requirements.txt"), "idna==3.0\n");
+    const other = new LiveIntelligence(null);
+    const { entries, discovery } = scanProjectTree(elsewhere);
+    other.initFromProjectTree(elsewhere, treeResolutionGroups(entries), discovery);
+    expect(other.lookupPrivateReason("PyPI", "zq-lib")).toContain("Pipfile");
+    expect(other.lookupPrivateReason("PyPI", "requests")).toBeNull();
+  });
+
+  it("an npm package or a crate its own lockfile installs from the public registry is checked, though the Pipfile's text holds the word", async () => {
     const locked = (name: string, version: string) => ({ [`node_modules/${name}`]: { version, resolved: `https://registry.npmjs.org/${name}/-/${name}-${version}.tgz`, integrity: "sha512-x" } });
-    project({
-      "package.json": J({ name: "r", dependencies: { "left-pad": "1.3.0", "zq-lib": "1.0.0" } }),
-      "package-lock.json": J({ name: "r", lockfileVersion: 3, packages: { "": { name: "r", dependencies: { "left-pad": "1.3.0", "zq-lib": "1.0.0" } }, ...locked("left-pad", "1.3.0"), ...locked("zq-lib", "1.0.0") } }),
+    // `url` stands in every Pipfile.
+    const live = project({
+      "package.json": J({ name: "r", dependencies: { url: "0.11.4" } }),
+      "package-lock.json": J({ name: "r", lockfileVersion: 3, packages: { "": { name: "r", dependencies: { url: "0.11.4" } }, ...locked("url", "0.11.4") } }),
+      "Cargo.toml": '[package]\nname = "zq-r"\nversion = "0.1.0"\n[dependencies]\nurl = "2"\n',
+      "Cargo.lock": 'version = 3\n\n[[package]]\nname = "url"\nversion = "2.5.0"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\nchecksum = "x"\n\n[[package]]\nname = "zq-r"\nversion = "0.1.0"\ndependencies = ["url"]\n',
+      "src/lib.rs": "",
       "s/Pipfile": BROKEN,
     });
+    for (const ecosystem of ["npm", "crates.io"]) expect(live.lookupPrivateReason(ecosystem, "url"), ecosystem).toBeNull();
+    expect(live.lookupPrivateReason("PyPI", "url")).not.toBeNull();
     sent = [];
     await call("vulnerability_scan", {});
-    expect(sent.some((s) => s.includes("querybatch") && s.includes("left-pad"))).toBe(true);
-    expect(sent.filter((s) => s.includes("zq-lib"))).toEqual([]);
+    const batches = sent.filter((s) => s.includes("querybatch")).join("\n");
+    expect(batches).toContain('"url","ecosystem":"npm"');
+    expect(batches).toContain('"url","ecosystem":"crates.io"');
+    // The name of the company's package is withheld under every ecosystem that does not install it itself.
+    expect(live.lookupPrivateReason("npm", "zq-lib")).not.toBeNull();
   });
 
   it("a Pipfile that reads is asked for its own packages only, as before", () => {
@@ -350,6 +477,8 @@ describe("F4: a package in a folder beside the project, as Hatch and PDM write i
     ["Hatch, a folder beside the root", deps("zq-lib @ {root:uri}/../zq")],
     ["Hatch, the folder above and an extra", deps("zq-lib[cli] @ {root:parent:uri}/zq")],
     ["Hatch, an address from the environment", deps("zq-lib@{env:ZQ_WHEELS:https://files.zq-priv.invalid}/zq_lib.whl")],
+    ["uv, a folder that begins with a variable and has no scheme", deps("zq-lib @ ${PROJECT_ROOT}/../zq")],
+    ["Hatch, a git address from the environment", deps("zq-lib @ git+{env:ZQ_GIT}/l.git")],
     ["PDM, editable, a folder", pdm("-e file:///${PROJECT_ROOT}/../zq#egg=zq-lib")],
     ["PDM, editable, another part before the name", pdm("-e file:///${PROJECT_ROOT}/../zq#subdirectory=p&egg=zq-lib")],
     ["PDM, editable, a private git", pdm("-e git+https://git.zq-priv.invalid/l.git#egg=zq-lib")],
@@ -361,7 +490,8 @@ describe("F4: a package in a folder beside the project, as Hatch and PDM write i
     expect((await requests("PyPI", "idna")).asked.length).toBeGreaterThan(0);
   });
 
-  it("a string that only looks like one names nothing", () => {
-    for (const s of ["mail me @ home", "-e ./zq", "-e file:///zq", "a comment -e x#egg=y", "@{root}"]) expect(pep508DirectReferences(`a = ${JSON.stringify(s)}\n`), s).toEqual([]);
+  it("a string that only looks like one names nothing, and one of another tool's table neither", () => {
+    for (const s of ["mail me @ home", "-e ./zq", "-e file:///zq", "a comment -e x#egg=y", "@{root}"]) expect(pep508DirectReferences(`dependencies = [${JSON.stringify(s)}]\n`), s).toEqual([]);
+    for (const s of ['[tool.release]\ntag_format = "requests@{version}"\n', '[tool.bumpversion]\nsearch = "requests @ {current_version}"\n', '[tool.x]\nhelp = "-e file:///x#egg=requests"\n']) expect(pep508DirectReferences(s), s).toEqual([]);
   });
 });
