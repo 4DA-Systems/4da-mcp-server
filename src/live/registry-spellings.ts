@@ -23,7 +23,7 @@
  * withholds a public project, with a reason that names the file and the setting.
  */
 
-import { BOUND_WORDS, configTextBound, isJsSpace, MAX_CONFIG_NESTING, urlTokens, withoutPublishWords } from "./config-limits.js";
+import { BOUND_WORDS, configTextBound, isJsSpace, MAX_CONFIG_KEY, MAX_CONFIG_NESTING, urlTokens, withoutPublishWords } from "./config-limits.js";
 import { judgeRegistry, literalReading, type RegistryJudgement, type RegistryReader } from "./registry-env.js";
 import { isPublicNpmRegistry, stripComment } from "./private-hosts.js";
 import { mayNameSource, type SettingsKind } from "./hidden-source.js";
@@ -512,12 +512,17 @@ function readToml(content: string, bun: boolean, recover = false): TomlRead {
   /** The names tables were opened by: one that is a key as well is written twice (`index = [ ... ]` and `[[tool.uv.index]]`). */
   const opened = new Set<string>();
   let inTable = "";
+  let tooLong = false;
   const add = (path: string[], valueText: string, line: number) => {
     const value = valueText.trim();
     // Both sides of a conflict kept, no marker line left: `registry = "https://..."` twice in one table. Each reader takes one
     // of the two, and where that was the public one the company's was not seen: its crate was looked up with nobody asking,
     // where 6.7.2 withheld it (the last look at the check, F3, 2026-12-30). No tool reads a key written twice.
     const key = inTable + path.slice(table.length).map((part) => `\0${part}\u0001`).join("");
+    if (key.length > MAX_CONFIG_KEY) {
+      tooLong = true;
+      return;
+    }
     // (The same value twice hides nothing.)
     const before = written.get(key) ?? (opened.has(key) ? "[" : undefined);
     if (before !== undefined && before !== value) unread ??= `writes a key twice (line ${line + 1}), so it was not read`;
@@ -580,6 +585,7 @@ function readToml(content: string, bun: boolean, recover = false): TomlRead {
     // sweep of broken files, 2026-12-29: of 3,822 forms, one of the three that this release sent and 6.7.2 withheld).
     else if (scan.stray) unread = `has a bracket that closes nothing (line ${start + 1}), so it was not read`;
     add([...table, ...tomlKeySegments(trimmed.slice(0, eq))], value, start);
+    if (tooLong) return { paths, tables, ignored, unread: BOUND_WORDS.key, bounded: true };
   }
   // What this reader passes over is no longer passed over in silence: a line it could not place, an element behind a
   // comma that is not there, a header with a bracket lost. It reads what it can and asks the one check of the package

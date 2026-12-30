@@ -1073,6 +1073,12 @@ function walkProjectTree(
     }
     else registryConfigDirsTruncated = true;
   };
+  /** A folder whose pyproject.toml could not be read: the rules read it for the names in its bytes (private-packages.ts), so it counts as one that holds settings. */
+  const noteUnreadPyproject = (dir: string) => {
+    if (registryConfigDirs.at(-1) === dir) return;
+    if (registryConfigDirs.length < SETTINGS_FOLDERS.bound) registryConfigDirs.push(dir);
+    else registryConfigDirsTruncated = true;
+  };
   const projectDirs: string[] = [];
   const noteProjectDir = (dir: string, names: string[], locks: string[]) => {
     if (projectDirs.length < MAX_PROJECT_DIRS && (locks.length > 0 || names.some(isProjectManifest))) projectDirs.push(dir);
@@ -1285,6 +1291,7 @@ function walkProjectTree(
           // (A pyproject.toml that reads is a group of its own; one that does not may still hide a private index: third review, H3;
           // and one a uv.lock covers is no group, so its sources are read here: U1.)
           if (readForSources(manifest.name) || manifest.unreadable !== undefined || manifest.bare) (manifest.bare ? bareForSources : forSources).push({ path: `${childRel}/${manifest.name}`, ecosystem: manifest.ecosystem });
+          if (manifest.name === "pyproject.toml" && manifest.unreadable !== undefined) noteUnreadPyproject(sub);
           if (manifest.bare) continue;
           unlockedCount++;
           const listed = unlocked.filter((u) => readForSources(u.path) === readForSources(manifest.name)).length;

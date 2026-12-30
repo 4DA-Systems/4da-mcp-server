@@ -731,6 +731,9 @@ const PER_PACKAGE = (s: string[]): boolean =>
   s[0] === "dependency-groups" ||
   s[0] === "build-system";
 
+/** No setting read below is deeper than five parts; a header split whole for each key under it took 25 s of a hostile file. */
+const SETTING_DEPTH = 8;
+
 /**
  * Every index uv, Poetry or PDM would consult for ANY name that is not public, in a pyproject.toml or a
  * uv.toml: a default or replacing index that is not pypi.org (`index-url`, a `[[tool.uv.index]]` with
@@ -765,7 +768,7 @@ export function pythonTomlSettings(content: string, kind: "pyproject" | "uv.toml
   const isTrue = (value: string) => value.trim().startsWith("true");
   for (const p of paths) {
     // A quoted `["tool.uv"]` or `[tool."uv.pip"]` is no table of uv's, but one slip away from it, and 6.7.2 took it for one.
-    const s = p.path.flatMap((segment) => (isElement(segment) ? [segment] : segment.split("."))).map(keyNorm);
+    const s = p.path.slice(0, SETTING_DEPTH).flatMap((segment) => (isElement(segment) ? [segment] : segment.split(".", SETTING_DEPTH))).slice(0, SETTING_DEPTH).map(keyNorm);
     // uv: [tool.uv] in pyproject.toml, the root of uv.toml; `[pip]` / `[tool.uv.pip]` under either.
     const uvAt = kind === "uv.toml" ? 0 : s[0] === "tool" && s[1] === "uv" ? 2 : -1;
     if (uvAt >= 0) {

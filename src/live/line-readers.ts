@@ -110,7 +110,7 @@ function pythonIndex(lines: readonly string[], root: "tool.uv" | ""): boolean {
     const kv = tomlKeyValue(line);
     if (!kv) continue;
     const key = kv.key.toLowerCase();
-    const full = `${array || !table ? "" : `${table}.`}${key}`.toLowerCase().replaceAll("_", "-");
+    const full = `${array || !table ? "" : `${table.slice(0, 64)}.`}${key}`.toLowerCase().replaceAll("_", "-");
     if ((full === at("find-links") || full === at("pip.find-links")) && tomlStrings(kv.value).some((v) => v.trim() && !isPublicFindLinks(v))) found = true;
     if ((full === at("no-index") || full === at("pip.no-index")) && kv.value.startsWith("true")) found = true;
     if (block) {

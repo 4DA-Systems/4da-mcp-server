@@ -308,7 +308,7 @@ function readText(file: string): { text: string; side?: true } {
  * `bytes`: it was read whole, and its bytes decode to no text. A dotenv file is judged by the two
  * (dotenv-registry.ts); for every other rule file an unreadable one is unreadable, whatever the cause.
  */
-export type RuleFileRead = { state: "absent" } | { state: "read"; text: string } | { state: "unreadable"; reason: string; unopened?: true; bytes?: Buffer };
+export type RuleFileRead = { state: "absent" } | { state: "read"; text: string } | { state: "unreadable"; reason: string; unopened?: true; bytes?: Buffer; size?: number };
 
 /**
  * What one reading of the private-name rules reads of settings files, in bytes (fields, so that a test can lower them).
@@ -406,8 +406,8 @@ export function readRuleFile(file: string, limit?: { bytes: number; words: strin
   const counted = limit && !limit.uncounted ? ruleReading : null;
   const ecosystem = limit?.ecosystem ?? "";
   if (counted && limit && size <= limit.bytes && size > counted.left && (counted.taken.get(ecosystem) ?? 0) + size > RULES_READING.floor) return { state: "unreadable", reason: PAST_RULES_READING };
-  if (limit && size > limit.bytes) return { state: "unreadable", reason: limit.words };
-  if (size > maxLockfileBytes(file)) return { state: "unreadable", reason: tooLargeText(size, file) };
+  if (limit && size > limit.bytes) return { state: "unreadable", reason: limit.words, size };
+  if (size > maxLockfileBytes(file)) return { state: "unreadable", reason: tooLargeText(size, file), size };
   let bytes: Buffer;
   try {
     bytes = readRegularFile(file, Math.min(limit?.bytes ?? Number.POSITIVE_INFINITY, maxLockfileBytes(file)));

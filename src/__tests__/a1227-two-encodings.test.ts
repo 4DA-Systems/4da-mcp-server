@@ -301,8 +301,10 @@ describe("every text file is read by one decoder, which refuses what it does not
       const { answer, sent } = await ask("zq-lib");
       expect(sent).toBe(0);
       expect(answer).toMatchObject({ verdict: "unknown", not_checked: "private" });
-      expect(answer.reason).toContain("the index this project installs zq-lib from is not known");
+      // (Its name stands in the file, so the file is named, and not the index alone: a1230-no-text.test.ts.)
+      expect(answer.reason).toContain("so where zq-lib would be installed from is not known");
       expect(answer.reason).toContain(why);
+      expect(answer).toMatchObject({ unreadable_file: path.join(h.dir, "requirements.txt") });
     });
 
     // (Of any such file until the third review, H2: a1228-unread-files.test.ts holds what each state withholds.)

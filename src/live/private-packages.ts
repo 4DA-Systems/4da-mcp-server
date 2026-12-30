@@ -28,7 +28,8 @@
  * A private name is never sent and is reported as "not checked (private)", never as clean.
  */
 
-import { pyprojectByLines } from "./line-readers.js";
+import { mayNameSource } from "./hidden-source.js";
+import { pyprojectByLines, sourceByLines } from "./line-readers.js";
 import { createHash } from "node:crypto";
 import * as os from "node:os";
 import type { Dirent } from "node:fs";
@@ -41,7 +42,8 @@ import { exactVersion, MAX_LOCKFILE_LINE, parsePnpmKey, textLines } from "./js-l
 import { bothSides, notAllRead } from "./conflict-sides.js";
 import { pipfileSources } from "./pipfile-sources.js";
 import { noteRead, tooManyReads, WATCHED_READS, withReadsNoted } from "./reads-seen.js";
-import { asOneRuleReading, readRuleFile, type RuleFileRead } from "./text-file.js";
+import { asOneRuleReading, readRegularFile, readRuleFile, TWO_ENCODINGS_FILE, UNDECODED_TEXT, type RuleFileRead } from "./text-file.js";
+import { mayHoldOptions } from "./unread-file.js";
 import { tomlTable } from "../project-manifests.js";
 import { runSteps, STEP_MASK, type Steps } from "./yield-point.js";
 import {
@@ -121,7 +123,7 @@ import {
 import { iniEntries, type LineSet, physicalLines, rawRegistryUrls, registryLikeKey, registryNetHits, tomlPaths, tomlStringValue, tomlValueStrings, yamlUnescape, yarn1RcEntries, type IniEntry, type NetCandidate, type TomlPath, type TomlRead, type Yarn1Entry } from "./registry-spellings.js";
 import { BUN_DOTENV, BUN_DOTENV_FILES, dotenvRegistry, dotenvUnknown, PIPENV_DOTENV } from "./dotenv-registry.js";
 import { envFileVariables } from "./yarn-env-files.js";
-import { requirementIndexOptions } from "./lockfile-parsers-pygo.js";
+import { listedRequirementFiles, requirementIndexOptions } from "./lockfile-parsers-pygo.js";
 import { projectExists, projectReaddirSync, projectRealpathNative, projectRealpathSync } from "../project-fs.js";
 import { fileNameKey } from "./file-names.js";
 import { pathReachPlatform } from "../path-reach.js";
@@ -1321,6 +1323,18 @@ function trimSlashes(text: string): string {
 /** PEP 503: lowercase, runs of `-`, `_` and `.` are one `-`. */
 export const pep503 = (name: string) => name.toLowerCase().replace(/[-_.]+/g, "-");
 
+/** The most bytes looked through for names (readUnreadNames) in one reading. A test lowers it. */
+export const UNREAD_NAMES = { bytes: 8 * 1024 * 1024 };
+
+/** Whether a requirements file with this text may take a package from elsewhere than pypi.org: an option line (a `--hash` is none) or an address in it. */
+const maySource = (text: string): boolean => text.includes("@") || text.includes("://") || mayHoldOptions(Buffer.from(text.replaceAll("--hash", ""), "latin1"));
+
+/** Whether a pyproject.toml or a Pipfile with this text, a conflict that is not whole in it, takes nothing from elsewhere than pypi.org. */
+const namesNoSource = (text: string): boolean => !mayNameSource(text, "python") && !sourceByLines(text, "python") && pyprojectByLines(text).length === 0;
+
+/** The reasons of a file whose bytes no tool's text is known of. */
+const NO_TEXT: ReadonlySet<string> = new Set([UNDECODED_TEXT, TWO_ENCODINGS_FILE]);
+
 /**
  * Every name a text could hold, as pypi.org writes one: each run of a package name's characters, and each piece of one
  * between dots (`[packages.zq-lib]`). For a file that could not be read as what it is (pipfileUnreadNames).
@@ -1931,6 +1945,7 @@ export class PrivatePackageRules {
    * read what it could of the file and withheld it (the last look at ten commits, F3, 2026-12-29). A name it does not
    * hold is judged where it is installed; so is every name for a Pipfile past the bound of its kind, whose text is not read.
    * No rule covers such a name (registryRuleCovers): the file is to be repaired, as for every file that was not read.
+   * A pyproject.toml, a Pipfile or a requirements file that is not read for its bytes or its size is looked through for its names the same way.
    */
   private readonly pipfileUnreadNames = new Map<string, string>();
   /** The file of each reason pipfileUnreadNames gives (unreadPipfileIn). */
@@ -2062,6 +2077,33 @@ export class PrivatePackageRules {
       return new PrivatePackageRules(dirs, env, memberDirs);
     } catch (error) {
       return PrivatePackageRules.failed(dirs, env, memberDirs, error);
+    }
+  }
+
+  /** The names in each of `files` that is not read for its bytes, its size or an open conflict (pipfileUnreadNames), or every name past UNREAD_NAMES. */
+  private readUnreadNames(files: ReadonlyArray<[string, RuleFileRead]>): void {
+    let left = UNREAD_NAMES.bytes;
+    for (const [file, got] of files) {
+      if (got.state !== "unreadable" || (got.size === undefined && got.bytes === undefined)) continue;
+      if (!this.inputs.has(file)) this.inputs.set(file, fileSignature(file, true));
+      const name = path.basename(file);
+      // Bytes that are text all the same: a merge conflict that is not whole.
+      const open = got.bytes !== undefined && !NO_TEXT.has(got.reason);
+      const why = `${unreadRuleReason(file, got.reason, "PyPI")}; ${open ? `resolve the conflict in ${name}` : got.size === undefined ? `save ${name} as UTF-8` : /\.txt$|\.in$/i.test(name) ? `split ${name} into files within that size` : `bring ${name} within that size`}, then ask again`;
+      let text: string | null = null;
+      try {
+        const bytes = got.bytes ?? ((got.size ?? 0) <= left ? readRegularFile(file, left) : null);
+        left -= bytes?.length ?? 0;
+        text = bytes?.toString("latin1").replaceAll("\0", "") ?? null;
+      } catch {
+        // gone, grown or not readable since: any name may be in it
+      }
+      if (text !== null && !/\.toml$|^Pipfile$/i.test(name) && !maySource(text)) continue;
+      // One that names no source of its own withholds nothing, as a broken one does not (readToml).
+      if (text !== null && open && /\.toml$|^Pipfile$/i.test(name) && namesNoSource(text)) continue;
+      this.pipfileUnreadFiles.set(why, file);
+      if (text === null) this.failures.push({ ecosystems: ["PyPI"], where: file, what: `it ${got.reason}` });
+      else for (const word of namesInText(text)) if (!this.pipfileUnreadNames.has(word)) this.pipfileUnreadNames.set(word, why);
     }
   }
 
@@ -2271,8 +2313,11 @@ export class PrivatePackageRules {
     // A file's text, null when nothing is there. One that is there and could not be read, or is past a
     // size or line bound (config-limits.ts), is recorded: its ecosystem fails closed under `scope`.
     // `shown`: how an answer names the file, when it is not by its path (a file reached through a `${NAME}`: S4).
+    /** The pyproject.toml, Pipfile and requirements files that were there and not read (readUnreadNames). */
+    const lookedAt: Array<[string, RuleFileRead]> = [];
     const read = (file: string, ecosystem: string, scope: string | null, shown: string = file): string | null => {
       const got = readRuleFile(file, { bytes: MAX_CONFIG_BYTES, words: BOUND_WORDS.size, ecosystem });
+      if (path.basename(file) === "pyproject.toml") lookedAt.push([file, got]);
       if (got.state === "unreadable") this.noteUnreadable(ecosystem, shown, reasonAs(got.reason, file, shown), scope);
       if (got.state !== "read") return null;
       const bound = configTextBound(got.text);
@@ -2355,12 +2400,21 @@ export class PrivatePackageRules {
         for (const s of got.settings) python.push({ url: s.url, from: tomlFrom(s, file), scope, ...(s.maybe ? { maybe: true as const } : {}) });
       }
     }
+    // A pyproject.toml, a Pipfile or a requirements file of a folder of the project that is not read, because its bytes are no
+    // text (a NUL in them), for its size, or for a merge conflict that is not whole: no reader saw a word of it, and a package it takes from a folder or an index of
+    // its own was sent when the root installs one of that name, where 6.7.2 read it and withheld it (2026-12-30). Each name
+    // in it is withheld. (A folder with a requirements file is a group.)
+    // Here the files no line above reads; those that one reads are in `lookedAt` already, or come to it below (a Pipfile).
+    for (const file of [...members.filter((dir) => mayHold(dir, "pyproject.toml")).map((dir) => path.join(dir, "pyproject.toml")), ...ownFolders.flatMap((dir) => listedRequirementFiles(dir))]) {
+      lookedAt.push([file, readRuleFile(file, { bytes: MAX_CONFIG_BYTES, words: BOUND_WORDS.size, uncounted: true })]);
+    }
     /** What each Pipfile declares: private wherever it is named when the `.env` beside it moves pipenv (below). */
     const pipfileDeclares = new Map<string | null, string[]>();
     /** One Pipfile: its source that is not public, or null. `unread`: why it could not be read. `shown`: how an answer names it, when not by its path. */
     const readPipfile = (file: string, scope: string | null, shown: string = file): PipfileRead => {
       const got = readRuleFile(file, { bytes: MAX_CONFIG_BYTES, words: BOUND_WORDS.size, ecosystem: "PyPI" });
       if (got.state === "absent") return { absent: true };
+      if (shown === file) lookedAt.push([file, got]);
       // The line and nesting bounds are the TOML reader's own (`pipfile.unread`).
       const pipfile = got.state === "unreadable" ? null : guard(PYPI, shown, null, () => CONFIG_READERS.pipfile(got.text));
       const unread = got.state === "unreadable" ? reasonAs(got.reason, file, shown) : (pipfile?.unread ?? null);
@@ -2370,7 +2424,8 @@ export class PrivatePackageRules {
         const text = got.state === "read" ? got.text : (got.bytes?.toString("latin1").replaceAll("\0", "") ?? "");
         const why = unreadRuleReason(file, unread, "PyPI");
         this.pipfileUnreadFiles.set(why, file);
-        for (const name of namesInText(text)) if (!this.pipfileUnreadNames.has(name)) this.pipfileUnreadNames.set(name, why);
+        const quiet = got.state === "unreadable" && got.bytes !== undefined && !NO_TEXT.has(got.reason) && namesNoSource(text);
+        for (const name of quiet ? [] : namesInText(text)) if (!this.pipfileUnreadNames.has(name)) this.pipfileUnreadNames.set(name, why);
       }
       if (pipfile === null || unread !== null) return { unread: unread ?? "could not be read" };
       pipfileDeclares.set(scope, pipfile.declared);
@@ -2388,6 +2443,7 @@ export class PrivatePackageRules {
       const { source } = readPipfile(file, scope);
       if (source) python.push(source);
     }
+    this.readUnreadNames(lookedAt);
     /** One dotenv file a package manager loads, by the names it takes a registry from (dotenv-registry.ts). `shown`: how an answer names it. */
     const readDotenv = (kind: "pipenvDotenv" | "bunDotenv", file: string, scope: string, shown: string = file): ScopedSetting | null => {
       const [ecosystem, tool, setting] = kind === "bunDotenv" ? (["npm", "bun install", "a registry that may not be public"] as const) : (["PyPI", "pipenv", "an index that may not be public"] as const);

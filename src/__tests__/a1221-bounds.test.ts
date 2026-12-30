@@ -255,7 +255,7 @@ describe("review 8: the size bound (4 MB)", () => {
   it("a file over the cap is refused before it is read (readRuleFile's limit)", () => {
     const file = path.join(scratch, `big${n++}.npmrc`);
     fs.writeFileSync(file, "x".repeat(64));
-    expect(readRuleFile(file, { bytes: 10, words: BOUND_WORDS.size })).toEqual({ state: "unreadable", reason: BOUND_WORDS.size });
+    expect(readRuleFile(file, { bytes: 10, words: BOUND_WORDS.size })).toEqual({ state: "unreadable", reason: BOUND_WORDS.size, size: 64 });
     expect(readRuleFile(file, { bytes: 100, words: BOUND_WORDS.size }).state).toBe("read");
   });
 });

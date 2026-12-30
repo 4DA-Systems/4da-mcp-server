@@ -76,6 +76,14 @@ export function isRequirementsFileName(name: string): boolean {
  * keeps its 100 runtime pins in requirements/base.txt, which nothing read).
  */
 export function requirementFiles(cwd: string): string[] {
+  // A symlinked requirements-dev.txt or a junctioned requirements/ folder can point anywhere; only
+  // `-r` includes were confined, so pins from outside the project reached OSV and the output
+  // (audit 6.2.5 C-3). Every file read must resolve inside the project.
+  return listedRequirementFiles(cwd).filter((file) => confinedInclude(cwd, path.relative(cwd, file), cwd) !== null);
+}
+
+/** requirementFiles as they are listed, for a reader that follows no link itself (readRuleFile): resolving each took 2 s of 600 folders. */
+export function listedRequirementFiles(cwd: string): string[] {
   const out: string[] = [];
   try {
     for (const name of projectReaddirSync(cwd).sort()) {
@@ -91,10 +99,7 @@ export function requirementFiles(cwd: string): string[] {
   } catch {
     // no requirements/ folder
   }
-  // A symlinked requirements-dev.txt or a junctioned requirements/ folder can point anywhere; only
-  // `-r` includes were confined, so pins from outside the project reached OSV and the output
-  // (audit 6.2.5 C-3). Every file read must resolve inside the project.
-  return out.filter((file) => confinedInclude(cwd, path.relative(cwd, file), cwd) !== null);
+  return out;
 }
 
 /** Above this a .txt is not read to decide whether it is a requirements file. */

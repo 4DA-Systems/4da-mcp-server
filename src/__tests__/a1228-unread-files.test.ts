@@ -238,7 +238,7 @@ describe("H2: a requirements file that was not read withholds only what it may h
     expect(held("PyPI", "zq-lib", "requests")).toEqual([false, false]);
     put("requirements.txt", form(`--index-url ${PRIVATE_INDEX}\nzq-lib==1.0.0\n`));
     const [why] = whys("PyPI", "zq-lib");
-    expect(why).toContain("is not known: save requirements.txt as UTF-8, then ask again");
+    expect(why).toContain("save requirements.txt as UTF-8, then ask again");
   });
 
   it("an include that was not read is said to hide an index only when it may name one", () => {

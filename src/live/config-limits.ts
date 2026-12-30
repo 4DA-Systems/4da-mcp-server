@@ -28,6 +28,9 @@ export const MAX_CONFIG_NESTING = 32;
 /** Configuration files one names another through (npm's `userconfig=`, `globalconfig=`, `prefix=`): at most this many deep. */
 export const MAX_CONFIG_CHAIN = 8;
 
+/** A TOML key or table header longer than this (characters): the file is not read. Each key below a header is looked up by the header and itself, so a file of long headers took time by the square of its length. */
+export const MAX_CONFIG_KEY = 1024;
+
 const sizeText = (n: number): string => n.toLocaleString("en-US");
 
 /** The words for each bound, completing "<file> ...". */
@@ -35,6 +38,7 @@ export const BOUND_WORDS = {
   size: `is larger than ${MAX_CONFIG_BYTES / (1024 * 1024)} MB, the most this server reads of a registry configuration file, so it was not read`,
   line: `has a line longer than ${sizeText(MAX_CONFIG_LINE)} characters, the longest this server reads in a registry configuration file, so it was not read`,
   nesting: `nests deeper than ${MAX_CONFIG_NESTING} levels, the deepest this server reads in a registry configuration file, so it was not read`,
+  key: `has a key or a table header longer than ${sizeText(MAX_CONFIG_KEY)} characters, the longest this server reads in a registry configuration file, so it was not read`,
   chain: `names a configuration file more than ${MAX_CONFIG_CHAIN} files deep (userconfig=, globalconfig=, prefix=), the most this server follows, so that file was not read`,
 } as const;
 
