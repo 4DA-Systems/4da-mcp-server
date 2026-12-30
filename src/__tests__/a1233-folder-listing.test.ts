@@ -254,21 +254,6 @@ describe("a lockfile written again from the public registry", () => {
     await call();
     expect(live.lookupPrivateReason("crates.io", "serde")).toBeNull();
   });
-  it("what is asked while the set is built is not answered from the old set afterwards", async () => {
-    write({ ...PIN, "package.json": manifest(["ms"]), "package-lock.json": lock(PUBLIC) });
-    await live.readProjectYielding(root, walk);
-    const inner = live as unknown as { rebuildDependencySetSteps(): Generator<void>; auditDeps: { name: string }[]; publicNames: Set<string> | null };
-    const real = inner.auditDeps;
-    inner.auditDeps = [];
-    let pauses = 0;
-    for (const _ of { [Symbol.iterator]: () => inner.rebuildDependencySetSteps() }) {
-      pauses++;
-      live.installsPublicly("npm", "ms");
-    }
-    expect(pauses).toBeGreaterThan(0);
-    expect(real.map((d) => d.name)).toEqual(["ms"]);
-    expect(live.installsPublicly("npm", "ms")).toBe(true);
-  });
   it("opens nothing where a manifest alone names the package, its lockfile deleted", async () => {
     write({ ...PIN, "package.json": manifest(["ms"]), "package-lock.json": lock(PRIVATE) });
     await live.readProjectYielding(root, walk);

@@ -1042,8 +1042,10 @@ export class LiveIntelligence {
     // (PrivatePackageRules.reread): every directory an earlier walk gave stays an input, and what the last rules said is
     // held while its source is missing. Built from nothing here, a re-walk forgot both (review 15, F1, F2).
     this.privateRules = this.privateRules.reread(process.env, { dirs: [...new Set([...(projectRoot ? [projectRoot] : []), ...groups.map((g) => g.dir)])], memberDirs: memberConfigDirs });
-    // Put in place with the groups, below: a call in flight that refreshed in between read the set again from the new half and the
-    // old, where a folder just repaired was in neither, and sent its names (review of 2026-12-31, W2).
+    // Everything else this reading finds is put in place in one step, at its end (nextReading).
+    const rules = this.privateRules;
+    const begun = this.generation;
+    const next = this.nextReading();
     let read: UnlockedRead | null = null;
     if (unlocked) {
       yield;
@@ -1054,9 +1056,10 @@ export class LiveIntelligence {
     // is away or the file that reason came from is missing (a requirements file deleted, or the folder now another
     // ecosystem's project: review 19, F4); one whose folder and file are there but is no group now was changed, and is
     // forgotten (review 17, F2). The groups read before as they are now (a lockfile refresh may have changed one since).
-    for (const r of this.groupResults) this.knownGroups.set(groupKey(r.group), { dir: path.resolve(r.group.dir), ecosystem: mapEcosystem(r.group.language), ...groupWideFrom(this.groupFilesWide(r)) });
+    next.knownGroups = new Map(this.knownGroups);
+    for (const r of this.groupResults) next.knownGroups.set(groupKey(r.group), { dir: path.resolve(r.group.dir), ecosystem: mapEcosystem(r.group.language), ...groupWideFrom(this.groupFilesWide(r)) });
     const present = new Set(groups.map(groupKey));
-    this.awayGroups = new Map([...this.knownGroups].filter(([key, g]) => !present.has(key) && (!projectExists(g.dir) || (g.from !== undefined && !projectExists(g.from)))));
+    next.awayGroups = new Map([...next.knownGroups].filter(([key, g]) => !present.has(key) && (!projectExists(g.dir) || (g.from !== undefined && !projectExists(g.from)))));
     const results: GroupResolution[] = [];
     const onStep = (step: InitStep) => {
       this.initStep = step;
@@ -1067,21 +1070,25 @@ export class LiveIntelligence {
       results.push(yield* resolveGroupSteps(group, onStep));
       yield;
     }
-    this.groupResults = results;
+    next.groupResults = results;
     if (read) {
-      this.unlockedSources = read.sources;
-      this.memberPass = read.pass;
-      this.walkDue = read.sources?.repaired === true;
+      next.unlockedSources = read.sources;
+      next.memberPass = read.pass;
+      next.walkDue = read.sources?.repaired === true;
       // One that was not read and changed while the groups were is heard in this reading, not from the next call on.
-      if (read.sources?.manifests.some(isUnreadPython)) runSteps(this.refreshUnlockedSteps());
+      if (read.sources?.manifests.some(isUnreadPython)) runSteps(next.refreshUnlockedSteps());
     }
     // Before the set is built: which packages are the project's own is judged against its root.
-    this.projectRoot = projectRoot;
-    yield* this.rebuildDependencySetSteps();
-    this.knownGroups = new Map([...[...this.knownGroups].filter(([key]) => this.awayGroups.has(key)), ...results.map((r): [string, KnownGroup] => [groupKey(r.group), { dir: path.resolve(r.group.dir), ecosystem: mapEcosystem(r.group.language), ...groupWideFrom(this.groupFilesWide(r)) }])]);
+    next.projectRoot = projectRoot;
+    yield* next.rebuildDependencySetSteps();
+    next.knownGroups = new Map([...[...next.knownGroups].filter(([key]) => next.awayGroups.has(key)), ...results.map((r): [string, KnownGroup] => [groupKey(r.group), { dir: path.resolve(r.group.dir), ecosystem: mapEcosystem(r.group.language), ...groupWideFrom(next.groupFilesWide(r)) }])]);
+    // A call in flight that read the rules or a lockfile again while this reading was paused knew more than it: once more, of these groups.
+    const overtaken = this.generation !== begun || this.privateRules !== rules;
+    this.putInPlace(next);
     this.initialized = true;
     // Read: out of FAILED (only an init that finishes gets here).
     this.failure = null;
+    if (overtaken && !this.refreshIfLockfilesChanged()) this.rebuildOrFail();
     return true;
   }
 
@@ -1090,10 +1097,44 @@ export class LiveIntelligence {
    * send. They are kept in `privateDeps` so every answer says they were not checked.
    */
   private rebuildDependencySet(): void {
-    runSteps(this.rebuildDependencySetSteps());
+    const next = this.nextReading();
+    runSteps(next.rebuildDependencySetSteps());
+    this.putInPlace(next);
   }
 
-  /** rebuildDependencySet as steps, pausing between its passes (pre-publish round 10, W11). */
+  /**
+   * What a reading finds, apart from this layer until all of it is there (putInPlace): it reads as this layer does where it
+   * has set nothing itself, and what it sets is its own. A reading pauses, and wrote each part into the layer as it went:
+   * a call in flight that asked about any name at a pause was answered from half of it, and kept an index made from that
+   * half, which the set was then built from: a name that yarn.lock takes from a private host was sent from then on; one
+   * that read a lockfile again at a pause had its newer set written over by the older (review of 2026-12-31, W1 to W5).
+   */
+  private nextReading(): LiveIntelligence {
+    const next = Object.create(this) as LiveIntelligence;
+    // The step a reading is at is the layer's own, whoever does the work: failClosed names it.
+    Object.defineProperty(next, "initStep", { get: () => this.initStep, set: (step: InitStep) => (this.initStep = step) });
+    return next;
+  }
+
+  /** Puts a finished reading in place, whole and in one turn, and drops what was answered from the one before. */
+  private putInPlace(next: LiveIntelligence): void {
+    // A walk that a call in flight found due meanwhile is due still.
+    const walkDue = this.walkDue || next.walkDue;
+    Object.assign(this, next, { walkDue });
+    this.resolvedAt = new Date().toISOString();
+    // The scan of the set before says nothing of this one: dropped here, by whatever builds a set. Each caller did it for
+    // itself, and the walk of a running server did not: after a pull that added a folder, a package moved to a vulnerable
+    // version was called clean (review of 2026-12-31, X1).
+    this.generation++;
+    this.lastVulnScan = null;
+    this.warmup = null;
+    this.warmupFailedAt = null;
+  }
+
+  /**
+   * The steps that build the dependency set, pausing between its passes (pre-publish round 10, W11). Run on a nextReading,
+   * never on the layer itself. No pause after the set is assembled: what this process remembers of names changes with it.
+   */
   private *rebuildDependencySetSteps(): Steps<void> {
     this.initStep = "classifying private names";
     this.lockPrivateIndexes = new WeakMap();
@@ -1264,11 +1305,6 @@ export class LiveIntelligence {
       kind: privateWhy.get(key(dep))?.kind ?? "name",
       ...(privateWhy.get(key(dep))?.unreadable_file ? { unreadable_file: privateWhy.get(key(dep))!.unreadable_file } : {}),
     }));
-    // What was asked of the set while it was being built was answered from the one before: forgotten, now that this one is
-    // in place. Dropped at the start alone, a call in flight at a pause filled them again from the old set, and they stood.
-    this.publicNames = null;
-    this.privateSet = null;
-    this.privateShorts = null;
     // Private for the rest of the process, for every project (private-guard.ts, blind audit round 5, 4).
     // A private-registry name is private for the rest of the process; a name the lockfile installs from
     // a path, git or a URL joins this project's non-registry list instead (replaced on every rebuild).
@@ -1297,14 +1333,6 @@ export class LiveIntelligence {
     }
     pushAll(nonRegistryEntries, this.noteHeard());
     if (nonRegistryRoot) setNonRegistryNames(nonRegistryRoot, nonRegistryEntries);
-    this.resolvedAt = new Date().toISOString();
-    // The scan of the set before says nothing of this one: dropped here, by whatever builds a set. Each caller did it for
-    // itself, and the walk of a running server did not: after a pull that added a folder, a package moved to a vulnerable
-    // version was called clean (review of 2026-12-31, X1).
-    this.generation++;
-    this.lastVulnScan = null;
-    this.warmup = null;
-    this.warmupFailedAt = null;
   }
 
   /** heardPrivate of every folder that has such a file, kept for the names asked about. */

@@ -199,15 +199,15 @@ describe("a call in flight that refreshes while another call reads the project a
     await live.readProjectYielding(root, walk);
     write({ "svc/pyproject.toml": OWN });
     const inside = live as unknown as Inside & { failClosed(root: string, groups: [], dirs: [], error: Error): void };
-    const build = inside.rebuildDependencySetSteps.bind(live);
+    const build = inside.rebuildDependencySetSteps;
     let failed = false;
-    inside.rebuildDependencySetSteps = function* (...args: unknown[]) {
+    inside.rebuildDependencySetSteps = function* (this: Inside, ...args: unknown[]) {
       if (!failed) {
         failed = true;
         yield;
         inside.failClosed(root, [], [], Object.assign(new Error("EIO"), { code: "EIO" }));
       }
-      return yield* build(...args);
+      return yield* build.apply(this, args);
     };
     await call();
     expect(live.initFailure()).not.toBeNull();
