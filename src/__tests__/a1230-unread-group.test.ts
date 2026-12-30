@@ -10,6 +10,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { callMark, LiveIntelligence } from "../live/index.js";
 import { resetPrivateGuard } from "../live/private-guard.js";
+import { INCLUDE_CLOCK } from "../live/lockfile-parsers-pygo.js";
 import { wholeTurn } from "../live/yield-point.js";
 import { scanProjectTree, treeResolutionGroups } from "../project-tree.js";
 
@@ -296,6 +297,23 @@ it("a file whose whole name a variable gives includes one outside the project: n
 });
 
 describe("the bound on includes counts files, not lines", () => {
+  // The other bound, the time (INCLUDE_READ_MS), stands still in these: on a busy machine 300 files can take longer.
+  let real: () => number;
+  beforeEach(() => {
+    real = INCLUDE_CLOCK.now;
+    INCLUDE_CLOCK.now = () => 0;
+  });
+  afterEach(() => {
+    INCLUDE_CLOCK.now = real;
+  });
+
+  it("the time is a bound of its own: past it the names are withheld, and why is said", async () => {
+    let reads = 0;
+    INCLUDE_CLOCK.now = () => 1e9 * ++reads;
+    await start({ "svc/requirements.txt": "-r x.in\nzz-new==1.0\n", "svc/x.in": "six==1.16.0\n" });
+    expect(await held()).toContain("was not reached: reading the includes took longer than");
+  });
+
   it("700 spellings of one path are one file", async () => {
     await start({ "svc/requirements.txt": Array.from({ length: 700 }, (_, i) => `-r ${"./".repeat(i + 1)}x.in\n`).join("") + "zz-new==1.0\n", "svc/x.in": "six==1.16.0\n" });
     expect(await held()).toBeNull();
