@@ -215,6 +215,60 @@ describe("a lockfile written again from the public registry", () => {
     await call();
     expect(held()).toBe(false);
   });
+  // An entry of the same name that is no registry copy, beside the registry copy the mirror served (V1).
+  const REGISTRY = "https://registry.npmjs.org";
+  const nested = (host: string) => ({
+    "node_modules/debug": { version: "4.3.4", resolved: `${REGISTRY}/debug/-/debug-4.3.4.tgz` },
+    "node_modules/debug/node_modules/ms": { version: "1.0.0", resolved: `https://${host}/ms/-/ms-1.0.0.tgz` },
+  });
+  const beside = (dir: string, dependency: string, packages: object) => {
+    const dependencies = { debug: "4.3.4", ms: dependency };
+    return { [`${dir}package.json`]: JSON.stringify({ name: "a", dependencies }), [`${dir}package-lock.json`]: JSON.stringify({ name: "a", lockfileVersion: 3, packages: { "": { dependencies }, ...packages } }) };
+  };
+  const alias = (dir: string, host: string) => beside(dir, "npm:lodash@4.17.21", { ...nested(host), "node_modules/ms": { name: "lodash", version: "4.17.21", resolved: `${REGISTRY}/lodash/-/lodash-4.17.21.tgz` } });
+  const local = (dir: string, host: string) => beside(dir, "file:vendor/ms", { ...nested(host), "node_modules/ms": { resolved: "vendor/ms", link: true }, "vendor/ms": { version: "3.0.0" } });
+  it.each([
+    ["an alias key in its lockfile", (host: string) => alias("", host)],
+    ["a local folder in its lockfile", (host: string) => local("", host)],
+    ["an alias key in another folder", (host: string) => ({ ...project("a", host), ...alias("svc/", PUBLIC) })],
+    ["a local folder in another folder", (host: string) => ({ ...project("a", host), ...local("svc/", PUBLIC) })],
+  ])("opens a package that %s has the name of", async (_what, files) => {
+    write({ ...PIN, ...files(PRIVATE) });
+    await live.readProjectYielding(root, walk);
+    expect(held()).toBe(true);
+    write(files(PUBLIC));
+    await call();
+    expect(held()).toBe(false);
+  });
+  it("opens a crate that a path crate of another version has the name of", async () => {
+    const crate = (name: string, version: string, source: string) => `[[package]]\nname = "${name}"\nversion = "${version}"\n${source ? `source = "${source}"\n` : ""}`;
+    const files = (index: string) => ({
+      "Cargo.toml": '[package]\nname = "a"\nversion = "1.0.0"\n[dependencies]\nserde = { path = "serde" }\n',
+      "Cargo.lock": `version = 3\n${crate("a", "1.0.0", "")}${crate("serde", "2.0.0", "")}${crate("serde", "1.0.1", `registry+${index}`)}`,
+      "serde/Cargo.toml": '[package]\nname = "serde"\nversion = "2.0.0"\n',
+    });
+    write({ ...PIN, ...files("https://crates.zz.invalid/index") });
+    await live.readProjectYielding(root, walk);
+    expect(live.lookupPrivateReason("crates.io", "serde")).not.toBeNull();
+    write(files("https://github.com/rust-lang/crates.io-index"));
+    await call();
+    expect(live.lookupPrivateReason("crates.io", "serde")).toBeNull();
+  });
+  it("what is asked while the set is built is not answered from the old set afterwards", async () => {
+    write({ ...PIN, "package.json": manifest(["ms"]), "package-lock.json": lock(PUBLIC) });
+    await live.readProjectYielding(root, walk);
+    const inner = live as unknown as { rebuildDependencySetSteps(): Generator<void>; auditDeps: { name: string }[]; publicNames: Set<string> | null };
+    const real = inner.auditDeps;
+    inner.auditDeps = [];
+    let pauses = 0;
+    for (const _ of { [Symbol.iterator]: () => inner.rebuildDependencySetSteps() }) {
+      pauses++;
+      live.installsPublicly("npm", "ms");
+    }
+    expect(pauses).toBeGreaterThan(0);
+    expect(real.map((d) => d.name)).toEqual(["ms"]);
+    expect(live.installsPublicly("npm", "ms")).toBe(true);
+  });
   it("opens nothing where a manifest alone names the package, its lockfile deleted", async () => {
     write({ ...PIN, "package.json": manifest(["ms"]), "package-lock.json": lock(PRIVATE) });
     await live.readProjectYielding(root, walk);

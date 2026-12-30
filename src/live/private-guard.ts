@@ -145,7 +145,8 @@ const rememberedScopes = new Map<string, string>();
 /**
  * The projects (by root) whose own reading found each remembered name private. Such a project is never exempt from it
  * (rememberedPrivate): its lockfile gone and the manifest still declaring the name, the name counted as installed
- * publicly and was sent (privacy round 9, found by the oracle). Once the project installs the name from the public registry again, it is exempt again (foundPublicAgain).
+ * publicly and was sent (privacy round 9, found by the oracle). Once the project installs the name from the public
+ * registry again, it is exempt again (foundPublicAgain).
  */
 const foundBy = new Map<string, Set<string>>();
 
@@ -171,9 +172,10 @@ export function rememberPrivateName(ecosystem: string, name: string, why: string
 
 /**
  * The project in `root` was read again: a name it had found private in a lockfile is its own finding no longer once
- * `isPublic` says that the project as it is now installs it from the public registry. Remembered past that, a lockfile written again from the public registry after a company mirror
- * left its packages NOT CHECKED until a restart, also where the folder that showed the mirror had dropped the package, lost
- * its lockfile or gone (reviews of 2026-12-31, Y1 and Z1; 6.7.2 checks them). For every other project it stays private.
+ * `isPublic` says that the project as it is now installs it from the public registry. Remembered past that, a lockfile
+ * written again from the public registry after a company mirror left its packages NOT CHECKED until a restart, also where
+ * the folder that showed the mirror had dropped the package, lost its lockfile or gone (reviews of 2026-12-31, Y1 and Z1;
+ * 6.7.2 checks them). For every other project it stays private.
  */
 export function foundPublicAgain(root: string, isPublic: (ecosystem: string, name: string) => boolean): void {
   const at = path.resolve(root);

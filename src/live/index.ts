@@ -1264,6 +1264,11 @@ export class LiveIntelligence {
       kind: privateWhy.get(key(dep))?.kind ?? "name",
       ...(privateWhy.get(key(dep))?.unreadable_file ? { unreadable_file: privateWhy.get(key(dep))!.unreadable_file } : {}),
     }));
+    // What was asked of the set while it was being built was answered from the one before: forgotten, now that this one is
+    // in place. Dropped at the start alone, a call in flight at a pause filled them again from the old set, and they stood.
+    this.publicNames = null;
+    this.privateSet = null;
+    this.privateShorts = null;
     // Private for the rest of the process, for every project (private-guard.ts, blind audit round 5, 4).
     // A private-registry name is private for the rest of the process; a name the lockfile installs from
     // a path, git or a URL joins this project's non-registry list instead (replaced on every rebuild).
@@ -1713,21 +1718,19 @@ export class LiveIntelligence {
 
   /**
    * Whether the project as it was just read installs `name` from the public registry, for a name one of its lockfiles had
-   * shown to come from a private host (foundPublicAgain): a lockfile that was read holds it, or a requirements file pins
-   * it, and no group has a reason to withhold it. Not where nothing but a manifest names it: its lockfile deleted, a private
-   * dependency was sent (privacy round 9). A lockfile that is there and cannot be read (half written by an install) withholds
-   * by itself. One that names no host (pnpm's, npm's without `resolved`) is taken for one from the public registry, as
-   * everywhere else and in 6.7.2.
+   * shown to come from a private host (foundPublicAgain). The set just built says so: it holds the name as public and has no
+   * private copy of it. Asked by a rule of its own, an alias, a workspace member or a `path` entry of the same name beside
+   * the registry copy kept the package NOT CHECKED until a restart (review of 2026-12-31, V1; 6.7.2 checks it). And a
+   * lockfile or a requirements file holds it: where nothing but a manifest names it, its lockfile deleted, a private
+   * dependency was sent (privacy round 9). What names no host (pnpm's lockfile, npm's without `resolved`, a pin) is taken
+   * for the public registry, as everywhere else and in 6.7.2: also while the lockfile that named the private host is half
+   * written, for a name only that lockfile holds.
    */
   private installsPubliclyNow(ecosystem: string, name: string): boolean {
-    let found = false;
-    for (const r of this.groupResults) {
-      if (mapEcosystem(r.group.language) !== ecosystem) continue;
-      if (!this.lockedNamesOf(r).has(name)) continue;
-      if (this.privateReasonIn(r, ecosystem, name, null) !== null || this.lockPrivateIndex(r, ecosystem).has(name)) return false;
-      found ||= r.source?.kind === "lockfile" || r.sources.some((s) => s.kind === "manifest" && /\.(?:txt|in)$/i.test(s.path));
-    }
-    return found;
+    if (!this.installsPublicly(ecosystem, name) || this.privateSetReason(ecosystem, name) !== null) return false;
+    return this.groupResults.some(
+      (r) => mapEcosystem(r.group.language) === ecosystem && this.lockedNamesOf(r).has(name) && (r.source?.kind === "lockfile" || r.sources.some((s) => s.kind === "manifest" && /\.(?:txt|in)$/i.test(s.path))),
+    );
   }
 
   /** Whether this project installs `name` (normalised for `ecosystem`) from the public registry. */
