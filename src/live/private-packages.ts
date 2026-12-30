@@ -42,7 +42,7 @@ import { exactVersion, MAX_LOCKFILE_LINE, parsePnpmKey, textLines } from "./js-l
 import { bothSides, notAllRead } from "./conflict-sides.js";
 import { pipfileSources } from "./pipfile-sources.js";
 import { noteRead, tooManyReads, WATCHED_READS, withReadsNoted } from "./reads-seen.js";
-import { type FolderListing, listedName, withFoldersListed } from "./folder-listing.js";
+import { withFoldersListed } from "./folder-listing.js";
 import { asOneRuleReading, readRuleFile, TWO_ENCODINGS_FILE, UNDECODED_TEXT, type RuleFileRead } from "./text-file.js";
 import { tomlTable } from "../project-manifests.js";
 import { runSteps, STEP_MASK, type Steps } from "./yield-point.js";
@@ -58,7 +58,7 @@ import {
   stripComment,
   UNREADABLE_URL,
 } from "./private-hosts.js";
-import { BOUND_WORDS, childFolders, configTextBound, MAX_CONFIG_BYTES, MAX_CONFIG_CHAIN, MAX_CONFIG_NESTING } from "./config-limits.js";
+import { BOUND_WORDS, childFolders, configTextBound, folderListing, MAX_CONFIG_BYTES, MAX_CONFIG_CHAIN, MAX_CONFIG_NESTING } from "./config-limits.js";
 import { existsBelow, notThereCode } from "../path-links.js";
 import { decide, shownVariables, writtenLabel, type EnvExpanded, type Located } from "./env-text.js";
 import {
@@ -124,7 +124,7 @@ import { iniEntries, type LineSet, physicalLines, rawRegistryUrls, registryLikeK
 import { BUN_DOTENV, BUN_DOTENV_FILES, dotenvRegistry, dotenvUnknown, PIPENV_DOTENV } from "./dotenv-registry.js";
 import { envFileVariables } from "./yarn-env-files.js";
 import { requirementIndexOptions } from "./lockfile-parsers-pygo.js";
-import { projectExists, projectOpendirSync, projectReaddirSync, projectRealpathNative, projectRealpathSync } from "../project-fs.js";
+import { projectExists, projectReaddirSync, projectRealpathNative, projectRealpathSync } from "../project-fs.js";
 import { fileNameKey } from "./file-names.js";
 import { pathReachPlatform } from "../path-reach.js";
 import { isInside, repositoryTop } from "../repository-top.js";
@@ -1882,36 +1882,6 @@ function cargoIncludeFolders(cargoHome: string, projects: readonly string[], hom
     return !projects.some((project) => holds(path.resolve(project)) || holds(repositoryTop(project, path, home)));
   });
   return [cargoHome, ...kept];
-}
-
-/**
- * `most`: the entries of a folder listed for one reading; past it the folder is asked name by name. `settledMs`: a folder
- * changed less than this ago may change again under the same time (a Linux clock tick is 4 ms), so it is asked name by name
- * too. Fields, so that a test can set them.
- */
-export const FOLDER_LISTED = { most: 4096, settledMs: 100 };
-
-/** What is in a folder of the project (folder-listing.ts), or null where that is not certain. */
-function folderListing(dir: string): FolderListing | null {
-  try {
-    const signature = fileSignature(dir);
-    // Its times are the first part and, of a folder, the last; a folder that is not there or not followed has none.
-    const parts = signature.split(":");
-    if (parts.length !== 4 || ![parts[0], parts[3]].every((time) => Math.abs(Date.now() - Number(time)) > FOLDER_LISTED.settledMs)) return null;
-    const names = new Set<string>();
-    const entries = projectOpendirSync(dir);
-    try {
-      for (let e = entries.readSync(), n = 0; e !== null; e = entries.readSync()) {
-        if (++n > FOLDER_LISTED.most) return null;
-        names.add(listedName(e.name));
-      }
-    } finally {
-      entries.closeSync();
-    }
-    return { signature, names };
-  } catch {
-    return null;
-  }
 }
 
 /** The rules for one project: what its files, the user's files and the environment say is private. */
