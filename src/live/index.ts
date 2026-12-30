@@ -33,7 +33,7 @@ import { unknownPackageJson } from "./unread-package.js";
 import { bothSides, bothSidesSteps, notAllRead } from "./conflict-sides.js";
 import { withReadsNoted } from "./reads-seen.js";
 import { groupIsStale, resolveGroup, resolveGroupSteps, unlockedManifestSourcesSteps, unlockedPythonGroups, withDeclaredNames, type GroupResolution, type ResolutionGroup } from "./resolution.js";
-import { runSteps, runStepsYielding, STEP_MASK, type Steps, yieldIfDue } from "./yield-point.js";
+import { runSteps, runStepsYielding, STEP_MASK, type Steps, wholeTurn, yieldIfDue } from "./yield-point.js";
 import { mapEcosystem } from "./version-resolver.js";
 import { oneMemberPass, takeMemberPass, type MemberPass } from "./cargo-members.js";
 import type { CargoManifestsRead, CargoRootsRead } from "./private-packages.js";
@@ -147,6 +147,10 @@ function walkShape(listed: ReturnType<ProjectWalk>): string {
     listOf(listed.discovery?.unlockedForSources).map((m) => m.path).sort(),
   ]);
 }
+
+/** A manifest no lockfile holds (TreeDiscovery). `unread`, `unreadable`: it did not read when the project was walked. */
+type ListedManifest = { path: string; ecosystem: string; unread?: true; unreadable?: string };
+const isUnreadPython = (m: ListedManifest): boolean => m.ecosystem === "PyPI" && (m.unread === true || m.unreadable !== undefined);
 
 /** The fields of a package.json that say where a dependency comes from, or name other manifests that do. */
 const NPM_SOURCE_FIELD = /dependencies|workspaces|overrides|resolutions|catalog|^pnpm$/i;
@@ -281,7 +285,7 @@ export class LiveIntelligence {
    * from, and each manifest's signature as it was read (refreshUnlockedSources). Replaced whole, never changed in
    * place: the answers kept for a reading are kept for this object (keptMatches).
    */
-  private unlockedSources: { index: Map<string, PrivateIndexEntry>; unread: Map<string, { why: string; file: string }>; signatures: Map<string, FileSignature>; root: string; manifests: ReadonlyArray<{ path: string; ecosystem: string }>; known: ResolutionGroup[]; conflicts?: ReadonlyMap<string, "whole" | "open">; heard?: Array<{ dir: string; heard: HeardNames }> } | null = null;
+  private unlockedSources: { index: Map<string, PrivateIndexEntry>; unread: Map<string, { why: string; file: string }>; signatures: Map<string, FileSignature>; root: string; manifests: readonly ListedManifest[]; known: ResolutionGroup[]; conflicts?: ReadonlyMap<string, "whole" | "open">; heard?: Array<{ dir: string; heard: HeardNames }> } | null = null;
   /** Local code a group's go.work, uv.lock or poetry.lock names with its directory (PrivateIndexEntry.at). */
   private localPackages = new Map<GroupResolution, PrivateIndexEntry[]>();
   /** The project's own packages recognised in the dependency set, by `${ecosystem}\0${normalised name}`. */
@@ -719,22 +723,33 @@ export class LiveIntelligence {
    */
   private unreadPythonChanged(): boolean {
     const read = this.unlockedSources;
-    return this.walkDue || (read !== null && read.manifests.some((m) => m.ecosystem === "PyPI") && anySignatureChanged(read.signatures));
+    return this.walkDue || (read !== null && read.manifests.some(isUnreadPython) && anySignatureChanged(read.signatures));
   }
 
   /** Such a change was met by a reading that walks no project (refreshUnlockedSources): the next call walks it. */
   private walkDue = false;
 
   private async walkAgain({ started, walk }: { started: string; walk: ProjectWalk }): Promise<boolean> {
-    this.walkDue = false;
     const before = this.lastShape;
+    const asOf = this.unlockedSources ? signatureMap(this.unlockedSources.signatures.keys()) : null;
     const listed = this.listProject(started, walk);
     if (!listed) return false;
     // The same report: nothing more is read than the rules that changed.
     if (this.lastShape === before) {
+      // A turn for the event loop after each step (6 s with no answer to a ping in a project of 300 folders). A call that
+      // begins meanwhile waits for this reading (lookForChanges).
+      const run = this.initRun;
+      await wholeTurn();
+      // (Not where another reading of the project took over in that turn.)
+      if (!(await runStepsYielding(this.refreshUnlockedSteps(true), () => this.initRun === run, false))) return false;
+      await wholeTurn();
+      // A file that changed since this walk began may not be as it read it: the next call walks again.
+      this.walkDue = asOf !== null && anySignatureChanged(asOf);
       this.refreshPrivateRules();
+      await wholeTurn();
       return true;
     }
+    this.walkDue = false;
     // No project where it was (rule 1: a walk that finds none has not read it): the groups read stand, but a folder holding
     // a settings file that walk reported is read (a settings file added while the only sub-project is away was never read).
     if (this.groupResults.length > 0 && !foundProject(listed)) {
@@ -904,7 +919,7 @@ export class LiveIntelligence {
   /** The Cargo workspace members read for the start that is under way (the walk's reading of them), until the set is built. */
   private memberPass: MemberPass | null = null;
 
-  private *readUnlockedSources(root: string, manifests: ReadonlyArray<{ path: string; ecosystem: string }>, known: ResolutionGroup[], pass?: MemberPass): Steps<LiveIntelligence["unlockedSources"]> {
+  private *readUnlockedSources(root: string, manifests: readonly ListedManifest[], known: ResolutionGroup[], pass?: MemberPass): Steps<LiveIntelligence["unlockedSources"]> {
     try {
       // Signatures first: a write that lands while a manifest is read still reads as a change.
       // A pyproject.toml that reads is a group, whose rules are read as a group's: only one that was not read is here, or one a uv.lock covers.
@@ -933,41 +948,21 @@ export class LiveIntelligence {
     }
   }
 
-  /** A manifest of unlockedSources that changed since it was read: read again (stat calls only; once per tool call). */
-  private refreshUnlockedSources(): void {
-    const kept = this.unlockedSources;
-    if (!kept || !anySignatureChanged(kept.signatures)) return;
-    const read = runSteps(this.readUnlockedSources(kept.root, kept.manifests, kept.known));
-    // What a folder said stands until the walk that makes it a group: the refresh a tool makes inside a call took the change
-    // away from the next call's look, and a repaired folder's names were sent from then on (2026-12-30).
-    if (this.rereadWith && kept.manifests.some((m) => m.ecosystem === "PyPI")) {
-      this.walkDue = true;
-      const still = new Set((read?.heard ?? []).map((h) => h.dir));
-      const gone = (kept.heard ?? []).filter((h) => !still.has(h.dir));
-      if (read && gone.length > 0) read.heard = [...(read.heard ?? []), ...gone];
-    }
-    this.unlockedSources = read;
-    if (kept.heard || this.unlockedSources?.heard) this.noteHeard();
-  }
-
   /**
-   * The settings above a folder that is no group (UnlockedManifestSources.heard), read as those above a group are: an
-   * index of the workspace it is a member of. Not the folder's own, whose damaged file would withhold every name in it
-   * where nothing names a source; nor, for that reason, one above it that is damaged too and names none.
+   * A manifest of unlockedSources that changed since it was read: read again (stat calls only; once per tool call).
+   * `walked`: the project was just walked and its shape is the same. Without, a pyproject.toml that did not read may be one of a
+   * group now, and the walk that makes it one comes with the next call. Until then what its folder's files say is heard, damaged
+   * or not: the refresh a tool makes inside a call met a repair first, and the names were sent (2026-12-30).
    */
-  private readAboveHeard(): void {
-    const read = this.unlockedSources;
-    const heard = read?.heard ?? [];
-    // (Those the first reading of the rules had: 200 damaged files right below the root cost a second more, read twice.)
-    const had = new Set([read?.root ?? "", ...(read?.known ?? []).map((g) => g.dir)].map((d) => path.resolve(d)));
-    const quiet = new Set(heard.filter(({ heard: h }) => h.wide.length === 0 && h.entries.length === 0 && !h.past).map((h) => h.dir));
-    const above = new Set<string>();
-    for (const { dir } of heard) {
-      let up = path.dirname(dir);
-      while (quiet.has(up)) up = path.dirname(up);
-      if (!had.has(path.resolve(up))) above.add(up);
-    }
-    if (above.size > 0) this.privateRules = this.privateRules.reread(process.env, { dirs: [...above] });
+  private *refreshUnlockedSteps(walked = false): Steps<true> {
+    const kept = this.unlockedSources;
+    if (!kept || !(anySignatureChanged(kept.signatures) || (walked && this.walkDue))) return true;
+    const due = !walked && this.rereadWith !== null && kept.manifests.some(isUnreadPython);
+    const read = yield* this.readUnlockedSources(kept.root, due ? kept.manifests.map((m) => (isUnreadPython(m) ? { ...m, changed: true as const } : m)) : kept.manifests, kept.known);
+    this.walkDue = due;
+    this.unlockedSources = read && { ...read, manifests: kept.manifests };
+    if (kept.heard || this.unlockedSources?.heard) this.noteHeard();
+    return true;
   }
 
   private applyGroups(groups: ResolutionGroup[], projectRoot: string | null, memberConfigDirs: string[] = [], unlocked?: Steps<void>): void {
@@ -994,7 +989,6 @@ export class LiveIntelligence {
     if (unlocked) {
       yield;
       yield* unlocked;
-      this.readAboveHeard();
       yield;
     }
     // A group read before that is no group now is kept, with the registry-wide reason its own files gave, while its folder
@@ -1914,7 +1908,7 @@ export class LiveIntelligence {
     // A file or folder the rules came from that is gone (the root or a member's folder away, an emptied root) keeps its
     // rules in force beside the fresh read (PrivatePackageRules.reread: the held set; review 14, F2).
     // The manifests with no lockfile that are no group, read again when one changed (F15): here, at the top of every call.
-    if (!this.failure) this.refreshUnlockedSources();
+    if (!this.failure) runSteps(this.refreshUnlockedSteps());
     if (this.failure || (!more && !this.privateRules.stale())) return false;
     const before = this.privateRules.fingerprint();
     this.privateRules = this.privateRules.reread(process.env, more ?? {});

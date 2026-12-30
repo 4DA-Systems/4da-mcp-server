@@ -274,9 +274,9 @@ describe("a requirements file that is damaged is read through, for where names c
     const live = project({ "svc/uv.toml": 'index-url = "https://pypi.zz.invalid/simple"\n', "svc/pyproject.toml": HEAD + "<<<<<<< ours\n" });
     expect(held(live)).toContain(path.join(root, "svc", "pyproject.toml"));
     fs.writeFileSync(path.join(root, "svc/pyproject.toml"), HEAD.replace("zz-new", "six"));
-    // A refresh alone takes nothing away; the next call walks the project again.
+    // What the repaired file says counts at once; the next call walks the project again.
     live.refreshPrivateRules();
-    expect(held(live)).not.toBeNull();
+    expect(held(live)).toBeNull();
     await live.beginCall(callMark());
     live.refreshIfLockfilesChanged();
     expect(held(live)).toBeNull();

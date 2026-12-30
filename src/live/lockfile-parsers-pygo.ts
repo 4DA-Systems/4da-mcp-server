@@ -23,7 +23,7 @@ import { pdmDevRequirements, pyprojectRequirements, uvOverrideRequirements } fro
 import { inlineTableKeys, poetryLockedNames, poetryRequirements } from "./poetry-requirements.js";
 import { tomlHeader, tomlKeyValue, tomlLines, tomlString } from "./private-hosts.js";
 import { danglingDamage, INTERIOR_DAMAGE, manifestAheadProblem, manifestAheadText, notComparedProblem } from "./lockfile-parsers-rbphp.js";
-import { type DamagedFile, decodeText, shownPath, isMergeConflictError, lookedAt, namedByInclude, readingFolder, readRuleFile, readTextFile, FileTooLargeError } from "./text-file.js";
+import { type DamagedFile, decodeText, shownPath, isMergeConflictError, lookedAt, metDamage, namedByInclude, readingFolder, readRuleFile, readTextFile, FileTooLargeError } from "./text-file.js";
 import { withoutMarkers } from "./conflict-sides.js";
 import { mayHoldOptions, tablelessLockSources, unreadFileEntry, unreadLockSources, unreadPart, unreadRemedy } from "./unread-file.js";
 import { tomlSyntaxProblem } from "./lockfile-parsers.js";
@@ -188,22 +188,14 @@ export function devOnlyRequirements(includes: ReadonlyArray<{ from: string; to: 
  *
  * A folder with a damaged file is read once more through the damage, for `heard` alone: a requirements file, a lockfile, a
  * pyproject.toml or a Pipfile, for the index may stand in any of them and the name in any other (each pair was tried, 2026-12-30). `notRead`: why the folder
- * is not checked at all (a file past its size): `heard` is given whatever is damaged.
+ * is not checked at all (a file past its size; `error` null: one that changed inside a call): `heard` is given whatever is damaged.
  */
 export function resolvePython(cwd: string, scanRoot: string = cwd, notRead?: DamagedFile): VersionSource {
   const { answer: read, damaged } = readingFolder(() => pythonSource(cwd, scanRoot), false);
   const unread = damaged ?? notRead;
   if (!unread) return read;
   const { answer: { seen, beside }, past, raw } = readingFolder(() => ({ seen: damaged ? pythonSource(cwd, scanRoot) : read, beside: heardInToml(cwd) }), damaged !== null);
-  const locks = unreadLockEntries(cwd, unread.error);
-  const heard: HeardNames = {
-    ...notReadAs(unread),
-    entries: [...(seen.privateIndex ?? []).filter((p) => p.indexUnknown === undefined), ...beside.entries, ...locks.entries],
-    names: [...new Set([...seen.versions.keys(), ...(seen.unpinned ?? []).flatMap((u) => u.names), ...(seen.uncheckable ?? []).map((u) => u.name), ...beside.names, ...locks.names])],
-    // A source that is known. One that is not (an include that is not there) hides no name another file installs, as in a whole file.
-    wide: [...(seen.registryWide ?? []).filter((w) => w.indexUnknown === undefined), ...beside.wide],
-    ...(past ? { past: true as const } : {}),
-  };
+  const heard = heardNames(cwd, unread, seen, beside, past);
   // A whole file that includes a damaged one, whose index was not known for it: known now, and nothing in the folder names a source.
   const settled = damaged !== null && !past && heard.wide.length === 0 && heard.entries.length === 0 && raw.every(namesNoOtherIndex);
   const stillUnknown = new Set((seen.registryWide ?? []).filter((w) => w.indexUnknown !== undefined).map((w) => w.file));
@@ -212,6 +204,29 @@ export function resolvePython(cwd: string, scanRoot: string = cwd, notRead?: Dam
   const stands = (w: { file: string; indexUnknown?: string }) => w.indexUnknown === undefined || stillUnknown.has(w.file);
   const known = settled ? { registryWide: (read.registryWide ?? []).filter(stands), privateIndex: (read.privateIndex ?? []).filter(stands) } : {};
   return { ...read, ...known, heard, ...(seen.inputs ? { inputs: [...new Set([...(read.inputs ?? []), ...seen.inputs])] } : {}) };
+}
+
+/** What a folder one of whose files is not read says of names and where they come from: `seen` and `beside` as read through its damage. */
+function heardNames(cwd: string, unread: DamagedFile, seen: VersionSource, beside: ReturnType<typeof heardInToml>, past: boolean): HeardNames {
+  const locks = unreadLockEntries(cwd, unread.error);
+  return {
+    ...notReadAs(unread),
+    entries: [...(seen.privateIndex ?? []).filter((p) => p.indexUnknown === undefined), ...beside.entries, ...locks.entries],
+    names: [...new Set([...seen.versions.keys(), ...(seen.unpinned ?? []).flatMap((u) => u.names), ...(seen.uncheckable ?? []).map((u) => u.name), ...beside.names, ...locks.names])],
+    // A source that is known. One that is not (an include that is not there) hides no name another file installs, as in a whole file.
+    wide: [...(seen.registryWide ?? []).filter((w) => w.indexUnknown === undefined), ...beside.wide],
+    ...(past ? { past: true as const } : {}),
+  };
+}
+
+/** resolvePython's `heard` alone, for a folder that is no group: read through its damage at once, not first as it stands. */
+export function heardInFolder(cwd: string, scanRoot: string, notRead?: DamagedFile): Pick<VersionSource, "heard" | "inputs"> {
+  const { answer: { seen, beside }, damaged, past } = readingFolder(() => {
+    const source = pythonSource(cwd, scanRoot);
+    return { seen: source, beside: notRead || metDamage() ? heardInToml(cwd) : null };
+  }, true);
+  const unread = damaged ?? notRead;
+  return { inputs: seen.inputs, ...(unread && beside ? { heard: heardNames(cwd, unread, seen, beside, past) } : {}) };
 }
 
 /** Whether each index a damaged file's text names, its damage left in, is a public one: an address with damage in it is not known. */
@@ -225,8 +240,28 @@ function namesNoOtherIndex(text: string): boolean {
  * environment is named by the line that includes it, never by its path, which holds the variable's value.
  */
 function notReadAs({ file, error, by }: DamagedFile): Pick<HeardNames, "file" | "reason" | "remedy"> {
-  if (by) return { file: by.file, reason: `includes a file that is not read as it stands (${path.relative(path.dirname(by.file), by.shown).replace(/\\/g, "/")})`, remedy: "save that file whole, as UTF-8 and with no conflict in it" };
+  if (by) return { file: by.file, reason: `includes a file that is not read as it stands (${below(path.dirname(by.file), by.shown).replace(/\\/g, "/")})`, remedy: "save that file whole, as UTF-8 and with no conflict in it" };
+  if (error === null) return { file, reason: "changed while this call ran", remedy: "wait for this call to end" };
   return { file, reason: (error as Error).message.replace(`${file} `, ""), remedy: unreadRemedy(error, path.basename(file), "") };
+}
+
+/** `shown` (shownPath) as seen from `dir`. One that keeps a `..` after a variable is not taken apart: it would name another file. */
+const below = (dir: string, shown: string): string => (shown.startsWith(dir + path.sep) ? shown.slice(dir.length + 1) : path.relative(dir, shown));
+
+/**
+ * The sources the settings of the folders between `dir` and `root` name: the index of the workspace a folder is a member of.
+ * For a folder that is no group; those above a group are read with the rules, and the root's and those above it always are.
+ * `read`: the folders read so far. (Read as the rules read a folder, each cost 15 ms: a ping waited 6 s in a project of 300, 2026-12-31.)
+ */
+export function sourcesAbove(dir: string, root: string, read: Map<string, HeardNames["wide"]>): HeardNames["wide"] {
+  const out: HeardNames["wide"] = [];
+  const top = path.resolve(root);
+  for (let up = path.dirname(path.resolve(dir)); up !== top && insideDir(top, up); up = path.dirname(up)) {
+    let wide = read.get(up);
+    if (!wide) read.set(up, (wide = readingFolder(() => heardInToml(up), true).answer.wide));
+    pushAll(out, wide);
+  }
+  return out;
 }
 
 /** What the folder's pyproject.toml, uv.toml and Pipfile say of names and of where they come from, whichever tool would read them. */

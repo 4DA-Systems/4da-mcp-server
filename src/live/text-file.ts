@@ -270,7 +270,7 @@ export function readTextFile(file: string): string {
   try {
     return readText(file).text;
   } catch (error) {
-    if (!folderReading || !READ_WITH_THE_FOLDER.test(file)) throw error;
+    if (!folderReading || !(READ_WITH_THE_FOLDER.test(file) || isRequirements(file, folderReading))) throw error;
     const text = throughDamage(file, error, folderReading);
     if (text === null) throw error;
     return text;
@@ -279,7 +279,8 @@ export function readTextFile(file: string): string {
 
 /** The files of a folder that are read through their damage: requirements files, and what names packages or indexes beside them. */
 const READ_WITH_THE_FOLDER = /\.(?:txt|in)$|(?:^|[\\/])(?:pyproject\.toml|uv\.toml|Pipfile(?:\.lock)?|(?:poetry|uv|pdm)\.lock)$/i;
-const isRequirements = (file: string): boolean => /\.(?:txt|in)$/i.test(file);
+/** A requirements file: by its name, or because one includes it, whatever it is called (`-r base`: 2026-12-30). */
+const isRequirements = (file: string, reading: FolderReading | null): boolean => /\.(?:txt|in)$/i.test(file) || reading?.included.has(path.resolve(file)) === true;
 
 /** The most text of one folder's damaged requirements files that is read through (its hashes and long comments left out). A test lowers it. */
 export const READ_THROUGH = { text: 2 * 1024 * 1024 };
@@ -299,6 +300,8 @@ interface FolderReading {
   /** The same requirements files with their damage in place, NULs as `?`. */
   raw: string[];
   past: boolean;
+  /** Every file a requirements file includes. */
+  included: Set<string>;
   /** Files whose path was read through a variable, with the line that includes each. */
   named: Map<string, { file: string; shown: string }>;
 }
@@ -309,12 +312,25 @@ let folderReading: FolderReading | null = null;
  * value: an answer names it by `shown`, the path as the lines write it, and by the first file (`file`) that wrote one.
  */
 export function namedByInclude(file: string, from: string, target: Located): void {
-  if (!folderReading || folderReading.named.has(path.resolve(file))) return;
+  if (!folderReading) return;
+  folderReading.included.add(path.resolve(file));
+  if (folderReading.named.has(path.resolve(file))) return;
   const up = folderReading.named.get(from);
   if (!up && typeof target === "string") return;
   const written = typeof target === "string" ? target : target.written;
-  folderReading.named.set(path.resolve(file), { file: up?.file ?? from, shown: path.resolve(path.dirname(up?.shown ?? from), written) });
+  folderReading.named.set(path.resolve(file), { file: up?.file ?? from, shown: asWritten(path.dirname(up?.shown ?? from), written) });
 }
+
+/** `written` below `dir`; as the lines have it where a `..` would take a variable for one folder (`${A}/../c.in` is no `c.in` here). */
+function asWritten(dir: string, written: string): string {
+  const variables = (p: string) => p.split(/[\\/]/).filter((part) => part.includes("$")).length;
+  const at = path.resolve(dir, written);
+  const whole = path.isAbsolute(written) ? written : `${dir}${path.sep}${written}`;
+  return variables(at) === variables(whole) ? at : path.sep === "\\" ? whole.replaceAll("/", "\\") : whole;
+}
+
+/** Whether the reading that is open met a damaged file so far. */
+export const metDamage = (): boolean => folderReading?.damaged != null;
 
 /** `file` as an answer may name it (namedByInclude). */
 export const shownPath = (file: string): string => folderReading?.named.get(path.resolve(file))?.shown ?? path.resolve(file);
@@ -330,7 +346,7 @@ export function lookedAt(file: string, judge: (text: string) => boolean): boolea
     return judge(readTextFile(file));
   } catch (error) {
     if (!before) throw error;
-    const own: FolderReading = { damaged: null, through: new Map(), raw: [], past: false, named: new Map() };
+    const own: FolderReading = { damaged: null, through: new Map(), raw: [], past: false, included: new Set(), named: new Map() };
     const text = throughDamage(file, error, own);
     if (text === null) throw error;
     if (!judge(text)) return false;
@@ -351,7 +367,7 @@ export function lookedAt(file: string, judge: (text: string) => boolean): boolea
  */
 export function readingFolder<T>(read: () => T, through: boolean): { answer: T; damaged: FolderReading["damaged"]; past: boolean; raw: readonly string[] } {
   const before = folderReading;
-  const own: FolderReading = { damaged: null, through: through ? new Map() : null, raw: [], past: false, named: new Map() };
+  const own: FolderReading = { damaged: null, through: through ? new Map() : null, raw: [], past: false, included: new Set(), named: new Map() };
   folderReading = own;
   try {
     return { answer: read(), damaged: own.damaged, past: own.past, raw: own.raw };
@@ -368,7 +384,7 @@ function throughDamage(file: string, error: unknown, reading: FolderReading): st
     // A whole one is read by its sides (unread-file.ts).
     if (!error.bytes || (error.bytes.length <= CONFLICT_READING.file && conflictSides(decodeText(error.bytes)))) return null;
     bytes = error.bytes;
-  } else if (!(error instanceof FileTooLargeError) || !isRequirements(file)) return null; // (Another past its size: pastLockEntries, readUnreadNames.)
+  } else if (!(error instanceof FileTooLargeError) || !isRequirements(file, reading)) return null; // (Another past its size: pastLockEntries, readUnreadNames.)
   const by = reading.named.get(path.resolve(file));
   reading.damaged ??= { file, error, ...(by ? { by } : {}) };
   if (!reading.through) return null;
@@ -382,16 +398,16 @@ function throughDamage(file: string, error: unknown, reading: FolderReading): st
     if (unread instanceof FileTooLargeError) reading.past = true;
     return null;
   }
-  const text = isRequirements(file) ? withoutDamage(bytes) : withoutNoText(bytes);
+  const text = isRequirements(file, reading) ? withoutDamage(bytes) : withoutNoText(bytes);
   // (Another file is within the bound of its kind, and is read as it would be whole.)
-  let given = isRequirements(file) ? text.length : 0;
-  for (const [other, { length }] of reading.through) if (isRequirements(other)) given += length;
+  let given = isRequirements(file, reading) ? text.length : 0;
+  for (const [other, { length }] of reading.through) if (isRequirements(other, reading)) given += length;
   if (given > READ_THROUGH.text) {
     reading.past = true;
     return null;
   }
   reading.through.set(file, text);
-  if (isRequirements(file)) reading.raw.push(bytes.toString("latin1").replace(/\0+/g, "?"));
+  if (isRequirements(file, reading)) reading.raw.push(bytes.toString("latin1").replace(/\0+/g, "?"));
   return text;
 }
 

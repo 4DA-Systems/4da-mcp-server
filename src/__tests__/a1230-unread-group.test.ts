@@ -10,6 +10,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { callMark, LiveIntelligence } from "../live/index.js";
 import { resetPrivateGuard } from "../live/private-guard.js";
+import { wholeTurn } from "../live/yield-point.js";
 import { scanProjectTree, treeResolutionGroups } from "../project-tree.js";
 
 let root: string;
@@ -96,6 +97,50 @@ describe("a pyproject.toml that was not read when the server started, repaired i
     expect(await held()).toBeNull();
   });
 
+  it("a repair and an index beside it, met inside a call: withheld at once, and by the walk after", async () => {
+    await start({ "svc/pyproject.toml": toml("svc", NEEDS) + OPEN });
+    expect(await held()).toBeNull();
+    write({ "svc/pyproject.toml": toml("svc", NEEDS), "svc/uv.toml": `index-url = "${URL_}"\n` });
+    live!.refreshPrivateRules();
+    expect(live!.lookupPrivateReason("PyPI", "zz-new")).toContain("changed while this call ran");
+    expect(await held()).not.toContain("changed while this call ran");
+    expect(await held()).not.toBeNull();
+  });
+
+  it("an edit that leaves it damaged is walked for once, whichever reading meets it first", async () => {
+    await start({ "svc/pyproject.toml": toml("svc", NEEDS) + OPEN });
+    await held();
+    // (The first walk after a start is read whole.)
+    write({ "svc/pyproject.toml": `# first\n${toml("svc", NEEDS)}${OPEN}` });
+    await held();
+    let walks = 0;
+    const internals = live as unknown as { rereadWith: { walk: () => unknown } };
+    const before = internals.rereadWith.walk;
+    internals.rereadWith.walk = () => (walks++, before());
+    write({ "svc/pyproject.toml": `# edited\n${toml("svc", NEEDS)}${OPEN}` });
+    for (let i = 0; i < 3; i++) await held();
+    expect(walks).toBe(1);
+    write({ "svc/pyproject.toml": `# edited again\n${toml("svc", NEEDS)}${OPEN}`, "svc/uv.toml": `index-url = "${URL_}"\n` });
+    live!.refreshPrivateRules();
+    for (let i = 0; i < 3; i++) await held();
+    expect(walks).toBe(2);
+    expect(await held()).not.toContain("changed while this call ran");
+  });
+
+  it("one past its size before and after: what was said inside the call that met the edit does not stay", async () => {
+    process.env.FOURDA_MAX_LOCKFILE_BYTES = "50000";
+    const broken = (n: number) => `# ${n}\n${toml("svc", NEEDS)}${"# pad pad pad\n".repeat(8_000)}`;
+    await start({ "svc/uv.toml": `index-url = "${URL_}"\n`, "svc/pyproject.toml": broken(0) });
+    write({ "svc/pyproject.toml": broken(1) });
+    await held();
+    write({ "svc/pyproject.toml": broken(2) });
+    live!.refreshPrivateRules();
+    const heard = () => JSON.stringify((live as unknown as { unlockedSources: { heard?: unknown } }).unlockedSources.heard ?? []);
+    expect(heard()).toContain("changed while this call ran");
+    await held();
+    expect(heard()).not.toContain("changed while this call ran");
+  });
+
   it("one that names no source is checked once it is repaired, and is walked once for it", async () => {
     await start({ "svc/uv.toml": `index-url = "${URL_}"\n`, "svc/pyproject.toml": toml("svc", NEEDS) + OPEN });
     expect(await held()).not.toBeNull();
@@ -122,6 +167,18 @@ describe("the settings above a folder whose pyproject.toml is damaged", () => {
   ])("%s: the name is withheld, another is not", async (_what, files) => {
     await start(files);
     expect(await held()).not.toBeNull();
+    expect(await held("idna")).toBeNull();
+  });
+
+  it("without a second reading of every settings file of the project", async () => {
+    await start({ "backend/uv.toml": `index-url = "${URL_}"\n`, "backend/svc/pyproject.toml": svc });
+    // Each folder given to the rules is asked for some thirty files: 200 more held a ping for 6 s.
+    const { dirs } = (live as unknown as { privateRules: { dirs: readonly string[] } }).privateRules;
+    expect(dirs.map((d) => path.relative(root, d))).toEqual([""]);
+  });
+
+  it("the index in a virtual environment above it is not the folder's", async () => {
+    await start({ "backend/env/pyvenv.cfg": "home = x\n", "backend/env/pip.ini": `[global]\nindex-url = ${URL_}\n`, "backend/env/pip.conf": `[global]\nindex-url = ${URL_}\n`, "backend/svc/pyproject.toml": svc });
     expect(await held("idna")).toBeNull();
   });
 
@@ -190,7 +247,28 @@ describe("a whole requirements file that includes a damaged one, which includes 
   });
 });
 
+describe("a damaged file that another includes is a requirements file whatever it is called", () => {
+  const index = `${INDEX}zz-new==1.0\n`;
+  it.each(["base", "base.pip", "common.req", "base.in"].flatMap((name) => [[name, "NULs", NUL], [name, "an open conflict", OPEN]] as const))("%s, %s", async (name, _what, damage) => {
+    await start({ "svc/requirements.txt": `-r ${name}\nsix==1.16.0\n`, [`svc/${name}`]: index + damage });
+    expect(await held()).not.toBeNull();
+    expect(await held("idna")).toBeNull();
+  });
+  it("the index stands in the file that includes it, the name in it alone", async () => {
+    await start({ "svc/requirements.txt": `${INDEX}-r base\n`, "svc/base": `zz-new==1.0\n${NUL}` });
+    expect(await held()).not.toBeNull();
+  });
+});
+
 describe("a file included by one that is included through a variable", () => {
+  it("its path climbs back past the variable: no other file is named", async () => {
+    process.env.ZZ_A1230_DIR = "deep/zzvalue";
+    await start({ "svc/requirements.txt": "-r ${ZZ_A1230_DIR}/b.in\n", "svc/deep/zzvalue/b.in": "-r ../c.in\n", "svc/deep/c.in": `${INDEX}zz-new==1.0\n${NUL}`, "svc/c.in": "six\n" });
+    const said = `${await held()} ${JSON.stringify(live!.getLockfileProblems())}`.replaceAll("\\\\", "/").replaceAll("\\", "/");
+    expect(said).toContain("${ZZ_A1230_DIR}/../c.in");
+    expect(said).not.toContain("svc/c.in");
+    expect(said).not.toContain("zzvalue");
+  });
   it.each<[string, Record<string, string>]>([
     ["damaged", { "b.in": "-r c.in\n", "c.in": INDEX + NUL }],
     ["not there", { "b.in": "-r gone.in\n" }],
@@ -244,4 +322,15 @@ describe("the bound on includes counts files, not lines", () => {
     expect(await held()).toBeNull();
     expect((user + system) / 1e6).toBeLessThan(9);
   });
+});
+
+it("a pause between two long steps is a whole turn of the event loop: what waits on the input is read in it", async () => {
+  // The input is looked at between one setImmediate and the next, not before the first when a request began the step.
+  let turns = 0;
+  setImmediate(() => {
+    turns++;
+    setImmediate(() => turns++);
+  });
+  await wholeTurn();
+  expect(turns).toBe(2);
 });

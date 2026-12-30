@@ -29,6 +29,16 @@ export function yieldIfDue(): Promise<void> | undefined {
 }
 
 /**
+ * One whole turn between two long steps: what waits on the input is read in it. One setImmediate is not that where the step
+ * before began in the turn that read a request: what follows runs right after it, before the input is looked at again
+ * (measured 2026-12-31: a ping waited for both steps, 6 s).
+ */
+export async function wholeTurn(): Promise<void> {
+  for (let i = 0; i < 2; i++) await new Promise<void>((resolve) => setImmediate(resolve));
+  last = performance.now();
+}
+
+/**
  * Work written as a generator that `yield`s at points where it may pause: the same code runs to
  * completion in one turn (`runSteps`, for every synchronous caller) or gives the event loop a turn
  * whenever a slice is due (`runStepsYielding`). One body for both, so the two cannot disagree on a

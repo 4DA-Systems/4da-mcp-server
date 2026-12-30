@@ -23,7 +23,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { oversize, tooLargeText } from "./bounded-read.js";
 import { addSignatures, anySignatureChanged, fileSignature, signatureSize, signatureMap, signatureMtime, type FileSignature } from "./file-signature.js";
-import { normalizePythonName, pastSizeCap, requirementFiles, resolvePython } from "./lockfile-parsers-pygo.js";
+import { heardInFolder, normalizePythonName, pastSizeCap, requirementFiles, resolvePython, sourcesAbove } from "./lockfile-parsers-pygo.js";
 import { checkInstallState } from "./install-state.js";
 import { expandWorkspaces, pnpmYamlList, readManifestDeclarations } from "./js-manifests.js";
 import { CATALOGS_PAST_BOUND, lazyNpmCatalogs, type CatalogMemo } from "./npm-catalog.js";
@@ -841,7 +841,7 @@ export function* unlockedManifestSourcesSteps(root: string, manifests: ReadonlyA
   return out;
 }
 
-function unlockedSourcesOnce(root: string, manifests: ReadonlyArray<{ path: string; ecosystem: string }>, known: ReadonlyArray<ResolutionGroup>, inputs?: Map<string, FileSignature>): UnlockedManifestSources {
+function unlockedSourcesOnce(root: string, manifests: ReadonlyArray<{ path: string; ecosystem: string; changed?: true }>, known: ReadonlyArray<ResolutionGroup>, inputs?: Map<string, FileSignature>): UnlockedManifestSources {
   const out: UnlockedManifestSources = { entries: [], unread: [], files: [] };
   // What the manifests of each ecosystem have had read for them so far (UNLOCKED_READING).
   const readFor = new Map<string, number>();
@@ -864,6 +864,7 @@ function unlockedSourcesOnce(root: string, manifests: ReadonlyArray<{ path: stri
   const roots: CargoRootsRead = new Map();
   const cargoManifests: CargoManifestsRead = new Map();
   const workspaces = newWorkspacePass();
+  const above: Parameters<typeof sourcesAbove>[2] = new Map();
   // A name a workspace root gives (a member's own name, a dependency it takes from a path) is given by every member
   // that asks the root: it is kept once.
   const npmGiven = new Set<string>();
@@ -896,8 +897,8 @@ function unlockedSourcesOnce(root: string, manifests: ReadonlyArray<{ path: stri
         const { entries, unread } = unreadPyprojectSources(path.join(dir, base));
         for (const entry of entries) out.entries.push({ ecosystem, entry });
         if (unread) notRead(ecosystem, unread);
-        const { heard, inputs: included = [] } = resolvePython(dir, root);
-        if (heard) (out.heard ??= []).push({ dir, heard });
+        const { heard, inputs: included = [] } = heardInFolder(dir, root, m.changed ? { file: path.join(dir, base), error: null } : undefined);
+        if (heard) (out.heard ??= []).push({ dir, heard: { ...heard, wide: [...heard.wide, ...sourcesAbove(dir, root, above)] } });
         for (const file of included) if (inputs && !inputs.has(file)) inputs.set(file, fileSignature(file));
       } else {
         const { unknown } = readPackageManifests(path.join(dir, base));
