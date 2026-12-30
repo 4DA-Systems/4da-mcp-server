@@ -149,7 +149,9 @@ function walkShape(listed: ReturnType<ProjectWalk>): string {
 }
 
 /** A manifest no lockfile holds (TreeDiscovery). `unread`, `unreadable`: it did not read when the project was walked. */
-type ListedManifest = { path: string; ecosystem: string; unread?: true; unreadable?: string };
+type ListedManifest = { path: string; ecosystem: string; unread?: true; unreadable?: string; changed?: true };
+/** What a reading of the manifests that are no group gave, put in place with the groups it was read with (applyGroupsSteps). */
+type UnlockedRead = { sources: LiveIntelligence["unlockedSources"]; pass: MemberPass };
 const isUnreadPython = (m: ListedManifest): boolean => m.ecosystem === "PyPI" && (m.unread === true || m.unreadable !== undefined);
 
 /** The fields of a package.json that say where a dependency comes from, or name other manifests that do. */
@@ -285,7 +287,7 @@ export class LiveIntelligence {
    * from, and each manifest's signature as it was read (refreshUnlockedSources). Replaced whole, never changed in
    * place: the answers kept for a reading are kept for this object (keptMatches).
    */
-  private unlockedSources: { index: Map<string, PrivateIndexEntry>; unread: Map<string, { why: string; file: string }>; signatures: Map<string, FileSignature>; root: string; manifests: readonly ListedManifest[]; known: ResolutionGroup[]; conflicts?: ReadonlyMap<string, "whole" | "open">; heard?: Array<{ dir: string; heard: HeardNames }> } | null = null;
+  private unlockedSources: { index: Map<string, PrivateIndexEntry>; unread: Map<string, { why: string; file: string }>; signatures: Map<string, FileSignature>; root: string; manifests: readonly ListedManifest[]; known: ResolutionGroup[]; conflicts?: ReadonlyMap<string, "whole" | "open">; heard?: Array<{ dir: string; heard: HeardNames }>; repaired: boolean } | null = null;
   /** Local code a group's go.work, uv.lock or poetry.lock names with its directory (PrivateIndexEntry.at). */
   private localPackages = new Map<GroupResolution, PrivateIndexEntry[]>();
   /** The project's own packages recognised in the dependency set, by `${ecosystem}\0${normalised name}`. */
@@ -494,6 +496,9 @@ export class LiveIntelligence {
     const from = root ?? this.projectRoot;
     const link = typeof met === "string" && from ? unsafeDirLabel(path.relative(from, met).split(path.sep).join("/") || ".") : null;
     this.failure = { reason: initFailureReason(this.initStep, errorKind(error), link), at: callMark(), step: this.initStep, kind: errorKind(error) };
+    // A reading that is paused ends here: it went on, finished on these failed rules and said the project was read, and public names
+    // stayed withheld until a restart (review of 2026-12-31).
+    this.initRun++;
     this.initialized = false;
     if (root) this.projectRoot = root;
     this.groupResults = [];
@@ -909,11 +914,11 @@ export class LiveIntelligence {
   }
 
   /** Read where the dependencies of the manifests with no lockfile that are no group come from (unlockedManifestSources), as steps. Never throws. */
-  private *noteUnlockedSources(root: string, discovery: TreeDiscovery | null, known: ResolutionGroup[]): Steps<void> {
+  private *noteUnlockedSources(root: string, discovery: TreeDiscovery | null, known: ResolutionGroup[]): Steps<UnlockedRead> {
     // The ones the walk gives to be read (more than it lists for an answer); a walk that gives none, the ones it lists.
     const manifests = discovery?.unlockedForSources ?? discovery?.unlockedManifests ?? [];
-    this.memberPass = takeMemberPass(discovery) ?? new Map();
-    this.unlockedSources = manifests.length > 0 ? yield* this.readUnlockedSources(root, manifests, known, this.memberPass) : null;
+    const pass = takeMemberPass(discovery) ?? new Map();
+    return { pass, sources: manifests.length > 0 ? yield* this.readUnlockedSources(root, manifests, known, pass) : null };
   }
 
   /** The Cargo workspace members read for the start that is under way (the walk's reading of them), until the set is built. */
@@ -930,8 +935,17 @@ export class LiveIntelligence {
       });
       if (listed.length === 0) return null;
       const signatures = signatureMap(listed.map((m) => path.resolve(root, m.path)));
+      // One the walk could not read that would be a group now was repaired since. No reading had it as either, its signature was the
+      // new one, and its names were sent until the server stopped (review of 2026-12-31, W1). It is heard as one that changed inside
+      // a call, and the next call walks. (Judged as a reading makes a group of it: a walk then does, and this ends.)
+      const repaired = new Set<ListedManifest>();
+      for (const m of listed) {
+        if (!isUnreadPython(m) || m.changed) continue;
+        if (unlockedPythonGroups(root, [m], []).length > 0) repaired.add(m);
+        yield;
+      }
       const looked = new Map<string, FileSignature>();
-      const sourced = withReadsNoted(root, looked, () => listed.filter((m) => !takesFromNowhere(root, m.path)));
+      const sourced = withReadsNoted(root, looked, () => listed.filter((m) => !takesFromNowhere(root, m.path)).map((m) => (repaired.has(m) ? { ...m, changed: true as const } : m)));
       addSignatures(signatures, looked);
       const read = yield* unlockedManifestSourcesSteps(root, sourced, known, signatures, pass);
       const index = new Map<string, PrivateIndexEntry>();
@@ -942,7 +956,7 @@ export class LiveIntelligence {
       // One that was not read: what its folder installs from is not known, for any name of the ecosystem (registryPrivate).
       const unread = new Map<string, { why: string; file: string }>();
       for (const { ecosystem, entry } of read.unread) if (!unread.has(ecosystem)) unread.set(ecosystem, { why: unreadRuleReason(entryFile(entry), entry.unread ?? "could not be read", ecosystem), file: entryFile(entry) });
-      return { index, unread, signatures, root, manifests: listed, known, ...(read.conflicts ? { conflicts: read.conflicts } : {}), ...(read.heard ? { heard: read.heard } : {}) };
+      return { index, unread, signatures, root, manifests: listed, known, repaired: repaired.size > 0, ...(read.conflicts ? { conflicts: read.conflicts } : {}), ...(read.heard ? { heard: read.heard } : {}) };
     } catch {
       return null;
     }
@@ -965,7 +979,7 @@ export class LiveIntelligence {
     return true;
   }
 
-  private applyGroups(groups: ResolutionGroup[], projectRoot: string | null, memberConfigDirs: string[] = [], unlocked?: Steps<void>): void {
+  private applyGroups(groups: ResolutionGroup[], projectRoot: string | null, memberConfigDirs: string[] = [], unlocked?: Steps<UnlockedRead>): void {
     this.initRun++;
     try {
       runSteps(this.applyGroupsSteps(groups, projectRoot, memberConfigDirs, unlocked));
@@ -976,7 +990,7 @@ export class LiveIntelligence {
   }
 
   /** applyGroups as steps (runSteps / runStepsYielding, pre-publish round 10, W11); true when done. `unlocked`: noteUnlockedSources. */
-  private *applyGroupsSteps(groups: ResolutionGroup[], projectRoot: string | null, memberConfigDirs: string[], unlocked?: Steps<void>): Steps<true> {
+  private *applyGroupsSteps(groups: ResolutionGroup[], projectRoot: string | null, memberConfigDirs: string[], unlocked?: Steps<UnlockedRead>): Steps<true> {
     // No pause point before the rules are read. A project already read is walked again by the call that finds a watched
     // folder changed (walkAgain), and the walk records the new signatures: a second call that began in a turn given here
     // would find nothing changed and be answered from the rules of before the walk, though the walk had already found
@@ -985,10 +999,12 @@ export class LiveIntelligence {
     // (PrivatePackageRules.reread): every directory an earlier walk gave stays an input, and what the last rules said is
     // held while its source is missing. Built from nothing here, a re-walk forgot both (review 15, F1, F2).
     this.privateRules = this.privateRules.reread(process.env, { dirs: [...new Set([...(projectRoot ? [projectRoot] : []), ...groups.map((g) => g.dir)])], memberDirs: memberConfigDirs });
-    // Before the groups are applied: every answer kept for this reading sees them (F15).
+    // Put in place with the groups, below: a call in flight that refreshed in between read the set again from the new half and the
+    // old, where a folder just repaired was in neither, and sent its names (review of 2026-12-31, W2).
+    let read: UnlockedRead | null = null;
     if (unlocked) {
       yield;
-      yield* unlocked;
+      read = yield* unlocked;
       yield;
     }
     // A group read before that is no group now is kept, with the registry-wide reason its own files gave, while its folder
@@ -1009,6 +1025,13 @@ export class LiveIntelligence {
       yield;
     }
     this.groupResults = results;
+    if (read) {
+      this.unlockedSources = read.sources;
+      this.memberPass = read.pass;
+      this.walkDue = read.sources?.repaired === true;
+      // One of them that changed while the groups were read is heard in this reading, not from the next call on.
+      runSteps(this.refreshUnlockedSteps());
+    }
     // Before the set is built: which packages are the project's own is judged against its root.
     this.projectRoot = projectRoot;
     yield* this.rebuildDependencySetSteps();
@@ -2036,7 +2059,8 @@ export class LiveIntelligence {
     // The folder away: the set read before stands (its rules are held by PrivatePackageRules.reread).
     if (this.folderAway()) return false;
     // This call's start checked the rules already (beginCall): once per call (review 17, F4: 898 stat calls, 6.7.2 440).
-    const checked = this.checkedInCall !== null && this.checkedInCall === currentMark();
+    // Not while the project is being read again: the check is then that other call's, and not done yet.
+    const checked = this.retrying === null && this.checkedInCall !== null && this.checkedInCall === currentMark();
     this.checkedInCall = null;
     const rulesChanged = checked ? false : this.refreshPrivateRules();
     // FAILED: `initialized` is false (failClosed), so nothing is re-resolved; only a retry of the whole init reads it again.
