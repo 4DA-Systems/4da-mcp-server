@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { LiveIntelligence } from "../live/index.js";
+import { callMark, LiveIntelligence } from "../live/index.js";
 import { pythonTomlSettings } from "../live/private-configs.js";
 import { resetPrivateGuard } from "../live/private-guard.js";
 import { UNREAD_NAMES } from "../live/private-packages.js";
@@ -265,7 +265,7 @@ describe("a requirements file that is damaged is read through, for where names c
     expect(held(live, "idna")).toBeNull();
   });
 
-  it("a pdm.lock past its size, a Pipfile, and a pyproject.toml repaired while the server runs", () => {
+  it("a pdm.lock past its size, a Pipfile, and a pyproject.toml repaired while the server runs", async () => {
     const pdm = project({ "svc/requirements.txt": INDEX, "svc/pdm.lock": '[[package]]\nname = "zz-new"\nversion = "1.0"\n' + PAD.repeat(3) });
     expect(held(pdm)).toContain(path.join(root, "svc", "pdm.lock"));
     fs.rmSync(path.join(root, "svc"), { recursive: true });
@@ -274,7 +274,10 @@ describe("a requirements file that is damaged is read through, for where names c
     const live = project({ "svc/uv.toml": 'index-url = "https://pypi.zz.invalid/simple"\n', "svc/pyproject.toml": HEAD + "<<<<<<< ours\n" });
     expect(held(live)).toContain(path.join(root, "svc", "pyproject.toml"));
     fs.writeFileSync(path.join(root, "svc/pyproject.toml"), HEAD.replace("zz-new", "six"));
+    // A refresh alone takes nothing away; the next call walks the project again.
     live.refreshPrivateRules();
+    expect(held(live)).not.toBeNull();
+    await live.beginCall(callMark());
     live.refreshIfLockfilesChanged();
     expect(held(live)).toBeNull();
   });
@@ -337,7 +340,7 @@ describe("a requirements file that is damaged is read through, for where names c
     try {
       const why = held(project({ "svc/requirements-dev.txt": "-r missing.in\n-r ${ZZ_A1230_DIR}/b.in\n", "svc/zzvalue/b.in": `${INDEX}zz-new==1.0\n${NUL}` })) ?? "";
       expect(why).toContain(path.join(root, "svc", "requirements-dev.txt"));
-      expect(why).toContain("(-r ${ZZ_A1230_DIR}/b.in)");
+      expect(why).toContain("(${ZZ_A1230_DIR}/b.in)");
       expect(why).not.toContain("zzvalue");
     } finally {
       delete process.env.ZZ_A1230_DIR;

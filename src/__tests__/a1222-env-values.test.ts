@@ -479,6 +479,7 @@ describe("S4: the expanded text is reached only where it decides (env-text.ts re
   const ALLOWED: Array<[file: string, line: string]> = [
     ["src/live/env-text.ts", "return question(typeof location === \"string\" ? location : location.revealForDecision()) === true;"],
     ["src/live/env-text.ts", "this.#texts.add(typeof location === \"string\" ? location : location.revealForDecision());"],
+    ["src/live/lockfile-parsers-pygo.ts", "const text = typeof target === \"string\" ? target : target.revealForDecision();"],
     ["src/live/lockfile-parsers-pygo.ts", "const target = typeof located === \"string\" ? located : located.revealForDecision();"],
     ["src/live/registry-env.ts", "const host = registryUrl(typeof location === \"string\" ? location : location.revealForDecision())?.hostname.toLowerCase() ?? null;"],
   ];

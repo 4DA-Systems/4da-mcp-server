@@ -696,7 +696,7 @@ export class LiveIntelligence {
       return waited ? reading.then(() => undefined) : reading.then(() => this.lookForChanges(true));
     }
     const again = this.rereadWith;
-    if (!again || !this.watchChanged()) {
+    if (!again || !(this.watchChanged() || this.unreadPythonChanged())) {
       this.refreshPrivateRules();
       return Promise.resolve();
     }
@@ -712,7 +712,21 @@ export class LiveIntelligence {
     return false;
   }
 
+  /**
+   * Whether a file changed that decides on a pyproject.toml that is no group: one that was not read, damaged or past its
+   * size. Repaired in place, which no watched folder shows, it is one: with no walk its sources were in no reading, and
+   * its names were sent (2026-12-30).
+   */
+  private unreadPythonChanged(): boolean {
+    const read = this.unlockedSources;
+    return this.walkDue || (read !== null && read.manifests.some((m) => m.ecosystem === "PyPI") && anySignatureChanged(read.signatures));
+  }
+
+  /** Such a change was met by a reading that walks no project (refreshUnlockedSources): the next call walks it. */
+  private walkDue = false;
+
   private async walkAgain({ started, walk }: { started: string; walk: ProjectWalk }): Promise<boolean> {
+    this.walkDue = false;
     const before = this.lastShape;
     const listed = this.listProject(started, walk);
     if (!listed) return false;
@@ -923,8 +937,37 @@ export class LiveIntelligence {
   private refreshUnlockedSources(): void {
     const kept = this.unlockedSources;
     if (!kept || !anySignatureChanged(kept.signatures)) return;
-    this.unlockedSources = runSteps(this.readUnlockedSources(kept.root, kept.manifests, kept.known));
+    const read = runSteps(this.readUnlockedSources(kept.root, kept.manifests, kept.known));
+    // What a folder said stands until the walk that makes it a group: the refresh a tool makes inside a call took the change
+    // away from the next call's look, and a repaired folder's names were sent from then on (2026-12-30).
+    if (this.rereadWith && kept.manifests.some((m) => m.ecosystem === "PyPI")) {
+      this.walkDue = true;
+      const still = new Set((read?.heard ?? []).map((h) => h.dir));
+      const gone = (kept.heard ?? []).filter((h) => !still.has(h.dir));
+      if (read && gone.length > 0) read.heard = [...(read.heard ?? []), ...gone];
+    }
+    this.unlockedSources = read;
     if (kept.heard || this.unlockedSources?.heard) this.noteHeard();
+  }
+
+  /**
+   * The settings above a folder that is no group (UnlockedManifestSources.heard), read as those above a group are: an
+   * index of the workspace it is a member of. Not the folder's own, whose damaged file would withhold every name in it
+   * where nothing names a source; nor, for that reason, one above it that is damaged too and names none.
+   */
+  private readAboveHeard(): void {
+    const read = this.unlockedSources;
+    const heard = read?.heard ?? [];
+    // (Those the first reading of the rules had: 200 damaged files right below the root cost a second more, read twice.)
+    const had = new Set([read?.root ?? "", ...(read?.known ?? []).map((g) => g.dir)].map((d) => path.resolve(d)));
+    const quiet = new Set(heard.filter(({ heard: h }) => h.wide.length === 0 && h.entries.length === 0 && !h.past).map((h) => h.dir));
+    const above = new Set<string>();
+    for (const { dir } of heard) {
+      let up = path.dirname(dir);
+      while (quiet.has(up)) up = path.dirname(up);
+      if (!had.has(path.resolve(up))) above.add(up);
+    }
+    if (above.size > 0) this.privateRules = this.privateRules.reread(process.env, { dirs: [...above] });
   }
 
   private applyGroups(groups: ResolutionGroup[], projectRoot: string | null, memberConfigDirs: string[] = [], unlocked?: Steps<void>): void {
@@ -951,6 +994,7 @@ export class LiveIntelligence {
     if (unlocked) {
       yield;
       yield* unlocked;
+      this.readAboveHeard();
       yield;
     }
     // A group read before that is no group now is kept, with the registry-wide reason its own files gave, while its folder

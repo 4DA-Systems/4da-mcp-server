@@ -16,6 +16,7 @@ import * as path from "node:path";
 import { pathTextReach, refusedLinkOnPath, refusedLinkWords, type RefusedLink } from "../path-links.js";
 import { notOpenedWords, pathReachPlatform } from "../path-reach.js";
 import { CONFLICT_READING, conflictSides, countRead, holdsConflictEnd, isLeftOut, keptSide, openConflictReason, sideOf, withoutMarkers } from "./conflict-sides.js";
+import type { Located } from "./env-text.js";
 import { noteRead } from "./reads-seen.js";
 import { maxLockfileBytes, tooLargeText } from "./bounded-read.js";
 
@@ -287,7 +288,7 @@ export const READ_THROUGH = { text: 2 * 1024 * 1024 };
 export interface DamagedFile {
   file: string;
   error: unknown;
-  by?: { file: string; include: string };
+  by?: { file: string; shown: string };
 }
 
 /** What a reading of a folder's requirements files met: the first that is damaged, and, reading through, whether one was past READ_THROUGH. */
@@ -295,16 +296,28 @@ interface FolderReading {
   damaged: DamagedFile | null;
   /** The texts given for the damaged files; null for a reading that takes none. */
   through: Map<string, string> | null;
+  /** The same requirements files with their damage in place, NULs as `?`. */
+  raw: string[];
   past: boolean;
   /** Files whose path was read through a variable, with the line that includes each. */
-  named: Map<string, { file: string; include: string }>;
+  named: Map<string, { file: string; shown: string }>;
 }
 let folderReading: FolderReading | null = null;
 
-/** `file` is included by `by` through a variable: an answer names that line, never the path. */
-export function namedByInclude(file: string, by: { file: string; include: string }): void {
-  if (folderReading && !folderReading.named.has(file)) folderReading.named.set(file, by);
+/**
+ * `from` includes `file` by `target`. Written with a variable, or in a file included so, its path holds the variable's
+ * value: an answer names it by `shown`, the path as the lines write it, and by the first file (`file`) that wrote one.
+ */
+export function namedByInclude(file: string, from: string, target: Located): void {
+  if (!folderReading || folderReading.named.has(path.resolve(file))) return;
+  const up = folderReading.named.get(from);
+  if (!up && typeof target === "string") return;
+  const written = typeof target === "string" ? target : target.written;
+  folderReading.named.set(path.resolve(file), { file: up?.file ?? from, shown: path.resolve(path.dirname(up?.shown ?? from), written) });
 }
+
+/** `file` as an answer may name it (namedByInclude). */
+export const shownPath = (file: string): string => folderReading?.named.get(path.resolve(file))?.shown ?? path.resolve(file);
 
 /**
  * `judge`: whether `file`, whose name does not say so, is a requirements file, by its text (read through the damage). Only one
@@ -317,7 +330,7 @@ export function lookedAt(file: string, judge: (text: string) => boolean): boolea
     return judge(readTextFile(file));
   } catch (error) {
     if (!before) throw error;
-    const own: FolderReading = { damaged: null, through: new Map(), past: false, named: new Map() };
+    const own: FolderReading = { damaged: null, through: new Map(), raw: [], past: false, named: new Map() };
     const text = throughDamage(file, error, own);
     if (text === null) throw error;
     if (!judge(text)) return false;
@@ -336,12 +349,12 @@ export function lookedAt(file: string, judge: (text: string) => boolean): boolea
  * file so, and 6.7.2 did. (Names were taken from the text of such a file by itself until 2026-12-30: an index in it and the
  * name in a file it includes, or the reverse, and the name was looked up. Read as a whole file is, both are seen.)
  */
-export function readingFolder<T>(read: () => T, through: boolean): { answer: T; damaged: FolderReading["damaged"]; past: boolean } {
+export function readingFolder<T>(read: () => T, through: boolean): { answer: T; damaged: FolderReading["damaged"]; past: boolean; raw: readonly string[] } {
   const before = folderReading;
-  const own: FolderReading = { damaged: null, through: through ? new Map() : null, past: false, named: new Map() };
+  const own: FolderReading = { damaged: null, through: through ? new Map() : null, raw: [], past: false, named: new Map() };
   folderReading = own;
   try {
-    return { answer: read(), damaged: own.damaged, past: own.past };
+    return { answer: read(), damaged: own.damaged, past: own.past, raw: own.raw };
   } finally {
     folderReading = before;
   }
@@ -356,7 +369,7 @@ function throughDamage(file: string, error: unknown, reading: FolderReading): st
     if (!error.bytes || (error.bytes.length <= CONFLICT_READING.file && conflictSides(decodeText(error.bytes)))) return null;
     bytes = error.bytes;
   } else if (!(error instanceof FileTooLargeError) || !isRequirements(file)) return null; // (Another past its size: pastLockEntries, readUnreadNames.)
-  const by = reading.named.get(file);
+  const by = reading.named.get(path.resolve(file));
   reading.damaged ??= { file, error, ...(by ? { by } : {}) };
   if (!reading.through) return null;
   const kept = reading.through.get(file);
@@ -378,6 +391,7 @@ function throughDamage(file: string, error: unknown, reading: FolderReading): st
     return null;
   }
   reading.through.set(file, text);
+  if (isRequirements(file)) reading.raw.push(bytes.toString("latin1").replace(/\0+/g, "?"));
   return text;
 }
 
