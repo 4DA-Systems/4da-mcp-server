@@ -48,6 +48,7 @@ describe("a file below the root whose bytes are no text", () => {
   it.each([
     ["a folder, NULs behind the text", "svc/pyproject.toml", OWN + NUL],
     ["a folder, one NUL in its path", "svc/pyproject.toml", OWN.replace("../l", "../l\0")],
+    ["a folder, one NUL inside each name", "svc/pyproject.toml", OWN.replaceAll("zz-new", "zz-\0new")],
     ["an index", "svc/pyproject.toml", `${HEAD}[[tool.uv.index]]\nurl = "https://pypi.zz.invalid/simple"\n${NUL}`],
     ["a git address", "svc/pyproject.toml", `[project]\nname = "app"\ndependencies = ["zz-new @ git+https://git.zz.invalid/a"]\n${NUL}`],
     ["a deeper folder", "a/b/c/pyproject.toml", OWN + NUL],
@@ -75,9 +76,15 @@ describe("a file below the root whose bytes are no text", () => {
   const INDEX = `${HEAD}[[tool.uv.index]]\nurl = "https://pypi.zz.invalid/simple"\n`;
   const PINS = "--index-url https://pypi.zz.invalid/simple\nzz-new==1.0\n";
   const MARKS: Array<[string, string]> = [["never closed", "<<<<<<< ours\n# a\n=======\n# b\n"], ["its end alone", ">>>>>>> theirs\n"], ["its start alone", "<<<<<<< ours\n"]];
-  it.each(MARKS.flatMap(([mark, text]) => [["pyproject.toml", mark, OWN + text], ["pyproject.toml", mark, INDEX + text], ["requirements.txt", mark, PINS + text], ["Pipfile", mark, `[[source]]\nurl = "https://pypi.zz.invalid/simple"\nname = "zz"\n\n[packages]\nzz-new = "*"\n${text}`]]))("the same for a merge conflict that is not whole: %s, %s", (file, _mark, text) => {
+  it.each(MARKS.flatMap(([mark, text]) => [["pyproject.toml", mark, OWN + text], ["pyproject.toml", mark, INDEX + text], ["pyproject.toml", mark, `[tool.poetry.dependencies.zz-new]\ngit = "https://git.zz.invalid/a"\n${text}`], ["requirements.txt", mark, PINS + text], ["Pipfile", mark, `[[source]]\nurl = "https://pypi.zz.invalid/simple"\nname = "zz"\n\n[packages]\nzz-new = "*"\n${text}`]]))("the same for a merge conflict that is not whole: %s, %s", (file, _mark, text) => {
     const live = project({ [`svc/${file}`]: text });
     expect(live.lookupPrivateReason("PyPI", "zz-new")).toContain(path.join(root, "svc", file));
+    expect(live.lookupPrivateReason("PyPI", "idna")).toBeNull();
+  });
+
+  it.each(MARKS)("such a conflict in a file that takes one package from the project's own folder: that one, and no other name in it: %s", (_mark, text) => {
+    const live = project({ "svc/pyproject.toml": `[project]\nname = "app"\ndependencies = ["idna"]\n[tool.uv.sources]\nzz-new = { path = "." }\n${text}` });
+    expect(live.lookupPrivateReason("PyPI", "zz-new")).toContain(path.join(root, "svc", "pyproject.toml"));
     expect(live.lookupPrivateReason("PyPI", "idna")).toBeNull();
   });
 

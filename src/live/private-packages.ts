@@ -1329,9 +1329,6 @@ export const UNREAD_NAMES = { bytes: 8 * 1024 * 1024 };
 /** Whether a requirements file with this text may take a package from elsewhere than pypi.org: an option line (a `--hash` is none) or an address in it. */
 const maySource = (text: string): boolean => text.includes("@") || text.includes("://") || mayHoldOptions(Buffer.from(text.replaceAll("--hash", ""), "latin1"));
 
-/** Whether a pyproject.toml or a Pipfile with this text, a conflict that is not whole in it, takes nothing from elsewhere than pypi.org. */
-const namesNoSource = (text: string): boolean => !mayNameSource(text, "python") && !sourceByLines(text, "python") && pyprojectByLines(text).length === 0;
-
 /** The reasons of a file whose bytes no tool's text is known of. */
 const NO_TEXT: ReadonlySet<string> = new Set([UNDECODED_TEXT, TWO_ENCODINGS_FILE]);
 
@@ -1343,6 +1340,15 @@ function namesInText(text: string): ReadonlySet<string> {
   const names = new Set<string>();
   for (const run of text.match(/[A-Za-z0-9._-]+/g) ?? []) for (const name of [run, ...run.split(".")]) names.add(pep503(name));
   return names;
+}
+
+/**
+ * The names a pyproject.toml or a Pipfile that is not read withholds. `open`: for a merge conflict that is not whole, so
+ * its text is known; where that could name no source of others, the packages it takes from the project's own folder alone.
+ */
+function unreadTomlNames(text: string, open: boolean): Iterable<string> {
+  if (!open || mayNameSource(text, "python") || sourceByLines(text, "python")) return namesInText(text);
+  return pyprojectByLines(text).map((p) => pep503(p.name));
 }
 
 /**
@@ -2098,12 +2104,11 @@ export class PrivatePackageRules {
       } catch {
         // gone, grown or not readable since: any name may be in it
       }
-      if (text !== null && !/\.toml$|^Pipfile$/i.test(name) && !maySource(text)) continue;
-      // One that names no source of its own withholds nothing, as a broken one does not (readToml).
-      if (text !== null && open && /\.toml$|^Pipfile$/i.test(name) && namesNoSource(text)) continue;
+      const toml = /\.toml$|^Pipfile$/i.test(name);
+      if (text !== null && !toml && !maySource(text)) continue;
       this.pipfileUnreadFiles.set(why, file);
       if (text === null) this.failures.push({ ecosystems: ["PyPI"], where: file, what: `it ${got.reason}` });
-      else for (const word of namesInText(text)) if (!this.pipfileUnreadNames.has(word)) this.pipfileUnreadNames.set(word, why);
+      else for (const word of toml ? unreadTomlNames(text, open) : namesInText(text)) if (!this.pipfileUnreadNames.has(word)) this.pipfileUnreadNames.set(word, why);
     }
   }
 
@@ -2424,8 +2429,8 @@ export class PrivatePackageRules {
         const text = got.state === "read" ? got.text : (got.bytes?.toString("latin1").replaceAll("\0", "") ?? "");
         const why = unreadRuleReason(file, unread, "PyPI");
         this.pipfileUnreadFiles.set(why, file);
-        const quiet = got.state === "unreadable" && got.bytes !== undefined && !NO_TEXT.has(got.reason) && namesNoSource(text);
-        for (const name of quiet ? [] : namesInText(text)) if (!this.pipfileUnreadNames.has(name)) this.pipfileUnreadNames.set(name, why);
+        const open = got.state === "unreadable" && got.bytes !== undefined && !NO_TEXT.has(got.reason);
+        for (const name of unreadTomlNames(text, open)) if (!this.pipfileUnreadNames.has(name)) this.pipfileUnreadNames.set(name, why);
       }
       if (pipfile === null || unread !== null) return { unread: unread ?? "could not be read" };
       pipfileDeclares.set(scope, pipfile.declared);
