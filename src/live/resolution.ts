@@ -63,6 +63,11 @@ export interface ResolutionGroup {
    * a requirements include is read for its index options anywhere inside it (resolvePython).
    */
   scanRoot?: string;
+  /**
+   * The manifests `deps` and `devDeps` were read from, by name, each with its signature from before it was read: names of
+   * another state of the file than the one the group's sources are read in are read again (resolveGroupSteps).
+   */
+  namesRead?: Record<string, FileSignature>;
 }
 
 export interface GroupResolution {
@@ -455,8 +460,9 @@ export function resolveGroup(group: ResolutionGroup, onStep: (step: InitStep) =>
  * stages when run by runStepsYielding (the first call's init; pre-publish round 10, W11). `onStep`
  * hears each stage as it starts, so a throw is named by its stage (init-failure.ts).
  */
-export function* resolveGroupSteps(group: ResolutionGroup, onStep: (step: InitStep) => void = () => undefined): Steps<GroupResolution> {
+export function* resolveGroupSteps(given: ResolutionGroup, onStep: (step: InitStep) => void = () => undefined): Steps<GroupResolution> {
   onStep("reading a lockfile");
+  let group = given;
   const resolvedAt = new Date().toISOString();
   const ecosystem = mapEcosystem(group.language);
   const manifest = manifestCandidate(group.dir, ecosystem);
@@ -468,7 +474,12 @@ export function* resolveGroupSteps(group: ResolutionGroup, onStep: (step: InitSt
     ...listings,
   ]);
   // Taken after the signatures, so an edit that lands in between reads as a change.
-  const digests = [...(manifest ? [manifest] : []), ...listings].map((file) => ({ file, digest: inputDigest(file, group.dir) }));
+  // One of a file that changed since its signature is no answer for that signature: the change is then a change (groupIsStale).
+  const digests = [...(manifest ? [manifest] : []), ...listings].map((file) => ({ file, digest: inputDigest(file, group.dir) })).filter(({ file }) => fileSignature(file) === signatures.get(file));
+  // The names were read before, by the walk or for a refresh. Read while the manifest was damaged, and its sources once it was
+  // whole, the group had no name and nothing said so: a name it takes from its own index was sent (2026-12-31).
+  const namesFrom = manifest === null ? undefined : group.namesRead?.[path.basename(manifest)];
+  if (manifest !== null && namesFrom !== undefined && namesFrom !== signatures.get(manifest)) group = withDeclaredNames(group);
 
   // A lockfile or manifest over the size cap is not read (bounded-read.ts): the group resolves to
   // nothing and says why, so its dependencies are reported as not checked. Its signature is kept,
@@ -638,6 +649,10 @@ export function* resolveGroupSteps(group: ResolutionGroup, onStep: (step: InitSt
   const unpinned = [...(read.unpinned ?? []), ...declaredOnly];
   // Resolved without the host-platform filter: resolved again once cargo is asked again (cargo-platform.ts), so
   // a failed `cargo tree` (crates not fetched yet after a pull) is not this lockfile's answer for the session.
+  // Python: a pyproject.toml that changed while its group was read gave its names and its sources in two states, or may have: it
+  // is one that was not read, as in a folder that is no group, and the next call reads the group again (2026-12-31).
+  const moved = ecosystem === "PyPI" && manifest !== null && !read.heard && (fileSignature(manifest) !== signatures.get(manifest) || (group.namesRead?.[path.basename(manifest)] ?? signatures.get(manifest)) !== signatures.get(manifest));
+  const heard = read.heard ?? (moved ? heardInFolder(group.dir, group.scanRoot ?? group.dir, { file: manifest, error: null }).heard : undefined);
   const platformUnfiltered = platformAtAudit !== null && !platformAtAudit.filtered && platformAtAudit.retryAt !== undefined;
 
   return {
@@ -652,7 +667,7 @@ export function* resolveGroupSteps(group: ResolutionGroup, onStep: (step: InitSt
     privateIndex: read.privateIndex ?? [],
     extraIndexes: read.extraIndexes ?? [],
     registryWide: read.registryWide ?? [],
-    ...(read.heard ? { heard: read.heard } : {}),
+    ...(heard ? { heard } : {}),
     ...(read.indexRecorded ? { indexRecorded: true as const } : {}),
     unpinned,
     problems: [
@@ -770,8 +785,9 @@ export function unlockedPythonGroups(root: string, manifests: ReadonlyArray<{ pa
     if (taken.has(dir.toLowerCase())) continue;
     taken.add(dir.toLowerCase());
     try {
+      const namesRead = { "pyproject.toml": fileSignature(path.join(dir, "pyproject.toml")) };
       const parsed = parsePyprojectDependencies(readTextFile(path.join(dir, "pyproject.toml")));
-      out.push({ dir, language: "python", deps: parsed.deps, devDeps: parsed.devDeps, targets: {} });
+      out.push({ dir, language: "python", deps: parsed.deps, devDeps: parsed.devDeps, targets: {}, namesRead });
     } catch {
       // unreadable: the discovery note already says it was not checked
     }
@@ -975,5 +991,5 @@ export function withDeclaredNames(group: ResolutionGroup): ResolutionGroup {
   // The scanner's keys ("npm", "rust", ...) and a group's language ("javascript" from the test seam) name the same ecosystem.
   const declared = Object.entries(scan.depsByEcosystem).find(([language]) => mapEcosystem(language) === ecosystem)?.[1];
   // Nothing declared now (every dependency removed; Ruby and PHP, which the lockfile names): no names, as at startup.
-  return { ...group, deps: declared?.deps ?? [], devDeps: declared?.devDeps ?? [], targets: scan.depTargets };
+  return { ...group, deps: declared?.deps ?? [], devDeps: declared?.devDeps ?? [], targets: scan.depTargets, ...(scan.namesRead ? { namesRead: scan.namesRead } : {}) };
 }

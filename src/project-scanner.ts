@@ -19,6 +19,7 @@ import {
   parseGoModDirectDeps,
   parsePyprojectDependencies,
 } from "./project-manifests.js";
+import { fileSignature, type FileSignature } from "./live/file-signature.js";
 import { tomlSyntaxProblem } from "./live/lockfile-parsers.js";
 import { readManifestText, readTextFile } from "./live/text-file.js";
 import { pushAll } from "./array-utils.js";
@@ -40,6 +41,8 @@ export interface ProjectScanResult {
   depsByEcosystem: Record<string, { deps: string[]; devDeps: string[] }>;
   /** dependency name -> target spec (e.g. "cfg(windows)") for platform-gated deps. */
   depTargets: Record<string, string>;
+  /** The manifests these names are read from, each with its signature from before it was read (ResolutionGroup.namesRead). */
+  namesRead?: Record<string, FileSignature>;
 }
 
 // =============================================================================
@@ -148,6 +151,7 @@ export function scanCurrentProject(cwd: string): ProjectScanResult {
     projectPath: cwd,
     depsByEcosystem: {},
     depTargets: {},
+    namesRead: Object.fromEntries(["package.json", "Cargo.toml", "pyproject.toml", "go.mod"].map((name) => [name, fileSignature(path.join(cwd, name))])),
   };
 
   const langSet = new Set<string>();

@@ -56,7 +56,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { IgnoreRules } from "./gitignore.js";
 import { holdsFile } from "./live/file-names.js";
-import { fileSignature } from "./live/file-signature.js";
+import { fileSignature, type FileSignature } from "./live/file-signature.js";
 import { refusedLinkOnPath, type RefusedLink } from "./path-links.js";
 import { tomlSyntaxProblem } from "./live/lockfile-parsers.js";
 import { goWorkFor, isRequirementsFileName } from "./live/lockfile-parsers-pygo.js";
@@ -1589,6 +1589,7 @@ export function treeResolutionGroups(entries: ProjectTreeEntry[]): Array<{
   deps: string[];
   devDeps: string[];
   targets: Record<string, string>;
+  namesRead?: Record<string, FileSignature>;
 }> {
   return entries.flatMap(({ dir, scan }) => {
     const byLanguage = { ...scan.depsByEcosystem };
@@ -1617,6 +1618,7 @@ export function treeResolutionGroups(entries: ProjectTreeEntry[]): Array<{
       deps,
       devDeps,
       targets: scan.depTargets,
+      ...(scan.namesRead ? { namesRead: scan.namesRead } : {}),
     }));
   });
 }

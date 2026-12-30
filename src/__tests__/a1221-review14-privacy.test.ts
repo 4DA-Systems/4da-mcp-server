@@ -587,8 +587,8 @@ describe("rule 2: a private rule, once read, is kept while the file it came from
       expect(live.lookupPrivateReason("npm", name), name).toBeNull();
     }
     expect(live.getRegistryNotice()).toBeNull();
-    // Nothing held: the rules say what they said, so the stored scan stands (a held set would read as a change).
-    expect(live.getVulnerabilities()).not.toBeNull();
+    // Nothing held. (The folder that went had the project walked again and its set built again: the scan of the set before is
+    // dropped with it, review of 2026-12-31, X1. This looked at that scan too, for "the rules said no change".)
     expect((live as unknown as { privateRules: { held: unknown[] } }).privateRules.held).toEqual([]);
   });
 });

@@ -541,6 +541,7 @@ export class LiveIntelligence {
   retryInit(): Promise<boolean> {
     const again = this.rereadWith;
     if (!this.failure || !again) return Promise.resolve(false);
+    if (!this.retrying) this.readingSince = currentMark();
     this.retrying ??= this.retryOnce(again).finally(() => {
       this.retrying = null;
     });
@@ -671,12 +672,28 @@ export class LiveIntelligence {
    * changed (refreshPrivateRules: stat calls only). Settles when that is done; never rejects.
    */
   beginCall(calledAt: number): Promise<void> {
+    // Another call looked in this very turn (several sent at once): this one looks in a turn of its own (ownTurn).
+    if (this.lookedThisTurn) return this.ownTurn().then(() => this.beginNow(calledAt));
+    this.lookedThisTurn = true;
+    void this.ownTurn().then(() => {
+      this.lookedThisTurn = false;
+    });
+    return this.beginNow(calledAt);
+  }
+  private lookedThisTurn = false;
+  /** The last mark taken when the reading that runs, or ran last, began: a call with that mark or an earlier one began before it. */
+  private readingSince = -1;
+  /** The rules were checked in this very turn: a call that began since (its mark is the last) changes nothing about that. */
+  private checkedThisTurn = false;
+
+  private beginNow(calledAt: number): Promise<void> {
     // A retry that read the project may have been running before this call began (retryInit joins it): the call then
     // looks for itself, as one that waited for a reading does (lookForChanges).
     if (this.failure) return this.failure.at >= calledAt ? Promise.resolve() : this.retryInit().then((read) => (read ? this.lookForChanges(true) : undefined));
     // The rules and the watch set are checked here once; this call's tool refresh does not check the rules again (F4).
     this.checkedInCall = calledAt;
-    if (this.initialized) return this.lookForChanges();
+    // One that had to take a turn of its own may find a reading running that began after it did: that one is enough (lookForChanges).
+    if (this.initialized) return this.lookForChanges(this.retrying !== null && this.readingSince >= calledAt);
     this.refreshPrivateRules();
     return Promise.resolve();
   }
@@ -702,18 +719,33 @@ export class LiveIntelligence {
     // after the call did, and under folders that keep changing a call ends after two readings at most.
     if (this.retrying) {
       const reading = this.retrying;
-      return waited ? reading.then(() => undefined) : reading.then(() => this.lookForChanges(true));
+      return reading.then(() => this.ownTurn()).then(() => (waited ? undefined : this.lookForChanges(true)));
     }
     const again = this.rereadWith;
     if (!again || !(this.watchChanged() || this.unreadPythonChanged())) {
       this.refreshPrivateRules();
+      this.checkedThisTurn = true;
+      setImmediate(() => {
+        this.checkedThisTurn = false;
+      });
       return Promise.resolve();
     }
+    this.readingSince = currentMark();
     this.retrying ??= this.walkAgain(again).finally(() => {
       this.retrying = null;
     });
-    return this.retrying.then(() => undefined);
+    return this.retrying.then(() => this.ownTurn());
   }
+
+  /**
+   * Calls sent at once, and calls that waited for one reading, go on one after the other, each in a turn of its own: each may
+   * read the rules, or the project, again, and with nothing between them a ping waited for all of it (4.5 s to 10 s during a
+   * checkout; review of 2026-12-31, X2).
+   */
+  private ownTurn(): Promise<void> {
+    return (this.turns = this.turns.then(wholeTurn));
+  }
+  private turns: Promise<void> = Promise.resolve();
 
   /** Whether a watched folder's signature differs from the one its walk recorded (stat calls only). */
   private watchChanged(): boolean {
@@ -916,7 +948,15 @@ export class LiveIntelligence {
   /** Read where the dependencies of the manifests with no lockfile that are no group come from (unlockedManifestSources), as steps. Never throws. */
   private *noteUnlockedSources(root: string, discovery: TreeDiscovery | null, known: ResolutionGroup[]): Steps<UnlockedRead> {
     // The ones the walk gives to be read (more than it lists for an answer); a walk that gives none, the ones it lists.
-    const manifests = discovery?.unlockedForSources ?? discovery?.unlockedManifests ?? [];
+    const given: readonly ListedManifest[] = discovery?.unlockedForSources ?? discovery?.unlockedManifests ?? [];
+    // A pyproject.toml that read when the project was walked and made no group a moment later was damaged, or away, in between.
+    // It is one that was not read, whatever the walk said: taken for whole, its sources were in no reading, and once it was
+    // whole again its names were sent until the server stopped (2026-12-31). The next walk is read whole, though it says the same.
+    const grouped = new Set(known.filter((g) => mapEcosystem(g.language) === "PyPI").map((g) => path.resolve(g.dir)));
+    const missed = new Set(listOf(discovery?.unlockedManifests).filter((m) => m.ecosystem === "PyPI" && path.basename(m.path) === "pyproject.toml" && !grouped.has(path.dirname(path.resolve(root, m.path)))).map((m) => m.path));
+    for (const m of given) if (isUnreadPython(m)) missed.delete(m.path);
+    if (missed.size > 0) this.lastShape = null;
+    const manifests = [...given.filter((m) => !missed.has(m.path)), ...[...missed].map((p): ListedManifest => ({ path: p, ecosystem: "PyPI", unread: true }))];
     const pass = takeMemberPass(discovery) ?? new Map();
     return { pass, sources: manifests.length > 0 ? yield* this.readUnlockedSources(root, manifests, known, pass) : null };
   }
@@ -1248,6 +1288,13 @@ export class LiveIntelligence {
     pushAll(nonRegistryEntries, this.noteHeard());
     if (nonRegistryRoot) setNonRegistryNames(nonRegistryRoot, nonRegistryEntries);
     this.resolvedAt = new Date().toISOString();
+    // The scan of the set before says nothing of this one: dropped here, by whatever builds a set. Each caller did it for
+    // itself, and the walk of a running server did not: after a pull that added a folder, a package moved to a vulnerable
+    // version was called clean (review of 2026-12-31, X1).
+    this.generation++;
+    this.lastVulnScan = null;
+    this.warmup = null;
+    this.warmupFailedAt = null;
   }
 
   /** heardPrivate of every folder that has such a file, kept for the names asked about. */
@@ -1946,10 +1993,6 @@ export class LiveIntelligence {
       // A rebuild that throws leaves a set half built: FAILED instead (it withholds every name; failClosed has
       // already done what follows).
       this.rebuildOrFail();
-      this.generation++;
-      this.lastVulnScan = null;
-      this.warmup = null;
-      this.warmupFailedAt = null;
     }
     return true;
   }
@@ -2060,7 +2103,7 @@ export class LiveIntelligence {
     if (this.folderAway()) return false;
     // This call's start checked the rules already (beginCall): once per call (review 17, F4: 898 stat calls, 6.7.2 440).
     // Not while the project is being read again: the check is then that other call's, and not done yet.
-    const checked = this.retrying === null && this.checkedInCall !== null && this.checkedInCall === currentMark();
+    const checked = this.retrying === null && this.checkedInCall !== null && (this.checkedThisTurn || this.checkedInCall === currentMark());
     this.checkedInCall = null;
     const rulesChanged = checked ? false : this.refreshPrivateRules();
     // FAILED: `initialized` is false (failClosed), so nothing is re-resolved; only a retry of the whole init reads it again.
@@ -2083,10 +2126,6 @@ export class LiveIntelligence {
     }
     if (!changed) return rulesChanged;
     this.rebuildOrFail();
-    this.generation++;
-    this.lastVulnScan = null;
-    this.warmup = null;
-    this.warmupFailedAt = null;
     return true;
   }
 
