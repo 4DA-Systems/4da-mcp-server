@@ -501,7 +501,7 @@ describe("no private-recognition module reads a file except through readRuleFile
     const reader = fs.readFileSync(path.join(src, "live", "text-file.ts"), "utf8");
     // Review 8: a registry configuration file is read under a smaller cap (config-limits.ts), given as `limit`.
     // (Since 2026-12-28 the limit also says whose settings file it is, and a lockfile read under a caller's cap says that it does not count.)
-    expect(reader).toMatch(/export function readRuleFile\(file: string, limit\?: \{ bytes: number; words: string; ecosystem\?: string; uncounted\?: true \}\): RuleFileRead/);
+    expect(reader).toMatch(/export function readRuleFile\(file: string, limit\?: \{ bytes: number; words: string; ecosystem\?: string; uncounted\?: true; pastItsKind\?: true \}\): RuleFileRead/);
     // Audit 2026-12-22 (review B, B5): through the descriptor, after its fstat says regular file (readRegularFile).
     expect(reader).toMatch(/const bytes = readRegularFile\(file, maxLockfileBytes\(file\)\);\n  const text = decodeText\(bytes\);/);
   });
