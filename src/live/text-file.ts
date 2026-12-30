@@ -367,9 +367,10 @@ const errorCode = (error: unknown): string => {
  * could not read: over the cap, an I/O error, or bytes that decode to no text (NUL characters) is
  * `unreadable`, and the caller treats the names that file could have made private as private.
  * Absent means nothing is at the path (or something that is not a file). `limit`: a smaller cap for a
- * registry configuration file (config-limits.ts), checked before the file is read, with its own words.
+ * registry configuration file (config-limits.ts), checked before the file is read, with its own words. `pastItsKind`:
+ * read past the bound of its kind too, for the names in it alone (readUnreadNames).
  */
-export function readRuleFile(file: string, limit?: { bytes: number; words: string; ecosystem?: string; uncounted?: true }): RuleFileRead {
+export function readRuleFile(file: string, limit?: { bytes: number; words: string; ecosystem?: string; uncounted?: true; pastItsKind?: true }): RuleFileRead {
   // `PIP_CONFIG_FILE=nul` (and npm's, uv's, Go's, Yarn's): how a configuration file is switched off on Windows. It is
   // empty, not unreadable; read as a device it withheld every name of its ecosystem (over-blocking matrix C27, build D).
   noteRead(file);
@@ -407,10 +408,11 @@ export function readRuleFile(file: string, limit?: { bytes: number; words: strin
   const ecosystem = limit?.ecosystem ?? "";
   if (counted && limit && size <= limit.bytes && size > counted.left && (counted.taken.get(ecosystem) ?? 0) + size > RULES_READING.floor) return { state: "unreadable", reason: PAST_RULES_READING };
   if (limit && size > limit.bytes) return { state: "unreadable", reason: limit.words, size };
-  if (size > maxLockfileBytes(file)) return { state: "unreadable", reason: tooLargeText(size, file), size };
+  const most = limit?.pastItsKind ? limit.bytes : maxLockfileBytes(file);
+  if (size > most) return { state: "unreadable", reason: tooLargeText(size, file), size };
   let bytes: Buffer;
   try {
-    bytes = readRegularFile(file, Math.min(limit?.bytes ?? Number.POSITIVE_INFINITY, maxLockfileBytes(file)));
+    bytes = readRegularFile(file, Math.min(limit?.bytes ?? Number.POSITIVE_INFINITY, most));
   } catch (error) {
     // Gone between the stat and the read: absent now, and its signature says so at the next call.
     if (errorCode(error) === "ENOENT") return { state: "absent" };

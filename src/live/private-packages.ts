@@ -42,7 +42,7 @@ import { exactVersion, MAX_LOCKFILE_LINE, parsePnpmKey, textLines } from "./js-l
 import { bothSides, notAllRead } from "./conflict-sides.js";
 import { pipfileSources } from "./pipfile-sources.js";
 import { noteRead, tooManyReads, WATCHED_READS, withReadsNoted } from "./reads-seen.js";
-import { asOneRuleReading, readRegularFile, readRuleFile, TWO_ENCODINGS_FILE, UNDECODED_TEXT, type RuleFileRead } from "./text-file.js";
+import { asOneRuleReading, readRuleFile, TWO_ENCODINGS_FILE, UNDECODED_TEXT, type RuleFileRead } from "./text-file.js";
 import { mayHoldOptions } from "./unread-file.js";
 import { tomlTable } from "../project-manifests.js";
 import { runSteps, STEP_MASK, type Steps } from "./yield-point.js";
@@ -2091,19 +2091,15 @@ export class PrivatePackageRules {
     let left = UNREAD_NAMES.bytes;
     for (const [file, got] of files) {
       if (got.state !== "unreadable" || (got.size === undefined && got.bytes === undefined)) continue;
-      if (!this.inputs.has(file)) this.inputs.set(file, fileSignature(file, true));
       const name = path.basename(file);
+      this.inputs.set(file, this.inputs.get(file) ?? fileSignature(file, true));
       // Bytes that are text all the same: a merge conflict that is not whole.
       const open = got.bytes !== undefined && !NO_TEXT.has(got.reason);
       const why = `${unreadRuleReason(file, got.reason, "PyPI")}; ${open ? `resolve the conflict in ${name}` : got.size === undefined ? `save ${name} as UTF-8` : /\.txt$|\.in$/i.test(name) ? `split ${name} into files within that size` : `bring ${name} within that size`}, then ask again`;
-      let text: string | null = null;
-      try {
-        const bytes = got.bytes ?? ((got.size ?? 0) <= left ? readRegularFile(file, left) : null);
-        left -= bytes?.length ?? 0;
-        text = bytes?.toString("latin1").replaceAll("\0", "") ?? null;
-      } catch {
-        // gone, grown or not readable since: any name may be in it
-      }
+      // One past the bound of its kind is judged and opened as every rule file is, up to what is left. Null: any name may be in it.
+      const whole = got.bytes ? got : readRuleFile(file, { bytes: left, words: got.reason, uncounted: true, pastItsKind: true });
+      const text = whole.state === "read" ? whole.text : whole.state === "unreadable" && whole.bytes ? whole.bytes.toString("latin1").replaceAll("\0", "") : null;
+      left -= got.size ?? got.bytes?.length ?? 0;
       const toml = /\.toml$|^Pipfile$/i.test(name);
       if (text !== null && !toml && !maySource(text)) continue;
       this.pipfileUnreadFiles.set(why, file);

@@ -1076,8 +1076,8 @@ function walkProjectTree(
   /** A folder whose pyproject.toml could not be read: the rules read it for the names in its bytes (private-packages.ts), so it counts as one that holds settings. */
   const noteUnreadPyproject = (dir: string) => {
     if (registryConfigDirs.at(-1) === dir) return;
-    if (registryConfigDirs.length < SETTINGS_FOLDERS.bound) registryConfigDirs.push(dir);
-    else registryConfigDirsTruncated = true;
+    if (registryConfigDirs.length >= SETTINGS_FOLDERS.bound) registryConfigDirsTruncated = true;
+    else registryConfigDirs.push(dir);
   };
   const projectDirs: string[] = [];
   const noteProjectDir = (dir: string, names: string[], locks: string[]) => {

@@ -358,6 +358,7 @@ const SITES: Array<[string, number, string[] | string]> = [
   ["live/private-packages.ts readCargoFolders", 1, ["Cargo configuration patch"]],
   // (Names looked through in a file that is not read; a whole conflict is, by its sides. One that is not whole: a1230-no-text.test.ts.)
   ["live/private-packages.ts readRules", 1, []],
+  ["live/private-packages.ts readUnreadNames", 1, []],
   ["live/private-packages.ts readRules.read", 1, ["npmrc registry", "npmrc scope", "npmrc userconfig", "yarnrc registry", "yarnrc.yml npmRegistryServer", "yarnrc.yml npmScopes", "yarn environment file", "bunfig registry", "bunfig scope", "pnpm-workspace registries", "pnpm-workspace registry of a scope", "uv.toml index-url", "uv.toml index", "pyproject uv index, at the root", "pyproject Poetry source, at the root", "pyproject PDM source, at the root", "pip.conf of a virtual environment"]],
   ["live/private-packages.ts readRules.readCargoFile", 1, ["Cargo configuration source", "Cargo configuration patch"]],
   ["live/private-packages.ts readRules.readDotenv", 1, ["bun dotenv", "pipenv dotenv"]],
