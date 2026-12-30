@@ -187,20 +187,59 @@ describe("a lockfile written again from the public registry", () => {
     await call();
     expect(held()).toBe(true);
   });
-  it("opens nothing while another lockfile that showed the private host is gone, or holds the name no more", async () => {
-    write({ ".git/HEAD": "ref: refs/heads/main\n", ...project("a", PRIVATE), ...project("b", PRIVATE), ...project("c", PUBLIC) });
+  const PIN = { ".git/HEAD": "ref: refs/heads/main\n" };
+  it("opens nothing while another lockfile shows the private host, or is there and cannot be read", async () => {
+    write({ ...PIN, ...project("a", PRIVATE), ...project("b", PRIVATE), ...project("c", PUBLIC) });
     await live.readProjectYielding(root, walk);
     write({ "a/package-lock.json": lock(PUBLIC) });
     await call();
     expect(held()).toBe(true);
-    fs.rmSync(path.join(root, "b/package-lock.json"));
+    // Half written, as an install leaves it for a moment.
+    write({ "b/package-lock.json": lock(PRIVATE).slice(0, 90) });
     await call();
     expect(held()).toBe(true);
-    write({ "b/package.json": manifest(["other"]), "b/package-lock.json": lock(PUBLIC, ["other"]) });
-    await call();
-    expect(held()).toBe(true);
-    write({ "b/package.json": manifest(["ms"]), "b/package-lock.json": lock(PUBLIC) });
+    write({ "b/package-lock.json": lock(PUBLIC) });
     await call();
     expect(held()).toBe(false);
+  });
+  it.each([
+    ["holds the package no more", () => write({ "b/package.json": manifest(["other"]), "b/package-lock.json": lock(PUBLIC, ["other"]) })],
+    ["has lost its lockfile", () => fs.rmSync(path.join(root, "b/package-lock.json"))],
+    ["is gone", () => fs.rmSync(path.join(root, "b"), { recursive: true })],
+  ])("opens them where the folder that showed the mirror %s and another lockfile installs them", async (_what, change) => {
+    write({ ...PIN, ...project("a", PRIVATE), ...project("b", PRIVATE) });
+    await live.readProjectYielding(root, walk);
+    expect(held()).toBe(true);
+    write({ "a/package-lock.json": lock(PUBLIC) });
+    change();
+    await call();
+    expect(held()).toBe(false);
+  });
+  it("opens nothing where a manifest alone names the package, its lockfile deleted", async () => {
+    write({ ...PIN, "package.json": manifest(["ms"]), "package-lock.json": lock(PRIVATE) });
+    await live.readProjectYielding(root, walk);
+    fs.rmSync(path.join(root, "package-lock.json"));
+    await call();
+    expect(held()).toBe(true);
+  });
+  it("a public lockfile beside a private one does not end the finding: with both gone the manifests alone say nothing", async () => {
+    write({ ...PIN, "package.json": manifest(["ms"]), "package-lock.json": lock(PUBLIC), ...project("b", PRIVATE) });
+    await live.readProjectYielding(root, walk);
+    for (const dir of [".", "b"]) fs.rmSync(path.join(root, dir, "package-lock.json"));
+    await call();
+    expect(held()).toBe(true);
+  });
+  it("a pinned requirements file in the lockfile's place counts, a pyproject.toml by itself does not", async () => {
+    const pyproject = '[project]\nname = "a"\nversion = "1"\ndependencies = ["zz-lib==1.0"]\n';
+    write({ ...PIN, "pyproject.toml": pyproject, "uv.lock": 'version = 1\n[[package]]\nname = "a"\nversion = "1"\nsource = { virtual = "." }\n[[package]]\nname = "zz-lib"\nversion = "1.0"\nsource = { registry = "https://pypi.zz.invalid/simple" }\n' });
+    await live.readProjectYielding(root, walk);
+    const python = () => live.lookupPrivateReason("PyPI", "zz-lib") !== null;
+    expect(python()).toBe(true);
+    fs.rmSync(path.join(root, "uv.lock"));
+    await call();
+    expect(python()).toBe(true);
+    write({ "requirements.txt": "zz-lib==1.0\n" });
+    await call();
+    expect(python()).toBe(false);
   });
 });

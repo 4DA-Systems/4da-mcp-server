@@ -145,27 +145,24 @@ const rememberedScopes = new Map<string, string>();
 /**
  * The projects (by root) whose own reading found each remembered name private. Such a project is never exempt from it
  * (rememberedPrivate): its lockfile gone and the manifest still declaring the name, the name counted as installed
- * publicly and was sent (privacy round 9, found by the oracle). By root, the folders whose lockfile showed the private host:
- * once the lockfile of each installs the name from the public registry, the project is exempt again (foundPublicAgain).
+ * publicly and was sent (privacy round 9, found by the oracle). Once the project installs the name from the public registry again, it is exempt again (foundPublicAgain).
  */
-const foundBy = new Map<string, Map<string, Set<string>>>();
+const foundBy = new Map<string, Set<string>>();
 
-/** Remember that `name` is private (in `ecosystem`), and why, for the rest of the process; `root`: the project that found it, in the lockfiles of `dirs`. */
-export function rememberPrivateName(ecosystem: string, name: string, why: string, root?: string | null, dirs: Iterable<string> = []): void {
+/** Remember that `name` is private (in `ecosystem`), and why, for the rest of the process; `root`: the project that found it. */
+export function rememberPrivateName(ecosystem: string, name: string, why: string, root?: string | null): void {
   const key = `${ecosystem}\0${normName(ecosystem, foldName(name))}`;
   if (!remembered.has(key)) {
     remembered.set(key, why);
     epoch++;
   }
   if (root) {
-    const roots = foundBy.get(key) ?? new Map<string, Set<string>>();
-    const at = path.resolve(root);
-    if (!roots.has(at)) {
-      roots.set(at, new Set());
+    const roots = foundBy.get(key) ?? new Set<string>();
+    if (!roots.has(path.resolve(root))) {
+      roots.add(path.resolve(root));
       foundBy.set(key, roots);
       epoch++;
     }
-    for (const dir of dirs) roots.get(at)!.add(path.resolve(dir));
   }
   const scope = /^@([^/]+)\//.exec(foldName(name).trim());
   if (scope && !rememberedScopes.has(scope[1].toLowerCase())) epoch++;
@@ -173,20 +170,17 @@ export function rememberPrivateName(ecosystem: string, name: string, why: string
 }
 
 /**
- * The project in `root` was read again: each name it had found private in a lockfile is its own finding no longer once
- * `isPublic` says so of every folder whose lockfile showed it (that folder's lockfile, read now, installs the name from the
- * public registry). A lockfile written again from the public registry after a company mirror left its packages NOT CHECKED
- * until a restart, the reason naming a file that no longer said so (review of 2026-12-31, Y1; 6.7.2 checks them). A lockfile
- * that is gone, or holds the name no more, says nothing: the name stays found private. So it does for every other project.
+ * The project in `root` was read again: a name it had found private in a lockfile is its own finding no longer once
+ * `isPublic` says that the project as it is now installs it from the public registry. Remembered past that, a lockfile written again from the public registry after a company mirror
+ * left its packages NOT CHECKED until a restart, also where the folder that showed the mirror had dropped the package, lost
+ * its lockfile or gone (reviews of 2026-12-31, Y1 and Z1; 6.7.2 checks them). For every other project it stays private.
  */
-export function foundPublicAgain(root: string, isPublic: (ecosystem: string, name: string, dir: string) => boolean): void {
+export function foundPublicAgain(root: string, isPublic: (ecosystem: string, name: string) => boolean): void {
   const at = path.resolve(root);
   for (const [key, roots] of foundBy) {
-    const dirs = roots.get(at);
-    if (!dirs || dirs.size === 0) continue;
+    if (!roots.has(at)) continue;
     const [ecosystem, name] = key.split("\0");
-    for (const dir of dirs) if (isPublic(ecosystem!, name!, dir)) dirs.delete(dir);
-    if (dirs.size > 0) continue;
+    if (!isPublic(ecosystem!, name!)) continue;
     roots.delete(at);
     if (roots.size === 0) foundBy.delete(key);
     epoch++;
