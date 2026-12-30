@@ -14,16 +14,10 @@
  * leaves seven of 124, six of which name a folder, an archive or a company's index. A reader of template languages was tried first: it
  * had a fault for each language, and three of those sent a private name.
  *
- * A package from the project's own folder or a file beside it (`app = { path = "." }`, as many templates have it) is no
- * source of others, so it does not withhold them. Its own name is withheld where the text test passes over the path, by the
- * one that passes over it: a second reader that looked for the name by itself missed what the first had let through (a
- * bracket too many in the header, a comment behind the line; 2026-12-30).
- *
  * It means to err one way: what it does not know to be harmless is a source. What it misses all the same is left to the
  * reader, which ends a value left open at the next table header (registry-spellings.ts), so that one slip hides no more than
- * the rest of its table.
+ * the rest of its table, and to the readers of 6.7.2, which are asked beside it (line-readers.ts).
  */
-import { withoutEnd } from "../text-runs.js";
 import { isPublicExtraPypiIndex, isPublicNpmRegistry } from "./private-hosts.js";
 
 export type SettingsKind = "python" | "bun" | "cargo";
@@ -88,47 +82,6 @@ function addresses(line: string): Array<{ url: string; behind: string }> {
 const unquoted = (value: string): string => value.trim().replace(/^["']{1,3}/, "").replace(/["']{1,3}$/, "").trim();
 /** The public index by its name. */
 const OURS = /^(?:pypi|crates-io)$/i;
-/** Words of these files' own format, no package's name where they stand beside a path. */
-const FORMAT = new Set("tool uv sources poetry pdm group dependencies dev-dependencies dev packages dev-packages project path file version editable develop python true false extras optional markers readme license content-type text markdown charset utf-8".split(" "));
-
-/** What a template writes in one line: `{{ cookiecutter.slug }}`, `{% if a %}`, `<%= name %>`. The name that comes of it is nobody's yet. */
-const WRITTEN = /\{\{.{0,200}?\}\}|\{%.{0,200}?%\}|<%.{0,200}?%>/g;
-
-/** What no package's name ends with, of the characters beside one. */
-const ENDS = "\"'=.-_:;#*~^<>!|&%$@/\\`?+";
-
-/** Every word of `text` that may be a package's name: as it stands, each part between dots, and each without a character that a slip put into it. */
-function words(text: string): string[] {
-  const out: string[] = [];
-  for (const run of text.replace(WRITTEN, " ").split(/[\s,{}()[\]]+/)) {
-    for (const part of [run, ...run.split("."), ...run.split(/[^\w.-]+/)]) for (const word of [part, part.replace(/[^\w-]/g, "")]) {
-      const name = withoutEnd(word.replace(/^[^A-Za-z0-9]+/, ""), ENDS);
-      if (/[a-z]/i.test(name) && !/[^\w.-]/.test(name) && !FORMAT.has(name.toLowerCase())) out.push(name);
-    }
-  }
-  return out;
-}
-
-/**
- * The names a local path may belong to, wherever a slip is in the text: the words before it in its own braces' line, or before
- * its dot; and where that is not how the line goes, every word since the last line that opens a table. In doubt more words, never fewer.
- */
-class Beside {
-  readonly names = new Set<string>();
-  private above: string[] = [];
-
-  line(full: string): void {
-    // (A list's line may begin with a bracket too, with a quote or a brace behind it.)
-    if (/^\s*\[\[?\s*(?:[^\s"'[{]|\{\{)/.test(full)) this.above = [];
-    this.above.push(full);
-  }
-  path(before: string): void {
-    const own = before.length <= 512 && (/[\w}\]>)$@]["']?\.$/.test(before) || (/[\w}\]>)$@]["']? ?= ?\[? ?\{/.test(before) && before.lastIndexOf("{") > before.lastIndexOf("}")));
-    for (const text of own ? [before] : this.above) for (const name of words(text)) this.names.add(name);
-    // Taken once is enough: they are in the set.
-    if (!own) this.above = [];
-  }
-}
 
 /**
  * The indexes a text names, and the pins to them. A pin is harmless where the text gives that name one public address:
@@ -166,20 +119,12 @@ class Names {
   }
 }
 
-/** Whether the text could name a source of any package (mayNameSource), and else the names it may take from a local path. */
-export function lookThrough(text: string, kind: SettingsKind): { source: boolean; local: string[] } {
-  const beside = new Beside();
-  return { source: anySource(text, kind, beside), local: [...beside.names] };
-}
-export const mayNameSource = (text: string, kind: SettingsKind): boolean => lookThrough(text, kind).source;
-
-function anySource(text: string, kind: SettingsKind, beside: Beside): boolean {
+export function mayNameSource(text: string, kind: SettingsKind): boolean {
   const names = new Names();
   let quiet = false;
   let table = "";
   for (const full of text.split(/\r\n|\r|\n/)) {
     if (full.length > MOST_OF_A_LINE) return true;
-    beside.line(full);
     const line = withoutProse(full).replace(/\s+/g, " ").trim();
     if (line === "" || HARMLESS_TABLE.test(line)) continue;
     const header = HEADER.exec(line);
@@ -217,14 +162,14 @@ function anySource(text: string, kind: SettingsKind, beside: Beside): boolean {
       if (addresses(braces).length === 1) names.inline(name);
       else if (!table.startsWith("project") && !/(?<![\w-])email["']? ?=/.test(braces)) return true;
     }
-    for (const { 1: key, 2: raw, index: at } of line.matchAll(PLACE[kind])) {
+    for (const [, key, raw] of line.matchAll(PLACE[kind])) {
       const said = unquoted(raw);
-      const lower = key.toLowerCase();
-      if (kind === "python" && (lower === "path" || lower === "file")) beside.path(line.slice(0, at));
-      if (kind === "python" && lower === "path" && /^\.\/?$/.test(said)) continue;
+      // The project's own folder is no source of others; its own name is the readers' to withhold (line-readers.ts).
+      if (kind === "python" && key.toLowerCase() === "path" && /^\.\/?$/.test(said)) continue;
       // Nothing, the public index; a list or a table, whose own keys and lines are looked at
       // (not a `{{ variable }}`, and not in Cargo's configuration, where `paths` and `include` are lists).
       if (said === "" || OURS.test(said) || (kind !== "cargo" && /^(?:\[|\{(?![{%]))/.test(raw.trim()))) continue;
+      const lower = key.toLowerCase();
       // An address was judged above (under one of these keys no host but the public index's is passed over).
       if (/^[\w+.-]{1,20}:\/\//.test(said)) continue;
       // `license = { file = "LICENSE" }`.

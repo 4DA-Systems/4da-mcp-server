@@ -1,0 +1,182 @@
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * The readers of 6.7.2 for the settings files that are TOML, kept as a second lock: what they withhold stays withheld.
+ *
+ * They go line by line and take a broken line as it comes. The path reader that took their place (registry-spellings.ts) reads
+ * what a file says as its tool does, which they did not; but a file with a slip in it says nothing to its tool, and there one
+ * character could send a name that 6.7.2 had withheld. Rule after rule was written to see such a name in the text, and each
+ * left a form out (four independent looks, 2026-12-30). These readers are not rules like it: they are the thing itself.
+ *
+ * They only ever withhold more: a package they find a source for is withheld in any file, and an index or a scope they find
+ * in a file that is not TOML makes it a file that was not read. (In a file that is TOML their indexes are not asked: there
+ * the path reader is right where the two differ.) Do not make them cleverer: they are to say what 6.7.2 said.
+ */
+import type { SettingsKind } from "./hidden-source.js";
+import { isPublicFindLinks, privateDirectReference } from "./private-configs.js";
+import { inlineBool, inlineKey, isPublicExtraPypiIndex, isPublicNpmRegistry, isPublicPypiIndex, sourceLabel, stripComment, tomlHeader, tomlKeyValue, tomlLines, tomlString, tomlStrings } from "./private-hosts.js";
+
+/** Each package a pyproject.toml takes from a place of its own, read line by line. */
+export function pyprojectByLines(content: string): Array<{ name: string; registry: string; local?: true }> {
+  const indexes = new Map<string, string>();
+  const wanted: Array<{ name: string; index: string; kind: "uv" | "poetry" }> = [];
+  const direct: Array<{ name: string; registry: string; local?: true }> = [];
+  let table = "";
+  let block: { kind: "uv" | "poetry"; name: string | null; url: string | null } | null = null;
+  const endBlock = () => {
+    if (block?.name) indexes.set(`${block.kind}\0${block.name}`, block.url ?? "");
+    block = null;
+  };
+  const isPoetryDeps = (name: string) => /^tool\.poetry\.(?:dependencies|dev-dependencies|group\.[^.]+\.dependencies)$/.test(name);
+  const directSource = (name: string, source: string) => {
+    if (/(?:^|[{,\s])workspace\s*=\s*true\b/.test(source)) {
+      direct.push({ name, registry: "a uv workspace member (local code)", local: true });
+      return;
+    }
+    const location = inlineKey(source, "git") ?? inlineKey(source, "url") ?? inlineKey(source, "path") ?? inlineKey(source, "file");
+    if (!location) return;
+    const local = inlineKey(source, "path") !== null || inlineKey(source, "file") !== null;
+    if (local || inlineKey(source, "git") !== null) direct.push({ name, registry: local ? `the local path ${location}` : `git (${sourceLabel(location.replace(/^git\+/i, ""))})`, local: true });
+    else if (privateDirectReference(location)) direct.push({ name, registry: sourceLabel(location.replace(/^git\+/i, "")) });
+  };
+  for (const line of tomlLines(content)) {
+    const header = tomlHeader(line);
+    if (header) {
+      endBlock();
+      table = header.name;
+      if (header.array && table === "tool.uv.index") block = { kind: "uv", name: null, url: null };
+      if (header.array && table === "tool.poetry.source") block = { kind: "poetry", name: null, url: null };
+      continue;
+    }
+    const kv = tomlKeyValue(line);
+    if (!kv) continue;
+    if (block) {
+      if (kv.key === "name") block.name = tomlString(kv.value);
+      if (kv.key === "url") block.url = tomlString(kv.value);
+      continue;
+    }
+    if (table === "tool.uv.sources") {
+      for (const m of kv.value.matchAll(/\bindex\s*=\s*("(?:[^"\\]|\\.)*"|'[^']*')/g)) {
+        const index = tomlString(m[1]);
+        if (index) wanted.push({ name: kv.key, index, kind: "uv" });
+      }
+      for (const m of kv.value.matchAll(/\{[^{}]*\}/g)) directSource(kv.key, m[0]);
+    } else if (/^tool\.uv\.sources\.[^.]+$/.test(table)) {
+      const name = table.slice("tool.uv.sources.".length);
+      if (kv.key === "index") {
+        const index = tomlString(kv.value);
+        if (index) wanted.push({ name, index, kind: "uv" });
+      } else if (["git", "url", "path", "workspace"].includes(kv.key)) directSource(name, `{ ${kv.key} = ${kv.value} }`);
+    } else if (isPoetryDeps(table) && kv.value.startsWith("{")) {
+      const source = inlineKey(kv.value, "source");
+      if (source) wanted.push({ name: kv.key, index: source, kind: "poetry" });
+      directSource(kv.key, kv.value);
+    }
+  }
+  endBlock();
+  const out: Array<{ name: string; registry: string; local?: true }> = [];
+  for (const w of wanted) {
+    const url = indexes.get(`${w.kind}\0${w.index}`);
+    if (url && isPublicPypiIndex(url)) continue;
+    out.push({ name: w.name, registry: url ? sourceLabel(url) : `the "${w.index}" ${w.kind === "uv" ? "index" : "source"}` });
+  }
+  return [...out, ...direct];
+}
+
+/** Whether a pyproject.toml (`root` "tool.uv") or a uv.toml ("") names an index, a find-links location or `no-index` that is not public. */
+function pythonIndex(lines: readonly string[], root: "tool.uv" | ""): boolean {
+  const at = (name: string) => (root ? (name ? `${root}.${name}` : root) : name);
+  let table = "";
+  let array = false;
+  let block: { kind: "uv" | "poetry" | "pdm"; url: string | null; explicit: boolean; isDefault: boolean } | null = null;
+  let found = false;
+  const judge = (url: string, replaces: boolean) => {
+    if (replaces ? !isPublicPypiIndex(url) : !isPublicExtraPypiIndex(url)) found = true;
+  };
+  const endBlock = () => {
+    if (block?.url && !block.explicit) judge(block.url, block.isDefault);
+    block = null;
+  };
+  for (const line of lines) {
+    const header = tomlHeader(line);
+    if (header) {
+      endBlock();
+      table = header.name;
+      array = header.array;
+      if (array && table === at("index")) block = { kind: "uv", url: null, explicit: false, isDefault: false };
+      if (root && array && table === "tool.poetry.source") block = { kind: "poetry", url: null, explicit: false, isDefault: true };
+      if (root && array && table === "tool.pdm.source") block = { kind: "pdm", url: null, explicit: false, isDefault: true };
+      continue;
+    }
+    const kv = tomlKeyValue(line);
+    if (!kv) continue;
+    const key = kv.key.toLowerCase();
+    const full = `${array || !table ? "" : `${table}.`}${key}`.toLowerCase().replaceAll("_", "-");
+    if ((full === at("find-links") || full === at("pip.find-links")) && tomlStrings(kv.value).some((v) => v.trim() && !isPublicFindLinks(v))) found = true;
+    if ((full === at("no-index") || full === at("pip.no-index")) && kv.value.startsWith("true")) found = true;
+    if (block) {
+      if (key === "url") block.url = tomlString(kv.value);
+      if (block.kind === "uv" && key === "explicit") block.explicit = kv.value.startsWith("true");
+      if (block.kind === "uv" && key === "default") block.isDefault = kv.value.startsWith("true");
+      if (block.kind === "poetry" && key === "priority") block.explicit = tomlString(kv.value) === "explicit";
+      if (block.kind === "poetry" && (key === "priority" ? /^(?:supplemental|secondary)$/.test(tomlString(kv.value) ?? "") : key === "secondary" && kv.value.startsWith("true"))) block.isDefault = false;
+      continue;
+    }
+    if (table !== at("") && table !== at("pip")) continue;
+    if (key === "index-url") for (const url of tomlStrings(kv.value)) judge(url, true);
+    if (key === "extra-index-url") for (const url of tomlStrings(kv.value)) judge(url, false);
+    if (key === "index") {
+      for (const m of kv.value.matchAll(/\{[^{}]*\}/g)) {
+        const url = inlineKey(m[0], "url");
+        if (url && !inlineBool(m[0], "explicit")) judge(url, Boolean(inlineBool(m[0], "default")));
+      }
+    }
+  }
+  endBlock();
+  return found;
+}
+
+/** Whether a Pipfile has a `[[source]]` that is not public. */
+function pipfileIndex(lines: readonly string[]): boolean {
+  let inSource = false;
+  let sources = -1;
+  const urls: Array<string | null> = [];
+  for (const line of lines) {
+    const header = tomlHeader(line);
+    if (header) {
+      inSource = header.array && header.name === "source";
+      if (inSource) urls[++sources] = null;
+      continue;
+    }
+    const kv = inSource ? tomlKeyValue(line) : null;
+    if (kv?.key === "url") urls[sources] = tomlString(kv.value);
+  }
+  return urls.some((url, i) => url !== null && url !== "" && !(i === 0 ? isPublicPypiIndex(url) : isPublicExtraPypiIndex(url)));
+}
+
+/** Whether a bunfig.toml has a registry or a scope that is not public. */
+function bunRegistry(content: string): boolean {
+  let section = "";
+  for (const raw of content.split(/\r?\n/)) {
+    const line = stripComment(raw).trim();
+    const header = line.startsWith("[") && line.endsWith("]") && line.indexOf("]") === line.length - 1 ? line.slice(1, -1).trim() : "";
+    if (header) {
+      section = header;
+      continue;
+    }
+    const kv = /^("(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_@.-]+)\s*=\s*(?!\s)(.+)$/.exec(line);
+    if (!kv) continue;
+    const key = tomlString(kv[1]) ?? kv[1];
+    const url = kv[2].startsWith("{") ? inlineKey(kv[2], "url") : tomlString(kv[2]);
+    const asked = section === "install.scopes" || (/^install\.scopes\../.test(section) && key === "url") || (section === "install" && key === "registry");
+    if (asked && url && !isPublicNpmRegistry(url)) return true;
+  }
+  return false;
+}
+
+/** Whether 6.7.2 found an index, a registry or a scope that is not public in this text, whichever file of its kind it is. */
+export function sourceByLines(content: string, kind: SettingsKind): boolean {
+  if (kind === "bun") return bunRegistry(content);
+  if (kind === "cargo") return false;
+  const lines = tomlLines(content);
+  return pythonIndex(lines, "tool.uv") || pythonIndex(lines, "") || pipfileIndex(lines);
+}

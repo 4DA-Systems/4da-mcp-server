@@ -28,6 +28,7 @@
  * A private name is never sent and is reported as "not checked (private)", never as clean.
  */
 
+import { pyprojectByLines } from "./line-readers.js";
 import { createHash } from "node:crypto";
 import * as os from "node:os";
 import type { Dirent } from "node:fs";
@@ -4065,7 +4066,7 @@ function cargoManifestSources(toml: TomlRead): Array<{ name: string; registry: s
  * not read (manifestPrivateSources).
  */
 export function pyprojectManifestPrivate(content: string): Array<{ name: string; registry: string; local?: true }> {
-  const { paths, unread, local: beside } = tomlPaths(content, "python");
+  const { paths, unread } = tomlPaths(content, "python");
   if (unread) throw new Error(unread);
   const blocks = new Map<string, { kind: "uv" | "poetry"; name: string | null; url: string | null }>();
   /** One per-package source table: a dependency's own table, or one element of its list. */
@@ -4090,12 +4091,10 @@ export function pyprojectManifestPrivate(content: string): Array<{ name: string;
     const at = tool === "uv" ? (third === "sources" ? 3 : -1) : third === "dependencies" || third === "dev-dependencies" ? 3 : third === "group" && tomlSegment(s[4]) === "dependencies" ? 5 : -1;
     if (at < 0 || s.length <= at + 1) continue;
     // A field is one segment below the key, or below one element of the key's list (`name = [{ ... }, { ... }]`).
-    // A key of more parts than one is one package's name with a dot in it (`zq.-lib = { path = "." }`): withheld as it is written.
-    const element = tomlElement(s[s.length - 2]) ? s[s.length - 2] : "";
-    const name = s.slice(at, s.length - (element ? 2 : 1));
-    if (name.length === 0 || name.some((part) => tomlElement(part))) continue;
-    const id = [tool, ...s.slice(2, at), ...name, element].join("\0");
-    const source = sources.get(id) ?? { kind: tool, name: name.join("."), index: null, git: null, url: null, path: null, file: null, workspace: false };
+    const element = tomlElement(s[at + 1]) ? s[at + 1] : "";
+    if (s.length !== at + (element ? 3 : 2)) continue;
+    const id = [tool, ...s.slice(2, at + 1), element].join("\0");
+    const source = sources.get(id) ?? { kind: tool, name: s[at], index: null, git: null, url: null, path: null, file: null, workspace: false };
     sources.set(id, source);
     const field = tomlSegment(s[s.length - 1]);
     if (field === (tool === "uv" ? "index" : "source")) source.index ??= tomlStringValue(p.value, true);
@@ -4131,8 +4130,9 @@ export function pyprojectManifestPrivate(content: string): Array<{ name: string;
   for (const ref of pep508DirectReferences(content)) {
     if (privateDirectReference(ref.location)) out.push({ name: ref.name, registry: /^file:/i.test(ref.location) ? "a local file" : sourceLabel(ref.location.replace(/^git\+/i, "")) });
   }
-  const said = new Set(direct.map((one) => one.name));
-  for (const name of beside ?? []) if (!said.has(name)) direct.push({ name, registry: "a local path, as far as a file that is not valid TOML can be read", local: true });
+  // What 6.7.2 withheld by its lines stays withheld, however the file is broken (line-readers.ts).
+  const said = new Set([...out, ...direct].map((one) => one.name));
+  for (const one of pyprojectByLines(content)) if (!said.has(one.name)) direct.push(one);
   return [...out, ...direct];
 }
 
