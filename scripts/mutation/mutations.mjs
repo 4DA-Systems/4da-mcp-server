@@ -15413,7 +15413,7 @@ export const mutations = [
     intent: "such a repair met by a whole reading is never walked for",
     tests: ["src/__tests__/a1231-reading-races.test.ts"] },
   { id: "TW253", area: "audit-1231-reading-races", file: "src/live/index.ts",
-    find: "      runSteps(this.refreshUnlockedSteps());\n    }\n    // Before the set is built",
+    find: "      if (read.sources?.manifests.some(isUnreadPython)) runSteps(this.refreshUnlockedSteps());\n    }\n    // Before the set is built",
     replace: "    }\n    // Before the set is built",
     intent: "a repair while the groups are read is not heard in that reading",
     tests: ["src/__tests__/a1231-reading-races.test.ts"] },

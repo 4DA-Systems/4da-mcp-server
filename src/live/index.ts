@@ -1029,8 +1029,8 @@ export class LiveIntelligence {
       this.unlockedSources = read.sources;
       this.memberPass = read.pass;
       this.walkDue = read.sources?.repaired === true;
-      // One of them that changed while the groups were read is heard in this reading, not from the next call on.
-      runSteps(this.refreshUnlockedSteps());
+      // One that was not read and changed while the groups were is heard in this reading, not from the next call on.
+      if (read.sources?.manifests.some(isUnreadPython)) runSteps(this.refreshUnlockedSteps());
     }
     // Before the set is built: which packages are the project's own is judged against its root.
     this.projectRoot = projectRoot;
