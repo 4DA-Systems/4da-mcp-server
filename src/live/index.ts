@@ -63,7 +63,7 @@ import {
   unreadRuleReason,
 } from "./private-packages.js";
 import { PrivateAwareFixPathSources } from "./private-fix-sources.js";
-import { guardRefusalReason, nameForms, serverAnswersToken, NOT_REGISTRY_MARK, nonRegistryElsewhere, nonRegistryProjectCount, privateShortIndex, unreadFileElsewhere, registerPrivateNames, rememberedPrivate, rememberedPrivateCount, rememberPrivateName, setNonRegistryNames, shortKey, unregisterPrivateNames, withPrivateContext, guardEpoch } from "./private-guard.js";
+import { guardRefusalReason, nameForms, serverAnswersToken, NOT_REGISTRY_MARK, nonRegistryElsewhere, nonRegistryProjectCount, privateShortIndex, unreadFileElsewhere, registerPrivateNames, rememberedPrivate, rememberedPrivateCount, foundPublicAgain, rememberPrivateName, setNonRegistryNames, shortKey, unregisterPrivateNames, withPrivateContext, guardEpoch } from "./private-guard.js";
 import type {
   InstallDriftRecord,
   ResolutionProvenance,
@@ -1218,12 +1218,15 @@ export class LiveIntelligence {
     const key = (dep: { ecosystem: string; name: string; version: string | null }) => `${dep.ecosystem}\0${dep.name}\0${dep.version ?? ""}`;
     const privateWhy = new Map<string, { why: string; kind: PrivateKind; unreadable_file?: string; wideOnly?: true }>();
     // The names a group's own lockfile installs from a private host: this project found them private itself (below).
-    const fromOwnLockfile = new Set<string>();
+    const fromOwnLockfile = new Map<string, Set<string>>();
     const isPublic = (r: GroupResolution, dep: ResolvedDependency) => {
       const found = this.privateReasonIn(r, dep.ecosystem, dep.name, dep.version);
       // A name private only by a registry-wide setting and private by name in another group: the name decides.
       if (found && (!privateWhy.has(key(dep)) || (privateWhy.get(key(dep))?.wideOnly && !found.wideOnly))) privateWhy.set(key(dep), found);
-      if (found && r.source?.kind === "lockfile" && this.lockPrivateIndex(r, dep.ecosystem).has(normName(dep.ecosystem, dep.name))) fromOwnLockfile.add(`${dep.ecosystem}\0${dep.name}`);
+      if (found && r.source?.kind === "lockfile" && this.lockPrivateIndex(r, dep.ecosystem).has(normName(dep.ecosystem, dep.name))) {
+        const k = `${dep.ecosystem}\0${dep.name}`;
+        fromOwnLockfile.set(k, (fromOwnLockfile.get(k) ?? new Set()).add(r.group.dir));
+      }
       return !found;
     };
     const resolvedOpen: ResolvedDependency[] = [];
@@ -1276,8 +1279,10 @@ export class LiveIntelligence {
       // registry is never applied to another project's request, and remembered, the name stayed withheld everywhere
       // after the setting was removed or read again (a second project's `requests` after its pip index went: round 9,
       // the oracle on Linux; `ms` after the rules read again: review 17, F3).
-      else if (!privateWhy.get(key(p))?.wideOnly) rememberPrivateName(p.ecosystem, p.name, p.why, fromOwnLockfile.has(`${p.ecosystem}\0${p.name}`) ? this.projectRoot : null);
+      else if (!privateWhy.get(key(p))?.wideOnly) rememberPrivateName(p.ecosystem, p.name, p.why, fromOwnLockfile.has(`${p.ecosystem}\0${p.name}`) ? this.projectRoot : null, fromOwnLockfile.get(`${p.ecosystem}\0${p.name}`));
     }
+    // One whose lockfile installs it from the public registry by now is this project's own finding no longer.
+    if (this.projectRoot) foundPublicAgain(this.projectRoot, (ecosystem, name, dir) => this.lockedPublicly(ecosystem, name, dir));
     // A name withheld because a lockfile beside it could not be read is withheld in other projects
     // too, with the same file named (check of round 2).
     for (const [k, why] of this.wideNames) {
@@ -1704,6 +1709,15 @@ export class LiveIntelligence {
     const n = normName(ecosystem, name);
     if (this.resolvedDeps.some((d) => d.ecosystem === ecosystem && normName(ecosystem, d.name) === n)) return true;
     return this.groupResults.some((r) => mapEcosystem(r.group.language) === ecosystem && (r.unpinned ?? []).some((u) => u.names.some((x) => normName(ecosystem, x) === n)));
+  }
+
+  /** Whether the lockfile of the group in `dir` installs `name`, each copy of it, from the public registry. */
+  private lockedPublicly(ecosystem: string, name: string, dir: string): boolean {
+    const groups = this.groupResults.filter((r) => mapEcosystem(r.group.language) === ecosystem && path.resolve(r.group.dir) === dir);
+    return (
+      groups.length > 0 &&
+      groups.every((r) => r.source?.kind === "lockfile" && this.lockedNamesOf(r).has(name) && !this.lockPrivateIndex(r, ecosystem).has(name) && this.privateReasonIn(r, ecosystem, name, null) === null)
+    );
   }
 
   /** Whether this project installs `name` (normalised for `ecosystem`) from the public registry. */

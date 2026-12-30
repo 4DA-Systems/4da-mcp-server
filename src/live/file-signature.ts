@@ -13,6 +13,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { pathTextReach, refusedLinkOnPath } from "../path-links.js";
+import { listedAbsent, listedSignature } from "./folder-listing.js";
 
 export type FileSignature = string;
 
@@ -27,6 +28,10 @@ export const ABSENT: FileSignature = "absent";
  * store files gain a change time with every hard link another project makes.
  */
 export function fileSignature(filePath: string, withChange = false): FileSignature {
+  // In a reading that listed the folders it asks about (folder-listing.ts): no look at the disk for what is not in them.
+  const before = listedSignature(filePath);
+  if (before !== null) return before;
+  if (listedAbsent(filePath)) return ABSENT;
   try {
     // A link is followed only when its target, as its text says, is on this machine (audit 2026-12-22, path-links.ts):
     // a link to a network path is signed by its target text, so a change of target is still seen, and nothing is opened.

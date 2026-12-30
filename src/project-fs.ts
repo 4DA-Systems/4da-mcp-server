@@ -25,6 +25,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { pathTextReach, refusedLinkOnPath, refusedLinkWords } from "./path-links.js";
 import { notOpenedWords } from "./path-reach.js";
+import { listedAbsent } from "./live/folder-listing.js";
 import { noteRead } from "./live/reads-seen.js";
 import { NotRegularFileError, readRegularFile } from "./live/text-file.js";
 
@@ -60,7 +61,7 @@ function judge(p: fs.PathLike, lastFollowed = true): void {
 /** fs.existsSync, judged: false for a path that is not touched. */
 export function projectExists(p: fs.PathLike): boolean {
   noteRead(shown(p));
-  return projectPathRefusal(p) === null && fs.existsSync(p);
+  return !(typeof p === "string" && listedAbsent(p)) && projectPathRefusal(p) === null && fs.existsSync(p);
 }
 
 /** fs.statSync, judged (with `throwIfNoEntry: false`, a path that is not touched gives undefined, as an absent one). */

@@ -42,6 +42,7 @@ import { exactVersion, MAX_LOCKFILE_LINE, parsePnpmKey, textLines } from "./js-l
 import { bothSides, notAllRead } from "./conflict-sides.js";
 import { pipfileSources } from "./pipfile-sources.js";
 import { noteRead, tooManyReads, WATCHED_READS, withReadsNoted } from "./reads-seen.js";
+import { type FolderListing, listedName, withFoldersListed } from "./folder-listing.js";
 import { asOneRuleReading, readRuleFile, TWO_ENCODINGS_FILE, UNDECODED_TEXT, type RuleFileRead } from "./text-file.js";
 import { tomlTable } from "../project-manifests.js";
 import { runSteps, STEP_MASK, type Steps } from "./yield-point.js";
@@ -123,7 +124,7 @@ import { iniEntries, type LineSet, physicalLines, rawRegistryUrls, registryLikeK
 import { BUN_DOTENV, BUN_DOTENV_FILES, dotenvRegistry, dotenvUnknown, PIPENV_DOTENV } from "./dotenv-registry.js";
 import { envFileVariables } from "./yarn-env-files.js";
 import { requirementIndexOptions } from "./lockfile-parsers-pygo.js";
-import { projectExists, projectReaddirSync, projectRealpathNative, projectRealpathSync } from "../project-fs.js";
+import { projectExists, projectOpendirSync, projectReaddirSync, projectRealpathNative, projectRealpathSync } from "../project-fs.js";
 import { fileNameKey } from "./file-names.js";
 import { pathReachPlatform } from "../path-reach.js";
 import { isInside, repositoryTop } from "../repository-top.js";
@@ -1883,6 +1884,36 @@ function cargoIncludeFolders(cargoHome: string, projects: readonly string[], hom
   return [cargoHome, ...kept];
 }
 
+/**
+ * `most`: the entries of a folder listed for one reading; past it the folder is asked name by name. `settledMs`: a folder
+ * changed less than this ago may change again under the same time (a Linux clock tick is 4 ms), so it is asked name by name
+ * too. Fields, so that a test can set them.
+ */
+export const FOLDER_LISTED = { most: 4096, settledMs: 100 };
+
+/** What is in a folder of the project (folder-listing.ts), or null where that is not certain. */
+function folderListing(dir: string): FolderListing | null {
+  try {
+    const signature = fileSignature(dir);
+    // Its times are the first part and, of a folder, the last; a folder that is not there or not followed has none.
+    const parts = signature.split(":");
+    if (parts.length !== 4 || ![parts[0], parts[3]].every((time) => Math.abs(Date.now() - Number(time)) > FOLDER_LISTED.settledMs)) return null;
+    const names = new Set<string>();
+    const entries = projectOpendirSync(dir);
+    try {
+      for (let e = entries.readSync(), n = 0; e !== null; e = entries.readSync()) {
+        if (++n > FOLDER_LISTED.most) return null;
+        names.add(listedName(e.name));
+      }
+    } finally {
+      entries.closeSync();
+    }
+    return { signature, names };
+  } catch {
+    return null;
+  }
+}
+
 /** The rules for one project: what its files, the user's files and the environment say is private. */
 export class PrivatePackageRules {
   private readonly npmScopes = new Map<string, string>();
@@ -2039,7 +2070,7 @@ export class PrivatePackageRules {
       // either says is in force (theirs).
       const own = () => asOneRuleReading(() => this.readRules(dirs, env, memberDirs, mirrors));
       if (options.side) own();
-      else {
+      else withFoldersListed([...dirs, ...memberDirs], folderListing, () => {
         let last: PrivatePackageRules | null = null;
         const seen = new Map<string, FileSignature>();
         const read = withReadsNoted(dirs[0] ?? "", seen, () => bothSides(() => {
@@ -2057,7 +2088,7 @@ export class PrivatePackageRules {
         this.folderInputs = new Set([...this.folderInputs, ...[...seen.keys()].filter((p) => !this.inputs.has(p))]);
         const looks = addSignatures(this.inputs, seen);
         if (looks > WATCHED_READS.most) this.failures.push({ ecosystems: RULE_ECOSYSTEMS, where: "this project's registry configuration", what: tooManyReads(looks) });
-      }
+      });
     } catch (error) {
       this.failures.push({ ecosystems: RULE_ECOSYSTEMS, where: "this project's registry configuration", what: readerFailureWords(error) });
       this.retry = true;

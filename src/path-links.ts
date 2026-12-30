@@ -14,6 +14,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { listedAbsent } from "./live/folder-listing.js";
 import { pathReach, type PathReach } from "./path-reach.js";
 
 /** A link on the way that is not followed: its target leaves this machine or names a device (`reach`), or it cannot be judged (`reach` null, `why` says which). */
@@ -766,6 +767,7 @@ export function pathTextReach(p: string, options: ReachOptions = {}): PathReach 
  * `reach`: the system the path is read by, so that the rules have a test on every system; a caller gives none.
  */
 export function existsBelow(p: string, root: string, reach: ReachOptions = {}): boolean {
+  if (listedAbsent(p)) return false;
   if (pathTextReach(p, reach) !== null) return false;
   const seen = { several: false };
   const folder = linkPlaces(path.dirname(p), { ...reach, below: root, systemFiles: true }, seen);

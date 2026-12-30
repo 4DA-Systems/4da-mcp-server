@@ -17,6 +17,7 @@ import { pathTextReach, refusedLinkOnPath, refusedLinkWords, type RefusedLink } 
 import { notOpenedWords, pathReachPlatform } from "../path-reach.js";
 import { CONFLICT_READING, conflictSides, countRead, holdsConflictEnd, isLeftOut, keptSide, openConflictReason, sideOf, withoutMarkers } from "./conflict-sides.js";
 import type { Located } from "./env-text.js";
+import { listedAbsent } from "./folder-listing.js";
 import { noteRead } from "./reads-seen.js";
 import { maxLockfileBytes, tooLargeText } from "./bounded-read.js";
 
@@ -540,6 +541,7 @@ export function readRuleFile(file: string, limit?: { bytes: number; words: strin
   // `PIP_CONFIG_FILE=nul` (and npm's, uv's, Go's, Yarn's): how a configuration file is switched off on Windows. It is
   // empty, not unreadable; read as a device it withheld every name of its ecosystem (over-blocking matrix C27, build D).
   noteRead(file);
+  if (listedAbsent(file)) return { state: "absent" };
   const nul = windowsNullSpelling(file);
   if (nul === "device") return { state: "absent" };
   // `\??\C:\dir\pip.ini`, the NT form of a path: Python, Go and Rust open the file it names, and Node, which this
