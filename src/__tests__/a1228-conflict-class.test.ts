@@ -327,7 +327,7 @@ const SITES: Array<[string, number, string[] | string]> = [
   ["live/lockfile-parsers-pygo.ts readRequirementsFile", 1, ["requirements reference", "requirements index"]],
   ["live/lockfile-parsers-pygo.ts requirementIndexOptions", 1, ["requirements index"]],
   ["live/lockfile-parsers-pygo.ts resolveGo", 2, ["go.mod replace"]],
-  ["live/lockfile-parsers-pygo.ts resolvePython", 4, ["uv.lock", "poetry.lock", "pdm.lock", "Pipfile.lock", "pyproject direct reference, at the root"]],
+  ["live/lockfile-parsers-pygo.ts pythonSource", 4, ["uv.lock", "poetry.lock", "pdm.lock", "Pipfile.lock", "pyproject direct reference, at the root"]],
   ["live/lockfile-parsers-rbphp.ts composerDirect", 1, "Packagist: dependency_check does not take its names, and a lockfile in conflict gives none to a scan"],
   ["live/lockfile-parsers-rbphp.ts readManifest", 1, "RubyGems: dependency_check does not take its names, and a lockfile in conflict gives none to a scan"],
   ["live/lockfile-parsers-rbphp.ts resolvePhp", 1, "Packagist: dependency_check does not take its names, and a lockfile in conflict gives none to a scan"],

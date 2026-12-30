@@ -15,7 +15,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { pathTextReach, refusedLinkOnPath, refusedLinkWords, type RefusedLink } from "../path-links.js";
 import { notOpenedWords, pathReachPlatform } from "../path-reach.js";
-import { countRead, holdsConflictEnd, isLeftOut, keptSide, openConflictReason, sideOf } from "./conflict-sides.js";
+import { CONFLICT_READING, conflictSides, countRead, holdsConflictEnd, isLeftOut, keptSide, openConflictReason, sideOf, withoutMarkers } from "./conflict-sides.js";
 import { noteRead } from "./reads-seen.js";
 import { maxLockfileBytes, tooLargeText } from "./bounded-read.js";
 
@@ -266,7 +266,75 @@ export function readRegularFile(file: string, max = Number.POSITIVE_INFINITY, he
  * and the conflict check.
  */
 export function readTextFile(file: string): string {
-  return readText(file).text;
+  try {
+    return readText(file).text;
+  } catch (error) {
+    if (!folderReading || !/\.(?:txt|in)$/i.test(file)) throw error;
+    const text = throughDamage(file, error, folderReading);
+    if (text === null) throw error;
+    return text;
+  }
+}
+
+/** The most text of one folder's damaged requirements files that is read through (its hashes and long comments left out). A test lowers it. */
+export const READ_THROUGH = { text: 2 * 1024 * 1024 };
+
+/** What a reading of a folder's requirements files met: the first that is damaged, and, reading through, whether one was past READ_THROUGH. */
+interface FolderReading {
+  damaged: { file: string; error: unknown } | null;
+  /** The texts given for the damaged files; null for a reading that takes none. */
+  through: Map<string, string> | null;
+  past: boolean;
+}
+let folderReading: FolderReading | null = null;
+
+/**
+ * `read` (synchronous), and what it met of requirements files that are damaged: no text (a NUL, two encodings), past the size of
+ * their kind, or in a merge conflict that is not whole. `through`: such a file reads as its text without the damage. That
+ * reading is for where its packages come from and their names alone, never for a version to check: no tool may read the
+ * file so, and 6.7.2 did. (Names were taken from the text of such a file by itself until 2026-12-30: an index in it and the
+ * name in a file it includes, or the reverse, and the name was looked up. Read as a whole file is, both are seen.)
+ */
+export function readingFolder<T>(read: () => T, through: boolean): { answer: T; damaged: FolderReading["damaged"]; past: boolean } {
+  const before = folderReading;
+  const own: FolderReading = { damaged: null, through: through ? new Map() : null, past: false };
+  folderReading = own;
+  try {
+    return { answer: read(), damaged: own.damaged, past: own.past };
+  } finally {
+    folderReading = before;
+  }
+}
+
+/** The text of the requirements file whose reading threw `error`, without its damage; null when it is not damaged so, or is not read through. */
+function throughDamage(file: string, error: unknown, reading: FolderReading): string | null {
+  let bytes: Buffer | undefined;
+  if (error instanceof UndecodedFileError) bytes = error.bytes;
+  else if (isMergeConflictError(error)) {
+    // A whole one is read by its sides (unread-file.ts).
+    if (!error.bytes || (error.bytes.length <= CONFLICT_READING.file && conflictSides(decodeText(error.bytes)))) return null;
+    bytes = error.bytes;
+  } else if (!(error instanceof FileTooLargeError)) return null;
+  reading.damaged ??= { file, error };
+  if (!reading.through) return null;
+  const kept = reading.through.get(file);
+  if (kept !== undefined) return kept;
+  // (Its path was judged for the reading that threw. The bound is that of any lockfile, not of its kind.)
+  const text = withoutDamage(bytes ?? readRegularFile(file, maxLockfileBytes("")));
+  let given = text.length;
+  for (const other of reading.through.values()) given += other.length;
+  if (given > READ_THROUGH.text) {
+    reading.past = true;
+    return null;
+  }
+  reading.through.set(file, text);
+  return text;
+}
+
+/** Bytes as text without NULs, byte-order marks and conflict markers; without hashes, and past the first 64 KB without lines of comment. */
+function withoutDamage(bytes: Buffer): string {
+  const plain = withoutMarkers(bytes.toString("latin1").replace(/\0+|\xff\xfe|\xfe\xff|\xef\xbb\xbf/g, "")).replace(/--hash[=: \t][^\s\\]*/g, "");
+  return plain.length <= 65_536 ? plain : plain.slice(0, 65_536) + plain.slice(65_536).replace(/\n[ \t]*(?:#[^\n]*|\\?\r?)(?=\n)/g, "");
 }
 
 /** readTextFile; `side`: the text is one side of a merge conflict, or the raw text of one, for the reading that is open (bothSides). */

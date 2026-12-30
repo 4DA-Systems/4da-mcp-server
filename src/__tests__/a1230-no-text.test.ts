@@ -18,6 +18,7 @@ import { pythonTomlSettings } from "../live/private-configs.js";
 import { resetPrivateGuard } from "../live/private-guard.js";
 import { UNREAD_NAMES } from "../live/private-packages.js";
 import { tomlPaths } from "../live/registry-spellings.js";
+import { READ_THROUGH } from "../live/text-file.js";
 import { scanProjectTree, treeResolutionGroups } from "../project-tree.js";
 
 let root: string;
@@ -130,6 +131,108 @@ describe("a file below the root whose bytes are no text", () => {
     live.refreshPrivateRules();
     live.refreshIfLockfilesChanged();
     expect(live.lookupPrivateReason("PyPI", "zz-new")).toBeNull();
+  });
+});
+
+describe("a requirements file that is damaged is read through, for where names come from (the sixth look, 2026-12-30)", () => {
+  const INDEX = "--index-url https://pypi.zz.invalid/simple\n";
+  // Past the 2 MB of its kind; the text read through is its first lines alone.
+  const PAD = "# pad pad pad pad pad pad pad pad pad pad\n".repeat(60_000);
+  const DAMAGE: Array<[string, string]> = [["no text", NUL], ["past its size", PAD], ["half a conflict", "<<<<<<< ours\n"]];
+  const held = (live: LiveIntelligence, name = "zz-new") => live.lookupPrivateReason("PyPI", name);
+
+  it.each(DAMAGE)("the name stands in a file it includes, and the reverse: %s", (_what, damage) => {
+    const includer = project({ "svc/requirements.txt": `${INDEX}-r common.txt\n${damage}`, "svc/common.txt": "zz-new==1.0\n" });
+    expect(held(includer)).toContain(path.join(root, "svc", "requirements.txt"));
+    expect(held(includer, "idna")).toBeNull();
+    const included = project({ "svc/requirements.txt": "six\n-r private.txt\n", "svc/private.txt": `${INDEX}zz-new==1.0\n${damage}`, "svc/common.txt": "" });
+    expect(held(included)).toContain(path.join(root, "svc", "private.txt"));
+    expect(held(included, "idna")).toBeNull();
+  });
+
+  it.each(DAMAGE)("a direct address alone withholds its own package and no other: %s", (_what, damage) => {
+    const live = project({ "svc/requirements.txt": `zz-new @ git+https://git.zz.invalid/a\nidna==3.7\n${damage}` });
+    expect(held(live)).toContain(path.join(root, "svc", "requirements.txt"));
+    expect(held(live, "idna")).toBeNull();
+  });
+
+  it.each(DAMAGE)("one that takes everything from pypi.org withholds nothing the root installs: %s", (_what, damage) => {
+    for (const text of ["-e .\n", "--index-url https://pypi.org/simple\n", "-r ../requirements.txt\n", "# see https://docs.zz.invalid/a, by me@zz.invalid\n", ""]) {
+      expect(held(project({ "svc/requirements.txt": `${text}zz-new==1.0\n${damage}` })), text).toBeNull();
+    }
+  });
+
+  it("a pyproject.toml past its size names an index, and the requirements file beside it the package", () => {
+    const toml = `${HEAD.replace("zz-new", "attrs")}[[tool.uv.index]]\nurl = "https://pypi.zz.invalid/simple"\ndefault = true\n${PAD}`;
+    const live = project({ "svc/pyproject.toml": toml, "svc/requirements.txt": "zz-new==1.0\n" });
+    expect(held(live)).toContain(path.join(root, "svc", "pyproject.toml"));
+    expect(held(live, "idna")).toBeNull();
+  });
+
+  it("the answer names the file and what to do with it", () => {
+    const why = held(project({ "svc/requirements.txt": `${INDEX}zz-new==1.0\n${NUL}` }));
+    expect(why).toContain("save requirements.txt as UTF-8, then ask again");
+    expect(held(project({ "svc/requirements.txt": `${INDEX}zz-new==1.0\n<<<<<<< ours\n` }))).toContain("resolve the conflict in requirements.txt");
+    expect(held(project({ "svc/requirements.txt": `${INDEX}zz-new==1.0\n${PAD}` }))).toContain("split requirements.txt into files within that size");
+  });
+
+  it("no version in it is checked", () => {
+    const live = project({ "svc/requirements.txt": `zz-other==1.0\n${NUL}` });
+    expect(live.getAuditDeps().map((d) => d.name).sort()).toEqual(["idna", "zz-new"]);
+  });
+
+  it("hashes and long comments are no text to be read through; past the bound every PyPI name is withheld, and no npm name", () => {
+    const most = READ_THROUGH.text;
+    READ_THROUGH.text = 100_000;
+    try {
+      const hashes = Array.from({ length: 40_000 }, (_, i) => `    --hash=sha256:${String(i).padStart(64, "0")}`).join(" \\\n");
+      expect(held(project({ "svc/requirements.txt": `zz-new==1.0 \\\n${hashes}\n` }), "idna")).toBeNull();
+      expect(held(project({ "svc/requirements.txt": `zz-new==1.0\n${PAD}` }), "idna")).toBeNull();
+      const live = project({ "svc/requirements.txt": `${"zz-other==1.0\n".repeat(8_000)}${NUL}` });
+      expect(held(live, "idna")).toContain(path.join(root, "svc", "requirements.txt"));
+      expect(live.lookupPrivateReason("npm", "ms")).toBeNull();
+      // Two of 80 KB are past it together.
+      const half = `${"zz-other==1.0\n".repeat(5_700)}${NUL}`;
+      expect(held(project({ "svc/requirements.txt": half }), "idna")).toBeNull();
+      expect(held(project({ "svc/requirements-dev.txt": half }), "idna")).not.toBeNull();
+    } finally {
+      READ_THROUGH.text = most;
+    }
+  });
+
+  it("NULs inside the option and the name", () => {
+    expect(held(project({ "svc/requirements.txt": "--index\0-url https://pypi.zz.invalid/simple\nzz\0-new==1.0\n" }))).not.toBeNull();
+  });
+
+  it("an include read through a variable is named as written, never by the variable's value", () => {
+    process.env.ZZ_A1230_FILE = "zzvalue.in";
+    try {
+      const why = held(project({ "svc/requirements.txt": "six\n-r ${ZZ_A1230_FILE}\n", "svc/zzvalue.in": `${INDEX}zz-new==1.0\n${NUL}` }));
+      expect(why).toContain("${ZZ_A1230_FILE}");
+      expect(why).toContain(path.join(root, "svc", "requirements.txt"));
+      expect(why).not.toContain("zzvalue");
+    } finally {
+      delete process.env.ZZ_A1230_FILE;
+    }
+  });
+
+  it.each(DAMAGE)("an included file repaired while the server runs is read again: %s", (_what, damage) => {
+    const live = project({ "svc/requirements.txt": `${INDEX}-r deps/common.in\n${damage}`, "svc/deps/common.in": "zz-new==1.0\n" });
+    expect(held(live)).not.toBeNull();
+    fs.writeFileSync(path.join(root, "svc/deps/common.in"), "zz-other==1.0\n");
+    live.refreshPrivateRules();
+    live.refreshIfLockfilesChanged();
+    expect(held(live)).toBeNull();
+  });
+
+  it("an edit beside a file of 60,000 names does not hold the server", () => {
+    const live = project({ Pipfile: `[packages]\n${Array.from({ length: 60_000 }, (_, i) => `zz${i} = { path = "." }\n`).join("")}` });
+    fs.appendFileSync(path.join(root, "requirements.txt"), "attrs==23.1.0\n");
+    const before = process.cpuUsage();
+    const { entries, discovery } = scanProjectTree(root);
+    live.initFromProjectTree(root, treeResolutionGroups(entries), discovery);
+    // 24 s when each name was looked for in a list, 0.3 s now.
+    expect(process.cpuUsage(before).user / 1e6).toBeLessThan(6);
   });
 });
 

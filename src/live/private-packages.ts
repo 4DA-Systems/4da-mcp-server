@@ -43,7 +43,6 @@ import { bothSides, notAllRead } from "./conflict-sides.js";
 import { pipfileSources } from "./pipfile-sources.js";
 import { noteRead, tooManyReads, WATCHED_READS, withReadsNoted } from "./reads-seen.js";
 import { asOneRuleReading, readRuleFile, TWO_ENCODINGS_FILE, UNDECODED_TEXT, type RuleFileRead } from "./text-file.js";
-import { mayHoldOptions } from "./unread-file.js";
 import { tomlTable } from "../project-manifests.js";
 import { runSteps, STEP_MASK, type Steps } from "./yield-point.js";
 import {
@@ -123,7 +122,7 @@ import {
 import { iniEntries, type LineSet, physicalLines, rawRegistryUrls, registryLikeKey, registryNetHits, tomlPaths, tomlStringValue, tomlValueStrings, yamlUnescape, yarn1RcEntries, type IniEntry, type NetCandidate, type TomlPath, type TomlRead, type Yarn1Entry } from "./registry-spellings.js";
 import { BUN_DOTENV, BUN_DOTENV_FILES, dotenvRegistry, dotenvUnknown, PIPENV_DOTENV } from "./dotenv-registry.js";
 import { envFileVariables } from "./yarn-env-files.js";
-import { listedRequirementFiles, requirementIndexOptions } from "./lockfile-parsers-pygo.js";
+import { requirementIndexOptions } from "./lockfile-parsers-pygo.js";
 import { projectExists, projectReaddirSync, projectRealpathNative, projectRealpathSync } from "../project-fs.js";
 import { fileNameKey } from "./file-names.js";
 import { pathReachPlatform } from "../path-reach.js";
@@ -1326,9 +1325,6 @@ export const pep503 = (name: string) => name.toLowerCase().replace(/[-_.]+/g, "-
 /** The most bytes looked through for names (readUnreadNames) in one reading. A test lowers it. */
 export const UNREAD_NAMES = { bytes: 8 * 1024 * 1024 };
 
-/** Whether a requirements file with this text may take a package from elsewhere than pypi.org: an option line (a `--hash` is none) or an address in it. */
-const maySource = (text: string): boolean => text.includes("@") || text.includes("://") || mayHoldOptions(Buffer.from(text.replaceAll("--hash", ""), "latin1"));
-
 /** The reasons of a file whose bytes no tool's text is known of. */
 const NO_TEXT: ReadonlySet<string> = new Set([UNDECODED_TEXT, TWO_ENCODINGS_FILE]);
 
@@ -1951,7 +1947,7 @@ export class PrivatePackageRules {
    * read what it could of the file and withheld it (the last look at ten commits, F3, 2026-12-29). A name it does not
    * hold is judged where it is installed; so is every name for a Pipfile past the bound of its kind, whose text is not read.
    * No rule covers such a name (registryRuleCovers): the file is to be repaired, as for every file that was not read.
-   * A pyproject.toml, a Pipfile or a requirements file that is not read for its bytes or its size is looked through for its names the same way.
+   * A pyproject.toml or a Pipfile that is not read for its bytes or its size is looked through for its names the same way.
    */
   private readonly pipfileUnreadNames = new Map<string, string>();
   /** The file of each reason pipfileUnreadNames gives (unreadPipfileIn). */
@@ -2095,16 +2091,14 @@ export class PrivatePackageRules {
       this.inputs.set(file, this.inputs.get(file) ?? fileSignature(file, true));
       // Bytes that are text all the same: a merge conflict that is not whole.
       const open = got.bytes !== undefined && !NO_TEXT.has(got.reason);
-      const why = `${unreadRuleReason(file, got.reason, "PyPI")}; ${open ? `resolve the conflict in ${name}` : got.size === undefined ? `save ${name} as UTF-8` : /\.txt$|\.in$/i.test(name) ? `split ${name} into files within that size` : `bring ${name} within that size`}, then ask again`;
+      const why = `${unreadRuleReason(file, got.reason, "PyPI")}; ${open ? `resolve the conflict in ${name}` : got.size === undefined ? `save ${name} as UTF-8` : `bring ${name} within that size`}, then ask again`;
       // One past the bound of its kind is judged and opened as every rule file is, up to what is left. Null: any name may be in it.
       const whole = got.bytes ? got : readRuleFile(file, { bytes: left, words: got.reason, uncounted: true, pastItsKind: true });
       const text = whole.state === "read" ? whole.text : whole.state === "unreadable" && whole.bytes ? whole.bytes.toString("latin1").replaceAll("\0", "") : null;
       left -= got.size ?? got.bytes?.length ?? 0;
-      const toml = /\.toml$|^Pipfile$/i.test(name);
-      if (text !== null && !toml && !maySource(text)) continue;
       this.pipfileUnreadFiles.set(why, file);
       if (text === null) this.failures.push({ ecosystems: ["PyPI"], where: file, what: `it ${got.reason}` });
-      else for (const word of toml ? unreadTomlNames(text, open) : namesInText(text)) if (!this.pipfileUnreadNames.has(word)) this.pipfileUnreadNames.set(word, why);
+      else for (const word of unreadTomlNames(text, open)) if (!this.pipfileUnreadNames.has(word)) this.pipfileUnreadNames.set(word, why);
     }
   }
 
@@ -2314,7 +2308,7 @@ export class PrivatePackageRules {
     // A file's text, null when nothing is there. One that is there and could not be read, or is past a
     // size or line bound (config-limits.ts), is recorded: its ecosystem fails closed under `scope`.
     // `shown`: how an answer names the file, when it is not by its path (a file reached through a `${NAME}`: S4).
-    /** The pyproject.toml, Pipfile and requirements files that were there and not read (readUnreadNames). */
+    /** The pyproject.toml and Pipfile files that were there and not read (readUnreadNames). */
     const lookedAt: Array<[string, RuleFileRead]> = [];
     const read = (file: string, ecosystem: string, scope: string | null, shown: string = file): string | null => {
       const got = readRuleFile(file, { bytes: MAX_CONFIG_BYTES, words: BOUND_WORDS.size, ecosystem });
@@ -2401,12 +2395,12 @@ export class PrivatePackageRules {
         for (const s of got.settings) python.push({ url: s.url, from: tomlFrom(s, file), scope, ...(s.maybe ? { maybe: true as const } : {}) });
       }
     }
-    // A pyproject.toml, a Pipfile or a requirements file of a folder of the project that is not read, because its bytes are no
+    // A pyproject.toml or a Pipfile of a folder of the project that is not read, because its bytes are no
     // text (a NUL in them), for its size, or for a merge conflict that is not whole: no reader saw a word of it, and a package it takes from a folder or an index of
     // its own was sent when the root installs one of that name, where 6.7.2 read it and withheld it (2026-12-30). Each name
-    // in it is withheld. (A folder with a requirements file is a group.)
+    // in it is withheld. (A requirements file: resolvePython's `heard`.)
     // Here the files no line above reads; those that one reads are in `lookedAt` already, or come to it below (a Pipfile).
-    for (const file of [...members.filter((dir) => mayHold(dir, "pyproject.toml")).map((dir) => path.join(dir, "pyproject.toml")), ...ownFolders.flatMap((dir) => listedRequirementFiles(dir))]) {
+    for (const file of members.filter((dir) => mayHold(dir, "pyproject.toml")).map((dir) => path.join(dir, "pyproject.toml"))) {
       lookedAt.push([file, readRuleFile(file, { bytes: MAX_CONFIG_BYTES, words: BOUND_WORDS.size, uncounted: true })]);
     }
     /** What each Pipfile declares: private wherever it is named when the `.env` beside it moves pipenv (below). */
@@ -3096,8 +3090,9 @@ export class PrivatePackageRules {
 
   /** Whether this read has a rule, setting or failure `other` does not. */
   private saysMoreThan(other: PrivatePackageRules): boolean {
-    const theirs = other.fingerprintParts();
-    return this.fingerprintParts().some((part, i) => part.some((x) => !theirs[i].includes(x)));
+    // (Sets: a file that is not read may name tens of thousands, and compared one by one an edit held the server for 24 s.)
+    const theirs = other.fingerprintParts().map((part) => new Set<unknown>(part));
+    return this.fingerprintParts().some((part, i) => part.some((x) => !theirs[i].has(x)));
   }
 
   /** The first answer a held set gives (`ask` reads its own rules only), worded with where it was read and why it stands. */

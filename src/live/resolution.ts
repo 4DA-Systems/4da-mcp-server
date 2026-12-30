@@ -23,7 +23,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { oversize, tooLargeText } from "./bounded-read.js";
 import { addSignatures, anySignatureChanged, fileSignature, signatureSize, signatureMap, signatureMtime, type FileSignature } from "./file-signature.js";
-import { normalizePythonName, pastSizeCap, requirementFiles } from "./lockfile-parsers-pygo.js";
+import { normalizePythonName, pastSizeCap, requirementFiles, resolvePython } from "./lockfile-parsers-pygo.js";
 import { checkInstallState } from "./install-state.js";
 import { expandWorkspaces, pnpmYamlList, readManifestDeclarations } from "./js-manifests.js";
 import { CATALOGS_PAST_BOUND, lazyNpmCatalogs, type CatalogMemo } from "./npm-catalog.js";
@@ -46,7 +46,7 @@ import { bothSidesSteps, keptForSides, notAllRead } from "./conflict-sides.js";
 import { notingReads, tooManyReads, WATCHED_READS, withReadsNoted } from "./reads-seen.js";
 import { runSteps, type Steps } from "./yield-point.js";
 import type { InstallDriftRecord, ResolutionSourceRecord, ResolvedDependency } from "./types.js";
-import type { LockfileProblem, UncheckableDependency, UnpinnedRequirements, VersionSource } from "./lockfile-types.js";
+import type { HeardNames, LockfileProblem, UncheckableDependency, UnpinnedRequirements, VersionSource } from "./lockfile-types.js";
 import type { PrivateIndexEntry } from "./private-packages.js";
 import type { InitStep } from "./init-failure.js";
 import { projectExists, projectReaddirSync, projectStatSync } from "../project-fs.js";
@@ -93,6 +93,8 @@ export interface GroupResolution {
   registryWide: NonNullable<VersionSource["registryWide"]>;
   /** PyPI: every file read records each package's index (VersionSource.indexRecorded). */
   indexRecorded?: true;
+  /** PyPI: what the files of the folder say of names when one of them is not read as its tool reads it (VersionSource.heard). */
+  heard?: HeardNames;
   /** PyPI: requirements with no pinned version anywhere in this directory, by the file that lists them. */
   unpinned: UnpinnedRequirements[];
   /** Lockfiles present in this directory that could not be read, with the reason. */
@@ -479,7 +481,11 @@ export function* resolveGroupSteps(group: ResolutionGroup, onStep: (step: InitSt
   if (tooLarge.length > 0) {
     // What the names of the folder come from is not known where such a file could say so (npm's lockfiles are read for it by themselves).
     const hidden = ecosystem === "PyPI" || ecosystem === "crates.io" || ecosystem === "Go" ? pastSizeCap(past) : { privateIndex: [], registryWide: [] };
+    // The files beside it, for where names come from: not looked at, a private index in the one and the name in the other was sent.
+    const { heard, inputs = [] }: Partial<VersionSource> = ecosystem === "PyPI" ? resolvePython(group.dir, group.scanRoot, past[0]) : {};
+    for (const file of inputs) if (!signatures.has(file)) signatures.set(file, fileSignature(file));
     return {
+      ...(heard ? { heard } : {}),
       group,
       resolved: [],
       audit: [],
@@ -646,6 +652,7 @@ export function* resolveGroupSteps(group: ResolutionGroup, onStep: (step: InitSt
     privateIndex: read.privateIndex ?? [],
     extraIndexes: read.extraIndexes ?? [],
     registryWide: read.registryWide ?? [],
+    ...(read.heard ? { heard: read.heard } : {}),
     ...(read.indexRecorded ? { indexRecorded: true as const } : {}),
     unpinned,
     problems: [

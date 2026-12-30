@@ -41,7 +41,7 @@ import { normalizePythonName } from "./lockfile-parsers-pygo.js";
 import { isLockfileName, SETTINGS_FOLDERS, withMergeConflicts, type TreeDiscovery } from "../project-tree.js";
 import { applyInstanceDevScope } from "./dev-scope.js";
 import { isDevOnlyCopy } from "./severity-scope.js";
-import type { LockfileProblem, UncheckableDependency, UnpinnedRequirements } from "./lockfile-types.js";
+import type { HeardNames, LockfileProblem, UncheckableDependency, UnpinnedRequirements } from "./lockfile-types.js";
 import {
   goWorkModules,
   insideDir,
@@ -290,6 +290,8 @@ export class LiveIntelligence {
    * ecosystem's registry, index or proxy is not public (PrivatePackageRules.ecosystemWide), with why.
    */
   private wideNames = new Map<string, string>();
+  /** The names the files of a folder with one that is not read take from elsewhere (heardPrivate), whoever else installs them. */
+  private heardNames = new Map<string, string>();
   /**
    * Per ecosystem, why a name this project does not install yet is private: the first group whose
    * package manager would fetch any name of it from a source that is not public (registryPrivate).
@@ -499,6 +501,7 @@ export class LiveIntelligence {
     this.localPackages = new Map();
     this.ownPackages = new Set();
     this.wideNames = new Map();
+    this.heardNames = new Map();
     this.registryWide = new Map();
     this.groupWide = new Map();
     this.groupUnread = new Map();
@@ -1064,6 +1067,7 @@ export class LiveIntelligence {
     // `--index-url` / extra index / find-links and a lockfile that installs everything from one
     // private host are the same kind of reason (pre-publish round 10, W4).
     this.wideNames = new Map();
+    this.heardNames = new Map();
     this.registryWide = new Map();
     this.groupWide = new Map();
     this.groupUnread = new Map();
@@ -1177,8 +1181,27 @@ export class LiveIntelligence {
       const [ecosystem, name] = k.split("\0");
       if (file && name) nonRegistryEntries.push({ ecosystem, name, why, unreadFile: file });
     }
+    for (const r of this.groupResults) if (r.heard) for (const e of this.heardPrivate(r.group.dir, r.heard)) {
+      nonRegistryEntries.push(e);
+      const k = `PyPI\0${normName("PyPI", e.name)}`;
+      if (!this.heardNames.has(k)) this.heardNames.set(k, e.why);
+    }
     if (nonRegistryRoot) setNonRegistryNames(nonRegistryRoot, nonRegistryEntries);
     this.resolvedAt = new Date().toISOString();
+  }
+
+  /**
+   * The names a folder with a file that is not read takes from a source that is not public, as far as its files say
+   * (HeardNames): each entry of its own, and every name where a source serves any. Withheld whoever else installs them.
+   */
+  private heardPrivate(dir: string, heard: HeardNames): Array<{ ecosystem: string; name: string; why: string; unreadFile: string }> {
+    const mirrors = this.privateRules.publicMirrors;
+    const every = heard.past ? this.groupResults.filter((r) => mapEcosystem(r.group.language) === "PyPI").flatMap((r) => [...r.group.deps, ...r.group.devDeps, ...r.audit.map((d) => d.name)]) : [];
+    const wide = heard.past || heard.wide.some((w) => !onDeclaredMirror(w, mirrors)) || this.privateRules.ecosystemWide("PyPI", dir, false) !== null;
+    const names = [...heard.entries.filter((p) => p.name !== "" && !onDeclaredMirror(p, mirrors)).map((p) => p.name), ...(wide ? [...heard.names, ...every] : [])];
+    const why = `${unreadRuleReason(heard.file, heard.reason, "PyPI")}; ${heard.remedy}, then ask again`;
+    this.unreadReasons.set(why, heard.file);
+    return names.map((name) => ({ ecosystem: "PyPI", name, why, unreadFile: heard.file }));
   }
 
   /**
@@ -1468,6 +1491,7 @@ export class LiveIntelligence {
       this.privateDeps,
       this.wideNames,
       this.wideNames.size,
+      this.heardNames,
       this.unreadReasons,
       this.unreadReasons.size,
       this.indexNotReadReasons,
@@ -1771,7 +1795,8 @@ export class LiveIntelligence {
     // A name this project ALSO installs from the public registry is public (a git fork of serde
     // beside serde itself): asking about it reveals nothing.
     this.publicNames ??= new Set(this.auditDeps.map((d) => `${d.ecosystem}\0${normName(d.ecosystem, d.name)}`));
-    if (this.publicNames.has(`${ecosystem}\0${n}`)) return null;
+    const heard = this.heardNames.get(`${ecosystem}\0${n}`);
+    if (this.publicNames.has(`${ecosystem}\0${n}`)) return heard ?? null;
     const wide = this.wideNames.get(`${ecosystem}\0${n}`);
     if (wide) return wide;
     for (const r of this.groupResults) {
@@ -1781,7 +1806,7 @@ export class LiveIntelligence {
     }
     // A manifest with no lockfile that is no group names where this comes from (F15).
     const unlocked = this.unlockedSources?.index.get(`${ecosystem}\0${n}`);
-    return unlocked ? lockEntryReason(unlocked) : null;
+    return unlocked ? lockEntryReason(unlocked) : (heard ?? null);
   }
 
   /**

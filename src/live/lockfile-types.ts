@@ -84,6 +84,8 @@ export interface VersionSource {
    * (which records none) or a requirements file was read (R8, B4).
    */
   indexRecorded?: true;
+  /** PyPI: what a requirements file here that is damaged, or the files beside one past its size, say of where names come from (HeardNames). */
+  heard?: HeardNames;
   /**
    * npm aliases the lockfile installs at the top level: the name the manifest
    * declares (`my-lodash`) to the registry package it is (`lodash`).
@@ -211,6 +213,22 @@ export function partialRead(file: string, reason: string, missing = 0, behindMan
 /** `could not be read (<the system's reason>)`: the wording for a file that exists and cannot be opened. */
 export function unreadableReason(error: unknown): string {
   return `could not be read (${error instanceof Error ? error.message.slice(0, 160) : String(error).slice(0, 160)})`;
+}
+
+/** What a folder's files say of names when one of them is not read as its tool reads it: for withholding them, never for a version to check. */
+export interface HeardNames {
+  /** The file that is not read, why (completing "<file> ..."), and what to do. */
+  file: string;
+  reason: string;
+  remedy: string;
+  /** The packages they take from a source that is not public. */
+  entries: PrivateIndexEntry[];
+  /** Every package they name. */
+  names: string[];
+  /** The requirements options that make each of those private. */
+  wide: NonNullable<VersionSource["registryWide"]>;
+  /** More text is in them than is read through: any PyPI name may be one of theirs. */
+  past?: true;
 }
 
 export type SourceKind = "lockfile" | "manifest" | "declared_ranges";
