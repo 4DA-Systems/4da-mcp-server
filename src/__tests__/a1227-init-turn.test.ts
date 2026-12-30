@@ -231,6 +231,26 @@ describe("a call that waited for a reading looks for itself afterwards, once", (
     expect(resolvedNames(live)).toContain("zq-more-dep-1");
   });
 
+  it("a call that has its turn after a reading that began since is over is answered from it, with no walk of its own", async () => {
+    const live = new LiveIntelligence(null);
+    let walks = 0;
+    const inner = walkThen(() => {});
+    expect(live.readProject(project, () => (walks++, inner()))).toBe(true);
+    await new Promise((resolve) => setImmediate(resolve));
+    const early = callMark();
+    addSubProject("zq-sub", "zq-sub-dep");
+    await live.beginCall(callMark());
+    expect(walks).toBe(2);
+    addSubProject("zq-late", "zq-late-dep");
+    await live.beginCall(early);
+    expect(walks).toBe(2);
+    expect(resolvedNames(live)).toContain("zq-sub-dep");
+    // The next call began after that reading: it finds the folder that appeared since.
+    await live.beginCall(callMark());
+    expect(walks).toBe(3);
+    expect(resolvedNames(live)).toContain("zq-late-dep");
+  });
+
   it("a call that joins a retry of a failed reading looks for itself too", async () => {
     const live = new LiveIntelligence(null);
     const begun: { second: Promise<string[]> | null; armed: boolean; fail: boolean } = { second: null, armed: false, fail: true };
@@ -249,11 +269,25 @@ describe("a call that waited for a reading looks for itself afterwards, once", (
     begun.fail = false;
     begun.armed = true;
     await new Promise((resolve) => setTimeout(resolve, 5));
+    // The reading takes longer than the turn the second call waits for, so that call joins it.
+    const inside = live as unknown as { initFromProjectTreeYielding: (...args: unknown[]) => Promise<boolean>; retryInit: () => Promise<boolean> };
+    const read = inside.initFromProjectTreeYielding.bind(live);
+    inside.initFromProjectTreeYielding = async (...args) => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      return read(...args);
+    };
+    let joined = 0;
+    const retry = inside.retryInit.bind(live);
+    inside.retryInit = () => {
+      joined++;
+      return retry();
+    };
     // The first call retries the reading; the second begins in the retry's turn, after a folder appeared.
     await live.beginCall(callMark());
     expect(live.initFailure()).toBeNull();
     expect(secondCall()).not.toBeNull();
     expect(await secondCall()).toEqual(["zq-dep", "zq-late-dep"]);
+    expect(joined).toBe(2);
   });
 });
 

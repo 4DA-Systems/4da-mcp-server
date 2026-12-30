@@ -689,11 +689,11 @@ export class LiveIntelligence {
   private beginNow(calledAt: number): Promise<void> {
     // A retry that read the project may have been running before this call began (retryInit joins it): the call then
     // looks for itself, as one that waited for a reading does (lookForChanges).
-    if (this.failure) return this.failure.at >= calledAt ? Promise.resolve() : this.retryInit().then((read) => (read ? this.lookForChanges(true) : undefined));
+    if (this.failure) return this.failure.at >= calledAt ? Promise.resolve() : this.retryInit().then((read) => (read ? this.lookForChanges(calledAt) : undefined));
     // The rules and the watch set are checked here once; this call's tool refresh does not check the rules again (F4).
     this.checkedInCall = calledAt;
     // One that had to take a turn of its own may find a reading running that began after it did: that one is enough (lookForChanges).
-    if (this.initialized) return this.lookForChanges(this.retrying !== null && this.readingSince >= calledAt);
+    if (this.initialized) return this.lookForChanges(calledAt);
     this.refreshPrivateRules();
     return Promise.resolve();
   }
@@ -707,7 +707,10 @@ export class LiveIntelligence {
    * with groups never walked again: a settings file added to a member folder that had none, a new member, a new
    * sub-project, and a sub-project back after a FAILED recovery were never read (review 17, F1, F2).
    */
-  private lookForChanges(waited = false): Promise<void> {
+  private lookForChanges(calledAt: number): Promise<void> {
+    // A reading that began after this call did is one it may be answered from, running still or done by the time this call
+    // had its turn: done, it was walked once more for nothing (on Linux, where a small project is read within a turn).
+    const enough = this.readingSince >= calledAt;
     // The project is being read again for another call: this one waits for that reading. It began after the reading's
     // walk, which recorded the folders as they are now, so by itself it would find nothing changed and be answered from
     // a reading that is not finished: the new rules beside the groups of before, as each pause between two groups left
@@ -719,10 +722,10 @@ export class LiveIntelligence {
     // after the call did, and under folders that keep changing a call ends after two readings at most.
     if (this.retrying) {
       const reading = this.retrying;
-      return reading.then(() => this.ownTurn()).then(() => (waited ? undefined : this.lookForChanges(true)));
+      return reading.then(() => this.ownTurn()).then(() => (enough ? undefined : this.lookForChanges(calledAt)));
     }
     const again = this.rereadWith;
-    if (!again || !(this.watchChanged() || this.unreadPythonChanged())) {
+    if (!again || enough || !(this.watchChanged() || this.unreadPythonChanged())) {
       this.refreshPrivateRules();
       this.checkedThisTurn = true;
       setImmediate(() => {
