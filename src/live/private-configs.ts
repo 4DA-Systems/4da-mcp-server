@@ -15,6 +15,7 @@
 import * as os from "node:os";
 import * as path from "node:path";
 
+import { pipfileByLines } from "./line-readers.js";
 import { pushAll } from "../array-utils.js";
 import { configTextBound, MAX_CONFIG_CHAIN } from "./config-limits.js";
 import { writtenLabel, type Located } from "./env-text.js";
@@ -646,11 +647,14 @@ export function pipfilePrivate(content: string): { indexes: string[]; names: str
     }
   }
   const list = [...sources.values()];
-  const indexes = list.filter((s, i) => s.url && !(i === 0 ? isPublicPypiIndex(s.url) : isPublicExtraPypiIndex(s.url))).map((s) => s.url as string);
+  const own = list.filter((s, i) => s.url && !(i === 0 ? isPublicPypiIndex(s.url) : isPublicExtraPypiIndex(s.url))).map((s) => s.url as string);
+  // What 6.7.2 withheld by its lines stays withheld (line-readers.ts): `zq.billing = "*"` and `[pack.ages]` are TOML, and name another package by their paths.
+  const kept = pipfileByLines(content);
+  const indexes = own.length > 0 ? own : kept.indexes;
   const net = tomlNet(paths, handled, isPublicExtraPypiIndex, () => false);
   if (indexes.length === 0 && net.length === 0) return { indexes, names: [], declared: [...declared.keys()], net, unread: null };
   const publicSource = new Set(list.filter((s) => s.name && s.url && isPublicPypiIndex(s.url)).map((s) => s.name as string));
-  return { indexes, names: [...declared].filter(([, index]) => !(index && publicSource.has(index))).map(([name]) => name), declared: [...declared.keys()], net, unread: null };
+  return { indexes, names: [...new Set([...[...declared].filter(([, index]) => !(index && publicSource.has(index))).map(([name]) => name), ...kept.names])], declared: [...declared.keys()], net, unread: null };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -760,7 +764,8 @@ export function pythonTomlSettings(content: string, kind: "pyproject" | "uv.toml
   };
   const isTrue = (value: string) => value.trim().startsWith("true");
   for (const p of paths) {
-    const s = p.path.map(keyNorm);
+    // A quoted `["tool.uv"]` or `[tool."uv.pip"]` is no table of uv's, but one slip away from it, and 6.7.2 took it for one.
+    const s = p.path.flatMap((segment) => (isElement(segment) ? [segment] : segment.split("."))).map(keyNorm);
     // uv: [tool.uv] in pyproject.toml, the root of uv.toml; `[pip]` / `[tool.uv.pip]` under either.
     const uvAt = kind === "uv.toml" ? 0 : s[0] === "tool" && s[1] === "uv" ? 2 : -1;
     if (uvAt >= 0) {

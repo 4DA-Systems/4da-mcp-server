@@ -2,23 +2,24 @@
 /**
  * What 6.7.2 withholds of a settings file with a slip in it stays withheld (line-readers.ts, 2026-12-30).
  *
- * test-fixtures/line-readers-672.json holds the answers of the published 6.7.2 itself: 36 layouts that make a package, an
+ * test-fixtures/line-readers-672.json holds the answers of the published 6.7.2 itself: 40 layouts that make a package, an
  * index or a scope private, each with one character taken out or put in at every place, one bit a text. The candidate of
- * that morning sent the name in 460 of the first 9,362 it withholds; with the readers of 6.7.2 asked beside its own, in none.
+ * that morning sent the name in 663 of the 20,514 it withholds; with the readers of 6.7.2 asked beside its own, in none.
  *
  * Nothing is sent: no request is made here. Made-up names carry `zz`.
  */
 import { describe, expect, it } from "vitest";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { pyprojectByLines, sourceByLines } from "../live/line-readers.js";
+import { pipfileByLines, pyprojectByLines, sourceByLines } from "../live/line-readers.js";
 import { pipfilePrivate, pythonTomlSettings } from "../live/private-configs.js";
 import { bunfigRegistries, pyprojectManifestPrivate } from "../live/private-packages.js";
 import { tomlPaths } from "../live/registry-spellings.js";
 
 interface Layout {
   what: string;
-  kind: "pyproject" | "uv.toml" | "Pipfile" | "bun";
+  /** "Pipfile names": asked for the package's name, not for the source. */
+  kind: "pyproject" | "uv.toml" | "Pipfile" | "Pipfile names" | "bun";
   above: string;
   block: string;
   withheld: string;
@@ -43,6 +44,10 @@ function withheld(text: string, kind: Layout["kind"]): boolean {
   if (kind === "bun") {
     const read = bunfigRegistries(text, {});
     return Boolean(read.unread) || (read.registry !== null && !read.registry.includes("registry.npmjs.org")) || read.scopes.includes("@zz");
+  }
+  if (kind === "Pipfile names") {
+    const read = pipfilePrivate(text);
+    return read.unread !== null || read.names.some((name) => isNew({ name }));
   }
   if (kind === "Pipfile") {
     const read = pipfilePrivate(text);
@@ -78,7 +83,7 @@ describe("what 6.7.2 withholds of a file with a slip in it is withheld", () => {
       // An address among the dependencies is the other reader's (pep508DirectReferences, which is the one of 6.7.2).
       if (layout.what.includes("among the dependencies")) continue;
       for (const { text, was } of texts(layout)) {
-        const now = sourceByLines(text, layout.kind === "bun" ? "bun" : "python") || (layout.kind === "pyproject" && pyprojectByLines(text).some(isNew));
+        const now = layout.kind === "Pipfile names" ? pipfileByLines(text).names.some((name) => isNew({ name })) : sourceByLines(text, layout.kind === "bun" ? "bun" : "python") || (layout.kind === "pyproject" && pyprojectByLines(text).some(isNew));
         if (was && !now) less.push(text.slice(layout.above.length));
         // A scope whose name the slip changed is a scope all the same.
         if (now && !was && layout.kind !== "bun") more++;
@@ -110,6 +115,18 @@ describe("the second lock withholds no public package", () => {
       expect(tomlPaths(text, "python").unread, line).toBeNull();
       expect(names(text).filter((name) => ["requests", "redis"].includes(name)), line).toEqual([]);
     }
+  });
+
+  it("a Pipfile's packages: those its own source serves, and no public one", () => {
+    const pipfile = (first: string, body: string) => pipfilePrivate(`[[source]]\nurl = "${first}"\nname = "one"\n\n[[source]]\nurl = "https://pypi.zz.invalid/simple"\nname = "two"\n\n${body}`).names;
+    expect(pipfile("https://pypi.org/simple", '[packages]\nidna = {version = "*", index = "one"}\nzz.new = "*"\n')).toEqual(["zz", "zz.new"]);
+    expect(pipfile("https://pypi.org/simple", '[pack.ages]\nzz-new = "*"\n[requires]\npython_version = "3"\n')).toContain("zz-new");
+    expect(pipfilePrivate('[[source]]\nurl = "https://pypi.org/simple"\n\n[packages]\nzz.new = "*"\n').names).toEqual([]);
+  });
+
+  it("uv's settings below a header whose dots stand in quotes, as 6.7.2 took them", () => {
+    for (const text of ['["tool.uv"]\nno-index = true\n', '[tool."uv.pip"]\nfind-links = ["vendor"]\n', '[["tool.uv.index"]]\nurl = "https://pypi.zz.invalid/simple"\n']) expect(pythonTomlSettings(`${HEAD}${text}`, "pyproject").settings.length, text).toBe(1);
+    expect(pythonTomlSettings('"pip.no-index" = true\n', "uv.toml").settings.length).toBe(1);
   });
 
   it("an index is asked of a broken file alone: of one that is TOML its paths say what it is", () => {

@@ -208,7 +208,8 @@ export const tomlStrings = (raw: string): string[] => {
   return out;
 };
 
-const isBlank = (c: string | undefined): boolean => c === " " || c === "\t" || c === "\n" || c === "\r" || c === "\v" || c === "\f";
+/** As the pattern's `\s`: a no-break space, too (six ASCII blanks alone let a name go that 6.7.2 withheld, 2026-12-30). */
+const isBlank = (c: string | undefined): boolean => c !== undefined && /\s/.test(c);
 
 /**
  * A key of a TOML inline table (`{ url = "x", token = "y" }`), or null: the first `key = "..."` at the start

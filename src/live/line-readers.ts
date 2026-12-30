@@ -7,9 +7,9 @@
  * character could send a name that 6.7.2 had withheld. Rule after rule was written to see such a name in the text, and each
  * left a form out (four independent looks, 2026-12-30). These readers are not rules like it: they are the thing itself.
  *
- * They only ever withhold more: a package they find a source for is withheld in any file, and an index or a scope they find
- * in a file that is not TOML makes it a file that was not read. (In a file that is TOML their indexes are not asked: there
- * the path reader is right where the two differ.) Do not make them cleverer: they are to say what 6.7.2 said.
+ * They only ever withhold more: a package they find a source for is withheld in any file, a Pipfile's by its `[[source]]` too,
+ * and an index or a scope they find in a file that is not TOML makes it a file that was not read. (In a pyproject.toml that
+ * is TOML their indexes are not asked: there the path reader is right where the two differ.) Do not make them cleverer: they are to say what 6.7.2 said.
  */
 import type { SettingsKind } from "./hidden-source.js";
 import { isPublicFindLinks, privateDirectReference } from "./private-configs.js";
@@ -135,22 +135,31 @@ function pythonIndex(lines: readonly string[], root: "tool.uv" | ""): boolean {
   return found;
 }
 
-/** Whether a Pipfile has a `[[source]]` that is not public. */
-function pipfileIndex(lines: readonly string[]): boolean {
-  let inSource = false;
-  let sources = -1;
-  const urls: Array<string | null> = [];
-  for (const line of lines) {
+/** A Pipfile's `[[source]]` addresses that are not public and, where there is one, the packages they serve, read line by line. */
+export function pipfileByLines(content: string): { indexes: string[]; names: string[] } {
+  const sources: Array<{ name: string | null; url: string | null }> = [];
+  const declared: Array<{ name: string; index: string | null }> = [];
+  let table = "";
+  let block: { name: string | null; url: string | null } | null = null;
+  for (const line of tomlLines(content)) {
     const header = tomlHeader(line);
     if (header) {
-      inSource = header.array && header.name === "source";
-      if (inSource) urls[++sources] = null;
+      table = header.name;
+      block = header.array && table === "source" ? { name: null, url: null } : null;
+      if (block) sources.push(block);
       continue;
     }
-    const kv = inSource ? tomlKeyValue(line) : null;
-    if (kv?.key === "url") urls[sources] = tomlString(kv.value);
+    const kv = tomlKeyValue(line);
+    if (!kv) continue;
+    if (block) {
+      if (kv.key === "name") block.name = tomlString(kv.value);
+      if (kv.key === "url") block.url = tomlString(kv.value);
+    } else if (!["requires", "pipenv", "scripts", "source"].includes(table)) declared.push({ name: kv.key, index: kv.value.startsWith("{") ? inlineKey(kv.value, "index") : null });
   }
-  return urls.some((url, i) => url !== null && url !== "" && !(i === 0 ? isPublicPypiIndex(url) : isPublicExtraPypiIndex(url)));
+  const indexes = sources.flatMap((s, i) => (s.url && !(i === 0 ? isPublicPypiIndex(s.url) : isPublicExtraPypiIndex(s.url)) ? [s.url] : []));
+  if (indexes.length === 0) return { indexes, names: [] };
+  const open = new Set(sources.filter((s) => s.name && s.url && isPublicPypiIndex(s.url)).map((s) => s.name));
+  return { indexes, names: declared.filter((d) => !(d.index && open.has(d.index))).map((d) => d.name) };
 }
 
 /** Whether a bunfig.toml has a registry or a scope that is not public. */
@@ -178,5 +187,5 @@ export function sourceByLines(content: string, kind: SettingsKind): boolean {
   if (kind === "bun") return bunRegistry(content);
   if (kind === "cargo") return false;
   const lines = tomlLines(content);
-  return pythonIndex(lines, "tool.uv") || pythonIndex(lines, "") || pipfileIndex(lines);
+  return pythonIndex(lines, "tool.uv") || pythonIndex(lines, "") || pipfileByLines(content).indexes.length > 0;
 }
