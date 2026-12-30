@@ -4885,7 +4885,7 @@ export const mutations = [
     tests: ["src/__tests__/a1221-review17-privacy-claim4.test.ts"] },
   { id: "R17W07", area: "watch", file: "src/live/index.ts",
     find: "    if (this.lastShape === before) {",
-    replace: "    if (false) {",
+    replace: "    if (this.lastShape === before && before === \"never\") {",
     intent: "a walk that reports what the last one did reads the project again (cost: an ordinary edit re-resolves)",
     tests: ["src/__tests__/a1221-review17-privacy-claim4.test.ts"] },
   { id: "R17W08", area: "watch", file: "src/live/index.ts",
