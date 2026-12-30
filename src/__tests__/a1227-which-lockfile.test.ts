@@ -39,11 +39,20 @@ beforeAll(() => {
   process.env.FOURDA_CARGO_TREE = "off";
   process.env.FOURDA_MCP_HOME = join(root, "data");
 });
-afterAll(() => {
+afterAll(async () => {
   for (const [k, v] of Object.entries(outer)) if (v === undefined) delete process.env[k];
     else process.env[k] = v;
   restore();
-  rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  // The server's own folder is in here, and it writes its cache after an answer is given: a file that arrives while the
+  // folder is removed makes rmSync fail (ENOTEMPTY, seen on Linux with Node 22 in spite of maxRetries).
+  for (let left = 50; ; left--) {
+    try {
+      return rmSync(root, { recursive: true, force: true });
+    } catch (err) {
+      if (left === 0) throw err;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
 });
 beforeEach(() => {
   net = emptyNet();
