@@ -5,7 +5,6 @@
  * asked about (fourth review of the readers, 2026-12-28, I7; in 6.7.2 too).
  */
 
-import { ownFolderPackages } from "./hidden-source.js";
 import { privateDirectReference } from "./private-configs.js";
 import { sourceLabel } from "./private-hosts.js";
 import { tomlPaths, tomlStringValue } from "./registry-spellings.js";
@@ -15,20 +14,23 @@ const NO_PACKAGES = new Set(["source", "requires", "pipenv", "scripts"]);
 
 /** Each package a Pipfile does not take from an index, with where it comes from. Throws for a text not read whole, as the reader of a pyproject.toml does. */
 export function pipfileSources(content: string): Array<{ name: string; registry: string; local?: true; path?: string }> {
-  const { paths, unread, partly } = tomlPaths(content, "python");
+  const { paths, unread, local: beside } = tomlPaths(content, "python");
   if (unread) throw new Error(unread);
   const out: Array<{ name: string; registry: string; local?: true; path?: string }> = [];
   for (const { path: at, value } of paths) {
-    if (at.length !== 3 || NO_PACKAGES.has(at[0])) continue;
-    const where = ["git", "hg", "svn", "bzr", "path", "file", "url"].includes(at[2]) ? tomlStringValue(value, true) : null;
+    if (at.length < 3 || NO_PACKAGES.has(at[0])) continue;
+    // A name with a dot in it is several parts of the key: withheld as it is written.
+    const name = at.slice(1, -1).join(".");
+    const field = at[at.length - 1];
+    const where = ["git", "hg", "svn", "bzr", "path", "file", "url"].includes(field) ? tomlStringValue(value, true) : null;
     if (where === null) continue;
-    const url = (at[2] === "file" || at[2] === "url") && /^[a-z][a-z0-9+.-]*:\/\//i.test(where) && !/^file:/i.test(where);
+    const url = (field === "file" || field === "url") && /^[a-z][a-z0-9+.-]*:\/\//i.test(where) && !/^file:/i.test(where);
     if (url) {
-      if (privateDirectReference(where)) out.push({ name: at[1], registry: sourceLabel(where) });
-    } else if (at[2] === "path" || at[2] === "file") out.push({ name: at[1], registry: `the local path ${where}`, local: true, path: where });
-    else out.push({ name: at[1], registry: `git (${sourceLabel(where.replace(/^git\+/i, ""))})`, local: true });
+      if (privateDirectReference(where)) out.push({ name, registry: sourceLabel(where) });
+    } else if (field === "path" || field === "file") out.push({ name, registry: `the local path ${where}`, local: true, path: where });
+    else out.push({ name, registry: `git (${sourceLabel(where.replace(/^git\+/i, ""))})`, local: true });
   }
   const said = new Set(out.map((one) => one.name));
-  if (partly) for (const name of ownFolderPackages(content)) if (!said.has(name)) out.push({ name, registry: "a path in this project", local: true });
+  for (const name of beside ?? []) if (!said.has(name)) out.push({ name, registry: "a local path, as far as a file that is not valid TOML can be read", local: true });
   return out;
 }

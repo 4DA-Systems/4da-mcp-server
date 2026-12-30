@@ -17,7 +17,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { mayNameSource, ownFolderPackages } from "../live/hidden-source.js";
+import { lookThrough, mayNameSource } from "../live/hidden-source.js";
 import { LiveIntelligence } from "../live/index.js";
 import { pipfileSources } from "../live/pipfile-sources.js";
 import { resetPrivateGuard } from "../live/private-guard.js";
@@ -201,56 +201,109 @@ describe("a text that could name a source is one that was not read", () => {
     expect(tomlPaths(deep, "python").unread).not.toBeNull();
   });
 
-  // One quote too many in the header sent the name, where 6.7.2 withheld it: 340 of 23,871 slips in four such files (2026-12-30).
-  it("a package in the project's own folder: whatever character too many the header above it holds, its name is withheld", () => {
-    const names = (read: (text: string) => Array<{ name: string }>, text: string): string[] | null => {
-      try {
-        return read(text).map((one) => one.name);
-      } catch {
-        return null; // Not read: the whole ecosystem is withheld.
-      }
-    };
-    const files: Array<[(text: string) => Array<{ name: string }>, string, string]> = [
-      [pyprojectManifestPrivate, `${HEAD}dependencies = ["idna"]\n\n[tool.uv.sources]`, 'zz-new = { path = ".", editable = true }'],
-      [pyprojectManifestPrivate, `${HEAD}dependencies = ["idna"]\n\n[tool.poetry.group.dev.dependencies]`, 'zz-new = { file = "../wheels/zz" }'],
-      [pipfileSources, '[[source]]\nname = "pypi"\nurl = "https://pypi.org/simple"\n\n[packages]', '"zz-new" = {editable = true,path = "./"}'],
-    ];
-    for (const [read, above, line] of files) {
-      const from = above.lastIndexOf("\n\n") + 2;
-      for (let at = from; at <= above.length; at++) {
-        for (const c of ['"', "'", "[", "]", "{", "}", "=", ",", "x"]) {
-          const text = `${above.slice(0, at)}${c}${above.slice(at)}\n${line}\n`;
-          const got = names(read, text);
-          // A header that is still TOML may be another table's, which says nothing of this package.
-          if (tomlPaths(text).unread !== null && got !== null) expect(got, text).toContain("zz-new");
-        }
+  // One quote too many in the header sent the name, where 6.7.2 withheld it: 340 of 23,871 slips in four such files; and with
+  // a second reader for the name, any comment behind the line did (2026-12-30). So: every place, every character, every form.
+  const names = (read: (text: string) => Array<{ name: string }>, text: string): string[] | null => {
+    try {
+      return read(text).map((one) => one.name);
+    } catch {
+      return null; // Not read: the whole ecosystem is withheld.
+    }
+  };
+  const OWN: Array<[string, (text: string) => Array<{ name: string }>, string, string]> = [
+    ["uv", pyprojectManifestPrivate, "[tool.uv.sources]", 'zz-new = { path = ".", editable = true }'],
+    ["uv, a comment behind it", pyprojectManifestPrivate, "[tool.uv.sources]", 'zz-new = { path = "./" } # this package, see it = "x"'],
+    ["uv, a file", pyprojectManifestPrivate, "[tool.uv.sources]", 'zz-new = { file = "vendor/zz" }'],
+    ["uv, a table of its own", pyprojectManifestPrivate, "[tool.uv.sources.zz-new]", '# ours\neditable = true\npath = "."'],
+    ["Poetry", pyprojectManifestPrivate, "[tool.poetry.group.dev.dependencies]", 'zz-new = { version = "*", path = ".", develop = true } # root'],
+    ["Poetry, a list", pyprojectManifestPrivate, "[tool.poetry.dependencies]", 'zz-new = [{ file = "../wheels/zz" }]'],
+    ["Pipfile", pipfileSources, "[packages]", '"zz-new" = {editable = true,path = "./"}'],
+    ["Pipfile, a key with a dot", pipfileSources, "[dev-packages]", 'zz-new.path = "." # the app'],
+  ];
+  it.each(OWN)("a package in the project's own folder: whatever character too many or too few the text holds, its name is withheld: %s", (_what, read, header, line) => {
+    const above = read === pipfileSources ? '[[source]]\nname = "pypi"\nurl = "https://pypi.org/simple"\n\n' : `${HEAD}dependencies = ["idna"]\n\n`;
+    const block = `${header}\n${line}\n`;
+    const name = [...block.matchAll(/zz-new/g)].map((m) => m.index);
+    const value = block.search(/(?:path|file) = /);
+    let asked = 0;
+    for (let at = 0; at <= block.length; at++) {
+      for (const c of ["", '"', "'", "[", "]", "{", "}", "=", ",", ".", "#", "x", " ", "\n", "\u00a0", "{% if a %}"]) {
+        // In the name itself a letter or a blank makes another name; in the setting's own word or value, another setting.
+        if (at >= value - 1 && at <= value + 9) continue;
+        if (name.some((from) => at >= from && at < from + 6) && (c === "" || /[x\s#{},[\]]/.test(c))) continue;
+        if (c === "x" && name.some((from) => at === from + 6 || at === from)) continue;
+        const text = above + block.slice(0, at) + c + block.slice(c === "" ? at + 1 : at);
+        // A text that is still TOML says what it says.
+        if (tomlPaths(text).unread === null) continue;
+        const got = names(read, text);
+        asked++;
+        if (got !== null) expect(got, JSON.stringify(text.slice(above.length))).toContain("zz-new");
       }
     }
-    const broken = `${HEAD}"[tool.uv.sources]\nzz-new = { path = "." }\n`;
+    expect(asked).toBeGreaterThan(250);
+  });
+
+  it("such a package withholds no other: neither what stands above it in its table nor what the project requires", () => {
+    const broken = `${HEAD}"[tool.uv.sources]\nrequests = { index = "pypi" }\nzz-new = { path = "." }\n`;
     expect(mayNameSource(broken, "python")).toBe(false);
     expect(names(pyprojectManifestPrivate, broken)).toEqual(["zz-new"]);
     const index = repository({ "s/pyproject.toml": broken });
-    expect(index.lookupPrivateReason("PyPI", "zz-new")).not.toBeNull();
+    expect(index.lookupPrivateReason("PyPI", "zz-new")).toMatch(/a local path, as far as a file that is not valid TOML can be read/);
     expect(index.lookupPrivateReason("PyPI", "zz-other")).toBeNull();
+    expect(index.lookupPrivateReason("PyPI", "requests")).toBeNull();
     const pipfile = '[[source]]\nname = "pypi"\nurl = "https://pypi.org/simple"\n"[packages]\nzz-new = {path = "."}\n';
     expect(names(pipfileSources, pipfile)).toEqual(["zz-new"]);
   });
 
-  it("the project's own folder in any other form is a source; a name that a template writes withholds nothing", () => {
-    for (const line of ['path = "."', 'zz = [{ path = "." }]', '.zz = { path = "." }', 'zz = { path = "." } "', 'url = "."', 'zz = { index = "." }', 'zz = { git = "./" }', 'file = "../wheels/zz"']) {
-      expect(mayNameSource(`${HEAD}{% if a %}\n[tool.uv.sources]\n${line}\n`, "python"), line).toBe(true);
-    }
+  it("where the line does not say whose the folder is, every word since the last table is withheld", () => {
+    const near = (body: string) => lookThrough(`${HEAD}x x\n${body}\n`, "python").local;
+    expect(near('[a.zz-one]\nk = 1\n[b.zz-two]\npath = "."')).toEqual(expect.arrayContaining(["b.zz-two", "zz-two"]));
+    expect(near('[a.zz-one]\nk = 1\n[b.zz-two]\npath = "."')).not.toContain("zz-one");
+    for (const header of ["x[b.zz-two]", '["b.zz-two]', "b.zz-two]", "#[b.zz-two]"]) expect(near(`[a.zz-one]\n${header}\nextras = [\n  "k"]\npath = "."`), header).toContain("zz-two");
+    expect(near('[b.zz-two]\nextras =\n["k"]\npath = "."')).toContain("zz-two");
+    expect(near('zz-one = {\n  path = "." }')).toContain("zz-one");
+    expect(near('zz-one = { a = { b = 1 }, path = "." }')).toContain("zz-one");
+    expect(near('zz-one = {\n  a = { b = 1 }, path = "." }')).toContain("zz-one");
+    expect(near('zz.one = { path = "." }')).toEqual(expect.arrayContaining(["zz.one", "zz", "one"]));
+    expect(near('zz-one { path = "." }')).toContain("zz-one");
+    // The words of the format itself are nobody's name.
+    expect(near('[tool.uv.sources.zz-new]\neditable = true\npath = "."').filter((word) => ["uv", "tool", "editable", "true"].includes(word))).toEqual([]);
+  });
+
+  it("the project's own folder as an index, an address or a patch is a source", () => {
+    for (const line of ['zz = { git = "./" }', 'zz = { index = "." }', 'url = "."', 'zz = { url = "./" }']) expect(mayNameSource(`${HEAD}"[tool.uv.sources]\n${line}\n`, "python"), line).toBe(true);
     expect(mayNameSource('[install]\nregistry = "."\n', "bun")).toBe(true);
-    for (const line of ['{{ cookiecutter.slug }} = {editable = true, path = "."}', '"<%= name %>" = { path = "./" },', '# zz = { path = "." }', 'license = { file = "../LICENSE" }']) {
-      expect(mayNameSource(`${HEAD}{% if a %}\n[packages]\n${line}\n`, "python"), line).toBe(false);
+    expect(mayNameSource('[patch.x]\na = { path = "." }\n', "cargo")).toBe(true);
+  });
+
+  it("a name that a template writes withholds nothing, nor does a file of the project itself", () => {
+    const lines = ['{{ cookiecutter.slug }} = {editable = true, path = "."}', '"<%= name %>" = { path = "./" },', '{{ slug|replace("_", "-") }} = { path = "." }', '{{ slug }} = { path = ".", python = "{{ py }}" }', "{{ s | replace('_', '-') }} = { path = \".\", editable = true } # self", '{{ slug }}.path = "."', '{{ slug }} = [{ path = "." }]', '[packages.{{ slug }}]\npath = "."', 'license = { file = "../LICENSE" }', 'readme = { file = "../README.md" }', '[project.readme]\nfile = "../README.md"\ncontent-type = "text/markdown"'];
+    for (const line of lines) {
+      const text = `${HEAD}{% if a %}\n[packages]\nrequests = "*"\n${line}\n`;
+      const { source, local } = lookThrough(text, "python");
+      expect(source, line).toBe(false);
+      expect(local.filter((name) => ["requests", "cookiecutter", "slug", "replace", "name", "readme", "license", "markdown", "text"].includes(name)), line).toEqual([]);
     }
-    expect(ownFolderPackages('{{ cookiecutter.slug }} = {path = "."}\na = { path = "." }\r\nb = { path = "../b" }\nc = "."\na = {path="./"}\n')).toEqual(["a"]);
-    expect(ownFolderPackages(`${" ".repeat(9_000)}a = { path = "." }\n`)).toEqual([]);
+    expect(lookThrough(`${HEAD}{% if a %}zz-new = { path = "." }{% endif %}\n`, "python").local).toEqual(expect.arrayContaining(["zz-new"]));
+  });
+
+  it("a name with a dot in it, in a file that is TOML, is one name", () => {
+    expect(names(pyprojectManifestPrivate, `${HEAD}[tool.uv.sources]\nzz.-new = { path = "." }\n`)).toEqual(["zz.-new"]);
+    expect(names(pyprojectManifestPrivate, `${HEAD}[tool.poetry.dependencies]\nzz.new = [{ git = "https://git.zz.invalid/a.git" }]\n`)).toEqual(["zz.new"]);
+    expect(names(pipfileSources, '[packages]\nzz.new = { path = "." }\n')).toEqual(["zz.new"]);
+    const index = repository({ "s/pyproject.toml": `${HEAD}[tool.uv.sources]\nzz.-new = { path = "." }\n` });
+    expect(index.lookupPrivateReason("PyPI", "zz-new")).not.toBeNull();
+  });
+
+  it("a file that is no TOML and past half a megabyte is not looked through", () => {
+    const long = `${HEAD}{% if a %}\n${"k = 1\n".repeat(90_000)}`;
+    expect(tomlPaths(long, "python").unread).not.toBeNull();
+    expect(tomlPaths(long.slice(0, 500_000), "python").unread).toBeNull();
   });
 
   it("a file that is TOML is read by its tables alone, not by its lines", () => {
     const text = `${HEAD}\n[tool.other]\nzz-new = { path = "." }\n`;
-    expect(tomlPaths(text, "python").partly).toBeUndefined();
+    expect(tomlPaths(text, "python").local).toBeUndefined();
     expect(pyprojectManifestPrivate(text)).toEqual([]);
   });
 

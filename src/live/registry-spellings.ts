@@ -26,7 +26,7 @@
 import { BOUND_WORDS, configTextBound, isJsSpace, MAX_CONFIG_NESTING, urlTokens, withoutPublishWords } from "./config-limits.js";
 import { judgeRegistry, literalReading, type RegistryJudgement, type RegistryReader } from "./registry-env.js";
 import { isPublicNpmRegistry, stripComment } from "./private-hosts.js";
-import { mayNameSource, type SettingsKind } from "./hidden-source.js";
+import { lookThrough, type SettingsKind } from "./hidden-source.js";
 import { multilineEnd, tomlSyntaxProblem } from "./toml-syntax.js";
 
 /** Physical lines, every line end the tools split on (CRLF, CR alone, LF). */
@@ -463,9 +463,12 @@ export interface TomlRead {
   unread: string | null;
   /** `unread` is a bound: what the text holds was not looked at. */
   bounded?: true;
-  /** The text is not TOML and could name no source: it was read as far as it goes. */
-  partly?: true;
+  /** Set for a text that is not TOML and was read all the same: the names it may take from a local path (hidden-source.ts, Beside). */
+  local?: string[];
 }
+
+/** The most characters of a file that is no TOML that are looked through, and read a second time: such a file past it is not read (three of 4 MB held a `ping` for 5.5 s). */
+const MOST_LOOKED_THROUGH = 512 * 1024;
 
 /**
  * Every key path of a TOML file: a table header's segments (an array of tables' element counted), then
@@ -483,9 +486,11 @@ export interface TomlRead {
  */
 export function tomlPaths(content: string, kind?: SettingsKind): TomlRead {
   const read = readToml(content, kind === "bun");
-  if (read.unread === null || kind === undefined || read.bounded || mayNameSource(content, kind)) return read;
+  if (read.unread === null || kind === undefined || read.bounded || content.length > MOST_LOOKED_THROUGH) return read;
+  const seen = lookThrough(content, kind);
+  if (seen.source) return read;
   const again = readToml(content, kind === "bun", true);
-  return again.bounded ? again : { ...again, unread: null, partly: true };
+  return again.bounded ? again : { ...again, unread: null, local: seen.local };
 }
 
 /**
