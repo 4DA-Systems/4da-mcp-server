@@ -165,6 +165,8 @@ export function requirementNamesWithIncludes(file: string, root: string = path.d
   const names = parseRequirementNames(content).filter((n) => !compiled || !compiledIndirect(compiled, n));
   for (const { option, target } of requirementOptions(content)) {
     if (option !== "r") continue;
+    // (One that is not there is in `visited` too.)
+    if (visited.size >= MAX_DECLARING_FILES) break;
     const included = confinedInclude(path.dirname(file), target, root);
     if (included) pushAll(names, requirementNamesWithIncludes(included, root, visited));
   }
@@ -200,8 +202,13 @@ export function declaredRequirements(cwd: string): { deps: string[]; devDeps: st
     }
     const compiled = compiledRequirements(content);
     listed.set(key, parseRequirementNames(content).filter((n) => !compiled || !compiledIndirect(compiled, n)));
-    for (const { option, target } of requirementOptions(content)) {
-      const included = option === "r" ? confinedInclude(path.dirname(file), target, cwd) : null;
+    // One file included on many lines is looked for once, and none past the bound: 250 KB of includes held a ping for 22 s.
+    const looked = new Set<string>();
+    for (const { option, target, written } of requirementOptions(content)) {
+      if (listed.size >= MAX_DECLARING_FILES) break;
+      if (option !== "r" || looked.has(written)) continue;
+      looked.add(written);
+      const included = confinedInclude(path.dirname(file), target, cwd);
       if (!included) continue;
       includes.push({ from: key, to: path.resolve(included) });
       read(included);

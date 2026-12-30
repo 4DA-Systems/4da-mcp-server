@@ -18,6 +18,8 @@ import { pythonTomlSettings } from "../live/private-configs.js";
 import { resetPrivateGuard } from "../live/private-guard.js";
 import { UNREAD_NAMES } from "../live/private-packages.js";
 import { tomlPaths } from "../live/registry-spellings.js";
+import { MAX_INCLUDE_FILES, readRequirementsFile, requirementIndexOptions } from "../live/lockfile-parsers-pygo.js";
+import type { LockfileProblem } from "../live/lockfile-types.js";
 import { READ_THROUGH } from "../live/text-file.js";
 import { scanProjectTree, treeResolutionGroups } from "../project-tree.js";
 
@@ -34,7 +36,7 @@ afterEach(() => {
 const NUL = "\0\0\0\0";
 const HEAD = '[project]\nname = "app"\nversion = "1"\ndependencies = ["zz-new"]\n';
 const OWN = `${HEAD}[tool.uv.sources]\nzz-new = { path = "../l" }\n`;
-function project(files: Record<string, string>): LiveIntelligence {
+function project(files: Record<string, string | Buffer>): LiveIntelligence {
   for (const [file, text] of Object.entries({ ".git/HEAD": "ref: refs/heads/main\n", "requirements.txt": "idna==3.7\nzz-new==1.0\n", ...files })) {
     fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
     fs.writeFileSync(path.join(root, file), text);
@@ -223,6 +225,137 @@ describe("a requirements file that is damaged is read through, for where names c
     live.refreshPrivateRules();
     live.refreshIfLockfilesChanged();
     expect(held(live)).toBeNull();
+  });
+
+  // A file "pip-compile --generate-hashes" writes: each pin a line that goes on to its hashes.
+  const compiled = (last: string) =>
+    [...Array.from({ length: 1_000 }, (_, i) => `zz-p${i}==1.0`), last].map((pin) => `${pin} \\\n${"    --hash=sha256:0123456789abcdef0123456789abcdef \\\n".repeat(3)}    --hash=sha256:fedcba\n    # via -r requirements.in\n`).join("");
+
+  it.each(DAMAGE)("a compiled file's pins stay lines of their own when its hashes are left out: %s", (_what, damage) => {
+    const live = project({ "svc/requirements.txt": `${INDEX}${compiled("zz-new==1.0")}${damage}` });
+    expect(held(live)).toContain(path.join(root, "svc", "requirements.txt"));
+    expect(held(live, "idna")).toBeNull();
+    expect(held(project({ "svc/requirements.txt": `${INDEX}${compiled("zz-new==1.0").replaceAll("\n", "\r\n")}${damage}` }))).not.toBeNull();
+  });
+
+  it("past the first 64 KB a line left out joins no two others, and a comment that ends at another line end stays", () => {
+    const long = "# pad pad pad pad pad pad pad pad pad pad\n".repeat(2_000);
+    for (const end of ["zz-other==1.0 \\\n# a comment\nzz-new==1.0\n", "zz-other==1.0 \\\n\nzz-new==1.0\n", "zz-other==1.0 \\\r\n\r\nzz-new==1.0\r\n", "# a comment\rzz-new==1.0\n", "# Å comment\u0085zz-new==1.0\n", "# a comment\u2028zz-new==1.0\n"]) {
+      expect(held(project({ "svc/requirements.txt": INDEX + long + end + NUL })), JSON.stringify(end)).not.toBeNull();
+    }
+  });
+
+  it.each([
+    ["a range", '[project]\nname = "a"\nversion = "1"\ndependencies = ["zz-new>=1.0"]\n'],
+    ["an extra", '[project]\nname = "a"\nversion = "1"\n[project.optional-dependencies]\nx = ["zz-new"]\n'],
+    ["Poetry's", '[tool.poetry]\nname = "a"\n[tool.poetry.dependencies]\nzz-new = "^1.0"\n'],
+  ])("the name is in the pyproject.toml beside a requirements file past its size: %s", (_what, toml) => {
+    const live = project({ "svc/requirements.txt": `${INDEX}six\n${PAD}`, "svc/pyproject.toml": toml });
+    expect(held(live)).toContain(path.join(root, "svc", "requirements.txt"));
+    expect(held(live, "idna")).toBeNull();
+  });
+
+  it.each([
+    ["uv.lock", 'source = { registry = "https://pypi.zz.invalid/simple" }\n', 'source = { registry = "https://pypi.org/simple" }\n'],
+    ["poetry.lock", '[package.source]\ntype = "legacy"\nurl = "https://pypi.zz.invalid/simple"\n', ""],
+  ])("a lockfile past its size withholds what it takes from an index of its own, and nothing else: %s", (file, own, open) => {
+    const table = (name: string, source: string) => `[[package]]\nname = "${name}"\nversion = "1.0"\n${source}\n`;
+    const live = project({ [`svc/${file}`]: table("zz-new", own) + table("idna", open) + PAD.repeat(3) });
+    expect(held(live)).toContain(path.join(root, "svc", file));
+    expect(held(live, "idna")).toBeNull();
+  });
+
+  it("a pdm.lock past its size, a Pipfile, and a pyproject.toml repaired while the server runs", () => {
+    const pdm = project({ "svc/requirements.txt": INDEX, "svc/pdm.lock": '[[package]]\nname = "zz-new"\nversion = "1.0"\n' + PAD.repeat(3) });
+    expect(held(pdm)).toContain(path.join(root, "svc", "pdm.lock"));
+    fs.rmSync(path.join(root, "svc"), { recursive: true });
+    expect(held(project({ "svc/requirements.txt": INDEX + NUL, "svc/Pipfile": '[packages]\nzz-new = "*"\n' }))).not.toBeNull();
+    fs.rmSync(path.join(root, "svc"), { recursive: true });
+    const live = project({ "svc/uv.toml": 'index-url = "https://pypi.zz.invalid/simple"\n', "svc/pyproject.toml": HEAD + "<<<<<<< ours\n" });
+    expect(held(live)).toContain(path.join(root, "svc", "pyproject.toml"));
+    fs.writeFileSync(path.join(root, "svc/pyproject.toml"), HEAD.replace("zz-new", "six"));
+    live.refreshPrivateRules();
+    live.refreshIfLockfilesChanged();
+    expect(held(live)).toBeNull();
+  });
+
+  it("an index before a pyproject.toml's text in a second encoding, and an edit that leaves the file damaged", () => {
+    const tail = (text: string) => Buffer.concat([Buffer.from(text), Buffer.from("x==1\r\n", "utf16le")]);
+    const both = project({ "svc/pyproject.toml": tail('[project]\nname = "app"\nversion = "1"\n[tool.uv]\nindex-url = "https://pypi.zz.invalid/simple"\n'), "svc/requirements-dev.txt": tail("zz-new==1.0\n") });
+    expect(held(both)).not.toBeNull();
+    fs.rmSync(path.join(root, "svc"), { recursive: true });
+    // The array the damage cut is never closed: no TOML, and the index above it is one all the same.
+    const cut = project({ "svc/pyproject.toml": '[tool.uv]\nindex-url = "https://pypi.zz.invalid/simple"\n[project]\nname = "app"\ndependencies = [\n  "six",\n' + NUL, "svc/requirements-dev.txt": "zz-new==1.0\n" });
+    expect(held(cut)).toContain(path.join(root, "svc", "pyproject.toml"));
+    expect(held(cut, "idna")).toBeNull();
+    fs.rmSync(path.join(root, "svc"), { recursive: true });
+    const live = project({ "svc/uv.toml": 'index-url = "https://pypi.zz.invalid/simple"\n', "svc/pyproject.toml": HEAD.replace("zz-new", "zz-other") + "<<<<<<< ours\n" });
+    expect(held(live)).toBeNull();
+    fs.writeFileSync(path.join(root, "svc/pyproject.toml"), HEAD + "<<<<<<< ours\n");
+    live.refreshIfLockfilesChanged();
+    expect(held(live)).toContain(path.join(root, "svc", "pyproject.toml"));
+  });
+
+  it("text files that are no requirements files count for nothing, and one that is counts", () => {
+    const data = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`d${i}.txt`, "a word or two\n".repeat(17_000) + NUL]));
+    expect(held(project(data), "idna")).toBeNull();
+    for (const file of Object.keys(data)) fs.rmSync(path.join(root, file));
+    const live = project({ "svc/requirements.txt": "six\n", "svc/more.txt": `${INDEX}-r requirements.txt\nzz-new==1.0\n${NUL}` });
+    expect(held(live)).toContain(path.join(root, "svc", "more.txt"));
+  });
+
+  it.each([
+    ["one file on every line", () => "-r zz.txt\n"],
+    ["another on each line", (i: number) => `-r zz${i}.txt\n`],
+  ])("a file of 20,000 includes that are not there does not hold the server: %s", (_what, line) => {
+    const before = process.cpuUsage();
+    project({ "svc/requirements.txt": Array.from({ length: 20_000 }, (_, i) => line(i)).join("") });
+    const { user, system } = process.cpuUsage(before);
+    // Over 20 s when each was looked for by each reader, 1 to 2 s now.
+    expect((user + system) / 1e6).toBeLessThan(9);
+  });
+
+  it("a requirements file past the bound of any lockfile is past this one too", () => {
+    const most = process.env.FOURDA_MAX_LOCKFILE_BYTES;
+    process.env.FOURDA_MAX_LOCKFILE_BYTES = "50000";
+    try {
+      expect(held(project({ "svc/requirements.txt": INDEX + "zz-other==1.0\n".repeat(8_000) }), "idna")).toContain(path.join(root, "svc", "requirements.txt"));
+    } finally {
+      if (most === undefined) delete process.env.FOURDA_MAX_LOCKFILE_BYTES;
+      else process.env.FOURDA_MAX_LOCKFILE_BYTES = most;
+    }
+  });
+
+  it("an include that is not there, or is a URL, hides no name the root installs", () => {
+    for (const include of ["-r missing.txt", "-r https://example.com/r.txt"]) {
+      expect(held(project({ "svc/requirements.txt": `${include}\nzz-new==1.0\n${NUL}` })), include).toBeNull();
+    }
+  });
+
+  it("the answer names the include that is damaged, and the file it stands in", () => {
+    process.env.ZZ_A1230_DIR = "zzvalue";
+    try {
+      const why = held(project({ "svc/requirements-dev.txt": "-r missing.in\n-r ${ZZ_A1230_DIR}/b.in\n", "svc/zzvalue/b.in": `${INDEX}zz-new==1.0\n${NUL}` })) ?? "";
+      expect(why).toContain(path.join(root, "svc", "requirements-dev.txt"));
+      expect(why).toContain("(-r ${ZZ_A1230_DIR}/b.in)");
+      expect(why).not.toContain("zzvalue");
+    } finally {
+      delete process.env.ZZ_A1230_DIR;
+    }
+  });
+
+  it("no more than 512 includes are looked for, there or not", () => {
+    project({ "svc/requirements.txt": INDEX + Array.from({ length: 4_000 }, (_, i) => `-r zz${i}.txt\n`).join("") });
+    const file = path.join(root, "svc", "requirements.txt");
+    const lookedFor = new Set<string>();
+    requirementIndexOptions(file, root, lookedFor);
+    // (That reader has a clock too: a busy machine looks for fewer.)
+    expect(lookedFor.size).toBeLessThan(MAX_INCLUDE_FILES);
+    expect(lookedFor.size).toBeGreaterThan(0);
+    const problems: LockfileProblem[] = [];
+    readRequirementsFile(file, new Set(), root, problems);
+    expect(problems).toHaveLength(MAX_INCLUDE_FILES);
+    expect(problems.at(-1)?.error).toContain("is past the 512 files this server reads");
   });
 
   it("an edit beside a file of 60,000 names does not hold the server", () => {

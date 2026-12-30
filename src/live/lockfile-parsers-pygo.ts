@@ -22,17 +22,18 @@ import { pdmDevRequirements, pyprojectRequirements, uvOverrideRequirements } fro
 import { inlineTableKeys, poetryLockedNames, poetryRequirements } from "./poetry-requirements.js";
 import { tomlHeader, tomlKeyValue, tomlLines, tomlString } from "./private-hosts.js";
 import { danglingDamage, INTERIOR_DAMAGE, manifestAheadProblem, manifestAheadText, notComparedProblem } from "./lockfile-parsers-rbphp.js";
-import { decodeText, isMergeConflictError, readingFolder, readTextFile, type FileTooLargeError } from "./text-file.js";
+import { type DamagedFile, decodeText, isMergeConflictError, lookedAt, namedByInclude, readingFolder, readRuleFile, readTextFile, FileTooLargeError } from "./text-file.js";
 import { withoutMarkers } from "./conflict-sides.js";
 import { mayHoldOptions, tablelessLockSources, unreadFileEntry, unreadLockSources, unreadPart, unreadRemedy } from "./unread-file.js";
 import { tomlSyntaxProblem } from "./lockfile-parsers.js";
-import { insideDir, isPublicExtraPypiIndex, isPublicPypiIndex, PIPENV_MIRROR, PIPFILE_LOCK_SOURCE, sourceLabel, type PrivateIndexEntry } from "./private-packages.js";
+import { insideDir, isPublicExtraPypiIndex, isPublicPypiIndex, PIPENV_MIRROR, PIPFILE_LOCK_SOURCE, pyprojectManifestPrivate, sourceLabel, type PrivateIndexEntry } from "./private-packages.js";
 import { pushAll } from "../array-utils.js";
 import { refusedLinkOnPath } from "../path-links.js";
-import { declaredMirror, envSetting, findLinksLabel, isPublicFindLinks, locatedLabel, pipLineOptions, privateDirectReference, publicMirrorHosts } from "./private-configs.js";
+import { declaredMirror, envSetting, findLinksLabel, isPublicFindLinks, locatedLabel, pipLineOptions, privateDirectReference, publicMirrorHosts, pythonTomlSettings } from "./private-configs.js";
 import { decide, derived, EnvExpanded, ReadTexts, shownVariables, type Located } from "./env-text.js";
 import { pipLogicalLines, requirementsIndexNet, shlexSplit } from "./requirements-lines.js";
 import { projectExists, projectReaddirSync, projectRealpathSync, projectStatSync } from "../project-fs.js";
+import { maxLockfileBytes, oversize } from "./bounded-read.js";
 import { between, lastLineEndIn, withoutEnd, withoutTail } from "../text-runs.js";
 import { isPublicPinsOnlyUrl } from "./private-hosts.js";
 
@@ -94,7 +95,8 @@ export function requirementFiles(cwd: string): string[] {
   // A symlinked requirements-dev.txt or a junctioned requirements/ folder can point anywhere; only
   // `-r` includes were confined, so pins from outside the project reached OSV and the output
   // (audit 6.2.5 C-3). Every file read must resolve inside the project.
-  return out.filter((file) => confinedInclude(cwd, path.relative(cwd, file), cwd) !== null);
+  const realRoot = rootOnDisk(cwd);
+  return out.filter((file) => confinedInclude(cwd, path.relative(cwd, file), cwd, realRoot) !== null);
 }
 
 /** Above this a .txt is not read to decide whether it is a requirements file. */
@@ -110,15 +112,14 @@ function includesRequirements(file: string): boolean {
   try {
     const stat = projectStatSync(file);
     if (!stat.isFile() || stat.size > MAX_SNIFF_BYTES) return false;
-    let texts: readonly string[] = [];
+    const isOne = (content: string) => /^[ \t]*(?:-r|--requirement)[ \t=]+(?![ \t=])\S+\.txt[ \t\r]*$/m.test(content) && parseRequirements(content).length > 0;
     try {
-      texts = [readTextFile(file)];
+      return lookedAt(file, isOne);
     } catch (error) {
       // In a merge conflict it is one when either side is (its reader reads the sides: agreedRequirements).
       const part = unreadPart(error);
-      if (part.kind === "sides") texts = part.sides;
+      return part.kind === "sides" && part.sides.some(isOne);
     }
-    return texts.some((content) => /^[ \t]*(?:-r|--requirement)[ \t=]+(?![ \t=])\S+\.txt[ \t\r]*$/m.test(content) && parseRequirements(content).length > 0);
   } catch {
     return false;
   }
@@ -184,19 +185,22 @@ export function devOnlyRequirements(includes: ReadonlyArray<{ from: string; to: 
  * `project_path`): an include of a requirements file is read for its index options anywhere inside
  * it, also outside `cwd`; its pins only inside `cwd`, as before.
  *
- * A folder with a damaged requirements file is read once more through the damage, for `heard` alone. `notRead`: why the folder
+ * A folder with a damaged file is read once more through the damage, for `heard` alone: a requirements file, a lockfile, a
+ * pyproject.toml or a Pipfile, for the index may stand in any of them and the name in any other (each pair was tried, 2026-12-30). `notRead`: why the folder
  * is not checked at all (a file past its size): `heard` is given whatever is damaged.
  */
-export function resolvePython(cwd: string, scanRoot: string = cwd, notRead?: { file: string; error: unknown }): VersionSource {
+export function resolvePython(cwd: string, scanRoot: string = cwd, notRead?: DamagedFile): VersionSource {
   const { answer: read, damaged } = readingFolder(() => pythonSource(cwd, scanRoot), false);
   const unread = damaged ?? notRead;
   if (!unread) return read;
-  const { answer: seen, past } = damaged ? readingFolder(() => pythonSource(cwd, scanRoot), true) : { answer: read, past: false };
+  const { answer: { seen, beside }, past } = readingFolder(() => ({ seen: damaged ? pythonSource(cwd, scanRoot) : read, beside: heardInToml(cwd) }), damaged !== null);
+  const locks = unreadLockEntries(cwd, unread.error);
   const heard: HeardNames = {
-    ...notReadAs(unread, cwd, read),
-    entries: seen.privateIndex ?? [],
-    names: [...new Set([...seen.versions.keys(), ...(seen.unpinned ?? []).flatMap((u) => u.names), ...(seen.uncheckable ?? []).map((u) => u.name)])],
-    wide: seen.registryWide ?? [],
+    ...notReadAs(unread),
+    entries: [...(seen.privateIndex ?? []).filter((p) => p.indexUnknown === undefined), ...beside.entries, ...locks.entries],
+    names: [...new Set([...seen.versions.keys(), ...(seen.unpinned ?? []).flatMap((u) => u.names), ...(seen.uncheckable ?? []).map((u) => u.name), ...beside.names, ...locks.names])],
+    // A source that is known. One that is not (an include that is not there) hides no name another file installs, as in a whole file.
+    wide: [...(seen.registryWide ?? []).filter((w) => w.indexUnknown === undefined), ...beside.wide],
     ...(past ? { past: true as const } : {}),
   };
   return { ...read, heard, ...(seen.inputs ? { inputs: [...new Set([...(read.inputs ?? []), ...seen.inputs])] } : {}) };
@@ -206,13 +210,85 @@ export function resolvePython(cwd: string, scanRoot: string = cwd, notRead?: { f
  * How an answer names the file that is not read. An include whose path was read through a `${NAME}` of this server's
  * environment is named by the line that includes it, never by its path, which holds the variable's value.
  */
-function notReadAs({ file, error }: { file: string; error: unknown }, cwd: string, read: VersionSource): Pick<HeardNames, "file" | "reason" | "remedy"> {
-  // (No lockfile and no pyproject.toml is an include.)
-  if (!/\.(?:txt|in)$/i.test(file) || requirementFiles(cwd).includes(file) || (read.problems ?? []).some((p) => p.file === path.resolve(file))) {
-    return { file, reason: (error as Error).message.replace(`${file} `, ""), remedy: unreadRemedy(error, path.basename(file), "") };
+function notReadAs({ file, error, by }: DamagedFile): Pick<HeardNames, "file" | "reason" | "remedy"> {
+  if (by) return { file: by.file, reason: `includes a file that is not read as it stands (${by.include})`, remedy: "save that file whole, as UTF-8 and with no conflict in it" };
+  return { file, reason: (error as Error).message.replace(`${file} `, ""), remedy: unreadRemedy(error, path.basename(file), "") };
+}
+
+/** What the folder's pyproject.toml, uv.toml and Pipfile say of names and of where they come from, whichever tool would read them. */
+function heardInToml(cwd: string): Pick<HeardNames, "entries" | "names" | "wide"> {
+  const out = { entries: [] as PrivateIndexEntry[], names: [] as string[], wide: [] as HeardNames["wide"][number][] };
+  for (const base of ["pyproject.toml", "uv.toml", "Pipfile"]) {
+    const file = path.join(cwd, base);
+    if (!projectExists(file)) continue;
+    let text: string;
+    try {
+      text = readTextFile(file);
+    } catch {
+      continue; // Not read: the names in its text are the rules' to withhold (readUnreadNames).
+    }
+    let urls: string[];
+    if (base === "Pipfile") {
+      for (const names of pipfileCategories(text).values()) pushAll(out.names, names);
+      urls = tomlLines(text).flatMap((line) => /^\s*url\s*=\s*["']([^"']*)["']/.exec(line.slice(0, 4_000))?.[1] ?? []).filter((url) => !isPublicPypiIndex(url));
+    } else {
+      // (One that is not TOML is a file that was not read: the rules hold what its folder installs.)
+      urls = pythonTomlSettings(text, base === "uv.toml" ? base : "pyproject").settings.map((s) => s.url);
+      if (base === "pyproject.toml") {
+        try {
+          const { pins, unpinned, direct } = pyprojectPins(text);
+          for (const names of [pins.map((p) => p.name), unpinned, direct.map((d) => d.name)]) pushAll(out.names, names);
+          for (const { name, registry } of pyprojectManifestPrivate(text)) out.entries.push({ name, version: null, registry, file });
+        } catch {
+          // Not read whole: what was found stands.
+        }
+      }
+    }
+    for (const url of urls) out.wide.push({ file, registry: sourceLabel(url), setting: base });
   }
-  const by = read.registryWide?.find((w) => w.indexUnknown);
-  return { file: by?.file ?? path.join(cwd, "requirements.txt"), reason: `includes a file that is not read as it stands${by ? ` (${by.setting})` : ""}`, remedy: "save that file whole, as UTF-8 and with no conflict in it" };
+  return out;
+}
+
+/**
+ * What the folder's lockfiles take from a source that is not public, by their text alone: of one past the bound of its kind, and
+ * of a Pipfile.lock that is no JSON (`error` is of a file that is no text). No version is read from such a file.
+ */
+function unreadLockEntries(cwd: string, error: unknown): Pick<HeardNames, "entries" | "names"> {
+  const out = { entries: [] as PrivateIndexEntry[], names: [] as string[] };
+  const add = (file: string, name: string, at: string) => {
+    if (!isPublicPypiIndex(at)) out.entries.push({ name: normalizePythonName(name), version: null, registry: sourceLabel(at), file });
+  };
+  for (const base of [...PYTHON_TOML_LOCKS, "Pipfile.lock"]) {
+    const file = path.join(cwd, base);
+    if (!projectExists(file) || (oversize(file) === null && (base !== "Pipfile.lock" || error instanceof FileTooLargeError))) continue;
+    const got = readRuleFile(file, { bytes: maxLockfileBytes(""), words: "", uncounted: true, pastItsKind: true });
+    const text = got.state === "read" ? got.text : got.state === "unreadable" && got.bytes ? got.bytes.toString("latin1").replaceAll("\0", "") : "";
+    let name = "";
+    let inSource = false;
+    if (base === "Pipfile.lock") {
+      // One entry of the lock is `"name": {`, one source `"url": "..."`: which entry takes which is not looked at.
+      const at = [...text.matchAll(/"url": ?"([^"\n]{1,2000})"/g)].map((m) => m[1]).find((url) => !isPublicPypiIndex(url));
+      for (const [, entry] of text.matchAll(/"([A-Za-z0-9][A-Za-z0-9._-]{0,213})": ?\{/g)) {
+        if (at !== undefined) add(file, entry, at);
+        else out.names.push(normalizePythonName(entry));
+      }
+      continue;
+    }
+    for (const line of text.split("\n")) {
+      if (line.startsWith("[")) {
+        if (line.startsWith("[[package]]")) name = "";
+        inSource = line.startsWith("[package.source]");
+      } else if (line.startsWith("name") && !inSource && name === "") {
+        name = /^name[ \t]*=[ \t]*"([^"]+)"/.exec(line.slice(0, 1_000))?.[1] ?? "";
+        // (pdm.lock records no index: any the folder names may be this one's.)
+        if (name !== "" && base === "pdm.lock") out.names.push(normalizePythonName(name));
+      } else if (name !== "" && (inSource || line.startsWith("source"))) {
+        const at = /(?:registry|url)[ \t]*=[ \t]*"([^"]*)"/.exec(line.slice(0, 4_000))?.[1];
+        if (at !== undefined) add(file, name, at);
+      }
+    }
+  }
+  return out;
 }
 
 /** resolvePython's one reading. */
@@ -992,6 +1068,7 @@ export function readRequirementsFile(
   const key = fileIdentity(file);
   if (visited.has(key)) return [];
   visited.add(key);
+  if (!includeLooks.has(visited)) includeLooks.set(visited, newLooks(false));
   let content: string;
   try {
     content = readTextFile(file);
@@ -1017,6 +1094,7 @@ function agreedRequirements(sides: readonly [string, string], file: string, visi
   const read = sides.map((text) => {
     const own: RequirementExtras = { unpinned: [], uncheckable: [], directPrivate: [], origins: [], includes: [], failures: extras?.failures };
     const seen = new Set(visited);
+    includeLooks.set(seen, includeLooks.get(visited) ?? newLooks(false));
     return { pins: requirementsIn(text, file, seen, root, problems, own), own, seen };
   });
   const id = (p: { name: string; version: string }) => `${p.name}\0${p.version}`;
@@ -1087,11 +1165,17 @@ function requirementsIn(content: string, file: string, visited: Set<string>, roo
       problems.push(notReadInclude(file, include));
       continue;
     }
+    const past = pastLooks(includeLooks.get(visited));
+    if (past) {
+      problems.push({ file: path.resolve(file), refused: true, error: `\`-${option} ${written.slice(0, 200)}\` ${past}, so the pins in it and in what is included after it were not checked` });
+      break;
+    }
     const included = confinedInclude(dir, target, root);
     if (included === null) {
       problems.push(refusedInclude(file, option, target, written));
       continue;
     }
+    if (typeof target !== "string") namedByInclude(included, { file: path.resolve(file), include: `-${option} ${includeShown(include)}` });
     if (option === "r") {
       // Recorded for a file read before, too: who includes a file decides what its pins are for.
       extras?.includes?.push({ from: path.resolve(file), to: path.resolve(included) });
@@ -1193,7 +1277,7 @@ function includeShown(include: RequirementInclude): string {
  * drive-relative one (`C:x.txt`, taken from a working directory this server does not choose) and
  * one this platform does not read as absolute are refused before any filesystem call.
  */
-export function confinedInclude(dir: string, located: Located, root: string): string | null {
+export function confinedInclude(dir: string, located: Located, root: string, realRoot: () => string = rootOnDisk(root)): string | null {
   // One read through a variable is confined as it reads here: the path returned is a file to open. It names the
   // file in an answer only once that file was read (it is then a file of the project); see includeUnreadAs.
   const target = typeof located === "string" ? located : located.revealForDecision();
@@ -1215,10 +1299,16 @@ export function confinedInclude(dir: string, located: Located, root: string): st
     return included; // missing: nothing to escape through; what a failed read means is the caller's to say
   }
   try {
-    return within(projectRealpathSync(rootDir), real) ? included : null;
+    return within(realRoot(), real) ? included : null;
   } catch {
     return null;
   }
+}
+
+/** Where `root` is on the disk, looked up at the first call and kept for the files judged together (confinedInclude). */
+function rootOnDisk(root: string): () => string {
+  let real: string | undefined;
+  return () => (real ??= projectRealpathSync(path.resolve(root)));
 }
 
 /** Longer lines are not requirements; capping them keeps the regexes below linear in the file size. */
@@ -1428,6 +1518,23 @@ export const INCLUDE_READ_MS = 2_000;
  */
 export const INCLUDE_CLOCK = { now: (): number => performance.now() };
 
+/** The includes one reading has looked for, there or not, and until when it looks: each costs the file system several calls. */
+interface IncludeLooks {
+  files: number;
+  until: number;
+}
+const newLooks = (timed = true): IncludeLooks => ({ files: 1, until: timed ? INCLUDE_CLOCK.now() + INCLUDE_READ_MS : Number.POSITIVE_INFINITY });
+/** Of the reading of pins, by the set of files it has read (counted alone: the clock is the other reading's). */
+const includeLooks = new WeakMap<Set<string>, IncludeLooks>();
+/** Why no further include is looked for (completing "<the include> "), or null: then this one is counted. */
+function pastLooks(looks: IncludeLooks | undefined): string | null {
+  if (!looks) return null;
+  if (looks.files >= MAX_INCLUDE_FILES) return `is past the ${MAX_INCLUDE_FILES} files this server reads for one requirements file's includes`;
+  if (looks.until !== Number.POSITIVE_INFINITY && INCLUDE_CLOCK.now() > looks.until) return `was not reached: reading the includes took longer than ${INCLUDE_READ_MS / 1000} s`;
+  looks.files++;
+  return null;
+}
+
 /**
  * The index options of a requirements file and of every file it includes, `-r` and `-c` (pip reads
  * options from a constraints file too: req_file.py hands every option line to the finder), nested,
@@ -1449,11 +1556,11 @@ export function requirementIndexOptions(file: string, root: string, inputs: Set<
     const part = unreadPart(error);
     if (part.kind === "sides") texts = part.sides;
   }
-  return sidesIndexOptions(file, texts, root, new Set([fileIdentity(file)]), { files: 1, until: INCLUDE_CLOCK.now() + INCLUDE_READ_MS }, inputs);
+  return sidesIndexOptions(file, texts, root, new Set([fileIdentity(file)]), newLooks(), inputs);
 }
 
 /** includedIndexOptions of each of `texts` (the two sides of a merge conflict, or the one text of a file): what any of them names is in force. */
-function sidesIndexOptions(file: string, texts: readonly string[], root: string, visited: Set<string>, budget: { files: number; until: number }, inputs: Set<string>): IndexOptions {
+function sidesIndexOptions(file: string, texts: readonly string[], root: string, visited: Set<string>, budget: IncludeLooks, inputs: Set<string>): IndexOptions {
   const out: IndexOptions = { index: null, extra: [], settings: [], unread: [] };
   for (const text of texts) {
     const one = includedIndexOptions(file, text, root, visited, budget, inputs);
@@ -1575,7 +1682,7 @@ function hiddenOptions(content: string, from: string): UnreadInclude[] {
   return out;
 }
 
-function includedIndexOptions(file: string, content: string, root: string, visited: Set<string>, budget: { files: number; until: number }, inputs: Set<string>): IndexOptions {
+function includedIndexOptions(file: string, content: string, root: string, visited: Set<string>, budget: IncludeLooks, inputs: Set<string>): IndexOptions {
   const own = contentIndexOptions(content);
   let index = own.index;
   const extra = [...own.extra];
@@ -1594,6 +1701,12 @@ function includedIndexOptions(file: string, content: string, root: string, visit
       notRead(includeNotReadWhy(include), include.remote ? "save that file in the folder this server reads and include it by its path" : `start this server with ${include.unset.join(" and ")} set as ${include.unset.length === 1 ? "it is" : "they are"} where pip runs`);
       continue;
     }
+    // Counted before it is looked for: thousands that are not there held a ping for 24 s (2026-12-30).
+    const past = pastLooks(budget);
+    if (past) {
+      notRead(past, "include fewer files, or write what it sets in a file nearer the top");
+      continue;
+    }
     const included = confinedInclude(path.dirname(file), include.target, root);
     if (included === null) {
       if (!compiledInput) notRead(`points outside the folder this server reads (${path.resolve(root)}), and files outside it are never read`, `start this server in a folder that holds both files, move that file into it, or write what it sets in ${path.basename(file)} itself in place of that line`);
@@ -1603,14 +1716,7 @@ function includedIndexOptions(file: string, content: string, root: string, visit
     inputs.add(path.resolve(included));
     const key = fileIdentity(included);
     if (visited.has(key)) continue;
-    if (budget.files >= MAX_INCLUDE_FILES) {
-      notRead(`is past the ${MAX_INCLUDE_FILES} files this server reads for one requirements file's includes`, "include fewer files, or write what it sets in a file nearer the top");
-      continue;
-    }
-    if (INCLUDE_CLOCK.now() > budget.until) {
-      notRead(`was not reached: reading the includes took longer than ${INCLUDE_READ_MS / 1000} s`, "include fewer files, or write what it sets in a file nearer the top");
-      continue;
-    }
+    if (typeof include.target !== "string") namedByInclude(included, { file: path.resolve(file), include: `-${include.option} ${includeShown(include)}` });
     let texts: readonly string[] = [];
     try {
       texts = [readTextFile(included)];
@@ -1631,7 +1737,6 @@ function includedIndexOptions(file: string, content: string, root: string, visit
       }
     }
     visited.add(key);
-    budget.files++;
     const nested = sidesIndexOptions(included, texts, root, visited, budget, inputs);
     // A replacing index that is not public wins over a public one, wherever it is.
     if (nested.index && (!index || decide(index, isPublicPypiIndex))) index = nested.index;

@@ -47,9 +47,9 @@
       "max_lowering_steps": 0
     },
     "monokle": {
-      "min_net_cleared_ratio": 0.71,
+      "min_net_cleared_ratio": 0.695,
       "max_failed_steps": 0,
-      "why": "6.5.1 measured 444 -> 98 (0.7792) twice; bc740de the same; 2026-12-09: 475 -> 131 (0.7242) on runs 48215017144 and 48217454385, published 6.6.0 475 -> 122 (0.7431) the same day",
+      "why": "2026-12-30: 0.71 -> 0.695 as the advisory data moved, not the planner: published 6.7.2 (run 52726059839) and this release's candidate (run 52726064932), run side by side on the same data, both measure 539 -> 159 (0.705), 0 failed; twelve hours before the candidate measured 512 -> 144 (0.7188) (run 52618895881). 6.5.1 measured 444 -> 98 (0.7792) twice; bc740de the same; 2026-12-09: 475 -> 131 (0.7242) on runs 48215017144 and 48217454385, published 6.6.0 475 -> 122 (0.7431) the same day",
       "max_lowering_steps": 0
     },
     "formik": {
@@ -71,9 +71,9 @@
       "max_lowering_steps": 0
     },
     "starship": {
-      "min_net_cleared_ratio": 0.53,
+      "min_net_cleared_ratio": 0.49,
       "max_failed_steps": 0,
-      "why": "6.5.1 measured 245 -> 109 (0.555) with 6 failed steps; lane plan-rs 245 -> 103 (0.5795), 0 failed, in one process; bc740de 245 -> 110 (0.551) with 2 failed (the links check ran out of time and still named cargo add git2, plan-rs fixing)",
+      "why": "2026-12-30: 0.53 -> 0.49 as the advisory data moved, not the planner: published 6.7.2 (run 52726059839) and this release's candidate (run 52726064932), run side by side on the same data, both measure 308 -> 154 (0.5), 0 failed; twelve hours before the candidate measured 286 -> 134 (0.5315) (run 52618895881). 6.5.1 measured 245 -> 109 (0.555) with 6 failed steps; lane plan-rs 245 -> 103 (0.5795), 0 failed, in one process; bc740de 245 -> 110 (0.551) with 2 failed (the links check ran out of time and still named cargo add git2, plan-rs fixing)",
       "max_lowering_steps": 0
     },
     "crewai": {

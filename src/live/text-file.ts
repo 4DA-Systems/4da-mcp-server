@@ -269,24 +269,65 @@ export function readTextFile(file: string): string {
   try {
     return readText(file).text;
   } catch (error) {
-    if (!folderReading || !/\.(?:txt|in)$/i.test(file)) throw error;
+    if (!folderReading || !READ_WITH_THE_FOLDER.test(file)) throw error;
     const text = throughDamage(file, error, folderReading);
     if (text === null) throw error;
     return text;
   }
 }
 
+/** The files of a folder that are read through their damage: requirements files, and what names packages or indexes beside them. */
+const READ_WITH_THE_FOLDER = /\.(?:txt|in)$|(?:^|[\\/])(?:pyproject\.toml|uv\.toml|Pipfile(?:\.lock)?|(?:poetry|uv|pdm)\.lock)$/i;
+const isRequirements = (file: string): boolean => /\.(?:txt|in)$/i.test(file);
+
 /** The most text of one folder's damaged requirements files that is read through (its hashes and long comments left out). A test lowers it. */
 export const READ_THROUGH = { text: 2 * 1024 * 1024 };
 
+/** A requirements file that is damaged. `by`: the file and line that include it, where its own path holds a variable's value. */
+export interface DamagedFile {
+  file: string;
+  error: unknown;
+  by?: { file: string; include: string };
+}
+
 /** What a reading of a folder's requirements files met: the first that is damaged, and, reading through, whether one was past READ_THROUGH. */
 interface FolderReading {
-  damaged: { file: string; error: unknown } | null;
+  damaged: DamagedFile | null;
   /** The texts given for the damaged files; null for a reading that takes none. */
   through: Map<string, string> | null;
   past: boolean;
+  /** Files whose path was read through a variable, with the line that includes each. */
+  named: Map<string, { file: string; include: string }>;
 }
 let folderReading: FolderReading | null = null;
+
+/** `file` is included by `by` through a variable: an answer names that line, never the path. */
+export function namedByInclude(file: string, by: { file: string; include: string }): void {
+  if (folderReading && !folderReading.named.has(file)) folderReading.named.set(file, by);
+}
+
+/**
+ * `judge`: whether `file`, whose name does not say so, is a requirements file, by its text (read through the damage). Only one
+ * that is counts as damaged: ten text files of data beside a good requirements.txt withheld every package (2026-12-30).
+ */
+export function lookedAt(file: string, judge: (text: string) => boolean): boolean {
+  const before = folderReading;
+  folderReading = null;
+  try {
+    return judge(readTextFile(file));
+  } catch (error) {
+    if (!before) throw error;
+    const own: FolderReading = { damaged: null, through: new Map(), past: false, named: new Map() };
+    const text = throughDamage(file, error, own);
+    if (text === null) throw error;
+    if (!judge(text)) return false;
+    before.damaged ??= { file, error };
+    // Read with the rest where the damage is read through; as it stands it is no file a tool installs from.
+    return before.through !== null;
+  } finally {
+    folderReading = before;
+  }
+}
 
 /**
  * `read` (synchronous), and what it met of requirements files that are damaged: no text (a NUL, two encodings), past the size of
@@ -297,7 +338,7 @@ let folderReading: FolderReading | null = null;
  */
 export function readingFolder<T>(read: () => T, through: boolean): { answer: T; damaged: FolderReading["damaged"]; past: boolean } {
   const before = folderReading;
-  const own: FolderReading = { damaged: null, through: through ? new Map() : null, past: false };
+  const own: FolderReading = { damaged: null, through: through ? new Map() : null, past: false, named: new Map() };
   folderReading = own;
   try {
     return { answer: read(), damaged: own.damaged, past: own.past };
@@ -306,7 +347,7 @@ export function readingFolder<T>(read: () => T, through: boolean): { answer: T; 
   }
 }
 
-/** The text of the requirements file whose reading threw `error`, without its damage; null when it is not damaged so, or is not read through. */
+/** The text of the file (READ_WITH_THE_FOLDER) whose reading threw `error`, without its damage; null when it is not damaged so, or is not read through. */
 function throughDamage(file: string, error: unknown, reading: FolderReading): string | null {
   let bytes: Buffer | undefined;
   if (error instanceof UndecodedFileError) bytes = error.bytes;
@@ -314,15 +355,24 @@ function throughDamage(file: string, error: unknown, reading: FolderReading): st
     // A whole one is read by its sides (unread-file.ts).
     if (!error.bytes || (error.bytes.length <= CONFLICT_READING.file && conflictSides(decodeText(error.bytes)))) return null;
     bytes = error.bytes;
-  } else if (!(error instanceof FileTooLargeError)) return null;
-  reading.damaged ??= { file, error };
+  } else if (!(error instanceof FileTooLargeError) || !isRequirements(file)) return null; // (Another past its size: pastLockEntries, readUnreadNames.)
+  const by = reading.named.get(file);
+  reading.damaged ??= { file, error, ...(by ? { by } : {}) };
   if (!reading.through) return null;
   const kept = reading.through.get(file);
   if (kept !== undefined) return kept;
   // (Its path was judged for the reading that threw. The bound is that of any lockfile, not of its kind.)
-  const text = withoutDamage(bytes ?? readRegularFile(file, maxLockfileBytes("")));
-  let given = text.length;
-  for (const other of reading.through.values()) given += other.length;
+  try {
+    bytes ??= readRegularFile(file, maxLockfileBytes(""));
+  } catch (unread) {
+    // Past the bound of any lockfile: past this one too.
+    if (unread instanceof FileTooLargeError) reading.past = true;
+    return null;
+  }
+  const text = isRequirements(file) ? withoutDamage(bytes) : withoutNoText(bytes);
+  // (Another file is within the bound of its kind, and is read as it would be whole.)
+  let given = isRequirements(file) ? text.length : 0;
+  for (const [other, { length }] of reading.through) if (isRequirements(other)) given += length;
   if (given > READ_THROUGH.text) {
     reading.past = true;
     return null;
@@ -331,11 +381,29 @@ function throughDamage(file: string, error: unknown, reading: FolderReading): st
   return text;
 }
 
-/** Bytes as text without NULs, byte-order marks and conflict markers; without hashes, and past the first 64 KB without lines of comment. */
+/** Bytes as text without NULs, byte-order marks and conflict markers. */
+const withoutNoText = (bytes: Buffer): string => withoutMarkers(bytes.toString("latin1").replace(/\0+|\xff\xfe|\xfe\xff|\xef\xbb\xbf/g, ""));
+
+/**
+ * The same of a requirements file, without hashes, and past the first 64 KB without lines of
+ * comment. No two lines are joined by what is taken out: a hash goes with the `\` that leads to it, and a line after a `\`
+ * stays, a comment or a blank one (pip ends the joined line there). Until 2026-12-30 the pins of a compiled file were joined into
+ * one line, too long to be read. A comment that holds one of the other characters pip ends a line at stays too.
+ */
 function withoutDamage(bytes: Buffer): string {
-  const plain = withoutMarkers(bytes.toString("latin1").replace(/\0+|\xff\xfe|\xfe\xff|\xef\xbb\xbf/g, "")).replace(/--hash[=: \t][^\s\\]*/g, "");
-  return plain.length <= 65_536 ? plain : plain.slice(0, 65_536) + plain.slice(65_536).replace(/\n[ \t]*(?:#[^\n]*|\\?\r?)(?=\n)/g, "");
+  const plain = withoutNoText(bytes)
+    // (The line ends of Python's splitlines that are not ASCII, in UTF-8; a \x85 in any other character is no line end.)
+    .replace(/\xc2\x85|\xe2\x80[\xa8\xa9]/g, "\n")
+    .replace(/\x85/g, "?")
+    .replace(/\\\r?\n[ \t]*(?=--hash[=: \t])/g, " ")
+    .replace(/--hash[=: \t][^\s\\]*[ \t]*/g, "");
+  if (plain.length <= 65_536) return plain;
+  const rest = plain.slice(65_536).replace(/(?<!\\\r?)\n[ \t]*(?:#[^\n]*|\r?)(?=\n)/g, (line) => (OTHER_LINE_END.test(line) ? line : ""));
+  return plain.slice(0, 65_536) + rest;
 }
+/** What Python's splitlines ends a line at in ASCII, besides \n and \r\n. */
+// eslint-disable-next-line no-control-regex -- these characters, on purpose
+const OTHER_LINE_END = /\r[^]|[\v\f\x1c-\x1e]/;
 
 /** readTextFile; `side`: the text is one side of a merge conflict, or the raw text of one, for the reading that is open (bothSides). */
 function readText(file: string): { text: string; side?: true } {

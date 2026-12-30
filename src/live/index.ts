@@ -80,6 +80,7 @@ import { unsafeDirLabel } from "./shell-safe.js";
 import { projectExists } from "../project-fs.js";
 import { readManifestText } from "./text-file.js";
 import { withoutEnd } from "../text-runs.js";
+import { pushAll } from "../array-utils.js";
 
 /**
  * How a project is listed again when a failed init is retried (LiveIntelligence.retryInit): its resolution groups
@@ -280,7 +281,7 @@ export class LiveIntelligence {
    * from, and each manifest's signature as it was read (refreshUnlockedSources). Replaced whole, never changed in
    * place: the answers kept for a reading are kept for this object (keptMatches).
    */
-  private unlockedSources: { index: Map<string, PrivateIndexEntry>; unread: Map<string, { why: string; file: string }>; signatures: Map<string, FileSignature>; root: string; manifests: ReadonlyArray<{ path: string; ecosystem: string }>; known: ResolutionGroup[]; conflicts?: ReadonlyMap<string, "whole" | "open"> } | null = null;
+  private unlockedSources: { index: Map<string, PrivateIndexEntry>; unread: Map<string, { why: string; file: string }>; signatures: Map<string, FileSignature>; root: string; manifests: ReadonlyArray<{ path: string; ecosystem: string }>; known: ResolutionGroup[]; conflicts?: ReadonlyMap<string, "whole" | "open">; heard?: Array<{ dir: string; heard: HeardNames }> } | null = null;
   /** Local code a group's go.work, uv.lock or poetry.lock names with its directory (PrivateIndexEntry.at). */
   private localPackages = new Map<GroupResolution, PrivateIndexEntry[]>();
   /** The project's own packages recognised in the dependency set, by `${ecosystem}\0${normalised name}`. */
@@ -912,7 +913,7 @@ export class LiveIntelligence {
       // One that was not read: what its folder installs from is not known, for any name of the ecosystem (registryPrivate).
       const unread = new Map<string, { why: string; file: string }>();
       for (const { ecosystem, entry } of read.unread) if (!unread.has(ecosystem)) unread.set(ecosystem, { why: unreadRuleReason(entryFile(entry), entry.unread ?? "could not be read", ecosystem), file: entryFile(entry) });
-      return { index, unread, signatures, root, manifests: listed, known, ...(read.conflicts ? { conflicts: read.conflicts } : {}) };
+      return { index, unread, signatures, root, manifests: listed, known, ...(read.conflicts ? { conflicts: read.conflicts } : {}), ...(read.heard ? { heard: read.heard } : {}) };
     } catch {
       return null;
     }
@@ -923,6 +924,7 @@ export class LiveIntelligence {
     const kept = this.unlockedSources;
     if (!kept || !anySignatureChanged(kept.signatures)) return;
     this.unlockedSources = runSteps(this.readUnlockedSources(kept.root, kept.manifests, kept.known));
+    if (kept.heard || this.unlockedSources?.heard) this.noteHeard();
   }
 
   private applyGroups(groups: ResolutionGroup[], projectRoot: string | null, memberConfigDirs: string[] = [], unlocked?: Steps<void>): void {
@@ -947,6 +949,7 @@ export class LiveIntelligence {
     this.privateRules = this.privateRules.reread(process.env, { dirs: [...new Set([...(projectRoot ? [projectRoot] : []), ...groups.map((g) => g.dir)])], memberDirs: memberConfigDirs });
     // Before the groups are applied: every answer kept for this reading sees them (F15).
     if (unlocked) {
+      yield;
       yield* unlocked;
       yield;
     }
@@ -1181,13 +1184,21 @@ export class LiveIntelligence {
       const [ecosystem, name] = k.split("\0");
       if (file && name) nonRegistryEntries.push({ ecosystem, name, why, unreadFile: file });
     }
-    for (const r of this.groupResults) if (r.heard) for (const e of this.heardPrivate(r.group.dir, r.heard)) {
-      nonRegistryEntries.push(e);
+    pushAll(nonRegistryEntries, this.noteHeard());
+    if (nonRegistryRoot) setNonRegistryNames(nonRegistryRoot, nonRegistryEntries);
+    this.resolvedAt = new Date().toISOString();
+  }
+
+  /** heardPrivate of every folder that has such a file, kept for the names asked about. */
+  private noteHeard(): ReturnType<LiveIntelligence["heardPrivate"]> {
+    const folders = [...this.groupResults.flatMap((r) => (r.heard ? [{ dir: r.group.dir, heard: r.heard }] : [])), ...(this.unlockedSources?.heard ?? [])];
+    const entries = folders.flatMap(({ dir, heard }) => this.heardPrivate(dir, heard));
+    this.heardNames = new Map();
+    for (const e of entries) {
       const k = `PyPI\0${normName("PyPI", e.name)}`;
       if (!this.heardNames.has(k)) this.heardNames.set(k, e.why);
     }
-    if (nonRegistryRoot) setNonRegistryNames(nonRegistryRoot, nonRegistryEntries);
-    this.resolvedAt = new Date().toISOString();
+    return entries;
   }
 
   /**

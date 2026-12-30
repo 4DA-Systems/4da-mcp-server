@@ -6,6 +6,7 @@
  */
 import { describe, expect, it } from "vitest";
 
+import { pyprojectByLines } from "../live/line-readers.js";
 import { cargoManifestPrivate, pyprojectManifestPrivate } from "../live/private-packages.js";
 
 const names = (found: Array<{ name: string }>) => found.map((f) => f.name);
@@ -64,5 +65,20 @@ describe("pyproject.toml: what the rewritten reader does that no test held", () 
     ["uv", `[project]\nname = "zq-app"\nversion = "0.1.0"\ndependencies = ["zq-no-url==1.0.0"]\n\n[tool.uv.sources]\nzq-no-url = { index = "zq" }\n\n[[tool.uv.index]]\nname = "zq"\nexplicit = true\n`, 'the "zq" index'],
   ])("%s: a source declared with a name and no URL is not pypi.org either", (_name, content, registry) => {
     expect(pyprojectManifestPrivate(content)).toEqual([{ name: "zq-no-url", registry }]);
+  });
+});
+
+describe("pyprojectManifestPrivate: an index this server knows no address of is not pypi.org", () => {
+  // In spellings 6.7.2's line readers do not know: where they do, they give the same name and hide what this reader does (2026-12-30).
+  const TAKES = '[tool.uv.sources]\nzz-new.index = "corp"\n';
+  it.each([
+    ["named and not declared", TAKES],
+    ["declared with no address", `[[tool.uv.index]]\nname = "corp"\n${TAKES}`],
+  ])("%s", (_what, text) => {
+    expect(pyprojectByLines(text)).toEqual([]);
+    expect(pyprojectManifestPrivate(text)).toEqual([{ name: "zz-new", registry: 'the "corp" index' }]);
+  });
+  it("declared as pypi.org's, it is public", () => {
+    expect(pyprojectManifestPrivate(`[[tool.uv.index]]\nname = "corp"\nurl = "https://pypi.org/simple"\n${TAKES}`)).toEqual([]);
   });
 });

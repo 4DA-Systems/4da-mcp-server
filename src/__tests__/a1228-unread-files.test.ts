@@ -466,7 +466,7 @@ describe("H4: a lockfile that was not read, in a merge under way", () => {
     it("a side that does not parse, a conflict that is not whole, UTF-32 and two encodings: every name is unknown", () => {
       const forms: Array<[string, string | Buffer, string]> = [
         ["a side that does not parse", around(conflict(open("1.0.1"), 'name = "\n') + (priv || last)), "its two sides could not each be read as a whole lockfile"],
-        ["not whole", `${around(conflict(open("1.0.1"), open("1.0.2")) + priv)}<<<<<<< HEAD\n`, "its two sides could not each be read as a whole lockfile"],
+        ["not whole", `${around(conflict(open("1.0.1"), open("1.0.2")) + priv)}<<<<<<< HEAD\n`, eco === "PyPI" ? `resolve the conflict in ${file}` : "its two sides could not each be read as a whole lockfile"],
         ["UTF-32", utf32(around(open("1.0.1") + priv)), "it holds NUL characters"],
         ["two encodings", TWO(around(open("1.0.1") + priv)), "is written in two encodings"],
         // With a mark the text reads as UTF-16 whole, and gives no package: the tables are in the part it does not show.

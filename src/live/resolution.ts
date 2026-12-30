@@ -787,6 +787,8 @@ export interface UnlockedManifestSources {
   files: string[];
   /** Files in a merge conflict met on the way: read by their sides, or not known. */
   conflicts?: ReadonlyMap<string, "whole" | "open">;
+  /** What a folder says of names whose pyproject.toml is damaged (it is no group then). */
+  heard?: Array<{ dir: string; heard: HeardNames }>;
 }
 
 /**
@@ -831,7 +833,7 @@ export function* unlockedManifestSourcesSteps(root: string, manifests: ReadonlyA
     }),
   );
   const { answers, conflicts } = read;
-  const out: UnlockedManifestSources = { entries: answers.flatMap((a) => a.entries), unread: answers.flatMap((a) => a.unread), files: answers[0].files, ...(conflicts.size > 0 ? { conflicts } : {}) };
+  const out: UnlockedManifestSources = { entries: answers.flatMap((a) => a.entries), unread: answers.flatMap((a) => a.unread), files: answers[0].files, ...(conflicts.size > 0 ? { conflicts } : {}), ...(answers[0].heard ? { heard: answers[0].heard } : {}) };
   if (inputs) addSignatures(inputs, new Map([...reads].slice(0, WATCHED_READS.most)));
   if (reads.size > WATCHED_READS.most) for (const ecosystem of new Set(manifests.map((m) => m.ecosystem))) out.unread.push({ ecosystem, entry: unreadFileEntry(path.resolve(root, manifests[0].path), tooManyReads(reads.size)) });
   const partly = notAllRead(read);
@@ -894,6 +896,9 @@ function unlockedSourcesOnce(root: string, manifests: ReadonlyArray<{ path: stri
         const { entries, unread } = unreadPyprojectSources(path.join(dir, base));
         for (const entry of entries) out.entries.push({ ecosystem, entry });
         if (unread) notRead(ecosystem, unread);
+        const { heard, inputs: included = [] } = resolvePython(dir, root);
+        if (heard) (out.heard ??= []).push({ dir, heard });
+        for (const file of included) if (inputs && !inputs.has(file)) inputs.set(file, fileSignature(file));
       } else {
         const { unknown } = readPackageManifests(path.join(dir, base));
         if (unknown !== undefined) notRead(ecosystem, unreadFileEntry(path.join(dir, base), unknown));
