@@ -78,6 +78,11 @@ describe("pyprojectManifestPrivate: an index this server knows no address of is 
     expect(pyprojectByLines(text)).toEqual([]);
     expect(pyprojectManifestPrivate(text)).toEqual([{ name: "zz-new", registry: 'the "corp" index' }]);
   });
+  it("a dependency taken from a file, in Poetry's dotted spelling", () => {
+    const text = '[tool.poetry.dependencies]\nzz-new.file = "../zz-new.whl"\n';
+    expect(pyprojectByLines(text)).toEqual([]);
+    expect(pyprojectManifestPrivate(text)).toEqual([{ name: "zz-new", registry: "the local path ../zz-new.whl", local: true }]);
+  });
   it("declared as pypi.org's, it is public", () => {
     expect(pyprojectManifestPrivate(`[[tool.uv.index]]\nname = "corp"\nurl = "https://pypi.org/simple"\n${TAKES}`)).toEqual([]);
   });

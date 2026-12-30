@@ -13433,7 +13433,7 @@ export const mutations = [
     find: "    if (extras && part.kind === \"bytes\") pushAll(extras.directPrivate, shownReferences(part.bytes, file));\n",
     replace: "",
     intent: "a git reference in a requirements file with a block left open is looked up",
-    tests: ["src/__tests__/a1228-conflict-class.test.ts"] },
+    tests: ["src/__tests__/a1230-first-locks.test.ts", "src/__tests__/a1228-conflict-class.test.ts"] },
   { id: "UF125", area: "audit-1228-class", file: "src/live/conflict-sides.ts",
     find: "  const uncrossed = ways.length * work > CONFLICT_READING.crossed ? sides.size : 0;",
     replace: "  const uncrossed = ways.length * work < 0 ? sides.size : 0;",
@@ -14442,7 +14442,7 @@ export const mutations = [
     find: "const INDEX_WORD = /index|source|find-links|registry|repositor|git\\+|@\\s{0,8}(?:https?|file|ssh):/i;",
     replace: "const INDEX_WORD = /index|source|find-links|registry|repositor/i;",
     intent: "a pyproject.toml whose bytes are no text and that holds only a direct reference hides nothing",
-    tests: ["src/__tests__/a1229-readers5.test.ts"] },
+    tests: ["src/__tests__/a1230-first-locks.test.ts", "src/__tests__/a1229-readers5.test.ts"] },
   // The temporary folder (audit 2026-12-29). A third mutant, the system's resolving taken out of tempFolderKeys, is not
   // here: only a machine whose temporary folder has a short name or stands behind a drive letter can kill it (GitHub's
   // Windows runner does, by the third row of the test file), and this list is judged on Linux.
