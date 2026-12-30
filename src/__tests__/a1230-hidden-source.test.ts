@@ -17,9 +17,11 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { mayNameSource } from "../live/hidden-source.js";
+import { mayNameSource, ownFolderPackages } from "../live/hidden-source.js";
 import { LiveIntelligence } from "../live/index.js";
+import { pipfileSources } from "../live/pipfile-sources.js";
 import { resetPrivateGuard } from "../live/private-guard.js";
+import { pyprojectManifestPrivate } from "../live/private-packages.js";
 import { tomlPaths } from "../live/registry-spellings.js";
 import { scanProjectTree, treeResolutionGroups } from "../project-tree.js";
 
@@ -197,6 +199,59 @@ describe("a text that could name a source is one that was not read", () => {
     const deep = `${HEAD}description = """x\n[tool.x]\nk = ${"[".repeat(400)}\n`;
     expect(mayNameSource(deep, "python")).toBe(false);
     expect(tomlPaths(deep, "python").unread).not.toBeNull();
+  });
+
+  // One quote too many in the header sent the name, where 6.7.2 withheld it: 340 of 23,871 slips in four such files (2026-12-30).
+  it("a package in the project's own folder: whatever character too many the header above it holds, its name is withheld", () => {
+    const names = (read: (text: string) => Array<{ name: string }>, text: string): string[] | null => {
+      try {
+        return read(text).map((one) => one.name);
+      } catch {
+        return null; // Not read: the whole ecosystem is withheld.
+      }
+    };
+    const files: Array<[(text: string) => Array<{ name: string }>, string, string]> = [
+      [pyprojectManifestPrivate, `${HEAD}dependencies = ["idna"]\n\n[tool.uv.sources]`, 'zz-new = { path = ".", editable = true }'],
+      [pyprojectManifestPrivate, `${HEAD}dependencies = ["idna"]\n\n[tool.poetry.group.dev.dependencies]`, 'zz-new = { file = "../wheels/zz" }'],
+      [pipfileSources, '[[source]]\nname = "pypi"\nurl = "https://pypi.org/simple"\n\n[packages]', '"zz-new" = {editable = true,path = "./"}'],
+    ];
+    for (const [read, above, line] of files) {
+      const from = above.lastIndexOf("\n\n") + 2;
+      for (let at = from; at <= above.length; at++) {
+        for (const c of ['"', "'", "[", "]", "{", "}", "=", ",", "x"]) {
+          const text = `${above.slice(0, at)}${c}${above.slice(at)}\n${line}\n`;
+          const got = names(read, text);
+          // A header that is still TOML may be another table's, which says nothing of this package.
+          if (tomlPaths(text).unread !== null && got !== null) expect(got, text).toContain("zz-new");
+        }
+      }
+    }
+    const broken = `${HEAD}"[tool.uv.sources]\nzz-new = { path = "." }\n`;
+    expect(mayNameSource(broken, "python")).toBe(false);
+    expect(names(pyprojectManifestPrivate, broken)).toEqual(["zz-new"]);
+    const index = repository({ "s/pyproject.toml": broken });
+    expect(index.lookupPrivateReason("PyPI", "zz-new")).not.toBeNull();
+    expect(index.lookupPrivateReason("PyPI", "zz-other")).toBeNull();
+    const pipfile = '[[source]]\nname = "pypi"\nurl = "https://pypi.org/simple"\n"[packages]\nzz-new = {path = "."}\n';
+    expect(names(pipfileSources, pipfile)).toEqual(["zz-new"]);
+  });
+
+  it("the project's own folder in any other form is a source; a name that a template writes withholds nothing", () => {
+    for (const line of ['path = "."', 'zz = [{ path = "." }]', '.zz = { path = "." }', 'zz = { path = "." } "', 'url = "."', 'zz = { index = "." }', 'zz = { git = "./" }', 'file = "../wheels/zz"']) {
+      expect(mayNameSource(`${HEAD}{% if a %}\n[tool.uv.sources]\n${line}\n`, "python"), line).toBe(true);
+    }
+    expect(mayNameSource('[install]\nregistry = "."\n', "bun")).toBe(true);
+    for (const line of ['{{ cookiecutter.slug }} = {editable = true, path = "."}', '"<%= name %>" = { path = "./" },', '# zz = { path = "." }', 'license = { file = "../LICENSE" }']) {
+      expect(mayNameSource(`${HEAD}{% if a %}\n[packages]\n${line}\n`, "python"), line).toBe(false);
+    }
+    expect(ownFolderPackages('{{ cookiecutter.slug }} = {path = "."}\na = { path = "." }\r\nb = { path = "../b" }\nc = "."\na = {path="./"}\n')).toEqual(["a"]);
+    expect(ownFolderPackages(`${" ".repeat(9_000)}a = { path = "." }\n`)).toEqual([]);
+  });
+
+  it("a file that is TOML is read by its tables alone, not by its lines", () => {
+    const text = `${HEAD}\n[tool.other]\nzz-new = { path = "." }\n`;
+    expect(tomlPaths(text, "python").partly).toBeUndefined();
+    expect(pyprojectManifestPrivate(text)).toEqual([]);
   });
 
   it("Cargo's configuration: any source, registry, patch or folder; a build or an alias is none", () => {

@@ -463,6 +463,8 @@ export interface TomlRead {
   unread: string | null;
   /** `unread` is a bound: what the text holds was not looked at. */
   bounded?: true;
+  /** The text is not TOML and could name no source: it was read as far as it goes. */
+  partly?: true;
 }
 
 /**
@@ -483,7 +485,7 @@ export function tomlPaths(content: string, kind?: SettingsKind): TomlRead {
   const read = readToml(content, kind === "bun");
   if (read.unread === null || kind === undefined || read.bounded || mayNameSource(content, kind)) return read;
   const again = readToml(content, kind === "bun", true);
-  return again.bounded ? again : { ...again, unread: null };
+  return again.bounded ? again : { ...again, unread: null, partly: true };
 }
 
 /**

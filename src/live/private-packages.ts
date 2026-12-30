@@ -117,6 +117,7 @@ import {
   yarnLegacyReading,
   yarnReading,
 } from "./registry-env.js";
+import { ownFolderPackages } from "./hidden-source.js";
 import { iniEntries, type LineSet, physicalLines, rawRegistryUrls, registryLikeKey, registryNetHits, tomlPaths, tomlStringValue, tomlValueStrings, yamlUnescape, yarn1RcEntries, type IniEntry, type NetCandidate, type TomlPath, type TomlRead, type Yarn1Entry } from "./registry-spellings.js";
 import { BUN_DOTENV, BUN_DOTENV_FILES, dotenvRegistry, dotenvUnknown, PIPENV_DOTENV } from "./dotenv-registry.js";
 import { envFileVariables } from "./yarn-env-files.js";
@@ -4065,7 +4066,7 @@ function cargoManifestSources(toml: TomlRead): Array<{ name: string; registry: s
  * not read (manifestPrivateSources).
  */
 export function pyprojectManifestPrivate(content: string): Array<{ name: string; registry: string; local?: true }> {
-  const { paths, unread } = tomlPaths(content, "python");
+  const { paths, unread, partly } = tomlPaths(content, "python");
   if (unread) throw new Error(unread);
   const blocks = new Map<string, { kind: "uv" | "poetry"; name: string | null; url: string | null }>();
   /** One per-package source table: a dependency's own table, or one element of its list. */
@@ -4129,6 +4130,8 @@ export function pyprojectManifestPrivate(content: string): Array<{ name: string;
   for (const ref of pep508DirectReferences(content)) {
     if (privateDirectReference(ref.location)) out.push({ name: ref.name, registry: /^file:/i.test(ref.location) ? "a local file" : sourceLabel(ref.location.replace(/^git\+/i, "")) });
   }
+  const said = new Set(direct.map((one) => one.name));
+  if (partly) for (const name of ownFolderPackages(content)) if (!said.has(name)) direct.push({ name, registry: "a path in this project", local: true });
   return [...out, ...direct];
 }
 

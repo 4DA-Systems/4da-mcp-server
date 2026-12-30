@@ -80,8 +80,34 @@ function addresses(line: string): Array<{ url: string; behind: string }> {
 }
 
 const unquoted = (value: string): string => value.trim().replace(/^["']{1,3}/, "").replace(/["']{1,3}$/, "").trim();
-/** The public index by its name, or the project's own folder. */
-const OURS = /^(?:pypi|crates-io|\.|\.\/)$/i;
+/** The public index by its name. */
+const OURS = /^(?:pypi|crates-io)$/i;
+
+/** One package and nothing else on its line, whose place is the project's own folder, or a file beside the project (`app = { path = ".", editable = true }`). */
+const OWN_FOLDER = /^(?:# ?)?["']?([^"']{1,200}?)["']? ?= ?\{(?=[^{}]*(?<![\w-])(?:path["']? ?= ?["']\.\/?["']|file["']? ?= ?["']\.\.\/))[^{}]*\} ?,?$/;
+const PACKAGE_NAME = /^[A-Za-z0-9](?:[\w.-]*[A-Za-z0-9])?$/;
+
+/** The package `line` takes from the project's own folder; "" where a template writes the name; null for any other line. */
+function ownFolderPackage(line: string): string | null {
+  const name = OWN_FOLDER.exec(line)?.[1].trim();
+  if (name === undefined) return null;
+  return PACKAGE_NAME.test(name) ? name : /[{<%$]/.test(name) ? "" : null;
+}
+
+/**
+ * The packages a text takes from the project's own folder, by its lines alone. For a file that is no TOML and that
+ * mayNameSource let through: such a line hides no source of other packages, so it withholds its own name and not the
+ * ecosystem's, and one quote or bracket too many in the header above it must not send that name (2026-12-30; 6.7.2 withheld it).
+ */
+export function ownFolderPackages(text: string): string[] {
+  const out = new Set<string>();
+  for (const line of text.split(/\r\n|\r|\n/)) {
+    if (line.length > MOST_OF_A_LINE || !line.includes("{")) continue;
+    const name = ownFolderPackage(line.replace(/\s+/g, " ").trim());
+    if (name) out.add(name);
+  }
+  return [...out];
+}
 
 /**
  * The indexes a text names, and the pins to them. A pin is harmless where the text gives that name one public address:
@@ -162,16 +188,18 @@ export function mayNameSource(text: string, kind: SettingsKind): boolean {
       if (addresses(braces).length === 1) names.inline(name);
       else if (!table.startsWith("project") && !/(?<![\w-])email["']? ?=/.test(braces)) return true;
     }
+    // The project's own folder: its name is withheld by itself (ownFolderPackages).
+    if (kind === "python" && ownFolderPackage(line) !== null) continue;
     for (const [, key, raw] of line.matchAll(PLACE[kind])) {
       const said = unquoted(raw);
-      // Nothing, the public index, the project's own folder; a list or a table, whose own keys and lines are looked at
+      // Nothing, the public index; a list or a table, whose own keys and lines are looked at
       // (not a `{{ variable }}`, and not in Cargo's configuration, where `paths` and `include` are lists).
       if (said === "" || OURS.test(said) || (kind !== "cargo" && /^(?:\[|\{(?![{%]))/.test(raw.trim()))) continue;
       const lower = key.toLowerCase();
       // An address was judged above (under one of these keys no host but the public index's is passed over).
       if (/^[\w+.-]{1,20}:\/\//.test(said)) continue;
       // `license = { file = "LICENSE" }`.
-      if (lower === "file" && !ARCHIVE.test(said)) continue;
+      if (lower === "file" && !ARCHIVE.test(said) && !said.startsWith("../")) continue;
       if (kind !== "python" || (lower !== "index" && lower !== "source")) return true;
       names.pin(unquoted(said));
     }
