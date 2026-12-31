@@ -15,6 +15,14 @@ import type { SettingsKind } from "./hidden-source.js";
 import { isPublicFindLinks, privateDirectReference } from "./private-configs.js";
 import { inlineBool, inlineKey, isPublicExtraPypiIndex, isPublicNpmRegistry, isPublicPypiIndex, sourceLabel, stripComment, tomlHeader, tomlKeyValue, tomlLines, tomlString, tomlStrings } from "./private-hosts.js";
 
+/**
+ * Whether a Poetry dependency's `source` is Poetry's own name for pypi.org, which it reads in any case and a file need not
+ * declare. (Poetry takes no URL for that name; a file that gives it one says something else.) Called private, a public package
+ * of a Poetry member with `source = "PyPI"` was NOT CHECKED (review of 2027-01-01, E1). `indexes`: URL by kind and name.
+ */
+export const isPoetryPypi = (kind: string, source: string, indexes: ReadonlyMap<string, string | null>): boolean =>
+  kind === "poetry" && source.toLowerCase() === "pypi" && ![...indexes].some(([key, url]) => url && key.toLowerCase() === "poetry\0pypi");
+
 /** Each package a pyproject.toml takes from a place of its own, read line by line. */
 export function pyprojectByLines(content: string): Array<{ name: string; registry: string; local?: true }> {
   const indexes = new Map<string, string>();
@@ -76,7 +84,7 @@ export function pyprojectByLines(content: string): Array<{ name: string; registr
   const out: Array<{ name: string; registry: string; local?: true }> = [];
   for (const w of wanted) {
     const url = indexes.get(`${w.kind}\0${w.index}`);
-    if (url && isPublicPypiIndex(url)) continue;
+    if ((url && isPublicPypiIndex(url)) || isPoetryPypi(w.kind, w.index, indexes)) continue;
     out.push({ name: w.name, registry: url ? sourceLabel(url) : `the "${w.index}" ${w.kind === "uv" ? "index" : "source"}` });
   }
   return [...out, ...direct];

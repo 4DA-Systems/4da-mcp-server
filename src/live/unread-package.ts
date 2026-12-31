@@ -68,8 +68,8 @@ function shownIn(raw: string): Record<string, unknown> {
 
 /** The tables of a package.json that say where a dependency comes from. */
 const TABLES = new Set(["dependencies", "devDependencies", "optionalDependencies", "peerDependencies", "overrides", "resolutions", "catalog", "catalogs"]);
-/** A key with its text value, its `{` or neither; any other string; a brace. */
-const TOKENS = /"([^"\\\n]{1,214})"[ \t]{0,8}:[ \t]{0,8}(?:("(?:[^"\\\n]|\\.){1,1000}")|(\{))?|"(?:[^"\\\n]|\\.){0,1000}"|[{}]/g;
+/** A key with its text value, its `{` or neither; a brace. (No other string: with one quote missing, what is between two strings reads as one.) */
+const TOKENS = /"([^"\\\n]{1,214})"[ \t]{0,8}:[ \t]{0,8}(?:("(?:[^"\\\n]|\\.){1,1000}")|(\{))?|[{}]/g;
 
 /**
  * Every `"name": "spec"` in `text` whose spec says a source other than the registry. One that says it by its form alone is

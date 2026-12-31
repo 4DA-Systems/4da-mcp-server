@@ -594,6 +594,20 @@ describe("a Poetry or PDM member below the project's lockfile (D1)", () => {
       expect(["six", "idna", "attrs"].map((name) => why("PyPI", name))).toEqual([null, null, null]);
     });
   }
+  it.each(["PyPI", "pypi"])("Poetry's own name for pypi.org, %s, is no private source, in a member or alone", async (name) => {
+    const [, lock, text, top] = kinds[0];
+    const asked = `flask = { version = "^1", source = "${name}" }\nzq-c = { version = "^1", source = "corp" }\n`;
+    const declared = '\n[[tool.poetry.source]]\nname = "PyPI"\npriority = "primary"\n';
+    await write({ ".git/HEAD": "ref: refs/heads/main\n", "pyproject.toml": top, [lock]: text, "pk/a/pyproject.toml": poetry("app-a", asked) });
+    start();
+    expect([why("PyPI", "flask"), why("PyPI", "zq-c") !== null]).toEqual([null, true]);
+    await write({ "pk/a/pyproject.toml": poetry("app-a", asked, declared) });
+    await call();
+    expect([why("PyPI", "flask"), why("PyPI", "zq-c") !== null]).toEqual([null, true]);
+    await write({ "pk/a/pyproject.toml": poetry("app-a", asked, `${declared}url = "https://pypi.zq.invalid/simple"\n`) });
+    await call();
+    expect(why("PyPI", "flask")).not.toBeNull();
+  });
   it("such an index read from one side of a merge conflict counts, as in any other project", async () => {
     const indexed = kinds[0][5];
     const read = () => unlockedManifestSources(root, [{ path: "a/pyproject.toml", ecosystem: "PyPI", named: true }], []).unread.length;
@@ -638,6 +652,10 @@ describe("a broken package.json, moved: a path beside a version of the same name
   it("in a table whose brace is on the next line, and in one inside another", async () => {
     await moved('{ "name": "w" "peerDependencies": { "zq-p": "1", "zq-o": "1" }, "devDependencies":\n{ "zq-p": "../p" }, "overrides": { "x": { "zq-o": "../o" } } }');
     expect([why("npm", "zq-p") !== null, why("npm", "zq-o") !== null]).toEqual([true, true]);
+  });
+  it.each(['"x: "1", "zq-p": "../p"', '"x": 1", "zq-p": "../p"', 'x": "1", "zq-p": "../p"'])("one quote missing before it on its line: %s", async (line) => {
+    await moved(`{ "name": "w", "dependencies": { ${line} }, "peerDependencies": { "zq-p": "1" } }`);
+    expect(why("npm", "zq-p")).not.toBeNull();
   });
   it.each(["4.0.0-alpha.8", "catalog:", "^4.0.0 || ^5.0.0-next.1", "latest"])("a field of the name of a public package the file requires as %s is no source of it", async (range) => {
     await moved(`{ "name": "w" "devDependencies": { "prettier": "${range}", "x": "{" }, "prettier": "../../prettier.config.js" }`);

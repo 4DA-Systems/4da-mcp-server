@@ -29,7 +29,7 @@
  */
 
 import { mayNameSource } from "./hidden-source.js";
-import { pyprojectByLines, sourceByLines } from "./line-readers.js";
+import { isPoetryPypi, pyprojectByLines, sourceByLines } from "./line-readers.js";
 import { createHash } from "node:crypto";
 import * as os from "node:os";
 import type { Dirent } from "node:fs";
@@ -4177,7 +4177,7 @@ export function pyprojectManifestPrivate(content: string): Array<{ name: string;
     if (source.index) {
       const url = indexes.get(`${source.kind}\0${source.index}`);
       // An index or source the file does not declare is still not pypi.org as far as anything here knows.
-      if (!(url && isPublicPypiIndex(url))) out.push({ name: source.name, registry: url ? sourceLabel(url) : `the "${source.index}" ${source.kind === "uv" ? "index" : "source"}` });
+      if (!(url && isPublicPypiIndex(url)) && !isPoetryPypi(source.kind, source.index, indexes)) out.push({ name: source.name, registry: url ? sourceLabel(url) : `the "${source.index}" ${source.kind === "uv" ? "index" : "source"}` });
     }
     // A `{ git = ..., url = ..., path = ... }` source: private unless its location is public.
     if (source.workspace) {
