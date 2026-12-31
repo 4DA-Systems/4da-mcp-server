@@ -31,8 +31,8 @@ import { fetchRegistryHealthFor } from "./registry-health.js";
 import { commonPathRoot, dedupeDependencies, dedupeDependenciesSteps, emptyVulnResult } from "./dependency-set.js";
 import { unknownPackageJson } from "./unread-package.js";
 import { bothSides, bothSidesSteps, notAllRead } from "./conflict-sides.js";
-import { withReadsNoted } from "./reads-seen.js";
-import { groupIsStale, resolveGroup, resolveGroupSteps, unlockedManifestSourcesSteps, unlockedPythonGroups, withDeclaredNames, type GroupResolution, type ResolutionGroup } from "./resolution.js";
+import { notingReads, withReadsNoted } from "./reads-seen.js";
+import { groupIsStale, readInTwoStates, resolveGroup, resolveGroupSteps, unlockedManifestSourcesSteps, unlockedPythonGroups, withDeclaredNames, type GroupResolution, type ResolutionGroup } from "./resolution.js";
 import { runSteps, runStepsYielding, STEP_MASK, type Steps, wholeTurn, yieldIfDue } from "./yield-point.js";
 import { mapEcosystem } from "./version-resolver.js";
 import { oneMemberPass, takeMemberPass, type MemberPass } from "./cargo-members.js";
@@ -910,9 +910,13 @@ export class LiveIntelligence {
     return [...out.values()];
   }
 
-  /** `read`, with every path it opens or looks for among those the group watches (reads-seen.ts). Cargo's reader names its own. */
+  /**
+   * `read`, a second reading of the group's files, with every path it opens or looks for among those the group watches
+   * (reads-seen.ts; Cargo's reader names its own). One that is not as the group was read from is read again by the next call: a
+   * lockfile moved away for that moment and back held nothing private, and nothing had changed since (review of 2026-12-31, S2).
+   */
   private noted<T>(r: GroupResolution, read: () => T): T {
-    return mapEcosystem(r.group.language) === "crates.io" ? read() : withReadsNoted(r.group.dir, r.signatures, read);
+    return withReadsNoted(r.group.dir, r.signatures, read, mapEcosystem(r.group.language) === "crates.io" ? "only" : "again");
   }
 
   /**
@@ -1084,11 +1088,24 @@ export class LiveIntelligence {
     next.knownGroups = new Map([...[...next.knownGroups].filter(([key]) => next.awayGroups.has(key)), ...results.map((r): [string, KnownGroup] => [groupKey(r.group), { dir: path.resolve(r.group.dir), ecosystem: mapEcosystem(r.group.language), ...groupWideFrom(next.groupFilesWide(r)) }])]);
     // A call in flight that read the rules or a lockfile again while this reading was paused knew more than it: once more, of these groups.
     const overtaken = this.generation !== begun || this.privateRules !== rules;
+    // A group whose files were read in two states: its versions from a lockfile, and nothing private in it, which was away by then.
+    const torn = results.some(readInTwoStates);
+    if (projectRoot !== null && !projectExists(projectRoot)) {
+      // The project's folder away: what was read of it before stands (folderAway), and the next call that finds it walks it
+      // whole. Put in place, the half that was read stood for as long as the folder was away, and its private names were sent.
+      if (this.initialized) {
+        this.lastShape = null;
+        this.walkDue = true;
+        return true;
+      }
+      if (torn) throw Object.assign(new Error(`ENOENT: the project's folder went away while it was read, '${projectRoot}'`), { code: "ENOENT" });
+    }
     this.putInPlace(next);
     this.initialized = true;
     // Read: out of FAILED (only an init that finishes gets here).
     this.failure = null;
-    if (overtaken && !this.refreshIfLockfilesChanged()) this.rebuildOrFail();
+    // In the same turn: no call is answered from a reading of two states.
+    if ((overtaken || torn) && !this.refreshIfLockfilesChanged()) this.rebuildOrFail();
     return true;
   }
 
@@ -1144,7 +1161,7 @@ export class LiveIntelligence {
     this.npmLockPrivate = new Map();
     for (const r of this.groupResults) {
       if (mapEcosystem(r.group.language) !== "npm") continue;
-      const found = yield* npmLockPrivateSourcesSteps(r.group.dir, this.privateRules.publicMirrors);
+      const found = yield* notingReads(r.group.dir, r.signatures, npmLockPrivateSourcesSteps(r.group.dir, this.privateRules.publicMirrors), "only");
       // A lockfile in a merge conflict is read by its sides too: an entry both sides write has the place of the last one in the whole text.
       const conflicted = (r.problems ?? []).some((p) => p.mergeConflict && isLockfileName(p.file));
       this.npmLockPrivate.set(r, conflicted ? [...found, ...bothSides(() => npmLockPrivateSources(r.group.dir, this.privateRules.publicMirrors)).answers.flat()] : found);

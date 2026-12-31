@@ -1589,7 +1589,7 @@ export function treeResolutionGroups(entries: ProjectTreeEntry[]): Array<{
   deps: string[];
   devDeps: string[];
   targets: Record<string, string>;
-  namesRead?: Record<string, FileSignature>;
+  namesRead?: ReadonlyMap<string, FileSignature>;
 }> {
   return entries.flatMap(({ dir, scan }) => {
     const byLanguage = { ...scan.depsByEcosystem };

@@ -18,6 +18,25 @@ import { listedAbsent, listedSignature } from "./folder-listing.js";
 export type FileSignature = string;
 
 export const ABSENT: FileSignature = "absent";
+/** The signature of a file that was read in two states (or may have been): no file has it, so what was read counts as changed. */
+export const MOVED: FileSignature = "moved";
+
+/** Whether `file` has the signature `recorded` still, taken as it was recorded: with the change time when it has it (four parts). */
+export const asRecorded = (file: string, recorded: FileSignature): boolean => fileSignature(file, recorded.split(":").length === 4) === recorded;
+
+/** Whether two signatures say the same of a file, as far as both say it: only one may have the change time. */
+const agree = (a: FileSignature, b: FileSignature): boolean => a === b || a.startsWith(`${b}:`) || b.startsWith(`${a}:`);
+
+/**
+ * Records `signature` for `file`, read (again) for what `snapshot` stands for. Never in place of another one: the file then
+ * changed between two readings of it, and with the later signature alone the first was taken for one of the file as it is now
+ * (a Cargo member's manifest: the names a crate had dropped stayed, and were sent; review of 2026-12-31, S1).
+ */
+export function recordSignature(snapshot: Map<string, FileSignature>, file: string, signature: FileSignature): void {
+  const before = snapshot.get(file);
+  if (before === undefined || (agree(before, signature) && signature.length > before.length)) snapshot.set(file, signature);
+  else if (!agree(before, signature)) snapshot.set(file, MOVED);
+}
 
 /**
  * `withChange`: the change time as well, for a file whose rewrite must be seen even when its size stays and its

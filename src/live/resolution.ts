@@ -22,7 +22,7 @@ import { createHash } from "node:crypto";
 import * as os from "node:os";
 import * as path from "node:path";
 import { oversize, tooLargeText } from "./bounded-read.js";
-import { addSignatures, anySignatureChanged, fileSignature, signatureSize, signatureMap, signatureMtime, type FileSignature } from "./file-signature.js";
+import { ABSENT, addSignatures, anySignatureChanged, asRecorded, fileSignature, MOVED, recordSignature, signatureSize, signatureMap, signatureMtime, type FileSignature } from "./file-signature.js";
 import { heardInFolder, normalizePythonName, pastSizeCap, requirementFiles, resolvePython, sourcesAbove } from "./lockfile-parsers-pygo.js";
 import { checkInstallState } from "./install-state.js";
 import { expandWorkspaces, pnpmYamlList, readManifestDeclarations } from "./js-manifests.js";
@@ -67,7 +67,7 @@ export interface ResolutionGroup {
    * The manifests `deps` and `devDeps` were read from, by name, each with its signature from before it was read: names of
    * another state of the file than the one the group's sources are read in are read again (resolveGroupSteps).
    */
-  namesRead?: Record<string, FileSignature>;
+  namesRead?: ReadonlyMap<string, FileSignature>;
 }
 
 export interface GroupResolution {
@@ -478,8 +478,10 @@ export function* resolveGroupSteps(given: ResolutionGroup, onStep: (step: InitSt
   const digests = [...(manifest ? [manifest] : []), ...listings].map((file) => ({ file, digest: inputDigest(file, group.dir) })).filter(({ file }) => fileSignature(file) === signatures.get(file));
   // The names were read before, by the walk or for a refresh. Read while the manifest was damaged, and its sources once it was
   // whole, the group had no name and nothing said so: a name it takes from its own index was sent (2026-12-31).
-  const namesFrom = manifest === null ? undefined : group.namesRead?.[path.basename(manifest)];
-  if (manifest !== null && namesFrom !== undefined && namesFrom !== signatures.get(manifest)) group = withDeclaredNames(group);
+  // (Whichever file gives names: a go.mod, a requirements file or one it includes, a Cargo member's manifest. Asked of the one
+  // manifest alone, the names of the others stayed those of the walk for good, beside sources that no longer held them: a public
+  // module was NOT CHECKED, and a private name one folder had dropped was sent. Review of 2026-12-31, S1.)
+  if (namesOf(group, ecosystem).some(([file, recorded]) => !asRecorded(file, recorded))) group = withDeclaredNames(group);
 
   // A lockfile or manifest over the size cap is not read (bounded-read.ts): the group resolves to
   // nothing and says why, so its dependencies are reported as not checked. Its signature is kept,
@@ -651,8 +653,13 @@ export function* resolveGroupSteps(given: ResolutionGroup, onStep: (step: InitSt
   // a failed `cargo tree` (crates not fetched yet after a pull) is not this lockfile's answer for the session.
   // Python: a pyproject.toml that changed while its group was read gave its names and its sources in two states, or may have: it
   // is one that was not read, as in a folder that is no group, and the next call reads the group again (2026-12-31).
-  const moved = ecosystem === "PyPI" && manifest !== null && !read.heard && (fileSignature(manifest) !== signatures.get(manifest) || (group.namesRead?.[path.basename(manifest)] ?? signatures.get(manifest)) !== signatures.get(manifest));
+  const moved = ecosystem === "PyPI" && manifest !== null && !read.heard && (fileSignature(manifest) !== signatures.get(manifest) || (group.namesRead?.get(path.resolve(manifest)) ?? signatures.get(manifest)) !== signatures.get(manifest));
   const heard = read.heard ?? (moved ? heardInFolder(group.dir, group.scanRoot ?? group.dir, { file: manifest, error: null }).heard : undefined);
+  // The names and what else was read from one file belong together: one that changed between the two is read again by the next
+  // call, and one only the names were read from is watched as it was then.
+  const gave = namesOf(group, ecosystem);
+  for (const [file, recorded] of gave) if (signatures.has(file)) recordSignature(signatures, file, recorded);
+  addSignatures(signatures, new Map(gave.filter(([, recorded]) => recorded !== ABSENT && !isFolderSignature(recorded))));
   const platformUnfiltered = platformAtAudit !== null && !platformAtAudit.filtered && platformAtAudit.retryAt !== undefined;
 
   return {
@@ -687,6 +694,17 @@ export function* resolveGroupSteps(given: ResolutionGroup, onStep: (step: InitSt
 
 /** Each entry once: both sides of a merge conflict give what they agree on. */
 const distinct = (entries: NotRegistryDependency[]): NotRegistryDependency[] => [...new Map(entries.map((e) => [JSON.stringify(e), e])).values()];
+
+/** What of the scan that named a group's dependencies can say a name of its ecosystem: another one's manifest in the folder does not. */
+function namesOf(group: ResolutionGroup, ecosystem: ReturnType<typeof mapEcosystem>): Array<[string, FileSignature]> {
+  const own = manifestCandidate(group.dir, ecosystem) ?? (ecosystem === "Go" ? path.join(group.dir, "go.mod") : null);
+  if (own === null) return [];
+  const base = path.basename(own);
+  const python = ecosystem === "PyPI";
+  return [...(group.namesRead ?? [])].filter(([file]) => path.basename(file) === base || (python && !OTHER_MANIFESTS.has(path.basename(file))));
+}
+/** What the scan of a Python folder reads or looks for beside Python's own files. */
+const OTHER_MANIFESTS: ReadonlySet<string> = new Set(["package.json", "Cargo.toml", "go.mod", "pnpm-workspace.yaml", "tsconfig.json", "Dockerfile", "docker-compose.yml", "docker-compose.yaml"]);
 
 /** Whether a signature is a folder's: only those have the change time here (fileSignature). */
 const isFolderSignature = (signature: FileSignature): boolean => signature.split(":").length === 4;
@@ -785,7 +803,7 @@ export function unlockedPythonGroups(root: string, manifests: ReadonlyArray<{ pa
     if (taken.has(dir.toLowerCase())) continue;
     taken.add(dir.toLowerCase());
     try {
-      const namesRead = { "pyproject.toml": fileSignature(path.join(dir, "pyproject.toml")) };
+      const namesRead = new Map([[path.join(dir, "pyproject.toml"), fileSignature(path.join(dir, "pyproject.toml"))]]);
       const parsed = parsePyprojectDependencies(readTextFile(path.join(dir, "pyproject.toml")));
       out.push({ dir, language: "python", deps: parsed.deps, devDeps: parsed.devDeps, targets: {}, namesRead });
     } catch {
@@ -956,11 +974,16 @@ function unlockedSourcesOnce(root: string, manifests: ReadonlyArray<{ path: stri
   return out;
 }
 
+/** Whether a file of the group was not the same at two readings of it (recordSignature, noteRead). */
+export const readInTwoStates = (result: GroupResolution): boolean => [...result.signatures.values()].includes(MOVED);
+
 /** True when any file the resolution depended on changed, appeared, or vanished. */
 export function groupIsStale(result: GroupResolution): boolean {
   // Resolved without the host-platform filter: again once cargo has answered or can be asked again (a1201 L2).
   if (result.platformUnfiltered && cargoPlatformRecheckDue(result.group.dir)) return true;
   if (!anySignatureChanged(result.signatures)) return false;
+  // Read in two states: as it is now it may be as it was, or say the same, and what was read of it is wrong all the same.
+  if (readInTwoStates(result)) return true;
   const digests = new Map((result.digests ?? []).map((d) => [d.file, d.digest]));
   const moved: string[] = [];
   for (const [file, recorded] of result.signatures) if (fileSignature(file, recorded.split(":").length === 4) !== recorded) moved.push(file);

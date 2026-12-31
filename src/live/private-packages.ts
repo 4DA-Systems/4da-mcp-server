@@ -36,7 +36,7 @@ import type { Dirent } from "node:fs";
 import * as path from "node:path";
 
 import { stripTrailingCommas } from "./bun-lockfile.js";
-import { ABSENT, addSignatures, anySignatureChanged, fileSignature, signatureMap, type FileSignature } from "./file-signature.js";
+import { ABSENT, addSignatures, anySignatureChanged, fileSignature, recordSignature, signatureMap, type FileSignature } from "./file-signature.js";
 import { pushAll } from "../array-utils.js";
 import { exactVersion, MAX_LOCKFILE_LINE, parsePnpmKey, textLines } from "./js-lockfile-readers.js";
 import { bothSides, notAllRead } from "./conflict-sides.js";
@@ -4564,7 +4564,7 @@ function cargoPrivateSources(dir: string, options: ManifestSourceOptions & { man
       // Its signature first: a write that lands while it is read, and one that brings it back inside a bound, are changes.
       // (The manifest asked about is its caller's input already.) A member's too: edited while the server ran, it was not
       // read again, and the private crate it now named was sent (review C1 of 2026-12-27, F2; in 6.7.2 too).
-      if (at !== root) options.inputs?.set(at, passMemo(`cargo-signature\0${at}`, () => fileSignature(at, true)));
+      if (at !== root && options.inputs) recordSignature(options.inputs, at, passMemo(`cargo-signature\0${at}`, () => fileSignature(at, true)));
       manifest = passMemo(`cargo-manifest\0${at}`, () => new CargoManifestRead(file, at));
       options.manifests.set(at, manifest);
     }
@@ -4599,7 +4599,7 @@ function cargoPrivateSources(dir: string, options: ManifestSourceOptions & { man
     if (!watched) watchedIn.set(options.manifests, (watched = new Set()));
     if (watched.size >= MAX_MEMBER_PLACES_WATCHED || watched.has(file)) return;
     watched.add(file);
-    options.inputs.set(file, signature);
+    recordSignature(options.inputs, file, signature);
   };
   const from = (at: string) => (options.within !== undefined && isInside(at, options.within, path) ? options.within : at);
   try {

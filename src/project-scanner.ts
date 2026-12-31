@@ -19,7 +19,8 @@ import {
   parseGoModDirectDeps,
   parsePyprojectDependencies,
 } from "./project-manifests.js";
-import { fileSignature, type FileSignature } from "./live/file-signature.js";
+import type { FileSignature } from "./live/file-signature.js";
+import { withReadsNoted } from "./live/reads-seen.js";
 import { tomlSyntaxProblem } from "./live/lockfile-parsers.js";
 import { readManifestText, readTextFile } from "./live/text-file.js";
 import { pushAll } from "./array-utils.js";
@@ -41,8 +42,8 @@ export interface ProjectScanResult {
   depsByEcosystem: Record<string, { deps: string[]; devDeps: string[] }>;
   /** dependency name -> target spec (e.g. "cfg(windows)") for platform-gated deps. */
   depTargets: Record<string, string>;
-  /** The manifests these names are read from, each with its signature from before it was read (ResolutionGroup.namesRead). */
-  namesRead?: Record<string, FileSignature>;
+  /** Every path the scan opened or looked for, each with its signature from before (ResolutionGroup.namesRead). */
+  namesRead?: ReadonlyMap<string, FileSignature>;
 }
 
 // =============================================================================
@@ -141,6 +142,11 @@ const NODE_BUILTINS = new Set([
  * Only reads manifest files at the root level — no recursion.
  */
 export function scanCurrentProject(cwd: string): ProjectScanResult {
+  const namesRead = new Map<string, FileSignature>();
+  return { ...withReadsNoted(cwd, namesRead, () => scanProjectFolder(cwd)), namesRead };
+}
+
+function scanProjectFolder(cwd: string): ProjectScanResult {
   const result: ProjectScanResult = {
     languages: [],
     frameworks: [],
@@ -151,7 +157,6 @@ export function scanCurrentProject(cwd: string): ProjectScanResult {
     projectPath: cwd,
     depsByEcosystem: {},
     depTargets: {},
-    namesRead: Object.fromEntries(["package.json", "Cargo.toml", "pyproject.toml", "go.mod"].map((name) => [name, fileSignature(path.join(cwd, name))])),
   };
 
   const langSet = new Set<string>();

@@ -382,7 +382,7 @@ const SITES: Array<[string, number, string[] | string]> = [
   ["project-manifests.ts cargoWorkspaceDeps", 1, "the names a scan lists, each judged before it is sent"],
   ["project-manifests.ts declaredRequirements.read", 1, "the names a scan lists, each judged before it is sent"],
   ["project-manifests.ts requirementNamesWithIncludes", 1, "the names a scan lists, each judged before it is sent"],
-  ["project-scanner.ts scanCurrentProject", 4, "the names a scan lists, each judged before it is sent"],
+  ["project-scanner.ts scanProjectFolder", 4, "the names a scan lists, each judged before it is sent"],
   ["project-tree.ts crateNameIn", 1, "which workspace a member belongs to"],
   ["project-tree.ts declaresInstallRequires", 1, "whether a setup.py is a project this server does not read"],
   ["project-tree.ts pythonProjectIn", 1, "which workspace a member belongs to"],

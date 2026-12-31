@@ -8,10 +8,18 @@
  */
 
 import * as path from "node:path";
-import { fileSignature, type FileSignature } from "./file-signature.js";
+import { asRecorded, fileSignature, MOVED, type FileSignature } from "./file-signature.js";
 import type { Steps } from "./yield-point.js";
 
 let seen: Map<string, FileSignature> | null = null;
+/** How a path that `seen` holds, and one it does not, is taken: see ReadsAgain. */
+let again: ReadsAgain = "first";
+/**
+ * `first`: the first reading of a project's files, each noted with its signature from before it. `again`: files read before are
+ * read once more, for something else. One that is not as it was then gives its two answers in two states, and back as it was
+ * nothing would say so: it is marked MOVED, and new ones are noted. `only`: the same, with none noted.
+ */
+export type ReadsAgain = "first" | "again" | "only";
 /** The project the reading is of. */
 let project = "";
 /** In an installed package or git's own folder: of the project, and not of the path it lies at (one opened in a node_modules is a project too). */
@@ -21,25 +29,31 @@ const INSTALLED = /(?:^|[\\/])(?:node_modules|\.git)(?:[\\/]|$)/;
 export function noteRead(file: string): void {
   if (!seen) return;
   const at = path.resolve(file);
+  if (again !== "first") {
+    const recorded = seen.get(at);
+    if (recorded !== undefined && recorded !== MOVED && !asRecorded(at, recorded)) seen.set(at, MOVED);
+    if (again === "only") return;
+  }
   if (!seen.has(at) && !(INSTALLED.test(at) && INSTALLED.test(path.relative(project, at)))) seen.set(at, fileSignature(at));
 }
 
 /** `run` (synchronous), a reading of the project in `root`, with every path it opens or looks for that `into` does not hold yet added to it. */
-export function withReadsNoted<T>(root: string, into: Map<string, FileSignature>, run: () => T): T {
-  const before = [seen, project] as const;
+export function withReadsNoted<T>(root: string, into: Map<string, FileSignature>, run: () => T, mode: ReadsAgain = "first"): T {
+  const before = [seen, project, again] as const;
   seen = into;
+  again = mode;
   project = path.resolve(root);
   try {
     return run();
   } finally {
-    [seen, project] = before;
+    [seen, project, again] = before;
   }
 }
 
 /** withReadsNoted for work in steps: what other work reads while these pause is not noted. */
-export function* notingReads<T>(root: string, into: Map<string, FileSignature>, steps: Steps<T>): Steps<T> {
+export function* notingReads<T>(root: string, into: Map<string, FileSignature>, steps: Steps<T>, mode: ReadsAgain = "first"): Steps<T> {
   for (;;) {
-    const step = withReadsNoted(root, into, () => steps.next());
+    const step = withReadsNoted(root, into, () => steps.next(), mode);
     if (step.done) return step.value;
     yield step.value;
   }

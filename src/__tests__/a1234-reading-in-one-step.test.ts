@@ -26,7 +26,13 @@ afterEach(() => {
   resetPrivateGuard();
   fs.rmSync(root, { recursive: true, force: true });
 });
+/**
+ * A moment longer than a tick of the clock the disk stamps with (4 to 16 ms): two changes in one tick, with a look between them,
+ * read as one, in 6.7.2 too, and here one follows the other at once.
+ */
+const tick = () => void Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
 function write(files: Record<string, string>): void {
+  tick();
   for (const [file, text] of Object.entries(files)) {
     fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
     fs.writeFileSync(path.join(root, file), text);
