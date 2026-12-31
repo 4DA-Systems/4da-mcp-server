@@ -886,6 +886,9 @@ function readLists(text: string): MemberLists {
   return lists;
 }
 
+/** Of a longer list the rest is not read. (It was 1,000, and the private crate of the member after was sent: review of 2027-01-01, Z.) */
+const MAX_MEMBERS_BY_LINES = 8_000;
+
 /**
  * The members a Cargo.toml that is not TOML lists, as far as its lines show them: every piece of the value,
  * whatever quote or bracket is missing. (`exclude` is left out: a folder read too often withholds what its own file says.)
@@ -895,7 +898,7 @@ export function cargoMembersByLines(content: string): string[] {
   for (const line of tomlLines(content)) {
     const key = /^\W*(?:workspace\W+)?members/.exec(line);
     if (!key) continue;
-    for (const piece of line.slice(key[0].length).split(/["',=[\]]/)) if (piece.trim() !== "" && members.length < 1_000) members.push(piece.trim());
+    for (const piece of line.slice(key[0].length).split(/["',=[\]]/)) if (piece.trim() !== "" && members.length < MAX_MEMBERS_BY_LINES) members.push(piece.trim());
   }
   return members;
 }

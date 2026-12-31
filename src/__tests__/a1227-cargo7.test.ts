@@ -251,8 +251,12 @@ describe("a crate the project's own Cargo.lock takes from crates.io (review 4, I
     fs.rmSync(at("app", "Cargo.lock"));
     lay({ "Cargo.lock": locked("util-x", CRATES_IO) });
     expect(asked()).not.toContain("util-x");
-    // A manifest on the way to the root that is not read: which lock cargo takes is not known.
-    lay({ "app/Cargo.lock": locked("util-x", CRATES_IO), "Cargo.toml": `[workspace]\nmembers = ["app"]\nexclude = ["vendor"]\n${LONG}` });
+    // A manifest on the way to the root that is not read: the lock beside it says what is crates.io's (review of 2027-01-01, X).
+    lay({ "Cargo.toml": `[workspace]\nmembers = ["app"]\nexclude = ["vendor"]\n${LONG}` });
+    expect(asked()).not.toContain("util-x");
+    // With none beside it, which lock cargo takes is not known: one in the member decides nothing.
+    fs.rmSync(at("Cargo.lock"));
+    lay({ "app/Cargo.lock": locked("util-x", CRATES_IO) });
     expect(asked()).toContain("util-x");
   });
 

@@ -353,6 +353,7 @@ const SITES: Array<[string, number, string[] | string]> = [
   ["live/private-packages.ts constructor", 1, ["Cargo.toml registry", "Cargo.toml patch", "Cargo.toml of a member", "Cargo.toml below the root"]],
   ["live/private-packages.ts cratesFromCratesIo", 1, ["Cargo configuration patch"]],
   ["live/private-packages.ts goWorkModules", 2, ["go.work replace"]],
+  ["live/private-packages.ts localCratesIn", 1, "which crates the lockfile holds as local code, below a root that was not read: in a conflict each side is read, and a crate either holds is one"],
   ["live/private-packages.ts manifestPrivateSources.textOf", 1, ["pyproject direct reference, at the root", "pyproject uv source, at the root", "pyproject Poetry dependency, at the root"]],
   ["live/private-packages.ts npmLockPrivateSourcesSteps.textOf", 1, ["package-lock.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock"]],
   ["live/private-packages.ts pipOptionFile", 1, "a file the user's pip configuration or environment names; read for its options by requirementIndexOptions"],

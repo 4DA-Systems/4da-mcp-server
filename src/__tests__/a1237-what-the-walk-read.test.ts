@@ -15,6 +15,7 @@ import { callMark, LiveIntelligence } from "../live/index.js";
 import { guardRefusalReason, resetPrivateGuard } from "../live/private-guard.js";
 import type { FileSignature } from "../live/file-signature.js";
 import { unlockedManifestSources } from "../live/resolution.js";
+import { manifestPrivateSources } from "../live/private-packages.js";
 import { scanProjectTree, treeResolutionGroups } from "../project-tree.js";
 
 let root: string;
@@ -825,6 +826,8 @@ describe("a private crate just added, its Cargo.lock behind, and one slip in the
     ["a line of a template", '{% if db %}sqlx = "0.8"{% endif %}\n', null],
     ["one mark of a conflict", 'sqlx = "0.8"\n>>>>>>> feature\n', null],
     ["a line of junk", "x\n", null],
+    ["NULs at its end, its line whole", 'sqlx = "0.8"\n\0\0\0', null],
+    ["NULs in place of its line", "\0\0\0\0\0\0", "does not define it"],
     ["its line takes it from git", 'sqlx = { git = "https://zq.invalid/a" }\nx\n', "https://zq.invalid"],
     ["a root that reads and does not have it", "", "does not define it"],
   ])("a crate a member inherits from its root (review B), %s", async (_case, last, reason) => {
@@ -836,5 +839,59 @@ describe("a private crate just added, its Cargo.lock behind, and one slip in the
     await write({ "Cargo.lock": null });
     await call();
     expect(why("crates.io", "sqlx")).not.toBeNull();
+  });
+  it.each([
+    ["the root broken", "x\n", true],
+    ["the root whole", "", true],
+  ])("a crate the lockfile takes from crates.io is checked though an excluded crate takes it from git (review X), %s", async (_case, last, checked) => {
+    const fuzz = '[package]\nname = "fuzz"\nversion = "1.0.0"\n\n[dependencies]\nserde = { git = "https://github.com/serde-rs/serde" }\nzq-f = { git = "https://zq.invalid/f" }\n';
+    await write({ ".git/HEAD": "ref: refs/heads/main\n", "Cargo.lock": lock, "Cargo.toml": roots(`${SOUND}\nexclude = ["pk/fuzz"]\n${last}`), "pk/w/Cargo.toml": whole(taken), "pk/fuzz/Cargo.toml": fuzz });
+    start();
+    expect(why("crates.io", "serde") === null).toBe(checked);
+    expect(names()).toEqual(held);
+    if (last !== "") expect(why("crates.io", "zq-f")).toContain("https://zq.invalid");
+  });
+  it.each([
+    ["a member the lockfile holds", "api", false],
+    ["a crate it does not hold", "other", true],
+  ])("a broken root and a crate the lockfile takes from crates.io that a manifest takes from git: %s", async (_case, crate, checked) => {
+    const member = `[package]\nname = "${crate}"\nversion = "1.0.0"\n\n[dependencies]\nserde = { git = "https://zq.invalid/s" }\n${taken}\n`;
+    await write({ ".git/HEAD": "ref: refs/heads/main\n", "Cargo.lock": `${lock}\n[[package]]\nname = "api"\nversion = "1.0.0"\n`, "Cargo.toml": roots(`${SOUND}\nx`), "pk/w/Cargo.toml": member });
+    start();
+    expect(why("crates.io", "serde") === null).toBe(checked);
+    expect(names().slice(0, 3)).toEqual([true, true, true]);
+    const found = manifestPrivateSources(path.join(root, "pk", "w"), "crates.io").map((p) => p.name);
+    expect(found).toEqual(expect.arrayContaining(["zq-a", "zq-b", "zq-c"]));
+    expect(found.includes("serde")).toBe(!checked);
+  });
+  it.each([["a line of junk", "x"], ["NULs at its end", "\0\0"]])("what the lines of the broken root take from git is withheld, the lockfile behind: %s", async (_slip, last) => {
+    await write({ ".git/HEAD": "ref: refs/heads/main\n", "Cargo.lock": lock, "Cargo.toml": roots(`${SOUND}\n[workspace.dependencies]\nserde = { git = "https://zq.invalid/s" }\n${last}`), "pk/w/Cargo.toml": '[package]\nname = "w"\nversion = "1.0.0"\n' });
+    start();
+    expect(why("crates.io", "serde")).toContain("https://zq.invalid");
+    expect(manifestPrivateSources(root, "crates.io").map((p) => p.name)).toContain("serde");
+  });
+  it.each([
+    ["[worksace.dependencies]\nZ", ""],
+    ["[workspce.dependencies.zq-a]\ngit = \"https://zq.invalid/a\"", ""],
+    ["[workspace.metadata.tool.dependencies]\nZ", ""],
+    ["", "[targt.'cfg(unix)'.dependencies]\nZ"],
+    ["", "[package.dev-dependencies]\nZ"],
+  ])("a private crate below a header no cargo table has: %j %j", async (inRoot, inMember) => {
+    const Z = 'zq-a = { version = "1", registry = "corp" }';
+    await write({ ".git/HEAD": "ref: refs/heads/main\n", "Cargo.lock": lock, "Cargo.toml": roots(`${SOUND}\n\n${inRoot.replace("Z", Z)}`), "pk/w/Cargo.toml": `${whole("")}\n${inMember.replace("Z", Z)}\n` });
+    start();
+    expect(why("crates.io", "zq-a")).not.toBeNull();
+    expect(["serde", "itoa"].map((name) => why("crates.io", name))).toEqual([null, null]);
+  });
+  it("a root that begins in one encoding and ends in another withholds no new crate (review Y)", async () => {
+    await write({ ".git/HEAD": "ref: refs/heads/main\n", "Cargo.lock": lock, "Cargo.toml": roots(SOUND), "pk/w/Cargo.toml": whole('core1 = { path = "../core1" }'), "pk/core1/Cargo.toml": '[package]\nname = "core1"\nversion = "1.0.0"\n' });
+    fs.writeFileSync(path.join(root, "Cargo.toml"), Buffer.concat([Buffer.from("\ufeff[workspace]\n", "utf16le"), Buffer.from('members = ["pk/*"]\n')]));
+    start();
+    expect(why("crates.io", "itoa")).toBeNull();
+  });
+  it("a broken root with 1,100 members that are not there, and the one that counts last (review Z)", async () => {
+    await write({ ".git/HEAD": "ref: refs/heads/main\n", "Cargo.lock": lock, "Cargo.toml": roots(`${SOUND}\nx`, `members = [${Array.from({ length: 1_100 }, (_, n) => `"pk/n${n}"`).join(", ")}, "vendor/w"]`), "vendor/w/Cargo.toml": whole(taken) });
+    start();
+    expect(names()).toEqual(held);
   });
 });
