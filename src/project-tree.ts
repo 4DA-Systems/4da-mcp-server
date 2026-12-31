@@ -388,6 +388,12 @@ export interface TreeDiscovery {
    * live layer sees it on its next call, also in a folder this walk found first.
    */
   dirSignatures?: Record<string, string>;
+  /**
+   * Every pyproject.toml the walk came to, with its signature before it was read (`signFolders`). Its text alone decides whether
+   * it is a project at all, and one that is none (empty for a moment, tool settings alone) is in no other list: written whole again
+   * in place, which no folder's signature shows, it was read by nobody, and its private git dependency sent (2026-12-31, X1).
+   */
+  pyprojects?: Record<string, FileSignature>;
   /** Set when the walk was started in a folder with no manifest and read the nearest project above it (nearestProjectAbove). */
   projectAbove?: { root: string; startedIn: string };
   /** Set when the walk was asked for a workspace member and read the workspace root instead (findWorkspaceRoot). */
@@ -1034,6 +1040,12 @@ function walkProjectTree(
   limits: { maxDepth: number; maxProjects: number; maxExcludedDirs?: number },
   options: { includeFixtures?: boolean; signFolders?: boolean },
 ): { entries: ProjectTreeEntry[]; discovery: TreeDiscovery } {
+  const pyprojects = new Map<string, FileSignature>();
+  const signPyproject = (dir: string) => {
+    const file = path.join(path.resolve(dir), "pyproject.toml");
+    if (options.signFolders) pyprojects.set(file, fileSignature(file));
+  };
+  signPyproject(root);
   const entries: ProjectTreeEntry[] = [{ dir: root, scan: scanCurrentProject(root) }];
   const ignore = new IgnoreRules(root);
   const budget = startWalkBudget(ignore);
@@ -1268,6 +1280,7 @@ function walkProjectTree(
       // A .gitignore is only read where one exists.
       if (grandchildren.some((g) => g.name === ".gitignore")) ignore.load(childRel);
       const names = grandchildren.map((g) => g.name);
+      if (names.includes("pyproject.toml")) signPyproject(sub);
       noteUnsupported(sub, childRel, names);
       noteRegistryConfig(sub, names);
       // Every lockfile, .gitignore-listed or not: it is what is installed.
@@ -1344,7 +1357,7 @@ function walkProjectTree(
       ...(dotenvOnlyDirs.length > 0 ? { dotenvOnlyDirs } : {}),
       ...(registryConfigDirsTruncated ? { registryConfigDirsTruncated } : {}),
       ...(projectDirs.length > 0 ? { projectDirs } : {}),
-      ...(options.signFolders ? { dirSignatures: watchedSignatures() } : {}),
+      ...(options.signFolders ? { dirSignatures: watchedSignatures(), pyprojects: Object.fromEntries(pyprojects) } : {}),
     },
   };
 }

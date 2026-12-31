@@ -20,26 +20,42 @@ export const holdWords = (): string => `or, with the project still there, for ${
 /** The moment, on a clock nobody sets. */
 export const holdMark = (): number => process.uptime() * 1000;
 
-/** Whether `dir` is there with something in it: an empty one, or one with git's own folder alone, is a project that is being cloned again. */
-function filled(dir: string): boolean {
+/** What is in `dir`; `null` when it is not there, `undefined` when it cannot be looked at. */
+function listed(dir: string): string[] | null | undefined {
   try {
-    return projectReaddirSync(dir).some((name) => name !== ".git");
-  } catch {
-    return false;
+    return projectReaddirSync(dir);
+  } catch (error) {
+    const code = (error as { code?: unknown }).code;
+    return code === "ENOENT" || code === "ENOTDIR" ? null : undefined;
+  }
+}
+
+/** Whether `file` lies below `dir`, by their texts. */
+function isBelow(dir: string, file: string): boolean {
+  const below = path.relative(dir, file);
+  return below !== "" && below !== ".." && !below.startsWith(`..${path.sep}`) && !path.isAbsolute(below);
+}
+
+/**
+ * Whether the place `file` was in is there. In a project: its own folder or one of `projects` above it, with something in it besides
+ * git's own folder (an empty one is a project that is being cloned again). Outside every project (the user's pip.ini, a .cargo above
+ * the project): the nearest folder above it that is there, empty or not. pip's own folder often holds that one file, and a hold that
+ * waited for something else in it had no end (review of 2026-12-31, X2). A drive that is not connected has no such folder.
+ */
+function placeIsThere(file: string, projects: Iterable<string>): boolean {
+  const around = [...projects].filter((dir) => isBelow(dir, file));
+  if (around.length > 0) return [path.dirname(file), ...around].some((dir) => (listed(dir) ?? []).some((name) => name !== ".git"));
+  for (let dir = path.dirname(file); ; dir = path.dirname(dir)) {
+    const names = listed(dir);
+    if (names !== null || path.dirname(dir) === dir) return Array.isArray(names);
   }
 }
 
 /**
- * Whether `file`, missing since `since`, is gone for good: it is still not there after HOLD, and the place it was in is, its own folder
- * or one of `projects` above it. With the project's folder away or empty as well (a drive that is not connected, a project cloned
- * again) nothing says that the file is not in it, and one that cannot be looked at (no permission for its folder) is not known to be
- * gone.
+ * Whether `file`, missing since `since`, is gone for good: it is still not there after HOLD, and the place it was in is. With the
+ * project's folder away as well (a drive that is not connected, a project cloned again) nothing says that the file is not in it, and
+ * one that cannot be looked at (no permission for its folder) is not known to be gone.
  */
 export function goneForGood(file: string, since: number, projects: Iterable<string>): boolean {
-  if (holdMark() - since < HOLD.ms) return false;
-  const place = [path.dirname(file), ...projects].some((dir) => {
-    const below = path.relative(dir, file);
-    return below !== "" && below !== ".." && !below.startsWith(`..${path.sep}`) && !path.isAbsolute(below) && filled(dir);
-  });
-  return place && readRuleFile(file).state === "absent";
+  return holdMark() - since >= HOLD.ms && placeIsThere(file, projects) && readRuleFile(file).state === "absent";
 }

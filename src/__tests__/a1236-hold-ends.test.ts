@@ -167,6 +167,33 @@ describe("a settings file or a folder that is gone from a project that is there"
   });
 });
 
+describe("a settings file outside the project", () => {
+  const KEEP = process.env.PIP_CONFIG_FILE;
+  afterEach(() => {
+    if (KEEP === undefined) delete process.env.PIP_CONFIG_FILE;
+    else process.env.PIP_CONFIG_FILE = KEEP;
+  });
+  it.each([
+    ["the file, its folder left empty", "cfg/pip.ini"],
+    ["the file with its folder", "cfg"],
+  ])("%s: withheld at first, and public after the hold (it was withheld until a restart)", async (_what, gone) => {
+    await write({ "p/.git/HEAD": "ref: refs/heads/main\n", "p/requirements.txt": "flask==1.0\n", "cfg/pip.ini": "[global]\nindex-url = https://pypi.zz.invalid/simple\n" });
+    process.env.PIP_CONFIG_FILE = path.join(root, "cfg", "pip.ini");
+    const inP = () => {
+      const { entries, discovery } = scanProjectTree(path.join(root, "p"), undefined, { signFolders: true });
+      return { groups: treeResolutionGroups(entries), discovery };
+    };
+    await live.readProjectYielding(path.join(root, "p"), inP);
+    expect(why("PyPI", "django")).not.toBeNull();
+    await remove(gone);
+    await call();
+    expect(why("PyPI", "django")).toContain("no longer there");
+    await over();
+    await call();
+    expect(why("PyPI", "django")).toBeNull();
+  });
+});
+
 describe("goneForGood", () => {
   it("asks for the time, for the place the file was in, and for a file that is not there", async () => {
     await write({ "there.npmrc": "x", "sub/x": "" });
@@ -175,10 +202,17 @@ describe("goneForGood", () => {
     const file = path.join(root, "sub", ".npmrc");
     expect(goneForGood(file, long, [])).toBe(true);
     expect(goneForGood(file, holdMark(), [])).toBe(false);
+    // In a project whose own folder is there, or is not.
     const inNoFolder = path.join(root, "away", ".npmrc");
-    expect(goneForGood(inNoFolder, long, [])).toBe(false);
     expect(goneForGood(inNoFolder, long, [root])).toBe(true);
-    expect(goneForGood(inNoFolder, long, [path.join(root, "aw"), path.join(root, "sub")])).toBe(false);
+    expect(goneForGood(inNoFolder, long, [path.join(root, "away")])).toBe(false);
+    // In no project: the nearest folder above it that is there, whatever it holds.
+    expect(goneForGood(inNoFolder, long, [path.join(root, "aw"), path.join(root, "sub")])).toBe(true);
+    fs.mkdirSync(path.join(root, "pip"));
+    expect(goneForGood(path.join(root, "pip", "pip.ini"), long, [])).toBe(true);
+    expect(goneForGood(path.join(root, "pip", "pip.ini"), long, [path.join(root, "pip")])).toBe(false);
+    // A folder that is a file now holds nothing, and the one above it is there.
+    expect(goneForGood(path.join(root, "there.npmrc", "deep", "pip.ini"), long, [])).toBe(true);
     expect(goneForGood(path.join(root, "there.npmrc"), long, [root])).toBe(false);
     // A project that is being cloned again: its folder is empty, or holds git's own alone.
     const again = path.join(root, "again");
@@ -204,5 +238,38 @@ describe("a package an edit in place takes out of its workspace", () => {
     await call();
     expect(why("npm", "zq-own")).not.toBeNull();
     expect(why("npm", "debug")).toBeNull();
+  });
+});
+
+describe("a pyproject.toml that is no project for one call, then whole again in place", () => {
+  const WHOLE = '[project]\nname = "api"\nversion = "1"\ndependencies = ["zq-p"]\n\n[tool.uv.sources]\nzq-p = { git = "https://zq.invalid/p" }\n';
+  it.each([
+    ["empty, below the root", "api/pyproject.toml", ""],
+    ["its tool settings alone, below the root", "api/pyproject.toml", "[tool.ruff]\nline-length = 100\n"],
+    ["empty, in the root", "pyproject.toml", ""],
+  ])("%s: its git dependency is withheld from the next call on", async (_what, file, part) => {
+    await write({ ...ROOT, [file]: WHOLE });
+    await live.readProjectYielding(root, walk);
+    expect(why("PyPI", "zq-p")).toContain("git");
+    await write({ [file]: part });
+    await call();
+    await write({ [file]: WHOLE });
+    await call();
+    expect(why("PyPI", "zq-p")).toContain("git");
+  });
+
+  it("one that was no project from the start and becomes one", async () => {
+    await write({ ...ROOT, "api/pyproject.toml": "[tool.ruff]\n" });
+    await live.readProjectYielding(root, walk);
+    expect(why("PyPI", "zq-p")).toBeNull();
+    await write({ "api/pyproject.toml": WHOLE });
+    await call();
+    expect(why("PyPI", "zq-p")).toContain("git");
+    // And at rest nothing is read again.
+    const inside = live as unknown as { generation: number };
+    await call();
+    const read = inside.generation;
+    for (let i = 0; i < 3; i++) await call();
+    expect(inside.generation).toBe(read);
   });
 });

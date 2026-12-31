@@ -605,6 +605,7 @@ export class LiveIntelligence {
       this.watched.set(d, sign(d));
     }
     for (const [d, sig] of before) if (this.watched.has(d)) this.watched.set(d, sig);
+    this.pyprojects = new Map(Object.entries(listed.discovery?.pyprojects ?? {}));
     // More folders hold a settings file than the rules read: one not read could make any name private, so every name is
     // withheld, now and at every later reading, until a restart.
     if (listed.discovery?.registryConfigDirsTruncated) {
@@ -758,8 +759,12 @@ export class LiveIntelligence {
   }
   private turns: Promise<void> = Promise.resolve();
 
-  /** Whether a watched folder's signature differs from the one its walk recorded (stat calls only). */
+  /** Every pyproject.toml of the last walk, as it was before it was read (TreeDiscovery.pyprojects). */
+  private pyprojects: Map<string, FileSignature> = new Map();
+
+  /** Whether a watched folder's signature, or a pyproject.toml's, differs from the one its walk recorded (stat calls only). */
   private watchChanged(): boolean {
+    if (anySignatureChanged(this.pyprojects)) return true;
     for (const [dir, seen] of this.watched) if (PROJECT_FOLDER.signature(dir) !== seen) return true;
     return false;
   }
@@ -1981,8 +1986,7 @@ export class LiveIntelligence {
       if (g.ecosystem !== ecosystem) continue;
       // Its folder, or the file the reason came from, is gone for good (hold.ts).
       const gone = projectExists(g.dir) && g.from !== undefined ? g.from : g.dir;
-      // (Of any folder watched, not the root alone: the root is another one once the workspace file above the start folder is gone.)
-      if (goneForGood(gone, g.awayAt ?? 0, this.watched.keys())) {
+      if (goneForGood(gone, g.awayAt ?? 0, this.projectRoot === null ? [] : [this.projectRoot])) {
         this.awayGroups.delete(key);
         this.knownGroups.delete(key);
         continue;
