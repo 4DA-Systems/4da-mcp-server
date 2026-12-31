@@ -38,11 +38,11 @@ import { scanCurrentProject } from "../project-scanner.js";
 import { workspaceSearchDirs } from "../project-tree.js";
 import { NOT_TOML, oneMemberPass, type MemberPass } from "./cargo-members.js";
 import { cutText, MAX_VERSION_LENGTH, nameTooLong, withoutUnreadableReleases } from "./release-length.js";
-import { FileTooLargeError, projectBytesRead, readManifestText, readRuleFile, readTextFile } from "./text-file.js";
+import { FileTooLargeError, projectBytesRead, readManifestText, readRuleFile, readTextFile, UNDECODED_TEXT } from "./text-file.js";
 import { readMemberDeclarations, readPackageManifests, readRootDeclarations } from "./unread-package.js";
 import { unreadPyprojectSources } from "./unread-pyproject.js";
 import { unreadFileEntry } from "./unread-file.js";
-import { bothSidesSteps, keptForSides, notAllRead } from "./conflict-sides.js";
+import { bothSidesSteps, keptForSides, notAllRead, openConflictReason } from "./conflict-sides.js";
 import { notingReads, tooManyReads, WATCHED_READS, withReadsNoted } from "./reads-seen.js";
 import { runSteps, type Steps } from "./yield-point.js";
 import type { InstallDriftRecord, ResolutionSourceRecord, ResolvedDependency } from "./types.js";
@@ -904,6 +904,11 @@ function unlockedSourcesOnce(root: string, manifests: ReadonlyArray<{ path: stri
   const notRead = (ecosystem: string, entry: PrivateIndexEntry) => {
     if (seenUnread.has(entry.file)) return;
     seenUnread.add(entry.file);
+    // One with a Cargo.lock beside it is the project's or a workspace's own: its group withholds what its lines show, and its members are
+    // read by themselves. Met on the way up from one of them, it withheld every new crate of the project (review of 2027-01-01, A1, A2).
+    // (One with more members than are read is not such a one: their manifests are read by nobody.)
+    const shows = [NOT_PARSED, NOT_TOML, UNDECODED_TEXT, openConflictReason("Cargo.toml")].includes(entry.unread ?? "");
+    if (shows && path.basename(entry.file) === "Cargo.toml" && projectExists(path.join(path.dirname(entry.file), "Cargo.lock"))) return;
     if (entry.unread === NOT_PARSED || entry.unread === NOT_TOML) {
       const raw = readRuleFile(entry.file);
       if (raw.state === "read" && !cargoTextNamesPrivate(raw.text)) return;

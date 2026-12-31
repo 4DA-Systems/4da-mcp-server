@@ -41,7 +41,7 @@ import { uvRootsRead, uvWorkspaceSources, type UvRootsRead } from "./uv-workspac
 import { ABSENT, addSignatures, anySignatureChanged, fileSignature, recordSignature, signatureMap, type FileSignature } from "./file-signature.js";
 import { pushAll } from "../array-utils.js";
 import { exactVersion, MAX_LOCKFILE_LINE, parsePnpmKey, textLines } from "./js-lockfile-readers.js";
-import { bothSides, notAllRead } from "./conflict-sides.js";
+import { bothSides, notAllRead, openConflictReason } from "./conflict-sides.js";
 import { pipfileSources } from "./pipfile-sources.js";
 import { goneForGood, holdMark, holdWords } from "./hold.js";
 import { noteMissing, noteRead, tooManyReads, WATCHED_READS, withReadsNoted } from "./reads-seen.js";
@@ -4603,8 +4603,18 @@ function cargoPrivateSources(dir: string, options: ManifestSourceOptions & { man
   };
   /** Dependencies `file` inherits (`x = { workspace = true }`) from a root that does not say where they come from. */
   const notKnown = (file: string, names: readonly string[], from: string) => given(names.map((name) => ({ name, version: null, registry: from, file, unknownSource: true as const })));
-  const notDefined = (file: string, { inherits }: CargoWorkspaceFacts, defines: ReadonlySet<string>, shown: () => string) => {
-    if (inherits.length === 0) return;
+  // A root that is not TOML, or in a conflict that is not whole, has not said that it lacks a crate: its lines show those it takes from
+  // elsewhere. (`{% if db %}sqlx = "0.8"{% endif %}` in a template's root: sqlx was withheld, 6.7.2 checks it: review of 2027-01-01, B.)
+  const saysAll = (holder: string): boolean =>
+    passMemo(`cargo-says-all\0${holder}`, () => {
+      const { got, unknown } = manifestOf(path.join(holder, "Cargo.toml"));
+      const shows = unknown !== null && (got.state === "read" || (got.state === "unreadable" && got.reason === openConflictReason("Cargo.toml")));
+      return !shows;
+    });
+  /** Whether what was not read above a crate is such a root, and nothing else. */
+  const linesSay = (unread: readonly string[]): boolean => unread.length > 0 && unread.every((file) => !saysAll(path.dirname(file)));
+  const notDefined = (file: string, { inherits }: CargoWorkspaceFacts, defines: ReadonlySet<string>, holder: string, shown: () => string) => {
+    if (inherits.length === 0 || !saysAll(holder)) return;
     chargePass(inherits.length);
     const names = inherits.filter((name) => !defines.has(name));
     if (names.length > 0) notKnown(file, names, `inherited (\`workspace = true\`) from ${shown()} whose \`[workspace.dependencies]\` does not define it (cargo stops there too: define it in the root, or write its version in this manifest, and ask again)`);
@@ -4619,7 +4629,7 @@ function cargoPrivateSources(dir: string, options: ManifestSourceOptions & { man
     }
     const holder = above?.root ?? null;
     const { shared } = holder === null ? own : manifestOf(path.join(holder.dir, "Cargo.toml")).own;
-    notDefined(file, { ...workspace, inherits: takes }, holder === null ? workspace.defines : holder.defines, () => (holder === null ? "this file," : `${holder.shown.replace(/,$/, "")},`));
+    notDefined(file, { ...workspace, inherits: takes }, holder === null ? workspace.defines : holder.defines, holder?.dir ?? path.dirname(file), () => (holder === null ? "this file," : `${holder.shown.replace(/,$/, "")},`));
     return passMemo(`cargo-inherited\0${places.get(file) ?? file}\0${options.within ?? ""}`, () => takes.flatMap((key) => shared.get(key) ?? []).map((p) => (options.within === undefined || isInside(p.file, options.within, path) ? p : { ...p, shown: ABOVE_PROJECT })));
   };
   // A crate folder added below a `vendor/*` pattern while the server ran was not noticed (the walk does not enter `vendor/`),
@@ -4642,14 +4652,22 @@ function cargoPrivateSources(dir: string, options: ManifestSourceOptions & { man
       // Members that were not listed are manifests that were not read: said, never taken for "no member names a
       // private source" (it was: a reader that failed here left the members out, and their names public).
       noteUnread(root, error instanceof WorkspaceMembersNotRead ? error.reason : "names workspace members that could not be listed");
-      // Those its lines show are read all the same (J1): the walk does not come to one in `vendor/`.
-      if (tomlSyntaxProblem(own.text) !== null) {
+      // Those that can be listed are read all the same: the lockfile covers a member, and the walk does not come to one in
+      // `vendor/`. With one piece of the list refused (`crates/a.`) the private crate of every other member was sent (reviews of
+      // 2027-01-01, J1 and P1). Halved until the refused piece is alone; of a root that is not TOML, the pieces its lines show.
+      given(own.own.entries);
+      const { members: pieces, exclude } = tomlSyntaxProblem(own.text) === null ? memberLists(own.text) : { members: cargoMembersByLines(own.text), exclude: [] };
+      const listed = (some: readonly string[]): string[] => {
+        if (some.length === 0) return [];
         try {
-          members = cargoWorkspaceManifests(dir, cargoMembersByLines(own.text), from(dir), { places, watch });
-        } catch {
-          // The root is noted as not read already.
+          return cargoWorkspaceManifests(dir, `[workspace]\nmembers = ${JSON.stringify(some)}\nexclude = ${JSON.stringify(exclude)}\n`, from(dir), { places, watch });
+        } catch (failed) {
+          if (!(failed instanceof WorkspaceMembersNotRead) || failed.reason === PASS_SPENT) throw failed;
+          const half = some.length >> 1;
+          return half === 0 ? [] : [...listed(some.slice(0, half)), ...listed(some.slice(half))];
         }
-      }
+      };
+      members = [...new Set(listed(pieces))];
     }
     const { workspace } = own;
     // And the crates they take from a folder, wherever it lies: one in a folder the walk does not enter (`vendor/m`) was
@@ -4709,7 +4727,7 @@ function cargoPrivateSources(dir: string, options: ManifestSourceOptions & { man
       given(manifest.own.entries);
       for (const entry of manifest.own.entries) follow(entry, manifest.own.patches.has(entry) ? "crate" : "member");
       if (manifest.own.unread !== null) noteUnread(file, manifest.own.unread);
-      if (workspace.root) notDefined(file, manifest.workspace, workspace.defines, () => (file === root ? "this file," : `${path.relative(path.dirname(file), root).replaceAll("\\", "/")},`));
+      if (workspace.root) notDefined(file, manifest.workspace, workspace.defines, dir, () => (file === root ? "this file," : `${path.relative(path.dirname(file), root).replaceAll("\\", "/")},`));
     }
     /** Whether a configuration's crate lies in one of the project's own workspaces, which are read with their manifests. (Read here, a workspace's own manifests are met again and skipped.) */
     const isProjects = (holder: string) => options.taken !== undefined && options.roots?.has(holder) === true;
@@ -4829,10 +4847,10 @@ function cargoPrivateSources(dir: string, options: ManifestSourceOptions & { man
         const { got } = manifestOf(file);
         if (got.state === "unreadable" && got.bytes !== undefined) givenBy(path.dirname(file), true);
       }
-      if (above.unknown !== null) notKnown(root, workspace.inherits, `inherited from a workspace root (\`workspace = true\`) that was not read (${above.unknown})`);
+      if (above.unknown !== null && !linesSay(above.unread)) notKnown(root, workspace.inherits, `inherited from a workspace root (\`workspace = true\`) that was not read (${above.unknown})`);
       else if (above.root) {
         const { defines, shown } = above.root;
-        notDefined(root, workspace, defines, () => (shown.endsWith(",") ? shown : `${shown},`));
+        notDefined(root, workspace, defines, above.root.dir, () => (shown.endsWith(",") ? shown : `${shown},`));
       }
     }
   } catch (error) {

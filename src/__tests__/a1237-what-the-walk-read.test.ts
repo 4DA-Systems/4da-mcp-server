@@ -748,6 +748,8 @@ describe("a private crate just added, its Cargo.lock behind, and one slip in the
     ["the list's own bracket lost", SOUND, 'members = "pk/*"]', "pk"],
     ["the list's own name cut", `${SOUND}\nx`, 'embers = ["pk/*"]', "pk"],
     ["a member in a folder the walk does not enter", 'resolver = "2', 'members = ["vendor/w"]', "vendor"],
+    ["the same, the key in quotes", 'resolver = "2', '"members" = ["vendor/w"]', "vendor"],
+    ["the same, beside a piece this server refuses", 'resolver = "2', 'members = ["pk/v.", "vendor/w"]', "vendor"],
   ])("the slip in the workspace's root and the crates in a member that is whole (J1), %s", async (_slip, line, members, folder) => {
     const member = `${folder}/w/Cargo.toml`;
     await write({ ".git/HEAD": "ref: refs/heads/main\n", "Cargo.lock": lock, "Cargo.toml": roots(line, members), [member]: whole(taken) });
@@ -757,7 +759,7 @@ describe("a private crate just added, its Cargo.lock behind, and one slip in the
     const broken = () => (line.includes("\0") ? names().slice(0, 3) : names());
     expect(broken()).toEqual(line.includes("\0") ? held.slice(0, 3) : held);
     // Broken while the server runs, the crates added after that; and repaired.
-    const sound = folder === "pk" ? undefined : members;
+    const sound = folder === "pk" ? undefined : 'members = ["vendor/w"]';
     await write({ "Cargo.toml": roots(SOUND, sound), [member]: whole("") });
     live = new LiveIntelligence(null);
     resetPrivateGuard();
@@ -770,6 +772,24 @@ describe("a private crate just added, its Cargo.lock behind, and one slip in the
     await write({ "Cargo.toml": roots(SOUND, sound) });
     await call();
     expect(names()).toEqual(held);
+  });
+  it.each([
+    ["one that ends in a dot", '"pk/v.", "vendor/w"'],
+    ["one cargo stops at", '"pk/a**", "vendor/w"'],
+    ["one of 4,200 characters", `"vendor/w", "${"q".repeat(4_200)}"`],
+    ["more than are read at once", `${Array.from({ length: 2_100 }, (_, n) => `"pk/n${n}"`).join(", ")}, "vendor/w"`],
+  ])("a root that reads and lists a member this server refuses: the others are read, %s", async (_piece, list) => {
+    const excluded = 'zq-x = { git = "https://zq.invalid/x" }';
+    await write({ ".git/HEAD": "ref: refs/heads/main\n", "Cargo.lock": lock, "Cargo.toml": roots(`${SOUND}\nexclude = ["vendor/x"]`, `members = [${list}, "vendor/x*"]`), "vendor/w/Cargo.toml": whole(taken), "vendor/x/Cargo.toml": whole(excluded).replace(/name = "[^"]*"/, 'name = "x"') });
+    start();
+    // (The crate of a member the root excludes is none of the project's.)
+    expect([...names(), why("crates.io", "zq-x")]).toEqual([...held, null]);
+  });
+  it("a root with more members than are read says that a crate they may name is not known", async () => {
+    const more = Object.fromEntries(Array.from({ length: 2_060 }, (_, n) => [`pk/n${n}/Cargo.toml`, `[package]\nname = "n${n}"\nversion = "1.0.0"\n`]));
+    await write({ ".git/HEAD": "ref: refs/heads/main\n", "Cargo.lock": lock, "Cargo.toml": roots(SOUND), "pk/w/Cargo.toml": whole(taken), ...more });
+    start();
+    expect(["zq-a", "zq-b", "zq-c"].map((name) => why("crates.io", name) !== null)).toEqual([true, true, true]);
   });
   it("a member read for its sources because its root is broken is not listed as one with no lockfile", async () => {
     await write({ ".git/HEAD": "ref: refs/heads/main\n", "Cargo.lock": lock, "Cargo.toml": roots(`${SOUND}\nx`), "pk/w/Cargo.toml": whole(taken) });
@@ -786,5 +806,35 @@ describe("a private crate just added, its Cargo.lock behind, and one slip in the
     await write({ ".git/HEAD": "ref: refs/heads/main\n", "Cargo.lock": lock, "Cargo.toml": whole(`${Array.from({ length: 2_500 }, (_, n) => `zq-p${n} = { path = "c/p${n}" }`).join("\n")}\n${forms[0][1]}`) });
     start();
     expect([why("crates.io", "zq-a") !== null, why("crates.io", "serde"), why("crates.io", "itoa")]).toEqual([true, null, null]);
+  });
+  const company = '\n[workspace.dependencies]\nserde = "1"\nzq-a = { git = "https://zq.invalid/a" }\n';
+  it.each([
+    ["the root names a private crate, a quote lost", "", `${company}tokio = "1\n`, ""],
+    ["the root names a private crate, a line of junk", "", `${company}x\n`, ""],
+    ["the same in an example's root", "examples/demo/", `${company}x\n`, ""],
+    ["nothing private, one mark of a conflict, a member that takes its sibling by a path", "", ">>>>>>> feature\n", 'core1 = { path = "../core1" }\n'],
+    ["the same, NULs at its end", "", "\n\0\0\0", 'core1 = { path = "../core1" }\n'],
+  ])("a new public crate beside a root that does not read is checked (review A1, A2), %s", async (_case, at, last, more) => {
+    const own: Record<string, string> = at === "" ? {} : { "Cargo.lock": lock, "Cargo.toml": whole("") };
+    await write({ ".git/HEAD": "ref: refs/heads/main\n", ...own, [`${at}Cargo.lock`]: lock, [`${at}Cargo.toml`]: roots(`${SOUND}\n${last}`), [`${at}pk/w/Cargo.toml`]: whole(more), [`${at}pk/core1/Cargo.toml`]: '[package]\nname = "core1"\nversion = "1.0.0"\n' });
+    start();
+    expect(["itoa", "serde"].map((name) => why("crates.io", name))).toEqual([null, null]);
+    expect(why("crates.io", "zq-a") !== null).toBe(last.includes("zq-a"));
+  });
+  it.each([
+    ["a line of a template", '{% if db %}sqlx = "0.8"{% endif %}\n', null],
+    ["one mark of a conflict", 'sqlx = "0.8"\n>>>>>>> feature\n', null],
+    ["a line of junk", "x\n", null],
+    ["its line takes it from git", 'sqlx = { git = "https://zq.invalid/a" }\nx\n', "https://zq.invalid"],
+    ["a root that reads and does not have it", "", "does not define it"],
+  ])("a crate a member inherits from its root (review B), %s", async (_case, last, reason) => {
+    await write({ ".git/HEAD": "ref: refs/heads/main\n", "Cargo.lock": lock, "Cargo.toml": roots(`${SOUND}\n\n[workspace.dependencies]\nserde = "1"\n${last}`), "pk/w/Cargo.toml": whole("sqlx = { workspace = true }\n") });
+    start();
+    if (reason === null) expect(why("crates.io", "sqlx")).toBeNull();
+    else expect(why("crates.io", "sqlx")).toContain(reason);
+    // With no Cargo.lock beside it, nothing shows which crates are crates.io's.
+    await write({ "Cargo.lock": null });
+    await call();
+    expect(why("crates.io", "sqlx")).not.toBeNull();
   });
 });

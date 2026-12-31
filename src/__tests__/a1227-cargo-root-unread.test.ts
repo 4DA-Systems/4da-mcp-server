@@ -54,9 +54,12 @@ describe("a virtual workspace root whose members could not be listed", () => {
     if (platform) setPathReachPlatformForTests(platform);
     const got = await ask({ files: { "Cargo.toml": root(members), "vendor/m/Cargo.toml": MEMBER } }, "crates.io", ["zq-inner", "zq-new"]);
     expect(got.sent).toEqual([]);
-    const said = reasons(got.answers, "zq-inner");
+    // A crate that no file names: the root may. The one a member names: by that member, where the rest of the list is read.
+    const said = reasons(got.answers, "zq-new");
     expect(said).toContain("NOT CHECKED (unreadable file)");
     expect(said).toMatch(why);
+    if (members.includes("vendor/m")) expect(reasons(got.answers, "zq-inner")).toContain('installs it from the "zq" registry');
+    else expect(reasons(got.answers, "zq-inner")).toMatch(why);
   });
 
   it("the scanner keeps such a root as a Rust project, and no other root that declares nothing", () => {
@@ -96,9 +99,10 @@ describe("a virtual workspace root in a subfolder, with no lockfile", () => {
   });
 
   it("whose members could not be listed: the same, with why", async () => {
-    const got = await ask({ files: { "package.json": ROOT_PKG, "tools/ws/Cargo.toml": root(["vendor/m", "a**"]), "tools/ws/vendor/m/Cargo.toml": MEMBER } }, "crates.io", ["zq-inner"]);
+    const got = await ask({ files: { "package.json": ROOT_PKG, "tools/ws/Cargo.toml": root(["vendor/m", "a**"]), "tools/ws/vendor/m/Cargo.toml": MEMBER } }, "crates.io", ["zq-inner", "zq-new"]);
     expect(got.sent).toEqual([]);
-    expect(reasons(got.answers, "zq-inner")).toMatch(/cargo itself stops at/);
+    expect(reasons(got.answers, "zq-inner")).toContain('installs it from the "zq" registry');
+    expect(reasons(got.answers, "zq-new")).toMatch(/cargo itself stops at/);
   });
 
   it.each<[string, Record<string, string>]>([

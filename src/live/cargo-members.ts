@@ -887,17 +887,17 @@ function readLists(text: string): MemberLists {
 }
 
 /**
- * A `[workspace]` with the members a Cargo.toml that is not TOML lists, as far as its lines show them: every piece of the value,
+ * The members a Cargo.toml that is not TOML lists, as far as its lines show them: every piece of the value,
  * whatever quote or bracket is missing. (`exclude` is left out: a folder read too often withholds what its own file says.)
  */
-export function cargoMembersByLines(content: string): string {
+export function cargoMembersByLines(content: string): string[] {
   const members: string[] = [];
   for (const line of tomlLines(content)) {
-    const at = line.startsWith("workspace.") ? "workspace.".length : 0;
-    if (!line.startsWith("members", at)) continue;
-    for (const piece of line.slice(at + "members".length).split(/["',=[\]]/)) if (piece.trim() !== "" && members.length < 1_000) members.push(piece.trim());
+    const key = /^\W*(?:workspace\W+)?members/.exec(line);
+    if (!key) continue;
+    for (const piece of line.slice(key[0].length).split(/["',=[\]]/)) if (piece.trim() !== "" && members.length < 1_000) members.push(piece.trim());
   }
-  return `[workspace]\nmembers = ${JSON.stringify(members)}\n`;
+  return members;
 }
 
 /** The parts of a path as Rust's `Path::components` gives them: no empty part, no `.`. */
