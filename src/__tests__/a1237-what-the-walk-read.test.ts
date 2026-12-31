@@ -12,7 +12,7 @@ import * as path from "node:path";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { anySignatureChanged, oneLookEach, signatureMap } from "../live/file-signature.js";
 import { callMark, LiveIntelligence } from "../live/index.js";
-import { resetPrivateGuard } from "../live/private-guard.js";
+import { guardRefusalReason, resetPrivateGuard } from "../live/private-guard.js";
 import { scanProjectTree, treeResolutionGroups } from "../project-tree.js";
 
 let root: string;
@@ -339,6 +339,17 @@ describe("a workspace member whose package.json is broken keeps its name (Y4, Z5
     start();
     expect(why("npm", "zq-g")).toContain("git");
   });
+  const forms: Array<[string, string]> = [["a path", "/opt/zq"], ["a home path", "~/zq"], ["a drive", "C:\\x\\zq"], ["a folder with a blank", "file:../../my v"], ["a folder, backslashes", "file:..\\..\\v"], ["exec", "exec:./x.js"], ["an alias", "npm:zq-real@1.0.0"], ["owner and name", "zqorg/zq"]];
+  it.each(forms)("a member with a comma missing, read for the first time: what its text shows to come from %s is withheld (C2, C3)", async (_how, spec) => {
+    await write({ ...base, "pk/w/package.json": headed(`"zq-g": ${JSON.stringify(spec)}\n"chalk": "5.0.0"`) });
+    start();
+    expect([why("npm", "zq-g") !== null, why("npm", "ms"), why("npm", "chalk")]).toEqual([true, null, null]);
+  });
+  it("a shim of a public package the file requires by version is no source of it, a git source beside a version is (C4)", async () => {
+    await write({ "package.json": manifest("s", {}, { workspaces: ["pk/*"] }), "pk/w/package.json": `{ "name": "w", "browser": { "lodash": "./shims/lodash.js" }, "peerDependencies": { "zq-g": "1.0.0" } "dependencies": { "lodash": "4.17.0", ${GIT_G} } }` });
+    start();
+    expect([why("npm", "lodash"), why("npm", "zq-g") !== null]).toEqual([null, true]);
+  });
   it("a manifest only Bun reads, with comments, is a whole one: what it no longer takes from git is free", async () => {
     await write({ ...base, "pk/w/package.json": `// ours\n${headed(`${GIT_G},`)}` });
     start();
@@ -492,6 +503,22 @@ describe("a file that ends in NULs, as the disk leaves one when the power goes: 
     expect(["zq-mem", "zq-dep", "zq-c", "serde"].map((name) => why("crates.io", name) !== null)).toEqual([true, true, true, false]);
   });
 
+  it("two that name each other as their root end in an answer (C5)", async () => {
+    await write({ ...G, "a/Cargo.toml": `${crate("a").replace('edition = "2021"', 'edition = "2021"\nworkspace = "../b"')}\0\0`, "b/Cargo.toml": `${crate("zq-b").replace('edition = "2021"', 'edition = "2021"\nworkspace = "../a"')}\0\0` });
+    start(path.join(root, "a"));
+    const reason = why("crates.io", "serde");
+    expect(reason).toContain("Cargo.toml");
+    expect(reason).not.toContain("RangeError");
+    expect(why("npm", "ms")).toBeNull();
+  });
+  it("eighteen nested ones are each read once", async () => {
+    const deep = Array.from({ length: 18 }, (_, i) => `d${i}`);
+    const files = Object.fromEntries(deep.map((_, i) => [`${deep.slice(0, i).map((d) => `${d}/`).join("")}Cargo.toml`, `${crate(`zq-n${i}`)}\0\0`]));
+    await write({ ...G, ...files, [`${deep.join("/")}/Cargo.toml`]: crate("last") });
+    start(path.join(root, ...deep));
+    expect([why("crates.io", "serde"), why("crates.io", "zq-n0") !== null, why("crates.io", "zq-n17") !== null]).toEqual([null, true, true]);
+  });
+
   it("a Cargo.toml above that is a template, no TOML, withholds nothing of a crate below it", async () => {
     await write({ ...G, "Cargo.toml": "[package]\nname = {{ name }}\n", "b/Cargo.toml": crate("b") });
     start(path.join(root, "b"));
@@ -508,4 +535,36 @@ it("a crate a member inherits before the root defines it is checked as soon as t
   await write({ "Cargo.toml": top('libc = "1"\n') });
   await call();
   expect(why("crates.io", "libc")).toBeNull();
+});
+
+describe("a server started in a workspace member, the lockfile of the root coming and going (C1)", () => {
+  // As a request is judged: with what other projects of this process are known to take from elsewhere.
+  const asked = (name: string) => live.runInContext(() => live.lookupPrivateReason("npm", name) ?? guardRefusalReason("npm", name));
+  const top = manifest("s", {}, { workspaces: ["pk/*"] });
+  const entry = (name: string) => ({ version: "1.0.0", resolved: `https://registry.npmjs.org/${name}/-/${name}-1.0.0.tgz`, integrity: "sha512-x" });
+  const locked = JSON.stringify({ name: "s", lockfileVersion: 3, packages: { "": { name: "s", workspaces: ["pk/*"] }, "node_modules/a": { resolved: "pk/a", link: true }, "pk/a": { name: "a", version: "1.0.0", dependencies: { ms: "1.0.0" } }, "node_modules/b": { resolved: "pk/b", link: true }, "pk/b": { name: "b", version: "1.0.0" }, "node_modules/ms": entry("ms") } });
+  const files = { ".git/HEAD": "ref: refs/heads/main\n", "package.json": top, "pk/a/package.json": manifest("a", { ms: "1.0.0" }), "pk/b/package.json": manifest("b", {}) };
+  const withGit = manifest("b", { lodash: "github:zqorg/lodash" });
+  it("a public name taken from git for a while is checked again once nothing takes it from there", async () => {
+    await write(files);
+    start(path.join(root, "pk", "a"));
+    await write({ "pk/b/package.json": withGit });
+    await call();
+    expect(asked("lodash")).not.toBeNull();
+    await write({ "pk/b/package.json": manifest("b", {}), "package-lock.json": locked });
+    await call();
+    expect(asked("lodash")).toBeNull();
+  });
+  it("and stays withheld while something does", async () => {
+    await write(files);
+    start(path.join(root, "pk", "a"));
+    await write({ "pk/b/package.json": withGit });
+    await call();
+    await write({ "package-lock.json": locked });
+    await call();
+    expect(asked("lodash")).not.toBeNull();
+    fs.rmSync(path.join(root, "package-lock.json"));
+    await call();
+    expect(asked("lodash")).not.toBeNull();
+  });
 });

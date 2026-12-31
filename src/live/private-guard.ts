@@ -231,6 +231,17 @@ export function setNonRegistryNames(root: string, entries: Array<{ ecosystem: st
 }
 
 /**
+ * `source` read its project from a folder that holds `root` now, the one it was read from before (a lockfile appeared at the
+ * workspace's root), and what is below `root` is in its new list. Left as it was, the list of `root` counted as another project's
+ * that nobody reads again: a public name it took from git for a while stayed withheld until a restart (review of 2026-12-31, C1).
+ */
+export function leaveNonRegistryRoot(root: string, source: PrivateNameSource): void {
+  if (!nonRegistryByProject.has(root)) return;
+  for (const other of liveSources()) if (other !== source && other.getProjectRoot?.() === root) return;
+  setNonRegistryNames(root, []);
+}
+
+/**
  * Why `name` is withheld because another scanned project (not `ownRoot`) takes it from a
  * non-registry source, or null. `declaresFromRegistry(eco, n, why)` exempts a name the project being asked
  * about declares as a registry dependency, with or without a lockfile (`why` is the other project's reason).

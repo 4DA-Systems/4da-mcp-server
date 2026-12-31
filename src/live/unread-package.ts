@@ -45,8 +45,10 @@ function valueIn(text: string, end?: { more: boolean }): unknown {
 
 /** Fields of a package.json whose text value is a path or an address and names no dependency. */
 const NOT_DEPENDENCIES = new Set(["name", "version", "description", "homepage", "url", "repository", "bugs", "license", "main", "module", "browser", "types", "typings", "type", "bin", "man", "exports", "import", "require", "default", "node", "author", "email", "directory", "$schema", "funding", "packageManager"]);
-/** A spec that names a place other than the registry by its own words: a scheme, or a relative path. */
-const PLACE = /^(?:git(?:\+[a-z]+)?:|git@|ssh:|github:|gitlab:|bitbucket:|gist:|https?:\/\/|file:|link:|portal:|workspace:|\.{1,2}\/)\S*$|^[\w.-]+\/[\w.-]+(?:#\S*)?$/i;
+/** A spec that names a source other than the registry's package of its name by its own words: a scheme (`npm:`, an alias, too). */
+const SCHEME = /^(?:git(?:\+[a-z]+)?:|git@|ssh:|github:|gitlab:|bitbucket:|gist:|https?:\/\/|file:|link:|portal:|workspace:|exec:|patch:|npm:)./i;
+/** One that does so by its form alone: a path, or `owner/name`. So may the value of a script, or of a `browser` field. */
+const FORM = /^(?:\.{1,2}|~|[a-z]:)?[\\/]|^[\w.-]+\/[\w.-]+(?:#\S*)?$/i;
 
 /**
  * What the raw text of a package.json that is no whole conflict shows: the names it gives a source other than the
@@ -64,10 +66,23 @@ function shownIn(raw: string): Record<string, unknown> {
   return { dependencies: placesIn(text) };
 }
 
-/** Every `"name": "spec"` in `text` whose spec says a place other than the registry. One pass. */
+/**
+ * Every `"name": "spec"` in `text` whose spec says a source other than the registry. One that says it by its form alone is
+ * passed over where the text gives the name a version too: `"browser": { "lodash": "./shims/lodash.js" }` withheld the public
+ * lodash the file requires (review of 2026-12-31, C4). One pass.
+ */
 function placesIn(text: string): Record<string, string> {
   const dependencies: Record<string, string> = {};
-  for (const m of text.matchAll(/"([^"\\\n]{1,214})"[ \t]{0,8}:[ \t]{0,8}"([^"\\\n]{1,1000})"/g)) if (!NOT_DEPENDENCIES.has(m[1]) && PLACE.test(m[2])) dependencies[m[1]] = m[2];
+  const byForm = new Map<string, string>();
+  const versions = new Set<string>();
+  for (const m of text.matchAll(/"([^"\\\n]{1,214})"[ \t]{0,8}:[ \t]{0,8}("(?:[^"\\\n]|\\.){1,1000}")/g)) {
+    const spec = NOT_DEPENDENCIES.has(m[1]) ? null : stringValue(m[2])?.trim();
+    if (!spec) continue;
+    if (SCHEME.test(spec)) dependencies[m[1]] = spec;
+    else if (FORM.test(spec)) byForm.set(m[1], spec);
+    else if (PLAIN_RANGE.test(spec)) versions.add(m[1]);
+  }
+  for (const [name, spec] of byForm) if (!versions.has(name) && !Object.hasOwn(dependencies, name)) dependencies[name] = spec;
   return dependencies;
 }
 

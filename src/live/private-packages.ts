@@ -4555,8 +4555,12 @@ export const MAX_MEMBER_PLACES_WATCHED = 1_024;
 /** Those of each reading, by the manifests its calls share: a place is an input of the first call that met it. */
 const watchedIn = new WeakMap<CargoManifestsRead, Set<string>>();
 
-/** manifestPrivateSources for a Cargo.toml, in the pass that is open. */
-function cargoPrivateSources(dir: string, options: ManifestSourceOptions & { manifests: CargoManifestsRead }): PrivateIndexEntry[] {
+/**
+ * manifestPrivateSources for a Cargo.toml, in the pass that is open. `alone`: not what is above it, for a damaged one on the way up,
+ * whose reader goes to each of those itself: two that name each other as their root ended in a RangeError, and 18 nested ones gave
+ * their entries 2^18 times (review of 2026-12-31, C5).
+ */
+function cargoPrivateSources(dir: string, options: ManifestSourceOptions & { manifests: CargoManifestsRead }, alone = false): PrivateIndexEntry[] {
   const found: PrivateIndexEntry[] = [];
   const unread = new Map<string, PrivateIndexEntry>();
   const noteUnread = (file: string, reason: string) => {
@@ -4778,7 +4782,7 @@ function cargoPrivateSources(dir: string, options: ManifestSourceOptions & { man
       if (said.unread !== null && !unread.has(file) && (said.unread !== NOT_PARSED || cargoTextNamesPrivate(text))) unread.set(file, outside ? { ...unreadEntry(file, reasonAs(said.unread, file, ABOVE_PROJECT)), shown: ABOVE_PROJECT } : unreadEntry(file, said.unread));
       for (const entry of said.entries) follow(entry, "beside");
     }
-    if (options.taken === undefined && !workspace.root && own.text) {
+    if (options.taken === undefined && !workspace.root && own.text && !alone) {
       // A member of a workspace whose root is elsewhere, with or without a Cargo.lock: the root's path, git and
       // private-registry crates (`{ workspace = true }` inherits them), the crates it patches and every member crate are
       // this project's own (review 2026-11-24: started in a member, an inherited path crate went to index.crates.io). The
@@ -4789,7 +4793,7 @@ function cargoPrivateSources(dir: string, options: ManifestSourceOptions & { man
         const roots: CargoRootsRead = options.roots ?? new Map();
         let kept = roots.get(holder);
         if (!kept) {
-          const entries = cargoPrivateSources(holder, options);
+          const entries = cargoPrivateSources(holder, options, damaged);
           kept = { entries: damaged ? entries.filter((p) => p.unread === undefined || p.file !== path.join(holder, "Cargo.toml")) : entries };
           roots.set(holder, kept);
         }

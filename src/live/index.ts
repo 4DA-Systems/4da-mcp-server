@@ -65,7 +65,8 @@ import {
   unreadRuleReason,
 } from "./private-packages.js";
 import { PrivateAwareFixPathSources } from "./private-fix-sources.js";
-import { guardRefusalReason, nameForms, serverAnswersToken, NOT_REGISTRY_MARK, nonRegistryElsewhere, nonRegistryProjectCount, privateShortIndex, unreadFileElsewhere, registerPrivateNames, rememberedPrivate, rememberedPrivateCount, foundPublicAgain, rememberPrivateName, setNonRegistryNames, shortKey, unregisterPrivateNames, withPrivateContext, guardEpoch } from "./private-guard.js";
+import { isInside } from "../repository-top.js";
+import { guardRefusalReason, leaveNonRegistryRoot, nameForms, serverAnswersToken, NOT_REGISTRY_MARK, nonRegistryElsewhere, nonRegistryProjectCount, privateShortIndex, unreadFileElsewhere, registerPrivateNames, rememberedPrivate, rememberedPrivateCount, foundPublicAgain, rememberPrivateName, setNonRegistryNames, shortKey, unregisterPrivateNames, withPrivateContext, guardEpoch } from "./private-guard.js";
 import type {
   InstallDriftRecord,
   ResolutionProvenance,
@@ -1167,7 +1168,10 @@ export class LiveIntelligence {
         throw new ProjectFolderAway();
       }
     }
+    const before = this.projectRoot;
     this.putInPlace(next);
+    // Only a folder that holds the last one: one below it has not read what is beside it.
+    if (before !== null && projectRoot !== null && before !== projectRoot && isInside(before, projectRoot, path)) leaveNonRegistryRoot(before, this);
     this.initialized = true;
     // Read: out of FAILED (only an init that finishes gets here).
     this.failure = null;
