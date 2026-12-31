@@ -868,10 +868,10 @@ export interface UnlockedManifestSources {
  *
  * `inputs` is given the other files read on the way (the workspace root a Cargo.toml inherits from) with their signatures.
  */
-export const unlockedManifestSources = (root: string, manifests: ReadonlyArray<{ path: string; ecosystem: string }>, known: ReadonlyArray<ResolutionGroup>, inputs?: Map<string, FileSignature>): UnlockedManifestSources => runSteps(unlockedManifestSourcesSteps(root, manifests, known, inputs));
+export const unlockedManifestSources = (root: string, manifests: ReadonlyArray<{ path: string; ecosystem: string; named?: true }>, known: ReadonlyArray<ResolutionGroup>, inputs?: Map<string, FileSignature>): UnlockedManifestSources => runSteps(unlockedManifestSourcesSteps(root, manifests, known, inputs));
 
 /** The same as steps, pausing between the readings of files in a merge conflict. `pass`: the Cargo members the walk has read. */
-export function* unlockedManifestSourcesSteps(root: string, manifests: ReadonlyArray<{ path: string; ecosystem: string }>, known: ReadonlyArray<ResolutionGroup>, inputs?: Map<string, FileSignature>, pass?: MemberPass): Steps<UnlockedManifestSources> {
+export function* unlockedManifestSourcesSteps(root: string, manifests: ReadonlyArray<{ path: string; ecosystem: string; named?: true }>, known: ReadonlyArray<ResolutionGroup>, inputs?: Map<string, FileSignature>, pass?: MemberPass): Steps<UnlockedManifestSources> {
   const reads = new Map<string, FileSignature>();
   let ours = true;
   // Each file in a merge conflict by its sides. The second reading has a pass of its own: what the first parsed is the other side's.
@@ -893,7 +893,7 @@ export function* unlockedManifestSourcesSteps(root: string, manifests: ReadonlyA
   return out;
 }
 
-function unlockedSourcesOnce(root: string, manifests: ReadonlyArray<{ path: string; ecosystem: string; changed?: true }>, known: ReadonlyArray<ResolutionGroup>, inputs?: Map<string, FileSignature>): UnlockedManifestSources {
+function unlockedSourcesOnce(root: string, manifests: ReadonlyArray<{ path: string; ecosystem: string; changed?: true; named?: true }>, known: ReadonlyArray<ResolutionGroup>, inputs?: Map<string, FileSignature>): UnlockedManifestSources {
   const out: UnlockedManifestSources = { entries: [], unread: [], files: [] };
   // What the manifests of each ecosystem have had read for them so far (UNLOCKED_READING).
   const readFor = new Map<string, number>();
@@ -945,10 +945,11 @@ function unlockedSourcesOnce(root: string, manifests: ReadonlyArray<{ path: stri
           else if (entry.name) out.entries.push({ ecosystem, entry });
         }
       } else if (ecosystem === "PyPI") {
-        // One that reads is a group (unlockedPythonGroups); this one did not when the project was walked, or a uv.lock holds its project.
-        const { entries, unread } = unreadPyprojectSources(path.join(dir, base));
+        // One that reads is a group (unlockedPythonGroups); this one did not when the project was walked, or a lockfile above holds its project.
+        const { entries, unread, whole } = unreadPyprojectSources(path.join(dir, base));
         for (const entry of entries) out.entries.push({ ecosystem, entry });
-        if (unread) notRead(ecosystem, unread);
+        // (The index of a Poetry or PDM member is not the one of the project whose lockfile lists it: 6.7.2 checked that project's packages.)
+        if (unread && !(m.named && whole)) notRead(ecosystem, unread);
         const { heard, inputs: included = [] } = heardInFolder(dir, root, m.changed ? { file: path.join(dir, base), error: null } : undefined);
         if (heard) (out.heard ??= []).push({ dir, heard: { ...heard, wide: [...heard.wide, ...sourcesAbove(dir, root, above)] } });
         for (const file of included) if (inputs && !inputs.has(file)) inputs.set(file, fileSignature(file));

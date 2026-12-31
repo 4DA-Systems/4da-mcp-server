@@ -362,7 +362,7 @@ export interface TreeDiscovery {
   /** `unreadable`: the manifest could not be parsed, so what it declares is unknown. */
   unlockedManifests?: Array<{ path: string; ecosystem: string; dependencies: number; unreadable?: string }>;
   /** Every Cargo.toml and package.json with no lockfile and in no group, one that declares nothing too, read for the private sources it names: UNLOCKED_READ.bound of them, those that declare a dependency first (`unlockedManifests` lists fewer). */
-  unlockedForSources?: Array<{ path: string; ecosystem: string; unread?: true }>;
+  unlockedForSources?: Array<{ path: string; ecosystem: string; unread?: true; named?: true }>;
   /** Every such manifest found (`unlockedManifests` may list fewer). */
   unlockedManifestsCount?: number;
   /** Lockfiles that were scanned although .gitignore lists them, relative to the root. */
@@ -655,7 +655,7 @@ const declaresCargoWorkspace = (content: string): boolean => {
 };
 
 /** A manifest no lockfile pins. `bare`: it declares no dependency that is counted, or it is the pyproject.toml of a project a uv.lock above holds, so it is read for its sources and never listed. */
-type UnlockedManifest = { name: string; ecosystem: string; dependencies: number; unreadable?: string; bare?: true };
+type UnlockedManifest = { name: string; ecosystem: string; dependencies: number; unreadable?: string; bare?: true; named?: true };
 
 /** Whether nothing that is a file stands at the path whose reading threw `error` (a folder of that name): no tool takes anything from it. */
 const noFileThere = (error: unknown): boolean => unreadPart(error).kind === "nothing";
@@ -727,9 +727,11 @@ function unlockedManifestsIn(dir: string, rel: string, names: string[], covers: 
       const count = declared.deps.length + declared.devDeps.length || tomlDependencyEntries(content, "pyproject");
       const project = /^name\s*=\s*["']([^"']+)["']/m.exec(tomlTable(content, "project") ?? tomlTable(content, "tool.poetry") ?? "")?.[1] ?? null;
       if (count > 0 && !(project && covers.some((c) => c.coversPythonProject(project)))) out.push({ name: "pyproject.toml", ecosystem: "PyPI", dependencies: count });
-      // A uv workspace member: its own `[tool.uv.sources]` say where a dependency comes from that the lock does not hold yet,
-      // and nobody read them beside a lock that lists the member (fifth review of the readers, U1, 2026-12-29; in 6.7.2 too).
-      else if (project && covers.some((c) => c.coversUvProject(project))) out.push({ name: "pyproject.toml", ecosystem: "PyPI", dependencies: count, bare: true });
+      // A project a lockfile above lists: its own file says where a dependency comes from that the lock does not hold yet, and
+      // nobody read it (uv: fifth review of the readers, U1, 2026-12-29; Poetry and PDM: a private git dependency of a member was
+      // sent once a poetry.lock older than it appeared at the root, review of 2026-12-31, D1). `named`: of a Poetry or PDM member only
+      // the sources it gives by name; an index of its own is not the root's, and would withhold every package no lockfile holds.
+      else if (project && covers.some((c) => c.coversPythonProject(project))) out.push({ name: "pyproject.toml", ecosystem: "PyPI", dependencies: count, bare: true, ...(covers.some((c) => c.coversUvProject(project)) ? {} : { named: true as const }) });
     } catch {
       // unreadable: nothing can be said about it
     }
@@ -1301,7 +1303,7 @@ function walkProjectTree(
           const readForSources = (name: string) => /(?:^|\/)(?:Cargo\.toml|package\.json)$/.test(name);
           // (A pyproject.toml that reads is a group of its own; one that does not may still hide a private index: third review, H3;
           // and one a uv.lock covers is no group, so its sources are read here: U1.)
-          if (readForSources(manifest.name) || manifest.unreadable !== undefined || manifest.bare) (manifest.bare ? bareForSources : forSources).push({ path: `${childRel}/${manifest.name}`, ecosystem: manifest.ecosystem, ...(manifest.unreadable !== undefined ? { unread: true as const } : {}) });
+          if (readForSources(manifest.name) || manifest.unreadable !== undefined || manifest.bare) (manifest.bare ? bareForSources : forSources).push({ path: `${childRel}/${manifest.name}`, ecosystem: manifest.ecosystem, ...(manifest.unreadable !== undefined ? { unread: true as const } : {}), ...(manifest.named ? { named: true as const } : {}) });
           if (manifest.name === "pyproject.toml" && manifest.unreadable !== undefined) noteUnreadPyproject(sub);
           if (manifest.bare) continue;
           unlockedCount++;

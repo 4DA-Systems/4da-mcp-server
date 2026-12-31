@@ -66,21 +66,40 @@ function shownIn(raw: string): Record<string, unknown> {
   return { dependencies: placesIn(text) };
 }
 
+/** The tables of a package.json that say where a dependency comes from. */
+const TABLES = new Set(["dependencies", "devDependencies", "optionalDependencies", "peerDependencies", "overrides", "resolutions", "catalog", "catalogs"]);
+/** A key with its text value, its `{` or neither; any other string; a brace. */
+const TOKENS = /"([^"\\\n]{1,214})"[ \t]{0,8}:[ \t]{0,8}(?:("(?:[^"\\\n]|\\.){1,1000}")|(\{))?|"(?:[^"\\\n]|\\.){0,1000}"|[{}]/g;
+
 /**
  * Every `"name": "spec"` in `text` whose spec says a source other than the registry. One that says it by its form alone is
- * passed over where the text gives the name a version too: `"browser": { "lodash": "./shims/lodash.js" }` withheld the public
- * lodash the file requires (review of 2026-12-31, C4). One pass.
+ * passed over outside the tables of dependencies where the text gives the name a version too: `"browser": { "lodash":
+ * "./shims/lodash.js" }` withheld the public lodash the file requires (review of 2026-12-31, C4). In such a table it counts
+ * whatever else is said: a plugin takes a package from a folder to develop with and gives its range to its peers (D2). Where
+ * a brace is missing or too many, a table may seem longer than it is, or over too soon: the name without a version counts there.
  */
 function placesIn(text: string): Record<string, string> {
   const dependencies: Record<string, string> = {};
   const byForm = new Map<string, string>();
   const versions = new Set<string>();
-  for (const m of text.matchAll(/"([^"\\\n]{1,214})"[ \t]{0,8}:[ \t]{0,8}("(?:[^"\\\n]|\\.){1,1000}")/g)) {
-    const spec = NOT_DEPENDENCIES.has(m[1]) ? null : stringValue(m[2])?.trim();
+  /** For each open brace, whether it is that of a table or inside one. */
+  const open: boolean[] = [];
+  /** The last key was that of a table, its brace on another line or missing. */
+  let opening = false;
+  for (const [token, key, value, brace] of text.matchAll(TOKENS)) {
+    const inTable = opening || open.at(-1) === true;
+    if (brace || token === "{") {
+      open.push(inTable || TABLES.has(key));
+      opening = false;
+    } else if (token === "}") {
+      open.pop();
+      opening = false;
+    } else if (value === undefined) opening ||= TABLES.has(key);
+    const spec = value === undefined || NOT_DEPENDENCIES.has(key) ? null : stringValue(value)?.trim();
     if (!spec) continue;
-    if (SCHEME.test(spec)) dependencies[m[1]] = spec;
-    else if (FORM.test(spec)) byForm.set(m[1], spec);
-    else if (PLAIN_RANGE.test(spec)) versions.add(m[1]);
+    if (SCHEME.test(spec) || (inTable && FORM.test(spec))) dependencies[key] = spec;
+    else if (FORM.test(spec)) byForm.set(key, spec);
+    else if (inTable || PLAIN_RANGE.test(spec)) versions.add(key);
   }
   for (const [name, spec] of byForm) if (!versions.has(name) && !Object.hasOwn(dependencies, name)) dependencies[name] = spec;
   return dependencies;

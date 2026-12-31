@@ -152,7 +152,7 @@ function walkShape(listed: ReturnType<ProjectWalk>): string {
 }
 
 /** A manifest no lockfile holds (TreeDiscovery). `unread`, `unreadable`: it did not read when the project was walked. */
-type ListedManifest = { path: string; ecosystem: string; unread?: true; unreadable?: string; changed?: true };
+type ListedManifest = { path: string; ecosystem: string; unread?: true; unreadable?: string; changed?: true; named?: true };
 /** What a reading of the manifests that are no group gave, put in place with the groups it was read with (applyGroupsSteps). */
 type UnlockedRead = { sources: LiveIntelligence["unlockedSources"]; pass: MemberPass };
 const isUnreadPython = (m: ListedManifest): boolean => m.ecosystem === "PyPI" && (m.unread === true || m.unreadable !== undefined);
@@ -782,7 +782,9 @@ export class LiveIntelligence {
    * The names of projects that were read and that the walk now passes over, their folders still there (a `.gitignore` that names one,
    * for a while or for good). Their files say what they said: a private git dependency of one was sent once the folder was ignored,
    * where a server that walks once withheld it (review of 2026-12-31, Y1). Kept until the walk comes to the folder again, or every
-   * file that gave the name is gone (with the first alone, the lockfile deleted freed a name the manifest gives too: Z3).
+   * file that gave the name is gone (with the first alone, the lockfile deleted freed a name the manifest gives too: Z3). A file in
+   * a folder the walk comes to speaks for itself, whichever folder's project gave the name: with the root moved down to a member,
+   * what that member no longer took from a folder stayed withheld (D5).
    */
   private namesLeftOut(projectRoot: string | null, present: ReadonlySet<string>): LeftOut {
     const out = new Map<string, LeftOutName[]>();
@@ -790,7 +792,7 @@ export class LiveIntelligence {
     if (visited === null || projectRoot === null || before === null || !(insideDir(projectRoot, before) || insideDir(before, projectRoot))) return out;
     const add = (key: string, name: LeftOutName) => {
       const had = out.get(key);
-      if (visited.has(name.dir) || had?.some((one) => one.file === name.file) || !projectExists(name.file)) return;
+      if (visited.has(name.dir) || visited.has(path.dirname(path.resolve(name.file))) || had?.some((one) => one.file === name.file) || !projectExists(name.file)) return;
       if (had) had.push(name);
       else out.set(key, [name]);
     };
@@ -1034,7 +1036,7 @@ export class LiveIntelligence {
   private *readUnlockedSources(root: string, manifests: readonly ListedManifest[], known: ResolutionGroup[], pass?: MemberPass): Steps<LiveIntelligence["unlockedSources"]> {
     try {
       // Signatures first: a write that lands while a manifest is read still reads as a change.
-      // A pyproject.toml that reads is a group, whose rules are read as a group's: only one that was not read is here, or one a uv.lock covers.
+      // A pyproject.toml that reads is a group, whose rules are read as a group's: only one that was not read is here, or one a lockfile above covers.
       const python = new Set(known.filter((g) => mapEcosystem(g.language) === "PyPI").map((g) => path.resolve(g.dir)));
       const listed = manifests.filter((m) => {
         const base = path.basename(m.path);

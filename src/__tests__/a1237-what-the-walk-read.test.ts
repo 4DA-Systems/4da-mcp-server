@@ -13,6 +13,7 @@ import { createRequire, syncBuiltinESMExports } from "node:module";
 import { anySignatureChanged, oneLookEach, signatureMap } from "../live/file-signature.js";
 import { callMark, LiveIntelligence } from "../live/index.js";
 import { guardRefusalReason, resetPrivateGuard } from "../live/private-guard.js";
+import { unlockedManifestSources } from "../live/resolution.js";
 import { scanProjectTree, treeResolutionGroups } from "../project-tree.js";
 
 let root: string;
@@ -566,5 +567,80 @@ describe("a server started in a workspace member, the lockfile of the root comin
     fs.rmSync(path.join(root, "package-lock.json"));
     await call();
     expect(asked("lodash")).not.toBeNull();
+  });
+});
+
+describe("a Poetry or PDM member below the project's lockfile (D1)", () => {
+  const poetry = (name: string, dependencies: string, more = "") => `[tool.poetry]\nname = "${name}"\nversion = "0.1.0"\n\n[tool.poetry.dependencies]\npython = "^3.9"\n${dependencies}${more}`;
+  const pdm = (name: string, dependencies: string[], more = "") => `[project]\nname = "${name}"\nversion = "0.1.0"\ndependencies = ${JSON.stringify(dependencies)}\n${more}`;
+  const locked = (name: string, more = "") => `[[package]]\nname = "${name}"\nversion = "1.0"\n${more}\n`;
+  const source = (tool: string) => `\n[[tool.${tool}.source]]\nname = "own"\nurl = "https://pypi.zq.invalid/simple"\n`;
+  const kinds: Array<[string, string, string, string, string, string]> = [
+    ["Poetry", "poetry.lock", `${locked("app-a", '\n[package.source]\ntype = "directory"\nurl = "pk/a"\n')}${locked("six")}[metadata]\nlock-version = "2.0"\n`, poetry("r", 'app-a = { path = "pk/a" }\n'), poetry("app-a", 'six = "^1"\nzq-x = { git = "https://zq.invalid/x.git" }\n'), poetry("app-a", 'six = "^1"\nidna = "^3"\n', source("poetry"))],
+    ["PDM", "pdm.lock", `[metadata]\nlock_version = "4.5.0"\n\n${locked("app-a", 'path = "./pk/a"\n')}${locked("six")}`, pdm("r", []), pdm("app-a", ["six", "zq-x @ git+https://zq.invalid/x.git"]), pdm("app-a", ["six", "idna"], source("pdm"))],
+  ];
+  for (const from of [".", "pk/a"]) {
+    it.each(kinds)(`%s, started in ${from}: what the member takes from git and the lockfile lacks is withheld when the lockfile appears`, async (_kind, lock, text, top, member) => {
+      await write({ ".git/HEAD": "ref: refs/heads/main\n", "pyproject.toml": top, "pk/a/pyproject.toml": member });
+      start(path.join(root, from));
+      expect(why("PyPI", "zq-x")).not.toBeNull();
+      await write({ [lock]: text });
+      await call();
+      expect([why("PyPI", "zq-x") !== null, why("PyPI", "six")]).toEqual([true, null]);
+    });
+    it.each(kinds)(`%s, started in ${from}: an index of the member's own withholds no package of the project`, async (_kind, lock, text, top, _member, indexed) => {
+      await write({ ".git/HEAD": "ref: refs/heads/main\n", "pyproject.toml": top, "pk/a/pyproject.toml": indexed, [lock]: text });
+      start(path.join(root, from));
+      expect(["six", "idna", "attrs"].map((name) => why("PyPI", name))).toEqual([null, null, null]);
+    });
+  }
+  it("such an index read from one side of a merge conflict counts, as in any other project", async () => {
+    const indexed = kinds[0][5];
+    const read = () => unlockedManifestSources(root, [{ path: "a/pyproject.toml", ecosystem: "PyPI", named: true }], []).unread.length;
+    await write({ "a/pyproject.toml": indexed });
+    expect(read()).toBe(0);
+    await write({ "a/pyproject.toml": `<<<<<<< ours\n${indexed}=======\n${kinds[0][4]}>>>>>>> theirs\n` });
+    expect(read()).toBe(1);
+  });
+});
+
+describe("the root moved down to a member when the lockfile was deleted: what its own file no longer says is free (D5)", () => {
+  const pnpm = (spec: string) => ({ "pnpm-lock.yaml": `lockfileVersion: '9.0'\n\nimporters:\n\n  .: {}\n\n  pk/a:\n    dependencies:\n      lodash:\n        specifier: ${spec}\n        version: link:../../v/lodash\n\n  pk/b: {}\n` });
+  it("a name the member itself took from a folder", async () => {
+    const taken = manifest("a", { lodash: "file:../../v/lodash" });
+    await write({ ".git/HEAD": "ref: refs/heads/main\n", "package.json": manifest("s"), "pnpm-workspace.yaml": "packages:\n  - 'pk/*'\n", "pk/a/package.json": taken, "pk/b/package.json": manifest("b", { "zq-b": "github:zqorg/b" }), ...pnpm("file:../../v/lodash") });
+    start(path.join(root, "pk", "a"));
+    await write({ "pnpm-lock.yaml": null });
+    await call();
+    expect(why("npm", "lodash")).not.toBeNull();
+    await write({ "pk/a/package.json": manifest("a", { lodash: "^4.0.0" }) });
+    await call();
+    expect([why("npm", "lodash"), why("npm", "zq-b") !== null]).toEqual([null, true]);
+    await write({ "pk/a/package.json": taken });
+    await call();
+    expect(why("npm", "lodash")).not.toBeNull();
+  });
+});
+
+describe("a broken package.json, moved: a path beside a version of the same name (D2, D3)", () => {
+  const top = manifest("s", {}, { workspaces: ["pk/*"] });
+  const moved = async (text: string) => {
+    await write({ ".git/HEAD": "ref: refs/heads/main\n", "package.json": top, "pk/a/package.json": manifest("a"), "pk/w/package.json": manifest("w") });
+    start();
+    fs.rmSync(path.join(root, "pk", "w"), { recursive: true });
+    await write({ "pk/v/package.json": text });
+    await call();
+  };
+  it.each(["../../v/zq-p", "zqorg/zq-p"])("taken from %s to develop with, its range given to the peers: withheld", async (spec) => {
+    await moved(`{ "name": "w" "devDependencies": { "zq-p": "${spec}" }, "peerDependencies": { "zq-p": "^1.0.0" } }`);
+    expect(why("npm", "zq-p")).not.toBeNull();
+  });
+  it("in a table whose brace is on the next line, and in one inside another", async () => {
+    await moved('{ "name": "w" "peerDependencies": { "zq-p": "1", "zq-o": "1" }, "devDependencies":\n{ "zq-p": "../p" }, "overrides": { "x": { "zq-o": "../o" } } }');
+    expect([why("npm", "zq-p") !== null, why("npm", "zq-o") !== null]).toEqual([true, true]);
+  });
+  it.each(["4.0.0-alpha.8", "catalog:", "^4.0.0 || ^5.0.0-next.1", "latest"])("a field of the name of a public package the file requires as %s is no source of it", async (range) => {
+    await moved(`{ "name": "w" "devDependencies": { "prettier": "${range}", "x": "{" }, "prettier": "../../prettier.config.js" }`);
+    expect(why("npm", "prettier")).toBeNull();
   });
 });

@@ -503,9 +503,9 @@ describe("U1: a uv workspace member's own sources are read beside a uv.lock that
     ["poetry.lock", { "pyproject.toml": '[tool.poetry]\nname = "x"\nversion = "1"\n[tool.poetry.dependencies]\nidna = "3.0"\n', "poetry.lock": poetryLock(false).replace("[metadata]", '[[package]]\nname = "a"\nversion = "1"\noptional = false\npython-versions = "*"\nfiles = []\n\n[metadata]') }],
     ["pdm.lock", { "pyproject.toml": py(["idna"]), "pdm.lock": '[metadata]\nlock_version = "4.5"\n\n[[package]]\nname = "idna"\nversion = "3.0"\nsummary = "a"\n\n[[package]]\nname = "a"\nversion = "1"\nsummary = "a"\n' }],
     ["package-lock.json", { "package.json": J({ name: "r" }), "package-lock.json": J({ name: "r", lockfileVersion: 3, packages: { "": { name: "r" } } }) }],
-  ])("a project with a %s and no uv.lock is given nothing more to read", (_lock, files) => {
+  ])("a project with a %s and no uv.lock: of a member only what it takes from elsewhere by name", (lock, files) => {
     write({ ...files, "w/a/pyproject.toml": py([], "", "a") });
-    expect((walk().discovery.unlockedForSources ?? []).filter((m) => m.path.endsWith("pyproject.toml"))).toEqual([]);
+    expect((walk().discovery.unlockedForSources ?? []).filter((m) => m.path.endsWith("pyproject.toml"))).toEqual(lock === "package-lock.json" ? [] : [{ path: "w/a/pyproject.toml", ecosystem: "PyPI", named: true }]);
   });
 
   // A known limit (CHANGELOG.md): what the lock does not list and declares nothing is read by nobody.
