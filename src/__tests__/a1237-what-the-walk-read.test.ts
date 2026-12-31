@@ -226,6 +226,22 @@ describe("a uv workspace with no lockfile (Y2)", () => {
     expect(why("PyPI", "zq-p")).not.toBeNull();
   });
 
+  const conflict = (line: string, other: string) => `<<<<<<< HEAD\n${line}\n=======\n${other}\n>>>>>>> b`;
+  const SOURCE = 'zq-p = { git = "https://zq.invalid/p" }';
+  it.each(
+    [
+      ["elsewhere", ROOT.replace('version = "1"', conflict('version = "1"', 'version = "2"'))],
+      ["at the source, ours", ROOT.replace(SOURCE, conflict(SOURCE, 'zq-o = { git = "https://zq.invalid/o" }'))],
+      ["at the source, theirs", ROOT.replace(SOURCE, conflict('zq-o = { git = "https://zq.invalid/o" }', SOURCE))],
+      ["at the members", ROOT.replace('members = ["pk/*"]', conflict('members = ["pk/*"]', 'members = ["libs/*"]'))],
+      ["half written", `${ROOT}\n<<<<<<< HEAD\n[tool.x`],
+    ].flatMap(([how, text]) => [".", "pk/w"].map((from) => [how, from, text])),
+  )("a root with a merge conflict %s, the server started in %s: the name is withheld", async (_how, from, text) => {
+    await write({ ".git/HEAD": "ref: refs/heads/main\n", "pyproject.toml": text, "pk/w/pyproject.toml": PLAIN });
+    start(path.join(root, from));
+    expect(why("PyPI", "zq-p")).not.toBeNull();
+  });
+
   it("the sources of a folder above that is no workspace root say nothing of the projects below it, as in uv", async () => {
     await write({ "pyproject.toml": ROOT.replace('[tool.uv.workspace]\nmembers = ["pk/*"]\n', ""), "pk/w/pyproject.toml": '[project]\nname = "w"\nversion = "1"\ndependencies = ["zq-p==1.0"]\n' });
     start();
