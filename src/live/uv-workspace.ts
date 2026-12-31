@@ -39,26 +39,25 @@ function uvKeys(text: string): Array<{ at: string[]; value: string }> {
 /** (A damaged root is none here: such a file withholds what is below it by a rule of its own.) */
 function uvRootIn(file: string): UvRoot | null {
   const got = readRuleFile(file);
-  if (got.state !== "read" || !got.text.includes("workspace")) return null;
+  if (got.state !== "read") return null;
   const keys = uvKeys(got.text).filter(({ at }) => tomlSegment(at[0]) === "workspace");
   const list = (key: string) => keys.filter(({ at }) => tomlSegment(at[1]) === key).flatMap(({ value }) => tomlValueStrings(value));
   return keys.length > 0 ? { file, members: list("members"), exclude: list("exclude"), sources: pyprojectManifestPrivate(got.text) } : null;
 }
 
-/** A form a pattern of `members` may have that is not read here (`[ab]`, `{a,b}`): it may name any folder. */
+/** A form a part of a pattern may have that is not read here (`[ab]`, `{a,b}`): in `members` that part may name any folder. */
 const UNREAD_FORM = /[[\]{}]/;
 
 /** Whether the pattern of `members` names the folder `rel`, part by part. */
 function isMember(pattern: string, rel: readonly string[]): boolean {
-  if (UNREAD_FORM.test(pattern)) return true;
-  const parts = pattern.replaceAll("\\", "/").split("/").filter((s) => s !== "" && s !== ".");
+  const parts = path.posix.normalize(pattern.replaceAll("\\", "/")).split("/").filter((s) => s !== "" && s !== ".");
   // The folders the pattern may have come to after each of its parts.
   let at = new Set([0]);
   for (const part of parts) {
     const next = new Set<number>();
     for (const i of at) {
       if (part === "**") for (let k = i; k <= rel.length; k++) next.add(k);
-      else if (i < rel.length && segmentMatches(part.toLowerCase(), rel[i].toLowerCase())) next.add(i + 1);
+      else if (i < rel.length && (UNREAD_FORM.test(part) || segmentMatches(part.toLowerCase(), rel[i].toLowerCase()))) next.add(i + 1);
     }
     at = next;
   }

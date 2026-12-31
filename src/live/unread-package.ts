@@ -110,15 +110,25 @@ export interface PackageDeclarations extends ManifestDeclarations {
   notJson: boolean;
 }
 
-/** The names the package.json of each workspace member gave when it last read as a manifest, by file, the latest last. */
-const lastNames = new Map<string, string[]>();
-const MOST_LAST_NAMES = 8_192;
+type Declared = ManifestDeclarations["declared"];
+/** What the package.json of each workspace member said when it last read as a manifest, by file, the latest last. */
+const lastSaid = new Map<string, { names: string[]; elsewhere: Declared }>();
+const MOST_LAST_SAID = 8_192;
+/** A version or a range of them, which says nothing of where a package comes from. */
+const PLAIN_RANGE = /^[\d.xX*^~<>=|\sv-]*$/;
 
-export function rememberNames(file: string, names: string[]): void {
-  lastNames.delete(file);
-  lastNames.set(file, names);
-  if (lastNames.size > MOST_LAST_NAMES) for (const oldest of lastNames.keys()) return void lastNames.delete(oldest);
+export function rememberMember(file: string, { names, declared }: { names: string[]; declared: Declared }): void {
+  lastSaid.delete(file);
+  lastSaid.set(file, { names, elsewhere: declared.filter((d) => !PLAIN_RANGE.test(d.spec)) });
+  if (lastSaid.size > MOST_LAST_SAID) for (const oldest of lastSaid.keys()) return void lastSaid.delete(oldest);
 }
+
+/**
+ * What the package.json of a workspace member that is no manifest now took from elsewhere than the registry when it last was one.
+ * A comma left out while a git dependency the lockfile did not hold yet stood in the file, and its name was sent (review of
+ * 2026-12-31, A2).
+ */
+export const lastElsewhere = (file: string): Declared => lastSaid.get(file)?.elsewhere ?? [];
 
 /**
  * The names of a workspace member whose package.json is no manifest: the ones it had when it last was one, and the one its text
@@ -134,7 +144,7 @@ export function namesInBroken(file: string): string[] {
     if (part.kind === "bytes") text = part.bytes.toString("utf8");
   }
   const shown = topLevelName(text);
-  return [...new Set([...(lastNames.get(file) ?? []), ...(shown === null ? [] : [shown])])];
+  return [...new Set([...(lastSaid.get(file)?.names ?? []), ...(shown === null ? [] : [shown])])];
 }
 
 /** The value of the first `"name"` of the outermost object in `text`, JSON as far as it goes (not an author's, nor a contributor's); null for none. One pass. */

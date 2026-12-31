@@ -60,7 +60,7 @@ import { ABSENT, fileSignature, ofFolder, type FileSignature } from "./live/file
 import { withReadsNoted } from "./live/reads-seen.js";
 import { refusedLinkOnPath, type RefusedLink } from "./path-links.js";
 import { tomlSyntaxProblem } from "./live/lockfile-parsers.js";
-import { goWorkFor, isRequirementsFileName } from "./live/lockfile-parsers-pygo.js";
+import { goWorkRootFor, isRequirementsFileName } from "./live/lockfile-parsers-pygo.js";
 import { keepMemberPass, oneMemberPass } from "./live/cargo-members.js";
 import { readTextFile } from "./live/text-file.js";
 import { unreadPart } from "./live/unread-file.js";
@@ -829,7 +829,7 @@ export function findWorkspaceRoot(dir: string): { redirect: WorkspaceRedirect } 
   // A Go module's go.mod is its own, but the go.work that uses it decides what is built.
   const wantsGo = names.includes("go.mod") && !names.includes("go.work") && [...own].every((e) => e === "go");
   if (!wantsJs && !crate && !project && !wantsGo) return null;
-  const work = wantsGo ? goWorkFor(start) : null;
+  const work = wantsGo ? goWorkRootFor(start) : null;
   let unconfirmed: { path: string; kind: string } | null = null;
   for (const ancestor of workspaceSearchDirs(start)) {
     const rel = path.relative(ancestor, start).replace(/\\/g, "/");
@@ -846,7 +846,7 @@ export function findWorkspaceRoot(dir: string): { redirect: WorkspaceRedirect } 
       if (lockfile) candidates.push({ lockfile, member: () => cover.coversPythonProject(project) });
     }
     if (wantsGo && projectExists(path.join(ancestor, "go.work"))) {
-      candidates.push({ lockfile: "go.work", member: () => work !== null && samePath(path.resolve(work.file), path.join(ancestor, "go.work")) });
+      candidates.push({ lockfile: "go.work", member: () => work !== null && samePath(path.resolve(work), path.join(ancestor, "go.work")) });
     }
     for (const { lockfile, member } of candidates) {
       if (member()) return { redirect: { root: ancestor, startedIn: start, lockfile, kind: WORKSPACE_KIND[lockfile] ?? lockfile } };

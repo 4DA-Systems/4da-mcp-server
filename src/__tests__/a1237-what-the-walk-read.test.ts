@@ -184,6 +184,9 @@ describe("a uv workspace with no lockfile (Y2)", () => {
     ...["git", "index"].map((kind): [string, boolean, Record<string, string>] => [`a member with an old uv.lock of its own that does not hold it (${kind})`, true, {
       "pyproject.toml": kind === "git" ? ROOT : `${ROOT.replace(/zq-p = .*/, 'zq-p = { index = "own" }')}\n[[tool.uv.index]]\nname = "own"\nurl = "https://pypi.zz.invalid/simple"\nexplicit = true\n`,
       "pk/w/pyproject.toml": PLAIN, "pk/w/uv.lock": 'version = 1\n[[package]]\nname = "six"\nversion = "1"\nsource = { registry = "https://pypi.org/simple" }\n' }]),
+    ["a folder no pattern names, one with a class of letters", false, { "pyproject.toml": ws('members = ["pk/[!_]*"]'), "examples/demo/pyproject.toml": PLAIN }],
+    ["a member by a path with ..", true, { "pyproject.toml": ws('members = ["x/../pk/*"]'), "pk/w/pyproject.toml": PLAIN }],
+    ["a member of a root whose table has an escape", true, { "pyproject.toml": ROOT.replace("[tool.uv.workspace]", '[tool.uv."work\\u0073pace"]'), "pk/w/pyproject.toml": PLAIN }],
     ["a member by a class of letters", true, { "pyproject.toml": ws('members = ["pk/[w]"]'), "pk/w/pyproject.toml": PLAIN }],
     ["two levels down, by **", true, { "pyproject.toml": ws('members = ["pk/**"]'), "pk/a/w/pyproject.toml": PLAIN }],
     ["a folder no pattern names", false, { "pyproject.toml": ROOT, "examples/demo/pyproject.toml": PLAIN }],
@@ -269,6 +272,29 @@ describe("a workspace member whose package.json is broken keeps its name (Y4, Z5
     expect(why("npm", "zq-m")).toContain("pk/w");
     expect([why("npm", "ms"), why("npm", "chalk")]).toEqual([null, null]);
   });
+  // A2: a slip while a dependency is written that the lockfile does not hold yet.
+  const DEPS = '"dependencies": { "ms": "1.0.0", "zq-g": "git+ssh://git@zq.invalid/g.git", "zq-f": "file:../../v" } }';
+  const slips: Array<[string, string]> = [
+    ["a comma left out", `{ "name": "zq-m" "version": "1.0.0", ${DEPS}`],
+    ["the last brace left out", `{ "name": "zq-m", "version": "1.0.0", ${DEPS}`.slice(0, -1)],
+    ["empty", ""],
+  ];
+  it.each(slips.flatMap(([how, text]) => [".", "pk/w"].map((from) => [how, from, text])))("%s, started in %s: what it takes from git or a folder is withheld, and free once the file says otherwise", async (_how, from, text) => {
+    await write({ ".git/HEAD": "ref: refs/heads/main\n", ...base, "pk/w/package.json": `{ "name": "zq-m", "version": "1.0.0", ${DEPS}` });
+    start(path.join(root, from));
+    const all = () => ["zq-m", "zq-g", "zq-f"].map((name) => why("npm", name) !== null);
+    expect(all()).toEqual([true, true, true]);
+    await write({ "pk/w/package.json": text });
+    await call();
+    resetPrivateGuard();
+    expect(all()).toEqual([true, true, true]);
+    expect(why("npm", "ms")).toBeNull();
+    await write({ "pk/w/package.json": manifest("zq-m", { "zq-g": "1.0.0" }) });
+    await call();
+    resetPrivateGuard();
+    expect(why("npm", "zq-g")).toBeNull();
+  });
+
   it.each(shown)("%s, from the start", async (_how, text) => {
     await write({ ...base, "pk/w/package.json": text });
     start();
@@ -320,5 +346,62 @@ describe("every file the walk opens is in its record", () => {
     }
     expect(opened.size).toBeGreaterThan(0);
     expect([...opened].filter((file) => !read.includes(file))).toEqual([]);
+  });
+});
+
+describe("the server started in a module of a go.work with a merge conflict (A1)", () => {
+  const WORK = "go 1.21\n\nuse (\n\t./cmd\n\t./m\n)\n";
+  const both = (a: string, b: string) => `<<<<<<< HEAD\n${a}=======\n${b}>>>>>>> b\n`;
+  const mods = { ".git/HEAD": "ref: refs/heads/main\n", "cmd/go.mod": "module github.com/zqorg/cmd\n\ngo 1.21\n\nrequire github.com/zqorg/m v1.0.0\n", "m/go.mod": "module github.com/zqorg/m\n\ngo 1.21\n" };
+  const kinds: Array<[string, string]> = [
+    ["in the go line", WORK.replace("go 1.21\n", both("go 1.21\n", "go 1.22\n"))],
+    ["over the whole file", both(WORK, `${WORK}// c\n`)],
+    ["in another use line", `${WORK}${both("use ./x\n", "use ./y\n")}`],
+    ["that takes the module out on one side", WORK.replace("\t./cmd\n", both("\t./cmd\n", ""))],
+  ];
+  it.each(kinds)("%s: the workspace's other module is withheld, from the start and while the server runs", async (_where, text) => {
+    await write({ ...mods, "go.work": WORK });
+    start(path.join(root, "cmd"));
+    expect(why("Go", "github.com/zqorg/m")).not.toBeNull();
+    await write({ "go.work": text });
+    await call();
+    resetPrivateGuard();
+    expect(why("Go", "github.com/zqorg/m")).not.toBeNull();
+    start(path.join(root, "cmd"));
+    expect(why("Go", "github.com/zqorg/m")).not.toBeNull();
+  });
+});
+
+describe("a file that ends in NULs, as the disk leaves one when the power goes: what its text shows is withheld", () => {
+  const G = { ".git/HEAD": "ref: refs/heads/main\n" };
+  const mod = "module github.com/zqorg/r\n\ngo 1.21\n\nrequire (\n\tgithub.com/pkg/errors v0.9.1\n\tgithub.com/zqorg/m v1.0.0\n)\n\nreplace github.com/zqorg/m => ../m\n";
+  const crate = (name: string) => `[package]\nname = "${name}"\nversion = "1.0.0"\nedition = "2021"\n\n[dependencies]\nserde = "1"\n`;
+  const cargoRoot = '[workspace]\nmembers = ["a", "b"]\n\n[workspace.dependencies]\nzq-c = { git = "https://zq.invalid/c" }\n';
+  const kinds: Array<[string, string, string, "Go" | "crates.io", string, Record<string, string>]> = [
+    ["go.mod", ".", "go.mod", "Go", "github.com/zqorg/m", { "go.mod": mod }],
+    ["its own module in a go.mod", ".", "go.mod", "Go", "github.com/zqorg/r", { "go.mod": mod }],
+    ["a sub-project's go.mod", ".", "api/go.mod", "Go", "github.com/zqorg/m", { "package.json": manifest("r", { ms: "0.7.0" }), "api/go.mod": mod }],
+    ["go.work above a module", "cmd", "go.work", "Go", "github.com/zqorg/m", { "go.work": "go 1.21\n\nuse (\n\t./cmd\n\t./m\n)\n", "cmd/go.mod": "module github.com/zqorg/cmd\n\ngo 1.21\n\nrequire github.com/zqorg/m v1.0.0\n", "m/go.mod": "module github.com/zqorg/m\n\ngo 1.21\n" }],
+    ["the workspace's Cargo.toml above a crate", "b", "Cargo.toml", "crates.io", "zq-c", { "Cargo.toml": cargoRoot, "a/Cargo.toml": crate("a"), "b/Cargo.toml": crate("b") }],
+  ];
+  it.each(kinds)("%s", async (_what, from, file, ecosystem, name, files) => {
+    await write({ ...G, ...files });
+    start(path.join(root, from));
+    expect(why(ecosystem, name)).not.toBeNull();
+    await write({ [file]: `${files[file]}\0\0` });
+    await call();
+    resetPrivateGuard();
+    expect(why(ecosystem, name)).not.toBeNull();
+    start(path.join(root, from));
+    expect(why(ecosystem, name)).not.toBeNull();
+    await write({ [file]: files[file] });
+    await call();
+    expect([why("Go", "github.com/pkg/errors"), why("crates.io", "serde")]).toEqual([null, null]);
+  });
+
+  it("a Cargo.toml above that is a template, no TOML, withholds nothing of a crate below it", async () => {
+    await write({ ...G, "Cargo.toml": "[package]\nname = {{ name }}\n", "b/Cargo.toml": crate("b") });
+    start(path.join(root, "b"));
+    expect(why("crates.io", "serde")).toBeNull();
   });
 });

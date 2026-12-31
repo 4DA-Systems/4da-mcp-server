@@ -4796,6 +4796,14 @@ function cargoPrivateSources(dir: string, options: ManifestSourceOptions & { man
         if (options.within !== undefined) kept.shown = shown;
         given(shown);
       }
+      // One above that is not text (NULs), or in half a conflict, is a manifest somebody broke, not a template: what it takes from where
+      // is not known, as it is for the server started beside it (2026-12-31).
+      for (const file of above.unread) {
+        const { got } = manifestOf(file);
+        if (got.state !== "unreadable" || got.bytes === undefined) continue;
+        const outside = !isInside(file, options.within ?? dir, path);
+        unread.set(file, outside ? { ...unreadEntry(file, reasonAs(got.reason, file, ABOVE_PROJECT)), shown: ABOVE_PROJECT } : unreadEntry(file, got.reason));
+      }
       if (above.unknown !== null) notKnown(root, workspace.inherits, `inherited from a workspace root (\`workspace = true\`) that was not read (${above.unknown})`);
       else if (above.root) {
         const { defines, shown } = above.root;

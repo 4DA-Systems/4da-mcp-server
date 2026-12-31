@@ -23,7 +23,7 @@ import { pdmDevRequirements, pyprojectRequirements, uvOverrideRequirements } fro
 import { inlineTableKeys, poetryLockedNames, poetryRequirements } from "./poetry-requirements.js";
 import { tomlHeader, tomlKeyValue, tomlLines, tomlString } from "./private-hosts.js";
 import { danglingDamage, INTERIOR_DAMAGE, manifestAheadProblem, manifestAheadText, notComparedProblem } from "./lockfile-parsers-rbphp.js";
-import { type DamagedFile, decodeText, shownPath, isMergeConflictError, lookedAt, metDamage, namedByInclude, readingFolder, readRuleFile, readTextFile, FileTooLargeError } from "./text-file.js";
+import { type DamagedFile, decodeText, shownPath, isMergeConflictError, lookedAt, metDamage, namedByInclude, readingFolder, readRuleFile, readTextFile, FileTooLargeError, UndecodedFileError } from "./text-file.js";
 import { withoutMarkers } from "./conflict-sides.js";
 import { mayHoldOptions, tablelessLockSources, unreadFileEntry, unreadLockSources, unreadPart, unreadRemedy } from "./unread-file.js";
 import { tomlSyntaxProblem } from "./lockfile-parsers.js";
@@ -2439,8 +2439,13 @@ export function resolveGo(cwd: string): VersionSource {
   let mod: ReturnType<typeof parseGoMod>;
   try {
     mod = parseGoMod(readTextFile(goModPath));
-  } catch {
-    return emptySource(); // present and unreadable: resolveVersionSource names it and why
+  } catch (error) {
+    // Present and unreadable: resolveVersionSource names it and why. What its text still shows to be local code stays
+    // withheld, its versions are not asked (NULs at its end where the disk had not written when the power went: 2026-12-31).
+    const shown = damagedText(error);
+    const { module, localReplaced } = shown === null ? { module: null, localReplaced: [] } : parseGoMod(shown);
+    const names = [...(module === null ? [] : [module]), ...localReplaced];
+    return { ...emptySource(), ...(names.length > 0 ? { privateIndex: names.map((name) => ({ name, version: null, registry: "local code (go.mod, which could not be read whole)", file: goModPath, local: true as const })) } : {}) };
   }
   const problems: LockfileProblem[] = [];
   // Every go.mod names its module; one that does not, and requires nothing, is not a go.mod.
@@ -2567,6 +2572,38 @@ export function goWorkFor(moduleDir: string, unreadable?: (file: string, error: 
     unreadable?.(file, error);
     return null;
   }
+  if (!goWorkUses(file, content, moduleDir)) return null;
+  const parsed = parseGoMod(content);
+  const touched = new Set<string>();
+  for (const [key, target] of parsed.replaces) {
+    touched.add(key.split(" ")[0]);
+    if (target) touched.add(target.module);
+  }
+  return { file, replacement: parsed.replacement, localReplaced: parsed.localReplaced, touches: (module) => touched.has(module) };
+}
+
+/**
+ * The go.work above `moduleDir` that uses it, or null. One in a merge conflict uses what either side does, one with NULs what it shows: taken for none, the
+ * module became a project by itself when the server was started in it, and the names of the workspace's other modules, which the
+ * go.work shows to be local code, were sent (review of 2026-12-31, A1).
+ */
+export function goWorkRootFor(moduleDir: string): string | null {
+  let work: string | null = null;
+  const found = goWorkFor(moduleDir, (file, error) => {
+    const shown = damagedText(error);
+    if (shown !== null && goWorkUses(file, shown, moduleDir)) work = file;
+  });
+  return found?.file ?? work;
+}
+
+/** What a go.mod or go.work in a merge conflict, or with NULs, shows line by line (both sides, no NUL); null for any other `error`. */
+function damagedText(error: unknown): string | null {
+  const bytes = isMergeConflictError(error) || error instanceof UndecodedFileError ? error.bytes : undefined;
+  return bytes ? withoutMarkers(bytes.toString("utf8").replaceAll("\0", "")) : null;
+}
+
+/** Whether a `use` directive of the go.work `file`, which holds `content`, names `moduleDir`. */
+function goWorkUses(file: string, content: string, moduleDir: string): boolean {
   const used: string[] = [];
   let inUse = false;
   for (const raw of content.split(/\r?\n/)) {
@@ -2579,15 +2616,7 @@ export function goWorkFor(moduleDir: string, unreadable?: (file: string, error: 
     else if (line.startsWith("use ") || line.startsWith("use\t")) used.push(line.slice(4).trim());
   }
   const here = path.resolve(moduleDir);
-  const uses = used.some((entry) => path.relative(path.resolve(path.dirname(file), entry.replace(/^["`]|["`]$/g, "")), here) === "");
-  if (!uses) return null;
-  const parsed = parseGoMod(content);
-  const touched = new Set<string>();
-  for (const [key, target] of parsed.replaces) {
-    touched.add(key.split(" ")[0]);
-    if (target) touched.add(target.module);
-  }
-  return { file, replacement: parsed.replacement, localReplaced: parsed.localReplaced, touches: (module) => touched.has(module) };
+  return used.some((entry) => path.relative(path.resolve(path.dirname(file), entry.replace(/^["`]|["`]$/g, "")), here) === "");
 }
 
 /** A `replace` target: another module version, or null for a local directory. */
