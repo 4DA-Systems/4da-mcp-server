@@ -215,7 +215,8 @@ describe("a file or folder that is away for one reading of it, and back as it wa
       });
       write(under("added", { "package.json": LIB.replace("@zq/lib", "zz-added"), "yarn.lock": lock("registry.npmjs.org").replaceAll("@zq/lib", "zz-added") }));
       await live.beginCall(callMark());
-      expect([at, why("npm", "zq-own") === null]).toEqual([at, false]);
+      // (What was read of the project before stands while its folder is away: it is not a project that could not be read.)
+      expect([at, why("npm", "zq-own") === null, live.initFailure()]).toEqual([at, false, null]);
       if (fs.existsSync(aside)) fs.renameSync(aside, root);
       await call();
       await call();
