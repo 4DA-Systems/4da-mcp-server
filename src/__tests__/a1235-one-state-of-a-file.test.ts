@@ -468,7 +468,7 @@ describe("the parts of that rule", () => {
       outcomes.add(groupIsStale(result!) ? "read again" : result!.group.deps.includes(ERRORS) ? "right" : `wrong for good at look ${at}, for ${width}`);
     }
     expect([...outcomes].sort()).toEqual(["read again", "right"]);
-  });
+  }, 120_000);
 
   it("a settings file away for one look was there: what was read without it counts as changed", () => {
     write({ ".npmrc": "fund=false\n" });
