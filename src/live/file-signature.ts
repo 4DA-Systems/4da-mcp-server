@@ -109,7 +109,7 @@ export function signatureMap(paths: Iterable<string>, withChange = false): Map<s
 
 /**
  * Adds `seen` (paths a reading opened or looked for, each with its signature from before) to `snapshot`, but for those it
- * holds. One that was not there is watched by its folder's signature too, as in signatureMap: many names looked for in one
+ * holds: those have to say the same of it (recordSignature). One that was not there is watched by its folder's signature too, as in signatureMap: many names looked for in one
  * folder cost one look at the disk. That signature is taken now, so the name is looked at once more after it: one that
  * appeared meanwhile reads as a change. Gives how many looks they cost a later call.
  */
@@ -118,7 +118,10 @@ export function addSignatures(snapshot: Map<string, FileSignature>, seen: Readon
   absentDirs.set(snapshot, dirs);
   let looks = 0;
   for (const [p, recorded] of seen) {
-    if (snapshot.has(p)) continue;
+    if (snapshot.has(p)) {
+      recordSignature(snapshot, p, recorded);
+      continue;
+    }
     snapshot.set(p, recorded);
     const dir = path.dirname(p);
     if (recorded !== ABSENT) looks++;

@@ -26,7 +26,7 @@ import * as path from "node:path";
 import { pathTextReach, refusedLinkOnPath, refusedLinkWords } from "./path-links.js";
 import { notOpenedWords } from "./path-reach.js";
 import { listedAbsent } from "./live/folder-listing.js";
-import { noteRead } from "./live/reads-seen.js";
+import { noteMissing, noteRead } from "./live/reads-seen.js";
 import { NotRegularFileError, readRegularFile } from "./live/text-file.js";
 
 /** Thrown for a path that is not touched: its text, or a link on the way to it, leaves this machine or names a device. */
@@ -61,7 +61,29 @@ function judge(p: fs.PathLike, lastFollowed = true): void {
 /** fs.existsSync, judged: false for a path that is not touched. */
 export function projectExists(p: fs.PathLike): boolean {
   noteRead(shown(p));
-  return !(typeof p === "string" && listedAbsent(p)) && projectPathRefusal(p) === null && fs.existsSync(p);
+  const there = () => !(typeof p === "string" && listedAbsent(p)) && projectPathRefusal(p) === null && fs.existsSync(p);
+  if (there()) return true;
+  noteMissing(shown(p), there);
+  return false;
+}
+
+/** `look`, a call that throws or gives undefined where nothing is there: then the path is noted as missing (reads-seen.ts). */
+function looking<T>(p: fs.PathLike, look: () => T): T {
+  const missing = () => noteMissing(shown(p), () => {
+    try {
+      return look() !== undefined;
+    } catch {
+      return false;
+    }
+  });
+  try {
+    const found = look();
+    if (found === undefined) missing();
+    return found;
+  } catch (error) {
+    missing();
+    throw error;
+  }
 }
 
 /** fs.statSync, judged (with `throwIfNoEntry: false`, a path that is not touched gives undefined, as an absent one). */
@@ -69,7 +91,7 @@ export const projectStatSync = ((p: fs.PathLike, options?: fs.StatSyncOptions) =
   noteRead(shown(p));
   if (options?.throwIfNoEntry === false && projectPathRefusal(p) !== null) return undefined;
   judge(p);
-  return fs.statSync(p, options);
+  return looking(p, () => fs.statSync(p, options));
 }) as typeof fs.statSync;
 
 /** fs.lstatSync, judged: every link on the way, not the last component's own (lstat does not follow it). */
@@ -83,7 +105,7 @@ export const projectLstatSync = ((p: fs.PathLike, options?: fs.StatSyncOptions) 
 export const projectReaddirSync = ((p: fs.PathLike, options?: unknown) => {
   noteRead(shown(p));
   judge(p);
-  return (fs.readdirSync as (p: fs.PathLike, o?: unknown) => unknown)(p, options);
+  return looking(p, () => (fs.readdirSync as (p: fs.PathLike, o?: unknown) => unknown)(p, options));
 }) as typeof fs.readdirSync;
 
 /** fs.opendirSync, judged. */

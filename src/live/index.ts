@@ -75,7 +75,7 @@ import type {
   LiveIntelligenceStatus,
 } from "./types.js";
 import { isOfflineMode } from "../env-flags.js";
-import { errorKind, initFailureReason, noProjectReason, type InitStep } from "./init-failure.js";
+import { errorKind, initFailureReason, noProjectReason, ProjectFolderAway, type InitStep } from "./init-failure.js";
 import { unsafeDirLabel } from "./shell-safe.js";
 import { projectExists } from "../project-fs.js";
 import { readManifestText } from "./text-file.js";
@@ -329,6 +329,8 @@ export class LiveIntelligence {
   private initStep: InitStep = "walking the project tree";
   /** What retryInit reads while FAILED: the folder the init started in and how its groups are listed again. */
   private rereadWith: { started: string; walk: ProjectWalk } | null = null;
+  /** Whether the start folder was there when the last walk began. */
+  private startedThere = false;
   /** A retry running now: a call that arrives meanwhile awaits it and never starts another. */
   private retrying: Promise<boolean> | null = null;
   /**
@@ -555,6 +557,7 @@ export class LiveIntelligence {
   /** The walk, run as the first step of reading the project; null (FAILED) when it throws. */
   private listProject(started: string, walk: ProjectWalk): ReturnType<ProjectWalk> | null {
     this.rereadWith = { started, walk };
+    this.startedThere = projectExists(started);
     // The watched folders as they are before the walk lists them: a change during the walk is seen on the next call.
     const before = new Map([...new Set([...this.watched.keys(), path.resolve(started)])].map((d) => [d, PROJECT_FOLDER.signature(d)]));
     this.initStep = "walking the project tree";
@@ -916,7 +919,7 @@ export class LiveIntelligence {
    * lockfile moved away for that moment and back held nothing private, and nothing had changed since (review of 2026-12-31, S2).
    */
   private noted<T>(r: GroupResolution, read: () => T): T {
-    return withReadsNoted(r.group.dir, r.signatures, read, mapEcosystem(r.group.language) === "crates.io" ? "only" : "again");
+    return withReadsNoted(r.group.dir, r.signatures, read, mapEcosystem(r.group.language) === "crates.io" ? "known" : "all");
   }
 
   /**
@@ -1098,7 +1101,14 @@ export class LiveIntelligence {
         this.walkDue = true;
         return true;
       }
-      if (torn) throw Object.assign(new Error(`ENOENT: the project's folder went away while it was read, '${projectRoot}'`), { code: "ENOENT" });
+      // The first reading, of a folder that was there: nothing was read before that could stand. Gone before the first file was
+      // read, no file was there at any look, and the project was one that installs nothing private (review of 2026-12-31, T2).
+      if (this.startedThere) {
+        // Every name is withheld until the whole project is read, so nothing need be said of the groups this walk listed: kept, one that
+        // is not part of the project when it is back closed its ecosystem until a restart (T3).
+        for (const [key, g] of this.knownGroups) if (g.unread) this.knownGroups.delete(key);
+        throw new ProjectFolderAway();
+      }
     }
     this.putInPlace(next);
     this.initialized = true;
@@ -1161,7 +1171,7 @@ export class LiveIntelligence {
     this.npmLockPrivate = new Map();
     for (const r of this.groupResults) {
       if (mapEcosystem(r.group.language) !== "npm") continue;
-      const found = yield* notingReads(r.group.dir, r.signatures, npmLockPrivateSourcesSteps(r.group.dir, this.privateRules.publicMirrors), "only");
+      const found = yield* notingReads(r.group.dir, r.signatures, npmLockPrivateSourcesSteps(r.group.dir, this.privateRules.publicMirrors), "known");
       // A lockfile in a merge conflict is read by its sides too: an entry both sides write has the place of the last one in the whole text.
       const conflicted = (r.problems ?? []).some((p) => p.mergeConflict && isLockfileName(p.file));
       this.npmLockPrivate.set(r, conflicted ? [...found, ...bothSides(() => npmLockPrivateSources(r.group.dir, this.privateRules.publicMirrors)).answers.flat()] : found);

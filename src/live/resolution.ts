@@ -577,8 +577,9 @@ export function* resolveGroupSteps(given: ResolutionGroup, onStep: (step: InitSt
           ? notAllRead(direct)
           : null;
   // A package.json and a folder can change with nothing read from them changing (inputDigest).
-  const added = new Map([...reads].slice(0, WATCHED_READS.most).filter(([file]) => !signatures.has(file)));
-  addSignatures(signatures, added);
+  const added = new Map([...reads].filter(([file]) => !signatures.has(file)).slice(0, WATCHED_READS.most));
+  // (With those the group holds: a lockfile that was there for its signature and away when it was read was no lockfile for good.)
+  addSignatures(signatures, new Map([...[...reads].filter(([file]) => signatures.has(file)), ...added]));
   for (const [file, signature] of added) {
     if (isFolderSignature(signature) || path.basename(file) === "package.json") digests.push({ file, digest: over.digests.get(file) ?? inputDigest(file, group.dir) });
   }

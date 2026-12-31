@@ -41,7 +41,7 @@ import { pushAll } from "../array-utils.js";
 import { exactVersion, MAX_LOCKFILE_LINE, parsePnpmKey, textLines } from "./js-lockfile-readers.js";
 import { bothSides, notAllRead } from "./conflict-sides.js";
 import { pipfileSources } from "./pipfile-sources.js";
-import { noteRead, tooManyReads, WATCHED_READS, withReadsNoted } from "./reads-seen.js";
+import { noteMissing, noteRead, tooManyReads, WATCHED_READS, withReadsNoted } from "./reads-seen.js";
 import { withFoldersListed } from "./folder-listing.js";
 import { asOneRuleReading, readRuleFile, TWO_ENCODINGS_FILE, UNDECODED_TEXT, type RuleFileRead } from "./text-file.js";
 import { tomlTable } from "../project-manifests.js";
@@ -1482,7 +1482,9 @@ export function virtualenvConfigFiles(own: readonly string[], above: readonly st
   // Each look is noted: a folder becomes an environment when the file is written into it, which changes no other watched path.
   const there = (at: string, folder: string) => {
     noteRead(at);
-    return existsBelow(at, folder);
+    if (existsBelow(at, folder)) return true;
+    noteMissing(at, () => existsBelow(at, folder));
+    return false;
   };
   const isVenv = (folder: string, dir: string) => there(path.join(dir, "pyvenv.cfg"), folder) || there(path.join(dir, "conda-meta"), folder);
   const ownSet = new Set(own.map((d) => path.resolve(d)));

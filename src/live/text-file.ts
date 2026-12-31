@@ -18,7 +18,7 @@ import { notOpenedWords, pathReachPlatform } from "../path-reach.js";
 import { CONFLICT_READING, conflictSides, countRead, holdsConflictEnd, isLeftOut, keptSide, openConflictReason, sideOf, withoutMarkers } from "./conflict-sides.js";
 import type { Located } from "./env-text.js";
 import { listedAbsent } from "./folder-listing.js";
-import { noteRead } from "./reads-seen.js";
+import { noteMissing, noteRead } from "./reads-seen.js";
 import { maxLockfileBytes, tooLargeText } from "./bounded-read.js";
 
 /** Bytes sampled to recognise UTF-16 that carries no byte-order mark. */
@@ -175,6 +175,29 @@ export function isMergeConflictError(error: unknown): error is MergeConflictErro
  */
 export function projectFileStat(file: string): fs.Stats {
   noteRead(file);
+  return orMissing(file, () => judgedStat(file));
+}
+
+/** `look`; where it throws because nothing is there, the path is noted as missing (reads-seen.ts). */
+function orMissing<T>(file: string, look: () => T): T {
+  try {
+    return look();
+  } catch (error) {
+    if (NO_FILE.has(errorCode(error))) {
+      noteMissing(file, () => {
+        try {
+          look();
+          return true;
+        } catch (again) {
+          return !NO_FILE.has(errorCode(again));
+        }
+      });
+    }
+    throw error;
+  }
+}
+
+function judgedStat(file: string): fs.Stats {
   // The path's own text first: a path that is itself a share would be opened by the lstat below.
   const reach = pathTextReach(file);
   if (reach) throw new Error(`${file} ${notOpenedWords(reach)}`);
@@ -231,7 +254,7 @@ export function projectBytesRead(): number {
 }
 
 export function readRegularFile(file: string, max = Number.POSITIVE_INFINITY, head?: number): Buffer {
-  const fd = fs.openSync(file, OPEN_READ);
+  const fd = orMissing(file, () => fs.openSync(file, OPEN_READ));
   try {
     const st = fs.fstatSync(fd);
     if (st.isDirectory()) throw Object.assign(new Error(`EISDIR: illegal operation on a directory, read '${file}'`), { code: "EISDIR", errno: -21, syscall: "read", path: file });
@@ -541,6 +564,12 @@ export function readRuleFile(file: string, limit?: { bytes: number; words: strin
   // `PIP_CONFIG_FILE=nul` (and npm's, uv's, Go's, Yarn's): how a configuration file is switched off on Windows. It is
   // empty, not unreadable; read as a device it withheld every name of its ecosystem (over-blocking matrix C27, build D).
   noteRead(file);
+  const read = ruleFileText(file, limit);
+  if (read.state === "absent") noteMissing(file, () => ruleFileText(file, limit).state !== "absent");
+  return read;
+}
+
+function ruleFileText(file: string, limit?: Parameters<typeof readRuleFile>[1]): RuleFileRead {
   if (listedAbsent(file)) return { state: "absent" };
   const nul = windowsNullSpelling(file);
   if (nul === "device") return { state: "absent" };

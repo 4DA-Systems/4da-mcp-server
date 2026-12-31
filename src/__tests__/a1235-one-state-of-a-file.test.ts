@@ -6,14 +6,15 @@
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import * as fs from "node:fs";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import { callMark, LiveIntelligence } from "../live/index.js";
 import { ABSENT, fileSignature, MOVED, recordSignature } from "../live/file-signature.js";
 import { resetPrivateGuard } from "../live/private-guard.js";
-import { withReadsNoted } from "../live/reads-seen.js";
+import { noteMissing, noteRead, withReadsNoted } from "../live/reads-seen.js";
 import { groupIsStale, resolveGroup } from "../live/resolution.js";
-import { readTextFile } from "../live/text-file.js";
+import { readRuleFile, readTextFile } from "../live/text-file.js";
 import { scanCurrentProject } from "../project-scanner.js";
 import { scanProjectTree, treeResolutionGroups } from "../project-tree.js";
 
@@ -225,6 +226,115 @@ describe("a file or folder that is away for one reading of it, and back as it wa
   }, 120_000);
 });
 
+/** `run` with `at` called before every look at `file`, numbered from 1; gives how many there were. */
+function atEveryLook(file: string, at: (look: number) => void, run: () => void): number {
+  const nodeFs = createRequire(import.meta.url)("node:fs") as unknown as Record<string, (...args: unknown[]) => unknown>;
+  const real = new Map(["lstatSync", "statSync", "existsSync", "openSync"].map((name) => [name, nodeFs[name]]));
+  let looks = 0;
+  let inside = false;
+  for (const [name, call] of real) {
+    nodeFs[name] = (...args) => {
+      if (!inside && path.resolve(String(args[0])) === file) {
+        inside = true;
+        at(++looks);
+        inside = false;
+      }
+      return call(...args);
+    };
+  }
+  syncBuiltinESMExports();
+  try {
+    run();
+  } finally {
+    for (const [name, call] of real) nodeFs[name] = call;
+    syncBuiltinESMExports();
+  }
+  return looks;
+}
+
+describe("a file that is away for some looks of one reading, and back as it was (T1 of the review of df65b18)", () => {
+  const REV = "a".repeat(40);
+  it.each([
+    ["package-lock.json", { "package.json": '{"name":"a","dependencies":{"debug":"1.0.0"}}', "package-lock.json": JSON.stringify({ lockfileVersion: 3, packages: { "": { dependencies: { debug: "1.0.0" } }, "node_modules/debug": { version: "1.0.0", resolved: "https://registry.npmjs.org/debug/-/debug-1.0.0.tgz" }, "node_modules/zq-m": { version: "1.0.0", resolved: `${GIT}#${REV}` } } }) }, ["npm", "zq-m"], "debug@1.0.0"],
+    ["Cargo.lock", { "Cargo.toml": crate("a", 'serde = "1"'), "Cargo.lock": `${SERDE}[[package]]\nname = "zq-m"\nversion = "1.0.0"\nsource = "${GIT}#${REV}"\n` }, ["crates.io", "zq-m"], "serde@1.0.0"],
+    ["uv.lock", { "pyproject.toml": '[project]\nname = "a"\nversion = "1"\ndependencies = ["six"]\n', "uv.lock": `version = 1\n[[package]]\nname = "a"\nversion = "1"\nsource = { virtual = "." }\n[[package]]\nname = "six"\nversion = "1.0"\nsource = { registry = "https://pypi.org/simple" }\n[[package]]\nname = "zq-m"\nversion = "1.0"\nsource = { git = "https://git.zz.invalid/x#${REV}" }\n` }, ["PyPI", "zq-m"], "six@1.0"],
+  ] as Array<[string, Record<string, string>, [string, string], string]>)("%s", async (name, files, asked, row) => {
+    const file = path.join(root, "svc", name);
+    const aside = `${root}-aside`;
+    for (const width of [1, 2]) {
+      let looks = 1;
+      for (let at = 1; at <= looks; at++) {
+        await start({ "package.json": '{"name":"root"}', ...under("svc", files) });
+        const rows = () => live.getAuditDeps().map((d) => `${d.name}@${String(d.version)}`);
+        expect([why(...asked) === null, rows()]).toEqual([false, [row]]);
+        tick();
+        write(ADDED);
+        const met = atEveryLook(file, (look) => {
+          if (look === at) fs.renameSync(file, aside);
+          if (look === at + width && fs.existsSync(aside)) fs.renameSync(aside, file);
+        }, () => void live.readProject(root, walk));
+        if (fs.existsSync(aside)) fs.renameSync(aside, file);
+        looks = Math.max(looks, met);
+        await call();
+        expect([width, at, why(...asked) === null, rows()]).toEqual([width, at, false, [row]]);
+        live.dispose();
+      }
+      expect(looks).toBeGreaterThan(5);
+    }
+  }, 120_000);
+});
+
+describe("the project's folder goes away during the first reading, before a file of it is read (T2, T3)", () => {
+  const files = { ...HEAD, "requirements.txt": "--index-url https://pypi.zz.invalid/simple\nzq-py==1.0\n", "svc/package.json": LIB, "svc/yarn.lock": lock("npm.zz.invalid") };
+  const readAway = async (when: "before the walk lists it" | "after the walk") => {
+    resetPrivateGuard();
+    write(files);
+    live = new LiveIntelligence(null);
+    const aside = `${root}-aside`;
+    tick();
+    let walks = 0;
+    await live.readProjectYielding(root, () => {
+      if (walks++ > 0) return walk();
+      if (when === "before the walk lists it") fs.renameSync(root, aside);
+      const listed = walk();
+      if (when === "after the walk") fs.renameSync(root, aside);
+      return listed;
+    }).catch(() => false);
+    return aside;
+  };
+
+  it.each(["before the walk lists it", "after the walk"] as const)("%s: nothing is public until it is back", async (when) => {
+    const aside = await readAway(when);
+    const away = () => [why("PyPI", "zq-py"), why("npm", "@zq/lib")].map((reason) => reason?.includes("its folder went away") === true || reason?.includes("no manifest or lockfile was found") === true);
+    expect(away()).toEqual([true, true]);
+    await call();
+    expect(away()).toEqual([true, true]);
+    fs.renameSync(aside, root);
+    await call();
+    await call();
+    expect([live.initFailure(), why("PyPI", "zq-py") === null, why("npm", "@zq/lib") === null]).toEqual([null, false, false]);
+  });
+
+  it("another project is there afterwards: that one is read, and nothing of the first is left", async () => {
+    const aside = await readAway("after the walk");
+    fs.rmSync(aside, { recursive: true, force: true });
+    write({ ...HEAD, "package.json": '{"name":"b","dependencies":{"ms":"1.0.0"}}', "yarn.lock": lock("registry.npmjs.org").replaceAll("@zq/lib", "ms") });
+    await call();
+    await call();
+    expect([live.initFailure(), live.getAuditDeps().map((d) => d.name), why("npm", "debug")]).toEqual([null, ["ms"], null]);
+  });
+
+  it("a folder that was never there is a project with nothing in it, as before", async () => {
+    resetPrivateGuard();
+    live = new LiveIntelligence(null);
+    await live.readProjectYielding(path.join(root, "not-there"), () => {
+      const tree = scanProjectTree(path.join(root, "not-there"));
+      return { groups: treeResolutionGroups(tree.entries), discovery: tree.discovery };
+    });
+    expect([live.initFailure(), why("npm", "debug")]).toEqual([null, null]);
+  });
+});
+
 describe("the parts of that rule", () => {
   it("names the walk read before a change are read again with the group", () => {
     write({ "requirements.txt": "-r more.in\n", "more.in": "zq-old>=1\n" });
@@ -264,11 +374,70 @@ describe("the parts of that rule", () => {
   it("a second reading marks what is not as it was, and notes what is new where it is to", () => {
     write({ "a.txt": "1", "b.txt": "1", "new.txt": "1" });
     const [a, b, added] = ["a.txt", "b.txt", "new.txt"].map((file) => path.join(root, file));
-    for (const mode of ["again", "only"] as const) {
+    for (const mode of ["all", "known"] as const) {
       const seen = new Map([[a, fileSignature(a)], [b, "1:1:1"]]);
       withReadsNoted(root, seen, () => [a, b, added].map((file) => readTextFile(file)), mode);
-      expect([...seen]).toEqual([[a, fileSignature(a)], [b, MOVED], ...(mode === "again" ? [[added, fileSignature(added)]] : [])]);
+      expect([...seen]).toEqual([[a, fileSignature(a)], [b, MOVED], ...(mode === "all" ? [[added, fileSignature(added)]] : [])]);
     }
+  });
+
+  it("a manifest that is away while its names are read again, and back as it was: read again by the next call", () => {
+    const file = path.join(root, "go.mod");
+    const outcomes = new Set<string>();
+    for (const width of [1, 2, 3, 4]) for (let at = 1, looks = 1; at <= looks; at++) {
+      write({ "go.mod": go("") });
+      const scan = scanCurrentProject(root);
+      write({ "go.mod": go(NEEDS) });
+      const group = { dir: root, language: "go", deps: scan.depsByEcosystem.go?.deps ?? [], devDeps: [], targets: {}, namesRead: scan.namesRead };
+      let result: ReturnType<typeof resolveGroup> | null = null;
+      const met = atEveryLook(file, (look) => {
+        if (look === at) fs.renameSync(file, `${file}-aside`);
+        if (look === at + width && fs.existsSync(`${file}-aside`)) fs.renameSync(`${file}-aside`, file);
+      }, () => {
+        result = resolveGroup(group);
+      });
+      if (fs.existsSync(`${file}-aside`)) fs.renameSync(`${file}-aside`, file);
+      looks = Math.max(looks, met);
+      outcomes.add(groupIsStale(result!) ? "read again" : result!.group.deps.includes(ERRORS) ? "right" : `wrong for good at look ${at}, for ${width}`);
+    }
+    expect([...outcomes].sort()).toEqual(["read again", "right"]);
+  });
+
+  it("a settings file away for one look was there: what was read without it counts as changed", () => {
+    write({ ".npmrc": "fund=false\n" });
+    const file = path.join(root, ".npmrc");
+    const states = new Map<number, string>();
+    let looks = 1;
+    for (let at = 1; at <= looks; at++) {
+      const seen = new Map<string, string>();
+      let state = "";
+      const met = atEveryLook(file, (look) => {
+        if (look === at) fs.renameSync(file, `${file}-aside`);
+        if (look === at + 1) fs.renameSync(`${file}-aside`, file);
+      }, () => {
+        state = withReadsNoted(root, seen, () => readRuleFile(file).state);
+      });
+      if (fs.existsSync(`${file}-aside`)) fs.renameSync(`${file}-aside`, file);
+      looks = Math.max(looks, met);
+      // Read, or not as it is on the disk now by the record: never "absent" beside the signature it has.
+      states.set(at, state === "read" ? "read" : seen.get(file) === fileSignature(file) ? "lost" : "again");
+    }
+    expect([...states.values()]).toContain("again");
+    expect([...states.values()]).not.toContain("lost");
+  });
+
+  it("a path that has a signature and is never found (a link that is not followed) did not move", () => {
+    write({ "a.txt": "1" });
+    const file = path.join(root, "a.txt");
+    const marked = (look: () => boolean) => {
+      const seen = new Map<string, string>();
+      withReadsNoted(root, seen, () => {
+        noteRead(file);
+        noteMissing(file, look);
+      });
+      return seen.get(file);
+    };
+    expect([marked(() => false), marked(() => true)]).toEqual([fileSignature(file), MOVED]);
   });
 
   it("a signature never takes the place of another one", () => {

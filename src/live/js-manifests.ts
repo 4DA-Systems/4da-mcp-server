@@ -12,7 +12,7 @@
 import * as path from "node:path";
 import { pushAll } from "../array-utils.js";
 import { existsBelow, refusedLinkOnPath } from "../path-links.js";
-import { noteRead } from "./reads-seen.js";
+import { noteMissing, noteRead } from "./reads-seen.js";
 import { readManifestText } from "./text-file.js";
 import { projectReaddirSync, projectStatSync } from "../project-fs.js";
 import { withoutEnd, withoutTail } from "../text-runs.js";
@@ -269,8 +269,10 @@ export function expandWorkspaces(cwd: string, patterns: string[]): WorkspaceMemb
     if (!complete) return;
     if (at === segments.length) {
       if (rel === "") return;
-      noteRead(path.join(cwd, rel, "package.json"));
-      if (existsBelow(path.join(cwd, rel, "package.json"), cwd)) found.add(rel);
+      const manifest = path.join(cwd, rel, "package.json");
+      noteRead(manifest);
+      if (existsBelow(manifest, cwd)) found.add(rel);
+      else noteMissing(manifest, () => existsBelow(manifest, cwd));
       return;
     }
     const segment = segments[at];

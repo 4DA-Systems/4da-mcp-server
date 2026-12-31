@@ -30,6 +30,11 @@ export function errorKind(error: unknown): string {
   return error instanceof Error && /^[A-Za-z]{1,40}$/.test(error.name) ? error.name : "an error";
 }
 
+/** The project's folder was not there any more at the end of its first reading. */
+export class ProjectFolderAway extends Error {
+  override name = "ProjectFolderAway";
+}
+
 /** Every reason a FAILED layer gives starts so (a test and the answers find it by this). */
 export const INIT_FAILED_START = "this project could not be read";
 
@@ -63,6 +68,13 @@ export function initFailureReason(step: InitStep, kind: string, link: string | n
       "would make Windows connect to that machine and sign in with your Windows credentials, so it is not followed and the project is " +
       "not read: no package of any ecosystem is treated as public, nothing about any of them is sent and nothing is checked. Remove " +
       "the link (or point it at a folder on this machine); the server reads the project again on every call"
+    );
+  }
+  if (kind === "ProjectFolderAway") {
+    return (
+      `${INIT_FAILED_START}: its folder went away while it was being read. Until it is back, no package of any ecosystem is treated as ` +
+      "public: nothing about any of them is sent and nothing is checked. The server reads the project again on every call. If the project " +
+      "was moved or removed, restart the server in the project's folder"
     );
   }
   // The lead's probe of 2026-12-28: the judge gave up on the link (path-links.ts: it could not be read, or it leads through
