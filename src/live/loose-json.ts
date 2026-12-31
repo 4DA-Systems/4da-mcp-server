@@ -31,8 +31,8 @@ function keep(table: Table, key: string, value: unknown): void {
   else if (isTable(table[key]) && isTable(value)) for (const [k, v] of Object.entries(value)) keep(table[key] as Table, k, v);
 }
 
-/** The first value of `text`, or undefined when it begins with none that Bun reads. Read by position, once. */
-export function looseJson(text: string): unknown {
+/** The first value of `text`, or undefined when it begins with none that Bun reads. Read by position, once. `end.more`: set when something other than blanks and comments follows it. */
+export function looseJson(text: string, end?: { more: boolean }): unknown {
   let at = 0;
   const lineEnds = (c: string) => c === "\n" || c === "\r" || c === "\u2028" || c === "\u2029";
   /** Past blanks and comments (one that nothing closes runs to the end, where no value is). */
@@ -123,5 +123,7 @@ export function looseJson(text: string): unknown {
     return open === "{" ? table : list;
   };
   const read = value(0);
+  skip();
+  if (end && at < text.length) end.more = true;
   return read === NOTHING ? undefined : read;
 }

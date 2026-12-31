@@ -28,16 +28,18 @@ export interface PackageReading {
   unknown?: string;
   /** Set when the file is not one JSON text: what `manifests` hold is known only by this reading. */
   notJson?: true;
+  /** Set when `manifests` may not hold all the file says: a side of a conflict, or a value with more text after it (a brace too many). */
+  part?: true;
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 /** `text` as JSON, else as Bun reads it; undefined when it is neither. */
-function valueIn(text: string): unknown {
+function valueIn(text: string, end?: { more: boolean }): unknown {
   try {
     return JSON.parse(text);
   } catch {
-    return looseJson(text);
+    return looseJson(text, end);
   }
 }
 
@@ -52,21 +54,27 @@ const PLACE = /^(?:git(?:\+[a-z]+)?:|git@|ssh:|github:|gitlab:|bitbucket:|gist:|
  */
 function shownIn(raw: string): Record<string, unknown> {
   const text = withoutMarkers(raw);
+  const end = { more: false };
   try {
-    const read = valueIn(text);
-    if (isObject(read)) return read;
+    const read = valueIn(text, end);
+    if (isObject(read) && !end.more) return read;
   } catch {
     // Nested past what is followed: the pairs below.
   }
+  return { dependencies: placesIn(text) };
+}
+
+/** Every `"name": "spec"` in `text` whose spec says a place other than the registry. One pass. */
+function placesIn(text: string): Record<string, string> {
   const dependencies: Record<string, string> = {};
   for (const m of text.matchAll(/"([^"\\\n]{1,214})"[ \t]{0,8}:[ \t]{0,8}"([^"\\\n]{1,1000})"/g)) if (!NOT_DEPENDENCIES.has(m[1]) && PLACE.test(m[2])) dependencies[m[1]] = m[2];
-  return { dependencies };
+  return dependencies;
 }
 
 /** The package.json at `file` as the package managers read it. */
 export function readPackageManifests(file: string): PackageReading {
   // Not known, for any name; what its text shows is withheld beside a lockfile that reads too.
-  const open = (raw: string): PackageReading => ({ manifests: showsRawText(file) ? [shownIn(raw)] : [], notJson: true, unknown: openConflictReason(path.basename(file)) });
+  const open = (raw: string): PackageReading => ({ manifests: showsRawText(file) ? [shownIn(raw)] : [], notJson: true, part: true, unknown: openConflictReason(path.basename(file)) });
   let texts: readonly string[];
   let conflict = false;
   try {
@@ -74,7 +82,7 @@ export function readPackageManifests(file: string): PackageReading {
     if (isOpenConflict(file)) return open(text);
     try {
       const read: unknown = JSON.parse(text);
-      return { manifests: isObject(read) ? [read] : [] };
+      return { manifests: isObject(read) ? [read] : [], ...(isConflictSide(file) ? { part: true as const } : {}) };
     } catch {
       texts = [text];
       if (isConflictSide(file) && text.trim() !== "" && valueIn(text) === undefined) return open(text);
@@ -92,10 +100,11 @@ export function readPackageManifests(file: string): PackageReading {
   }
   if (!conflict && texts.some(holdsConflictMarker)) return open(texts[0]);
   try {
-    const read = texts.map(valueIn);
+    const end = { more: conflict || isConflictSide(file) };
+    const read = texts.map((text) => valueIn(text, end));
     // A side that is no manifest (and not empty): as a block that is not whole.
     if (conflict && read.some((v, i) => v === undefined && texts[i].trim() !== "")) return open(texts.join("\n"));
-    return { manifests: read.filter(isObject), notJson: true };
+    return { manifests: read.filter(isObject), notJson: true, ...(end.more ? { part: true as const } : {}) };
   } catch (error) {
     if (error instanceof LooseDepthError) return { manifests: [], notJson: true, unknown: "is not valid JSON and nests deeper than this server follows" };
     throw error;
@@ -108,58 +117,88 @@ export interface PackageDeclarations extends ManifestDeclarations {
   names: string[];
   manifests: Array<Record<string, unknown>>;
   notJson: boolean;
+  /** As PackageReading's. */
+  part: boolean;
 }
 
 type Declared = ManifestDeclarations["declared"];
-/** What the package.json of each workspace member and project said when it last read as a manifest, by file, the latest last. */
+/** What the package.json of each workspace member and project said when it was last read whole, and what readings in part added since (saidBy), by file, the latest last. */
 const lastSaid = new Map<string, { names: string[]; elsewhere: Declared; root?: Pick<PackageDeclarations, "workspaces" | "manifests"> }>();
 const MOST_LAST_SAID = 8_192;
 /** A version or a range of them, which says nothing of where a package comes from. */
 const PLAIN_RANGE = /^[\d.xX*^~<>=|\sv-]*$/;
 
-export function rememberMember(file: string, { names, declared }: { names: string[]; declared: Declared }, root = lastSaid.get(file)?.root): void {
+function remember(file: string, said: NonNullable<ReturnType<typeof lastSaid.get>>): void {
   lastSaid.delete(file);
-  lastSaid.set(file, { names, elsewhere: declared.filter((d) => !PLAIN_RANGE.test(d.spec)), ...(root ? { root } : {}) });
+  lastSaid.set(file, said);
   if (lastSaid.size > MOST_LAST_SAID) for (const oldest of lastSaid.keys()) return void lastSaid.delete(oldest);
 }
 
-/**
- * The declarations of the package.json of a project or of a workspace's root. While it is there and is no manifest: the workspaces,
- * overrides and other sources it had when it last was one. Cut off, it had no members, and a member's private name was sent from
- * another member that names it (2026-12-31).
- */
-export function readRootDeclarations(file: string): PackageDeclarations | null {
-  const read = readPackageDeclarations(file);
-  if (read) {
-    rememberMember(file, read, { workspaces: read.workspaces, manifests: read.manifests });
-    return read;
+/** The text of a package.json, its bytes where they are no text to its reader (NULs where the disk had not written yet when the power went). */
+function textAnyway(file: string): string {
+  try {
+    return readManifestText(file);
+  } catch (error) {
+    const part = unreadPart(error);
+    return part.kind === "bytes" ? part.bytes.toString("utf8") : "";
   }
-  const last = lastSaid.get(file);
-  return last?.root && projectExists(file) ? { name: null, names: last.names, declared: last.elsewhere, ...last.root, notJson: false } : null;
 }
 
 /**
- * What the package.json of a workspace member that is no manifest now took from elsewhere than the registry when it last was one.
- * A comma left out while a git dependency the lockfile did not hold yet stood in the file, and its name was sent (review of
- * 2026-12-31, A2).
+ * What the package.json at `file` says, `read` being what its reader made of it. Read whole it is that, and is remembered. Read in part
+ * or not at all, it is what was read, what its text still shows to come from elsewhere than the registry, and what it said when it was
+ * last read whole. A comma left out while a git dependency the lockfile did not hold yet stood in the file, and its name was sent
+ * (review of 2026-12-31, A2). So it was after a brace too many, which Bun's reader takes for the end, and after a conflict, whose second
+ * side was remembered in place of the first: a reading in part adds to what is remembered and never replaces it (the next review, B1, B2).
  */
-export const lastElsewhere = (file: string): Declared => lastSaid.get(file)?.elsewhere ?? [];
+function saidBy(file: string, read: PackageDeclarations | null): { names: string[]; declared: Declared } {
+  const last = lastSaid.get(file);
+  const root = last?.root ? { root: last.root } : {};
+  if (read && !read.part) {
+    remember(file, { names: read.names, elsewhere: read.declared.filter((d) => !PLAIN_RANGE.test(d.spec)), ...root });
+    return read;
+  }
+  // A side of a conflict is read whole, and one that is no whole conflict shows its raw text by its own rule (readPackageManifests).
+  const text = isConflictSide(file) || isOpenConflict(file) ? "" : textAnyway(file);
+  const shown = topLevelName(text);
+  const names = [...new Set([...(read?.names ?? []), ...(last?.names ?? []), ...(shown === null ? [] : [shown])])];
+  const known = new Map<string, Declared[number]>();
+  for (const d of [...(read?.declared ?? []), ...declarationsOf({ dependencies: placesIn(text) }).declared, ...(last?.elsewhere ?? [])]) known.set(`${d.name}\0${d.spec}`, d);
+  const declared = [...known.values()];
+  remember(file, { names, elsewhere: declared.filter((d) => !PLAIN_RANGE.test(d.spec)), ...root });
+  return { names, declared };
+}
+
+/** The package.json of a workspace member: what it declares and the names it has, or had (saidBy); `whole`: as its reader gave it. */
+export function readMemberDeclarations(file: string): { names: string[]; declared: Declared; whole: PackageDeclarations | null } {
+  const whole = readPackageDeclarations(file);
+  return { ...saidBy(file, whole), whole };
+}
 
 /**
- * The names of a workspace member whose package.json is no manifest: the ones it had when it last was one, and the one its text
- * shows. Cut off in the middle, its name was sent (review of 2026-12-31, Y4, Z5).
+ * The declarations of the package.json of a project or of a workspace's root. While it is there and is not read whole: also the
+ * workspaces, overrides and other sources it had when it last was. Cut off, it had no members, and a member's private name was sent
+ * from another member that names it (2026-12-31).
  */
-export function namesInBroken(file: string): string[] {
-  let text = "";
-  try {
-    text = readManifestText(file);
-  } catch (error) {
-    // Not text to its reader (NULs where the disk had not written yet when the power went): its bytes are looked at.
-    const part = unreadPart(error);
-    if (part.kind === "bytes") text = part.bytes.toString("utf8");
-  }
-  const shown = topLevelName(text);
-  return [...new Set([...(lastSaid.get(file)?.names ?? []), ...(shown === null ? [] : [shown])])];
+export function readRootDeclarations(file: string): PackageDeclarations | null {
+  const read = readPackageDeclarations(file);
+  const last = lastSaid.get(file)?.root;
+  if (!read && (!last || !projectExists(file))) return null;
+  const { names, declared } = saidBy(file, read);
+  const own = { workspaces: read?.workspaces ?? [], manifests: read?.manifests ?? [] };
+  const kept = lastSaid.get(file);
+  // The first reading of a file, whole or not, is all there is to go by.
+  if (kept && read && (!read.part || !last)) kept.root = own;
+  if (read && !read.part) return read;
+  return {
+    name: read?.name ?? null,
+    names,
+    declared,
+    workspaces: [...new Set([...own.workspaces, ...(last?.workspaces ?? [])])],
+    manifests: [...own.manifests, ...(last && last.manifests !== own.manifests ? last.manifests : [])],
+    notJson: read?.notJson ?? false,
+    part: true,
+  };
 }
 
 /** The value of the first `"name"` of the outermost object in `text`, JSON as far as it goes (not an author's, nor a contributor's); null for none. One pass. */
@@ -206,7 +245,7 @@ export function readPackageDeclarations(file: string): PackageDeclarations | nul
 }
 
 function packageDeclarations(file: string): PackageDeclarations | null {
-  const { manifests, notJson } = readPackageManifests(file);
+  const { manifests, notJson, part } = readPackageManifests(file);
   if (manifests.length === 0) return null;
   const all = manifests.map(declarationsOf);
   return {
@@ -216,6 +255,7 @@ function packageDeclarations(file: string): PackageDeclarations | null {
     workspaces: [...new Set(all.flatMap((d) => d.workspaces))],
     manifests,
     notJson: notJson === true,
+    part: part === true,
   };
 }
 

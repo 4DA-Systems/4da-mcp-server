@@ -1570,7 +1570,9 @@ export class LiveIntelligence {
     // pyproject.toml is judged as any new name is (fifth review of the readers, V1, 2026-12-29; in 6.7.2 too).
     const wide = mapEcosystem(r.group.language) === ecosystem ? (this.groupWide.get(r) ?? (r.indexRecorded && version === null && !this.lockedNamesOf(r).has(normName(ecosystem, name)) ? (this.groupRegistryReason(r, false)?.why ?? null) : null)) : null;
     if (fromLock?.wide) return { why: requirementsWideReason(fromLock.file, fromLock.wide, fromLock.registry, fromLock.indexUnknown), kind: "registry" };
-    if (fromLock) return { why: lockEntryReason(fromLock), kind: wide && !fromLock.local ? "registry" : "name" };
+    // One whose source is not known is so by the files as they are: remembered for the process, a public crate written in a member
+    // before the root defined it stayed withheld after the root did (review of 2026-12-31, B4; 6.7.2 checked it).
+    if (fromLock) return { why: lockEntryReason(fromLock), kind: wide && !fromLock.local ? "registry" : "name", ...(fromLock.unknownSource ? { wideOnly: true as const } : {}) };
     if (wide) {
       const unread = this.groupUnread.get(r);
       return unread ? { why: wide, kind: "registry", unreadable_file: unread, wideOnly: true } : { why: wide, kind: "registry", wideOnly: true };

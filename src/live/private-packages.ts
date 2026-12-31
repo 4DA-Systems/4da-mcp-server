@@ -4313,12 +4313,14 @@ class CargoManifestRead {
   /** `file`: as an answer names it, by the path that led to it first; `at`: where it is read. */
   constructor(file: string, at: string) {
     this.got = readRuleFile(at);
-    this.text = this.got.state === "read" ? this.got.text : "";
+    // Of one that is no text, as the disk leaves a file when the power goes (NULs), what its text shows without them.
+    this.text = this.got.state === "read" ? this.got.text : this.got.state === "unreadable" ? (this.got.bytes?.toString("utf8").replaceAll("\0", "") ?? "") : "";
     chargePass(MANIFEST_STEPS + Math.floor(this.text.length / 8));
     const toml = tomlPaths(this.text);
     chargePass(PATH_STEPS * toml.paths.length);
     this.workspace = cargoWorkspaceFacts(this.text, () => toml);
-    this.own = this.got.state === "unreadable" ? { ...NO_ENTRIES, unread: this.got.reason } : cargoOwnEntries(file, this.text, toml);
+    this.own = cargoOwnEntries(file, this.text, toml);
+    if (this.got.state === "unreadable") this.own = { ...this.own, unread: this.got.reason };
     chargePass(ENTRY_STEPS * this.own.entries.length);
     this.toml = toml.unread;
   }
@@ -4329,7 +4331,7 @@ class CargoManifestRead {
   }
   /** It is a workspace root. Of a text no TOML reader reads whole only its lines are left to say so (its names are then withheld as those of a manifest that was not read). */
   get root(): boolean {
-    return this.unknown === null ? this.workspace.root : /^[^\S\n\r\u2028\u2029]*\[workspace\]/m.test(this.text);
+    return this.unknown === null ? this.workspace.root : this.got.state === "read" && /^[^\S\n\r\u2028\u2029]*\[workspace\]/m.test(this.text);
   }
 
   private whyUnknown(): string | null {
@@ -4783,25 +4785,26 @@ function cargoPrivateSources(dir: string, options: ManifestSourceOptions & { man
       // root is the one cargo takes, however its table is written and whether or not a pattern of it names this member
       // (review RA of 2026-12-27, finding 3; in 6.7.2 too).
       const above = cargoRootOf(dir, workspace.pointer, manifestOf);
-      if (above.root) {
+      const givenBy = (holder: string, damaged: boolean) => {
         const roots: CargoRootsRead = options.roots ?? new Map();
-        let kept = roots.get(above.root.dir);
+        let kept = roots.get(holder);
         if (!kept) {
-          kept = { entries: cargoPrivateSources(above.root.dir, options) };
-          roots.set(above.root.dir, kept);
+          const entries = cargoPrivateSources(holder, options);
+          kept = { entries: damaged ? entries.filter((p) => p.unread === undefined || p.file !== path.join(holder, "Cargo.toml")) : entries };
+          roots.set(holder, kept);
         }
         const project = options.within ?? dir;
         const shown = kept.shown ?? kept.entries.map((p) => (isInside(p.file, project, path) ? p : { ...p, shown: ABOVE_PROJECT, ...(p.unread !== undefined ? { unread: reasonAs(p.unread, p.file, ABOVE_PROJECT) } : {}) }));
         // The same for every manifest of a reading, which all have one folder to be inside of.
         if (options.within !== undefined) kept.shown = shown;
         given(shown);
-      }
-      // One above that is not text (NULs): what it still shows to come from a private source is that (2026-12-31).
+      };
+      if (above.root) givenBy(above.root.dir, false);
+      // One above that is not text (NULs): the names it still shows to be private are, and those of the members it lists
+      // (2026-12-31; read for its own entries alone, a member crate's name was sent: the review after, B9). No other crate.
       for (const file of above.unread) {
         const { got } = manifestOf(file);
-        if (got.state !== "unreadable" || got.bytes === undefined) continue;
-        const outside = !isInside(file, options.within ?? dir, path);
-        given(cargoManifestPrivate(got.bytes.toString("utf8").replaceAll("\0", "")).map(({ name, registry }) => ({ name, version: null, registry, file, ...(outside ? { shown: ABOVE_PROJECT } : {}) })));
+        if (got.state === "unreadable" && got.bytes !== undefined) givenBy(path.dirname(file), true);
       }
       if (above.unknown !== null) notKnown(root, workspace.inherits, `inherited from a workspace root (\`workspace = true\`) that was not read (${above.unknown})`);
       else if (above.root) {

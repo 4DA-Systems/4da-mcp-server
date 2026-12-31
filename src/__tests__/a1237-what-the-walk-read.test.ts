@@ -295,6 +295,76 @@ describe("a workspace member whose package.json is broken keeps its name (Y4, Z5
     expect(why("npm", "zq-g")).toBeNull();
   });
 
+  // A reading in part never takes the place of a whole one (B1, B2): the reader of Bun stops at the first closing brace too many, and a
+  // conflict is read one side after the other.
+  const GIT_G = '"zq-g": "git+ssh://git@zq.invalid/g.git"';
+  const headed = (deps: string) => `{\n  "name": "zq-m",\n  "version": "1.0.0",\n  "dependencies": {\n    "ms": "1.0.0",\n${deps}\n  }\n}\n`;
+  const sides = (ours: string, theirs: string) => headed(`<<<<<<< HEAD\n${ours}\n=======\n${theirs}\n>>>>>>> b`);
+  const braces = `{ "name": "zq-m", "version": "1.0.0", "scripts": { "build": "tsc" }}, "dependencies": { "ms": "1.0.0", ${GIT_G} } }`;
+  const steps: Array<[string, string[]]> = [
+    ["a brace too many", [braces]],
+    ["a brace too many, then a comma less", [braces, braces.replace('"1.0.0", "scripts"', '"1.0.0" "scripts"')]],
+    ["a conflict, the dependency on our side, then a comma left out", [sides(GIT_G, '"chalk": "5.0.0"'), headed(`${GIT_G}\n"chalk": "5.0.0"`)]],
+    ["a conflict, the dependency on their side, then a comma left out", [sides('"chalk": "5.0.0"', GIT_G), headed(`"chalk": "5.0.0"\n${GIT_G}`)]],
+    ["a conflict, then empty", [sides(GIT_G, '"chalk": "5.0.0"'), ""]],
+  ];
+  const everywhere = steps.flatMap(([how, texts]) => [".", "pk/w"].map((from) => [how, from, texts] as const));
+  it.each(everywhere)("%s, started in %s: what the member takes from git is withheld until the file is whole and says otherwise", async (_how, from, texts) => {
+    await write({ ".git/HEAD": "ref: refs/heads/main\n", ...base, "pk/w/package.json": headed(GIT_G) });
+    start(path.join(root, from));
+    expect(why("npm", "zq-g")).not.toBeNull();
+    for (const text of texts) {
+      await write({ "pk/w/package.json": text });
+      await call();
+      resetPrivateGuard();
+      expect([why("npm", "zq-g") !== null, why("npm", "zq-m") !== null, why("npm", "ms")]).toEqual([true, true, null]);
+    }
+    await write({ "pk/w/package.json": headed('"zq-g": "1.0.0"') });
+    await call();
+    resetPrivateGuard();
+    expect(why("npm", "zq-g")).toBeNull();
+  });
+  it("a member that is moved while a comma is missing: what its text shows to come from git is withheld (B7)", async () => {
+    await write({ ...base, "pk/w/package.json": headed(GIT_G) });
+    start();
+    await write({ "pk/w/package.json": headed(`${GIT_G}\n"chalk": "5.0.0"`) });
+    await call();
+    fs.renameSync(path.join(root, "pk", "w"), path.join(root, "pk", "v"));
+    await call();
+    resetPrivateGuard();
+    expect([why("npm", "zq-g") !== null, why("npm", "zq-m") !== null, why("npm", "ms")]).toEqual([true, true, null]);
+  });
+  it("a member only Bun reads, in single quotes: what it takes from git is withheld from the first call", async () => {
+    await write({ ...base, "pk/w/package.json": "{ 'name': 'zq-m', 'version': '1.0.0', 'dependencies': { 'zq-g': 'git+ssh://git@zq.invalid/g.git' } }" });
+    start();
+    expect(why("npm", "zq-g")).toContain("git");
+  });
+  it("a manifest only Bun reads, with comments, is a whole one: what it no longer takes from git is free", async () => {
+    await write({ ...base, "pk/w/package.json": `// ours\n${headed(`${GIT_G},`)}` });
+    start();
+    expect(why("npm", "zq-g")).not.toBeNull();
+    await write({ "pk/w/package.json": `// ours\n${headed('"chalk": "5.0.0",')}// end\n` });
+    await call();
+    resetPrivateGuard();
+    expect(why("npm", "zq-g")).toBeNull();
+  });
+  it.each([".", "pk/v"])("the same slips in the root's package.json, started in %s", async (from) => {
+    const text = (deps: string, more = "") => `{ "name": "s", "version": "1.0.0", "scripts": { "build": "tsc" }${more}, "workspaces": ["pk/*"], "overrides": { "zq-o": "git+ssh://git@zq.invalid/o.git" }, "dependencies": { "ms": "1.0.0", ${deps} } }\n`;
+    const all = () => ["zq-m", "zq-g", "zq-o"].map((name) => why("npm", name) !== null);
+    await write({ ".git/HEAD": "ref: refs/heads/main\n", ...base, "package.json": text(GIT_G), "pk/w/package.json": manifest("zq-m", { ms: "1.0.0" }), "pk/v/package.json": manifest("v", { "zq-m": "1.0.0" }) });
+    start(path.join(root, from));
+    for (const slip of [text(GIT_G), text(GIT_G, "}"), text(`\n<<<<<<< HEAD\n${GIT_G}\n=======\n"chalk": "5.0.0"\n>>>>>>> b\n`), text(`${GIT_G} "chalk": "5.0.0"`)]) {
+      await write({ "package.json": slip });
+      await call();
+      resetPrivateGuard();
+      expect(all(), slip).toEqual([true, true, true]);
+    }
+    await write({ "package.json": text('"zq-g": "1.0.0"') });
+    await call();
+    resetPrivateGuard();
+    expect(why("npm", "zq-g")).toBeNull();
+  });
+
   // The root's own package.json: with a member the lockfile does not hold yet as the folder the server starts in.
   const ROOT_TEXT = JSON.stringify({ name: "s", version: "1.0.0", workspaces: ["pk/*"], overrides: { "zq-o": "git+ssh://git@zq.invalid/o.git" }, dependencies: { ms: "1.0.0", "zq-g": "git+ssh://git@zq.invalid/g.git" } });
   it.each([".", "pk/v"].flatMap((from) => [["cut off", ROOT_TEXT.slice(0, 40)], ["empty", ""], ["the last brace left out", ROOT_TEXT.slice(0, -1)]].map(([how, text]) => [how, from, text])))("the root's package.json %s, started in %s", async (_how, from, text) => {
@@ -416,9 +486,26 @@ describe("a file that ends in NULs, as the disk leaves one when the power goes: 
     expect([why("Go", "github.com/pkg/errors"), why("crates.io", "serde")]).toEqual([null, null]);
   });
 
+  it("the member crates a workspace's Cargo.toml still lists, and what they take from git, started in another member (B9)", async () => {
+    await write({ ...G, "Cargo.toml": `${cargoRoot}\0\0`, "a/Cargo.toml": crate("a"), "b/Cargo.toml": `${crate("zq-mem")}zq-dep = { git = "https://zq.invalid/dep" }\n` });
+    start(path.join(root, "a"));
+    expect(["zq-mem", "zq-dep", "zq-c", "serde"].map((name) => why("crates.io", name) !== null)).toEqual([true, true, true, false]);
+  });
+
   it("a Cargo.toml above that is a template, no TOML, withholds nothing of a crate below it", async () => {
     await write({ ...G, "Cargo.toml": "[package]\nname = {{ name }}\n", "b/Cargo.toml": crate("b") });
     start(path.join(root, "b"));
     expect(why("crates.io", "serde")).toBeNull();
   });
+});
+
+it("a crate a member inherits before the root defines it is checked as soon as the root does (B4)", async () => {
+  const top = (more: string) => `[workspace]\nmembers = ["a"]\n\n[workspace.dependencies]\nserde = "1"\n${more}`;
+  await write({ "Cargo.toml": top(""), "a/Cargo.toml": '[package]\nname = "a"\nversion = "1.0.0"\n\n[dependencies]\nlibc = { workspace = true }\n' });
+  start();
+  await call();
+  expect(why("crates.io", "libc")).toContain("does not define it");
+  await write({ "Cargo.toml": top('libc = "1"\n') });
+  await call();
+  expect(why("crates.io", "libc")).toBeNull();
 });

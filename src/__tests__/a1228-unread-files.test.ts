@@ -803,7 +803,7 @@ describe("a conflicted file read once, by no reading by sides", () => {
   });
   it("a side that is empty says nothing, and one that is no manifest makes the file unknown", () => {
     put("package.json", conflict("", J({ name: "zq-b" })));
-    expect(readPackageManifests(at("package.json"))).toEqual({ manifests: [{ name: "zq-b" }], notJson: true });
+    expect(readPackageManifests(at("package.json"))).toEqual({ manifests: [{ name: "zq-b" }], notJson: true, part: true });
     put("package.json", conflict("{\n", J({ name: "zq-b" })));
     expect(readPackageManifests(at("package.json")).unknown).toContain("could not be read as two whole files");
   });
