@@ -21,6 +21,8 @@ vi.mock("../live/registry-spellings.js", async (importOriginal) => {
   return { ...real, tomlPaths: vi.fn(real.tomlPaths), tomlDependencyEntries: vi.fn(real.tomlDependencyEntries) };
 });
 
+// The setup of the tests has loaded the walk by now, with the real readers: loaded again, it takes the counted ones.
+vi.resetModules();
 const { tomlDependencyEntries, tomlPaths } = await import("../live/registry-spellings.js");
 const { scanProjectTree } = await import("../project-tree.js");
 
@@ -48,6 +50,12 @@ const walked = () => {
 };
 
 describe("a manifest that declares nothing", () => {
+  it("(the readers this file counts are the ones the walk calls)", () => {
+    crate("ws", '[workspace]\nmembers = ["m"]\n');
+    walked();
+    expect(tomlPaths).toHaveBeenCalled();
+  });
+
   it("is not parsed for dependencies or for a workspace table when it holds neither word, and is still given to be read", () => {
     crate("bare", `${PACKAGE("zq-bare")}\n[package.metadata.docs]\nall-features = true\n`);
     const got = walked();

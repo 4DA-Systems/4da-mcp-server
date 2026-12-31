@@ -68,6 +68,8 @@ function shownIn(raw: string): Record<string, unknown> {
 
 /** The tables of a package.json that say where a dependency comes from. */
 const TABLES = new Set(["dependencies", "devDependencies", "optionalDependencies", "peerDependencies", "overrides", "resolutions", "catalog", "catalogs"]);
+/** The name of a table before its `{`, one of its quotes missing: no key as TOKENS reads one (review of 2027-01-01, G1). */
+const TABLE_BEFORE = new RegExp(`(?:^|[^\\w-])(?:${[...TABLES].join("|")})"?[ \\t]{0,8}:?[ \\t]{0,8}$`);
 /** A key with its text value, its `{` or neither; a brace. (No other string: with one quote missing, what is between two strings reads as one.) */
 const TOKENS = /"([^"\\\n]{1,214})"[ \t]{0,8}:[ \t]{0,8}(?:("(?:[^"\\\n]|\\.){1,1000}")|(\{))?|[{}]/g;
 
@@ -86,10 +88,10 @@ function placesIn(text: string): Record<string, string> {
   const open: boolean[] = [];
   /** The last key was that of a table, its brace on another line or missing. */
   let opening = false;
-  for (const [token, key, value, brace] of text.matchAll(TOKENS)) {
+  for (const { 0: token, 1: key, 2: value, 3: brace, index } of text.matchAll(TOKENS)) {
     const inTable = opening || open.at(-1) === true;
     if (brace || token === "{") {
-      open.push(inTable || TABLES.has(key));
+      open.push(inTable || TABLES.has(key) || (token === "{" && TABLE_BEFORE.test(text.slice(Math.max(0, index - 40), index))));
       opening = false;
     } else if (token === "}") {
       open.pop();

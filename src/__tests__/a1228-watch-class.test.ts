@@ -134,6 +134,23 @@ describe("every path read or looked for is watched", () => {
 });
 
 describe("a file that changes while the server runs", () => {
+  /**
+   * Until a file written now gets a later time than `folder` has. A new file in a folder is seen by the folder's time, and the
+   * clock of the disk stood still for 50 ms on a busy machine (1 of 16,700 readings in a container, 2027-01-01).
+   */
+  const clockMoves = async (folder: string) => {
+    const probe = `${folder}-clock`;
+    const was = fs.statSync(folder, { bigint: true }).mtimeNs;
+    try {
+      for (let i = 0; i < 400; i++) {
+        fs.writeFileSync(probe, String(i));
+        if (fs.statSync(probe, { bigint: true }).mtimeNs > was) return;
+        await new Promise((done) => setTimeout(done, 5));
+      }
+    } finally {
+      fs.rmSync(probe, { force: true });
+    }
+  };
   /** A running project whose walk is made again when a watched folder changes, as the server's is. */
   const running = async () => {
     resetPrivateGuard();
@@ -167,6 +184,7 @@ describe("a file that changes while the server runs", () => {
       write({ ".git/HEAD": "ref: refs/heads/main\n", ...row.beside, ...(before === null ? {} : { [row.file]: before }) });
       const live = await running();
       if (before !== null) expect(await next(live, row), `${which}: before`).toBe(false);
+      await clockMoves(dir);
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.writeFileSync(file, after);
       expect(await next(live, row), which).toBe(true);

@@ -893,6 +893,9 @@ export function* unlockedManifestSourcesSteps(root: string, manifests: ReadonlyA
   return out;
 }
 
+/** Whether a file or folder of this name, beside a pyproject.toml, may name a package or an index: any lockfile, list or settings file. */
+const namesPythonPackages = (name: string): boolean => name !== "pyproject.toml" && /\.(?:txt|in|lock|toml|cfg|ini|py|ya?ml)$|^pipfile|require|constraint/i.test(name);
+
 function unlockedSourcesOnce(root: string, manifests: ReadonlyArray<{ path: string; ecosystem: string; changed?: true; named?: true }>, known: ReadonlyArray<ResolutionGroup>, inputs?: Map<string, FileSignature>): UnlockedManifestSources {
   const out: UnlockedManifestSources = { entries: [], unread: [], files: [] };
   // What the manifests of each ecosystem have had read for them so far (UNLOCKED_READING).
@@ -946,10 +949,13 @@ function unlockedSourcesOnce(root: string, manifests: ReadonlyArray<{ path: stri
         }
       } else if (ecosystem === "PyPI") {
         // One that reads is a group (unlockedPythonGroups); this one did not when the project was walked, or a lockfile above holds its project.
-        const { entries, unread, whole } = unreadPyprojectSources(path.join(dir, base));
+        const { entries, unread, whole, says } = unreadPyprojectSources(path.join(dir, base));
         for (const entry of entries) out.entries.push({ ecosystem, entry });
         // (The index of a Poetry or PDM member is not the one of the project whose lockfile lists it: 6.7.2 checked that project's packages.)
         if (unread && !(m.named && whole)) notRead(ecosystem, unread);
+        // A member that reads whole, in a folder with no other file that names a package, has said all it is asked for here. (Its
+        // folder read as a project's cost 9 ms: an edit in a Poetry project of 300 members took 2.7 s, before 0.35 s, 2027-01-01, G3.)
+        if (m.named && !m.changed && says && !projectReaddirSync(dir).some(namesPythonPackages)) continue;
         const { heard, inputs: included = [] } = heardInFolder(dir, root, m.changed ? { file: path.join(dir, base), error: null } : undefined);
         if (heard) (out.heard ??= []).push({ dir, heard: { ...heard, wide: [...heard.wide, ...sourcesAbove(dir, root, above)] } });
         for (const file of included) if (inputs && !inputs.has(file)) inputs.set(file, fileSignature(file));

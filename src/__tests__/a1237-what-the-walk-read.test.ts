@@ -13,6 +13,7 @@ import { createRequire, syncBuiltinESMExports } from "node:module";
 import { anySignatureChanged, oneLookEach, signatureMap } from "../live/file-signature.js";
 import { callMark, LiveIntelligence } from "../live/index.js";
 import { guardRefusalReason, resetPrivateGuard } from "../live/private-guard.js";
+import type { FileSignature } from "../live/file-signature.js";
 import { unlockedManifestSources } from "../live/resolution.js";
 import { scanProjectTree, treeResolutionGroups } from "../project-tree.js";
 
@@ -608,6 +609,24 @@ describe("a Poetry or PDM member below the project's lockfile (D1)", () => {
     await call();
     expect(why("PyPI", "flask")).not.toBeNull();
   });
+  it("the rest of a member's folder is read only when its own file or another there may say more: 9 ms each, 2 s in a project of 300 (G3)", async () => {
+    const own = kinds[0][4];
+    const nul = String.fromCharCode(0);
+    const read = async (files: Record<string, string>) => {
+      fs.rmSync(path.join(root, "a"), { recursive: true, force: true });
+      await write(files);
+      const inputs = new Map<string, FileSignature>();
+      const { heard } = unlockedManifestSources(root, [{ path: "a/pyproject.toml", ecosystem: "PyPI", named: true }], [], inputs);
+      return [[...inputs.keys()].some((file) => path.basename(file) === "poetry.lock"), heard !== undefined];
+    };
+    expect(await read({ "a/pyproject.toml": own, "a/README.md": "x", "a/src/x.py": "" })).toEqual([false, false]);
+    expect(await read({ "a/pyproject.toml": own, "a/requirements.txt": "six==1.16.0\n" })).toEqual([true, false]);
+    expect(await read({ "a/pyproject.toml": own, "a/requirements.txt": `zq-c==1.0\n${nul}${nul}` })).toEqual([true, true]);
+    expect(await read({ "a/pyproject.toml": own, Pipfile: "", "a/Pipfile": "[packages]\n" })).toEqual([true, false]);
+    expect((await read({ "a/pyproject.toml": `${own}[broken\n` }))[0]).toBe(true);
+    expect(await read({ "a/pyproject.toml": `${own}<<<<<<< a\nx = 1\n` })).toEqual([true, true]);
+    expect(await read({ "a/pyproject.toml": own.replace("[tool.poetry]", `[tool${nul}poetry]`) })).toEqual([true, true]);
+  });
   it("such an index read from one side of a merge conflict counts, as in any other project", async () => {
     const indexed = kinds[0][5];
     const read = () => unlockedManifestSources(root, [{ path: "a/pyproject.toml", ecosystem: "PyPI", named: true }], []).unread.length;
@@ -656,6 +675,14 @@ describe("a broken package.json, moved: a path beside a version of the same name
   it.each(['"x: "1", "zq-p": "../p"', '"x": 1", "zq-p": "../p"', 'x": "1", "zq-p": "../p"'])("one quote missing before it on its line: %s", async (line) => {
     await moved(`{ "name": "w", "dependencies": { ${line} }, "peerDependencies": { "zq-p": "1" } }`);
     expect(why("npm", "zq-p")).not.toBeNull();
+  });
+  it.each(['"devDependencies: {', 'devDependencies": {', '"devDependencies" {', '"devDependencies":\t{'])("a quote or the colon of its table's name missing: %s", async (head) => {
+    await moved(`{ "name": "w", ${head} "zq-p": "../../v/zq-p" }, "peerDependencies": { "zq-p": "1" }`);
+    expect(why("npm", "zq-p")).not.toBeNull();
+  });
+  it("a brace after a word that only ends as a table's name does is no table's", async () => {
+    await moved(`{ "name": "w", "my-dependencies: { "zq-p": "./shims/p.js" }, "peerDependencies": { "zq-p": "1" }`);
+    expect(why("npm", "zq-p")).toBeNull();
   });
   it.each(["4.0.0-alpha.8", "catalog:", "^4.0.0 || ^5.0.0-next.1", "latest"])("a field of the name of a public package the file requires as %s is no source of it", async (range) => {
     await moved(`{ "name": "w" "devDependencies": { "prettier": "${range}", "x": "{" }, "prettier": "../../prettier.config.js" }`);

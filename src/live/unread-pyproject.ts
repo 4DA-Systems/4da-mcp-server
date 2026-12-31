@@ -41,9 +41,10 @@ function manifestSources(file: string, text: string): { entries: PrivateIndexEnt
  * conflict whose blocks are all closed is read as two manifests, and what either names is in force. One that cannot be taken
  * apart so makes every name unknown, as a package.json does: a direct reference in it (`name @ git+https://...`) is named by
  * no word an index is. Any other file that was not read withholds when its raw bytes hold such a word, or when this
- * server does not have them. `whole`: it was read, and `unread` is the index it names and nothing else.
+ * server does not have them. `whole`: it was read, and `unread` is the index it names and nothing else. `says`: its text, or each
+ * side of its conflict, was read whole, whatever it names.
  */
-export function unreadPyprojectSources(file: string): { entries: PrivateIndexEntry[]; unread: PrivateIndexEntry | null; whole?: true } {
+export function unreadPyprojectSources(file: string): { entries: PrivateIndexEntry[]; unread: PrivateIndexEntry | null; whole?: true; says?: true } {
   const nothing = { entries: [], unread: null };
   let texts: readonly string[];
   let bytes: Buffer;
@@ -70,7 +71,7 @@ export function unreadPyprojectSources(file: string): { entries: PrivateIndexEnt
     const index = read.find((r) => r.index !== null)?.index ?? null;
     const parted = read.length > 1 || open;
     const says = parted ? `${why}, and one of its sides names ${index}` : `names ${index}`;
-    return { entries: read.flatMap((r) => r.entries), unread: index === null ? null : unreadFileEntry(file, says), ...(index !== null && !parted ? { whole: true as const } : {}) };
+    return { entries: read.flatMap((r) => r.entries), unread: index === null ? null : unreadFileEntry(file, says), ...(index !== null && !parted ? { whole: true as const } : {}), says: true };
   }
   if (open) return { entries: [], unread: unreadFileEntry(file, openConflictReason("pyproject.toml")) };
   return mayNameIndex(bytes) ? { entries: [], unread: unreadFileEntry(file, why) } : nothing;
