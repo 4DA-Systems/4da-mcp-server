@@ -524,6 +524,49 @@ describe("review 9, F1: a throw at any stage of reading the project leaves the l
     expect(now?.totalScanned, "a scan of the set read after the recovery").toBe(2);
   });
 
+  it("one that is answered while the project is not read is not stored either (X02)", async () => {
+    // A version no other test scans: the warm-up must ask OSV.dev, not answer from an earlier test's cached answer.
+    for (const file of ["package.json", "package-lock.json"]) fs.writeFileSync(path.join(project, file), fs.readFileSync(path.join(project, file), "utf8").replaceAll("2.1.3", "2.1.0"));
+    const live = new LiveIntelligence(null);
+    setLiveIntelligence(live);
+    expect(live.readProject(project, walk)).toBe(true);
+    // OSV.dev holds its answer to the warm-up's batch until released.
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const real = globalThis.fetch;
+    let asked = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        asked = true;
+        await held;
+        return real(input, init);
+      }),
+    );
+    live.startVulnerabilityWarmup(project);
+    // The warm-up's batch is out (held at OSV.dev) before anything changes: a scan in flight across the failure.
+    for (let i = 0; i < 500 && !asked; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(asked).toBe(true);
+    // The lockfile gains a dependency, and its re-resolution throws.
+    const lockfile = path.join(project, "package-lock.json");
+    const json = JSON.parse(fs.readFileSync(lockfile, "utf8")) as { packages: Record<string, unknown> };
+    json.packages["node_modules/left-pad"] = { version: "1.3.0", resolved: "https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz", integrity: `sha512-${"A".repeat(86)}==` };
+    fs.writeFileSync(lockfile, JSON.stringify(json));
+    fs.utimesSync(lockfile, new Date(), new Date(Date.now() + 5_000));
+    faults.stage = "resolving versions";
+    expect(live.refreshIfLockfilesChanged()).toBe(true);
+    expect(live.initFailure()).not.toBeNull();
+    // (The recovery starts a count of its own; until then only the failure says that the set is another.)
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(live.initFailure()).not.toBeNull();
+    expect(live.getVulnerabilities(), "a scan of the set before the failure").toBeNull();
+    faults.stage = null;
+    await live.beginCall(callMark());
+    const now = await live.ensureVulnerabilities(project, 10_000);
+    expect(now?.totalScanned, "a scan of the set read after the recovery").toBe(2);
+  });
+
   it("a re-resolution that fails leaves no group, row or private entry of the set before it (X03, X04, X22)", () => {
     const live = new LiveIntelligence(null);
     expect(live.readProject(project, walk)).toBe(true);

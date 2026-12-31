@@ -689,3 +689,49 @@ describe("a broken package.json, moved: a path beside a version of the same name
     expect(why("npm", "prettier")).toBeNull();
   });
 });
+
+describe("a private crate just added, its Cargo.lock behind, and one slip in the Cargo.toml (H1)", () => {
+  const crate = (name: string, more = "") => `[[package]]\nname = "${name}"\nversion = "1.0.0"\n${more || 'source = "registry+https://github.com/rust-lang/crates.io-index"\n'}\n`;
+  const lock = `version = 3\n\n${crate("serde")}${crate("w", 'dependencies = [\n "serde",\n]\n')}`;
+  const text = (taken: string, serde = 'serde = "1') => `[package]\nname = "w"\nversion = "1.0.0"\n\n[dependencies]\n${serde}\n${taken}\n`;
+  const forms: Array<[string, string]> = [
+    ["git", 'zq-a = { git = "https://zq.invalid/a" }'],
+    ["git on GitHub", 'zq-a = { git = "https://github.com/zqorg/a" }'],
+    ["another registry", 'zq-a = { version = "1", registry = "corp" }'],
+    ["another registry, by its index", 'zq-a = { version = "1", registry-index = "sparse+https://zq.invalid/i/" }'],
+    ["a folder", 'zq-a = { path = "../a" }'],
+    ["a folder beside an empty address", 'zq-a = { git = "", path = "../a" }'],
+    ["renamed", 'other = { package = "zq-a", version = "1", registry = "corp" }'],
+    ["a dotted key", 'zq-a.git = "https://zq.invalid/a"\nzq-a.branch = "m"'],
+    ["a quoted dotted key", '"zq-a".path = "../a"'],
+    ["a table of its own", '\n[dependencies.zq-a]\nversion = "1"\nregistry = "corp"'],
+    ["a table of its own, before another", '\n[build-dependencies.zq-a]\ngit = "https://zq.invalid/a"\n\n[features]'],
+    ["for one platform", "\n[target.'cfg(unix)'.dev-dependencies]\nzq-a = { git = \"https://zq.invalid/a\" }"],
+    ["a patch", '\n[patch.crates-io]\nzq-a = { git = "https://zq.invalid/a" }'],
+    ["a patch of an address", '\n[patch."https://github.com/zqorg/x"]\nzq-a = { path = "../a" }'],
+    ["a patch in a table of its own", '\n[patch.crates-io.zq-a]\npath = "../a"'],
+  ];
+  it.each(forms)("%s: withheld, alone and in a member, and the crate the lockfile holds is not", async (_form, taken) => {
+    await write({ ".git/HEAD": "ref: refs/heads/main\n", "Cargo.lock": lock, "Cargo.toml": text(taken) });
+    start();
+    expect([why("crates.io", "zq-a") !== null, why("crates.io", "serde")]).toEqual([true, null]);
+    await write({ "Cargo.toml": '[workspace]\nmembers = ["pk/*"]\n', "pk/w/Cargo.toml": text(taken) });
+    live = new LiveIntelligence(null);
+    resetPrivateGuard();
+    start();
+    expect([why("crates.io", "zq-a") !== null, why("crates.io", "serde")]).toEqual([true, null]);
+  });
+  it.each([['serde written twice', 'serde = "1"\nserde = "1"'], ["a line that is none", 'serde = "1"\nx']])("%s, while the server runs", async (_slip, serde) => {
+    await write({ ".git/HEAD": "ref: refs/heads/main\n", "Cargo.lock": lock, "Cargo.toml": text("", 'serde = "1"') });
+    start();
+    expect(why("crates.io", "zq-a")).toBeNull();
+    await write({ "Cargo.toml": text(forms[0][1], serde) });
+    await call();
+    expect([why("crates.io", "zq-a") !== null, why("crates.io", "serde")]).toEqual([true, null]);
+  });
+  it("a crate from crates.io in such a file is looked up", async () => {
+    await write({ ".git/HEAD": "ref: refs/heads/main\n", "Cargo.lock": lock, "Cargo.toml": text('anyhow = { version = "1", registry = "crates-io" }\nrand = "0.8"\n\n[package.metadata.x]\nitoa = { path = "y" }') });
+    start();
+    expect(["anyhow", "rand", "itoa"].map((name) => why("crates.io", name))).toEqual([null, null, null]);
+  });
+});

@@ -91,6 +91,12 @@ describe("a file below the root whose bytes are no text", () => {
     expect(live.lookupPrivateReason("PyPI", "idna")).toBeNull();
   });
 
+  it.each(MARKS)("the same in a Pipfile: %s", (_mark, text) => {
+    const live = project({ "svc/Pipfile": `[[source]]\nurl = "https://pypi.org/simple"\nverify_ssl = true\nname = "pypi"\n\n[packages]\nzz-new = {path = "."}\n${text}` });
+    expect(live.lookupPrivateReason("PyPI", "zz-new")).toContain(path.join(root, "svc", "Pipfile"));
+    expect(live.lookupPrivateReason("PyPI", "idna")).toBeNull();
+  });
+
   it.each(MARKS)("such a conflict in files that name no source of their own withholds nothing: %s", (_mark, text) => {
     const live = project({ "svc/pyproject.toml": HEAD + text, "lib/requirements.txt": `zz-new==1.0\n${text}`, "app/Pipfile": `[[source]]\nurl = "https://pypi.org/simple"\nverify_ssl = true\nname = "pypi"\n\n[packages]\nzz-new = "*"\n${text}` });
     expect(live.lookupPrivateReason("PyPI", "zz-new")).toBeNull();

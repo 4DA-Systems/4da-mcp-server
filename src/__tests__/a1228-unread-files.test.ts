@@ -351,6 +351,13 @@ describe("H3: a pyproject.toml of a subfolder with no lockfile, that was not rea
     expect(held("PyPI", "zq-lib")).toEqual([false]);
   });
 
+  it("the walk gives one to be read for its sources, as one that was not read", () => {
+    for (const text of [`${PLAIN}[broken\n`, `${PLAIN}\0\0`]) {
+      put("sub/pyproject.toml", text);
+      expect(scanProjectTree(dir).discovery.unlockedForSources).toContainEqual(expect.objectContaining({ path: "sub/pyproject.toml", ecosystem: "PyPI", unread: true }));
+    }
+  });
+
   it("a whole conflict is read as two manifests, and what either names is in force", () => {
     put("sub/pyproject.toml", `${PLAIN}${conflict(INDEX, "")}`);
     expect(listed()).toEqual(["sub/pyproject.toml"]);
@@ -381,7 +388,7 @@ describe("H3: a pyproject.toml of a subfolder with no lockfile, that was not rea
     put("sub/pyproject.toml", `${PLAIN}${INDEX}`);
     expect(unreadPyprojectSources(at("sub/pyproject.toml")).unread?.unread).toBe("names https://pypi.zq-priv.invalid");
     put("sub/pyproject.toml", PLAIN);
-    expect(unreadPyprojectSources(at("sub/pyproject.toml"))).toEqual({ entries: [expect.objectContaining({ name: "zq-own", local: true })], unread: null });
+    expect(unreadPyprojectSources(at("sub/pyproject.toml"))).toEqual({ entries: [expect.objectContaining({ name: "zq-own", local: true })], unread: null, says: true });
     fs.rmSync(at("sub/pyproject.toml"));
     expect(unreadPyprojectSources(at("sub/pyproject.toml"))).toEqual({ entries: [], unread: null });
   });

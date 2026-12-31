@@ -91,7 +91,7 @@ describe("the mutant list", () => {
       expect(m.find, m.id).not.toBe(m.replace);
       for (const t of m.tests ?? []) expect(() => readFileSync(join(repo, t)), `${m.id}: ${t}`).not.toThrow();
     }
-    expect(mutations.filter((m) => m.equivalent).map((m) => m.id).sort()).toEqual(["L09", "WS10", "X04"]);
+    expect(mutations.filter((m) => m.equivalent).map((m) => m.id).sort()).toEqual(["KP09", "L09", "R11X01", "TW185", "TW250", "TW265", "WS10", "X04"]);
   });
 
   // A mutant with no `tests` goes straight to the whole suite, about 17 minutes on the runner each

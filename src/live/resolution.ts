@@ -954,7 +954,7 @@ function unlockedSourcesOnce(root: string, manifests: ReadonlyArray<{ path: stri
         // (The index of a Poetry or PDM member is not the one of the project whose lockfile lists it: 6.7.2 checked that project's packages.)
         if (unread && !(m.named && whole)) notRead(ecosystem, unread);
         // A member that reads whole, in a folder with no other file that names a package, has said all it is asked for here. (Its
-        // folder read as a project's cost 9 ms: an edit in a Poetry project of 300 members took 2.7 s, before 0.35 s, 2027-01-01, G3.)
+        // folder read as a project's cost 9 ms: an edit in a Poetry project of 300 members took 2.7 s, and takes 1 s without it, 2027-01-01, G3.)
         if (m.named && !m.changed && says && !projectReaddirSync(dir).some(namesPythonPackages)) continue;
         const { heard, inputs: included = [] } = heardInFolder(dir, root, m.changed ? { file: path.join(dir, base), error: null } : undefined);
         if (heard) (out.heard ??= []).push({ dir, heard: { ...heard, wide: [...heard.wide, ...sourcesAbove(dir, root, above)] } });
