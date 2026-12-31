@@ -378,6 +378,7 @@ const SITES: Array<[string, number, string[] | string]> = [
   ["live/text-file.ts lookedAt", 1, ["requirements index"]],
   ["live/text-file.ts readManifestText", 1, "the reader itself, by readTextFile"],
   ["live/unread-file.ts tablelessLockSources", 1, ["uv.lock", "poetry.lock", "Cargo.lock"]],
+  ["live/unread-package.ts namesInBroken", 1, "asked only of a package.json that is no manifest: one in a conflict is one by its sides, or shown by readPackageManifests; the names are withheld, never taken for public"],
   ["live/unread-package.ts readPackageManifests", 1, ["package.json dependency, at the root", "package.json dependency, below the root", "package.json overrides, at the root", "package.json workspaces, at the root", "package.json catalog, at the root", "package.json of a member, beside a lockfile", "package.json beside a lockfile"]],
   ["live/unread-pyproject.ts unreadPyprojectSources", 1, ["pyproject uv index, below the root", "pyproject Poetry source, below the root", "pyproject PDM source, below the root", "pyproject direct reference, below the root", "pyproject uv source, below the root", "pyproject Poetry dependency, below the root", "pyproject uv source, of a member beside a uv.lock", "pyproject direct reference, of a member beside a uv.lock", "pyproject uv index, of a member beside a uv.lock"]],
   ["project-manifests.ts cargoWorkspaceDeps", 1, "the names a scan lists, each judged before it is sent"],

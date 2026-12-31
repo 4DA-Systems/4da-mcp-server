@@ -56,7 +56,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { IgnoreRules } from "./gitignore.js";
 import { holdsFile } from "./live/file-names.js";
-import { fileSignature, type FileSignature } from "./live/file-signature.js";
+import { ABSENT, fileSignature, ofFolder, type FileSignature } from "./live/file-signature.js";
+import { withReadsNoted } from "./live/reads-seen.js";
 import { refusedLinkOnPath, type RefusedLink } from "./path-links.js";
 import { tomlSyntaxProblem } from "./live/lockfile-parsers.js";
 import { goWorkFor, isRequirementsFileName } from "./live/lockfile-parsers-pygo.js";
@@ -389,11 +390,12 @@ export interface TreeDiscovery {
    */
   dirSignatures?: Record<string, string>;
   /**
-   * Every pyproject.toml the walk came to, with its signature before it was read (`signFolders`). Its text alone decides whether
-   * it is a project at all, and one that is none (empty for a moment, tool settings alone) is in no other list: written whole again
-   * in place, which no folder's signature shows, it was read by nobody, and its private git dependency sent (2026-12-31, X1).
+   * Every file the walk read, with its signature from before (`signFolders`): what the walk found, and what it passed over, was
+   * decided by them. One that made no group is in no other list. A pyproject.toml that was empty for a moment, a Cargo.lock that
+   * was, a `.gitignore` that named a folder for a while: changed in place, which no folder's signature shows, each was read by
+   * nobody afterwards, and a private git dependency was sent, or a project no longer scanned (2026-12-31, X1, Y1, Y3).
    */
-  pyprojects?: Record<string, FileSignature>;
+  readFiles?: Record<string, FileSignature>;
   /** Set when the walk was started in a folder with no manifest and read the nearest project above it (nearestProjectAbove). */
   projectAbove?: { root: string; startedIn: string };
   /** Set when the walk was asked for a workspace member and read the workspace root instead (findWorkspaceRoot). */
@@ -1007,7 +1009,10 @@ export function scanProjectTree(
 ): { entries: ProjectTreeEntry[]; discovery: TreeDiscovery } {
   // One reading of each Cargo workspace's members for the walk, kept for the start of the live layer on what it gives.
   return oneMemberPass(() => {
-    const tree = scanTree(root, limits, options);
+    const reads = new Map<string, FileSignature>();
+    const tree = options.signFolders ? withReadsNoted(root, reads, () => scanTree(root, limits, options)) : scanTree(root, limits, options);
+    // (Not a folder, nor a file that was not there: the folders' own signatures say what is in them.)
+    if (options.signFolders) tree.discovery.readFiles = { ...Object.fromEntries([...reads].filter(([, signature]) => signature !== ABSENT && !ofFolder(signature))), ...tree.discovery.readFiles };
     keepMemberPass(tree.discovery);
     return tree;
   });
@@ -1040,12 +1045,6 @@ function walkProjectTree(
   limits: { maxDepth: number; maxProjects: number; maxExcludedDirs?: number },
   options: { includeFixtures?: boolean; signFolders?: boolean },
 ): { entries: ProjectTreeEntry[]; discovery: TreeDiscovery } {
-  const pyprojects = new Map<string, FileSignature>();
-  const signPyproject = (dir: string) => {
-    const file = path.join(path.resolve(dir), "pyproject.toml");
-    if (options.signFolders) pyprojects.set(file, fileSignature(file));
-  };
-  signPyproject(root);
   const entries: ProjectTreeEntry[] = [{ dir: root, scan: scanCurrentProject(root) }];
   const ignore = new IgnoreRules(root);
   const budget = startWalkBudget(ignore);
@@ -1280,7 +1279,6 @@ function walkProjectTree(
       // A .gitignore is only read where one exists.
       if (grandchildren.some((g) => g.name === ".gitignore")) ignore.load(childRel);
       const names = grandchildren.map((g) => g.name);
-      if (names.includes("pyproject.toml")) signPyproject(sub);
       noteUnsupported(sub, childRel, names);
       noteRegistryConfig(sub, names);
       // Every lockfile, .gitignore-listed or not: it is what is installed.
@@ -1357,7 +1355,7 @@ function walkProjectTree(
       ...(dotenvOnlyDirs.length > 0 ? { dotenvOnlyDirs } : {}),
       ...(registryConfigDirsTruncated ? { registryConfigDirsTruncated } : {}),
       ...(projectDirs.length > 0 ? { projectDirs } : {}),
-      ...(options.signFolders ? { dirSignatures: watchedSignatures(), pyprojects: Object.fromEntries(pyprojects) } : {}),
+      ...(options.signFolders ? { dirSignatures: watchedSignatures() } : {}),
     },
   };
 }

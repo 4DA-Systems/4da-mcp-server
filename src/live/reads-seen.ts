@@ -8,7 +8,7 @@
  */
 
 import * as path from "node:path";
-import { ABSENT, asRecorded, fileSignature, MOVED, type FileSignature } from "./file-signature.js";
+import { ABSENT, asRecorded, fileSignature, MOVED, recordSignature, type FileSignature } from "./file-signature.js";
 import type { Steps } from "./yield-point.js";
 
 let seen: Map<string, FileSignature> | null = null;
@@ -24,7 +24,8 @@ export type ReadsNoted = "all" | "known";
 /** The project the reading is of. */
 let project = "";
 /** In an installed package or git's own folder: of the project, and not of the path it lies at (one opened in a node_modules is a project too). */
-const INSTALLED = /(?:^|[\\/])(?:node_modules|\.git)(?:[\\/]|$)/;
+// (Git's own list of what it ignores is no part of either: the walk goes by it, as by a .gitignore.)
+const INSTALLED = /(?:^|[\\/])(?:node_modules|\.git(?![\\/]info[\\/]exclude$))(?:[\\/]|$)/;
 
 /** Note a path a reading is about to open, list or look for. Not one in node_modules (the install state watches what it reads) or .git. */
 export function noteRead(file: string): void {
@@ -34,6 +35,15 @@ export function noteRead(file: string): void {
   if (recorded !== undefined) {
     if (recorded !== MOVED && !asRecorded(at, recorded)) seen.set(at, MOVED);
   } else if (noted === "all" && !(INSTALLED.test(at) && INSTALLED.test(path.relative(project, at)))) seen.set(at, fileSignature(at));
+}
+
+/**
+ * What a reading of its own inside this one noted (the names of one folder, inside the walk) is of this one too. The walk's record
+ * was without every manifest the scan of a folder reads, and those say whether the folder is a project (2026-12-31).
+ */
+export function noteReads(inner: ReadonlyMap<string, FileSignature>): void {
+  if (!seen) return;
+  for (const [at, signature] of inner) if (noted === "all" || seen.has(at)) recordSignature(seen, at, signature);
 }
 
 /**

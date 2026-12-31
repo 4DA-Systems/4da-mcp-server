@@ -39,7 +39,7 @@ import { workspaceSearchDirs } from "../project-tree.js";
 import { NOT_TOML, oneMemberPass, type MemberPass } from "./cargo-members.js";
 import { cutText, MAX_VERSION_LENGTH, nameTooLong, withoutUnreadableReleases } from "./release-length.js";
 import { FileTooLargeError, projectBytesRead, readManifestText, readRuleFile, readTextFile } from "./text-file.js";
-import { readPackageDeclarations, readPackageManifests } from "./unread-package.js";
+import { namesInBroken, readPackageDeclarations, readPackageManifests } from "./unread-package.js";
 import { unreadPyprojectSources } from "./unread-pyproject.js";
 import { unreadFileEntry } from "./unread-file.js";
 import { bothSidesSteps, keptForSides, notAllRead } from "./conflict-sides.js";
@@ -241,7 +241,10 @@ function nonRegistryDirect(dir: string, read: VersionSource, watched: Set<string
       break;
     }
     const member = readPackageDeclarations(file);
-    if (!member) continue;
+    if (!member) {
+      memberNames.push({ rel, names: namesInBroken(file) });
+      continue;
+    }
     if (kept && !member.notJson) kept.digests.set(file, manifestDigest(member.manifests[0]));
     manifests.push({ file, base, declared: member.declared });
     memberNames.push({ rel, names: member.names });

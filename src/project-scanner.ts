@@ -20,7 +20,7 @@ import {
   parsePyprojectDependencies,
 } from "./project-manifests.js";
 import type { FileSignature } from "./live/file-signature.js";
-import { withReadsNoted } from "./live/reads-seen.js";
+import { noteReads, withReadsNoted } from "./live/reads-seen.js";
 import { tomlSyntaxProblem } from "./live/lockfile-parsers.js";
 import { readManifestText, readTextFile } from "./live/text-file.js";
 import { pushAll } from "./array-utils.js";
@@ -143,7 +143,9 @@ const NODE_BUILTINS = new Set([
  */
 export function scanCurrentProject(cwd: string): ProjectScanResult {
   const namesRead = new Map<string, FileSignature>();
-  return { ...withReadsNoted(cwd, namesRead, () => scanProjectFolder(cwd)), namesRead };
+  const scan = withReadsNoted(cwd, namesRead, () => scanProjectFolder(cwd));
+  noteReads(namesRead);
+  return { ...scan, namesRead };
 }
 
 function scanProjectFolder(cwd: string): ProjectScanResult {

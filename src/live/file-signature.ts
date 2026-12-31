@@ -21,6 +21,9 @@ export const ABSENT: FileSignature = "absent";
 /** The signature of a file that was read in two states (or may have been): no file has it, so what was read counts as changed. */
 export const MOVED: FileSignature = "moved";
 
+/** Whether a signature taken without the change time is a folder's, which has it always. */
+export const ofFolder = (signature: FileSignature): boolean => !signature.startsWith("link:") && signature.split(":").length === 4;
+
 /** Whether `file` has the signature `recorded` still, taken as it was recorded: with the change time when it has it (four parts). */
 export const asRecorded = (file: string, recorded: FileSignature): boolean => fileSignature(file, recorded.split(":").length === 4) === recorded;
 
@@ -47,26 +50,53 @@ export function recordSignature(snapshot: Map<string, FileSignature>, file: stri
  * store files gain a change time with every hard link another project makes.
  */
 export function fileSignature(filePath: string, withChange = false): FileSignature {
+  const kept = looks?.get(filePath);
+  const [plain, whole] = kept ?? lookAt(filePath);
+  if (looks && !kept) looks.set(filePath, [plain, whole]);
+  return withChange ? whole : plain;
+}
+
+/** The looks of the check that runs (oneLookEach), by path: the signature, and with the change time. */
+let looks: Map<string, readonly [FileSignature, FileSignature]> | null = null;
+
+/**
+ * `check` (synchronous, and one that only asks whether anything changed) with one look at the disk for each path, however many
+ * lists hold it: a manifest is among the files the walk read and among its group's.
+ */
+export function oneLookEach<T>(check: () => T): T {
+  const before = looks;
+  looks = before ?? new Map();
+  try {
+    return check();
+  } finally {
+    looks = before;
+  }
+}
+
+function lookAt(filePath: string): readonly [FileSignature, FileSignature] {
+  const both = (signature: FileSignature) => [signature, signature] as const;
   // In a reading that listed the folders it asks about (folder-listing.ts): no look at the disk for what is not in them.
   const before = listedSignature(filePath);
-  if (before !== null) return before;
-  if (listedAbsent(filePath)) return ABSENT;
+  if (before !== null) return both(before);
+  if (listedAbsent(filePath)) return both(ABSENT);
   try {
     // A link is followed only when its target, as its text says, is on this machine (audit 2026-12-22, path-links.ts):
     // a link to a network path is signed by its target text, so a change of target is still seen, and nothing is opened.
     // The path's own text first: one that is itself a share would be opened by the lstat below.
-    if (pathTextReach(filePath)) return `link:${filePath}`;
+    if (pathTextReach(filePath)) return both(`link:${filePath}`);
     const folder = refusedLinkOnPath(path.dirname(filePath));
-    if (folder) return `link:${folder.target}`;
+    if (folder) return both(`link:${folder.target}`);
     const own = fs.lstatSync(filePath);
     if (own.isSymbolicLink()) {
       const refused = refusedLinkOnPath(filePath, { below: path.dirname(filePath) });
-      if (refused) return `link:${refused.target}`;
+      if (refused) return both(`link:${refused.target}`);
     }
     const s = own.isSymbolicLink() ? fs.statSync(filePath) : own;
-    return withChange || s.isDirectory() ? `${s.mtimeMs}:${s.size}:${s.ino}:${s.ctimeMs}` : `${s.mtimeMs}:${s.size}:${s.ino}`;
+    const plain = `${s.mtimeMs}:${s.size}:${s.ino}`;
+    const whole = `${plain}:${s.ctimeMs}`;
+    return [s.isDirectory() ? whole : plain, whole];
   } catch {
-    return ABSENT;
+    return both(ABSENT);
   }
 }
 

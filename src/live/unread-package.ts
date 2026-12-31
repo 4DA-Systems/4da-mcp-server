@@ -110,6 +110,23 @@ export interface PackageDeclarations extends ManifestDeclarations {
   notJson: boolean;
 }
 
+/**
+ * The names a package.json that is no manifest gives itself, as far as its text shows them: the name of a workspace member whose
+ * file was half written was sent (review of 2026-12-31, Y4). Each `"name"` in it: which one is the package's is not known.
+ */
+export function namesInBroken(file: string): string[] {
+  let text: string;
+  try {
+    text = readManifestText(file);
+  } catch (error) {
+    // Not text to its reader (NULs where the disk had not written yet when the power went): its bytes are looked at.
+    const part = unreadPart(error);
+    if (part.kind !== "bytes") return [];
+    text = part.bytes.toString("utf8");
+  }
+  return [...new Set([...text.matchAll(/"name"[ \t\r\n]{0,64}:[ \t\r\n]{0,64}"([^"\\\s]{1,214})"/g)].map((m) => m[1]))];
+}
+
 /** The declarations of the package.json at `file`. */
 export function readPackageDeclarations(file: string): PackageDeclarations | null {
   return keptForSides(file, () => packageDeclarations(file));

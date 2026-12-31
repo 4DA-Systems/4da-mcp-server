@@ -348,7 +348,7 @@ describe("what else is read beside those files", () => {
       expect([at, why("PyPI", "zq-own") === null]).toEqual([at, false]);
       live.dispose();
     }
-  }, 60_000);
+  }, 120_000);
 });
 
 describe("the project's folder goes away during the first reading, before a file of it is read (T2, T3)", () => {

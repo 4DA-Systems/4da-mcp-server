@@ -10,7 +10,7 @@
  * index, FOURDA_PRIVATE_PACKAGES). Set FOURDA_OFFLINE=true to disable all network calls.
  */
 
-import { addSignatures, anySignatureChanged, fileSignature, signatureMap, type FileSignature } from "./file-signature.js";
+import { addSignatures, anySignatureChanged, fileSignature, oneLookEach, signatureMap, type FileSignature } from "./file-signature.js";
 import * as path from "node:path";
 import type { SqliteDatabase } from "../sqlite-driver.js";
 import { LiveCache } from "./cache.js";
@@ -37,7 +37,7 @@ import { groupIsStale, readInTwoStates, resolveGroup, resolveGroupSteps, unlocke
 import { runSteps, runStepsYielding, STEP_MASK, type Steps, wholeTurn, yieldIfDue } from "./yield-point.js";
 import { mapEcosystem } from "./version-resolver.js";
 import { oneMemberPass, takeMemberPass, type MemberPass } from "./cargo-members.js";
-import type { CargoManifestsRead, CargoRootsRead } from "./private-packages.js";
+import type { CargoManifestsRead, CargoRootsRead, UvRootsRead } from "./private-packages.js";
 import { normalizePythonName } from "./lockfile-parsers-pygo.js";
 import { isLockfileName, SETTINGS_FOLDERS, withMergeConflicts, type TreeDiscovery } from "../project-tree.js";
 import { applyInstanceDevScope } from "./dev-scope.js";
@@ -605,7 +605,8 @@ export class LiveIntelligence {
       this.watched.set(d, sign(d));
     }
     for (const [d, sig] of before) if (this.watched.has(d)) this.watched.set(d, sig);
-    this.pyprojects = new Map(Object.entries(listed.discovery?.pyprojects ?? {}));
+    this.walkRead = new Map(Object.entries(listed.discovery?.readFiles ?? {}));
+    this.visited = listed.discovery ? new Set([root, ...projects, ...listed.groups.map((g) => path.resolve(g.dir)), ...listOf(listed.discovery.unlockedManifests).map((m) => path.dirname(path.resolve(root, m.path)))]) : null;
     // More folders hold a settings file than the rules read: one not read could make any name private, so every name is
     // withheld, now and at every later reading, until a restart.
     if (listed.discovery?.registryConfigDirsTruncated) {
@@ -734,7 +735,7 @@ export class LiveIntelligence {
     const again = this.rereadWith;
     // (A manifest or lockfile edited in place, too: which manifests are in no group is for the walk to say, and a package taken out of a
     // workspace by such an edit was read by nobody, and its private git dependency sent. Review of 2026-12-31, W2; in 6.7.2 too.)
-    if (!again || enough || !(this.watchChanged() || this.unreadPythonChanged() || this.groupResults.some(groupIsStale))) {
+    if (!again || enough || !oneLookEach(() => this.watchChanged() || this.unreadPythonChanged() || this.groupResults.some(groupIsStale))) {
       this.refreshPrivateRules();
       this.checkedThisTurn = true;
       setImmediate(() => {
@@ -759,12 +760,42 @@ export class LiveIntelligence {
   }
   private turns: Promise<void> = Promise.resolve();
 
-  /** Every pyproject.toml of the last walk, as it was before it was read (TreeDiscovery.pyprojects). */
-  private pyprojects: Map<string, FileSignature> = new Map();
+  /** Every file the last walk read, as it was before (TreeDiscovery.readFiles). */
+  private walkRead: Map<string, FileSignature> = new Map();
+  /** The folders of a project the last walk came to; null when what listed the groups was no walk. */
+  private visited: ReadonlySet<string> | null = null;
+  /** By ecosystem and name: what a folder the walk no longer comes to takes from a source that is not public (namesLeftOut). */
+  private leftOut: ReadonlyMap<string, { why: string; file: string; dir: string }> = new Map();
 
-  /** Whether a watched folder's signature, or a pyproject.toml's, differs from the one its walk recorded (stat calls only). */
+  /**
+   * The names of projects that were read and that the walk now passes over, their folders still there (a `.gitignore` that names one,
+   * for a while or for good). Their files say what they said: a private git dependency of one was sent once the folder was ignored,
+   * where a server that walks once withheld it (review of 2026-12-31, Y1). Kept until the walk comes to the folder again, or the
+   * file that gave the name is gone.
+   */
+  private namesLeftOut(projectRoot: string | null, present: ReadonlySet<string>): Map<string, { why: string; file: string; dir: string }> {
+    const out = new Map<string, { why: string; file: string; dir: string }>();
+    const { visited, projectRoot: before } = this;
+    if (visited === null || projectRoot === null || before === null || !(insideDir(projectRoot, before) || insideDir(before, projectRoot))) return out;
+    const add = (key: string, name: { why: string; file: string; dir: string }) => {
+      if (!out.has(key) && !visited.has(name.dir) && projectExists(name.file)) out.set(key, name);
+    };
+    for (const [key, name] of this.leftOut) add(key, name);
+    for (const r of this.groupResults) {
+      const dir = path.resolve(r.group.dir);
+      if (present.has(groupKey(r.group)) || visited.has(dir)) continue;
+      const ecosystem = mapEcosystem(r.group.language);
+      for (const p of this.lockPrivateOf(r)) if (p.name && !p.unread) add(`${ecosystem}\0${normName(ecosystem, p.name)}`, { why: lockEntryReason(p), file: entryFile(p), dir });
+      const wide = this.groupWide.get(r);
+      if (wide) for (const name of [...r.group.deps, ...r.group.devDeps, ...r.audit.map((d) => d.name)]) add(`${ecosystem}\0${normName(ecosystem, name)}`, { why: wide, file: dir, dir });
+    }
+    for (const [key, p] of this.unlockedSources?.index ?? []) add(key, { why: lockEntryReason(p), file: entryFile(p), dir: path.dirname(path.resolve(entryFile(p))) });
+    return out;
+  }
+
+  /** Whether a watched folder's signature, or that of a file the walk read, differs from the one its walk recorded (stat calls only). */
   private watchChanged(): boolean {
-    if (anySignatureChanged(this.pyprojects)) return true;
+    if (anySignatureChanged(this.walkRead)) return true;
     for (const [dir, seen] of this.watched) if (PROJECT_FOLDER.signature(dir) !== seen) return true;
     return false;
   }
@@ -798,6 +829,7 @@ export class LiveIntelligence {
       await wholeTurn();
       // A file that changed since this walk began may not be as it read it: the next call walks again.
       this.walkDue = asOf !== null && anySignatureChanged(asOf);
+      if (this.leftOut.size > 0) this.leftOut = this.namesLeftOut(this.projectRoot, new Set(this.groupResults.map((r) => groupKey(r.group))));
       this.refreshPrivateRules();
       await wholeTurn();
       return true;
@@ -1077,6 +1109,7 @@ export class LiveIntelligence {
     for (const r of this.groupResults) next.knownGroups.set(groupKey(r.group), { dir: path.resolve(r.group.dir), ecosystem: mapEcosystem(r.group.language), ...groupWideFrom(this.groupFilesWide(r)) });
     const present = new Set(groups.map(groupKey));
     next.awayGroups = new Map([...next.knownGroups].filter(([key, g]) => !present.has(key) && (!projectExists(g.dir) || (g.from !== undefined && !projectExists(g.from)))).map(([key, g]): [string, KnownGroup] => [key, { ...g, awayAt: this.awayGroups.get(key)?.awayAt ?? holdMark() }]));
+    next.leftOut = this.namesLeftOut(projectRoot, present);
     const results: GroupResolution[] = [];
     const onStep = (step: InitStep) => {
       this.initStep = step;
@@ -1204,9 +1237,10 @@ export class LiveIntelligence {
     const manifests = yield* bothSidesSteps(() => {
       const roots: CargoRootsRead = new Map();
       const read: CargoManifestsRead = new Map();
+      const uvRoots: UvRootsRead = new Map();
       const shared = ours ? memberPass : new Map();
       ours = false;
-      return oneMemberPass(() => this.groupResults.map((r) => this.noted(r, () => manifestPrivateSources(r.group.dir, mapEcosystem(r.group.language), { within: r.group.scanRoot, roots, manifests: read, inputs: r.signatures }))), shared);
+      return oneMemberPass(() => this.groupResults.map((r) => this.noted(r, () => manifestPrivateSources(r.group.dir, mapEcosystem(r.group.language), { within: r.group.scanRoot, roots, manifests: read, inputs: r.signatures, uvRoots }))), shared);
     });
     this.manifestPrivate = new Map(
       this.groupResults
@@ -1686,6 +1720,7 @@ export class LiveIntelligence {
       this.wideNames,
       this.wideNames.size,
       this.heardNames,
+      this.leftOut,
       this.unreadReasons,
       this.unreadReasons.size,
       this.indexNotReadReasons,
@@ -2023,7 +2058,7 @@ export class LiveIntelligence {
     }
     // A manifest with no lockfile that is no group names where this comes from (F15).
     const unlocked = this.unlockedSources?.index.get(`${ecosystem}\0${n}`);
-    return unlocked ? lockEntryReason(unlocked) : (heard ?? null);
+    return unlocked ? lockEntryReason(unlocked) : (heard ?? this.leftOut.get(`${ecosystem}\0${n}`)?.why ?? null);
   }
 
   /**
@@ -2087,7 +2122,7 @@ export class LiveIntelligence {
     // A group whose lockfiles changed since it was resolved (its folder away, the project's own included) is not built
     // again here from that resolution: with its lockfiles unread, a name they install from a private host joined the
     // public set (round 7). refreshIfLockfilesChanged resolves such a group again, then builds the set.
-    if (this.initialized && !this.groupResults.some(groupIsStale)) {
+    if (this.initialized && !oneLookEach(() => this.groupResults.some(groupIsStale))) {
       // A rebuild that throws leaves a set half built: FAILED instead (it withholds every name; failClosed has
       // already done what follows).
       this.rebuildOrFail();
@@ -2211,8 +2246,9 @@ export class LiveIntelligence {
       this.initStep = step;
     };
     try {
+      const stale = new Set(oneLookEach(() => this.groupResults.filter(groupIsStale)));
       this.groupResults = this.groupResults.map((result) => {
-        if (!groupIsStale(result)) return result;
+        if (!stale.has(result)) return result;
         changed = true;
         // With the names the manifest declares now: a dependency added or removed is a row or is gone.
         return resolveGroup(withDeclaredNames(result.group), onStep);
