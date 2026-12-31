@@ -1328,7 +1328,7 @@ export class LiveIntelligence {
       const notKnown = r.unwatched ?? (ecosystem === "npm" ? null : partly);
       if (notKnown && !this.registryWide.has(ecosystem)) this.registryWide.set(ecosystem, unreadRuleReason(r.group.dir, notKnown, ecosystem));
       if (forNewFound?.unreadFile) this.unreadReasons.set(forNewFound.why, forNewFound.unreadFile);
-      const found = this.groupRegistryReason(r, this.sourcesRecorded(r));
+      const found = this.groupRegistryReason(r, Boolean(r.indexRecorded));
       if (!found) continue;
       const why = found.why;
       this.groupWide.set(r, why);
@@ -1545,11 +1545,6 @@ export class LiveIntelligence {
     return entries.some((p) => p.at !== undefined && this.insideProject(r, p.at));
   }
 
-  /** Whether the group's lockfile records where each package it holds comes from: a Cargo.lock always does. */
-  private sourcesRecorded(r: GroupResolution): boolean {
-    return r.indexRecorded === true || (r.source?.kind === "lockfile" && mapEcosystem(r.group.language) === "crates.io");
-  }
-
   /** The names a group's lockfile holds at a version, as their registries compare names: read once for a resolution. */
   private lockedNamesOf(r: GroupResolution): ReadonlySet<string> {
     let names = this.lockedNames.get(r);
@@ -1579,7 +1574,7 @@ export class LiveIntelligence {
     // a lockfile that installs everything from one private host (groupRegistryReason).
     // Where the lock records each package's index, that says nothing of a name it does not hold: a dependency just added to
     // pyproject.toml is judged as any new name is (fifth review of the readers, V1, 2026-12-29; in 6.7.2 too).
-    const wide = mapEcosystem(r.group.language) === ecosystem ? (this.groupWide.get(r) ?? (this.sourcesRecorded(r) && version === null && !this.lockedNamesOf(r).has(normName(ecosystem, name)) ? (this.groupRegistryReason(r, false)?.why ?? null) : null)) : null;
+    const wide = mapEcosystem(r.group.language) === ecosystem ? (this.groupWide.get(r) ?? (r.indexRecorded && version === null && !this.lockedNamesOf(r).has(normName(ecosystem, name)) ? (this.groupRegistryReason(r, false)?.why ?? null) : null)) : null;
     if (fromLock?.wide) return { why: requirementsWideReason(fromLock.file, fromLock.wide, fromLock.registry, fromLock.indexUnknown), kind: "registry" };
     // One whose source is not known is so by the files as they are: remembered for the process, a public crate written in a member
     // before the root defined it stayed withheld after the root did (review of 2026-12-31, B4; 6.7.2 checked it).
@@ -1620,10 +1615,8 @@ export class LiveIntelligence {
     // An option that speaks only for a package whose index no lockfile records (unrecordedOnly) says nothing where every one is recorded.
     const option = (r.registryWide ?? []).find((w) => !onDeclaredMirror(w, mirrors) && !(w.unrecordedOnly && indexRecorded));
     if (option) return { why: requirementsWideReason(option.file, option.setting, option.registry, option.indexUnknown), from: option.file };
-    // A manifest that could not be read matters when no lockfile records where each package comes from. A Cargo.lock says it of the
-    // crates it holds and of no other: one just added in a member of a workspace whose root was not read is in no list, and it was
-    // sent (review of 2027-01-01, J1; `indexRecorded` is false when a name it does not hold is asked about).
-    const unreadManifest = r.source?.kind === "lockfile" && (ecosystem !== "crates.io" || indexRecorded) ? [] : (this.manifestPrivate.get(r) ?? []).filter((p) => p.unread !== undefined);
+    // A manifest that could not be read matters when no lockfile records where each package comes from.
+    const unreadManifest = r.source?.kind === "lockfile" ? [] : (this.manifestPrivate.get(r) ?? []).filter((p) => p.unread !== undefined);
     // A go.work that could not be read: which modules the workspace builds is not known.
     const unreadLocal = (this.localPackages.get(r) ?? []).filter((p) => p.unread !== undefined);
     const fromLockfile = [...(r.privateIndex ?? []), ...(this.npmLockPrivate.get(r) ?? []), ...unreadManifest, ...unreadLocal].filter((p) => mirrors.size === 0 || !onDeclaredMirror(p, mirrors));
@@ -1779,10 +1772,9 @@ export class LiveIntelligence {
     // Judged for the one form whose reason matched, never for the name as a whole: `minimist zqgitsecret`
     // is several forms, and the public one must not lift the withholding of the other.
     // Nor does a name in the text of a Pipfile that was not read say anything of an npm package or a crate this project
-    // installs from its public registry: `url` stands in every Pipfile. Nor does a file that was not read, whose names are withheld
-    // because it is not known where they come from: the crate `uuid` of a broken src-tauri/Cargo.toml, and npm's `uuid` (2027-01-01).
+    // installs from its public registry: `url` stands in every Pipfile.
     const notThisPackage = (eco: string, form: string, why: string) =>
-      eco !== ecosystem && (why.includes(NOT_REGISTRY_MARK) || this.privateRules.unreadPipfileIn(why) !== null || this.unreadReasons.has(why)) && this.installsPublicly(ecosystem, form);
+      eco !== ecosystem && (why.includes(NOT_REGISTRY_MARK) || this.privateRules.unreadPipfileIn(why) !== null) && this.installsPublicly(ecosystem, form);
     for (const eco of [ecosystem, ...ALL_PRIVATE_ECOSYSTEMS.filter((e) => e !== ecosystem)]) {
       for (const form of forms) {
         const why = this.privateReasonExact(eco, form) ?? this.privateSetReason(eco, form);

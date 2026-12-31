@@ -29,7 +29,8 @@
  */
 
 import { mayNameSource } from "./hidden-source.js";
-import { isPoetryPypi, pyprojectByLines, sourceByLines } from "./line-readers.js";
+import { cargoByLines, isPoetryPypi, pyprojectByLines, sourceByLines } from "./line-readers.js";
+import { tomlSyntaxProblem } from "./toml-syntax.js";
 import { createHash } from "node:crypto";
 import * as os from "node:os";
 import type { Dirent } from "node:fs";
@@ -130,7 +131,7 @@ import { projectExists, projectReaddirSync, projectRealpathNative, projectRealpa
 import { fileNameKey } from "./file-names.js";
 import { pathReachPlatform } from "../path-reach.js";
 import { isInside, repositoryTop } from "../repository-top.js";
-import { chargePass, inPassOf, LINK_STEPS, LIST_STEPS, MAX_PASS_STEPS, memberExcluder, memberLists, NOT_TOML, PASS_SPENT, passMemo, whereFolderIs, WorkspaceMembersNotRead } from "./cargo-members.js";
+import { cargoMembersByLines, chargePass, inPassOf, LINK_STEPS, LIST_STEPS, MAX_PASS_STEPS, memberExcluder, memberLists, NOT_TOML, PASS_SPENT, passMemo, whereFolderIs, WorkspaceMembersNotRead } from "./cargo-members.js";
 import { tomlStringValues } from "./toml-strings.js";
 import { withoutTail } from "../text-runs.js";
 
@@ -4357,6 +4358,12 @@ const publishedElsewhere = (names: readonly string[]): string | null => (names.e
 /** The crate `name` as private by where the manifest in `file` publishes it. */
 const publishedEntry = (name: string, registry: string, file: string): PrivateIndexEntry => ({ name, version: null, registry: `the "${registry}" registry`, file, published: true });
 
+/** The crate `name` as the Cargo.toml in `file` takes it from `registry`: another registry, git, or the folder `at`. */
+const sourceEntry = (name: string, registry: string, file: string, at?: string): PrivateIndexEntry =>
+  at !== undefined
+    ? { name, version: null, registry, file, local: true, at: path.resolve(path.dirname(file), at) }
+    : { name, version: null, registry: /^[a-z+]*https?:\/\//i.test(registry) || /^(?:ssh|git):/i.test(registry) ? sourceLabel(registry) : `the "${registry}" registry`, file };
+
 /** What the Cargo.toml `text` in `file` takes from a private source, and its own crate, which is local code too (R8). */
 function cargoOwnEntries(file: string, text: string, toml: TomlRead): CargoOwnEntries {
   if (!text) return NO_ENTRIES;
@@ -4377,8 +4384,8 @@ function cargoOwnEntries(file: string, text: string, toml: TomlRead): CargoOwnEn
     const shared = new Map<string, PrivateIndexEntry[]>();
     const patches = new Set<PrivateIndexEntry>();
     for (const p of cargoManifestSources(toml)) {
-      const from = (registry: string): PrivateIndexEntry => ({ name: p.name, version: null, registry: /^[a-z+]*https?:\/\//i.test(registry) || /^(?:ssh|git):/i.test(registry) ? sourceLabel(registry) : `the "${registry}" registry`, file });
-      const entry: PrivateIndexEntry = p.path !== undefined ? { name: p.name, version: null, registry: p.registry, file, local: true, at: path.resolve(path.dirname(file), p.path) } : from(p.registry);
+      const from = (registry: string): PrivateIndexEntry => sourceEntry(p.name, registry, file);
+      const entry = sourceEntry(p.name, p.registry, file, p.path);
       entries.push(entry);
       // The registry that stands beside a `path` counts by itself (`zq-x = { path = "../zq-x", registry = "acme" }`): left out, a
       // sibling of a patched crate had the name sent (review H1 of 2026-12-28). The folder is no more followed for it.
@@ -4401,7 +4408,10 @@ function cargoOwnEntries(file: string, text: string, toml: TomlRead): CargoOwnEn
     pushAll(named, published);
     return { entries, unread: null, taken, aside, named, ...publish, dev, shared, patches };
   } catch (error) {
-    return { ...NO_ENTRIES, ...publish, entries: own, taken: own, aside: published, named: published, unread: parseProblem(error) };
+    // What 6.7.2 withheld by its lines stays withheld, however the file is broken (line-readers.ts).
+    const shown = cargoByLines(text).map((p): PrivateIndexEntry => sourceEntry(p.name, p.registry, file, p.path));
+    const said = shown.filter((entry) => !entry.local && !CODE_HOSTS.test(hostOf(entry.registry) ?? ""));
+    return { ...NO_ENTRIES, ...publish, entries: [...shown, ...own], taken: [...shown, ...own], aside: published, named: [...said, ...published], unread: parseProblem(error) };
   }
 }
 
@@ -4632,6 +4642,14 @@ function cargoPrivateSources(dir: string, options: ManifestSourceOptions & { man
       // Members that were not listed are manifests that were not read: said, never taken for "no member names a
       // private source" (it was: a reader that failed here left the members out, and their names public).
       noteUnread(root, error instanceof WorkspaceMembersNotRead ? error.reason : "names workspace members that could not be listed");
+      // Those its lines show are read all the same (J1): the walk does not come to one in `vendor/`.
+      if (tomlSyntaxProblem(own.text) !== null) {
+        try {
+          members = cargoWorkspaceManifests(dir, cargoMembersByLines(own.text), from(dir), { places, watch });
+        } catch {
+          // The root is noted as not read already.
+        }
+      }
     }
     const { workspace } = own;
     // And the crates they take from a folder, wherever it lies: one in a folder the walk does not enter (`vendor/m`) was
@@ -4686,9 +4704,10 @@ function cargoPrivateSources(dir: string, options: ManifestSourceOptions & { man
     };
     for (const file of files) {
       const manifest = manifestOf(file);
-      for (const entry of manifest.own.entries) follow(entry, manifest.own.patches.has(entry) ? "crate" : "member");
-      // The workspace's own crates (the root package and every member) are local code too (R8).
+      // The workspace's own crates (the root package and every member) are local code too (R8). Before its folders are followed: a
+      // manifest with more of them than one pass follows lost what it says itself (review of 2027-01-01, J2).
       given(manifest.own.entries);
+      for (const entry of manifest.own.entries) follow(entry, manifest.own.patches.has(entry) ? "crate" : "member");
       if (manifest.own.unread !== null) noteUnread(file, manifest.own.unread);
       if (workspace.root) notDefined(file, manifest.workspace, workspace.defines, () => (file === root ? "this file," : `${path.relative(path.dirname(file), root).replaceAll("\\", "/")},`));
     }

@@ -390,6 +390,7 @@ const SITES: Array<[string, number, string[] | string]> = [
   ["project-tree.ts declaresInstallRequires", 1, "whether a setup.py is a project this server does not read"],
   ["project-tree.ts pythonProjectIn", 1, "which workspace a member belongs to"],
   ["project-tree.ts read", 1, "which members a lockfile above covers"],
+  ["project-tree.ts readsItsCrates", 1, "whether a workspace's root says who its members are: in a conflict it does not, and each is read by itself"],
   ["project-tree.ts treeResolutionGroups", 1, "the names a scan lists, each judged before it is sent"],
   ["project-tree.ts unlockedManifestsIn.read", 1, "which manifests are listed, each read for its sources by unlockedManifestSources"],
   ["tools/upgrade-plan-py-joint.ts compileInputs.walk", 1, "where a pin already in the set is written, for a plan"],

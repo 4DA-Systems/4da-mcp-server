@@ -729,45 +729,62 @@ describe("a private crate just added, its Cargo.lock behind, and one slip in the
     await call();
     expect([why("crates.io", "zq-a") !== null, why("crates.io", "serde")]).toEqual([true, null]);
   });
-  it("the answer names the file, a crate the lockfile holds is checked, and any other once the file is repaired", async () => {
-    await write({ ".git/HEAD": "ref: refs/heads/main\n", "Cargo.lock": lock, "Cargo.toml": text('rand = "0.8"') });
+  it("a crate from crates.io in such a file is looked up", async () => {
+    await write({ ".git/HEAD": "ref: refs/heads/main\n", "Cargo.lock": lock, "Cargo.toml": text('anyhow = { version = "1", registry = "crates-io" }\nrand = "0.8"\n\n[package.metadata.x]\nitoa = { path = "y" }') });
     start();
-    expect(why("crates.io", "rand")).toContain(path.join(root, "Cargo.toml"));
-    expect([why("crates.io", "serde"), live.installsPublicly("crates.io", "rand"), live.installsPublicly("crates.io", "serde")]).toEqual([null, false, true]);
-    await write({ "Cargo.toml": text('rand = "0.8"', 'serde = "1"') });
-    await call();
-    expect([why("crates.io", "rand"), why("crates.io", "serde")]).toEqual([null, null]);
-  });
-  it.each([["beside a Cargo.lock", lock], ["with none", null]])("an npm package the project installs under the name of a crate in such a file is checked, %s", async (_lock, held) => {
-    const installed = JSON.stringify({ name: "a", version: "1.0.0", lockfileVersion: 3, packages: { "": { name: "a", dependencies: { uuid: "^1.0.0" } }, "node_modules/uuid": { version: "1.0.0", resolved: "https://registry.npmjs.org/uuid/-/uuid-1.0.0.tgz", integrity: "sha512-aa" } } });
-    await write({ ".git/HEAD": "ref: refs/heads/main\n", "package.json": '{"name":"a","version":"1.0.0","dependencies":{"uuid":"^1.0.0"}}', "package-lock.json": installed, ...(held ? { "Cargo.lock": held } : {}), "Cargo.toml": text('uuid = "1"') });
-    start();
-    expect([why("npm", "uuid"), why("crates.io", "uuid") !== null, why("PyPI", "uuid") !== null]).toEqual([null, true, true]);
+    expect(["anyhow", "rand", "itoa"].map((name) => why("crates.io", name))).toEqual([null, null, null]);
   });
   const whole = (taken: string) => text(taken, 'serde = "1"');
-  it.each([["a quote lost", 'resolver = "2'], ["a line of junk", 'resolver = "2"\nx'], ["NULs at its end", 'resolver = "2"\n\0\0']])("the slip in the workspace's root and the crate in a member that is whole (J1), %s", async (_slip, line) => {
-    const roots = (last: string) => `[workspace]\nmembers = ["pk/*"]\n${last}\n`;
-    const names = () => [why("crates.io", "zq-a") !== null, why("crates.io", "zq-b") !== null, why("crates.io", "serde")];
-    await write({ ".git/HEAD": "ref: refs/heads/main\n", "Cargo.lock": lock, "Cargo.toml": roots(line), "pk/w/Cargo.toml": whole(`${forms[0][1]}\nzq-b = { version = "1", registry = "corp" }`) });
+  const roots = (last: string, members = 'members = ["pk/*"]') => `[workspace]\n${members}\n${last}\n`;
+  const SOUND = 'resolver = "2"';
+  const taken = `${forms[0][1]}\nzq-b = { version = "1", registry = "corp" }\nzq-c = { path = "../c" }\nrand = "0.8"`;
+  const names = () => [...["zq-a", "zq-b", "zq-c"].map((name) => why("crates.io", name) !== null), ...["rand", "serde", "itoa"].map((name) => why("crates.io", name))];
+  const held = [true, true, true, null, null, null];
+  it.each([
+    ["a quote lost", 'resolver = "2', undefined, "pk"],
+    ["a line of junk", `${SOUND}\nx`, undefined, "pk"],
+    ["NULs at its end", `${SOUND}\n\0\0`, undefined, "pk"],
+    ["the list's own quote lost", SOUND, 'members = [pk/*"]', "pk"],
+    ["the list's own bracket lost", SOUND, 'members = "pk/*"]', "pk"],
+    ["the list's own name cut", `${SOUND}\nx`, 'embers = ["pk/*"]', "pk"],
+    ["a member in a folder the walk does not enter", 'resolver = "2', 'members = ["vendor/w"]', "vendor"],
+  ])("the slip in the workspace's root and the crates in a member that is whole (J1), %s", async (_slip, line, members, folder) => {
+    const member = `${folder}/w/Cargo.toml`;
+    await write({ ".git/HEAD": "ref: refs/heads/main\n", "Cargo.lock": lock, "Cargo.toml": roots(line, members), [member]: whole(taken) });
     start();
-    expect(names()).toEqual([true, true, null]);
-    // Heard while the server runs: the root was whole, and the crate is added after it broke.
-    await write({ "Cargo.toml": roots('resolver = "2"'), "pk/w/Cargo.toml": whole("") });
+    // Those of the project no lockfile holds yet, and one nobody names: only what a file takes from elsewhere is withheld.
+    // (With NULs the file is no text, and every crate the lockfile does not hold is.)
+    const broken = () => (line.includes("\0") ? names().slice(0, 3) : names());
+    expect(broken()).toEqual(line.includes("\0") ? held.slice(0, 3) : held);
+    // Broken while the server runs, the crates added after that; and repaired.
+    const sound = folder === "pk" ? undefined : members;
+    await write({ "Cargo.toml": roots(SOUND, sound), [member]: whole("") });
     live = new LiveIntelligence(null);
     resetPrivateGuard();
     start();
-    await write({ "Cargo.toml": roots(line) });
+    await write({ "Cargo.toml": roots(line, members) });
     await call();
-    await write({ "pk/w/Cargo.toml": whole(`${forms[0][1]}\nzq-b = { version = "1", registry = "corp" }`) });
+    await write({ [member]: whole(taken) });
     await call();
-    expect(names()).toEqual([true, true, null]);
-    await write({ "Cargo.toml": roots('resolver = "2"') });
+    expect(broken()).toEqual(line.includes("\0") ? held.slice(0, 3) : held);
+    await write({ "Cargo.toml": roots(SOUND, sound) });
     await call();
-    expect(names()).toEqual([true, true, null]);
+    expect(names()).toEqual(held);
   });
-  it("a manifest that takes more folders than one reading follows (J2)", async () => {
+  it("a member read for its sources because its root is broken is not listed as one with no lockfile", async () => {
+    await write({ ".git/HEAD": "ref: refs/heads/main\n", "Cargo.lock": lock, "Cargo.toml": roots(`${SOUND}\nx`), "pk/w/Cargo.toml": whole(taken) });
+    const { discovery } = scanProjectTree(root);
+    expect((discovery.unlockedManifests ?? []).map((m) => m.path)).not.toContain("pk/w/Cargo.toml");
+  });
+  it("a template with a lockfile of its own says nothing of a crate of the project (K2)", async () => {
+    const template = `${whole("")}{% if async %}\ntokio = "1"\n{% endif %}\n`;
+    await write({ ".git/HEAD": "ref: refs/heads/main\n", "Cargo.lock": lock, "Cargo.toml": whole(""), "template/Cargo.lock": lock, "template/Cargo.toml": template });
+    start();
+    expect(["itoa", "tokio", "serde"].map((name) => why("crates.io", name))).toEqual([null, null, null]);
+  });
+  it("a manifest that takes more folders than one reading follows says what it names itself (J2)", async () => {
     await write({ ".git/HEAD": "ref: refs/heads/main\n", "Cargo.lock": lock, "Cargo.toml": whole(`${Array.from({ length: 2_500 }, (_, n) => `zq-p${n} = { path = "c/p${n}" }`).join("\n")}\n${forms[0][1]}`) });
     start();
-    expect([why("crates.io", "zq-a") !== null, why("crates.io", "serde")]).toEqual([true, null]);
+    expect([why("crates.io", "zq-a") !== null, why("crates.io", "serde"), why("crates.io", "itoa")]).toEqual([true, null, null]);
   });
 });

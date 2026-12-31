@@ -591,6 +591,24 @@ class LockCover {
     return dirs;
   }
 
+  private crates: boolean | null = null;
+
+  /**
+   * Whether the Cargo.toml beside the lockfile can say which crates are its members. Their manifests are read through it and
+   * nobody else reads them: of one that is not TOML, or could not be read, a private crate just added in a member that is
+   * whole was sent (review of 2027-01-01, J1). (With no Cargo.toml there, nothing changes.)
+   */
+  readsItsCrates(): boolean {
+    if (this.crates === null) {
+      try {
+        this.crates = tomlSyntaxProblem(readTextFile(path.join(this.dir, "Cargo.toml"))) === null;
+      } catch (error) {
+        this.crates = (error as { code?: unknown }).code === "ENOENT";
+      }
+    }
+    return this.crates;
+  }
+
   /** Cargo: the lockfile holds the crate as a local package (a workspace member or path dependency has no `source`). */
   coversCrate(name: string): boolean {
     if (!this.has("rust")) return false;
@@ -707,6 +725,8 @@ function unlockedManifestsIn(dir: string, rel: string, names: string[], covers: 
     if (!broken && count === 0 && mayWrite(content, /dependencies/i)) count = tomlDependencyEntries(content, "cargo");
     const covered = crate !== null && covers.some((c) => c.coversCrate(crate as string));
     if (!broken && count > 0 && !covered) out.push({ name: "Cargo.toml", ecosystem: "crates.io", dependencies: count });
+    // In the lockfile, and its root says nothing of it: read for its sources, and not said to have no lockfile.
+    else if (!broken && count > 0 && !covers.some((c) => c.coversCrate(crate as string) && c.readsItsCrates())) out.push({ name: "Cargo.toml", ecosystem: "crates.io", dependencies: count, bare: true });
     // A workspace root that declares nothing itself: its members' manifests say where their crates come from, and a
     // member whose list could not be read, or one in a folder this walk does not enter (`vendor/`, `target/`), is
     // reached only through it. Listed, so that the private-source rules read it with its members (the lead's check
