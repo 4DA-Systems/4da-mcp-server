@@ -285,6 +285,72 @@ describe("a file that is away for some looks of one reading, and back as it was 
   }, 120_000);
 });
 
+describe("a look that no reader makes for itself: at a file's size, and the second reading of a damaged one (U1 to U3 of the review of a3a9257)", () => {
+  const ROOT = { "package.json": '{"name":"a","dependencies":{"ms":"1.0.0"}}' };
+  const side = (host: string) => `<<<<<<< ours\n  resolved "https://${host}/zq-own/-/zq-own-1.0.0.tgz#aa"\n=======\n  resolved "https://registry.npmjs.org/zq-own/-/zq-own-1.0.0.tgz#bb"\n>>>>>>> theirs\n`;
+  const long = (mark: string) => (mark + "p".repeat(77) + "\n").repeat(14_000);
+  it.each([
+    ["a go.mod past its bound", "svc/go.mod", { "svc/go.mod": `module example.com/s\n\ngo 1.21\n\nrequire example.com/zqorg/m v0.9.1\nreplace example.com/zqorg/m => ../m\n${long("//")}` }, ["Go", "example.com/zqorg/m"]],
+    ["a package.json past its bound", "svc/package.json", { "svc/package.json": `{${(" ".repeat(79) + "\n").repeat(27_000)}"name":"s","dependencies":{"zq-own":"git+ssh://git@zq.invalid/x.git"}}`, "svc/package-lock.json": '{"lockfileVersion":3,"packages":{"":{"dependencies":{}}}}' }, ["npm", "zq-own"]],
+    ["a yarn.lock in a merge conflict", "svc/yarn.lock", { "svc/package.json": '{"name":"s","dependencies":{"zq-own":"1.0.0"}}', "svc/yarn.lock": `# yarn lockfile v1\n\n\nzq-own@1.0.0:\n  version "1.0.0"\n${side("npm.zz.invalid")}` }, ["npm", "zq-own"]],
+    ["an open conflict in a package.json", "svc/package.json", { "svc/package.json": '{"name":"s",\n<<<<<<< ours\n"dependencies":{"zq-own":"1.0.0"}}' }, ["npm", "debug"]],
+  ] as const)("%s, away for any one look of the first reading: withheld", async (_what, name, files, asked) => {
+    const file = path.join(root, name);
+    const aside = `${file}-aside`;
+    write({ ...HEAD, ...ROOT, ...files });
+    for (let at = 1, looks = 1; at <= looks; at++) {
+      resetPrivateGuard();
+      live = new LiveIntelligence(null);
+      const met = atEveryLook(file, (look) => {
+        if (look === at) fs.renameSync(file, aside);
+        if (look === at + 1) fs.renameSync(aside, file);
+      }, () => void live.readProject(root, walk));
+      if (fs.existsSync(aside)) fs.renameSync(aside, file);
+      looks = Math.max(looks, met);
+      await call();
+      expect([at, why(asked[0], asked[1]) === null]).toEqual([at, false]);
+      live.dispose();
+    }
+  }, 120_000);
+});
+
+describe("what else is read beside those files", () => {
+  it("an include read beside a uv.lock past its bound is watched", () => {
+    write({ ...HEAD, "pyproject.toml": '[project]\nname = "a"\nversion = "1"\ndependencies = ["idna"]\n', "uv.lock": `version = 1\n${("#" + "p".repeat(78) + "\n").repeat(210_000)}`, "requirements.txt": "-r more/base.in\n", "more/base.in": "six==1.0\n" });
+    const result = resolveGroup({ dir: root, language: "python", deps: ["idna"], devDeps: [], targets: {} });
+    expect(result.problems[0]?.error).toContain("over the");
+    expect(groupIsStale(result)).toBe(false);
+    write({ "more/base.in": "--index-url https://pypi.zz.invalid/simple\nsix==1.0\n" });
+    expect(groupIsStale(result)).toBe(true);
+  });
+
+  it("a pyproject.toml repaired after the walk, and away for any one look of the reading: its name is withheld", async () => {
+    const file = path.join(root, "svc", "pyproject.toml");
+    const aside = `${file}-aside`;
+    const own = '[project]\nname = "s"\nversion = "1"\ndependencies = ["zq-own"]\n\n[[tool.uv.index]]\nname = "own"\nurl = "https://pypi.zz.invalid/simple"\nexplicit = true\n\n[tool.uv.sources]\nzq-own = { index = "own" }\n';
+    for (let at = 1, looks = 1; at <= looks; at++) {
+      resetPrivateGuard();
+      write({ ...HEAD, "package.json": '{"name":"a"}', "svc/pyproject.toml": `${own}<<<<<<< ours\n` });
+      live = new LiveIntelligence(null);
+      const met = atEveryLook(file, (look) => {
+        if (look === at) fs.renameSync(file, aside);
+        if (look === at + 1) fs.renameSync(aside, file);
+      }, () => void live.readProject(root, () => {
+        const listed = walk();
+        if (fs.existsSync(aside)) fs.renameSync(aside, file);
+        write({ "svc/pyproject.toml": own });
+        return listed;
+      }));
+      if (fs.existsSync(aside)) fs.renameSync(aside, file);
+      looks = Math.max(looks, met);
+      await call();
+      await call();
+      expect([at, why("PyPI", "zq-own") === null]).toEqual([at, false]);
+      live.dispose();
+    }
+  }, 60_000);
+});
+
 describe("the project's folder goes away during the first reading, before a file of it is read (T2, T3)", () => {
   const files = { ...HEAD, "requirements.txt": "--index-url https://pypi.zz.invalid/simple\nzq-py==1.0\n", "svc/package.json": LIB, "svc/yarn.lock": lock("npm.zz.invalid") };
   const readAway = async (when: "before the walk lists it" | "after the walk") => {

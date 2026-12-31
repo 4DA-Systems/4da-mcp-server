@@ -1174,7 +1174,7 @@ export class LiveIntelligence {
       const found = yield* notingReads(r.group.dir, r.signatures, npmLockPrivateSourcesSteps(r.group.dir, this.privateRules.publicMirrors), "known");
       // A lockfile in a merge conflict is read by its sides too: an entry both sides write has the place of the last one in the whole text.
       const conflicted = (r.problems ?? []).some((p) => p.mergeConflict && isLockfileName(p.file));
-      this.npmLockPrivate.set(r, conflicted ? [...found, ...bothSides(() => npmLockPrivateSources(r.group.dir, this.privateRules.publicMirrors)).answers.flat()] : found);
+      this.npmLockPrivate.set(r, conflicted ? [...found, ...withReadsNoted(r.group.dir, r.signatures, () => bothSides(() => npmLockPrivateSources(r.group.dir, this.privateRules.publicMirrors)), "known").answers.flat()] : found);
     }
     yield;
     // A private registry or index the manifest itself names (Cargo `registry =`, uv `index =`,
@@ -1200,7 +1200,7 @@ export class LiveIntelligence {
     });
     this.manifestPrivate = new Map(
       this.groupResults
-        .map((r, i): [GroupResolution, PrivateIndexEntry[]] => [r, [...manifests.answers.flatMap((a) => a[i]).filter((p) => !lockSays(r, p)), ...npmNotRegistry(r), ...(mapEcosystem(r.group.language) === "npm" ? unknownPackageJson(r.group.dir) : [])]])
+        .map((r, i): [GroupResolution, PrivateIndexEntry[]] => [r, [...manifests.answers.flatMap((a) => a[i]).filter((p) => !lockSays(r, p)), ...npmNotRegistry(r), ...(mapEcosystem(r.group.language) === "npm" ? this.noted(r, () => unknownPackageJson(r.group.dir)) : [])]])
         .filter(([, list]) => list.length > 0),
     );
     // go.work modules (never sent: the workspace's copy is built) and Python local packages, with

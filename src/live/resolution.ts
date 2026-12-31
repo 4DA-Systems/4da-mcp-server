@@ -460,9 +460,8 @@ export function resolveGroup(group: ResolutionGroup, onStep: (step: InitStep) =>
  * stages when run by runStepsYielding (the first call's init; pre-publish round 10, W11). `onStep`
  * hears each stage as it starts, so a throw is named by its stage (init-failure.ts).
  */
-export function* resolveGroupSteps(given: ResolutionGroup, onStep: (step: InitStep) => void = () => undefined): Steps<GroupResolution> {
+export function* resolveGroupSteps(group: ResolutionGroup, onStep: (step: InitStep) => void = () => undefined): Steps<GroupResolution> {
   onStep("reading a lockfile");
-  let group = given;
   const resolvedAt = new Date().toISOString();
   const ecosystem = mapEcosystem(group.language);
   const manifest = manifestCandidate(group.dir, ecosystem);
@@ -473,6 +472,23 @@ export function* resolveGroupSteps(given: ResolutionGroup, onStep: (step: InitSt
     ...(manifest ? [manifest] : []),
     ...listings,
   ]);
+  // From here on every look at one of them has to agree with its signature, whoever looks and for whatever (reads-seen.ts). Compared by the
+  // readers alone, a lockfile or manifest past the size cap that was away for the look at its size was one within it, and what it could
+  // hide was sent for good (review of 2026-12-31, U1).
+  return yield* notingReads(group.dir, signatures, resolveSignedSteps(group, { resolvedAt, ecosystem, manifest, listings, signatures }, onStep), "known");
+}
+
+/** What resolveGroupSteps knows before it looks into a file. */
+interface SignedGroup {
+  resolvedAt: string;
+  ecosystem: ReturnType<typeof mapEcosystem>;
+  manifest: string | null;
+  listings: string[];
+  signatures: Map<string, FileSignature>;
+}
+
+function* resolveSignedSteps(given: ResolutionGroup, { resolvedAt, ecosystem, manifest, listings, signatures }: SignedGroup, onStep: (step: InitStep) => void): Steps<GroupResolution> {
+  let group = given;
   // Taken after the signatures, so an edit that lands in between reads as a change.
   // One of a file that changed since its signature is no answer for that signature: the change is then a change (groupIsStale).
   const digests = [...(manifest ? [manifest] : []), ...listings].map((file) => ({ file, digest: inputDigest(file, group.dir) })).filter(({ file }) => fileSignature(file) === signatures.get(file));
@@ -495,8 +511,10 @@ export function* resolveGroupSteps(given: ResolutionGroup, onStep: (step: InitSt
     // What the names of the folder come from is not known where such a file could say so (npm's lockfiles are read for it by themselves).
     const hidden = ecosystem === "PyPI" || ecosystem === "crates.io" || ecosystem === "Go" ? pastSizeCap(past) : { privateIndex: [], registryWide: [] };
     // The files beside it, for where names come from: not looked at, a private index in the one and the name in the other was sent.
-    const { heard, inputs = [] }: Partial<VersionSource> = ecosystem === "PyPI" ? resolvePython(group.dir, group.scanRoot, past[0]) : {};
-    for (const file of inputs) if (!signatures.has(file)) signatures.set(file, fileSignature(file));
+    const beside = new Map<string, FileSignature>();
+    const { heard, inputs = [] }: Partial<VersionSource> = ecosystem === "PyPI" ? withReadsNoted(group.dir, beside, () => resolvePython(group.dir, group.scanRoot, past[0])) : {};
+    const asked = new Set(inputs.map((file) => path.resolve(file)));
+    addSignatures(signatures, new Map([...beside].filter(([file]) => signatures.has(file) || asked.has(file))));
     return {
       ...(heard ? { heard } : {}),
       group,
