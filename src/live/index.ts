@@ -37,7 +37,8 @@ import { groupIsStale, readInTwoStates, resolveGroup, resolveGroupSteps, unlocke
 import { runSteps, runStepsYielding, STEP_MASK, type Steps, wholeTurn, yieldIfDue } from "./yield-point.js";
 import { mapEcosystem } from "./version-resolver.js";
 import { oneMemberPass, takeMemberPass, type MemberPass } from "./cargo-members.js";
-import type { CargoManifestsRead, CargoRootsRead, UvRootsRead } from "./private-packages.js";
+import type { CargoManifestsRead, CargoRootsRead } from "./private-packages.js";
+import { uvRootsRead } from "./uv-workspace.js";
 import { normalizePythonName } from "./lockfile-parsers-pygo.js";
 import { isLockfileName, SETTINGS_FOLDERS, withMergeConflicts, type TreeDiscovery } from "../project-tree.js";
 import { applyInstanceDevScope } from "./dev-scope.js";
@@ -179,6 +180,15 @@ function takesFromNowhere(root: string, rel: string): boolean {
 function listOf<T>(list: readonly T[] | undefined): readonly T[] {
   return Array.isArray(list) ? list : [];
 }
+
+/** A private name of a folder the walk passes over, with one file that gives it (LiveIntelligence.namesLeftOut). */
+interface LeftOutName {
+  why: string;
+  file: string;
+  dir: string;
+}
+/** Those of a project, by ecosystem and name. */
+type LeftOut = ReadonlyMap<string, LeftOutName[]>;
 
 /** A group read before (LiveIntelligence.knownGroups): its folder, ecosystem, the registry-wide reason its own files gave and the file it came from. */
 interface KnownGroup {
@@ -765,29 +775,33 @@ export class LiveIntelligence {
   /** The folders of a project the last walk came to; null when what listed the groups was no walk. */
   private visited: ReadonlySet<string> | null = null;
   /** By ecosystem and name: what a folder the walk no longer comes to takes from a source that is not public (namesLeftOut). */
-  private leftOut: ReadonlyMap<string, { why: string; file: string; dir: string }> = new Map();
+  private leftOut: LeftOut = new Map();
 
   /**
    * The names of projects that were read and that the walk now passes over, their folders still there (a `.gitignore` that names one,
    * for a while or for good). Their files say what they said: a private git dependency of one was sent once the folder was ignored,
-   * where a server that walks once withheld it (review of 2026-12-31, Y1). Kept until the walk comes to the folder again, or the
-   * file that gave the name is gone.
+   * where a server that walks once withheld it (review of 2026-12-31, Y1). Kept until the walk comes to the folder again, or every
+   * file that gave the name is gone (with the first alone, the lockfile deleted freed a name the manifest gives too: Z3).
    */
-  private namesLeftOut(projectRoot: string | null, present: ReadonlySet<string>): Map<string, { why: string; file: string; dir: string }> {
-    const out = new Map<string, { why: string; file: string; dir: string }>();
+  private namesLeftOut(projectRoot: string | null, present: ReadonlySet<string>): LeftOut {
+    const out = new Map<string, LeftOutName[]>();
     const { visited, projectRoot: before } = this;
     if (visited === null || projectRoot === null || before === null || !(insideDir(projectRoot, before) || insideDir(before, projectRoot))) return out;
-    const add = (key: string, name: { why: string; file: string; dir: string }) => {
-      if (!out.has(key) && !visited.has(name.dir) && projectExists(name.file)) out.set(key, name);
+    const add = (key: string, name: LeftOutName) => {
+      const had = out.get(key);
+      if (visited.has(name.dir) || had?.some((one) => one.file === name.file) || !projectExists(name.file)) return;
+      if (had) had.push(name);
+      else out.set(key, [name]);
     };
-    for (const [key, name] of this.leftOut) add(key, name);
+    for (const [key, given] of this.leftOut) for (const name of given) add(key, name);
     for (const r of this.groupResults) {
       const dir = path.resolve(r.group.dir);
       if (present.has(groupKey(r.group)) || visited.has(dir)) continue;
       const ecosystem = mapEcosystem(r.group.language);
       for (const p of this.lockPrivateOf(r)) if (p.name && !p.unread) add(`${ecosystem}\0${normName(ecosystem, p.name)}`, { why: lockEntryReason(p), file: entryFile(p), dir });
       const wide = this.groupWide.get(r);
-      if (wide) for (const name of [...r.group.deps, ...r.group.devDeps, ...r.audit.map((d) => d.name)]) add(`${ecosystem}\0${normName(ecosystem, name)}`, { why: wide, file: dir, dir });
+      const from = this.groupFilesWide(r)?.from ?? dir;
+      if (wide) for (const name of [...r.group.deps, ...r.group.devDeps, ...r.audit.map((d) => d.name)]) add(`${ecosystem}\0${normName(ecosystem, name)}`, { why: wide, file: from, dir });
     }
     for (const [key, p] of this.unlockedSources?.index ?? []) add(key, { why: lockEntryReason(p), file: entryFile(p), dir: path.dirname(path.resolve(entryFile(p))) });
     return out;
@@ -1237,7 +1251,7 @@ export class LiveIntelligence {
     const manifests = yield* bothSidesSteps(() => {
       const roots: CargoRootsRead = new Map();
       const read: CargoManifestsRead = new Map();
-      const uvRoots: UvRootsRead = new Map();
+      const uvRoots = uvRootsRead();
       const shared = ours ? memberPass : new Map();
       ours = false;
       return oneMemberPass(() => this.groupResults.map((r) => this.noted(r, () => manifestPrivateSources(r.group.dir, mapEcosystem(r.group.language), { within: r.group.scanRoot, roots, manifests: read, inputs: r.signatures, uvRoots }))), shared);
@@ -2058,7 +2072,7 @@ export class LiveIntelligence {
     }
     // A manifest with no lockfile that is no group names where this comes from (F15).
     const unlocked = this.unlockedSources?.index.get(`${ecosystem}\0${n}`);
-    return unlocked ? lockEntryReason(unlocked) : (heard ?? this.leftOut.get(`${ecosystem}\0${n}`)?.why ?? null);
+    return unlocked ? lockEntryReason(unlocked) : (heard ?? this.leftOut.get(`${ecosystem}\0${n}`)?.[0].why ?? null);
   }
 
   /**

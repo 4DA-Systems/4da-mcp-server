@@ -110,21 +110,70 @@ export interface PackageDeclarations extends ManifestDeclarations {
   notJson: boolean;
 }
 
+/** The names the package.json of each workspace member gave when it last read as a manifest, by file, the latest last. */
+const lastNames = new Map<string, string[]>();
+const MOST_LAST_NAMES = 8_192;
+
+export function rememberNames(file: string, names: string[]): void {
+  lastNames.delete(file);
+  lastNames.set(file, names);
+  if (lastNames.size > MOST_LAST_NAMES) for (const oldest of lastNames.keys()) return void lastNames.delete(oldest);
+}
+
 /**
- * The names a package.json that is no manifest gives itself, as far as its text shows them: the name of a workspace member whose
- * file was half written was sent (review of 2026-12-31, Y4). Each `"name"` in it: which one is the package's is not known.
+ * The names of a workspace member whose package.json is no manifest: the ones it had when it last was one, and the one its text
+ * shows. Cut off in the middle, its name was sent (review of 2026-12-31, Y4, Z5).
  */
 export function namesInBroken(file: string): string[] {
-  let text: string;
+  let text = "";
   try {
     text = readManifestText(file);
   } catch (error) {
     // Not text to its reader (NULs where the disk had not written yet when the power went): its bytes are looked at.
     const part = unreadPart(error);
-    if (part.kind !== "bytes") return [];
-    text = part.bytes.toString("utf8");
+    if (part.kind === "bytes") text = part.bytes.toString("utf8");
   }
-  return [...new Set([...text.matchAll(/"name"[ \t\r\n]{0,64}:[ \t\r\n]{0,64}"([^"\\\s]{1,214})"/g)].map((m) => m[1]))];
+  const shown = topLevelName(text);
+  return [...new Set([...(lastNames.get(file) ?? []), ...(shown === null ? [] : [shown])])];
+}
+
+/** The value of the first `"name"` of the outermost object in `text`, JSON as far as it goes (not an author's, nor a contributor's); null for none. One pass. */
+function topLevelName(text: string): string | null {
+  let depth = 0;
+  /** The last two tokens at depth 1: a string is one with its text. */
+  let key = "";
+  let colon = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '"') {
+      const from = i;
+      for (i++; i < text.length && text[i] !== '"'; i++) if (text[i] === "\\") i++;
+      if (depth !== 1) continue;
+      const value = stringValue(text.slice(from, i + 1));
+      if (colon && key === "name") return value;
+      key = colon ? "" : (value ?? "");
+      colon = false;
+    } else if (c === "/" && (text[i + 1] === "/" || text[i + 1] === "*")) {
+      const end = text[i + 1] === "/" ? text.indexOf("\n", i) : text.indexOf("*/", i + 2);
+      if (end < 0) return null;
+      i = text[i + 1] === "/" ? end : end + 1;
+    } else if (c === "{" || c === "[") {
+      depth++;
+      if (depth > 1) colon = false;
+    } else if (c === "}" || c === "]") depth--;
+    else if (c === ":" && depth === 1) colon = true;
+    else if (c === "," && depth === 1) colon = false;
+  }
+  return null;
+}
+
+function stringValue(quoted: string): string | null {
+  try {
+    const value: unknown = JSON.parse(quoted);
+    return typeof value === "string" && value !== "" ? value : null;
+  } catch {
+    return null;
+  }
 }
 
 /** The declarations of the package.json at `file`. */

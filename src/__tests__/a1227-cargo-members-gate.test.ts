@@ -21,6 +21,7 @@ const USES_MATCHER = /\bwildcardMatch\b|glob-match\.js/;
 
 const READERS: Record<string, string> = {
   "live/cargo-members.ts": "the one reading",
+  "live/uv-workspace.ts": "uv's [tool.uv.workspace] members, another tool's patterns: whom the root's sources count for",
   "live/cargo-paths.ts": "the judge: which keys cargo opens as a path, each `members` entry handed to cargo-members.ts",
   "tools/upgrade-plan-runnable.ts": "uv's [tool.uv.workspace] members, another tool's patterns",
 };

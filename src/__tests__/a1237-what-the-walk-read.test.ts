@@ -90,8 +90,22 @@ describe("a folder .gitignore names for a while, one of its files edited meanwhi
     });
   }
 
-  it("a name kept for an ignored folder is free once its file is gone", async () => {
-    await write({ "package.json": manifest("r", { ms: "0.7.0" }), ".gitignore": "x/\n", "api/requirements.txt": "zq-p @ git+https://zq.invalid/p\n" });
+  it.each([
+    ["uv.lock", "PyPI", { "api/pyproject.toml": `${PROJECT}dependencies = ["zq-p"]\n${GIT}`, "api/uv.lock": 'version = 1\n[[package]]\nname = "zq-p"\nversion = "1"\nsource = { git = "https://zq.invalid/p" }\n' }],
+    ["Cargo.lock", "crates.io", { "api/Cargo.toml": kinds[5][3]["api/Cargo.toml"], "api/Cargo.lock": kinds[5][3]["api/Cargo.lock"] }],
+  ] as Array<[string, string, Record<string, string>]>)("its %s deleted after a call: the manifest says it still (Z3)", async (lock, ecosystem, files) => {
+    await write({ "package.json": manifest("r", { ms: "0.7.0" }), ".gitignore": "x/\n", ...files });
+    start();
+    await write({ ".gitignore": "x/\napi/\n" });
+    await call();
+    await write({ [`api/${lock}`]: null, ".gitignore": "x/\napi/\ny/\n" });
+    await call();
+    resetPrivateGuard();
+    expect(why(ecosystem, "zq-p")).not.toBeNull();
+  });
+
+  it.each(["zq-p @ git+https://zq.invalid/p\n", "--index-url https://pypi.zz.invalid/simple\nzq-p\n"])("a name kept for an ignored folder is free once its file is gone: %j", async (text) => {
+    await write({ "package.json": manifest("r", { ms: "0.7.0" }), ".gitignore": "x/\n", "api/requirements.txt": text });
     start();
     await write({ ".gitignore": "x/\napi/\n" });
     await call();
@@ -158,6 +172,56 @@ describe("a uv workspace with no lockfile (Y2)", () => {
     expect(why("PyPI", "zq-p")).not.toBeNull();
   });
 
+  // As uv 0.6.8 takes them, asked with a package in a local folder (2026-12-31).
+  const PLAIN = '[project]\nname = "w"\nversion = "1"\ndependencies = ["zq-p==1.0"]\n';
+  const ws = (keys: string) => ROOT.replace('members = ["pk/*"]', keys);
+  const rule: Array<[string, boolean, Record<string, string>]> = [
+    ["a member", true, { "pyproject.toml": ROOT, "pk/w/pyproject.toml": PLAIN }],
+    ["a member, the source a folder", true, { "pyproject.toml": ROOT.replace(/zq-p = .*/, 'zq-p = { path = "vendor/p" }'), "pk/w/pyproject.toml": PLAIN }],
+    ["a member, the source an explicit index", true, { "pyproject.toml": `${ROOT.replace(/zq-p = .*/, 'zq-p = { index = "own" }')}\n[[tool.uv.index]]\nname = "own"\nurl = "https://pypi.zz.invalid/simple"\nexplicit = true\n`, "pk/w/pyproject.toml": PLAIN }],
+    ["a member of a root with no [project]", true, { "pyproject.toml": ROOT.slice(ROOT.indexOf("[tool.uv.workspace]")), "pk/w/pyproject.toml": PLAIN }],
+    ["a member by a class of letters", true, { "pyproject.toml": ws('members = ["pk/[w]"]'), "pk/w/pyproject.toml": PLAIN }],
+    ["two levels down, by **", true, { "pyproject.toml": ws('members = ["pk/**"]'), "pk/a/w/pyproject.toml": PLAIN }],
+    ["a folder no pattern names", false, { "pyproject.toml": ROOT, "examples/demo/pyproject.toml": PLAIN }],
+    ["one level too deep", false, { "pyproject.toml": ROOT, "pk/a/w/pyproject.toml": PLAIN }],
+    ["excluded", false, { "pyproject.toml": ws('members = ["pk/*"]\nexclude = ["pk/w"]'), "pk/w/pyproject.toml": PLAIN }],
+    ...[["pk/*", false], ["p*", false], ["pk/**", false], ["**/w", false], ["./pk/w", true], ["pk/w/", true], ["PK/W", true], ["pk", true]].map(
+      ([out, counts]): [string, boolean, Record<string, string>] => [`a member with exclude ${out}`, counts as boolean, { "pyproject.toml": ws(`members = ["pk/*"]\nexclude = ["${out}"]`), "pk/w/pyproject.toml": PLAIN }],
+    ),
+    ["a member with a poetry.lock of its own", false, { "pyproject.toml": ROOT, "pk/w/pyproject.toml": PLAIN, "pk/w/poetry.lock": '[[package]]\nname = "zq-p"\nversion = "1.0"\n' }],
+    ["no members", false, { "pyproject.toml": ws(""), "pk/w/pyproject.toml": PLAIN }],
+    ["a requirements file, no project of uv's", false, { "pyproject.toml": ROOT, "pk/w/requirements.txt": "zq-p==1.0\n" }],
+    ["a member that takes it from pypi.org itself", false, { "pyproject.toml": ROOT, "pk/w/pyproject.toml": `${PLAIN}[tool.uv.sources]\nzq_p = { index = "pypi" }\n[[tool.uv.index]]\nname = "pypi"\nurl = "https://pypi.org/simple"\n` }],
+    ["a workspace root of its own", false, { "pyproject.toml": ROOT, "pk/w/pyproject.toml": `${PLAIN}[tool.uv.workspace]\nmembers = ["x/*"]\n` }],
+    ["a member of a workspace nearer than that", false, { "pyproject.toml": ws('members = ["pk/**"]'), "pk/a/pyproject.toml": `${PROJECT}[tool.uv.workspace]\nmembers = ["w"]\n`, "pk/a/w/pyproject.toml": PLAIN }],
+  ];
+  it.each(rule)("the root's source counts for %s: %s", async (_what, counts, files) => {
+    await write(files);
+    start();
+    expect(why("PyPI", "zq-p") !== null).toBe(counts);
+  });
+
+  it.each([["deleted", null], ["empty", ""]])("the server started in the member, uv.lock %s (Z2)", async (_how, text) => {
+    const lock = 'version = 1\n[[package]]\nname = "root"\nversion = "1"\nsource = { virtual = "." }\n[[package]]\nname = "w"\nversion = "1"\nsource = { editable = "pk/w" }\n[[package]]\nname = "zq-p"\nversion = "1"\nsource = { git = "https://zq.invalid/p" }\n';
+    await write({ ".git/HEAD": "ref: refs/heads/main\n", "pyproject.toml": ROOT, "uv.lock": lock, "pk/w/pyproject.toml": member() });
+    start(path.join(root, "pk/w"));
+    expect(why("PyPI", "zq-p")).not.toBeNull();
+    await write({ "uv.lock": text });
+    await call();
+    resetPrivateGuard();
+    expect([why("PyPI", "zq-p") !== null, why("PyPI", "flask")]).toEqual([true, null]);
+    // The root's file, above the folder the server started in, is watched.
+    await write({ "pyproject.toml": ROOT.replaceAll("zq-p", "flask") });
+    await call();
+    expect(why("PyPI", "flask")).not.toBeNull();
+  });
+
+  it.each([".", "pk/w"])("a root that is damaged, the server started in %s: the name is withheld", async (from) => {
+    await write({ ".git/HEAD": "ref: refs/heads/main\n", "pyproject.toml": `${ROOT}\n[tool.x\n`, "pk/w/pyproject.toml": PLAIN });
+    start(path.join(root, from));
+    expect(why("PyPI", "zq-p")).not.toBeNull();
+  });
+
   it("the sources of a folder above that is no workspace root say nothing of the projects below it, as in uv", async () => {
     await write({ "pyproject.toml": ROOT.replace('[tool.uv.workspace]\nmembers = ["pk/*"]\n', ""), "pk/w/pyproject.toml": '[project]\nname = "w"\nversion = "1"\ndependencies = ["zq-p==1.0"]\n' });
     start();
@@ -165,16 +229,32 @@ describe("a uv workspace with no lockfile (Y2)", () => {
   });
 });
 
-it.each([["cut off", ""], ["cut off, NULs in place of the rest", "\0\0\0"]])("a workspace member whose package.json is %s keeps its name (Y4)", async (_how, rest) => {
+describe("a workspace member whose package.json is broken keeps its name (Y4, Z5)", () => {
   const lock = JSON.stringify({ lockfileVersion: 3, packages: { "": { dependencies: { ms: "1.0.0" } }, "node_modules/ms": { version: "1.0.0", resolved: "https://registry.npmjs.org/ms/-/ms-1.0.0.tgz", integrity: "sha512-x" } } });
-  await write({ "package.json": manifest("s", { ms: "1.0.0" }, { workspaces: ["pk/*"] }), "package-lock.json": lock, "pk/w/package.json": manifest("zq-m", { ms: "1.0.0" }) });
-  start();
-  expect(why("npm", "zq-m")).not.toBeNull();
-  await write({ "pk/w/package.json": `{"name":"zq-m","version":"1.0.0","dep${rest}` });
-  await call();
-  resetPrivateGuard();
-  expect(why("npm", "zq-m")).toContain("pk/w");
-  expect(why("npm", "ms")).toBeNull();
+  const base = { "package.json": manifest("s", { ms: "1.0.0" }, { workspaces: ["pk/*"] }), "package-lock.json": lock };
+  const shown: Array<[string, string]> = [
+    ["cut off", '{"name":"zq-m","version":"1.0.0","dep'],
+    ["cut off, NULs in place of the rest", '{"name":"zq-m","version":"1.0.0","dep\0\0\0'],
+    ["the name escaped", '{ "name": "\\u007aq-m", '],
+    ["a comment before the name", '{ /* { */ "name": /* own */ "zq-m", // }\n'],
+    ["other names before it", '{ "author": { "name": "chalk" }, "keywords": ["name"], "description": "name", "name": "zq-m", '],
+  ];
+  it.each([...shown, ["cut inside the name", '{ "name": "zq-'], ["empty", ""]])("%s, while the server runs", async (_how, text) => {
+    await write({ ...base, "pk/w/package.json": manifest("zq-m", { ms: "1.0.0" }) });
+    start();
+    expect(why("npm", "zq-m")).not.toBeNull();
+    await write({ "pk/w/package.json": text });
+    await call();
+    resetPrivateGuard();
+    expect(why("npm", "zq-m")).toContain("pk/w");
+    expect([why("npm", "ms"), why("npm", "chalk")]).toEqual([null, null]);
+  });
+  it.each(shown)("%s, from the start", async (_how, text) => {
+    await write({ ...base, "pk/w/package.json": text });
+    start();
+    expect(why("npm", "zq-m")).toContain("pk/w");
+    expect([why("npm", "ms"), why("npm", "chalk")]).toEqual([null, null]);
+  });
 });
 
 it("one check looks once at a path, however many lists hold it, and the next check looks again", async () => {

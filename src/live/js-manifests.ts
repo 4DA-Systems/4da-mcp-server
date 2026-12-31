@@ -88,7 +88,7 @@ const MAX_GLOBSTAR_DEPTH = 4;
 const NEVER_MEMBERS = new Set(["node_modules", ".git"]);
 
 /** `*` and `?` within one path segment, without a regular expression: a pattern is the scanned project's own text. */
-function segmentMatches(pattern: string, text: string): boolean {
+export function segmentMatches(pattern: string, text: string): boolean {
   let p = 0;
   let t = 0;
   let star = -1;

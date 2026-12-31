@@ -36,6 +36,7 @@ import type { Dirent } from "node:fs";
 import * as path from "node:path";
 
 import { stripTrailingCommas } from "./bun-lockfile.js";
+import { uvRootsRead, uvWorkspaceSources, type UvRootsRead } from "./uv-workspace.js";
 import { ABSENT, addSignatures, anySignatureChanged, fileSignature, recordSignature, signatureMap, type FileSignature } from "./file-signature.js";
 import { pushAll } from "../array-utils.js";
 import { exactVersion, MAX_LOCKFILE_LINE, parsePnpmKey, textLines } from "./js-lockfile-readers.js";
@@ -4014,7 +4015,7 @@ function* pnpmLockSources(text: string, onSource: (name: string, version: string
 }
 
 /** A TOML key path's structural segment as its tool compares it: lower case, `_` as `-` (cargo still reads `dev_dependencies`). */
-const tomlSegment = (segment: string | undefined): string => (segment ?? "").toLowerCase().replaceAll("_", "-");
+export const tomlSegment = (segment: string | undefined): string => (segment ?? "").toLowerCase().replaceAll("_", "-");
 
 /** An element of an array of tables in a tomlPaths path (`[0]`). */
 const tomlElement = (segment: string | undefined): boolean => /^\[\d+\]$/.test(segment ?? "");
@@ -4471,7 +4472,7 @@ export interface ManifestSourceOptions {
    * ping for 19 s (measured 2026-12-27).
    */
   roots?: CargoRootsRead;
-  /** What the folders above a pyproject.toml say as uv workspace roots, shared by the calls of one reading (uvWorkspaceSources). */
+  /** The uv workspace roots the calls of one reading met, shared by them (uv-workspace.ts). */
   uvRoots?: UvRootsRead;
   /** The files the calls of one reading were given, shared by them: each is in the `inputs` of the first call that read it. */
   manifests?: CargoManifestsRead;
@@ -4488,31 +4489,6 @@ export interface ManifestSourceOptions {
    * names, a dev-dependency's included.
    */
   taken?: "crate" | "nested";
-}
-
-/** By pyproject.toml: what its `[tool.uv.sources]` give when it is the root of a uv workspace, else null. */
-export type UvRootsRead = Map<string, PrivateIndexEntry[] | null>;
-
-/** Whether `text` (a pyproject.toml) has a `[tool.uv.workspace]`. */
-const isUvRoot = (text: string): boolean => text.includes("workspace") && tomlPaths(text, "python").paths.some(({ path: s }) => tomlSegment(s[0]) === "tool" && tomlSegment(s[1]) === "uv" && tomlSegment(s[2]) === "workspace");
-
-/**
- * What the root of the uv workspace `dir` is in gives its members: uv takes the root's `[tool.uv.sources]` for each of them. With
- * the lockfile away the member is a project of its own, and a name the root takes from git was sent (review of 2026-12-31, Y2; from
- * the start in 6.7.2 too). Which folders the `members` name is not asked: one below the root that is none is judged as one.
- */
-function uvWorkspaceSources(dir: string, within: string | undefined, roots: UvRootsRead, readRoot: (file: string) => PrivateIndexEntry[] | null): PrivateIndexEntry[] {
-  if (within === undefined) return [];
-  for (const folder of ancestorsOf(path.resolve(dir)).slice(1)) {
-    if (!insideDir(within, folder)) break;
-    const file = path.join(folder, "pyproject.toml");
-    // (Asked for each member, so that each group watches it.)
-    if (!projectExists(file)) continue;
-    let given = roots.get(file);
-    if (given === undefined) roots.set(file, (given = readRoot(file)));
-    if (given !== null) return given;
-  }
-  return [];
 }
 
 /**
@@ -4562,12 +4538,8 @@ export function manifestPrivateSources(dir: string, ecosystem: string, options: 
     };
     const text = textOf(file);
     const own = [...read(file, text, pyprojectManifestPrivate), ...read(file, text, ownProject)];
-    const said = new Set(own.map((p) => normName("PyPI", p.name)));
-    const shared = isUvRoot(text) ? [] : uvWorkspaceSources(dir, options.within, options.uvRoots ?? new Map(), (at) => {
-      const root = textOf(at);
-      return isUvRoot(root) ? read(at, root, pyprojectManifestPrivate) : null;
-    });
-    return [...own, ...shared.filter((p) => !said.has(normName("PyPI", p.name))), ...unread];
+    const shared = options.within === undefined ? null : uvWorkspaceSources(dir, text, options.within, options.uvRoots ?? uvRootsRead());
+    return [...own, ...(shared ? read(shared.file, "root", () => shared.sources) : []), ...unread];
   }
   return [];
 }
