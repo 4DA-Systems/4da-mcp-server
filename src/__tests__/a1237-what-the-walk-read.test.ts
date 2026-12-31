@@ -180,6 +180,10 @@ describe("a uv workspace with no lockfile (Y2)", () => {
     ["a member, the source a folder", true, { "pyproject.toml": ROOT.replace(/zq-p = .*/, 'zq-p = { path = "vendor/p" }'), "pk/w/pyproject.toml": PLAIN }],
     ["a member, the source an explicit index", true, { "pyproject.toml": `${ROOT.replace(/zq-p = .*/, 'zq-p = { index = "own" }')}\n[[tool.uv.index]]\nname = "own"\nurl = "https://pypi.zz.invalid/simple"\nexplicit = true\n`, "pk/w/pyproject.toml": PLAIN }],
     ["a member of a root with no [project]", true, { "pyproject.toml": ROOT.slice(ROOT.indexOf("[tool.uv.workspace]")), "pk/w/pyproject.toml": PLAIN }],
+    ["a member below a folder that only speaks of a workspace", true, { "pyproject.toml": ws('members = ["pk/**"]'), "pk/a/pyproject.toml": `${PROJECT}[tool.uv.sources]\nmylib = { workspace = true }\n`, "pk/a/w/pyproject.toml": PLAIN }],
+    ...["git", "index"].map((kind): [string, boolean, Record<string, string>] => [`a member with an old uv.lock of its own that does not hold it (${kind})`, true, {
+      "pyproject.toml": kind === "git" ? ROOT : `${ROOT.replace(/zq-p = .*/, 'zq-p = { index = "own" }')}\n[[tool.uv.index]]\nname = "own"\nurl = "https://pypi.zz.invalid/simple"\nexplicit = true\n`,
+      "pk/w/pyproject.toml": PLAIN, "pk/w/uv.lock": 'version = 1\n[[package]]\nname = "six"\nversion = "1"\nsource = { registry = "https://pypi.org/simple" }\n' }]),
     ["a member by a class of letters", true, { "pyproject.toml": ws('members = ["pk/[w]"]'), "pk/w/pyproject.toml": PLAIN }],
     ["two levels down, by **", true, { "pyproject.toml": ws('members = ["pk/**"]'), "pk/a/w/pyproject.toml": PLAIN }],
     ["a folder no pattern names", false, { "pyproject.toml": ROOT, "examples/demo/pyproject.toml": PLAIN }],

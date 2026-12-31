@@ -76,8 +76,6 @@ function isExcluded(pattern: string, rel: readonly string[]): boolean {
 /** What the uv workspace that `dir` is a member of gives it, with the root's file; `text`: the pyproject.toml in `dir`, `within`: the folder the reading started in. */
 export function uvWorkspaceSources(dir: string, text: string, within: string, read: UvRootsRead): { file: string; sources: Source[] } | null {
   if (text === "") return null;
-  // What is installed is in a lockfile of its own.
-  if (["uv.lock", "poetry.lock", "pdm.lock"].some((lock) => projectExists(path.join(dir, lock)))) return null;
   const start = path.resolve(within);
   let above = read.above.get(start);
   if (!above) read.above.set(start, (above = workspaceSearchDirs(start)));

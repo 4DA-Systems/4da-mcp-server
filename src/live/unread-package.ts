@@ -148,7 +148,6 @@ function topLevelName(text: string): string | null {
     if (c === '"') {
       const from = i;
       for (i++; i < text.length && text[i] !== '"'; i++) if (text[i] === "\\") i++;
-      if (depth !== 1) continue;
       const value = stringValue(text.slice(from, i + 1));
       if (colon && key === "name") return value;
       key = colon ? "" : (value ?? "");
