@@ -295,6 +295,23 @@ describe("a workspace member whose package.json is broken keeps its name (Y4, Z5
     expect(why("npm", "zq-g")).toBeNull();
   });
 
+  // The root's own package.json: with a member the lockfile does not hold yet as the folder the server starts in.
+  const ROOT_TEXT = JSON.stringify({ name: "s", version: "1.0.0", workspaces: ["pk/*"], overrides: { "zq-o": "git+ssh://git@zq.invalid/o.git" }, dependencies: { ms: "1.0.0", "zq-g": "git+ssh://git@zq.invalid/g.git" } });
+  it.each([".", "pk/v"].flatMap((from) => [["cut off", ROOT_TEXT.slice(0, 40)], ["empty", ""], ["the last brace left out", ROOT_TEXT.slice(0, -1)]].map(([how, text]) => [how, from, text])))("the root's package.json %s, started in %s", async (_how, from, text) => {
+    await write({ ".git/HEAD": "ref: refs/heads/main\n", ...base, "package.json": ROOT_TEXT, "pk/w/package.json": manifest("zq-m", { ms: "1.0.0" }), "pk/v/package.json": manifest("v", { "zq-m": "1.0.0" }) });
+    start(path.join(root, from));
+    const all = () => ["zq-m", "zq-g", "zq-o"].map((name) => why("npm", name) !== null);
+    expect(all()).toEqual([true, true, true]);
+    await write({ "package.json": text });
+    await call();
+    resetPrivateGuard();
+    expect(all()).toEqual([true, true, true]);
+    await write({ "package.json": JSON.stringify({ name: "s", version: "1.0.0", workspaces: ["pk/*"], dependencies: { "zq-g": "1.0.0" } }) });
+    await call();
+    resetPrivateGuard();
+    expect(why("npm", "zq-g")).toBeNull();
+  });
+
   it.each(shown)("%s, from the start", async (_how, text) => {
     await write({ ...base, "pk/w/package.json": text });
     start();

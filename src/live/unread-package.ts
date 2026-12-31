@@ -111,16 +111,31 @@ export interface PackageDeclarations extends ManifestDeclarations {
 }
 
 type Declared = ManifestDeclarations["declared"];
-/** What the package.json of each workspace member said when it last read as a manifest, by file, the latest last. */
-const lastSaid = new Map<string, { names: string[]; elsewhere: Declared }>();
+/** What the package.json of each workspace member and project said when it last read as a manifest, by file, the latest last. */
+const lastSaid = new Map<string, { names: string[]; elsewhere: Declared; root?: Pick<PackageDeclarations, "workspaces" | "manifests"> }>();
 const MOST_LAST_SAID = 8_192;
 /** A version or a range of them, which says nothing of where a package comes from. */
 const PLAIN_RANGE = /^[\d.xX*^~<>=|\sv-]*$/;
 
-export function rememberMember(file: string, { names, declared }: { names: string[]; declared: Declared }): void {
+export function rememberMember(file: string, { names, declared }: { names: string[]; declared: Declared }, root = lastSaid.get(file)?.root): void {
   lastSaid.delete(file);
-  lastSaid.set(file, { names, elsewhere: declared.filter((d) => !PLAIN_RANGE.test(d.spec)) });
+  lastSaid.set(file, { names, elsewhere: declared.filter((d) => !PLAIN_RANGE.test(d.spec)), ...(root ? { root } : {}) });
   if (lastSaid.size > MOST_LAST_SAID) for (const oldest of lastSaid.keys()) return void lastSaid.delete(oldest);
+}
+
+/**
+ * The declarations of the package.json of a project or of a workspace's root. While it is there and is no manifest: the workspaces,
+ * overrides and other sources it had when it last was one. Cut off, it had no members, and a member's private name was sent from
+ * another member that names it (2026-12-31).
+ */
+export function readRootDeclarations(file: string): PackageDeclarations | null {
+  const read = readPackageDeclarations(file);
+  if (read) {
+    rememberMember(file, read, { workspaces: read.workspaces, manifests: read.manifests });
+    return read;
+  }
+  const last = lastSaid.get(file);
+  return last?.root && projectExists(file) ? { name: null, names: last.names, declared: last.elsewhere, ...last.root, notJson: false } : null;
 }
 
 /**

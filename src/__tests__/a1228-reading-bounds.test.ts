@@ -186,7 +186,12 @@ describe("the members of a workspace", () => {
     for (let i = 0; i < 6; i++) expect(raw.lookupPrivateReason("npm", `zq-d${i}`), `d${i}`).toContain("git");
     // As one with a block left open: what a member's manifest is not known to say, it may say of any name.
     expect(raw.lookupPrivateReason("npm", "lodash")).toContain("could not be read as two whole files");
-    CONFLICT_READING.raw = 2 * size;
+  });
+  it("in conflict, the members past the bytes whose raw text is looked at, by a server that never read them", () => {
+    const body = (i: number) => `{"name":"zq-a${i}","dependencies":{\n${conflict(`"zq-d${i}":"${GIT}"\n`, `"zq-d${i}":"^1.0.0"\n`)}}}\n`;
+    workspace(body);
+    CONFLICT_READING.all = 2 * body(0).length;
+    CONFLICT_READING.raw = 2 * body(0).length;
     const live = project();
     expect(live.lookupPrivateReason("npm", "zq-d3")).toContain("git");
     expect(live.lookupPrivateReason("npm", "zq-d4")).toContain("2 files were not looked at");

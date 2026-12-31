@@ -39,7 +39,7 @@ import { workspaceSearchDirs } from "../project-tree.js";
 import { NOT_TOML, oneMemberPass, type MemberPass } from "./cargo-members.js";
 import { cutText, MAX_VERSION_LENGTH, nameTooLong, withoutUnreadableReleases } from "./release-length.js";
 import { FileTooLargeError, projectBytesRead, readManifestText, readRuleFile, readTextFile } from "./text-file.js";
-import { lastElsewhere, namesInBroken, readPackageDeclarations, readPackageManifests, rememberMember } from "./unread-package.js";
+import { lastElsewhere, namesInBroken, readPackageDeclarations, readPackageManifests, readRootDeclarations, rememberMember } from "./unread-package.js";
 import { unreadPyprojectSources } from "./unread-pyproject.js";
 import { unreadFileEntry } from "./unread-file.js";
 import { bothSidesSteps, keptForSides, notAllRead } from "./conflict-sides.js";
@@ -227,7 +227,7 @@ function nonRegistryDirect(dir: string, read: VersionSource, watched: Set<string
   const manifestFile = path.join(dir, "package.json");
   // One in a merge conflict, or one only Bun reads, is what a package manager takes it for (unread-package.ts), beside a
   // lockfile too: a git dependency one side added is not in the lockfile yet.
-  const root = readPackageDeclarations(manifestFile);
+  const root = readRootDeclarations(manifestFile);
   const manifests: Array<{ file: string; base: string; declared: NonNullable<typeof root>["declared"] }> = root ? [{ file: manifestFile, base: dir, declared: root.declared }] : [];
   const members = root ? workspaceMemberDirs(dir, root.workspaces) : [];
   // Each member is read once here: what it declares, and the name it gives itself.
@@ -442,7 +442,7 @@ function enclosingNpmWorkspace(dir: string, watched: Set<string>, pass?: Workspa
     const yaml = path.join(ancestor, "pnpm-workspace.yaml");
     let known = pass?.ancestors.get(ancestor);
     if (!known) {
-      known = { hasYaml: projectExists(yaml), declared: readPackageDeclarations(manifest), members: null };
+      known = { hasYaml: projectExists(yaml), declared: readRootDeclarations(manifest), members: null };
       pass?.ancestors.set(ancestor, known);
     }
     const { hasYaml, declared } = known;
