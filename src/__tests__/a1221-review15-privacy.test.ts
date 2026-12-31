@@ -68,7 +68,7 @@ const touch = (dir: string) => {
   fs.utimesSync(dir, at, at);
 };
 const SCOPE_RULE = "@zqco:registry=https://npm.zqcorp.dev/\n";
-const HELD = /which is no longer there(: kept until it is back|, is back) or the server is restarted/;
+const HELD = /which is no longer there(: kept until it is back|, is back) or, with the project still there, for 3 seconds/;
 
 beforeEach(() => {
   resetPrivateGuard();
@@ -357,7 +357,7 @@ describe("R15-D: rule 2 edges", () => {
     const removed = guardRefusalReason("npm", "@zqb/thing") ?? "";
     // Where it came from (the root .npmrc, still there), and what it waits for (the member's, missing); never "read from" the member's.
     expect(removed).toContain(`@zqb is mapped to a private registry in ${path.join(project, ".npmrc")}`);
-    expect(removed).toContain(`kept until ${memberRc}, which is no longer there, is back or the server is restarted`);
+    expect(removed).toContain(`kept until ${memberRc}, which is no longer there, is back or, with the project still there, for 3 seconds`);
     expect(removed).not.toContain(`read from ${memberRc}`);
     // The member's own rule: read from the missing file.
     expect(vault()).toContain(`read from ${memberRc}, which is no longer there`);

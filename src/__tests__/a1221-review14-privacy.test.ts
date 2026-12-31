@@ -131,7 +131,7 @@ afterEach(() => {
 });
 
 const SCOPE_RULE = "@zqco:registry=https://npm.zqcorp.dev/\n";
-const HELD = /which is no longer there(: kept until it is back|, is back) or the server is restarted/;
+const HELD = /which is no longer there(: kept until it is back|, is back) or, with the project still there, for 3 seconds/;
 /**
  * A folder's modification time moved to a fixed point no earlier write can have: a file created in it within the same
  * timestamp tick as the folder's last stat (Linux keeps coarse times) is then seen by the stat-only checks, whatever the

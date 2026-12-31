@@ -582,7 +582,7 @@ describe("round 9: the watch set, what it does not cover, and what a walk keeps"
     await call(live);
     const why = guardRefusalReason("npm", "@zqr/vault");
     expect(why).toContain("@zqr is mapped to a private registry");
-    expect(why).toContain("is back or the server is restarted");
+    expect(why).toContain("is back or, with the project still there, for 3 seconds");
     // Back: the fresh reading speaks.
     create("packages/a/.npmrc", "save-exact=true\n");
     await call(live);

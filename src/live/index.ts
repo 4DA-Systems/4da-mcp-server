@@ -31,6 +31,7 @@ import { fetchRegistryHealthFor } from "./registry-health.js";
 import { commonPathRoot, dedupeDependencies, dedupeDependenciesSteps, emptyVulnResult } from "./dependency-set.js";
 import { unknownPackageJson } from "./unread-package.js";
 import { bothSides, bothSidesSteps, notAllRead } from "./conflict-sides.js";
+import { goneForGood, holdMark, holdWords } from "./hold.js";
 import { notingReads, withReadsNoted } from "./reads-seen.js";
 import { groupIsStale, readInTwoStates, resolveGroup, resolveGroupSteps, unlockedManifestSourcesSteps, unlockedPythonGroups, withDeclaredNames, type GroupResolution, type ResolutionGroup } from "./resolution.js";
 import { runSteps, runStepsYielding, STEP_MASK, type Steps, wholeTurn, yieldIfDue } from "./yield-point.js";
@@ -186,6 +187,8 @@ interface KnownGroup {
   wide: string | null;
   from?: string;
   unread?: true;
+  /** Since when it is away (holdMark). */
+  awayAt?: number;
 }
 
 /** A group's identity across readings: its folder and its kind (a folder may hold one of each ecosystem). */
@@ -728,7 +731,9 @@ export class LiveIntelligence {
       return reading.then(() => this.ownTurn()).then(() => (enough ? undefined : this.lookForChanges(calledAt)));
     }
     const again = this.rereadWith;
-    if (!again || enough || !(this.watchChanged() || this.unreadPythonChanged())) {
+    // (A manifest or lockfile edited in place, too: which manifests are in no group is for the walk to say, and a package taken out of a
+    // workspace by such an edit was read by nobody, and its private git dependency sent. Review of 2026-12-31, W2; in 6.7.2 too.)
+    if (!again || enough || !(this.watchChanged() || this.unreadPythonChanged() || this.groupResults.some(groupIsStale))) {
       this.refreshPrivateRules();
       this.checkedThisTurn = true;
       setImmediate(() => {
@@ -1066,7 +1071,7 @@ export class LiveIntelligence {
     next.knownGroups = new Map(this.knownGroups);
     for (const r of this.groupResults) next.knownGroups.set(groupKey(r.group), { dir: path.resolve(r.group.dir), ecosystem: mapEcosystem(r.group.language), ...groupWideFrom(this.groupFilesWide(r)) });
     const present = new Set(groups.map(groupKey));
-    next.awayGroups = new Map([...next.knownGroups].filter(([key, g]) => !present.has(key) && (!projectExists(g.dir) || (g.from !== undefined && !projectExists(g.from)))));
+    next.awayGroups = new Map([...next.knownGroups].filter(([key, g]) => !present.has(key) && (!projectExists(g.dir) || (g.from !== undefined && !projectExists(g.from)))).map(([key, g]): [string, KnownGroup] => [key, { ...g, awayAt: this.awayGroups.get(key)?.awayAt ?? holdMark() }]));
     const results: GroupResolution[] = [];
     const onStep = (step: InitStep) => {
       this.initStep = step;
@@ -1972,11 +1977,18 @@ export class LiveIntelligence {
 
   /** The registry-wide reason a group whose folder is away gave for `ecosystem`, kept until it is back (awayGroups). */
   private awayWide(ecosystem: string): string | null {
-    for (const g of this.awayGroups.values()) {
+    for (const [key, g] of this.awayGroups) {
       if (g.ecosystem !== ecosystem) continue;
-      if (g.unread) return `the project in ${g.dir} was found but not read before its folder went away: what it installs from where is not known, so no ${ecosystem} package is treated as public until it is back or the server is restarted`;
+      // Its folder, or the file the reason came from, is gone for good (hold.ts).
       const gone = projectExists(g.dir) && g.from !== undefined ? g.from : g.dir;
-      if (g.wide) return `${g.wide} (read from ${gone}, which is no longer there: kept until it is back or the server is restarted)`;
+      // (Of any folder watched, not the root alone: the root is another one once the workspace file above the start folder is gone.)
+      if (goneForGood(gone, g.awayAt ?? 0, this.watched.keys())) {
+        this.awayGroups.delete(key);
+        this.knownGroups.delete(key);
+        continue;
+      }
+      if (g.unread) return `the project in ${g.dir} was found but not read before its folder went away: what it installs from where is not known, so no ${ecosystem} package is treated as public until it is back ${holdWords()}`;
+      if (g.wide) return `${g.wide} (read from ${gone}, which is no longer there: kept until it is back ${holdWords()})`;
     }
     return null;
   }

@@ -222,7 +222,7 @@ describe("Before the fix (R17-S, F2): sub-projects away while a FAILED layer's r
     touch(path.join(project, "svc"));
     await call(live);
     expect(guardRefusalReason("PyPI", "zq-svcnew")).not.toBeNull();
-    expect(live.registryPrivate("PyPI")).toContain(`read from ${req}, which is no longer there: kept until it is back or the server is restarted`);
+    expect(live.registryPrivate("PyPI")).toContain(`read from ${req}, which is no longer there: kept until it is back or, with the project still there, for 3 seconds`);
     // Back: read again from the file.
     fs.writeFileSync(req, text);
     touch(req);
@@ -247,7 +247,7 @@ describe("Before the fix (R17-S, F2): sub-projects away while a FAILED layer's r
     touch(path.join(project, "svc"));
     await call(live);
     expect(guardRefusalReason("PyPI", "zq-svcnew")).not.toBeNull();
-    expect(live.registryPrivate("PyPI")).toContain("which is no longer there: kept until it is back or the server is restarted");
+    expect(live.registryPrivate("PyPI")).toContain("which is no longer there: kept until it is back or, with the project still there, for 3 seconds");
     expect(live.getAuditDeps().map((d) => d.name)).toContain("is-number");
     expect(guardRefusalReason("npm", "is-number")).toBeNull();
   });

@@ -41,6 +41,7 @@ import { pushAll } from "../array-utils.js";
 import { exactVersion, MAX_LOCKFILE_LINE, parsePnpmKey, textLines } from "./js-lockfile-readers.js";
 import { bothSides, notAllRead } from "./conflict-sides.js";
 import { pipfileSources } from "./pipfile-sources.js";
+import { goneForGood, holdMark, holdWords } from "./hold.js";
 import { noteMissing, noteRead, tooManyReads, WATCHED_READS, withReadsNoted } from "./reads-seen.js";
 import { withFoldersListed } from "./folder-listing.js";
 import { asOneRuleReading, readRuleFile, TWO_ENCODINGS_FILE, UNDECODED_TEXT, type RuleFileRead } from "./text-file.js";
@@ -2969,7 +2970,7 @@ export class PrivatePackageRules {
 
   /** True when a file the rules came from, or the environment behind them, has changed since. */
   stale(env: NodeJS.ProcessEnv = this.env): boolean {
-    return this.retry || this.otherSides().some((other) => other.retry) || envKeyOf(env, this.consulted) !== this.envKey || anySignatureChanged(this.inputs);
+    return this.retry || this.otherSides().some((other) => other.retry) || envKeyOf(env, this.consulted) !== this.envKey || anySignatureChanged(this.inputs) || this.held.some((h) => h.unread !== true && !this.stillMissing(h));
   }
 
   /**
@@ -2980,6 +2981,11 @@ export class PrivatePackageRules {
   fingerprint(): string {
     const own = JSON.stringify(this.fingerprintParts());
     return this.held.length === 0 ? own : JSON.stringify([own, this.held.map((h) => [h.missing, h.rules.fingerprintParts()])]);
+  }
+
+  /** Whether a file the held rules came from is missing still, and not gone for good (hold.ts). */
+  private stillMissing(h: HeldRules): boolean {
+    return h.missing.some((file) => fileSignature(file) === ABSENT && !goneForGood(file, h.since, this.dirs));
   }
 
   /** The readings by other sides that this one holds (theirs). */
@@ -3061,12 +3067,12 @@ export class PrivatePackageRules {
     // A settings file there that could not be read (or a reader that failed) is as one missing: what the last reading
     // said stays in force while it lasts.
     const unread = fresh.failures.length > 0 || fresh.unreadable.length > 0;
-    const held = base.held.filter((h) => h.missing.some(gone) || (h.unread === true && unread));
+    const held = base.held.filter((h) => base.stillMissing(h) || (h.unread === true && unread));
     // Held also when the fresh reading says the same from another file: a rule of the missing file stands until it is
     // back, not only while that other file says it too (round 9, the oracle: the user's pip index deleted while a venv
     // said the same, then the venv's removed: public).
-    if (missing.length > 0 && (base.saysMoreThan(fresh) || missing.some((m) => base.cites(m)))) held.push({ rules: base, missing });
-    else if (unread && base.saysMoreThan(fresh)) held.push({ rules: base, missing: [], unread: true });
+    if (missing.length > 0 && (base.saysMoreThan(fresh) || missing.some((m) => base.cites(m)))) held.push({ rules: base, missing, since: holdMark() });
+    else if (unread && base.saysMoreThan(fresh)) held.push({ rules: base, missing: [], since: holdMark(), unread: true });
     fresh.held = held;
     // Past the bound of settings folders (more hold a setting than the rules read): every name of every ecosystem is
     // withheld, for every project's request but its own public packages, until a restart (LiveIntelligence closedReason).
@@ -3488,8 +3494,10 @@ function knownDirs(known: readonly string[], added: readonly string[] | undefine
 /** Rules an earlier read had from a file or folder that is gone (PrivatePackageRules.reread). */
 interface HeldRules {
   readonly rules: PrivatePackageRules;
-  /** What the held rules were read from that was gone at the re-read: they stand until every one is back. */
+  /** What the held rules were read from that was gone at the re-read: they stand until every one is back, or gone for good. */
   readonly missing: readonly string[];
+  /** When they were found missing (holdMark). */
+  readonly since: number;
   /** Held because the rules could not be read (a file unreadable, a reader that failed, a bound): while that lasts. */
   readonly unread?: true;
 }
@@ -3519,9 +3527,9 @@ function heldWords(missing: readonly string[], said: string): { text: string; fr
   // A path named whole (not the start of a longer name: `proj` in `proj2\\.npmrc`).
   const names = (m: string) => new RegExp(`${m.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=$|[\\\\/),:; ])`).test(said);
   const own = missing.filter(names).sort((a, b) => b.length - a.length)[0];
-  if (own) return { text: `read from ${own}, which is no longer there: kept until it is back or the server is restarted`, fromMissing: true };
+  if (own) return { text: `read from ${own}, which is no longer there: kept until it is back ${holdWords()}`, fromMissing: true };
   const others = missing.length > 1 ? ` (and ${missing.length - 1} more)` : "";
-  return { text: `kept until ${missing[0]}${others}, which is no longer there, is back or the server is restarted: it was read while that was there`, fromMissing: false };
+  return { text: `kept until ${missing[0]}${others}, which is no longer there, is back ${holdWords()}: it was read while that was there`, fromMissing: false };
 }
 
 /** A held registry setting, its `from` saying why it still stands. */
