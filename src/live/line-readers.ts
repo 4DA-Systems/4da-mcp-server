@@ -13,7 +13,7 @@
  */
 import type { SettingsKind } from "./hidden-source.js";
 import { isPublicFindLinks, privateDirectReference } from "./private-configs.js";
-import { inlineBool, inlineKey, isPublicCratesSource, isPublicExtraPypiIndex, isPublicNpmRegistry, isPublicPypiIndex, sourceLabel, stripComment, tomlHeader, tomlKeyValue, tomlLines, tomlString, tomlStrings } from "./private-hosts.js";
+import { inlineBool, inlineKey, isPublicExtraPypiIndex, isPublicNpmRegistry, isPublicPypiIndex, sourceLabel, stripComment, tomlHeader, tomlKeyValue, tomlLines, tomlString, tomlStrings } from "./private-hosts.js";
 
 /**
  * Whether a Poetry dependency's `source` is Poetry's own name for pypi.org, which it reads in any case and a file need not
@@ -22,81 +22,6 @@ import { inlineBool, inlineKey, isPublicCratesSource, isPublicExtraPypiIndex, is
  */
 export const isPoetryPypi = (kind: string, source: string, indexes: ReadonlyMap<string, string | null>): boolean =>
   kind === "poetry" && source.toLowerCase() === "pypi" && ![...indexes].some(([key, url]) => url && key.toLowerCase() === "poetry\0pypi");
-
-/** Whether a table of a Cargo.toml holds dependencies: `[dependencies]` and its kin, `[patch.<registry or address>]`. */
-function holdsCrates(table: string): boolean {
-  if (/(?:^|\.)(?:dev-|build-)?dependencies$/.test(table)) return true;
-  if (!table.startsWith("patch.")) return false;
-  const of = table.slice("patch.".length);
-  const address = of.indexOf("://", 1);
-  return (of !== "" && !of.includes(".")) || (address > 0 && address + 3 < of.length);
-}
-
-/**
- * Each crate a Cargo.toml takes from a registry other than crates.io, from git or from a folder, read line by line: asked of a
- * file that is not TOML. The path reader dropped every name of such a file, and a crate its Cargo.lock did not hold yet was sent by
- * `dependency_health` with nobody asking: a private crate just added, and one slip on any line (review of 2027-01-01, H1).
- */
-export function cargoByLines(content: string): Array<{ name: string; registry: string; path?: string }> {
-  interface Entry {
-    key: string;
-    pkg: string | null;
-    registry: string | null;
-    git: string | null;
-    local: string | null;
-  }
-  const out: Array<{ name: string; registry: string; path?: string }> = [];
-  const give = (d: Entry) => {
-    const other = d.registry && d.registry !== "crates-io" && !isPublicCratesSource(d.registry) ? d.registry : null;
-    const from = d.git || (d.local ? `the local path ${d.local}` : other);
-    // (A `package =` rename installs under its key: both names are the project's.)
-    if (from) for (const name of new Set([d.key, d.pkg ?? d.key])) out.push({ name, registry: from, ...(!d.git && d.local ? { path: d.local } : {}) });
-  };
-  const set = (d: Entry, key: string, value: string) => {
-    if (key === "registry" || key === "registry-index") d.registry = tomlString(value);
-    else if (key === "git") d.git = tomlString(value);
-    else if (key === "path") d.local = tomlString(value);
-    else if (key === "package") d.pkg = tomlString(value);
-  };
-  const entry = (key: string): Entry => ({ key, pkg: null, registry: null, git: null, local: null });
-  let table = "";
-  let single: Entry | null = null;
-  const dotted = new Map<string, Entry>();
-  for (const line of tomlLines(content)) {
-    const header = tomlHeader(line);
-    if (header) {
-      if (single) give(single);
-      table = header.name;
-      const dot = table.lastIndexOf(".");
-      single = dot > 0 && dot + 1 < table.length && !header.array && holdsCrates(table.slice(0, dot)) ? entry(table.slice(dot + 1)) : null;
-      continue;
-    }
-    // `"name".path = "..."`: a quoted crate name with a dotted key (tomlKeyValue reads no dot after a quote).
-    const quoted = /^("[^"]+"|'[^']+')\s*\.\s*([A-Za-z0-9_-]+)\s*=/.exec(line);
-    const kv = quoted ? { key: `${quoted[1]}.${quoted[2]}`, value: line.slice(quoted[0].length).trim() } : tomlKeyValue(line);
-    if (!kv) continue;
-    if (single) {
-      set(single, kv.key, kv.value);
-    }
-    // (With its quotes gone, `[patch."https://github.com/a/b"]` reads as one crate's own table too: its lines are taken both ways.
-    // 6.7.2 took them as that crate's alone, and sent the crates in it.)
-    if (!holdsCrates(table)) continue;
-    const parts = /^("[^"]+"|'[^']+'|[A-Za-z0-9_-]+)\s*\.\s*([A-Za-z0-9_-]+)$/.exec(kv.key);
-    if (parts) {
-      const name = parts[1].replace(/^["']|["']$/g, "");
-      const at = `${table}\0${name}`;
-      const known = dotted.get(at) ?? entry(name);
-      dotted.set(at, known);
-      set(known, parts[2], kv.value);
-    } else if (kv.value.startsWith("{")) {
-      const of = (key: string) => inlineKey(kv.value, key);
-      give({ key: kv.key, pkg: of("package"), registry: of("registry") ?? of("registry-index"), git: of("git"), local: of("path") });
-    }
-  }
-  if (single) give(single);
-  for (const d of dotted.values()) give(d);
-  return out;
-}
 
 /** Each package a pyproject.toml takes from a place of its own, read line by line. */
 export function pyprojectByLines(content: string): Array<{ name: string; registry: string; local?: true }> {

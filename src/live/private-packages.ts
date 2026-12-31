@@ -29,7 +29,7 @@
  */
 
 import { mayNameSource } from "./hidden-source.js";
-import { cargoByLines, isPoetryPypi, pyprojectByLines, sourceByLines } from "./line-readers.js";
+import { isPoetryPypi, pyprojectByLines, sourceByLines } from "./line-readers.js";
 import { createHash } from "node:crypto";
 import * as os from "node:os";
 import type { Dirent } from "node:fs";
@@ -4357,12 +4357,6 @@ const publishedElsewhere = (names: readonly string[]): string | null => (names.e
 /** The crate `name` as private by where the manifest in `file` publishes it. */
 const publishedEntry = (name: string, registry: string, file: string): PrivateIndexEntry => ({ name, version: null, registry: `the "${registry}" registry`, file, published: true });
 
-/** The crate `name` as the Cargo.toml in `file` takes it from `registry`: another registry, git, or the folder `at`. */
-const sourceEntry = (name: string, registry: string, file: string, at?: string): PrivateIndexEntry =>
-  at !== undefined
-    ? { name, version: null, registry, file, local: true, at: path.resolve(path.dirname(file), at) }
-    : { name, version: null, registry: /^[a-z+]*https?:\/\//i.test(registry) || /^(?:ssh|git):/i.test(registry) ? sourceLabel(registry) : `the "${registry}" registry`, file };
-
 /** What the Cargo.toml `text` in `file` takes from a private source, and its own crate, which is local code too (R8). */
 function cargoOwnEntries(file: string, text: string, toml: TomlRead): CargoOwnEntries {
   if (!text) return NO_ENTRIES;
@@ -4383,8 +4377,8 @@ function cargoOwnEntries(file: string, text: string, toml: TomlRead): CargoOwnEn
     const shared = new Map<string, PrivateIndexEntry[]>();
     const patches = new Set<PrivateIndexEntry>();
     for (const p of cargoManifestSources(toml)) {
-      const from = (registry: string): PrivateIndexEntry => sourceEntry(p.name, registry, file);
-      const entry = sourceEntry(p.name, p.registry, file, p.path);
+      const from = (registry: string): PrivateIndexEntry => ({ name: p.name, version: null, registry: /^[a-z+]*https?:\/\//i.test(registry) || /^(?:ssh|git):/i.test(registry) ? sourceLabel(registry) : `the "${registry}" registry`, file });
+      const entry: PrivateIndexEntry = p.path !== undefined ? { name: p.name, version: null, registry: p.registry, file, local: true, at: path.resolve(path.dirname(file), p.path) } : from(p.registry);
       entries.push(entry);
       // The registry that stands beside a `path` counts by itself (`zq-x = { path = "../zq-x", registry = "acme" }`): left out, a
       // sibling of a patched crate had the name sent (review H1 of 2026-12-28). The folder is no more followed for it.
@@ -4407,10 +4401,7 @@ function cargoOwnEntries(file: string, text: string, toml: TomlRead): CargoOwnEn
     pushAll(named, published);
     return { entries, unread: null, taken, aside, named, ...publish, dev, shared, patches };
   } catch (error) {
-    // What 6.7.2 withheld by its lines stays withheld, however the file is broken (line-readers.ts).
-    const shown = cargoByLines(text).map((p): PrivateIndexEntry => sourceEntry(p.name, p.registry, file, p.path));
-    const said = shown.filter((entry) => !entry.local && !CODE_HOSTS.test(hostOf(entry.registry) ?? ""));
-    return { ...NO_ENTRIES, ...publish, entries: [...shown, ...own], taken: [...shown, ...own], aside: published, named: [...said, ...published], unread: parseProblem(error) };
+    return { ...NO_ENTRIES, ...publish, entries: own, taken: own, aside: published, named: published, unread: parseProblem(error) };
   }
 }
 
