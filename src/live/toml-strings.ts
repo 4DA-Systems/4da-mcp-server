@@ -15,6 +15,10 @@ export type Token = { t: "str"; v: string } | { t: "bare"; v: string } | { t: "p
 
 const ESCAPES: Record<string, string> = { b: "\b", t: "\t", n: "\n", f: "\f", r: "\r", e: "\u001b", '"': '"', "\\": "\\" };
 
+/** One token for each mark and for a line's end, whatever the text holds of them: 60 million of their own held the server for 12 s. */
+const MARKS: Readonly<Record<string, Token>> = Object.fromEntries([..."=.[]{},"].map((v) => [v, Object.freeze({ t: "p", v })]));
+const LINE_END: Token = Object.freeze({ t: "nl" });
+
 /** The tokens of a TOML text; null for a string that is not closed or an escape TOML does not have. */
 export function tomlTokens(text: string): Token[] | null {
   const out: Token[] = [];
@@ -26,7 +30,7 @@ export function tomlTokens(text: string): Token[] | null {
       continue;
     }
     if (c === "\n") {
-      out.push({ t: "nl" });
+      out.push(LINE_END);
       i++;
       continue;
     }
@@ -34,8 +38,9 @@ export function tomlTokens(text: string): Token[] | null {
       i++;
       continue;
     }
-    if ("=.[]{},".includes(c)) {
-      out.push({ t: "p", v: c });
+    const mark = MARKS[c];
+    if (mark) {
+      out.push(mark);
       i++;
       continue;
     }
@@ -101,8 +106,7 @@ export function tomlTokens(text: string): Token[] | null {
  * table's carry their own key, under the outer key's table). Null when the text is not TOML this reader reads: a
  * caller treats that as "the paths in it are not known".
  */
-export function tomlStringValues(text: string): TomlString[] | null {
-  const toks = tomlTokens(text);
+export function tomlStringValues(text: string, toks: Token[] | null = tomlTokens(text)): TomlString[] | null {
   if (!toks) return null;
   const values: TomlString[] = [];
   let k = 0;

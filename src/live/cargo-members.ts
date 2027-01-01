@@ -864,24 +864,24 @@ export interface MemberLists {
  * TOML, and speaks of a workspace, has members that are not known: thrown.
  */
 export function memberLists(text: string): MemberLists {
-  if (lastText !== null && lastText.text === text) return lastText.lists;
-  const lists = readLists(text);
-  lastText = { text, lists };
-  return lists;
+  if (lastText === null || lastText.text !== text) lastText = { text, lists: readLists(text) };
+  if (lastText.lists === null) throw new WorkspaceMembersNotRead(NOT_TOML);
+  return lastText.lists;
 }
 
-/** The last text read: every question about a root's lists is asked of the same text a few times in a row. */
-let lastText: { text: string; lists: MemberLists } | null = null;
+/**
+ * The last text read: every question about a root's lists is asked of the same text a few times in a row. One that is not TOML
+ * (null) as well: 18 MB of it was read anew for each, and the server answered nothing for 7 s (2027-01-02).
+ */
+let lastText: { text: string; lists: MemberLists | null } | null = null;
 
-function readLists(text: string): MemberLists {
+/** The lists of a text, null when it is not TOML and may have some. */
+function readLists(text: string): MemberLists | null {
   const lists: MemberLists = { members: [], exclude: [] };
   if (!text.includes("workspace") && !text.includes("\\")) return lists;
-  const strings = tomlStringValues(text);
-  if (strings === null) {
-    const tokens = tomlTokens(text);
-    if (tokens !== null && !tokens.some((t) => (t.t === "str" || t.t === "bare") && t.v === "workspace")) return lists;
-    throw new WorkspaceMembersNotRead(NOT_TOML);
-  }
+  const tokens = tomlTokens(text);
+  const strings = tokens && tomlStringValues(text, tokens);
+  if (strings === null) return tokens !== null && !tokens.some((t) => (t.t === "str" || t.t === "bare") && t.v === "workspace") ? lists : null;
   for (const { table, key, value } of strings) if (table === "workspace" && (key === "members" || key === "exclude")) lists[key].push(value);
   return lists;
 }
@@ -894,13 +894,22 @@ const MAX_MEMBERS_BY_LINES = 8_000;
  * whatever quote or bracket is missing. (What it excludes is asked for by itself: a folder read too often withholds what its own file says.)
  */
 export function cargoMembersByLines(content: string, list: "members" | "exclude" = "members"): string[] {
-  const members: string[] = [];
+  if (lastByLines === null || lastByLines.content !== content) lastByLines = { content, ...readByLines(content) };
+  return [...lastByLines[list]];
+}
+
+/** The last text read so, as for memberLists: both lists are asked for, by more than one reader. */
+let lastByLines: ({ content: string } & MemberLists) | null = null;
+
+function readByLines(content: string): MemberLists {
+  const lists: MemberLists = { members: [], exclude: [] };
   for (const line of tomlLines(content)) {
-    const key = (list === "members" ? /^\W*(?:workspace\W+)?members/ : /^\W*(?:workspace\W+)?exclude/).exec(line);
+    const key = /^\W*(?:workspace\W+)?(members|exclude)/.exec(line);
     if (!key) continue;
-    for (const piece of line.slice(key[0].length).split(/["',=[\]]/)) if (piece.trim() !== "" && members.length < MAX_MEMBERS_BY_LINES) members.push(piece.trim());
+    const pieces = lists[key[1] as keyof MemberLists];
+    for (const piece of line.slice(key[0].length).split(/["',=[\]]/)) if (piece.trim() !== "" && pieces.length < MAX_MEMBERS_BY_LINES) pieces.push(piece.trim());
   }
-  return members;
+  return lists;
 }
 
 /** The parts of a path as Rust's `Path::components` gives them: no empty part, no `.`. */
