@@ -918,8 +918,9 @@ export function findWorkspaceRoot(dir: string): { redirect: WorkspaceRedirect } 
   const wantsJs = names.includes("package.json") && !own.has("npm");
   const wantsRust = names.includes("Cargo.toml") && !own.has("rust");
   const crate = wantsRust ? crateNameIn(start) : null;
-  // (A workspace root of its own is a member of none.)
-  const lists = (cover: LockCover, rel: string): boolean => (crate === null || knownMember(start, rel)) && cover.listsCrateFolder(rel) && !/^[ \t]{0,64}\[workspace/m.test(memberText(path.join(start, "Cargo.toml")));
+  // By its folder a crate is the workspace's only where this process knew it to be: at the workspace's root its own .cargo/config.toml is read by
+  // nobody, and a name from the registry that sets was sent (2027-01-01). (A workspace root of its own is a member of none.)
+  const lists = (cover: LockCover, rel: string): boolean => knownMember(start, rel) && cover.listsCrateFolder(rel) && !/^[ \t]{0,64}\[workspace/m.test(memberText(path.join(start, "Cargo.toml")));
   const wantsPython = names.includes("pyproject.toml") && !own.has("python");
   const project = wantsPython ? pythonProjectIn(start) : null;
   // A Go module's go.mod is its own, but the go.work that uses it decides what is built.

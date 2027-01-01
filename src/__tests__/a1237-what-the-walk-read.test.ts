@@ -1048,16 +1048,18 @@ describe("one damaged file of a workspace (review of 2027-01-01, L, U, M, R)", (
   const CRATE_LOCK = 'version = 4\n\n[[package]]\nname = "api"\nversion = "1.0.0"\n\n[[package]]\nname = "zq-a"\nversion = "1.0.0"\nsource = "git+https://zq.invalid/a#1"\n';
   const LISTED = 'members = ["crates/*"]';
   it.each([
-    ["the members list, its name damaged", LISTED, "", NAMES[0][1], false, true],
-    ["the members list, it has no name", LISTED, "", NAMES[1][1], false, true],
+    ["the members list, known before its name was damaged", LISTED, "", NAMES[0][1], true, true],
+    ["the members list, known before it had no name", LISTED, "", NAMES[1][1], true, true],
     ["the members list, known before its name was half typed", LISTED, "", NAMES[2][1], true, true],
     ["a path of the root, known before", "", '[dependencies]\napi = { version = "1", path = "./crates/api/" }\n', NAMES[2][1], true, true],
     ["nobody: a new crate no lockfile holds yet (B)", LISTED, "", NAMES[2][1], false, false],
-    ["nobody: a path in a comment (E)", "", '[dependencies]\n# api = { path = "crates/api" }\n', NAMES[1][1], false, false],
-    ["nobody: another folder is listed", 'members = ["pk/*"]', "", NAMES[1][1], false, false],
-    ["nobody: it is excluded", `${LISTED}\nexclude = ["crates/api"]`, "", NAMES[1][1], false, false],
-    ["nobody: its folder is excluded", `${LISTED}\nexclude = ["./crates/"]`, "", NAMES[1][1], false, false],
-    ["nobody: it is a workspace of its own", LISTED, "", (text: string) => `${NAMES[1][1](text)}[workspace]\n`, false, false],
+    ["nobody: its name is damaged from the start", LISTED, "", NAMES[0][1], false, false],
+    ["nobody: its name is in single quotes", LISTED, "", (text: string) => text.replace('"api"', "'api'"), false, false],
+    ["nobody: a path in a comment (E)", "", '[dependencies]\n# api = { path = "crates/api" }\n', NAMES[1][1], true, false],
+    ["nobody: another folder is listed", 'members = ["pk/*"]', "", NAMES[1][1], true, false],
+    ["nobody: it is excluded", `${LISTED}\nexclude = ["crates/api"]`, "", NAMES[1][1], true, false],
+    ["nobody: its folder is excluded", `${LISTED}\nexclude = ["./crates/"]`, "", NAMES[1][1], true, false],
+    ["nobody: it is a workspace of its own", LISTED, "", (text: string) => `${NAMES[1][1](text)}[workspace]\n`, true, false],
   ])("a server started in a crate whose own name does not say it is a member, taken by %s", async (_who, members, more, damage, before, member) => {
     const crate = '[package]\nname = "api"\nversion = "1.0.0"\n[dependencies]\nzq-a = "=1.0.0"\n';
     const at = path.join(root, "crates", "api");
@@ -1070,6 +1072,14 @@ describe("one damaged file of a workspace (review of 2027-01-01, L, U, M, R)", (
     start(at);
     expect(held("crates.io", ["zq-a", "zz-public"])).toEqual(["zq-a"]);
     expect(rows()).not.toContain("zq-a");
+  });
+  it.each([["single quotes", "name = 'api'"], ["no name", ""], ["a cut quote", 'name = "api']])("a server started in a crate with %s reads the .cargo/config.toml beside it: what that registry serves is not sent", async (_how, name) => {
+    const crate = `[package]\n${name}\nversion = "1.0.0"\n[dependencies]\nzq-b = "=1.0.0"\n`;
+    const config = '[source.crates-io]\nreplace-with = "c"\n[source.c]\nregistry = "sparse+https://zq.invalid/i/"\n';
+    await write({ ".git/HEAD": "ref: refs/heads/main\n", "Cargo.lock": CRATE_LOCK, "Cargo.toml": `[workspace]\n${LISTED}\n`, "crates/api/Cargo.toml": crate, "crates/api/.cargo/config.toml": config });
+    start(path.join(root, "crates", "api"));
+    expect(held("crates.io", ["zq-b"])).toEqual(["zq-b"]);
+    expect(rows()).not.toContain("zq-b");
   });
   const RENAMED: Array<[string, (text: string) => string]> = [["under another name", NAMES[2][1]], ["with a line of junk", (text) => `${text}x\n`]];
   it.each(RENAMED)("a member %s is a project of its own in all but the names the lockfile takes from git (RV38: A, C, D, F)", async (_how, damage) => {
