@@ -14,7 +14,7 @@ import { anySignatureChanged, oneLookEach, signatureMap } from "../live/file-sig
 import { callMark, LiveIntelligence } from "../live/index.js";
 import { guardRefusalReason, resetPrivateGuard } from "../live/private-guard.js";
 import type { FileSignature } from "../live/file-signature.js";
-import { unlockedManifestSources } from "../live/resolution.js";
+import { unlockedManifestSources, withLockAbove, type GroupResolution } from "../live/resolution.js";
 import { manifestPrivateSources } from "../live/private-packages.js";
 import { findWorkspaceRoot, scanProjectTree, treeResolutionGroups } from "../project-tree.js";
 
@@ -1033,6 +1033,8 @@ describe("one damaged file of a workspace (review of 2027-01-01, L, U, M, R)", (
     const file = "crates/api/pyproject.toml";
     const at = path.join(root, from);
     await write({ ".git/HEAD": "ref: refs/heads/main\n", "pyproject.toml": top, [lock]: text[lock], [file]: damage(member) });
+    // (Half typed when the server starts there, it may be a new package: read alone until its name is the lockfile's.)
+    if (from !== "" && damage(member).includes('"ap"')) await write({ [file]: member });
     start(at);
     for (const next of [member, damage(member), member]) {
       expect(held("PyPI", ["zq-a", "zz-public"])).toEqual(["zq-a"]);
@@ -1044,24 +1046,84 @@ describe("one damaged file of a workspace (review of 2027-01-01, L, U, M, R)", (
     expect(held("PyPI", ["zq-a", "zz-public"])).toEqual(["zq-a"]);
   });
   const CRATE_LOCK = 'version = 4\n\n[[package]]\nname = "api"\nversion = "1.0.0"\n\n[[package]]\nname = "zq-a"\nversion = "1.0.0"\nsource = "git+https://zq.invalid/a#1"\n';
+  const LISTED = 'members = ["crates/*"]';
   it.each([
-    ["the members list", 'members = ["crates/*"]', "", NAMES[0][1], true],
-    ["the members list", 'members = ["crates/*"]', "", NAMES[1][1], true],
-    ["the members list", 'members = ["crates/*"]', "", NAMES[2][1], true],
-    ["a path of the root", "", '[dependencies]\napi = { version = "1", path = "./crates/api/" }\n', NAMES[2][1], true],
-    ["nobody", 'members = ["pk/*"]', "", NAMES[2][1], false],
-    ["nobody, it is excluded", 'members = ["crates/*"]\nexclude = ["crates/api"]', "", NAMES[2][1], false],
-    ["nobody, its folder is excluded", 'members = ["crates/*"]\nexclude = ["./crates/"]', "", NAMES[2][1], false],
-    ["nobody, it is a workspace of its own", 'members = ["crates/*"]', "", (text: string) => `${NAMES[2][1](text)}[workspace]\n`, false],
-  ])("a server started in a crate whose own name does not say it is a member: %s takes it", async (_who, members, more, damage, member) => {
+    ["the members list, its name damaged", LISTED, "", NAMES[0][1], false, true],
+    ["the members list, it has no name", LISTED, "", NAMES[1][1], false, true],
+    ["the members list, known before its name was half typed", LISTED, "", NAMES[2][1], true, true],
+    ["a path of the root, known before", "", '[dependencies]\napi = { version = "1", path = "./crates/api/" }\n', NAMES[2][1], true, true],
+    ["nobody: a new crate no lockfile holds yet (B)", LISTED, "", NAMES[2][1], false, false],
+    ["nobody: a path in a comment (E)", "", '[dependencies]\n# api = { path = "crates/api" }\n', NAMES[1][1], false, false],
+    ["nobody: another folder is listed", 'members = ["pk/*"]', "", NAMES[1][1], false, false],
+    ["nobody: it is excluded", `${LISTED}\nexclude = ["crates/api"]`, "", NAMES[1][1], false, false],
+    ["nobody: its folder is excluded", `${LISTED}\nexclude = ["./crates/"]`, "", NAMES[1][1], false, false],
+    ["nobody: it is a workspace of its own", LISTED, "", (text: string) => `${NAMES[1][1](text)}[workspace]\n`, false, false],
+  ])("a server started in a crate whose own name does not say it is a member, taken by %s", async (_who, members, more, damage, before, member) => {
     const crate = '[package]\nname = "api"\nversion = "1.0.0"\n[dependencies]\nzq-a = "=1.0.0"\n';
-    await write({ ".git/HEAD": "ref: refs/heads/main\n", "Cargo.lock": CRATE_LOCK, "Cargo.toml": `[workspace]\n${members}\n${more}`, "crates/api/Cargo.toml": damage(crate) });
-    const found = findWorkspaceRoot(path.join(root, "crates", "api"));
+    const at = path.join(root, "crates", "api");
+    await write({ ".git/HEAD": "ref: refs/heads/main\n", "Cargo.lock": CRATE_LOCK, "Cargo.toml": `[workspace]\n${members}\n${more}`, "crates/api/Cargo.toml": crate });
+    if (before) expect(findWorkspaceRoot(at)).toHaveProperty("redirect");
+    await write({ "crates/api/Cargo.toml": damage(crate) });
+    const found = findWorkspaceRoot(at);
     expect(found !== null && "redirect" in found).toBe(member);
     if (!member) return;
-    start(path.join(root, "crates", "api"));
+    start(at);
     expect(held("crates.io", ["zq-a", "zz-public"])).toEqual(["zq-a"]);
     expect(rows()).not.toContain("zq-a");
+  });
+  const RENAMED: Array<[string, (text: string) => string]> = [["under another name", NAMES[2][1]], ["with a line of junk", (text) => `${text}x\n`]];
+  it.each(RENAMED)("a member %s is a project of its own in all but the names the lockfile takes from git (RV38: A, C, D, F)", async (_how, damage) => {
+    const file = "crates/api/pyproject.toml";
+    const lock = '[[package]]\nname = "api"\nversion = "1.0.0"\npath = "./crates/api"\n\n[[package]]\nname = "zq-a"\nversion = "1.0.0"\ngit = "https://zq.invalid/a"\n';
+    const member = `${project("api")}dependencies = ["zq-a==1.0.0", "attrs==20.1.0"]\n`;
+    await write({ ".git/HEAD": "ref: refs/heads/main\n", "pyproject.toml": project("r"), "pdm.lock": lock, [file]: damage(member) });
+    start();
+    // Its exact version of a public package no lockfile holds is checked; the scan is not sent the lockfile's git package.
+    expect(rows()).toContain("attrs");
+    expect(rows()).not.toContain("zq-a");
+    expect(held("PyPI", ["zq-a", "attrs", "zz-public"])).toEqual(["zq-a"]);
+    // An index of its own, in its file or in a settings file beside it, is in force while it is so, and no longer.
+    for (const own of <Array<Record<string, string>>>[{ [file]: `${member}[[tool.pdm.source]]\nname = "c"\nurl = "https://zq.invalid/s"\n` }, { [file]: member, "crates/api/uv.toml": '[[index]]\nurl = "https://zq.invalid/s"\ndefault = true\n' }]) {
+      await write({ ...own, [file]: damage(own[file] as string) });
+      await call();
+      await call();
+      expect(held("PyPI", ["attrs", "zz-public"])).toEqual(["attrs", "zz-public"]);
+      await write(own);
+      await call();
+      await call();
+      expect(held("PyPI", ["zq-a", "zz-public"])).toEqual(["zq-a"]);
+    }
+  });
+  // (A call walks the project again; the refresh inside one reads only the group whose file changed, and the member's stays as it was.)
+  it.each([["the next call", () => call()], ["a refresh, which walks nothing", () => live.refreshIfLockfilesChanged()]])("the lockfile takes the name from PyPI by %s: the member's exact version of it is checked again", async (_by, next) => {
+    const file = "crates/api/pyproject.toml";
+    const lock = (more: string) => `[[package]]\nname = "api"\nversion = "1.0.0"\npath = "./crates/api"\n${more}`;
+    await write({ ".git/HEAD": "ref: refs/heads/main\n", "pyproject.toml": project("r"), "pdm.lock": lock('\n[[package]]\nname = "attrs"\nversion = "1.0.0"\ngit = "https://zq.invalid/a"\n'), [file]: `${project("ap")}dependencies = ["attrs==20.1.0"]\n` });
+    start();
+    expect(rows()).not.toContain("attrs");
+    await write({ "pdm.lock": lock("") });
+    await next();
+    expect(rows()).toContain("attrs");
+  });
+  it.each([
+    ["a private index alone", 'zq-a', ['source = { registry = "https://zq.invalid/simple" }'], false],
+    ["git, and PyPI for another version", "attrs", ['source = { git = "https://zq.invalid/a" }', 'source = { registry = "https://pypi.org/simple" }'], true],
+  ])("the uv.lock takes the name from %s: a damaged member's exact version of it is checked only where PyPI is one of its places", async (_from, name, sources, checked) => {
+    const held = sources.map((source, i) => `\n[[package]]\nname = "${name}"\nversion = "${i + 1}.0.0"\n${source}\n`).join("");
+    const lock = `version = 1\n\n[[package]]\nname = "api"\nversion = "1.0.0"\nsource = { editable = "crates/api" }\n${held}`;
+    await write({ ".git/HEAD": "ref: refs/heads/main\n", "pyproject.toml": `${project("r")}[tool.uv.workspace]\nmembers = ["crates/*"]\n`, "uv.lock": lock, "crates/api/pyproject.toml": `${project("ap")}dependencies = ["${name}==20.1.0"]\n` });
+    start();
+    expect(live.getAuditDeps().some((d) => d.name === name && d.version === "20.1.0")).toBe(checked);
+  });
+  it("a name left out of a member for the lockfile's sake is back once the lockfile no longer takes it from elsewhere, the member not read again", () => {
+    const lock = path.join(root, "pdm.lock");
+    const above = { group: { dir: root, language: "python", deps: [], devDeps: [] }, resolved: [], audit: [], privateIndex: [{ name: "Attrs", version: null, registry: "https://zq.invalid/a", file: lock }] };
+    const dep = { ecosystem: "PyPI", name: "attrs", version: "20.1.0" };
+    const member = { group: { dir: path.join(root, "api"), language: "python", deps: ["attrs"], devDeps: [], member: true }, resolved: [dep], audit: [dep], privateIndex: [] };
+    const first = withLockAbove([above, member] as unknown as GroupResolution[]);
+    expect([first[1].group.deps, first[1].resolved, first[1].audit]).toEqual([[], [], []]);
+    const again = withLockAbove([{ ...first[0], privateIndex: [] }, withLockAbove(first)[1]]);
+    expect([again[1].group.deps, again[1].resolved, again[1].audit]).toEqual([["attrs"], [dep], [dep]]);
   });
   it("a pyproject.toml with no project below a lockfile that does not hold it points to none", async () => {
     await write({ ".git/HEAD": "ref: refs/heads/main\n", "pyproject.toml": project("r"), "pdm.lock": PDM, "tools/x/pyproject.toml": "[tool.ruff]\nline-length = 100\n" });
@@ -1090,10 +1152,11 @@ describe("one damaged file of a workspace (review of 2027-01-01, L, U, M, R)", (
       expect(held("PyPI", ["zq-new"])).toEqual(["zq-new"]);
     }
   });
+  // (flask, which the lockfile holds, with them: a pdm.lock need not say which index a package is from, and the file that may is damaged.)
   const MEMBERS: Array<[string, string[], string, string[]]> = [
-    ["Mercurial", ["zq-new @ hg+https://zq.invalid/a"], "", ["zq-new", "zz-public"]],
-    ["a folder by a variable", ["zq-new @ {root:uri}/../zq"], "", ["zq-new", "zz-public"]],
-    ["a folder, editable", [], '[tool.pdm.dev-dependencies]\ndev = ["-e file:///${PROJECT_ROOT}/../zq#egg=zq-new"]\n', ["zq-new", "zz-public"]],
+    ["Mercurial", ["zq-new @ hg+https://zq.invalid/a"], "", ["flask", "zq-new", "zz-public"]],
+    ["a folder by a variable", ["zq-new @ {root:uri}/../zq"], "", ["flask", "zq-new", "zz-public"]],
+    ["a folder, editable", [], '[tool.pdm.dev-dependencies]\ndev = ["-e file:///${PROJECT_ROOT}/../zq#egg=zq-new"]\n', ["flask", "zq-new", "zz-public"]],
     ["a page of a code host", ["zq-new @ https://github.com/acme/zq-new/archive/refs/tags/v1"], "", ["zq-new"]],
     ["nowhere but PyPI", [], "", []],
     ["nowhere, in a file of 17 KB", [], `[tool.ruff.lint.per-file-ignores]\n${Array.from({ length: 500 }, (_, i) => `"src/pkg/module_${i}.py" = ["E501"]\n`).join("")}`, []],

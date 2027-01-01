@@ -76,7 +76,7 @@ const PAIRS: Array<[string, string, string, string?, string?]> = [
   ["live/lockfile-parents.ts", "/^(?:'([^']+)'|\"([^\"]+)\"|([^\\s:'\"]+)):\\s*(.+)$/", "/^(?:'([^']+)'|\"([^\"]+)\"|([^\\s:'\"]+)):\\s*(?!\\s)(.+)$/", "", "blank"],
   ["live/lockfile-parents.ts", "/^specifier:\\s*(.+)$/", "/^specifier:\\s*(?!\\s)(.+)$/", "", "blank"],
   ["live/lockfile-parents.ts", "/^version:\\s*(.+)$/", "/^version:\\s*(?!\\s)(.+)$/", "", "blank"],
-  ["project-tree.ts", "/^\\s*name\\s*=\\s*\"([^\"]+)\"/m", "/^[^\\S\\n\\r\\u2028\\u2029]*name\\s*=\\s*\"([^\"]+)\"/m", "groups"],
+  ["project-tree.ts", "/^\\s*name\\s*=\\s*\"([^\"]+)\"/m", "/^[^\\S\\n\\r\\u2028\\u2029]*name\\s*=\\s*\"([^\"\\n]+)\"/m", "groups", "line end"],
   ["live/lockfile-parsers-pygo.ts", "/^[ \\t]*(?:-r|--requirement)[ \\t=]+\\S+\\.txt[ \\t\\r]*$/m", "/^[ \\t]*(?:-r|--requirement)[ \\t=]+(?![ \\t=])\\S+\\.txt[ \\t\\r]*$/m", "", "equals"],
   ["live/lockfile-parsers-pygo.ts", "/^#\\s*via\\b\\s*(.*)$/", "/^#\\s*via\\b\\s*(?!\\s)(.*)$/"],
   ["live/lockfile-parsers-pygo.ts", "/^([A-Za-z0-9][A-Za-z0-9._-]*)(?:\\s*\\[[^\\]]*\\])?\\s*(.*)$/", "/^([A-Za-z0-9][A-Za-z0-9._-]*)(?![A-Za-z0-9._-])(?:\\s*\\[[^\\]]*\\])?\\s*(?!\\s)(.*)$/"],

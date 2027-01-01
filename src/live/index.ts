@@ -33,7 +33,7 @@ import { unknownPackageJson } from "./unread-package.js";
 import { bothSides, bothSidesSteps, notAllRead } from "./conflict-sides.js";
 import { goneForGood, holdMark, holdWords } from "./hold.js";
 import { notingReads, withReadsNoted } from "./reads-seen.js";
-import { groupIsStale, readInTwoStates, resolveGroup, resolveGroupSteps, unlockedManifestSourcesSteps, unlockedPythonGroups, withDeclaredNames, type GroupResolution, type ResolutionGroup } from "./resolution.js";
+import { groupIsStale, readInTwoStates, resolveGroup, resolveGroupSteps, unlockedManifestSourcesSteps, unlockedPythonGroups, withDeclaredNames, withLockAbove, type GroupResolution, type ResolutionGroup } from "./resolution.js";
 import { runSteps, runStepsYielding, STEP_MASK, type Steps, wholeTurn, yieldIfDue } from "./yield-point.js";
 import { mapEcosystem } from "./version-resolver.js";
 import { oneMemberPass, takeMemberPass, type MemberPass } from "./cargo-members.js";
@@ -148,6 +148,7 @@ function walkShape(listed: ReturnType<ProjectWalk>): string {
     listOf(listed.discovery?.registryConfigDirs).map(key).sort(),
     listOf(listed.discovery?.unlockedManifests).map((m) => m.path).sort(),
     listOf(listed.discovery?.unlockedForSources).map((m) => m.path).sort(),
+    listed.discovery?.lockedMembers ?? [],
   ]);
 }
 
@@ -212,14 +213,11 @@ function groupWideFrom(found: { why: string; from?: string } | null): { wide: st
   return found ? { wide: found.why, ...(found.from ? { from: path.resolve(found.from) } : {}) } : { wide: null };
 }
 
-/**
- * The groups' folders, for the settings reader. Not a damaged member's (ResolutionGroup.member): it is a group while it is damaged only,
- * and a folder once read for settings is read for good, so its own index counted for every project after the repair.
- */
-const rulesDirs = (groups: ReadonlyArray<{ dir: string; member?: true }>): string[] => groups.filter((g) => !g.member).map((g) => g.dir);
+/** The groups' folders, for the settings reader: those it knows for good, and a member's (ResolutionGroup.member), read while it is a group. */
+const rulesDirs = (groups: ReadonlyArray<{ dir: string; member?: true }>): { dirs: string[]; passing: string[] } => ({ dirs: groups.filter((g) => !g.member).map((g) => g.dir), passing: groups.filter((g) => g.member).map((g) => g.dir) });
 
-/** The damaged members of a project above, by the walk's path (`held`). */
-const heldMembers = (discovery: TreeDiscovery | null): ReadonlySet<string> => new Set(listOf(discovery?.unlockedForSources).filter((m) => m.held).map((m) => m.path));
+/** The manifests a Python lockfile above holds all the same, by the walk's path. */
+const heldMembers = (discovery: TreeDiscovery | null): ReadonlySet<string> => new Set(discovery?.lockedMembers ?? []);
 
 /** Whether a walk found anything to read: a locked group, or a Python manifest with no lockfile (unlockedPythonGroups). */
 function foundProject(listed: ReturnType<ProjectWalk>): boolean {
@@ -513,9 +511,10 @@ export class LiveIntelligence {
    * again, succeeded, and sent a private name from then on (review 9, F1).
    */
   private failClosed(root: string | null, groups: ReadonlyArray<{ dir: string; member?: true }>, memberDirs: string[], error: unknown): void {
-    const dirs = [...new Set([...(root ? [root] : []), ...(this.projectRoot ? [this.projectRoot] : []), ...rulesDirs(groups), ...rulesDirs(this.groupResults.map((r) => r.group))])];
+    const given = rulesDirs([...groups, ...this.groupResults.map((r) => r.group)]);
+    const dirs = [...new Set([...(root ? [root] : []), ...(this.projectRoot ? [this.projectRoot] : []), ...given.dirs])];
     // Through the one reading (PrivatePackageRules.reread): a failure keeps every directory known and the last rules read.
-    this.privateRules = this.privateRules.reread(process.env, { dirs, memberDirs, failure: error });
+    this.privateRules = this.privateRules.reread(process.env, { dirs, passing: given.passing, memberDirs, failure: error });
     // A walk stopped at a link names the link it met, from the project's folder (init-failure.ts).
     const met = (error as { refused?: { met?: unknown } } | null)?.refused?.met;
     const from = root ?? this.projectRoot;
@@ -1116,7 +1115,8 @@ export class LiveIntelligence {
     // The rules never throw: a reader that fails makes its ecosystems private (review 8, B7). Read through the one reading
     // (PrivatePackageRules.reread): every directory an earlier walk gave stays an input, and what the last rules said is
     // held while its source is missing. Built from nothing here, a re-walk forgot both (review 15, F1, F2).
-    this.privateRules = this.privateRules.reread(process.env, { dirs: [...new Set([...(projectRoot ? [projectRoot] : []), ...rulesDirs(groups)])], memberDirs: memberConfigDirs });
+    const given = rulesDirs(groups);
+    this.privateRules = this.privateRules.reread(process.env, { dirs: [...new Set([...(projectRoot ? [projectRoot] : []), ...given.dirs])], passing: given.passing, memberDirs: memberConfigDirs });
     // Everything else this reading finds is put in place in one step, at its end (nextReading).
     const rules = this.privateRules;
     const begun = this.generation;
@@ -1236,6 +1236,7 @@ export class LiveIntelligence {
    */
   private *rebuildDependencySetSteps(): Steps<void> {
     this.initStep = "classifying private names";
+    this.groupResults = withLockAbove(this.groupResults);
     this.lockPrivateIndexes = new WeakMap();
     this.publicNames = null;
     this.privateSet = null;

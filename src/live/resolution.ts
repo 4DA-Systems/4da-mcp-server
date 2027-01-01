@@ -69,14 +69,16 @@ export interface ResolutionGroup {
    */
   namesRead?: ReadonlyMap<string, FileSignature>;
   /**
-   * A damaged member of a project whose Python lockfile above holds it (unlockedPythonGroups). What its file takes from a place of its
-   * own counts as in any group. The names and versions it gives do not: they are the lockfile's to say.
+   * A project whose folder or name a Python lockfile above holds (TreeDiscovery.lockedMembers): its file is damaged, or its name is not the
+   * lockfile's. It is read as any group; only a name that lockfile takes from elsewhere than the registry is not its to call public (withLockAbove).
    */
   member?: true;
 }
 
 export interface GroupResolution {
   group: ResolutionGroup;
+  /** This group with every name its files give (withLockAbove). */
+  whole?: GroupResolution;
   /** Direct dependencies (dependency health, upgrade planning). */
   resolved: ResolvedDependency[];
   /** The full lockfile set plus drift entries (vulnerability scanning). */
@@ -544,8 +546,7 @@ function* resolveSignedSteps(given: ResolutionGroup, { resolvedAt, ecosystem, ma
   /** Every path the readers below open or look for, watched with the rest (reads-seen.ts). */
   const reads = new Map<string, FileSignature>();
   // An entry whose version or name is too long to be any registry's release is not read, whichever reader gave it (release-length.ts).
-  const { read: found, names: skippedNames } = withoutUnreadableReleases(yield* notingReads(group.dir, reads, resolveVersionSourceSteps(group.dir, ecosystem, group.scanRoot)), ecosystem);
-  const read: VersionSource = group.member ? { ...found, versions: new Map(), instances: [], ranges: undefined, unpinned: undefined, source: null, extraSources: undefined, kind: null } : found;
+  const { read, names: skippedNames } = withoutUnreadableReleases(yield* notingReads(group.dir, reads, resolveVersionSourceSteps(group.dir, ecosystem, group.scanRoot)), ecosystem);
   // The include files read for their index options (PyPI), there or not: an edit that adds an index
   // to one, or a missing one created, changes which names are private, so it re-resolves the group.
   // Unwatched, a project read as public stayed public until a restart (audit 2026-12-20).
@@ -810,6 +811,37 @@ function pyprojectUnpinned(dir: string, uncheckable: UncheckableDependency[]): U
 }
 
 /**
+ * The groups with each member's (ResolutionGroup.member) plain mention of a name left out that the lockfile above takes only from elsewhere
+ * than the registry. Counted, it outvoted the lockfile's word that the name is from git, and the scan sent it (2027-01-01; in 6.7.2 too, by
+ * another slip). `whole` keeps what was read: the lockfile may take the name from the registry by the next call.
+ */
+export function withLockAbove(results: GroupResolution[]): GroupResolution[] {
+  if (!results.some((r) => r.group.member)) return results;
+  // Once for each lockfile: thousands of damaged members may lie below one.
+  const locks: Array<{ above: string; elsewhere: Set<string> }> = [];
+  for (const o of results) {
+    if (o.group.member || mapEcosystem(o.group.language) !== "PyPI" || !o.privateIndex?.length) continue;
+    // A package from git has no row; one from a private index has, at the version its private entry gives.
+    const copy = (d: { name: string; version: string | null }) => `${lockName("PyPI", d.name)}\0${d.version ?? ""}`;
+    const copies = new Set(o.privateIndex.map(copy));
+    const named = new Set(o.privateIndex.filter((p) => p.version === null).map((p) => lockName("PyPI", p.name)));
+    const open = new Set(o.audit.filter((d) => !copies.has(copy(d)) && !named.has(lockName("PyPI", d.name))).map((d) => lockName("PyPI", d.name)));
+    const elsewhere = new Set(o.privateIndex.map((p) => lockName("PyPI", p.name)).filter((name) => name !== "" && !open.has(name)));
+    if (elsewhere.size > 0) locks.push({ above: path.resolve(o.group.dir) + path.sep, elsewhere });
+  }
+  return results.map((r) => {
+    if (!r.group.member) return r;
+    const whole = r.whole ?? r;
+    const dir = path.resolve(r.group.dir);
+    const over = locks.filter((l) => dir.startsWith(l.above));
+    if (over.length === 0) return whole;
+    const ours = (name: string) => !over.some((l) => l.elsewhere.has(lockName("PyPI", name)));
+    const kept = <T extends { name: string }>(list: T[]): T[] => list.filter((d) => ours(d.name));
+    return { ...whole, whole, group: { ...whole.group, deps: whole.group.deps.filter(ours), devDeps: whole.group.devDeps.filter(ours) }, resolved: kept(whole.resolved), audit: kept(whole.audit) };
+  });
+}
+
+/**
  * A resolution group for each pyproject.toml below the root that has no lockfile beside it and no
  * workspace lockfile above it (`discovery.unlockedManifests`). Such a manifest was only counted:
  * its `[tool.uv] index-url`, `[[tool.uv.index]]`, `[[tool.poetry.source]]` or `[[tool.pdm.source]]`
@@ -818,8 +850,7 @@ function pyprojectUnpinned(dir: string, uncheckable: UncheckableDependency[]): U
  * group, its index rules apply under it (PrivatePackageRules reads a group's directory) and its
  * dependencies are listed as unpinned, never checked (pyprojectUnpinned).
  *
- * `members`: those that are damaged and that a Python lockfile above holds as its project's (ResolutionGroup.member). Their plain names
- * outvoted the lockfile's word that one is from git, and the scan sent it (2027-01-01; in 6.7.2 too, by another slip).
+ * `members`: those a Python lockfile above holds all the same (ResolutionGroup.member).
  */
 export function unlockedPythonGroups(root: string, manifests: ReadonlyArray<{ path: string; ecosystem: string }>, known: ReadonlyArray<ResolutionGroup>, members: ReadonlySet<string> = new Set()): ResolutionGroup[] {
   const taken = new Set(known.filter((g) => g.language === "python").map((g) => path.resolve(g.dir).toLowerCase()));
@@ -832,7 +863,7 @@ export function unlockedPythonGroups(root: string, manifests: ReadonlyArray<{ pa
     try {
       const namesRead = new Map([[path.join(dir, "pyproject.toml"), fileSignature(path.join(dir, "pyproject.toml"))]]);
       const parsed = parsePyprojectDependencies(readTextFile(path.join(dir, "pyproject.toml")));
-      out.push(members.has(m.path) ? { dir, language: "python", deps: [], devDeps: [], targets: {}, namesRead, member: true } : { dir, language: "python", deps: parsed.deps, devDeps: parsed.devDeps, targets: {}, namesRead });
+      out.push({ dir, language: "python", deps: parsed.deps, devDeps: parsed.devDeps, targets: {}, namesRead, ...(members.has(m.path) ? { member: true as const } : {}) });
     } catch {
       // unreadable: the discovery note already says it was not checked
     }
@@ -1053,6 +1084,5 @@ export function withDeclaredNames(group: ResolutionGroup): ResolutionGroup {
   // The scanner's keys ("npm", "rust", ...) and a group's language ("javascript" from the test seam) name the same ecosystem.
   const declared = Object.entries(scan.depsByEcosystem).find(([language]) => mapEcosystem(language) === ecosystem)?.[1];
   // Nothing declared now (every dependency removed; Ruby and PHP, which the lockfile names): no names, as at startup.
-  if (group.member) return { ...group, ...(scan.namesRead ? { namesRead: scan.namesRead } : {}) };
   return { ...group, deps: declared?.deps ?? [], devDeps: declared?.devDeps ?? [], targets: scan.depTargets, ...(scan.namesRead ? { namesRead: scan.namesRead } : {}) };
 }

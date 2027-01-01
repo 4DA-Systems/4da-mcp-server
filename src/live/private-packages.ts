@@ -2009,6 +2009,8 @@ export class PrivatePackageRules {
   conflicts: ReadonlyMap<string, "whole" | "open"> = new Map();
   /** A failed reading's: the last rules that were read, which the next reading starts from (reread). */
   private lastRead: PrivatePackageRules | null = null;
+  /** Of `dirs`, the folders read for as long as the walk gives them and not known for good (reread's `passing`). */
+  private passing: readonly string[] = [];
   /** Set once more folders of the project hold settings than the rules read: every later reading closes with these words. */
   private closedFor: string | null = null;
   /** The inputs that are no settings file (folders, and what was looked for beside the settings files): one gone takes no rule with it. */
@@ -3046,10 +3048,17 @@ export class PrivatePackageRules {
    * closed: every name withheld, never public. Nothing else builds rules for a layer that has some (a test reads the
    * source for it).
    */
-  reread(env: NodeJS.ProcessEnv = process.env, more: { dirs?: readonly string[]; memberDirs?: readonly string[]; failure?: unknown; closeFor?: string } = {}): PrivatePackageRules {
+  reread(env: NodeJS.ProcessEnv = process.env, more: { dirs?: readonly string[]; passing?: readonly string[]; memberDirs?: readonly string[]; failure?: unknown; closeFor?: string } = {}): PrivatePackageRules {
     // A failed reading has no rules of its own: the next one starts from the last that was read.
     const base = this.lastRead ?? this;
-    const dirs = knownDirs(this.dirs, more.dirs);
+    // `passing`: the folder of a project that is one only while its file is damaged or renamed (ResolutionGroup.member). Known for good, its
+    // own index counted for every project after the repair, until a restart.
+    const key = (d: string) => path.resolve(d);
+    const before = new Set(this.passing.map(key));
+    const lasting = knownDirs(this.dirs.filter((d) => !before.has(key(d))), more.dirs);
+    const known = new Set(lasting.map(key));
+    const passing = (more.passing ?? this.passing).filter((d) => !known.has(key(d)));
+    const dirs = [...lasting, ...passing];
     const memberDirs = knownDirs(this.memberDirs, more.memberDirs);
     // Past the bound of folders the layer watches (review 17): closed now and for every later reading.
     const closedFor = more.closeFor ?? this.closedFor;
@@ -3061,12 +3070,14 @@ export class PrivatePackageRules {
       // Every such reading is the layer's FAILED one (a failure) or past the rules' bound, which the watch bound (the same
       // number over a superset of these folders) passes first: every name is withheld for every project meanwhile.
       failed.lastRead = base;
+      failed.passing = passing;
       // Past the bound the reason is the bound's own (S5: it said a reader "stopped with RangeError", to correct a file
       // and to restart the server; no file was wrong, nothing threw, and a fresh process was closed on its first call).
       failed.closedFor = closedFor ?? (past ? ruleBoundReason() : null);
       return failed;
     }
     const fresh = PrivatePackageRules.read(dirs, env, memberDirs);
+    fresh.passing = passing;
     const gone = (p: string) => fileSignature(p) === ABSENT;
     // Everything that exists is read again (additions and edits count); what the last reading had from a file or folder
     // that is gone now stays in force beside it, unless the fresh read says all of it anyway (a deleted file that held no rule).
