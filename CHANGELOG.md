@@ -1,6 +1,6 @@
 # Changelog
 
-## 6.7.3 — 2026-12-31
+## 6.7.3 — 2027-01-02
 
 ### Behaviour changes to know before upgrading
 
