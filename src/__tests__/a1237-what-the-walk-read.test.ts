@@ -853,7 +853,7 @@ describe("a private crate just added, its Cargo.lock behind, and one slip in the
   });
   it.each([
     ["a member the lockfile holds", "api", false],
-    ["a crate it does not hold", "other", true],
+    ["a crate it does not hold yet (R)", "other", false],
   ])("a broken root and a crate the lockfile takes from crates.io that a manifest takes from git: %s", async (_case, crate, checked) => {
     const member = `[package]\nname = "${crate}"\nversion = "1.0.0"\n\n[dependencies]\nserde = { git = "https://zq.invalid/s" }\n${taken}\n`;
     await write({ ".git/HEAD": "ref: refs/heads/main\n", "Cargo.lock": `${lock}\n[[package]]\nname = "api"\nversion = "1.0.0"\n`, "Cargo.toml": roots(`${SOUND}\nx`), "pk/w/Cargo.toml": member });
@@ -876,6 +876,7 @@ describe("a private crate just added, its Cargo.lock behind, and one slip in the
     ["[workspace.metadata.tool.dependencies]\nZ", ""],
     ["", "[targt.'cfg(unix)'.dependencies]\nZ"],
     ["", "[package.dev-dependencies]\nZ"],
+    ["[worksace.dependencies]\nx = { package = \"zq-a\", git = \"https://zq.invalid/a\" }", ""],
   ])("a private crate below a header no cargo table has: %j %j", async (inRoot, inMember) => {
     const Z = 'zq-a = { version = "1", registry = "corp" }';
     await write({ ".git/HEAD": "ref: refs/heads/main\n", "Cargo.lock": lock, "Cargo.toml": roots(`${SOUND}\n\n${inRoot.replace("Z", Z)}`), "pk/w/Cargo.toml": `${whole("")}\n${inMember.replace("Z", Z)}\n` });
@@ -893,5 +894,89 @@ describe("a private crate just added, its Cargo.lock behind, and one slip in the
     await write({ ".git/HEAD": "ref: refs/heads/main\n", "Cargo.lock": lock, "Cargo.toml": roots(`${SOUND}\nx`, `members = [${Array.from({ length: 1_100 }, (_, n) => `"pk/n${n}"`).join(", ")}, "vendor/w"]`), "vendor/w/Cargo.toml": whole(taken) });
     start();
     expect(names()).toEqual(held);
+  });
+});
+
+describe("one damaged file of a workspace (review of 2027-01-01, L, U, M, R)", () => {
+  const PUBLIC = 'source = "registry+https://github.com/rust-lang/crates.io-index"\n';
+  const crate = (name: string, source = PUBLIC) => `[[package]]\nname = "${name}"\nversion = "1.0.0"\n${source}\n`;
+  const member = (name: string, more = "") => `[package]\nname = "${name}"\nversion = "1.0.0"\n\n[dependencies]\nserde = "1"\n${more}`;
+  const WORKSPACE = '[workspace]\nmembers = ["crates/*"]\n';
+  const project = (name: string) => `[project]\nname = "${name}"\nversion = "1.0.0"\n`;
+  const poetry = (name: string) => `[tool.poetry]\nname = "${name}"\nversion = "1.0.0"\n`;
+  const held = (ecosystem: string, names: string[]) => names.filter((name) => why(ecosystem, name) !== null);
+
+  const LOCKS: Array<[string, string, string, Record<string, string>]> = [
+    ["Cargo.lock", "crates.io", `version = 4\n\n${crate("api", "")}${crate("serde")}${crate("zq-a", 'source = "git+https://zq.invalid/a#0123456789012345678901234567890123456789"\n')}`, { "Cargo.toml": WORKSPACE, "crates/api/Cargo.toml": member("api") }],
+    ["uv.lock", "PyPI", 'version = 1\n\n[[package]]\nname = "api"\nversion = "1.0.0"\nsource = { editable = "crates/api" }\n\n[[package]]\nname = "zq-a"\nversion = "1.0.0"\nsource = { registry = "https://zq.invalid/simple" }\n', { "pyproject.toml": `${project("r")}[tool.uv.workspace]\nmembers = ["crates/*"]\n`, "crates/api/pyproject.toml": project("api") }],
+    ["poetry.lock", "PyPI", '[[package]]\nname = "api"\nversion = "1.0.0"\n\n[package.source]\ntype = "directory"\nurl = "crates/api"\n\n[[package]]\nname = "zq-a"\nversion = "1.0.0"\n\n[package.source]\ntype = "legacy"\nurl = "https://zq.invalid/simple"\nreference = "corp"\n\n[metadata]\nlock-version = "2.0"\n', { "pyproject.toml": `${poetry("r")}[tool.poetry.dependencies]\napi = { path = "crates/api" }\n`, "crates/api/pyproject.toml": poetry("api") }],
+    ["pdm.lock", "PyPI", '[metadata]\nlock_version = "4.5"\n\n[[package]]\nname = "api"\nversion = "1.0.0"\npath = "./crates/api"\n\n[[package]]\nname = "zq-a"\nversion = "1.0.0"\ngit = "https://zq.invalid/a"\n', { "pyproject.toml": project("r"), "crates/api/pyproject.toml": project("api") }],
+  ];
+  for (const [slip, damage] of [["whole", ""], ["a conflict mark left", ">>>>>>> feature\n"], ["NULs at its end", "\0\0\0"]]) {
+    it.each(LOCKS)(`the server started in a member, the %s above it: ${slip}`, async (lock, ecosystem, text, files) => {
+      await write({ ".git/HEAD": "ref: refs/heads/main\n", ...files, [lock]: `${text}${damage}` });
+      start(path.join(root, "crates", "api"));
+      expect(why(ecosystem, "zq-a")).not.toBeNull();
+      expect(live.getDiscovery()?.workspace?.root).toBe(root);
+    });
+  }
+  it("a damaged lockfile above that does not show the project is not its own", async () => {
+    await write({ ".git/HEAD": "ref: refs/heads/main\n", "Cargo.toml": '[workspace]\nmembers = ["other"]\nexclude = ["crates"]\n', "Cargo.lock": `version = 4\n\n${crate("other", "")}>>>>>>> feature\n`, "other/Cargo.toml": member("other"), "crates/api/Cargo.toml": member("api") });
+    start(path.join(root, "crates", "api"));
+    expect(live.getDiscovery()?.workspace).toBeUndefined();
+    expect(held("crates.io", ["serde", "itoa"])).toEqual([]);
+  });
+
+  const mixed = (text: string) => Buffer.concat([Buffer.from(text), Buffer.from('log = "0.4"\r\n', "utf16le")]);
+  it.each([
+    ["NULs at its end", (text: string) => Buffer.from(`${text}\0\0\0`)],
+    ["a line in UTF-16 at its end", mixed],
+    ["UTF-16 with a plain line at its end", (text: string) => Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, "utf16le"), Buffer.from('log = "0.4"\n')])],
+    ["a merge conflict left open", (text: string) => Buffer.from(`${text}<<<<<<< HEAD\nx = 1\n`)],
+  ])("a fuzz crate with its own workspace beside a root with %s (U)", async (_slip, damage) => {
+    await write({ ".git/HEAD": "ref: refs/heads/main\n", "Cargo.lock": `version = 4\n\n${crate("core1", "")}${crate("serde")}`, "crates/core/Cargo.toml": member("core1"), "fuzz/Cargo.toml": `${member("fuzz", 'core1 = { path = "../crates/core" }\n')}\n[workspace]\nmembers = ["."]\n` });
+    fs.writeFileSync(path.join(root, "Cargo.toml"), damage(`${WORKSPACE}exclude = ["fuzz"]\n`));
+    start();
+    expect(held("crates.io", ["serde", "itoa"])).toEqual([]);
+  });
+
+  it.each(["patch", "path"])("a tool's table in a crate taken by %s says nothing of the project (M)", async (by) => {
+    const table = '\n[package.metadata.x.dependencies]\nrand = { git = "https://github.com/rust-random/rand" }\n';
+    await write({
+      ".git/HEAD": "ref: refs/heads/main\n",
+      "Cargo.toml": by === "patch" ? `${WORKSPACE}\n[patch.crates-io]\nlog = { path = "vendor/log" }\n` : WORKSPACE,
+      "Cargo.lock": `version = 4\n\n${crate("api", "")}${crate("log", "")}${crate("rand")}${crate("serde")}`,
+      "crates/api/Cargo.toml": member("api", `rand = "0.8"\n${by === "path" ? 'log = { path = "../../vendor/log" }\n' : ""}`),
+      "vendor/log/Cargo.toml": member("log", table),
+    });
+    start();
+    expect(held("crates.io", ["rand", "serde"])).toEqual([]);
+    expect(rows()).toContain("rand");
+  });
+
+  it("an example in a description is no dependency, a tool's table below it", async () => {
+    const text = `[package]\nname = "api"\nversion = "1.0.0"\ndescription = """\n[dependencies]\nitoa = { path = "q" }\n"""\n\n[dependencies]\nrand = "0.8"\n\n[package.metadata.x.dependencies]\nlog = "1"\n`;
+    await write({ ".git/HEAD": "ref: refs/heads/main\n", "Cargo.toml": WORKSPACE, "Cargo.lock": `version = 4\n\n${crate("api", "")}${crate("serde")}`, "crates/api/Cargo.toml": text });
+    start();
+    expect(held("crates.io", ["serde", "log", "itoa"])).toEqual([]);
+  });
+
+  const SLIPS: Array<[string, string]> = [["a lost quote", '[workspace.dependencies]\ntokio = "1\n'], ["a line of junk", "x\n"], ["a conflict mark left", ">>>>>>> f\n"]];
+  for (const from of [".", "crates/api"]) {
+    it.each(SLIPS)(`a member the lockfile does not hold yet, the root with %s, started in ${from} (R)`, async (_slip, damage) => {
+      await write({ ".git/HEAD": "ref: refs/heads/main\n", "Cargo.toml": `${WORKSPACE}${damage}`, "Cargo.lock": `version = 4\n\n${crate("api-old", "")}${crate("serde")}${crate("zq-a")}`, "crates/api/Cargo.toml": member("api", 'zq-a = { version = "1", registry = "corp" }\n') });
+      start(path.join(root, from));
+      expect(held("crates.io", ["zq-a", "serde", "itoa"])).toEqual(["zq-a"]);
+    });
+  }
+  it.each(SLIPS)("what an excluded crate takes from git, the root with %s (X)", async (_slip, damage) => {
+    await write({ ".git/HEAD": "ref: refs/heads/main\n", "Cargo.toml": `${WORKSPACE}exclude = [\n  "crates/old",\n]\n${damage}`, "Cargo.lock": `version = 4\n\n${crate("api", "")}${crate("serde")}${crate("rand")}`, "crates/api/Cargo.toml": member("api"), "crates/old/Cargo.toml": member("old", 'rand = { git = "https://github.com/rust-random/rand" }\n') });
+    start();
+    expect(held("crates.io", ["rand", "serde", "itoa"])).toEqual([]);
+  });
+  it("an excluded crate the lockfile holds is the project's", async () => {
+    await write({ ".git/HEAD": "ref: refs/heads/main\n", "Cargo.toml": `${WORKSPACE}exclude = ["crates/old"]\nx\n`, "Cargo.lock": `version = 4\n\n${crate("api", "")}${crate("old", "")}${crate("serde")}${crate("rand")}`, "crates/api/Cargo.toml": member("api", 'old = { path = "../old" }\n'), "crates/old/Cargo.toml": member("old", 'rand = { git = "https://zq.invalid/rand" }\n') });
+    start();
+    expect(held("crates.io", ["rand", "serde", "itoa"])).toEqual(["rand"]);
   });
 });

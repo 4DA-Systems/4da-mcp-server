@@ -4299,6 +4299,8 @@ interface CargoOwnEntries {
   /** Those of `[workspace.dependencies]`, by key. */
   shared: ReadonlyMap<string, PrivateIndexEntry[]>;
   /** Those of `[patch]` and `[replace]`. */
+  /** Below a header cargo has no table for: counted in the project's own manifests alone. */
+  slipped: PrivateIndexEntry[];
   patches: ReadonlySet<PrivateIndexEntry>;
 }
 
@@ -4350,7 +4352,7 @@ class CargoManifestRead {
   }
 }
 
-const NO_ENTRIES: CargoOwnEntries = { entries: [], unread: null, taken: [], aside: [], named: [], publishInherited: false, publishShared: null, dev: [], shared: new Map(), patches: new Set() };
+const NO_ENTRIES: CargoOwnEntries = { entries: [], unread: null, taken: [], aside: [], named: [], publishInherited: false, publishShared: null, dev: [], shared: new Map(), patches: new Set(), slipped: [] };
 
 /** The first registry that the `publish` below `table` names, where crates.io is none of them; null for `false`, `true` and an empty list, which name none. */
 function cargoPublishesTo(paths: readonly TomlPath[], table: readonly string[]): string | null {
@@ -4389,6 +4391,7 @@ function cargoOwnEntries(file: string, text: string, toml: TomlRead): CargoOwnEn
     const dev: PrivateIndexEntry[] = [];
     const shared = new Map<string, PrivateIndexEntry[]>();
     const patches = new Set<PrivateIndexEntry>();
+    const slipped: PrivateIndexEntry[] = [];
     for (const p of cargoManifestSources(toml)) {
       const from = (registry: string): PrivateIndexEntry => sourceEntry(p.name, registry, file);
       const entry = sourceEntry(p.name, p.registry, file, p.path);
@@ -4409,17 +4412,26 @@ function cargoOwnEntries(file: string, text: string, toml: TomlRead): CargoOwnEn
       }
     }
     // A header that is spelt wrong (`[worksace.dependencies]`), or a tool's (`metadata`), is TOML all the same: what 6.7.2 withheld by
-    // its lines stays withheld. (A generator's find of 2027-01-01: the private crate below it was sent when asked about.)
-    if (toml.paths.some(({ path: s }) => s.some((key, i) => i > 0 && i + 1 < s.length && i !== (s[0] === "target" ? 2 : s[0] === "workspace" ? 1 : 0) && /^(?:dev-|build-)?dependencies$/.test(key)))) {
+    // its lines stays withheld. (A generator's find of 2027-01-01: the private crate below it was sent when asked about.) Of the
+    // project's own manifests, as there: a patched crate's tool table held back the scan of an installed crate (the review after, M).
+    // (Of those lines the ones that are keys there: an example in a `description` is none.)
+    const below = new Set<string>();
+    for (const { path: s, value } of toml.paths) {
+      const at = s.findIndex((key, i) => i > 0 && i + 1 < s.length && i !== (s[0] === "target" ? 2 : s[0] === "workspace" ? 1 : 0) && /^(?:dev-|build-)?dependencies$/.test(key));
+      if (at < 0) continue;
+      below.add(s[at + 1]);
+      if (s[at + 2] === "package") below.add(tomlStringValue(value, true) ?? "");
+    }
+    if (below.size > 0) {
       const read = new Set(entries.map((entry) => entry.name));
-      const shown = cargoByLines(text).filter((p) => !read.has(p.name)).map((p): PrivateIndexEntry => sourceEntry(p.name, p.registry, file, p.path));
-      for (const list of [entries, taken, named]) pushAll(list, shown);
+      const shown = cargoByLines(text).filter((p) => below.has(p.name) && !read.has(p.name)).map((p): PrivateIndexEntry => sourceEntry(p.name, p.registry, file, p.path));
+      pushAll(slipped, shown);
     }
     pushAll(entries, own);
     pushAll(taken, own);
     pushAll(aside, published);
     pushAll(named, published);
-    return { entries, unread: null, taken, aside, named, ...publish, dev, shared, patches };
+    return { entries, unread: null, taken, aside, named, ...publish, dev, shared, patches, slipped };
   } catch (error) {
     // What 6.7.2 withheld by its lines stays withheld, however the file is broken (line-readers.ts).
     const shown = cargoByLines(text).map((p): PrivateIndexEntry => sourceEntry(p.name, p.registry, file, p.path));
@@ -4780,13 +4792,24 @@ function cargoPrivateSources(dir: string, options: ManifestSourceOptions & { man
     /** The root that was not read whole: this one, or the one above a member that is read alone. */
     const above = options.taken === undefined && !workspace.root && !alone ? cargoRootOf(dir, workspace.pointer, manifestOf) : null;
     const broken = options.taken === undefined && (byLines(dir) || (above !== null && !above.refused && above.unread.length > 0 && above.unread.every((file) => byLines(path.dirname(file)))));
+    /** Whether the lines of such a root exclude the folder of `file`. */
+    const linesExclude = (file: string): boolean =>
+      (byLines(dir) ? [root] : above!.unread).some((at) =>
+        passMemo(`cargo-excluder\0${at}`, () => {
+          const { text } = manifestOf(at);
+          return memberExcluder(path.dirname(at), { members: cargoMembersByLines(text), exclude: cargoMembersByLines(text, "exclude") });
+        })(path.dirname(file)),
+      );
+    const listedFiles = new Set(files);
     for (const file of files) {
       const manifest = manifestOf(file);
       // The workspace's own crates (the root package and every member) are local code too (R8). Before its folders are followed: a
       // manifest with more of them than one pass follows lost what it says itself (review of 2027-01-01, J2).
-      // Which crates such a root has for members the lockfile says: one it does not hold may be excluded, and then crates.io's stay so.
-      if (broken && !(file === root && byLines(dir)) && !lockHolds(manifest)) givenUnlessLocked(manifest.own.entries);
+      // What a crate takes that such a root excludes, and the lockfile does not hold either, is not the project's: crates.io's stay so.
+      // (One the lockfile does not hold yet, new or renamed, is: the private crate it takes was sent, review of 2027-01-01, R.)
+      if (broken && !lockHolds(manifest) && linesExclude(file)) givenUnlessLocked(manifest.own.entries);
       else given(manifest.own.entries);
+      if (listedFiles.has(file)) given(manifest.own.slipped);
       for (const entry of manifest.own.entries) follow(entry, manifest.own.patches.has(entry) ? "crate" : "member");
       if (manifest.own.unread !== null) noteUnread(file, manifest.own.unread);
       if (workspace.root) notDefined(file, manifest.workspace, workspace.defines, dir, () => (file === root ? "this file," : `${path.relative(path.dirname(file), root).replaceAll("\\", "/")},`));
@@ -4866,7 +4889,8 @@ function cargoPrivateSources(dir: string, options: ManifestSourceOptions & { man
         let kept = roots.get(holder);
         if (!kept) {
           const entries = cargoPrivateSources(holder, options, damaged);
-          kept = { entries: damaged ? entries.filter((p) => p.unread === undefined || p.file !== path.join(holder, "Cargo.toml")) : entries };
+          // (A Cargo.lock beside it, as for a member that is listed: `byLines`.)
+          kept = { entries: damaged || byLines(holder) ? entries.filter((p) => p.unread === undefined || p.file !== path.join(holder, "Cargo.toml")) : entries };
           roots.set(holder, kept);
         }
         const project = options.within ?? dir;

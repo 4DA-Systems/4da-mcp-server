@@ -62,7 +62,7 @@ import { refusedLinkOnPath, type RefusedLink } from "./path-links.js";
 import { tomlSyntaxProblem } from "./live/lockfile-parsers.js";
 import { goWorkRootFor, isRequirementsFileName } from "./live/lockfile-parsers-pygo.js";
 import { keepMemberPass, oneMemberPass } from "./live/cargo-members.js";
-import { readTextFile } from "./live/text-file.js";
+import { readRuleFile, readTextFile } from "./live/text-file.js";
 import { unreadPart } from "./live/unread-file.js";
 import { tomlDependencyEntries, tomlPaths } from "./live/registry-spellings.js";
 import { parsePyprojectDependencies, tomlTable } from "./project-manifests.js";
@@ -517,6 +517,8 @@ class LockCover {
     /** Relative to the walk's root ("" for the root itself). */
     readonly rel: string,
     private readonly locks: string[],
+    /** A damaged lockfile counts by the text it still shows (findWorkspaceRoot). */
+    private readonly damaged = false,
   ) {}
 
   private has(ecosystem: string): boolean {
@@ -527,7 +529,12 @@ class LockCover {
     try {
       return readTextFile(path.join(this.dir, name));
     } catch {
-      return "";
+      // A lockfile with a conflict mark left in it, or NULs, is still the one of the workspace: taken for one that does not hold
+      // the member, the server started there read the member alone, and sent a name only the lockfile shows to be private
+      // (review of 2027-01-01, L: Cargo, uv, Poetry, PDM). The root is read instead, which says the lockfile was not read.
+      const got = this.damaged ? readRuleFile(path.join(this.dir, name)) : null;
+      if (got?.state === "read") return got.text;
+      return got?.state === "unreadable" && got.bytes ? got.bytes.toString("utf8").replaceAll("\0", "") : "";
     }
   }
 
@@ -856,7 +863,7 @@ export function findWorkspaceRoot(dir: string): { redirect: WorkspaceRedirect } 
   for (const ancestor of workspaceSearchDirs(start)) {
     const rel = path.relative(ancestor, start).replace(/\\/g, "/");
     const locks = lockfilesIn(ancestor);
-    const cover = new LockCover(ancestor, "", locks);
+    const cover = new LockCover(ancestor, "", locks, true);
     const candidates: Array<{ lockfile: string; member: () => boolean }> = [];
     if (wantsJs) {
       const lockfile = ["npm-shrinkwrap.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb"].find((n) => locks.includes(n));
