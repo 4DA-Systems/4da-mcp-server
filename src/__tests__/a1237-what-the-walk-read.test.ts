@@ -1033,8 +1033,8 @@ describe("one damaged file of a workspace (review of 2027-01-01, L, U, M, R)", (
     const file = "crates/api/pyproject.toml";
     const at = path.join(root, from);
     await write({ ".git/HEAD": "ref: refs/heads/main\n", "pyproject.toml": top, [lock]: text[lock], [file]: damage(member) });
-    // (Half typed when the server starts there, it may be a new package: read alone until its name is the lockfile's.)
-    if (from !== "" && damage(member).includes('"ap"')) await write({ [file]: member });
+    // (A server started in it that never read its name takes it for a project by itself, as 6.7.2 does: known first, damaged then.)
+    if (from !== "") await write({ [file]: member });
     start(at);
     for (const next of [member, damage(member), member]) {
       expect(held("PyPI", ["zq-a", "zz-public"])).toEqual(["zq-a"]);
@@ -1080,6 +1080,42 @@ describe("one damaged file of a workspace (review of 2027-01-01, L, U, M, R)", (
     start(path.join(root, "crates", "api"));
     expect(held("crates.io", ["zq-b"])).toEqual(["zq-b"]);
     expect(rows()).not.toContain("zq-b");
+  });
+  const UNREAD: Array<[string, string]> = [["no [project]", '[build-system]\nrequires = ["setuptools"]\n'], ["an indented name", '[project]\n  name = "api"\n  version = "1"\n  dependencies = ["attrs==20.1.0"]\n'], ["a quoted key", '[project]\n"name" = "api"\nversion = "1"\ndependencies = ["attrs==20.1.0"]\n'], ["a cut quote", '[project]\nname = "api\nversion = "1"\n'], ["a name in a file in a conflict", '[project]\nname = "api"\nversion = "1"\n<<<<<<< a\n[tool.a]\nx = 1\n=======\n[tool.a]\nx = 2\n>>>>>>> b\n']];
+  const INDEX = 'url = "https://zq.invalid/s"\ndefault = true\n';
+  const BESIDE: Array<[string, string, Record<string, string>]> = [["an index in the file", `[[tool.uv.index]]\n${INDEX}`, {}], ["a uv.toml", "", { "uv.toml": `[[index]]\n${INDEX}` }]];
+  it.each(["libs/api", "vendor/api"].flatMap((folder) => UNREAD.flatMap(([what, text]) => BESIDE.map(([which, more, files]): [string, string, string, string, Record<string, string>] => [folder, what, which, text + more, files]))))("a server started in %s, a Python folder the uv.lock lists, with %s, reads %s there: what that serves is not sent (RV40, 1)", async (folder, what, _which, text, files) => {
+    const lock = `version = 1\n\n[[package]]\nname = "api"\nversion = "1.0.0"\nsource = { editable = "${folder}" }\n`;
+    const top = `${project("r")}dependencies = ["api"]\n[tool.uv.sources]\napi = { path = "${folder}", editable = true }\n`;
+    await write({ ".git/HEAD": "ref: refs/heads/main\n", "uv.lock": lock, "pyproject.toml": top, [`${folder}/pyproject.toml`]: text, ...Object.fromEntries(Object.entries(files).map(([name, body]) => [`${folder}/${name}`, body])) });
+    const at = path.join(root, folder);
+    expect(findWorkspaceRoot(at) ?? {}).not.toHaveProperty("redirect");
+    start(at);
+    expect(held("PyPI", ["zq-b"])).toEqual(["zq-b"]);
+    await write({ [`${folder}/pyproject.toml`]: `${text}# edited\n` });
+    await call();
+    await call();
+    expect(held("PyPI", ["zq-b"]), what).toEqual(["zq-b"]);
+  });
+  it("its exact version of a public package is scanned there", async () => {
+    const lock = 'version = 1\n\n[[package]]\nname = "api"\nversion = "1.0.0"\nsource = { editable = "vendor/api" }\n';
+    await write({ ".git/HEAD": "ref: refs/heads/main\n", "uv.lock": lock, "pyproject.toml": project("r"), "vendor/api/pyproject.toml": UNREAD[1]![1] });
+    start(path.join(root, "vendor", "api"));
+    expect(rows()).toContain("attrs");
+  });
+  // (By the name in the damaged text: the lockfile gives no folder for it, or the workspace's list does not show it.)
+  it.each([
+    ["Python", "pyproject.toml", { "uv.lock": 'version = 1\n\n[[package]]\nname = "api"\nversion = "1.0.0"\n', "pyproject.toml": project("r") }, project("api")],
+    ["Cargo", "Cargo.toml", { "Cargo.lock": CRATE_LOCK, "Cargo.toml": '[workspace]\nmembers = ["pk/*"]\n' }, '[package]\nname = "api"\nversion = "1.0.0"\n'],
+  ] as Array<[string, string, Record<string, string>, string]>)("a %s member this server knew is its workspace's through a conflict, also where only its name says so", async (_what, name, above, text) => {
+    const at = path.join(root, "crates", "api");
+    const open = `${text}<<<<<<< a\n=======\n>>>>>>> b\n`;
+    await write({ ".git/HEAD": "ref: refs/heads/main\n", ...above, [`crates/api/${name}`]: open });
+    expect(findWorkspaceRoot(at) ?? {}).not.toHaveProperty("redirect");
+    await write({ [`crates/api/${name}`]: text });
+    expect(findWorkspaceRoot(at)).toHaveProperty("redirect");
+    await write({ [`crates/api/${name}`]: open });
+    expect(findWorkspaceRoot(at)).toHaveProperty("redirect");
   });
   const RENAMED: Array<[string, (text: string) => string]> = [["under another name", NAMES[2][1]], ["with a line of junk", (text) => `${text}x\n`]];
   it.each(RENAMED)("a member %s is a project of its own in all but the names the lockfile takes from git (RV38: A, C, D, F)", async (_how, damage) => {

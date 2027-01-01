@@ -856,28 +856,32 @@ function shownText(file: string): string {
   return got.state === "read" ? got.text : got.state === "unreadable" && got.bytes ? got.bytes.toString("utf8").replaceAll("\0", "") : "";
 }
 
-/** The manifest in `file`, or what a damaged one shows: a member in a merge conflict is its workspace's still (the review's B2: taken out of it, its index stayed after the repair). */
-function memberText(file: string): string {
+/**
+ * The manifest in `file`. Of a damaged one what it shows, where this process knew the start folder to be a member: in a merge conflict it is its
+ * workspace's still (the review's B2: taken out of it, its index stayed after the repair). Otherwise nothing, as in 6.7.2: a server started in a
+ * member that is in a conflict, in a folder the walk from the root does not enter, sent what only the settings beside it keep back (2027-01-02).
+ */
+function memberText(file: string, known: boolean): string {
   try {
     return readTextFile(file);
   } catch {
-    return shownText(file);
+    return known ? shownText(file) : "";
   }
 }
 
 /** The `[package] name` of the Cargo.toml in `dir`, or null. */
-function crateNameIn(dir: string): string | null {
+function crateNameIn(dir: string, known: boolean): string | null {
   try {
-    return /^[^\S\n\r\u2028\u2029]*name\s*=\s*"([^"\n]+)"/m.exec(tomlTable(memberText(path.join(dir, "Cargo.toml")), "package") ?? "")?.[1] ?? null;
+    return /^[^\S\n\r\u2028\u2029]*name\s*=\s*"([^"\n]+)"/m.exec(tomlTable(memberText(path.join(dir, "Cargo.toml"), known), "package") ?? "")?.[1] ?? null;
   } catch {
     return null;
   }
 }
 
 /** The project name of the pyproject.toml in `dir` (`[project]` or `[tool.poetry]`), or null. */
-function pythonProjectIn(dir: string): string | null {
+function pythonProjectIn(dir: string, known: boolean): string | null {
   try {
-    const content = memberText(path.join(dir, "pyproject.toml"));
+    const content = memberText(path.join(dir, "pyproject.toml"), known);
     return pythonProjectOf(content);
   } catch {
     return null;
@@ -917,12 +921,12 @@ export function findWorkspaceRoot(dir: string): { redirect: WorkspaceRedirect } 
   const own = new Set(lockfilesIn(start, names).map(lockEcosystem));
   const wantsJs = names.includes("package.json") && !own.has("npm");
   const wantsRust = names.includes("Cargo.toml") && !own.has("rust");
-  const crate = wantsRust ? crateNameIn(start) : null;
-  // By its folder a crate is the workspace's only where this process knew it to be: at the workspace's root its own .cargo/config.toml is read by
-  // nobody, and a name from the registry that sets was sent (2027-01-01). (A workspace root of its own is a member of none.)
-  const lists = (cover: LockCover, rel: string): boolean => knownMember(start, rel) && cover.listsCrateFolder(rel) && !/^[ \t]{0,64}\[workspace/m.test(memberText(path.join(start, "Cargo.toml")));
+  const wholeCrate = wantsRust ? crateNameIn(start, false) : null;
+  // By its folder a crate or a Python project is the workspace's only where this process knew it to be: at the workspace's root its own settings
+  // (.cargo/config.toml, uv.toml, an index) may be read by nobody, and a name from the registry they set was sent (2027-01-01, 2027-01-02). (A workspace root of its own is a member of none.)
+  const lists = (cover: LockCover, rel: string): boolean => knownMember(start, rel) && cover.listsCrateFolder(rel) && !/^[ \t]{0,64}\[workspace/m.test(memberText(path.join(start, "Cargo.toml"), true));
   const wantsPython = names.includes("pyproject.toml") && !own.has("python");
-  const project = wantsPython ? pythonProjectIn(start) : null;
+  const wholeProject = wantsPython ? pythonProjectIn(start, false) : null;
   // A Go module's go.mod is its own, but the go.work that uses it decides what is built.
   const wantsGo = names.includes("go.mod") && !names.includes("go.work") && [...own].every((e) => e === "go");
   if (!wantsJs && !wantsRust && !wantsPython && !wantsGo) return null;
@@ -930,6 +934,9 @@ export function findWorkspaceRoot(dir: string): { redirect: WorkspaceRedirect } 
   let unconfirmed: { path: string; kind: string } | null = null;
   for (const ancestor of workspaceSearchDirs(start)) {
     const rel = path.relative(ancestor, start).replace(/\\/g, "/");
+    const known = knownMember(start, rel);
+    const crate = wholeCrate ?? (wantsRust && known ? crateNameIn(start, true) : null);
+    const project = wholeProject ?? (wantsPython && known ? pythonProjectIn(start, true) : null);
     const locks = lockfilesIn(ancestor);
     const cover = new LockCover(ancestor, "", locks, true);
     const candidates: Array<{ lockfile: string; member: () => boolean; nameless?: boolean }> = [];
@@ -940,7 +947,7 @@ export function findWorkspaceRoot(dir: string): { redirect: WorkspaceRedirect } 
     if (wantsRust && locks.includes("Cargo.lock")) candidates.push({ lockfile: "Cargo.lock", member: () => (crate !== null && cover.coversCrate(crate)) || lists(cover, rel), nameless: crate === null });
     if (wantsPython) {
       const lockfile = ["uv.lock", "poetry.lock", "pdm.lock"].find((n) => locks.includes(n));
-      if (lockfile) candidates.push({ lockfile, member: () => cover.coversPythonProject(project, project === null || knownMember(start, rel) ? rel : null), nameless: project === null });
+      if (lockfile) candidates.push({ lockfile, member: () => cover.coversPythonProject(project, known ? rel : null), nameless: project === null });
     }
     if (wantsGo && projectExists(path.join(ancestor, "go.work"))) {
       candidates.push({ lockfile: "go.work", member: () => work !== null && samePath(path.resolve(work), path.join(ancestor, "go.work")) });
