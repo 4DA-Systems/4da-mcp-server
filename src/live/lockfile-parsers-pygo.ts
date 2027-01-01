@@ -2582,18 +2582,10 @@ export function goWorkFor(moduleDir: string, unreadable?: (file: string, error: 
   return { file, replacement: parsed.replacement, localReplaced: parsed.localReplaced, touches: (module) => touched.has(module) };
 }
 
-/**
- * The go.work above `moduleDir` that uses it, or null. One in a merge conflict uses what either side does, one with NULs what it shows: taken for none, the
- * module became a project by itself when the server was started in it, and the names of the workspace's other modules, which the
- * go.work shows to be local code, were sent (review of 2026-12-31, A1).
- */
-export function goWorkRootFor(moduleDir: string): string | null {
-  let work: string | null = null;
-  const found = goWorkFor(moduleDir, (file, error) => {
-    const shown = damagedText(error);
-    if (shown !== null && goWorkUses(file, shown, moduleDir)) work = file;
-  });
-  return found?.file ?? work;
+/** The go.work above `moduleDir` that uses it by the text `shown` gives for it, or null (project-tree.ts, findWorkspaceRoot: what a damaged one counts for is said there). */
+export function goWorkRootFor(moduleDir: string, shown: (file: string) => string): string | null {
+  const file = goWorkCandidates(moduleDir).find((candidate) => projectExists(candidate));
+  return file !== undefined && goWorkUses(file, shown(file), moduleDir) ? file : null;
 }
 
 /** What a go.mod or go.work in a merge conflict, or with NULs, shows line by line (both sides, no NUL); null for any other `error`. */

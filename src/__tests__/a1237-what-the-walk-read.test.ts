@@ -1117,6 +1117,41 @@ describe("one damaged file of a workspace (review of 2027-01-01, L, U, M, R)", (
     await write({ [`crates/api/${name}`]: open });
     expect(findWorkspaceRoot(at)).toHaveProperty("redirect");
   });
+  // Which project a server reads, by the folder it is started in: 6.7.2's own rule (compared with it over 30,000 random starts, RV41). Moved to the
+  // root on more than that, a start leaves its own settings read by nobody, and what only they keep back was sent.
+  const START: Array<[string, string, string, Record<string, string>]> = [
+    ["uv", "uv.lock", "pyproject.toml", { "uv.lock": 'version = 1\n\n[[package]]\nname = "api"\nversion = "1.0.0"\nsource = { editable = "crates/api" }\n', "pyproject.toml": project("r"), "crates/api/pyproject.toml": project("api") }],
+    ["Poetry", "poetry.lock", "pyproject.toml", { "poetry.lock": '[[package]]\nname = "api"\nversion = "1.0.0"\n\n[package.source]\ntype = "directory"\nurl = "crates/api"\n', "pyproject.toml": project("r"), "crates/api/pyproject.toml": project("api") }],
+    ["PDM", "pdm.lock", "pyproject.toml", { "pdm.lock": '[[package]]\nname = "api"\nversion = "1.0.0"\npath = "./crates/api"\n', "pyproject.toml": project("r"), "crates/api/pyproject.toml": project("api") }],
+    ["Cargo", "Cargo.lock", "Cargo.toml", { "Cargo.lock": CRATE_LOCK, "Cargo.toml": `[workspace]\n${LISTED}\n`, "crates/api/Cargo.toml": '[package]\nname = "api"\nversion = "1.0.0"\n' }],
+    ["pnpm", "pnpm-lock.yaml", "", { "pnpm-lock.yaml": "lockfileVersion: '9.0'\n\nimporters:\n\n  crates/api:\n    dependencies: {}\n", "package.json": '{"name":"r"}\n', "crates/api/package.json": '{"name":"api"}\n' }],
+    ["Go", "go.work", "", { "go.work": "go 1.22\n\nuse (\n\t./crates/api\n)\n", "crates/api/go.mod": "module zq.invalid/api\n\ngo 1.22\n" }],
+  ];
+  const MARKS = "<<<<<<< a\n=======\n>>>>>>> b\n";
+  const STARTS = START.flatMap(([tool, lock, manifest, files]) => [lock, ...(manifest ? [`crates/api/${manifest}`] : [])].map((file): [string, string, Record<string, string>] => [tool, file, files]));
+  it.each(STARTS)("%s: a start with %s in a conflict is moved to the root only if it was known there; one with NULs is, as in 6.7.2", async (_tool, file, files) => {
+    const at = path.join(root, "crates", "api");
+    const moved = () => "redirect" in (findWorkspaceRoot(at) ?? {});
+    await write({ ".git/HEAD": "ref: refs/heads/main\n", ...files, [file]: files[file] + MARKS });
+    expect(moved()).toBe(false);
+    await write({ [file]: `${files[file]}\0\0\0\0` });
+    expect(moved()).toBe(true);
+    await write({ [file]: files[file] + MARKS });
+    expect(moved()).toBe(true);
+  });
+  it.each([["uv", 0, { "uv.toml": '[[index]]\nurl = "https://zq.invalid/s"\ndefault = true\n' }, "PyPI"], ["Cargo", 3, { ".cargo/config.toml": '[source.crates-io]\nreplace-with = "c"\n[source.c]\nregistry = "sparse+https://zq.invalid/i/"\n' }, "crates.io"]] as Array<[string, number, Record<string, string>, string]>)("%s: what the settings beside the start keep back is not sent while the lockfile above is in a conflict (RV41, 1)", async (_tool, which, beside, ecosystem) => {
+    const [, lock, , files] = START[which]!;
+    await write({ ".git/HEAD": "ref: refs/heads/main\n", ...files, [lock]: files[lock] + MARKS, ...Object.fromEntries(Object.entries(beside).map(([name, text]) => [`crates/api/${name}`, text])) });
+    start(path.join(root, "crates", "api"));
+    expect(held(ecosystem, ["zq-b"])).toEqual(["zq-b"]);
+  });
+  it("a name only the root's package-lock.json shows private is not sent from a crate whose Cargo.toml ends in NULs (RV41, 2)", async () => {
+    const files = START[3]![3];
+    const lock = JSON.stringify({ name: "r", lockfileVersion: 3, packages: { "": { name: "r", dependencies: { "zq-n": "1.0.0" } }, "node_modules/zq-n": { version: "1.0.0", resolved: "https://zq.invalid/s/zq-n/-/zq-n-1.0.0.tgz" } } });
+    await write({ ".git/HEAD": "ref: refs/heads/main\n", ...files, "crates/api/Cargo.toml": `${files["crates/api/Cargo.toml"]}\0\0\0\0`, "package.json": '{"name":"r","dependencies":{"zq-n":"1.0.0"}}\n', "package-lock.json": lock, "crates/api/package.json": '{"name":"x","dependencies":{"zq-n":"1.0.0"}}\n' });
+    start(path.join(root, "crates", "api"));
+    expect(held("npm", ["zq-n"])).toEqual(["zq-n"]);
+  });
   const RENAMED: Array<[string, (text: string) => string]> = [["under another name", NAMES[2][1]], ["with a line of junk", (text) => `${text}x\n`]];
   it.each(RENAMED)("a member %s is a project of its own in all but the names the lockfile takes from git (RV38: A, C, D, F)", async (_how, damage) => {
     const file = "crates/api/pyproject.toml";

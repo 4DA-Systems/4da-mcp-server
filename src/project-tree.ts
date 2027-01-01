@@ -62,7 +62,7 @@ import { refusedLinkOnPath, type RefusedLink } from "./path-links.js";
 import { tomlSyntaxProblem } from "./live/lockfile-parsers.js";
 import { goWorkRootFor, isRequirementsFileName } from "./live/lockfile-parsers-pygo.js";
 import { cargoMembersByLines, keepMemberPass, oneMemberPass } from "./live/cargo-members.js";
-import { readRuleFile, readTextFile } from "./live/text-file.js";
+import { hasMergeConflict, readRuleFile, readTextFile } from "./live/text-file.js";
 import { maxLockfileBytes } from "./live/bounded-read.js";
 import { unreadPart } from "./live/unread-file.js";
 import { tomlDependencyEntries, tomlPaths } from "./live/registry-spellings.js";
@@ -520,8 +520,8 @@ class LockCover {
     /** Relative to the walk's root ("" for the root itself). */
     readonly rel: string,
     private readonly locks: string[],
-    /** A damaged lockfile counts by the text it still shows (findWorkspaceRoot). */
-    private readonly damaged = false,
+    /** Asked for a start folder (findWorkspaceRoot): whether this process knew it to be a member. Null for a folder of the walk. */
+    private readonly known: boolean | null = null,
   ) {}
 
   private has(ecosystem: string): boolean {
@@ -535,7 +535,7 @@ class LockCover {
       // A lockfile with a conflict mark left in it, or NULs, is still the one of the workspace: taken for one that does not hold
       // the member, the server started there read the member alone, and sent a name only the lockfile shows to be private
       // (review of 2027-01-01, L: Cargo, uv, Poetry, PDM). The root is read instead, which says the lockfile was not read.
-      return this.damaged ? shownText(path.join(this.dir, name)) : "";
+      return this.known === null ? "" : shownText(path.join(this.dir, name), this.known);
     }
   }
 
@@ -657,7 +657,7 @@ class LockCover {
       for (const lock of ["uv.lock", "poetry.lock", "pdm.lock"]) {
         if (!this.locks.includes(lock)) continue;
         // (By what a damaged one shows, wherever it is asked: of a member let go for the length of a conflict the index stayed in force.)
-        for (const block of (this.read(lock) || shownText(path.join(this.dir, lock))).split(/^\[\[package\]\]\s*$/m).slice(1)) {
+        for (const block of (this.read(lock) || (this.known === null ? shownText(path.join(this.dir, lock), true) : "")).split(/^\[\[package\]\]\s*$/m).slice(1)) {
           const project = /^name\s*=\s*"([^"]*)"/m.exec(block.split(/^\[/m)[0])?.[1];
           if (project) this.python.names.add(project.trim().toLowerCase().replace(/[-_.]+/g, "-"));
           // uv: `source = { editable = "a/b" }`; PDM: `path = "./a/b"`; Poetry: `url = "a/b"` in [package.source].
@@ -847,25 +847,24 @@ export function workspaceSearchDirs(dir: string): string[] {
 }
 
 /**
- * What a file above or beside the start folder shows, for the question which workspace a member belongs to and no other: both sides
- * of a conflict, what stands beside NULs, and a lockfile past the bound of its kind, which names its members all the same (a Cargo.lock
- * of 7 MB was taken for one that does not hold the member, and a name only it shows private was sent: review of 2027-01-01, B1).
+ * What a file above or beside the start folder shows, for the question which workspace a member belongs to and no other. Of a start this process
+ * knew to be a member (`known`): both sides of a conflict and what stands beside NULs, so that it is not let go for the length of the damage.
+ * Of any other, what 6.7.2 reads there: a file in a conflict says nothing, one with NULs what stands beside them. A start moved to the
+ * workspace's root on more than that leaves its own settings read by nobody, and what only they keep back was sent (reviews of 2027-01-02).
+ * Up to the bound for any file, not its kind's (a Cargo.lock of 7 MB was taken for one that does not hold the member: 2027-01-01, B1).
  */
-function shownText(file: string): string {
+function shownText(file: string, known: boolean): string {
   const got = readRuleFile(file, { bytes: maxLockfileBytes(""), words: "", uncounted: true, pastItsKind: true });
-  return got.state === "read" ? got.text : got.state === "unreadable" && got.bytes ? got.bytes.toString("utf8").replaceAll("\0", "") : "";
+  const text = got.state === "read" ? got.text : got.state === "unreadable" && got.bytes ? got.bytes.toString("utf8") : "";
+  return known ? text.replaceAll("\0", "") : hasMergeConflict(text) ? "" : text;
 }
 
-/**
- * The manifest in `file`. Of a damaged one what it shows, where this process knew the start folder to be a member: in a merge conflict it is its
- * workspace's still (the review's B2: taken out of it, its index stayed after the repair). Otherwise nothing, as in 6.7.2: a server started in a
- * member that is in a conflict, in a folder the walk from the root does not enter, sent what only the settings beside it keep back (2027-01-02).
- */
+/** The manifest in `file`, or what a damaged one shows (shownText). */
 function memberText(file: string, known: boolean): string {
   try {
     return readTextFile(file);
   } catch {
-    return known ? shownText(file) : "";
+    return shownText(file, known);
   }
 }
 
@@ -930,7 +929,7 @@ export function findWorkspaceRoot(dir: string): { redirect: WorkspaceRedirect } 
   // A Go module's go.mod is its own, but the go.work that uses it decides what is built.
   const wantsGo = names.includes("go.mod") && !names.includes("go.work") && [...own].every((e) => e === "go");
   if (!wantsJs && !wantsRust && !wantsPython && !wantsGo) return null;
-  const work = wantsGo ? goWorkRootFor(start) : null;
+  const work = wantsGo ? goWorkRootFor(start, (file) => memberText(file, knownMember(start, path.relative(path.dirname(file), start).replace(/\\/g, "/")))) : null;
   let unconfirmed: { path: string; kind: string } | null = null;
   for (const ancestor of workspaceSearchDirs(start)) {
     const rel = path.relative(ancestor, start).replace(/\\/g, "/");
@@ -938,7 +937,7 @@ export function findWorkspaceRoot(dir: string): { redirect: WorkspaceRedirect } 
     const crate = wholeCrate ?? (wantsRust && known ? crateNameIn(start, true) : null);
     const project = wholeProject ?? (wantsPython && known ? pythonProjectIn(start, true) : null);
     const locks = lockfilesIn(ancestor);
-    const cover = new LockCover(ancestor, "", locks, true);
+    const cover = new LockCover(ancestor, "", locks, known);
     const candidates: Array<{ lockfile: string; member: () => boolean; nameless?: boolean }> = [];
     if (wantsJs) {
       const lockfile = ["npm-shrinkwrap.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb"].find((n) => locks.includes(n));
