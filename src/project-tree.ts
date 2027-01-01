@@ -63,6 +63,7 @@ import { tomlSyntaxProblem } from "./live/lockfile-parsers.js";
 import { goWorkRootFor, isRequirementsFileName } from "./live/lockfile-parsers-pygo.js";
 import { keepMemberPass, oneMemberPass } from "./live/cargo-members.js";
 import { readRuleFile, readTextFile } from "./live/text-file.js";
+import { maxLockfileBytes } from "./live/bounded-read.js";
 import { unreadPart } from "./live/unread-file.js";
 import { tomlDependencyEntries, tomlPaths } from "./live/registry-spellings.js";
 import { parsePyprojectDependencies, tomlTable } from "./project-manifests.js";
@@ -362,7 +363,7 @@ export interface TreeDiscovery {
   /** `unreadable`: the manifest could not be parsed, so what it declares is unknown. */
   unlockedManifests?: Array<{ path: string; ecosystem: string; dependencies: number; unreadable?: string }>;
   /** Every Cargo.toml and package.json with no lockfile and in no group, one that declares nothing too, read for the private sources it names: UNLOCKED_READ.bound of them, those that declare a dependency first (`unlockedManifests` lists fewer). */
-  unlockedForSources?: Array<{ path: string; ecosystem: string; unread?: true; named?: true }>;
+  unlockedForSources?: Array<{ path: string; ecosystem: string; unread?: true; named?: true; held?: true }>;
   /** Every such manifest found (`unlockedManifests` may list fewer). */
   unlockedManifestsCount?: number;
   /** Lockfiles that were scanned although .gitignore lists them, relative to the root. */
@@ -532,9 +533,7 @@ class LockCover {
       // A lockfile with a conflict mark left in it, or NULs, is still the one of the workspace: taken for one that does not hold
       // the member, the server started there read the member alone, and sent a name only the lockfile shows to be private
       // (review of 2027-01-01, L: Cargo, uv, Poetry, PDM). The root is read instead, which says the lockfile was not read.
-      const got = this.damaged ? readRuleFile(path.join(this.dir, name)) : null;
-      if (got?.state === "read") return got.text;
-      return got?.state === "unreadable" && got.bytes ? got.bytes.toString("utf8").replaceAll("\0", "") : "";
+      return this.damaged ? shownText(path.join(this.dir, name)) : "";
     }
   }
 
@@ -637,7 +636,8 @@ class LockCover {
       this.python = new Set();
       for (const lock of ["uv.lock", "poetry.lock", "pdm.lock"]) {
         if (!this.locks.includes(lock)) continue;
-        for (const block of this.read(lock).split(/^\[\[package\]\]\s*$/m).slice(1)) {
+        // (By what a damaged one shows, wherever it is asked: of a member let go for the length of a conflict the index stayed in force.)
+        for (const block of (this.read(lock) || shownText(path.join(this.dir, lock))).split(/^\[\[package\]\]\s*$/m).slice(1)) {
           const project = /^name\s*=\s*"([^"]*)"/m.exec(block.split(/^\[/m)[0])?.[1];
           if (project) this.python.add(project.trim().toLowerCase().replace(/[-_.]+/g, "-"));
         }
@@ -680,7 +680,7 @@ const declaresCargoWorkspace = (content: string): boolean => {
 };
 
 /** A manifest no lockfile pins. `bare`: it declares no dependency that is counted, or it is the pyproject.toml of a project a uv.lock above holds, so it is read for its sources and never listed. */
-type UnlockedManifest = { name: string; ecosystem: string; dependencies: number; unreadable?: string; bare?: true; named?: true };
+type UnlockedManifest = { name: string; ecosystem: string; dependencies: number; unreadable?: string; bare?: true; named?: true; held?: true };
 
 /** Whether nothing that is a file stands at the path whose reading threw `error` (a folder of that name): no tool takes anything from it. */
 const noFileThere = (error: unknown): boolean => unreadPart(error).kind === "nothing";
@@ -742,17 +742,23 @@ function unlockedManifestsIn(dir: string, rel: string, names: string[], covers: 
     else if (!broken && count === 0 && !covered && text !== null) out.push({ name: "Cargo.toml", ecosystem: "crates.io", dependencies: 0, bare: true });
   }
   if (names.includes("pyproject.toml")) {
+    const held = (content: string): boolean => {
+      const project = pythonProjectOf(content);
+      return project !== null && covers.some((c) => c.coversPythonProject(project));
+    };
     try {
       const content = read("pyproject.toml", "PyPI") ?? "";
       const broken = tomlSyntaxProblem(content);
       if (broken) {
-        out.push({ name: "pyproject.toml", ecosystem: "PyPI", dependencies: 0, unreadable: `it is not valid TOML: ${broken}` });
+        // A member of a project above is one with a comma missing too. Taken for a project of its own, the plain name it gives counted
+        // for a package of PyPI, and the lockfile's word that it is from git for nothing: the scan sent it (2027-01-01; in 6.7.2 too).
+        out.push({ name: "pyproject.toml", ecosystem: "PyPI", dependencies: 0, unreadable: `it is not valid TOML: ${broken}`, ...(held(content) ? { held: true as const } : {}) });
         return out;
       }
       const declared = parsePyprojectDependencies(content);
       // Or dependencies in a spelling that reader does not name (`[tool.poetry.dependencies.<name>]`): F15.
       const count = declared.deps.length + declared.devDeps.length || tomlDependencyEntries(content, "pyproject");
-      const project = /^name\s*=\s*["']([^"']+)["']/m.exec(tomlTable(content, "project") ?? tomlTable(content, "tool.poetry") ?? "")?.[1] ?? null;
+      const project = pythonProjectOf(content);
       if (count > 0 && !(project && covers.some((c) => c.coversPythonProject(project)))) out.push({ name: "pyproject.toml", ecosystem: "PyPI", dependencies: count });
       // A project a lockfile above lists: its own file says where a dependency comes from that the lock does not hold yet, and
       // nobody read it (uv: fifth review of the readers, U1, 2026-12-29; Poetry and PDM: a private git dependency of a member was
@@ -816,10 +822,29 @@ export function workspaceSearchDirs(dir: string): string[] {
   return out;
 }
 
+/**
+ * What a file above or beside the start folder shows, for the question which workspace a member belongs to and no other: both sides
+ * of a conflict, what stands beside NULs, and a lockfile past the bound of its kind, which names its members all the same (a Cargo.lock
+ * of 7 MB was taken for one that does not hold the member, and a name only it shows private was sent: review of 2027-01-01, B1).
+ */
+function shownText(file: string): string {
+  const got = readRuleFile(file, { bytes: maxLockfileBytes(""), words: "", uncounted: true, pastItsKind: true });
+  return got.state === "read" ? got.text : got.state === "unreadable" && got.bytes ? got.bytes.toString("utf8").replaceAll("\0", "") : "";
+}
+
+/** The manifest in `file`, or what a damaged one shows: a member in a merge conflict is its workspace's still (the review's B2: taken out of it, its index stayed after the repair). */
+function memberText(file: string): string {
+  try {
+    return readTextFile(file);
+  } catch {
+    return shownText(file);
+  }
+}
+
 /** The `[package] name` of the Cargo.toml in `dir`, or null. */
 function crateNameIn(dir: string): string | null {
   try {
-    return /^[^\S\n\r\u2028\u2029]*name\s*=\s*"([^"]+)"/m.exec(tomlTable(readTextFile(path.join(dir, "Cargo.toml")), "package") ?? "")?.[1] ?? null;
+    return /^[^\S\n\r\u2028\u2029]*name\s*=\s*"([^"]+)"/m.exec(tomlTable(memberText(path.join(dir, "Cargo.toml")), "package") ?? "")?.[1] ?? null;
   } catch {
     return null;
   }
@@ -828,12 +853,14 @@ function crateNameIn(dir: string): string | null {
 /** The project name of the pyproject.toml in `dir` (`[project]` or `[tool.poetry]`), or null. */
 function pythonProjectIn(dir: string): string | null {
   try {
-    const content = readTextFile(path.join(dir, "pyproject.toml"));
-    return /^name\s*=\s*["']([^"']+)["']/m.exec(tomlTable(content, "project") ?? tomlTable(content, "tool.poetry") ?? "")?.[1] ?? null;
+    const content = memberText(path.join(dir, "pyproject.toml"));
+    return pythonProjectOf(content);
   } catch {
     return null;
   }
 }
+
+const pythonProjectOf = (content: string): string | null => /^name\s*=\s*["']([^"']+)["']/m.exec(tomlTable(content, "project") ?? tomlTable(content, "tool.poetry") ?? "")?.[1] ?? null;
 
 /**
  * Where a scan started in `dir` belongs when `dir` is a workspace member with no lockfile of its
@@ -1330,7 +1357,7 @@ function walkProjectTree(
           const readForSources = (name: string) => /(?:^|\/)(?:Cargo\.toml|package\.json)$/.test(name);
           // (A pyproject.toml that reads is a group of its own; one that does not may still hide a private index: third review, H3;
           // and one a uv.lock covers is no group, so its sources are read here: U1.)
-          if (readForSources(manifest.name) || manifest.unreadable !== undefined || manifest.bare) (manifest.bare ? bareForSources : forSources).push({ path: `${childRel}/${manifest.name}`, ecosystem: manifest.ecosystem, ...(manifest.unreadable !== undefined ? { unread: true as const } : {}), ...(manifest.named ? { named: true as const } : {}) });
+          if (readForSources(manifest.name) || manifest.unreadable !== undefined || manifest.bare) (manifest.bare ? bareForSources : forSources).push({ path: `${childRel}/${manifest.name}`, ecosystem: manifest.ecosystem, ...(manifest.unreadable !== undefined ? { unread: true as const } : {}), ...(manifest.named ? { named: true as const } : {}), ...(manifest.held ? { held: true as const } : {}) });
           if (manifest.name === "pyproject.toml" && manifest.unreadable !== undefined) noteUnreadPyproject(sub);
           if (manifest.bare) continue;
           unlockedCount++;

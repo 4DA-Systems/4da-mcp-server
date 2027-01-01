@@ -908,8 +908,8 @@ describe("one damaged file of a workspace (review of 2027-01-01, L, U, M, R)", (
 
   const LOCKS: Array<[string, string, string, Record<string, string>]> = [
     ["Cargo.lock", "crates.io", `version = 4\n\n${crate("api", "")}${crate("serde")}${crate("zq-a", 'source = "git+https://zq.invalid/a#0123456789012345678901234567890123456789"\n')}`, { "Cargo.toml": WORKSPACE, "crates/api/Cargo.toml": member("api") }],
-    ["uv.lock", "PyPI", 'version = 1\n\n[[package]]\nname = "api"\nversion = "1.0.0"\nsource = { editable = "crates/api" }\n\n[[package]]\nname = "zq-a"\nversion = "1.0.0"\nsource = { registry = "https://zq.invalid/simple" }\n', { "pyproject.toml": `${project("r")}[tool.uv.workspace]\nmembers = ["crates/*"]\n`, "crates/api/pyproject.toml": project("api") }],
-    ["poetry.lock", "PyPI", '[[package]]\nname = "api"\nversion = "1.0.0"\n\n[package.source]\ntype = "directory"\nurl = "crates/api"\n\n[[package]]\nname = "zq-a"\nversion = "1.0.0"\n\n[package.source]\ntype = "legacy"\nurl = "https://zq.invalid/simple"\nreference = "corp"\n\n[metadata]\nlock-version = "2.0"\n', { "pyproject.toml": `${poetry("r")}[tool.poetry.dependencies]\napi = { path = "crates/api" }\n`, "crates/api/pyproject.toml": poetry("api") }],
+    ["uv.lock", "PyPI", 'version = 1\n\n[[package]]\nname = "api"\nversion = "1.0.0"\nsource = { editable = "crates/api" }\n\n[[package]]\nname = "flask"\nversion = "1.0"\nsource = { registry = "https://pypi.org/simple" }\n\n[[package]]\nname = "zq-a"\nversion = "1.0.0"\nsource = { registry = "https://zq.invalid/simple" }\n', { "pyproject.toml": `${project("r")}[tool.uv.workspace]\nmembers = ["crates/*"]\n`, "crates/api/pyproject.toml": project("api") }],
+    ["poetry.lock", "PyPI", '[[package]]\nname = "api"\nversion = "1.0.0"\n\n[package.source]\ntype = "directory"\nurl = "crates/api"\n\n[[package]]\nname = "flask"\nversion = "1.0"\n\n[[package]]\nname = "zq-a"\nversion = "1.0.0"\n\n[package.source]\ntype = "legacy"\nurl = "https://zq.invalid/simple"\nreference = "corp"\n\n[metadata]\nlock-version = "2.0"\n', { "pyproject.toml": `${poetry("r")}[tool.poetry.dependencies]\napi = { path = "crates/api" }\n`, "crates/api/pyproject.toml": poetry("api") }],
     ["pdm.lock", "PyPI", '[metadata]\nlock_version = "4.5"\n\n[[package]]\nname = "api"\nversion = "1.0.0"\npath = "./crates/api"\n\n[[package]]\nname = "zq-a"\nversion = "1.0.0"\ngit = "https://zq.invalid/a"\n', { "pyproject.toml": project("r"), "crates/api/pyproject.toml": project("api") }],
   ];
   for (const [slip, damage] of [["whole", ""], ["a conflict mark left", ">>>>>>> feature\n"], ["NULs at its end", "\0\0\0"]]) {
@@ -920,11 +920,125 @@ describe("one damaged file of a workspace (review of 2027-01-01, L, U, M, R)", (
       expect(live.getDiscovery()?.workspace?.root).toBe(root);
     });
   }
+  it.each(LOCKS)("the server started in a member, the %s above it past the bound of its kind (B1)", async (lock, ecosystem, text, files) => {
+    await write({ ".git/HEAD": "ref: refs/heads/main\n", ...files, [lock]: `${`# ${"x".repeat(98)}\n`.repeat(70_000)}${text}` });
+    start(path.join(root, "crates", "api"));
+    expect(why(ecosystem, "zq-a")).not.toBeNull();
+    expect(live.getDiscovery()?.workspace?.root).toBe(root);
+  });
+  it.each(LOCKS)("a member of the %s in a conflict for a while, the server started in it (B2)", async (lock, ecosystem, text, files) => {
+    const file = Object.keys(files).find((name) => name.startsWith("crates/"))!;
+    const own = lock === "poetry.lock" ? '\n[[tool.poetry.source]]\nname = "corp"\nurl = "https://zq.invalid/simple"\n' : lock === "pdm.lock" ? '\n[[tool.pdm.source]]\nname = "corp"\nurl = "https://zq.invalid/simple"\n' : "";
+    await write({ ".git/HEAD": "ref: refs/heads/main\n", ...files, [lock]: text, [file]: `${files[file]}${own}` });
+    start(path.join(root, "crates", "api"));
+    expect(held(ecosystem, ["zq-a", "zz-public"])).toEqual(["zq-a"]);
+    for (const conflict of ["<<<<<<< HEAD\n=======\n# b\n>>>>>>> feature\n", "<<<<<<< HEAD\n", ">>>>>>> feature\n", "\0\0\0"]) {
+      await write({ [file]: `${files[file]}${own}${conflict}` });
+      await call();
+      expect(live.getDiscovery()?.workspace?.root).toBe(root);
+      expect(why(ecosystem, "zq-a")).not.toBeNull();
+      await write({ [file]: `${files[file]}${own}` });
+      await call();
+      expect(held(ecosystem, ["zq-a", "zz-public"])).toEqual(["zq-a"]);
+    }
+  });
+  it.each(LOCKS.slice(1).flatMap(([lock, , text, files]) => [[lock, text, files, "from its private line on", 0], [lock, text, files, "whole", 1]] as const))("a member of the %s overwritten with NULs, the server started in the root (B3)", async (lock, text, files, _much, all) => {
+    const file = "crates/api/pyproject.toml";
+    const lost = 'dependencies = ["zq-new"]\n';
+    await write({ ".git/HEAD": "ref: refs/heads/main\n", ...files, [lock]: text, [file]: all ? "\0".repeat(90) : `${files[file]}${"\0".repeat(lost.length)}` });
+    start();
+    expect(held("PyPI", ["zq-new", "zq-a"])).toEqual(["zq-new", "zq-a"]);
+  });
   it("a damaged lockfile above that does not show the project is not its own", async () => {
     await write({ ".git/HEAD": "ref: refs/heads/main\n", "Cargo.toml": '[workspace]\nmembers = ["other"]\nexclude = ["crates"]\n', "Cargo.lock": `version = 4\n\n${crate("other", "")}>>>>>>> feature\n`, "other/Cargo.toml": member("other"), "crates/api/Cargo.toml": member("api") });
     start(path.join(root, "crates", "api"));
     expect(live.getDiscovery()?.workspace).toBeUndefined();
     expect(held("crates.io", ["serde", "itoa"])).toEqual([]);
+  });
+
+  const PDM = LOCKS[3][2];
+  const SLIPPED: Array<[string, string, (text: string) => string]> = [
+    ["a comma missing", "pdm.lock", (text) => text.replace('"flask",', '"flask"')],
+    ["a line of junk", "pdm.lock", (text) => `${text}x\n`],
+    ["a line of junk", "poetry.lock", (text) => `${text}x\n`],
+    ["a quote lost", "poetry.lock", (text) => text.replace('flask = "1"', 'flask = "1')],
+  ];
+  it.each(SLIPPED)("a member with %s is a member of the %s still: what that takes from git is not sent", async (_slip, lock, damage) => {
+    const poetryLock = LOCKS[2][2].replace('type = "legacy"\nurl = "https://zq.invalid/simple"\nreference = "corp"', 'type = "git"\nurl = "https://zq.invalid/a"');
+    const member = lock === "pdm.lock" ? '[project]\nname = "api"\nversion = "1.0.0"\ndependencies = [\n  "flask",\n  "zq-a",\n]\n' : `${poetry("api")}[tool.poetry.dependencies]\nflask = "1"\nzq-a = "1"\n`;
+    const file = "crates/api/pyproject.toml";
+    await write({ ".git/HEAD": "ref: refs/heads/main\n", "pyproject.toml": LOCKS[lock === "pdm.lock" ? 3 : 2][3]["pyproject.toml"], [lock]: lock === "pdm.lock" ? PDM : poetryLock, [file]: damage(member) });
+    let walks = 0;
+    const counted = () => (walks++, walk());
+    live.readProject(root, counted);
+    expect(held("PyPI", ["zq-a", "zz-public"])).toEqual(["zq-a"]);
+    expect(rows()).not.toContain("zq-a");
+    expect(live.getDiscovery()?.unlockedManifests?.map((m) => m.path)).toEqual([file]);
+    // It is no project that waits for a walk: a call that finds nothing changed walks nothing.
+    await call();
+    await call();
+    expect(walks).toBe(1);
+    for (const text of [member, damage(member), member]) {
+      await write({ [file]: text });
+      await call();
+      expect(held("PyPI", ["zq-a", "zz-public"])).toEqual(["zq-a"]);
+    }
+  });
+  const PLACES: Array<[string, string, string]> = [
+    ["git", 'zq-new = { git = "https://zq.invalid/a" }\n', "x\n"],
+    ["a folder", 'zq-new = { path = "../zq-new" }\n', "x\n"],
+    ["a file", 'zq-new = {file="../zq-new.whl"}\n', "x\n"],
+    ["an address", '[tool.poetry.dependencies.zq-new]\nurl = "https://zq.invalid/a.whl"\n', "x\n"],
+  ];
+  it.each(PLACES)("a damaged Poetry member that takes a name from %s, which the lockfile does not hold yet: not sent", async (_place, line, slip) => {
+    const member = `${poetry("api")}[tool.poetry.dependencies]\nflask = "1"\n${line}`;
+    const file = "crates/api/pyproject.toml";
+    await write({ ".git/HEAD": "ref: refs/heads/main\n", "pyproject.toml": LOCKS[2][3]["pyproject.toml"], "poetry.lock": LOCKS[2][2], [file]: member + slip });
+    for (const from of [root, path.join(root, "crates", "api")]) {
+      start(from);
+      // What the lockfile installs from its index is checked; a new name is not.
+      expect(held("PyPI", ["zq-new", "zz-public"])).toEqual(["zq-new", "zz-public"]);
+      expect(rows()).not.toContain("zq-new");
+    }
+    for (const text of [member, member + slip, member]) {
+      await write({ [file]: text });
+      await call();
+      expect(held("PyPI", ["zq-new"])).toEqual(["zq-new"]);
+    }
+  });
+  it.each([
+    ["a stray line", (text: string) => Buffer.from(`${text}x\n`)],
+    ["a line in UTF-16 at its end", (text: string) => Buffer.concat([Buffer.from(text), Buffer.from("# x\r\n", "utf16le")])],
+  ])("the pyproject.toml of a project by itself with %s, and a path of a tool's: a name of PyPI is checked", async (_slip, damage) => {
+    const file = "other/pyproject.toml";
+    await write({ ".git/HEAD": "ref: refs/heads/main\n", "pyproject.toml": project("r"), [file]: project("other") });
+    fs.writeFileSync(path.join(root, file), damage(`${project("other")}\n[tool.hatch.version]\npath = "a.py"\n`));
+    start();
+    expect(held("PyPI", ["zz-public"])).toEqual([]);
+  });
+  it.each([["uv.lock", 1], ["pdm.lock", 3]] as const)("the server started in the root, the %s past its size: what it takes from git for a member is not sent", async (lock, at) => {
+    const [, ecosystem, text, files] = LOCKS[at];
+    const member = `${project("api")}dependencies = ["flask", "zq-a"]\n`;
+    await write({ ".git/HEAD": "ref: refs/heads/main\n", ...files, "crates/api/pyproject.toml": member, [lock]: `${`# ${"x".repeat(98)}\n`.repeat(70_000)}${text}` });
+    start();
+    expect(held(ecosystem, ["zq-a"])).toEqual(["zq-a"]);
+    expect(rows()).not.toContain("zq-a");
+    await write({ [lock]: text });
+    await call();
+    expect(held(ecosystem, ["zq-a", "flask"])).toEqual(["zq-a"]);
+  });
+  it("the lockfile in a conflict for a while: a PDM member's own index does not stay (B2)", async () => {
+    const member = `${project("api")}dependencies = ["flask"]\n\n[[tool.pdm.source]]\nname = "corp"\nurl = "https://zq.invalid/simple"\n`;
+    await write({ ".git/HEAD": "ref: refs/heads/main\n", "pyproject.toml": project("r"), "pdm.lock": PDM, "crates/api/pyproject.toml": member });
+    start();
+    expect(held("PyPI", ["zq-a", "zz-public"])).toEqual(["zq-a"]);
+    for (const text of [`<<<<<<< HEAD\n${PDM}=======\n${PDM}# b\n>>>>>>> feature\n`, `${PDM}>>>>>>> feature\n`]) {
+      await write({ "pdm.lock": text });
+      await call();
+      await write({ "pdm.lock": PDM });
+      await call();
+      expect(held("PyPI", ["zq-a", "zz-public"])).toEqual(["zq-a"]);
+    }
   });
 
   const mixed = (text: string) => Buffer.concat([Buffer.from(text), Buffer.from('log = "0.4"\r\n', "utf16le")]);

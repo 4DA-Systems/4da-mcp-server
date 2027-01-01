@@ -868,10 +868,10 @@ export interface UnlockedManifestSources {
  *
  * `inputs` is given the other files read on the way (the workspace root a Cargo.toml inherits from) with their signatures.
  */
-export const unlockedManifestSources = (root: string, manifests: ReadonlyArray<{ path: string; ecosystem: string; named?: true }>, known: ReadonlyArray<ResolutionGroup>, inputs?: Map<string, FileSignature>): UnlockedManifestSources => runSteps(unlockedManifestSourcesSteps(root, manifests, known, inputs));
+export const unlockedManifestSources = (root: string, manifests: ReadonlyArray<{ path: string; ecosystem: string; named?: true; held?: true }>, known: ReadonlyArray<ResolutionGroup>, inputs?: Map<string, FileSignature>): UnlockedManifestSources => runSteps(unlockedManifestSourcesSteps(root, manifests, known, inputs));
 
 /** The same as steps, pausing between the readings of files in a merge conflict. `pass`: the Cargo members the walk has read. */
-export function* unlockedManifestSourcesSteps(root: string, manifests: ReadonlyArray<{ path: string; ecosystem: string; named?: true }>, known: ReadonlyArray<ResolutionGroup>, inputs?: Map<string, FileSignature>, pass?: MemberPass): Steps<UnlockedManifestSources> {
+export function* unlockedManifestSourcesSteps(root: string, manifests: ReadonlyArray<{ path: string; ecosystem: string; named?: true; held?: true }>, known: ReadonlyArray<ResolutionGroup>, inputs?: Map<string, FileSignature>, pass?: MemberPass): Steps<UnlockedManifestSources> {
   const reads = new Map<string, FileSignature>();
   let ours = true;
   // Each file in a merge conflict by its sides. The second reading has a pass of its own: what the first parsed is the other side's.
@@ -896,7 +896,7 @@ export function* unlockedManifestSourcesSteps(root: string, manifests: ReadonlyA
 /** Whether a file or folder of this name, beside a pyproject.toml, may name a package or an index: any lockfile, list or settings file. */
 const namesPythonPackages = (name: string): boolean => name !== "pyproject.toml" && /\.(?:txt|in|lock|toml|cfg|ini|py|ya?ml)$|^pipfile|require|constraint/i.test(name);
 
-function unlockedSourcesOnce(root: string, manifests: ReadonlyArray<{ path: string; ecosystem: string; changed?: true; named?: true }>, known: ReadonlyArray<ResolutionGroup>, inputs?: Map<string, FileSignature>): UnlockedManifestSources {
+function unlockedSourcesOnce(root: string, manifests: ReadonlyArray<{ path: string; ecosystem: string; changed?: true; named?: true; held?: true }>, known: ReadonlyArray<ResolutionGroup>, inputs?: Map<string, FileSignature>): UnlockedManifestSources {
   const out: UnlockedManifestSources = { entries: [], unread: [], files: [] };
   // What the manifests of each ecosystem have had read for them so far (UNLOCKED_READING).
   const readFor = new Map<string, number>();
@@ -954,7 +954,7 @@ function unlockedSourcesOnce(root: string, manifests: ReadonlyArray<{ path: stri
         }
       } else if (ecosystem === "PyPI") {
         // One that reads is a group (unlockedPythonGroups); this one did not when the project was walked, or a lockfile above holds its project.
-        const { entries, unread, whole, says } = unreadPyprojectSources(path.join(dir, base));
+        const { entries, unread, whole, says } = unreadPyprojectSources(path.join(dir, base), m.held === true);
         for (const entry of entries) out.entries.push({ ecosystem, entry });
         // (The index of a Poetry or PDM member is not the one of the project whose lockfile lists it: 6.7.2 checked that project's packages.)
         if (unread && !(m.named && whole)) notRead(ecosystem, unread);

@@ -15,7 +15,7 @@ import { hostOf } from "./private-hosts.js";
 import { pyprojectManifestPrivate, type PrivateIndexEntry } from "./private-packages.js";
 import { isMergeConflictError, readTextFile } from "./text-file.js";
 import { isConflictSide, isOpenConflict, openConflictReason } from "./conflict-sides.js";
-import { mayNameIndex, unreadFileEntry, unreadPart } from "./unread-file.js";
+import { mayNameIndex, mayNamePlace, unreadFileEntry, unreadPart } from "./unread-file.js";
 
 /** What one whole text of a pyproject.toml makes private: names, and an index any name may come from (as an answer shows it). Null when it is not read whole. */
 function manifestSources(file: string, text: string): { entries: PrivateIndexEntry[]; index: string | null } | null {
@@ -42,9 +42,10 @@ function manifestSources(file: string, text: string): { entries: PrivateIndexEnt
  * apart so makes every name unknown, as a package.json does: a direct reference in it (`name @ git+https://...`) is named by
  * no word an index is. Any other file that was not read withholds when its raw bytes hold such a word, or when this
  * server does not have them. `whole`: it was read, and `unread` is the index it names and nothing else. `says`: its text, or each
- * side of its conflict, was read whole, whatever it names.
+ * side of its conflict, was read whole, whatever it names. `held`: a lockfile above holds its project, so it is no group, whose names are
+ * withheld while it is damaged: a place it takes one from counts here (2027-01-01: Poetry's `{ git = ... }` was named by no word of an index).
  */
-export function unreadPyprojectSources(file: string): { entries: PrivateIndexEntry[]; unread: PrivateIndexEntry | null; whole?: true; says?: true } {
+export function unreadPyprojectSources(file: string, held = false): { entries: PrivateIndexEntry[]; unread: PrivateIndexEntry | null; whole?: true; says?: true } {
   const nothing = { entries: [], unread: null };
   let texts: readonly string[];
   let bytes: Buffer;
@@ -74,5 +75,7 @@ export function unreadPyprojectSources(file: string): { entries: PrivateIndexEnt
     return { entries: read.flatMap((r) => r.entries), unread: index === null ? null : unreadFileEntry(file, says), ...(index !== null && !parted ? { whole: true as const } : {}), says: true };
   }
   if (open) return { entries: [], unread: unreadFileEntry(file, openConflictReason("pyproject.toml")) };
-  return mayNameIndex(bytes) ? { entries: [], unread: unreadFileEntry(file, why) } : nothing;
+  // Part of it overwritten (a run of NULs, as after a power cut): what stood there is not known. (Its private dependency was sent: review
+  // of 2027-01-01, B3; 6.7.2 withholds for any such file. A mark or a line in UTF-16 at its end is no run: nothing is lost.)
+  return bytes.includes("\0\0\0\0") || mayNameIndex(bytes) || (held && mayNamePlace(bytes)) ? { entries: [], unread: unreadFileEntry(file, why) } : nothing;
 }

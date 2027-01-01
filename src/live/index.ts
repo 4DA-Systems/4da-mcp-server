@@ -152,7 +152,7 @@ function walkShape(listed: ReturnType<ProjectWalk>): string {
 }
 
 /** A manifest no lockfile holds (TreeDiscovery). `unread`, `unreadable`: it did not read when the project was walked. */
-type ListedManifest = { path: string; ecosystem: string; unread?: true; unreadable?: string; changed?: true; named?: true };
+type ListedManifest = { path: string; ecosystem: string; unread?: true; unreadable?: string; changed?: true; named?: true; held?: true };
 /** What a reading of the manifests that are no group gave, put in place with the groups it was read with (applyGroupsSteps). */
 type UnlockedRead = { sources: LiveIntelligence["unlockedSources"]; pass: MemberPass };
 const isUnreadPython = (m: ListedManifest): boolean => m.ecosystem === "PyPI" && (m.unread === true || m.unreadable !== undefined);
@@ -210,6 +210,12 @@ function groupKey(g: { dir: string; language: string }): string {
 /** The registry-wide reason and its file, as a known group keeps them. */
 function groupWideFrom(found: { why: string; from?: string } | null): { wide: string | null; from?: string } {
   return found ? { wide: found.why, ...(found.from ? { from: path.resolve(found.from) } : {}) } : { wide: null };
+}
+
+/** The manifests with no lockfile that may be projects of their own: not a damaged member of one above (`held`). */
+function ofTheirOwn(discovery: TreeDiscovery | null): NonNullable<TreeDiscovery["unlockedManifests"]> {
+  const held = new Set((discovery?.unlockedForSources ?? []).filter((m) => m.held).map((m) => m.path));
+  return (discovery?.unlockedManifests ?? []).filter((m) => !held.has(m.path));
 }
 
 /** Whether a walk found anything to read: a locked group, or a Python manifest with no lockfile (unlockedPythonGroups). */
@@ -867,7 +873,7 @@ export class LiveIntelligence {
     const root = projectRootOf(started, discovery);
     // A pyproject.toml in a subfolder with no lockfile is a group too (unlockedPythonGroups): its
     // index rules apply to its names and its dependencies are listed, never sent (pre-publish round 10, W4).
-    const unlocked = unlockedPythonGroups(root, discovery?.unlockedManifests ?? [], groups);
+    const unlocked = unlockedPythonGroups(root, ofTheirOwn(discovery), groups);
     const all = unlocked.length > 0 ? [...groups, ...unlocked] : groups;
     this.applyGroups(all, root, discovery?.registryConfigDirs ?? [], this.noteUnlockedSources(root, discovery, all));
     this.discovery = discovery;
@@ -885,7 +891,7 @@ export class LiveIntelligence {
     let run = this.initRun;
     const root = projectRootOf(started, discovery);
     try {
-      const unlocked = unlockedPythonGroups(root, discovery?.unlockedManifests ?? [], groups);
+      const unlocked = unlockedPythonGroups(root, ofTheirOwn(discovery), groups);
       const all = unlocked.length > 0 ? [...groups, ...unlocked] : groups;
       const unlockedSteps = this.noteUnlockedSources(root, discovery, all);
       run = ++this.initRun;
@@ -1049,7 +1055,7 @@ export class LiveIntelligence {
       // a call, and the next call walks. (Judged as a reading makes a group of it: a walk then does, and this ends.)
       const repaired = new Set<ListedManifest>();
       for (const m of listed) {
-        if (!isUnreadPython(m) || m.changed) continue;
+        if (!isUnreadPython(m) || m.changed || m.held) continue;
         if (unlockedPythonGroups(root, [m], []).length > 0) repaired.add(m);
         yield;
       }
