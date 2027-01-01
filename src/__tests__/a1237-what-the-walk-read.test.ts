@@ -1363,7 +1363,7 @@ describe("one damaged file of a workspace (review of 2027-01-01, L, U, M, R)", (
         expect(held("crates.io", ["zq-c", "zq-d", "rand"])).toEqual(["zq-c", "zq-d"]);
         expect(why("crates.io", "zq-c")).toMatch(/Cargo\.toml .*then ask again/);
         // (Kept as the crates they are.)
-        expect([...(live as unknown as { heardNames: Map<string, string> }).heardNames.keys()].sort()).toEqual(["crates.io\0serde", "crates.io\0zq-c", "crates.io\0zq-d"]);
+        expect([...(live as unknown as { heardNames: Map<string, string> }).heardNames.keys()].sort()).toEqual(["crates.io\0serde", "crates.io\0z2", "crates.io\0zq-c", "crates.io\0zq-d"]);
         // Repaired, damaged again, and whole while the server runs: withheld all along, and the crate the others take is not.
         for (const now of [text, damage(text), text]) {
           await write({ "crates/api/Cargo.toml": now });
@@ -1388,6 +1388,28 @@ describe("one damaged file of a workspace (review of 2027-01-01, L, U, M, R)", (
     });
     expect(why("crates.io", "zq-c")).toContain("cargo replaces crates.io");
   });
+  const FORMS: Array<[string, string, string]> = [
+    ["a header with blanks about its dot", '[dependencies . zq-c]\nversion = "=1.0.0"\n', replaced("zq.invalid")],
+    ["a line of 70,000 characters", `zq-c = { version = "=1.0.0", features = ["${"x".repeat(70_000)}"] }\n`, replaced("zq.invalid")],
+    ["its folder alone, no registry beside it", 'zq-c = { path = "../../../c" }\n', ""],
+    ["its folder alone, under blanks", '[dependencies . zq-c]\npath = "../../../c"\n', ""],
+  ];
+  for (const from of [".", "crates/api"]) {
+    for (const [slip, damage] of DAMAGES) {
+      it.each(FORMS)(`a crate taken by %s, the Cargo.toml with ${slip}, started in ${from} (RV43)`, async (_form, line, config) => {
+        const text = member("api", line);
+        const rust = { "crates/api/.cargo/config.toml": config, "crates/api/Cargo.toml": text };
+        await write({ ...own(OWN_LOCK[1][1]), ...rust, "crates/api/Cargo.toml": damage(text) });
+        start(path.join(root, from));
+        expect(held("crates.io", ["zq-c", "rand"])).toEqual(["zq-c"]);
+        for (const now of [text, damage(text)]) {
+          await write({ "crates/api/Cargo.toml": now });
+          await call();
+          expect(held("crates.io", ["zq-c", "rand"])).toEqual(["zq-c"]);
+        }
+      });
+    }
+  }
   it.each(DAMAGES)("a crate that replaces crates.io with a public copy of it, or with nothing, its Cargo.toml with %s, withholds nothing", async (_slip, damage) => {
     for (const config of [replaced("index.crates.io"), ""]) {
       const all = own(OWN_LOCK[0][1]);

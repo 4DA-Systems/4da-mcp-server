@@ -82,7 +82,7 @@ import { errorKind, initFailureReason, noProjectReason, ProjectFolderAway, type 
 import { unsafeDirLabel } from "./shell-safe.js";
 import { projectExists } from "../project-fs.js";
 import { readManifestText } from "./text-file.js";
-import { cargoDeclaredPackages } from "./lockfile-parsers.js";
+import { cargoNamesShown } from "../project-scanner.js";
 import { unreadRemedy } from "./unread-file.js";
 import { withoutEnd } from "../text-runs.js";
 import { pushAll } from "../array-utils.js";
@@ -1465,21 +1465,29 @@ export class LiveIntelligence {
   }
 
   /**
-   * The same for a crate whose folder replaces crates.io and whose Cargo.toml is not read (a conflict mark left in it, NULs):
-   * the crates it shows. Its group has none (one repaired meanwhile gives them again: withDeclaredNames), the registry beside
-   * it then reached only what no lockfile holds, and a private crate that the Cargo.lock of the workspace lists under
-   * crates.io, as cargo writes a replaced source, was sent. 6.7.2 read past the damage (review of 2027-01-02, 1).
+   * The same for crates: the names a Cargo.toml that is not read (a conflict mark left in it, NULs) shows, each judged as the
+   * names of a whole one are. Its group has none (one repaired meanwhile gives them again: withDeclaredNames), so nobody
+   * judged them, and a private crate that the Cargo.lock of the workspace lists under crates.io, as cargo writes a replaced
+   * source, was sent. 6.7.2 read past the damage. By one reader and one judge with a whole file: written for a registry
+   * beside it alone, the first form of this left out a crate taken by its `path` (reviews of 2027-01-02).
    */
   private heardCrates(r: GroupResolution): Array<{ ecosystem: string; name: string; why: string; unreadFile: string }> {
-    if (mapEcosystem(r.group.language) !== "crates.io" || this.privateRules.ecosystemWide("crates.io", r.group.dir, false) === null) return [];
+    if (mapEcosystem(r.group.language) !== "crates.io") return [];
     const file = path.join(r.group.dir, "Cargo.toml");
     try {
       readManifestText(file);
       return [];
     } catch (error) {
       const why = `${unreadRuleReason(file, (error as Error).message.replace(`${file} `, ""), "crates.io")}; ${unreadRemedy(error, "Cargo.toml", "make the file readable for this server")}, then ask again`;
-      this.unreadReasons.set(why, file);
-      return cargoDeclaredPackages(shownText(file, true)).map((name) => ({ ecosystem: "crates.io", name, why, unreadFile: file }));
+      // (That the file is not read is no reason here to withhold a name: a setting that serves any crate is.)
+      const wide = this.privateRules.ecosystemWide("crates.io", r.group.dir, false) !== null;
+      const isPrivate = (name: string) => {
+        const found = this.privateReasonIn(r, "crates.io", name, null);
+        return found !== null && (wide || !found.wideOnly);
+      };
+      const names = cargoNamesShown(shownText(file, true)).filter(isPrivate);
+      if (names.length > 0) this.unreadReasons.set(why, file);
+      return names.map((name) => ({ ecosystem: "crates.io", name, why, unreadFile: file }));
     }
   }
 

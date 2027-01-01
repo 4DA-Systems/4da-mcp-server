@@ -21,7 +21,7 @@ import {
 } from "./project-manifests.js";
 import type { FileSignature } from "./live/file-signature.js";
 import { noteReads, withReadsNoted } from "./live/reads-seen.js";
-import { tomlSyntaxProblem } from "./live/lockfile-parsers.js";
+import { cargoDeclaredPackages, tomlSyntaxProblem } from "./live/lockfile-parsers.js";
 import { readManifestText, readTextFile } from "./live/text-file.js";
 import { pushAll } from "./array-utils.js";
 import { projectExists } from "./project-fs.js";
@@ -521,6 +521,17 @@ function parseCargoDependencies(
     const name = key ? CRATE_KEY.exec(key) : null;
     if (name) add(name[1] ?? name[2] ?? name[3], table.dev, table.target);
   }
+}
+
+/**
+ * The crates the text of a damaged Cargo.toml names, as the scan of a whole one reads them, and those it renames under the
+ * name the lockfile has. They are judged and withheld, never looked up (heardCrates, live/index.ts).
+ */
+export function cargoNamesShown(text: string): string[] {
+  const deps: string[] = [];
+  const devDeps: string[] = [];
+  parseCargoDependencies(text, deps, devDeps, {}, new Set(), {});
+  return [...new Set([...deps, ...devDeps, ...cargoDeclaredPackages(text)])];
 }
 
 /** Detect Python framework from package name */
