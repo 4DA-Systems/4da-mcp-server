@@ -52,6 +52,8 @@ describe("a file below the root whose bytes are no text", () => {
     ["a folder, NULs behind the text", "svc/pyproject.toml", OWN + NUL],
     ["a folder, one NUL in its path", "svc/pyproject.toml", OWN.replace("../l", "../l\0")],
     ["a folder, one NUL inside each name", "svc/pyproject.toml", OWN.replaceAll("zz-new", "zz-\0new")],
+    // No table of sources names it, so the readers of the sources do not hear it: the names of the unread file alone do.
+    ["a NUL inside a name that no source names", "svc/pyproject.toml", '[project]\nname = "app"\nversion = "1"\ndependencies = ["zz-\0new", "zz-other"]\n[tool.uv.sources]\nzz-other = { path = "../l" }\n'],
     ["an index", "svc/pyproject.toml", `${HEAD}[[tool.uv.index]]\nurl = "https://pypi.zz.invalid/simple"\n${NUL}`],
     ["a git address", "svc/pyproject.toml", `[project]\nname = "app"\ndependencies = ["zz-new @ git+https://git.zz.invalid/a"]\n${NUL}`],
     ["a deeper folder", "a/b/c/pyproject.toml", OWN + NUL],
@@ -87,6 +89,12 @@ describe("a file below the root whose bytes are no text", () => {
 
   it.each(MARKS)("such a conflict in a file that takes one package from the project's own folder: that one, and no other name in it: %s", (_mark, text) => {
     const live = project({ "svc/pyproject.toml": `[project]\nname = "app"\ndependencies = ["idna"]\n[tool.uv.sources]\nzz-new = { path = "." }\n${text}` });
+    expect(live.lookupPrivateReason("PyPI", "zz-new")).toContain(path.join(root, "svc", "pyproject.toml"));
+    expect(live.lookupPrivateReason("PyPI", "idna")).toBeNull();
+  });
+
+  it.each(MARKS)("such a conflict in a file that takes another package from git: a name it lists beside it is withheld: %s", (_mark, text) => {
+    const live = project({ "svc/pyproject.toml": `[project]\nname = "app"\nversion = "1"\ndependencies = ["zz-new"]\n[tool.uv.sources]\nzz-other = { git = "https://git.zz.invalid/a" }\n${text}` });
     expect(live.lookupPrivateReason("PyPI", "zz-new")).toContain(path.join(root, "svc", "pyproject.toml"));
     expect(live.lookupPrivateReason("PyPI", "idna")).toBeNull();
   });
