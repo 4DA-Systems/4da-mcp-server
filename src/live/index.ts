@@ -40,7 +40,7 @@ import { oneMemberPass, takeMemberPass, type MemberPass } from "./cargo-members.
 import type { CargoManifestsRead, CargoRootsRead } from "./private-packages.js";
 import { uvRootsRead } from "./uv-workspace.js";
 import { normalizePythonName } from "./lockfile-parsers-pygo.js";
-import { isLockfileName, SETTINGS_FOLDERS, withMergeConflicts, type TreeDiscovery } from "../project-tree.js";
+import { isLockfileName, SETTINGS_FOLDERS, shownText, withMergeConflicts, type TreeDiscovery } from "../project-tree.js";
 import { applyInstanceDevScope } from "./dev-scope.js";
 import { isDevOnlyCopy } from "./severity-scope.js";
 import type { HeardNames, LockfileProblem, UncheckableDependency, UnpinnedRequirements } from "./lockfile-types.js";
@@ -82,6 +82,8 @@ import { errorKind, initFailureReason, noProjectReason, ProjectFolderAway, type 
 import { unsafeDirLabel } from "./shell-safe.js";
 import { projectExists } from "../project-fs.js";
 import { readManifestText } from "./text-file.js";
+import { cargoDeclaredPackages } from "./lockfile-parsers.js";
+import { unreadRemedy } from "./unread-file.js";
 import { withoutEnd } from "../text-runs.js";
 import { pushAll } from "../array-utils.js";
 
@@ -1436,13 +1438,13 @@ export class LiveIntelligence {
     if (nonRegistryRoot) setNonRegistryNames(nonRegistryRoot, nonRegistryEntries);
   }
 
-  /** heardPrivate of every folder that has such a file, kept for the names asked about. */
+  /** heardPrivate and heardCrates of every folder that has such a file, kept for the names asked about. */
   private noteHeard(): ReturnType<LiveIntelligence["heardPrivate"]> {
     const folders = [...this.groupResults.flatMap((r) => (r.heard ? [{ dir: r.group.dir, heard: r.heard }] : [])), ...(this.unlockedSources?.heard ?? [])];
-    const entries = folders.flatMap(({ dir, heard }) => this.heardPrivate(dir, heard));
+    const entries = [...folders.flatMap(({ dir, heard }) => this.heardPrivate(dir, heard)), ...this.groupResults.flatMap((r) => this.heardCrates(r))];
     this.heardNames = new Map();
     for (const e of entries) {
-      const k = `PyPI\0${normName("PyPI", e.name)}`;
+      const k = `${e.ecosystem}\0${normName(e.ecosystem, e.name)}`;
       if (!this.heardNames.has(k)) this.heardNames.set(k, e.why);
     }
     return entries;
@@ -1460,6 +1462,25 @@ export class LiveIntelligence {
     const why = `${unreadRuleReason(heard.file, heard.reason, "PyPI")}; ${heard.remedy}, then ask again`;
     this.unreadReasons.set(why, heard.file);
     return names.map((name) => ({ ecosystem: "PyPI", name, why, unreadFile: heard.file }));
+  }
+
+  /**
+   * The same for a crate whose folder replaces crates.io and whose Cargo.toml is not read (a conflict mark left in it, NULs):
+   * the crates it shows. Its group has none (one repaired meanwhile gives them again: withDeclaredNames), the registry beside
+   * it then reached only what no lockfile holds, and a private crate that the Cargo.lock of the workspace lists under
+   * crates.io, as cargo writes a replaced source, was sent. 6.7.2 read past the damage (review of 2027-01-02, 1).
+   */
+  private heardCrates(r: GroupResolution): Array<{ ecosystem: string; name: string; why: string; unreadFile: string }> {
+    if (mapEcosystem(r.group.language) !== "crates.io" || this.privateRules.ecosystemWide("crates.io", r.group.dir, false) === null) return [];
+    const file = path.join(r.group.dir, "Cargo.toml");
+    try {
+      readManifestText(file);
+      return [];
+    } catch (error) {
+      const why = `${unreadRuleReason(file, (error as Error).message.replace(`${file} `, ""), "crates.io")}; ${unreadRemedy(error, "Cargo.toml", "make the file readable for this server")}, then ask again`;
+      this.unreadReasons.set(why, file);
+      return cargoDeclaredPackages(shownText(file, true)).map((name) => ({ ecosystem: "crates.io", name, why, unreadFile: file }));
+    }
   }
 
   /**

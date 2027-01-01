@@ -1337,4 +1337,63 @@ describe("one damaged file of a workspace (review of 2027-01-01, L, U, M, R)", (
     start();
     expect(held("crates.io", ["rand", "serde", "itoa"])).toEqual(["rand"]);
   });
+
+  // A crate of the workspace that is an npm package or a Go module too is a folder of its own, its registry beside it (RV42).
+  const OWN_LOCK: Array<[string, Record<string, string>]> = [
+    ["package-lock.json", { "crates/api/package.json": manifest("x", { ms: "2.0.0" }), "crates/api/package-lock.json": JSON.stringify({ name: "x", lockfileVersion: 3, packages: { "": { name: "x", version: "1.0.0", dependencies: { ms: "2.0.0" } }, "node_modules/ms": { version: "2.0.0", resolved: "https://registry.npmjs.org/ms/-/ms-2.0.0.tgz" } } }) }],
+    ["go.sum", { "crates/api/go.mod": "module zz.test/api\n\ngo 1.21\n\nrequire golang.org/x/text v0.3.0\n", "crates/api/go.sum": "golang.org/x/text v0.3.0 h1:x=\n" }],
+  ];
+  const DAMAGES: Array<[string, (text: string) => string]> = [["a conflict mark left", (text) => `${text}>>>>>>> topic\n`], ["NULs at its end", (text) => `${text}\0\0\0\0`]];
+  const replaced = (host: string) => `[source.crates-io]\nreplace-with = "c"\n[source.c]\nregistry = "sparse+https://${host}/"\n`;
+  const own = (files: Record<string, string>, host = "zq.invalid") => ({
+    ".git/HEAD": "ref: refs/heads/main\n",
+    "Cargo.toml": WORKSPACE,
+    "Cargo.lock": `version = 4\n\n${crate("api", "")}${crate("serde")}${crate("zq-c")}${crate("rand")}`,
+    "crates/api/.cargo/config.toml": replaced(host),
+    "crates/api/Cargo.toml": member("api", 'zq-c = "=1.0.0"\nz2 = { version = "1", package = "zq-d" }\n'),
+    ...files,
+  });
+  for (const from of [".", "crates/api"]) {
+    for (const [lock, files] of OWN_LOCK) {
+      it.each(DAMAGES)(`what a crate with its own registry and ${lock} takes, its Cargo.toml with %s, started in ${from}`, async (_slip, damage) => {
+        const all = own(files);
+        const text = all["crates/api/Cargo.toml"];
+        await write({ ...all, "crates/api/Cargo.toml": damage(text) });
+        start(path.join(root, from));
+        expect(held("crates.io", ["zq-c", "zq-d", "rand"])).toEqual(["zq-c", "zq-d"]);
+        expect(why("crates.io", "zq-c")).toMatch(/Cargo\.toml .*then ask again/);
+        // (Kept as the crates they are.)
+        expect([...(live as unknown as { heardNames: Map<string, string> }).heardNames.keys()].sort()).toEqual(["crates.io\0serde", "crates.io\0zq-c", "crates.io\0zq-d"]);
+        // Repaired, damaged again, and whole while the server runs: withheld all along, and the crate the others take is not.
+        for (const now of [text, damage(text), text]) {
+          await write({ "crates/api/Cargo.toml": now });
+          await call();
+          expect(held("crates.io", ["zq-c", "rand"])).toEqual(["zq-c"]);
+        }
+        expect(why("crates.io", "zq-c")).not.toContain("then ask again");
+      });
+    }
+  }
+  it.each(DAMAGES)("a Cargo.toml with %s, repaired between the reading of its names and of its registry", async (_slip, damage) => {
+    const all = own(OWN_LOCK[0][1]);
+    const text = all["crates/api/Cargo.toml"];
+    await write({ ...all, "crates/api/Cargo.toml": damage(text) });
+    let walks = 0;
+    // (Each time it is walked, so that no reading again finds it whole.)
+    live.readProject(root, () => {
+      fs.writeFileSync(path.join(root, "crates/api/Cargo.toml"), damage(`${"# x\n".repeat(++walks)}${text}`));
+      const walked = walk(root);
+      fs.writeFileSync(path.join(root, "crates/api/Cargo.toml"), text);
+      return walked;
+    });
+    expect(why("crates.io", "zq-c")).toContain("cargo replaces crates.io");
+  });
+  it.each(DAMAGES)("a crate that replaces crates.io with a public copy of it, or with nothing, its Cargo.toml with %s, withholds nothing", async (_slip, damage) => {
+    for (const config of [replaced("index.crates.io"), ""]) {
+      const all = own(OWN_LOCK[0][1]);
+      await write({ ...all, "crates/api/.cargo/config.toml": config, "crates/api/Cargo.toml": damage(all["crates/api/Cargo.toml"]) });
+      start();
+      expect(held("crates.io", ["zq-c", "serde", "rand"])).toEqual([]);
+    }
+  });
 });

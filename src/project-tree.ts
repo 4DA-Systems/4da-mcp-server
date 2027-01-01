@@ -847,13 +847,14 @@ export function workspaceSearchDirs(dir: string): string[] {
 }
 
 /**
- * What a file above or beside the start folder shows, for the question which workspace a member belongs to and no other. Of a start this process
+ * What a file above or beside the start folder shows, for the question which workspace a member belongs to (and, as of a `known` start, for the
+ * crates a damaged Cargo.toml names, which are withheld: heardCrates in live/index.ts). Of a start this process
  * knew to be a member (`known`): both sides of a conflict and what stands beside NULs, so that it is not let go for the length of the damage.
  * Of any other, what 6.7.2 reads there: a file in a conflict says nothing, one with NULs what stands beside them. A start moved to the
  * workspace's root on more than that leaves its own settings read by nobody, and what only they keep back was sent (reviews of 2027-01-02).
  * Up to the bound for any file, not its kind's (a Cargo.lock of 7 MB was taken for one that does not hold the member: 2027-01-01, B1).
  */
-function shownText(file: string, known: boolean): string {
+export function shownText(file: string, known: boolean): string {
   const got = readRuleFile(file, { bytes: maxLockfileBytes(""), words: "", uncounted: true, pastItsKind: true });
   const text = got.state === "read" ? got.text : got.state === "unreadable" && got.bytes ? got.bytes.toString("utf8") : "";
   return known ? text.replaceAll("\0", "") : hasMergeConflict(text) ? "" : text;

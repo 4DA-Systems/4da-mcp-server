@@ -319,6 +319,7 @@ const SITES: Array<[string, number, string[] | string]> = [
   ["live/cargo-paths.ts lockSourceProblem", 1, "judges what a planned cargo command would touch: it holds a command back and sends no name"],
   ["live/cargo-platform.ts module", 1, "the rustup toolchain file, which names a compiler and no package"],
   ["live/hold.ts goneForGood", 1, "asks only whether the file is there; what it says is not read"],
+  ["live/index.ts heardCrates", 1, "the crates a Cargo.toml that is not read shows, withheld and never looked up"],
   ["live/index.ts takesFromNowhere", 1, "passes over a manifest that declares nothing; one that does not parse is not passed over"],
   ["live/js-manifests.ts readManifestDeclarations", 1, "what a lockfile is compared with; the private sources are read by readPackageDeclarations"],
   ["live/lockfile-parsers-pygo.ts constraintPins", 1, "the pins of a constraints file; its index options are requirementIndexOptions's"],
