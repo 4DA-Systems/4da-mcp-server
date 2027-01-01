@@ -61,7 +61,7 @@ import { withReadsNoted } from "./live/reads-seen.js";
 import { refusedLinkOnPath, type RefusedLink } from "./path-links.js";
 import { tomlSyntaxProblem } from "./live/lockfile-parsers.js";
 import { goWorkRootFor, isRequirementsFileName } from "./live/lockfile-parsers-pygo.js";
-import { keepMemberPass, oneMemberPass } from "./live/cargo-members.js";
+import { cargoMembersByLines, keepMemberPass, oneMemberPass } from "./live/cargo-members.js";
 import { readRuleFile, readTextFile } from "./live/text-file.js";
 import { maxLockfileBytes } from "./live/bounded-read.js";
 import { unreadPart } from "./live/unread-file.js";
@@ -511,7 +511,7 @@ export function workspaceGlobMatches(pattern: string, relPath: string): boolean 
 class LockCover {
   private js: { include: string[]; exclude: string[]; locked: Set<string> } | null = null;
   private cargo: Set<string> | null = null;
-  private python: Set<string> | null = null;
+  private python: { names: Set<string>; folders: Set<string> } | null = null;
 
   constructor(
     private readonly dir: string,
@@ -629,26 +629,46 @@ class LockCover {
     return this.cargo.has(name);
   }
 
-  /** Python: one of the directory's lockfiles holds the project by name (a uv or Poetry workspace member, a path dependency). */
-  coversPythonProject(name: string): boolean {
+  /**
+   * Cargo: the workspace in the directory takes `memberRel` for a member, or its root manifest takes it by its path. A Cargo.lock names no
+   * folder, so of a crate whose own `name` line is damaged or half typed it does not say that it is a member, and a server started in that
+   * crate read it alone and sent a name the lockfile takes from git (2027-01-01).
+   */
+  listsCrateFolder(memberRel: string): boolean {
+    if (!this.has("rust")) return false;
+    const root = this.read("Cargo.toml");
+    if (cargoMembersByLines(root, "exclude").some((p) => `${memberRel}/`.startsWith(`${path.posix.normalize(p).replace(/\/$/, "")}/`))) return false;
+    if (cargoMembersByLines(root).some((p) => workspaceGlobMatches(p, memberRel))) return true;
+    return root.split(/\bpath = "/).slice(1).some((rest) => path.posix.normalize(rest.slice(0, Math.max(0, rest.indexOf('"')))).replace(/\/$/, "") === memberRel);
+  }
+
+  /**
+   * Python: one of the directory's lockfiles holds the project, by its name or as the folder `memberRel` (a uv or Poetry workspace member, a path
+   * dependency). The folder, because the name is not always there to read: by the name alone a member whose own `name` line was damaged, or
+   * half typed, was a project of its own, and the scan sent the plain name the lockfile takes from git (2027-01-01).
+   */
+  coversPythonProject(name: string | null, memberRel: string): boolean {
     if (!this.has("python")) return false;
     if (!this.python) {
-      this.python = new Set();
+      this.python = { names: new Set(), folders: new Set() };
       for (const lock of ["uv.lock", "poetry.lock", "pdm.lock"]) {
         if (!this.locks.includes(lock)) continue;
         // (By what a damaged one shows, wherever it is asked: of a member let go for the length of a conflict the index stayed in force.)
         for (const block of (this.read(lock) || shownText(path.join(this.dir, lock))).split(/^\[\[package\]\]\s*$/m).slice(1)) {
           const project = /^name\s*=\s*"([^"]*)"/m.exec(block.split(/^\[/m)[0])?.[1];
-          if (project) this.python.add(project.trim().toLowerCase().replace(/[-_.]+/g, "-"));
+          if (project) this.python.names.add(project.trim().toLowerCase().replace(/[-_.]+/g, "-"));
+          // uv: `source = { editable = "a/b" }`; PDM: `path = "./a/b"`; Poetry: `url = "a/b"` in [package.source].
+          const folder = /^(?:source = \{ (?:editable|virtual|directory) = "([^"]*)"|(?:path|url) = "([^"]*)")/m.exec(block);
+          if (folder) this.python.folders.add(path.posix.normalize(folder[1] ?? folder[2]).replace(/\/$/, ""));
         }
       }
     }
-    return this.python.has(name.trim().toLowerCase().replace(/[-_.]+/g, "-"));
+    return this.python.folders.has(memberRel) || (name !== null && this.python.names.has(name.trim().toLowerCase().replace(/[-_.]+/g, "-")));
   }
 
   /** coversPythonProject, where a uv.lock is among the directory's lockfiles. */
-  coversUvProject(name: string): boolean {
-    return this.locks.includes("uv.lock") && this.coversPythonProject(name);
+  coversUvProject(name: string | null, memberRel: string): boolean {
+    return this.locks.includes("uv.lock") && this.coversPythonProject(name, memberRel);
   }
 }
 
@@ -742,10 +762,7 @@ function unlockedManifestsIn(dir: string, rel: string, names: string[], covers: 
     else if (!broken && count === 0 && !covered && text !== null) out.push({ name: "Cargo.toml", ecosystem: "crates.io", dependencies: 0, bare: true });
   }
   if (names.includes("pyproject.toml")) {
-    const held = (content: string): boolean => {
-      const project = pythonProjectOf(content);
-      return project !== null && covers.some((c) => c.coversPythonProject(project));
-    };
+    const held = (content: string): boolean => covers.some((c) => c.coversPythonProject(pythonProjectOf(content), below(c.rel, rel)));
     try {
       const content = read("pyproject.toml", "PyPI") ?? "";
       const broken = tomlSyntaxProblem(content);
@@ -759,12 +776,12 @@ function unlockedManifestsIn(dir: string, rel: string, names: string[], covers: 
       // Or dependencies in a spelling that reader does not name (`[tool.poetry.dependencies.<name>]`): F15.
       const count = declared.deps.length + declared.devDeps.length || tomlDependencyEntries(content, "pyproject");
       const project = pythonProjectOf(content);
-      if (count > 0 && !(project && covers.some((c) => c.coversPythonProject(project)))) out.push({ name: "pyproject.toml", ecosystem: "PyPI", dependencies: count });
+      if (count > 0 && !held(content)) out.push({ name: "pyproject.toml", ecosystem: "PyPI", dependencies: count });
       // A project a lockfile above lists: its own file says where a dependency comes from that the lock does not hold yet, and
       // nobody read it (uv: fifth review of the readers, U1, 2026-12-29; Poetry and PDM: a private git dependency of a member was
       // sent once a poetry.lock older than it appeared at the root, review of 2026-12-31, D1). `named`: of a Poetry or PDM member only
       // the sources it gives by name; an index of its own is not the root's, and would withhold every package no lockfile holds.
-      else if (project && covers.some((c) => c.coversPythonProject(project))) out.push({ name: "pyproject.toml", ecosystem: "PyPI", dependencies: count, bare: true, ...(covers.some((c) => c.coversUvProject(project)) ? {} : { named: true as const }) });
+      else if (held(content)) out.push({ name: "pyproject.toml", ecosystem: "PyPI", dependencies: count, bare: true, ...(covers.some((c) => c.coversUvProject(project, below(c.rel, rel))) ? {} : { named: true as const }) });
     } catch {
       // unreadable: nothing can be said about it
     }
@@ -880,33 +897,37 @@ export function findWorkspaceRoot(dir: string): { redirect: WorkspaceRedirect } 
   }
   const own = new Set(lockfilesIn(start, names).map(lockEcosystem));
   const wantsJs = names.includes("package.json") && !own.has("npm");
-  const crate = names.includes("Cargo.toml") && !own.has("rust") ? crateNameIn(start) : null;
-  const project = names.includes("pyproject.toml") && !own.has("python") ? pythonProjectIn(start) : null;
+  const wantsRust = names.includes("Cargo.toml") && !own.has("rust");
+  const crate = wantsRust ? crateNameIn(start) : null;
+  // (A workspace root of its own is a member of none.)
+  const lists = (cover: LockCover, rel: string): boolean => cover.listsCrateFolder(rel) && !/^[ \t]{0,64}\[workspace/m.test(memberText(path.join(start, "Cargo.toml")));
+  const wantsPython = names.includes("pyproject.toml") && !own.has("python");
+  const project = wantsPython ? pythonProjectIn(start) : null;
   // A Go module's go.mod is its own, but the go.work that uses it decides what is built.
   const wantsGo = names.includes("go.mod") && !names.includes("go.work") && [...own].every((e) => e === "go");
-  if (!wantsJs && !crate && !project && !wantsGo) return null;
+  if (!wantsJs && !wantsRust && !wantsPython && !wantsGo) return null;
   const work = wantsGo ? goWorkRootFor(start) : null;
   let unconfirmed: { path: string; kind: string } | null = null;
   for (const ancestor of workspaceSearchDirs(start)) {
     const rel = path.relative(ancestor, start).replace(/\\/g, "/");
     const locks = lockfilesIn(ancestor);
     const cover = new LockCover(ancestor, "", locks, true);
-    const candidates: Array<{ lockfile: string; member: () => boolean }> = [];
+    const candidates: Array<{ lockfile: string; member: () => boolean; nameless?: boolean }> = [];
     if (wantsJs) {
       const lockfile = ["npm-shrinkwrap.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb"].find((n) => locks.includes(n));
       if (lockfile) candidates.push({ lockfile, member: () => cover.coversPackageJson(rel) });
     }
-    if (crate && locks.includes("Cargo.lock")) candidates.push({ lockfile: "Cargo.lock", member: () => cover.coversCrate(crate) });
-    if (project) {
+    if (wantsRust && locks.includes("Cargo.lock")) candidates.push({ lockfile: "Cargo.lock", member: () => (crate !== null && cover.coversCrate(crate)) || lists(cover, rel), nameless: crate === null });
+    if (wantsPython) {
       const lockfile = ["uv.lock", "poetry.lock", "pdm.lock"].find((n) => locks.includes(n));
-      if (lockfile) candidates.push({ lockfile, member: () => cover.coversPythonProject(project) });
+      if (lockfile) candidates.push({ lockfile, member: () => cover.coversPythonProject(project, rel), nameless: project === null });
     }
     if (wantsGo && projectExists(path.join(ancestor, "go.work"))) {
       candidates.push({ lockfile: "go.work", member: () => work !== null && samePath(path.resolve(work), path.join(ancestor, "go.work")) });
     }
-    for (const { lockfile, member } of candidates) {
+    for (const { lockfile, member, nameless } of candidates) {
       if (member()) return { redirect: { root: ancestor, startedIn: start, lockfile, kind: WORKSPACE_KIND[lockfile] ?? lockfile } };
-      unconfirmed ??= { path: path.join(ancestor, lockfile), kind: WORKSPACE_KIND[lockfile] ?? lockfile };
+      if (!nameless) unconfirmed ??= { path: path.join(ancestor, lockfile), kind: WORKSPACE_KIND[lockfile] ?? lockfile };
     }
   }
   return unconfirmed ? { unconfirmed } : null;

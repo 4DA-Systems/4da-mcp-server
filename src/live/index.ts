@@ -152,7 +152,7 @@ function walkShape(listed: ReturnType<ProjectWalk>): string {
 }
 
 /** A manifest no lockfile holds (TreeDiscovery). `unread`, `unreadable`: it did not read when the project was walked. */
-type ListedManifest = { path: string; ecosystem: string; unread?: true; unreadable?: string; changed?: true; named?: true; held?: true };
+type ListedManifest = { path: string; ecosystem: string; unread?: true; unreadable?: string; changed?: true; named?: true };
 /** What a reading of the manifests that are no group gave, put in place with the groups it was read with (applyGroupsSteps). */
 type UnlockedRead = { sources: LiveIntelligence["unlockedSources"]; pass: MemberPass };
 const isUnreadPython = (m: ListedManifest): boolean => m.ecosystem === "PyPI" && (m.unread === true || m.unreadable !== undefined);
@@ -212,11 +212,14 @@ function groupWideFrom(found: { why: string; from?: string } | null): { wide: st
   return found ? { wide: found.why, ...(found.from ? { from: path.resolve(found.from) } : {}) } : { wide: null };
 }
 
-/** The manifests with no lockfile that may be projects of their own: not a damaged member of one above (`held`). */
-function ofTheirOwn(discovery: TreeDiscovery | null): NonNullable<TreeDiscovery["unlockedManifests"]> {
-  const held = new Set((discovery?.unlockedForSources ?? []).filter((m) => m.held).map((m) => m.path));
-  return (discovery?.unlockedManifests ?? []).filter((m) => !held.has(m.path));
-}
+/**
+ * The groups' folders, for the settings reader. Not a damaged member's (ResolutionGroup.member): it is a group while it is damaged only,
+ * and a folder once read for settings is read for good, so its own index counted for every project after the repair.
+ */
+const rulesDirs = (groups: ReadonlyArray<{ dir: string; member?: true }>): string[] => groups.filter((g) => !g.member).map((g) => g.dir);
+
+/** The damaged members of a project above, by the walk's path (`held`). */
+const heldMembers = (discovery: TreeDiscovery | null): ReadonlySet<string> => new Set(listOf(discovery?.unlockedForSources).filter((m) => m.held).map((m) => m.path));
 
 /** Whether a walk found anything to read: a locked group, or a Python manifest with no lockfile (unlockedPythonGroups). */
 function foundProject(listed: ReturnType<ProjectWalk>): boolean {
@@ -509,8 +512,8 @@ export class LiveIntelligence {
    * them, with a whole read. Review 8, B7 left rules for the start folder only; the next call's refresh read those
    * again, succeeded, and sent a private name from then on (review 9, F1).
    */
-  private failClosed(root: string | null, groups: ReadonlyArray<{ dir: string }>, memberDirs: string[], error: unknown): void {
-    const dirs = [...new Set([...(root ? [root] : []), ...(this.projectRoot ? [this.projectRoot] : []), ...groups.map((g) => g.dir), ...this.groupResults.map((r) => r.group.dir)])];
+  private failClosed(root: string | null, groups: ReadonlyArray<{ dir: string; member?: true }>, memberDirs: string[], error: unknown): void {
+    const dirs = [...new Set([...(root ? [root] : []), ...(this.projectRoot ? [this.projectRoot] : []), ...rulesDirs(groups), ...rulesDirs(this.groupResults.map((r) => r.group))])];
     // Through the one reading (PrivatePackageRules.reread): a failure keeps every directory known and the last rules read.
     this.privateRules = this.privateRules.reread(process.env, { dirs, memberDirs, failure: error });
     // A walk stopped at a link names the link it met, from the project's folder (init-failure.ts).
@@ -873,7 +876,7 @@ export class LiveIntelligence {
     const root = projectRootOf(started, discovery);
     // A pyproject.toml in a subfolder with no lockfile is a group too (unlockedPythonGroups): its
     // index rules apply to its names and its dependencies are listed, never sent (pre-publish round 10, W4).
-    const unlocked = unlockedPythonGroups(root, ofTheirOwn(discovery), groups);
+    const unlocked = unlockedPythonGroups(root, discovery?.unlockedManifests ?? [], groups, heldMembers(discovery));
     const all = unlocked.length > 0 ? [...groups, ...unlocked] : groups;
     this.applyGroups(all, root, discovery?.registryConfigDirs ?? [], this.noteUnlockedSources(root, discovery, all));
     this.discovery = discovery;
@@ -891,7 +894,7 @@ export class LiveIntelligence {
     let run = this.initRun;
     const root = projectRootOf(started, discovery);
     try {
-      const unlocked = unlockedPythonGroups(root, ofTheirOwn(discovery), groups);
+      const unlocked = unlockedPythonGroups(root, discovery?.unlockedManifests ?? [], groups, heldMembers(discovery));
       const all = unlocked.length > 0 ? [...groups, ...unlocked] : groups;
       const unlockedSteps = this.noteUnlockedSources(root, discovery, all);
       run = ++this.initRun;
@@ -1055,7 +1058,7 @@ export class LiveIntelligence {
       // a call, and the next call walks. (Judged as a reading makes a group of it: a walk then does, and this ends.)
       const repaired = new Set<ListedManifest>();
       for (const m of listed) {
-        if (!isUnreadPython(m) || m.changed || m.held) continue;
+        if (!isUnreadPython(m) || m.changed) continue;
         if (unlockedPythonGroups(root, [m], []).length > 0) repaired.add(m);
         yield;
       }
@@ -1113,7 +1116,7 @@ export class LiveIntelligence {
     // The rules never throw: a reader that fails makes its ecosystems private (review 8, B7). Read through the one reading
     // (PrivatePackageRules.reread): every directory an earlier walk gave stays an input, and what the last rules said is
     // held while its source is missing. Built from nothing here, a re-walk forgot both (review 15, F1, F2).
-    this.privateRules = this.privateRules.reread(process.env, { dirs: [...new Set([...(projectRoot ? [projectRoot] : []), ...groups.map((g) => g.dir)])], memberDirs: memberConfigDirs });
+    this.privateRules = this.privateRules.reread(process.env, { dirs: [...new Set([...(projectRoot ? [projectRoot] : []), ...rulesDirs(groups)])], memberDirs: memberConfigDirs });
     // Everything else this reading finds is put in place in one step, at its end (nextReading).
     const rules = this.privateRules;
     const begun = this.generation;

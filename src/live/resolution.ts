@@ -68,6 +68,11 @@ export interface ResolutionGroup {
    * another state of the file than the one the group's sources are read in are read again (resolveGroupSteps).
    */
   namesRead?: ReadonlyMap<string, FileSignature>;
+  /**
+   * A damaged member of a project whose Python lockfile above holds it (unlockedPythonGroups). What its file takes from a place of its
+   * own counts as in any group. The names and versions it gives do not: they are the lockfile's to say.
+   */
+  member?: true;
 }
 
 export interface GroupResolution {
@@ -539,7 +544,8 @@ function* resolveSignedSteps(given: ResolutionGroup, { resolvedAt, ecosystem, ma
   /** Every path the readers below open or look for, watched with the rest (reads-seen.ts). */
   const reads = new Map<string, FileSignature>();
   // An entry whose version or name is too long to be any registry's release is not read, whichever reader gave it (release-length.ts).
-  const { read, names: skippedNames } = withoutUnreadableReleases(yield* notingReads(group.dir, reads, resolveVersionSourceSteps(group.dir, ecosystem, group.scanRoot)), ecosystem);
+  const { read: found, names: skippedNames } = withoutUnreadableReleases(yield* notingReads(group.dir, reads, resolveVersionSourceSteps(group.dir, ecosystem, group.scanRoot)), ecosystem);
+  const read: VersionSource = group.member ? { ...found, versions: new Map(), instances: [], ranges: undefined, unpinned: undefined, source: null, extraSources: undefined, kind: null } : found;
   // The include files read for their index options (PyPI), there or not: an edit that adds an index
   // to one, or a missing one created, changes which names are private, so it re-resolves the group.
   // Unwatched, a project read as public stayed public until a restart (audit 2026-12-20).
@@ -811,8 +817,11 @@ function pyprojectUnpinned(dir: string, uncheckable: UncheckableDependency[]): U
  * briefing sent them, and a new name, to OSV.dev and pypi.org (pre-publish round 10, W4). As a
  * group, its index rules apply under it (PrivatePackageRules reads a group's directory) and its
  * dependencies are listed as unpinned, never checked (pyprojectUnpinned).
+ *
+ * `members`: those that are damaged and that a Python lockfile above holds as its project's (ResolutionGroup.member). Their plain names
+ * outvoted the lockfile's word that one is from git, and the scan sent it (2027-01-01; in 6.7.2 too, by another slip).
  */
-export function unlockedPythonGroups(root: string, manifests: ReadonlyArray<{ path: string; ecosystem: string }>, known: ReadonlyArray<ResolutionGroup>): ResolutionGroup[] {
+export function unlockedPythonGroups(root: string, manifests: ReadonlyArray<{ path: string; ecosystem: string }>, known: ReadonlyArray<ResolutionGroup>, members: ReadonlySet<string> = new Set()): ResolutionGroup[] {
   const taken = new Set(known.filter((g) => g.language === "python").map((g) => path.resolve(g.dir).toLowerCase()));
   const out: ResolutionGroup[] = [];
   for (const m of manifests) {
@@ -823,7 +832,7 @@ export function unlockedPythonGroups(root: string, manifests: ReadonlyArray<{ pa
     try {
       const namesRead = new Map([[path.join(dir, "pyproject.toml"), fileSignature(path.join(dir, "pyproject.toml"))]]);
       const parsed = parsePyprojectDependencies(readTextFile(path.join(dir, "pyproject.toml")));
-      out.push({ dir, language: "python", deps: parsed.deps, devDeps: parsed.devDeps, targets: {}, namesRead });
+      out.push(members.has(m.path) ? { dir, language: "python", deps: [], devDeps: [], targets: {}, namesRead, member: true } : { dir, language: "python", deps: parsed.deps, devDeps: parsed.devDeps, targets: {}, namesRead });
     } catch {
       // unreadable: the discovery note already says it was not checked
     }
@@ -868,10 +877,10 @@ export interface UnlockedManifestSources {
  *
  * `inputs` is given the other files read on the way (the workspace root a Cargo.toml inherits from) with their signatures.
  */
-export const unlockedManifestSources = (root: string, manifests: ReadonlyArray<{ path: string; ecosystem: string; named?: true; held?: true }>, known: ReadonlyArray<ResolutionGroup>, inputs?: Map<string, FileSignature>): UnlockedManifestSources => runSteps(unlockedManifestSourcesSteps(root, manifests, known, inputs));
+export const unlockedManifestSources = (root: string, manifests: ReadonlyArray<{ path: string; ecosystem: string; named?: true }>, known: ReadonlyArray<ResolutionGroup>, inputs?: Map<string, FileSignature>): UnlockedManifestSources => runSteps(unlockedManifestSourcesSteps(root, manifests, known, inputs));
 
 /** The same as steps, pausing between the readings of files in a merge conflict. `pass`: the Cargo members the walk has read. */
-export function* unlockedManifestSourcesSteps(root: string, manifests: ReadonlyArray<{ path: string; ecosystem: string; named?: true; held?: true }>, known: ReadonlyArray<ResolutionGroup>, inputs?: Map<string, FileSignature>, pass?: MemberPass): Steps<UnlockedManifestSources> {
+export function* unlockedManifestSourcesSteps(root: string, manifests: ReadonlyArray<{ path: string; ecosystem: string; named?: true }>, known: ReadonlyArray<ResolutionGroup>, inputs?: Map<string, FileSignature>, pass?: MemberPass): Steps<UnlockedManifestSources> {
   const reads = new Map<string, FileSignature>();
   let ours = true;
   // Each file in a merge conflict by its sides. The second reading has a pass of its own: what the first parsed is the other side's.
@@ -896,7 +905,7 @@ export function* unlockedManifestSourcesSteps(root: string, manifests: ReadonlyA
 /** Whether a file or folder of this name, beside a pyproject.toml, may name a package or an index: any lockfile, list or settings file. */
 const namesPythonPackages = (name: string): boolean => name !== "pyproject.toml" && /\.(?:txt|in|lock|toml|cfg|ini|py|ya?ml)$|^pipfile|require|constraint/i.test(name);
 
-function unlockedSourcesOnce(root: string, manifests: ReadonlyArray<{ path: string; ecosystem: string; changed?: true; named?: true; held?: true }>, known: ReadonlyArray<ResolutionGroup>, inputs?: Map<string, FileSignature>): UnlockedManifestSources {
+function unlockedSourcesOnce(root: string, manifests: ReadonlyArray<{ path: string; ecosystem: string; changed?: true; named?: true }>, known: ReadonlyArray<ResolutionGroup>, inputs?: Map<string, FileSignature>): UnlockedManifestSources {
   const out: UnlockedManifestSources = { entries: [], unread: [], files: [] };
   // What the manifests of each ecosystem have had read for them so far (UNLOCKED_READING).
   const readFor = new Map<string, number>();
@@ -954,7 +963,7 @@ function unlockedSourcesOnce(root: string, manifests: ReadonlyArray<{ path: stri
         }
       } else if (ecosystem === "PyPI") {
         // One that reads is a group (unlockedPythonGroups); this one did not when the project was walked, or a lockfile above holds its project.
-        const { entries, unread, whole, says } = unreadPyprojectSources(path.join(dir, base), m.held === true);
+        const { entries, unread, whole, says } = unreadPyprojectSources(path.join(dir, base));
         for (const entry of entries) out.entries.push({ ecosystem, entry });
         // (The index of a Poetry or PDM member is not the one of the project whose lockfile lists it: 6.7.2 checked that project's packages.)
         if (unread && !(m.named && whole)) notRead(ecosystem, unread);
@@ -1044,5 +1053,6 @@ export function withDeclaredNames(group: ResolutionGroup): ResolutionGroup {
   // The scanner's keys ("npm", "rust", ...) and a group's language ("javascript" from the test seam) name the same ecosystem.
   const declared = Object.entries(scan.depsByEcosystem).find(([language]) => mapEcosystem(language) === ecosystem)?.[1];
   // Nothing declared now (every dependency removed; Ruby and PHP, which the lockfile names): no names, as at startup.
+  if (group.member) return { ...group, ...(scan.namesRead ? { namesRead: scan.namesRead } : {}) };
   return { ...group, deps: declared?.deps ?? [], devDeps: declared?.devDeps ?? [], targets: scan.depTargets, ...(scan.namesRead ? { namesRead: scan.namesRead } : {}) };
 }
