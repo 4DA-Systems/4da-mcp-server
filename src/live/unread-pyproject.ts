@@ -11,11 +11,18 @@ import * as path from "node:path";
 import { tomlSyntaxProblem } from "./lockfile-parsers.js";
 import { declaredMirror, publicMirrorHosts, pythonTomlSettings } from "./private-configs.js";
 import { tomlTable } from "../project-manifests.js";
+import { mayNameSource } from "./hidden-source.js";
 import { hostOf } from "./private-hosts.js";
 import { pyprojectManifestPrivate, type PrivateIndexEntry } from "./private-packages.js";
 import { isMergeConflictError, readTextFile } from "./text-file.js";
 import { isConflictSide, isOpenConflict, openConflictReason } from "./conflict-sides.js";
-import { mayNameIndex, mayNamePlace, unreadFileEntry, unreadPart } from "./unread-file.js";
+import { mayNameIndex, rawReadings, unreadFileEntry, unreadPart } from "./unread-file.js";
+
+/** Whether one of the readings of a damaged pyproject.toml could give a package or an index a place of its own. */
+function mayHoldSource(bytes: Buffer): boolean {
+  for (const text of rawReadings(bytes)) if (mayNameSource(text, "python")) return true;
+  return false;
+}
 
 /** What one whole text of a pyproject.toml makes private: names, and an index any name may come from (as an answer shows it). Null when it is not read whole. */
 function manifestSources(file: string, text: string): { entries: PrivateIndexEntry[]; index: string | null } | null {
@@ -43,7 +50,8 @@ function manifestSources(file: string, text: string): { entries: PrivateIndexEnt
  * no word an index is. Any other file that was not read withholds when its raw bytes hold such a word, or when this
  * server does not have them. `whole`: it was read, and `unread` is the index it names and nothing else. `says`: its text, or each
  * side of its conflict, was read whole, whatever it names. `held`: a lockfile above holds its project, so it is no group, whose names are
- * withheld while it is damaged: a place it takes one from counts here (2027-01-01: Poetry's `{ git = ... }` was named by no word of an index).
+ * withheld while it is damaged. It is judged as a damaged group's is (hidden-source.ts), not by the words of an index: they missed `hg+`,
+ * `zq-a.git =`, `-e file:` and `{root:uri}` (review of 2027-01-01, H1, H3), and are in every `Repository = "https://github.com/..."`.
  */
 export function unreadPyprojectSources(file: string, held = false): { entries: PrivateIndexEntry[]; unread: PrivateIndexEntry | null; whole?: true; says?: true } {
   const nothing = { entries: [], unread: null };
@@ -77,5 +85,5 @@ export function unreadPyprojectSources(file: string, held = false): { entries: P
   if (open) return { entries: [], unread: unreadFileEntry(file, openConflictReason("pyproject.toml")) };
   // Part of it overwritten (a run of NULs, as after a power cut): what stood there is not known. (Its private dependency was sent: review
   // of 2027-01-01, B3; 6.7.2 withholds for any such file. A mark or a line in UTF-16 at its end is no run: nothing is lost.)
-  return bytes.includes("\0\0\0\0") || mayNameIndex(bytes) || (held && mayNamePlace(bytes)) ? { entries: [], unread: unreadFileEntry(file, why) } : nothing;
+  return bytes.includes("\0\0\0\0") || (held ? mayHoldSource(bytes) : mayNameIndex(bytes)) ? { entries: [], unread: unreadFileEntry(file, why) } : nothing;
 }

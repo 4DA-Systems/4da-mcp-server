@@ -989,6 +989,7 @@ describe("one damaged file of a workspace (review of 2027-01-01, L, U, M, R)", (
     ["a folder", 'zq-new = { path = "../zq-new" }\n', "x\n"],
     ["a file", 'zq-new = {file="../zq-new.whl"}\n', "x\n"],
     ["an address", '[tool.poetry.dependencies.zq-new]\nurl = "https://zq.invalid/a.whl"\n', "x\n"],
+    ["git, by a dotted key", 'zq-new.git = "https://zq.invalid/a"\n', "x\n"],
   ];
   it.each(PLACES)("a damaged Poetry member that takes a name from %s, which the lockfile does not hold yet: not sent", async (_place, line, slip) => {
     const member = `${poetry("api")}[tool.poetry.dependencies]\nflask = "1"\n${line}`;
@@ -1005,6 +1006,20 @@ describe("one damaged file of a workspace (review of 2027-01-01, L, U, M, R)", (
       await call();
       expect(held("PyPI", ["zq-new"])).toEqual(["zq-new"]);
     }
+  });
+  const MEMBERS: Array<[string, string[], string, boolean]> = [
+    ["Mercurial", ["zq-new @ hg+https://zq.invalid/a"], "", true],
+    ["a folder by a variable", ["zq-new @ {root:uri}/../zq"], "", true],
+    ["a folder, editable", [], '[tool.pdm.dev-dependencies]\ndev = ["-e file:///${PROJECT_ROOT}/../zq#egg=zq-new"]\n', true],
+    ["nowhere but PyPI", [], "", false],
+    ["nowhere, with the links of a project", [], '[project.urls]\nRepository = "https://github.com/a/b"\nSource = "https://github.com/a/b"\n', false],
+  ];
+  it.each(MEMBERS)("a damaged PDM member that takes a name from %s: new names are withheld only where it names a place (H1, H3)", async (_from, requirements, more, places) => {
+    const names = ["flask", ...requirements].map((name) => `"${name}"`).join(", ");
+    const lock = `${PDM}\n[[package]]\nname = "flask"\nversion = "1.0"\n`;
+    await write({ ".git/HEAD": "ref: refs/heads/main\n", "pyproject.toml": project("r"), "pdm.lock": lock, "crates/api/pyproject.toml": `${project("api")}dependencies = [${names}]\n${more}x\n` });
+    start();
+    expect(held("PyPI", ["flask", "zq-new", "zz-public"])).toEqual(places ? ["zq-new", "zz-public"] : []);
   });
   it.each([
     ["a stray line", (text: string) => Buffer.from(`${text}x\n`)],

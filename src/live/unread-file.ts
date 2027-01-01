@@ -95,15 +95,6 @@ export function mayNameIndex(bytes: Buffer): boolean {
   return false;
 }
 
-/** What Poetry writes of a dependency that no index has: `name = { git = "..." }`, or a table of that dependency's own. */
-const PLACE_WORD = /(?:^|[{,\s])["']?(?:git|path|url|file)["']?\s{0,8}=/;
-
-/** Whether a pyproject.toml that was not read may take a dependency from git, a folder, a file or an address. */
-export function mayNamePlace(bytes: Buffer): boolean {
-  for (const text of rawReadings(bytes)) if (PLACE_WORD.test(text)) return true;
-  return false;
-}
-
 /** What to do so that the file named `name` is read, the clause that ends a reason. */
 export function unreadRemedy(error: unknown, name: string, otherwise: string): string {
   if (isMergeConflictError(error)) return `resolve the conflict in ${name}`;
