@@ -61,7 +61,7 @@ import { withReadsNoted } from "./live/reads-seen.js";
 import { refusedLinkOnPath, type RefusedLink } from "./path-links.js";
 import { tomlSyntaxProblem } from "./live/lockfile-parsers.js";
 import { goWorkRootFor, isRequirementsFileName } from "./live/lockfile-parsers-pygo.js";
-import { cargoMembersByLines, keepMemberPass, oneMemberPass } from "./live/cargo-members.js";
+import { cargoMembersByLines, isCargoToml, keepMemberPass, oneMemberPass } from "./live/cargo-members.js";
 import { hasMergeConflict, readRuleFile, readTextFile } from "./live/text-file.js";
 import { maxLockfileBytes } from "./live/bounded-read.js";
 import { unreadPart } from "./live/unread-file.js";
@@ -609,7 +609,7 @@ class LockCover {
   readsItsCrates(): boolean {
     if (this.crates === null) {
       try {
-        this.crates = tomlSyntaxProblem(readTextFile(path.join(this.dir, "Cargo.toml"))) === null;
+        this.crates = isCargoToml(readTextFile(path.join(this.dir, "Cargo.toml")));
       } catch (error) {
         this.crates = (error as { code?: unknown }).code === "ENOENT";
       }

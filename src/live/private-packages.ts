@@ -30,7 +30,6 @@
 
 import { mayNameSource } from "./hidden-source.js";
 import { cargoByLines, isPoetryPypi, pyprojectByLines, sourceByLines } from "./line-readers.js";
-import { tomlSyntaxProblem } from "./toml-syntax.js";
 import { createHash } from "node:crypto";
 import * as os from "node:os";
 import type { Dirent } from "node:fs";
@@ -131,7 +130,7 @@ import { projectExists, projectReaddirSync, projectRealpathNative, projectRealpa
 import { fileNameKey } from "./file-names.js";
 import { pathReachPlatform } from "../path-reach.js";
 import { isInside, repositoryTop } from "../repository-top.js";
-import { cargoMembersByLines, chargePass, inPassOf, LINK_STEPS, LIST_STEPS, MAX_PASS_STEPS, memberExcluder, memberLists, NOT_TOML, PASS_SPENT, passMemo, whereFolderIs, WorkspaceMembersNotRead } from "./cargo-members.js";
+import { cargoMembersByLines, chargePass, inPassOf, isCargoToml, LINK_STEPS, LIST_STEPS, MAX_PASS_STEPS, memberExcluder, memberLists, NOT_TOML, PASS_SPENT, passMemo, whereFolderIs, WorkspaceMembersNotRead } from "./cargo-members.js";
 import { tomlStringValues } from "./toml-strings.js";
 import { withoutTail } from "../text-runs.js";
 
@@ -4701,7 +4700,7 @@ function cargoPrivateSources(dir: string, options: ManifestSourceOptions & { man
       // `vendor/`. With one piece of the list refused (`crates/a.`) the private crate of every other member was sent (reviews of
       // 2027-01-01, J1 and P1). Halved until the refused piece is alone; of a root that is not TOML, the pieces its lines show.
       given(own.own.entries);
-      const { members: pieces, exclude } = tomlSyntaxProblem(own.text) === null ? memberLists(own.text) : { members: cargoMembersByLines(own.text), exclude: [] };
+      const { members: pieces, exclude } = isCargoToml(own.text) ? memberLists(own.text) : { members: cargoMembersByLines(own.text), exclude: [] };
       const listed = (some: readonly string[]): string[] => {
         if (some.length === 0) return [];
         try {

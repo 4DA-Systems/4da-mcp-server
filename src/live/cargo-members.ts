@@ -34,6 +34,7 @@ import { isInside } from "../repository-top.js";
 import { fileSignature, type FileSignature } from "./file-signature.js";
 import { tomlLines } from "./private-hosts.js";
 import { tomlStringValues, tomlTokens } from "./toml-strings.js";
+import { tomlSyntaxProblem } from "./toml-syntax.js";
 
 /** Different patterns read for one workspace root (one written twice is read once); and the members one may have. */
 export const MAX_MEMBER_PATTERNS = 2_048;
@@ -874,6 +875,13 @@ export function memberLists(text: string): MemberLists {
  * (null) as well: 18 MB of it was read anew for each, and the server answered nothing for 7 s (2027-01-02).
  */
 let lastText: { text: string; lists: MemberLists | null } | null = null;
+
+/**
+ * Whether a Cargo.toml is TOML for both who read one: tomlSyntaxProblem passes an escape TOML does not have, and the reader of the
+ * lists refuses it. Asked of the first alone, a root with `members = ["crates\m"]` had its members read by nobody, and the private
+ * crate one of them takes was sent, where 6.7.2 withholds it (review of 2027-01-02).
+ */
+export const isCargoToml = (text: string): boolean => tomlSyntaxProblem(text) === null && tomlStringValues(text) !== null;
 
 /** The lists of a text, null when it is not TOML and may have some. */
 function readLists(text: string): MemberLists | null {
