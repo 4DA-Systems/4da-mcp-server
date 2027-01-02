@@ -101,6 +101,15 @@ describe("a quote that opens no string, above a direct reference in pyproject.to
 });
 
 describe("what was counted or thrown more than once", () => {
+  // These two count files; on a busy machine reading them passes the 2 s of the clock, which withholds as well (2027-01-02).
+  const clockStopped = (body: () => void): void => {
+    const now = vi.spyOn(INCLUDE_CLOCK, "now").mockReturnValue(0);
+    try {
+      body();
+    } finally {
+      now.mockRestore();
+    }
+  };
   it("once the index is not known, no further file of pip's settings is read", () => {
     const read = vi.spyOn(CONFIG_READERS, "pipOptionFile");
     try {
@@ -111,7 +120,7 @@ describe("what was counted or thrown more than once", () => {
       read.mockRestore();
     }
   });
-  it("the files pip's settings name are read under one bound, set back at the next reading", () => {
+  it("the files pip's settings name are read under one bound, set back at the next reading", () => clockStopped(() => {
     const files: Record<string, string> = { "requirements.txt": "idna==3.7\n", ".venv/pyvenv.cfg": "home = x\n" };
     const names = Array.from({ length: 12 }, (_, n) => `c${n}.txt`);
     const conf = `[global]\nconstraint =\n${names.map((n) => `    ${n}\n`).join("")}`;
@@ -120,7 +129,7 @@ describe("what was counted or thrown more than once", () => {
     for (let n = 0; n < 3; n++) expect(open("PyPI", ["idna"], files)).toEqual(["idna"]);
     for (const name of names) files[name] = Array.from({ length: 100 }, (_, n) => `y==1 \\\n-r ${name}-${n}.txt\n`).join("");
     expect(open("PyPI", ["idna"], files)).toEqual([]);
-  });
+  }));
   it("and under one clock", () => {
     fs.writeFileSync(path.join(root, "c.txt"), "-r d.txt\n");
     fs.writeFileSync(path.join(root, "d.txt"), "six==1\n");
@@ -133,10 +142,10 @@ describe("what was counted or thrown more than once", () => {
       now.mockRestore();
     }
   });
-  it("hidden includes of a file read by itself are counted for that reading", () => {
+  it("hidden includes of a file read by itself are counted for that reading", () => clockStopped(() => {
     fs.writeFileSync(path.join(root, "c.txt"), Array.from({ length: 300 }, (_, n) => `y==1 \\\n-r n${n}.txt\n`).join(""));
     for (let n = 0; n < 5; n++) expect(readingPipFiles(() => requirementIndexOptions(path.join(root, "c.txt"), root)).unread).toEqual([]);
-  });
+  }));
   it("a refused pattern is thrown with no stack, and other errors keep theirs", () => {
     expect(new WorkspaceMembersNotRead("names x").stack).not.toContain("    at ");
     expect(new Error("x").stack).toContain("    at ");
