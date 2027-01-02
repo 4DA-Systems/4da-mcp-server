@@ -915,10 +915,28 @@ function readByLines(content: string): MemberLists {
     const key = /^\W*(?:workspace\W+)?(members|exclude)/.exec(line);
     if (!key) continue;
     const pieces = lists[key[1] as keyof MemberLists];
-    for (const piece of line.slice(key[0].length).split(/["',=[\]]/)) if (piece.trim() !== "" && pieces.length < MAX_MEMBERS_BY_LINES) pieces.push(piece.trim());
+    const rest = line.slice(key[0].length);
+    // And what stands between two quotes, whole: a folder's name may hold a mark the line is cut at (`"vendor/it's"`: 2027-01-02).
+    const quoted = [...rest.matchAll(/"([^"]*)"|'([^']*)'/g)].map((m) => m[1] ?? m[2]).filter((text) => /[',=[\]"]/.test(text));
+    for (const piece of [...quoted, ...rest.split(/["',=[\]]/)]) if (piece.trim() !== "" && pieces.length < MAX_MEMBERS_BY_LINES) pieces.push(piece.trim());
   }
   return lists;
 }
+
+/**
+ * The patterns that lead cargo nowhere in the workspace, as they were meant: below the root without the separator they start with, and with
+ * one `*` for a run of them that is no whole `**`. For the private sources alone: which crates are members, the patterns say as written.
+ */
+export const strayedMembers = (patterns: readonly string[]): string[] =>
+  patterns.flatMap((pattern) => {
+    const written = process.platform === "win32" ? pattern : pattern.replaceAll("\\", "/");
+    const meant = written
+      .replace(/^[\\/]+/, "")
+      .split(SEPARATORS)
+      .map((part) => (part === "**" ? part : part.replace(/\*{2,}/g, "*")))
+      .join("/");
+    return meant !== "" && meant !== pattern.replaceAll("\\", process.platform === "win32" ? "/" : "\\") ? [meant] : [];
+  });
 
 /** The parts of a path as Rust's `Path::components` gives them: no empty part, no `.`. */
 const components = (p: string) => p.split(SEPARATORS).filter((part) => part !== "" && part !== ".");

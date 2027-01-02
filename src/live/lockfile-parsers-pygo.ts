@@ -32,7 +32,7 @@ import { pushAll } from "../array-utils.js";
 import { refusedLinkOnPath } from "../path-links.js";
 import { declaredMirror, envSetting, findLinksLabel, isPublicFindLinks, locatedLabel, pipLineOptions, privateDirectReference, publicMirrorHosts, pythonTomlSettings } from "./private-configs.js";
 import { decide, derived, EnvExpanded, ReadTexts, shownVariables, type Located } from "./env-text.js";
-import { pipLogicalLines, requirementsIndexNet, shlexSplit } from "./requirements-lines.js";
+import { pipLogicalLines, pipPhysicalLines, requirementsIndexNet, shlexSplit } from "./requirements-lines.js";
 import { projectExists, projectReaddirSync, projectRealpathSync, projectStatSync } from "../project-fs.js";
 import { maxLockfileBytes, oversize } from "./bounded-read.js";
 import { between, lastLineEndIn, withoutEnd, withoutTail } from "../text-runs.js";
@@ -1189,6 +1189,21 @@ function shownReferences(bytes: Buffer, file: string): PrivateIndexEntry[] {
 }
 const MAX_SHOWN_LINES = 20_000;
 
+/** Whether a line of the text is joined to the one below it. */
+const joinsLines = (content: string): boolean => content.includes("\\") && /\\[\r\n]/.test(content);
+const physicalText = (content: string): string =>
+  pipPhysicalLines(content)
+    .filter((line) => !line.startsWith("--hash"))
+    .join("\n");
+/** The local files named on a line that the line above, ending in `\`, takes into itself: read when they are there, and nothing is said of one that is not. */
+const hiddenIncludes = (content: string, known: readonly RequirementInclude[]): Array<RequirementInclude & { hidden: true }> => {
+  if (!joinsLines(content)) return [];
+  const said = new Set(known.map((k) => k.written));
+  return requirementIncludes(physicalText(content))
+    .filter((i) => !i.remote && i.unset.length === 0 && !said.has(i.written))
+    .map((i) => ({ ...i, hidden: true as const }));
+};
+
 /** readRequirementsFile for a file's text (`file`: where it is; it is in `visited`). */
 function requirementsIn(content: string, file: string, visited: Set<string>, root: string, problems: LockfileProblem[], extras?: RequirementExtras): Array<{ name: string; version: string }> {
   const dir = path.dirname(file);
@@ -1200,6 +1215,9 @@ function requirementsIn(content: string, file: string, visited: Set<string>, roo
     for (const name of listed.names) extras.unpinned.push({ file: shownPath(file), name });
     for (const other of listed.direct) extras.uncheckable.push({ ...other, version: null, file: shownPath(file) });
     pushAll(extras.directPrivate, privateReferences(listed.references, shownPath(file)));
+    // A line that ends in a stray `\` is joined to the next, and pip reads neither: what each says by itself stays private
+    // (`-e git+...#egg=x\` above `-r more.txt`: both names were sent, review of 2027-01-02).
+    if (joinsLines(content)) pushAll(extras.directPrivate, privateReferences(unpinnedRequirements(physicalText(content)).references, shownPath(file)));
   }
   const overlong = overlongRequirementLines(content);
   if (overlong > 0) {
@@ -1211,13 +1229,15 @@ function requirementsIn(content: string, file: string, visited: Set<string>, roo
   }
   const constraints = new Map<string, string>();
   const looks = includeLooks.get(visited) ?? newLooks(false);
-  for (const include of requirementIncludes(content)) {
-    const { option, target, written } = include;
+  const includes: Array<RequirementInclude & { hidden?: true }> = requirementIncludes(content);
+  for (const include of [...includes, ...hiddenIncludes(content, includes).filter((i) => i.option === "r")]) {
+    const { option, target, written, hidden } = include;
     if (include.remote || include.unset.length > 0) {
       problems.push(notReadInclude(shownPath(file), include));
       continue;
     }
     const found = lookFor(looks, dir, target, root);
+    if (hidden && typeof found !== "string" && (found.included === null || !projectExists(found.included))) continue;
     if (typeof found === "string") {
       problems.push({ file: shownPath(file), refused: true, error: `\`-${option} ${written.slice(0, 200)}\` ${found}, so the pins in it and in what is included after it were not checked` });
       break;
@@ -1776,7 +1796,10 @@ function includedIndexOptions(file: string, content: string, root: string, visit
   const settings = [...own.settings];
   const unread: UnreadInclude[] = hiddenOptions(content, path.resolve(file));
   const compiledInputs = own.compiledInputs;
-  for (const include of [...requirementIncludes(content), ...compiledInputs.map((input): RequirementInclude & { compiledInput: true } => ({ option: "r", target: input, written: input, unset: [], used: [], remote: false, compiledInput: true }))]) {
+  const includes = requirementIncludes(content);
+  // One on a line the line above takes into itself is read when it is there, as a compiled file's input is (hiddenIncludes).
+  const beside = hiddenIncludes(content, includes).map((include) => ({ ...include, compiledInput: true as const }));
+  for (const include of [...includes, ...beside, ...compiledInputs.map((input): RequirementInclude & { compiledInput: true } => ({ option: "r", target: input, written: input, unset: [], used: [], remote: false, compiledInput: true }))]) {
     // The input of a compiled file is read when it is there inside the folder; one that is not is passed by,
     // as before (it is not an include pip reads: a stated limit).
     const compiledInput = "compiledInput" in include;
@@ -2444,7 +2467,8 @@ export function resolveGo(cwd: string): VersionSource {
     // withheld, its versions are not asked (NULs at its end where the disk had not written when the power went: 2026-12-31).
     const shown = damagedText(error);
     const { module, localReplaced } = shown === null ? { module: null, localReplaced: [] } : parseGoMod(shown);
-    const names = [...(module === null ? [] : [module]), ...localReplaced];
+    // And what the go.work above it replaces by a folder, whatever this file says (review of 2027-01-02).
+    const names = [...(module === null ? [] : [module]), ...localReplaced, ...(goWorkFor(cwd)?.localReplaced ?? [])];
     return { ...emptySource(), ...(names.length > 0 ? { privateIndex: names.map((name) => ({ name, version: null, registry: "local code (go.mod, which could not be read whole)", file: goModPath, local: true as const })) } : {}) };
   }
   const problems: LockfileProblem[] = [];

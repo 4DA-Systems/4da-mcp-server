@@ -130,7 +130,7 @@ import { projectExists, projectReaddirSync, projectRealpathNative, projectRealpa
 import { fileNameKey } from "./file-names.js";
 import { pathReachPlatform } from "../path-reach.js";
 import { isInside, repositoryTop } from "../repository-top.js";
-import { cargoMembersByLines, chargePass, inPassOf, isCargoToml, LINK_STEPS, LIST_STEPS, MAX_PASS_STEPS, memberExcluder, memberLists, NOT_TOML, PASS_SPENT, passMemo, whereFolderIs, WorkspaceMembersNotRead } from "./cargo-members.js";
+import { cargoMembersByLines, chargePass, inPassOf, isCargoToml, LINK_STEPS, LIST_STEPS, MAX_PASS_STEPS, memberExcluder, memberLists, type MemberLists, NOT_TOML, PASS_SPENT, passMemo, strayedMembers, whereFolderIs, WorkspaceMembersNotRead } from "./cargo-members.js";
 import { tomlStringValues } from "./toml-strings.js";
 import { withoutTail } from "../text-runs.js";
 
@@ -623,10 +623,12 @@ const isDocumentMarker = (line: string): boolean => /^(?:---|\.\.\.)(?:\s|$)/.te
  * than MAX_CONFIG_NESTING: past it the reading stops and `deep` is set (the caller fails closed). It recursed
  * once per bracket, and 10,000 `[` overflowed the stack out of PrivatePackageRules (review 8, B7).
  */
-function parseFlow(text: string, start = 0): { value: YamlValue; end: number; deep?: true } {
+function parseFlow(text: string, start = 0): { value: YamlValue; end: number; deep?: true; open?: true } {
   let i = start;
   let level = 0;
   let deep = false;
+  // Set when the text ended inside a collection: what it swallowed on the way is not read (parseYamlLines).
+  let open = false;
   const ws = () => {
     while (i < text.length && /\s/.test(text[i])) i++;
   };
@@ -662,7 +664,10 @@ function parseFlow(text: string, start = 0): { value: YamlValue; end: number; de
           level--;
           return map;
         }
-        if (i >= text.length) return map;
+        if (i >= text.length) {
+          open = true;
+          return map;
+        }
         const key = scalar(":,}");
         ws();
         if (text[i] === ":") {
@@ -679,6 +684,7 @@ function parseFlow(text: string, start = 0): { value: YamlValue; end: number; de
       for (;;) {
         ws();
         if (text[i] === "]" || i >= text.length) {
+          open ||= i >= text.length;
           i++;
           level--;
           return list;
@@ -695,7 +701,7 @@ function parseFlow(text: string, start = 0): { value: YamlValue; end: number; de
     return scalar(",}]");
   };
   const v = value();
-  return deep ? { value: v, end: i, deep: true } : { value: v, end: i };
+  return { value: v, end: i, ...(deep ? { deep: true as const } : {}), ...(open ? { open: true as const } : {}) };
 }
 
 /** Where the quoted scalar that opens `text` ends (the index after its closing quote), or -1. A double-quoted one may escape with a backslash. */
@@ -741,6 +747,35 @@ export function parseYamlSubset(content: string): YamlMap {
 }
 
 /**
+ * How many brackets of a flow collection are open after each line it is given: those inside a quoted scalar are text. Counted
+ * too, the `[` of `logFilters: [{text: "request to [", level: discard}]` never closed, the rest of the file was taken into that
+ * value, and the private registry set below it was lost without a word (review of 2027-01-02). A quote opens a scalar only
+ * where one can start, as parseFlow reads it: the apostrophe of `don't` is a letter.
+ */
+function flowCounter(): (line: string) => number {
+  let depth = 0;
+  let quote = "";
+  let starts = true;
+  return (line) => {
+    for (let i = 0; i < line.length; i++) {
+      const c = line[i];
+      if (quote !== "") {
+        if (c === "\\" && quote === '"') i++;
+        else if (c === quote && quote === "'" && line[i + 1] === "'") i++;
+        else if (c === quote) quote = "";
+        continue;
+      }
+      if (isSpaceChar(c)) continue;
+      if (starts && (c === '"' || c === "'")) quote = c;
+      else if (c === "{" || c === "[") depth++;
+      else if (c === "}" || c === "]") depth--;
+      starts = "{[,:".includes(c);
+    }
+    return depth;
+  };
+}
+
+/**
  * The mappings of a YAML document, and the lines it could not place (`skipped`: a sequence item, a line
  * that is no `key: value`), which the net reads for registry URLs (registry-spellings.ts). Lines end at
  * CR, LF or both, as js-yaml ends them (a `.yarnrc.yml` saved with CR alone read as one line: review 5,
@@ -779,13 +814,15 @@ export function parseYamlLines(content: string): { map: YamlMap; skipped: number
   }
   if (first >= 0 && code(first).trim().startsWith("{")) {
     const text = lines.slice(first).map((_, k) => code(first + k).trim()).join(" ");
-    const { value, end, deep } = parseFlow(text);
+    const { value, end, deep, open: cut } = parseFlow(text);
     if (deep) return { map: root, skipped, unread: BOUND_WORDS.nesting };
     if (typeof value === "object" && !Array.isArray(value)) {
-      if (text.slice(end).trim()) for (let n = first; n < lines.length; n++) skipped.push(n);
+      if (cut || text.slice(end).trim()) for (let n = first; n < lines.length; n++) skipped.push(n);
       return { map: value, skipped, unread: null };
     }
   }
+  // Set once a flow value did not close: no later one is looked for past its own line (one pass).
+  let unclosed = false;
   const notEntry = (n: number) => !yamlMapEntry(code(n)) && !code(n).trim().startsWith("-");
   for (let n = 0; n < lines.length; n++) {
     const line = code(n);
@@ -844,19 +881,26 @@ export function parseYamlLines(content: string): { map: YamlMap; skipped: number
     }
     if (rest.startsWith("{") || rest.startsWith("[")) {
       // A flow collection may span lines: read until its brackets balance.
-      let depth = 0;
-      const count = (s: string) => {
-        for (const c of s) depth += c === "{" || c === "[" ? 1 : c === "}" || c === "]" ? -1 : 0;
-      };
-      count(rest);
+      const count = flowCounter();
+      let depth = count(rest);
       const parts = [rest];
-      while (depth > 0 && n + 1 < lines.length) {
-        const next = code(++n);
-        count(next);
+      let last = n;
+      while (depth > 0 && !unclosed && last + 1 < lines.length) {
+        const next = code(++last);
+        depth = count(next);
         parts.push(next.trim());
       }
-      const flow = parseFlow(parts.join(" "));
+      const text = parts.join(" ");
+      const flow = parseFlow(text);
       if (flow.deep) return { map: root, skipped, unread: BOUND_WORDS.nesting };
+      if (depth > 0 || flow.open) {
+        // It never closes: the lines under it are read as their own, and this one is the net's.
+        unclosed = true;
+        skipped.push(n);
+        continue;
+      }
+      if (text.slice(flow.end).trim()) for (let k = n; k <= last; k++) skipped.push(k);
+      n = last;
       parent[key] = flow.value;
       continue;
     }
@@ -4690,8 +4734,20 @@ function cargoPrivateSources(dir: string, options: ManifestSourceOptions & { man
   try {
     const own = manifestOf(root);
     let members: string[] = [];
+    let lists: MemberLists = { members: [], exclude: [] };
+    const listed = (some: readonly string[]): string[] => {
+      if (some.length === 0) return [];
+      try {
+        return cargoWorkspaceManifests(dir, `[workspace]\nmembers = ${JSON.stringify(some)}\nexclude = ${JSON.stringify(lists.exclude)}\n`, from(dir), { places, watch });
+      } catch (failed) {
+        if (!(failed instanceof WorkspaceMembersNotRead) || failed.reason === PASS_SPENT) throw failed;
+        const half = some.length >> 1;
+        return half === 0 ? [] : [...listed(some.slice(0, half)), ...listed(some.slice(half))];
+      }
+    };
     if (options.taken === undefined) try {
       members = cargoWorkspaceManifests(dir, own.text, from(dir), { places, watch });
+      lists = memberLists(own.text);
     } catch (error) {
       // Members that were not listed are manifests that were not read: said, never taken for "no member names a
       // private source" (it was: a reader that failed here left the members out, and their names public).
@@ -4700,19 +4756,12 @@ function cargoPrivateSources(dir: string, options: ManifestSourceOptions & { man
       // `vendor/`. With one piece of the list refused (`crates/a.`) the private crate of every other member was sent (reviews of
       // 2027-01-01, J1 and P1). Halved until the refused piece is alone; of a root that is not TOML, the pieces its lines show.
       given(own.own.entries);
-      const { members: pieces, exclude } = isCargoToml(own.text) ? memberLists(own.text) : { members: cargoMembersByLines(own.text), exclude: [] };
-      const listed = (some: readonly string[]): string[] => {
-        if (some.length === 0) return [];
-        try {
-          return cargoWorkspaceManifests(dir, `[workspace]\nmembers = ${JSON.stringify(some)}\nexclude = ${JSON.stringify(exclude)}\n`, from(dir), { places, watch });
-        } catch (failed) {
-          if (!(failed instanceof WorkspaceMembersNotRead) || failed.reason === PASS_SPENT) throw failed;
-          const half = some.length >> 1;
-          return half === 0 ? [] : [...listed(some.slice(0, half)), ...listed(some.slice(half))];
-        }
-      };
-      members = [...new Set(listed(pieces))];
+      lists = isCargoToml(own.text) ? memberLists(own.text) : { members: cargoMembersByLines(own.text), exclude: [] };
+      members = listed(lists.members);
     }
+    // A pattern cargo takes nowhere in the workspace (`/crates/*`, `crates/***`) still says where its author keeps the crates, and the
+    // lockfile holds them from before the slip: read by nobody, a private crate of one was sent (review of 2027-01-02).
+    members = [...new Set([...members, ...listed(strayedMembers(lists.members))])];
     const { workspace } = own;
     // And the crates they take from a folder, wherever it lies: one in a folder the walk does not enter (`vendor/m`) was
     // read by nobody, and the private crate it names was sent (a known limit until review E1's M2 of 2026-12-27; in 6.7.2
