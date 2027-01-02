@@ -2429,9 +2429,11 @@ export class PrivatePackageRules {
     let pipUnknown: PrivateSetting | null = null;
     readingPipFiles(() => {
       for (const { file, from, env: named } of optionFiles) {
+        // The index is not known by then, whatever the next file says: 600 files of 999 includes held the server for 5 s (2027-01-02).
+        if (pipUnknown) break;
         const options = guard(PYPI, named ? `the file ${from} names` : `${file}, which ${from} names`, null, () => CONFIG_READERS.pipOptionFile(file, from, dirs, (f) => this.inputs.set(f, fileSignature(f)), named === true));
         if (!options) continue;
-        if (options.unknown && !pipUnknown) pipUnknown = options.unknown;
+        pipUnknown = options.unknown;
         // An index written in that file is shown as written, one with a `${NAME}` in it too, the variable named (S4).
         const through = (l: Located) => (typeof l === "string" ? "" : ` through ${shownVariables(l.used)}, read from this server's environment`);
         for (const index of options.indexes) noteIndex(index, `--index-url in ${options.file}${through(index)}, which ${from} names`);

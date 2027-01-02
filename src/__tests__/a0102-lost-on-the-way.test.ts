@@ -15,7 +15,7 @@ import type { LockfileProblem } from "../live/lockfile-types.js";
 import { resetPrivateGuard } from "../live/private-guard.js";
 import { tomlDependencyEntries } from "../live/registry-spellings.js";
 import { pep508DirectReferences } from "../live/private-configs.js";
-import { manifestPrivateSources, parseYamlLines } from "../live/private-packages.js";
+import { CONFIG_READERS, manifestPrivateSources, parseYamlLines } from "../live/private-packages.js";
 import { scanProjectTree, treeResolutionGroups } from "../project-tree.js";
 
 let root: string;
@@ -97,6 +97,42 @@ describe("a quote that opens no string, above a direct reference in pyproject.to
   });
   it("each name once", () => {
     expect(names(DEPS)).toEqual(["zq-g"]);
+  });
+});
+
+describe("a private address with no `-e`, and one in a constraints file", () => {
+  const held: Record<string, string> = {
+    "git, a bare address": "git+https://zq.invalid/lib.git@v1#egg=zq-i",
+    "an archive": "https://zq.invalid/lib.zip#egg=zq-i",
+    "behind another field": "git+https://zq.invalid/lib.git#subdirectory=a&egg=zq-i ; python_version > '3'  # ours",
+    "extras": "git+https://zq.invalid/lib.git#egg=zq-i[x]",
+    "a folder": "./lib#egg=zq-i",
+    "a local address": "file:///srv/lib#egg=zq-i",
+  };
+  for (const [name, line] of Object.entries(held)) {
+    it(`${name}: the name of its egg is withheld, and its last part as before`, () => {
+      expect(open("PyPI", ["zq-i", "lib", "idna"], { "requirements.txt": `idna==3.7\n${line}\n` })).toEqual(["idna"]);
+    });
+  }
+  it("an archive of PyPI's own host stays public, and a comment names nothing", () => {
+    const url = "https://files.pythonhosted.org/packages/a/b/idna-3.7.zip#egg=idna";
+    expect(open("PyPI", ["idna", "six"], { "requirements.txt": `${url}\nhttps://zq.invalid/a.zip # x&egg=six\nsix==1.16.0\n` })).toEqual(["idna", "six"]);
+  });
+  it("the file `-c` names gives the address", () => {
+    const files = { "requirements.txt": "idna==3.7\nzq-i\nsix\n-c more.txt\n", "more.txt": "six==1.16.0\nzq-i @ https://zq.invalid/i-1.0.zip\n" };
+    expect(open("PyPI", ["zq-i", "idna", "six"], files)).toEqual(["idna", "six"]);
+    const conflict = `<<<<<<< a\nsix==1.16.0\n=======\nzq-i @ https://zq.invalid/i-1.0.zip\n>>>>>>> b\n`;
+    expect(open("PyPI", ["zq-i"], { ...files, "more.txt": conflict })).toEqual([]);
+  });
+  it("once the index is not known, no further file of pip's settings is read", () => {
+    const read = vi.spyOn(CONFIG_READERS, "pipOptionFile");
+    try {
+      const files = { "requirements.txt": "idna==3.7\n", ".venv/pyvenv.cfg": "home = x\n", ".venv/pip.conf": "[global]\nconstraint =\n    a.txt\n    b.txt\n    c.txt\n", "a.txt": "six==1\n", "b.txt": "-r not-there.txt\n", "c.txt": "six==1\n" };
+      expect(open("PyPI", ["idna"], files)).toEqual([]);
+      expect(read.mock.calls.map(([file]) => file)).toEqual(["a.txt", "b.txt"]);
+    } finally {
+      read.mockRestore();
+    }
   });
 });
 

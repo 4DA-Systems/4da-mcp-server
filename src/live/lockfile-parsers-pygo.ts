@@ -1260,7 +1260,7 @@ function requirementsIn(content: string, file: string, visited: Set<string>, roo
       extras?.includes?.push({ from: path.resolve(file), to: path.resolve(included) });
       if (!visited.has(identity)) pushAll(out, readRequirementsFile(included, visited, root, problems, extras, `\`-r ${written.slice(0, 200)}\` in ${path.basename(shownPath(file))}`, includeUnreadAs(file, target, included)) ?? []);
     } else {
-      const pins = looks.pins.get(identity) ?? constraintPins(included, includeUnreadAs(file, target, included), problems);
+      const pins = looks.pins.get(identity) ?? constraintPins(included, includeUnreadAs(file, target, included), problems, extras?.directPrivate);
       looks.pins.set(identity, pins);
       for (const pin of pins) constraints.set(pin.name, pin.version);
     }
@@ -1460,13 +1460,21 @@ function overlongRequirementLines(content: string): number {
   return logicalRequirementLines(content).filter((line) => line.length > MAX_REQUIREMENT_LINE).length;
 }
 
-/** The pins of a constraints file: in a merge conflict those both sides hold, and the conflict is said (until 2026-12-28 no answer named the file). */
-function constraintPins(file: string, unreadAs: string | undefined, problems: LockfileProblem[]): Array<{ name: string; version: string }> {
+/**
+ * The pins of a constraints file: in a merge conflict those both sides hold, and the conflict is said (until 2026-12-28 no answer named the file).
+ * What a constraints file takes from a private location is added to `taken`: pip installs `zq-lib` of the requirements file from
+ * the address the constraint `zq-lib @ https://...` gives (25.0.1, run), and the name was sent (2027-01-02; in 6.7.2 too).
+ */
+function constraintPins(file: string, unreadAs: string | undefined, problems: LockfileProblem[], taken: PrivateIndexEntry[] = []): Array<{ name: string; version: string }> {
+  const take = (text: string) => pushAll(taken, privateReferences(unpinnedRequirements(text).references, shownPath(file)));
   try {
-    return parseRequirements(readTextFile(file));
+    const text = readTextFile(file);
+    take(text);
+    return parseRequirements(text);
   } catch (error) {
     if (!isMergeConflictError(error)) return [];
     const part = unreadPart(error);
+    if (part.kind === "sides") part.sides.forEach(take);
     const [ours, theirs] = part.kind === "sides" ? part.sides.map(parseRequirements) : [[], []];
     const agreed = ours.filter((p) => theirs.some((q) => q.name === p.name && q.version === p.version));
     // With `agreed` the answer says this sentence; without it, that neither side was read. Until the documents review of
@@ -2267,18 +2275,21 @@ export function unpinnedRequirements(content: string): {
     }
     if (line.startsWith("-")) continue;
     const spec = line.split(";")[0].trim();
+    // `#egg=` names what stands at an address or in a folder without `-e` too: `git+https://host/lib.git#egg=name` was sent as `name`,
+    // and only `lib` withheld (2027-01-02; in 6.7.2 too).
+    const egg = /[#&]egg=([A-Za-z0-9][A-Za-z0-9._-]*)/.exec(spec)?.[1];
     // A local path or archive (`./libs/x`, `../x`, `/opt/x`, `dist/x-1.0-py3-none-any.whl`): local code,
     // never a PyPI release; asked about directly it was sent (privacy review 2026-11-24).
     if (/^(?:\.{1,2}[\\/]|[\\/]|~[\\/]|[A-Za-z]:[\\/])/.test(spec) || (/^[^\s:@=<>!~]+[\\/]/.test(spec) && !/^[a-z][a-z0-9+.-]*:/i.test(spec))) {
       const at = spec.split(/[\s#]/)[0];
       const name = archiveName(at);
-      if (name) references.push({ name: normalizePythonName(name), location: `file:${at}` });
+      for (const one of [name, egg]) if (one) references.push({ name: normalizePythonName(one), location: `file:${at}` });
       continue;
     }
-    // A bare URL requirement: the archive's name is all there is.
+    // A bare URL requirement: with no egg the archive's name is all there is.
     if (/^[a-z][a-z0-9+.-]*:\/\//i.test(spec)) {
-      if (!/^file:/i.test(spec)) direct.push({ name: normalizePythonName(archiveName(spec)), kind: kindOf(spec) });
-      references.push({ name: normalizePythonName(archiveName(spec)), location: spec });
+      if (!/^file:/i.test(spec)) direct.push({ name: normalizePythonName(egg ?? archiveName(spec)), kind: kindOf(spec) });
+      for (const one of new Set([egg ?? archiveName(spec), archiveName(spec)])) references.push({ name: normalizePythonName(one), location: spec });
       continue;
     }
     const m = /^([A-Za-z0-9][A-Za-z0-9._-]*)(?![A-Za-z0-9._-])(?:\s*\[[^\]]*\])?\s*(?!\s)(.*)$/.exec(spec);
